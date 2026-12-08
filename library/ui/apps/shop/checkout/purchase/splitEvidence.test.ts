@@ -17,14 +17,12 @@ const item: StoreItemToBuy = { collection: BOOK.collection, itemId: String(ITEM)
 const call = buildStoreBuyCalldata([item], BUYER)
 const sale: SplitSale = { buyer: BUYER, chainId: 137, manager: MANAGER, creditId: credit.id, creditWei: C.toString(), gapWei: G.toString(), target: STORE, selector: call.selector, callData: call.data }
 
-/** The relayed meta-transaction a split's sale lands as, with `over` changing what it carries. */
 function relayed(over: { credit?: SpendableCredit; items?: StoreItemToBuy[]; gap?: bigint; credited?: bigint; user?: string; venue?: string; selector?: Hex; signature?: Hex } = {}): Hex {
   const c = over.credit ?? credit
   const built = buildStoreUseCreditsArgs(STORE, over.items ?? [item], BUYER, [c], (over.credited ?? C).toString(), { maxUncreditedValue: over.gap ?? G })
   const args = { ...built, externalCall: { ...built.externalCall, ...(over.venue ? { target: over.venue as Hex } : {}), ...(over.selector ? { selector: over.selector } : {}) } }
   return encodeExecuteMetaTransaction('functionData', over.user ?? BUYER, encodeUseCredits(args), over.signature ?? (('0x' + '11'.repeat(65)) as Hex))
 }
-/** The same relayed execution signed again: the same terms, the same call, another envelope. */
 function resigned(input: Hex): Hex {
   const meta = decodeFunctionData({ abi: OFFCHAIN_META_TX_ABI, data: input })
   return encodeExecuteMetaTransaction('functionData', meta.args[0] as string, meta.args[1] as Hex, ('0x' + '22'.repeat(65)) as Hex)
@@ -56,7 +54,6 @@ describe('which transaction is an in-world split purchase', () => {
   })
 
   it('a group paid by its credits: its credit at its own value under the signed cap, and nothing from the wallet', async () => {
-    // The node's credit carries headroom over the cap it signed; the call pulls no MANA.
     const V = 1_200_000_000_000_000_000n
     const held: SpendableCredit = { ...credit, amount: V.toString(), availableAmount: V.toString() }
     const built = buildStoreUseCreditsArgs(STORE, [item], BUYER, [held], C.toString())
@@ -65,7 +62,6 @@ describe('which transaction is an in-world split purchase', () => {
     const group: SplitSale = { ...sale, creditWei: C.toString(), creditValueWei: V.toString(), gapWei: '0' }
     expect(isSplitSale(group)).toBe(true)
     expect(await splitExecution(evidenceOf({ to: MANAGER, input }, 'success') as never, group, '0xabc')).toBe('bought')
-    // Read with the cap as the credit's value, the same call carries other terms.
     const capped = { ...group }
     delete capped.creditValueWei
     expect(await splitExecution(evidenceOf({ to: MANAGER, input }, 'success') as never, capped, '0xabc')).toBe('other')
@@ -77,7 +73,6 @@ describe('which transaction is an in-world split purchase', () => {
     expect(await splitExecution(evidenceOf({ to: MANAGER, input: relayed() }, 'success') as never, sale, '0xabc')).toBe('bought')
   })
 
-  /** This buyer's relayed useCredits spending this credit together with `with` in one call (a batch). */
   function batched(withCredit: SpendableCredit): Hex {
     const built = buildStoreUseCreditsArgs(STORE, [item], BUYER, [credit, withCredit], C.toString(), { maxUncreditedValue: G })
     return encodeExecuteMetaTransaction('functionData', BUYER, encodeUseCredits(built), ('0x' + '11'.repeat(65)) as Hex)
@@ -113,10 +108,8 @@ describe('which transaction is an in-world split purchase', () => {
   })
 
   it('says nothing of a transaction to another contract, or one it can\'t read: its destination alone isn\'t where the credit went', async () => {
-    // Read, but not as a useCredits at the manager: unreadable, which is no answer either way (never bought, never other).
     expect(await splitExecution(evidenceOf({ to: STORE, input: relayed() }, 'success') as never, sale, '0xabc')).toBe('unreadable')
     expect(await splitExecution(evidenceOf({ to: MANAGER, input: '0xdeadbeef' }, 'success') as never, sale, '0xabc')).toBe('unreadable')
-    // Nothing read at all is unknown.
     expect(await splitExecution(evidenceOf(null, 'success') as never, sale, '0xabc', { sleep: async () => {} })).toBe('unknown')
   })
 
@@ -128,12 +121,9 @@ describe('which transaction is an in-world split purchase', () => {
       receipt: async () => ({ transactionHash: '0x' + 'e'.repeat(64), status, blockNumber: 1n })
     })
     expect(await splitExecution(evidence(BUYER.toUpperCase().replace('0X', '0x'), 'success') as never, sale, '0xabc')).toBe('bought')
-    // Its revert, in the call the wallet was handed: the envelope is that call's own.
     expect(await splitExecution(evidence(BUYER, 'reverted') as never, { ...sale, envelope: splitEnvelope(direct) }, '0xabc')).toBe('reverted')
     expect(await splitExecution(evidence(BUYER, 'reverted') as never, { ...sale, envelope: splitEnvelope(relayed()) }, '0xabc')).toBe('unknown')
-    // Sent by another account: it doesn't spend this buyer's credit.
     expect(await splitExecution(evidence('0x' + 'cc'.repeat(20), 'success') as never, sale, '0xabc')).toBe('foreign')
-    // A reader that doesn't give the sender can't tell whose it is: unreadable, no answer either way.
     expect(await splitExecution(evidence(undefined, 'success') as never, sale, '0xabc')).toBe('unreadable')
   })
 
@@ -148,7 +138,6 @@ describe('which transaction is an in-world split purchase', () => {
     const sleep = async (ms: number) => void waits.push(ms)
     expect(await splitExecution(evidence as never, sale, '0xabc', { sleep })).toBe('bought')
     expect(waits).toEqual([SPLIT_TX_RETRY_MS])
-    // Still missing after that one look: nothing said. With no receipt either, no look at all.
     waits.length = 0
     expect(await splitExecution(evidenceOf(null, 'success') as never, sale, '0xabc', { sleep })).toBe('unknown')
     expect(waits).toHaveLength(1)
@@ -169,7 +158,6 @@ describe('which transaction is an in-world split purchase', () => {
     expect(isSplitSale({ ...sale, gapWei: '-1' })).toBe(false)
     expect(isSplitSale({ ...sale, creditId: '' })).toBe(false)
     expect(isSplitSale({ ...sale, envelope: splitEnvelope(relayed()) })).toBe(true)
-    // The issued credit's expiry, kept with the sale: whole unix seconds, or none (a sale kept before it was).
     expect(isSplitSale({ ...sale, creditExpiresAt: 1_700_000_000 })).toBe(true)
     expect(isSplitSale({ ...sale, creditExpiresAt: 1.5 })).toBe(false)
     expect(isSplitSale({ ...sale, creditExpiresAt: '1700000000' })).toBe(false)

@@ -8,15 +8,12 @@ type HelpOverallState = 'ok' | 'slow' | 'down'
 
 type HelpStatusReport = {
   overall: HelpOverallState
-  /** The overall state in words, shown as the list's header and announced when the checks finish. */
   overallText: string
   services: readonly { name: string; state: HelpServiceState }[]
 }
 
 type HelpStatusProps = {
-  /** The toggle's label. */
   label: string
-  /** Null while the services are being checked. */
   report: HelpStatusReport | null
   detailsLabel: string
   detailsHref: string

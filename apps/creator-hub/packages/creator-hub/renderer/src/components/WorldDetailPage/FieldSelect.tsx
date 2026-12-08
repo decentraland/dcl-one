@@ -8,10 +8,6 @@ import styles from './FieldSelect.module.css';
 
 export { SelectOption } from '/@/atoms/Select';
 
-/**
- * The outlined select of the World detail tabs, with the dark menu surface. The open list is modal, like the
- * menu it replaces: a press outside only closes it, and the page behind does not scroll.
- */
 export function FieldSelect<V extends string = string>(props: SelectProps<V>) {
   return (
     <Select
@@ -25,7 +21,6 @@ export function FieldSelect<V extends string = string>(props: SelectProps<V>) {
   );
 }
 
-/** The 16px slot at the start of an option that holds the tick of a chosen option. */
 export function OptionCheck({ checked }: { checked: boolean }) {
   return <span className={styles.check}>{checked && <CheckIcon aria-hidden />}</span>;
 }

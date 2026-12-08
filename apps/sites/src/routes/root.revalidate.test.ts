@@ -14,10 +14,6 @@ const next: AuthIdentity = {
   authChain: [],
 };
 
-/**
- * A navigation from one path to another, with the answer React Router would give by default. Single fetch gives
- * true on every navigation that is not after an action (react-router dom/ssr/single-fetch.js).
- */
 function args(from: string, to: string, defaultShouldRevalidate: boolean, formMethod?: ShouldRevalidateFunctionArgs["formMethod"]): ShouldRevalidateFunctionArgs {
   return { currentUrl: new URL(`https://sites.test${from}`), currentParams: {}, nextUrl: new URL(`https://sites.test${to}`), nextParams: {}, formMethod, defaultShouldRevalidate };
 }
@@ -45,7 +41,6 @@ it("reloads root's data too (the wallet and its committee seat) when the Explore
     { initialEntries: ["/create/preview"] },
   );
   await vi.waitFor(() => expect(router.state.initialized).toBe(true));
-  // Another visit to the same page reloads only the page's own data.
   await router.navigate("/create/preview", { replace: true });
   expect(pageLoader).toHaveBeenCalledTimes(2);
   expect(rootLoader).toHaveBeenCalledOnce();

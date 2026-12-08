@@ -146,8 +146,6 @@ async fn the_reconcile_queues_only_active_local_entities_once() {
     expected.sort();
     assert_eq!(queued(&pool).await, expected);
 
-    // A second pass inserts nothing, and an entity already sent or failed is
-    // not queued again.
     assert_eq!(reconcile(&pool, 100).await.unwrap(), Reconciled::default());
     sqlx::query("UPDATE ops.abgen_conversion SET status = 'sent' WHERE kind = 'content'")
         .execute(&pool)
@@ -259,8 +257,6 @@ async fn a_row_is_claimed_once_retried_with_a_delay_then_ends() {
         "a claimed row is not claimed again within its lease"
     );
 
-    // A refused configuration or a retryable failure gives the claim back due, its attempt
-    // uncounted.
     worker.release(&claimed, "status 403").await.unwrap();
     assert_eq!(
         row(&pool, &entity).await,
@@ -269,7 +265,6 @@ async fn a_row_is_claimed_once_retried_with_a_delay_then_ends() {
     let claimed = worker.claim().await.unwrap().unwrap();
     assert_eq!(claimed.attempts, 1);
 
-    // The attempts spent, any outcome that is finished ends the row.
     let last = Claimed {
         entity_id: entity.clone(),
         kind: "content".into(),
@@ -291,7 +286,6 @@ async fn a_row_is_claimed_once_retried_with_a_delay_then_ends() {
     assert_eq!(state, Some("failed"));
     assert_eq!(row(&pool, &entity).await.0, "failed");
 
-    // 202 is sent.
     let sent = id("bafysent");
     queue(&pool, &sent, "world").await;
     let claimed = worker.claim().await.unwrap().unwrap();
@@ -314,7 +308,6 @@ async fn an_expired_claim_is_claimed_again_and_a_stale_finish_writes_nothing() {
     let first = worker.claim().await.unwrap().unwrap();
     assert_eq!(first.attempts, 1);
 
-    // The lease ran out: the next claim takes the row and counts again.
     sqlx::query("UPDATE ops.abgen_conversion SET next_attempt_at = timezone('UTC', now()) - interval '1 second'")
         .execute(&pool)
         .await
@@ -322,7 +315,6 @@ async fn an_expired_claim_is_claimed_again_and_a_stale_finish_writes_nothing() {
     let second = worker.claim().await.unwrap().unwrap();
     assert_eq!(second.attempts, 2);
 
-    // The first worker's late outcome is fenced out.
     assert_eq!(worker.finish(&first, &Outcome::Sent).await.unwrap(), None);
     assert_eq!(row(&pool, &entity).await, ("sending".into(), 2, None));
     assert_eq!(
@@ -370,7 +362,6 @@ async fn a_403_leaves_the_row_queued_and_pauses_sending() {
     assert_eq!(worker.pause.lock().delay, PAUSE_BASE);
     assert!(worker.pause.lock().until.is_some());
 
-    // Paused: nothing is sent, and the next pause is twice as long.
     worker.send_due(&CancellationToken::new()).await.unwrap();
     assert_eq!(fake.hits(), 1);
     worker.pause.lock().until = None;
@@ -412,8 +403,6 @@ async fn a_retryable_answer_pauses_sending_and_counts_no_attempt() {
     queue_active(&pool, &first).await;
     queue_active(&pool, &second).await;
 
-    // A 500, a 429 and a 408 each describe the function: the row stays queued with its attempt
-    // uncounted, the pass ends, and the pause doubles.
     for (index, status) in [500u16, 429, 408].into_iter().enumerate() {
         fake.answer(status);
         worker.send_due(&CancellationToken::new()).await.unwrap();
@@ -421,19 +410,16 @@ async fn a_retryable_answer_pauses_sending_and_counts_no_attempt() {
         for entity in [&first, &second] {
             let (state, attempts, error) = row(&pool, entity).await;
             assert_eq!((state.as_str(), attempts), ("queued", 0), "{entity}");
-            // Only the claimed row gets this answer: the other keeps an earlier one.
             if let Some(error) = error {
                 assert!(error.starts_with("status "), "{error}");
             }
         }
         assert_eq!(worker.pause.lock().delay, PAUSE_BASE * (1u32 << index));
-        // Paused: nothing is sent until the pause ends.
         worker.send_due(&CancellationToken::new()).await.unwrap();
         assert_eq!(fake.hits(), index + 1, "paused");
         worker.pause.lock().until = None;
     }
 
-    // An accepted send ends the back-off.
     fake.answer(202);
     worker.send_due(&CancellationToken::new()).await.unwrap();
     assert!(worker.pause.lock().delay.is_zero());
@@ -451,7 +437,6 @@ async fn a_lost_answer_counts_its_attempt_and_ends_the_row_at_the_bound_but_a_re
     let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
         return;
     };
-    // The connection is made and then closed: the function may have queued the event.
     let hangup = lambda::fake::Fake::hang_up().await;
     let lossy = worker(&pool, &hangup);
     let lost = id("bafylost");
@@ -463,7 +448,6 @@ async fn a_lost_answer_counts_its_attempt_and_ends_the_row_at_the_bound_but_a_re
     assert!(lossy.pause.lock().until.is_some(), "sending pauses");
     assert_eq!(lossy.pause.lock().delay, PAUSE_BASE);
 
-    // Each later claim counts one more, until the bound ends the row without another send.
     for expected in 2..=MAX_ATTEMPTS {
         lossy.pause.lock().until = None;
         lossy.send_due(&CancellationToken::new()).await.unwrap();
@@ -475,7 +459,6 @@ async fn a_lost_answer_counts_its_attempt_and_ends_the_row_at_the_bound_but_a_re
     let (status, attempts, _) = row(&pool, &lost).await;
     assert_eq!((status.as_str(), attempts), ("failed", MAX_ATTEMPTS + 1));
 
-    // A connection that cannot be made reached nothing: the attempt is given back.
     let refused_worker = worker(&pool, "http://127.0.0.1:1");
     let refused = id("bafyrefusedconnection");
     queue_active(&pool, &refused).await;
@@ -507,7 +490,6 @@ async fn an_unexplained_status_fails_the_entity_without_its_body_and_spent_attem
     );
     assert_eq!(fake.hits(), 1);
 
-    // A claim past the attempt bound ends the row without a send.
     let spent = id("bafyspent");
     queue_active(&pool, &spent).await;
     sqlx::query("UPDATE ops.abgen_conversion SET attempts = $2 WHERE entity_id = $1")
@@ -535,7 +517,6 @@ async fn the_sweep_deletes_only_terminal_rows_of_inactive_entities() {
     let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
         return;
     };
-    // An overwritten Genesis scene and a tombstoned one: inactive.
     let newer = deployment(&pool, "scene", &id("bafynewer"), None).await;
     let overwritten = id("bafyoverwritten");
     deployment(&pool, "scene", &overwritten, Some(newer)).await;
@@ -543,11 +524,9 @@ async fn the_sweep_deletes_only_terminal_rows_of_inactive_entities() {
     let unpublished = id("bafyunpublished");
     deployment(&pool, "scene", &unpublished, None).await;
     local(&pool, &unpublished, true).await;
-    // An active Genesis scene.
     let active = id("bafyactive");
     deployment(&pool, "scene", &active, None).await;
     local(&pool, &active, false).await;
-    // A removed world scene and one mirrored over.
     let removed = id("bafyremoved");
     let mirrored = id("bafymirrored");
     world_scene(
@@ -557,7 +536,6 @@ async fn the_sweep_deletes_only_terminal_rows_of_inactive_entities() {
         Some("https://up.example"),
     )
     .await;
-    // An inactive entity whose row is still open.
     let open = id("bafyopen");
     deployment(&pool, "scene", &open, Some(newer)).await;
     local(&pool, &open, false).await;
@@ -582,7 +560,6 @@ async fn the_sweep_deletes_only_terminal_rows_of_inactive_entities() {
     expected.sort();
     assert_eq!(queued(&pool).await, expected);
 
-    // The active scene keeps its row and is not queued again.
     assert_eq!(reconcile(&pool, 100).await.unwrap(), Reconciled::default());
     assert_eq!(sweep(&pool, 100).await.unwrap(), 0);
 }
@@ -715,7 +692,6 @@ async fn a_held_entity_is_skipped_without_an_invocation_and_does_not_count_as_fa
             .await
             .unwrap();
     assert_eq!(failed, 0);
-    // A skipped row is not claimed again.
     worker.send_due(&CancellationToken::new()).await.unwrap();
     assert_eq!(fake.hits(), 1);
 }
@@ -747,7 +723,6 @@ async fn an_entity_with_a_denied_pointer_is_skipped_and_the_operator_denylist_is
         )
     );
 
-    // The reconcile leaves out an entity id or a pointer the operator's table lists.
     let by_id = id("bafydeniedid");
     let by_pointer = id("bafydeniedpointer");
     let free = id("bafyfreeentity");
@@ -822,7 +797,6 @@ async fn the_hand_off_does_not_start_with_a_missing_or_bad_setting() {
         )
     };
     let arn = "arn:aws:lambda:us-east-1:000000000000:function:example";
-    // Off while the function is unset.
     assert!(attempt(&[]).is_ok());
     let error = attempt(&["--abgen-lambda-function", "not-an-arn"]).unwrap_err();
     assert!(
@@ -862,7 +836,6 @@ async fn a_skipped_row_is_swept_after_its_window_and_queued_again() {
     queue(&pool, &entity, "world").await;
     set_status(&pool, &entity, "skipped").await;
 
-    // Inside the window the row stays, so the entity is not queued again.
     assert_eq!(sweep(&pool, 100).await.unwrap(), 0);
     assert_eq!(reconcile(&pool, 100).await.unwrap(), Reconciled::default());
 
@@ -959,7 +932,6 @@ async fn a_202_waits_for_the_first_check_and_counts_the_send() {
         verification(&pool, &entity).await,
         ("sent".into(), 1, 1, true, None)
     );
-    // The check is not due yet: the CDN is not asked.
     worker.verify_due(&CancellationToken::new()).await.unwrap();
     assert_eq!(cdn.hits(), 0);
 }
@@ -977,10 +949,8 @@ async fn a_result_on_the_cdn_ends_the_row_converted() {
     }
     cdn.publish(&done, "mac", 0);
     cdn.publish(&done, "windows", 0);
-    // Some assets tolerated as failed still leave the bundles standing.
     cdn.publish(&tolerated, "mac", 12);
     cdn.publish(&tolerated, "windows", 0);
-    // Only one platform is published: not finished.
     cdn.publish(&half, "windows", 0);
 
     worker.verify_due(&CancellationToken::new()).await.unwrap();
@@ -993,7 +963,6 @@ async fn a_result_on_the_cdn_ends_the_row_converted() {
     }
     let (status, _, _, later, _) = verification(&pool, &half).await;
     assert_eq!((status.as_str(), later), ("sent", true));
-    // A converted row is not checked again.
     let hits = cdn.hits();
     worker.verify_due(&CancellationToken::new()).await.unwrap();
     assert_eq!(cdn.hits(), hits);
@@ -1037,8 +1006,6 @@ async fn no_result_after_the_window_sends_again_until_the_sends_are_spent() {
     .await
     .unwrap();
 
-    // The window passed with the CDN answering "absent": queued for a second
-    // send, its attempts started over.
     worker.verify_due(&CancellationToken::new()).await.unwrap();
     assert_eq!(
         verification(&pool, &entity).await,
@@ -1066,7 +1033,6 @@ async fn no_result_after_the_window_sends_again_until_the_sends_are_spent() {
         ("sent", 1, 2, true, None)
     );
 
-    // The third send is the last: a window with no result ends the row failed.
     sqlx::query(
         "UPDATE ops.abgen_conversion \
          SET sends = $2, sent_at = timezone('UTC', now()) - interval '61 minutes', \
@@ -1089,7 +1055,6 @@ async fn no_result_after_the_window_sends_again_until_the_sends_are_spent() {
             Some("no result appeared after 3 sends".into())
         )
     );
-    // The failed row is no longer sent or checked.
     worker.send_due(&CancellationToken::new()).await.unwrap();
     assert_eq!(fake.hits(), 1);
 }
@@ -1141,9 +1106,6 @@ async fn a_late_failure_tombstone_is_final_only_when_every_earlier_send_was_answ
     let cdn = cdn::fake::Fake::start().await;
     let worker = with_cdn(worker(&pool, "http://127.0.0.1:1"), &cdn.origin);
     let (by_window, by_failure) = (id("bafybywindow"), id("bafybyfailure"));
-    // Both are on their second send. The first send of `by_window` was ended by the window,
-    // so the function may still run it and the tombstone may be its; the first send of
-    // `by_failure` was answered by a failure manifest, so none is running.
     sent(&pool, &by_window, 2, 10).await;
     sent(&pool, &by_failure, 2, 10).await;
     set_answered(&pool, &by_failure, 1).await;
@@ -1186,12 +1148,9 @@ async fn a_failure_tombstone_newer_than_the_send_is_a_final_answer_for_it() {
     ] {
         sent(&pool, entity, sends, 10).await;
     }
-    // Every earlier send of the last row was answered by a failure manifest too.
     set_answered(&pool, &last, MAX_SENDS - 1).await;
-    // The send was 10 minutes ago: a tombstone from 5 minutes ago followed it.
     cdn.publish_modified(&newer, "mac", 5, &http_date(-5));
     cdn.publish_modified(&last, "mac", 5, &http_date(-5));
-    // One from 20 minutes ago is the previous send's, and one with no date is unknown.
     cdn.publish_modified(&older, "mac", 5, &http_date(-20));
     cdn.publish(&headerless, "mac", 5);
 
@@ -1216,7 +1175,6 @@ async fn a_failure_tombstone_newer_than_the_send_is_a_final_answer_for_it() {
             "{entity}"
         );
     }
-    // The resend is due at once, without the verification window.
     worker.send_due(&CancellationToken::new()).await.unwrap();
     assert_eq!(fake.hits(), 1);
     assert_eq!(verification(&pool, &newer).await.2, 2);
@@ -1231,7 +1189,6 @@ async fn a_cdn_that_cannot_answer_counts_for_nothing_and_ends_the_pass() {
     cdn.fall_back_to(503);
     let worker = with_cdn(worker(&pool, "http://127.0.0.1:1"), &cdn.origin);
     let (first, second) = (id("bafyunsure"), id("bafyunsure"));
-    // Past the window, yet a 5xx is no answer: the row is neither resent nor failed.
     sent(&pool, &first, MAX_SENDS, 90).await;
     sent(&pool, &second, MAX_SENDS, 90).await;
     worker.verify_due(&CancellationToken::new()).await.unwrap();
@@ -1247,7 +1204,6 @@ async fn a_cdn_that_cannot_answer_counts_for_nothing_and_ends_the_pass() {
     }
     assert_eq!(checked, 1, "the row asked about waits for its next check");
 
-    // An unreadable manifest is no answer either.
     cdn.fall_back_to(404);
     cdn.answer(&first, "mac", 200, "not json");
     sqlx::query("UPDATE ops.abgen_conversion SET next_attempt_at = timezone('UTC', now())")
@@ -1318,7 +1274,6 @@ async fn an_owner_at_its_awaiting_cap_is_skipped_and_another_owners_row_is_sent(
         .execute(&pool)
         .await
         .unwrap();
-    // The busy owner's row is the older, so it would be claimed first without the cap.
     let (busy, other) = (id("bafybusy"), id("bafyother"));
     queue_active(&pool, &busy).await;
     queue_active(&pool, &other).await;
@@ -1341,7 +1296,6 @@ async fn an_owner_at_its_awaiting_cap_is_skipped_and_another_owners_row_is_sent(
     assert_eq!(row(&pool, &other).await.0, "sent");
     assert_eq!(row(&pool, &busy).await, ("queued".into(), 0, None));
 
-    // A slot freed for the owner lets its row go.
     set_status(&pool, &awaiting[0], "converted").await;
     worker.send_due(&CancellationToken::new()).await.unwrap();
     assert_eq!(fake.hits(), 2);
@@ -1510,7 +1464,6 @@ async fn a_verification_read_before_a_resend_is_discarded() {
     let worker = worker(&pool, "http://127.0.0.1:1");
     let entity = id("bafyfence");
     sent(&pool, &entity, 1, 10).await;
-    // A resend was accepted after the verification read the row with one send.
     sqlx::query("UPDATE ops.abgen_conversion SET sends = 2 WHERE entity_id = $1")
         .bind(&entity)
         .execute(&pool)
@@ -1540,7 +1493,6 @@ async fn a_send_outcome_is_fenced_by_the_sends_too() {
     let entity = id("bafyresend");
     queue_active(&pool, &entity).await;
     let first = worker.claim().await.unwrap().unwrap();
-    // The same attempt number, a later send: a resend reuses claim numbers.
     sqlx::query("UPDATE ops.abgen_conversion SET sends = 1 WHERE entity_id = $1")
         .bind(&entity)
         .execute(&pool)
@@ -1567,7 +1519,6 @@ async fn an_unreadable_result_waits_inside_the_limit_and_fails_past_it() {
     }
     worker.verify_due(&CancellationToken::new()).await.unwrap();
     worker.verify_due(&CancellationToken::new()).await.unwrap();
-    // The pass ends at an unknown, so the second row is read on the second pass at the latest.
     sqlx::query("UPDATE ops.abgen_conversion SET next_attempt_at = timezone('UTC', now()) - interval '1 second' WHERE status = 'sent'")
         .execute(&pool)
         .await
@@ -1780,7 +1731,6 @@ async fn the_status_document_holds_only_counts() {
     let text = document.to_string();
     assert!(!text.contains(&open) && !text.contains("secret-example"));
 
-    // Off, the document is zeros and the table is not read.
     let (_, _, disabled) = status_document(&pool, false).await;
     assert_eq!(
         disabled,
@@ -1867,7 +1817,6 @@ async fn a_sent_row_without_a_send_time_ages_out_from_its_queueing() {
     .await
     .unwrap();
     worker.verify_due(&CancellationToken::new()).await.unwrap();
-    // The send had one send left to spend, and the unreadable result still ends the row.
     let (status, _, sends, _, error) = verification(&pool, &entity).await;
     assert_eq!((status.as_str(), sends), ("failed", 1));
     assert_eq!(

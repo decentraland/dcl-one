@@ -8,21 +8,14 @@ export type MenuCloseReason = 'escape' | 'outside' | 'tab' | 'select';
 
 export type MenuProps = {
   open: boolean;
-  /** The control that opens the menu, or a box for a context menu. */
   anchor: OverlayAnchor;
   onClose?: (reason: MenuCloseReason) => void;
   placement?: OverlayPlacement;
-  /** Distance from the anchor, in pixels. */
   offset?: number;
-  /** Shift along the anchor edge, in pixels. */
   crossOffset?: number;
-  /** The menu is at least as wide as the anchor. */
   matchAnchorWidth?: boolean;
-  /** A click on an item also closes the menu, with the reason `select`. */
   closeOnSelect?: boolean;
-  /** A press outside the menu reaches nothing else, and the page behind does not scroll. */
   modal?: boolean;
-  /** Stop the page behind from scrolling while the menu is open. The default is the value of `modal`. */
   lockScroll?: boolean;
   id?: string;
   className?: string;
@@ -35,7 +28,6 @@ const TYPEAHEAD_RESET = 500;
 const ITEMS = '[role="menuitem"]:not(:disabled)';
 const CloseOnSelect = createContext<(() => void) | undefined>(undefined);
 
-/** A list of commands next to its trigger. Focus moves into the menu when it opens and back when it closes. */
 export function Menu({
   open,
   anchor,
@@ -98,7 +90,6 @@ export function Menu({
         (now - typed.current.at > TYPEAHEAD_RESET ? '' : typed.current.text) +
         event.key.toLowerCase();
       typed.current = { text, at: now };
-      // One letter typed again goes to the next item with that letter; more letters search from the current item.
       const from = text.length === 1 ? current + 1 : Math.max(current, 0);
       const order = [...all.slice(from), ...all.slice(0, from)];
       next = order.find(item => (item.textContent ?? '').trim().toLowerCase().startsWith(text));
@@ -141,9 +132,7 @@ export function Menu({
 }
 
 export type MenuItemProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'type' | 'role'> & {
-  /** Decorative glyph before the label. */
   icon?: ReactNode;
-  /** The current choice of a menu that picks one value. */
   selected?: boolean;
   tone?: 'default' | 'danger';
 };

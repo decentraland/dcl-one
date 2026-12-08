@@ -30,24 +30,19 @@ export type MetaTxTarget = {
 };
 
 /**
- * Why a relayed rail could not run. `relayer-rejected` vs `relayer-unreachable` is a money distinction:
- * `relayer-rejected` is a refusal the relay marks as not sent (`refusedBeforeBroadcast`), so nothing
- * was sent; `relayer-unreachable` is any other answer (none at all, a timeout, a failure without that
- * evidence, an answer without a hash), so the transaction may still land.
+ * Why a relayed rail could not run. `relayer-rejected` is a refusal the relay marks as not sent, so nothing was sent;
+ * `relayer-unreachable` is any other answer, so the transaction may still land.
  */
 export type GaslessReason = "disabled" | "contract-account" | "signing-failed" | "relayer-rejected" | "relayer-unreachable" | "unknown";
 
 /**
- * What a relay's refusal says of itself, when it does: its code (its daily limits name themselves:
- * `quota_reached` for the account's own fee-free quota, `relay_budget_spent` for the relay's), and for a spent quota
- * when its next slot frees (`retryAt`, unix seconds) and how many it holds (`quota`).
+ * What a relay's refusal says of itself: `quota_reached` (the account's fee-free quota) or `relay_budget_spent` (the relay's),
+ * with `retryAt` (unix seconds) and `quota` when known.
  */
 export type RelayRefusal = { error?: string; retryAt?: number; quota?: number };
 
 /**
- * A relay answer's refusal fields, each kept only in its own shape. The code is read from `code` (the upstream
- * transactions-server's field, which dcl-one's relay also answers), else from `error` (dcl-one's own, and its only
- * one before it answered `code` too).
+ * A relay refusal's fields: the code from `code` (upstream's field), else from `error` (dcl-one's own before it answered `code`).
  */
 export function relayRefusal(body: unknown): RelayRefusal {
   const answer = (body && typeof body === "object" ? body : {}) as { code?: unknown; error?: unknown; retryAt?: unknown; quota?: unknown };
@@ -68,14 +63,12 @@ export class GaslessUnavailableError extends Error {
   constructor(
     message: string,
     readonly reason: GaslessReason = "unknown",
-    /** The relay's own word for the refusal, when it answered one. */
     readonly refusal: RelayRefusal = {},
   ) {
     super(message);
   }
 }
 
-/** The buyer dismissed the signature prompt: a cancellation, never a reason to try another rail. */
 export class SignatureDeclinedError extends Error {
   override name = "SignatureDeclinedError";
   readonly code = 4001;
@@ -118,9 +111,8 @@ export async function readMetaTxNonce(reader: MetaTxReader, target: Pick<MetaTxT
 }
 
 /**
- * Wallets disagree on the recovery id (0/1 vs 27/28); OpenZeppelin's ECDSA only takes 27/28. Contract
- * (EIP-1271) signatures of any other length pass through untouched.
- */
+ * Wallets disagree on the recovery id (0/1 vs 27/28); ECDSA takes only 27/28. Contract (EIP-1271) signatures pass through untouched.
+   */
 export function normalizeSignature(signature: Hex): Hex {
   if (!/^0x[0-9a-fA-F]{130}$/.test(signature)) return signature;
   const v = Number.parseInt(signature.slice(130), 16);
@@ -133,7 +125,6 @@ function splitSignature(signature: Hex): { r: Hex; s: Hex; v: number } {
   return { r: `0x${hex.slice(2, 66)}` as Hex, s: `0x${hex.slice(66, 130)}` as Hex, v: Number.parseInt(hex.slice(130), 16) };
 }
 
-/** `executeMetaTransaction` calldata for the target's style. */
 export function encodeExecuteMetaTransaction(style: MetaTxStyle, from: string, functionData: Hex, signature: Hex): Hex {
   if (style === "functionData") {
     return encodeFunctionData({ abi: OFFCHAIN_META_TX_ABI, functionName: "executeMetaTransaction", args: [from as Hex, functionData, signature] });
@@ -142,7 +133,6 @@ export function encodeExecuteMetaTransaction(style: MetaTxStyle, from: string, f
   return encodeFunctionData({ abi: NATIVE_META_TX_ABI, functionName: "executeMetaTransaction", args: [from as Hex, functionData, r, s, v] });
 }
 
-/** Who an `executeMetaTransaction` calldata of the target's style runs as, and the call it runs; null when it is not one. */
 export function decodeExecuteMetaTransaction(style: MetaTxStyle, data: Hex): { from: string; functionData: Hex } | null {
   try {
     const abi = style === "functionData" ? OFFCHAIN_META_TX_ABI : NATIVE_META_TX_ABI;
@@ -160,16 +150,12 @@ function declined(e: unknown): boolean {
 }
 
 /**
- * Which nonce a signature may be at: no lower than `minNonce`, or exactly `exactNonce`. The type takes one or the other; a
- * call that passes both anyway is signed at `exactNonce` if the two agree, and refused (`RangeError`, before anything is
- * read, signed or sent) when `minNonce` is above it.
+ * Which nonce a signature may be at: no lower than `minNonce`, or exactly `exactNonce`. Both at once must agree, else `RangeError`.
  */
 type NonceChoice =
-  /** A nonce already observed on chain: never sign against a staler one (load-balanced RPCs lag). */
   | { minNonce?: bigint; exactNonce?: never }
   /**
-   * Sign only at this nonce: when the target's nonce reads as any other, nothing is asked of the wallet
-   * (`NonceMovedError`). A replacement that must compete with one signed call at its nonce, and no other, uses it.
+   * Sign only at this nonce: if the target's nonce reads as any other, the wallet is not asked (`NonceMovedError`).
    */
   | { exactNonce: bigint; minNonce?: never };
 
@@ -182,25 +168,20 @@ export type RelayOptions = NonceChoice & {
   relayerUrl?: string;
   fetchImpl?: RelayTransport;
   /**
-   * The buyer's confirmation this call is for: read after the account and nonce reads, before the wallet is asked to sign,
-   * and again once it has signed, before anything goes to the relay. Ended at either point, nothing is signed for or sent.
+   * The buyer's confirmation, read before the wallet is asked to sign and again after it signed. Ended at either point, nothing is sent.
    */
   review: ReviewToken;
-  /** Fired once the buyer signed (the prompt is gone), before the relay is called. */
   onSigned?: () => void;
   /**
-   * The signed execution, before it goes to the relay: what `relaySignedMetaTransaction` can send again, and the nonce it
-   * names. A throw here stops it before anything is sent (the caller could not record it).
+   * The signed execution before it goes to the relay, with the nonce it names. A throw here stops it before anything is sent.
    */
   onSignedCall?: (call: SignedCall) => void;
 };
 
-/** A meta-transaction signed for one nonce: sent again as is, it can still run at most once. */
 export type SignedCall = { to: string; data: Hex; nonce: bigint };
 
 export type Relayed = { txHash: Hex; nonce: bigint };
 
-/** The target's nonce read as `read`, not the `expected` one a signature was asked for: nothing was signed or sent. */
 export class NonceMovedError extends Error {
   override name = "NonceMovedError";
   constructor(
@@ -214,7 +195,6 @@ export class NonceMovedError extends Error {
 export function createMetaTransactionRelay(configuredRelayer: () => string, transport: RelayTransport) {
   async function relayMetaTransaction(opts: RelayOptions): Promise<Relayed> {
     const { provider, reader, target, from, functionData } = opts;
-    // The type keeps the two apart; a caller that passes both anyway is refused here when they can't both hold.
     const { exactNonce, minNonce } = opts;
     if (exactNonce !== undefined && minNonce !== undefined && minNonce > exactNonce) {
       throw new RangeError(`A signature can't be at nonce ${exactNonce} and at least ${minNonce}`);
@@ -238,7 +218,6 @@ export function createMetaTransactionRelay(configuredRelayer: () => string, tran
       throw new GaslessUnavailableError((e as Error)?.message ?? "The wallet could not sign", "signing-failed");
     }
     signature = normalizeSignature(signature);
-    // The wallet's wait: the review may have ended while it asked.
     assertReviewLive(opts.review);
     opts.onSigned?.();
 
@@ -249,13 +228,10 @@ export function createMetaTransactionRelay(configuredRelayer: () => string, tran
   }
 
   /**
-   * Sends an execution already signed (`encodeExecuteMetaTransaction`'s call data) through the relay: its hash, or a
-   * GaslessUnavailableError, "relayer-rejected" only when the relay says nothing was broadcast (refusedBeforeBroadcast).
-   * Sending the same signed execution again can run it at most once: its signature names one nonce.
+   * Sends a signed execution through the relay: its hash, or a GaslessUnavailableError. Its signature names one nonce, so it runs at most once.
    */
   async function relaySignedMetaTransaction(opts: { from: string; to: string; data: Hex; relayerUrl?: string; fetchImpl?: RelayTransport; review: ReviewToken }): Promise<Hex> {
     const { from, data } = opts;
-    // The buyer's confirmation this call is for, read right before the relay is asked: ended, nothing is sent.
     assertReviewLive(opts.review);
     const base = (opts.relayerUrl ?? configuredRelayer()).replace(/\/$/, "");
     const fetchImpl = opts.fetchImpl ?? transport;
@@ -283,11 +259,7 @@ export function createMetaTransactionRelay(configuredRelayer: () => string, tran
 }
 
 /**
- * Whether a relay's failure proves nothing was broadcast, so the credit can be given back and the
- * buyer may sign again: only when the relay says so explicitly, `{"ok":false,"not_sent":true}`. The
- * relay marks only the failures it answered before any send, or after a send attempt that proves
- * nothing went out. No status is evidence by itself: a relay of another version, or another relay
- * this client is pointed at, can answer a 4xx or a 500 after it sent the transaction.
+ * Whether a relay's failure proves nothing was broadcast: only an explicit `{"ok":false,"not_sent":true}` does. No status alone is evidence.
  */
 export function refusedBeforeBroadcast(body: unknown): boolean {
   const answer = body as { ok?: unknown; not_sent?: unknown } | null;
@@ -298,12 +270,10 @@ export function isGaslessUnavailable(e: unknown): e is GaslessUnavailableError {
   return e instanceof GaslessUnavailableError || (e as { name?: string } | null)?.name === "GaslessUnavailableError";
 }
 
-/** Relay failures that prove nothing was sent: the relay said so (`not_sent`), or it was never asked. */
 const NOT_SENT: readonly GaslessReason[] = ["relayer-rejected", "disabled", "contract-account", "signing-failed"];
 
 /**
- * Whether a relayed call is known not to have been sent: only then may the same effect go out another way (the wallet)
- * without risking it twice. Any other failure (a lost answer, an unknown one) may have been sent.
+ * Whether a relayed call is known not to have been sent, so the same effect may go out another way without risk. Any other failure may have been sent.
  */
 export function provedNotSent(e: unknown): boolean {
   return isGaslessUnavailable(e) && NOT_SENT.includes(e.reason);

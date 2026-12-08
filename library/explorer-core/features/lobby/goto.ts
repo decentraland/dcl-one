@@ -1,7 +1,5 @@
-// Grammar, shared with the /goto chat command: "random" | "crowd" | "x,y" | "x,y/spawn" | "world" |
-// "world/x,y" | "world/spawn" | "world/x,y/spawn"; a spawn point name holds neither ',' nor '/'.
-// Anything else is taken verbatim as a world name. The lobby cannot travel to a spawn point, so
-// isDestination refuses the forms that name one.
+// Grammar shared with the /goto chat command: "random" | "crowd" | "x,y" | "x,y/spawn" | "world" | "world/x,y" | "world/spawn" | "world/x,y/spawn".
+// Anything else is a world name. A spawn name holds neither ',' nor '/'; the lobby can't travel to a spawn point, so isDestination refuses those forms.
 
 export interface GotoTarget {
   world: string | null
@@ -13,7 +11,6 @@ export interface GotoTarget {
 
 const target = (t: Partial<GotoTarget>): GotoTarget => ({ world: null, parcel: null, spawnPoint: null, random: false, crowd: false, ...t })
 
-// an optionally signed integer; surrounding whitespace is allowed
 const INTEGER = /^\s*[+-]?\d+\s*$/
 
 function position(text: string): { x: number; y: number } | null {
@@ -59,7 +56,6 @@ const GENESIS_BOUNDS: ReadonlyArray<readonly [number, number, number, number]> =
 /** The worlds server's bound on a deployment's parcels. */
 const WORLD_PARCEL_LIMIT = 150
 
-/** A world's name as `worldName` completes it: `name`, `name.dcl.eth` or an ENS `name.eth`. */
 export function isWorldName(name: string): boolean {
   return WORLD.test(name) || WORLD_SHORT_NAME.test(name)
 }
@@ -76,7 +72,6 @@ export function isGenesisParcel(x: number, y: number): boolean {
   return GENESIS_BOUNDS.some(([minX, minY, maxX, maxY]) => x >= minX && x < maxX && y >= minY && y < maxY)
 }
 
-/** Whether a world may have this parcel. */
 export function isWorldParcel(x: number, y: number): boolean {
   return Math.abs(x) <= WORLD_PARCEL_LIMIT && Math.abs(y) <= WORLD_PARCEL_LIMIT
 }
@@ -94,7 +89,6 @@ export function isDestination(text: string): boolean {
   return t.world != null || t.parcel != null
 }
 
-/** Lowercased: world names, like ENS names, are case-insensitive. */
 export function worldName(name: string): string {
   const lower = name.toLowerCase()
   return lower.endsWith('.eth') ? lower : lower + WORLD_SUFFIX

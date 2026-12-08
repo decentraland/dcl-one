@@ -81,7 +81,6 @@ describe("profile communities, a member's profile", () => {
     expect(owned.getAttribute("href")).toBe(`/social/communities/${ID}`);
     expect(within(owned.closest("li")!).getByText("Owner")).toBeTruthy();
     expect(within(screen.getByRole("link", { name: /Wardens/ }).closest("li")!).getByText("Moderator")).toBeTruthy();
-    // A plain member carries no role mark, and the unsigned read gives no count and no privacy.
     const joined = screen.getByRole("link", { name: "View Explorers" });
     expect(within(joined.closest("li")!).queryByText(/member/i)).toBeNull();
     expect(screen.queryByText("Public")).toBeNull();
@@ -147,7 +146,6 @@ describe("profile communities, a member's profile", () => {
     show();
 
     expect(await screen.findByText("Communities are unavailable right now.")).toBeTruthy();
-    // Never the empty message: nothing says the member has no community.
     expect(screen.queryByText("This member has not joined any communities yet.")).toBeNull();
     expect(net.track).toHaveBeenCalledWith("profile_communities_load_failed", { address: A }, expect.anything());
 

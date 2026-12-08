@@ -17,14 +17,12 @@ vi.mock('#store', async () => {
   return { useDispatch, useSelector };
 });
 
-/** The navbar drags in the whole modal tree; none of it is what these tests exercise. */
 vi.mock('../Navbar', () => ({ Navbar: () => null, NavbarItem: { ANALYTICS: 'analytics' } }));
 
 vi.mock('/@/lib/placeAnalytics', () => ({ fetchAnalytics: vi.fn() }));
 vi.mock('/@/lib/auth', () => ({ AuthServerProvider: { getAccount: vi.fn() } }));
 vi.mock('/@/hooks/useAuth', () => ({ useAuth: vi.fn() }));
 
-/** The scene lists the thunk reads before asking for metrics; empty is enough here. */
 vi.mock('/@/modules/store/management/utils', async importOriginal => ({
   ...(await importOriginal<object>()),
   fetchAllDeployedWorlds: vi.fn(() => Promise.resolve([])),
@@ -41,7 +39,6 @@ describe('AnalyticsDetailPage', () => {
   let store: TestStore;
   const signIn = vi.fn();
 
-  /** Deep-linked, the way the router reaches this page. */
   const wrapper = ({ children }: { children: ReactNode }) => (
     <Provider store={store as never}>
       <MemoryRouter initialEntries={['/analytics/world:bananarama.dcl.eth@0,0']}>

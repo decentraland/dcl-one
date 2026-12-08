@@ -267,7 +267,6 @@ async fn moderators_start_and_end_and_members_cannot() {
         started(voice_updates(&mut to_guest), false),
         "public and listed: everyone"
     );
-    // a live room is not started again (upstream `CommunityVoiceChatAlreadyActiveError`)
     assert_eq!(rig.start(&rig.owner).await, "ConflictingError");
     assert_eq!(rig.end(&rig.member).await, "ForbiddenError");
     assert_eq!(rig.end(&rig.guest).await, "ForbiddenError");
@@ -289,7 +288,6 @@ async fn moderators_start_and_end_and_members_cannot() {
     assert_eq!(rig.end(&rig.owner).await, "NotFoundError", "ended already");
     rig.drop().await;
 
-    // unlisted: members only, at start and at end
     let Some(rig) = Rig::new(false).await else {
         return;
     };
@@ -335,7 +333,6 @@ async fn who_may_mute_whom() {
         assert_eq!(rig.mute(me, target, muted).await, "Ok", "{me} -> {target}");
         assert!(rig.runtime_saw(&format!("mute {c} {target} {muted}")));
     }
-    // a checksummed target reaches the runtime lowercased
     assert_eq!(rig.mute(moderator, &checksummed(member), true).await, "Ok");
     assert!(rig.runtime_saw(&format!("mute {c} {member} true")));
     for (me, target) in [(moderator, owner), (member, guest), (guest, member)] {
@@ -347,19 +344,15 @@ async fn who_may_mute_whom() {
         );
         assert!(rig.voice.calls.lock().is_empty(), "{me} -> {target}");
     }
-    // yourself: muting is free; unmuting in a public community too, but not banned
     for me in [member, guest, banned] {
         assert_eq!(rig.mute(me, me, true).await, "Ok", "{me}");
     }
-    // unmuting yourself needs a live room (upstream
-    // `validateCommunityVoiceChatParticipation`, `validation.ts:41-42`)
     assert_eq!(rig.mute(guest, guest, false).await, "NotFoundError");
     assert_eq!(rig.start(owner).await, "Ok");
     assert_eq!(rig.mute(guest, guest, false).await, "Ok");
     assert_eq!(rig.mute(banned, banned, false).await, "ForbiddenError");
     rig.drop().await;
 
-    // a private community admits its members only
     let Some(rig) = Rig::new(true).await else {
         return;
     };
@@ -380,7 +373,6 @@ async fn who_may_raise_a_hand() {
         return;
     };
     let c = rig.community;
-    // raising a hand needs a live room (upstream `validation.ts:41-42`)
     assert_eq!(rig.hand(&rig.guest, true).await, "NotFoundError");
     assert_eq!(rig.start(&rig.owner).await, "Ok");
     assert_eq!(rig.hand(&rig.guest, true).await, "Ok");
@@ -744,7 +736,6 @@ async fn ban_and_self_demotion_answers_carry_upstreams_messages() {
         ),
         ok("User demoted to listener successfully")
     );
-    // yourself: no moderator needed, a public guest included
     for me in [member, guest] {
         assert_eq!(
             said!(
@@ -767,7 +758,6 @@ async fn ban_and_self_demotion_answers_carry_upstreams_messages() {
         ok("User kicked from voice chat successfully")
     );
 
-    // a moderator whose role row survived its ban
     sqlx::query("INSERT INTO social.community_bans (community_id, banned_address, banned_by) VALUES ($1, $2, $3)")
         .bind(rig.community)
         .bind(moderator)
@@ -843,7 +833,6 @@ async fn ban_and_self_demotion_answers_carry_upstreams_messages() {
     );
     rig.drop().await;
 
-    // a private community: a non-member cannot demote even itself
     let Some(rig) = Rig::new(true).await else {
         return;
     };
@@ -1158,8 +1147,6 @@ async fn community_voice_poll_reports_sql_failures_and_finishes_independent_work
 #[tokio::test]
 async fn a_room_closed_out_of_band_reaches_its_audience_as_ended() {
     use crate::comms::interfaces::SocialDirectory;
-    // The poll inspects every tracked key. Its fake media view must not close
-    // generations created concurrently by other fixtures in the scratch DB.
     let Some(database) =
         super::fanout::OwnedDatabase::new("fanout", crate::db::scratch::Schema::Full, 8).await
     else {
@@ -1199,7 +1186,6 @@ async fn a_room_closed_out_of_band_reaches_its_audience_as_ended() {
     rig.ctx.poll_community_voice_notifications().await.unwrap();
     assert!(voice_updates(&mut to_member).is_empty(), "once");
 
-    // ended by the procedure: the runtime's closed-room report adds nothing
     rig.voice.live.lock().clear();
     assert_eq!(rig.start(&rig.owner).await, "Ok");
     assert_eq!(rig.end(&rig.owner).await, "Ok");

@@ -7,7 +7,6 @@ type Props = {
   value: string;
   placeholder: string;
   onChange: (value: string) => void;
-  /** Wait this long after the last keystroke before reporting the change. */
   debounceMs?: number;
   className?: string;
 };

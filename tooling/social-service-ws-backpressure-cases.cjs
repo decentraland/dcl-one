@@ -1,7 +1,5 @@
 #!/usr/bin/env node
-// Output fixture: services/catalyst/tests/fixtures/conformance/social/ws-backpressure-source-cases.json
-// Executes the pinned config provider, both handler registrations, transport
-// capacity/overflow, and native uWS sends over a temporary Unix socket.
+// Output fixture: services/catalyst/tests/fixtures/conformance/social/ws-backpressure-source-cases.json. Runs the pinned config provider, handler registrations, transport capacity and overflow, and native uWS sends over a temporary Unix socket.
 const { requireNode26, sourceCapture } = require('./social-capture-common.cjs')
 requireNode26()
 if (!process.argv[2] || !process.argv[3]) throw Error('Usage: node tooling/social-service-ws-backpressure-cases.cjs <upstream-checkout> <output.json>')
@@ -31,8 +29,7 @@ async function nativeProbe(number) {
         idleTimeout: 0,
         maxBackpressure: number,
         open(socket) {
-          // At most 8 MiB, irrespective of the configured threshold. The next
-          // byte distinguishes a small wrapped threshold from zero/large ones.
+          // At most 8 MiB regardless of the configured threshold; the next byte tells a small wrapped threshold from zero or large ones.
           let buffered = 0
           for (let attempt = 0; attempt < 8 && !buffered; attempt++) {
             socket.send(Buffer.alloc(1024 * 1024), true)
@@ -89,8 +86,6 @@ async function capture(raw) {
       debug(message, fields) { if (message === 'Queue size configuration') capacity = fields.finalMaxQueueSize }
     }) } })
     transport.on('error', error => { errors.push(error.message); transport.close() })
-    // Finite default queue capacities are <= 1000. No proportional allocation
-    // or unbounded queue is needed to capture the first rejected admission.
     for (let index = 1; index <= 1001 && !errors.length; index++) {
       transport.sendMessage(Uint8Array.from([1]))
       if (errors.length) overflowAt = index

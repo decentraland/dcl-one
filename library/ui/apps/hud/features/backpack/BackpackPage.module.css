@@ -1,8 +1,3 @@
-/* Backpack — laid out on the 1920×1080 menu canvas. The header is pinned to the top; below it a
-   1920×942 frame is centred (the canvas only grows along its longer axis), and the card sits at a
-   fixed position in it. The avatar area on the left is a hole the engine draws the preview into; on a
-   canvas wider than 1920 the preview moves left by a quarter of the extra width (25cqw), which keeps
-   the avatar midway between the window's left edge and the card. */
 .page {
   position: relative;
   height: 100%;
@@ -13,19 +8,16 @@
   inset: 0;
   overflow: hidden;
   background: linear-gradient(90deg, var(--lava-1) 0%, var(--lava-1) 30%, color-mix(in srgb, var(--lava-1) 55%, var(--lava-2)) 65%, var(--lava-2) 100%);
-  /* Leave the 960×960 avatar preview frame to the engine; its right part shows through the card. */
   mask:
     linear-gradient(var(--black), var(--black)) 0 0 / 100% 100% no-repeat,
     linear-gradient(var(--black), var(--black)) calc(25% - 460px) calc(50% + 23px) / 960px 960px no-repeat;
   mask-composite: exclude;
   -webkit-mask-composite: xor;
 }
-/* Covers the preview until the engine has drawn the avatar; outranks `.inModal .backdrop`. */
 .backdrop.backdropShut,
 .inModal .backdrop.backdropShut {
   mask: none;
 }
-/* The drifting glow moves by transform, which the compositor runs without repainting the page. */
 .backdrop::before {
   content: '';
   position: absolute;
@@ -53,9 +45,6 @@
   }
 }
 
-/* In the lobby's modal the page is 1600px wide and the close button takes the header's right edge:
-   a narrower search, the avatar's column 576px wide with the avatar framed in 576×886 of the preview, and the card without the
-   detail column's 380px. The detail panel has no room beside the grid there, so the modal has none. */
 .inModal .searchWrap {
   right: 82px;
   --search-light-width: 334px;
@@ -64,7 +53,6 @@
   right: 430px;
 }
 .inModal .backdrop {
-  /* continues the engine's backdrop past the preview; the glow fades out before the preview's edge */
   background:
     radial-gradient(ellipse 45% 95% at 100% 100%, var(--lava-2) 0%, transparent 100%),
     linear-gradient(180deg, var(--lava-1), var(--lava-3)) 0 -83px / 100% 1184px no-repeat;
@@ -111,7 +99,6 @@
 .inModal .contentHead {
   margin-right: 0;
 }
-/* the saved outfits and the banner under them fit the narrower card as a whole */
 .inModal .outfits {
   left: 19px;
   top: 214px;
@@ -141,7 +128,6 @@
   left: 214px;
   top: 13px;
 }
-/* the pills: 16px apart, Emotes 116px wide */
 .tabs.tabs {
   gap: 16px;
 }
@@ -177,11 +163,8 @@
   left: 0;
   right: 0;
   bottom: 0;
-  /* its height places the hints and the randomize bar (below) */
   container-type: size;
 }
-/* 944px down the frame on a 1200-high canvas; on a shorter one they keep 21px above the stage's
-   foot, where the frame's own foot is past the window's. */
 .hints,
 .randomizeBar {
   --bar-top: min(944px, calc(50cqh + 412px));
@@ -193,7 +176,6 @@
   width: 960px;
   height: 960px;
 }
-/* The part of the preview the engine frames the avatar in. */
 .previewFocus {
   position: absolute;
   inset: 0;
@@ -223,7 +205,6 @@
   z-index: 3;
   pointer-events: auto;
 }
-/* Centred under the avatar (the preview's middle) and lined up with the hints button. */
 .randomizeBar {
   position: absolute;
   left: calc(740px - 25cqw);
@@ -273,7 +254,6 @@
 .randomizeBtn:hover:not(:disabled) {
   background-color: var(--fill-faint);
 }
-/* Locked: the content fades, the container stays. */
 .historyBtn:disabled,
 .randomizeBtn:disabled {
   cursor: default;
@@ -324,8 +304,6 @@
   pointer-events: auto;
 }
 
-/* Category column — a two-column grid of 138×80 slots, with a divider row after the face group
-   (three rows) and the body group (two rows). */
 .catColumn {
   position: absolute;
   left: 29px;
@@ -487,7 +465,6 @@
   background: var(--black);
 }
 
-/* Grid area. */
 .gridArea {
   position: absolute;
   left: 356px;
@@ -533,7 +510,6 @@
   justify-content: center;
 }
 
-/* Emotes tab: the ten wheel slots (left) and the emote grid with its slot chip. */
 .slotList {
   position: absolute;
   left: 28px;
@@ -684,7 +660,6 @@
   font-weight: var(--fw-semibold);
 }
 
-/* Detail panel (right), inside the card: a rarity-coloured 9-slice background. */
 .detail {
   position: absolute;
   left: 984px;
@@ -732,7 +707,6 @@
   height: 80%;
   object-fit: contain;
 }
-/* Fills the rest of the panel, so a long description scrolls inside it instead of running past the panel art. */
 .detailInfo {
   flex: 1;
   min-height: 0;
@@ -774,7 +748,6 @@
   font-size: var(--type-16);
   line-height: 1.3;
   overflow-wrap: anywhere;
-  /* The only row that shrinks: the name, the rarity and the HIDES chips stay in view. */
   align-self: stretch;
   min-height: 0;
   overflow-y: auto;
@@ -808,8 +781,6 @@
   text-transform: uppercase;
 }
 
-/* Saved Outfits: two rows of five 237×360 slots across the card (the second row is the NAME
-   banner for accounts without a NAME). */
 .outfits {
   position: absolute;
   left: 28px;
@@ -891,8 +862,6 @@
   font-size: var(--type-16);
   font-weight: var(--fw-bold);
 }
-/* An empty slot shows SAVE OUTFIT under the pointer or the keyboard's focus, the first one also unasked while
-   no outfit is saved. */
 .outfitFirstEmpty,
 .outfitEmpty:hover,
 .outfitEmpty:focus-visible {
@@ -929,14 +898,10 @@
   justify-content: center;
   cursor: default;
 }
-/* Another slot's work keeps this one from the pointer; nothing in it answers a hover. */
 .outfitLocked {
   pointer-events: none;
   cursor: default;
 }
-/* A hovered or keyboard-focused saved outfit is framed and shows EQUIP, both within 12px of its slot:
-   the rows are 28px apart and the HUD canvas has no room to spread them, so anything further would
-   cover the slot below and its delete button. */
 .outfitHover {
   position: absolute;
   left: -12px;
@@ -972,7 +937,6 @@
   background: none;
   cursor: pointer;
 }
-/* The square picture overflows the card by 80px on every side, so the avatar fills its height. */
 .outfitPicture {
   position: absolute;
   left: -80px;
@@ -1119,7 +1083,6 @@
 }
 .nameBannerArt {
   position: absolute;
-  /* The art overhangs the banner's right edge. */
   right: -30px;
   bottom: 0;
   width: 491px;
@@ -1139,7 +1102,6 @@
   color: var(--ink-45);
 }
 
-/* ---- Filter & Sort menu: 55px below the button top, 50px left of it ---- */
 .filterMenu {
   position: absolute;
   left: -50px;
@@ -1147,7 +1109,6 @@
   z-index: 5;
 }
 
-/* Empty results: centred over the grid and detail area. */
 .emptyState {
   position: absolute;
   left: 0;
@@ -1166,7 +1127,6 @@
   line-height: 21px;
   text-align: center;
 }
-/* The modal's card has no detail column: it ends 628px past the grid's left edge. */
 .inModal .emptyState {
   width: 628px;
 }
@@ -1182,7 +1142,6 @@
   text-decoration: underline;
 }
 
-/* Loading: one skeleton tile per slot on the page, with a sweeping shimmer. */
 .skeleton {
   width: 126px;
   height: 126px;
@@ -1191,7 +1150,6 @@
   --skeleton-sweep: 100%;
 }
 
-/* Opening: the header slides down while the content fades in. */
 .headIn {
   animation: headIn var(--dur-panel) var(--ease-inout);
 }
@@ -1215,8 +1173,6 @@
   }
 }
 
-/* Categories <-> Saved Outfits: the incoming section slides in by the card width with an
-   overshoot while it fades in. */
 .slideFromLeft,
 .slideFromRight {
   animation:

@@ -1,14 +1,10 @@
-// The blog's view contract and the pure helpers its components share.
-
 export type BlogCategory = { slug: string; title: string }
 
-/** A picture from the CMS; `alt` is "" when the CMS gives no title for it. */
 export type BlogImage = { url: string; width: number; height: number; alt: string }
 
 export type BlogAuthor = {
   slug: string
   name: string
-  /** The author's picture URL, or "" for none (initials are shown instead). */
   image: string
 }
 
@@ -16,13 +12,11 @@ export type BlogCard = {
   slug: string
   title: string
   description: string
-  /** ISO date (YYYY-MM-DD), or "" when unknown. */
   publishedAt: string
   readMinutes: number
   category: BlogCategory
   author: BlogAuthor
   image: BlogImage | null
-  /** Placeholder hue (0-360) shown where the post has no image. */
   hue: number
 }
 
@@ -31,7 +25,6 @@ export type BlogRelatedCard = Pick<
   'slug' | 'title' | 'publishedAt' | 'category' | 'image' | 'hue'
 >
 
-/** A Contentful rich-text node, as the CMS returns it (document, block, inline or text). */
 export type BlogRichTextNode = {
   nodeType: string
   data?: Record<string, unknown>
@@ -42,19 +35,15 @@ export type BlogRichTextNode = {
 
 export type BlogArticle = BlogCard & {
   body: BlogRichTextNode | null
-  /** The pictures the body embeds, by CMS asset id. */
   assets: Readonly<Record<string, BlogImage>>
 }
 
 export const BLOG_HOME = '/blog'
 export const BLOG_SEARCH = '/blog/search'
 
-/** The search dropdown's suggestions endpoint (`?q=`); it answers BlogSearchSuggestions. */
 export const BLOG_SEARCH_SUGGESTIONS_API = '/api/blog/search'
-/** How many suggestions the dropdown shows; "See more results" opens the full search. */
 export const BLOG_SEARCH_SUGGESTIONS_LIMIT = 4
 
-/** One dropdown row: a post's card fields plus the URL it opens. */
 export type BlogSearchSuggestion = Pick<
   BlogCard,
   'slug' | 'title' | 'description' | 'image' | 'hue'
@@ -62,14 +51,12 @@ export type BlogSearchSuggestion = Pick<
   href: string
 }
 
-/** The suggestions for `query`: the first matches and how many the full search has. */
 export type BlogSearchSuggestions = {
   query: string
   posts: BlogSearchSuggestion[]
   total: number
 }
 
-/** The longest search the blog reads; the input's maxLength and the loader's trim both use it. */
 export const BLOG_QUERY_MAX = 200
 export const BLOG_QUERY_MIN = 3
 
@@ -87,7 +74,6 @@ export const blogSearchHref = (query: string) => `${BLOG_SEARCH}?q=${encodeURICo
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
-/** "2026-07-02" as "Jul 02, 2026"; "" for anything that is not an ISO date. */
 export function formatBlogDate(iso: string): string {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso)
   if (!m) return ''

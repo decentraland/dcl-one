@@ -4,7 +4,6 @@ import { unifiedListingToItem } from "@shop/discovery/api";
 import { COLLECTION, PRIMARY_WEARABLE, STORE_EMOTE } from "../fixtures";
 import { outfitRefKey, parseOutfit, parseOutfitImport, resolveOutfitItem, toggleOutfitItem, type OutfitItemRef } from "./outfits";
 
-// Item 7 on Polygon, and the Ethereum item at the same address and ID.
 const polygon = unifiedListingToItem(PRIMARY_WEARABLE, false);
 const ethereum = { ...polygon, id: "ethereum-7", chainId: 1, network: "ETHEREUM" };
 const ref = { contractAddress: COLLECTION, itemId: "7" };
@@ -36,7 +35,6 @@ describe("an outfit's item reference", () => {
 });
 
 describe("an outfit with both networks' items at one address", () => {
-  // The twins in different slots: the Polygon item is an upper body, the Ethereum one a hat.
   const shirt = { ...polygon, wearableCategory: "upper_body" };
   const hat = { ...ethereum, wearableCategory: "hat" };
   const shirtRef: OutfitItemRef = { contractAddress: COLLECTION.toLowerCase(), itemId: "7", network: "MATIC" };
@@ -61,9 +59,7 @@ describe("an outfit with both networks' items at one address", () => {
 
   it("names the picked item in place of a reference saved without a network for its contract and ID", () => {
     const bare: OutfitItemRef = { contractAddress: COLLECTION.toLowerCase(), itemId: "7" };
-    // Ambiguous, so it resolves to nothing: picking either twin replaces it with the named one.
     expect(toggleOutfitItem([bare], shirt, new Map())).toEqual([shirtRef]);
-    // Resolved to the Polygon item (the only one): picking it again removes it.
     expect(toggleOutfitItem([bare], shirt, new Map([[outfitRefKey(bare), shirt]]))).toEqual([]);
   });
 
@@ -72,7 +68,6 @@ describe("an outfit with both networks' items at one address", () => {
     const imported = parseOutfitImport(link)!.items;
     expect(imported).toEqual([shirtRef, { ...shirtRef, itemId: "8" }]);
     expect(resolveOutfitItem(imported[0]!, [hat])).toBeNull();
-    // Saved and read back, it keeps the network.
     expect(parseOutfit({ id: "o", name: "Look", items: imported })?.items).toEqual(imported);
   });
 });

@@ -5,19 +5,13 @@ import type { BusActivity, BusVec3 } from '@dcl/inspector-bevy-protocol';
 import { bus } from './bus';
 
 /**
- * Session-recorder activity reporting: what the pointer is over, clicks that reach
- * the running scene, and where the player walks. Off until the host sends
- * `set-activity-reporting` (the hover raycast it needs would otherwise run every few
- * frames while editing, for nobody).
- *
- * Holds the on/off switch and the agent's view of the frozen state, so gizmo.tsx
- * (which owns the pointer raycasts) and the player-move system here share them. The
- * scene offset lives in gizmo.tsx, which imports this module, so it is injected into
- * `setupActivityReporting` rather than imported back.
+ * Session-recorder activity reporting: pointer hover, clicks that reach the running scene, and player walk paths.
+ * Off until the host sends `set-activity-reporting`. The on/off switch and frozen state live here, shared with gizmo.tsx;
+ * the scene offset is injected into `setupActivityReporting` because gizmo.tsx imports this module.
  */
 
-const PLAYER_MOVE_INTERVAL = 0.5; // seconds
-const PLAYER_MOVE_MIN_DISTANCE = 0.25; // metres
+const PLAYER_MOVE_INTERVAL = 0.5;
+const PLAYER_MOVE_MIN_DISTANCE = 0.25;
 
 let reporting = false;
 // The editor boots frozen; the host's `set-scene-frozen` keeps this in step.
@@ -26,7 +20,6 @@ let lastPointerTargetKey: string | null = null;
 let lastPlayerPosition: Vector3 | null = null;
 let sincePlayerSample = 0;
 
-/** A raycast resolved for reporting: entity 0 = nothing pickable. */
 export interface ActivityHit {
   entity: number;
   point?: BusVec3;
@@ -52,7 +45,6 @@ export function setActivityReporting(enabled: boolean): void {
 export function setActivitySceneFrozen(frozen: boolean): void {
   if (frozen === sceneFrozen) return;
   sceneFrozen = frozen;
-  // On Play, report where the player starts before any movement.
   lastPlayerPosition = null;
   sincePlayerSample = PLAYER_MOVE_INTERVAL;
 }
@@ -73,7 +65,6 @@ export function reportSceneClick(hit: ActivityHit): void {
   post({ kind: 'sceneClick', ...hit });
 }
 
-/** Install the player-move sampler. `getSceneOffset` converts world to scene-local. */
 export function setupActivityReporting(getSceneOffset: () => Vector3): void {
   engine.addSystem((dt: number) => {
     try {

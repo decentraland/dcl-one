@@ -18,9 +18,8 @@ vi.mock('@explorer-core/features/map/mapApi', async (importOriginal) => ({
   setPlaceLike: vi.fn()
 }))
 
-afterEach(resetPopups) // the community modal now lives on the module-level popup stack
+afterEach(resetPopups)
 
-// The empty states' icons, as drawn: two people for the communities, a lens for a search.
 const PEOPLE_PATH = 'M8.5 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm7 0a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm-7 1.5C5.5 12.5 2 14 2 16.5V19h8v-2.5c0-1 .5-2 1.4-2.7a7 7 0 0 0-2.9-.8Zm7 0c-.6 0-1.2.1-1.8.2 1 .8 1.8 1.8 1.8 3.3V19h6v-2.5c0-2.5-3.5-4-6-4Z'
 const iconPaths = (title: HTMLElement): (string | null)[] =>
   [...(title.closest('[data-variant="inline"]')?.querySelectorAll(':scope > [aria-hidden="true"] svg path') ?? [])].map((path) => path.getAttribute('d'))
@@ -88,7 +87,6 @@ describe('communities page clicks', () => {
     expect(vi.mocked(communities.requestToJoin)).toHaveBeenCalledWith('p1')
     await userEvent.click(screen.getByRole('button', { name: 'Cancel join request' }))
     expect(vi.mocked(communities.cancelRequest)).toHaveBeenCalledWith('p2', 'r2')
-    // neither click opened the card
     expect(vi.mocked(communities.loadDetail)).not.toHaveBeenCalled()
   })
 
@@ -122,7 +120,6 @@ describe('communities page clicks', () => {
     expect(pending().slice(first).filter((event) => event.event === 'open_community_profile')).toEqual([])
   })
 
-  // My Communities is its own list (every membership, an unlisted one too), apart from the grid
   it('My Communities lists every membership, an unlisted one included', async () => {
     const hidden = community({ id: 'c-unlisted', name: 'Secret Club', role: 'owner', privacy: 'private', visibility: 'unlisted' })
     const communities = renderPage([community({ id: 'c1', role: 'none' })], { mine: [hidden] })
@@ -163,7 +160,6 @@ describe('communities page clicks', () => {
       fireEvent.change(field, { target: { value: 'pixel' } })
       fireEvent.keyDown(field, { key: 'Enter' })
       expect(loadBrowse).toHaveBeenLastCalledWith('pixel')
-      // the delayed search for the same text was cancelled
       act(() => vi.advanceTimersByTime(2000))
       expect(loadBrowse).toHaveBeenCalledTimes(2)
       fireEvent.click(screen.getByRole('button', { name: 'Clear search' }))
@@ -197,7 +193,6 @@ describe('communities page clicks', () => {
     renderPage([], { browse: { search: 'zzzz' } })
     const title = screen.getByText('No Communities match your search terms.')
     expect(title.closest('[data-variant="inline"]')).not.toBeNull()
-    // the search glyph: a lens and its handle
     expect(iconPaths(title)).toEqual(['M21 21l-4.3-4.3'])
     expect(title.closest('[data-variant="inline"]')?.querySelector('svg circle')).not.toBeNull()
     expect(screen.queryByText('No communities streaming')).toBeNull()
@@ -311,8 +306,6 @@ describe('community modal clicks', () => {
   })
 })
 
-// The card's Places tab, as unity-explorer's: owners and moderators get an ADD PLACE tile that opens
-// the Edit Community form, and can delete, after a confirmation, the linked places they own.
 describe('community card places', () => {
   const mine = { id: 'pl-mine', title: 'My Plaza', positions: '1,2', isMine: true }
   const theirs = { id: 'pl-theirs', title: 'Their Plaza', positions: '3,4', isMine: false }
@@ -395,9 +388,6 @@ describe('community card places', () => {
   })
 })
 
-// As unity-explorer's PlaceCardView: a place the places service read shows Like, Dislike, Favorite,
-// Set as Home, Share and JUMP IN (on hover; jsdom has no layout, so they are in the tree), JUMP IN
-// travels and closes the card, and a press on the card opens Place Detail.
 describe('community card place actions', () => {
   const detailOf = (over: Record<string, unknown> = {}) => ({ id: 'pl-1', title: 'Plaza', description: '', image: '', positions: ['3,4'], base_position: '3,4', owner: null, user_like: true, ...over })
   function renderCard(place: CommunityDetailMessage['places'][number], role = 'member', session = fakeSession()) {
@@ -547,9 +537,6 @@ describe('community card place actions', () => {
   })
 })
 
-// The create form, as unity-explorer's: it holds typed details (the scrim refuses, the deliberate
-// closes ask), needs a name and a description, waits for the content check, and shows how it ended.
-/** The form's places as the session holds them once read: none owned, none linked. */
 const noPlaces = (over: Partial<CommunityPlaceOptionsMessage> = {}): CommunityPlaceOptionsMessage => ({
   kind: 'communityPlaceOptions',
   owned: [],
@@ -633,7 +620,6 @@ describe('community create modal', () => {
     const { communities } = renderCreate()
     await fill()
 
-    // A native <select> would open a Chromium popup, which the offscreen HUD cannot composite.
     expect(document.querySelector('select')).toBeNull()
     await userEvent.click(screen.getByRole('button', { name: 'Membership' }))
     await userEvent.click(screen.getByRole('option', { name: /^Private: Membership by request\/invite/ }))
@@ -759,7 +745,6 @@ describe('community create modal', () => {
     expect(tags).toHaveTextContent(world.label)
     expect(tags).toHaveTextContent('Me')
 
-    // removing one offers it again
     await userEvent.click(screen.getByRole('button', { name: `Remove ${land.label}` }))
     await userEvent.click(screen.getByRole('button', { name: 'Add a place' }))
     await userEvent.click(screen.getByRole('option', { name: land.label }))
@@ -775,8 +760,6 @@ describe('community create modal', () => {
   })
 })
 
-// Edit Community, as unity-explorer's: owners and moderators open it from the card, it loads the
-// community, only the owner changes name, membership and discoverability, and only changes are sent.
 describe('community edit', () => {
   const owned = community({ id: 'c9', name: 'Builders', description: 'We build', role: 'owner', privacy: 'private', visibility: 'unlisted', thumbnail: 'https://cdn/c9.png' })
   function renderEdit(
@@ -905,8 +888,6 @@ describe('community edit', () => {
   })
 })
 
-// Delete Community, as unity-explorer's: the owner's ⋮ menu, asked first, and the card closes once
-// the community is gone.
 describe('community delete', () => {
   const spies = () => ({ onJoin: vi.fn(), onRequestToJoin: vi.fn(), onCancelRequest: vi.fn(), onLeave: vi.fn(), onOpenChat: vi.fn(), onClose: vi.fn() })
 
@@ -968,11 +949,9 @@ describe('community delete', () => {
   })
 })
 
-// unity-explorer's checks on a picked picture, with its three messages.
 describe('community picture checks', () => {
   const file = (bytes: number, type = 'image/png'): File => new File([new Uint8Array(bytes)], 'pic', { type })
   const stubImage = (w: number, h: number): void => {
-    // jsdom has no object URLs: the check reads the dimensions from one
     URL.createObjectURL = vi.fn(() => 'blob:pic')
     URL.revokeObjectURL = vi.fn()
     vi.stubGlobal(
@@ -1014,9 +993,6 @@ describe('community picture checks', () => {
   })
 })
 
-// The card's Members tab, as unity-explorer's member list: the row opens the passport, carries the
-// friendship button for the relationship, and a menu with View Profile, Chat, the owner's and
-// moderators' actions, Block and Report.
 describe('community card members', () => {
   const owner = { address: '0xowner', name: 'Boss', role: 'owner', hasClaimedName: true }
   const mod = { address: '0xmod', name: 'Mod', role: 'moderator', hasClaimedName: true }
@@ -1040,7 +1016,6 @@ describe('community card members', () => {
     return { ...spies, rerender: (props: Partial<React.ComponentProps<typeof CommunityModal>>) => rerender(card({ ...over, ...props })) }
   }
   const openMembers = async (): Promise<void> => userEvent.click(screen.getByRole('tab', { name: 'MEMBERS' }))
-  /** The member menu's rows as the card's opener got them. */
   const menuFor = async (s: ReturnType<typeof renderCard>, name: string): Promise<{ labels: string[]; actions: { label: string; onClick: () => void; disabledReason?: string }[] }> => {
     await userEvent.click(screen.getByRole('button', { name: `More options for ${name}` }))
     const actions: CardAction[] = vi.mocked(s.onMemberMenu).mock.calls.at(-1)?.[2] ?? []

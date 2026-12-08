@@ -70,7 +70,7 @@ describe('when converting MANA to credits', () => {
 })
 
 describe('when quoting a discounted item in credits', () => {
-  const rate = 11n * 10n ** 16n // $0.11 per MANA
+  const rate = 11n * 10n ** 16n
 
   // The contract discounts the MANA amount, and the Shop converts what it sells for: 0.7 MANA is $0.077, 1 credit.
   // Discounting the rounded 2-credit list price instead would quote 2.

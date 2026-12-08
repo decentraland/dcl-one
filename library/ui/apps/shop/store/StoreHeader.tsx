@@ -43,15 +43,11 @@ export function StoreMasthead({
 }: {
   creatorName: string | null
   face: string | null
-  /** The counts under the title; null while they load, which holds the line's place. */
   summary: { collections: number; items: number } | null
-  /** Only the links the creator filled in, in the order the public page shows them. */
   links: { type: StoreLinkType; href: string }[]
-  /** The creator's public page, opened in a new tab; omitted while there is no address. */
   publicHref: string | null
   editHref: string
   onTrack?: (event: string, props?: Record<string, unknown>) => void
-  /** The host's in-app navigation to `editHref`, for a click that should not reload the page. */
   onEdit?: MouseEventHandler<HTMLAnchorElement>
 }) {
   return (
@@ -139,7 +135,6 @@ export function StoreMasthead({
   )
 }
 
-/** The dashboard's tabs, as the Builder's filter pills; Discounts carries how many are running. */
 export function StoreTabsBar({
   tabs,
   tab,
@@ -181,7 +176,6 @@ export function StoreTabsBar({
   )
 }
 
-/** MANA, which is what the creator is paid in, or dollars at each sale's day rate. */
 export function StoreCurrencySwitch({
   currency,
   onChange
@@ -211,7 +205,6 @@ export function StoreCurrencySwitch({
   )
 }
 
-/** The period's trigger; the picker it opens is the host's, drawn under it as `children`. */
 export function StorePeriodTrigger({
   label,
   open,
@@ -244,7 +237,6 @@ export function StorePeriodTrigger({
   )
 }
 
-/** The row under the masthead: the tabs (or the section's title when laid out without them) and the controls. */
 export function StorePerfHead({
   tabsBar,
   title,
@@ -254,7 +246,6 @@ export function StorePerfHead({
   tabsBar?: ReactNode
   title?: ReactNode
   controls: ReactNode
-  /** A discount is not read over a period, so its tab hides them. */
   controlsHidden?: boolean
 }) {
   return (

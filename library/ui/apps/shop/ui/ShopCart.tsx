@@ -1,9 +1,5 @@
-// ShopCart — the in-world Shop's cart, as the design's Cart flow draws it: a 380px popover under the header's
-// cart button ("Your Cart (N)"), a card per item (its tile, name and creator, how many with − and + (− at
-// one takes it out), its price; on hover, favourite and remove), the total and CHECKOUT. Past five cards the list scrolls, with
-// the Shop's scroll thumb. An empty cart isn't drawn in the design; it says so, and CHECKOUT is off.
-// Presentational: the page owns the cart and what each action does. Also ShopCartToast ("1 Item Added to
-// Cart") and ShopCartBadge (the count over the cart button).
+// ShopCart: the in-world cart popover under the header's cart button ('Your Cart (N)'): a card per item (tile, name, creator, quantity with - and + (- at one takes it out), price; on hover, favourite and remove), the total and CHECKOUT. Past five cards the list scrolls. An empty cart says so, with CHECKOUT off.
+// Presentational: the page owns the cart and what each action does. Also ShopCartToast and ShopCartBadge.
 
 import { useRef } from 'react'
 import { formatCredits, formatCreditsFull } from '@shop/checkout/lib/currency'
@@ -22,31 +18,25 @@ import { ScrollThumb } from '@dcl/one-ui'
 export interface ShopCartLine {
   key: string
   name: string
-  /** The creator's name (the page resolves it). */
   creator: React.ReactNode
   thumbnail?: string
   rarity: string
   categoryIcon?: React.ReactNode
   quantity: number
-  /** Whole credits per unit. */
   credits: number
-  /** Whether one more fits (its stock, the purchase's cap). */
   canIncrement: boolean
 }
 
 export interface ShopCartProps {
   lines: readonly ShopCartLine[]
-  /** Whole credits, every line's units. */
   total: number
   onClose: () => void
   onQuantity: (key: string, quantity: number) => void
   onRemove: (key: string) => void
-  /** CHECKOUT, with how it was pressed. */
   onCheckout: (input: PressedWith) => void
   className?: string
 }
 
-/** The design's thumb beside a scrolling list. */
 const THUMB = 160
 
 export function ShopCart({ lines, total, onClose, onQuantity, onRemove, onCheckout, className }: ShopCartProps): React.JSX.Element {
@@ -147,7 +137,6 @@ export function ShopCart({ lines, total, onClose, onQuantity, onRemove, onChecko
   )
 }
 
-/** "1 Item Added to Cart": the design's toast under the header's right end (put it in a live region). */
 export function ShopCartToast({ children, className }: { children: React.ReactNode; className?: string }): React.JSX.Element {
   return (
     <div className={`${styles.toast} ${className ?? ''}`.trim()}>
@@ -157,7 +146,6 @@ export function ShopCartToast({ children, className }: { children: React.ReactNo
   )
 }
 
-/** The count over the header's cart button. */
 export function ShopCartBadge({ count, className }: { count: number; className?: string }): React.JSX.Element {
   return (
     <span className={`${styles.badge} ${className ?? ''}`.trim()} aria-hidden="true">

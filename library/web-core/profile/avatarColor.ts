@@ -56,7 +56,6 @@ export function getAvatarBackgroundColor(displayName: string | null | undefined)
   return `#${hex(r)}${hex(g)}${hex(b)}`;
 }
 
-/** A coloured disc with the name's first letter, as a data URL, for a creator without a face. */
 export function syntheticAvatar(name: string): string {
   const initial = (name.match(ALPHANUMERIC)?.[0] ?? "?").toUpperCase();
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" fill="${getAvatarBackgroundColor(name)}"/><text x="16" y="22" text-anchor="middle" font-family="sans-serif" font-size="18" font-weight="700" fill="white">${initial}</text></svg>`;

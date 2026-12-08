@@ -41,9 +41,6 @@ function box(el: HTMLElement, rect: Box): HTMLElement {
   return el;
 }
 
-// A node inside a parent, both with a stated rect. The parent's edges are styled
-// the way nodeStyle writes them — a border width always paired with a border
-// style, since a browser computes an unstyled border's width as 0.
 function tree(opts: {
   parent: Box;
   child: Box;
@@ -67,9 +64,6 @@ function tree(opts: {
   return { parent, child };
 }
 
-// The rounding measureNodeOffset used to own, kept here so the arithmetic below
-// reads as whole px. offsetInParent itself is deliberately unrounded — the canvas
-// drag rounds only at the point it writes a position edit.
 function offsetOf(t: { parent: HTMLElement; child: HTMLElement }) {
   const { top, left } = offsetInParent(t.child, t.parent);
   return { top: Math.round(top), left: Math.round(left) };
@@ -91,9 +85,6 @@ describe('measuring the canvas DOM', () => {
       expect(offsetOf(t)).toEqual({ top: 20, left: 40 });
     });
 
-    // An absolute inset is measured from the parent's PADDING box, so the parent's
-    // border is not part of the offset: leaving it in moved a node by that border
-    // every time it was converted to absolute or dragged.
     it("should measure from inside the parent's border", () => {
       const t = tree({
         parent: { top: 100, left: 100, width: 400, height: 300 },
@@ -103,8 +94,6 @@ describe('measuring the canvas DOM', () => {
       expect(offsetOf(t)).toEqual({ top: 16, left: 36 });
     });
 
-    // ...and the padding IS part of it: an inset does not skip the padding, so the
-    // distance the padding put the node there has to be written into the inset.
     it("should keep the parent's padding in the offset", () => {
       const t = tree({
         parent: { top: 100, left: 100, width: 400, height: 300 },
@@ -114,8 +103,6 @@ describe('measuring the canvas DOM', () => {
       expect(offsetOf(t)).toEqual({ top: 20, left: 40 });
     });
 
-    // Rects are viewport px and scale with the zoom; a declared border is a logical
-    // length and does not. Descaling both would shrink the correction at zoom.
     it('should descale the rect but not the declared border', () => {
       setCanvasScale(2);
       const t = tree({
@@ -138,8 +125,6 @@ describe('measuring the canvas DOM', () => {
       expect(measureParentBox(NODE)).toEqual({ width: 176, height: 76 });
     });
 
-    // An absolute node's containing block is the padding box — Yoga subtracts the
-    // parent's border from the containing block size and nothing else.
     it('should give an absolute node the padding box', () => {
       tree({ ...PARENT, border: 2, padding: 10, absolute: true });
       expect(measureParentBox(NODE)).toEqual({ width: 196, height: 96 });
@@ -186,9 +171,6 @@ describe('measuring the canvas DOM', () => {
       }
     });
 
-    // End to end through a NON-SQUARE parent, the only shape in which the two
-    // dimensions can be told apart: 50% of a 200x100 box is 100px as a margin and
-    // 50px as a top inset.
     it('should convert a vertical margin and a top inset differently', () => {
       tree({
         parent: { top: 0, left: 0, width: 200, height: 100 },

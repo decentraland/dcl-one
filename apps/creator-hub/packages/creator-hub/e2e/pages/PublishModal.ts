@@ -6,11 +6,9 @@ const SELECT_TIMEOUT = 120_000;
 const WARNING_TIMEOUT = 5_000;
 const DEPLOY_ACCEPT_TIMEOUT = 600_000;
 
-/** Page object for the publish modal: target choice, name/parcel selection, and deploy. */
 export class PublishModal {
   constructor(private readonly page: Page) {}
 
-  /** Chooses the "Worlds" target and waits for the name selector to finish loading. */
   async chooseWorlds() {
     await this.page
       .locator('[data-testid="publish-modal-initial-option-box-worlds"] button')
@@ -23,7 +21,6 @@ export class PublishModal {
     ).toBeVisible({ timeout: SELECT_TIMEOUT });
   }
 
-  /** Selects the DCL NAME `name` (lowercased subdomain, e.g. `e2e.dcl.eth`) and confirms it. */
   async selectWorld(name: string) {
     await this.page
       .locator('[data-testid="publish-modal-publish-to-world-select-world-ens-provider"]')
@@ -42,7 +39,6 @@ export class PublishModal {
       .click({ timeout: SELECT_TIMEOUT });
   }
 
-  /** Chooses the "Land" target, asserts the auto-placement names `land`, and confirms. */
   async chooseLand(land: string) {
     await this.page.locator('[data-testid="publish-modal-initial-option-box-land"] button').click();
     await expect(this.page.locator('[data-testid="publish-modal-publish-to-land"]')).toBeVisible({

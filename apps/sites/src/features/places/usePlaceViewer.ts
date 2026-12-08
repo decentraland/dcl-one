@@ -66,7 +66,6 @@ export function usePlaceViewer(identity: AuthIdentity | null, id: string | undef
       void client.invalidateQueries({ queryKey: placesKeys.favourites(account) });
       void client.invalidateQueries({ queryKey: profileKeys.myFavoritePlaces(account) });
     }
-    // A detail-page action can finish while a stale viewer read is still in flight.
     await client.cancelQueries({ queryKey: key, exact: true });
     const known = client.getQueryData<PlaceViewer>(key);
     if (known) client.setQueryData(key, { ...known, ...change });

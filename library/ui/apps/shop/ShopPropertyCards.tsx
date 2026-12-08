@@ -6,7 +6,6 @@ import {
 import { GeneralMapPin } from '../../foundations/icons/general'
 import styles from './ShopPropertyCards.module.css'
 
-/** The design system's shop/land icon (LAND: a road), drawn in the text colour. */
 function LandGlyph() {
   return (
     <svg width={14} height={14} viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false">
@@ -16,8 +15,7 @@ function LandGlyph() {
 }
 
 /**
- * A LAND on the design system's shop-card (type=land): its map under the pin flap, the name, its network, the
- * coordinates (or the estate's size) and the LAND chip, and its price in MANA.
+ * LAND card: map, name, network, coordinates or estate size, LAND chip and MANA price.
  */
 export function ShopLandCard({
   name,
@@ -41,7 +39,6 @@ export function ShopLandCard({
   network: 'ethereum' | 'polygon'
   sale?: string
   rent?: string
-  /** A parcel's coordinates (drawn with a pin) or an estate's size. */
   location?: string
   kind?: 'parcel' | 'estate'
 }) {

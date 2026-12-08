@@ -1,5 +1,3 @@
-/* Notifications panel: a 420x600 sheet of cards beside the navigation column, its top on the top of
-   the Notifications button, scaled with the HUD. */
 .root {
   position: fixed;
   left: calc(var(--rail-panel-left) * var(--ui-scale));
@@ -22,8 +20,6 @@
   overflow: hidden;
 }
 
-/* over a lobby: a 420px dropdown under the top bar's bell, its right edge on the bell's. The
-   startup lobby's is a fixed 621px sheet; in the world it is as tall as its list, up to that. */
 .lobby,
 .lobbyInWorld {
   left: auto;
@@ -56,7 +52,6 @@
   color: var(--text);
   text-decoration: underline;
 }
-/* the close control, beside the bell's own toggle: a bare glyph */
 .closeGlyph {
   width: 24px;
   height: 24px;
@@ -107,7 +102,6 @@
   background: var(--fill-3);
   overflow: hidden;
 }
-/* the kind badge overhangs the thumbnail's lower right corner */
 .kind {
   position: absolute;
   right: -6px;
@@ -128,7 +122,6 @@
   height: 100%;
   object-fit: cover;
 }
-/* A type's default picture, shown whole as unity fits it. */
 .fit {
   object-fit: contain;
 }

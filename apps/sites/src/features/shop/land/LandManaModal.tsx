@@ -8,7 +8,6 @@ import almostEqual from "./assets/almost-equal.svg";
 import illustration from "./assets/buy-land-with-mana.webp";
 import styles from "./LandManaModal.module.css";
 
-/** Where this browser remembers "Don't show this again". */
 export const LAND_MANA_MODAL_KEY = "dcl-shop-land-mana-modal-dismissed";
 
 const ONE_MANA_WEI = 10n ** 18n;

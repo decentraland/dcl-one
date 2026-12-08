@@ -7,16 +7,11 @@ import { useRefusalText } from '../../../hooks/useRefusalText'
 
 type Props = {
   reason: UploadFailureReason
-  /** The node's own words for the failure, shown instead of the reason's description. */
   refusal: BoundRefusal | null
   onCancel: () => void
   onRetry: () => void
 }
 
-/**
- * Upload failure feedback. Generic, oversized and duplicate failures offer TRY AGAIN (reopens the details modal with
- * the failed items); locked, published and taken-URN failures, which the form can't fix, only GOT IT.
- */
 export function UploadErrorModal({ reason, refusal, onCancel, onRetry }: Props) {
   const { t } = useTranslation()
   const refusalText = useRefusalText()

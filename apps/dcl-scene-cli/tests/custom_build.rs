@@ -348,8 +348,6 @@ async fn skipped_watch_does_not_stage_loader_and_rebuild_recovers() {
         std::fs::read_to_string(s.0.join("bin/index.js")).unwrap(),
         "recovered"
     );
-    // Two marks: the first may share a batch with the build's own output, in
-    // which case a rebuild that output caused still lands before the second.
     for mark in ["after-build.glb", "after-that.glb"] {
         s.mark(mark);
         let event = next_event(&mut rx).await;

@@ -394,7 +394,6 @@ mod tests {
             super::super::Settings::for_tests(),
         )
         .with_feature_flags(Source {
-            // Refused by the outbound guard, so the read fails without a network.
             url: "http://127.0.0.1".into(),
             ..Source::default()
         });

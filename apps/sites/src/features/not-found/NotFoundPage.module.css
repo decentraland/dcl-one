@@ -1,7 +1,3 @@
-/* The reference's page on decentraland-ui2's dark theme (md = 1024px), the
-   AnimatedBackground as ui2's variant "absolute" (the page's own box, behind its content). Tokens as in
-   ReportSuccess.module.css: @dcl/one-ui foundations where the reference value equals one. Below md the avatar flows
-   under the CTA; from md it floats in the space right of the text column (reference TEXT_COLUMN_RIGHT, GRAPHIC_*). */
 .page {
   position: relative;
   display: flex;
@@ -30,7 +26,7 @@
   left: 23px;
   z-index: 2;
   display: inline-flex;
-  border-radius: 50%; /* reference 50%, no token */
+  border-radius: 50%;
 }
 
 .home:focus-visible {
@@ -89,14 +85,12 @@
   letter-spacing: normal;
 }
 
-/* The reference's MUI contained button, size large, as its page restyles it (height 46, padding 48, radius 12). The
-   shared Button sizes its root with min-height: var(--button-height) and a 1px border, so the class sets both. */
 .cta {
-  --button-height: 46px; /* reference height 46 */
+  --button-height: 46px;
   min-width: 64px;
   height: 46px;
   padding: var(--dcl-space-0) var(--dcl-space-48);
-  border: 0; /* reference: no border */
+  border: 0;
   border-radius: var(--dcl-radius-md);
   color: var(--dcl-neutrals-white);
   font-size: var(--dcl-font-size-button-lg);
@@ -154,7 +148,7 @@
 
   .title {
     max-width: 657px;
-    font-size: 48px; /* reference typography/h3, no token (--dcl-font-size-heading-lg is 32px below 768px) */
+    font-size: 48px;
     font-weight: 600;
     line-height: 1.167;
   }
@@ -178,8 +172,6 @@
     pointer-events: none;
   }
 
-  /* Centred in the width left of the text column (its right edge at min(8.96vw, 172px) + 657px, 24px kept at the
-     viewport's edge), 66dvh tall or as tall as that width allows at the art's 801/698 ratio. */
   .avatar {
     --column-right: calc(min(8.96vw, 172px) + 657px);
     --free-width: calc(100vw - var(--column-right) - 24px);

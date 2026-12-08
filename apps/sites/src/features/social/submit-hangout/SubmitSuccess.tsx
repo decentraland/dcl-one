@@ -5,11 +5,6 @@ import { useNavigate } from "react-router";
 
 import styles from "./SubmitSuccess.module.css";
 
-/**
- * The confirmation that covers the page below the site header once an event is created or saved.
- * The form it replaces held focus, so focus moves to the message instead of falling to the page.
- * An edit the server answers as still rejected says so instead of claiming success.
- */
 export default function SubmitSuccess({ mode, approved, stillRejected = false }: {
   mode: "create" | "edit";
   approved: boolean;

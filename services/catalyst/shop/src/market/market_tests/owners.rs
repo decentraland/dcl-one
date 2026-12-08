@@ -134,7 +134,6 @@ async fn seed(pool: &PgPool, fx: &Value) {
                         | alloy_primitives::U256::from(issued as u64))
                     .to_string()
                 };
-                // The next copy of the item, burned.
                 insert(token(item, 11), None, Some(item), 11, None).await;
                 for (other, issued) in [(item - 1, 1), (item - 1, 99), (item + 1, 1), (item + 1, 2)]
                 {
@@ -246,7 +245,6 @@ async fn owners_from_the_nft_index_answer_the_subgraph_pages() {
             }
             compared += 1;
         }
-        // The default order is the subgraph reader's, descending.
         let uri = format!(
             "/v1/owners?contractAddress={}&itemId={}&first=3",
             text(it, "contractAddress"),
@@ -261,8 +259,6 @@ async fn owners_from_the_nft_index_answer_the_subgraph_pages() {
             .map(|o| o["issuedId"].as_str().unwrap())
             .collect();
         assert_eq!(issued, ["10", "9", "8"], "{uri}");
-        // A page past the last copy keeps the item's total (the subgraph
-        // reader answers 0 there: it skips a network whose page is empty).
         let (status, body) = get(walker.clone(), &format!("{uri}&skip=10")).await;
         assert_eq!(
             (status, body),
@@ -296,11 +292,9 @@ async fn owners_from_the_nft_index_wait_for_a_published_fresh_fold() {
         text(polygon, "itemId")
     );
     let source = |body: &Value| body["source"].as_str().map(str::to_string);
-    // Not published yet.
     let (status, body) = get(walker.clone(), &uri).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     assert_eq!(source(&body).as_deref(), Some("nft-index"), "{body}");
-    // Published, but the items mirror never finished a pass.
     super::super::owned_items::test_support::publish(&pool, &ChainNet::ALL, false, Duration::ZERO)
         .await;
     let (status, body) = get(walker.clone(), &uri).await;
@@ -308,8 +302,6 @@ async fn owners_from_the_nft_index_wait_for_a_published_fresh_fold() {
     assert_eq!(source(&body).as_deref(), Some("items-mirror"), "{body}");
     super::super::owned_items::test_support::publish(&pool, &ChainNet::ALL, true, Duration::ZERO)
         .await;
-    // The items named, but the collection membership the lookup joins has
-    // no pass (with no subgraph configured, the catalogue names the source).
     let (status, body) = get(walker.clone(), &uri).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     assert_eq!(
@@ -321,7 +313,6 @@ async fn owners_from_the_nft_index_wait_for_a_published_fresh_fold() {
     let (status, body) = get(walker.clone(), &uri).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["total"], 10);
-    // The pass withdrawn on one network, then recorded again.
     sqlx::query("DELETE FROM shop.mirror_state WHERE mirror = 'collections' AND network = 'matic'")
         .execute(&pool)
         .await
@@ -336,7 +327,6 @@ async fn owners_from_the_nft_index_wait_for_a_published_fresh_fold() {
     record_collections_pass(&pool).await;
     let (status, body) = get(walker.clone(), &uri).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    // A fold write no publication has acknowledged yet.
     sqlx::query("UPDATE shop.nft SET owner = $1 WHERE network = 'ethereum' AND owner IS NOT NULL")
         .bind(WALLET_A)
         .execute(&pool)
@@ -356,7 +346,6 @@ async fn owners_from_the_nft_index_wait_for_a_published_fresh_fold() {
         .await;
     let (status, body) = get(walker.clone(), &uri).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    // A publication older than the freshness window.
     super::super::owned_items::test_support::publish(
         &pool,
         &[ChainNet::Matic],
@@ -390,10 +379,8 @@ async fn owners_from_the_nft_index_wait_for_a_published_fresh_fold() {
     super::super::owned_items::test_support::publish(&pool, &ChainNet::ALL, true, Duration::ZERO)
         .await;
     for (query, total) in [
-        // An item the catalogue does not name, and one no token id encodes.
         ("itemId=77", 0),
         ("itemId=1099511627776", 0),
-        // Another contract, and the registrar.
         (
             "itemId=3&contractAddress=0x00000000000000000000000000000000000000c9",
             0,
@@ -424,10 +411,8 @@ async fn owners_from_the_nft_index_wait_for_a_published_fresh_fold() {
     );
     for (query, message) in [
         ("itemId=three", "itemId must be a decimal item id"),
-        // The parser alone reads an empty id as 0 and a padded one as 3.
         ("itemId=", "itemId must be a decimal item id"),
         ("itemId=03", "itemId must be a decimal item id"),
-        // The parser alone skips separators: `3_` would read item 3.
         ("itemId=3_", "itemId must be a decimal item id"),
         (
             "itemId=3&first=100&skip=24901",
@@ -498,8 +483,6 @@ async fn owners_on_a_testnet_read_only_items_verified_on_its_chains() {
     .unwrap();
     for (contract, item, held) in [
         (verified, "1", true),
-        // The item unverified, verified on another chain, or its collection
-        // unverified.
         (verified, "2", false),
         (verified, "3", false),
         (unverified, "1", false),
@@ -655,7 +638,6 @@ async fn owners_with_every_url_unset_follow_the_native_catalogue() {
     let (status, body) = get(walker.clone(), &uri).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["total"], 10, "{body}");
-    // The republished catalogue no longer holds the collection.
     sqlx::query("DELETE FROM shop.items WHERE network = 'matic' AND contract_address = $1")
         .bind(&contract)
         .execute(&pool)
@@ -707,7 +689,6 @@ async fn a_fold_published_while_the_read_waits_is_fresh_at_its_snapshot() {
     );
     let held = reader_pool.acquire().await.unwrap();
     let read = tokio::spawn(async move { get(walker, &uri).await });
-    // The request is parsed and waits for the slot; then both folds publish.
     tokio::time::sleep(Duration::from_millis(300)).await;
     super::super::owned_items::test_support::publish(&pool, &ChainNet::ALL, true, Duration::ZERO)
         .await;

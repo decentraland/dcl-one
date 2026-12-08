@@ -1,5 +1,3 @@
-// TextInput — the shared InputExplorerNames in its HUD look: the plain single-line field (names, link titles,
-// dates). `SearchField` covers search. Controlled or uncontrolled, like the other input primitives here.
 
 import { useState } from 'react'
 import { Icon, type IconName } from './icons'
@@ -9,15 +7,9 @@ export interface TextInputProps extends Omit<React.InputHTMLAttributes<HTMLInput
   value?: string
   defaultValue?: string
   onChange?: (value: string) => void
-  /** Light = the white field used on solid panels (Settings, the passport's edit mode). */
   variant?: 'dark' | 'light'
-  /** lg: display-sized text, for a field that is the page's point (a name the player picks). */
   size?: 'md' | 'lg'
-  /** Red border + `aria-invalid`, for a value the user still has to fix. */
   invalid?: boolean
-  /** An icon action inside the field's right edge (e.g. a dice that picks another value); `disabled`
-   *  holds it while the field stays editable; `size` is the icon's, in px (18 by default): the field
-   *  grows to fit a bigger one. */
   action?: { icon: IconName; label: string; onClick: () => void; disabled?: boolean; size?: number }
 }
 

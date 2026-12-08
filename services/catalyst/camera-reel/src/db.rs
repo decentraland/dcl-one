@@ -618,7 +618,6 @@ impl Database {
         &self,
         after: Uuid,
     ) -> Result<Vec<(Uuid, String, String, NaiveDateTime)>, sqlx::Error> {
-        // Bound the pending-key read before the caller applies its frozen age cohort.
         sqlx::query_as("SELECT id,image_hash,thumbnail_hash,created_at FROM camera_reel.images WHERE NOT ranking_published AND id>$1 ORDER BY id LIMIT 100")
             .bind(after).fetch_all(&self.pool).await
     }
@@ -856,8 +855,6 @@ impl Database {
     /// eligible catalogue aliases retain their original spelling. The world's
     /// aggregate catalogue row is not a scene.
     pub async fn world_place_ids(&self, world_name: &str) -> Result<Vec<String>, sqlx::Error> {
-        // Cache identity follows the exact request, independently of the
-        // case-insensitive catalogue lookup.
         let key = world_name.to_owned();
         if let Some(ids) = self.world_places.get(&key).await {
             return Ok(ids);

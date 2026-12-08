@@ -15,7 +15,6 @@ import shared from '../../../styles/shared.module.css'
 import editor from '../ItemEditorPage.module.css'
 import { Link } from 'react-router'
 
-// The picker's rows are shorter than the collections page's cards, so it fits more per page.
 const PICKER_PAGE_SIZE = 12
 
 type Props = {
@@ -24,7 +23,6 @@ type Props = {
   testId?: string
 }
 
-/** Shown when the editor is opened without a collection: the signer's standard collections to choose from. */
 export function CollectionPicker({ address, onPick, testId = 'collection-picker' }: Props) {
   const { t } = useTranslation()
   const [search, setSearch] = useState('')
@@ -132,7 +130,6 @@ export function CollectionPicker({ address, onPick, testId = 'collection-picker'
           error={saveCollection.error?.message ?? null}
           onSubmit={name =>
             saveCollection.mutate(buildNewCollection(name, address), {
-              // A collection created here is the one the creator wants to fill: open it right away.
               onSuccess: created => {
                 closeCreate()
                 onPick(created)

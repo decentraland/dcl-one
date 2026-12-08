@@ -116,7 +116,6 @@ fn chain_refusal(headers: &HeaderMap, e: ChainShapeError) -> SignedFetchRefusal 
         ChainShapeError::TooLong => {
             format!("Auth chain exceeds maximum length of {MAX_AUTH_CHAIN_LINKS}")
         }
-        // Valid JSON that is not an auth link, or not JSON at all.
         ChainShapeError::Unparseable { index, detail } => {
             let raw = header_str(headers, &format!("{AUTH_CHAIN_HEADER_PREFIX}{index}"));
             if raw.is_some_and(|raw| serde_json::from_str::<Value>(raw).is_ok()) {
@@ -147,7 +146,6 @@ fn signature_refusal(e: AuthError) -> SignedFetchRefusal {
         AuthError::Eip1654ValidationFailed(detail) => {
             format!("Error connecting to catalyst: {detail}")
         }
-        // The client source spent its contract-wallet checks: the 429, before any RPC call.
         AuthError::Eip1654RateLimited => e.to_string(),
         other => format!("Invalid signature: {other}"),
     };
@@ -386,7 +384,6 @@ mod tests {
             "rows": [[null, {"nested": [{"SceneId": "value"}]}], {"Nested": {"sceneId": "value"}}],
             "Other": true
         });
-        // Every container at a segment is checked before descending further.
         assert_eq!(
             first_respelled_key(&metadata, &["rows.nested.sceneId", "other"]).as_deref(),
             Some("Invalid chain metadata: expected \"nested\", got \"Nested\"")

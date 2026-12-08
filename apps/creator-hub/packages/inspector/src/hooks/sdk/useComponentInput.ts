@@ -54,7 +54,6 @@ export const useComponentInput = <ComponentValueType extends object, InputType e
     preserveInput,
   }: UseComponentInputOptions<ComponentValueType, InputType> = {},
 ) => {
-  // Create a normalization function that handles the round-trip transformation
   const normalizeForComparison = useCallback(
     (value: ComponentValueType): ComponentValueType => {
       try {
@@ -62,7 +61,7 @@ export const useComponentInput = <ComponentValueType extends object, InputType e
         return fromInputToComponentValue(inputForm);
       } catch (error) {
         console.warn('Failed to normalize component value for comparison:', error);
-        return value; // if transformation fails, return original value
+        return value;
       }
     },
     [fromComponentValueToInput, fromInputToComponentValue],
@@ -125,7 +124,6 @@ export const useComponentInput = <ComponentValueType extends object, InputType e
     [input, ...deps],
   );
 
-  // sync inputs -> engine
   useEffect(() => {
     if (skipSyncRef.current) return;
     if (validate(input)) {
@@ -136,7 +134,6 @@ export const useComponentInput = <ComponentValueType extends object, InputType e
     }
   }, [input]);
 
-  // sync engine -> inputs
   useEffect(() => {
     if (componentValue === null) return;
 
@@ -145,7 +142,6 @@ export const useComponentInput = <ComponentValueType extends object, InputType e
       const preserved = preserveInput(componentValue, currentInput);
       if (preserved) {
         if (focusedOn) {
-          // Keep the raw value for the field being edited (avoid formatting mid-typing)
           const current = getValue(currentInput, focusedOn);
           updateInputs(setValue(preserved, focusedOn, current) as InputType, true);
         } else {
@@ -157,11 +153,9 @@ export const useComponentInput = <ComponentValueType extends object, InputType e
 
     let newInputs = fromComponentValueToInput(componentValue) as any;
     if (focusedOn) {
-      // skip sync from state while editing, to avoid overriding the user input
       const current = getValue(currentInput, focusedOn);
       newInputs = setValue(newInputs, focusedOn, current);
     }
-    // set "skipSync" to avoid cyclic component value change
     updateInputs(newInputs, true);
   }, [componentValue, ...deps]);
 
@@ -175,7 +169,6 @@ export const useComponentInput = <ComponentValueType extends object, InputType e
       getter?: (event: React.ChangeEvent<HTMLInputElement>) => any,
     ): Pick<InputHTMLAttributes<HTMLElement>, 'value' | 'onChange' | 'onFocus' | 'onBlur'> => {
       const rawValue = getValue(input, path) || '';
-      // Don't stringify arrays - return them as-is for multi-select components
       const displayValue = Array.isArray(rawValue) ? rawValue : rawValue.toString();
 
       return {
@@ -191,25 +184,19 @@ export const useComponentInput = <ComponentValueType extends object, InputType e
   return { getInputProps: getProps, isValid };
 };
 
-// Helper function to recursively merge values
 const mergeValues = (values: any[]): any => {
-  // Special case: if all values are arrays, find intersection
   if (values.every(val => Array.isArray(val))) {
     return intersection(values);
   }
 
-  // Base case - if any value is not an object, compare directly
   if (!values.every(val => val && typeof val === 'object')) {
     return values.every(val => val === values[0]) ? values[0] : MIXED_VALUE;
   }
 
-  // Get all keys from all objects
   const allKeys = [...new Set(values.flatMap(Object.keys))];
 
-  // Create result object
   const result: any = {};
 
-  // For each key, recursively merge values
   for (const key of allKeys) {
     const valuesForKey = values.map(obj => obj[key]);
     result[key] = mergeValues(valuesForKey);
@@ -222,16 +209,12 @@ export const mergeComponentValues = <ComponentValueType extends object, InputTyp
   values: ComponentValueType[],
   fromComponentValueToInput: (componentValue: ComponentValueType) => InputType,
 ): InputType => {
-  // Transform all component values to input format
   const inputs = values.map(fromComponentValueToInput);
 
-  // Get first input as reference
   const firstInput = inputs[0];
 
-  // Create result object with same shape as first input
   const result = {} as InputType;
 
-  // For each key in first input
   for (const key in firstInput) {
     const valuesForKey = inputs.map(input => input[key]);
     result[key] = mergeValues(valuesForKey);
@@ -262,7 +245,6 @@ export const useMultiComponentInput = <ComponentValueType extends object, InputT
     preserveInput,
   }: UseComponentInputOptions<ComponentValueType, InputType> = {},
 ) => {
-  // If there's only one entity, use the single entity version just to be safe for now
   if (entities.length === 1) {
     return useComponentInput(
       entities[0],
@@ -279,7 +261,6 @@ export const useMultiComponentInput = <ComponentValueType extends object, InputT
   }
   const sdk = useSdk();
 
-  // Get initial merged value from all entities
   const initialEntityValues = getEntityAndComponentValue(entities, component);
   const initialMergedValue = useMemo(
     () =>
@@ -287,14 +268,13 @@ export const useMultiComponentInput = <ComponentValueType extends object, InputT
         initialEntityValues.map(([_, component]) => component),
         fromComponentValueToInput,
       ),
-    [...deps], // recompute when deps change
+    [...deps],
   );
 
   const [value, setMergeValue] = useState(initialMergedValue);
   const [isValid, setIsValid] = useState(true);
   const [isFocused, setIsFocused] = useState(false);
 
-  // Handle input updates
   const handleUpdate = useCallback(
     (
       path: NestedKey<InputType>,
@@ -306,13 +286,11 @@ export const useMultiComponentInput = <ComponentValueType extends object, InputT
         const newValue = setValue(value, path, getter(event));
         if (!hasDiff(value, newValue, 2)) return;
 
-        // Only update if component is last-write-win and SDK exists
         if (!isLastWriteWinComponent(component) || !sdk) {
           setMergeValue(newValue);
           return;
         }
 
-        // Validate and update all entities
         const entityUpdates = getEntityAndComponentValue(entities, component).map(
           ([entity, componentValue]) => {
             const updatedInput = setValue(
@@ -352,7 +330,6 @@ export const useMultiComponentInput = <ComponentValueType extends object, InputT
     ],
   );
 
-  // Sync with engine changes
   useChange(
     event => {
       const isRelevantUpdate =
@@ -382,14 +359,12 @@ export const useMultiComponentInput = <ComponentValueType extends object, InputT
     }
   }, [value, validateInput, ...deps]);
 
-  // Input props getter
   const getInputProps = useCallback(
     (
       path: NestedKey<InputType>,
       getter?: (event: React.ChangeEvent<HTMLInputElement>) => any,
     ): Pick<InputHTMLAttributes<HTMLElement>, 'value' | 'onChange' | 'onFocus' | 'onBlur'> => {
       const rawValue = getValue(value, path) || '';
-      // Don't stringify arrays - return them as-is for multi-select components
       const displayValue = Array.isArray(rawValue) ? rawValue : rawValue.toString();
 
       return {
@@ -405,9 +380,6 @@ export const useMultiComponentInput = <ComponentValueType extends object, InputT
   return { getInputProps, isValid };
 };
 
-/**
- * Item with its input props for list-based components
- */
 export type ListItem<T> = {
   value: T;
   isPartial: boolean;
@@ -419,9 +391,6 @@ export type ListItem<T> = {
   };
 };
 
-/**
- * Return type for list input hooks
- */
 export type ListInputResult<ComponentValueType extends object, ItemType extends string> = {
   items: ListItem<ItemType>[];
   commonItems: ItemType[];
@@ -433,9 +402,6 @@ export type ListInputResult<ComponentValueType extends object, ItemType extends 
   isFocused: boolean;
 };
 
-/**
- * Gets entity and component values for list-based components
- */
 const getEntityAndListComponentValue = <ComponentValueType extends object>(
   entities: Entity[],
   component: Component<ComponentValueType>,
@@ -448,9 +414,6 @@ const getEntityAndListComponentValue = <ComponentValueType extends object>(
   return map;
 };
 
-/**
- * Merges list values from multiple entities into common and partial items
- */
 const mergeListValues = <ComponentValueType extends object, ItemType extends string>(
   entityValuesMap: Map<Entity, ComponentValueType>,
   getItems: (componentValue: ComponentValueType) => ItemType[],
@@ -465,12 +428,8 @@ const mergeListValues = <ComponentValueType extends object, ItemType extends str
 };
 
 /**
- * Hook for managing list-based component values across one or more entities.
- * Unlike useComponentInput/useMultiComponentInput which work with fixed paths,
- * this hook handles dynamic arrays where items can be added/removed.
- *
- * For single entity: all items are editable (delegates to simplified logic)
- * For multiple entities: common items (in ALL) are editable, partial items (in SOME) are disabled
+ * List-based component values across one or more entities, where items can be added or removed.
+ * Single entity: all items editable. Multiple: common items (in ALL) editable, partial items (in SOME) disabled.
  */
 export const useComponentListInput = <ComponentValueType extends object, ItemType extends string>(
   entities: Entity[],
@@ -483,15 +442,11 @@ export const useComponentListInput = <ComponentValueType extends object, ItemTyp
   const sdk = useSdk();
   const isSingleEntity = entities.length === 1;
 
-  // Memoize entities set for O(1) lookup instead of O(n) includes
   const entitiesSet = useMemo(() => new Set(entities), [entities]);
 
-  // Get initial entity values
   const initialEntityValuesMap = getEntityAndListComponentValue(entities, component);
 
-  // Get initial merged values
   const initialMergedValues = useMemo(() => {
-    // For single entity, all items are "common" (editable)
     if (isSingleEntity) {
       const singleValue = initialEntityValuesMap.get(entities[0]);
       return {
@@ -499,7 +454,6 @@ export const useComponentListInput = <ComponentValueType extends object, ItemTyp
         partialItems: [] as ItemType[],
       };
     }
-    // For multiple entities, partition into common and partial
     return mergeListValues(initialEntityValuesMap, getItems, entities.length);
   }, [...deps]);
 
@@ -509,10 +463,8 @@ export const useComponentListInput = <ComponentValueType extends object, ItemTyp
   const [isValid, setIsValid] = useState(true);
   const [isFocused, setIsFocused] = useState(false);
 
-  // Local state for editing (to prevent focus loss during typing)
   const [localItems, setLocalItems] = useState<ItemType[]>(value.commonItems);
 
-  // Pre-compute index map for O(1) lookup instead of O(n) indexOf
   const commonItemsIndexMap = useMemo(() => {
     const map = new Map<ItemType, number>();
     value.commonItems.forEach((item, index) => {
@@ -521,11 +473,9 @@ export const useComponentListInput = <ComponentValueType extends object, ItemTyp
     return map;
   }, [value.commonItems]);
 
-  // Use refs for values used in handlers (to create stable handler references)
   const localItemsRef = useRef(localItems);
   const commonItemsIndexMapRef = useRef(commonItemsIndexMap);
 
-  // Keep refs in sync with state
   useEffect(() => {
     localItemsRef.current = localItems;
   }, [localItems]);
@@ -534,26 +484,21 @@ export const useComponentListInput = <ComponentValueType extends object, ItemTyp
     commonItemsIndexMapRef.current = commonItemsIndexMap;
   }, [commonItemsIndexMap]);
 
-  // Stable handler using refs - prevents items array recalculation on every keystroke
   const handleItemChange = useCallback(
     (index: number) => (event: React.ChangeEvent<HTMLInputElement>) => {
       const currentLocalItems = localItemsRef.current;
       const newItemValue = event.target.value as ItemType;
 
-      // Check if there's actually a diff
       if (currentLocalItems[index] === newItemValue) return;
 
-      // Create new items array with the change
       const newLocalItems = [...currentLocalItems];
       newLocalItems[index] = newItemValue;
 
-      // Only update if component is last-write-win and SDK exists
       if (!isLastWriteWinComponent(component) || !sdk) {
         setLocalItems(newLocalItems);
         return;
       }
 
-      // Validate and update all entities
       const allUpdatesValid = validateItems(newLocalItems);
 
       if (allUpdatesValid) {
@@ -566,8 +511,6 @@ export const useComponentListInput = <ComponentValueType extends object, ItemTyp
 
           const currentItems = getItems(currentValue);
 
-          // For single entity, just use the new items directly
-          // For multiple entities, map old common items to new local items using O(1) Map lookup
           const newItems = isSingleEntity
             ? newLocalItems
             : currentItems.map(oldItem => {
@@ -575,7 +518,7 @@ export const useComponentListInput = <ComponentValueType extends object, ItemTyp
                 if (commonIndex !== undefined && newLocalItems[commonIndex] !== undefined) {
                   return newLocalItems[commonIndex];
                 }
-                return oldItem; // Keep partial items unchanged
+                return oldItem;
               });
 
           const newComponentValue = setItems(
@@ -593,20 +536,16 @@ export const useComponentListInput = <ComponentValueType extends object, ItemTyp
     [component, sdk, entities, isSingleEntity, getItems, setItems, validateItems],
   );
 
-  // Handle blur - just unfocus (validation and SDK sync already happen in handleItemChange)
   const handleBlur = useCallback(() => {
     setIsFocused(false);
   }, []);
 
-  // Handle focus
   const handleFocus = useCallback(() => {
     setIsFocused(true);
   }, []);
 
-  // Sync with engine changes (similar to useMultiComponentInput)
   useChange(
     event => {
-      // O(1) lookup instead of O(n) includes
       const isRelevantUpdate =
         entitiesSet.has(event.entity) &&
         component.componentId === event.component?.componentId &&
@@ -617,7 +556,6 @@ export const useComponentListInput = <ComponentValueType extends object, ItemTyp
 
       const updatedEntityValuesMap = getEntityAndListComponentValue(entities, component);
 
-      // Get new merged values
       const newMergedValues = isSingleEntity
         ? {
             commonItems: updatedEntityValuesMap.get(entities[0])
@@ -627,20 +565,16 @@ export const useComponentListInput = <ComponentValueType extends object, ItemTyp
           }
         : mergeListValues(updatedEntityValuesMap, getItems, entities.length);
 
-      // Always update entityValuesMap (other properties like defaultValue might have changed)
       setEntityValuesMap(updatedEntityValuesMap);
 
-      // Check if items actually changed
       const hasItemsChanged =
         hasDiff(newMergedValues.commonItems, value.commonItems, 2) ||
         hasDiff(newMergedValues.partialItems, value.partialItems, 2);
 
       if (!hasItemsChanged) return;
 
-      // Update value state (reflects SDK truth for items)
       setValue(newMergedValues);
 
-      // Only update local items if not focused (to prevent losing edits while typing)
       if (!isFocused) {
         setLocalItems(newMergedValues.commonItems);
       }
@@ -648,12 +582,10 @@ export const useComponentListInput = <ComponentValueType extends object, ItemTyp
     [entities, entitiesSet, component, isSingleEntity, getItems, value, isFocused, ...deps],
   );
 
-  // Validate items
   useEffect(() => {
     setIsValid(validateItems(localItems));
   }, [localItems, validateItems, ...deps]);
 
-  // Add item to all entities
   const addItem = useCallback(
     (newItem: ItemType) => {
       if (!sdk) return;
@@ -674,7 +606,6 @@ export const useComponentListInput = <ComponentValueType extends object, ItemTyp
     [entities, getItems, setItems, component, sdk],
   );
 
-  // Remove item from all entities that have it
   const removeItem = useCallback(
     (itemToRemove: ItemType) => {
       if (!sdk) return;
@@ -698,11 +629,9 @@ export const useComponentListInput = <ComponentValueType extends object, ItemTyp
     [entities, getItems, setItems, component, sdk],
   );
 
-  // Build items array with input props - stable handlers prevent recalculation on every keystroke
   const items: ListItem<ItemType>[] = useMemo(() => {
     const result: ListItem<ItemType>[] = [];
 
-    // Common items (editable)
     localItems.forEach((item, index) => {
       result.push({
         value: item,
@@ -717,7 +646,6 @@ export const useComponentListInput = <ComponentValueType extends object, ItemTyp
       });
     });
 
-    // Partial items (disabled) - only for multiple entities
     value.partialItems.forEach(item => {
       result.push({
         value: item,

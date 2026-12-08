@@ -20,8 +20,7 @@ const filters: ShopLandFilterValues = {
 
 describe('ShopLandFilters', () => {
   describe('when the price, the estate size and the plaza distance are shown', () => {
-    // The components project does not process CSS: a module answers any key with its own name. This pins which
-    // classes the parts carry; the check below pins that their stylesheets define them.
+    // CSS is not processed here, so a module key is its own name; the check below pins the stylesheet classes.
     it('should draw them with the shared price range and estate size classes', () => {
       render(<ShopLandFilters filters={filters} onChange={() => undefined} rentalPeriods={[]} />)
       for (const name of ['Min price in MANA', 'Max price in MANA']) {
@@ -41,8 +40,7 @@ describe('ShopLandFilters', () => {
 })
 
 describe('the stylesheets of the LAND filters and the price range', () => {
-  // A key a module does not define is still a string in tests, so a class removed from a stylesheet (as the price
-  // field's five were once) only shows as an element with no style. Every key these components read must be defined.
+  // An undefined key is still a string in tests; every key read must be defined.
   const used = (source: string, binding: string) =>
     new Set([...source.matchAll(new RegExp(`\\b${binding}\\.([A-Za-z_][\\w]*)`, 'g'))].map((m) => m[1]!))
   const defined = (css: string, name: string) => new RegExp(`\\.${name}(?![\\w-])`).test(css)

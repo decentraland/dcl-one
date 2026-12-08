@@ -433,7 +433,6 @@ async fn run(
         .collect();
     let mut tasks: JoinSet<Done> = JoinSet::new();
     let mut running: HashMap<tokio::task::Id, Running> = HashMap::new();
-    // Stopping is terminal: nothing is dispatched once the token fires.
     while !ctx.cancel.is_cancelled() {
         for i in 0..slots.len() {
             if ctx.cancel.is_cancelled() {
@@ -1140,7 +1139,6 @@ async fn settle_one(
             acquisition.failures += 1;
             let wait = cfg.wait_after_failure(acquisition.failures);
             slot.due = now + wait;
-            // A fresh index for the retry; the old one's state may be poisoned.
             slot.suspect(projection);
             slot.line = format!("panicked; next in {} s", wait.as_secs());
             tracing::error!(lease = %projection.lease, acquisition = number, panic = %msg, "marketplace chain index pass panicked");
@@ -1624,7 +1622,6 @@ fn visit_projections(
         );
     }
     if settings.collections_enabled && net == ChainNet::Ethereum && mainnet {
-        // The closed collections-v1 set: a static filter, no gate.
         let project = settings.collections_owned.contains(&ChainNet::Ethereum);
         add(
             "collections-index",
@@ -1667,11 +1664,9 @@ fn visit_projections(
                 mainnet_url,
                 Arc::new(|| Arc::new(RentalsIndex::mainnet())),
                 None,
-                // LAND owner pages require a fresh mainnet Rentals publication.
                 market_cfg().with_jitter(Duration::from_secs(20)),
             );
         }
-        // A Sepolia endpoint opts the worker into the separate testnet history.
         if let Some(url) = state.sepolia_rentals_rpc_url() {
             let fold_listings = settings.chain_id_ethereum == ChainNet::Ethereum.testnet_chain_id();
             add(
@@ -2047,7 +2042,6 @@ mod tests {
         for deadline in [0, 601] {
             assert!(parse("portal", portal, deadline).is_err(), "{deadline}");
         }
-        // The deadline is only the portal mode's.
         assert_eq!(
             parse("shadow", portal, 0).unwrap().unwrap().mode,
             PortalMode::Shadow
@@ -2257,7 +2251,6 @@ mod tests {
         );
         slots[1].due = now;
         assert_eq!(companions(&sup, &slots, 0, now), vec![1]);
-        // One in backoff, at another endpoint, or walking alone next stays out.
         slots[1].acquisition.as_mut().unwrap().failures = 1;
         assert!(companions(&sup, &slots, 0, now).is_empty());
         slots[1].acquisition.as_mut().unwrap().failures = 0;

@@ -398,7 +398,6 @@ async fn assert_placeholder_badges_upgraded(pool: &PgPool) {
         presence,
         "the object pass creates the presence configuration"
     );
-    // The presence flow's runtime tables are new, so they need no step either.
     for relation in [
         "social.presence_events",
         "social.presence_events_seq_idx",
@@ -505,8 +504,6 @@ async fn sale_accounting_upgrade_preserves_unverified_historical_rows() {
     let Some(old) = prepared_v2(None).await else {
         return;
     };
-    // This captured schema predates the sale event table. Install its legacy
-    // accounting inputs before applying the real incremental step.
     sqlx::raw_sql("CREATE TABLE shop.sale_event(kind text NOT NULL, price numeric);
         INSERT INTO shop.sale_event VALUES ('bid_accepted', 150), ('mint', 250);
         INSERT INTO shop.chain_cursor(indexer,network,start_block,last_block,folded_block,full_history)
@@ -576,14 +573,12 @@ async fn a_database_stamped_with_the_closure_base_upgrades_to_head_with_its_rows
         .unwrap();
     assert!(!ledger, "the fixture predates the steps ledger");
 
-    // rows the upgrade must carry: a purchase (the table a step alters) and a world
     sqlx::query("INSERT INTO credits.purchases (address, sku, credits, amount_cents, currency, status) VALUES ('0x' || repeat('a', 40), 'credits_usd_5', 50, 500, 'usd', 'paid')")
         .execute(pool)
         .await
         .unwrap();
     sqlx::query("INSERT INTO worlds.worlds (name, owner) VALUES ('upgrade.dcl.eth', '0x' || repeat('b', 40))").execute(pool).await.unwrap();
 
-    // A settings table from the later self-writable era, before permission provenance.
     sqlx::raw_sql(
         r#"CREATE TABLE explore.event_profile_settings (
         "user" text PRIMARY KEY, email text,
@@ -684,8 +679,6 @@ async fn a_database_stamped_with_the_closure_base_upgrades_to_head_with_its_rows
     );
     old.drop().await;
 
-    // The real pinned v2 executor prepared these captured rows and ledger.
-    // A current v3 binary cannot execute that v2 preparation under a false stamp.
     let Some(old) = prepared_v2(Some(UPGRADE_ROWS)).await else {
         return;
     };
@@ -715,8 +708,6 @@ async fn a_database_stamped_with_the_closure_base_upgrades_to_head_with_its_rows
         .await
         .unwrap();
     let client_events_before = client_events_filenode(pool).await;
-    // Mirrored worlds before 0039_worlds_set_here: one whose owner restricted it and titled it
-    // here, one left as the mirror wrote it.
     sqlx::raw_sql(
         "INSERT INTO worlds.worlds (name, access_type, title, mirror_source) \
            VALUES ('owner-set.dcl.eth', 'allow-list', 'Mine', 'https://up.example'); \
@@ -868,7 +859,6 @@ async fn a_database_stamped_with_the_closure_base_upgrades_to_head_with_its_rows
             || name == "social.private_voice_chats_callee_idx")),
         "migrate preserves the address access paths already created by the release"
     );
-    // An index added to an existing table is created by the object pass (a step may not CREATE).
     assert!(done.created.iter().any(|object| matches!(object,
         schema_migrate::Object::Index(name) if name == "social.notification_deliveries_terminal_idx")));
     let terminal_idx: String = sqlx::query_scalar(
@@ -1035,7 +1025,6 @@ async fn a_database_stamped_with_the_closure_base_upgrades_to_head_with_its_rows
         ]
     );
 
-    // a change no step covers (a column dropped by hand) is refused, with nothing applied
     sqlx::query("ALTER TABLE worlds.worlds DROP COLUMN title")
         .execute(pool)
         .await
@@ -1052,7 +1041,6 @@ async fn a_database_stamped_with_the_closure_base_upgrades_to_head_with_its_rows
             .unwrap();
     assert_eq!(status.exit_code(), 4, "{:?}", status.lines());
 
-    // another version is never migrate's to handle
     sqlx::query("UPDATE meta.schema SET version = version + 1 WHERE id = 1")
         .execute(pool)
         .await
@@ -1284,8 +1272,6 @@ async fn stamped_database_additive_pass_installs_livekit_intents_and_preserves_b
     schema_migrate::migrate(pool, catalyst::db::SCHEMA_SQL, catalyst::db::MIGRATIONS_SQL)
         .await
         .unwrap();
-    // Model the exact preceding deployed layout: current stamp/step ledger and
-    // moderation rows exist, but the newly added relation and its indexes do not.
     sqlx::query("DROP TABLE social.livekit_removal_intents")
         .execute(pool)
         .await
@@ -1355,13 +1341,11 @@ async fn the_telemetry_release_waits_for_the_migrated_layout_and_a_quiet_sink_th
         has_relation(pool, "telemetry.events").await,
         "the fixture carries the sink's schema"
     );
-    // Before the steps the release refuses and changes nothing.
     assert!(release_result(pool, &release).await.is_err());
     assert!(has_relation(pool, "telemetry.events").await);
     schema_migrate::migrate(pool, catalyst::db::SCHEMA_SQL, catalyst::db::MIGRATIONS_SQL)
         .await
         .unwrap();
-    // A row the sink took minutes ago means an old serve still writes.
     sqlx::query("INSERT INTO telemetry.events (source, body) VALUES ('segment', '{}')")
         .execute(pool)
         .await
@@ -1504,8 +1488,6 @@ async fn assert_v2_facts(pool: &PgPool, original: &serde_json::Value) {
 
 #[tokio::test]
 async fn composed_voice_release_rolls_back_connection_loss_at_each_boundary_then_retries_exactly() {
-    // The fixture is the actual v2 executor's output. These are prefixes of
-    // the production release, with its include expanded from the same bytes.
     let release = release_v3();
     for boundary in [
         "-- Cutover boundary: destination created.",
@@ -1568,7 +1550,6 @@ async fn composed_voice_release_rolls_back_connection_loss_at_each_boundary_then
                 .is_empty()
         );
         assert_only_pending_steps_added(&ledger_before, &step_ledger(pool).await);
-        // New aliases are additional facts, never an overwrite of the canonical backfill.
         sqlx::query("INSERT INTO social.community_voice_notifications(raw_community_id,community_id,notification_scope,generation,expires_at) SELECT upper(raw_community_id),community_id,'members',gen_random_uuid(),expires_at+interval '1 hour' FROM social.community_voice_notifications").execute(pool).await.unwrap();
         assert_eq!(
             sqlx::query_scalar::<_, i64>(
@@ -1670,10 +1651,6 @@ async fn earlier_event_hook_layouts_upgrade_without_losing_intents() {
     schema_migrate::migrate(pool, catalyst::db::SCHEMA_SQL, catalyst::db::MIGRATIONS_SQL)
         .await
         .unwrap();
-    // Model the actual earlier development layout: the events-only outbox
-    // (no longer declared, so the object pass never creates it) as its first
-    // version laid it out, with a submission still queued in it, and the
-    // event-hook steps still to run.
     sqlx::raw_sql("CREATE TABLE explore.event_moderation_hooks (id uuid PRIMARY KEY, event_id text NOT NULL, kind text NOT NULL, event jsonb NOT NULL, \
             created_at timestamp without time zone NOT NULL DEFAULT (now() AT TIME ZONE 'UTC'), next_attempt_at timestamp without time zone NOT NULL DEFAULT (now() AT TIME ZONE 'UTC'), \
             attempts integer NOT NULL DEFAULT 0 CHECK (attempts BETWEEN 0 AND 6), claim uuid, completed_at timestamp without time zone);
@@ -1701,7 +1678,6 @@ async fn earlier_event_hook_layouts_upgrade_without_losing_intents() {
     );
     assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM explore.event_moderation_hooks WHERE event_id='retained-submission' AND event->>'name'='Retained intent'")
         .fetch_one(pool).await.unwrap(),1, "the steps never touch the queued intent");
-    // The worker's first pass moves it where the new binary reads.
     assert_eq!(
         catalyst::explore::moderation_hooks::adopt_legacy_rows(pool)
             .await
@@ -1786,7 +1762,6 @@ async fn world_admission_object_upgrade_and_explicit_ban_release_preserve_existi
         notifications, 5,
         "the object pass adds the stream key triggers"
     );
-    // The scene admin release runs after the migrate, which creates what it reads.
     sqlx::raw_sql(include_str!(concat!(
         env!("DCL_ONE_ROOT"),
         "/schemas/releases/scene-admin-place-keys.sql"
@@ -1807,8 +1782,6 @@ async fn world_admission_object_upgrade_and_explicit_ban_release_preserve_existi
     catalyst::worlds::rooms::ensure_genesis_scene_ban_release(pool)
         .await
         .unwrap();
-    // The previous main has the same schema version and throttle relation,
-    // but not this additive queue. Only this test-owned database is changed.
     sqlx::query("DROP TABLE social.world_access_rechecks")
         .execute(pool)
         .await
@@ -1831,8 +1804,6 @@ async fn world_admission_object_upgrade_and_explicit_ban_release_preserve_existi
             .to_string()
             .contains("schemas/releases/world-scene-ban-keys.sql")
     );
-    // Every Rust trim whitespace must preserve a declared base rather than
-    // choosing the lower fallback parcel. Include active and retained aliases.
     let whitespace = [
         '\t', '\n', '\u{b}', '\u{c}', '\r', ' ', '\u{85}', '\u{a0}', '\u{1680}', '\u{2000}',
         '\u{2001}', '\u{2002}', '\u{2003}', '\u{2004}', '\u{2005}', '\u{2006}', '\u{2007}',
@@ -1884,7 +1855,6 @@ async fn world_admission_object_upgrade_and_explicit_ban_release_preserve_existi
     let untouched: i64 = sqlx::query_scalar("SELECT count(*) FROM social.scene_bans WHERE place_id IN ('genesis-unmapped','invalid-parcels')")
         .fetch_one(pool).await.unwrap();
     assert_eq!(untouched, 2);
-    // A retained-only mapping must also prevent serving until converted.
     sqlx::query("INSERT INTO social.scene_bans(place_id,banned_address,banned_by) VALUES('unicode-0','retained-wallet','owner')")
         .execute(pool).await.unwrap();
     assert!(
@@ -1942,8 +1912,6 @@ async fn the_retired_hook_tables_release_adopts_the_pending_rows_then_drops_the_
     schema_migrate::migrate(pool, catalyst::db::SCHEMA_SQL, catalyst::db::MIGRATIONS_SQL)
         .await
         .unwrap();
-    // The earlier layouts: the events-only outbox with its activation row and
-    // the upcoming-notice queue, none of which the bootstrap declares now.
     sqlx::raw_sql("CREATE TABLE explore.event_moderation_hooks (id uuid PRIMARY KEY, event_id text NOT NULL, kind text NOT NULL, event jsonb NOT NULL, \
             created_at timestamp without time zone NOT NULL DEFAULT (now() AT TIME ZONE 'UTC'), next_attempt_at timestamp without time zone NOT NULL DEFAULT (now() AT TIME ZONE 'UTC'), \
             attempts integer NOT NULL DEFAULT 0 CHECK (attempts BETWEEN 0 AND 6), claim uuid, completed_at timestamp without time zone); \
@@ -1955,7 +1923,6 @@ async fn the_retired_hook_tables_release_adopts_the_pending_rows_then_drops_the_
         INSERT INTO explore.event_moderation_hooks (id,event_id,kind,event,completed_at) VALUES (gen_random_uuid(),'delivered-submission','submitted','{}',now() AT TIME ZONE 'UTC'); \
         INSERT INTO explore.event_upcoming_hooks (event_id,occurrence_start,name) VALUES ('e','2026-01-01 00:00:00','')")
         .execute(pool).await.unwrap();
-    // Before the steps the release refuses and changes nothing.
     assert!(
         release_result(pool, &retired_hook_tables_release())
             .await
@@ -2012,7 +1979,6 @@ async fn the_retired_hook_tables_release_adopts_the_pending_rows_then_drops_the_
             .unwrap(),
         "the outbox keeps the earlier activation"
     );
-    // The job finds nothing to adopt and the object pass creates nothing back.
     assert_eq!(
         catalyst::explore::moderation_hooks::adopt_legacy_rows(pool)
             .await
@@ -2073,7 +2039,6 @@ async fn the_logs_permissions_release_waits_for_the_decoded_function_then_drops_
             "the fixture carries {index}"
         );
     }
-    // Before the object pass creates the decoded function it refuses and changes nothing.
     assert!(release_statements(pool, &release).await.is_err());
     assert!(has_function("worlds.logs_permissions(text)").await);
     schema_migrate::migrate(pool, catalyst::db::SCHEMA_SQL, catalyst::db::MIGRATIONS_SQL)
@@ -2096,7 +2061,6 @@ async fn the_logs_permissions_release_waits_for_the_decoded_function_then_drops_
     .execute(pool)
     .await
     .unwrap();
-    // An invalid decoded index, as a failed concurrent build leaves, is refused.
     let set_valid = |valid: bool| async move {
         sqlx::query(
             "UPDATE pg_index SET indisvalid = $1

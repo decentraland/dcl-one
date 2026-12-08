@@ -7,8 +7,6 @@ import { enterAsGuest, renderSession } from '../harness'
 
 const wearable = (urn: string, category = 'hat'): Wearable => ({ urn, name: urn, rarity: 'common', category, equipped: true })
 
-// The Backpack deploys its look when it closes, like Unity (BackpackController.Deactivate), instead of
-// on every equip. Audit backpack-emotes-1: a failed deploy was only console.error'd; Unity warns.
 describe('backpack deploy on close', () => {
   it('equipping deploys nothing until the Backpack closes', async () => {
     const h = renderSession()

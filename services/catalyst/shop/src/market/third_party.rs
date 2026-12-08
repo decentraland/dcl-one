@@ -419,7 +419,6 @@ async fn owned_on_network(
         }
     };
 
-    // One leg per contract, run concurrently; the answer keeps contract order.
     let mut legs = Vec::with_capacity(contracts.len());
     let mut i = 0;
     for ((contract, cand), addr) in contracts.iter().zip(addrs) {
@@ -1034,7 +1033,6 @@ pub async fn fetch_all_third_party_wearables(
     let (lists, holdings) = match state.settings.nft_worker_base_url.as_deref() {
         Some(base) => {
             let holdings = owned_via_nft_worker(state, base, &owner, &contracts_by_network).await;
-            // Only the providers whose contracts returned a token are read.
             let hit: Vec<&str> = providers
                 .iter()
                 .filter(|p| {
@@ -1566,7 +1564,6 @@ async fn confirm_linked_items(
     mappings: &HashMap<String, Value>,
 ) -> Result<Vec<bool>, String> {
     let mut owned = vec![false; items.len()];
-    // The mapped items, grouped by the network their NFT is on.
     let mut by_network: BTreeMap<&str, Vec<(usize, Address, U256)>> = BTreeMap::new();
     for (i, item) in items.iter().enumerate() {
         let mapped = mappings.get(&item.asset_urn).is_some_and(|m| {
@@ -1903,7 +1900,6 @@ mod tests {
                     None => error(3, "execution reverted"),
                 }
             }
-            // `eth_getLogs` included: no read scans the history.
             other => panic!("unexpected JSON-RPC method {other:?}"),
         }
     }
@@ -2088,9 +2084,7 @@ mod tests {
             // `any` on a plain ERC-721 the owner holds one of: only the
             // mapped ids are read (7 held, 3 not); the rest is unresolved.
             candidate("amoy", PLAIN_721, &["3", "7"], true),
-            // A zero balance: nothing owned, no `ownerOf`.
             candidate("amoy", EMPTY_721, &["1"], true),
-            // An enumerable ERC-721, walked whole, 2,000 tokens a request.
             candidate("amoy", ENUM_721, &[], true),
             // `any` on an ERC-1155: the mapped ids only (13 is held but
             // named by no mapping).
@@ -2168,7 +2162,6 @@ mod tests {
         );
         assert_eq!(posts.load(std::sync::atomic::Ordering::SeqCst), asked);
 
-        // A down endpoint fails every contract of its network.
         use axum::routing::post;
         let down = serve(
             axum::Router::new().route("/", post(|| async { axum::http::StatusCode::BAD_GATEWAY })),
@@ -2333,10 +2326,8 @@ mod tests {
             }))
         );
         for unrecognised in [
-            // An L1 collection: not checked, so not kept.
             "urn:decentraland:mainnet:collections-thirdparty:tp:c1:hat",
             "urn:decentraland:ethereum:collections-thirdparty:tp:c1:hat",
-            // The NFT on a chain outside ContractNetwork.
             "urn:decentraland:matic:collections-thirdparty:tp:c1:hat:ethereum:0xabc:1",
             "urn:decentraland:matic:collections-thirdparty:tp:c1",
         ] {

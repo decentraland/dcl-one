@@ -1,6 +1,3 @@
-// MenuBackdrop — the one page background of every full-screen menu page:
-// purple, lighter down the left side and deeper down the right, and the page's watermark glyph
-// where it has one. Pages that paint edge to edge mount it themselves; the shell mounts it for the rest.
 
 import styles from './MenuBackdrop.module.css'
 

@@ -46,7 +46,6 @@ const estateRegistry = () => config.get('ESTATE_REGISTRY_ADDRESS') as Address;
 const registryOf = (land: Land) =>
   land.type === LandType.ESTATE ? estateRegistry() : landRegistry();
 
-/** Port of `LANDRegistry.encodeTokenId(x, y)`. */
 export function encodeTokenId(x: number, y: number): bigint {
   return (BigInt.asUintN(128, BigInt(x)) << 128n) | BigInt.asUintN(128, BigInt(y));
 }
@@ -56,7 +55,6 @@ export function buildLandMetadata(name: string, description = ''): string {
   return `0,"${name.replace(/"/g, '\\"')}","${description.replace(/"/g, '\\"')}",`;
 }
 
-/** `transferFrom` on the registry that holds the parcel or estate. */
 export function buildTransferLand(land: Land, from: Address, to: Address): LandTransaction {
   return {
     to: registryOf(land),
@@ -68,7 +66,6 @@ export function buildTransferLand(land: Land, from: Address, to: Address): LandT
   };
 }
 
-/** Name and description: `updateLandData` for a parcel, `updateMetadata` for an estate. */
 export function buildUpdateLandMetadata(
   land: Land,
   name: string,
@@ -95,7 +92,6 @@ export function buildUpdateLandMetadata(
   };
 }
 
-/** Whole-token update operator; `null` revokes, tenants go through Rentals. */
 export function buildSetLandOperator(land: Land, operator: Address | null): LandTransaction {
   const target = operator ?? zeroAddress;
   const tokenId = BigInt(land.tokenId);
@@ -120,7 +116,6 @@ export function buildSetLandOperator(land: Land, operator: Address | null): Land
   };
 }
 
-/** Sets (or revokes, with `null`) the update operator of some parcels inside an estate. */
 export function buildSetEstateParcelsOperator(
   estateId: string,
   parcels: { x: number; y: number }[],
@@ -140,7 +135,6 @@ export function buildSetEstateParcelsOperator(
   };
 }
 
-/** Account-wide manager: one `setUpdateManager` per registry, LAND first. */
 export function buildSetUpdateManager(
   owner: Address,
   manager: Address,
@@ -157,7 +151,6 @@ export function buildSetUpdateManager(
   ];
 }
 
-/** @throws RelayError when rejected, expired, or there is no identity. */
 export async function sendLandTransaction(
   tx: LandTransaction,
   {

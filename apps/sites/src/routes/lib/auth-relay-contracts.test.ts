@@ -25,9 +25,8 @@ const transfer = (to = RECIPIENT, amount = 10n ** 19n) =>
   encodeFunctionData({ abi: MANA_ABI, functionName: "transfer", args: [to, amount] });
 
 describe("relayChainFor", () => {
-  // decentraland.today is staging, which relays on mainnet: upstream's getMetaTransactionChainId maps production and
-  // staging to Polygon, and the Unity Explorer's tips (DonationsService) and credits (CreditsChainConfig) use Polygon on
-  // Org and Today alike. Relaying a .today tip on Amoy would leave Polygon's MANA unrecognized there.
+  // decentraland.today is staging, which relays on mainnet: the Unity Explorer's tips and credits use Polygon on Org and
+  // Today alike, so a .today tip on Amoy would leave Polygon's MANA unrecognized.
   it("relays on Amoy only for the development environment, and on Polygon everywhere else", () => {
     expect(relayChainFor("decentraland.zone")).toBe(AMOY);
     expect(relayChainFor("auth.decentraland.zone")).toBe(AMOY);

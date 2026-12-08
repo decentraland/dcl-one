@@ -89,12 +89,10 @@ function Loader({ size = 40, color = 'primary' }: { size?: number; color?: strin
   );
 }
 
-// The AI panel is drag-resizable like the inspector's own panels; its width persists
-// across sessions (global, not per-scene). Bounds keep both the panel and the iframe usable.
 const AI_PANEL_WIDTH_KEY = 'creator-hub:ai-panel-width';
 const AI_PANEL_MIN = 320;
 const AI_PANEL_DEFAULT = 360;
-const AI_PANEL_IFRAME_MIN = 360; // never squeeze the editor below this
+const AI_PANEL_IFRAME_MIN = 360;
 
 function clampAiPanelWidth(px: number): number {
   const max = Math.max(AI_PANEL_MIN, window.innerWidth - AI_PANEL_IFRAME_MIN);
@@ -110,13 +108,10 @@ function readAiPanelWidth(): number {
   }
 }
 
-// One per scene: a second stop replaces the snackbar, and the editor can close it.
 function realmServerStoppedId(path: string): string {
   return `realm-server-stopped:${path}`;
 }
 
-// One per scene for each step of an automatic restart (stopped, restarting, a failed
-// attempt): each replaces the last instead of stacking.
 function realmRestartId(path: string): string {
   return `realm-restart:${path}`;
 }
@@ -181,16 +176,10 @@ export function EditorPage() {
   const { detectCustomCode, isLoading: isDetectingCustomCode } = useSceneCustomCode(project);
   const { status } = useConnectionStatus();
   const iframeRef = useRef<ReturnType<typeof initRpc>>();
-  // Clear the AI selection chips: deselect everything in the inspector (only the renderer
-  // holds the iframe RPC). Optimistically empty the store so the chips vanish immediately;
-  // the next selection poll confirms. No-op under Bevy (no selection RPC).
   const handleClearAiSelection = useCallback(() => {
     void iframeRef.current?.scene.clearSelection().catch(() => undefined);
     dispatch(aiActions.setSelection([]));
   }, [dispatch]);
-  // The AI session engine + detached-window bridge (#1504). Runs whenever the assistant is
-  // on, independent of whether the chat is shown inline or popped out. It also relays the
-  // detached window's "clear selection" back to the inspector here.
   const [aiOpen, setAiOpen] = useState(false);
   const [inspectorReadyNonce, setInspectorReadyNonce] = useState(0);
   const recorder = useSessionRecorder({
@@ -211,53 +200,29 @@ export function EditorPage() {
     onCancelRecording: recorder.cancel,
     onSendRecording: recorder.send,
   });
-  // A prompt seeded from the inspector (Trigger Area "describe a reaction"). Open the inline
-  // panel on it; ChatView copies the text into the composer and clears the draft.
   const aiDraftPrompt = useSelector(state => state.ai.draftPrompt);
   const [modalState, setModalState] = useState<ModalState>({ type: undefined });
-  // Draggable width of the AI panel (like the inspector's own panels). Persisted globally.
   const [aiPanelWidth, setAiPanelWidth] = useState(readAiPanelWidth);
   const [aiResizing, setAiResizing] = useState(false);
   const [mobileQRData, setMobileQRData] = useState<{ url: string; qr: string } | null>(null);
-  // Lets handleShowMobileQR dismiss the Preview options menu itself: a click in the popover is
-  // inside it, so without this it stays open behind the QR modal and reappears once the modal
-  // closes.
   const previewSplitButtonRef = useRef<SplitButtonHandle>(null);
-  // When the Bevy renderer is selected the engine loads from a headless
-  // sdk-commands realm, and the inspector shares its data-layer WS. We start it
-  // for the project and hold the URLs to thread into the iframe config below.
-  // A scene whose SDK predates the Bevy editor opens in Babylon; the setting stays Bevy, so it
-  // switches once the scene's dependencies are updated. Until the scene's SDK version is read,
-  // the editor waits rather than mounting one renderer and then reloading into the other.
   const wantsBevy = settings.renderer === RENDERER.BEVY;
   const useBevy = wantsBevy && supportsBevyRenderer === true;
   const rendererPending = wantsBevy && supportsBevyRenderer === null;
   const [bevyRealm, setBevyRealm] = useState<{ url: string; wsUrl: string } | null>(null);
-  // Main stopped restarting the realm after it kept crashing; the error screen offers Retry.
   const [realmGaveUp, setRealmGaveUp] = useState(false);
-  // A broken scene (e.g. a TS error) makes the Bevy realm's `sdk-commands start`
-  // fail, or the scene never finishes loading — leaving the editor stuck on the
-  // loader with no way out. Capture the failure (or a load timeout) so the loading
-  // screen can offer Back + Open code + the error message (#1380).
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loadTimedOut, setLoadTimedOut] = useState(false);
   // A "Reload scene from disk" or a renderer switch reloads the inspector iframe in place.
   // The iframe paints black until its content boots (a long wait under Bevy, #1652), so we
   // cover it with the loader until the inspector reports its scene RPC server ready again.
   const [isReloadingInspector, setIsReloadingInspector] = useState(false);
-  // A reload that never reports ready (e.g. a scene that only loads under one renderer, #1652)
-  // would otherwise spin forever — isReady stays true so the initial-load timeout never fires.
-  // Back this path with its own timeout that offers Retry + Back instead of an endless cover.
   const [reloadTimedOut, setReloadTimedOut] = useState(false);
-  // Bumped to force-remount the iframe when retrying a stuck reload — the reload may have left
-  // no RPC handle to reload in place, so we recreate the element from scratch.
   const [iframeReloadKey, setIframeReloadKey] = useState(0);
 
   const isOffline = status === ConnectionStatus.OFFLINE;
   const showDebugPanel = settings.previewOptions.debugger;
 
-  // The console can be popped out into its own window (#1272); while it is, the inspector's
-  // inline console tab shows a placeholder instead of the logs.
   const { detachedOpen: consoleDetached } = useConsoleSession(showDebugPanel, isPreviewRunning);
   useDebugLogForwarding(
     iframeRef,
@@ -269,12 +234,7 @@ export function EditorPage() {
   );
   useMobileDebugForwarding(iframeRef, isPreviewRunning, project?.path, inspectorReadyNonce);
   useBevyBuildForwarding(iframeRef, useBevy ? project?.path : undefined);
-  // Main restarts the realm after an unexpected stop (bevy-realm.ts); the editor reloads the
-  // inspector on the new realm. A realm that stopped takes the editor with it, so it shows the
-  // loader until the restart. One that only lost its Multiplayer Server keeps serving the
-  // editor until it is replaced.
   const realmPath = useBevy ? project?.path : undefined;
-  // The server is being replaced, or the editor of the scene closed: Retry has nothing to do.
   const closeRealmServerStopped = useCallback(() => {
     if (realmPath) dispatch(snackbarActions.removeSnackbar(realmServerStoppedId(realmPath)));
   }, [realmPath, dispatch]);
@@ -365,9 +325,6 @@ export function EditorPage() {
     setReloadTimedOut(false);
     rpc.dispose();
     iframeRef.current = undefined;
-    // Under Bevy the reload also brings back a realm that stopped or lost its Multiplayer
-    // Server. A replaced realm reaches the editor through the restart events, which remount
-    // the iframe on its URLs; a healthy one is reloaded in place.
     const path = project?.path;
     if (useBevy && path) {
       const realm = await editorApi.ensureBevyRealm(path).catch(() => null);
@@ -381,12 +338,9 @@ export function EditorPage() {
     if (!path) return;
     setRealmGaveUp(false);
     setLoadError(null);
-    // A failure comes back as a stopped-realm event, which shows the error again.
     editorApi.ensureBevyRealm(path).catch(() => {});
   }, [project?.path]);
 
-  // Retry a stuck reload. The prior attempt may have left no RPC handle (the iframe never
-  // reached onLoad), so recreate the element via its key rather than reloading in place.
   const handleRetryReload = useCallback(() => {
     setReloadTimedOut(false);
     setIsReloadingInspector(true);
@@ -398,9 +352,6 @@ export function EditorPage() {
     setIframeReloadKey(key => key + 1);
   }, []);
 
-  // Switching the renderer (the setting, or a scene's update making Bevy available) rebuilds the
-  // iframe URL, reloading it in place — cover the black frame with the loader the same way a
-  // manual reload does (Bevy→desktop, #1652).
   const prevUseBevyRef = useRef(useBevy);
   useEffect(() => {
     if (prevUseBevyRef.current === useBevy) return;
@@ -410,8 +361,6 @@ export function EditorPage() {
     setReloadTimedOut(false);
   }, [useBevy, rendererPending]);
 
-  // Say why a scene opened in Babylon while the setting asks for Bevy. It stays until closed,
-  // since its timer stops while the editor frame has focus, and goes when the scene does.
   const openedPath = project?.path;
   useEffect(() => {
     if (!openedPath || !wantsBevy || supportsBevyRenderer !== false) return;
@@ -429,14 +378,10 @@ export function EditorPage() {
     };
   }, [openedPath, wantsBevy, supportsBevyRenderer, dispatch]);
 
-  // Clear the reload cover once the (re)loaded inspector reports its scene RPC ready. The
-  // nonce starts at 0 and first bumps to 1 on the initial load, which the guard ignores.
   useEffect(() => {
     if (inspectorReadyNonce > 0) setIsReloadingInspector(false);
   }, [inspectorReadyNonce]);
 
-  // A reload that never becomes ready would cover the editor forever; surface Retry + Back
-  // after a grace period instead. Resets whenever the cover comes down (ready, or navigated).
   useEffect(() => {
     if (!isReloadingInspector) {
       setReloadTimedOut(false);
@@ -480,16 +425,11 @@ export function EditorPage() {
 
   useSceneOpBridge(iframeRef);
 
-  // While the AI panel is open, keep the assistant aware of the editor selection: poll the
-  // inspector for the selected entities and mirror them into the ai store (shown as a composer
-  // chip, attached as context on send). Cheap read; only runs while the panel is visible.
-  // Rejects harmlessly under the Bevy renderer (no selection RPC) — selection just stays empty.
   useEffect(() => {
     dispatch(aiActions.setChatVisible(aiOpen || aiDetached));
   }, [aiOpen, aiDetached, dispatch]);
 
   useEffect(() => {
-    // Poll while the chat is visible anywhere — inline or in the detached window (#1504).
     if (!aiOpen && !aiDetached) {
       dispatch(aiActions.setSelection([]));
       return;
@@ -527,15 +467,9 @@ export function EditorPage() {
     };
   }, [error]);
 
-  // Start (or tear down) the Bevy realm as the renderer setting / project changes.
-  // The iframe render is gated on the realm being ready when Bevy is selected, so
-  // the inspector boots already pointed at the right data-layer + realm.
   const projectPath = project?.path;
   usePreviewCleanup(projectPath);
 
-  // Usage analytics: fire once each time the inline AI chat panel is opened. Anonymous project
-  // id, matching the id space of the AI Turn events so "opened" and "used" correlate. Fires on
-  // the false→true transition only (aiOpen starts false).
   useEffect(() => {
     if (!aiOpen || projectPath === undefined) return;
     void analytics
@@ -543,8 +477,6 @@ export function EditorPage() {
       .then(project_id => analytics.track('AI Chat Opened', { project_id }));
   }, [aiOpen, projectPath]);
 
-  // Open the panel when the inspector seeds a prompt. The host RPC only sets a draft when the
-  // assistant is enabled, so no extra gate is needed here.
   useEffect(() => {
     if (aiDraftPrompt !== null && aiChatEnabled) setAiOpen(true);
   }, [aiDraftPrompt?.nonce, aiChatEnabled]);
@@ -576,9 +508,6 @@ export function EditorPage() {
         console.error('[Bevy] Failed to start realm:', error);
         if (!cancelled) {
           setBevyRealm(null);
-          // Surface the failure so the loader shows Back + the error instead of
-          // spinning forever. `sdk-commands start` rejects with the build error
-          // line (see bevy-realm.ts waitFor) — show it.
           setLoadError(error instanceof Error ? error.message : String(error));
         }
       });
@@ -671,10 +600,6 @@ export function EditorPage() {
     navigate('/scenes');
   }, [navigate, refreshProject, killPreview, leaveProject]);
 
-  // Recover from the outdated-deps load error (#1457): update the scene's packages.
-  // installProject toggles isInstallingProject, which re-runs the realm-start effect
-  // once the install finishes — so the editor retries automatically with fresh deps.
-  // Clear the error now so the loader shows the spinner instead of the error screen.
   const handleUpdateDependencies = useCallback(() => {
     if (!project) return;
     setLoadError(null);
@@ -729,9 +654,6 @@ export function EditorPage() {
     await handleActionWithWarningCheck(handleOpenPreviewWithErrorHandling);
   }, [handleActionWithWarningCheck, handleOpenPreviewWithErrorHandling]);
 
-  // The thumbnail comes from a screenshot over the scene RPC — Babylon captures
-  // its canvas, Bevy captures via its engine's `/screenshot` command. Both are
-  // timeout-guarded and non-fatal, so this can never hang or wedge the flow.
   const saveThumbnailIfSupported = useCallback(() => {
     const rpc = iframeRef.current;
     if (rpc) saveAndGetThumbnail(rpc);
@@ -749,7 +671,6 @@ export function EditorPage() {
       const worldName = getProjectWorldName(project);
       await publishScene({
         targetContent: config.get('WORLDS_CONTENT_SERVER_URL'),
-        // scene.json may have lost the world (see getProjectWorldName): deploy to it anyway.
         ...(worldName && {
           sceneUpdates: { worldConfiguration: { ...project.worldConfiguration, name: worldName } },
         }),
@@ -796,8 +717,6 @@ export function EditorPage() {
     useDevAssetCatalog: IS_NON_PRODUCTION_BUILD && !!settings.useDevAssetCatalog,
   });
 
-  // Drag the divider on the AI panel's left edge to resize it. A transparent overlay covers
-  // the iframe while dragging so it doesn't swallow the mouse-move events.
   const startAiResize = useCallback((e: React.MouseEvent) => {
     e.preventDefault();
     setAiResizing(true);
@@ -821,13 +740,8 @@ export function EditorPage() {
   }, []);
 
   const renderLoading = () => {
-    // Recoverable stuck-load state (#1380): the realm failed to start (broken code)
-    // or the scene never finished loading. Offer Back + Open code + the error,
-    // instead of an infinite spinner with no way out.
     const stuck = loadError !== null || loadTimedOut;
     if (stuck) {
-      // An outdated-deps failure has a clear fix (Update dependencies), so show a
-      // friendly message + an update action instead of the raw CLI dump (#1457).
       const outdatedDeps = loadError !== null && isOutdatedDepsError(loadError);
       return (
         <div className="loading loading-error">

@@ -80,7 +80,6 @@ export function beginShellBrowserSignIn(): ShellSignIn {
           signal,
         });
         if (res.status !== 200) {
-          // Every poll before the approval answers without the signature: its body is let go, not left open.
           await res.body?.cancel().catch(() => {});
           continue;
         }
@@ -122,7 +121,6 @@ export function beginShellBrowserSignIn(): ShellSignIn {
     return null;
   })().finally(() => {
     clearTimeout(timeout);
-    // Settled either way: nothing else may start or stay pending on this request.
     controller.abort();
   });
 

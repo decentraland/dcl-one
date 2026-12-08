@@ -54,10 +54,8 @@ async function readDeployment(): Promise<string> {
 const REQUEST = 'dcl-debug-panel'
 type Request = { target: string; report: (message: string) => void }
 
-/** The open panel: `target` is the section it opened on, `opened` increases on each open. */
 export type DebugPanelState = { target: string; opened: number } | null
 
-// Module-level store, like the popup stack: the open state lives outside any component.
 let panel: DebugPanelState = null
 let opened = 0
 const listeners = new Set<() => void>()
@@ -70,7 +68,6 @@ const setPanel = (next: DebugPanelState): void => {
   listeners.forEach((l) => l())
 }
 
-/** Closes an open panel; a named section always opens the panel on that section. */
 export function toggleDebugPanel(target = '') {
   setPanel(panel != null && !target ? null : { target, opened: ++opened })
 }
@@ -79,7 +76,6 @@ export function closeDebugPanel() {
   setPanel(null)
 }
 
-/** Read at call time, outside React. */
 export function isDebugPanelOpen(): boolean {
   return panel != null
 }
@@ -88,7 +84,6 @@ export function useDebugPanelState(): DebugPanelState {
   return useSyncExternalStore(subscribe, () => panel)
 }
 
-/** The chat entry point uses the same in-world panel as the sidebar. */
 export function requestDebugPanel(target: string, report: Request['report']) {
   window.dispatchEvent(new CustomEvent<Request>(REQUEST, { detail: { target, report } }))
 }

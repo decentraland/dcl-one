@@ -20,7 +20,6 @@ export function EmotesWheel({
   onCustomise
 }: {
   emotes: EmotesState
-  /** Open the Backpack on the Emotes tab ("Customise [E]"). */
   onCustomise?: () => void
 }): React.JSX.Element | null {
   const [hover, setHover] = useState<number | null>(null)

@@ -12,24 +12,20 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[2]
 NW_SOURCE = ROOT / 'tooling/migration/sources/notifications-workers'
 
-
 def ingest_namespace():
     """INGEST_NS as the node's ingest endpoint declares it."""
     rust = (ROOT / 'services/catalyst/social/src/notifications/ingest.rs').read_text()
     body = re.search(r'const INGEST_NS: Uuid = Uuid::from_bytes\(\[(.*?)\]\);', rust, re.S).group(1)
     return uuid.UUID(bytes=bytes(int(b, 16) for b in re.findall(r'0x([0-9a-fA-F]{2})', body)))
 
-
 def ingest_id(kind, address, event_key):
     """`Ingested::id`: v5 over serde_json's compact `[type, address, eventKey]`."""
     identity = json.dumps([kind, address, event_key], ensure_ascii=False, separators=(',', ':'))
     return str(uuid.uuid5(ingest_namespace(), identity))
 
-
 def ingest_id_block():
     return re.search(r'-- ── ingest id .*?-- ── end ingest id ──', (NW_SOURCE / 'notification.load.sql').read_text(),
                      re.S).group(0)
-
 
 class SocialMigrationCases:
     def social_referral_dbs(self, service='social-service-ea'):
@@ -157,7 +153,6 @@ class SocialMigrationCases:
               ('{gov}', 'prop-1', 'governance_proposal_enacted', '{'0x' + 'B' * 40}', '{{}}', {t}, {t + 5000}, {t}, {t}),
               ('{ann}', 'ann-1', 'governance_announcement', NULL, '{{}}', {t}, NULL, {t}, {t});
             INSERT INTO broadcast_read VALUES ('{ann}', '{self.wallet("1")}', {t + 1000});""")
-        # An earlier import kept the upstream ids; the node marked both read before this one.
         self.sql(tgt, f"""INSERT INTO social.notifications (id, address, type, metadata, occurred_at, read, read_at)
               VALUES ('{gov}', '{self.wallet('b')}', 'governance_proposal_enacted', '{{}}', '2026-01-01', true, '2026-01-01 00:00:01');
             INSERT INTO social.broadcast_notifications (id, type, occurred_at) VALUES ('{ann}', 'governance_announcement', '2026-01-01');
@@ -180,7 +175,6 @@ class SocialMigrationCases:
         src, tgt = self.notifications_dbs()
         code, out = self.migrate('run', 'notifications-workers', sources_dir=harness.migrate.SOURCES)
         self.assertEqual(code, 0, out)
-        # Rows an earlier import stored under the upstream ids, older than the completed walks' overlap.
         t, gov, ann = 1748736000000, '00000000-0000-4000-8000-0000000000a2', '00000000-0000-4000-8000-0000000000b2'
         self.sql(src, f"""INSERT INTO notifications VALUES
               ('{gov}', 'prop-1', 'governance_proposal_enacted', '{self.wallet('b')}', '{{}}', {t}, NULL, {t}, {t}),
@@ -203,8 +197,6 @@ class SocialMigrationCases:
                                                                        'prop-1'), ann_id]))
         self.assertEqual(self.sql(tgt, f"SELECT address FROM social.broadcast_reads WHERE broadcast_id = '{ann_id}';")
                          .strip(), self.wallet('2'))
-
-    # ── social-service-ea: node writes survive re-runs, upstream deletions reach the node ──
 
     SOCIAL_EA_SCHEMA = """
         CREATE TABLE social_settings (address text PRIMARY KEY, private_messages_privacy text,
@@ -346,8 +338,7 @@ class SocialMigrationCases:
             INSERT INTO community_ranking_metrics (community_id, events_count, photos_count, streams_count,
               events_total_attendees, streams_total_participants, has_thumbnail)
             VALUES ('{self.SOCIAL_COMMUNITY}', 3, 5, 2, 40, 10, true);""")
-        # a community the mirror held since long ago, tracking from then, and one the node already
-        # holds as local with old tracking and its own counts
+        # A community the mirror held since long ago tracks from then; one the node already holds locally keeps its own counts and old tracking.
         self.sql(tgt, f"""INSERT INTO social.communities (id, name, owner_address, origin, ranking_tracking_since,
             created_at, updated_at) VALUES ('{mirrored}', 'm', '{owner}', 'upstream', '2025-01-01', '2025-01-01',
             '2025-01-01');
@@ -357,22 +348,18 @@ class SocialMigrationCases:
             9, 1, 1, 4, '2025-01-01', '2025-01-01');""")
         before = self.sql(tgt, "SELECT timezone('UTC', now()) - interval '1 second';").strip()
         self.social_ea_run('communities', 'community_ranking_metrics')
-        # events are upstream's; photos and streams add the node's own
         self.assertEqual(self.ranking_of(tgt, self.SOCIAL_COMMUNITY), ['3', '6', '3', '40', '14', '0.5'])
         self.assertEqual(self.ranking_of(tgt, mirrored), ['0', '0', '0', '0', '0', '0.25'])
         moved = f"SELECT count(*) FROM social.communities WHERE ranking_tracking_since >= '{before}';"
         self.assertEqual(self.sql(tgt, moved).strip(), '2')
-        # the node counts an event, two photos and a stream; an unchanged upstream leaves them
         self.sql(tgt, f"""UPDATE social.communities SET ranking_events_count = 4, ranking_photos_count = 8,
             ranking_streams_count = 4, ranking_streams_total_participants = 18, ranking_score = 0.9
             WHERE id = '{self.SOCIAL_COMMUNITY}';""")
         self.social_ea_run('community_ranking_metrics')
         self.assertEqual(self.ranking_of(tgt, self.SOCIAL_COMMUNITY), ['4', '8', '4', '40', '18', '0.9'])
-        # upstream's daily rescore alone is no change
         self.sql(src, f"UPDATE communities SET ranking_score = 0.6 WHERE id = '{self.SOCIAL_COMMUNITY}';")
         self.social_ea_run('community_ranking_metrics')
         self.assertEqual(self.ranking_of(tgt, self.SOCIAL_COMMUNITY), ['4', '8', '4', '40', '18', '0.9'])
-        # upstream moves on: events are upstream's, photos and streams keep the node's additions
         self.sql(src, f"""UPDATE community_ranking_metrics SET events_count = 6, photos_count = 6,
             events_total_attendees = 55 WHERE community_id = '{self.SOCIAL_COMMUNITY}';""")
         self.social_ea_run('community_ranking_metrics')
@@ -465,7 +452,6 @@ class SocialMigrationCases:
             ('{self.SOCIAL_COMMUNITY}', '{banned}', '{owner}', '2026-01-02', NULL, true, NULL, NULL);""")
         steps = ('communities', 'community_members', 'community_bans')
         self.social_ea_run(*steps)
-        # Lifted and banned again on the node: the re-ban refreshes banned_at.
         self.sql(tgt, f"""UPDATE social.community_bans SET active = true, banned_at = '2026-02-01',
               unbanned_by = NULL, unbanned_at = NULL WHERE banned_address = '{banned}';""")
         self.sql(src, f"UPDATE community_bans SET active = false, unbanned_by = '{owner}', unbanned_at = '2026-01-03';")

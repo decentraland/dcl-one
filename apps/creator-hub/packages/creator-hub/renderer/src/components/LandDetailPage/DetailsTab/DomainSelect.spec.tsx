@@ -48,12 +48,10 @@ describe('DomainSelect', () => {
           </DomainSelect>
         </TestProviders>,
       );
-      // A role query computes the style, and the test DOM keeps that style through a focus change.
       const combobox = screen.getByLabelText('Domain');
 
       await act(async () => combobox.focus());
 
-      // Snow comes from the theme stylesheet of the app; the test sets no token.
       expect(getComputedStyle(combobox).borderTopColor.toLowerCase()).toBe('#fcfcfc');
       expect(screen.getByRole('combobox', { name: 'Domain' })).toBe(combobox);
       expect(focusVisibleRules().filter(rule => /63B4F6|99, ?180, ?246/i.test(rule))).toEqual([]);

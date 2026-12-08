@@ -1,8 +1,3 @@
-// React DOM chat — Explorer 2.0 design, three states:
-//   • collapsed (hidden): a borderless translucent input bar; focusing it opens chat
-//   • open + idle (not hovered/focused): translucent — bubbles float over the world
-//   • open + active (hover/focus): full solid panel — navbar, emoji, members, borders
-// Incoming messages come from the bridge getChatStream relay; sends go via BevyApi.sendChat.
 
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ChatLine, ChatState, Conversation } from '../session/useEngineSession'
@@ -48,18 +43,15 @@ import { DclLogo, MaskIcon, Switch, Tooltip, VoiceBars } from '@dcl/one-ui'
 
 const MAX_LEN = 500
 
-/** What a line's translation is filed under. */
 function lineKey(line: ChatLine): string {
   return line.messageId !== '' ? line.messageId : `${line.sender.toLowerCase()}|${line.ts}`
 }
 
-/** The newest lines of a conversation translated when it auto-translates (older ones by hand). */
 const AUTO_TRANSLATE_RECENT = 20
 // How long after the reactions picker closes on its own cancel key a Cancel from the engine is
 // taken to be that same press.
 const PICKER_CANCEL_PRESS_MS = 300
 
-/** The icon by a message's time saying where its translation stands; its tooltip says what a click does. */
 function TranslationMark({ line, translation, onTranslate, onShowOriginal, onHover }: {
   line: ChatLine
   translation: Translation
@@ -125,7 +117,6 @@ type Suggestions =
   | { kind: 'emoji'; items: Emoji[]; start: number; end: number; sel: number }
   | { kind: 'mention'; items: NearbyMember[]; start: number; end: number; sel: number }
 
-
 function formatTime(ts: number): string {
   return new Date(ts).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })
 }
@@ -188,7 +179,6 @@ function NewSeparator(): React.JSX.Element {
 
 const MSG_STYLES = { url: styles.url, mention: styles.mention, location: styles.location, world: styles.world, bold: styles.bold, italic: styles.italic }
 
-/** "Ana, Bo and you reacted with :fire:" — who reacted with one emoji, for its pill's tooltip. */
 export function reactionLabel(reaction: MessageReaction, me?: string): string {
   const mine = me?.toLowerCase()
   const others = reaction.from.filter((f) => f !== mine).map((f) => {
@@ -212,7 +202,6 @@ function ReactionPills({
   line: ChatLine
   me?: string
   onToggle: (line: ChatLine, emoji: string) => void
-  /** Hovering a pill: who reacted with it, anchored at the pill; null on leave. */
   onHover?: (label: string | null, pill?: HTMLElement) => void
 }): React.JSX.Element | null {
   if (line.reactions == null || line.reactions.length === 0) return null
@@ -240,8 +229,6 @@ function ReactionPills({
   )
 }
 
-/** The hovered pill's tooltip, over the panel above the pill (not inside the scrolling list, whose
- *  overflow would clip it), centred on it as far as the panel's edges allow. */
 function PillTip({ label, top, center }: { label: string; top: number; center: number }): React.JSX.Element {
   const ref = useRef<HTMLDivElement>(null)
   const [left, setLeft] = useState<number | null>(null)
@@ -278,36 +265,22 @@ export const ChatBubble = memo(function ChatBubble({
   onTranslationHover
 }: {
   line: ChatLine
-  /** This line's translation, if one was asked for. */
   translation?: Translation
-  /** Translate this line by hand. */
   onTranslate?: (line: ChatLine) => void
-  /** Show a translated line in its original words, or its translation again. */
   onShowOriginal?: (line: ChatLine, original: boolean) => void
-  /** Hovering the translation icon: its tooltip, anchored at the icon; null on leave. */
   onTranslationHover?: (label: string | null, anchor?: HTMLElement) => void
-  /** A live message (not history): fades in on mount. */
   arrive?: boolean
-  /** Open the reaction bar for this line, anchored at its reaction button. */
   onReact?: (line: ChatLine, anchor: HTMLElement) => void
-  /** Add the local user's reaction with an emoji, or remove it if they already reacted with it. */
   onToggleReaction?: (line: ChatLine, emoji: string) => void
   onReactionHover?: (label: string | null, pill?: HTMLElement) => void
-  /** The reaction bar is open for this line: its button stays shown. */
   reacting?: boolean
   members?: NearbyMember[]
   me?: { address?: string; name?: string; hasClaimedName?: boolean } | null
-  /** Open the profile viewer for a user, anchored at the click. */
   onOpenProfile?: (user: ChatUser, x: number, y: number) => void
-  /** A location link (x,y) in the message was clicked → teleport. */
   onLocation?: (x: number, y: number) => void
-  /** A world name (e.g. boedo.dcl.eth) in the message was clicked → prompt to jump there. */
   onVisitWorld?: (name: string) => void
-  /** A URL in the message was clicked. */
   onOpenUrl?: (url: string) => void
 }): React.JSX.Element {
-  // Resolved from the profile store for as long as the line is on screen: a sender who has since
-  // left keeps their name and face, and a name change reaches every line they sent.
   const known = useProfile(line.sender)
   const system = isSystem(line.sender)
   const own = !system && me?.address != null && me.address.toLowerCase() === line.sender.toLowerCase()
@@ -398,8 +371,6 @@ export const ChatBubble = memo(function ChatBubble({
   )
 })
 
-/** The reaction bar: the fixed emoji, the most recent others from the picker, and "+" for the
- *  full picker. Over a message (`line`), the emoji the local user reacted to it with are marked. */
 function ReactionBar({
   line,
   me,
@@ -412,13 +383,11 @@ function ReactionBar({
 }: {
   line?: ChatLine
   me?: string
-  /** The bar's accessible name. */
   label?: string
   className?: string
   style?: React.CSSProperties
   onPick: (emoji: string) => void
   onMore: () => void
-  /** Shown above the emoji. */
   children?: React.ReactNode
 }): React.JSX.Element {
   const MAX_RECENT = 3
@@ -459,8 +428,6 @@ function ReactionBar({
   )
 }
 
-/** The "Chat Reactions" setting's switch, in the reactions button's bar: whether reactions show
- *  on screen too. Nothing where the engine lists no such setting. */
 function ScreenReactionsSwitch(): React.JSX.Element | null {
   const settings = useOptionalSession()?.settings
   const load = settings?.load
@@ -503,10 +470,8 @@ export function MemberRow({
   onOpen
 }: {
   member: NearbyMember
-  /** Shown instead of the status: a community member's role ("Owner", "Moderator"). */
   role?: string
   speaking?: boolean
-  /** Open this person's profile card at the click. */
   onOpen?: (user: ChatUser, x: number, y: number) => void
 }): React.JSX.Element {
   const { base } = splitName(memberLabel(member))
@@ -516,7 +481,6 @@ export function MemberRow({
     if (e.type === 'contextmenu') e.preventDefault()
     onOpen?.(user, e.clientX, e.clientY)
   }
-  // Enter / Space open the card beside the row, as a click would.
   const openFromKey = (e: React.KeyboardEvent<HTMLDivElement>): void => {
     if (e.key !== 'Enter' && e.key !== ' ') return
     e.preventDefault()
@@ -542,7 +506,6 @@ export function MemberRow({
   )
 }
 
-/** A member row's person, with the role shown for a community's members. */
 type MemberEntry = NearbyMember & { role?: string }
 
 function MembersOverlay({
@@ -579,7 +542,6 @@ function MembersOverlay({
       </header>
       <div className={styles.membersList}>
         {members.length === 0 ? (
-          // alone in Nearby the list is bare: the words are for screen readers
           <div className={empty != null ? styles.empty : styles.srOnly}>{empty ?? 'No one nearby'}</div>
         ) : (
           members.map((m) => <MemberRow key={m.address} member={m} role={m.role} speaking={speaking.has(m.address.toLowerCase())} onOpen={onOpen} />)
@@ -589,10 +551,8 @@ function MembersOverlay({
   )
 }
 
-/** The words in the own-privacy copy that become the settings link. */
 const SETTINGS_LINK = 'DM settings'
 
-/** Replaces the input while the partner cannot be messaged. The own-setting case links to settings. */
 function BlockedInput({ state, onSettings }: { state: Exclude<DmUserState, 'connected'>; onSettings?: () => void }): React.JSX.Element {
   const copy = dmRefusal(state, 'message')
   const [before, after] = copy.split(SETTINGS_LINK)
@@ -614,7 +574,6 @@ function BlockedInput({ state, onSettings }: { state: Exclude<DmUserState, 'conn
   )
 }
 
-/** The DM title bar: the partner, their reachability, the Call button, and the conversation menu. */
 function DmHeader({ conversation, onClose, onDelete, onOpenProfile }: {
   conversation: Conversation
   onClose: () => void
@@ -624,8 +583,6 @@ function DmHeader({ conversation, onClose, onDelete, onOpenProfile }: {
   const { name, picture, claimed, color } = usePartner(conversation.address)
   const { base, tag } = splitName(name)
   const status = conversation.state == null ? 'Checking…' : conversation.online ? 'Online' : 'Offline'
-  // The call button, and why it is disabled when it is. Only with a session
-  // (the chat also renders on its own).
   const session = useOptionalSession()
   const gate = session == null ? null : callGate(session.voiceChat.state, conversation, session.profile.data?.isGuest === true)
   return (
@@ -684,15 +641,10 @@ export function Chat({
 }: {
   chat: ChatState
   hidden?: boolean
-  /** The local player (for @-me highlight + hiding self-actions in the viewer). */
   me?: { address?: string; name?: string; hasClaimedName?: boolean } | null
-  /** A location link (x,y) in a message was clicked. */
   onTeleport?: (x: number, y: number) => void
-  /** A world name (e.g. boedo.dcl.eth) in a message was clicked → prompt to jump there. */
   onVisitWorld?: (name: string) => void
-  /** A URL in a message was clicked; unset, the link is a plain anchor. */
   onOpenUrl?: (url: string) => void
-  /** The blocked-input "DM settings" link. */
   onOpenSettings?: () => void
 }): React.JSX.Element | null {
   const [draft, setDraft] = useState('')
@@ -701,10 +653,7 @@ export function Chat({
   const [sug, setSug] = useState<Suggestions | null>(null)
   const [hovered, setHovered] = useState(false)
   const [focused, setFocused] = useState(false)
-  // Focus anywhere in the panel (a title bar button, the members list, the options menu) keeps the
-  // chat active, as the input's does: only a click outside lets go of it.
   const [within, setWithin] = useState(false)
-  // So does an open options menu, which holds no focus when the pointer opened it.
   const [menuOpen, setMenuOpen] = useState(false)
   const listRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
@@ -714,23 +663,17 @@ export function Chat({
     rootRef.current = el
     return hudInsetRef(el)
   }, [])
-  // The reaction bar open: a line's (how far down the panel, in its own px) or the reactions
-  // button's, and whether the full picker is choosing the reaction instead.
   const [reacting, setReacting] = useState<{ kind: 'line'; line: ChatLine; top: number } | { kind: 'situational' } | null>(null)
   const [reactPicker, setReactPicker] = useState(false)
   const reactPickerRef = useRef(reactPicker)
   reactPickerRef.current = reactPicker
-  // When the reactions button's picker last closed itself on its own cancel key.
   const pickerCancelledAt = useRef(-Infinity)
   const reactRef = useRef<HTMLDivElement>(null)
   const heartRef = useRef<HTMLSpanElement>(null)
-  // The hovered reaction pill's tooltip (where its pill's top and centre are, in the panel's px).
   const [pillTip, setPillTip] = useState<{ label: string; top: number; center: number } | null>(null)
   const pillTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const open = chat.open
-  // "active" = the user is interacting → show the full solid panel + chrome.
-  // A profile card opened from the chat keeps it active, so the view under the card stays put.
   const [cardOpen, setCardOpen] = useState(false)
   const active = open && (hovered || focused || within || menuOpen || picker || cardOpen || reacting != null)
   const bare = !active // collapsed or idle-open → borderless translucent input only
@@ -763,22 +706,17 @@ export function Chat({
   }, [syncWithin])
   useEffect(syncWithin, [syncWithin, open, hidden, chat.channel, showMembers, picker, cardOpen, reacting])
   useEffect(() => chat.setActive(active), [active, chat.setActive])
-  // The DM or community shown, if the channel is one; the rail appears once any tab exists.
   const conversation = chat.channel === 'Nearby' ? null : (chat.conversations.find((c) => c.address === chat.channel) ?? null)
   const community = chat.channel === 'Nearby' ? null : (chat.communities.find((c) => c.key === chat.channel) ?? null)
-  const hasRail = open // Nearby's tab is on the rail even with no other conversation
-  // A community's online members as people: its members list, and who @-mentions can name.
+  const hasRail = open
   const communityMembers = community?.members
   const communityPeople = useMemo(
     (): MemberEntry[] => (communityMembers ?? []).map((m) => ({ address: m.address, name: m.name, picture: m.picture, claimed: m.hasClaimedName, role: m.role })),
     [communityMembers]
   )
-  // A DM tab is blocked by its partner's state, a community tab by community chat's (the room
-  // not joined, no message router in it): the input gives way to the reason.
   const state = conversation?.state ?? community?.state ?? null
   const blockedState = state != null && state !== 'connected' ? state : null
 
-  // Lines already in the log when the list mounts are history; only later ones fade in.
   const lastId = chat.messages.length > 0 ? chat.messages[chat.messages.length - 1].id : -Infinity
   const liveFrom = useRef(lastId + 1)
   useEffect(() => {
@@ -800,7 +738,6 @@ export function Chat({
     return out
   }, [chat.messages])
 
-  // Opening/activating the chat always jumps to the latest message.
   useEffect(() => {
     if (!open) return
     const el = listRef.current
@@ -814,18 +751,14 @@ export function Chat({
   // burst, not the cumulative jump the batch itself causes.
   const NEAR_BOTTOM_PX = 80
   const nearBottomRef = useRef(true)
-  // Messages from others that landed while scrolled up: counted on the scroll-to-bottom button,
-  // and the first of them gets the NEW separator until they've been read and you leave the chat.
   const [unread, setUnread] = useState(0)
   const [newFrom, setNewFrom] = useState<number | null>(null)
-  // The count stays on the button while it fades out after reaching the bottom.
   const [shownUnread, setShownUnread] = useState(0)
   useEffect(() => {
     if (unread > 0) setShownUnread(unread)
   }, [unread])
   const seenId = useRef(lastId)
   const heightBefore = useRef(0)
-  // Switching tabs shows a different list: nothing in it is new, and nothing fades in.
   useEffect(() => {
     seenId.current = lastId
     liveFrom.current = lastId + 1
@@ -884,12 +817,6 @@ export function Chat({
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight, behavior: 'smooth' })
   }
 
-  // Opening chat (sidebar icon, a queued mention, or Enter) focuses the input so it comes up in
-  // the active/focused state, ready to type — matches Unity's "click chat → start typing". Also
-  // reacts to focusTick alone: Enter while chat is already idle-open doesn't change `open`, so
-  // the engine's "Chat" system action (see bridge-scene chat.ts) bumps this tick to force focus.
-  // Mounting already idle-open (entering the world) is not an opening: focusing then would take
-  // the keyboard from the engine, and WASD would type into the chat instead of walking.
   const focusedFor = useRef({ open, tick: chat.focusTick })
   useEffect(() => {
     const prev = focusedFor.current
@@ -897,8 +824,6 @@ export function Chat({
     if (open && (!prev.open || prev.tick !== chat.focusTick)) inputRef.current?.focus()
   }, [open, chat.focusTick])
 
-  // Leaving the chat (click outside → not hovered/focused) resets the nearby-members
-  // overlay, so re-entering shows messages — not the members list left open from before.
   useEffect(() => {
     if (!active) setShowMembers(false)
   }, [active])
@@ -907,12 +832,10 @@ export function Chat({
     if (!chat.open) chat.toggle()
   }
 
-  // Profile viewer: clicking a name/avatar/@mention opens the shared profile card at the click.
   const openProfile = useCallback((user: ChatUser, x: number, y: number): void => {
     setCardOpen(true)
     openProfileCard(user.address, x, y, { onClose: () => setCardOpen(false) })
   }, [])
-  // The HUD passes fresh arrows each render; read them through refs so bubbles stay memoized.
   const handlers = useRef({ onTeleport, onVisitWorld, onOpenUrl })
   useEffect(() => {
     handlers.current = { onTeleport, onVisitWorld, onOpenUrl }
@@ -923,7 +846,6 @@ export function Chat({
   const openUrl = useCallback((url: string) => handlers.current.onOpenUrl?.(url), [])
   const hasOpenUrl = onOpenUrl != null
 
-  // Reactions: picking an emoji the local user already reacted with takes it back.
   const chatRef = useRef(chat)
   chatRef.current = chat
   const meAddress = me?.address
@@ -937,12 +859,10 @@ export function Chat({
     },
     [meAddress]
   )
-  // Translation: the conversation's newest lines when it auto-translates, any line by hand.
   const translationPrefs = useTranslationPrefs()
   const translations = useTranslations()
   const target = translationPrefs.language
   const autoTranslate = autoTranslates(translationPrefs, chat.channel)
-  // Nearby's auto-translation reaches the bubbles over the speakers' heads too, whichever tab is shown.
   const nearbyAuto = autoTranslates(translationPrefs, 'Nearby')
   useEffect(() => {
     const mine = meAddress?.toLowerCase()
@@ -955,8 +875,6 @@ export function Chat({
     if (autoTranslate) auto(chat.messages)
     if (nearbyAuto && chat.channel !== 'Nearby') auto(chat.nearby)
   }, [autoTranslate, nearbyAuto, chat.messages, chat.nearby, chat.channel, target, meAddress])
-  // Switching a conversation's auto-translation off shows its lines in their own words again; back
-  // on, their translations. Followed per conversation, so changing tabs is not a switch.
   const autoWas = useRef(new Map<string, boolean>())
   useEffect(() => {
     const follow = (channel: string, auto: boolean, lines: ChatLine[]): void => {
@@ -968,8 +886,6 @@ export function Chat({
     follow(chat.channel, autoTranslate, chat.messages)
     if (chat.channel !== 'Nearby') follow('Nearby', nearbyAuto, chat.nearby)
   }, [autoTranslate, nearbyAuto, chat.channel, chat.messages, chat.nearby, target])
-  // Each Nearby translation goes to its bubble once (per language); the scene redraws the bubble only
-  // while it is still showing that message.
   const bubbled = useRef(new Map<string, string>())
   useEffect(() => {
     if (!nearbyAuto) return
@@ -1000,7 +916,6 @@ export function Chat({
     setReactPicker(false)
     setReacting((current) => {
       if (current?.kind === 'line' && current.line.id === line.id) return null
-      // the panel is scaled: client px back into its own
       const box = root.getBoundingClientRect()
       const scale = root.offsetWidth > 0 ? box.width / root.offsetWidth : 1
       const at = anchor.getBoundingClientRect()
@@ -1009,7 +924,6 @@ export function Chat({
       return { kind: 'line', line, top }
     })
   }, [])
-  // Unity's: a short hover delay, so scrolling past pills doesn't flicker tooltips.
   const TOOLTIP_DELAY_MS = 300
   const TOOLTIP_GAP = 6
   const hoverReaction = useCallback((label: string | null, pill?: HTMLElement) => {
@@ -1034,11 +948,9 @@ export function Chat({
     setReacting(null)
     setReactPicker(false)
   }
-  // The bar follows its line's reactions as they change while it is open.
   const reactingLine = reacting?.kind === 'line' ? (chat.messages.find((l) => l.id === reacting.line.id) ?? reacting.line) : null
   const situational = reacting?.kind === 'situational'
   const pickReaction = (emoji: string): void => {
-    // the reactions button's bar, and its picker, stay for the next one
     if (situational) {
       chat.sendReaction(emoji)
       return
@@ -1046,15 +958,12 @@ export function Chat({
     if (reactingLine != null) toggleReaction(reactingLine, emoji)
     closeReactions()
   }
-  // The reactions button: over a message's bar a press only closes that.
   const toggleReactions = (): void => {
     inputRef.current?.blur()
     setPicker(false)
     setReactPicker(false)
     setReacting((current) => (current == null ? { kind: 'situational' } : null))
   }
-  // A press outside the bar (or its picker) closes it; so does switching channel, or the chat
-  // closing, going away or showing its members instead.
   useEffect(() => {
     if (reacting == null) return
     const onDown = (e: PointerEvent): void => {
@@ -1080,13 +989,11 @@ export function Chat({
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [situational])
-  // "Mention" from the viewer drops @name into the draft, ready to send.
   const insertMention = (name: string): void => {
     setDraft((d) => `${d.replace(/\s*$/, '')} @${name} `.trimStart())
     openIfClosed()
     inputRef.current?.focus()
   }
-  // A mention queued from another surface (world/friends profile card) — drop it in and clear.
   useEffect(() => {
     if (!chat.pendingMention) return
     insertMention(chat.pendingMention)
@@ -1094,7 +1001,6 @@ export function Chat({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chat.pendingMention])
 
-  // Suggestions follow the word at the caret: ":sm" (2+ chars) lists emoji, "@a" (1+) nearby people.
   const suggestAt = (value: string, caret: number): void => {
     const word = tokenAtCaret(value, caret)
     if (word == null) return setSug(null)
@@ -1140,7 +1046,6 @@ export function Chat({
     replaceRange(start, end, glyph)
   }
 
-  // The emoji panel opening sounds; its closing does not.
   useEffect(() => {
     if (picker) chat.playSound('chatEmoji')
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1177,9 +1082,7 @@ export function Chat({
   const emojiRef = useRef<HTMLButtonElement>(null)
   useCloseEmojiPanelOnOutsidePress(picker, pickerRef, emojiRef, () => setPicker(false))
 
-  // A click anywhere in the panel that isn't a control focuses the input — unless it selected text to copy.
   const focusFromPanel = (e: React.MouseEvent): void => {
-    // a press in one of the chat's menus (painted elsewhere, a child here) is the menu's: a switch row is no button
     if (!open || (e.target as HTMLElement).closest(`button, a, input, textarea, [role="button"], [role="dialog"], [${MENU_LAYER}]`)) return
     if (window.getSelection()?.toString()) return
     inputRef.current?.focus()
@@ -1191,8 +1094,6 @@ export function Chat({
     setPicker((p) => !p)
   }
 
-  // Friends (and other left-docked panels) share the chat's bottom-left dock; hide the
-  // chat entirely when one is open so they don't overlap.
   if (hidden) return null
 
   return (
@@ -1384,8 +1285,6 @@ export function Chat({
           className={styles.input}
           value={draft}
           onChange={(e) => {
-            // the user's own edits sound (typing, a paste, a cut); a text change the chat makes
-            // (a send's clearing, an emoji or suggestion dropped in) has that action's sound
             chat.playSound('chatInput')
             updateDraft(e.target.value, e.target.selectionStart ?? e.target.value.length)
           }}
@@ -1453,7 +1352,6 @@ export function Chat({
         </div>
       )}
       {open && situational && !reactPicker && (
-        // a press here takes no focus: a key meant for the world would press the emoji again
         <div ref={reactRef} className={styles.reactionLayer} onMouseDown={(e) => e.preventDefault()}>
           <ReactionBar label="Reactions" className={styles.reactionBarAnchored} onPick={pickReaction} onMore={() => setReactPicker(true)}>
             <ScreenReactionsSwitch />
@@ -1461,8 +1359,8 @@ export function Chat({
         </div>
       )}
     </div>
-    {/* beside the panel, not in it: the panel clips what it paints, and reactions rise out of it.
-        Next after it, so a panel opened over the chat is over its reactions too. */}
+    {
+}
     <ReactionLane subscribe={chat.onReaction} anchor={heartRef} />
     </ChatMenuOpen.Provider>
   )

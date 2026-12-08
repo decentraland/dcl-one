@@ -1,10 +1,3 @@
-// Profile card (the old SDK7 "profile menu") — the popover shown when you click a
-// sender's name/avatar, an @mention, or a nearby avatar in the world. Header with
-// avatar / name+copy / address+copy, a relationship-driven friend CTA (Add / Accept +
-// Reject / Requested), then the action list — mirroring bevy-ui-scene's profile-menu:
-// View Passport · Mention · Block/Unblock. A community card's member row opens it as the member
-// menu (context 'community'): View Profile · Chat · Call, the owner's and moderators' actions,
-// then Block · Report, then Invite to Community.
 
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { Avatar, BlockUserIcon, ContextMenu, Message, ReportFlag, Submenu, VerifiedBadge, type ContextMenuItem } from '../../design'
@@ -68,12 +61,10 @@ function MentionIcon(): React.JSX.Element {
 
 export type MenuContext = 'default' | 'friend' | 'request' | 'blocked' | 'community'
 
-/** An extra row of the 'community' menu: a role action on the member. */
 export interface CardAction {
   label: string
   icon: React.ReactNode
   onClick: () => void
-  /** Shown greyed out with this explanation on hover, instead of running. */
   disabledReason?: string
 }
 
@@ -107,18 +98,12 @@ export function ProfileCardPresentation({
   user: ChatUser
   x: number
   y: number
-  /** Grow upward from (x, y) — anchored to a row's menu button — instead of down from a click. */
   above?: boolean
   me?: { address?: string } | null
-  /** Relationship of the local user to this profile — drives the friendship button. */
   relationship?: Relationship
-  /** This user blocked the local user ('community' hides Block then, as unity-explorer does). */
   blockedBy?: boolean
-  /** Which list opened it: the item set follows the reference menu for that list. */
   context?: MenuContext
-  /** 'community' only: the owner's or moderator's actions on this member. */
   communityActions?: CardAction[]
-  /** The Invite to Community submenu's communities; the option shows only when there are some. */
   inviteItems?: ContextMenuItem[]
   onAddFriend?: (user: ChatUser) => void
   onUnfriend?: (user: ChatUser) => void
@@ -127,24 +112,16 @@ export function ProfileCardPresentation({
   onBlock?: (user: ChatUser) => void
   onReport?: (user: ChatUser) => void
   onMention?: (name: string) => void
-  /** Open a DM with the user. */
   onMessage?: (user: ChatUser) => void
-  /** Ring the user (a private voice call). */
   onCall?: (user: ChatUser) => void
-  /** Open the gift picker for the user; absent where this session can't gift. */
   onGift?: (user: ChatUser) => void
-  /** The user's nearby voice is muted for the local user: the row reads Hear instead of Hush. */
   hushed?: boolean
-  /** Mute (true) or unmute the user's nearby voice. */
   onSetHushed?: (user: ChatUser, hushed: boolean) => void
-  /** Travel to where this friend is; set only for a friend who is not offline (unity-explorer's
-   *  Jump to Location). */
   onJump?: (user: ChatUser) => void
   onViewProfile?: (user: ChatUser) => void
   onClose: () => void
 }): React.JSX.Element {
   const [copied, setCopied] = useState<'name' | 'address' | null>(null)
-  // Reset the "copied" hint after a beat — in an effect so the timer is cleared on unmount.
   useEffect(() => {
     if (!copied) return
     const t = setTimeout(() => setCopied(null), 1200)
@@ -152,9 +129,7 @@ export function ProfileCardPresentation({
   }, [copied])
   const cardRef = useRef<HTMLDivElement>(null)
   const reasonId = useId()
-  // Start at the anchor; once laid out, clamp to the viewport using the card's REAL size.
   const [pos, setPos] = useState({ left: x, top: y })
-  // the Invite to Community row arrives after the card opens and makes it taller
   const hasInvite = inviteItems.length > 0
   useLayoutEffect(() => {
     const el = cardRef.current
@@ -183,23 +158,17 @@ export function ProfileCardPresentation({
 
   const other = !isMe && !!user.address
   const community = context === 'community'
-  // unity-explorer's member menu also hides Block when the member blocked you
   const canBlock = other && relationship !== 'blocked' && !(community && blockedBy) && !!onBlock
   const canReport = other && !!onReport
   const showMention = context !== 'request' && context !== 'blocked' && !community && !!onMention
-  // unity-explorer's member menu offers Chat to every other member
   const showMessage = other && (community || (relationship !== 'blocked' && context !== 'blocked')) && !!onMessage
   const showCall = other && relationship !== 'blocked' && context !== 'blocked' && !!onCall
-  // the member menu keeps Gift but greys it for a blocked member (either way); the other menus offer it
   const showGift = other && context !== 'request' && context !== 'blocked' && !!onGift
   const giftBlocked = community && (relationship === 'blocked' || blockedBy === true)
-  // offered for a blocked user too
   const showHush = other && (context === 'default' || context === 'friend') && !!onSetHushed
-  // the user menus offer it; the community card's member menu does not, as in unity-explorer
   const showJump = other && (context === 'default' || context === 'friend') && !!onJump
 
   let cta: React.ReactNode = null
-  // the member menu's header button only shows a friendship (to remove it): the row carries the rest
   if (other && relationship !== 'blocked' && (!community || relationship === 'friend')) {
     if (relationship === 'friend' && onUnfriend) {
       cta = (
@@ -249,7 +218,6 @@ export function ProfileCardPresentation({
     </button>
   )
   const hasDestructive = !!block || !!report
-  // picking a community invites and closes the card, as any other row does
   const inviteEntry = other ? inviteSubmenuItem(inviteItems, onClose) : null
   const invite = inviteEntry != null && (
     <Submenu className={styles.row} label={inviteEntry.label} icon={inviteEntry.icon}>

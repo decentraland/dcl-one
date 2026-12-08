@@ -47,8 +47,6 @@ describe('backpack page clicks', () => {
     const backpack = renderBackpack()
     expect(screen.getByText('No item selected')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Cool Hat' }))
-    // The detail panel now shows the item (its name renders as visible text there); the avatar is
-    // left untouched — nothing is previewed or equipped.
     expect(screen.getByText('Cool Hat')).toBeInTheDocument()
     expect(vi.mocked(backpack.preview)).not.toHaveBeenCalled()
     expect(vi.mocked(backpack.equip)).not.toHaveBeenCalled()
@@ -121,7 +119,6 @@ describe('backpack page clicks', () => {
       outfits: [outfitSlot(0, ['urn:hat', 'urn:shirt']), outfitSlot(1, ['urn:other'])]
     })
     await userEvent.click(screen.getByRole('tab', { name: /saved outfits/i }))
-    // Only slot 0 (Outfit 1) equals the equipped set → exactly one equipped slot.
     expect(document.querySelectorAll('[class*="outfitEquipped"]')).toHaveLength(1)
   })
 
@@ -191,7 +188,6 @@ describe('backpack page clicks', () => {
         initialTab="emotes"
       />
     )
-    // Emotes content is shown with no tab click; the wearable grid (Cool Hat) is not.
     expect(screen.getByText('Wave')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Cool Hat' })).not.toBeInTheDocument()
   })

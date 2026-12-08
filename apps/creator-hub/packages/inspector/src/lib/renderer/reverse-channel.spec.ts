@@ -7,9 +7,6 @@ import { snapManager } from '../babylon/decentraland/snap-manager';
 import { connectReverseChannel } from './reverse-channel';
 import type { RendererEvents } from './types';
 
-// getNodes lists the AUTHORED entities; applyPick treats a pick on any entity not
-// in it as code-created (#1418). Default to the ids the entity-pick tests use (42
-// + root/player) so they read as authored; the unauthored test overrides it.
 const authoredNodes = vi.fn(() => [
   { entity: 0, children: [] },
   { entity: 5, children: [] },
@@ -44,16 +41,12 @@ describe('connectReverseChannel', () => {
       dispatch: vi.fn().mockResolvedValue(undefined),
     };
     transformValue = { position: { x: 0, y: 0, z: 0 } };
-    // The merge tests below assert pure composition; snapping (enabled by
-    // default) is exercised by its own describe.
     snapManager.setEnabled(false);
 
     context = {
       rendererEvents: events,
       operations,
       engine: { RootEntity: ROOT, PlayerEntity: PLAYER },
-      // Lock/Hide are consulted by applyPick to block locked/hidden entities from
-      // viewport selection (#1366/#1367). Default: neither set (getOrNull → null).
       editorComponents: {
         Nodes: { componentId: 1 },
         Lock: { componentId: 3, getOrNull: vi.fn(() => null) },
@@ -70,9 +63,6 @@ describe('connectReverseChannel', () => {
     vi.clearAllMocks();
   });
 
-  // Reconnect in DELTA mode (the Bevy agent path): rotation is a world-frame delta
-  // quaternion and scale a multiplier, composed onto the current value. The default
-  // connection (above) is ABSOLUTE mode (Babylon: the committed value is set as-is).
   const reconnectDelta = () => {
     disconnect();
     disconnect = connectReverseChannel(context, { gizmoDeltas: true });
@@ -85,7 +75,6 @@ describe('connectReverseChannel', () => {
         modifiers: { multi: true },
       });
 
-      // Nodes tree is rewritten (ancestor expansion)
       expect(operations.updateValue).toHaveBeenCalledWith(
         context.editorComponents.Nodes,
         ROOT,
@@ -123,7 +112,6 @@ describe('connectReverseChannel', () => {
       const onPickUnauthored = vi.fn();
       disconnect();
       disconnect = connectReverseChannel(context, { onPickUnauthored });
-      // 999 is not in the authored Nodes list → created by the scene's code.
       events.emit('pick', {
         target: { kind: 'entity', entity: 999 as never },
         modifiers: { multi: false },
@@ -181,7 +169,6 @@ describe('connectReverseChannel', () => {
         42,
         expect.objectContaining({ position: { x: 1, y: 2, z: 3 } }),
       );
-      // The batch is flushed by gizmoCommitEnd, not by each commit.
       expect(operations.dispatch).not.toHaveBeenCalled();
     });
 
@@ -196,8 +183,6 @@ describe('connectReverseChannel', () => {
     });
 
     it('should COMPOSE a rotation delta onto the current rotation', () => {
-      // Current: 90° about Y. World-frame delta: 90° about Y. Expected: 180°
-      // about Y (new = delta ⊗ current).
       transformValue = {
         position: { x: 0, y: 0, z: 0 },
         rotation: Quaternion.fromEulerDegrees(0, 90, 0),
@@ -214,7 +199,6 @@ describe('connectReverseChannel', () => {
       for (const k of ['x', 'y', 'z', 'w'] as const) {
         expect(written.rotation[k]).toBeCloseTo(expected[k], 5);
       }
-      // Rotation-only commit leaves position/scale untouched.
       expect(written.position).toEqual({ x: 0, y: 0, z: 0 });
     });
 
@@ -228,7 +212,7 @@ describe('connectReverseChannel', () => {
         rotation: Quaternion.fromEulerDegrees(0, 90, 0),
         scale: { x: 1, y: 1, z: 1 },
       };
-      const delta = Quaternion.fromEulerDegrees(90, 0, 0); // 90° about world X
+      const delta = Quaternion.fromEulerDegrees(90, 0, 0);
       const expected = Quaternion.multiply(delta, transformValue.rotation);
       const wrongOrder = Quaternion.multiply(transformValue.rotation, delta);
 
@@ -240,7 +224,6 @@ describe('connectReverseChannel', () => {
       for (const k of ['x', 'y', 'z', 'w'] as const) {
         expect(written.rotation[k]).toBeCloseTo(expected[k], 5);
       }
-      // Sanity: the two orders genuinely differ for this case.
       expect(Math.abs(Quaternion.dot(expected, wrongOrder))).toBeLessThan(0.999);
     });
 
@@ -278,8 +261,6 @@ describe('connectReverseChannel', () => {
     });
 
     it('should recover an entity whose scale is already zero', () => {
-      // 0 × factor = 0 forever — the base is clamped to the minimum first, so an
-      // outward drag stretches the entity back into shape.
       transformValue = {
         position: { x: 0, y: 0, z: 0 },
         rotation: Quaternion.Identity(),
@@ -298,17 +279,13 @@ describe('connectReverseChannel', () => {
   });
 
   describe('when a gizmo commit arrives (absolute mode — default, Babylon)', () => {
-    // Babylon drags the local node and emits the FINAL rotation/scale; the merge
-    // must SET them, not compose/multiply onto the current value (that was the
-    // regression — rotation doubled, scale compounded — when the shared handler
-    // assumed the Bevy delta semantics for every renderer).
     it('should SET the committed rotation, not compose it onto the current', () => {
       transformValue = {
         position: { x: 0, y: 0, z: 0 },
         rotation: Quaternion.fromEulerDegrees(0, 90, 0),
         scale: { x: 1, y: 1, z: 1 },
       };
-      const committed = Quaternion.fromEulerDegrees(0, 45, 0); // the entity's NEW rotation
+      const committed = Quaternion.fromEulerDegrees(0, 45, 0);
 
       events.emit('gizmoCommit', {
         transforms: [{ entity: 7 as never, rotation: committed as never }],
@@ -326,7 +303,7 @@ describe('connectReverseChannel', () => {
         rotation: Quaternion.Identity(),
         scale: { x: 2, y: 3, z: 4 },
       };
-      const committed = { x: 5, y: 5, z: 5 }; // the entity's NEW scale
+      const committed = { x: 5, y: 5, z: 5 };
 
       events.emit('gizmoCommit', {
         transforms: [{ entity: 7 as never, scale: committed as never }],
@@ -389,7 +366,6 @@ describe('connectReverseChannel', () => {
         ],
       });
 
-      // Merged, absolute values are emitted for the renderer to preview…
       expect(previews).toHaveLength(1);
       const t = previews[0].transforms[0];
       expect(t.entity).toBe(7);
@@ -398,7 +374,6 @@ describe('connectReverseChannel', () => {
       for (const k of ['x', 'y', 'z', 'w'] as const) {
         expect(t.rotation[k]).toBeCloseTo(expected[k], 5);
       }
-      // …but NOTHING is written to the CRDT and no dispatch happens (no undo entry).
       expect(operations.updateValue).not.toHaveBeenCalled();
       expect(operations.dispatch).not.toHaveBeenCalled();
     });
@@ -419,7 +394,7 @@ describe('connectReverseChannel', () => {
     beforeEach(() => {
       snapManager.setEnabled(true);
       snapManager.setPositionSnap(0.25);
-      snapManager.setRotationSnap(Math.PI / 2); // 90°
+      snapManager.setRotationSnap(Math.PI / 2);
       snapManager.setScaleSnap(0.1);
     });
 
@@ -437,7 +412,6 @@ describe('connectReverseChannel', () => {
     });
 
     it('should snap the composed rotation to the rotation step', () => {
-      // Identity ⊕ 80° about Y, snapped to 90° steps → 90° about Y.
       transformValue = {
         position: { x: 0, y: 0, z: 0 },
         rotation: Quaternion.Identity(),
@@ -474,8 +448,6 @@ describe('connectReverseChannel', () => {
     });
 
     it('should clamp a snapped-to-zero scale away from zero', () => {
-      // 1 × 0.01 = 0.01, which the 0.1 snap step rounds to 0 — the final clamp
-      // must keep it recoverable.
       transformValue = {
         position: { x: 0, y: 0, z: 0 },
         rotation: Quaternion.Identity(),
@@ -502,7 +474,6 @@ describe('connectReverseChannel', () => {
       });
       events.emit('gizmoCommitEnd');
 
-      // Two writes, a single flush — one undo step for the multi-entity drag.
       expect(operations.updateValue).toHaveBeenCalledTimes(2);
       expect(operations.dispatch).toHaveBeenCalledTimes(1);
     });
@@ -513,7 +484,6 @@ describe('connectReverseChannel', () => {
       events.emit('gizmoCommit', {
         transforms: [{ entity: 1 as never, position: { x: 1, y: 0, z: 0 } as never }],
       });
-      // No gizmoCommitEnd — the renderer dropped/never sent it.
       expect(operations.dispatch).not.toHaveBeenCalled();
 
       disconnect();
@@ -527,7 +497,6 @@ describe('connectReverseChannel', () => {
       });
       events.emit('pick', { target: { kind: 'empty' }, modifiers: { multi: false } });
 
-      // The pending gizmo write is flushed, then the pick's own dispatch runs.
       expect(operations.dispatch).toHaveBeenCalledTimes(2);
     });
   });

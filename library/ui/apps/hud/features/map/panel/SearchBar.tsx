@@ -1,5 +1,3 @@
-// The map's search bar. Enter searches; while a place, an event or a category is shown the
-// field is read-only and carries its name.
 
 import type { CategoryKey, NavmapSnapshot } from '@explorer-core/features/map/navmap'
 import { isCancelKey } from '../../../lib/bindingLabels'
@@ -47,7 +45,6 @@ export function SearchBar({
         onKeyDown={(e) => {
           if (e.key === 'Enter') onSubmit()
           else if (isCancelKey(e) && input.text !== '') {
-            // clearing takes this press; the next one is the page's
             e.stopPropagation()
             onClear()
           }

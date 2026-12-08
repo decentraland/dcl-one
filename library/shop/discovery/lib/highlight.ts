@@ -8,11 +8,6 @@ const fold = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCa
 
 const WORD = /[\p{L}\p{N}]+/gu
 
-/**
- * Splits `name` into segments, marking as matched the start of every word that begins with one of the
- * query's terms (the longest such term). Accents and case do not count; a query with no usable term
- * marks nothing.
- */
 export function highlightMatches(name: string, query: string): HighlightSegment[] {
   const composed = compose(name)
   const terms = fold(compose(query))

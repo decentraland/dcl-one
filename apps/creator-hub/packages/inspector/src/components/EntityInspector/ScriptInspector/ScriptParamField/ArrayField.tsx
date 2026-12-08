@@ -21,16 +21,11 @@ type Props = {
 
 const asArray = (prev: unknown): unknown[] => (Array.isArray(prev) ? prev : []);
 
-// Renders a list param as add/remove rows. Each row reuses ScriptParamField with the array's
-// `item` shape, so a list of strings, entities, actions, or nested objects all work. Every edit
-// bubbles a FUNCTIONAL update that recomputes from the freshest array (see update.ts), so a row
-// edit, an add, and a remove don't clobber one another. A new row seeds from a deep clone of the
-// item's default value.
+// Renders a list param as add/remove rows, each reusing ScriptParamField with the array's item shape.
+// Edits are functional updates (see update.ts), so row edits, adds and removes don't clobber one another.
 export function ArrayField({ name, param, getError, onUpdate }: Props) {
   const { value, item } = param;
   const rows = asArray(value);
-  // A single-field row sits beside its trash button; a nested object or list is a tall group,
-  // so its button stays at the top.
   const isLeaf = item.type !== 'object' && item.type !== 'array';
 
   return (

@@ -65,18 +65,12 @@ import {
 
 type Realm = {
   child: Child;
-  /** e.g. `http://localhost:8004` — fed to the inspector's `bevyRealm` config. */
   url: string;
-  /** e.g. `ws://localhost:8004/data-layer` — the inspector's `dataLayerRpcWsUrl`. */
   wsUrl: string;
   port: number;
-  /** It spawned the scene's Multiplayer Server (it left it to a preview otherwise). */
   servesMultiplayer: boolean;
-  /** Its Multiplayer Server stopped while the realm kept serving. */
   serverDown: boolean;
-  /** It printed its ready line: the editor can load from it. False while it boots. */
   ready: boolean;
-  /** When it was spawned: it reads the scene's dependencies as they were then. */
   spawnedAt: number;
 };
 
@@ -121,10 +115,6 @@ const SERVER_UNAVAILABLE_CODE = '78';
 const SERVER_STOPPED =
   /Multiplayer Server (?:exited with code (\d+)|terminated by signal|process error)/;
 
-/**
- * When to restart after an unexpected stop, given when the earlier restarts were planned.
- * Returns null once {@link MAX_RESTARTS} fall inside {@link RESTART_WINDOW_MS}.
- */
 export function planRestart(earlier: number[], now: number): { delayMs: number } | null {
   const recent = earlier.filter(at => now - at < RESTART_WINDOW_MS).length;
   if (recent >= MAX_RESTARTS) return null;
@@ -149,12 +139,9 @@ const realms: Map<string, Realm> = new Map();
 // restarts or after its restarts gave up. See watchDependencies.
 type DependencyWatch = {
   watcher: FSWatcher;
-  /** The dependency files as the last spawned realm found them. */
   snapshot: Promise<string>;
   timer?: ReturnType<typeof setTimeout>;
-  /** When the last dependency file changed. */
   changedAt: number;
-  /** The restart this watch runs, so a later change waits for it instead of overlapping it. */
   restart?: Promise<void>;
 };
 const dependencyWatches: Map<string, DependencyWatch> = new Map();
@@ -196,7 +183,6 @@ export function getRealm(path: string): Realm | undefined {
  */
 export function realmProvidesServer(path: string): boolean {
   const realm = realms.get(path);
-  // A booting realm counts: its server comes up with it.
   if (realm?.child.alive() && !realm.serverDown) return realm.servesMultiplayer;
   const supervisor = supervisors.get(path);
   return !!supervisor && !supervisor.gaveUp && (!!supervisor.timer || supervisor.restarting);
@@ -210,23 +196,16 @@ async function getEnv(path: string) {
   };
 }
 
-/**
- * Start (or reuse) the Bevy realm server for a project. Resolves once the server
- * is serving, returning the realm + data-layer URLs the inspector needs.
- */
 export function start(path: string): Promise<{ url: string; wsUrl: string }> {
   const existing = realms.get(path);
   if (isRealmRunning(existing)) {
     return Promise.resolve({ url: existing.url, wsUrl: existing.wsUrl });
   }
 
-  // Coalesce concurrent starts for the same path so we never spawn two servers
-  // for one project (the second toggle reuses the first's pending start).
   const inFlight = starting.get(path);
   if (inFlight) return inFlight;
 
   const promise = startInternal(path).finally(() => {
-    // Only clear if still ours — kill() or a later start may have replaced it.
     if (starting.get(path) === promise) starting.delete(path);
   });
   starting.set(path, promise);
@@ -298,7 +277,6 @@ async function startInternal(path: string): Promise<{ url: string; wsUrl: string
     // concurrent kill()/start() that already replaced our entry isn't clobbered.
     await child.kill().catch(() => {});
     if (realms.get(path)?.child === child) realms.delete(path);
-    // A deliberate stop while it booted killed it: not a crash.
     if ((deliberateStops.get(path) ?? 0) !== stopsBefore) throw new StartCancelled();
     throw err;
   }
@@ -309,10 +287,6 @@ async function startInternal(path: string): Promise<{ url: string; wsUrl: string
   watchExit(path, child);
   if (realm.servesMultiplayer) watchServer(path, realm);
 
-  // Usage analytics (fire-and-forget): a realm only starts when the Bevy renderer is the
-  // active renderer for this project, so one event per successful start is "Bevy renderer
-  // used". Anonymous project id only — no scene content. start() coalesces concurrent
-  // starts and reuses a running realm, so this fires once per activation, not per toggle.
   void getProjectId(path).then(project_id => track('Use Bevy Renderer', { project_id }));
 
   return { url, wsUrl };
@@ -341,11 +315,6 @@ function relayBuildEvents(path: string, child: Child): void {
   });
 }
 
-/**
- * Restarts the realm when the scene's dependencies change on disk, once they settle. The new
- * realm reads `node_modules` as it is now; the editor reloads on it like after any restart.
- * One watcher per scene, whatever realm currently serves it; opening it again does nothing.
- */
 function watchDependencies(path: string): void {
   const snapshot = readDependencies(path);
   const existing = dependencyWatches.get(path);
@@ -356,7 +325,6 @@ function watchDependencies(path: string): void {
   const watcher = watch(path, {
     depth: 0,
     ignoreInitial: true,
-    // Only the project folder itself and its dependency files; nothing below it is walked.
     ignored: ignoresAllButDependencies(path),
   });
   const dependencies: DependencyWatch = { watcher, snapshot, changedAt: 0 };
@@ -423,7 +391,6 @@ async function restartForDependencies(path: string, dependencies: DependencyWatc
     const started = await start(path);
     notify({ kind: 'restarted', path, ...started });
   } catch (error) {
-    // The editor that asked has left the scene; there is no one to tell.
     if (error instanceof StartCancelled || shuttingDown) return;
     const message = error instanceof Error ? error.message : String(error);
     log.error(`[BevyRealm] Restarting ${path} after a dependency change failed: ${message}`);
@@ -465,9 +432,7 @@ function watchExit(path: string, child: Child): void {
   );
 }
 
-/** Restarts the realm when its Multiplayer Server child stops while the realm keeps serving. */
 function watchServer(path: string, realm: Realm): void {
-  // One line buffer per stream: a stderr chunk arriving inside a stdout line must not cut it.
   const streams: StreamType[] = ['stdout', 'stderr'];
   for (const type of streams) {
     const lines = createLineBuffer();
@@ -516,7 +481,6 @@ function onServerStopped(path: string, realm: Realm, message: string, exitCode?:
   notify({ kind: 'stopped', path, cause: 'server', message, restartInMs });
 }
 
-/** Plans the next restart of the realm. Returns its delay, or null when it gave up. */
 function scheduleRestart(path: string): number | null {
   let supervisor = supervisors.get(path);
   if (!supervisor) {
@@ -552,7 +516,6 @@ async function autoRestart(path: string, supervisor: Supervisor): Promise<void> 
     realm = await start(path);
   } catch (error) {
     supervisor.restarting = false;
-    // A deliberate stop during the restart lands here too; it dropped the supervisor.
     if (shuttingDown || supervisors.get(path) !== supervisor) return;
     const message = error instanceof Error ? error.message : String(error);
     log.error(`[BevyRealm] Restarting ${path} failed: ${message}`);
@@ -594,12 +557,6 @@ async function stopRealm(path: string, hint = REALM_SERVER_PREVIEW_HINT): Promis
   await promise;
 }
 
-/**
- * Gets a serving realm for the project, as when the editor reloads: reuses a healthy one,
- * replaces one that stopped or lost its Multiplayer Server, and starts the restart count over.
- * A realm that is still booting (an automatic restart, say) is awaited through start(), and
- * this reports it as restarted: the automatic restart it may belong to no longer will.
- */
 export async function ensure(path: string): Promise<{ url: string; wsUrl: string }> {
   dropSupervisor(path);
   const realm = getRealm(path);
@@ -610,7 +567,6 @@ export async function ensure(path: string): Promise<{ url: string; wsUrl: string
     notify({ kind: 'restarted', path, ...started });
     return started;
   } catch (error) {
-    // The editor that asked has left the scene; there is no one to tell.
     if (error instanceof StartCancelled) throw error;
     const message = error instanceof Error ? error.message : String(error);
     notify({ kind: 'stopped', path, cause: 'realm', message, restartInMs: null });

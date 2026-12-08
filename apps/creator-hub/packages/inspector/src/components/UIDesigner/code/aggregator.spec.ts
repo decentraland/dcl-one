@@ -20,7 +20,6 @@ describe('when generating the file-per-root aggregator', () => {
     expect(src).toContain('<MyScreen />');
     expect(src).toContain('<Hud />');
     expect(src).toContain('ReactEcsRenderer.setUiRenderer');
-    // It's valid TSX.
     expect(parseSync('index.tsx', src).errors).toHaveLength(0);
   });
 
@@ -34,7 +33,6 @@ describe('when generating the file-per-root aggregator', () => {
     expect(src).toContain('<MyScreen />');
     expect(src).not.toContain('someCall');
     expect(src).not.toContain("from './evil'");
-    // The dropped root doesn't break the emit: the output is still valid TSX.
     expect(parseSync('index.tsx', src).errors).toHaveLength(0);
   });
 
@@ -43,11 +41,7 @@ describe('when generating the file-per-root aggregator', () => {
     const result = parseSync('MyScreen.tsx', src);
     expect(result.errors).toHaveLength(0);
     expect(src).toContain('export function MyScreen(props: {})');
-    // Starts empty: no elements yet, so there's no canvas tree. The store treats
-    // this as a valid empty GUI (emptyRoot) and shows the "drop your first
-    // element" canvas; the first widget added splices `return (<…/>)`.
     expect(codeToUINodes(result.program as any, src)).toBeNull();
-    // The State scaffold is present so the State/Logic panel has an anchor.
     expect(src).toContain('export const state: State = {}');
   });
 
@@ -147,7 +141,6 @@ describe('when generating the interaction-state helper', () => {
   it('should apply the layers in precedence order and chain handlers', () => {
     expect(src.indexOf('layers.active')).toBeLessThan(src.indexOf('layers.hover'));
     expect(src.indexOf('layers.hover')).toBeLessThan(src.indexOf('layers.press'));
-    // A handler declared in a layer must still fire after the state tracker.
     expect(src).toContain('style.onMouseDown');
     expect(src).toContain('style.onMouseUp');
   });

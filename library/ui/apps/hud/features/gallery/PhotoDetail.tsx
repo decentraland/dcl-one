@@ -1,6 +1,3 @@
-// Full-screen viewer of one camera-reel photo: the photo with its actions and an info panel (date,
-// owner, place, people in the shot) that the info button slides away. Opened through usePhotoViewer,
-// as a popup of its own.
 
 import { MaskIcon, ScrollThumb, Skeleton, Spinner, Switch } from '@dcl/one-ui'
 import { useEffect, useRef, useState } from 'react'
@@ -43,22 +40,15 @@ export function PhotoDetail({
   photos: GalleryPhoto[]
   index: number
   meta: GalleryPhotoMeta | null | undefined
-  /** The photos are the viewer's own: the public toggle and Delete show. */
   canEdit: boolean
   onIndex: (i: number) => void
   onLoadMeta: (id: string) => void
-  /** The wearables a person had on (urns from the photo's metadata); null when the read fails. */
   loadWearables: (urns: string[]) => Promise<Wearable[] | null>
   onClose: () => void
-  /** Travel to where the photo was taken; the caller closes the viewer when it goes. */
   onJumpIn: (place: PhotoPlace) => void
-  /** Make the photo public or private; resolves whether the service took it. */
   onSetPublic?: (photo: GalleryPhoto, isPublic: boolean) => Promise<boolean>
-  /** Delete the photo (the caller asks to confirm). */
   onDelete?: (photo: GalleryPhoto) => void
-  /** Open a person's passport: the one who took it, or one in it. */
   onViewPerson?: (user: ChatUser) => void
-  /** Another popup is over the viewer: the arrow keys are that popup's. */
   covered?: boolean
 }): React.JSX.Element {
   const photo = photos[index]
@@ -67,7 +57,6 @@ export function PhotoDetail({
   const hasNext = index < photos.length - 1
   const [panelOpen, setPanelOpen] = useState(true)
   const [loadedUrl, setLoadedUrl] = useState<string | null>(null)
-  // Optimistic: reverts if the service refuses the write.
   const [publicChoice, setPublicChoice] = useState<{ id: string; isPublic: boolean; turn: number } | null>(null)
   const choiceTurn = useRef(0)
   const isPublic = publicChoice?.id === photo.id ? publicChoice.isPublic : photo.isPublic === true
@@ -266,7 +255,6 @@ function PhotoInfo({
   )
 }
 
-/** Kept mounted after the metadata lands so it can fade out. */
 function InfoLoading({ done }: { done: boolean }): React.JSX.Element | null {
   const [gone, setGone] = useState(done)
   if (gone) return null

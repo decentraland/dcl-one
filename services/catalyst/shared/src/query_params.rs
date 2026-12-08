@@ -718,11 +718,9 @@ mod tests {
         assert_eq!(p.sql_window(), Some((0, 100)));
         assert_eq!(page("pageSize=2&pageNum=2").range(5), 2..4);
         assert_eq!(page("pageSize=0").range(5), 0..0);
-        // pageNum 0: slice(-2, 0), empty; pageNum -1: slice(-4, -2).
         assert_eq!(page("pageSize=2&pageNum=0").range(5), 0..0);
         assert_eq!(page("pageSize=2&pageNum=-1").range(5), 1..3);
         assert_eq!(page("pageSize=2&pageNum=-1").sql_window(), None);
-        // A negative size: slice(-4, -6) is empty; slice(0, -1) all but the last.
         assert_eq!(page("pageSize=-2&pageNum=3").range(5), 0..0);
         assert_eq!(page("pageSize=-1&pageNum=1").range(5), 0..4);
         let nan = page("pageSize=abc&pageNum=1");
@@ -786,8 +784,6 @@ mod tests {
             p("pageSize=1001").unwrap_err(),
             "max allowed pageSize is 1000"
         );
-        // pageNum=0: slice(-10, 0) is empty; pageNum=-1 with 25 elements:
-        // slice(-20, -10) is [5, 15).
         assert_eq!(p("pageSize=10&pageNum=0").unwrap().slice_range(25), (0, 0));
         assert_eq!(
             p("pageSize=10&pageNum=-1").unwrap().slice_range(25),

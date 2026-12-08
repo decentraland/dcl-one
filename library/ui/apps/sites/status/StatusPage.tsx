@@ -17,18 +17,14 @@ const ART_URLS: Record<ErrorArt, string> = { crew, locked, lost, wave }
 
 export type StatusPageProps = {
   status: number
-  /** Overrides the default copy for this status. */
   title?: string
   message?: string
-  /** Technical detail (status text, stack, response body); shown only when isDev. */
   detail?: string
   isDev?: boolean
   homeHref?: string
-  /** Replaces the default actions (home, plus retry or back). */
   actions?: ReactNode
 }
 
-/** The branded screen for HTTP errors (4xx and 5xx). */
 export function StatusPage({
   status,
   title,

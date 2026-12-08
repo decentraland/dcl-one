@@ -35,7 +35,6 @@ export function getDefaultConfig(): Config {
   return defaultConfig;
 }
 
-/** Whether a folder holds anything a user made: a scene is a folder, hidden ones aside. */
 async function holdsScenes(folder: string): Promise<boolean> {
   try {
     const entries = await fs.readdir(folder, { withFileTypes: true });
@@ -51,13 +50,11 @@ export async function getConfigStorage(): Promise<IFileSystemStorage<Config>> {
   if (!configStorage) {
     configStorage = await FileSystemStorage.getOrCreate(CONFIG_PATH);
 
-    // Initialize with default values if empty or merge with defaults if partial
     const defaultConfig = getDefaultConfig();
     const existingConfig = await configStorage.getAll();
     // Read before the merge, which fills a missing folder with the new default.
     const storedScenesPath = existingConfig.settings?.scenesPath;
 
-    // Deep merge with defaults if config exists but might be missing properties
     const mergedConfig = mergeConfig(existingConfig, defaultConfig);
 
     dropGuiEditorSetting(mergedConfig.settings);
@@ -92,11 +89,8 @@ export async function getConfig(): Promise<Config> {
 }
 
 /**
- * Writes `workspace` and `settings` from the provided configuration object.
- *
- * Only those two: the stored config is the base and the submitted one overlays it, so any
- * other field — `editors`, `userId`, `installedAt`, `lastVersion`, `version`, and anything
- * added later — keeps whatever main last wrote through `configStorage`.
+ * Writes `workspace` and `settings`. Other fields (editors, userId, installedAt, lastVersion, version, and any added
+ * later) keep what main last wrote through configStorage.
  *
  * @param {Config} _config - The configuration object to write to the file.
  * @returns {Promise<void>} A promise that resolves when the write operation is complete.

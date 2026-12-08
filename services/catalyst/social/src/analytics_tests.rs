@@ -333,19 +333,14 @@ async fn analytics_deadline_spans_the_entire_redirect_chain_until_headers() {
         .unwrap()
         .unwrap();
     let weak = Arc::downgrade(&analytics.0);
-    // Controlled Tokio time from the first request: real HTTP progresses while
-    // the test yields, and virtual time moves only on explicit advances.
     tokio::time::pause();
     analytics.fire_event("DEADLINE_FIXTURE", json!({}));
     drop(analytics);
     assert!(yield_until(&mut entries).await, "the first hop");
-    // The first hop holds 600 ms of the one-second deadline.
     tokio::time::advance(Duration::from_millis(600)).await;
     release.notify_one();
     assert!(!yield_until(&mut entries).await, "the redirected hop");
     assert!(weak.upgrade().is_some(), "the chain is within its deadline");
-    // 1,100 ms since the event crosses the deadline; 500 ms into the second
-    // hop is still inside a deadline that a hop would have restarted.
     tokio::time::advance(Duration::from_millis(500)).await;
     let mut released = false;
     for _ in 0..10_000 {

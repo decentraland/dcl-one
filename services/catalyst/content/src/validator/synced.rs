@@ -277,8 +277,7 @@ async fn validate_synced_within(
 ) -> Result<ChainVerdict, Vec<ValidationError>> {
     let entity = entity_parser::parse_entity_from_bytes(entity_bytes, entity_id)
         .map_err(|e| vec![ValidationError::Rejected(e.to_string())])?;
-    // Never judged ahead of this node's clock: retried until it catches up,
-    // or refused past any honest clock skew.
+    // Never judged ahead of this node's clock: retried until it catches up, or refused past honest clock skew.
     let now = chrono::Utc::now().timestamp_millis();
     if entity.timestamp > now + MAX_FUTURE_MS {
         return Err(vec![ValidationError::Rejected(format!(
@@ -421,7 +420,6 @@ mod tests {
             storage,
             crate::http::Outbound::for_tests(),
             None,
-            // collections-v1 items are deployed by the Decentraland address.
             super::super::Settings {
                 additional_dcl_address: Some(
                     "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266".to_string(),
@@ -504,7 +502,6 @@ mod tests {
             serde_json::Value::Null,
         ] {
             let (bytes, id, chain, sources, tmp) = wearable_with_vertex_colour_flag(flag).await;
-            // The fixture has no thumbnail: the check after the metadata's is the one that fails.
             let local = local_errors(bytes, &id, &chain, &sources).await;
             assert!(
                 matches!(&local[..], [ValidationError::Rejected(m)] if m.starts_with("Couldn't find hash for thumbnail")),
@@ -939,7 +936,6 @@ mod tests {
         let now = chrono::Utc::now().timestamp_millis();
         let mut entities = Vec::with_capacity(n);
         for i in 0..n {
-            // Spread over the last year, as a bootstrap replays history.
             let timestamp = now - 86_400_000 - (i as i64 * 7_919_993_000) % 31_536_000_000;
             let parcel = format!("{},{}", i % 150, i / 150);
             let bytes = serde_json::to_vec(&serde_json::json!({
@@ -1005,7 +1001,6 @@ mod tests {
             files: &files,
             auth_chain: &chain,
         };
-        // Neither check reads the database.
         let (storage, tmp) = crate::sync_test_support::temp_storage("malformed-urn").await;
         let sources = Sources::new(
             storage,
@@ -1119,7 +1114,6 @@ mod tests {
         use super::super::fake_chain::{self, Query, Reply};
         use alloy_primitives::{Address, U256};
         const OWNER: &str = "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266";
-        // Every item is owned by someone else.
         let chain = fake_chain::serve(|q, _| match q {
             Query::OwnerOf { .. } => Reply::Owner(Address::repeat_byte(0x11)),
             Query::BalanceOf { .. } => Reply::Balance(U256::ZERO),

@@ -218,7 +218,6 @@ pub async fn run_started(pool: &PgPool, base: &str) -> anyhow::Result<Pass> {
     loop {
         let mut txn = pool.begin().await?;
         let (_, since_block, since_log) = lock(&mut txn, KIND_STARTED).await?;
-        // Only the tokens rented after the cursor.
         let rents = rents("AND (x.block_number, x.log_index) > ($4, $5)");
         let rows: Vec<RentRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "{rents} SELECT p.id_key, p.block_number, p.log_index, p.block_time AS started_at, \
@@ -264,7 +263,6 @@ pub async fn run_ended(pool: &PgPool, base: &str) -> anyhow::Result<Pass> {
     let Some((upto, upto_time)) = published(pool).await else {
         return Ok(Pass::Waiting(WAITING));
     };
-    // Periods that ended before the first pass are history.
     seed(pool, KIND_ENDED, Some(upto_time), upto, i32::MAX).await?;
     let (land, estate) = registries(pool).await?;
     let network = ChainNet::Ethereum.db_name();
@@ -391,7 +389,6 @@ mod tests {
         let land = LAND_REGISTRY_MAINNET.to_ascii_lowercase();
         let lessor = "0x00000000000000000000000000000000000000a1";
         let tenant = "0x00000000000000000000000000000000000000b0";
-        // Parcel 1,2.
         let parcel = "340282366920938463463374607431768211458";
         let t0: i64 = 1_700_000_000;
         let rent = |block: i64, log: i32, time: i64, token: &'static str, days: i32, ext: bool| {
@@ -415,7 +412,6 @@ mod tests {
                 .unwrap();
             }
         };
-        // History: one period already over, one still running at boot.
         rent(10, 0, t0, "7", 1, false).await;
         rent(11, 0, t0 + 10, parcel, 1, false).await;
         assert_eq!(
@@ -423,7 +419,6 @@ mod tests {
             Pass::Waiting(WAITING)
         );
         publish(&pool, INDEXER_RENTALS, "ethereum", 20, t0 + 2 * DAY).await;
-        // The parcel's first period was extended before boot (ends t0+10+3d).
         rent(12, 0, t0 + 20, parcel, 2, true).await;
         assert_eq!(
             run_started(&pool, base).await.unwrap(),
@@ -435,7 +430,6 @@ mod tests {
             Pass::Emitted(0),
             "no past end"
         );
-        // A new period of token 8, extended once; and one past the published block.
         rent(21, 0, t0 + 3 * DAY, "8", 1, false).await;
         rent(22, 0, t0 + 3 * DAY + 5, "8", 2, true).await;
         rent(31, 0, t0 + 4 * DAY, "9", 1, false).await;
@@ -446,7 +440,6 @@ mod tests {
             Pass::Emitted(0),
             "nothing twice"
         );
-        // The parcel's period (t0+10+3d) has ended; token 8's (t0+3d+3d) has not.
         publish(&pool, INDEXER_RENTALS, "ethereum", 30, t0 + 3 * DAY + 11).await;
         assert_eq!(run_ended(&pool, base).await.unwrap(), Pass::Emitted(1));
         publish(&pool, INDEXER_RENTALS, "ethereum", 30, t0 + 6 * DAY + 1).await;
@@ -507,9 +500,6 @@ mod tests {
             "The rent of your LAND at 1,2 has ended."
         );
 
-        // A rewind to block 20 (planned, rows deleted, then applied) moves
-        // both cursors back over the rents after it; the rewritten rows are
-        // announced nothing twice.
         let mut tx = pool.begin().await.unwrap();
         let plan = notice_cursor::plan_replay(&mut tx, INDEXER_RENTALS, ChainNet::Ethereum, 20, 30)
             .await
@@ -542,9 +532,6 @@ mod tests {
         assert_eq!(run_started(&pool, base).await.unwrap(), Pass::Emitted(0));
         assert_eq!(run_ended(&pool, base).await.unwrap(), Pass::Emitted(0));
 
-        // An operator rewind over history: the periods ending since t0 and
-        // the rents since block 10 are read again, and only the ones never
-        // announced (token 7's end; the rents at 10 to 12) are stored.
         use notice_cursor::{RewindFrom, rewind};
         rewind(
             &pool,

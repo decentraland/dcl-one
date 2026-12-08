@@ -1,6 +1,5 @@
 import { PREF } from '@explorer-core/lib/prefs'
-// The home a player sets from the map is the home the session uses next: the lobby's home card and
-// "Skip goes home" read the engine's answer before the snapshot the web build took at boot.
+// The home set from the map is the one the session uses next: the lobby reads the engine's answer, not the boot snapshot.
 import { act, waitFor } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_REALM } from '@hud-host'
@@ -18,7 +17,6 @@ describe('home in the session', () => {
     expect(h.session().map.home).toEqual({ realm: null, parcel: '-20,60', pinned: true })
     expect(h.session().homeScene()).toEqual({ realm: null, parcel: '-20,60', pinned: true })
 
-    // the engine's answer stands, whatever the page showed
     act(() => h.driver.emit({ kind: 'homeScene', realm: 'mansion.dcl.eth', parcel: { x: 0, y: 0 }, pinned: true, pinnable: true }))
     expect(h.session().map.home).toEqual({ realm: 'mansion.dcl.eth', parcel: '0,0', pinned: true })
   })

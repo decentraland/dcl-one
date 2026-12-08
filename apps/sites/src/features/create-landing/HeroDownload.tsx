@@ -18,14 +18,11 @@ function forThisDevice(downloads: HeroDownloads): HeroDownloads | null {
 }
 
 type Props = {
-  /** The installers for the visitor's system; null where there is none to offer in place. */
   downloads: HeroDownloads | null;
   sid: string;
-  /** The verified wallet, sent as the download Click's `userId`. */
   userId?: string | null;
 };
 
-/** The hero's desktop call to action: the Creator Hub installer for this system, and the other builds under it. */
 export default function HeroDownload({ downloads, sid, userId }: Props) {
   const [offered, setOffered] = useState(downloads);
   useEffect(() => setOffered(downloads && forThisDevice(downloads)), [downloads]);

@@ -25,7 +25,6 @@ vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 40
 
 const OTHER = '0x00000000000000000000000000000000000000dd'
 const THIRD = '0x00000000000000000000000000000000000000ee'
-// mythic: 10 copies. hat has 90 left (legendary), scarce 2, soldOut none, draft isn't sendable.
 const scarce: Item = { ...item, id: 'i2', name: 'Scarce', tokenId: '4', rarity: 'mythic', totalSupply: 8 }
 const soldOut: Item = { ...item, id: 'i3', name: 'Gone', tokenId: '5', totalSupply: 100 }
 const draft: Item = { ...item, id: 'i4', name: 'Draft', tokenId: undefined, isPublished: false }
@@ -108,7 +107,6 @@ describe('SendItemsFlow', () => {
     expect(screen.getByTestId('transfer-1-item-i2-check')).not.toBeChecked()
     expect(screen.getByTestId('transfer-1-item-i2-minus')).toBeDisabled()
 
-    // A second recipient halves what each may get of the scarce item: 2 copies → 1 each.
     await userEvent.click(screen.getByTestId('transfer-1-item-i2-plus'))
     await userEvent.click(screen.getByTestId('transfer-1-item-i2-plus'))
     await userEvent.click(screen.getByTestId('transfer-1-add-recipient'))
@@ -136,7 +134,6 @@ describe('SendItemsFlow', () => {
     expect(screen.getByTestId('transfer-1-recipient-you')).toBeInTheDocument()
     expect(screen.getByTestId('transfer-1-recipient-selected')).toHaveTextContent('0x0000…00aa')
 
-    // With no friends and "You" already in, nobody is left to pick: the next field is a plain input.
     await userEvent.click(screen.getByTestId('transfer-1-add-recipient'))
     expect(screen.queryByTestId('transfer-1-recipient-toggle')).not.toBeInTheDocument()
   })
@@ -188,7 +185,6 @@ describe('SendItemsFlow', () => {
       cut: 0
     })
 
-    // Three recipients share the scarce item's 2 copies: none can get one.
     expect(screen.getByTestId('transfer-1-item-i2-check')).toBeDisabled()
     await userEvent.click(screen.getByTestId('transfer-1-clear-recipients'))
     expect(screen.queryByTestId('transfer-1-recipient-selected')).not.toBeInTheDocument()
@@ -201,14 +197,12 @@ describe('SendItemsFlow', () => {
     renderFlow()
     await addRecipient(1, FRIEND)
     await userEvent.click(screen.getByTestId('transfer-1-add-recipient'))
-    // Only repeats: dropped like a typed one, with the info toast.
     await paste(1, `${FRIEND}, ${FRIEND.toUpperCase().replace('0X', '0x')}`)
     expect(screen.getByTestId('transfer-1-recipient-input')).toHaveValue('')
     expect(screen.getByTestId('toast')).toHaveAttribute('data-type', 'info')
     expect(screen.getByTestId('toast')).toHaveTextContent(/already in this transfer/i)
     expect(screen.getAllByTestId('transfer-1-recipient-selected')).toHaveLength(1)
 
-    // A bad checksum among them is an invalid address, kept in the field.
     await paste(1, `0xD8dA6bf26964af9d7eed9e03e53415d37aa96045 ${FRIEND}`)
     expect(screen.getByTestId('transfer-1-recipient-error')).toHaveTextContent(/valid wallet address/i)
     expect(screen.getAllByTestId('transfer-1-recipient-selected')).toHaveLength(1)
@@ -220,7 +214,6 @@ describe('SendItemsFlow', () => {
       '99 recipients added. You can send up to 100 items at a time.'
     )
 
-    // A full transfer takes no more recipients, and another transfer could send nothing.
     expect(screen.queryByTestId('transfer-1-add-recipient')).not.toBeInTheDocument()
     expect(screen.queryByTestId('transfer-1-recipient-input')).not.toBeInTheDocument()
     expect(screen.queryByTestId('send-add-transfer')).not.toBeInTheDocument()
@@ -267,7 +260,6 @@ describe('SendItemsFlow', () => {
 
     await userEvent.click(screen.getByTestId('send-submit'))
     await act(async () => last(send.mutate)[1].onError?.(new Error('reverted')))
-    // The draft is kept for TRY AGAIN, so a reload still warns; back closes like the error dialog's Cancel.
     expect(fireBeforeUnload()).toBe(true)
     pressBack()
     expect(onClose).toHaveBeenCalledTimes(1)
@@ -287,7 +279,6 @@ describe('SendItemsFlow', () => {
     await addRecipient(1, FRIEND)
     await userEvent.click(screen.getByTestId('send-add-transfer'))
     await addRecipient(2, OTHER)
-    // Leave the second transfer mid-edit, with an open input for another recipient.
     await userEvent.click(screen.getByTestId('transfer-2-add-recipient'))
     await userEvent.click(screen.getByTestId('send-add-transfer'))
     await addRecipient(3, THIRD)
@@ -313,11 +304,9 @@ describe('SendItemsFlow', () => {
     await userEvent.click(screen.getByTestId('transfer-2-add-recipient'))
     await addRecipient(2, FRIEND)
     await userEvent.click(screen.getByTestId('transfer-2-item-i2-plus'))
-    // An extra, empty transfer is ignored rather than blocking the send.
     await userEvent.click(screen.getByTestId('send-add-transfer'))
     await userEvent.click(screen.getByTestId('send-continue'))
 
-    // The friend is in both transfers: one card with both bundles merged.
     expect(screen.getByTestId('send-steps-2')).toHaveAttribute('data-state', 'current')
     expect(screen.getByTestId('send-summary')).toHaveTextContent('2 Recipients - 2 Items - 3 Copies')
     expect(screen.getAllByTestId('send-summary-recipient')).toHaveLength(2)
@@ -326,7 +315,6 @@ describe('SendItemsFlow', () => {
     expect(screen.getByTestId(`send-summary-${OTHER}-i2`)).toHaveTextContent('1')
     expect(screen.queryByTestId(`send-summary-${OTHER}-i1`)).not.toBeInTheDocument()
 
-    // Back keeps everything and returns to the first step.
     await userEvent.click(screen.getByTestId('send-back'))
     expect(screen.getByTestId('send-steps-1')).toHaveAttribute('data-state', 'current')
     expect(screen.getByTestId('transfer-2-item-i2-amount')).toHaveValue('1')

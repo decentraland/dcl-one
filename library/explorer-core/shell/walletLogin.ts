@@ -1,8 +1,5 @@
-// A wallet sign-in made by the shell page itself, for an origin with no sign-in page beside it: a
-// build served from the package CDN (a pull request's preview), where `/auth/login` is a 404 and
-// the identity the sign-in page keeps belongs to another origin. The browser wallet signs the same
-// delegation the sign-in page asks it for, and the shell keeps the identity for its own tab
-// (src/shell/main.ts in the host, features/auth/sso.ts storeTabLogin).
+// A wallet sign-in run by the shell page itself, for an origin with no sign-in page (a package-CDN build such as a PR preview, where `/auth/login` is a 404).
+// The wallet signs the same delegation the sign-in page asks for, and the shell keeps the identity for its own tab (features/auth/sso.ts storeTabLogin).
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js'
 import { newEphemeralDelegation, signedIdentity } from '../features/auth/guest'
 import type { AuthIdentity, LoginMethod } from '../features/auth/sso'

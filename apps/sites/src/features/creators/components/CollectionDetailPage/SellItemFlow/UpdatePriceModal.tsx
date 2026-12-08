@@ -11,15 +11,12 @@ import styles from './SellItemModal.module.css'
 
 type Props = {
   item: Item
-  /** The listing being re-priced: its currency is the default, and the same price can't be "updated" to itself. */
   listing: ItemListing
-  /** Restores a previous attempt's form. */
   initialValues?: PriceFormValues
   onSubmit: (values: PriceFormValues, price: PricedSale) => void
   onClose: () => void
 }
 
-/** Edit Price: the new amount and currency; beneficiary and expiration carry over from the listing. */
 export function UpdatePriceModal({ item, listing, initialValues, onSubmit, onClose }: Props) {
   const { t } = useTranslation()
   const [values, setValues] = useState<PriceFormValues>(initialValues ?? { currency: listing.currency, amount: '' })

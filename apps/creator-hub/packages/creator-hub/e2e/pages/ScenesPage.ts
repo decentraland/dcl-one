@@ -4,7 +4,6 @@ import type { Page } from 'playwright';
 export class ScenesPage {
   constructor(private readonly page: Page) {}
 
-  /** Drives the scenes → templates → create-project funnel that lands in the editor. */
   async createBlankScene() {
     await this.page.locator('[data-testid="navbar-menu-scenes"]').click();
     await this.page.locator('[data-testid="scene-list-new-scene-button"]').click();

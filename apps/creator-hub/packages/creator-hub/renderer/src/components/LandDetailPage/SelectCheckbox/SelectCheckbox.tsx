@@ -7,7 +7,6 @@ import styles from './SelectCheckbox.module.css';
 
 type InputProps = InputHTMLAttributes<HTMLInputElement> & { [attribute: `data-${string}`]: string };
 
-/** The attributes of a native checkbox go to the input; `className` goes to the root, `inputProps` win. */
 type Props = Omit<
   InputHTMLAttributes<HTMLInputElement>,
   'type' | 'checked' | 'defaultChecked' | 'onChange' | 'children'
@@ -67,7 +66,6 @@ function mixedIcon(variant: Props['variant']): ReactNode {
   );
 }
 
-/** The detail tabs' row-selection checkbox: a 20px outlined box off; on, the Primary tick (`primary`, grey when disabled; mixed, a filled Primary box with a dark dash) or a Primary-outlined box with a Primary tick and dash (`secondary`). */
 export function SelectCheckbox({
   variant = 'primary',
   checked,

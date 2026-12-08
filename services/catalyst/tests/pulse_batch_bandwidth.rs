@@ -1,4 +1,3 @@
-// from: catalyrst/crates/catalyrst-pulse/tests/batch_bandwidth.rs
 #![allow(
     clippy::cast_precision_loss,
     reason = "test fixtures and measurements use small values"
@@ -176,7 +175,6 @@ async fn through_marker(server: &mut Host, client: &mut Host, peer: PeerId) -> V
             Some(Event::Receive { packet, .. }) => received.push(packet.data.to_vec()),
             Some(Event::Disconnect { .. }) => panic!("ENet disconnected mid-measurement"),
             Some(_) => {}
-            // Nothing arrived yet: let the server resend the marker if it was lost.
             None => {
                 server.service().await.unwrap();
             }
@@ -205,7 +203,6 @@ async fn measure(batch: bool) -> f64 {
         }
     }
     let peer = peer.unwrap();
-    // The handshake's tail is behind the relay once a marker queued after it arrives.
     assert!(
         through_marker(&mut server, &mut client, peer)
             .await
@@ -301,7 +298,6 @@ fn measure_webtransport(batch: bool) -> usize {
         Some(_) => None,
         None => panic!("a WebTransport datagram never arrived"),
     };
-    // The handshake's tail went out ahead of the first datagram the client takes in.
     host.send(peer as u32, Packet::unreliable(1, vec![0]));
     let warmup = loop {
         if let Some(data) = datagram() {

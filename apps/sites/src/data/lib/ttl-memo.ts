@@ -1,8 +1,6 @@
 type TtlMemo<A extends unknown[], T> = ((...args: A) => Promise<T>) & {
   reset: () => void;
-  /** Returns a value the next call can serve without awaiting a reload. */
   peek: (...args: A) => T | undefined;
-  /** Drops the entry for these arguments, so the next call loads again. */
   forget: (...args: A) => void;
 };
 
@@ -50,7 +48,6 @@ export function ttlMemo<A extends unknown[], T>(opts: {
     const hit = entries.get(key);
     const now = Date.now();
     if (hit && now < hit.expiresAt) {
-      // Most recently used last, so eviction takes the coldest key.
       entries.delete(key);
       entries.set(key, hit);
       return Promise.resolve(hit.value);

@@ -8,8 +8,8 @@ export class SaveInProgressError extends Error {
 }
 
 /**
- * Runs one save at a time, from its build until its request settles: item saves are full PUTs built from the stored
- * item, so two in flight would drop each other's change. A save started while another runs is refused.
+ * Runs one save at a time until its request settles: item saves are full PUTs, so two in flight would drop a change.
+ * A save started while another runs is refused.
  */
 export function useExclusiveSave() {
   const running = useRef(false)

@@ -364,7 +364,6 @@ pub(super) fn run_scene_thread(
                         );
                         continue;
                     };
-                    // Before the observer registers, keep only the newest few frames.
                     let early = (!h.observer_registered)
                         .then_some((h.pre_register_bytes, h.pre_register_frames));
                     let foreign: Vec<(u32, u32)> = h
@@ -386,15 +385,12 @@ pub(super) fn run_scene_thread(
                         } else {
                             let kept = encode_batch(&msgs);
                             budget.release(index, reserved.saturating_sub(kept.len()), 0);
-                            // Unread early frames go to the held share, not the readable budget.
                             let shared = early.is_none();
                             if shared {
                                 c.inbound_shared_bytes += kept.len();
                                 c.inbound_bytes += kept.len();
                                 c.inbound.push_back((kept, true));
                             } else {
-                                // The newest early frame wins: make room from this
-                                // client's own oldest held frames first.
                                 let (max_bytes, max_frames) = early.unwrap_or_default();
                                 loop {
                                     let fits = c.inbound_bytes + kept.len() <= max_bytes
@@ -1377,7 +1373,6 @@ fn op_client_get_messages(
     });
     let mut items: Vec<v8::Local<v8::Value>> = Vec::with_capacity(msgs.len());
     for m in &msgs {
-        // On failure the queue stays as it was for the next call.
         let Some(ua) = make_uint8array(scope, m) else {
             return;
         };

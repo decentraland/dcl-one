@@ -1,8 +1,7 @@
 const ID = 'creators-overlays'
 
 /**
- * Where the creators overlays (dialogs, menus, option lists) are drawn: one element on `<body>`, outside the
- * page, that carries the creators base styles the page's own root has.
+ * Where the creators overlays (dialogs, menus, option lists) are drawn: one element on `<body>` carrying the creators base styles.
  */
 export function portalRoot(): HTMLElement {
   let root = document.getElementById(ID)

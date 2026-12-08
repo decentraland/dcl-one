@@ -156,7 +156,6 @@ fn to_api(e: SignedFetchError) -> ApiError {
         // The EIP-1654 check could not run (the RPC failed): refused, as
         // unavailable rather than as a bad chain.
         SignedFetchError::CatalystUnavailable(_) => ApiError::http(503, message(&e)),
-        // The client source spent its contract-wallet checks: before any RPC call.
         SignedFetchError::RateLimited => ApiError::http(429, message(&e)),
         other => ApiError::unauthorized(message(&other)),
     }

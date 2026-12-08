@@ -47,7 +47,6 @@ const CAPTURES: &[(&str, &[&str])] = &[
     (
         "docs-openapi",
         &[
-            // Upstream 3e8bd0b (#61), after the capture.
             "components.schemas.ScreenRect extra",
             "components.schemas.User.properties.screenRect extra",
         ],
@@ -261,7 +260,6 @@ async fn the_camera_reel_host_answers_as_its_captures() {
         .to_string();
     let mut settings = Settings::new(api_url);
     settings.bucket_url = Some(bucket_url);
-    // The captures were recorded from a deployment that capped galleries at 500.
     settings.max_images_per_user = 500;
     let Some(s) = scratch(settings).await else {
         return;
@@ -282,7 +280,6 @@ async fn the_camera_reel_host_answers_as_its_captures() {
         .await;
     }
     let oldest = photos.iter().map(|p| p.date_time).min().unwrap();
-    // The place gallery's other public photos, older than every captured one.
     let place_total = body("place-images")["maxImages"].as_u64().unwrap() as usize;
     let at_place = photos
         .iter()
@@ -301,8 +298,6 @@ async fn the_camera_reel_host_answers_as_its_captures() {
         )
         .await;
     }
-    // The item gallery's other public photos of someone wearing the item,
-    // at no captured place and older than every captured one.
     let item_total = body("wearable-images")["maxImages"].as_u64().unwrap() as usize;
     let wearing = photos
         .iter()

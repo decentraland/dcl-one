@@ -18,13 +18,11 @@ import { toHex } from '../../../../components/ui/ColorField/utils';
 export const TEXT_SHAPE_RATIO = 33;
 
 export const putTextShapeComponent: ComponentOperation = async (entity, component) => {
-  // load fonts used by TextShape
   await loadFonts();
 
   if (component.componentType === ComponentType.LastWriteWinElementSet) {
     const value = component.getOrNull(entity.entityId) as PBTextShape | null;
 
-    // easier to always dispose text mesh for now...
     dispose(entity);
 
     if (value?.text) {
@@ -124,25 +122,21 @@ function createTextBlock(value: PBTextShape, pixelWidth?: number, pixelHeight?: 
 
   const hair = String.fromCharCode(8202); // hair space
   tb.text = value.text
-    // fix letter spacing
     .split('')
     .join(hair)
-    // apply lineCount
     .split('\n')
     .map((line, index) =>
       typeof value.lineCount === 'number' ? (index < value.lineCount ? line : '') : line,
-    ) // remove lines if lineCount is set
+    )
     .join('\n');
   const font = value.font ?? Font.F_SANS_SERIF;
   switch (font) {
     case Font.F_SERIF: {
-      // Use an actual serif font (Unity screenshot shows clear serifs)
       tb.fontFamily = '"Liberation Serif", "Noto Serif", Georgia, "Times New Roman", Times, serif';
       tb.fontWeight = '600';
       break;
     }
     case Font.F_MONOSPACE: {
-      // Prefer a real monospace font for MONOSPACE
       tb.fontFamily =
         '"Liberation Mono", "Roboto Mono", "SFMono-Regular", Menlo, Monaco, Consolas, "Courier New", monospace';
       tb.fontWeight = '400';
@@ -195,7 +189,7 @@ async function loadFonts() {
 
       const notoSans = new FontFace(
         'Noto Sans',
-        'url(https://fonts.gstatic.com/s/notosans/v36/o-0bIpQlx3QUlC5A4PNB6Ryti20_6n1iPHjc5a7du3mhPy0.woff2)', // latin
+        'url(https://fonts.gstatic.com/s/notosans/v36/o-0bIpQlx3QUlC5A4PNB6Ryti20_6n1iPHjc5a7du3mhPy0.woff2)',
       );
       await notoSans.load();
       document.fonts.add(notoSans);

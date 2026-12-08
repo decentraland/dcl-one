@@ -94,7 +94,6 @@ describe('AvatarPreview', () => {
     })
     expect(postMessage).toHaveBeenCalledTimes(2)
     expect(postMessage.mock.calls[1][0].payload.options.skin).toBe('123456')
-    // The URL-bound props never change, so ui2 has no reason to reload the iframe.
     expect(previewProps[previewProps.length - 1].skin).toBe('aaaaaa')
   })
 

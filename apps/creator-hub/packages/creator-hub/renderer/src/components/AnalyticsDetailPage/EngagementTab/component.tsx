@@ -17,10 +17,7 @@ type Props = {
 };
 
 /**
- * A single trailing-window figure.
- *
- * There is no weekly playtime metric, so these carry no series and no
- * week-over-week delta — only the window the user selected.
+ * A trailing-window figure with no series or week-over-week delta: there is no weekly playtime metric.
  */
 function ScalarCard({
   title,

@@ -4,11 +4,8 @@ import { fileURLToPath } from 'url';
 import { describe, it, expect } from 'vitest';
 
 /**
- * The invisible smart items block the player in game and show nothing there.
- * Their `GltfContainer` loads a model whose every mesh node is named
- * `*_collider`, which explorers load as invisible colliders. The editor shows
- * the visible model through `asset-packs::Placeholder`, which never reaches the
- * game and has no collision.
+ * Invisible smart items load a `*_collider`-only model, which explorers treat as invisible colliders.
+ * The editor shows the visible model through `asset-packs::Placeholder`.
  */
 const assetsDir = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -26,7 +23,6 @@ const INVISIBLE_ITEMS = [
   'invisible_ramp',
 ];
 
-// ColliderLayer.CL_PHYSICS: blocks the player without catching pointer events.
 const CL_PHYSICS = 2;
 
 type Component = { name: string; data: Record<string, { json: Record<string, unknown> }> };
@@ -51,9 +47,9 @@ function isLfsPointer(buffer: Buffer): boolean {
 }
 
 function readGlbJson(buffer: Buffer) {
-  expect(buffer.readUInt32LE(0)).toBe(0x46546c67); // 'glTF'
+  expect(buffer.readUInt32LE(0)).toBe(0x46546c67);
   const jsonLength = buffer.readUInt32LE(12);
-  expect(buffer.readUInt32LE(16)).toBe(0x4e4f534a); // 'JSON'
+  expect(buffer.readUInt32LE(16)).toBe(0x4e4f534a);
   return JSON.parse(buffer.subarray(20, 20 + jsonLength).toString('utf8')) as {
     nodes?: Array<{ name?: string; mesh?: number }>;
     materials?: unknown[];

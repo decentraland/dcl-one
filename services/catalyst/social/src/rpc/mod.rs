@@ -406,7 +406,6 @@ pub fn router(state: Arc<State>) -> Router {
         .route("/social-rpc/info", get(info))
         .route("/social-rpc/health", get(health))
         .route("/social-rpc/health/live", any(health_live))
-        // upstream's `app.get` takes GET alone; HEAD falls to its `ANY /*`
         .route(
             "/social-rpc/status",
             get(status)

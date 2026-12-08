@@ -20,7 +20,6 @@ export function getRecordingsDir(): string {
 
 const inUse = new Map<string, string>();
 
-/** Refuses {@link discard} and the age prune for this folder until the returned release runs. */
 export function holdSession(dir: string, refusal: string): () => void {
   const target = path.resolve(dir);
   inUse.set(target, refusal);
@@ -29,7 +28,6 @@ export function holdSession(dir: string, refusal: string): () => void {
   };
 }
 
-/** Keeps the newest sessions of one project, by folder name. */
 export async function pruneProject(projectDir: string): Promise<void> {
   try {
     const entries = (await fsp.readdir(projectDir)).sort();
@@ -45,7 +43,6 @@ async function folders(dir: string): Promise<string[]> {
   return entries.filter(entry => entry.isDirectory()).map(entry => entry.name);
 }
 
-/** Drops every session the user has left for a month, and the project folders left empty. */
 export async function pruneOldSessions(now = Date.now()): Promise<void> {
   try {
     const root = getRecordingsDir();
@@ -64,7 +61,6 @@ export async function pruneOldSessions(now = Date.now()): Promise<void> {
   }
 }
 
-/** Deletes what a crash or a force quit left in a session folder, audio above all. */
 export async function sweepLeftovers(): Promise<void> {
   try {
     const root = getRecordingsDir();
@@ -83,7 +79,6 @@ export async function sweepLeftovers(): Promise<void> {
   }
 }
 
-/** Deletes one finished session folder: the user discarded it before sending it. */
 export async function discard(dir: string): Promise<void> {
   const target = sessionFolder(dir);
   const refusal = inUse.get(target);
@@ -92,7 +87,6 @@ export async function discard(dir: string): Promise<void> {
   log.info(`[Recording] discarded ${target}`);
 }
 
-/** The resolved path of a session folder (exactly two levels under recordings/), or a throw. */
 export function sessionFolder(dir: string): string {
   const target = path.resolve(dir);
   const relative = path.relative(getRecordingsDir(), target);

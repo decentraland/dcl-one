@@ -112,7 +112,7 @@ Always check the scene's existing folders before deciding where to put a new mod
 
 Always check the scene's local asset folder first. Before fetching any model, confirm with the user.
 
-The catalog is at `{baseDir}/references/model-catalog.md`. Search with `grep -i "keyword"`. Try synonyms if no results. Browse categories with `grep "^##"`.
+The catalog is at `{baseDir}/references/model-catalog.md`. Search with `grep -i "keyword"`. Try synonyms if no results. Browse categories with `grep "^##"`. The file header says how a line is laid out and how to build the download and thumbnail URLs from its blob and thumb ids (they are shortened; the `id` helper in the header restores them).
 
 **Workflow**: Search catalog → review dimensions/triangles/animations → download with curl into `assets/Models/` → reference in code → add Animator if model has animations.
 

@@ -25,7 +25,6 @@ fn recorder() -> (
     dcl_metrics::PrometheusRecorder,
     dcl_metrics::PrometheusHandle,
 ) {
-    // The registry's own recorder: it attaches each family's help, as serve's does.
     let recorder = dcl_metrics::Registry::new(&[metrics::FAMILIES])
         .unwrap()
         .build_recorder(dcl_metrics::PrometheusBuilder::new())
@@ -80,7 +79,6 @@ async fn the_webhook_counts_purchases_and_reversals_once_they_commit() {
     let outcome = |o: &str| format!("credits_purchases_total{{outcome=\"{o}\"}}");
     let cents = "credits_purchase_usd_cents_total";
 
-    // Granted, redelivered, then the purchase's other settled event.
     let (_, session) = session_order_fixture(&state, &buyer).await;
     let pi = unique("pi_metrics");
     let paid = paid_session(&session, &pi, 500, "usd");
@@ -94,7 +92,6 @@ async fn the_webhook_counts_purchases_and_reversals_once_they_commit() {
     assert_eq!(value(&handle, &outcome("already_settled")), 1.0);
     assert_eq!(value(&handle, cents), 500.0);
 
-    // The refusals: amount, currency, a failed payment, no purchase.
     let (_, short) = session_order_fixture(&state, &buyer).await;
     deliver(
         &app,
@@ -130,7 +127,6 @@ async fn the_webhook_counts_purchases_and_reversals_once_they_commit() {
     }
     assert_eq!(value(&handle, cents), 500.0, "only grants count cents");
 
-    // A grant whose commit fails counts nothing; its redelivery counts once.
     sqlx::raw_sql(
         "CREATE FUNCTION public.refuse_at_commit() RETURNS trigger LANGUAGE plpgsql AS \
          $$ BEGIN RAISE EXCEPTION 'refused at commit'; END $$; \
@@ -161,13 +157,11 @@ async fn the_webhook_counts_purchases_and_reversals_once_they_commit() {
     let reversals = |kind: &str, shortfall: bool| {
         format!("credits_purchase_reversals_total{{kind=\"{kind}\",shortfall=\"{shortfall}\"}}")
     };
-    // A partial refund of a granted purchase.
     assert_eq!(
         deliver(&app, &refunded(&pi, 250)).await.1["detail"],
         "processed"
     );
     assert_eq!(value(&handle, &reversals("refund", false)), 1.0);
-    // A dispute after the buyer spent most of the credits: a shortfall.
     state
         .credits
         .admin_revoke_credits(&buyer, "70", Some("spent"), Some("test"), &json!({}))
@@ -178,8 +172,6 @@ async fn the_webhook_counts_purchases_and_reversals_once_they_commit() {
         "processed"
     );
     assert_eq!(value(&handle, &reversals("dispute", true)), 1.0);
-    // A refund that reached the webhook before its purchase was granted is
-    // applied, and counted, with the grant.
     let (_, early) = session_order_fixture(&state, &buyer).await;
     let early_pi = unique("pi_metrics");
     let unpaid = session_event("checkout.session.completed", &early, &early_pi, false, None);
@@ -193,7 +185,6 @@ async fn the_webhook_counts_purchases_and_reversals_once_they_commit() {
     deliver(&app, &paid_session(&early, &early_pi, 500, "usd")).await;
     assert_eq!(value(&handle, &reversals("refund", false)), 2.0);
     assert_eq!(value(&handle, &outcome("granted")), 3.0);
-    // A redelivered reversal counts nothing.
     let again = refunded(&pi, 250);
     deliver(&app, &again).await;
     assert_eq!(
@@ -201,7 +192,6 @@ async fn the_webhook_counts_purchases_and_reversals_once_they_commit() {
         2.0,
         "no new reversed amount"
     );
-    // A pack priced in another currency is granted, and adds no USD cents.
     let usd = value(&handle, cents);
     let euro_pack = PackRow {
         sku: "euro-pack".into(),
@@ -350,7 +340,6 @@ async fn every_pledge_transition_is_counted() {
     assert_eq!(retired.retired, 2);
     assert_eq!(value(&handle, &pledge("retired")), 2.0);
 
-    // Past their expiry, and the CreditUsed index has read past it.
     sqlx::query("UPDATE credits.authorizations SET expires_at = timezone('UTC', now()) - interval '1 minute' WHERE id = ANY($1)")
         .bind(vec![ids[0].to_string(), ids[2].to_string()])
         .execute(&pool)
@@ -418,14 +407,11 @@ async fn a_settled_use_counts_once() {
         value(&handle, "credits_pledges_total{outcome=\"consumed\"}"),
         1.0
     );
-    // The pass published a fresh fold: the lane is open, and the lag is the
-    // age of the folded block (the stub's finalized block is ~16,000 s old).
     let now = chrono::Utc::now();
     index.record_readiness(now).await;
     assert_eq!(value(&handle, "credits_usage_index_ready"), 1.0);
     let lag = value(&handle, "credits_usage_index_lag_seconds");
     assert!(lag > 15_000.0 && lag < 17_000.0, "{lag}");
-    // A day on, that fold is stale: the lane is closed.
     index
         .record_readiness(now + chrono::Duration::days(1))
         .await;

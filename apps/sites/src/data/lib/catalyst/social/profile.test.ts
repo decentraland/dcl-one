@@ -180,7 +180,6 @@ describe("when mapping a fetched profile", () => {
       expect(vm.name).toBe("ExampleUser#1111");
     });
 
-    // The profile page derives the name color from the display name, as the profile site does.
     it("should derive the name color from the display name", () => {
       expect(vm.nameColor).toBe(getAvatarBackgroundColor(getDisplayName("ExampleUser#1111", false, ADDRESS)));
     });

@@ -517,7 +517,6 @@ impl ReplayJournal {
     }
 
     fn issue(&mut self, job: JournalJob) {
-        // A send fails only once the writer has stopped, which `progress` reports as failed.
         if let Some(jobs) = self.jobs.as_ref() {
             let _ = jobs.send(job);
         }
@@ -546,7 +545,6 @@ impl ReplayJournal {
 
     fn progress(&self) -> JournalProgress {
         let mut progress = *self.progress.borrow();
-        // The writer stops only on a failed write or when this side is dropped.
         progress.failed |= self.progress.has_changed().is_err();
         progress
     }
@@ -758,7 +756,6 @@ impl HandshakeReplayPolicy {
     /// stopped; never once that report has been seen, nor without a journal.
     pub async fn journal_progressed(&mut self) {
         match self.journal.as_mut() {
-            // `changed` yields an unseen value before it reports the writer gone.
             Some(journal) => {
                 if journal.progress.changed().await.is_err() {
                     std::future::pending::<()>().await;
@@ -856,7 +853,6 @@ impl HandshakeReplayPolicy {
     }
 
     fn sweep_expired(&mut self, now_ms: i64) {
-        // Nothing can have left the freshness window yet, so the sweep would change nothing.
         if self.oldest_signed_ms >= now_ms.saturating_sub(self.skew_ms) {
             return;
         }
@@ -1462,7 +1458,6 @@ mod tests {
     #[test]
     fn replay_admits_a_pair_signed_ahead_inside_the_freshness_window_once() {
         let mut p = HandshakeReplayPolicy::new(true, SKEW, 4096);
-        // A device clock 310 ms fast (measured against a deployed Pulse), and the edge.
         for (wallet, ahead) in [("0xabc", 310), ("0xdef", SKEW)] {
             let signed = (SIGNED + ahead).to_string();
             assert_eq!(p.try_admit(SIGNED, None, wallet, &signed), Ok(()));
@@ -1471,7 +1466,6 @@ mod tests {
                 Err(ReplayRejection::Duplicate)
             );
         }
-        // Further ahead the pair is refused, and still recorded so its bytes stay used.
         let beyond = (SIGNED + SKEW + 1).to_string();
         assert_eq!(
             p.try_admit(SIGNED, None, "0x123", &beyond),
@@ -1593,7 +1587,6 @@ mod tests {
     #[test]
     fn replay_retention_includes_entire_freshness_window() {
         let mut p = HandshakeReplayPolicy::new(true, SKEW, 1);
-        // Admitted a whole window ahead, the pair stays used until it leaves the window.
         let ahead = (SIGNED + SKEW).to_string();
         assert_eq!(p.try_admit(SIGNED, None, "wallet", &ahead), Ok(()));
         for delta in [7_000, 31_000, 60_000, 120_000] {
@@ -1616,7 +1609,6 @@ mod tests {
     #[test]
     fn durable_replay_journal_consumes_clock_ahead_bytes_across_restart() {
         let path = ReplayPath::new("future-restart");
-        // Signed after the restart: only the journal, not the start-up floor, keeps them used.
         let admitted = SIGNED + SKEW;
         let refused = SIGNED + SKEW + 1;
         {
@@ -1696,7 +1688,6 @@ mod tests {
             progress.durable_through < issued,
             "failed persistence cannot grant admission"
         );
-        // The failure is latched: nothing reopens admission inside the failed process.
         let _ = gate.send(WriterStep::Write);
         assert_eq!(
             policy.try_admit(SIGNED + 1, None, "other", &(SIGNED + 1).to_string()),
@@ -1713,7 +1704,6 @@ mod tests {
             Ok(())
         );
         gate.send(WriterStep::Fail).unwrap();
-        // The writer reports the failure and exits before the event loop looks.
         assert!(
             crate::shared::test_wait::until(async || {
                 policy
@@ -1747,7 +1737,6 @@ mod tests {
             JournalProgress::default(),
             "nothing is durable before the sync"
         );
-        // The writer needs one release per batch: one release makes all three durable.
         gate.send(WriterStep::Write).unwrap();
         let progress = settle(&mut policy, |progress| progress.durable_through >= issued).await;
         assert_eq!(
@@ -1786,7 +1775,6 @@ mod tests {
                 policy.journal_progress().durable_through < policy.journal_issued(),
                 "its answer is still held"
             );
-            // Crash: the writer stops before the batch reaches the file.
             drop(gate);
         }
         let mut restarted =
@@ -1827,7 +1815,6 @@ mod tests {
                 Err(ReplayRejection::Capacity)
             );
         }
-        // Other wallets are still admitted, now and later in the same window.
         assert_eq!(
             p.try_admit(SIGNED, None, "0xother", &SIGNED.to_string()),
             Ok(())
@@ -1857,15 +1844,12 @@ mod tests {
             p.try_admit(SIGNED + 1, Some("192.0.2.9"), "0xabc", &refused),
             Err(ReplayRejection::WalletQuota)
         );
-        // The refused pair was not recorded; other wallets are unaffected.
         assert_eq!(p.seen.len(), 2);
         assert_eq!(p.try_admit(SIGNED + 1, None, "0xdef", &refused), Ok(()));
-        // The answered clock-ahead pair is still consumed once it becomes current.
         assert_eq!(
             p.try_admit(SIGNED + SKEW + 1, None, "0xabc", &ahead),
             Err(ReplayRejection::Duplicate)
         );
-        // Once the current pair leaves the window, the wallet has room for one more.
         let later = SIGNED + SKEW + 2;
         assert_eq!(
             p.try_admit(later, None, "0xabc", &later.to_string()),
@@ -1892,7 +1876,6 @@ mod tests {
                 );
             }
         }
-        // A journal holding more than the wallet's quota still loads.
         let mut restarted =
             HandshakeReplayPolicy::durable_after_restart(true, SKEW, 64, &path.0, SIGNED + 3)
                 .unwrap();
@@ -1927,13 +1910,10 @@ mod tests {
             Err(ReplayRejection::WhitelistedQuota)
         );
         assert_eq!(p.seen.len(), 2);
-        // Counted sources keep their own quotas.
         assert_eq!(p.try_admit(SIGNED, Some("192.0.2.1"), "0x3", &ts), Ok(()));
-        // Once the bucket's entries leave the window, whitelisted sources are admitted again.
         let later = SIGNED + SKEW + 1;
         assert_eq!(p.try_admit(later, None, "0x4", &later.to_string()), Ok(()));
         assert_eq!(p.entries_by_source.get(WHITELISTED_REPLAY_SOURCE), Some(&1));
-        // 0 removes the bound.
         p.set_max_entries_whitelisted(0);
         for wallet in ["0x5", "0x6", "0x7"] {
             assert_eq!(p.try_admit(later, None, wallet, &later.to_string()), Ok(()));
@@ -1963,7 +1943,6 @@ mod tests {
                 sources: Vec::new(),
             },
         );
-        // Inside the window the wallet refusal reaches the sweep, which returns early.
         let floor = p.forgotten_through_ms;
         assert_eq!(
             p.try_admit(SIGNED + SKEW, None, "0xabc", &(SIGNED + SKEW).to_string()),
@@ -1971,7 +1950,6 @@ mod tests {
         );
         assert_eq!((p.seen.len(), p.forgotten_through_ms), (3, floor));
         assert_eq!(p.oldest_signed_ms, SIGNED);
-        // Past it, the full sweep drops both expired entries and tracks the next oldest.
         let later = SIGNED + SKEW + 1;
         assert_eq!(
             p.try_admit(later, None, "0xabc", &later.to_string()),
@@ -1993,16 +1971,13 @@ mod tests {
             p.try_admit(SIGNED, Some("192.0.2.1"), "0x3", &ts),
             Err(ReplayRejection::SourceQuota)
         );
-        // The refused pair was not recorded, and the source's entries were not dropped.
         assert_eq!(p.seen.len(), 2);
         assert_eq!(
             p.try_admit(SIGNED, Some("192.0.2.1"), "0x1", &ts),
             Err(ReplayRejection::Duplicate)
         );
-        // Another source, and a pair with no source, still have room.
         assert_eq!(p.try_admit(SIGNED, Some("192.0.2.2"), "0x3", &ts), Ok(()));
         assert_eq!(p.try_admit(SIGNED, None, "0x4", &ts), Ok(()));
-        // Once the source's entries leave the freshness window, its quota is free again.
         let later = SIGNED + SKEW + 1;
         assert_eq!(
             p.try_admit(later, Some("192.0.2.1"), "0x5", &later.to_string()),
@@ -2020,7 +1995,6 @@ mod tests {
         let mut p = HandshakeReplayPolicy::new(true, SKEW, 4096);
         p.set_max_entries_per_source(2);
         let ts = SIGNED.to_string();
-        // Two /64s of one /48 site take its whole quota.
         assert_eq!(
             p.try_admit(SIGNED, Some("2001:db8:1:1::1"), "0x1", &ts),
             Ok(())
@@ -2033,7 +2007,6 @@ mod tests {
             p.try_admit(SIGNED, Some("2001:db8:1:3::1"), "0x3", &ts),
             Err(ReplayRejection::SourceQuota)
         );
-        // Another /48 has its own quota, and IPv4 (also v4-mapped) is counted by address only.
         assert_eq!(
             p.try_admit(SIGNED, Some("2001:db8:2:1::1"), "0x3", &ts),
             Ok(())
@@ -2043,7 +2016,6 @@ mod tests {
             Ok(())
         );
         assert_eq!(p.entries_by_source.get("192.0.2.1"), Some(&1));
-        // Expiry releases both the /64 and the /48 counts.
         let later = SIGNED + SKEW + 1;
         assert_eq!(
             p.try_admit(later, Some("2001:db8:1:3::1"), "0x5", &later.to_string()),
@@ -2077,7 +2049,6 @@ mod tests {
             restarted.try_admit(SIGNED + 1, Some("192.0.2.2"), "0x1", &ts),
             Err(ReplayRejection::Duplicate)
         );
-        // Restored pairs carry no source, so they do not count against one after restart.
         assert_eq!(
             restarted.try_admit(SIGNED + 1, Some("192.0.2.1"), "0x2", &ts),
             Ok(())
@@ -2184,7 +2155,6 @@ mod tests {
         let progress = settle(&mut policy, |progress| progress.failed).await;
         assert!(progress.durable_through < issued);
 
-        // The admitted entries stay in the table, counted exactly once each.
         let (wallets, sources) = counts_from_table(&policy);
         assert_eq!(policy.seen.len(), 2);
         assert_eq!(policy.entries_by_wallet, wallets);
@@ -2196,7 +2166,6 @@ mod tests {
             Some(&1)
         );
 
-        // Admission is closed, for this wallet and every other, and a refusal changes nothing.
         for wallet in ["0xw", "0xother"] {
             assert_eq!(
                 policy.try_admit(
@@ -2217,7 +2186,6 @@ mod tests {
         assert_eq!(policy.entries_by_wallet, wallets);
         assert_eq!(policy.entries_by_source, sources);
 
-        // A sweep after the window drops both entries and every count reaches zero and is removed.
         policy.sweep_expired(later);
         assert!(policy.seen.is_empty());
         assert!(

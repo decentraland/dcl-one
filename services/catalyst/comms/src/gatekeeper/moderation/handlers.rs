@@ -62,7 +62,6 @@ async fn target_address(
     address: &str,
     name: Option<&str>,
 ) -> Result<Address, ApiError> {
-    // Baseline anyOf accepts both and gives the address precedence.
     if let Some(raw) = input.address(address) {
         return parse_address(raw, address);
     }
@@ -274,7 +273,6 @@ pub async fn remove_admin(
         .moderation
         .remove_admin(place.admin_key(), &admin, context.lobby.as_deref())
         .await?;
-    // The key the removed admin generated, or reached through this grant.
     for room in &context.rooms {
         recheck_keys(&state, Keys::Room(room)).await;
     }
@@ -509,9 +507,8 @@ pub async fn unban_user(
             context.lobby.as_deref(),
         )
         .await?;
-    // Admission and retry cancellation commit even while LiveKit is unavailable.
-    // Inventory and derived room metadata are repaired by maintenance if this
-    // best-effort synchronization cannot finish.
+    // Admission and retry cancellation commit even while LiveKit is unavailable; maintenance repairs
+    // inventory and room metadata if this best-effort sync cannot finish.
     let mut rooms = context.rooms.clone();
     match context.replaced_scene_rooms(&state).await {
         Ok(replaced) => rooms.extend(replaced),
@@ -526,9 +523,8 @@ pub async fn unban_user(
     {
         Ok(false) => {
             scene::remove_ban(&state, &rooms, &target).await;
-            // A re-ban may have committed and appended metadata while this
-            // request waited for an SFU write. Restore that newer authoritative
-            // ban instead of leaving the delayed unban's removal behind.
+            // A re-ban may commit and append metadata while this request waits for an SFU write. Restore that
+            // newer ban instead of leaving the delayed unban's removal behind.
             match state
                 .moderation
                 .is_scene_banned(context.ban_key.as_str(), &target)
@@ -834,7 +830,6 @@ pub async fn list_all_bans(
 
 fn bans_response(headers: &HeaderMap, bans: &[super::store::UserBan]) -> axum::response::Response {
     use sha2::{Digest, Sha256};
-    // Active bans with equal timestamps need a stable order for the body validator.
     let mut bans: Vec<_> = bans.iter().collect();
     bans.sort_by(|a, b| b.banned_at.cmp(&a.banned_at).then_with(|| a.id.cmp(&b.id)));
     let body = serde_json::to_vec(&serde_json::json!({ "data": bans })).expect("ban serialization");

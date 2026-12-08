@@ -297,7 +297,6 @@ async fn a_pass_copies_the_listing_read_only_and_resumes_sweeps_and_fuses() {
         .merge(router(state.clone()))
         .nest("/social-api", router(state));
 
-    // A local community whose id the upstream also lists.
     let local = Uuid::new_v4();
     let local_owner = format!("0x{}", &Uuid::new_v4().simple().to_string()[..8]).to_string()
         + "00000000000000000000000000000000";
@@ -338,8 +337,6 @@ async fn a_pass_copies_the_listing_read_only_and_resumes_sweeps_and_fuses() {
     let cancel = CancellationToken::new();
     let hour = Duration::from_secs(3600);
 
-    // 1. A complete pass: 150 mirrored, the local collision left alone, the
-    // broken row skipped, the present thumbnails found.
     let out = run_pass(&client, &pool, &cfg, hour, &cancel).await.unwrap();
     assert!(out.complete, "{out:?}");
     assert_eq!(
@@ -363,7 +360,6 @@ async fn a_pass_copies_the_listing_read_only_and_resumes_sweeps_and_fuses() {
     let roles = "SELECT count(*) FROM social.community_members WHERE community_id = $1";
     assert_eq!(scalar_i64(&pool, roles, ids[0]).await, 0, "no local role");
 
-    // 2. The read routes: the upstream count and thumbnail.
     let (status, body) = call(&app, "GET", &format!("/v2/communities/{}", ids[0])).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["data"]["membersCount"], 1000);
@@ -384,10 +380,6 @@ async fn a_pass_copies_the_listing_read_only_and_resumes_sweeps_and_fuses() {
     assert_eq!(results[0]["membersCount"], 1000);
     assert!(results[0].get("thumbnailUrl").is_none());
 
-    // 3. A community-scoped write on a mirrored row answers 409 naming the
-    // upstream before any handler, under both mounts; a local community's is
-    // not refused. A join and a leave are local member rows the count adds
-    // to the upstream's.
     let me = crate::shared::signed_fetch::test_support::address();
     for (method, uri) in [
         ("DELETE", format!("/v1/communities/{}", ids[0])),
@@ -432,7 +424,6 @@ async fn a_pass_copies_the_listing_read_only_and_resumes_sweeps_and_fuses() {
         StatusCode::NO_CONTENT
     );
 
-    // 4. A local suspension survives a pass; a changed upstream field lands.
     sqlx::query(
         "UPDATE social.communities SET suspended = true, suspended_at = now(), suspended_by = 'op' WHERE id = $1",
     )
@@ -443,10 +434,6 @@ async fn a_pass_copies_the_listing_read_only_and_resumes_sweeps_and_fuses() {
     shared.lock().unwrap().rows[3]["name"] = json!(format!("{tag} renamed"));
     shared.lock().unwrap().offsets.clear();
 
-    // 5. An interrupted pass resumes at its cursor and finishes, but
-    // incomplete: the cursor cannot prove the interrupted run skipped no
-    // page. With no grace, a complete pass would sweep the 100 rows before
-    // the cursor (and its fuse would refuse); the resumed one never tries.
     let before = last_complete_pass_at(&pool, &cfg).await;
     assert!(before.is_some());
     sqlx::query(
@@ -502,8 +489,6 @@ async fn a_pass_copies_the_listing_read_only_and_resumes_sweeps_and_fuses() {
         .unwrap();
     assert_eq!(renamed, format!("{tag} renamed"));
 
-    // A resumed pass that stops at the offset ceiling saw no failed page,
-    // but it did not reach the listing's end: the job reports it.
     sqlx::query(
         "UPDATE social.community_mirror_state SET pass_started_at = $2, next_offset = $3, pass_rows = 100 \
          WHERE source_url = $1",
@@ -527,7 +512,6 @@ async fn a_pass_copies_the_listing_read_only_and_resumes_sweeps_and_fuses() {
     );
     assert!(!out.sweep_refused && out.deactivated == 0, "{out:?}");
 
-    // 6. An upstream fault: incomplete, nothing deactivated.
     shared.lock().unwrap().fail = true;
     let out = run_pass(&client, &pool, &cfg, Duration::ZERO, &cancel)
         .await
@@ -544,9 +528,6 @@ async fn a_pass_copies_the_listing_read_only_and_resumes_sweeps_and_fuses() {
     assert!(error.is_some());
     shared.lock().unwrap().fail = false;
 
-    // 7. Communities the listing dropped are deactivated (not deleted) by a
-    // complete pass, their local members kept but inert; listed again, they
-    // come back with them.
     let dropped: Vec<Value> = shared.lock().unwrap().rows.drain(140..150).collect();
     let out = run_pass(&client, &pool, &cfg, Duration::ZERO, &cancel)
         .await
@@ -581,7 +562,6 @@ async fn a_pass_copies_the_listing_read_only_and_resumes_sweeps_and_fuses() {
         "the upstream's 1145 and the kept local member"
     );
 
-    // 8. The fuse: a listing that lost most rows deactivates nothing.
     shared.lock().unwrap().rows.truncate(20);
     let out = run_pass(&client, &pool, &cfg, Duration::ZERO, &cancel)
         .await
@@ -668,7 +648,6 @@ async fn check_takeover(failed_listing: bool) {
         .await
         .unwrap();
 
-    // The old client still has its upstream reply in flight when its database session ends.
     let ended: bool = sqlx::query_scalar(
         "SELECT pg_terminate_backend(backend_pid, 5000) FROM ops.job_lease_fence
          WHERE namespace = $1 AND name = 'communities-mirror'",
@@ -712,7 +691,6 @@ async fn check_takeover(failed_listing: bool) {
     };
     assert_fenced(stale.await.unwrap().unwrap_err());
 
-    // A late image response and a pass already at its final sweep both test their own writes.
     assert_fenced(
         probe_thumbnails(
             &Outbound::for_tests(),

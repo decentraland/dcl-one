@@ -74,7 +74,6 @@ async fn ranked_profiles_releases_a_blocked_preflight_connection() {
             .await
             .is_none()
     );
-    // The lock held the exchange past its deadline, and nothing was kept.
     assert_rendered(
         &series,
         &[
@@ -82,7 +81,6 @@ async fn ranked_profiles_releases_a_blocked_preflight_connection() {
             r#"catalyst_shop_ranked_profiles_total{caller="creators",answer="none"} 1"#,
         ],
     );
-    // The blocker still owns one connection. The seek must release the other.
     tokio::time::timeout(
         Duration::from_secs(2),
         sqlx::query("SELECT 1").execute(&pool),
@@ -182,8 +180,6 @@ async fn concurrent_ranked_profiles_share_one_admitted_read() {
     drop(held);
     assert_eq!(leader.await, Some(HashMap::new()));
 
-    // Occupy the only connection. The overlapping caller can finish only
-    // from the leader's result. It cannot run another preflight.
     let _held = pool.acquire().await.unwrap();
     assert_eq!(follower.await, Some(HashMap::new()));
 }
@@ -270,7 +266,6 @@ async fn ranked_profiles_wake_a_same_page_follower_ahead_of_an_unrelated_page() 
     tokio::pin!(unrelated, same_page);
     assert!(futures::poll!(&mut unrelated).is_pending());
     assert!(futures::poll!(&mut same_page).is_pending());
-    // A already passed this gate. B will block here as soon as A publishes.
     let (release, acquire) = tokio::join!(
         profile_lock.rollback(),
         sqlx::query("LOCK TABLE shop.collection_projection IN ACCESS EXCLUSIVE MODE")
@@ -336,8 +331,6 @@ async fn ranked_profiles_discard_a_stalled_reply_and_recover_on_another_connecti
     let (pause, hold) = tokio::sync::watch::channel(false);
     let (stalled, observed) = tokio::sync::oneshot::channel();
     let upstream = Arc::clone(&target);
-    // Only the first pool connection uses the relay. Replacement connections
-    // use the ordinary scratch database, with the same one-connection limit.
     let relay = tokio::spawn(async move {
         let (client, _) = listener.accept().await.unwrap();
         #[cfg(unix)]

@@ -9,8 +9,7 @@ import styles from './ColorPanel.module.css';
 const HEX = /^#?([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
 
 /**
- * `abc`, `#aabbcc` → `#AABBCC`; `#RRGGBBAA` gives its `#RRGGBB`. Undefined when `text` is not a
- * hex colour, for example the `--` of a field showing several entities' different colours.
+ * `abc`, `#aabbcc` → `#AABBCC`; `#RRGGBBAA` gives `#RRGGBB`. Undefined when `text` is not hex.
  */
 export function normalizeHex(text: string): string | undefined {
   const match = HEX.exec(text.trim());
@@ -26,7 +25,6 @@ export function normalizeHex(text: string): string | undefined {
 }
 
 export type ColorPanelProps = {
-  /** `#RRGGBB`. */
   value: string;
   onChange: (value: string) => void;
 };
@@ -37,7 +35,6 @@ export type ColorPanelProps = {
  */
 export function ColorPanel({ value, onChange }: ColorPanelProps) {
   const hex = normalizeHex(value) ?? '#FFFFFF';
-  // What the user is typing; the field shows the value again once they leave it.
   const [hexDraft, setHexDraft] = useState<string | null>(null);
   const commit = (text: string) => {
     const next = normalizeHex(text);
@@ -84,7 +81,6 @@ export type ColorPanelPopoverProps = ColorPanelProps & {
   anchorRef: React.RefObject<HTMLElement>;
   open: boolean;
   onClose: () => void;
-  /** Shown under the panel, for example a button that unsets the colour. */
   footer?: React.ReactNode;
 };
 

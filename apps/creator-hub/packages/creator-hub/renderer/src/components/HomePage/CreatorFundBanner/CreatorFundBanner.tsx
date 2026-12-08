@@ -15,7 +15,6 @@ import { t } from '/@/modules/store/translation/utils';
 
 import styles from './CreatorFundBanner.module.css';
 
-/** Once closed, the banner stays closed on this machine. */
 export const BANNER_DISMISSED_KEY = 'creator-hub:creator-fund-banner-dismissed';
 
 function readDismissed() {
@@ -34,10 +33,6 @@ function saveDismissed() {
   }
 }
 
-/**
- * The Home promo for the Creator Fund, shown under the `creatorhub-creator-fund` flag to creators
- * who have not opted in; a signed-in creator sees it once their enrollment is known not to exist.
- */
 export function CreatorFundBanner() {
   const navigate = useNavigate();
   const dispatch = useDispatch();

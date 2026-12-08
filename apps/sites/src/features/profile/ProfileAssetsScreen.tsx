@@ -19,7 +19,6 @@ import {
   Button,
 } from "@dcl/one-ui";
 
-
 import { assetPage, SHOP_BASE } from "@/core/lib/shop/redirects";
 import {
   OPTIONAL_ASSET_CATEGORIES,
@@ -32,7 +31,6 @@ import { catalogueTotal, loadedRows, loadMore, unreadyState, useRouterClick, Sho
 import { useProfileAssetCategories, useProfileAssets } from "./hooks";
 import { ProfileShell, type ProfileShellTab } from "./ProfileShell";
 
-/** Where the owner's empty Assets sends them: the Shop. */
 export const SHOP_HREF = SHOP_BASE;
 
 export type ProfileAssetsScreenProps = {
@@ -69,7 +67,6 @@ function tokenHref(asset: ProfileAsset): string {
   return assetPage(asset.contractAddress, asset.tokenId, "token");
 }
 
-/** The owner's Assets tab: every token they hold, or one category, a page at a time. */
 export function ProfileAssetsScreen({ profile, own, tabs, onTab }: ProfileAssetsScreenProps) {
   const [selectedCategory, setCategory] = useState<AssetCategory | null>(null);
   const optional = useProfileAssetCategories(profile.address);
@@ -87,7 +84,6 @@ export function ProfileAssetsScreen({ profile, own, tabs, onTab }: ProfileAssets
   const { filters, panel } = useCategoryTabs("Assets shown", categories, category, setCategory);
 
   const names = category === "ens";
-  // Assets is only offered on the owner's own profile, so its empty state speaks to the owner.
   const state: CollectiblesState =
     unreadyState(
       query,

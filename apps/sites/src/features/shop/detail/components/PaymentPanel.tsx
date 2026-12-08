@@ -51,7 +51,6 @@ export type PaymentPanelProps = {
   manaBalance?: ManaWei | null;
   inCart?: boolean;
   atStockCap?: boolean;
-  /** False while the page has no line to add: what it sells isn't known yet, or its read failed. */
   canAdd?: boolean;
   stock?: { supply: number; max: number } | null;
   setupUrl?: string;
@@ -59,10 +58,6 @@ export type PaymentPanelProps = {
   onRetry(): void;
   onBuy(method: PaymentMethod, offer: PurchaseOffer, mixed?: MixedPayment): void;
   onAddToCart(method: PaymentMethod | null): void;
-  /**
-   * Buy now opens the purchase over the page (upstream's BuyModal, signed in): the panel then shows the price, the stock
-   * and the two CTAs only, as upstream's detail page does; how to pay, a top-up and the wallet's state are the dialog's.
-   */
   onBuyNow?(): void;
 };
 
@@ -121,7 +116,6 @@ export default function PaymentPanel(props: PaymentPanelProps) {
       </div>
     );
   }
-  // A read that failed says so, with its retry, even when nothing is known yet to price: it is no "Not for sale".
   if (rows.length === 0 && quoteFailed) {
     return (
       <div className="shop-pay">

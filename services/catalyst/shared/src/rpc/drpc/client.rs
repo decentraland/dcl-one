@@ -390,8 +390,7 @@ impl<T: Transport + 'static> ClientRequestDispatcher<T> {
             (payload, message_id)
         };
 
-        // A response read before its listener exists is handed to the stream acks
-        // and dropped, leaving `rx` waiting forever.
+        // A response read before its listener exists is dropped, leaving `rx` waiting forever.
         let (tx, rx) = oneshot::channel::<Vec<u8>>();
         self.messages_handler
             .register_one_time_listener(current_request_message_id, tx)
@@ -437,8 +436,7 @@ impl<T: Transport + 'static> ClientRequestDispatcher<T> {
                 .unregister_listener(message_number)
                 .await;
         });
-        // The server sends the first item as soon as it reads the acknowledgement; one
-        // read before the listener exists is dropped and the stream stalls on its ack.
+        // The server sends the first item after reading the ack; a read before the listener exists is dropped and the stream stalls.
         self.messages_handler
             .register_listener(message_number, listener)
             .await;

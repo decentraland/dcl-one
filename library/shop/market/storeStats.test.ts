@@ -85,7 +85,6 @@ describe('bucketSales', () => {
     expect(buckets).toEqual(new Array(TREND_POINTS).fill(0))
   })
 
-  /** The window the feed was asked for includes its `from`, so a sale landing exactly on it is in range. */
   it('keeps a sale landing exactly on the start of the window', () => {
     const buckets = bucketSales([row({ itemId: '0', daysAgo: 30 })], 30, NOW)
     expect(buckets[0]!).toBe(1)
@@ -159,7 +158,6 @@ describe('buildStoreStats', () => {
     ])
   })
 
-  /** A sold-out item reads as sold out even while its listing is still standing. */
   it('calls an item sold out before it calls it listed', () => {
     const stats = build({
       catalogue: [item({ blockchainItemId: '0', remainingSupply: 0, totalSupply: 10 })],
@@ -274,7 +272,6 @@ describe('buildStoreStats', () => {
     expect(stats.collections[0]!.items.find(i => i.itemId === '0')?.state).toBe('unknown')
     expect(stats.neverListed).toBe(0)
     expect(stats.unknownCollections).toBe(1)
-    // Supply is known whatever the listing feed said, so a sold-out item still reads as one.
     expect(stats.collections[0]!.items.find(i => i.itemId === '1')?.state).toBe('soldout')
   })
 
@@ -305,11 +302,6 @@ describe('buildStoreStats', () => {
   })
 })
 
-/**
- * The server answers the window exactly, however big the store; the rows behind the breakdown are capped.
- * These pin which figure comes from which, because the failure they guard against is silent: a headline
- * that is right beside a breakdown that no longer admits it is only part of the story.
- */
 describe('how much of a run is gone', () => {
   it('adds up claimed copies and the size of the run across the collection', () => {
     const stats = build({
@@ -321,7 +313,6 @@ describe('how much of a run is gone', () => {
     expect(stats.collections[0]!).toMatchObject({ claimed: 80, runTotal: 250 })
   })
 
-  // Supply, not the window: moving the period selector does not change how much of a run has gone.
   it('is not touched by the window the page is showing', () => {
     const catalogue = [item({ blockchainItemId: '0', totalSupply: 30, remainingSupply: 70 })]
     expect(build({ catalogue, days: 7 }).collections[0]!.claimed).toBe(30)
@@ -411,7 +402,6 @@ describe('buildStoreStats with the server summary', () => {
   })
 
   it('falls back to comparing rows against rows when the server did not answer', () => {
-    // A row on an item the catalogue does not carry: one of the two is attributable, the other is not.
     const stats = build({
       rows: [row({ itemId: '0', daysAgo: 1 }), row({ itemId: '404', daysAgo: 1 })],
       total: 2,

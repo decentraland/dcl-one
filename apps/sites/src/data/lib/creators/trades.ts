@@ -1,6 +1,3 @@
-// Off-chain marketplace orders: the EIP-712 encoding a creator signs and the
-// marketplace-server endpoint that stores the signed order. Ported from the legacy builder's
-// lib/trades + TradeService; the shop reads these orders back through its unified catalog.
 import {
   TradeAssetType,
   type OnChainTrade,
@@ -59,10 +56,7 @@ export const OFFCHAIN_MARKETPLACE_TYPES: TypedDataTypes = {
 // Signed requests to marketplace-server must declare who signs and why.
 const TRADE_AUTH_METADATA = { signer: 'dcl:builder', intent: 'dcl:create-trade' }
 
-/**
- * The marketplace new orders are signed on, and the one that must be able to mint the collection.
- * marketplace-server only accepts new orders on it; older orders are still cancelled on their own contract.
- */
+/** The marketplace new orders are signed on, and the one that must mint the collection; marketplace-server accepts new orders only there. */
 export function getOffchainMarketplaceContract(chainId: number) {
   return getContract(ContractName.OffChainMarketplaceV3, chainId)
 }
@@ -74,13 +68,11 @@ type SignTypedData = (
   value: Record<string, unknown>
 ) => Promise<string>
 
-/** Signs an order under the marketplace's domain and types with the given typed-data signer. */
 export function tradeSigner(sign: SignTypedData, chainId: number) {
   return (trade: UnsignedTrade) =>
     sign(getTradeDomain(chainId), OFFCHAIN_MARKETPLACE_TYPES, 'Trade', toTradeTypedValues(trade))
 }
 
-/** The marketplace's EIP-712 domain: the chain id travels in `salt`, Decentraland's meta-tx convention. */
 export function getTradeDomain(chainId: number): TypedDataDomain {
   const contract = getOffchainMarketplaceContract(chainId)
   return {
@@ -107,7 +99,6 @@ const toSeconds = (ms: number) => Math.floor(ms / 1000)
 // Empty bytes are encoded as '0x'; the server-side JSON keeps ''.
 const bytes = (value: string) => value || '0x'
 
-/** `Checks` as the contracts sign and read them, for orders and coupons alike: timestamps in seconds, bytes32 zero-padded. */
 export function toTypedChecks(checks: TradeChecks) {
   return {
     uses: checks.uses,
@@ -126,7 +117,6 @@ export function toTypedChecks(checks: TradeChecks) {
   }
 }
 
-/** The struct the wallet signs: timestamps in seconds, bytes32 fields zero-padded, assets flattened to `value`. */
 export function toTradeTypedValues(trade: UnsignedTrade): Record<string, unknown> {
   return {
     checks: toTypedChecks(trade.checks),
@@ -146,7 +136,6 @@ export function toTradeTypedValues(trade: UnsignedTrade): Record<string, unknown
   }
 }
 
-/** The stored order's marketplace names a contract this client does not know. */
 export class UnknownTradeContractError extends Error {
   constructor(message: string) {
     super(message)
@@ -154,11 +143,7 @@ export class UnknownTradeContractError extends Error {
   }
 }
 
-/**
- * The marketplace generation a stored trade belongs to (older listings sit on the V1 or V2 contract), always
- * resolved to the canonical address for that generation. The server's `contract` is only a lookup key:
- * a transaction is never sent to an address the client cannot vouch for, nor to another chain.
- */
+/** The marketplace generation a stored trade belongs to, resolved to its canonical address. A transaction is never sent to an address the client cannot vouch for, nor to another chain. */
 export function getTradeContract(trade: Pick<Trade, 'contract' | 'chainId'>) {
   const expectedChainId = Number(config.get('MATIC_CHAIN_ID'))
   if (Number(trade.chainId) !== expectedChainId) {
@@ -173,7 +158,6 @@ export function getTradeContract(trade: Pick<Trade, 'contract' | 'chainId'>) {
   return contract
 }
 
-/** A stored trade in the struct the marketplace contract takes for `cancelSignature` / `accept`. */
 export function toOnChainTrade(trade: Trade): OnChainTrade {
   const values = toTradeTypedValues(trade) as Omit<OnChainTrade, 'signer' | 'signature'>
   return {
@@ -188,12 +172,10 @@ export function toOnChainTrade(trade: Trade): OnChainTrade {
 
 export type SignatureIndexes = { contractSignatureIndex: number; signerSignatureIndex: number }
 
-/** The marketplace's current signature indexes; an order signed with stale ones is unredeemable. */
 export function fetchSignatureIndexes(signer: string, chainId: number): Promise<SignatureIndexes> {
   return readSignatureIndexes(getOffchainMarketplaceContract(chainId), signer)
 }
 
-/** A signatures contract's current indexes for `signer` (a marketplace or a coupon manager). */
 export async function readSignatureIndexes(contract: ContractData, signer: string): Promise<SignatureIndexes> {
   const [contractIndex, signerIndex] = await Promise.all([
     readContract<bigint>(contract, 'contractSignatureIndex'),
@@ -202,7 +184,6 @@ export async function readSignatureIndexes(contract: ContractData, signer: strin
   return { contractSignatureIndex: Number(contractIndex), signerSignatureIndex: Number(signerIndex) }
 }
 
-/** The marketplace-api: the environment's on a Decentraland host, else that of the node serving the page. */
 export const marketplaceUrl = (host = typeof window === 'undefined' ? '' : window.location.host) =>
   isDecentralandHost(host) ? config.get('MARKETPLACE_SERVER_URL') : `${catalystUrl()}${MARKET_PREFIX}`
 
@@ -214,7 +195,6 @@ export class TradeNotFoundError extends Error {
   }
 }
 
-/** A stored order: GET /v1/trades/:id. */
 export async function fetchTrade(tradeId: string): Promise<Trade> {
   const response = await fetch(`${marketplaceUrl()}/v1/trades/${encodeURIComponent(tradeId)}`)
   if (response.status === 404) {
@@ -227,7 +207,6 @@ export async function fetchTrade(tradeId: string): Promise<Trade> {
   return body.data
 }
 
-/** marketplace-server still sees an open order for the item: the previous one isn't indexed as cancelled yet. */
 export class TradeConflictError extends Error {
   constructor(message: string) {
     super(message)
@@ -235,7 +214,6 @@ export class TradeConflictError extends Error {
   }
 }
 
-/** Stores a signed order: POST /v1/trades. Answers the stored trade id. */
 export async function createTrade(address: string, trade: TradeCreation): Promise<string> {
   const response = await signedFetch(
     address,

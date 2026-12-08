@@ -27,14 +27,12 @@ function failure(err: unknown): WalletFailure {
   return typeof err === "object" && err !== null ? (err as WalletFailure) : {};
 }
 
-/** The reader turned the request down in their wallet (EIP-1193 4001, or a wallet that only says so in words). */
 export function isRejection(err: unknown): boolean {
   const f = failure(err);
   if (f.code === 4001 || f.code === "ACTION_REJECTED") return true;
   return typeof f.message === "string" && /user (rejected|denied)|rejected the request/i.test(f.message);
 }
 
-/** Conditions already understood, whose technical text adds nothing: a rejection, or a prompt already open. */
 export function isExpectedWalletError(err: unknown): boolean {
   return isRejection(err) || failure(err).code === -32002;
 }
@@ -49,10 +47,8 @@ function message(err: unknown): string | null {
   return typeof m === "string" && m ? m : null;
 }
 
-/** What a wallet with a request still open (EIP-1193 -32002, often one the reader closed this page's modal on) needs. */
 export const PENDING_REQUEST_HINT = "A request is already open in your wallet. Open your wallet to finish or dismiss it, then try again.";
 
-/** The modal state, and the detail it quotes, for a failure; `askedToSign` is whether the signature was requested. */
 export function failureState(err: unknown, askedToSign: boolean): { state: ConnectionState; detail: string | null } {
   if (failure(err).code === -32002) return { state: "error-connection-failed", detail: PENDING_REQUEST_HINT };
   if (askedToSign && isSignatureUnsupported(err)) return { state: "error-signature-unsupported", detail: null };
@@ -62,23 +58,17 @@ export function failureState(err: unknown, askedToSign: boolean): { state: Conne
   return { state: "error-generic", detail: message(err) };
 }
 
-/** The announced wallet to use for an option: MetaMask's or Coinbase's own provider when the browser lists it. */
 export function walletFor(option: "metamask" | "coinbase"): string | null {
   const rdns = option === "metamask" ? "io.metamask" : "com.coinbase.wallet";
   return detectWallets().some((w) => w.rdns === rdns) ? rdns : null;
 }
 
-/** Whether the browser carries MetaMask, the check upstream uses to enable its button. */
 export function hasMetaMask(): boolean {
   if (typeof window === "undefined") return false;
   const injected = window.ethereum as (typeof window.ethereum & { isMetaMask?: boolean }) | undefined;
   return !!injected?.isMetaMask || walletFor("metamask") !== null;
 }
 
-/**
- * Connects the browser wallet, then asks it to sign a session; `onPhase` hears each step as it starts. The session is
- * returned, not kept: the caller keeps it only if the reader is still waiting for this attempt.
- */
 export async function signInWithBrowserWallet(
   rdns: string,
   expirationMs: number,

@@ -6,12 +6,10 @@ import type { TranslationPath } from '/@/modules/store/translation/types';
 
 export const SEND_FAILED: TranslationPath = 'earn.errors.generic';
 
-/** The service sends no code until one of the creator's places is in the program. */
 export const NO_ACTIVE_PLACE: TranslationPath = 'earn.joined.payouts.contact.unavailable';
 
 export const DAILY_LIMIT: TranslationPath = 'earn.joined.payouts.verify.daily_limit';
 
-/** The last code's cooldown still runs, so the service sends no new one yet. */
 export const SEND_SOON: TranslationPath = 'earn.joined.payouts.verify.send_soon';
 
 const DAILY_LIMIT_CUTOFF_MS = 10 * 60_000;
@@ -19,10 +17,6 @@ const DAILY_LIMIT_CUTOFF_MS = 10 * 60_000;
 /** Whether two addresses are one to the service, which ignores case. */
 export const sameEmail = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
-/**
- * Sends a verification code to the enrollment's email.
- * @returns `null` once a code is sent, `SEND_SOON` while the last one cools down, else the line saying why not.
- */
 export function useSendCode() {
   const dispatch = useDispatch();
   return useCallback(async (): Promise<TranslationPath | null> => {
@@ -42,7 +36,6 @@ export function useSendCode() {
   }, [dispatch]);
 }
 
-/** The address the last code was sent to, and whether its cooldown still runs. */
 export function useLastCode() {
   const verification = useSelector(state => state.creatorFund.emailVerification);
   return {
@@ -54,7 +47,6 @@ export function useLastCode() {
   };
 }
 
-/** When a resend is allowed again, by the last send's answer; `null` while nothing holds it. */
 function useResendAt() {
   const verification = useSelector(state => state.creatorFund.emailVerification);
   if (verification.status === 'loading') return Infinity;
@@ -64,9 +56,8 @@ function useResendAt() {
 }
 
 /**
- * Whether a resend is held by the last send's answer; wakes when the hold ends, with no countdown.
- * A timer can fire a millisecond before `Date.now()` reaches the hold's end, so each wake that
- * still finds the hold arms the next one.
+ * Whether a resend is still held by the last send's answer. Wakes when the hold ends, and re-arms on each wake that still
+ * finds the hold, since a timer can fire a millisecond early.
  */
 export function useResendHeld() {
   const resendAt = useResendAt();

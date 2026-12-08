@@ -166,7 +166,6 @@ describe('startProjectWatcher', () => {
     });
   });
 
-  // Retried like the model above, for the same reason.
   describe('when the data layer writes the scene composite', { timeout: 15_000 }, () => {
     it('should tell the main window that the scene of the project was saved', async () => {
       startProjectWatcher(project);

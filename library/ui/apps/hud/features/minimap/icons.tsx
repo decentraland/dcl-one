@@ -1,7 +1,4 @@
-// The minimap panel's and its menu's glyphs, drawn here: the collapse button's double chevron,
-// the outlined location pin and the menu's link mark. All take `currentColor`.
 
-/** Points up; the collapse button turns it over while the map is collapsed. */
 export function DoubleChevron(): React.JSX.Element {
   return (
     <svg viewBox="0 0 15 19" width="15" height="19" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">

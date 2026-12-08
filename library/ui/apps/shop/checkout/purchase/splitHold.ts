@@ -25,9 +25,7 @@ import { newAttemptId, webLock } from "../../../../../web-core/web-lock";
 import { splitExecution, type SplitEvidenceReader } from "./splitEvidence";
 import type { ChainId } from "@shop/model/chain";
 
-/** The node's purchase history, read this many lines at a time (its most) while looking for one credit. */
 const HISTORY_PAGE = 200;
-/** How many pages the lookup reads at most for one credit: well past any buyer's history (10 000 lines). */
 export const HISTORY_MAX_PAGES = 50;
 
 /**
@@ -53,18 +51,15 @@ export function splitInFlightMessage(itemName: string | null | undefined): strin
     : "Another purchase with Credits and MANA is still confirming. Try again once it's done. Nothing was charged here.";
 }
 
-/** Of the other items' splits holding a purchase back, the one to tell the buyer about: the first that names its item. */
 export function splitToName<T extends { hold: SplitHold }>(others: T[]): T | undefined {
   return others.find((held) => held.hold.itemName) ?? others[0];
 }
 
-/** `creditExpiredOnChain` for a hold's credit (none reserved: nothing to prove). */
 export async function splitCreditOverOnChain(hold: SplitHold, finalizedTime: (chainId: number) => Promise<number>, now: number = Date.now()): Promise<boolean> {
   if (hold.creditId === null) return false;
   return creditExpiredOnChain(hold.creditExpiresAt, hold.chainId, finalizedTime, now);
 }
 
-/** How long one read of the chain's finalized time may take, its body included; past it, it proves nothing. */
 export const FINALIZED_TIME_MS = 5_000;
 
 /**
@@ -108,7 +103,6 @@ export async function creditExpiredOnChain(expiresAt: number | null | undefined,
   }
 }
 
-/** A new run's own id. */
 export const newSplitAttempt = newAttemptId;
 
 /**
@@ -123,7 +117,6 @@ export type SplitHoldClaim =
   | { kind: "busy" }
   | { kind: "unguarded" };
 
-/** Takes the line's lock (only if free) and reads its record inside it; see `SplitHoldClaim`. */
 export async function claimSplitHold(locks: LockManager | null | undefined, account: string, lineId: string): Promise<SplitHoldClaim> {
   if (!locks) return { kind: "unguarded" };
   const release = await webLock(locks, splitHoldLockName(account, lineId));
@@ -148,7 +141,6 @@ export type SplitSettlement =
   | { kind: "elsewhere" }
   | { kind: "expiring" };
 
-/** A chain reader as attribution reads it: one without `transaction` attributes nothing. */
 function evidenceOf(reader: ChainReader): SplitEvidenceReader {
   return {
     transaction: (chainId, hash) => (reader.transaction ? reader.transaction(chainId, hash) : Promise.resolve(null)),
@@ -224,7 +216,6 @@ export async function settleSplitHold(
     client: ShopClient;
     now?: number;
     sleep?: (ms: number) => Promise<void>;
-    /** The chain's finalized block time; `readerFinalizedTime(reader)` unless given. */
     finalizedTime?: (chainId: number) => Promise<number>;
   },
 ): Promise<SplitSettlement | null> {
@@ -312,7 +303,6 @@ export async function noteSplitHoldExpiry(
  */
 export type SplitHoldClearing = { kind: "cleared" } | { kind: "replaced"; current: SplitHold | null } | { kind: "busy"; unremoved?: true };
 
-/** Clears the settled `read` under the line's lock, only while it is still the record; see `SplitHoldClearing`. */
 export async function clearSettledSplitHold(locks: LockManager | null | undefined, account: string, lineId: string, read: SplitHold): Promise<SplitHoldClearing> {
   const release = await webLock(locks, splitHoldLockName(account, lineId));
   if (!release) return { kind: "busy" };

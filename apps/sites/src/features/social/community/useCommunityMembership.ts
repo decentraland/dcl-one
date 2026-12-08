@@ -36,12 +36,9 @@ type Write =
 
 export type Membership = {
   state: MembershipState;
-  /** The community as the member reads it (with their role), once known. */
   viewer: CommunityInfo | undefined;
   pending: boolean;
-  /** The write that last failed, if any; the member's standing is what it was before it. */
   failed: Write["kind"] | null;
-  /** Reads the member's standing again after it failed. */
   retry: () => void;
   join: () => void;
   requestToJoin: () => void;
@@ -49,19 +46,12 @@ export type Membership = {
   signIn: () => void;
 };
 
-/**
- * The signed-in member's standing in one community and the writes that change it: join a public
- * community, ask to join a private one, withdraw that request. Nothing changes in the cache until a
- * write succeeds, so a failed one leaves the page as it was. A sign-in started here comes back with
- * `?action=` and runs that action once.
- */
 export function useCommunityMembership(community: CommunityInfo, identity: AuthIdentity | null): Membership {
   const client = useQueryClient();
   const id = community.id;
   const viewer = useQuery(viewerCommunityQuery(identity, id));
   const wantsRequests = Boolean(identity) && community.privacy === "private";
   const requests = useQuery(joinRequestsQuery(wantsRequests ? identity : null));
-  // Keyed to the account that wrote, so a failure never shows under another account or signed out.
   const [failure, setFailure] = useState<{ kind: Write["kind"]; signer: string } | null>(null);
   const failed = failure && identity && failure.signer === identity.signer.toLowerCase() ? failure.kind : null;
 
@@ -129,12 +119,6 @@ export function useCommunityMembership(community: CommunityInfo, identity: AuthI
   };
 }
 
-/**
- * `?action=join|requestToJoin&nonce=`, set by the sign-in this page started. Once the member's
- * standing is known the parameters are dropped, and the action runs only if this tab recorded it
- * (a matching, unexpired marker, consumed here) and it still applies. A link that carries the
- * parameters alone runs nothing: the member has to click.
- */
 function usePendingAction(
   communityId: string,
   state: MembershipState,
@@ -156,7 +140,6 @@ function usePendingAction(
       next.delete(ACTION_PARAM);
       next.delete(NONCE_PARAM);
       const query = next.toString();
-      // The entry keeps its state, such as the mark of an event detail opened meanwhile.
       void navigate(
         { search: query ? `?${query}` : "" },
         { replace: true, preventScrollReset: true, state: entryState },
@@ -164,7 +147,6 @@ function usePendingAction(
     };
     if (!action) return drop();
     if (state.kind === "signed-out" || state.kind === "loading" || busy) return;
-    // A failed read of the member's standing drops the action: they retry and click themselves.
     const started = takeAction(communityId, action, nonce);
     if (started && action === "join" && state.kind === "join") perform("join");
     if (started && action === "requestToJoin" && state.kind === "request") perform("requestToJoin");

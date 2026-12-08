@@ -44,13 +44,11 @@ export function clone(
   const clones = Array.from(entityMap.entries(), ([, dst]) => dst).reverse();
 
   for (const cloned of clones) {
-    // if the entity has triggers, remap the old ids in the actions and conditions to the new ones
     if (Triggers.has(cloned)) {
       const triggers = Triggers.getMutable(cloned);
       remapTriggerActionRefs(triggers.value, idMap);
     }
 
-    // Fix the NetworkEntity component for the new entity.
     if (NetworkEntity.has(cloned)) {
       const syncComponent = SyncComponents.getOrNull(cloned);
 
@@ -71,9 +69,6 @@ export function clone(
 
   const cloned = clones[0];
 
-  // Maintain the existing shape (`ids: Map<number, number>`, `entities:
-  // Map<Entity, Entity>`) for callers that previously read the maps
-  // directly. The new primitives back both views with the same data.
   const ids = new Map<number, number>();
   for (const [oldId, newId] of idMap.entries()) ids.set(oldId, newId);
   const entities = new Map<Entity, Entity>();

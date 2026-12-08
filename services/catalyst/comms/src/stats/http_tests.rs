@@ -147,7 +147,6 @@ async fn selected_sql_metadata_order_reaches_hot_scenes_http() {
     let pool = crate::db::scratch::pool(2)
         .await
         .expect("test database required");
-    // Synthetic persisted handler input: current scene deployment schemas require string titles.
     let metadata = r#"{"v":{"id":"spoof","scene":{"base":"0,0","parcels":["0,0"]},"display":{"title":{"z":1,"a":2},"description":[{"z":true,"a":null}]},"contact":{"name":{"z":3,"a":4}},"source":{"projectId":{"$serde_json::private::Number":"12"}}}}"#;
     sqlx::query("INSERT INTO content.deployments (deployer_address,version,entity_type,entity_id,entity_metadata,entity_timestamp,entity_pointers,local_timestamp,auth_chain) VALUES ('0x0000000000000000000000000000000000000001','v3','scene','ordered-scene',$1::json,timezone('UTC',now()),ARRAY['0,0'],timezone('UTC',now()),'[]'::json)").bind(metadata).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO content.active_pointers (pointer,entity_id,entity_type) VALUES ('0,0','ordered-scene','scene')").execute(&pool).await.unwrap();

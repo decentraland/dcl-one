@@ -34,19 +34,11 @@ const ZOOM_AXIS = new BABYLON.Vector3(0, 0, 1.1);
 type AxisHelperHandle = { dispose(): void };
 
 /**
- * The Babylon implementation of {@link IRenderer}.
- *
- * This is deliberately a thin *wiring* layer over the existing Babylon modules
- * (`SceneContext`, `CameraManager`, `Gizmos`, the spawn-point manager). It owns
- * no rendering logic of its own — it adapts the established Babylon surface to
- * the renderer-agnostic contract and, crucially, translates between the
- * contract's entity-ID vocabulary and Babylon's node objects so that those
- * objects never escape this file.
+ * Babylon implementation of IRenderer: a thin wiring layer over the Babylon modules.
+ * Translates entity IDs to Babylon nodes so those objects never escape this file.
  */
 export class BabylonRenderer implements IRenderer {
-  // The reverse-channel bus lives on SceneContext so the Babylon input/gizmo
-  // code can emit onto it; the adapter just re-exposes it as the contract's
-  // `events`. Same emitter, two views.
+  // The bus lives on SceneContext so the input and gizmo code can emit onto it.
   readonly events: Emitter<RendererEvents>;
 
   readonly camera: RendererCamera;
@@ -79,9 +71,7 @@ export class BabylonRenderer implements IRenderer {
     this.debug = createDebugFacade(scene);
     this.activity = createBabylonActivityTracking(scene, cameraManager.getCamera());
 
-    // The axis indicator is a renderer editor-visual: it draws an orientation
-    // gizmo into a secondary scene and follows the editor camera. The inspector
-    // no longer reaches into the scene to set it up — the renderer owns it.
+    // The renderer owns the axis indicator, an editor visual; the inspector does not set it up.
     this.#axisHelper = setupAxisHelper(scene, () => {
       const camera = cameraManager.getCamera();
       const direction = camera.target.subtract(camera.position).normalize();
@@ -91,16 +81,13 @@ export class BabylonRenderer implements IRenderer {
       };
     });
 
-    // Bridge the renderer's native speed observable into the agnostic event bus.
-    // The observable belongs to the longer-lived CameraManager, so we must
-    // detach on dispose or this adapter (and its event bus) leaks.
+    // Detach on dispose: the observable lives on the longer-lived CameraManager and would leak this bus.
     const speedEmitter = cameraManager.getSpeedChangeObservable();
     const onSpeed = (speed: number) => this.events.emit('cameraSpeedChange', { speed });
     speedEmitter.on('change', onSpeed);
     this.#disposeSpeedBridge = () => speedEmitter.off('change', onSpeed);
 
-    // Emit `cameraChange` whenever the camera moves, so the inspector can mirror
-    // framing/minimap state (contract event that was previously never fired).
+    // Emit cameraChange on every camera move, so framing and minimap state can mirror it.
     const babylonCamera = cameraManager.getCamera();
     const cameraObserver = babylonCamera.onViewMatrixChangedObservable.add(() => {
       this.events.emit('cameraChange', undefined);
@@ -108,19 +95,14 @@ export class BabylonRenderer implements IRenderer {
     this.#disposeCameraBridge = () =>
       babylonCamera.onViewMatrixChangedObservable.remove(cameraObserver);
 
-    // Signal readiness once construction completes. Deferred to a microtask so a
-    // consumer that subscribes synchronously right after `new BabylonRenderer()`
-    // still receives it.
+    // Signal readiness in a microtask, so a subscriber made right after construction still receives it.
     queueMicrotask(() => {
       if (!this.#disposed) this.events.emit('ready', undefined);
     });
   }
 
   setSelection(_entities: Entity[]): void {
-    // Selection is currently driven through the ECS Selection editor-component,
-    // which the renderer already projects to visuals via putEntitySelectedComponent.
-    // The method exists so callers can stop reaching for Babylon directly; the
-    // ECS-driven path remains the source of truth during migration.
+    // Selection is driven by the ECS Selection component; this method only stops callers reaching into Babylon.
   }
 
   async getPointerWorldPoint(ndc?: { x: number; y: number }): Promise<Vector3 | null> {
@@ -156,8 +138,6 @@ export class BabylonRenderer implements IRenderer {
     this.events.all.clear();
   }
 }
-
-// --- Camera facade ---------------------------------------------------------
 
 function createCameraFacade(cm: CameraManager, context: SceneContext): RendererCamera {
   return {
@@ -195,8 +175,6 @@ function createCameraFacade(cm: CameraManager, context: SceneContext): RendererC
   };
 }
 
-// --- Gizmos facade ---------------------------------------------------------
-
 function createGizmosFacade(g: Gizmos): RendererGizmos {
   return {
     isEnabled: () => g.isEnabled(),
@@ -209,17 +187,12 @@ function createGizmosFacade(g: Gizmos): RendererGizmos {
   };
 }
 
-// --- Metrics facade --------------------------------------------------------
-
 function createMetricsFacade(scene: BABYLON.Scene, context: SceneContext): RendererMetrics {
   return {
     getSceneMetrics: () => computeSceneMetrics(scene),
     getEntitiesOutsideLayout: () => computeEntitiesOutsideLayout(scene, context),
     onChange: (cb): Unsubscribe => {
-      // Coalesce bursts: a scene load adding N meshes fires the observables N
-      // times synchronously, and each consumer (Metrics.tsx, SceneMinimap.tsx)
-      // recomputes per fire. Collapse a synchronous burst into one callback via
-      // a microtask so the batch triggers a single recompute.
+      // Coalesce a synchronous burst (a scene load fires N mesh observables) into one microtask callback.
       let queued = false;
       const handler = () => {
         if (queued) return;
@@ -229,9 +202,7 @@ function createMetricsFacade(scene: BABYLON.Scene, context: SceneContext): Rende
           cb();
         });
       };
-      // Anything that can change triangle/material/texture counts or
-      // layout-bounds membership: mesh lifecycle, async data loads, and the
-      // out-of-layout multi-material the bounds visual creates/removes.
+      // Mesh lifecycle, async loads and the bounds visual's multi-material change triangle, material and texture counts.
       scene.onDataLoadedObservable.add(handler);
       scene.onMeshRemovedObservable.add(handler);
       scene.onNewMeshAddedObservable.add(handler);
@@ -247,8 +218,6 @@ function createMetricsFacade(scene: BABYLON.Scene, context: SceneContext): Rende
     },
   };
 }
-
-// --- Viewport facade -------------------------------------------------------
 
 function createViewportFacade(scene: BABYLON.Scene, context: SceneContext): RendererViewport {
   return {
@@ -272,8 +241,6 @@ function createViewportFacade(scene: BABYLON.Scene, context: SceneContext): Rend
     },
   };
 }
-
-// --- Spawn points facade ---------------------------------------------------
 
 function createSpawnPointsFacade(
   sp: SceneContext['spawnPoints'],
@@ -311,8 +278,6 @@ function createSpawnPointsFacade(
     },
   };
 }
-
-// --- Debug facade ----------------------------------------------------------
 
 function createDebugFacade(scene: BABYLON.Scene): RendererDebug {
   return {

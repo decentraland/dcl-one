@@ -439,9 +439,7 @@ mod tests {
             }
         }
         assert_eq!(compared, documents.len() * 27);
-        // The one input the bodies answer apart, which no generated column
-        // passes (`raw` is NOT NULL): a SQL NULL document, where the shipped
-        // body's cardinality(NULL) left the start_at arm NULL.
+        // A SQL NULL document, the one input the bodies answer apart (`raw` is NOT NULL): the shipped body's cardinality(NULL) left the start_at arm NULL.
         let (shipped, one_pass): (Option<String>, Option<String>) =
             sqlx::query_as(sqlx::AssertSqlSafe(format!(
                 "SELECT {old_until}(NULL, '2031-03-01'::timestamp, 1000, NULL)::text, \

@@ -211,8 +211,6 @@ async fn recipients(
     intent: &Intent,
 ) -> anyhow::Result<Vec<Recipient>> {
     let community_id = Uuid::parse_str(text(&intent.event, "community_id")).ok();
-    // Upstream scoped events_started to the community for every recipient: a
-    // member who opted out of the community gets no notice, even with an RSVP.
     let rows = sqlx::query_as(sqlx::AssertSqlSafe(RECIPIENTS_SQL.as_str()))
         .bind(&intent.event_id)
         .bind(&intent.kind)
@@ -234,7 +232,6 @@ fn metadata(intent: &Intent, recipient: &Recipient, links: &Links) -> Value {
         .as_deref()
         .map(crate::explore::sanitize::strip_all_markup)
         .filter(|n| !n.is_empty());
-    // A name that was only markup is left out of the sentence.
     let named = if name.is_empty() {
         String::new()
     } else {
@@ -242,8 +239,6 @@ fn metadata(intent: &Intent, recipient: &Recipient, links: &Links) -> Value {
     };
     let description =
         crate::explore::sanitize::sanitize_event_description(text(&intent.event, "description"));
-    // `Notifications/index.ts:48,85,205`: the jump-in link; the other kinds
-    // had no link upstream and keep this node's event page.
     let link = match intent.kind.as_str() {
         "events_starts_soon" | "events_started" | "event_approved" => {
             crate::explore::events::notifications::event_link(
@@ -252,8 +247,6 @@ fn metadata(intent: &Intent, recipient: &Recipient, links: &Links) -> Value {
                 &intent.event,
             )
         }
-        // A rejected event is not public, so its owner lands in its editor; a
-        // deleted one has no page left, so My Events.
         "event_rejected" => format!(
             "{base}/events/edit-event/{}",
             urlencoding::encode(&intent.event_id)
@@ -262,7 +255,6 @@ fn metadata(intent: &Intent, recipient: &Recipient, links: &Links) -> Value {
         _ => format!("{base}/events?id={}", urlencoding::encode(&intent.event_id)),
     };
     let (title, description) = match intent.kind.as_str() {
-        // `Notifications/index.ts:56-57`
         "events_starts_soon" => (
             "Event starts in an hour".to_string(),
             format!("The event{named} starts in an hour."),
@@ -293,7 +285,6 @@ fn metadata(intent: &Intent, recipient: &Recipient, links: &Links) -> Value {
         intent.kind.as_str(),
         "events_starts_soon" | "events_started" | "event_created"
     ) {
-        // `Notifications/index.ts:63,105,138`: the recipient of a per-attendee notice.
         metadata["attendee"] = json!(recipient.address);
     }
     if let Some(start) = intent.occurrence_start {
@@ -315,7 +306,6 @@ fn metadata(intent: &Intent, recipient: &Recipient, links: &Links) -> Value {
         metadata["communityId"] = json!(community);
         metadata["communityName"] = json!(community_name);
         if let Some(hash) = recipient.community_thumbnail.as_deref() {
-            // The stored thumbnail lives under the canonical UUID.
             let id = Uuid::parse_str(community).map_or(community.to_string(), |id| id.to_string());
             metadata["communityThumbnail"] = json!(crate::communities::versioned_thumbnail_url(
                 &links.community_cdn,
@@ -334,7 +324,6 @@ fn metadata(intent: &Intent, recipient: &Recipient, links: &Links) -> Value {
         metadata["reason"] = json!(text(&intent.event, "rejection_reason"));
     }
     if intent.kind == "event_deleted" {
-        // Upstream sent `reason` only when the moderator gave one.
         let reason = text(&intent.event, "deleted_reason");
         if !reason.is_empty() {
             metadata["reason"] = json!(reason);
@@ -820,7 +809,6 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        // Imported RSVPs occupy the same authoritative attendance relation.
         sqlx::query("INSERT INTO explore.event_attendance_local(event_id,signer,action,signed_payload) VALUES($1,$2,'going','{\"user_name\":\"Imported\"}')")
             .bind(&event).bind(DUAL).execute(&pool).await.unwrap();
         sqlx::query("INSERT INTO social.subscriptions(address,email,details) VALUES($1,'imported@example.org','{\"ignore_all_in_app\":true}')")
@@ -1254,8 +1242,6 @@ mod tests {
             "rolled-back event transitions leave no delivery intent"
         );
 
-        // A high-degree audience advances in bounded pages. A restart or
-        // concurrent worker resumes after the committed recipient key.
         let body: CreateEvent = serde_json::from_value(json!({"name":"Paged","start_at":"2100-01-01T12:00:00Z","duration":3600000,"x":0,"y":0})).unwrap();
         let paged = moderation::create_as(
             &pool,
@@ -1383,10 +1369,6 @@ mod tests {
         assert_eq!(count(pool, &event_id, "event_approved", &address).await, 1);
     }
 
-    // The worker deliberately returns when its wall-clock budget expires.
-    // Assert eventual completion and durable progress within an elapsed bound.
-    // SKIP LOCKED may finish a pass immediately while a cancelled SQL request
-    // still holds a claim until its server timeout/rollback completes.
     async fn drain_until_complete(
         pool: &PgPool,
         now: NaiveDateTime,
@@ -1479,8 +1461,6 @@ mod tests {
             .chars()
             .chain("00000000".chars())
             .collect::<String>();
-        // 125 simultaneous starts with local consent, 1,000 live catalogue
-        // rows without local consent, and 1,000 expired rows with consent.
         sqlx::query("INSERT INTO explore.event (id,name,approved,start_at,finish_at,next_finish_at,duration_ms,raw)
             SELECT $1 || ':' || n,'Catchup',true,$2,$2 + interval '1 hour',$2 + interval '1 hour',3600000,
                 jsonb_build_object('name','Catchup','approved',true,'start_at',$2::timestamp,'duration',3600000,'user',$3)
@@ -1544,8 +1524,6 @@ mod tests {
             before.elapsed()
         );
 
-        // A large community resumes after a partially committed page and an
-        // additional short-budget pass. Runner speed must not determine correctness.
         let large_community = Uuid::new_v4();
         let large_event = format!("{prefix}:large");
         sqlx::query("INSERT INTO social.communities(id,name,owner_address) VALUES($1,'Large',$2)")
@@ -1613,8 +1591,6 @@ mod tests {
             large_before.elapsed()
         );
 
-        // An approval or new mirror arriving after the scan has passed its due
-        // time still gets a live started notice, and a late reminder is caught.
         for (suffix, start) in [
             ("late-start", now - Span::minutes(5)),
             ("late-reminder", now + Span::minutes(20)),
@@ -1649,8 +1625,6 @@ mod tests {
             };
             assert_eq!(count(pool, &id, kind, &address).await, 1);
         }
-        // Moving an already-scanned future event earlier creates a fresh due
-        // occurrence, without depending on a monotonically advancing cursor.
         let moved = format!("{prefix}:moved");
         let start = now + Span::hours(3);
         let mut body = json!({"id":moved,"name":"Moved","approved":true,"start_at":start.and_utc().to_rfc3339(),"finish_at":(start+Span::hours(1)).and_utc().to_rfc3339(),"duration":3600000});
@@ -1684,8 +1658,6 @@ mod tests {
         .unwrap();
         assert_eq!(count(pool, &moved, "events_starts_soon", &address).await, 1);
 
-        // A queued started notice can become stale during an outage, and is
-        // consumed without producing either an in-app row or email delivery.
         let stale_id = Uuid::new_v4();
         let stale_event = format!("{prefix}:1126");
         sqlx::query("INSERT INTO social.event_notification_intents(id,event_id,kind,event,local_event,occurrence_start,occurred_at)
@@ -1874,8 +1846,6 @@ mod tests {
             "server timeouts do not leak into pooled callers"
         );
 
-        // Delay only reminder inserts on this fixture. The independent start
-        // scanner still commits while PostgreSQL cancels the slow reminder SQL.
         let reminder = format!("{prefix}-reminder");
         let started = format!("{prefix}-started");
         add_event(pool, &reminder, &address, now + Span::minutes(10)).await;
@@ -1892,8 +1862,6 @@ mod tests {
             now,
         )
         .await;
-        // Unlike deadline deferrals, an ordinary scan database failure remains
-        // a failed job, but queued host notices still receive their turn.
         sqlx::query(sqlx::AssertSqlSafe(format!("CREATE OR REPLACE FUNCTION social.{function}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.event_id='{reminder}' AND NEW.kind='events_starts_soon' THEN RAISE EXCEPTION 'test scan failure'; END IF; RETURN NEW; END $$"))).execute(pool).await.unwrap();
         let queued_event = format!("{prefix}-scan-error-delivery");
         sqlx::query("INSERT INTO social.event_notification_intents(id,event_id,kind,event,local_event,occurred_at) VALUES($1,$2,'event_approved',$3,false,$4)")
@@ -1955,8 +1923,6 @@ mod tests {
             (now - Span::minutes(50)).and_utc().to_rfc3339()
         );
 
-        // Community opt-outs use one canonical UUID representation even if a
-        // legacy event stores its association with uppercase hex digits.
         let community = Uuid::new_v4();
         let community_event = format!("{prefix}-community");
         sqlx::query(
@@ -1986,7 +1952,6 @@ mod tests {
             !queued,
             "canonical opt-out prevents noncanonical event IDs creating empty work"
         );
-        // An already queued notice must also honor a legacy uppercase opt-out.
         sqlx::query("INSERT INTO social.event_notification_intents(id,event_id,kind,event,local_event,occurred_at) SELECT $1,id,'event_created',raw,true,$3 FROM explore.event WHERE id=$2")
             .bind(Uuid::new_v4()).bind(&community_event).bind(now).execute(pool).await.unwrap();
         drain_until_complete(pool, now, &community_event, 1).await;
@@ -2029,7 +1994,6 @@ mod tests {
                 .await
                 .unwrap()
         );
-        // Ordinary maintenance failures must not block already queued delivery.
         let cleanup_event = format!("{prefix}-cleanup-error");
         let delivery_event = format!("{prefix}-cleanup-delivery");
         sqlx::query("INSERT INTO social.event_notification_intents(id,event_id,kind,event,local_event,occurred_at,processed_at) VALUES($1,$2,'event_approved','{}',false,$3,$3)")
@@ -2073,7 +2037,6 @@ mod tests {
             retained,
             "failed cleanup rolls back without preventing delivery"
         );
-        // A pass-start horizon must not permit a notice that expires during work.
         let expired_reminder = format!("{prefix}-expired-during-pass");
         let event_start = now - Span::minutes(1);
         add_event(pool, &expired_reminder, &address, event_start).await;
@@ -2084,8 +2047,6 @@ mod tests {
             count(pool, &expired_reminder, "events_starts_soon", &address).await,
             0
         );
-        // A real PostgreSQL lock timeout takes the same observable deferral
-        // path as statement cancellation, without backing off delivery.
         let lock_event = format!("{prefix}-scan-lock");
         add_event(pool, &lock_event, &address, now + Span::minutes(10)).await;
         let mut held = pool.begin().await.unwrap();
@@ -2180,7 +2141,6 @@ mod tests {
             );
             assert_eq!(payload["image"], absolute, "{stored}");
         }
-        // An image the read side drops is sent empty.
         for dropped in ["javascript:x", "/other/a.webp"] {
             let payload = metadata(
                 &intent("event_approved", json!({"name":"Dropped","image":dropped})),
@@ -2192,7 +2152,6 @@ mod tests {
             );
             assert_eq!(payload["image"], "", "{dropped}");
         }
-        // Without `PUBLIC_URL` a poster stays relative, as `GET` serves it.
         let payload = metadata(
             &intent(
                 "event_approved",
@@ -2496,8 +2455,6 @@ mod tests {
                 urlencoding::encode(&format!("{prefix}:in-59"))
             )
         );
-        // Two minutes later the later occurrence crosses the hour line, while
-        // the Slack channel is off: the reminder goes out, no notice is queued.
         links.slack_notices = false;
         run_once(&pool, &links, now + Span::minutes(2))
             .await

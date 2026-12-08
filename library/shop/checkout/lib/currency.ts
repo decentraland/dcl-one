@@ -21,7 +21,6 @@ export const CURRENCY = { name: "Credits", nameSingular: "Credit" } as const;
 /** THE PEG: one credit is ten US cents (upstream `USD_CENTS_PER_CREDIT`). */
 export const USD_CENTS_PER_CREDIT = CENTS_PER_CREDIT;
 
-/** Credits to US dollars. Exact: a credit is a whole number of cents. */
 export function creditsToUsd(credits: number): number {
   return (credits * USD_CENTS_PER_CREDIT) / 100;
 }
@@ -42,7 +41,6 @@ export function usdCentsToCreditsFloor(cents: number): number {
   return whole === null ? Math.floor(cents / USD_CENTS_PER_CREDIT) : creditsFloor(whole);
 }
 
-/** The unit word for an amount: "1 Credit", "2 Credits". */
 export function creditsUnit(n: number): string {
   return n === 1 ? CURRENCY.nameSingular : CURRENCY.name;
 }
@@ -53,18 +51,15 @@ function isOneCredit(value: unknown): boolean {
   return false;
 }
 
-/** The unit word for a displayed amount that may be a formatted string ("1", "1,250"): "credit"/"credits". */
 export function creditsNoun(value: unknown, capitalized = false): string {
   const noun = isOneCredit(value) ? CURRENCY.nameSingular : CURRENCY.name;
   return capitalized ? noun : noun.toLowerCase();
 }
 
-/** The screen-reader suffix after a bare number printed next to the credit mark: " credits". */
 export function creditsSrLabel(value: unknown): string {
   return " " + creditsNoun(value);
 }
 
-/** "270 Credits" / "1 Credit". */
 export function formatAmount(n: number): string {
   return `${n} ${creditsUnit(n)}`;
 }
@@ -81,19 +76,14 @@ function formatterFor(cache: Map<string, Intl.NumberFormat>, locale: string, opt
   return f;
 }
 
-/** Compact, for tight spaces: 12_000 -> "12K". Lossy: pair it with a title carrying `formatCreditsFull`. */
 export function formatCredits(n: number, locale = "en"): string {
   return formatterFor(compactCache, locale, { notation: "compact", maximumFractionDigits: 2 }).format(n);
 }
 
-/** Full and grouped: 5_500_000 -> "5,500,000". */
 export function formatCreditsFull(n: number, locale = "en"): string {
   return formatterFor(fullCache, locale, {}).format(n);
 }
 
-// ---- mana-convert: MANA <-> USD at a given rate, pure bigint arithmetic ----
-
-/** Upstream `ManaRate`: the aggregator answer and its decimals (model/money `ManaUsdRate`). */
 export type ManaRate = ManaUsdRate;
 
 export const USD_WEI_PER_CENT = 10n ** 16n;
@@ -103,7 +93,6 @@ function toWei(manaWei: string | bigint): ManaWei | null {
   return parseManaWei(manaWei);
 }
 
-/** MANA wei to USD wei (1e18 = $1): `wei * rate / 10^decimals`, flooring. */
 export function manaWeiToUsdWei(manaWei: string | bigint, { rate, decimals }: ManaRate): bigint {
   const wei = toWei(manaWei);
   if (wei === null) throw new RangeError(`not a MANA amount: ${String(manaWei)}`);
@@ -118,7 +107,6 @@ export function usdCentsToManaWei(cents: number, { rate, decimals }: ManaRate): 
   return (num + rate - 1n) / rate;
 }
 
-/** MANA wei to credits shown, rounded UP and at least 1; null for a malformed amount. */
 export function manaWeiToCredits(manaWei: string | bigint, rate: ManaRate): number | null {
   let usdWei: bigint;
   try {
@@ -132,7 +120,6 @@ export function manaWeiToCredits(manaWei: string | bigint, rate: ManaRate): numb
   return n < 1 ? 1 : n;
 }
 
-/** MANA wei to USD cents, rounded UP (model/money `manaUsdCentsCeil`); 0 when it cannot be priced. */
 export function manaWeiToUsdCents(manaWei: string | bigint, rate: ManaRate): number {
   const wei = toWei(manaWei);
   if (wei === null) return 0;
@@ -140,10 +127,8 @@ export function manaWeiToUsdCents(manaWei: string | bigint, rate: ManaRate): num
 }
 
 /**
- * The credit price to DISPLAY for a listing row. A legacy MANA row converts at the live rate
- * (indicative until checkout locks it), a USD-pegged row already carries its credits, and 0 means "no
- * price yet" while the rate loads. A row the payment rule makes MANA-only (a resale, LAND, a rental)
- * has no credit price at all: null.
+ * The credit price to display for a listing row: a legacy MANA row converts at the live rate, a USD-pegged row carries its credits, and 0 means
+ * the rate is still loading. A MANA-only row (resale, LAND, rental) has no credit price: null.
  */
 export function displayCredits(row: { manaWei?: string | null; priceCredits: number; manaOnly?: boolean }, rate: ManaRate | undefined): number | null {
   if (row.manaOnly) return null;

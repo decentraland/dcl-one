@@ -105,7 +105,6 @@ async fn confident<S: Source>(tok: &mut Tokenizer<'_, S>, size: u64) -> Result<P
     let at = |offset: usize, sig: &[u8]| has(&b, offset, sig);
     let found = |mime| Ok(Pass::Found(mime));
 
-    // -- 2-byte signatures --
     if at(0, b"BM") {
         return found("image/bmp");
     }
@@ -135,7 +134,6 @@ async fn confident<S: Source>(tok: &mut Tokenizer<'_, S>, size: u64) -> Result<P
         return found("application/x-arj");
     }
 
-    // -- 3-byte signatures --
     if at(0, &[0xEF, 0xBB, 0xBF]) {
         tok.pos += 3;
         return Ok(Pass::Bom);
@@ -146,7 +144,6 @@ async fn confident<S: Source>(tok: &mut Tokenizer<'_, S>, size: u64) -> Result<P
     if at(0, &[0x49, 0x49, 0xBC]) {
         return found("image/vnd.ms-photo");
     }
-    // A gzip is `tar.gz` or `gz`; both are `application/gzip`, so the inflated head is not read.
     if at(0, &[0x1F, 0x8B, 0x08]) {
         return found("application/gzip");
     }
@@ -177,7 +174,6 @@ async fn confident<S: Source>(tok: &mut Tokenizer<'_, S>, size: u64) -> Result<P
         return found("application/x-shockwave-flash");
     }
 
-    // -- 4-byte signatures --
     if at(0, &[0xFF, 0xD8, 0xFF]) {
         return found(if b[3] == 0xF7 {
             "image/jls"
@@ -319,7 +315,6 @@ async fn confident<S: Source>(tok: &mut Tokenizer<'_, S>, size: u64) -> Result<P
         return found("application/x-ft-windows-registry-hive");
     }
 
-    // -- 5-byte signatures --
     if at(0, b"OTTO\0") {
         return found("font/otf");
     }
@@ -363,7 +358,6 @@ async fn confident<S: Source>(tok: &mut Tokenizer<'_, S>, size: u64) -> Result<P
         return found("application/vnd.google.draco");
     }
 
-    // -- 6-byte signatures --
     if at(0, &[0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00]) {
         return found("application/x-xz");
     }
@@ -393,7 +387,6 @@ async fn confident<S: Source>(tok: &mut Tokenizer<'_, S>, size: u64) -> Result<P
         return found("application/x-cpio");
     }
 
-    // -- 7-byte signatures --
     if at(0, b"BLENDER") {
         return found("application/x-blender");
     }
@@ -401,7 +394,6 @@ async fn confident<S: Source>(tok: &mut Tokenizer<'_, S>, size: u64) -> Result<P
         let Some(name) = tok.skip_read(8, 13).await? else {
             return Ok(Pass::Stop);
         };
-        // `StringType(13, 'ascii')` drops each byte's high bit.
         let debian = name
             .iter()
             .map(|c| c & 0x7F)
@@ -416,7 +408,6 @@ async fn confident<S: Source>(tok: &mut Tokenizer<'_, S>, size: u64) -> Result<P
         return found("text/vtt");
     }
 
-    // -- 8-byte signatures --
     if at(0, &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) {
         tok.pos += 8;
         return png(tok, size).await;
@@ -431,7 +422,6 @@ async fn confident<S: Source>(tok: &mut Tokenizer<'_, S>, size: u64) -> Result<P
         return found("video/quicktime");
     }
 
-    // -- 9-byte signatures --
     if at(0, &[0x49, 0x49, 0x52, 0x4F, 0x08, 0x00, 0x00, 0x00, 0x18]) {
         return found("image/x-olympus-orf");
     }
@@ -442,12 +432,10 @@ async fn confident<S: Source>(tok: &mut Tokenizer<'_, S>, size: u64) -> Result<P
         return found(iso_bmff_brand(&b[8..12]));
     }
 
-    // -- 10-byte signatures --
     if at(0, b"REGEDIT4\r\n") {
         return found("application/x-ms-regedit");
     }
 
-    // -- 12-byte signatures --
     if at(0, b"RIFF") {
         if at(8, b"WEBP") {
             return found("image/webp");
@@ -531,7 +519,6 @@ async fn confident<S: Source>(tok: &mut Tokenizer<'_, S>, size: u64) -> Result<P
         return found("application/x-cfb");
     }
 
-    // Increase sample size from 32 to 256.
     let b = sample(tok, 256).await?;
     let at = |offset: usize, sig: &[u8]| has(&b, offset, sig);
     if at(36, b"acsp") {
@@ -611,7 +598,6 @@ async fn confident<S: Source>(tok: &mut Tokenizer<'_, S>, size: u64) -> Result<P
         return found("application/x-indesign");
     }
 
-    // Increase sample size from 256 to 512.
     let b = sample(tok, 512).await?;
     let at = |offset: usize, sig: &[u8]| has(&b, offset, sig);
     if (at(257, b"ustar") && matches!(b[262], 0 | b' '))
@@ -652,7 +638,6 @@ async fn imprecise<S: Source>(
     if at(0, &[0x00, 0x00, 0x01, 0x00]) || at(0, &[0x00, 0x00, 0x02, 0x00]) {
         return Ok(Some("image/x-icon"));
     }
-    // `scanMpeg(0)`: ADTS is AAC, layers 1 to 3 are MPEG audio.
     if b[0] != 0xFF || b[1] & 0xE0 != 0xE0 {
         return Ok(None);
     }
@@ -678,7 +663,6 @@ fn iso_bmff_brand(raw: &[u8]) -> &'static str {
         "crx" => "image/x-canon-cr3",
         b if b.starts_with("3g2") => "video/3gpp2",
         b if b.starts_with("3g") => "video/3gpp",
-        // M4P, F4V, F4P and every other brand.
         _ => "video/mp4",
     }
 }
@@ -889,7 +873,6 @@ async fn asf<S: Source>(tok: &mut Tokenizer<'_, S>, size: u64) -> Result<Pass, S
                 .try_into()
                 .expect("an 8-byte slice is a [u8; 8]"),
         );
-        // `ignore` of a negative payload throws.
         if object < 24 || !tok.ignore(object - 24).await? {
             return Ok(Pass::Stop);
         }
@@ -1099,7 +1082,6 @@ async fn zip_walk<S: Source>(
             return Ok(Ok(()));
         }
         if signature[..] != LOCAL {
-            // 'Encrypted ZIP' or 'Unexpected signature': both throw.
             return Ok(Err(ZipEnd::Error));
         }
         let Some(header) = tok.read(30).await? else {
@@ -1134,7 +1116,6 @@ async fn zip_walk<S: Source>(
             return Ok(eos);
         }
         let data = if descriptor && compressed == 0 {
-            // The size is unknown: the data runs to the next data-descriptor signature.
             let mut data = Vec::new();
             loop {
                 if tok.src.fetched() > MAX_ZIP_READ {
@@ -1364,7 +1345,6 @@ mod tests {
             bytes.resize(5000, 0);
             assert_eq!(sniffed(&bytes, 5000).await, mime, "{name}");
         }
-        // Text formats, JSON included, are not recognised.
         let mut json = b"{\"version\":\"v3\"}".to_vec();
         json.resize(5000, b' ');
         assert_eq!(sniffed(&json, 5000).await, "application/octet-stream");

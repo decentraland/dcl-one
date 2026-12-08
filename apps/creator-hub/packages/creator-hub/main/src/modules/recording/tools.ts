@@ -61,7 +61,6 @@ export const VAD_MODEL = {
   bytes: 885_098,
 } as const;
 
-// The npm part is a few MB; the model dominates.
 const PACKAGE_MB = 5;
 
 export function modelFor(language: string): ModelId {
@@ -243,7 +242,6 @@ function progressCounter(
   });
 }
 
-// Exported for tests: the fetch is injectable, nothing else about it is.
 export async function downloadModel(
   { url, target, sha256, bytes }: Download,
   onPercent: (percent: number) => void,
@@ -284,7 +282,6 @@ export async function downloadModel(
   }
 }
 
-// Models an older app version downloaded (e.g. the "base" models before "small") are dead weight.
 async function removeStaleModels(): Promise<void> {
   const dir = path.join(getToolsDir(), 'models');
   const current = new Set<string>([...Object.values(MODELS).map(m => m.file), VAD_MODEL.file]);

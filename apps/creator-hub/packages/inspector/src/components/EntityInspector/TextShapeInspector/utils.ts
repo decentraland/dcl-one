@@ -6,19 +6,14 @@ import { toColor3, toColor4, toHex } from '../../ui/ColorField/utils';
 import { toString } from '../utils';
 import type { TextShapeInput } from './types';
 
-// `min` is a floor, not a ceiling: a field below it clamps up to `min` instead of persisting
-// a negative/invalid value. Pass no `min` for fields that may legitimately go negative
-// (e.g. shadow offsets, which encode direction).
+// `min` is a floor: a field below it clamps up. Pass no `min` for fields that may go negative, like shadow offsets.
 const toNumber = (value: string, min?: number) => {
   const num = Number(value) || 0;
   return min !== undefined ? Math.max(num, min) : num;
 };
 
-// the hex color picker is RGB-only, so the alpha channel is carried through the
-// input separately (see TextShapeInput.textColorAlpha) and reapplied here
 const toColor4WithAlpha = (hex: string, alpha: string): NonNullable<PBTextShape['textColor']> => {
   const color = toColor4(hex);
-  // an 8-digit hex (#RRGGBBAA) already carries its own alpha
   if (hex && hex.length > 7) return color;
   const parsedAlpha = alpha === '' ? NaN : Number(alpha);
   return { ...color, a: isNaN(parsedAlpha) ? color.a : parsedAlpha };
@@ -138,8 +133,6 @@ export function isValidInput(): boolean {
   return true;
 }
 
-// this interfaces (Font & TextAlignMode) are exported as const, thus not existing at runtime
-// maybe we could enable "preserveConstEnums" ts flag?
 export const FONTS = [
   {
     value: Font.F_SANS_SERIF,

@@ -71,7 +71,6 @@ export function parseTexture(
 
 export function parseSyncComponents(engine: IEngine, componentNames: string[]): number[] {
   return componentNames.reduce((acc: number[], $) => {
-    // try/catch it since the component might not exist in engine...
     try {
       const component = engine.getComponent($);
       return [...acc, component.componentId];
@@ -82,9 +81,7 @@ export function parseSyncComponents(engine: IEngine, componentNames: string[]): 
   }, []);
 }
 
-/**
- * Recursively resolves {self} string references in an object to the provided entity ID
- */
+/** Recursively resolves {self} string references in an object to the entity id. */
 export function resolveSelfReferences(obj: any, entityId: Entity): any {
   if (obj === null || obj === undefined) {
     return obj;

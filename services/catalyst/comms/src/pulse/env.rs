@@ -37,9 +37,7 @@ const DEFAULT_BIND: &str = "0.0.0.0:9000";
 const DEFAULT_WT_BIND: &str = "0.0.0.0:7743";
 pub const DEFAULT_LOG_FILTER: &str = "catalyst=info";
 const DEFAULT_REPLAY_STATE_PATH: &str = "data/pulse-replay.tsv";
-// Every transport slot has a preallocated snapshot ring.
 const MAX_SNAPSHOT_HISTORY_CAPACITY: usize = 256;
-// The simulation ticker also polls pending connection timeouts.
 const MAX_SIMULATION_BASE_TICK_MS: u32 = 1_000;
 
 const BOOL_TRUE: &[&str] = &["1", "true", "yes", "on"];
@@ -575,7 +573,6 @@ pub(crate) fn apply_scene_listener_env(
         );
     }
     server.scene_listener_wallets = Some(listeners);
-    // the host key also signs scene-listener grants
     server.scene_listener_grant_signers.clone_from(&hosts);
     server.authoritative_listener_wallets = hosts;
     Ok(())
@@ -653,7 +650,6 @@ fn webtransport_config_from_env() -> anyhow::Result<Option<WtConfig>> {
 fn cluster_id_prefix_from(raw: Result<String, VarError>) -> anyhow::Result<String> {
     const KEY: &str = "PULSE_CLUSTERS_ID_PREFIX";
     let prefix = parse_or(KEY, env_value(KEY, raw)?, DEFAULT_ID_PREFIX.to_string())?;
-    // Reserve room for the longest cluster number the tracker can mint.
     let cluster = format_cluster_id(&prefix, uuid::Uuid::nil(), u64::MAX);
     let room = crate::rooms::island_room_name(&cluster);
     anyhow::ensure!(

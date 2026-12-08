@@ -360,8 +360,6 @@ mod tests {
                 .bind(&address).bind(&entity).bind(metadata).execute(&pool).await.unwrap();
             sqlx::query("INSERT INTO content.active_pointers(pointer,entity_id,entity_type) VALUES($1,$2,'profile') ON CONFLICT(pointer) DO UPDATE SET entity_id=EXCLUDED.entity_id")
                 .bind(&address).bind(&entity).execute(&pool).await.unwrap();
-            // Each reducer case models a fresh source Redis cache; a separate
-            // regression covers shared retention across actual content updates.
             sqlx::query("DELETE FROM social.registry_profile_cache WHERE profile_key=$1")
                 .bind(&address)
                 .execute(&pool)

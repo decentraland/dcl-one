@@ -350,8 +350,6 @@ fn player_scope(address: &str) -> Result<String, Box<Response>> {
     storage::normalize_address(address).map_err(|why| message(StatusCode::BAD_REQUEST, why).into())
 }
 
-// shared operations above.
-
 pub(super) async fn scene_list(
     State(st): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,

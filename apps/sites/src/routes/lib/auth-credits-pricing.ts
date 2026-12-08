@@ -36,8 +36,8 @@ export function manaWeiToUsdWei(manaWei: bigint, { rate, decimals }: ManaUsdRate
 }
 
 /**
- * The charges, in cents, that are this MANA price quoted a moment earlier: converted at `rate`, moved down and up by 2%
- * (the headroom credits-server adds for the same movement), each rounded to a whole credit as the charge is.
+ * The charges, in cents, for this MANA price quoted a moment earlier: converted at `rate`, moved 2% down and up (the
+ * headroom credits-server adds), each rounded to a whole credit as the charge is.
  */
 export function approximateChargeBounds(manaWei: bigint, rate: ManaUsdRate): { minCents: bigint; maxCents: bigint } {
   const usdWei = manaWeiToUsdWei(manaWei, rate);
@@ -52,9 +52,8 @@ function word(result: unknown): `0x${string}` {
 }
 
 /**
- * The live MANA/USD rate on `chainId`, from the aggregator the off-chain marketplace converts prices with (V2's
- * `manaUsdAggregator()`), through Decentraland's RPC. Throws on an incomplete, non-positive, stale or future round
- * (checkManaUsdRound). A verdict it doesn't know is refused too.
+ * The live MANA/USD rate on `chainId`, from the aggregator V2's `manaUsdAggregator()` reads, through Decentraland's RPC.
+ * Throws on an incomplete, non-positive, stale or future round (checkManaUsdRound); an unknown verdict is refused too.
  */
 export async function readManaUsdRate(chainId: number, rpc: RpcCall, nowMs: number = Date.now()): Promise<ManaUsdRate> {
   const marketplace = getContract(ContractName.OffChainMarketplaceV2, chainId).address;
@@ -88,7 +87,6 @@ export async function readManaUsdRate(chainId: number, rpc: RpcCall, nowMs: numb
   }
 }
 
-/** What a credit debits, summed over every line its salt settles. */
 export type AuthorizedCharge = { cents: number; lines: number; status: string };
 /** Three-valued: a ledger that can't answer is neither a zero charge nor a matching one. */
 export type AuthorizedChargeResult = { status: "found"; charge: AuthorizedCharge } | { status: "not_found" } | { status: "unavailable" };
@@ -96,7 +94,6 @@ export type AuthorizedChargeResult = { status: "found"; charge: AuthorizedCharge
 const MAX_AUTHORIZATION_BYTES = 8 * 1024;
 const LOOKUP_TIMEOUT_MS = 10_000;
 
-/** Asks the node's credits ledger, signed as the buyer (it answers only for them), what the credit under `salt` debits. */
 export async function fetchAuthorizedCharge(salt: string, identity: AuthIdentity): Promise<AuthorizedChargeResult> {
   let res: Response;
   try {
@@ -142,8 +139,8 @@ export async function fetchAuthorizedCharge(salt: string, identity: AuthIdentity
 export type ChargeVerdict = "verified" | "unavailable" | "not_found" | "not_pending" | "grouped" | "mismatch";
 
 /**
- * Whether the charge is this purchase's: it exists, is still pending, settles this one line only, is a whole number of
- * credits (at least one), and lies within [minCents, maxCents]: exactly the price for a USD-pegged one.
+ * Whether the charge is this purchase's: it exists, is pending, settles this one line, is a whole number of credits
+ * (at least one), and lies within [minCents, maxCents], exactly the price for a USD-pegged one.
  */
 export function verifyCharge(result: AuthorizedChargeResult, minCents: bigint, maxCents: bigint): ChargeVerdict {
   if (result.status !== "found") return result.status;

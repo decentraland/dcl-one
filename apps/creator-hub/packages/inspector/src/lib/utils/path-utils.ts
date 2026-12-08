@@ -1,4 +1,3 @@
-/** `name` inside `parent`, or `name` itself when `parent` is empty. */
 export function joinPath(parent: string, name: string): string {
   return parent ? `${parent}/${name}` : name;
 }
@@ -14,17 +13,7 @@ export function normalizePath(path: string): string {
   return parts.join('/');
 }
 
-/**
- * Returns the common directory prefix of all resource paths.
- * Used to compute the asset base path for relative path resolution.
- *
- * @example
- * getResourcesBasePath(['scene/assets/pack/sub/model.glb', 'scene/assets/pack/sub/tex.png'])
- * // => 'scene/assets/pack'
- *
- * getResourcesBasePath(['scene/assets/pack/model.glb'])
- * // => 'scene/assets'
- */
+/** Common directory prefix of the resource paths: the asset base path for relative resolution. */
 export function getResourcesBasePath(resources: string[]): string {
   if (resources.length === 0) return '';
 
@@ -44,17 +33,7 @@ export function getResourcesBasePath(resources: string[]): string {
   return commonParts.join('/');
 }
 
-/**
- * Returns the path relative to the base path.
- * If the full path is not under the base, returns the filename only (fallback).
- *
- * @example
- * getRelativeResourcePath('scene/assets/pack/sub/model.glb', 'scene/assets/pack')
- * // => 'sub/model.glb'
- *
- * getRelativeResourcePath('scene/assets/pack/model.glb', 'scene/assets/pack')
- * // => 'model.glb'
- */
+/** Path relative to `base`; falls back to the bare filename when `path` is not under `base`. */
 export function getRelativeResourcePath(fullPath: string, basePath: string): string {
   if (!basePath) {
     return fullPath.split('/').pop() || fullPath;

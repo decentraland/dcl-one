@@ -301,10 +301,7 @@ async fn resume_name_buy(
         "reverted" => Err(ApiError::RelayReverted(format!(
             "name buy {key:?} reverted on a prior attempt; not re-broadcasting"
         ))),
-        // A claim that records its transaction before sending is re-armed by
-        // the claim itself; an `error` reaching here lost a concurrent re-arm,
-        // or is a claim kept from before that rule, whose failure cannot
-        // prove nothing was sent.
+        // A claim that records its transaction before sending is re-armed by the claim itself; an `error` here lost a concurrent re-arm, or predates that rule, so its failure proves nothing was sent.
         "error" => {
             let write_ahead: bool = sqlx::query_scalar(
                 "SELECT write_ahead FROM shop.broker_purchases WHERE idempotency_key = $1",
@@ -485,9 +482,7 @@ async fn resume_transfer(
             settle_transfer(state, signer, key, &tx).await?;
             Ok(tx)
         }
-        // Not re-armed: either the row names another transfer, or another
-        // caller holds the claim (a fresh `pending`, a concurrent re-arm, or
-        // a `pending` kept from before write-ahead claims, never taken over).
+        // Not re-armed: the row names another transfer, or another caller holds the claim (a fresh `pending`, a concurrent re-arm, or an older `pending` never taken over).
         "error" | "pending" => {
             let row: Option<(bool, bool, String)> = sqlx::query_as(
                 "SELECT registrar = $2 AND token_id = $3 AND to_address = $4, write_ahead, status \

@@ -7,7 +7,6 @@ import { Icon, IconBadge } from './Primitives';
 import { Button } from './Button';
 import { FeedbackButton } from './FeedbackButton';
 
-// Filled (magenta) or outlined pill button with an optional leading icon.
 export function PillButton({
   id,
   label,
@@ -53,7 +52,6 @@ export function PillButton({
   );
 }
 
-// A link row inside a card: tinted icon badge + title/description + Copy pill.
 export function CopyRow({
   badge,
   badgeVariant,
@@ -109,7 +107,6 @@ export function CopyRow({
   );
 }
 
-// Segmented control (e.g. media source URL / DCL Cast / Stream).
 export function Segmented<T extends string>({
   options,
   selected,
@@ -167,7 +164,6 @@ export function Segmented<T extends string>({
   );
 }
 
-// Outlined "Copy" pill.
 export function CopyButton({ id, onCopy }: { id: string; onCopy: () => void }) {
   return (
     <FeedbackButton
@@ -192,7 +188,6 @@ export function CopyButton({ id, onCopy }: { id: string; onCopy: () => void }) {
   );
 }
 
-// Text + icon action link (bottom row: Deactivate / Reset).
 export function ActionLink({
   label,
   iconName,

@@ -226,7 +226,6 @@ pub fn validate(body: &Json, producer: Producer, now_ms: i64) -> Result<Vec<Inge
         };
         let occurred_at = ms_to_naive(timestamp)
             .ok_or_else(|| format!("\"{at}.timestamp\" must be a safe number"))?;
-        // A broadcast has no recipient whose opt-outs could apply.
         if address.is_none() && obj.contains_key("optOutScope") {
             return Err(format!("\"{at}.optOutScope\" is not allowed"));
         }
@@ -407,7 +406,6 @@ async fn upsert_broadcasts(
     tx: &mut sqlx::PgConnection,
     broadcast: &[Ingested],
 ) -> Result<Upserted, sqlx::Error> {
-    // Stored once, listed in every inbox; never emailed (upstream sent none).
     let ids: Vec<Uuid> = broadcast.iter().map(Ingested::id).collect();
     let kinds: Vec<&str> = broadcast.iter().map(|n| n.kind.as_str()).collect();
     let metadata: Vec<&Json> = broadcast.iter().map(|n| &n.metadata).collect();

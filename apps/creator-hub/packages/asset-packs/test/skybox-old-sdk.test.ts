@@ -3,8 +3,7 @@ import type { Entity } from '@dcl/ecs';
 import type { SkyboxController as SkyboxControllerClass } from '../packs/smart_items/assets/skybox/skybox-controller';
 import { fakeSdkEcs } from './script-harness';
 
-// An SDK older than 7.32 exports no Skybox, Sun or EnvironmentFog. The keys are listed as undefined
-// because vitest throws on reading a key a mocked module doesn't define.
+// SDK < 7.32 exports no Skybox, Sun or EnvironmentFog; the keys are undefined so vitest does not throw.
 vi.mock('@dcl/sdk/ecs', async () => ({
   ...(await fakeSdkEcs()),
   Skybox: undefined,

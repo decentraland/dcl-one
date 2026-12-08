@@ -1,7 +1,3 @@
-// In-memory stand-ins for the Shop's three outside worlds (the /shop-api node, the chain's RPC and the
-// buyer's wallet), shared by this area's tests and stories so both drive the real rails and pages. Built
-// on the foundation's table and fixture offers: requests are matched to ENDPOINTS by method and path
-// (canonical or legacy alias), and trades are shaped for payment/fixtures' BOOK assets.
 
 import { decodeFunctionData, encodeFunctionResult, type Hex } from "viem";
 
@@ -47,7 +43,6 @@ const TABLE = Object.entries(ENDPOINTS).flatMap(([name, e]) => {
   return paths.map((p) => ({ name: name as EndpointName, method: e.method, ...matcher(p) }));
 });
 
-/** Which endpoint a request is for (canonical path or legacy alias). */
 export function endpointFor(method: string, url: string): { name: EndpointName; params: Record<string, string> } | null {
   const path = new URL(url, "http://shop.invalid").pathname;
   const candidates = TABLE.filter((t) => t.method === method);
@@ -63,7 +58,6 @@ export function endpointFor(method: string, url: string): { name: EndpointName; 
 
 export type FakeShop = { client: ShopClient; transport: ShopTransport; log: FakeRequest[] };
 
-/** A ShopClient whose requests are answered by `handlers`; anything unhandled answers 501. */
 export function createFakeShop(handlers: FakeHandlers, opts: { signed?: boolean } = {}): FakeShop {
   const log: FakeRequest[] = [];
   const transport: ShopTransport = async (req) => {
@@ -89,7 +83,6 @@ export function createFakeShop(handlers: FakeHandlers, opts: { signed?: boolean 
   return { client, transport, log };
 }
 
-/** A signed creator order for BOOK's collection item on the Polygon marketplace: $1 (USD-pegged). */
 export function creatorTrade(overrides: Partial<SignedTrade> = {}): SignedTrade {
   return {
     id: "trade-creator-1",
@@ -115,7 +108,6 @@ export function creatorTrade(overrides: Partial<SignedTrade> = {}): SignedTrade 
   };
 }
 
-/** A resale of BOOK's minted token on the Polygon marketplace: $1 (USD-pegged), MANA only. */
 export function resaleTrade(overrides: Partial<SignedTrade> = {}): SignedTrade {
   return creatorTrade({
     id: "trade-resale-1",
@@ -128,21 +120,16 @@ export function resaleTrade(overrides: Partial<SignedTrade> = {}): SignedTrade {
 }
 
 export type FakeChain = ChainReader & {
-  /** Receipts by hash; a hash with no entry has none (pending). */
   receipts: Map<string, TxReceipt["status"]>;
-  /** Transactions by hash (lowercase), as `transaction` answers them; a hash with no entry is unknown. */
   transactions: Map<string, { from: string | null; to: string | null; input: Hex }>;
   nonces: Map<string, bigint>;
   allowances: Map<string, bigint>;
-  /** `${chainId}:${collection}:${owner}:${operator}` -> approved. */
   approvals: Map<string, boolean>;
   manaBalances: Map<string, bigint>;
   calls: { chainId: number; to: string; data: Hex }[];
-  /** The finalized block's time (unix seconds) `finalizedTime` answers; this moment's, unless a test sets it. */
   chainTime: number | null;
 };
 
-/** A chain that answers the reads the rails make: getNonce, allowance, balanceOf, the MANA oracle. */
 export function createFakeChain(opts: { rate?: bigint; decimals?: number } = {}): FakeChain {
   const receipts = new Map<string, TxReceipt["status"]>();
   const transactions: FakeChain["transactions"] = new Map();
@@ -208,19 +195,12 @@ export type FakeWallet = Eip1193Provider & {
   chainId: number;
   account: string;
   requests: { method: string; params?: unknown[] }[];
-  /**
-   * What the next signature/transaction request does. `lost` is for the next transaction (signatures pass it by): sent (it
-   * is in `sent`), then failing without its hash, as a wallet that disconnects after broadcasting (4900). `hold` keeps the
-   * prompt open until `release()`, then answers it as `ok`: a buyer still looking at the wallet.
-   */
   next: "ok" | "reject" | "fail" | "lost" | "hold";
-  /** Answers the prompt `hold` keeps open. */
   release(): void;
   sent: { to: string; data: Hex }[];
   emit(event: string, ...args: unknown[]): void;
 };
 
-/** A wallet that signs and sends; `next` makes the following prompt be declined or fail. */
 export function createFakeWallet(opts: { chainId?: number; account?: string; onSend?: (tx: { to: string; data: Hex }) => Hex } = {}): FakeWallet {
   const handlers = new Map<string, Set<(...a: unknown[]) => void>>();
   let n = 0;
@@ -324,7 +304,6 @@ export function createFakeLocks(config: { freesAfterMs?: number } = {}): LockMan
   return { held, request, query: async () => ({ held: [...held].map((name) => ({ name, mode: "exclusive" })), pending: [] }) } as unknown as LockManager & { held: Set<string> };
 }
 
-/** The MANA approve a relayed NativeMetaTransaction carries, if any: (owner, spender, amount). */
 export function relayedApproval(body: unknown): { owner: string; spender: string; amount: bigint } | null {
   const data = (body as { transactionData?: { params?: [string, Hex] } })?.transactionData?.params?.[1];
   if (!data || !data.startsWith("0x0c53c51c")) return null;
@@ -335,22 +314,11 @@ export function relayedApproval(body: unknown): { owner: string; spender: string
   return { owner: String(args[0]).toLowerCase(), spender: String(approve.args[0]).toLowerCase(), amount: approve.args[1] as bigint };
 }
 
-/**
- * A relay endpoint (POST {base}/transactions): hashes in order, or the refusal/outage asked for. With a
- * `chain`, a relayed MANA approve runs (it sets that allowance and spends the owner's meta-transaction nonce at the
- * token) and every other relayed hash gets the receipt `confirm`.
- * `refuse` answers a refusal before any send, as `refuseStatus`: 400 by default (a reverted gas
- * estimate), 503 for fees above the cap. It carries the relay's evidence that nothing was sent
- * (`"not_sent": true`) unless `refuseEvidence` is false, as from a relay of another version.
- * `fail-after-send` broadcasts (the hash goes to `onRelay` and the chain as on `ok`) and then answers
- * `failStatus` (504 by default) with `failBody`, no hash and no such evidence.
- */
 export function createFakeRelay(
   opts: {
     mode?: "ok" | "refuse" | "down" | "fail-after-send";
     refuseStatus?: number;
     refuseEvidence?: boolean;
-    /** Fields the refusal answers with over its defaults (its `error`, a quota's `retryAt` and `quota`). */
     refuseBody?: Record<string, unknown>;
     failStatus?: number;
     failBody?: unknown;
@@ -378,7 +346,6 @@ export function createFakeRelay(
     }
     const hash = `0x${"f".repeat(56)}${(++n).toString(16).padStart(8, "0")}` as Hex;
     if (opts.chain) {
-      // What the relay sends on chain: its own transaction to the target, carrying the signed execution.
       const params = (body as { transactionData?: { params?: [string, Hex] } })?.transactionData?.params;
       if (params) opts.chain.transactions.set(hash.toLowerCase(), { from: null, to: params[0], input: params[1] });
       const approval = relayedApproval(body);
@@ -397,7 +364,6 @@ export function createFakeRelay(
   return { fetchImpl, posts, state };
 }
 
-/** A batch authorization answer shaped like credits-server's (one credit, one salt, per-line charges). */
 export function batchAuthorization(lines: { usdPriceCents: number; tradeId?: string; contractAddress?: string; itemId?: string }[], salt = `0x${"a1".repeat(32)}`) {
   const charged = lines.map((l) => Math.ceil(l.usdPriceCents / 10) * 10);
   return {

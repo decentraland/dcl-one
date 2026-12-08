@@ -38,7 +38,6 @@ export function pendingLinkedItemsKey(address: string | undefined, collectionId:
   return privateKey(address, 'linked-pending-items', collectionId)
 }
 
-/** Every item of a linked collection waiting for review (committee and managers). */
 export function usePendingLinkedItems(address: string | undefined, collection: Collection | undefined) {
   return useQuery({
     queryKey: pendingLinkedItemsKey(address, collection?.id),
@@ -61,9 +60,7 @@ export type LinkedApprovalView =
       kind: 'error'
       step: LinkedApprovalStep | 'prepare' | 'changed' | 'unsubmitted' | 'has_video'
       failed: LinkedDeployFailure[]
-      /** The items an expected stop is about, named to the curator. */
       items?: Item[]
-      /** The wallet sits on another account or network: the curator switches it back and retries. */
       wallet?: boolean
     }
 
@@ -77,9 +74,7 @@ class RunStoppedError extends Error {
 }
 
 /**
- * The committee's approval of a linked collection's pending items: put the Merkle root of every curated item on
- * chain (consuming the creator's cheque), then deploy each pending item's entity to the Catalyst and approve its
- * curation. Each step is idempotent, so a closed or failed run resumes where it stopped.
+ * Approves a linked collection's pending items: puts the Merkle root on chain, deploys each item's entity, then approves its curation. Each step is idempotent, so a failed run resumes.
  */
 export function useLinkedApprovalFlow(
   session: Session,
@@ -113,14 +108,11 @@ export function useLinkedApprovalFlow(
     (token: number, step: LinkedApprovalStep | 'prepare', error: unknown, failed: LinkedDeployFailure[] = []) => {
       if (token !== run.current || error instanceof RunStoppedError) return
       if (isWalletRejection(error) && step !== 'prepare') return setView({ kind: 'step', step, phase: IDLE })
-      // The creator changing items mid-review is expected, not a failure to report: the curator reviews again.
       if (error instanceof ApprovalError && error.reason === 'changed') {
         track('bd_linked_collection_approve_failed', { collection_id: collection.id, step: 'changed' })
-        // Bring the new content to the editor, so reviewing it again is what unblocks the approval.
         refresh()
         return setView({ kind: 'error', step: 'changed', failed })
       }
-      // Only the creator can fix these: by submitting the edit again, or uploading the items without their video.
       if (error instanceof ApprovalError && (error.reason === 'unsubmitted' || error.reason === 'has_video')) {
         track('bd_linked_collection_approve_failed', { collection_id: collection.id, step: error.reason })
         return setView({ kind: 'error', step: error.reason, failed, items: error.items })
@@ -169,7 +161,6 @@ export function useLinkedApprovalFlow(
     if (!plan) return
     const token = run.current
     setRunning(true)
-    // A root transaction an earlier attempt sent and never saw settle, kept across dialogs and reloads.
     const scope = { chainId, thirdPartyId: thirdParty.id }
     const previousTx = loadSentRoot(scope)
     try {
@@ -267,17 +258,12 @@ export function useLinkedApprovalFlow(
 
 export type RejectLinkedVariables = { items: Item[] }
 
-/**
- * Rejects the pending review of each item (the committee's verdict goes to the forum post). The collection's own
- * request is left alone: builder-server never reopens it for a later publish, so a rejected one would stick.
- */
 export function useRejectLinkedItems(address: string | undefined, collection: Collection) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: async ({ items }: RejectLinkedVariables) => {
       if (!address) throw new Error('Wallet disconnected')
-      // The list on screen can be stale, and builder-server rejects any curation it is told to: only the items still
-      // pending right now are rejected, so another curator's fresh approvals stay approved.
+      // The list on screen can be stale: only items still pending now are rejected, so fresh approvals stay approved.
       const stillPending = new Set((await fetchPendingLinkedItems(address, collection.id)).map(item => item.id))
       const toReject = items.filter(item => stillPending.has(item.id))
       if (toReject.length === 0) throw new Error('No pending items to reject')
@@ -301,7 +287,6 @@ export function useRejectLinkedItems(address: string | undefined, collection: Co
 
 export type ReviewThirdPartyVariables = { thirdParty: ThirdParty; approved: boolean; onSigned?: () => void }
 
-/** Enables or disables a whole third party on chain and waits until builder-server reads it back. */
 export function useReviewThirdParty(session: Session | null) {
   const queryClient = useQueryClient()
   const chainId = getMaticChainId()
@@ -317,7 +302,6 @@ export function useReviewThirdParty(session: Session | null) {
         fetched => fetched.isApproved === approved,
         APPROVAL_INDEX_TIMEOUT_MS
       )
-      // A mined review only lags the indexer; a dropped one (sped up under another hash, or cancelled) must show up.
       const indexed = await (outcome === 'mined'
         ? indexing.catch(() => ({ ...thirdParty, isApproved: approved }))
         : indexing)
@@ -343,15 +327,10 @@ export function useReviewThirdParty(session: Session | null) {
   })
 }
 
-/**
- * Which pending items the curator has opened, towards the review threshold, with the content each had when opened:
- * the approval refuses to go on if the pending set or any of that content changed since.
- */
 export function useReviewedItems(pendingItems: Item[], selectedId: string | null) {
   const [reviewedHashes, setReviewedHashes] = useState<Map<string, string | undefined>>(() => new Map())
   const pendingById = useMemo(() => new Map(pendingItems.map(item => [item.id, item])), [pendingItems])
   const opened = selectedId ? pendingById.get(selectedId) : undefined
-  // The content on screen is what was reviewed: an item opened again after the creator changed it records the new one.
   if (opened && (!reviewedHashes.has(opened.id) || reviewedHashes.get(opened.id) !== opened.currentContentHash)) {
     setReviewedHashes(current => new Map(current).set(opened.id, opened.currentContentHash))
   }

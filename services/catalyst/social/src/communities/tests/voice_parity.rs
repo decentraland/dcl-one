@@ -180,8 +180,6 @@ async fn active_handler_preserves_empty_error_and_all_settled_source_contracts()
     let options: sqlx::postgres::PgConnectOptions = database.url.parse().unwrap();
     let suffix = Uuid::new_v4().simple().to_string();
     let role = format!("voice_{suffix}");
-    // The CI database uses SCRAM authentication; local trust must not hide
-    // a fixture role without a usable credential. Generated for this test only.
     let password = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "CREATE ROLE {role} LOGIN PASSWORD '{password}'"
@@ -281,12 +279,9 @@ async fn active_handler_preserves_empty_error_and_all_settled_source_contracts()
         .await
         .unwrap();
     }
-    // Both enrichment tables are denied. allSettled retains the member;
-    // the nonmember has no destinations and is omitted.
     let (status, body) = hit(&app, request().signed(&viewer).await).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body, source("nonmember-places-error")["body"]);
-    // A stored thumbnail whose blob is absent is also an omitted key.
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "GRANT SELECT ON social.community_thumbnails TO {role}"
     )))
@@ -306,12 +301,9 @@ async fn active_handler_preserves_empty_error_and_all_settled_source_contracts()
     assert_eq!(body, source("nonmember-places-error")["body"]);
     limited.close().await;
     let (status, body) = hit(&app, request().signed(&viewer).await).await;
-    // A local voice SQL failure follows the companion's catch-to-empty
-    // contract. A direct HTTP500 from that provider is a separate source case.
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, source("empty")["body"]);
     database.drop().await;
-    // The role outlives its database; drop it from the shared scratch one.
     let shared = crate::db::scratch::pool(1).await.unwrap();
     sqlx::query(sqlx::AssertSqlSafe(format!("DROP ROLE {role}")))
         .execute(&shared)
@@ -374,8 +366,6 @@ async fn voice_sql_failures_degrade_separately_from_core_community_failures() {
     .await
     .unwrap();
     let connect_role = role.clone();
-    // Original CI credentials authenticate the connection; the non-LOGIN role
-    // supplies only the scoped permission fault, without relying on local trust.
     let pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(2)
         .after_connect(move |connection, _| {
@@ -451,7 +441,6 @@ async fn voice_sql_failures_degrade_separately_from_core_community_failures() {
         }
     }
     assert_eq!(compared, 18);
-    // With both tables denied, all-active still returns empty before core SQL.
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "REVOKE SELECT ON social.community_voice_chat_users FROM {role}"
     )))

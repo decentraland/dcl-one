@@ -22,7 +22,6 @@
   }
 }
 
-/* Desktop: one row, sections left and search plus category right; phones stack them. */
 .toolbar {
   display: flex;
   flex-direction: column;

@@ -37,30 +37,23 @@ import { defaultSpawnArea, diffParts, spawnMarkerParts } from './spawn-marker-pl
 // The avatar-placeholder GLB, bundled in the agent scene's content (assets/), the
 // same model the Babylon editor uses for spawn points.
 const AVATAR_GLB = 'assets/spawn_point_avatar.glb';
-// Area plane hover just above ground to avoid z-fighting.
 const AREA_Y = 0.02;
 const DEFAULT_COLOR = Color3.create(0.3, 1, 0.4);
 const AREA_COLOR = Color3.create(0.3, 0.7, 1);
-// The camera-target marker: a small cube (matching Babylon's createCameraTargetCube).
 const CAMERA_TARGET_COLOR = Color3.create(1, 0.75, 0.2);
 const CAMERA_TARGET_SIZE = 0.4;
-// The avatar's clickable hitbox extent (a humanoid ~1.8m tall, ~0.8m wide).
 const AVATAR_HITBOX_W = 0.8;
 const AVATAR_HITBOX_H = 1.9;
-// A flat plane is authored in the XY plane; rotate -90° about X to lay it flat.
 const FLAT = Quaternion.fromEulerDegrees(90, 0, 0);
 
-/** The entities drawn for one part of a spawn point, and the key they were drawn from. */
 interface DrawnPart {
   key: string;
   entities: Entity[];
 }
 
-// Spawn index → its drawn avatar (avatar, hitbox, area plane) and camera-target cube.
 const drawnAvatars = new Map<number, DrawnPart>();
 const drawnTargets = new Map<number, DrawnPart>();
 
-// The last set the inspector sent, redrawn when the scene offset changes.
 let lastAreas: SpawnArea[] = [];
 let lastShown = true;
 
@@ -71,18 +64,14 @@ let lastShown = true;
 // area, then null.
 let defaultSpawnWorld: Vector3 | null = null;
 
-/** The default spawn point's engine-world position, or null if none is known. */
 export function getDefaultSpawnWorld(): Vector3 | null {
   return defaultSpawnWorld;
 }
 
-/** Redraw the current spawn visuals at the current scene offset. */
 export function redrawSpawnAreas(): void {
   setSpawnAreas(lastAreas, lastShown);
 }
 
-/** Draw `areas` while `shown`, and nothing otherwise, rebuilding only the parts
- * that changed since the last call. */
 export function setSpawnAreas(areas: SpawnArea[], shown: boolean): void {
   lastAreas = areas;
   lastShown = shown;
@@ -144,7 +133,6 @@ function drawAvatar(area: SpawnArea, offset: Vector3): Entity[] {
   MeshCollider.setBox(hitbox, ColliderLayer.CL_POINTER);
   registerSpawnMarker(hitbox as number, { index: area.index, target: 'position' });
 
-  // Flat translucent area plane only when the point defines a range.
   let areaEntity: Entity | null = null;
   const width = area.halfExtents.x * 2;
   const depth = area.halfExtents.z * 2;

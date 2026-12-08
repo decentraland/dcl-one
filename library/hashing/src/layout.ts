@@ -10,7 +10,6 @@ const MAX_CHUNKS_IN_FLIGHT = 16
 
 interface DagNode {
   cid: Uint8Array
-  // bytes of file content below this node
   fileSize: number
   // bytes of the subtree as stored, which a link carries as Tsize
   storedSize: number
@@ -28,8 +27,7 @@ function rawLeaf(digest: Uint8Array, size: number): DagNode {
   return { cid: cidV1(RAW_CODEC, digest), fileSize: size, storedSize: size }
 }
 
-// A dag-pb node: one link per child (hash, empty name, Tsize), then the UnixFS file
-// header (type 2, file size, one block size per child).
+// dag-pb node: one link per child, then the UnixFS file header.
 function buildParent(children: DagNode[]): DagNode {
   const links: number[] = []
   const blockSizes: number[] = []
@@ -46,7 +44,6 @@ function buildParent(children: DagNode[]): DagNode {
 
   const data = [0x08, 0x02, 0x18, ...varint(fileSize), ...blockSizes]
   const block = Uint8Array.from([...links, 0x0a, ...varint(data.length), ...data])
-  // A node block is a few kilobytes, so the synchronous digest is the fast one here.
   return { cid: cidV1(DAG_PB_CODEC, sha256(block)), fileSize, storedSize: storedSize + block.length }
 }
 
@@ -56,13 +53,10 @@ function* chunksFromBuffer(content: Uint8Array, chunkSize: number): Generator<Ui
   }
 }
 
-// The stream's bytes as chunks. Bytes that do not fill a chunk are copied into `partial`, so the
-// stream can use its buffer again after each part. A whole chunk inside one part is not copied:
-// the digest reads it before the stream gives the next part.
+// Bytes that don't fill a chunk go into `partial`; a whole chunk inside one part is read in place.
 async function* chunksFromStream(content: AsyncIterable<Uint8Array>, chunkSize: number): AsyncGenerator<Uint8Array> {
   let partial: Uint8Array | undefined
   let filled = 0
-  // Most streams are shorter than a chunk, so the first buffer starts small and grows.
   let firstSize = Math.min(chunkSize, 4096)
 
   function room(needed: number): Uint8Array {
@@ -94,7 +88,6 @@ async function* chunksFromStream(content: AsyncIterable<Uint8Array>, chunkSize: 
       offset += chunkSize
       firstSize = chunkSize
     }
-    // Here no partial chunk is open: the bytes left start a new one.
     if (offset < incoming.length) {
       filled = incoming.length - offset
       partial = room(filled)
@@ -105,8 +98,7 @@ async function* chunksFromStream(content: AsyncIterable<Uint8Array>, chunkSize: 
   if (partial !== undefined) yield partial.subarray(0, filled)
 }
 
-// The balanced layout of ipfs-unixfs-importer, built as the leaves arrive: a full level
-// folds into a parent at once, so memory is bounded by tree depth times the fan-out.
+// Balanced layout of ipfs-unixfs-importer: full levels fold into a parent as leaves arrive.
 class BalancedTreeBuilder {
   private readonly levels: DagNode[][] = [[]]
   private readonly maxChildrenPerNode: number
@@ -133,8 +125,7 @@ class BalancedTreeBuilder {
         carry = undefined
         continue
       }
-      // A single node on the top level is the root. A single node on a lower level still
-      // gets a parent, as the importer wraps a lone straggler on its way up.
+      // A lone node on a lower level still gets a parent, as the importer wraps stragglers.
       const isTopmost = i === this.levels.length - 1
       carry = isTopmost && level.length === 1 ? level[0] : buildParent(level)
     }

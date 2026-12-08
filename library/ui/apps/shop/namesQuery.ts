@@ -1,7 +1,4 @@
-// The in-world Shop's NAMEs: a typed NAME checked as the web Shop's NAMEs page checks it (its length, the
-// banned list, then the registrar on the Ethereum network the Shop registers on), the Credits a NAME
-// costs, and the NAMEs on resale (the web Shop's resale browse, newest listings first). A free NAME is only available with that price: without a credits quote the web page offers it for
-// MANA alone, which it reads as taken. The registrar's answer is advisory: the purchase checks again.
+// The in-world Shop's NAMEs: a typed NAME is checked as the web NAMEs page checks it (length, banned list, then the registrar), plus its Credits price and resale NAMEs. A free NAME is only available with that price; without a credits quote the web page offers it for MANA alone, which it reads as taken. The registrar's answer is advisory: the purchase checks again.
 
 import { queryOptions, useQuery } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
@@ -23,7 +20,6 @@ export const nameQueries = {
       queryFn: ({ signal }) => readBannedNames(signal).then((names) => new Set(names)),
       staleTime: 10 * 60_000
     }),
-  /** A NAME's price in whole Credits (the credits quote of its 100 MANA), or null while none can be given. */
   price: () =>
     queryOptions({
       queryKey: ['shop', 'names', 'price'] as const,
@@ -41,7 +37,6 @@ export const nameQueries = {
     })
 }
 
-/** A NAME on resale, as RESALE NAME lists it. */
 export interface NameResale {
   name: string
   contract: string
@@ -50,10 +45,8 @@ export interface NameResale {
   priceWei: ManaWei | null
 }
 
-/** The key every page of RESALE NAME is cached under. */
 export const NAME_RESALES_KEY = ['shop', 'names', 'resales'] as const
 
-/** A page of RESALE NAME: the NAMEs on sale, most recently listed first. */
 export const nameResalesQuery = (page: number) =>
   queryOptions({
     queryKey: [...NAME_RESALES_KEY, page] as const,
@@ -68,12 +61,10 @@ export const nameResalesQuery = (page: number) =>
       return { items, total }
     },
     staleTime: 30_000,
-    // The page shown stays while the next one loads, unless it's empty: a page that emptied (its NAMEs sold
-    // since the pager was drawn) gives way to the loading cards, not to a dimmed empty grid.
+    // Keep the shown page while the next loads, unless it emptied (its NAMEs sold): then show loading cards, not an empty grid.
     placeholderData: (previous) => (previous != null && previous.items.length > 0 ? previous : undefined)
   })
 
-/** How many pages RESALE NAME has, of `total` NAMEs. */
 export const resalePageCount = (total: number): number => pageCount(total, NAMES_PAGE_SIZE)
 
 export function useNameResales(page: number, enabled: boolean) {
@@ -82,13 +73,10 @@ export function useNameResales(page: number, enabled: boolean) {
 
 export interface NameCheck {
   status: ShopNameStatus
-  /** The NAME's price in whole Credits, once known. */
   price: number | null
-  /** Asks the registrar again after a failed check. */
   retry: () => void
 }
 
-/** What `name` (letters and digits, as typed) is, read while `enabled`. */
 export function useNameCheck(name: string, enabled: boolean): NameCheck {
   // The NAME the typing last rested on: only that one is checked.
   const [settled, setSettled] = useState(name)
@@ -100,8 +88,7 @@ export function useNameCheck(name: string, enabled: boolean): NameCheck {
   const valid = length >= NAME_MIN_LENGTH && length <= NAME_MAX_LENGTH
   const banned = useQuery({ ...nameQueries.banned(), enabled })
   const isBanned = valid && banned.data?.has(name.toLowerCase()) === true
-  // Until the banned list answers a NAME isn't offered; once it fails, the registrar alone decides (the
-  // purchase checks again).
+  // Until the banned list answers a NAME isn't offered; if it fails, the registrar alone decides.
   const listKnown = !banned.isPending
   const ask = enabled && valid && listKnown && !isBanned && settled === name
   const availability = useQuery({ ...nameQueries.availability(settled), enabled: ask })

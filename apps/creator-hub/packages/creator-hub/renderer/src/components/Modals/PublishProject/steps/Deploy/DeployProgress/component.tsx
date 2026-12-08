@@ -11,14 +11,10 @@ import Button from '/@/atoms/Button';
 
 import './styles.css';
 
-/** What the deployment allows about cancelling it. */
 export type DeployCancel =
   | { kind: 'hidden' }
-  /** Shown without allowing it: the CLI would turn the request down. */
   | { kind: 'unsupported' }
-  /** The CLI reports a cancellation under way. */
   | { kind: 'cancelling' }
-  /** `onCancel` resolves with why the CLI turned the request down, or `null` when it took it. */
   | { kind: 'available'; onCancel: () => Promise<CancelRejection | null> };
 
 type Props = {
@@ -51,7 +47,6 @@ function getMessage(upload: DeployUpload) {
   }
 }
 
-/** Rendered per deployment (`key`), so a cancel request never carries over to the next one. */
 export function DeployProgress({ upload, cancel }: Props) {
   const [request, setRequest] = useState<CancelRequest>('idle');
 

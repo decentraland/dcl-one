@@ -1,15 +1,10 @@
-// Intercepts the browser back button while a flow with unsaved work is open: a sentinel history
-// entry absorbs the pop, the sentinel is re-pushed, and the caller gets to show its own
-// confirmation instead of losing the work to a silent SPA navigation.
 
 const SENTINEL_KEY = 'backGuard'
 
-/** The slice of the History API the guard needs; injectable so tests can fake traversal. */
 export type BackGuardHistory = {
   getState(): unknown
   pushState(state: unknown): void
   back(): void
-  /** Subscribes to popstate; returns the unsubscribe. */
   subscribe(handler: () => void): () => void
 }
 
@@ -44,11 +39,6 @@ export function createBackGuard(history: BackGuardHistory) {
     activeOnBack()
   }
 
-  /**
-   * Pushes the sentinel entry and calls `onBack` whenever the user presses back while installed
-   * (the history position is preserved). Returns the uninstall function, which consumes the
-   * sentinel again. Only one guard can be active at a time — installing replaces the callback.
-   */
   return function installBackGuard(onBack: () => void): () => void {
     if (!subscribed) {
       subscribed = true

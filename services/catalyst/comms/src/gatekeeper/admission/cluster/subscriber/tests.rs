@@ -3284,7 +3284,6 @@ async fn durable_deadline_case(hard: bool) {
         std::env::var("CATALYST_TEST_DATABASE_URL").is_ok(),
         "real PostgreSQL required"
     );
-    // Long enough for the cleanup to be dispatched (and marked critical) first.
     let cfg = ClusterConfig {
         recovery_deadline_ms: 2_000,
         ..config()
@@ -3303,7 +3302,6 @@ async fn durable_deadline_case(hard: bool) {
     let id:uuid::Uuid=sqlx::query_scalar("SELECT dispatch_id FROM social.island_cleanup_dispatches WHERE wallet=$1 AND state='dispatched'").bind(&wallet).fetch_one(&pool).await.unwrap();
     assert!(source.lock().is_some());
     if hard {
-        // Existing drain grace then owner cancellation; no extra lifetime.
         tokio::time::timeout(Duration::from_secs(3), subscriber.stop())
             .await
             .expect("bounded hard stop");
@@ -3324,7 +3322,6 @@ async fn durable_deadline_case(hard: bool) {
             1,
             "soft deadline cannot release committed cleanup lane"
         );
-        // Release past the dispatch's cutoff, so the positive result settles late.
         sqlx::query("SELECT pg_sleep(GREATEST(0, cutoff - extract(epoch FROM timezone('UTC',clock_timestamp())))) FROM social.island_cleanup_dispatches WHERE dispatch_id=$1")
             .bind(id).execute(&pool).await.unwrap();
         release.notify_one();

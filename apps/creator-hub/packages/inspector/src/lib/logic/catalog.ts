@@ -10,7 +10,6 @@ export type CustomAsset = AssetData & {
   thumbnail?: string;
 };
 
-// categories obtained from "builder-items.decentraland.org" catalog
 export const CATEGORIES = [
   'ground',
   'utils',
@@ -44,10 +43,8 @@ const CATALOG_FETCH_TIMEOUT_MS = 10_000;
 // remain usable after the initial load without requiring async callers.
 let _catalog: AssetPack[] = [];
 
-// Whether the catalog was loaded from the remote server or the bundled fallback.
 let _catalogSource: 'remote' | 'bundled' | null = null;
 
-// Promise-level cache so concurrent callers share a single in-flight request.
 let _fetchPromise: Promise<AssetPack[]> | null = null;
 
 export function getCatalogSource(): 'remote' | 'bundled' | null {
@@ -121,14 +118,11 @@ export function getAssetsByCategory(assets: Asset[]) {
 
 export function isSmart(asset: Partial<Asset>) {
   const components = asset?.composite?.components ?? [];
-  // when the item has more than one component, it is smart
   if (components.length > 1) {
     return true;
-    // when the item has a single component but it's not a GltfContainer, then it's also smart
   } else if (components.length === 1 && components[0].name !== CoreComponents.GLTF_CONTAINER) {
     return true;
   }
-  // when the item only has a GltfContainer then it's not smart
   return false;
 }
 
@@ -149,7 +143,6 @@ export function isGround(asset: Partial<Asset>) {
 }
 
 export function getAssetByModel(path: string) {
-  // Validates the path is a model and cames from the catalog
   if (path.endsWith('.glb') && path.split('/').length === 4) {
     const [model, name, _] = path.split('/').reverse();
     for (const assetPack of _catalog) {

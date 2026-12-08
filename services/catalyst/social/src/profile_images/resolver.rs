@@ -20,9 +20,8 @@ pub async fn snapshot_from_content(
     entity: &str,
     kind: ImageKind,
 ) -> anyhow::Result<Option<Bytes>> {
-    // One probe on deployments_entity_id_key, then the (deployment, key)
-    // unique index for the entity's handful of files; the key match is
-    // case-insensitive in Rust over those few rows.
+    // One probe on deployments_entity_id_key, then the (deployment, key) unique index.
+    // The key match is case-insensitive in Rust over those few rows.
     let files: Vec<(String, String)> = sqlx::query_as(
         "SELECT cf.key, cf.content_hash \
          FROM content.deployments d \

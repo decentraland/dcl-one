@@ -1,6 +1,4 @@
-/* The design system's item-card (rarity glow, rim, corner flap, NEW tag), at whatever size the caller gives it. The
-   flap is drawn for the card's 120px reference and grows with the card as the design's instances do: the caller sets
-   --flap-scale (its width over 120). */
+/* The item-card (rarity glow, rim, corner flap, NEW tag) at any size the caller gives. The flap is drawn for a 120px reference and scales with the card: the caller sets --flap-scale (its width over 120). */
 .card {
   --item-glow: var(--rarity);
   --flap-scale: 1;
@@ -12,7 +10,6 @@
   --item-glow: var(--rarity-light);
 }
 
-/* The frame: Brand/Purple under the two glows, with the Light's 2.5px rim; the image covers it to its outer edge. */
 .art {
   position: absolute;
   inset: 0;
@@ -41,8 +38,6 @@
   pointer-events: none;
 }
 
-/* The CategoryFlap: the rarity's corner with its shadow along the edge, and the 16px category glyph 4px in, all at the
-   card's scale. */
 .flap {
   position: absolute;
   z-index: 3;
@@ -77,7 +72,6 @@
   transform-origin: -4px -4px;
 }
 
-/* The NewLabel: 18px tall, 6px in from the bottom-left corner. */
 .new {
   position: absolute;
   z-index: 3;
@@ -97,7 +91,6 @@
   text-transform: uppercase;
 }
 
-/* The SmartItemBadge: 63.4 by 18.6px, 6px in from the top-right corner, the bolt then SMART on a pink gradient. */
 .smart {
   position: absolute;
   z-index: 3;
@@ -124,7 +117,6 @@
   flex: none;
 }
 
-/* The AmountLabel: 18px tall, 6px in from the bottom-right corner, on Black 40. */
 .amount {
   position: absolute;
   z-index: 3;

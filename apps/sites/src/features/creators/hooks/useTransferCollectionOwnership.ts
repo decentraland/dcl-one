@@ -12,14 +12,12 @@ import { SellItemError } from '@/data/lib/creators/sales'
 export type TransferOwnershipVariables = {
   collection: Collection
   newOwner: string
-  /** The wallet prompt is over; the transaction is mining. */
   onSigned?: () => void
 }
 
 // A sped-up or replaced transaction gets a new hash this one never sees mined, so the wait gives up.
 const MINING_TIMEOUT_MS = 5 * 60_000
 
-/** Hands the collection to another wallet in one transaction and waits until it is mined. */
 export function useTransferCollectionOwnership(session: Session | null) {
   const queryClient = useQueryClient()
   const chainId = getMaticChainId()
@@ -40,8 +38,7 @@ export function useTransferCollectionOwnership(session: Session | null) {
       const address = session.address
       queryClient.setQueryData(privateKey(address, 'collection', collection.id), collection)
       void queryClient.invalidateQueries(privateDomain('collections'))
-      // Detached on purpose, like the publish sync: the dialog moves on and the server catches up on its own.
-      // The transfer is done either way, and the server also picks the new owner up on their first write.
+      // Detached on purpose, like the publish sync: the dialog moves on and the server catches up by itself.
       waitForOwnerSync(collection.id, collection.owner, {
         syncCollectionOwner: id => syncCollectionOwner(address, id)
       })

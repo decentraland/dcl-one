@@ -103,7 +103,6 @@ export function getWorldTransform(
     depth++;
   }
 
-  // Walk root-down so each step composes the accumulated parent with its child.
   let world: WorldTransform = IDENTITY;
   for (let i = chain.length - 1; i >= 0; i--) {
     const local = chain[i];
@@ -157,7 +156,6 @@ export function computeTransformInputEdits(
 
     switch (delta.mode) {
       case 'position': {
-        // No axis can't be committed for a move, but stay total rather than throw.
         const direction = delta.axis ? axisVector(delta.axis) : { x: 0, y: 0, z: 0 };
         const worldPosition = Vector3.add(world.position, Vector3.scale(direction, delta.amount));
         return {

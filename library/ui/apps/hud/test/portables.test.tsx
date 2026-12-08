@@ -31,13 +31,11 @@ const scenePortable = (name: string, state: PortableState, reason: string | null
 
 const list = (portables: PortableInfo[]): PortablesMessage => ({ kind: 'portables', portables })
 
-// Toasts are a module-level store that outlives a test; each test reads only the ones it caused.
 const toasts = (): string[] => screen.queryAllByRole('status').map((t) => t.textContent ?? '')
 const newToasts = (before: string[]): string[] => toasts().slice(before.length)
 
 afterEach(resetPopups)
 
-// DOMAIN: portables — the engine's list of the portables the player can see and stop.
 describe('portables domain', () => {
   it('keeps the list the engine sends; Stop and Restart run the console command without echoing it to chat', async () => {
     const h = renderSession()
@@ -56,7 +54,6 @@ describe('portables domain', () => {
     const lines = h.session().chat.nearby.length
     h.driver.emit({ kind: 'consoleReply', command: 'stop_portable', args: ['bafkminigame'], ok: true, output: 'stopped bafkminigame' })
     expect(h.session().chat.nearby).toHaveLength(lines)
-    // the same command typed in chat still answers there
     h.driver.emit({ kind: 'consoleReply', command: 'stop_portable', args: ['bafkminigame'], ok: false, output: 'not a listed portable: bafkminigame' })
     expect(h.session().chat.nearby).toHaveLength(lines + 1)
   })

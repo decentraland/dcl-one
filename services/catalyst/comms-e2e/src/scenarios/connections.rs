@@ -74,7 +74,6 @@ async fn connect_full_stack(ctx: Ctx) -> Result<()> {
     let island = expect_island_of(&ctx, &first.address()).await?;
     ctx.note("island", &island);
 
-    // a second wallet a few metres away is put in the same island
     let second = ctx.identity(1);
     let neighbour = bring_up(&ctx, "second", &second, &realm, near(here, 2.0)).await?;
     let assignment_of_second = first_assignment(&ctx, &neighbour.archipelago).await?;
@@ -209,7 +208,6 @@ async fn second_device_takeover(ctx: Ctx) -> Result<()> {
         }
     };
 
-    // Pulse ends the old device's connection at once
     old.pulse
         .expect_disconnect_with(
             &ctx,
@@ -218,7 +216,6 @@ async fn second_device_takeover(ctx: Ctx) -> Result<()> {
         )
         .await?;
 
-    // the new device is the one the stack serves
     let view = new_archipelago.view();
     if view.already_connected != Some(true) {
         bail!(
@@ -306,10 +303,8 @@ async fn stale_socket_reconnect(ctx: Ctx) -> Result<()> {
     check_credentials(&assignment, &identity)?;
     expect_peer_count(&ctx, &wallet, 1).await?;
 
-    // the network goes away without a close: neither side is told
     link.half_open();
 
-    // the same device comes back, straight to the stack, and stands still
     let device = identity.same_device();
     let again = ArchipelagoBot::open(&ctx, "again", &device).await?;
     ctx.note(
@@ -330,7 +325,6 @@ async fn stale_socket_reconnect(ctx: Ctx) -> Result<()> {
         "listed after the reconnect, before a heartbeat",
         crate::oracle::of_wallet(&before, &wallet).len(),
     );
-    // once the new socket heartbeats, the wallet is one peer, and stays one
     again.heartbeat(here);
     expect_peer_count(&ctx, &wallet, 1).await?;
     let api_url = api(&ctx)?.clone();
@@ -359,7 +353,6 @@ async fn stale_socket_reconnect(ctx: Ctx) -> Result<()> {
         .alive()
         .map_err(|reason| anyhow!("the new socket: {reason}"))?;
 
-    // a socket of the same device that is still alive is replaced the same way, and is told so
     let third = ArchipelagoBot::open(&ctx, "third", &identity.same_device()).await?;
     expect_or(
         &ctx,
@@ -400,7 +393,6 @@ async fn assignment_order(ctx: Ctx) -> Result<()> {
     for device in &devices {
         first_assignment(&ctx, &device.archipelago).await?;
     }
-    // the first hop is waited for: moving far away changes the island
     let before = devices[0].archipelago.assignments().len();
     let held = devices[0]
         .archipelago
@@ -416,7 +408,6 @@ async fn assignment_order(ctx: Ctx) -> Result<()> {
         );
     }
 
-    // then quick hops of two bots, the third stays where it is
     for hop in 0..6 {
         let target = if hop % 2 == 0 { home } else { far };
         for device in &devices[..2] {
@@ -424,13 +415,10 @@ async fn assignment_order(ctx: Ctx) -> Result<()> {
         }
         tokio::time::sleep(ctx.offset_within(Duration::from_millis(300))).await;
     }
-    // the last hop (index 5) went to `far`: put them back where the third bot is
     for device in &devices[..2] {
         move_device(device, &realm, home)?;
     }
 
-    // all three stand at `home`: they end in one island, each bot's last assignment is that island
-    // and agrees with the statistics route, and every token is the bot's own
     let api = api(&ctx)?.clone();
     expect_async(
         &ctx,
@@ -647,7 +635,6 @@ async fn ban_checks(
         crate::casts::millis(started.elapsed()),
     );
 
-    // a reconnect is refused on both services
     if !gatekeeper
         .is_banned(&identity.address())
         .await
@@ -727,7 +714,6 @@ async fn stationary_credentials(ctx: Ctx) -> Result<()> {
     let here = spot(&ctx, 0);
     let identity = ctx.identity(0);
 
-    // what the stack answers before the restart is what it must answer again after it
     let before = expect_realm_description(
         &ctx,
         api(&ctx)?,
@@ -740,7 +726,6 @@ async fn stationary_credentials(ctx: Ctx) -> Result<()> {
     first_assignment(&ctx, &device.archipelago).await?;
 
     ctx.record("runner", "restart", program);
-    // The child is killed if this future is dropped (the scenario deadline).
     let status = tokio::time::timeout(Duration::from_secs(180), restart.status())
         .await
         .map_err(|_| anyhow!("the restart command did not return within 180 s"))??;
@@ -748,7 +733,6 @@ async fn stationary_credentials(ctx: Ctx) -> Result<()> {
         bail!("the restart command failed: {status}");
     }
 
-    // whatever the checks find, the stack is left as it was found
     let outcome = after_restart(&ctx, &identity, &device).await;
     let back = expect_realm_description(
         &ctx,
@@ -775,7 +759,6 @@ async fn after_restart(
     identity: &crate::identity::Identity,
     device: &Device,
 ) -> Result<()> {
-    // the gatekeeper answers again
     let gatekeeper_url = api(ctx)?.join("comms-gatekeeper/status")?;
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(5))
@@ -798,7 +781,6 @@ async fn after_restart(
     )
     .await?;
 
-    // the same device returns and does not move: the room must come without a heartbeat
     let again = ArchipelagoBot::open(ctx, "standing-again", &identity.same_device()).await?;
     let assignment = first_assignment(ctx, &again).await?;
     check_credentials(&assignment, identity)?;

@@ -30,19 +30,16 @@ type Props = {
   session: Session
   collection: Collection
   thirdParty: ThirdParty
-  /** What the curator reviewed: approving stops if the pending items changed since. */
   review: ReviewedContent
   onClose: () => void
 }
 
 const SHOWN_ITEMS = 50
 
-/** The committee's approval of a linked collection: the Merkle root transaction, then the Catalyst uploads. */
 export function LinkedApprovalFlowModal({ session, collection, thirdParty, review, onClose }: Props) {
   const { t } = useTranslation()
   const flow = useLinkedApprovalFlow(session, collection, thirdParty, review)
   const { view, plan, steps, start, stop } = flow
-  // Each failed item with the step it stopped at, in plain words; the raw errors are reported, not shown.
   const failedText = useMemo(
     () =>
       view.kind === 'error'

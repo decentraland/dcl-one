@@ -28,7 +28,6 @@ import { CHAIN } from "@shop/model/chain";
 import { requireContracts } from "@/data/lib/shop/checkout/chain/contracts";
 import { setShopChainReader } from "@/data/lib/shop/checkout/chain/rpc";
 import { createFakeChain } from "@dcl/one-ui/apps/shop/checkout/fakes";
-// The purchase's network (the item and token routes at an address Ethereum and Polygon share).
 import * as catalogFixtures from "../discovery/fixtures";
 import { storeMint, web3 } from "@shop/payment/fixtures";
 import { liveResolvers, purchaseTargetFor, resolveLine } from "@dcl/one-ui/apps/shop/checkout/purchase/cart";
@@ -85,7 +84,6 @@ describe("the item route (a collection item, sold by its creator)", () => {
     expect(document.querySelector(".shop-pdp[data-route]")).toBeTruthy();
     const placeholder = screen.getByLabelText("Loading preview");
     expect(placeholder.getAttribute("aria-busy")).toBe("true");
-    // The preview box reserves the geometry; the placeholder carries no styling of its own.
     expect(placeholder.parentElement).toBe(screen.getByTestId("item-preview"));
     expect(placeholder.getAttribute("class")).toBeNull();
   });
@@ -154,7 +152,6 @@ describe("the item route (a collection item, sold by its creator)", () => {
       view.unmount();
     }
 
-    // A web3 session with the rollout on sees the resale as the item's offer.
     onTestFinished(marketplaceOn());
     invalidateShopQueries();
     itemPage({ session: "web3", overrides: resaleOnly, offers: { kind: "resale" } });
@@ -183,7 +180,6 @@ describe("the item route (a collection item, sold by its creator)", () => {
     expect(await screen.findByTestId("detail-stock")).toHaveTextContent("Stock 10/1,000");
     await act(async () => answerFlags(true));
     await waitFor(() => expect(wider.length).toBeGreaterThan(0));
-    // The wider read is still out: the primary answer stays, never "Not for sale".
     expect(screen.queryByText("Not for sale")).toBeNull();
     expect(screen.getByTestId("detail-stock")).toHaveTextContent("Stock 10/1,000");
     await act(async () => release());
@@ -242,7 +238,6 @@ describe("the item route (a collection item, sold by its creator)", () => {
   });
 
   it("an Ethereum listing whose metadata read finds its Polygon twin: the rail still reads Ethereum's anchor", async () => {
-    // The metadata read names no network, and the fixture's answers item 3 with a Polygon row (chain 137).
     const networks: (string | null)[] = [];
     const overrides: CatalogAnswers = {
       "/v3/catalog/related": (url: URL) => {
@@ -297,7 +292,6 @@ describe("the item route (a collection item, sold by its creator)", () => {
       },
     };
     itemPage({ session: "web2", itemId: L1_MINT.itemId!, overrides });
-    // The collection and creator tiers settle on the collection's own creator; the item's rows are still out.
     await waitFor(() => expect(creatorReads.length).toBeGreaterThan(0));
     await act(async () => {
       await new Promise((r) => setTimeout(r, 50));
@@ -308,7 +302,6 @@ describe("the item route (a collection item, sold by its creator)", () => {
     expect(networks).toEqual(networks.map(() => "ETHEREUM"));
   });
 
-  /** Opens Buy now's dialog and waits for it to settle on a screen. */
   async function openBuyNow() {
     fireEvent.click(await screen.findByTestId("cta-buy-now"));
     const dialog = await screen.findByTestId("buy-modal");
@@ -362,14 +355,12 @@ describe("the item route (a collection item, sold by its creator)", () => {
     expect(screen.queryByTestId("buy-modal")).toBeNull();
   });
 
-  /** What Buy now leaves before the pack checkout, bound to the order it created. */
   function leftForStripe(account: string = BOOK.buyer, order = "order-1", lineId = "the-line") {
     const attempt = stashBuyNowTopUp({ path: `/shop/item/${COLLECTION}/${ITEM_ID}`, account, lineId, credits: 12 });
     bindBuyNowTopUp(attempt, order);
   }
 
   it("?buy=resume reopens on the line the buyer confirmed: one the page no longer shows says so and can't be bought", async () => {
-    // The page's line now: the primary sale's trade. The buyer left for Stripe from it, or from a listing since replaced.
     const shown = cartLineId(itemAsset(137, COLLECTION as EvmAddress, ITEM_ID), { tradeId: PRIMARY_WEARABLE.tradeId! });
     for (const [lineId, moved] of [
       [`${shown.split("|")[0]}|trade-gone`, true],
@@ -400,7 +391,6 @@ describe("the item route (a collection item, sold by its creator)", () => {
     leftForStripe();
     itemPage({ offers: { kind: "storeMint" }, search: "?buy=resume", state: { resumeCheckout: true, topUpOrder: "order-1" } });
     const dialog = await screen.findByTestId("buy-modal");
-    // Taken: the record cannot reopen it again.
     expect(takeBuyNowReturn(path, BOOK.buyer, "order-1")).toBeNull();
     fireEvent.click(within(dialog).getByTestId("buy-modal-close"));
     await act(async () => {});
@@ -519,8 +509,7 @@ describe("the token route (one existing copy)", () => {
   });
 
   it("with the NFT index down, the token page shows the failed read with its retry, and sells the resale once the index answers", async () => {
-    // The token's own read decides which network's copy the catalogue resale is (an address can be shared), so until it
-    // answers nothing is for sale, and nothing says "Not for sale" either.
+    // The token's own read picks the network's copy of a shared address, so until it answers nothing is for sale or reads as not for sale.
     const tokenId = encodeTokenId(ITEM_ID, 42n);
     const transport = catalogTransport("ok", {
       "/v3/catalog/unified": (url: URL) => (url.searchParams.get("itemId") === ITEM_ID ? { data: [{ ...RESALE_WEARABLE, tokenId }], total: 1 } : defaultAnswers()["/v3/catalog/unified"]!(url)),
@@ -534,7 +523,6 @@ describe("the token route (one existing copy)", () => {
       return { status: 200, body: JSON.stringify({ data: [], total: 0 }) };
     };
     tokenPage({ tokenId, session: "web3", offers: { kind: "resale" }, client: createShopClient({ base: "http://shop.test", mode: "canonical", transport: nftsDown, signer: null }) });
-    // A direct link has no card to name the item meanwhile, so the whole page is the failed read.
     const failed = await screen.findByTestId("item-error");
     expect(nftReads.length).toBeGreaterThan(0);
     expect(screen.queryByText("Not for sale")).toBeNull();
@@ -571,7 +559,6 @@ describe("the token route (one existing copy)", () => {
   });
 
   it("an Ethereum collections-v1 token's details come from its own item, never from item 0, and from none while no row names one", async () => {
-    // A v1 token ID doesn't carry its item: 42 would shift to item 0.
     const row = tokenNft();
     const itemReads: string[] = [];
     const answers = defaultAnswers();
@@ -598,7 +585,6 @@ describe("the token route (one existing copy)", () => {
     expect(itemReads).toEqual([]);
   });
 
-  /** Ethereum token 42 at the collection's address, whose NFT row names no catalogue item, and the rail's reads. */
   function itemlessEthereumToken() {
     const row = tokenNft();
     const nft = { ...row.nft, id: `${COLLECTION}-42`, tokenId: "42", issuedId: "42", itemId: null, network: "ETHEREUM", chainId: 1 };
@@ -619,7 +605,6 @@ describe("the token route (one existing copy)", () => {
     return { client, asked, creatorReads };
   }
 
-  /** A card's item for token 42 at the collection's address, as the navigation hands it over. */
   const tokenCard = (network: string, chainId: number, itemId: string) => ({
     item: { id: `card-${network}-42`, name: "Card Boots", creator: CREATOR, contractAddress: COLLECTION, itemId, tokenId: "42", category: "wearable", rarity: "common", network, chainId, thumbnail: "", priceCredits: 0, gender: null, isSmart: false },
   });
@@ -777,7 +762,6 @@ describe("a LAND legacy order, bought from its token page", () => {
     const resalesHeld = new Promise<void>((r) => (releaseResales = r));
     try {
       const nfts = (url: URL) => (url.searchParams.get("owner") && url.searchParams.get("owner") !== RESELLER ? { data: [], total: 0 } : { data: [PARCEL_ROW], total: 1 });
-      // A signed resale of this very token, on its chain, that the item's resales read only now answers with.
       const resale = { ...RESALE_WEARABLE, contractAddress: BOOK.land, tokenId: TOKEN_ID, itemId: "0", chainId: 1, network: "ETHEREUM", tradeId: "trade-new", category: "parcel" };
       const client = catalogClient("ok", {
         "/v1/nfts": nfts,
@@ -836,8 +820,6 @@ describe("a LAND legacy order, bought from its token page", () => {
       const before = tokenReads;
       await act(async () => fireEvent.click(confirm));
       expect(await within(dialog).findByText(/Purchase complete/)).toBeTruthy();
-      // Not read under the success: the read drops the token until it answers, and would take the dialog with it.
-      // A whole task later (the page's reads answer as promises), still none.
       await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
       expect(tokenReads).toBe(before);
       expect(screen.getByTestId("legacy-order-buy")).toBeTruthy();
@@ -1010,7 +992,6 @@ describe("latest sales and owners", () => {
 });
 
 describe("the purchase is bound to the displayed listing's network", () => {
-  /** An offer source that answers every query for its own asset, and records what was quoted. */
   function quoting() {
     const quoted: AssetId[] = [];
     const source: OfferSource = async (queries, session) => {
@@ -1020,7 +1001,6 @@ describe("the purchase is bound to the displayed listing's network", () => {
     return { quoted, source };
   }
 
-  /** The cart page and an item or token route, rendered over `client` with `source` quoting. */
   function purchasePage(entry: string | { pathname: string; state?: unknown }, client: ShopClient, source: OfferSource) {
     return render(
       <ShopHarness path="/shop/*" entry={entry} session="web3" offers={source} client={client}>
@@ -1039,12 +1019,10 @@ describe("the purchase is bound to the displayed listing's network", () => {
     if (quote?.method !== "mana") throw new Error("the fixture offer has no MANA quote");
     const answers = defaultAnswers();
     const client = catalogClient("ok", {
-      // The metadata read names no network: here it answers with the Ethereum twin.
       "/v1/items": {
         data: [{ ...ITEM_META, name: "Ethereum Twin", urn: undefined, chainId: 1, network: "ETHEREUM", data: { wearable: { ...ITEM_META.data.wearable, description: "The other network's item." } } }],
         total: 1,
       },
-      // The live store rows: the Polygon store sells at the quoted price; a row for the Ethereum twin comes first.
       "/v3/catalog/unified": (url: URL) =>
         url.searchParams.get("source") === "legacy"
           ? { data: [{ ...mint, chainId: 1, network: "ETHEREUM", manaWei: "1000000000000000000" }, { ...mint, manaWei: quote.amount.toString() }], total: 2 }
@@ -1074,7 +1052,6 @@ describe("the purchase is bound to the displayed listing's network", () => {
   });
 
   it("an Ethereum store mint whose offer settles at Polygon's store: the quote and the cart line stay on Ethereum, and the checkout refuses it", async () => {
-    // The metadata read answers item 3 with a Polygon row (chain 137); the listing is the Ethereum mint.
     const quote = offerQuote(storeMint(web3()), "mana");
     if (quote?.method !== "mana") throw new Error("the fixture offer has no MANA quote");
     const ethereumMint = { ...catalogFixtures.L1_MINT, manaWei: quote.amount.toString() };
@@ -1092,7 +1069,6 @@ describe("the purchase is bound to the displayed listing's network", () => {
     const line = shopCart.getSnapshot().lines[0]!;
     expect(line.asset).toEqual(asset);
 
-    // The fixture offer's store key is Polygon's: a contradictory answer, never sent.
     const session = web3();
     const outcome = await resolveLine({ ...line, method: "mana" }, { ...storeMint(session), asset: line.asset }, session, BOOK.buyer, liveResolvers(client));
     expect(outcome).toEqual({ status: "stale", lineId: line.id, detail: "settles elsewhere" });
@@ -1141,7 +1117,6 @@ describe("the purchase is bound to the displayed listing's network", () => {
         await tokenHeld;
         return { data: [ethereumToken], total: 1 };
       },
-      // The item's resales (by the item the token ID shifts to): the Polygon twin's open resale of token 42.
       "/v3/catalog/unified": (url: URL) => {
         if (!url.searchParams.get("itemId")) return answers["/v3/catalog/unified"]!(url);
         resaleReads.push(url.searchParams.get("itemId")!);
@@ -1153,7 +1128,6 @@ describe("the purchase is bound to the displayed listing's network", () => {
     await act(async () => {
       await new Promise((r) => setTimeout(r, 50));
     });
-    // Which item's sales to read is the token row's to say: nothing is read, or quoted, before it answers.
     expect(resaleReads).toEqual([]);
     expect(quoted).toEqual([]);
     expect(screen.queryByTestId("cta-buy")).toBeNull();
@@ -1169,7 +1143,6 @@ describe("the purchase is bound to the displayed listing's network", () => {
     onTestFinished(marketplaceOn());
     const row = catalogFixtures.tokenNft();
     const ethereumToken = { ...row, nft: { ...row.nft, network: "ETHEREUM", chainId: 1 } };
-    // The token's read: empty on the first visit; on the revisit it finds the Ethereum token, once the test releases it.
     let tokenHeld: Promise<void> | null = null;
     let releaseToken = (): void => undefined;
     const answers = defaultAnswers();
@@ -1180,7 +1153,6 @@ describe("the purchase is bound to the displayed listing's network", () => {
         await tokenHeld;
         return { data: [ethereumToken], total: 1 };
       },
-      // The item's resales: the Polygon copy of token 42.
       "/v3/catalog/unified": (url: URL) => (url.searchParams.get("itemId") ? { data: [catalogFixtures.RESALE_WEARABLE], total: 1 } : answers["/v3/catalog/unified"]!(url)),
     });
     const polygonToken = { chainId: 137, contract: COLLECTION.toLowerCase(), token: { kind: "token", tokenId: TOKEN_ID } };
@@ -1203,12 +1175,10 @@ describe("the purchase is bound to the displayed listing's network", () => {
       </ShopHarness>,
     );
 
-    // Cold: the read settles empty, so the one resale of that token ID is what the page sells.
     await waitFor(() => expect(quoted.length).toBeGreaterThan(0));
     expect(quoted).toEqual(quoted.map(() => polygonToken));
     expect(await screen.findByTestId("cta-buy")).toBeTruthy();
 
-    // Away and back: the cached empty answer is the last visit's, and the read is out again.
     act(() => go("/shop/cart"));
     expect(await screen.findByTestId("cart-page")).toBeTruthy();
     tokenHeld = new Promise<void>((r) => (releaseToken = r));
@@ -1282,7 +1252,6 @@ describe("the purchase is bound to the displayed listing's network", () => {
 
   it("an Ethereum collections-v1 token's signed resale is found under its own item, never the one its ID would shift to", async () => {
     onTestFinished(marketplaceOn());
-    // Token 42 of item 7 on Ethereum: its ID would shift to item 0.
     const row = catalogFixtures.tokenNft();
     const ethereumToken = { ...row, nft: { ...row.nft, id: `${COLLECTION}-42`, tokenId: "42", issuedId: "42", itemId: ITEM_ID, network: "ETHEREUM", chainId: 1 }, order: null };
     const resale = { ...RESALE_WEARABLE, tokenId: "42", chainId: 1, network: "ETHEREUM", tradeId: "trade-ethereum-42" };
@@ -1335,7 +1304,6 @@ describe("the purchase is bound to the displayed listing's network", () => {
     const answers = defaultAnswers();
     const client = catalogClient("ok", {
       "/v1/nfts": (url: URL) => (url.searchParams.get("tokenId") && !url.searchParams.get("owner") ? { data: [ethereumToken], total: 1 } : { data: [], total: 0 }),
-      // The item's resales (by the item the token ID shifts to): the Polygon twin's open resale of token 42.
       "/v3/catalog/unified": (url: URL) => (url.searchParams.get("itemId") ? { data: [RESALE_WEARABLE], total: 1 } : answers["/v3/catalog/unified"]!(url)),
     });
     render(
@@ -1366,7 +1334,6 @@ describe("the purchase is bound to the displayed listing's network", () => {
     expect(quoted).toEqual([]);
   });
 
-  /** A card's item for item 7, on sale, as the navigation hands it over. */
   const seededCard = () => ({ item: unifiedListingToItem(catalogFixtures.PRIMARY_WEARABLE, false) });
 
   it("a card seeded on sale whose listing read finds no row: the page says it's not for sale rather than waiting forever", async () => {

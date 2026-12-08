@@ -330,9 +330,7 @@ impl SnapshotGenerator {
                 let completion = async {
                     if forced && !ctx.is_cancelled() {
                         let generation = intent.requested_generation;
-                        // A transaction of the pool that commits only while
-                        // this job's lease is the latest claim: a pass another
-                        // process replaced acknowledges nothing.
+                        // Commits only while this job's lease is the latest claim: a pass another process replaced acknowledges nothing.
                         tokio::time::timeout(crate::operator_control::TIMEOUT, async {
                             let mut tx = self.content.pool.begin().await?;
                             if ctx.is_cancelled() {
@@ -434,12 +432,8 @@ impl SnapshotGenerator {
                 last.succeeded = true;
                 last.summary = Some(summary.clone());
                 last.error = None;
-                // A pass over an empty `content.deployments` wrote nothing and
-                // is not the interval's generation: it leaves the job due, so
-                // the first deployment (a local deploy on a node without a
-                // sync worker) gets its windows at the next tick, not
-                // SNAPSHOT_GENERATION_INTERVAL_HOURS later. The probe that
-                // decides it is one indexed row read per tick.
+                // An empty `content.deployments` pass is not the interval's generation: it leaves the job due, so the first deployment (a local deploy with no sync worker) gets its windows at the next tick.
+                // The probe is one indexed row read per tick.
                 if summary.windows == 0 {
                     last.attempt = None;
                 }
@@ -550,10 +544,6 @@ impl SnapshotGenerator {
         fence: Option<&crate::jobs::Fence>,
     ) -> Result<PassSummary, GenerationError> {
         let pool = &self.content.pool;
-        // Nothing deployed, nothing to snapshot: an empty database writes no
-        // file and no row (the old generator wrote fifteen empty windows), so
-        // a stamped host that has synced nothing yet stays empty for
-        // `catalyst-restore --replace-empty`. One row probe, not a count.
         let any: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM content.deployments)")
             .fetch_one(pool)
             .await?;
@@ -574,9 +564,7 @@ impl SnapshotGenerator {
             if cancel.is_some_and(CancellationToken::is_cancelled) {
                 return Err(GenerationError::Cancelled);
             }
-            // Why the window is written, as `dcl_content_server_snapshot_generation_time` labels
-            // it: upstream reads the saved rows inside the window, so a window that grows over
-            // smaller ones it now replaces is `replace_multiple_snapshots`.
+            // Window write reason, as `dcl_content_server_snapshot_generation_time` labels it: a window growing over smaller ones it replaces is `replace_multiple_snapshots`.
             let inside: Vec<&TimeRange> = saved
                 .iter()
                 .map(|s| &s.time_range)
@@ -598,11 +586,8 @@ impl SnapshotGenerator {
                             warn!(error = %e, "outdated probe failed; regenerating the window");
                             true
                         });
-                // A failed count keeps a window that is not outdated: rebuilding
-                // every month-old window while the database struggles is the
-                // heaviest work at the worst time, and the next pass counts
-                // again. An outdated window is rebuilt anyway; it is counted for
-                // its label, which names inactive entities first as upstream's does.
+                // A failed count keeps a window that is not outdated: rebuilding month-old windows while the database struggles is the heaviest work at the worst time.
+                // An outdated window is rebuilt anyway and counted for its label, which names inactive entities first as upstream does.
                 let outdated = why.outdated;
                 why.inactive = has_inactive_entities(pool, candidate, end_ms)
                     .await
@@ -1123,11 +1108,8 @@ async fn generate_window(
         .bind(SNAPSHOT_ROWS_LOCK)
         .execute(&mut *tx)
         .await?;
-    // As a deploy does: under the shared store lock until the row commits, the file is stored
-    // again if an unlink batch removed an old orphan with this hash since the store above; a
-    // later batch sees the row.
+    // As a deploy does: under the shared store lock until the row commits; re-stored if an unlink batch removed this orphan hash since the store above.
     crate::storage::gc::store_for_row(&mut tx, storage, &hash, bytes).await?;
-    // A repair that committed since the read may have superseded rows the file lists: keep its mark.
     let outdated = deleter_repair_runs(&mut *tx).await? != repairs_before;
     let gone: Vec<Option<String>> = sqlx::query_scalar(
         "WITH gone AS (
@@ -1588,7 +1570,6 @@ mod tests {
                 0
             );
         }
-        // New requests coalesce without bypassing a failed pass's cooldown.
         crate::operator_control::request_snapshot(&mut pool.acquire().await.unwrap())
             .await
             .unwrap();
@@ -1709,8 +1690,6 @@ mod tests {
         assert!(generator.report().requested);
         assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
 
-        // A fresh generator has no in-memory request, but still observes the
-        // outstanding command. Its successful pass completes only that generation.
         let successor =
             SnapshotGenerator::new(node.state.clone(), false, Settings::from_hours(6).unwrap());
         let jobs = Jobs::new();
@@ -2082,7 +2061,6 @@ mod tests {
     #[tokio::test]
     async fn a_window_file_an_unlink_batch_removed_is_stored_again_with_its_row() {
         use crate::db::scratch::{OwnedDatabase, Schema};
-        // Its own database: the store lock is per database, and no other test may hold it.
         crate::tests::support::require_test_db!(
             Some(db) = OwnedDatabase::new("snapshot-lock", Schema::Full, 4).await
         );

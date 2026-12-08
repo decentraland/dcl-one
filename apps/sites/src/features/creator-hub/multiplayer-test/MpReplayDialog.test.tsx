@@ -70,8 +70,6 @@ describe("MpReplayDialog", () => {
     });
   });
 
-  // jsdom has no implicit submission for a button outside the form, so this checks what the
-  // browser's Enter-to-submit relies on: the action is the form's submit button.
   describe("when the form is submitted through its action outside it", () => {
     it("should belong to the fields' form and send their values", () => {
       const onSubmit = vi.fn();
@@ -170,7 +168,7 @@ describe("MpReplayDialog", () => {
       expect(screen.getByText("d-1")).toBeInTheDocument();
       expect(screen.queryByRole("radiogroup")).toBeNull();
       const actions = screen.getAllByRole("button", { name: "Close" });
-      expect(actions).toHaveLength(2); // the corner button and the action
+      expect(actions).toHaveLength(2);
       await userEvent.click(actions.find((button) => button.dataset.mpAction === "close-replay")!);
       expect(onClose).toHaveBeenCalledTimes(1);
     });

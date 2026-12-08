@@ -24,7 +24,6 @@ interface Channel {
 }
 
 export interface CameraBridgeOptions {
-  /** Called with the fly-camera's live pose (scene-local) as the agent streams it. */
   onPose?: (pose: { position: BusVec3; target: BusVec3 }) => void;
   /**
    * Called when the agent signals `editor-ready` (booted + listening). Used to send
@@ -33,17 +32,13 @@ export interface CameraBridgeOptions {
    * fires after an engine reboot, which restarts the agent.
    */
   onReady?: () => void;
-  /** Test seam: the channel to use. Defaults to a real BroadcastChannel. */
   channel?: Channel;
 }
 
 export interface CameraBridge {
   setMode(mode: CameraMode): void;
-  /** Frame a target world position with the editor camera (focus-on-entity). */
   focus(position: { x: number; y: number; z: number }): void;
-  /** Reset the editor camera to a default framing of the given scene-local point. */
   reset(position: { x: number; y: number; z: number }): void;
-  /** Dolly the editor fly-camera in/out (delta > 0 = in, < 0 = out; magnitude = steps). */
   zoom(delta: number): void;
   /**
    * Forward the fly-camera movement keys held on the host. The host swallows them

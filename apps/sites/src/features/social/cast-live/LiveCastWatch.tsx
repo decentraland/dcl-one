@@ -18,7 +18,6 @@ import { WatcherStage, useCastTracks } from "./CastStage";
 import { CAST_WATCHER_TITLE, castPageView, type CastPageInfo } from "./page-view";
 import { joinCast, type CastSession } from "./session";
 
-/** How the gatekeeper's refusals of `POST /cast/watcher-token` read on the page. */
 export function watchRefusal(err: unknown): WatchRefusal {
   const status = err instanceof CatalystError ? err.status : 0;
   const server = err instanceof CatalystError && err.serverMessage ? err.message : null;
@@ -59,8 +58,6 @@ export type WatchDeps = {
 
 const LIVE_DEPS: WatchDeps = { getToken: getWatcherToken, join: (c, o) => joinCast(c, o) };
 
-/** One watcher join: the signed token, then the room. A join the page abandoned (`signal`)
- * disconnects whatever it connected and answers null. */
 export async function joinAsWatcher(
   identity: AuthIdentity,
   where: { location: string; parcel?: string },
@@ -93,7 +90,6 @@ export async function joinAsWatcher(
   return { credentials, session };
 }
 
-/** `/cast/w/{location}`: watches a parcel or world with a session or temporary browser identity. */
 export default function LiveCastWatch({
   trackCtx,
   location,
@@ -113,7 +109,6 @@ export default function LiveCastWatch({
   const aborter = useRef<AbortController | null>(null);
   const tracks = useCastTracks(session);
   const [placeName, setPlaceName] = useState(() => fallbackPlaceName(location));
-  // Known once the watcher token is: the legacy watcher page view's place.
   const [joinedPlace, setJoinedPlace] = useState<CastPageInfo | null>(null);
   usePageView(castPageView(CAST_WATCHER_TITLE, joinedPlace));
 

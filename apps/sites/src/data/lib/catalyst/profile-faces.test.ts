@@ -24,7 +24,6 @@ const items = {
   emotes: [{ slot: 0, urn: "urn:decentraland:matic:collections-v2:0xc0ffee0000000000000000000000000000000000:2" }],
 };
 
-/** A wallet's profile as `/lambdas/profiles` answers it. */
 function profile(address: string) {
   const [name, hasClaimedName, face256] =
     address === CLAIMED
@@ -55,7 +54,6 @@ function profile(address: string) {
   };
 }
 
-/** The same profile as the faces read answers it. */
 function face(address: string) {
   const answer = profile(address);
   for (const avatar of answer.avatars) avatar.avatar = { ...avatar.avatar, wearables: [], emotes: [] };
@@ -64,7 +62,6 @@ function face(address: string) {
 
 type Request = { path: string; ids: string[] };
 
-/** A node that serves no faces read (404) and answers `/lambdas/profiles`, or one whose faces read fails with `status`. */
 function nodeWithoutFaces(requests: Request[], status = 404) {
   const full = node(profile, requests);
   return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -74,7 +71,6 @@ function nodeWithoutFaces(requests: Request[], status = 404) {
   });
 }
 
-/** A node that answers each wallet asked for with `shape`, recording each request. */
 function node(shape: (address: string) => unknown, requests: Request[]) {
   return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input));
@@ -95,7 +91,6 @@ const READERS = {
   loadProfiles: (addresses: string[]) => loadProfiles(addresses, { base: BASE }),
 } satisfies Record<string, (addresses: string[]) => Promise<unknown>>;
 
-/** How each reader batches 150 wallets, one of them asked twice: 100 and 50, or all in one. */
 const BATCHES: Record<keyof typeof READERS, number[]> = {
   fetchCommunityProfiles: [100, 51],
   fetchMemberProfiles: [100, 51],

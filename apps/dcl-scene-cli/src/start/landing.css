@@ -455,7 +455,6 @@ body.editing .cover-edit:hover .cover { border-color: var(--ink-45); }
 
 #lay-base-input { width: 9ch; padding: var(--s-2); border: 1px solid var(--line-ctl); border-radius: var(--r-control); background: var(--panel); font: inherit; }
 
-/* External media is edited below the map and permissions, using the full card width. */
 .lay__media { display: none; padding: var(--s-5) var(--s-6); border-top: 1px solid var(--line); gap: var(--s-3); }
 .lay--perms:has([data-perm="ALLOW_MEDIA_HOSTNAMES"]:checked) .lay__media { display: grid; }
 .lay__media .knob__k { padding: 0; }

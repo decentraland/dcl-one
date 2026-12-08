@@ -16,8 +16,7 @@ const AssetsCatalog: React.FC<Props> = ({ catalog, onAddToFilesystem }) => {
   const [search, setSearch] = useState<string>('');
   const [category, setCategory] = useState<string>();
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
-  // A search opens every section, so no result hides under a closed header; sections closed
-  // during a search open again on the next keystroke, and browsing keeps its own choice.
+  // A search opens every section; sections closed during a search reopen on the next keystroke.
   const [searchCollapsed, setSearchCollapsed] = useState<ReadonlySet<string>>(new Set());
   const isSearching = search.trim().length > 0;
 
@@ -50,7 +49,6 @@ const AssetsCatalog: React.FC<Props> = ({ catalog, onAddToFilesystem }) => {
     [catalog, selectedTheme],
   );
 
-  // The categories the pack being browsed has (or the whole catalog, outside a pack).
   const categories = useMemo(
     () =>
       Array.from(getAssetsByCategory(scopeAssets))
@@ -79,14 +77,12 @@ const AssetsCatalog: React.FC<Props> = ({ catalog, onAddToFilesystem }) => {
       const description = (asset.description || '').toLowerCase();
       const tags = (asset.tags || []).map(tag => (tag || '').toLowerCase());
 
-      // Priority 1: name word or tag starts with search term
       const nameStarts = name.split(' ').some(word => word.startsWith(searchLower));
       const tagStarts = tags.some(tag => tag.startsWith(searchLower));
 
       if (nameStarts || tagStarts) {
         starts.push(asset);
       } else {
-        // Priority 2: search term appears anywhere in name, description, or tags
         const nameIncludes = name.includes(searchLower);
         const descriptionIncludes = description.includes(searchLower);
         const tagIncludes = tags.some(tag => tag.includes(searchLower));
@@ -97,7 +93,6 @@ const AssetsCatalog: React.FC<Props> = ({ catalog, onAddToFilesystem }) => {
       }
     }
 
-    // Return high-priority matches first, then lower-priority matches
     return [...starts, ...includes];
   }, [scopeAssets, activeCategory, search]);
 

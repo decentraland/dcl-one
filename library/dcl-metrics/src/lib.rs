@@ -188,8 +188,7 @@ impl Registry {
                 );
             }
         }
-        // The exporter synthesizes samples for distributions; a second declaration with
-        // one of these names would produce ambiguous samples in the same scrape.
+        // The exporter synthesizes samples for distributions; a second declaration with one of these names would produce ambiguous samples in the same scrape.
         for family in families.values() {
             let suffixes: &[&str] = match family.kind {
                 Kind::Histogram(_) => &["_bucket", "_sum", "_count"],
@@ -261,8 +260,7 @@ impl Registry {
         let listener = std::net::TcpListener::bind(bind)
             .with_context(|| format!("binding metrics listener on {bind}"))?;
         listener.set_nonblocking(true)?;
-        // Keep the bound socket so restarting the server preserves its port (including
-        // an OS-assigned one) and clients can queue while a replacement starts.
+        // Keep the bound socket so restarting the server preserves its port (including an OS-assigned one) and clients can queue while a replacement starts.
         let bound_addr = listener.local_addr()?;
         let open_socket = move || {
             listener

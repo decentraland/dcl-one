@@ -40,7 +40,6 @@ async function placesData(url: string, init?: RequestInit): Promise<LobbyPlace[]
   return json.data
 }
 
-/** Connected wallets when known, else the place's user count. */
 export function placeOnline(p: { connected_addresses?: readonly string[] | null; user_count?: number }): number {
   return p.connected_addresses?.length ?? p.user_count ?? 0
 }
@@ -49,7 +48,6 @@ export function fetchHighlighted(): Promise<LobbyPlace[]> {
   return cached('highlighted', () => placesData(`${PLACES_API}/destinations?with_realms_detail=true&with_connected_users=true&only_highlighted=true`))
 }
 
-/** The place covering a parcel (null when the parcel is empty). */
 export function fetchPlaceAt(x: number, y: number): Promise<LobbyPlace | null> {
   return cached(`place:${x},${y}`, async () => (await placesData(`${PLACES_API}/places?with_realms_detail=true&positions=${x},${y}`))[0] ?? null)
 }
@@ -58,7 +56,6 @@ export function fetchWorld(name: string): Promise<LobbyPlace | null> {
   return cached(`world:${name}`, async () => (await placesData(`${PLACES_API}/worlds?names=${encodeURIComponent(name)}`))[0] ?? null)
 }
 
-/** In the order asked; unknown ids are left out. */
 export async function fetchDestinationsById(ids: string[]): Promise<LobbyPlace[]> {
   if (ids.length === 0) return []
   const data = await placesData(`${PLACES_API}/destinations?with_connected_users=true`, {
@@ -74,7 +71,6 @@ export function fetchLandingPlace(dest: { world: string | null; parcel: { x: num
   return dest.world != null ? fetchWorld(dest.world) : fetchPlaceAt(dest.parcel.x, dest.parcel.y)
 }
 
-/** Never cached. */
 export async function fetchConnected(placeId: string): Promise<LobbyPlace | null> {
   return (await fetchDestinationsById([placeId]))[0] ?? null
 }
@@ -93,27 +89,23 @@ function rememberPlace(id: string): void {
   setPref(PREF.lobbyRecents, JSON.stringify(next))
 }
 
-/** Record the place the player is standing in: Genesis City by parcel, a World by its name. */
 export async function recordVisit(visit: { realm: string; genesis: boolean; parcel: { x: number; y: number } }): Promise<void> {
   const place = visit.genesis ? await fetchPlaceAt(visit.parcel.x, visit.parcel.y) : await fetchWorld(visit.realm)
   if (place != null) rememberPlace(place.id)
 }
 
-/** In visit order. */
 export function fetchRecents(): Promise<LobbyPlace[]> {
   return fetchDestinationsById(readRecents())
 }
 
 export type FriendWhere = { kind: 'genesis'; parcel: { x: number; y: number } } | { kind: 'world'; world: string; parcel: { x: number; y: number } | null } | { kind: 'unknown' }
 
-/** Comms peers first; each wallet still missing is asked for the world it is in. */
 export async function fetchWhereabouts(wallets: string[]): Promise<Map<string, FriendWhere>> {
   const found = new Map<string, FriendWhere>()
   if (wallets.length === 0) return found
   // a batch comms cannot answer leaves its wallets to the worlds
   const peers = await fetchPeers(AbortSignal.timeout(TIMEOUT_MS), wallets).catch(() => [])
   for (const peer of peers) {
-    // the position is in world metres
     found.set(peer.address.toLowerCase(), { kind: 'genesis', parcel: { x: Math.floor(peer.x / PARCEL_METERS), y: Math.floor(peer.z / PARCEL_METERS) } })
   }
   const queue = wallets.filter((w) => !found.has(w.toLowerCase()))

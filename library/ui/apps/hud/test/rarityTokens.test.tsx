@@ -5,13 +5,10 @@ import { render } from '@testing-library/react'
 import { WearableCard } from '../design/WearableCard'
 import { EmoteSlot } from '../features/emotes/EmoteSlot'
 
-// The Backpack's cards (--rm / --rl) and the Shop's cards (--rarity / --rarity-light) draw a rarity with
-// the same palette colour. jsdom resolves no custom property through a stylesheet, so this reads the rules.
 const RARITIES = ['common', 'uncommon', 'rare', 'epic', 'legendary', 'mythic', 'unique', 'exotic'] as const
 
 const tokens = readFileSync(join(__dirname, '../styles/tokens.css'), 'utf8')
 const foundations = readFileSync(join(__dirname, '../../../foundations/colors/colors.css'), 'utf8')
-// The shared WearableCard and EquippedItemCard read their rarity tone from here, not from --rm.
 const sharedTones = readFileSync(join(__dirname, '../../../components/WearableCard/rarity.module.css'), 'utf8')
 
 function sharedTone(selector: string): string {

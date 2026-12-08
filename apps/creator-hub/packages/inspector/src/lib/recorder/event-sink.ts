@@ -5,16 +5,13 @@ export type EventSinkOptions = {
   send: (events: RecordedEvent[]) => Promise<void>;
   now?: () => number;
   flushIntervalMs?: number;
-  /** Oldest events are dropped beyond this, so a host that stops answering can't grow memory. */
   maxBuffered?: number;
-  /** How long `stop()` waits for the final send before giving up on a stuck host. */
   stopTimeoutMs?: number;
 };
 
 export type EventSink = {
   push(event: RecordedEventInput): void;
   flush(): Promise<void>;
-  /** Flushes what is buffered, then stops the flush timer; later pushes are ignored. */
   stop(): Promise<void>;
 };
 
@@ -29,8 +26,7 @@ export function createEventSink({
   let inFlight: Promise<void> | null = null;
   let stopped = false;
 
-  // A tick never queues behind a pending send, so a host that stops answering costs one
-  // stuck promise, not one more per tick.
+  // A tick never queues behind a pending send: a stuck host costs one stuck promise, not one per tick.
   const timer = setInterval(() => {
     if (!inFlight) void flush();
   }, flushIntervalMs);
@@ -47,8 +43,7 @@ export function createEventSink({
   }
 
   async function flush(): Promise<void> {
-    // One send at a time: while the host is slow, events keep collecting in the
-    // (capped) buffer and go out together with the next send.
+    // One send at a time: events buffer (capped) while the host is slow, then go out with the next send.
     while (inFlight) await inFlight;
     if (buffer.length === 0) return;
     const batch = buffer.sort((a, b) => a.t - b.t);
@@ -56,8 +51,7 @@ export function createEventSink({
     inFlight = Promise.resolve()
       .then(() => send(batch))
       .catch(() => {
-        // A failed batch is dropped: re-queueing it would retry forever against a host
-        // that can't take it, and the recording is best-effort context anyway.
+        // A failed batch is dropped, not re-queued: a host that can't take it would be retried forever.
       })
       .finally(() => {
         inFlight = null;

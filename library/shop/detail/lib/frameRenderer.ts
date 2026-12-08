@@ -3,11 +3,6 @@
 
 export type FrameRenderer = "bevy" | "unity" | "babylon";
 
-/**
- * Bevy where `shop-bevy-avatar-preview` is on, then Unity where `unity-wearable-preview` is, both on a device
- * pickRenderer allows the full renderer; Babylon otherwise. A renderer that failed here is not asked for again. Null
- * while a full device waits for the flags: a lighter one draws with Babylon whatever they say, so it does not wait.
- */
 export function frameRenderer(
   full: boolean,
   flags: { bevy: boolean | null; unity: boolean | null },
@@ -20,7 +15,6 @@ export function frameRenderer(
   return "babylon";
 }
 
-/** The options that ask the iframe for this renderer. Unity's mode is Bevy's too; Babylon has none. */
 export function rendererOptions(renderer: FrameRenderer, mode: "marketplace" | "builder") {
   return { bevy: renderer === "bevy" || undefined, unity: renderer === "unity" || undefined, unityMode: renderer === "babylon" ? undefined : mode };
 }

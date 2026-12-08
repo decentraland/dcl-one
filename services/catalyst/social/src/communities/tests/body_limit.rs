@@ -49,8 +49,6 @@ pub(super) async fn serve(rig: &Rig) -> (std::net::SocketAddr, tokio::task::Join
         "/other-domain",
         axum::routing::post(|body: axum::body::Bytes| async move { body.len().to_string() }),
     );
-    // serve uses the maximum of content's200MiB and worlds'360MiB upload caps.
-    // Preserve the actual outer drain in both configured-cap regressions.
     let app = crate::shared::drain::drain_unread(app, 360 * 1024 * 1024);
     let app = tower_http::normalize_path::NormalizePath::trim_trailing_slash(app);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -79,9 +77,6 @@ async fn real_http_body_precedence_and_all_body_readers_match_configured_source(
     let actor = wallet();
     let missing = CommunityId::new().to_string();
     for (index, case) in fixture["cases"].as_array().unwrap().iter().enumerate() {
-        // This capture has no upstream mirror. Other tests share the database
-        // and seed global mirror pass rows; hold this State's actual marker
-        // cache at the fixture's no-copy fact for each exchange.
         rig.state.pass_markers.insert(None, None);
 
         let source_path = case["path"]
@@ -168,7 +163,6 @@ async fn real_http_body_precedence_and_all_body_readers_match_configured_source(
             );
         }
     }
-    // The social cap does not limit another domain behind the same drain layer.
     let mut socket = BufReader::new(tokio::net::TcpStream::connect(addr).await.unwrap());
     socket
         .get_mut()

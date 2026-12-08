@@ -1,6 +1,3 @@
-// Perf overlay — live page + engine FPS. Toggle with ?fps=1 or Ctrl+Shift+F.
-// Page fps = React/main-thread frame rate (drops if the HUD starves the frame budget);
-// engine fps = the bevy render loop (shown only when the engine is present).
 
 import { useFps } from '../../lib/useFps'
 import styles from './FpsMeter.module.css'

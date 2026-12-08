@@ -1,6 +1,4 @@
-// The chat counts a line as new when its id is above the last one it has seen, so ids must rise
-// along the list; a row placed above a higher id would be counted as unread and faded in again.
-// `next` must return ids above every id already handed out.
+// The chat counts a line as new when its id is above the last one it has seen, so ids must rise along the list; a row placed above a higher id would be counted as unread and faded in again.
 export function risingIds<T extends { id: number }>(lines: T[], next: () => number): T[] {
   let last = -Infinity
   return lines.map((line) => {
@@ -13,8 +11,7 @@ export function risingIds<T extends { id: number }>(lines: T[], next: () => numb
   })
 }
 
-// Rows can repeat a message id (one sender, one timestamp). A row without one is a DM stored
-// before ids, whose store is never trimmed, so its position is stable.
+// Rows can repeat a message id (one sender, one timestamp). A row without one is a DM stored before ids, whose store is never trimmed, so its position is stable.
 export function rowKeys(messageIds: string[]): string[] {
   const seen = new Map<string, number>()
   return messageIds.map((messageId, i) => {

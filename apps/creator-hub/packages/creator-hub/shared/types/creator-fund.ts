@@ -13,7 +13,6 @@ export type Cycle = {
   status: CycleStatus;
 };
 
-/** `GET /v3/creator-fund/cycles`. */
 export type CreatorFundCycles = { cycles: Cycle[] };
 
 /** `GET /v3/creator-fund/terms`: the current version (404 before any is published); `content` is Markdown. */
@@ -26,17 +25,14 @@ export type CreatorFundTerms = {
 
 export type NewsItem = { id: number; title: string; body: string; published_at: string };
 
-/** `GET /v3/creator-fund/news`, newest first. */
 export type CreatorFundNews = { news: NewsItem[] };
 
 export type WalletReason = 'internal' | 'suspended' | 'excluded';
 
-/** `GET /v3/creator-fund/eligibility`. Reasons may carry codes newer than this app. */
 export type Eligibility = { eligible: boolean; reasons: (WalletReason | string)[] };
 
 export type EnrollmentStatus = 'active' | 'suspended';
 
-/** `GET /v3/creator-fund/enrollment` (404 when not enrolled) and the `PUT` response. */
 export type Enrollment = {
   status: EnrollmentStatus;
   enrolled_at: string;
@@ -47,12 +43,10 @@ export type Enrollment = {
   email_verified_at: string | null;
 };
 
-/** `PUT /v3/creator-fund/enrollment` body: 201 on the first join, 200 on a re-accept. */
 export type EnrollmentRequest = {
   first_name: string;
   last_name: string;
   email: string;
-  /** An integer: the current `GET /v3/creator-fund/terms` version. */
   terms_version: number;
 };
 
@@ -72,7 +66,6 @@ export type CreatorFundPlace = {
   image: string | null;
   world: boolean;
   world_name: string | null;
-  /** `"x,y"`. */
   base_position: string;
   positions: string[];
   owner: string | null;
@@ -83,10 +76,8 @@ export type CreatorFundPlace = {
   payout: PlacePayout | null;
 };
 
-/** A recorded payment; `tx_url` links the transaction on a block explorer. */
 export type PlacePayout = { amount_usdc: number; tx_url: string; recorded_at: string };
 
-/** `GET /v3/creator-fund/places?cycle=`: the user's places for that cycle; `cycle` is `null` only when no cycle exists. */
 export type MyPlaces = { cycle: Cycle | null; places: CreatorFundPlace[] };
 
 /** One row of a cycle's public leaderboard; `world` is the World's name, `null` in Genesis City. */
@@ -99,7 +90,6 @@ export type LeaderboardEntry = {
   amount_usdc: number;
 };
 
-/** `GET /v3/creator-fund/cycles/{id}/leaderboard`: the top 20; empty until published. */
 export type Leaderboard = {
   cycle_id: number;
   published_at: string | null;
@@ -120,15 +110,12 @@ export type CreatorFundErrorBody = {
 /** `GET /v3/creator-fund/payout-wallet` (404 when none is set) and the `PUT` response. */
 export type PayoutWallet = { address: string; updated_at: string };
 
-/** `PUT /v3/creator-fund/payout-wallet` body: 201 on the first set, 200 on a change. */
 export type PayoutWalletRequest = { address: string };
 
-/** `POST /v3/creator-fund/enrollment/email-verification` (mock only): a code was sent. */
 export type EmailVerification = {
   sent_at: string;
   expires_at: string;
   resend_available_at: string;
 };
 
-/** `PUT /v3/creator-fund/enrollment/email-verification` body; answers with the enrollment. */
 export type EmailVerificationRequest = { code: string };

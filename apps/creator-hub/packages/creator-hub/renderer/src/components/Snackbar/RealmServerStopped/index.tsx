@@ -10,8 +10,6 @@ import { editor } from '#preload';
 
 import { SnackbarAlert } from '../Alert';
 
-// The editor realm's Multiplayer Server kept stopping and Creator Hub stopped restarting it.
-// The editor keeps working without it; Retry replaces the realm, which reloads the editor.
 export function RealmServerStopped({ path, onClose }: { path: string; onClose: () => void }) {
   const { project, supportsBevyRenderer } = useEditor();
   const { settings } = useSettings();
@@ -23,7 +21,6 @@ export function RealmServerStopped({ path, onClose }: { path: string; onClose: (
 
   const handleRetry = useCallback(() => {
     onClose();
-    // A failure reaches the editor as a stopped-realm event, which shows it.
     if (editingScene) editor.ensureBevyRealm(path).catch(() => {});
   }, [path, onClose, editingScene]);
 

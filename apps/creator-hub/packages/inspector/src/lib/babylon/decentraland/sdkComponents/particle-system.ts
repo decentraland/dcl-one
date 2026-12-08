@@ -118,9 +118,7 @@ export const putParticleSystemComponent: ComponentOperation = (entity, component
   mesh.parent = entity;
   (entity as any).particleSystemHelper = mesh;
 
-  // Register as the entity's meshRenderer so selection highlighting and picking
-  // work. Skip when a real meshRenderer (e.g. from the MeshRenderer component)
-  // is already present.
+  // Register as the meshRenderer for selection and picking; skip when a real MeshRenderer is present.
   if (!entity.meshRenderer) {
     entity.setMeshRenderer(mesh);
     entity.generateBoundingBox();

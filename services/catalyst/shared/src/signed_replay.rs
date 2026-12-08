@@ -59,18 +59,14 @@ async fn admit_inner(
     let Ok(timestamp) = i64::try_from(timestamp) else {
         return Ok(Err(Refusal::Stale));
     };
-    // Only a fixed enum string, hex digits and a parsed integer enter this SQL.
-    // A simple-query batch is one implicit transaction: failures roll it back
-    // without leaving an explicit transaction on a pooled connection.
+    // Only a fixed enum string, hex digits and a parsed integer enter this SQL. A simple-query batch is one implicit transaction, so failures roll back without leaving one open on a pooled connection.
     let scope = authority.scope();
     let nonce_hex = hex::encode(nonce);
     let sql = sqlx::AssertSqlSafe(format!(
         "SET LOCAL lock_timeout='400ms'; SET LOCAL statement_timeout='400ms'; \
          SELECT social.admit_internal_request_ff7f44ab39da('{scope}',decode('{nonce_hex}','hex'),{timestamp})"
     ));
-    // fetch_all drains SQLx's stream through ReadyForQuery, after the implicit
-    // commit. A DataRow alone is not admission: commit or its acknowledgment may
-    // still fail. Keep the final-ack fault test when changing this call.
+    // fetch_all drains the stream through ReadyForQuery, after the implicit commit; a DataRow alone is not admission. Keep the final-ack fault test when changing this call.
     let rows = sqlx::raw_sql(sql).fetch_all(pool).await?;
     let [row] = rows.as_slice() else {
         return Err(sqlx::Error::Protocol(

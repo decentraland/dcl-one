@@ -37,7 +37,6 @@ const WORLD_BOUNDS = {
 
 type Picking = { row: WorldCollaborator; initial: Set<string> };
 
-/** The World's collaborators: who may deploy (everywhere, on some parcels or nowhere) and stream, changed off-chain. */
 export function CollaboratorsTab({ worldName }: { worldName: string }) {
   const world = useWorldCollaborators(worldName);
   const displayName = useDisplayName();

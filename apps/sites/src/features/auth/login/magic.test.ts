@@ -15,7 +15,6 @@ import {
 } from "./magic";
 import { signInKindFor } from "@/data/lib/auth/signin-kind";
 
-// A made-up account standing in for the wallet Magic holds, so its signatures can be checked for real.
 const ACCOUNT = privateKeyToAccount(`0x${"56".repeat(32)}`);
 const SIGNER = ACCOUNT.address;
 
@@ -94,7 +93,6 @@ describe("social sign-in through Magic", () => {
     const state = btoa(JSON.stringify({ customData }));
     const forged = btoa(JSON.stringify({ customData: JSON.stringify({ redirectTo: "/shop", nonce: "0".repeat(32) }) }));
     expect(claimMagicReturn(forged)).toBe(false);
-    // A wrong guess uses the pending sign-in up too: it cannot be retried until it matches.
     expect(claimMagicReturn(state)).toBe(false);
 
     await startMagicSignIn("pk_example123", "google", "/shop");
@@ -116,7 +114,6 @@ describe("social sign-in through Magic", () => {
       mobileSessionId: null,
     });
     expect(mobileSignInFromState(btoa(JSON.stringify({ customData })))).toEqual(mobile);
-    // The provider asks which account on a phone, as upstream's mobile sign-in does.
     expect((sdk.state.loginWithRedirect[0] as { loginHint?: string }).loginHint).toBe("");
 
     await startMagicSignIn("pk_example123", "apple", "/shop");
@@ -149,7 +146,6 @@ describe("social sign-in through Magic", () => {
     expect(identity.authChain[0]).toEqual({ type: "SIGNER", payload: SIGNER.toLowerCase(), signature: "" });
     const sign = sdk.calls.find((c) => c.method === "personal_sign")!;
     expect(sign.params![1]).toBe(SIGNER.toLowerCase());
-    // The chain's signature recovers to the account over the chain's own message: what a catalyst checks.
     const link = identity.authChain[1]!;
     expect(link.payload).toContain("Decentraland Login");
     expect((await recoverMessageAddress({ message: link.payload, signature: link.signature as `0x${string}` })).toLowerCase()).toBe(
@@ -158,7 +154,6 @@ describe("social sign-in through Magic", () => {
     const days = (new Date(identity.expiration).getTime() - before) / 86_400_000;
     expect(days).toBeGreaterThan(29.99);
     expect(localStorage.getItem("dcl_magic_user_email")).toBe("jane.doe@example.com");
-    // A social account through Magic is managed, whatever wallet extension the browser carries.
     expect(signInKindFor(SIGNER)).toBe("managed");
   });
 
@@ -179,7 +174,6 @@ describe("social sign-in through Magic", () => {
     sdk.state.accounts = [];
     localStorage.clear();
     await expect(finishMagicSignIn("pk_example123")).rejects.toThrow("Could not connect to your account");
-    // Magic holds a session even though nothing was signed: sign-out must still end it.
     expect(localStorage.getItem("dcl:auth:magic-session")).toBe("1");
   });
 

@@ -21,7 +21,6 @@ const transformAt = (x: number, rotation = Quaternion.Identity()): TransformType
 });
 
 let events: ReturnType<typeof createEmitter<RendererEvents>>;
-// The renderer's engine, where the reverse channel writes each gizmo commit.
 let rendererStore: Map<Entity, TransformType>;
 // The inspector's engine, which the panel reads. It only changes once a
 // dispatched commit has gone through the data layer (`deliverCommit`).

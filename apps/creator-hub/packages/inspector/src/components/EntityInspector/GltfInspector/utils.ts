@@ -92,7 +92,6 @@ export const COLLISION_LAYERS = [
   },
 ];
 
-/** Above this many triangles, colliding against a model's visible geometry gets a warning. */
 export const VISIBLE_COLLIDER_TRIANGLE_LIMIT = 10000;
 
 type GltfMeshes = {
@@ -105,9 +104,8 @@ type GltfMeshes = {
 };
 
 /**
- * Triangles in the visible meshes of a .glb or .gltf file, counted once per node that uses a mesh.
- * Nodes and meshes with `collider` in their name are the invisible layer and are left out. Returns null when the file
- * can't be read as glTF.
+ * Triangles in the visible meshes of a .glb or .gltf, counted once per node using a mesh.
+ * `collider` nodes are left out; null when the file is not readable glTF.
  */
 export function countVisibleTriangles(content: Uint8Array): number | null {
   const gltf = parseGltfJson(content) as GltfMeshes | null;

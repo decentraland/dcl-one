@@ -22,7 +22,6 @@ import { parseManaWei, type ManaWei } from "../../model/money";
 
 export type { Account, Bid, Collection, Order, Owner, Sale };
 
-/** What a 503 unavailable envelope says is missing (`src/marketplace/mod.rs` `unavailable`). */
 export type DataUnavailable = { source: string; message: string; configure: string | null };
 
 export function dataUnavailable(e: unknown): DataUnavailable | null {
@@ -35,10 +34,8 @@ export function dataUnavailable(e: unknown): DataUnavailable | null {
   };
 }
 
-/** The price an open order carries: MANA wei for a MANA order, USD wei for a USD-pegged one. */
 export type ListingPrice = { kind: "mana"; wei: ManaWei } | { kind: "usdPegged"; usdWei: bigint };
 
-/** One owned token, as My Items and the owner's manage view render it. */
 export type MyAsset = {
   id: string;
   contractAddress: string;
@@ -53,11 +50,8 @@ export type MyAsset = {
   chainId: number;
   urn?: string;
   isOnSale: boolean;
-  /** The open listing's signed price; a resale, so never a credit price. */
   listing?: { tradeId: string | null; orderId: string; price: ListingPrice | null };
-  /** A LAND/estate rented out through the rentals contract. */
   openRentalId: string | null;
-  /** That rental's state: "open" while it is listed for rent, "executed" while a tenant holds it. */
   rentalStatus?: string | null;
 };
 
@@ -67,13 +61,11 @@ function rarityOf(data: NftResult["nft"]["data"]): string | undefined {
   return undefined;
 }
 
-/** A price as the order stores it: a trade's USD-pegged amount is marked `usd:` by the feed only through its trade. */
 function orderPrice(order: Order): ListingPrice | null {
   const wei = parseManaWei(order.price);
   return wei === null || wei === 0n ? null : { kind: "mana", wei };
 }
 
-/** Upstream `toMyAsset`, with the listing price kept in its signed currency. */
 export function toMyAsset(r: NftResult): MyAsset {
   return {
     id: r.nft.id,
@@ -107,13 +99,11 @@ export type MyAssetsFilters = {
   wearableCategories?: string[];
   emoteCategories?: string[];
   onlyOnSale?: boolean;
-  /** Only what is not listed: the server filters, so every page holds a full page of them. */
   onlyNotOnSale?: boolean;
   onlyOnRent?: boolean;
   sortBy?: MyAssetsSort;
 };
 
-/** Upstream `fetchMyAssets`: an account's owned NFTs from `/v1/nfts`, filtered and sorted server-side. */
 export async function fetchMyAssets(client: ShopClient, owner: string, filters: MyAssetsFilters = {}): Promise<{ assets: MyAsset[]; total: number }> {
   const res = await client.market.nfts({
     owner: owner.toLowerCase(),
@@ -134,7 +124,6 @@ export async function fetchMyAssets(client: ShopClient, owner: string, filters: 
   return { assets: res.data.map(toMyAsset), total: res.total };
 }
 
-/** Upstream `fetchOwnedToken`: `owner`'s token, or null when they do not hold it (or on a failed read). */
 export async function fetchOwnedToken(client: ShopClient, owner: string, contractAddress: string, tokenId: string): Promise<MyAsset | null> {
   try {
     const res = await client.market.nfts({ owner: owner.toLowerCase(), contractAddress: contractAddress.toLowerCase(), tokenId, first: 1 });
@@ -146,7 +135,6 @@ export async function fetchOwnedToken(client: ShopClient, owner: string, contrac
   }
 }
 
-/** Any token by id, whoever holds it (the public token page, a bid target). Null when unknown. */
 export async function fetchToken(client: ShopClient, contractAddress: string, tokenId: string): Promise<(MyAsset & { owner: string }) | null> {
   const res = await client.market.nfts({ contractAddress: contractAddress.toLowerCase(), tokenId, first: 1 });
   const row = res.data[0];
@@ -154,7 +142,6 @@ export async function fetchToken(client: ShopClient, contractAddress: string, to
   return { ...toMyAsset(row), owner: row.nft.owner.toLowerCase() };
 }
 
-/** Upstream `SaleRecord`: one completed sale, prices in MANA wei. */
 export type SaleRecord = {
   id: string;
   buyer: string;
@@ -185,7 +172,6 @@ export function toSaleRecord(s: Sale): SaleRecord {
   };
 }
 
-/** marketplace FETCH_SALES: sales of an asset, a contract or an account. */
 export async function fetchSales(
   client: ShopClient,
   filters: { contractAddress?: string; tokenId?: string; itemId?: string; seller?: string; buyer?: string; first?: number; skip?: number },
@@ -195,7 +181,6 @@ export async function fetchSales(
   return { items: res.data.map(toSaleRecord), total: res.total };
 }
 
-/** marketplace FETCH_ACCOUNT_METRICS: sales, purchases, spent, earned and royalties of accounts. */
 export async function fetchAccountMetrics(client: ShopClient, addresses: string[], opts: { network?: "ETHEREUM" | "MATIC" } = {}): Promise<Account[]> {
   const res = await client.market.accounts({ address: addresses.map((a) => a.toLowerCase()), network: opts.network });
   return res.data;
@@ -203,10 +188,8 @@ export async function fetchAccountMetrics(client: ShopClient, addresses: string[
 
 export type AnalyticsTimeframe = "day" | "week" | "month" | "all";
 
-/** v2's `VolumeData` (src/marketplace/rankings.rs): sums as MANA wei decimal strings. */
 export type VolumeData = { sales: number; volume: string; creatorsEarnings: string; daoEarnings: string };
 
-/** marketplace FETCH_ANALYTICS_VOLUME_DATA. */
 export async function fetchVolume(client: ShopClient, timeframe: AnalyticsTimeframe): Promise<VolumeData> {
   const res = await client.market.volume<{ data: VolumeData }>(timeframe);
   return res.data;
@@ -219,7 +202,6 @@ export type CreatorRank = { id: string; sales: number; earned: string; collectio
 export type CollectorRank = { id: string; purchases: number; spent: string; uniqueAndMythicItems: number; creatorsSupported: number };
 export type RankRow = ItemRank | CreatorRank | CollectorRank;
 
-/** marketplace FETCH_RANKINGS: the top entities of a timeframe (items ids are `<contract>-<itemId>`). */
 export async function fetchRankings(
   client: ShopClient,
   entity: RankingEntity,
@@ -238,7 +220,6 @@ function bidsPage(body: unknown): { results: Bid[]; total: number } {
   return { results: b.results ?? [], total: b.total ?? 0 };
 }
 
-/** marketplace FETCH_BIDS_BY_ADDRESS: open bids an address received (as the owner) and made (as bidder). */
 export async function fetchBidsByAddress(client: ShopClient, address: string): Promise<{ received: Bid[]; made: Bid[] }> {
   const owner = address.toLowerCase();
   const [received, made] = await Promise.all([
@@ -248,7 +229,6 @@ export async function fetchBidsByAddress(client: ShopClient, address: string): P
   return { received: bidsPage(received).results, made: bidsPage(made).results };
 }
 
-/** marketplace FETCH_BIDS_BY_ASSET: open bids on a token, or on any token of an item. */
 export async function fetchBidsByAsset(
   client: ShopClient,
   asset: { contractAddress: string } & ({ tokenId: string } | { itemId: string }),
@@ -267,19 +247,16 @@ export async function fetchBidsByAsset(
   );
 }
 
-/** marketplace FETCH_LEGACY_ORDERS: on-chain (pre-trades) orders of a token. */
 export async function fetchLegacyOrders(client: ShopClient, filters: { contractAddress: string; tokenId?: string; owner?: string; status?: "open" | "sold" | "cancelled" }): Promise<Order[]> {
   const res = await client.market.orders({ ...filters, contractAddress: filters.contractAddress.toLowerCase(), status: filters.status ?? "open" });
   return res.data;
 }
 
-/** An open order of `owner` by its id (an old link naming only `?order=`), or null when it is not open any more. */
 export async function fetchOpenOrderById(client: ShopClient, owner: string, id: string): Promise<Order | null> {
   const res = await client.market.orders({ owner: owner.toLowerCase(), status: "open", first: 1000 });
   return res.data.find((o) => o.id === id && !!o.tokenId) ?? null;
 }
 
-/** marketplace `GET /v1/owners`: who holds the tokens of an item. */
 export async function fetchOwners(
   client: ShopClient,
   filters: { contractAddress: string; itemId: string; first?: number; skip?: number; sortBy?: "issuedId"; orderDirection?: "asc" | "desc" },
@@ -288,7 +265,6 @@ export async function fetchOwners(
   return client.market.owners({ ...filters, contractAddress: filters.contractAddress.toLowerCase() }, { signal });
 }
 
-/** marketplace `GET /v1/stats/estate/size`: estate counts by size (deferred on v2 until its indexer runs). */
 export async function fetchEstateSizes(client: ShopClient, filters: Record<string, string | number | undefined> = {}): Promise<Record<string, number>> {
   return client.market.stats<Record<string, number>>("estate", "size", filters);
 }

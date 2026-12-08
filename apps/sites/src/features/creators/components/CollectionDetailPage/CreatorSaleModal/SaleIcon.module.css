@@ -1,6 +1,4 @@
-/* Layered: consumers size and tint the glyphs through `className` and `data-sale-icon`. */
 @layer foundations {
-  /* The Shop's `.ico` base: a 20px glyph that never shrinks. The modal's styles resize it through `data-sale-icon`. */
   .svg {
     display: inline-block;
     flex: none;
@@ -8,7 +6,6 @@
     height: 20px;
   }
 
-  /* The Shop's credits mark: a mask tinted with currentColor, `data-inline` sizing it to the text around it. */
   .mark {
     display: inline-block;
     flex: none;

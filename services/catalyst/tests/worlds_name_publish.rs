@@ -217,8 +217,6 @@ async fn a_name_holder_publishes_a_world_with_every_subgraph_url_unset() {
     let holder = address(HOLDER_KEY);
     mint_name(&db.pool, &label, &holder).await;
     publish_names(&db.pool, 0).await;
-    // A size override: the cap is fixed, so the publish asks no RPC for the
-    // owner's storage allowance (the node's default RPCs are public).
     sqlx::query("INSERT INTO worlds.world_limit_overrides (world_name, max_size_bytes) VALUES ($1, 1048576)")
         .bind(&world)
         .execute(&db.pool)
@@ -268,7 +266,6 @@ async fn a_name_holder_publishes_a_world_with_every_subgraph_url_unset() {
         .unwrap();
     wait_healthy(&mut child, &client, &base, &root).await;
 
-    // Someone who holds no NAME cannot publish it (the worlds server's 400).
     let (status, body, _) = publish(&client, &base, &world, STRANGER_KEY).await;
     assert_eq!(
         status,
@@ -285,7 +282,6 @@ async fn a_name_holder_publishes_a_world_with_every_subgraph_url_unset() {
         "{body}"
     );
 
-    // The holder, as the names index has it, publishes; the world serves it.
     let (status, body, entity_id) = publish(&client, &base, &world, HOLDER_KEY).await;
     assert_eq!(
         status,
@@ -309,10 +305,9 @@ async fn a_name_holder_publishes_a_world_with_every_subgraph_url_unset() {
     let urns = about["configurations"]["scenesUrn"].to_string();
     assert!(urns.contains(&entity_id), "{about}");
 
-    // A stale fold cannot establish the NAME's holder: the publish is still
-    // refused (fail-closed), as the names index being unavailable, a
-    // retryable 503 naming it, not a denial. Nobody's NAME can be
-    // established then, so a stranger's publish waits the same way.
+    // A stale fold cannot establish the NAME's holder: the publish is refused
+    // fail-closed as a retryable 503 naming the names index, not a denial. A
+    // stranger's publish waits the same way.
     publish_names(&db.pool, 120).await;
     for key in [HOLDER_KEY, STRANGER_KEY] {
         let (status, body, _) = publish(&client, &base, &world, key).await;
@@ -374,7 +369,6 @@ async fn the_write_time_name_check_holds_the_real_names_index() {
     const WITHDRAW: &str = "UPDATE shop.chain_cursor SET folded_block = NULL, folded_at = NULL \
                             WHERE indexer = 'nft' AND network = 'ethereum'";
 
-    // Confirmed, and held until the write ends: a withdrawal waits for it.
     let mut write = db.pool.begin().await.unwrap();
     policy
         .confirm_name_holder_on(&mut write, &world, &holder)
@@ -395,7 +389,6 @@ async fn the_write_time_name_check_holds_the_real_names_index() {
         .expect("the withdrawal goes through once the write ends")
         .unwrap();
 
-    // Withdrawn: the names index is not current.
     let mut write = db.pool.begin().await.unwrap();
     let refused = policy
         .confirm_name_holder_on(&mut write, &world, &holder)
@@ -404,8 +397,6 @@ async fn the_write_time_name_check_holds_the_real_names_index() {
     assert!(names_not_current(&refused).is_some(), "{refused:?}");
     drop(write);
 
-    // Refolded with the NAME moved: the former holder is refused, the new
-    // one confirmed.
     sqlx::query("UPDATE shop.nft SET owner = $1 WHERE network = 'ethereum' AND ens_subdomain = $2")
         .bind(next.as_str())
         .bind(&label)
@@ -433,7 +424,6 @@ async fn the_write_time_name_check_holds_the_real_names_index() {
         .unwrap();
     drop(write);
 
-    // A fold holding the publication past the bounded wait: not current.
     let mut fold = db.pool.begin().await.unwrap();
     sqlx::query(
         "SELECT 1 FROM shop.chain_cursor WHERE indexer = 'nft' AND network = 'ethereum' FOR UPDATE",

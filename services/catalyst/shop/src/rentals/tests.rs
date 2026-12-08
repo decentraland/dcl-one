@@ -442,7 +442,6 @@ async fn writes_are_gated_and_the_reads_never_are() {
     )
     .await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    // The reads reach the handler (and fail on the unreachable pool, not on the gate).
     let (status, _, body) = send(
         app.clone(),
         "GET",
@@ -490,7 +489,6 @@ async fn a_signed_rental_listing_is_refused_while_the_marketplace_is_off() {
         state_over(lazy_pool(), Some(market), true),
         state_over(lazy_pool(), None, true),
     ] {
-        // Off, or no marketplace state to read the rollout from: refused after the signature, before any read.
         let (status, _, out) = send(
             router(state),
             "POST",
@@ -519,7 +517,6 @@ async fn create_refresh_and_list_from_the_published_land_index() {
     let doc = creation_json(&body);
     let path = "/v1/rentals-listings";
 
-    // An unpublished index returns the source envelope.
     let app = router(state_over(pool.clone(), Some(market()), true));
     let (status, headers, out) = send(
         app,
@@ -588,9 +585,7 @@ async fn create_refresh_and_list_from_the_published_land_index() {
         )
     );
 
-    // The lessor's own parcel: 201, then 409 on the second open listing.
     transfer(&pool, LAND, &token, &w.address, 3, 1_700_000_000).await;
-    // Legacy LAND cursors can be published before the transfer times are repaired.
     sqlx::query("UPDATE land_authz.authz_event SET block_time=0 WHERE block_number=1")
         .execute(&pool)
         .await
@@ -611,8 +606,6 @@ async fn create_refresh_and_list_from_the_published_land_index() {
         .await
         .unwrap();
 
-    // The asset lookup returns the mint time. The public listing's createdAt
-    // dates the listing itself.
     let repaired = state
         .nft(body.chain_id, LAND, &token)
         .await
@@ -700,7 +693,6 @@ async fn create_refresh_and_list_from_the_published_land_index() {
         .await
         .unwrap();
 
-    // A tampered body fails the EIP-712 check before any read.
     let mut tampered = doc.clone();
     tampered["tokenId"] = Value::String(random_token_id());
     let (status, _, out) = send(
@@ -716,7 +708,6 @@ async fn create_refresh_and_list_from_the_published_land_index() {
         (StatusCode::BAD_REQUEST, "The provided signature is invalid")
     );
 
-    // The listing page: by nftId, by lessor, the default target, the price histogram.
     let (status, _, out) = send(
         app(),
         "GET",
@@ -791,7 +782,6 @@ async fn create_refresh_and_list_from_the_published_land_index() {
         "{out}"
     );
 
-    // Refresh: the reader's new row lands on the asset.
     sqlx::query(
         "INSERT INTO shop.land_data (token_address,token_id,name,updated_block,updated_log)
                  VALUES ($1,$2::numeric,'Renamed plaza',4,1)",
@@ -803,7 +793,6 @@ async fn create_refresh_and_list_from_the_published_land_index() {
     .unwrap();
     sqlx::query("INSERT INTO shop.nft_event (network,block_number,log_index,block_time,kind,emitter,contract_address,token_id)
                  VALUES ('ethereum',4,1,1700000050,'land_data',$1,$1,$2::numeric)").bind(LAND).bind(&token).execute(&pool).await.unwrap();
-    // The owner is published through block 3. A block-4 name must not date that owner.
     sqlx::query("UPDATE land_authz.index_cursor SET folded_block=3, last_block=3")
         .execute(&pool)
         .await
@@ -846,7 +835,6 @@ async fn create_refresh_and_list_from_the_published_land_index() {
         (StatusCode::NOT_FOUND, "Rental listing was not found")
     );
 
-    // The nested copy verifies the signature over the request path (the ONE path rule).
     let nested = Router::new().nest("/signatures-api", app());
     let nested_path = "/signatures-api/v1/rentals-listings";
     let (status, _, out) = send(
@@ -895,7 +883,6 @@ async fn create_refresh_and_list_from_the_published_land_index() {
         "signed over the route-local path behind the proxy's x-original-path: {out}"
     );
 
-    // A metadata rebuild must leave the stored name intact, even at equal asset times.
     sqlx::raw_sql(
         "UPDATE shop.chain_cursor SET folded_block=NULL WHERE indexer='nft';
                    DELETE FROM shop.land_data",
@@ -937,8 +924,6 @@ async fn create_refresh_and_list_from_the_published_land_index() {
         .await
         .unwrap();
 
-    // Refresh after a transfer: a newer reader row with another owner
-    // cancels the listing, and the route answers the synced status.
     transfer(
         &pool,
         LAND,
@@ -979,7 +964,6 @@ async fn a_stale_refresh_keeps_the_stored_asset_row_and_the_listing() {
     let listing = insert(&db, &token, LESSOR, &format!("0xsig-{token}"))
         .await
         .unwrap();
-    // The lessor received the asset at T5.
     let (t3, t4, t5) = (1_700_000_300i64, 1_700_000_400i64, 1_700_000_500i64);
     sqlx::query(
         "UPDATE signatures.rental_assets SET nft_updated_at = to_timestamp($3) AT TIME ZONE 'UTC', metadata_block = 101, \
@@ -1022,7 +1006,6 @@ async fn a_stale_refresh_keeps_the_stored_asset_row_and_the_listing() {
             "{label}"
         );
     }
-    // The name is newer than the stored asset, but the previous owner's transfer is older.
     sqlx::query(
         "INSERT INTO shop.land_data (token_address,token_id,name,updated_block,updated_log)
         VALUES ($1,$2::numeric,'New document',3,0)",
@@ -1846,7 +1829,6 @@ async fn direct_owner_conflicts_only_with_a_running_rent_since_the_land_transfer
         }
     };
     transfer(&pool, LAND, "42", &signer.address, 3, now - 20).await;
-    // Rentals has observed a rent beyond LAND's published height (100).
     rent("42", 101, 1, now - 10, false).await;
     let (status, _, body) = post("42").await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
@@ -2027,7 +2009,6 @@ async fn a_signed_mainnet_listing_cannot_use_sepolia_registry_rights() {
     .await;
     assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE, "{out}");
     assert_eq!(out["source"], "land-authz-index");
-    // Matching Sepolia rights cannot borrow the published mainnet NFT metadata.
     assert!(matches!(
         super::nft::nft_by_contract_token(
             &pool,
@@ -2284,8 +2265,6 @@ async fn a_running_rent_conflicts_and_an_ended_one_lets_its_lessor_relist() {
     .execute(&pool)
     .await
     .unwrap();
-    // The cursor is ready, but this rent predates the transfer into custody.
-    // Complete publication proves no lessor covers the current transfer.
     rent(11, LESSOR.to_string(), now - 40 * 86_400).await;
     let (status, _, out) = post().await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{out}");
@@ -2352,8 +2331,6 @@ async fn rental_totals_survive_exact_past_end_and_zero_size_pages() {
             .unwrap();
         ids.push(listing.id);
     }
-    // Each sort has its own order. Two listings share a maximum price across
-    // the page boundary, so the listing ID decides which one appears first.
     sqlx::raw_sql("UPDATE signatures.rental_assets SET
             search_text = CASE token_id WHEN 1 THEN 'B' WHEN 2 THEN 'A' ELSE 'C' END,
             nft_created_at = timestamp '2020-01-01' - token_id::int * interval '1 day';
@@ -2501,9 +2478,6 @@ async fn wallet_rentals_uses_the_published_chain_and_current_custody() {
     .await
     .unwrap();
 
-    // The extension starts before its predecessor expires. The contract adds
-    // its days to the existing end. An expired, unclaimed estate stays with
-    // the lessor, while an expired tenant and a prior tenant are both absent.
     let estate = crate::land_authz::ESTATE_REGISTRY_MAINNET;
     let sepolia = crate::land_authz::LAND_REGISTRY_SEPOLIA;
     let sepolia_venue = super::signature::rentals_contract(11_155_111).unwrap();

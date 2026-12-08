@@ -59,7 +59,6 @@ pub struct ContextInner {
     /// reads its places and thumbnail through it.
     communities: std::sync::OnceLock<crate::communities::SharedState>,
     connectivity_operations: tokio::sync::Semaphore,
-    // Membership mutations use their own delivery slots to keep topology fan-out moving.
     membership_delivery_operations: tokio::sync::Semaphore,
     kill_handles: DashMap<u32, Arc<SocketClose>>,
     /// Every open socket of both protocols, from the moment it opens
@@ -490,7 +489,6 @@ impl Context {
             )),
             SocialEvent::CommunityMemberStatus(update) => {
                 let actor = update.member.as_ref()?.address.clone();
-                // A self update tells the client to add or remove the community tab.
                 if recipient.eq_ignore_ascii_case(&actor) {
                     return Some(Arc::new(|| Box::pin(async { Ok(true) })));
                 }
@@ -665,8 +663,6 @@ impl Context {
                 .connectivity_friends_page(&address, &cursor.friend_after, true)
                 .await?;
             if let Some(last) = friends.last() {
-                // Upstream's live loop skips a connectivity update whose
-                // wallet the registry holds no profile for.
                 let Some(mut profile) = self.0.profiles.existing_friend_profile(&address).await
                 else {
                     cursor.friends_done = true;
@@ -893,7 +889,6 @@ mod tests {
         });
         let guard = ctx.event_delivery_guard(&recipient, &event).unwrap();
         let mut delivery = guard();
-        // Reaching the closed database reports an error without waiting on fan-out.
         assert!(matches!(
             futures::poll!(delivery.as_mut()),
             std::task::Poll::Ready(Err(()))

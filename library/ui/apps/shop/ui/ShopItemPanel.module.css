@@ -12,8 +12,7 @@
   max-height: 100%;
   overflow: hidden;
   border-radius: var(--r-lg);
-  /* The design's fills, top to bottom: the rarity's glow behind the image, its Light glow along the
-     bottom edge (placed from it, so a shorter panel keeps it), and the rarity at 20% under both. */
+/* Fills, top to bottom: the rarity's glow behind the image, its Light glow along the bottom edge (placed from it, so a shorter panel keeps it), and the rarity at 20% under both. */
   background:
     radial-gradient(
       433.97px 421.58px at 191px 53.17px,
@@ -40,7 +39,6 @@
     color-mix(in srgb, var(--rarity) 20%, transparent);
   pointer-events: auto;
 }
-/* The design's light behind the image: Snow (--text), added (plus-lighter) over the fills. */
 .panel::before {
   content: '';
   position: absolute;
@@ -91,7 +89,6 @@
 .favourite:not(:disabled):hover {
   background: var(--panel);
 }
-/* Saved: the filled heart in the brand's ruby, as a saved card's. */
 .favourite[data-on] {
   color: var(--brand);
 }
@@ -174,7 +171,6 @@
   line-height: 1.5;
   white-space: nowrap;
 }
-/* The MANA mark in Snow, beside the grey amount. */
 .manaPrice > svg {
   flex: none;
   color: var(--text);
@@ -223,7 +219,6 @@
   border: none;
   border-top: 1px solid var(--divider-strong);
 }
-/* The design keeps an empty divider's slot above the creator: one more gap. */
 .creator {
   display: flex;
   align-items: center;

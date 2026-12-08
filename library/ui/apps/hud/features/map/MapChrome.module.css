@@ -1,6 +1,4 @@
-/* The map's fixed furniture, laid out on the 1920x1010 reference the page is drawn at. */
 
-/* ---- toolbar ---- */
 .toolbar {
   position: absolute;
   left: 10px;
@@ -76,7 +74,6 @@
   background: currentColor;
 }
 
-/* ---- Layers panel ---- */
 .layers {
   position: absolute;
   left: 64px;
@@ -135,8 +132,6 @@
   height: 28px;
   object-fit: contain;
 }
-/* The label takes the row's free width, so every switch lines up at the row's end, with or without
-   an icon before it. */
 .layerLabel {
   flex: 1;
   min-width: 0;
@@ -187,7 +182,6 @@
   line-height: 22px;
 }
 
-/* ---- category chips ---- */
 .categories {
   position: absolute;
   top: 5px;
@@ -204,7 +198,6 @@
   width: max-content;
   padding: 10px 5.3px 0;
 }
-/* Wrapped, the rows run down over the map, which keeps the pointer between the chips. */
 .categoriesWrap {
   height: auto;
   overflow: visible;

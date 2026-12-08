@@ -538,7 +538,6 @@ fn capitalize(s: &str) -> String {
 
 fn parcels_of(v: Option<&Value>, contract: &str, token_id: &str) -> Vec<EstateParcel> {
     let all = v.and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
-    // A parcel with a missing, unparseable or out-of-range coordinate is not a parcel.
     let parcels: Vec<EstateParcel> = all
         .iter()
         .filter_map(|p| {
@@ -791,7 +790,6 @@ pub async fn list_nfts(
     let listed_filters;
     let mut f = f;
     if f.owner.is_none() && generation.is_some() {
-        // Every seller's on-sale page, from the projection.
         listed_filters = NftFilters {
             account_generation: generation,
             ..f.clone()
@@ -893,7 +891,6 @@ pub async fn list_nfts(
         let read = async {
             if let Some(conn) = snapshot.as_mut() {
                 let load = async |conn: &mut sqlx::PgConnection| {
-                    // A price/order filter already checked this snapshot.
                     if !super::nft_reads::needs_orders(f) {
                         super::trades::ready_on(state, conn, now).await?;
                     }
@@ -1278,9 +1275,7 @@ mod tests {
         assert!(merges(&[owner, ("includeSocialEmotes", "false")]));
         assert!(merges(&[owner, ("network", "ETHEREUM")]));
         assert!(merges(&[owner, ("isOnSale", "true")]));
-        // Narrows the collections rows only (`nft_reads::push_filters`).
         assert!(merges(&[owner, ("emoteOutcomeType", "so")]));
-        // A category, Polygon, or a filter only collections carry keeps the collections read alone.
         for extra in [
             ("category", "wearable"),
             ("category", "ens"),
@@ -1306,7 +1301,6 @@ mod tests {
         assert_eq!(merge_key(&wearable, "name").1, "Zebra hat");
         assert_eq!(merge_key(&parcel, "name").1, "Alpha plaza");
         assert_eq!(merge_key(&emote, "name").1, "Bow");
-        // Wei past i64::MAX keeps its order; a row with no listing sorts as 0.
         assert!(merge_key(&parcel, "searchOrderPrice") < merge_key(&wearable, "searchOrderPrice"));
         assert!(merge_key(&parcel, "searchOrderPrice").0 > i64::MAX as u128);
         assert_eq!(merge_key(&emote, "searchOrderPrice").0, 0);

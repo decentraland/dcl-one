@@ -11,7 +11,6 @@ const ROOT = 0;
 test.describe('Hierarchy', () => {
   test.beforeAll(async () => {
     await installMouseHelper(page);
-    // Page is already navigated in setup
     await App.waitUntilReady();
   });
 
@@ -54,7 +53,6 @@ test.describe('Hierarchy', () => {
     const child3 = await Hierarchy.getId('child 3');
     await Hierarchy.setParent(child3, parent, { x: 'inside', y: 'after' });
 
-    // check that parent is still the same for both childs
     await expect(Hierarchy.isAncestor(child1, parent)).resolves.toBe(true);
     await expect(Hierarchy.isAncestor(child3, parent)).resolves.toBe(true);
 
@@ -69,7 +67,6 @@ test.describe('Hierarchy', () => {
     const child4 = await Hierarchy.getId('child 4');
     await Hierarchy.setParent(child4, child3, { x: 'inside', y: 'after' });
 
-    // check that parent is the same for all childs
     await expect(Hierarchy.isAncestor(child1, parent)).resolves.toBe(true);
     await expect(Hierarchy.isAncestor(child3, parent)).resolves.toBe(true);
     await expect(Hierarchy.isAncestor(child4, parent)).resolves.toBe(true);
@@ -115,8 +112,7 @@ test.describe('Hierarchy', () => {
     await Hierarchy.addChild(ROOT, label);
     const entity = await Hierarchy.getId(label);
 
-    // The confirmation appears when the edit input loses focus with a changed
-    // value, and it previews both names — they must read as they will be saved.
+    // The confirmation shows on blur with a changed value, previewing both names as they will be saved.
     const renamed = 'renamed  by  blur';
     await Hierarchy.startRenameAndBlur(entity, renamed);
     await expect(
@@ -168,7 +164,7 @@ test.describe('Hierarchy', () => {
 
     await Hierarchy.selectMultiple([child1, child2, child3]);
 
-    await Hierarchy.setParent(child1, parent); // this should move all selected children
+    await Hierarchy.setParent(child1, parent);
 
     await expect(Hierarchy.isAncestor(child1, parent)).resolves.toBe(true);
     await expect(Hierarchy.isAncestor(child2, parent)).resolves.toBe(true);

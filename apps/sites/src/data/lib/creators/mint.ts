@@ -9,13 +9,11 @@ import { SellItemError, isValidAddress } from './sales'
 // is ~15.7M, under half the cap even with a wallet padding the estimate. The legacy builder caps at 50.
 export const MAX_ITEMS_PER_SEND = 100
 
-/** One bundle: every recipient gets `amounts[itemId]` copies of each item. */
 export type Transfer = {
   recipients: string[]
   amounts: Record<string, number>
 }
 
-/** A transfer being edited: `key` keeps each card's React state with its own transfer when one is removed. */
 export type TransferDraft = Transfer & { key: number }
 
 let nextTransferKey = 0
@@ -41,17 +39,10 @@ function hexTokens(text: string): string[] {
   return [...text.matchAll(HEX_TOKEN)].map(match => match[1])
 }
 
-/** Whether the text carries at least one address, as a pasted list does. */
 export function holdsAddresses(text: string): boolean {
   return hexTokens(text).some(token => token.length === 42)
 }
 
-/**
- * The wallets in a pasted list (a spreadsheet column, comma or line separated, whatever else is around them):
- * every address token, lowercased and deduped. `invalid` counts the `0x` tokens that aren't an address (wrong
- * length or checksum), `repeated` the repeats, including those already in `existing`, and `cut` the valid
- * ones left out to keep `existing` plus `added` within `max`.
- */
 export function parseRecipientList(text: string, existing: string[] = [], max = MAX_ITEMS_PER_SEND): RecipientList {
   const seen = new Set(existing.map(address => address.toLowerCase()))
   const added: string[] = []
@@ -70,7 +61,6 @@ export function parseRecipientList(text: string, existing: string[] = [], max = 
   return { added: added.slice(0, room), invalid, repeated, cut: Math.max(0, added.length - room) }
 }
 
-/** Published and approved on chain: sold-out items are listed disabled, so they stay sendable here. */
 export function isSendableItem(item: Item): boolean {
   return item.isPublished && item.isApproved && !!item.tokenId && getItemSales(item) !== undefined
 }
@@ -85,7 +75,6 @@ export function getStock(item: Item): { available: number; total: number } {
   return { available: sales.maxSupply - sales.minted, total: sales.maxSupply }
 }
 
-/** Something was entered: a recipient or a copy in any transfer. Closing the dialog then asks first. */
 export function hasSendDraft(transfers: Transfer[]): boolean {
   return transfers.some(
     ({ recipients, amounts }) => recipients.length > 0 || Object.values(amounts).some(amount => amount > 0)
@@ -99,7 +88,6 @@ export function totalCopies(transfers: Transfer[]): number {
   )
 }
 
-/** Copies of `itemId` claimed by every transfer other than `except`. */
 export function allocatedElsewhere(transfers: Transfer[], itemId: string, except?: number): number {
   return transfers.reduce(
     (sum, transfer, index) =>
@@ -108,7 +96,6 @@ export function allocatedElsewhere(transfers: Transfer[], itemId: string, except
   )
 }
 
-/** Most copies per recipient a transfer may still set for an item (a recipient-less transfer counts as one). */
 export function maxAmount(item: Item, transfers: Transfer[], index: number): number {
   const remaining = getStock(item).available - allocatedElsewhere(transfers, item.id, index)
   return Math.max(0, Math.floor(remaining / Math.max(1, transfers[index].recipients.length)))
@@ -116,7 +103,6 @@ export function maxAmount(item: Item, transfers: Transfer[], index: number): num
 
 export type RecipientBundle = { address: string; amounts: Record<string, number> }
 
-/** What each wallet ends up with once every transfer is merged: an address in two transfers gets both bundles. */
 export function copiesPerRecipient(transfers: Transfer[]): RecipientBundle[] {
   const bundles = new Map<string, Record<string, number>>()
   for (const transfer of transfers) {
@@ -171,7 +157,6 @@ export function buildIssueTokensCall(
   return { contract, method: 'issueTokens', args: [beneficiaries, tokenIds] }
 }
 
-/** Copies per item across every transfer, to bump `totalSupply` once the transaction is mined. */
 export function copiesPerItem(transfers: Transfer[]): Record<string, number> {
   const copies: Record<string, number> = {}
   for (const transfer of transfers) {
@@ -182,7 +167,6 @@ export function copiesPerItem(transfers: Transfer[]): Record<string, number> {
   return copies
 }
 
-/** The size of a send, as the analytics events report it: distinct items, total copies and distinct wallets. */
 export function sendBatchSize(transfers: Transfer[]): { item_count: number; copies: number; recipient_count: number } {
   const copies = copiesPerItem(transfers)
   return {

@@ -9,18 +9,11 @@ import { getScenePreviewRuns, isScenePreviewStarted } from '../../../redux/ui';
 import styles from './PreviewStatus.module.css';
 
 export const CAMERA_TOAST_MS = 4000;
-/** The camera toast teaches Shift+C; after a few runs it has done its job. */
 export const CAMERA_TOAST_RUNS = 3;
 
 /**
- * The viewport side of the scene preview (Bevy only):
- *  - a Run from the stopped state attaches the camera to the player, and a Stop
- *    returns a player camera to the free camera;
- *  - while it runs, viewport clicks and keys reach the scene instead of editing
- *    it (this replaced the toolbar's Interact toggle); Shift+C still switches
- *    the camera;
- *  - an outline shows the preview is running (green) or paused (blue);
- *  - the first runs of a session show how to get the free camera back.
+ * The viewport side of the Bevy scene preview. Run attaches the camera to the player and Stop returns
+ * it to the free camera; while running, viewport input reaches the scene (Shift+C still switches camera).
  */
 const PreviewStatus: React.FC = () => {
   const renderer = useSdk()?.renderer;

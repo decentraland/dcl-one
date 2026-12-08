@@ -24,7 +24,6 @@ export const DISCOUNT_TYPE_RATE = 1;
 export const MIN_SALE_PCT = 5;
 export const MAX_SALE_PCT = 70;
 export const MAX_SALE_DURATION_MS = 30 * 24 * 60 * 60 * 1000;
-/** The `uses` a sale is signed with when the creator sets no unit limit. */
 export const UNCAPPED_USES = 1_000_000;
 
 export type CreatorSaleStatus = "scheduled" | "active" | "ended" | "cancelled" | "exhausted" | "revoked";
@@ -48,7 +47,6 @@ export type CreatorSale = {
   status: CreatorSaleStatus;
 };
 
-/** What `POST /v1/coupons` takes. */
 export type CouponCreation = {
   signer: string;
   chainId: ChainId;
@@ -63,14 +61,12 @@ export type CouponCreation = {
 
 export type CouponContracts = { couponManager: ContractData; collectionDiscountCoupon: string };
 
-/** Upstream `getCouponContracts`: the manager of the marketplace version new listings go to (V3), or null. */
 export function getCouponContracts(chainId: ChainId): CouponContracts | null {
   const manager = COUPON_MANAGERS.v3[chainId];
   const coupon = COLLECTION_DISCOUNT_COUPON[chainId];
   return manager && coupon ? { couponManager: manager, collectionDiscountCoupon: coupon.address } : null;
 }
 
-/** Upstream `findCouponContracts`: the deployment whose manager a stored sale names, or null when unknown. */
 export function findCouponContracts(chainId: ChainId, address: string): CouponContracts | null {
   const coupon = COLLECTION_DISCOUNT_COUPON[chainId];
   if (!coupon) return null;
@@ -82,7 +78,6 @@ export function findCouponContracts(chainId: ChainId, address: string): CouponCo
   return null;
 }
 
-/** Lower-cased and de-duplicated, so the same set always hashes to the same root. */
 export function normalizeCollections(collections: string[]): string[] {
   return [...new Set(collections.map((c) => c.toLowerCase()))];
 }
@@ -96,7 +91,6 @@ export class SaleInputError extends Error {
   }
 }
 
-/** The Merkle root (OpenZeppelin StandardMerkleTree over `address` leaves) the coupon is signed over. */
 export function collectionsRoot(collections: string[]): Hex {
   const unique = normalizeCollections(collections);
   if (unique.length === 0) throw new SaleInputError("collections");
@@ -106,7 +100,6 @@ export function collectionsRoot(collections: string[]): Hex {
   );
 }
 
-/** `abi.encode(CollectionDiscountCouponData)`: (discount type, discount ppm, collections root). */
 export function encodeCouponData(discountPpm: number, root: string): Hex {
   return encodeAbiParameters([{ type: "uint256" }, { type: "uint256" }, { type: "bytes32" }], [BigInt(DISCOUNT_TYPE_RATE), BigInt(discountPpm), root as Hex]);
 }
@@ -150,16 +143,12 @@ export function couponTypedValues(checks: TradeChecks, couponAddress: string, da
 
 export type SaleTerms = {
   collections: string[];
-  /** Whole percent, 5 to 70. */
   discountPct: number;
-  /** Epoch ms; omitted starts now. */
   startsAtMs?: number;
   endsAtMs: number;
-  /** Discounted purchases allowed; omitted means no limit. */
   uses?: number;
 };
 
-/** Upstream `validateSaleTerms`: what the contract, the server or the product would refuse. */
 export function validateSaleTerms(terms: SaleTerms, now = Date.now()): void {
   if (normalizeCollections(terms.collections).length === 0) throw new SaleInputError("collections");
   if (!Number.isInteger(terms.discountPct) || terms.discountPct < MIN_SALE_PCT || terms.discountPct > MAX_SALE_PCT) throw new SaleInputError("pct");
@@ -169,7 +158,6 @@ export function validateSaleTerms(terms: SaleTerms, now = Date.now()): void {
   if (terms.uses !== undefined && (!Number.isInteger(terms.uses) || terms.uses < 1)) throw new SaleInputError("uses");
 }
 
-/** Upstream `readCouponIndexes`: the manager's signature indexes, from the target chain. */
 export async function readCouponIndexes(couponManager: ContractData, signer: string): Promise<{ contractSignatureIndex: number; signerSignatureIndex: number }> {
   const [contractIndex, signerIndex] = await Promise.all([
     readContract({ chainId: couponManager.chainId, address: couponManager.address, abi: COUPON_MANAGER_ABI, functionName: "contractSignatureIndex" }),
@@ -178,7 +166,6 @@ export async function readCouponIndexes(couponManager: ContractData, signer: str
   return { contractSignatureIndex: Number(contractIndex as bigint), signerSignatureIndex: Number(signerIndex as bigint) };
 }
 
-/** Upstream `createCollectionSale`: one EIP-712 signature, no transaction. Returns what `POST /v1/coupons` takes. */
 export async function createCollectionSale(
   opts: { provider: Eip1193Provider; review: ReviewToken; chainId: ChainId } & SaleTerms,
   deps: { readIndexes?: typeof readCouponIndexes; now?: () => number; salt?: () => Hex } = {},
@@ -208,7 +195,6 @@ export async function createCollectionSale(
     primaryType: "Coupon",
     message: couponTypedValues(checks, contracts.collectionDiscountCoupon, data),
   }, opts.review);
-  // The wallet's wait: a confirmation ended while it asked posts nothing.
   assertReviewLive(opts.review);
   return {
     signer: creator,
@@ -234,7 +220,6 @@ export async function postCoupon(payload: CouponCreation, review: ReviewToken, c
   return json.data;
 }
 
-/** Upstream `fetchCreatorSales`: a creator's sales, newest first, with their last known state. */
 export async function fetchCreatorSales(address: string, c: ShopClient = shopClient()): Promise<CreatorSale[]> {
   const json = await c.market.coupons<{ data?: CreatorSale[] }>({ signer: address.toLowerCase() });
   return json.data ?? [];
@@ -244,7 +229,6 @@ export function isSaleCapped(sale: Pick<CreatorSale, "checks">): boolean {
   return sale.checks.uses < UNCAPPED_USES;
 }
 
-/** Upstream `liveSaleStatus`: the server's status, refreshed against the clock. */
 export function liveSaleStatus(sale: Pick<CreatorSale, "status" | "checks">, now = Date.now()): CreatorSaleStatus {
   if (sale.status === "cancelled" || sale.status === "revoked" || sale.status === "exhausted") return sale.status;
   if (sale.checks.expiration <= now) return "ended";

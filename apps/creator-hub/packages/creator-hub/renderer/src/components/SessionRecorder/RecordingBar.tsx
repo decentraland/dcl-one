@@ -12,7 +12,6 @@ import { t } from '/@/modules/store/translation/utils';
 import { DefaultModal } from '../Modals/DefaultModal';
 import styles from './ComposerRecorder.module.css';
 
-/** More than fit in the widest panel: the bar clips the oldest on the left. */
 const MAX_BARS = 160;
 const BAR_MIN_PX = 3;
 const BAR_RANGE_PX = 19;
@@ -61,17 +60,12 @@ function BarIcon({ src }: { src: string }) {
 
 type Props = {
   onStop: () => void;
-  /** Stops and sends the recording once transcribed. Without it there is no Send. */
   onSend?: () => void;
-  /** Throws the running recording away, after the user confirms. Without it there is no Discard. */
   onDiscard?: () => void;
-  /** Take the keyboard: the recording started just now, so the Record button has gone. */
   focusStopOnMount?: boolean;
-  /** Called when the bar leaves while it still holds the keyboard. */
   onFocusRelease?: () => void;
 };
 
-/** The running recording, in the text field's place: Discard, the live waveform, Stop and Send. */
 export function RecordingBar({
   onStop,
   onSend,

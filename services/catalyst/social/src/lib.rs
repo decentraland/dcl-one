@@ -27,7 +27,6 @@
     )
 )]
 
-// The crates this one builds on, under their module names (AGENTS.md).
 pub(crate) use catalyst_chain_index as chain_index;
 use catalyst_comms as comms;
 pub(crate) use catalyst_config::config;
@@ -147,8 +146,6 @@ pub fn social_api_gateway_with_limit(router: Router, max_body_bytes: usize) -> R
 /// [`writes::guard`] with the process's `SOCIAL_WRITES_ENABLED`.
 pub fn router(states: &States, writes_enabled: bool) -> Router {
     let guard = |r: Router| writes::guard(r, writes_enabled);
-    // The social-api host: the communities routes and the HTTP twins of the
-    // social RPC procedures (`rpc::http`).
     let social_api = || {
         guard(communities::router(states.communities.clone()))
             .merge(guard(rpc::http::router(states.rpc.clone())))

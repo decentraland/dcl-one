@@ -5,14 +5,12 @@ import type { EditorConfig } from '/shared/types/config';
 
 import { addEditor, addEditorsPathsToConfig, open } from '../src/modules/code';
 
-// `vi.hoisted` is required here: code.ts imports `child_process` and `electron` at its
-// top, so the factories below run before plain module-level consts are initialized.
+// vi.hoisted: code.ts imports child_process and electron at top, so the factories run before module consts.
 const { launch, spawnSpy, execSpy, openPathSpy, showItemInFolderSpy } = vi.hoisted(() => {
   const succeed = (...args: unknown[]) => {
     const cb = args[args.length - 1] as (err: unknown, res: unknown) => void;
     cb(null, { stdout: '', stderr: '' });
   };
-  // A child process that starts, or fails to start with `error`, right after `spawn` returns.
   const launch =
     (error?: Error) =>
     (..._args: unknown[]) => {
@@ -45,10 +43,8 @@ vi.mock('electron', () => ({
   },
 }));
 
-// The two PATH entries `setup-node` prepends in production: the directory holding the `node`
-// link to the Electron executable, and the one holding the npm scripts that resolve `node`
-// through PATH. They are only injected in a packaged app, so they are stated here rather than
-// produced by running the real setup.
+// The two PATH entries setup-node prepends in a packaged app (the node link's folder, the npm scripts' folder).
+// Stated here, not produced by running the real setup.
 const SHIM_DIR = '/user-data/bin';
 const BUNDLED_NPM_DIR = '/app/node_modules/npm/bin';
 const BUNDLED_NODE_DIR = '/resources/node-bin/bin';
@@ -277,7 +273,6 @@ describe('when the platform is Linux', () => {
     '/snap/bin/cursor',
     '/opt/tools/constructor',
   ];
-  // Files that are there but that the user cannot run.
   const NOT_EXECUTABLE = ['/home/user/bin/code', '/usr/share/applications/code.desktop'];
   const LAUNCHER = '/home/user/Desktop/code.desktop';
 

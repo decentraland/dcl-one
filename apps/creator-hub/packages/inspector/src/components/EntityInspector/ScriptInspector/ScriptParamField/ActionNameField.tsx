@@ -12,9 +12,7 @@ type Props = {
   onChange: (action: string) => void;
 };
 
-// The name of one of `entity`'s actions (a string param tagged `@actionsOf <key>`). A stored name
-// that isn't one of them (typed by hand before this was a dropdown, or left over from another
-// item) stays visible and flagged until a real action is picked, instead of silently vanishing.
+// A stored name that is not one of the entity's actions stays visible and flagged, not dropped.
 export function ActionNameField({ label, value, entity, disabled, onChange }: Props) {
   const sdk = useSdk();
   const actions = (entity && sdk?.components.Actions.getOrNull(entity)?.value) || [];

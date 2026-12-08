@@ -2,10 +2,7 @@ import { extname } from 'path';
 
 const DEFAULT_CONTENT_TYPE = 'application/octet-stream';
 
-/**
- * The content type of each kind of file that the packs hold. The stored files are immutable, so
- * the values stay as they were first uploaded, `.ts` included.
- */
+/** Stored pack files are immutable: each keeps the type it was first uploaded with, `.ts` included. */
 export const CONTENT_TYPES: Record<string, string> = {
   '.glb': 'model/gltf-binary',
   '.gltf': 'model/gltf+json',

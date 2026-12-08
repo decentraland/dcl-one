@@ -488,9 +488,8 @@ impl PeerSimulation {
                 continue;
             }
 
-            // Resolve the active snapshot before retiring identity or applying tier pacing.
-            // TickBoards are borrowed for the entire synchronous tick, so registration and
-            // snapshot ownership cannot change between these sends.
+            // Resolve the active snapshot before retiring identity or applying tier pacing. TickBoards are borrowed
+            // for the whole synchronous tick, so registration and snapshot ownership cannot change between sends.
             let Some(latest) = board.try_read(entry.subject).cloned() else {
                 continue;
             };

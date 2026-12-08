@@ -19,10 +19,7 @@ function rangeText(min: string, max: string, unit: string | readonly [string, st
 
 const capitalized = (text: string | null) => (text ? text.charAt(0).toUpperCase() + text.slice(1) : null);
 
-/**
- * What "Clear all" resets: every filter a chip stands for. The search, the sort (while it suits the status) and
- * the owner scope are the query's context, so they stay.
- */
+/** What "Clear all" resets: the filter chips. The search, sort and owner scope are the query's context and stay. */
 export const LAND_CHIP_RESET: Partial<LandFilters> = {
   status: "all",
   category: "land",

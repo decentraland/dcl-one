@@ -65,7 +65,6 @@ function makeItem(id: string, tokenId: string, totalSupply: number, rarity = 'le
   }
 }
 
-// Legendary: 100 copies. hat has 93 left, cap 2.
 const hat = makeItem('hat', '1', 7)
 const cap = makeItem('cap', '2', 98)
 
@@ -139,12 +138,9 @@ describe('allocation math', () => {
   })
 
   it('caps an amount by the stock left after the other transfers, per recipient', () => {
-    // cap: 2 left, 2 recipients in the first transfer → 1 each; nothing left for the second transfer.
     expect(maxAmount(cap, transfers, 0)).toBe(1)
     expect(maxAmount(cap, transfers, 1)).toBe(0)
-    // hat: 93 - 2 (other transfer) = 91 for the first transfer's 2 recipients → 45 each.
     expect(maxAmount(hat, transfers, 0)).toBe(45)
-    // A transfer without recipients yet is sized as if it had one.
     expect(maxAmount(hat, [{ recipients: [], amounts: {} }], 0)).toBe(93)
   })
 })

@@ -1,4 +1,3 @@
-// The names the results bar's chips show for creators and a collection in the URL.
 import { shortAddress } from "@shop/model/address";
 import { fetchCollection } from "@shop/discovery/api";
 import { useProfiles } from "@dcl/one-ui/apps/shop/useShopProfiles";

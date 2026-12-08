@@ -1,5 +1,3 @@
-// The browser host's options for the Shop's reads (discovery/api, detail/api): the document's client and the
-// creator-sales switch as this page holds it. The fetchers take them as arguments and read neither themselves.
 
 import { shopClient } from "@play/shop/api";
 import type { Opts } from "@shop/discovery/api";

@@ -27,13 +27,9 @@ import discordIcon from "./assets/discord.svg?url";
 import dclLogo from "./assets/dcl-logo.svg?url";
 import styles from "./CreateLanding.module.css";
 
-/** decentraland.org /create, the Creator Hub's marketing landing. */
 type CreateLandingProps = {
-  /** The Creator Hub installers for the visitor's system; without them the hero links to the download page. */
   downloads?: HeroDownloads | null;
-  /** The visit's session id, for the download events. */
   sid?: string;
-  /** The verified wallet, for the download Click's `userId`. */
   userId?: string;
 };
 
@@ -57,21 +53,12 @@ export default function CreateLanding({ downloads = null, sid = "", userId = "" 
 
 const SessionContext = createContext<Omit<LegacySession, "scope">>({ sid: "" });
 
-/**
- * Sends a control's legacy `Click` (decentraland/sites `useTrackClick` on the reference's `Create/*` sections),
- * deferred in this component's scope as the legacy hook's queue was.
- */
 function useClick(): (click: LegacyClick) => void {
   const session = useContext(SessionContext);
   const scope = useLegacyTrackScope();
   return useCallback((click: LegacyClick) => trackLegacyClick(click, { ...session, scope }), [session, scope]);
 }
 
-/**
- * The legacy `Section Viewed`: once, the first time a tenth of the section is in the viewport (the reference's
- * `AnimatedSection`, `react-intersection-observer` with `triggerOnce` and threshold 0.1). A browser without
- * IntersectionObserver sends nothing, as the reference could not either.
- */
 function useSectionViewed(section: LegacySectionViewed) {
   const session = useContext(SessionContext);
   const scope = useLegacyTrackScope();
@@ -102,8 +89,6 @@ function useSectionViewed(section: LegacySectionViewed) {
 
 const SECTION_THRESHOLD = 0.1;
 
-/** A section heading with one highlighted run. `title` follows the highlight after its own space text node, as the
- * reference writes `<span>{highlight}</span> {title}`; `before`/`after` join the highlight with no extra node. */
 function Title({ highlight, title, before = "", after = "" }: { highlight: string; title?: string; before?: string; after?: string }) {
   return (
     <h2 className={styles.sectionTitle}>
@@ -117,7 +102,6 @@ function Title({ highlight, title, before = "", after = "" }: { highlight: strin
 const TYPE_DELAY = 100;
 type Typing = { letter: number; word: number; erase: boolean };
 
-/** Types each word a letter at a time, rests on it, then erases it. `still` shows the first word and runs no timer. */
 function useTypingWord(words: readonly string[], still: boolean): string {
   const [state, tick] = useReducer((s: Typing): Typing => {
     const length = words[s.word]!.length;
@@ -147,7 +131,6 @@ function ViewAll({ to, children, onClick }: { to: string; children: string; onCl
 
 const noSubscribe = () => () => {};
 
-/** False on the server and during hydration, true from the first client render after it. */
 function useHydrated(): boolean {
   return useSyncExternalStore(noSubscribe, () => true, () => false);
 }
@@ -158,7 +141,6 @@ function Hero({ downloads, sid, userId }: Required<CreateLandingProps>) {
   // The server cannot know the viewport: the video mounts after hydration, when isMobile is known, so each
   // viewport requests only its own file (as the reference's client-rendered Hero.tsx does).
   const hydrated = useHydrated();
-  // A visitor who asks for reduced motion gets the poster and one word: no video playback and no typing loop.
   const reduceMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
   const word = useTypingWord(heroData.changingWords, reduceMotion);
   const video = isMobile ? heroData.videoPortrait : heroData.videoLandscape;
@@ -230,7 +212,6 @@ function CreateCard({ card }: { card: CreateCardData }) {
   const tab = card.tabs[index]!;
   const id = useId();
   const tabbed = card.tabs.length > 1;
-  // The keys of the tabs pattern: the arrows go to the next or the previous tab, Home and End to the first and the last.
   const onTabKey = (e: KeyboardEvent<HTMLButtonElement>) => {
     const last = card.tabs.length - 1;
     const steps: Record<string, number> = { ArrowRight: index === last ? 0 : index + 1, ArrowLeft: index === 0 ? last : index - 1, Home: 0, End: last };
@@ -392,7 +373,6 @@ function Connect() {
   );
 }
 
-/** A React id made safe for a `url(#…)` reference. */
 const svgId = (id: string) => `cl-${id.replace(/[^\w-]/g, "")}`;
 
 function PlayIcon() {
@@ -488,7 +468,6 @@ function BlogCard({ post }: { post: BlogPostSummary }) {
   );
 }
 
-/** The newest posts of the blog, as the reference reads them from the CMS. */
 function Blog() {
   const click = useClick();
   const ref = useSectionViewed("Creators Blog");

@@ -1,4 +1,3 @@
-// from: catalyrst/crates/catalyrst-pulse/tests/cluster_lookup.rs
 use crate::gate;
 use crate::nats_broker;
 use catalyst::comms::pulse::{
@@ -204,7 +203,6 @@ async fn real_versioned_control_ordering_expiry_and_reconnect_keep_exact_authori
         assert_eq!(selected.selected_origin, *origin);
         assert_eq!(selected.selected_identity, Some(input.epoch));
     }
-    // Duplicates arrive just before expiry, but may not renew the original live head.
     tokio::time::sleep(Duration::from_secs(9)).await;
     for (origin, input) in &inputs {
         publish_control(&client, input, *origin).await;
@@ -341,7 +339,6 @@ async fn real_versioned_control_heads_share_one_wallet_capacity() {
         )
         .await
     );
-    // A second head fits an existing wallet even when no new wallet can fit.
     publish_control(&client, &input(1), 3).await;
     publish_control(&client, &input(capacity + 1), 3).await;
     publish_control(&client, &input(2), 3).await;

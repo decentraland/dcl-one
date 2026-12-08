@@ -151,7 +151,6 @@ export async function loadGltf(entity: EcsEntity, value: string) {
     removeGltf(entity);
   }
 
-  // store a WeakRef to the sceneContext to enable file resolver
   if (!sceneContext) {
     sceneContext = entity.context;
   }
@@ -160,7 +159,6 @@ export async function loadGltf(entity: EcsEntity, value: string) {
   let attempts = 0;
 
   while (root === null && attempts++ < 10) {
-    // waiting for nodes to be loaded...
     await new Promise(resolve => setTimeout(resolve, 100));
     root = entity.getRoot();
   }
@@ -188,7 +186,6 @@ export function removeGltf(entity: EcsEntity) {
   const context = entity.context.deref();
   if (!context) return;
 
-  // Invalidate any in-flight async GLTF loads for this entity
   incrementLoadVersion(entity);
 
   if (entity.gltfContainer) {
@@ -235,7 +232,6 @@ async function tryLoadGltfAsync(sceneId: string, entity: EcsEntity, filePath: st
     file,
     scene,
     assetContainer => {
-      // Guard: entity disposed or GLTF invalidated during async load → clean up and abort
       if (entity.isDisposed() || getLoadVersion(entity) !== loadVersion) {
         cleanupAssetContainer(scene, assetContainer);
         entity.resolveGltfPathLoading(filePath);
@@ -253,12 +249,11 @@ async function tryLoadGltfAsync(sceneId: string, entity: EcsEntity, filePath: st
       */
       const prevChildren = entity.getChildren();
       for (const child of prevChildren) {
-        if (child instanceof EcsEntity || child.id.startsWith('BoundingMesh')) continue; // skip EcsEntity nodes, only remove gltf related stuff
+        if (child instanceof EcsEntity || child.id.startsWith('BoundingMesh')) continue;
         child.setEnabled(false);
         child.dispose(false, true);
       }
 
-      // Find the main mesh and add it as the BasicShape.nameInEntity component.
       assetContainer.meshes
         .filter($ => $.name === '__root__')
         .forEach(mesh => {
@@ -270,7 +265,6 @@ async function tryLoadGltfAsync(sceneId: string, entity: EcsEntity, filePath: st
       entity.setGltfAssetContainer(assetContainer);
       entity.generateBoundingBox();
 
-      // Apply video player material if entity has VideoPlayer component
       void applyVideoPlayerMaterialToGltf(entity);
 
       loadAssetFuture.resolve();
@@ -318,7 +312,6 @@ export function loadBundledGltf(
   name: string = 'bundled-asset.glb',
 ): Promise<BABYLON.AssetContainer> {
   return new Promise((resolve, reject) => {
-    // Convert data URL to Blob
     const fetchPromise = fetch(dataUrl)
       .then(response => response.blob())
       .then(blob => {
@@ -366,7 +359,6 @@ export function processGLTFAssetContainer(assetContainer: BABYLON.AssetContainer
         }
       });
 
-    // Find all the materials from all the meshes and add to $.materials
     mesh.cullingStrategy = BABYLON.AbstractMesh.CULLINGSTRATEGY_BOUNDINGSPHERE_ONLY;
     if (mesh.material) {
       if (!assetContainer.materials.includes(mesh.material)) {
@@ -377,17 +369,13 @@ export function processGLTFAssetContainer(assetContainer: BABYLON.AssetContainer
 
   processColliders(assetContainer);
 
-  // Find the textures in the materials that share the same domain as the context
-  // then add the textures to the $.textures
   assetContainer.materials.forEach((material: BABYLON.Material | BABYLON.PBRMaterial) => {
     for (const i in material) {
       const t = (material as any)[i];
 
       if (i.endsWith('Texture') && t instanceof BABYLON.Texture) {
         if (!assetContainer.textures.includes(t)) {
-          // if (isSceneTexture(t)) {
           assetContainer.textures.push(t);
-          // }
         }
       }
     }

@@ -1,7 +1,3 @@
-// The committee's approval flow for a linked (third-party) collection, ported from the legacy builder's
-// handleInitiateTPItemsApprovalFlow and its batched deploy: the pending items' curated hashes form the third
-// party's Merkle tree; its root goes on chain (consuming the creator's slots cheque), then each item's entity is
-// deployed with its proof and its curation approved. Every step is idempotent, so a failed run can be resumed.
 import type { ContractCall, TransactionSender, TransactionSettlement } from './auth'
 import { BuilderServerError, type LinkedApprovalData } from './builder'
 import {
@@ -30,7 +26,6 @@ export const MIN_ITEMS_TO_REVIEW = 50
 export const MAX_ITEMS_TO_REVIEW = 300
 const REVIEW_RATIO = 0.01
 
-/** How many of `totalItems` a curator must review before approving (legacy getTPThresholdToReview). */
 export function getReviewThreshold(totalItems: number): number {
   if (totalItems < MIN_ITEMS_TO_REVIEW) return totalItems
   return Math.min(MAX_ITEMS_TO_REVIEW, Math.max(MIN_ITEMS_TO_REVIEW, Math.ceil(totalItems * REVIEW_RATIO)))
@@ -39,11 +34,8 @@ export function getReviewThreshold(totalItems: number): number {
 export type LinkedApprovalPlan = {
   pendingItems: Item[]
   approvalData: LinkedApprovalData
-  /** Root of the tree over every curated hash of the collection, the one the chain must hold before deploying. */
   merkleRoot: string
-  /** Whether the chain holds another root: false on a retry whose root transaction already went through. */
   needsRoot: boolean
-  /** The cheque to consume with the root; empty once it was consumed (a retry, or pushed changes that bought nothing). */
   slots: ChequeSlot[]
   proofOf: (itemId: string) => LinkedMerkleProof
 }
@@ -51,26 +43,16 @@ export type LinkedApprovalPlan = {
 export type PrepareDeps = {
   fetchPendingItems: (collectionId: string) => Promise<Item[]>
   fetchApprovalData: (collectionId: string) => Promise<LinkedApprovalData>
-  /** The latest curation of every item, to keep rejected or superseded content out of the root. */
   fetchItemCurations: (collectionId: string) => Promise<Map<string, ItemCuration>>
-  /** The root the registry holds now: builder-server's copy lags it right after a root transaction. */
   fetchRegistryRoot: () => Promise<string>
-  /** The hash of what the Catalyst holds for each item, by id: approved content only counts once it is deployed. */
   fetchDeployedHashes: (collectionId: string) => Promise<Map<string, string | undefined>>
 }
 
-/** What the curator saw: the pending items when they decided, and the content of each item they opened. */
 export type ReviewedContent = {
   pendingIds: Set<string>
-  /** Content hash of each opened item, by id, as it was when opened. */
   reviewedHashes: Map<string, string | undefined>
 }
 
-/**
- * Whether the server's pending items are still the ones the curator reviewed: the same set, less any approved since
- * (a retry after some deployed), and every opened item with the content it had. Otherwise the committee would sign a
- * root over content nobody looked at.
- */
 export function matchesReviewedContent(
   pendingItems: Item[],
   review: ReviewedContent,
@@ -88,7 +70,6 @@ export function matchesReviewedContent(
 
 const sameRoot = (a: string | null, b: string) => a?.toLowerCase() === b.toLowerCase()
 
-/** The node's 409 for pending items whose content differs from what was submitted: only the creator can fix it. */
 function refuseUnsubmitted(error: unknown): never {
   const itemIds =
     error instanceof BuilderServerError && error.status === 409 && (error.data as { itemIds?: unknown })?.itemIds
@@ -98,10 +79,6 @@ function refuseUnsubmitted(error: unknown): never {
   throw error
 }
 
-/**
- * What the approval needs: the pending items, their proofs and whether the root transaction is due. The cheque
- * must cover the items the Catalyst doesn't hold yet, since items pushed again don't take a slot.
- */
 export async function prepareLinkedApproval(
   collection: Collection,
   deps: PrepareDeps,
@@ -163,7 +140,6 @@ export async function prepareLinkedApproval(
   }
 }
 
-/** A root transaction sent and not yet seen settled, with the root it sets and, once seen, who sent it. */
 export type SentRoot = { hash: string; merkleRoot: string; sender?: TransactionSender }
 
 export type RootDeps = {
@@ -175,19 +151,16 @@ export type RootDeps = {
     onSeen?: (sender: TransactionSender) => void
   ) => Promise<TransactionSettlement>
   fetchThirdParty: (thirdPartyId: string) => Promise<ThirdParty>
-  /** The root the registry holds now, ahead of builder-server's indexed copy. */
   fetchRegistryRoot: () => Promise<string>
   /**
    * A root transaction an earlier attempt sent and never saw settle: waited on first, since sending another with the
    * same cheque would revert once either lands. Only one setting this plan's root counts.
    */
   previousTx?: SentRoot
-  /** Called as soon as a root transaction is sent, so it outlives the dialog (and a reload). */
   onSent?: (sent: SentRoot) => void
   sleep?: (ms: number) => Promise<void>
 }
 
-/** Puts the plan's root on chain, consuming the cheque, and waits until builder-server reads it back. */
 export async function setLinkedMerkleRoot(
   thirdPartyId: string,
   plan: LinkedApprovalPlan,
@@ -200,7 +173,6 @@ export async function setLinkedMerkleRoot(
   // Nodes forget a replaced transaction: its sender, recorded once seen, still tells it was replaced.
   const remember = (sent: SentRoot) => (seen: TransactionSender) => deps.onSent?.({ ...sent, sender: seen })
   let outcome = previous ? await deps.settleTransaction(previous.hash, previous.sender, remember(previous)) : undefined
-  // A replaced one may have been sped up and set the root already, consuming the cheque: another would revert.
   if (outcome === 'dropped' && sameRoot(await deps.fetchRegistryRoot(), plan.merkleRoot)) {
     return txHash!
   }
@@ -214,7 +186,6 @@ export async function setLinkedMerkleRoot(
   }
   if (outcome === 'reverted') throw new ApprovalError('reverted', `Merkle root ${txHash} reverted`)
   if (outcome === 'pending') throw new ApprovalError('not_indexed', `Merkle root ${txHash} is still pending`)
-  // A dropped transaction may have been sped up under another hash: the root then shows up all the same.
   await waitForIndexer(
     () => deps.fetchThirdParty(thirdPartyId),
     thirdParty => sameRoot(thirdParty.root, plan.merkleRoot),
@@ -224,21 +195,13 @@ export async function setLinkedMerkleRoot(
   return txHash
 }
 
-/**
- * Where an item's deployment failed: building its entity, the Catalyst upload, or approving its curation; `changed`
- * when the creator saved it during the approval, which sends it back to the creator to submit again.
- */
 export type LinkedDeployStage = 'build' | 'deploy' | 'curation' | 'changed'
 export type LinkedDeployFailure = DeployFailure & { stage: LinkedDeployStage }
 export type LinkedDeployResult = { deployed: Item[]; failed: LinkedDeployFailure[] }
 
-// A linked item deploys exactly its stored content, so it never renders a Catalyst image.
 export type LinkedDeployDeps = Omit<DeployDeps, 'renderCatalystImage'> & {
-  /** The item as the server holds it now, to catch an edit the creator saves while the approval runs. */
   fetchItem: (itemId: string) => Promise<Item>
-  /** Approves the item's `contentHash`; resolves with the curation as approved, whose hash tells which content got approved. */
   approveItem: (itemId: string, contentHash: string) => Promise<Pick<ItemCuration, 'contentHash'>>
-  /** Takes an approval back: content saved while it was being approved must not stay approved. */
   rejectItem: (itemId: string) => Promise<unknown>
   concurrency?: number
 }
@@ -271,7 +234,6 @@ async function deployLinkedItem(
   deps: LinkedDeployDeps
 ): Promise<void> {
   const proof = await atStage('build', () => Promise.resolve().then(() => plan.proofOf(item.id)))
-  // builder-server approves whatever content the item has when asked, so an edit saved mid-run must stop it here.
   const assertUnchanged = () =>
     atStage('changed', async () => {
       const current = await deps.fetchItem(item.id)
@@ -334,10 +296,6 @@ async function runPool<T>(
   if (failure) throw (failure as { error: unknown }).error
 }
 
-/**
- * Deploys every pending item's entity and approves its curation, a few at a time. One failure doesn't stop the
- * rest: the caller shows them by stage and retries, since only the failed ones stay pending.
- */
 export async function deployLinkedItems(
   collection: Collection,
   plan: LinkedApprovalPlan,
@@ -354,7 +312,6 @@ export async function deployLinkedItems(
       if (!(error instanceof StageError)) throw error
       result.failed.push({ item, stage: error.stage, message: error.message })
     }
-    // After a fatal error the caller shows it: progress from lanes still finishing must not replace it.
     if (!isStopped()) onProgress?.(result.deployed.length + result.failed.length, items.length)
   })
   return result

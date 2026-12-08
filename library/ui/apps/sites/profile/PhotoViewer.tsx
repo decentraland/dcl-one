@@ -29,7 +29,6 @@ type PhotoWearable = { id: string; label: string; image?: string; href?: string 
 
 export type PhotoViewerPerson = {
   name: string
-  /** Their profile page; without one the name is plain text. */
   href?: string
   faceUrl?: string
   isGuest: boolean
@@ -37,7 +36,6 @@ export type PhotoViewerPerson = {
 }
 
 export type PhotoViewerDetails = {
-  /** Already formatted; left out when the service's date cannot be read. */
   date?: string
   takenBy?: { name: string; href?: string }
   place: { label: string; href?: string; jumpInHref?: string }
@@ -56,24 +54,16 @@ export type PhotoViewerActions = {
 
 export type PhotoViewerProps = {
   imageUrl: string
-  /** The image's alt text. */
   alt: string
-  /** The page heading or dialog's accessible name. */
   label: string
   details: PhotoViewerDetails
-  /**
-   * Where Download saves the full-size image from, and its file name. The node serves reel images
-   * from the page's origin; a browser opens a cross-origin image instead of saving it.
-   */
   download?: { href: string; fileName: string }
-  /** Without one, its button is marked unavailable and its arrow key does nothing. */
   onPrevious?: () => void
   onNext?: () => void
   actions?: PhotoViewerActions
   linkComponent: ComponentType<PlaceCardLinkProps>
 } & ({ variant: 'page'; onClose?: never } | { variant: 'dialog'; onClose: () => void })
 
-/** Profile photo and its information panel inside the shared gallery modal. */
 export function PhotoViewer({
   variant,
   imageUrl,
@@ -93,7 +83,6 @@ export function PhotoViewer({
   const detailsId = useId()
   const { broken, ref, onError } = useBrokenImage(imageUrl)
 
-  // Stepping to another photo or hiding details can remove the focused link.
   useLayoutEffect(() => {
     const close = closeRef.current
     const dialog = close?.closest('dialog')
@@ -347,7 +336,6 @@ export function PhotoViewer({
       onClose={onClose}
       onKeyDown={onKeyDown}
       onMouseDown={(event) => {
-        // Clicking blank gallery space keeps the current keyboard control focused.
         const control =
           event.target instanceof Element
             ? event.target.closest('button, a[href], [tabindex], code')
@@ -371,7 +359,6 @@ export function PhotoViewer({
   )
 }
 
-/** A person's face, or their initial when there is none or it fails to load. Decoration: the name follows it. */
 function PersonFace({ name, faceUrl }: { name: string; faceUrl?: string | undefined }) {
   const { broken, ref, onError } = useBrokenImage(faceUrl)
   const showImage = Boolean(faceUrl) && !broken
@@ -386,11 +373,6 @@ function PersonFace({ name, faceUrl }: { name: string; faceUrl?: string | undefi
   )
 }
 
-/**
- * Previous or Next. At either end it stays mounted and is only marked unavailable (Button keeps an
- * `aria-disabled` button focusable and ignores its clicks): removing or disabling the button that
- * holds focus would drop focus out of the dialog.
- */
 function StepButton({
   label,
   className,

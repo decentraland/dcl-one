@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 'use strict'
 
-// Structural checks only: never import captures, upstream source or its dependencies.
 const assert = require('node:assert/strict')
 const { spawnSync } = require('node:child_process')
 const { createHash } = require('node:crypto')
@@ -16,7 +15,6 @@ const SOURCES = {
   social: { repository: 'decentraland/social-service-ea', revision: 'b6b2cefefdf727b2ed47ddb887e77d226a41eea6' },
   gatekeeper: { repository: 'decentraland/comms-gatekeeper', revision: 'be6a4b97a2189157884503485892ff46d0ac68da' }
 }
-// Helpers belong in the syntax check, but are not capture entry points.
 const HELPERS = new Set(['social-capture-common.cjs', 'social-voice-fixtures.cjs', 'social-capture-check.cjs'])
 const TOKENS = new Set(['social', 'gatekeeper', 'fixture', 'fixture-directory', 'postgres-url', 'redis-server?'])
 
@@ -69,7 +67,6 @@ function repository(value) {
   return typeof value === 'string' ? value.replace(/^https:\/\/github\.com\//, '') : value
 }
 
-// Preserve the frozen formats: baseline, source, provenance, and the two root-level variants.
 function fixtureSources(fixture) {
   const found = {}
   function record(repo, revision) {

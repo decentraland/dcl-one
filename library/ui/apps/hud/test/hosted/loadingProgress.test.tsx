@@ -7,8 +7,6 @@ import { enterAsGuest, FakeDriver, renderSession } from '../harness'
 const scene = (pendingAssets: number | null, visible = true, realmConnected = true) => ({ visible, realmConnected, title: '', pendingAssets })
 const input = (over: Partial<LoadingInput>): LoadingInput => ({ scene: scene(null), playerReady: false, revealing: false, travelling: false, ...over })
 
-// Reported: the bar ran 0→99%, dropped back to 0%, finished, then showed LOADING with no number
-// while the loader kept going (it also waits for the player spawn and the render settle).
 describe('loading progress', () => {
   it('never goes backwards when the scene starts a bigger batch of models', () => {
     const p = createLoadingProgress()
@@ -34,7 +32,6 @@ describe('loading progress', () => {
   it('counts each step forward, even while the shown value holds', () => {
     const p = createLoadingProgress()
     p.next(input({ scene: scene(10) }))
-    // a bigger batch arrives after half the first: the shown value holds at its highest
     const held = p.next(input({ scene: scene(5) }))
     expect(p.next(input({ scene: scene(40) }))).toBe(held)
     const before = p.advances()
@@ -42,9 +39,6 @@ describe('loading progress', () => {
     expect(p.advances()).toBe(before + 1)
   })
 
-  // Reported: the bar read 92 % from the first second to the end of the scene load. The player
-  // is ready from the lobby, and a reading taken before the scene showed held the bar above the
-  // whole model stage.
   it('a player already spawned does not hold the bar above the models', () => {
     const p = createLoadingProgress()
     const before = p.next(input({ scene: scene(null, false), playerReady: true }))
@@ -122,15 +116,12 @@ describe('loading progress', () => {
   })
 })
 
-// An engine that can take commands from the start: the boot bar then waits on the lobby's stage.
 class BootedEngine extends FakeDriver {
   engineReady(): boolean {
     return true
   }
 }
 
-// Reported: the boot bar stayed up in the world when the lobby was left before its stage reported
-// (most often with a stored session, whose stage is only built after its sign-in).
 describe('boot bar', () => {
   it('ends when a destination is picked before the lobby stage reported', async () => {
     const h = renderSession(undefined, new BootedEngine())
@@ -138,7 +129,6 @@ describe('boot bar', () => {
     act(() => h.session().login.exploreAsGuest())
     await waitFor(() => expect(h.session().phase).toBe('lobby'))
     await waitFor(() => expect(h.session().login.busy).toBe(false))
-    // no lobbyStageReady yet: the bar holds short of done
     expect(h.session().login.avatarLoaded).toBe(false)
     act(() => h.session().pickDestination(null))
     await waitFor(() => expect(h.session().login.avatarLoaded).toBe(true))

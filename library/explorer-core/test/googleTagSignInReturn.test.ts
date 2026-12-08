@@ -1,6 +1,4 @@
-// DOMAIN: the shell's Google tag after the sign-in redirect — the page comes back without the
-// campaign and click ids it was opened with, and the conversion is still credited to them (a signed-in
-// player, so login_type web3).
+// Google tag after sign-in redirect: the returned page lacks campaign ids, the conversion keeps them (login_type web3).
 
 // @vitest-environment-options { "url": "https://decentraland.org/play/?realm=main" }
 import { describe, expect, it, vi } from 'vitest'

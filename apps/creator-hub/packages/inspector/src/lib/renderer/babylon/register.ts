@@ -7,27 +7,17 @@ import { connectReverseChannel } from '../reverse-channel';
 import { registerRenderer } from '../plugin';
 import { BabylonRenderer } from './BabylonRenderer';
 
-/**
- * Babylon-specific renderer registration. Lives here (not in the renderer-
- * agnostic `controller.ts`) so the orchestration layer keeps zero compile-time
- * dependency on Babylon — Babylon is just another plugin behind the public
- * {@link registerRenderer} API.
- */
+/** Babylon renderer registration, kept out of controller.ts so orchestration has no compile-time Babylon dependency. */
 
 const SCENE_URN =
   'urn:decentraland:entity:bafkreid44xhavttoz4nznidmyj3rjnrgdza7v6l7kd46xdmleor5lmsxfm1';
 
-/**
- * The raw Babylon bits the inspector's scene-RPC server needs (screenshots,
- * camera control). Exposed through `MountedRenderer.internals` — a Babylon-only
- * escape hatch that the renderer-agnostic core never references by type.
- */
+/** Raw Babylon handles for the scene-RPC server (screenshots, camera control), exposed via MountedRenderer.internals. */
 export interface BabylonInternals {
   babylon: ReturnType<typeof initRenderer>;
   sceneContext: SceneContext;
 }
 
-/** Type guard for narrowing `MountedRenderer.internals` back to Babylon's. */
 export function asBabylonInternals(internals: unknown): BabylonInternals | null {
   if (internals && typeof internals === 'object' && 'sceneContext' in internals) {
     return internals as BabylonInternals;
@@ -62,8 +52,7 @@ export function registerBabylonRenderer(
         dispose: () => {
           disconnect();
           adapter.dispose();
-          // Tear down the Babylon engine/scene + its CRDT transport so the
-          // WebGL context and observers don't leak on renderer teardown.
+          // Tear down the engine, scene and CRDT transport so the WebGL context and observers don't leak.
           babylon.dispose();
           sceneContext.dispose();
         },

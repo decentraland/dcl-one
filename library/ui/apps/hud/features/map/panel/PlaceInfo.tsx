@@ -1,5 +1,3 @@
-// A place in the map's panel: its picture, who is there, the actions on it, and its overview,
-// photos and events.
 
 import { useEffect, useRef, useState } from 'react'
 import {
@@ -32,7 +30,6 @@ import { CardActionButton, MaskIcon } from '@dcl/one-ui'
 
 type Tab = 'overview' | 'photos' | 'events'
 
-// Categories a place can be listed under in its overview.
 const APPEARS_ON = ['game', 'music', 'art', 'social', 'crypto', 'sports', 'casino', 'fashion', 'shop', 'education']
 const APPEARS_ICONS: Record<string, string | undefined> = CAT_ICONS
 
@@ -178,7 +175,6 @@ function PhotosTab({ placeId, onCount, onOpen }: { placeId: string; onCount: (co
       className={styles.photoList}
       onScroll={(e) => {
         const el = e.currentTarget
-        // read on once fewer than a dozen photos remain below
         if (photos.length < total && photos.length % PHOTOS_PAGE_SIZE === 0 && el.scrollHeight - el.scrollTop - el.clientHeight < 12 * 324) load(photos.length)
       }}
     >
@@ -195,13 +191,10 @@ function PhotosTab({ placeId, onCount, onOpen }: { placeId: string; onCount: (co
 
 export interface PlaceInfoProps {
   view: PlaceView
-  /** The sharer's wallet address, put on the links the panel hands out. */
   referrer: string | undefined
   isHome: boolean
-  /** The route the player follows ends at this place. */
   navigating: boolean
   onPlaceChange: (place: DiscoverPlace) => void
-  /** Make this place home, or take the home back when it is this place. */
   onHome?: () => void
   onStartNavigation: () => void
   onStopNavigation: () => void
@@ -225,7 +218,6 @@ export function PlaceInfo({ view, referrer, isHome, navigating, onPlaceChange, o
   // what the services last held, which a toggle that fails goes back to
   const heldVote = useRef({ user_like: place.user_like, user_dislike: place.user_dislike })
   const heldFavourite = useRef(place.user_favorite)
-  // Shown where the host can sign a tip and the place has a creator to tip.
   const donate = useDonate(isEmptyPlace(place) ? null : donatePlaceOfListing(place))
 
   const world = isWorldPlace(place)

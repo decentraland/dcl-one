@@ -3,14 +3,8 @@ import { setEngineAudioMuted } from './engine-audio';
 import type { EditorAudioWindow } from './engine-audio';
 // The engine host page's master mute, installed before the engine boots.
 
-/**
- * The editor's mute is applied on the engine host page, where every sound comes
- * out: Web Audio graphs are routed through a master gain and HTML media elements
- * are forced muted. Driven with a fake window that stands in for the engine frame's
- * Web Audio / media classes, so the patching is exercised without a browser.
- */
+/** Tests the editor's master mute on the engine host page with a fake window standing in for the engine frame's Web Audio and media classes. */
 describe('installEditorAudio (engine host page)', () => {
-  // --- Minimal stand-ins for the browser classes the installer patches.
   class FakeAudioParam {
     value = 1;
   }
@@ -53,8 +47,7 @@ describe('installEditorAudio (engine host page)', () => {
     class AudioNode extends FakeAudioNode {}
     class AudioDestinationNode extends FakeDestination {}
     class GainNode extends FakeGain {}
-    // `muted` is an OWN accessor of HTMLMediaElement.prototype in browsers, which
-    // is where the installer looks for it — so define it on this class directly.
+    // muted is an own accessor of HTMLMediaElement.prototype in browsers, where the installer looks, so define it on this class.
     class HTMLMediaElement {
       #muted = false;
       #srcObject: unknown = null;
@@ -76,7 +69,6 @@ describe('installEditorAudio (engine host page)', () => {
         this.played += 1;
         return Promise.resolve();
       }
-      /** The real `muted` state, past the patched accessor. */
       realMuted(): boolean {
         return this.#muted;
       }
@@ -87,7 +79,6 @@ describe('installEditorAudio (engine host page)', () => {
         return new GainNode(this);
       }
     }
-    // Route the fake classes' prototype chain through the patched `AudioNode`.
     Object.setPrototypeOf(AudioDestinationNode.prototype, AudioNode.prototype);
     Object.setPrototypeOf(GainNode.prototype, AudioNode.prototype);
     class OfflineAudioContext extends Context {}
@@ -123,7 +114,6 @@ describe('installEditorAudio (engine host page)', () => {
     const master = source.connections[0] as FakeGain;
     expect(master).not.toBe(ctx.destination);
     expect(master.gain.value).toBe(0);
-    // The master gain itself feeds the real destination.
     expect(master.connections).toEqual([ctx.destination]);
 
     control.setMuted(false);
@@ -144,7 +134,6 @@ describe('installEditorAudio (engine host page)', () => {
     a.connect(ctx.destination);
     b.connect(ctx.destination);
     expect(a.connections[1]).toBe(b.connections[0]);
-    // disconnect(destination) targets the same rerouted gain.
     a.disconnect(ctx.destination);
     expect(a.connections).toEqual([b]);
   });
@@ -155,7 +144,6 @@ describe('installEditorAudio (engine host page)', () => {
     const video = new HTMLMediaElement();
     void video.play();
     expect(video.realMuted()).toBe(true);
-    // The engine reads back what IT set (nothing), not the editor's override.
     expect(video.muted).toBe(false);
 
     control.setMuted(false);

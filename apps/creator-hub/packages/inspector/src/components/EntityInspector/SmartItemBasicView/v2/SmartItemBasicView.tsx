@@ -26,18 +26,15 @@ const RegularComponentItemInner = withSdk<{ item: SectionItem; entity: Entity }>
     const { getInputProps } = useComponentInput(
       entity,
       component,
-      // Convert component value to input format
       (value: Record<string, any>) => {
         const raw = getValue(value, item.path || '');
         const inputValue = applyTransform(raw, item.transform, 'in');
         return setValue(value, item.path || '', inputValue);
       },
-      // Convert input back to component value format
       (input: Record<string, any>) => {
         const raw = getValue(input, item.path || '');
         const converted = applyTransform(raw, item.transform, 'out');
 
-        // Apply constraints validation
         if (!validateConstraints(converted, item.constraints)) {
           throw new Error('Value does not meet constraints');
         }
@@ -48,7 +45,6 @@ const RegularComponentItemInner = withSdk<{ item: SectionItem; entity: Entity }>
         validateInput: (input: Record<string, any>) => {
           const raw = getValue(input, item.path || '');
 
-          // Basic type validation
           if (
             item.constraints?.format === 'number' ||
             item.constraints?.min !== undefined ||
@@ -101,7 +97,6 @@ const RegularComponentItem = withSdk<{ item: SectionItem; entity: Entity }>(
   },
 );
 
-// Component for rendering action component items
 const ActionComponentItem = withSdk<{ item: SectionItem; entity: Entity }>(
   ({ sdk, item, entity }) => {
     const { Actions } = sdk.components;

@@ -1,5 +1,4 @@
-// Which equipped categories an avatar hides, with the engine's rules (collectibles/src/wearables.rs,
-// avatar/src/lib.rs). Shared with the bridge scene; pure, so vitest covers it.
+// Which equipped categories an avatar hides, with the engine's rules (collectibles/src/wearables.rs, avatar/src/lib.rs). Shared with the bridge scene; pure, so vitest covers it.
 
 export interface HideData {
   hides?: string[]
@@ -18,7 +17,6 @@ export const HIDES_ORDER = [
 
 const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase()
 
-/** The categories an item hides when worn on `bodyShape`. */
 export function itemHides(category: string, data: HideData | undefined, bodyShape: string | undefined): string[] {
   const rep = data?.representations?.find((r) => bodyShape != null && (r.bodyShapes ?? []).some((b) => same(b, bodyShape)))
   const hides = new Set(rep?.overrideHides?.length ? rep.overrideHides : (data?.hides ?? []))
@@ -29,7 +27,6 @@ export function itemHides(category: string, data: HideData | undefined, bodyShap
   return [...hides]
 }
 
-/** Each hidden category → the category of the item hiding it. Force-rendered categories never hide. */
 export function hiddenBy(equipped: Array<{ category: string; hides?: string[] }>, forceRender: string[]): Map<string, string> {
   const byCategory = new Map(equipped.map((w) => [w.category, w.hides ?? []]))
   const forced = new Set(forceRender)

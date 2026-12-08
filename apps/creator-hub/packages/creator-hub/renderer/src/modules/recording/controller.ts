@@ -15,9 +15,6 @@ import { publishMicLevel } from './level';
 import { startMicrophone, type Microphone } from './microphone';
 import { onRecordedActionCount, setActiveRecordingSession, startHubDomRecorder } from './session';
 
-/** The one owner of the editor's session recorder; everything it shows lives in `ai.recorder`. */
-
-/** What the editor window lends the recorder for as long as it is open. */
 export type RecorderHost = {
   projectPath: string | undefined;
   setInspectorRecording: (on: boolean) => Promise<void>;
@@ -26,12 +23,10 @@ export type RecorderHost = {
 
 export type StopReason = 'user' | 'limit' | 'device';
 
-/** The question asked before the first recording, with the speech model still to download. */
 export type ConsentPrompt = { downloadMb: number };
 
 type Active = {
   sessionId: string;
-  /** The project recorded, kept because the editor may have moved on by the time it ends. */
   projectId: string;
   microphone: Microphone | null;
   deviceLost: boolean;
@@ -68,7 +63,6 @@ function isCurrentAttempt(token: number): boolean {
   return attempt === token;
 }
 
-/** Lends the recorder the open editor's project and inspector; `null` once it is gone. */
 export function setRecorderHost(next: RecorderHost | null): void {
   host = next;
 }
@@ -151,7 +145,6 @@ function sendSkipTranscription(sessionId: string): void {
   void recordingPreload.skipTranscription(sessionId).catch(() => undefined);
 }
 
-/** Opens a session: the microphone, the window's own events and the inspector's capture. */
 export async function startRecording(): Promise<void> {
   const project = store.getState().editor.project;
   if (project === undefined || active !== null || state().status !== 'idle') return;
@@ -216,13 +209,6 @@ export async function startRecording(): Promise<void> {
   }
 }
 
-/**
- * Ends the recording and sends what main made of it to the assistant: the transcript as the
- * message text, the timeline as its recording attachment.
- *
- * @param reason Why it ended: the limit and a lost microphone say so before main answers.
- * @param endedWith The button that ended it, which only changes how the wait is shown.
- */
 export async function stopRecording(
   reason: StopReason = 'user',
   endedWith: 'stop' | 'send' = 'stop',
@@ -286,12 +272,10 @@ export async function stopRecording(
   }
 }
 
-/** The recording's Send button: stop, then send it as soon as it is transcribed. */
 export async function sendRecording(): Promise<void> {
   await stopRecording('user', 'send');
 }
 
-/** Throws the running recording away: like an abort, and main deletes what it captured. */
 export function cancelRecording(): void {
   const current = active;
   if (current === null || state().status !== 'recording') return;
@@ -312,7 +296,6 @@ function trackFailure(projectId: string, stage: 'start' | 'stop', error: unknown
   });
 }
 
-/** Synchronous teardown for unmount, a project change or the assistant being turned off. */
 export function abortRecording(): void {
   attempt += 1;
   const current = active;
@@ -328,13 +311,11 @@ export function abortRecording(): void {
   store.dispatch(aiActions.setRecorderState(IDLE));
 }
 
-/** Switches capture back on in an inspector iframe that came up (or reloaded) mid-session. */
 export function reapplyInspectorCapture(): void {
   if (active === null || state().status === 'stopping') return;
   void applyInspectorRecording(true);
 }
 
-/** The Record button: stop a running recording, else start one once the creator has agreed. */
 export async function pressRecord(): Promise<void> {
   const status = state().status;
   if (status === 'recording') {
@@ -355,7 +336,6 @@ export async function pressRecord(): Promise<void> {
   void misc.focusWindow().catch(() => undefined);
 }
 
-/** Agreed: remember it for next time and start recording. */
 export function acceptRecordingConsent(): void {
   setConsentPrompt(null);
   const settings = store.getState().workspace.settings;

@@ -28,7 +28,6 @@ function failurePhase(error: unknown): TxPhase {
   return 'failed';
 }
 
-/** Sends LAND transactions in order and tracks their TxState phase; `retry` resumes at the failed step, or after an unconfirmed one; the LAND list refetches until `isApplied`. `reset` stops the flow's updates and its remaining steps. */
 export function useLandTxFlow({
   isApplied,
   refetch,

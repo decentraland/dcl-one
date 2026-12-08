@@ -47,12 +47,10 @@ function loadTurnstile(): Promise<TurnstileApi> {
 type TurnstileWidgetProps = {
   siteKey: string;
   onToken: (token: string) => void;
-  /** The token expired or the widget failed: no token until it is solved again. */
   onExpire: () => void;
   onLoadError: () => void;
 };
 
-/** Cloudflare Turnstile, rendered explicitly; remount it (a new `key`) to get a fresh challenge. */
 export function TurnstileWidget({ siteKey, onToken, onExpire, onLoadError }: TurnstileWidgetProps) {
   const element = useRef<HTMLDivElement>(null);
   const callbacks = useRef({ onToken, onExpire, onLoadError });

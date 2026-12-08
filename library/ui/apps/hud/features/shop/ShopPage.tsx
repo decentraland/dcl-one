@@ -35,8 +35,6 @@ export function ShopPage({
   const [sortBy, setSortBy] = useState<ShopSort>('recently_listed')
   const [draft, setDraft] = useState('')
   const [search, setSearch] = useState('')
-  // Results per query (tab|sort|search): a query seen before shows its last results, dimmed until the
-  // refetch answers; a new one shows the spinner.
   const [results, setResults] = useState<ReadonlyMap<string, { items: ShopItem[]; total: number }>>(() => new Map())
   // The query whose stored results are current; any other query's are stale.
   const [freshKey, setFreshKey] = useState<string | null>(null)
@@ -60,7 +58,6 @@ export function ShopPage({
     }
   }, [draft])
 
-  // A new query starts from the first page.
   useEffect(() => setSkip(0), [category, sortBy, search])
 
   const key = `${category}|${sortBy}|${search}`

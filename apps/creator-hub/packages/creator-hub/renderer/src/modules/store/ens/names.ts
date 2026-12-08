@@ -31,11 +31,6 @@ type Parcel = { x: number; y: number };
 
 type NameUsage = { landId: string | null; world: boolean };
 
-/**
- * The ENS public resolver a NAME is written through. Kept here rather than in `./abis` and
- * `./contracts` because reads go through the Universal Resolver (#1724), which drops those modules;
- * writes still need the public resolver itself.
- */
 export const PUBLIC_RESOLVER_ABI = parseAbi(['function setContenthash(bytes32 node, bytes hash)']);
 
 export const PUBLIC_RESOLVER: Partial<Record<ChainId, Address>> = {
@@ -57,14 +52,12 @@ function publicResolverAddress(): Address {
   return address;
 }
 
-/** `foo` or `foo.dcl.eth` → `foo`; null when it cannot be a Decentraland NAME. */
 export function toDCLNameLabel(name: string): string | null {
   const lower = name.trim().toLowerCase();
   const label = lower.endsWith(DCL_SUFFIX) ? lower.slice(0, -DCL_SUFFIX.length) : lower;
   return DCL_LABEL.test(label) ? label : null;
 }
 
-/** Wallet that holds a Decentraland NAME, lowercased; null when the NAME does not exist. */
 export async function resolveNameOwner(name: string): Promise<Address | null> {
   const label = toDCLNameLabel(name);
   if (!label) return null;
@@ -87,12 +80,10 @@ export async function resolveNameOwner(name: string): Promise<Address | null> {
   }
 }
 
-/** A NAME's contenthash that eth.limo answers with a 308 to the jump URL of the parcel (draft URI protocode). */
 export function encodeLandRedirect(parcel: Parcel): Hex {
   return concat([REDIRECT_PROTOCODE, stringToHex(getSceneJumpInUrl(parcel))]);
 }
 
-/** The parcel a `encodeLandRedirect` contenthash jumps to; null for any other content. */
 export function decodeLandRedirect(content: string): Parcel | null {
   if (!content.toLowerCase().startsWith(REDIRECT_PROTOCODE)) return null;
   try {
@@ -104,7 +95,6 @@ export function decodeLandRedirect(content: string): Parcel | null {
   }
 }
 
-/** Sets a NAME's contenthash (`0x` clears it); a NAME with no resolver first gets the public one. */
 export function buildLinkName(
   name: Pick<ENS, 'subdomain' | 'resolver'>,
   content: Hex,
@@ -134,7 +124,6 @@ export function buildLinkName(
   ];
 }
 
-/** Which LAND (by the parcel its contenthash jumps to) or published World already uses a NAME. */
 export function getNameUsage(
   name: ENS,
   landIdByParcel: Record<string, string>,

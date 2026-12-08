@@ -1,7 +1,5 @@
 #!/usr/bin/env node
-// Output fixture: services/catalyst/tests/fixtures/conformance/social/source-cases.json
-// Executes the pinned upstream handlers with deterministic component inputs.
-// No upstream checkout or package is a build dependency of dcl-one.
+// Output fixture: services/catalyst/tests/fixtures/conformance/social/source-cases.json. Runs the pinned upstream handlers with deterministic component inputs; no upstream checkout or package is a build dependency.
 const { requireNode26, sourceCapture, sha256 } = require('./social-capture-common.cjs')
 requireNode26()
 const fs = require('node:fs')
@@ -54,7 +52,6 @@ async function main() {
     ['get-blocked-users', 'getBlockedUsersService', 'GetBlockedUsersResponse']
   ]) await capture(`${file}.missing-profile`, file, factory, responseType, { user: { address: target }, pagination: { limit: 1, offset: 0 } }, friends)
 
-  // Execute the real friends component: missing profiles fail AFTER its transaction.
   const effects = []
   const friendsDb = {
     isFriendshipBlocked: async () => false,

@@ -13,11 +13,8 @@ import { Notice } from './Notice'
 import styles from './AllEvents.module.css'
 
 type AllEventsDay = {
-  /** Stable per day, e.g. its ISO date. */
   key: string
-  /** "Today", "Tomorrow", "Fri, Nov 13". */
   label: string
-  /** The full date for assistive technology. */
   fullLabel: string
   isToday: boolean
   cards: readonly ExperienceCardProps[]
@@ -27,24 +24,18 @@ type AllEventsTab = 'all' | 'my'
 
 type AllEventsProps = {
   sectionRef?: Ref<HTMLElement>
-  /** The section's id, so the page can scroll to it. */
   id?: string
   days: readonly AllEventsDay[]
-  /** One column per day from tablet up; one list on phones, as source. */
   layout: 'columns' | 'list'
   canGoBack: boolean
-  /** False at the last day the page offers. */
   canGoForward?: boolean
   onPrevious: () => void
   onNext: () => void
-  /** All Events and My Events, for signed-in members only, as source; omitted, the section shows its title. */
   views?: {
     active: AllEventsTab
     hrefs: Record<AllEventsTab, string>
-    /** Runs before a link is followed, so the page can navigate in place. */
     onFollow?: (view: AllEventsTab, event: MouseEvent<HTMLAnchorElement>) => void
   }
-  /** What My Events shows while it is the active view. */
   mine?: MyEventsProps
   status?: 'ready' | 'loading' | 'unavailable'
   onRetry?: () => void
@@ -57,10 +48,6 @@ const VIEWS = [
   { id: 'my', label: 'My Events' }
 ] as const
 
-/**
- * All Events and My Events, source's pill tabs. Each is a link to its URL (so it works without script
- * and can be shared); the page swaps the panel in place.
- */
 function Views({
   active,
   hrefs,
@@ -112,7 +99,6 @@ function DayColumn({ day }: { day: AllEventsDay }) {
   )
 }
 
-/** Every event, day by day, with previous and next days. */
 function AllEvents({
   days,
   layout,

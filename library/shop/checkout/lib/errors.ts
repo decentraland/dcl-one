@@ -10,17 +10,14 @@ import { CURRENCY } from "./currency";
 
 type ErrLike = { code?: unknown; status?: number; message?: string; name?: string };
 
-/** A relay refusal's own word, as both relay clients keep it (GaslessUnavailableError, MetaTransactionError). */
 type Refused = { refusal?: { error?: unknown; retryAt?: unknown; quota?: unknown } };
 
 /** The relay's window: a quota slot frees up at most a day after the transaction that took it. */
 const QUOTA_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 /**
- * When a limit frees up (`retryAt`, unix seconds), as the buyer reads it: "at HH:MM", "tomorrow at HH:MM", or "on
- * {date} at HH:MM" when the rounded time lands two days out (a refusal just before midnight), the minute rounded up so
- * the time shown is never too early; null when there's no usable time. The bounds are checked on the number before
- * any date is made: a time already past, or past the window, says nothing reliable.
+ * When a limit frees up (`retryAt`, unix seconds), as the buyer reads it: "at HH:MM", "tomorrow at HH:MM" or "on {date} at HH:MM", rounded up
+ * to the minute. Null when the time is unusable: checked on the number before any date is made.
  */
 function retryWhen(retryAt: unknown, now: Date): string | null {
   if (typeof retryAt !== "number" || !Number.isSafeInteger(retryAt)) return null;
@@ -39,10 +36,8 @@ function retryWhen(retryAt: unknown, now: Date): string | null {
 }
 
 /**
- * The relay's own limits, as the buyer reads them, each over a rolling 24 hours (nothing resets at midnight): the
- * account's fee-free quota is spent, or the relay's shared limit on fee-free operations that aren't sales (approvals,
- * ...) is, which is no limit of the account's. Each says when it frees up when the relay said so. Null for any other
- * refusal. Never throws: it runs while a failed purchase is still being wound down.
+ * The relay's limits as the buyer reads them, each over a rolling 24 hours: the account's fee-free quota, or the relay's shared limit on
+ * non-sale operations. Null for any other refusal. Never throws, since it runs while a failed purchase is wound down.
  */
 export function relayLimitText(e: unknown, now: Date = new Date()): string | null {
   const refusal = e && typeof e === "object" ? (e as Refused).refusal : undefined;
@@ -58,13 +53,11 @@ export function relayLimitText(e: unknown, now: Date = new Date()): string | nul
   return null;
 }
 
-/** The buyer bailed out: a wallet rejection (4001), an aborted fetch, or a reject/deny/cancel message. */
 export function isRejection(e: unknown): boolean {
   const err = (e ?? {}) as ErrLike;
   return err.code === 4001 || err.code === "ACTION_REJECTED" || err.name === "AbortError" || /reject|denied|cancel/i.test(err.message ?? "");
 }
 
-/** Not enough credits (a 402 or an "insufficient" refusal): a top-up prompt, not an error screen. */
 export function isInsufficient(e: unknown): boolean {
   if (isShopApiError(e) && e.status === 402) return true;
   const err = (e ?? {}) as ErrLike;
@@ -84,8 +77,7 @@ export function wrongNetworkText(current: number, required: number): string {
 }
 
 /**
- * Map a thrown error to a safe string. Purchase flows pass `sale: true` to also map funds and
- * availability failures; anything unrecognised returns `fallback`.
+ * Maps a thrown error to a safe string. Purchase flows pass `sale: true` to also map funds and availability failures.
  */
 export function friendlyError(e: unknown, fallback: string, opts: { sale?: boolean } = {}): string {
   if (isRejection(e)) return ERROR_COPY.rejected;

@@ -476,7 +476,6 @@ const MS_PER_DAY: f64 = 86_400_000.0;
 const MAX_TIME_MS: f64 = 8.64e15;
 
 fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    // Howard Hinnant's algorithm; month 1..=12, day may overflow the month.
     let y = if month <= 2 { year - 1 } else { year };
     let era = y.div_euclid(400);
     let yoe = y - era * 400;
@@ -837,7 +836,7 @@ mod tests {
 
     #[test]
     fn node_base64_is_lenient() {
-        let standard = "eyJhIjoiPz4/In0="; // {"a":"?>?"}
+        let standard = "eyJhIjoiPz4/In0=";
         assert_eq!(node_base64_decode(standard), br#"{"a":"?>?"}"#);
         assert_eq!(node_base64_decode("eyJhIjoiPz4_In0"), br#"{"a":"?>?"}"#);
         assert_eq!(node_base64_decode("eyJh\nIjoi Pz4/In0="), br#"{"a":"?>?"}"#);
@@ -849,7 +848,7 @@ mod tests {
     #[test]
     fn date_parse_accepts_what_v8_does() {
         let at = |s: &str| date_parse(s);
-        let base = 1_893_456_000_000.0; // 2030-01-01T00:00:00Z
+        let base = 1_893_456_000_000.0;
         for s in [
             "2030-01-01T00:00:00.000Z",
             "2030-01-01T00:00:00Z",

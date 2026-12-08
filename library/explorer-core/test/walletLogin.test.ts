@@ -3,10 +3,8 @@ import { clearStoredLogins, getStoredLogin, getTabLogin, storeAccountLogin, stor
 import { personalSign, personalSigner } from '../shell/sign'
 import { signInPageMissing, WALLET_ANSWER_TIMEOUT_MS, WALLET_IDENTITY_LIFETIME_MS, walletLoginErrorCode, walletSignIn } from '../shell/walletLogin'
 
-// web3.js docs key and its address
 const KEY = '0x4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318'
 const ACCOUNT = '0x2c7536E3605D9C16a7a3D7b1898e529396a65c23'
-// another account's key
 const OTHER_KEY = '0x0000000000000000000000000000000000000000000000000000000000000001'
 
 type Call = { method: string; params?: unknown[] }
@@ -16,8 +14,7 @@ function text(hex: string): string {
   return new TextDecoder().decode(Uint8Array.from(hex.slice(2).match(/../g) ?? [], (byte) => parseInt(byte, 16)))
 }
 
-/** A wallet extension holding `key`: it connects ACCOUNT and signs what it is asked to. `flags` are
- *  what it names itself with on `window.ethereum`. */
+/** A fake wallet extension: connects ACCOUNT, signs what it is asked and names itself with `flags`. */
 function extension(flags: Record<string, boolean> = { isMetaMask: true }, key = KEY): Extension {
   const calls: Call[] = []
   return {
@@ -65,7 +62,6 @@ describe('the shell signing in with the browser wallet', () => {
     expect(signer).toEqual({ type: 'SIGNER', payload: ACCOUNT.toLowerCase(), signature: '' })
     expect(delegate?.type).toBe('ECDSA_EPHEMERAL')
     expect(delegate?.payload).toBe(`Decentraland Login\nEphemeral address: ${identity.ephemeralIdentity.address}\nExpiration: ${identity.expiration}`)
-    // the wallet got the delegation itself, as hex, for the account it connected
     expect(wallet.calls.map((call) => call.method)).toEqual(['eth_requestAccounts', 'personal_sign'])
     expect(wallet.calls[1]?.params?.[1]).toBe(ACCOUNT)
     expect(text(String(wallet.calls[1]?.params?.[0]))).toBe(delegate?.payload)
@@ -81,7 +77,6 @@ describe('the shell signing in with the browser wallet', () => {
     const metamask = extension({ isMetaMask: true })
     const coinbase = extension({ isCoinbaseWallet: true })
     install(metamask)
-    // Coinbase is not in this browser: MetaMask is not asked in its place
     expect(await code(walletSignIn('coinbase'))).toBe('no-wallet')
     expect(metamask.calls).toHaveLength(0)
 
@@ -112,7 +107,6 @@ describe('the shell signing in with the browser wallet', () => {
     expect(await code(walletSignIn('wallet-connect'))).toBe('unsupported')
     expect(await code(walletSignIn())).toBe('unsupported')
     expect(wallet.calls).toHaveLength(0)
-    // EIP-1193's user rejection, at the connection or at the signature
     install({ isMetaMask: true, request: async () => Promise.reject(Object.assign(new Error('User rejected the request.'), { code: 4001 })) })
     expect(await code(walletSignIn('metamask'))).toBe('declined')
     install({
@@ -123,7 +117,6 @@ describe('the shell signing in with the browser wallet', () => {
     expect(await code(walletSignIn('metamask'))).toBe('declined')
     install({ isMetaMask: true, request: async () => Promise.reject(new Error('the extension broke')) })
     expect(await code(walletSignIn('metamask'))).toBe('failed')
-    // a locked wallet that connects no account, and an answer that is no signature
     install({ isMetaMask: true, request: async () => [] })
     expect(await code(walletSignIn('metamask'))).toBe('failed')
     install({ isMetaMask: true, request: async (call: Call) => (call.method === 'eth_requestAccounts' ? [ACCOUNT] : null) })
@@ -132,7 +125,6 @@ describe('the shell signing in with the browser wallet', () => {
   })
 
   it('takes no signature but the connected account’s own', async () => {
-    // the player switched account between connecting and signing
     install(extension({ isMetaMask: true }, OTHER_KEY))
     expect(await code(walletSignIn('metamask'))).toBe('failed')
     // a contract wallet's signature is not an account key's 65 bytes
@@ -150,7 +142,6 @@ describe('the shell signing in with the browser wallet', () => {
     expect(wallet.request).toHaveBeenCalledTimes(1)
     await vi.advanceTimersByTimeAsync(1)
     expect(await attempt).toBe('unanswered')
-    // the player gets to the wallet after all: the sign-in was given up, and its failure is no one's
     connect([])
     await vi.advanceTimersByTimeAsync(0)
   })
@@ -211,7 +202,6 @@ describe("whether the shell's origin has a sign-in page", () => {
       vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status })))
       expect(await signInPageMissing('cdn.decentraland.org')).toBe(false)
     }
-    // no answer: the redirect stays
     vi.stubGlobal('fetch', vi.fn(async () => Promise.reject(new TypeError('Failed to fetch'))))
     expect(await signInPageMissing('cdn.decentraland.org')).toBe(false)
   })

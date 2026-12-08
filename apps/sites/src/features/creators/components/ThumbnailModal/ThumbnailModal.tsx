@@ -24,9 +24,7 @@ const PREVIEW_ID = 'thumbnail-editor'
 const THUMBNAIL_SIZE = 1024
 
 export type ThumbnailPatch = {
-  /** Data URL of the new thumbnail; also stored as contents[THUMBNAIL_PATH]. */
   thumbnail: string
-  /** The item files plus the new thumbnail; only the thumbnail when it was uploaded before the files loaded. */
   contents: Record<string, Blob>
   isAutoThumbnail: boolean
 }
@@ -34,7 +32,6 @@ export type ThumbnailPatch = {
 export class ThumbnailFormatError extends Error {}
 export class ThumbnailTooBigError extends Error {}
 
-/** The i18n key (with params) for a failed capture, upload or save. */
 export function getThumbnailErrorMessage(err: unknown): { key: string; params?: Record<string, string | number> } {
   if (err instanceof ThumbnailFormatError) return { key: 'thumbnail_modal.wrong_format' }
   if (err instanceof ThumbnailTooBigError)
@@ -56,7 +53,6 @@ export function thumbnailPatchFromDataURL(contents: Record<string, Blob>, thumbn
   }
 }
 
-/** Builds the patch for a user-picked PNG, resized to the thumbnail size. Throws ThumbnailFormatError for non-PNGs. */
 export async function thumbnailPatchFromFile(contents: Record<string, Blob>, file: File): Promise<ThumbnailPatch> {
   if ((await getImageType(file)) !== ImageType.PNG) throw new ThumbnailFormatError()
   const resized = await resizeImage(file, THUMBNAIL_SIZE, THUMBNAIL_SIZE)
@@ -65,42 +61,30 @@ export async function thumbnailPatchFromFile(contents: Record<string, Blob>, fil
 
 type Props = {
   type: ItemType | null
-  /** The item files to render; null while they are still being fetched. */
   contents: Record<string, Blob> | null
-  /** Shown in place of the preview when the files could not be fetched. */
   loadError?: boolean
-  /** A rejection keeps the modal open with the error. */
   onSave: (patch: ThumbnailPatch) => void | Promise<void>
   onClose: () => void
 }
 
-/**
- * Interactive thumbnail editor: pose/zoom the item in a live preview and capture, or
- * (wearables only) upload a PNG instead. Image-only wearables never reach this modal.
- */
 export function ThumbnailModal({ type, contents, loadError = false, onSave, onClose }: Props) {
   const { t } = useTranslation()
   const fileInputRef = useRef<HTMLInputElement>(null)
   const [controller, setController] = useState<WearablePreviewController | null>(null)
   const [isLoaded, setLoaded] = useState(false)
   const isReady = controller !== null && isLoaded
-  // Which button started the save, so its spinner shows while the caller's save settles.
   const [saving, setSaving] = useState<'capture' | 'upload' | null>(null)
   const isSaving = saving !== null
   const [error, setError] = useState<string | null>(null)
 
   const renderer = usePreviewRenderer()
   const isEmote = type === ItemType.EMOTE
-  // A new blob reference remounts the preview iframe, so keep it stable across local state changes.
   const blob = useMemo(
     () => (contents ? (isEmote ? toEmoteWithBlobs(contents) : toWearableWithBlobs(contents)) : null),
     [isEmote, contents]
   )
 
-  // One controller, created as soon as the iframe exists and shared with the preview controls: every
-  // createController call drops the requests in flight, and a late one (in onLoad, or a control
-  // mounting after it) swallows the length EmoteControls asks for on the autoplay PLAY, leaving its
-  // play/pause stuck until the emote ends.
+  // One controller, shared with the preview controls: every createController call drops in-flight requests, so a late one would leave play/pause stuck.
   const isMounted = blob !== null && renderer !== undefined
   useEffect(() => {
     setController(isMounted ? createWearablePreviewController(PREVIEW_ID) : null)
@@ -137,7 +121,6 @@ export function ThumbnailModal({ type, contents, loadError = false, onSave, onCl
     setError(null)
     void (async () => {
       try {
-        // A picked file needs neither the item files nor the preview.
         await onSave(await thumbnailPatchFromFile(contents ?? {}, file))
       } catch (err) {
         setError(errorText(err))

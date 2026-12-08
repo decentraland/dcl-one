@@ -3,11 +3,6 @@ import { render, screen, fireEvent, act } from '@testing-library/react'
 import { PopupHost, openPopup, closeTopPopup, showConfirm, showDialog, resetPopups } from '../design'
 import { CrashModal } from '../features/error/CrashModal'
 
-// The popup layer has NO keyboard handling of its own: the cancel key flows to the engine
-// like any other input and comes back as the 'Cancel' system action, which the session
-// dispatcher turns into closeTopPopup() — see systemActionShortcuts.test.tsx for that path
-// (and for the pre-world DOM fallback). These tests cover the stack semantics themselves.
-
 const pressEscape = (): void =>
   act(() => {
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
@@ -26,8 +21,8 @@ describe('popup stack', () => {
     expect(screen.getByText('second')).toBeTruthy()
 
     act(() => closeTopPopup())
-    expect(screen.queryByText('second')).toBeNull() // top closed
-    expect(screen.getByText('first')).toBeTruthy() // the one below stays
+    expect(screen.queryByText('second')).toBeNull()
+    expect(screen.getByText('first')).toBeTruthy()
 
     act(() => closeTopPopup())
     expect(screen.queryByText('first')).toBeNull()
@@ -35,14 +30,14 @@ describe('popup stack', () => {
 
   it('closeTopPopup is a no-op when the stack is empty', () => {
     render(<PopupHost />)
-    act(() => closeTopPopup()) // no throw
+    act(() => closeTopPopup())
     expect(screen.queryByText('x')).toBeNull()
   })
 
   it('a backdrop popup closes on outside (backdrop) click; backdropClickCloses:false does not', () => {
     render(<PopupHost />)
     act(() => {
-      openPopup(() => <div>plain</div>) // default { backdrop: true, backdropClickCloses: true }
+      openPopup(() => <div>plain</div>)
     })
     const backdrop = document.querySelector('[class*="backdrop"]') as HTMLElement
     fireEvent.click(backdrop)
@@ -52,7 +47,7 @@ describe('popup stack', () => {
       openPopup(() => <div>locked</div>, { backdropClickCloses: false })
     })
     fireEvent.click(document.querySelector('[class*="backdrop"]') as HTMLElement)
-    expect(screen.getByText('locked')).toBeTruthy() // stayed open
+    expect(screen.getByText('locked')).toBeTruthy()
   })
 
   it('a dismissible:false dialog has no × and ignores backdrop clicks; Cancel still resolves null', async () => {
@@ -63,8 +58,8 @@ describe('popup stack', () => {
     })
     expect(screen.queryByRole('button', { name: /close/i })).toBeNull()
     fireEvent.click(document.querySelector('[class*="backdrop"]') as HTMLElement)
-    expect(screen.getByText('Pick one')).toBeTruthy() // stayed open
-    act(() => closeTopPopup()) // the session's Cancel (Escape) path
+    expect(screen.getByText('Pick one')).toBeTruthy()
+    act(() => closeTopPopup())
     expect(await choice).toBeNull()
   })
 
@@ -75,7 +70,7 @@ describe('popup stack', () => {
       openPopup(() => <div>guarded</div>, { backdropClickCloses: () => !dirty })
     })
     fireEvent.click(document.querySelector('[class*="backdrop"]') as HTMLElement)
-    expect(screen.queryByText('guarded')).toBeTruthy() // held: the popup still has unsaved state
+    expect(screen.queryByText('guarded')).toBeTruthy()
 
     dirty = false
     fireEvent.click(document.querySelector('[class*="backdrop"]') as HTMLElement)
@@ -84,7 +79,7 @@ describe('popup stack', () => {
 
   it('a DOM Escape alone does not close popups — cancel is engine-resolved, and the key must reach the engine', () => {
     render(<PopupHost />)
-    const onWindow = vi.fn() // stands in for boot.js's forward-to-canvas listener
+    const onWindow = vi.fn()
     window.addEventListener('keydown', onWindow)
     act(() => {
       openPopup(() => <div>popup</div>)
@@ -111,7 +106,7 @@ describe('popup stack', () => {
       close2 = openPopup(() => <div>b</div>, { onClose: onClose2 })
     })
     act(() => close2())
-    act(() => close2()) // already gone → no-op
+    act(() => close2())
     expect(onClose2).toHaveBeenCalledTimes(1)
 
     const onClose3 = vi.fn()
@@ -135,8 +130,6 @@ describe('popup stack', () => {
   })
 
   it('a crash modal freezes the popup layer: the popup underneath stays exactly as it was', () => {
-    // (The input lock also gates the Cancel action in the session dispatcher — see
-    // systemActionShortcuts.test.tsx — so nothing can close the popup invisibly.)
     const onClose = vi.fn()
     const { rerender } = render(
       <>
@@ -157,7 +150,6 @@ describe('popup stack', () => {
     expect(screen.getByText('passport')).toBeInTheDocument()
     expect(onClose).not.toHaveBeenCalled()
 
-    // Once the crash modal is dismissed, the popup closes normally again.
     rerender(<PopupHost />)
     act(() => closeTopPopup())
     expect(screen.queryByText('passport')).toBeNull()

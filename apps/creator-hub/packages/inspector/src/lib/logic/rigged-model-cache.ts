@@ -1,10 +1,8 @@
 import type { RiggedModel } from './wearable-models';
 import { readRiggedModel } from './wearable-models';
 
-/** Reads up to `length` bytes of the file at `path` from `offset`. */
 export type ReadFileRange = (path: string, offset: number, length: number) => Promise<Uint8Array>;
 
-/** Paths whose answers were dropped, or undefined when all of them were. */
 type ForgetListener = (paths: readonly string[] | undefined) => void;
 
 const MAX_PARALLEL_READS = 3;
@@ -21,8 +19,7 @@ function pump() {
 }
 
 /**
- * The scene model at `path` (as the asset catalog lists it) when it is a rigged wearable. Each
- * file is read once, three at a time, until `forgetRiggedModels` drops its answer.
+ * The scene model at `path` when it is a rigged wearable. Each file is read once, three at a time.
  */
 export function detectRiggedModel(
   path: string,
@@ -34,7 +31,6 @@ export function detectRiggedModel(
     queue.push(() => {
       void readRiggedModel((offset, length) => read(path, offset, length))
         .catch(() => {
-          // A file that could not be read is asked again next time.
           if (results.get(path) === result) results.delete(path);
           return undefined;
         })
@@ -51,8 +47,7 @@ export function detectRiggedModel(
 }
 
 /**
- * Drops the answers for `paths` (all of them when omitted) because those files changed, so the
- * next `detectRiggedModel` reads them again, and tells `onRiggedModelsForgotten` listeners.
+ * Drops the cached answers for `paths` (all when omitted) so `detectRiggedModel` reads them again.
  */
 export function forgetRiggedModels(paths?: readonly string[]): void {
   if (paths) {
@@ -64,7 +59,6 @@ export function forgetRiggedModels(paths?: readonly string[]): void {
   for (const listener of listeners) listener(paths);
 }
 
-/** Calls `listener` whenever answers are dropped; returns the unsubscribe function. */
 export function onRiggedModelsForgotten(listener: ForgetListener): () => void {
   listeners.add(listener);
   return () => {

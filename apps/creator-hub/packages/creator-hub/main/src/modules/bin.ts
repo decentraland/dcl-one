@@ -13,10 +13,8 @@ import { killProcessTree } from './process-tree';
 import { setupNodeBinary } from './setup-node';
 import { getChildEnv, resolveBin, resolveNodeRuntime } from './node-runtime';
 
-// Registry to track all forked utility processes
 const processes: Map<number, Child> = new Map();
 
-// exec async
 const exec = promisify(execSync);
 
 const MAX_BUFFER_SIZE = 2048;
@@ -89,10 +87,10 @@ type Matcher = {
 };
 
 type RunOptions = {
-  args?: string[]; // this are the arguments for the command
-  cwd?: string; // this is the directory where the command should be executed, it defaults to the app path.
-  env?: Record<string, string>; // this are the env vars that should be added to the command's env
-  workspace?: string; // this is the path where the node_modules that should be used are located, it defaults to the app path.
+  args?: string[];
+  cwd?: string;
+  env?: Record<string, string>;
+  workspace?: string;
 };
 
 /**
@@ -107,15 +105,6 @@ export function isProcessRunning(pid: number): boolean {
   }
 }
 
-/**
- * Runs a javascript bin script in a child process, provides helpers to wait for the process to finish, listen for outputs, etc.
- * The script runs on the Node runtime picked by {@link resolveNodeRuntime}; an Electron utility
- * process is only used when no real Node is available.
- * @param pkg The npm package
- * @param bin The command to run
- * @param options Options for the child process (args, cwd, env, workspace)
- * @returns Child
- */
 export function run(pkg: string, bin: string, options: RunOptions = {}): Child {
   let isKilling = false;
   let alive = true;
@@ -305,7 +294,6 @@ export function run(pkg: string, bin: string, options: RunOptions = {}): Child {
 
       log.info(`[UtilityProcess] Killing process "${name}" with pid=${pid}...`);
 
-      // kill child gracefully
       killProcessTree(pid);
 
       let forced = false;
@@ -326,7 +314,6 @@ export function run(pkg: string, bin: string, options: RunOptions = {}): Child {
         pending.resolve();
       };
 
-      // interval to check if child still running and flag it as dead when is not running anymore
       const interval = setInterval(() => {
         if (!isProcessRunning(pid)) {
           die();
@@ -343,7 +330,6 @@ export function run(pkg: string, bin: string, options: RunOptions = {}): Child {
         }
       }, FORCE_KILL_TIMEOUT_MS);
 
-      // whether death is confirmed by the poll or by the 'exit' event, stop the timers
       void pending.then(() => {
         clearInterval(interval);
         clearTimeout(timeout);
@@ -354,7 +340,6 @@ export function run(pkg: string, bin: string, options: RunOptions = {}): Child {
     alive: () => alive,
   };
 
-  // Register child in processes map after spawn (when pid is available)
   ready.then(() => {
     if (spawnedPid) {
       processes.set(spawnedPid, child);
@@ -370,11 +355,11 @@ export async function install() {
 
 async function handleData(buffer: Buffer, matchers: Matcher[], type: StreamType) {
   const data = buffer.toString('utf8');
-  log.info(`[UtilityProcess] ${data}`); // pipe data to console
+  log.info(`[UtilityProcess] ${data}`);
   for (const { pattern, handler, enabled, opts } of matchers) {
     if (!enabled) continue;
     if (opts?.type !== 'all' && opts?.type !== type) continue;
-    pattern.lastIndex = 0; // reset regexp
+    pattern.lastIndex = 0;
     if (pattern.test(data)) {
       handler(processData(data, opts));
     }
@@ -383,7 +368,6 @@ async function handleData(buffer: Buffer, matchers: Matcher[], type: StreamType)
 
 function processData(data: string, opts: EventOptions | undefined) {
   const { sanitize = true } = opts ?? {};
-  // remove control characters from data
   const text = sanitize
     ? data.replace(
         // oxlint-disable-next-line no-control-regex
@@ -407,10 +391,6 @@ export async function dclDeepLink(deepLink: string) {
   }
 }
 
-/**
- * Kill all tracked utility processes.
- * This should be called during app shutdown to ensure all forked processes are properly terminated.
- */
 export async function killAllUtilityProcesses() {
   if (processes.size === 0) return;
 

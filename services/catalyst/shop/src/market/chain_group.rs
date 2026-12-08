@@ -367,7 +367,6 @@ pub async fn walk_together(
         return ends;
     }
 
-    // The endpoint's chain and the checkpoint's header, read once.
     let common_reads = async {
         let served = common(|| async {
             Ok::<_, anyhow::Error>(source.chain_id().await.context("eth_chainId")?.value)
@@ -403,7 +402,6 @@ pub async fn walk_together(
         }
     };
 
-    // Each member's claim, binding and opening, side by side.
     let at_header = &at_header;
     let source_ref = &source;
     let opened = futures::future::join_all(open.into_iter().map(|member| async move {
@@ -470,7 +468,6 @@ pub async fn walk_together(
             Err(e) => Err(failed(&member, e.end("its opening"))),
             Ok(Err(end)) => Err(end),
             Ok(Ok((_, Opening::Ended(out)))) => Err(MemberEnd::Ended(out)),
-            // Its publication withdrawn; it recovers in a pass alone.
             Ok(Ok((_, Opening::Diverged(_)))) => Err(MemberEnd::Regroup {
                 checkpoint: None,
                 solo: true,
@@ -516,7 +513,6 @@ pub async fn walk_together(
         return ends;
     }
 
-    // The heads, once.
     let net = walking[0].member.index.net();
     let heads = common(|| {
         let mut probe = PassOutcome::default();
@@ -570,13 +566,11 @@ pub async fn walk_together(
         w.out.head = head;
     }
 
-    // The windows.
     let mut chunk = settings.address_chunk.max(1);
     let mut next = casts::to_u64(at.block + 1).unwrap_or(0);
     let mut first = true;
     while next <= target && !walking.is_empty() {
         let to = (next + settings.window_blocks.max(1) - 1).min(target);
-        // Each member's filters for this window, its own work, side by side.
         let begin = first;
         let filtered = futures::future::join_all(walking.into_iter().map(|w| async move {
             let ix = w.member.index.clone();
@@ -625,7 +619,6 @@ pub async fn walk_together(
             let need = requests_for(&w.groups, window_chunk).max(1);
             if need > w.budget.remaining && w.budget.first_window_used {
                 w.out.paused = true;
-                // The walk's requests are the group's, reported once.
                 w.out.requests = 0;
                 w.out.elapsed_ms = casts::millis(started.elapsed());
                 let checkpoint = Some(w.checkpoint(at.full_history));
@@ -734,7 +727,6 @@ pub async fn walk_together(
             logs: &window.logs,
             times: &times,
         });
-        // Each member's share, committed in the fixed order.
         walking.sort_by_key(|w| w.member.slot);
         let mut committed = Vec::new();
         for mut w in walking {
@@ -872,26 +864,24 @@ mod tests {
         ];
         let logs = [
             log(a, t1, 1),
-            log(a, t3, 2), // the right address with a topic no one asks there
-            log(b, t2, 3), // a log both projections take
+            log(a, t3, 2),
+            log(b, t2, 3),
             log(&b.to_ascii_uppercase().replace("0X", "0x"), t1, 4),
             log(c, t3, 5),
-            log(c, "0xt9", 6), // the second takes any topic on c
+            log(c, "0xt9", 6),
             RpcLog {
                 topics: vec![],
-                ..log(c, "-", 8) // no topics: only the one with no positions takes it
+                ..log(c, "-", 8)
             },
             log("0x00000000000000000000000000000000000000dd", t1, 7),
         ];
         let (f1, f2) = (filter_of(&first).unwrap(), filter_of(&second).unwrap());
         let shared = union(&[&f1, &f2]);
-        // Every address once across the shared read's groups.
         let mut seen: Vec<&String> = shared.iter().flat_map(|g| &g.addresses).collect();
         let total = seen.len();
         seen.sort();
         seen.dedup();
         assert_eq!(seen.len(), total, "{shared:?}");
-        // What the shared read returns, as the endpoint answers it.
         let read: Vec<&RpcLog> = logs.iter().filter(|l| reference(&shared, l)).collect();
         for (groups, filter) in [(&first, &f1), (&second, &f2)] {
             let split: Vec<u64> = read
@@ -924,7 +914,6 @@ mod tests {
         // a shared read does not tell apart from no positions: alone.
         assert!(filter_of(&[group(&["0xaa"], json!([null]))]).is_err());
         assert!(filter_of(&[group(&["0xaa"], json!([[]]))]).is_err());
-        // No positions take any log, one without topics too.
         let any = filter_of(&[group(&["0xaa"], json!([]))]).unwrap();
         let bare = RpcLog {
             topics: vec![],

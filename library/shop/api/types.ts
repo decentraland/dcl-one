@@ -36,7 +36,6 @@ export type CreditAuthorization = {
  */
 export type CreditBatchRequest = { items: CreditLineRequest[]; source?: "website" | "client"; operationId?: string };
 
-/** One line's credit (the line itself is the body), and the purchase it names, as on a batch (`CreditBatchRequest`). */
 export type CreditAuthorizeRequest = CreditLineRequest & { operationId?: string };
 
 export type CreditBatchLine = {

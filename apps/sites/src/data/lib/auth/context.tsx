@@ -61,7 +61,6 @@ type UseAuth = {
     expirationMs?: number;
   }) => Promise<WalletConnectSession>;
   startEmailSignIn: (email: string) => Promise<void>;
-  /** Null when the code fails (the reason in `error`); with `rethrow`, the failure itself is thrown instead. */
   verifyEmailSignIn: (
     email: string,
     code: string,
@@ -76,7 +75,6 @@ type UseAuth = {
     signerPrivateKey?: `0x${string}`,
     opts?: { expirationMs?: number },
   ) => Promise<AuthIdentity | null>;
-  /** Signs out at once; resolves once Magic's own session has ended too (at most a couple of seconds). */
   disconnect: () => Promise<void>;
   sign: (
     method: string,
@@ -210,18 +208,13 @@ export function useAuth(): UseAuth {
 
   const disconnect = useCallback(async () => {
     setError(null);
-    // The Explorer's account is the Explorer's to end; the website's own session stays as it is.
     if (hostOwnsSession()) return;
     clearThirdwebSession();
-    // Magic keeps its own session for the account; sign-out ends it too (magic-session.ts).
     const magicEnded = import("./magic-session").then(({ endMagicSession }) => endMagicSession()).catch(() => {});
     clearStored();
     forgetSignIn();
-    // Page views leave the account out at once; the post clears the verified-wallet cookie and then
-    // reloads root's data, without the visitor waiting on it.
     beginSignOut();
     void postAuthCallback({ signout: true }, { keepalive: true, revalidate: true });
-    // A caller about to leave the page (switching accounts) waits for Magic, but never long.
     await Promise.race([magicEnded, new Promise<void>((resolve) => setTimeout(resolve, MAGIC_LOGOUT_WAIT_MS))]);
   }, []);
 

@@ -1,4 +1,3 @@
-/* The header's MANA balance, drawn like NavCreditsBalance: a 20px mark beside a body/md-strong label. */
 @layer dcl.components {
   .root {
     composes: text626f64792f6d642d7374726f6e67 from '../../../foundations/typography/text-styles.module.css';

@@ -12,10 +12,6 @@ import { EVENTS_SECTION, destinationMeta, jumpCanonicalPath, jumpPosition, parce
 import { absoluteUrl, publicBase } from "../lib/social-meta";
 import type { Route } from "./+types/jump.places._index";
 
-/**
- * The card of the World or parcel the link names, from the catalogue row the loader read; a link naming
- * neither gets the section card, as decentraland.org's did.
- */
 export function meta({ loaderData, location, matches }: Route.MetaArgs) {
   const params = new URLSearchParams(location.search);
   const world = readJumpTarget(params).realm;
@@ -27,22 +23,16 @@ export function meta({ loaderData, location, matches }: Route.MetaArgs) {
 
 const INVALID = "/jump/places/invalid";
 
-/**
- * A malformed position or a World the worlds server does not know lands on the invalid page. A failed
- * catalogue read is an outage (503), not a bad link; a worlds-server outage still renders the card.
- */
 export async function loader({ request }: Route.LoaderArgs) {
   const target = readJumpTarget(new URL(request.url).searchParams);
   if (!target.validPosition || !target.validRealm) throw redirect(INVALID);
   const opts = { signal: request.signal };
   const world = target.realm ?? null;
   const [entity, place, parcelCreator] = await Promise.all([
-    // undefined: the worlds server could not answer, which is not "unknown World".
     world ? loadWorldEntity(world, opts).catch(() => undefined) : undefined,
     loadJumpPlace(target, opts).then(
       (record) => ({ record }),
       (error: unknown) => {
-        // A visitor who navigated away aborted the read: that is not an outage.
         if (request.signal.aborted) throw error;
         throw new Response("Places are temporarily unavailable", { status: 503 });
       },
@@ -60,7 +50,6 @@ export async function loader({ request }: Route.LoaderArgs) {
   };
 }
 
-/** The launch target depends on the visitor's device. */
 export function headers() {
   return { Vary: "User-Agent" };
 }

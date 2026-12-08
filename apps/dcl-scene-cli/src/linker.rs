@@ -1081,7 +1081,6 @@ impl SigningBind {
 /// [`SigningBind`] of this run, from `--host` and the environment.
 pub fn signing_bind(flag: Option<IpAddr>) -> Result<SigningBind> {
     let variable = match std::env::var("DCL_SCENE_CLI_LINKER_HOST") {
-        // The one name that is not an address.
         Ok(host) if host.trim().eq_ignore_ascii_case("localhost") => Some(SigningBind::LOCAL.addr),
         Ok(host) if !host.trim().is_empty() => Some(host.trim().parse().map_err(|_| {
             UserError::new(
@@ -1376,8 +1375,6 @@ mod tests {
                 "{flag:?}"
             );
         }
-        // Remote signing on one address: the URL names it, so there is no
-        // `localhost` to replace.
         for (flag, variable) in [(Some(lan), every), (None, lan), (Some(lan), lan)] {
             let run = bind(flag, Some(variable));
             assert!(run.remote, "{flag:?} {variable}");

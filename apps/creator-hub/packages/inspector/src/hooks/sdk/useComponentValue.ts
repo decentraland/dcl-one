@@ -27,12 +27,10 @@ export const useComponentValue = <ComponentValueType>(
   const componentValueType = getComponentValue(entity, component);
   const [value, setValue] = useState<ComponentValueType>(componentValueType as ComponentValueType);
   const sdk = useSdk();
-  // sync entity changed
   useEffect(() => {
     setValue(getComponentValue(entity, component) as ComponentValueType);
   }, [entity]);
 
-  // sync state -> engine
   useEffect(() => {
     if (value === null || isComponentEqual(value)) return;
     if (isLastWriteWinComponent(component) && sdk) {
@@ -43,7 +41,6 @@ export const useComponentValue = <ComponentValueType>(
     }
   }, [value]);
 
-  // sync engine -> state
   useChange(
     event => {
       if (
@@ -73,7 +70,6 @@ export const useComponentValue = <ComponentValueType>(
       return deepEqualWithTolerance(normalizedCurrent, normalizedVal, tolerance);
     }
 
-    // fallback to original comparison
     return !recursiveCheck(currentValue, val, tolerance);
   }
 

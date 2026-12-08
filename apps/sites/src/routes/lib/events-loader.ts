@@ -19,13 +19,11 @@ import { detectPlatform } from "@/features/download/options";
 import { TAB_PARAM } from "@/features/events/view";
 import { calendarBound } from "@/features/events/date-range";
 
-/** The /events loader, outside the route module so its server-rendering tests run it in a browser environment too. */
-
 const FALLBACK: PageDefaults = { variant: "live_feed" };
 
 /**
- * The first document: the calendar is required (its outage answers 503); Live Now, Upcoming and an
- * event or place the URL opens are optional, and the browser fetches whatever failed here.
+ * The first document: the calendar is required (its outage answers 503); Live Now, Upcoming and the URL's event or
+ * place are optional, and the browser fetches whatever failed here.
  */
 export async function loadEventsPage(
   request: Request,
@@ -39,7 +37,6 @@ export async function loadEventsPage(
     ? new URL(configured).origin
     : url.origin;
   const now = Date.now();
-  // My Events is a section of the same page: Live Now, Upcoming and the calendar still render around it.
   const tab = url.searchParams.get(TAB_PARAM) === "my" ? ("my" as const) : null;
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },

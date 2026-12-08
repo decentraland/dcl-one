@@ -135,8 +135,6 @@ async fn uploaded_filename_aliases_follow_to_immutable_bytes_and_obey_moderation
         follow_photo(s.app(), image_url).await,
         (StatusCode::OK, bytes.clone())
     );
-    // The local virtual origin currently serves complete GET responses, not the
-    // S3 object protocol. Keep these cutover limits explicit in the contract test.
     let bytes_path = format!("{PREFIX}/api/files/{id}-photo-123.png");
     let (status, headers, ranged) = send(
         s.app(),
@@ -164,8 +162,6 @@ async fn uploaded_filename_aliases_follow_to_immutable_bytes_and_obey_moderation
         (StatusCode::OK, bytes.clone())
     );
 
-    // An altered basename is not an alias, and an unrelated blob in shared
-    // storage cannot be reached by inventing a camera URL for its hash.
     let forged = format!("{API_URL}/api/images/{id}-other.png");
     assert_eq!(
         follow_photo(s.app(), &forged).await.0,
@@ -208,7 +204,6 @@ async fn uploaded_filename_aliases_follow_to_immutable_bytes_and_obey_moderation
         assert_eq!(follow_photo(s.app(), image_url).await.0, expected);
         assert_eq!(follow_photo(s.app(), thumb_url).await.0, expected);
     }
-    // An operator denylist entry applies after resolving a filename to its hash.
     s.state.denylist.operator_insert(&stored.image_hash);
     assert_eq!(
         follow_photo(s.app(), image_url).await.0,
@@ -242,8 +237,6 @@ async fn filename_migration_preserves_existing_hash_urls_and_can_be_reapplied() 
     let Some(pool) = catalyst_db::scratch::isolated_pool(4).await else {
         return;
     };
-    // This database belongs only to this test. Model the pre-migration table
-    // before inserting the photo, so the upgrade must preserve an existing row.
     sqlx::query("ALTER TABLE camera_reel.images DROP COLUMN original_filename")
         .execute(&pool)
         .await
@@ -387,9 +380,6 @@ async fn filename_urls_preserve_raw_names_in_upload_gallery_and_redirects() {
                 .url,
             url
         );
-        // The source wire URL is literal even for '?' and '#'. Construct a
-        // client URI explicitly to request the whole object name, then inspect
-        // Location encodes the complete filename as one object segment.
         let (status, headers, _) = send(
             s.app(),
             "GET",
@@ -571,8 +561,6 @@ async fn reupload_releases_deleted_bytes_but_retains_other_denials() {
                             .unwrap()
                     );
                     if scenario.starts_with("deleted-rejected") {
-                        // Model rejection after row insertion but before upload
-                        // finalization releases the earlier deletion record.
                         let rejected = NewImage {
                             id: Uuid::new_v4(),
                             image_hash: stored.image_hash.clone(),
@@ -654,8 +642,6 @@ async fn reupload_releases_deleted_bytes_but_retains_other_denials() {
                     .denylist
                     .set_remote("https://moderation.example/list", Vec::new());
                 if scenario.starts_with("deleted-rejected") {
-                    // A new projection loads the rejection even when its original
-                    // photo was deleted; the newly uploaded aliases stay blocked.
                     let storage = Arc::new(Storage::from_config(&s.dir).await.unwrap());
                     let restarted = Arc::new(State::new(
                         s.db().pool().clone(),
@@ -678,8 +664,6 @@ async fn reupload_releases_deleted_bytes_but_retains_other_denials() {
                             "{scenario}: restart {field}"
                         );
                     }
-                    // An explicit moderator restore keeps its existing authority
-                    // to release the camera rejection, unlike a fresh upload.
                     let path = format!("{PREFIX}/admin/images/{id}/review");
                     let (status, _, _) = send(
                         s.app(),
@@ -749,7 +733,6 @@ async fn a_photo_alias_retains_its_mime_and_bytes_of_another_format_are_refused(
         )
         .await;
         if claimed == "image/jpeg" {
-            // The signature must match the declared MIME (ADR camera service compatibility).
             assert_eq!(status, StatusCode::BAD_REQUEST);
             assert_eq!(json_of(&body), json!({ "message": "invalid image format" }));
             continue;
@@ -797,7 +780,6 @@ async fn content_type_migration_preserves_legacy_rows_and_retained_metadata() {
     let Some(pool) = catalyst_db::scratch::isolated_pool(4).await else {
         return;
     };
-    // This fresh isolated database models a pre-step row; never reset a shared DB.
     sqlx::query("ALTER TABLE camera_reel.images DROP COLUMN image_content_type")
         .execute(&pool)
         .await
@@ -851,8 +833,6 @@ async fn content_type_migration_preserves_legacy_rows_and_retained_metadata() {
         .execute(s.db().pool())
         .await
         .unwrap();
-    // Reapplied as `catalyst schema migrate` does: a constraint that exists
-    // is skipped, the rest of the step is idempotent as written.
     let reapplied: String = MIGRATION
         .lines()
         .filter(|line| !line.contains("ADD CONSTRAINT"))

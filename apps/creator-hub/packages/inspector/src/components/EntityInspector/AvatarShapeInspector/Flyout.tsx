@@ -17,22 +17,16 @@ type Props = {
   /** The control that opened it; the flyout docks beside the inspector panel it is in. */
   anchor: HTMLElement | null;
   title: string;
-  /** Shown beside the title, for example the slot's colour. */
   headerExtra?: ReactNode;
   search: string;
   onSearch: (search: string) => void;
   placeholder: string;
   onClose: () => void;
-  /** The search found nothing anywhere: the flyout shows that instead of its sections. */
   noMatches?: boolean;
   children: ReactNode;
 };
 
-/**
- * Where the flyout goes: left of the inspector panel, over the viewport, level with `anchor`, as
- * wide as the room there allows. Unlike `usePopoverPosition`, it docks beside the panel rather
- * than the control that opened it, so it covers none of the panel.
- */
+/** Docks the flyout left of the inspector panel, level with `anchor`, so it covers none of the panel. */
 function usePlacement(open: boolean, anchor: HTMLElement | null) {
   const [place, setPlace] = useState({ top: GAP, left: GAP, width: WIDTH, maxHeight: MAX_HEIGHT });
   useLayoutEffect(() => {
@@ -42,7 +36,7 @@ function usePlacement(open: boolean, anchor: HTMLElement | null) {
       const row = anchor.getBoundingClientRect();
       const width = Math.max(320, Math.min(WIDTH, panel.left - GAP * 2));
       const maxHeight = Math.min(MAX_HEIGHT, window.innerHeight - GAP * 2);
-      // placed for its full height, so results arriving later neither push it off screen nor move it
+      // Placed for its full height, so late results neither push it off screen nor move it.
       const top = Math.max(GAP, Math.min(row.top - 24, window.innerHeight - maxHeight - GAP));
       setPlace({ top, left: Math.max(GAP, panel.left - GAP - width), width, maxHeight });
     };
@@ -211,7 +205,6 @@ const RARITIES = new Set([
 type TileProps = {
   name: string;
   thumbnail?: string;
-  /** Drawn when there is no thumbnail. */
   icon?: ReactNode;
   /** A catalog item's rarity: its thumbnail sits on the rarity's light colour. */
   rarity?: string;

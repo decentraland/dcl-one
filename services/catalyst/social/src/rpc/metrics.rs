@@ -1,7 +1,5 @@
 //! Social HTTP, RPC and subscription observations for the process recorder.
 use axum::{body::Body, extract::Request, http::header, middleware::Next, response::Response};
-// The pinned source registers all metadata, but prom-client only creates
-// unlabelled counters and gauges before their first observation.
 pub(super) fn register() {
     dcl_metrics::gauge!("ws_active_connections").increment(0.0);
     dcl_metrics::counter!("ws_connections_rejected").increment(0);
@@ -21,8 +19,6 @@ pub(super) fn register() {
     dcl_metrics::counter!("friendship_rate_limiter_unavailable").increment(0);
 }
 
-// Preserve the two source transports' casing without admitting extension methods
-// as labels. This also bounds callers that bypass the HTTP middleware.
 pub(super) fn http_method_label(method: &str) -> &'static str {
     match method {
         "GET" => "GET",
@@ -339,7 +335,6 @@ mod tests {
             (serde_json::json!(0.0), 1),
             (serde_json::json!(1.5), 3),
             (serde_json::json!(-0.25), 5),
-            // JSON.stringify: "1e+21" and "1e-7".
             (serde_json::json!(1e21), 5),
             (serde_json::json!(1e-7), 4),
             (serde_json::json!([1, 2.5, null]), 12),
@@ -350,7 +345,6 @@ mod tests {
         match serde_json::from_str::<serde_json::Value>("1e400") {
             // Only with serde_json's arbitrary_precision: as_f64 is None, so the raw text is used.
             Ok(value) => assert_eq!(json_bytes(&value), 5),
-            // Default build: out of range, and the fallback is unreachable.
             Err(error) => assert!(error.to_string().contains("out of range"), "{error}"),
         }
     }
@@ -369,7 +363,6 @@ mod tests {
             None,
             Arc::new(crate::comms::gatekeeper::voice::rooms::NoVoiceRuntime),
         ));
-        // Match the source gateway and native root mounts used in social::router.
         let app = super::super::router(state.clone())
             .merge(
                 super::super::http::router(state.clone()).layer(axum::middleware::from_fn(

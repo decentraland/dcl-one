@@ -11,9 +11,7 @@ import type { Props } from './types';
 
 function componentHasValidValue(component: any) {
   if (component === null || component === undefined) return false;
-  // Treat object-shaped component values as valid (most ECS LWW components)
   if (typeof component === 'object') return true;
-  // Legacy shapes with { value: ... }
   if (typeof component.value === 'number') return component.value !== undefined;
   if (typeof component.value === 'object') {
     if (Array.isArray(component.value)) return component.value.length > 0;
@@ -67,7 +65,6 @@ const EntityField: React.FC<WithSdkProps & Props> = ({ sdk, ...props }) => {
     const validComponents = providedComponents.filter(Boolean);
 
     if (providedComponents.length > 0) {
-      // Get entities that contain any of the valid components.
       for (const component of validComponents) {
         const entities = engine.getEntitiesWith(component);
         if (!entities) continue;
@@ -81,9 +78,7 @@ const EntityField: React.FC<WithSdkProps & Props> = ({ sdk, ...props }) => {
           }
         }
       }
-      // If there were provided components but none are valid, leave options empty.
     } else {
-      // Get all entities
       const entities = Nodes.getOrNull(engine.RootEntity)?.value || [];
       for (const { entity } of entities) {
         if (!ENGINE_ENTITIES.has(entity) && !uniqueEntities.has(entity)) {

@@ -1,10 +1,5 @@
 import { createShiftSnapToggle } from './shift-snap-toggle';
 
-/**
- * Holding Shift inverts the editor's snap setting for as long as it's held, and
- * release restores what the Snap panel had — flipping the shared manager itself,
- * since the reverse channel re-snaps every gizmo commit through it.
- */
 describe('createShiftSnapToggle', () => {
   function setup(initialEnabled: boolean) {
     let shift = false;

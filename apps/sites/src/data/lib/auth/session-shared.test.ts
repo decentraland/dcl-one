@@ -20,7 +20,6 @@ function identity(signer: string, daysLeft: number): AuthIdentity {
   };
 }
 
-// The first load of the session module on a busy machine outlasts a test's time limit; later loads reuse it.
 beforeAll(async () => {
   await import("./session");
 }, 60_000);
@@ -53,7 +52,6 @@ describe("a session shared with decentraland.org's dapps", () => {
   });
 
   it("leaves this site's own record in charge while it holds a session", async () => {
-    // Even against a later-expiring entry: session lengths differ between dapps, so expiry says nothing of recency.
     localStorage.setItem("dcl:auth:identity:v1", JSON.stringify(identity(A, 7)));
     localStorage.setItem(`single-sign-on-${B}`, JSON.stringify(toShared(identity(B, 30), PUB)));
     expect((await import("./session")).getIdentity()?.signer).toBe(A);

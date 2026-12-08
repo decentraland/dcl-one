@@ -35,20 +35,14 @@ export function useItemFile(hash: string | null | undefined, enabled: boolean) {
 }
 
 /**
- * The storage URL of an item's stored file where anyone may read it there.
- * @returns the URL for a published item's file, and for any file on a Decentraland host, whose builder-server
- *   serves them all; null when only a read signed by the session can get the file, or there is no file
+ * The storage URL of an item's file where anyone may read it.
+ * @returns The URL for a published item's file or any file on a Decentraland host; null when only a session-signed read can get it, or there is no file.
  */
 export function publicItemFileSrc(item: Pick<Item, 'isPublished'>, hash: string | null | undefined): string | null {
   if (!hash) return null
   return item.isPublished || !storageNeedsSigning() ? getContentsStorageUrl(hash) : null
 }
 
-/**
- * Where an item's stored file `hash` shows: its public storage URL where there is one; for a draft the node keeps
- * private, an object URL of the file read by the session, revoked once it no longer shows.
- * @returns null without a file, while a draft's file loads, or when it can't be read
- */
 export function useItemFileSrc(item: Pick<Item, 'isPublished'>, hash: string | null | undefined): string | null {
   const address = useWallet(state => state.session?.address)
   const publicSrc = publicItemFileSrc(item, hash)

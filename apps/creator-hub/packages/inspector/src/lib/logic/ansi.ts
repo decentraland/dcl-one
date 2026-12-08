@@ -1,20 +1,11 @@
 import type { CSSProperties } from 'react';
 
 /**
- * Minimal ANSI SGR parser for the debug console.
- *
- * Debug lines arrive over RPC from outside this frame. Parsing them into styled segments,
- * rather than accepting pre-rendered HTML, keeps the rendered output as React children — so
- * text stays text however the line is composed.
- *
- * Only the codes a scene preview actually emits are handled. Anything else is dropped, which
- * is the harmless direction: an unrecognised code costs colour, nothing more.
+ * Minimal ANSI SGR parser for the debug console; lines arrive over RPC from outside the app.
  */
 
 /**
- * Derived from React's `CSSProperties` on purpose: a segment's style is spread straight into
- * a `style` prop, and picking from the real CSS type makes a non-CSS key (`bold`) impossible
- * to introduce — the spread is a rest object, so excess-property checking would not catch it.
+ * Derived from React's `CSSProperties`: a segment's style is spread straight into a `style` prop.
  */
 export type AnsiStyle = Pick<
   CSSProperties,
@@ -48,12 +39,10 @@ const BASE_COLORS = [
 // oxlint-disable-next-line no-control-regex
 const SGR = /(?:\u001b\[|\u009b)([0-9;]*)m/g;
 
-// `textDecoration` is one property but underline (4) and strikethrough (9) are independent
-// codes, so each has to preserve the other rather than overwrite it.
+// textDecoration is one property, but underline (4) and strikethrough (9) are independent codes: each preserves the other.
 const underlined = (style: Style) => String(style.textDecoration ?? '').includes('underline');
 const struck = (style: Style) => String(style.textDecoration ?? '').includes('line-through');
 
-/** Applies one SGR parameter list to `style`, mutating it. */
 function applyCodes(codes: number[], style: Style) {
   for (const code of codes) {
     if (code === 0) {
@@ -85,18 +74,14 @@ function applyCodes(codes: number[], style: Style) {
 }
 
 /**
- * Splits an ANSI-coloured line into styled segments.
- *
- * Escape sequences other than SGR are left in the text rather than interpreted; they
- * render as literal characters, which is harmless.
+ * Splits an ANSI-coloured line into styled segments. Non-SGR escapes stay in the text.
  */
 export function parseAnsi(line: string): AnsiSegment[] {
   const segments: AnsiSegment[] = [];
   const style: Style = {};
   let cursor = 0;
 
-  // `matchAll` rather than a loop over `SGR.exec`: it iterates from its own copy of the
-  // regex, so the module-level `lastIndex` is never carried between calls.
+  // matchAll, not a loop over SGR.exec: it iterates its own copy of the regex, so the shared lastIndex is never carried over.
   for (const match of line.matchAll(SGR)) {
     const index = match.index ?? 0;
     if (index > cursor) {

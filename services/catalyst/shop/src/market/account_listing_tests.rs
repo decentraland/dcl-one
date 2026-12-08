@@ -222,7 +222,6 @@ async fn capture_starts_with_the_first_build_and_reads_switch_on_activation() {
             .await
             .unwrap()
     };
-    // Before the first build nothing is captured.
     assert_eq!(count().await, 0);
     let mut conn = pool.acquire().await.unwrap();
     assert!(matches!(
@@ -307,18 +306,14 @@ async fn maintained_rows_equal_a_rebuild_after_source_writes() {
         trade(2, SELLER, 2),
         trade(3, OTHER, 3),
         order(4, SELLER, 1),
-        // A transfer away and the new owner's own listing.
         format!("UPDATE shop.nft SET owner = '{OTHER}', transferred_block = 2 WHERE token_id = 3"),
-        // A cancellation, a verdict and an excluding event.
         format!(
             "INSERT INTO shop.trade_cancellations (target_hashed_signature, kind, signer, signature) VALUES ('h2', 'signer', '{SELLER}', 'c2')"
         ),
         "UPDATE shop.trade_chain_state SET folded_block = 7 WHERE trade_id = md5('t1')::uuid"
             .to_owned(),
-        // A received leg's price edit and a closed legacy order.
         "UPDATE shop.trade_assets_erc20 SET amount = 7 WHERE asset_id = md5('r1')::uuid".to_owned(),
         "UPDATE shop.nft_order SET status = 'cancelled' WHERE token_id = 4".to_owned(),
-        // The item goes: the rows on it reference an absent key.
         format!("DELETE FROM shop.items WHERE contract_address = '{COLLECTION}'"),
     ] {
         exec(pool, &sql).await;
@@ -384,7 +379,6 @@ async fn a_new_reference_and_an_item_delete_meet_on_the_collection() {
             let commit_a = tokio::spawn(async move { a.execute("COMMIT").await.map(|_| ()) });
             wait_blocked(pool, a_pid).await;
             exec(pool, remove_first).await;
-            // B's snapshot sees neither the old reference nor A's new one.
             exec(&mut b, &begin_b).await;
             let commit_b = tokio::spawn(async move { b.execute("COMMIT").await.map(|_| ()) });
             wait_blocked(pool, b_pid).await;
@@ -505,7 +499,6 @@ async fn the_wide_reader_hides_rows_on_missing_catalogue_keys() {
             .1
     };
     assert_eq!(total(&mut conn).await, 2);
-    // Token 2 moves to an item the catalogue lacks.
     exec(pool, &format!("UPDATE shop.nft SET item_id = 7 WHERE contract_address = '{COLLECTION}' AND token_id = 2")).await;
     let missing: Vec<String> =
         sqlx::query_scalar("SELECT item_key FROM shop.account_listing_missing")
@@ -631,14 +624,12 @@ async fn the_off_switch_stops_capture_and_turning_it_on_rebuilds() {
     .unwrap();
     assert_eq!(captured, 0);
     assert_eq!(rows(pool).await.0.len(), 1);
-    // Every row is expired by this clock, yet nothing is named or pruned.
     let far = chrono::NaiveDate::from_ymd_opt(2200, 1, 1)
         .unwrap()
         .and_hms_opt(0, 0, 0)
         .unwrap();
     assert_eq!(prune(pool, far).await.unwrap(), 0);
     assert_eq!(rows(pool).await.0.len(), 1);
-    // A second pass changes nothing.
     ensure(&state, Switch::Off).await.unwrap();
 
     ensure(&state, Switch::Serve).await.unwrap();
@@ -678,11 +669,9 @@ fn only_the_account_pages_take_the_rows() {
     assert!(gate(&base, None));
     assert!(gate(&base, Some(LAND_MAINNET)));
     assert!(gate(&format!("{base}&includeSocialEmotes=true"), None));
-    // `newest` is the default sort, named or not.
     assert!(gate(&format!("{base}&sortBy=newest"), None));
     assert!(gate("isOnSale=true&first=24&skip=0&sortBy=newest", None));
     assert!(ordered("isOnSale=true&first=24&skip=1000&sortBy=newest"));
-    // `skip` defaults to 0; `first` defaults to 100.
     assert!(gate(
         &format!("owner={SELLER}&isOnSale=true&first=24"),
         None
@@ -846,7 +835,6 @@ async fn pruning_drops_expired_rows_and_an_older_clock_reads_exact() {
             .unwrap(),
         Mode::Exact("pruned_clock")
     ));
-    // An extension after the prune brings the row back.
     exec(
         pool,
         &format!(
@@ -902,7 +890,6 @@ async fn the_index_job_installs_builds_and_serves_by_its_switch() {
         panic!("not serving after the job");
     };
     assert_eq!(rows(pool).await.0.len(), 1);
-    // A second pass changes nothing.
     ensure(&state, Switch::Serve).await.unwrap();
     assert!(matches!(mode(&mut conn, Utc::now()).await.unwrap(), Mode::Serving(e) if e == epoch));
 
@@ -1057,7 +1044,6 @@ async fn build_pages_wait_for_writers_older_than_the_capture_start() {
             .await
             .unwrap()
     };
-    // No point yet: nothing is settled.
     assert!(!settled().await);
     assert!(
         sqlx::query_scalar::<_, bool>("SELECT shop.account_listing_capture_mark()")
@@ -1106,7 +1092,6 @@ async fn a_writer_that_read_capture_off_inside_the_start_is_read_by_the_build() 
     let pool = &db.pool;
     seed(pool).await;
     assert_eq!(install(pool).await.unwrap().1, 0);
-    // The start, held between its first write and its commit.
     let mut start = connect(pool).await;
     exec(&mut start, "BEGIN").await;
     let c = constants();
@@ -1120,7 +1105,6 @@ async fn a_writer_that_read_capture_off_inside_the_start_is_read_by_the_build() 
         .execute(&mut start)
         .await
         .unwrap();
-    // In the start's transaction there is no point to take.
     let early = sqlx::query("SELECT shop.account_listing_capture_mark()")
         .execute(&mut start)
         .await
@@ -1265,7 +1249,6 @@ async fn a_transaction_past_the_capture_bound_marks_its_network_dirty() {
     activate(pool, epoch).await.unwrap();
     assert_eq!(owner_match(pool, COLLECTION, 1).await, Some(true));
 
-    // Held after its commit phase, before its commit.
     let holder = hold_pause(pool, 1).await;
     let mut w = connect(pool).await;
     let w_pid = pid(&mut w).await;
@@ -1605,7 +1588,6 @@ async fn a_repeatable_read_writer_older_than_an_overflow_fails_to_serialize() {
     .await;
     recompute(pool).await.unwrap();
     assert_eq!(networks(pool).await, net_state((0, 0), (1, 1)));
-    // Its snapshot still has SELLER owning token 1.
     let first = order(1, SELLER, 4102444800000);
     exec(&mut w, &first).await;
     let late = w.execute("COMMIT").await.map(|_| ());
@@ -1637,7 +1619,6 @@ async fn a_build_waits_for_a_captured_writer_that_read_before_a_start_window_wri
     seed(pool).await;
     pause_table(pool).await;
     assert_eq!(install(pool).await.unwrap().1, 0);
-    // U: uncaptured (capture is off), open across the start.
     let mut u = connect(pool).await;
     exec(&mut u, &format!("BEGIN; {}", transfer_away())).await;
     let building = tokio::spawn({
@@ -1660,7 +1641,6 @@ async fn a_build_waits_for_a_captured_writer_that_read_before_a_start_window_wri
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    // W: captured, its commit phase reads SELLER as the owner; held after it.
     let holder = hold_pause(pool, 1).await;
     let mut w = connect(pool).await;
     let w_pid = pid(&mut w).await;
@@ -1820,7 +1800,6 @@ async fn a_rebuild_while_capturing_drops_a_row_whose_source_went_uncaptured() {
     )
     .await;
     assert_eq!(rows(pool).await.0.len(), 2);
-    // The job reinstalls the trigger while capturing, and rebuilds.
     ensure(&state, Switch::Build).await.unwrap();
     assert_eq!(owner_match(pool, COLLECTION, 1).await, None);
     assert_eq!(owner_match(pool, COLLECTION, 2).await, Some(true));
@@ -1900,7 +1879,6 @@ async fn a_second_runner_supersedes_the_first_pass() {
         .execute(pool)
         .await
         .unwrap();
-    // A page of the first runner, open.
     let mut a = connect(pool).await;
     exec(&mut a, "BEGIN ISOLATION LEVEL READ COMMITTED").await;
     let taken: i32 = sqlx::query_scalar("SELECT shop.account_listing_pass_page('matic', $1, 1)")
@@ -1937,7 +1915,6 @@ async fn a_second_runner_supersedes_the_first_pass() {
         .execute(pool)
         .await
         .unwrap();
-    // The list is not empty yet: no finish passes.
     assert!(!pass_finish(pool, "matic", b_pass, dirty).await);
     pass_pages(pool, "matic", b_pass).await;
     assert!(!pass_finish(pool, "matic", a_pass, dirty).await);

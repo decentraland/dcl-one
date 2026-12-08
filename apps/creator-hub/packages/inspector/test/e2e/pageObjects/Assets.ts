@@ -15,7 +15,6 @@ class AssetsPageObject {
     );
   }
 
-  /** Goes back to the list of asset packs from a pack or a search, so a pack can be picked. */
   async goToAssetPacks() {
     const crumb = page.locator('.Assets .Assets-crumbs button', { hasText: 'Asset Packs' });
     if ((await crumb.count()) === 0) return;
@@ -38,17 +37,12 @@ class AssetsPageObject {
   }
 
   private async waitForRenderer() {
-    // simulate a mouse move to trigger the onPointerObservable from getPointerCoords in mouse-utils.ts
     const renderer = await page.$('.Renderer canvas');
     const box = await renderer!.boundingBox();
     await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
-    // wait for renderer to load
     await sleep(32);
     if (await page.$('.Renderer.is-loading')) {
-      // Wait for the in-progress load to FINISH (indicator detaches), not to
-      // appear. The indicator can disappear between the check above and here,
-      // which made the default "wait for visible" hang until timeout — the
-      // deterministic cause of the `.Renderer.is-loading ... 30000ms` failures.
+      // Wait for the load to finish (indicator detaches), not to appear: it can vanish before a wait-for-visible starts.
       await page.waitForSelector('.Renderer.is-loading', { state: 'detached', timeout: 60_000 });
     }
     await page.waitForSelector('.Renderer.is-loaded', { timeout: 60_000 });
@@ -67,7 +61,6 @@ class AssetsPageObject {
     await page.waitForSelector(`.Assets .assets-catalog-asset[data-test-label="${term}"]`);
   }
 
-  /** The side the name tooltip opens on, its gap to the tile there, and its clearance below the panel header. */
   async getNameTooltipPlacement(asset: string) {
     const tile = page.locator(`.Assets .assets-catalog-asset[data-test-label="${asset}"]`).first();
     await tile.hover();

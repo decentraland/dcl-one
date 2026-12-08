@@ -3,7 +3,6 @@ import { act } from '@testing-library/react'
 import type { Wearable } from '@explorer-core/engine/protocol'
 import { renderSession, enterAsGuest } from '../harness'
 
-// DOMAIN: wearables (backpack) — catalog fetch, preview (non-persisting), equip.
 describe('wearables domain', () => {
   const wearable = (urn: string, equipped = false): Wearable => ({
     urn,
@@ -24,7 +23,6 @@ describe('wearables domain', () => {
   it('catalogPage populates the grid; the wearables stream carries the equipped set', async () => {
     const h = renderSession()
     await enterAsGuest(h)
-    // Grid is server-paginated: query, then the matching page populates the list + total.
     act(() => h.session().backpack.query({ page: 0, pageSize: 16 }))
     const q = h.driver.last('catalogQuery') as { requestId: number }
     expect(q).toMatchObject({ kind: 'catalogQuery', catalog: 'wearables', page: 0 })
@@ -34,7 +32,6 @@ describe('wearables domain', () => {
     // A stale (older requestId) page is ignored.
     h.driver.emit({ kind: 'catalogPage', catalog: 'wearables', items: [], total: 0, failed: false, requestId: q.requestId - 1 })
     expect(h.session().backpack.list).toHaveLength(2)
-    // Equipped set is decoupled from the grid (drives the per-category slots).
     h.driver.emit({ kind: 'wearables', equipped: [wearable('urn:mask', true)] })
     expect(h.session().backpack.equipped.map((w) => w.urn)).toEqual(['urn:mask'])
   })
@@ -56,7 +53,6 @@ describe('wearables domain', () => {
     h.driver.emit({ kind: 'catalogPage', catalog: 'wearables', items: [wearable('urn:hat')], total: 1, failed: false, requestId: q.requestId })
     act(() => h.session().backpack.equip(['urn:hat']))
     expect(h.driver.last('equip')).toEqual({ kind: 'equip', urns: ['urn:hat'] })
-    // Optimistic flip on the current page.
     expect(h.session().backpack.list.find((w) => w.urn === 'urn:hat')?.equipped).toBe(true)
   })
 
@@ -65,7 +61,6 @@ describe('wearables domain', () => {
   // subsequent equip (built via equipSetWith from the equipped set) drops the previously-equipped
   // items. (The mock masks this by re-emitting; this test never re-emits.)
   it('sequential cross-category equips accumulate without a wearables re-emit', async () => {
-    // Mirrors BackpackPage's equipSetWith: keep every equipped item of a different category, add w.
     const equipSetWith = (equipped: Wearable[], w: Wearable): string[] =>
       [...equipped.filter((x) => x.category !== w.category).map((x) => x.urn), w.urn]
     const hat = { ...wearable('urn:hat', true), category: 'hat' }
@@ -74,54 +69,37 @@ describe('wearables domain', () => {
 
     const h = renderSession()
     await enterAsGuest(h)
-    // Initial equipped set (the one-and-only wearables emit) and a catalog page holding the pool.
     h.driver.emit({ kind: 'wearables', equipped: [hat] })
     act(() => h.session().backpack.query({ page: 0, pageSize: 16 }))
     const q = h.driver.last('catalogQuery') as { requestId: number }
     h.driver.emit({ kind: 'catalogPage', catalog: 'wearables', items: [shoes, pants], total: 2, failed: false, requestId: q.requestId })
 
-    // Equip shoes (different category) — no re-emit follows.
     act(() => h.session().backpack.equip(equipSetWith(h.session().backpack.equipped, shoes)))
     expect(h.session().backpack.equipped.map((w) => w.urn)).toEqual(['urn:hat', 'urn:shoes'])
 
-    // Equip pants (a third category) — before the fix this deployed [hat, pants], dropping shoes.
     act(() => h.session().backpack.equip(equipSetWith(h.session().backpack.equipped, pants)))
     expect(h.driver.last('equip')).toEqual({ kind: 'equip', urns: ['urn:hat', 'urn:shoes', 'urn:pants'] })
     expect(h.session().backpack.equipped.map((w) => w.urn)).toEqual(['urn:hat', 'urn:shoes', 'urn:pants'])
-    // Categories survive the rebuild, so the per-category slots stay correct.
     expect(h.session().backpack.equipped.map((w) => w.category)).toEqual(['hat', 'feet', 'lower_body'])
   })
 
-  // Regression: equipping a saved outfit deploys via setAvatar, which pushes no wearables update, so
-  // the bridge re-emits the equipped set it resolved from the outfit's wearables BY URN — independent
-  // of the loaded catalog page. Before the fix the session rebuilt the set from `catalog page ∪
-  // equipped`, dropping any outfit item that wasn't on the current page; the next single-item equip
-  // then deployed without it. Here the outfit's boots are OFF the loaded page: they must still land in
-  // the equipped set and survive a later equip. (The mock masks this by re-emitting; the real bridge
-  // now does too.)
   it('equipping a saved outfit takes the bridge-resolved set, keeping off-page items', async () => {
     const shirt = { ...wearable('urn:shirt'), category: 'upper_body' }
-    // Stale-equipped on the page: the pre-outfit look wears the hat, the outfit doesn't.
     const hat = { ...wearable('urn:hat', true), category: 'hat' }
 
     const h = renderSession()
     await enterAsGuest(h)
-    // Loaded catalog page holds shirt + hat only — the outfit's boots live on another page.
     act(() => h.session().backpack.query({ page: 0, pageSize: 16 }))
     const q = h.driver.last('catalogQuery') as { requestId: number }
     h.driver.emit({ kind: 'catalogPage', catalog: 'wearables', items: [shirt, hat], total: 40, failed: false, requestId: q.requestId })
 
-    // Equip the outfit — the session only dispatches; it no longer rebuilds the set client-side.
     act(() => h.session().backpack.equipOutfit(0))
     expect(h.driver.last('equipOutfit')).toEqual({ kind: 'equipOutfit', slot: 0 })
-    // The bridge resolves the outfit by urn (incl. the off-page boots) and re-emits the full set.
     h.driver.emit({ kind: 'wearables', equipped: [
       { ...wearable('urn:shirt', true), category: 'upper_body' },
       { ...wearable('urn:boots', true), category: 'feet' }
     ] })
     expect(h.session().backpack.equipped.map((w) => w.urn)).toEqual(['urn:shirt', 'urn:boots'])
-    // The emit also reconciles the page's per-item flags — without it the hat card kept its stale
-    // equipped marker (and shadowed the hat slot via page-priority) while the avatar wore no hat.
     expect(h.session().backpack.list.map((w) => [w.urn, w.equipped])).toEqual([
       ['urn:shirt', true],
       ['urn:hat', false]
@@ -186,7 +164,6 @@ describe('wearables domain', () => {
       await enterAsGuest(h)
       act(() => h.session().backpack.query({ page: 0, pageSize: 16, category: 'hat' }))
       const hat = h.driver.last('catalogQuery')!
-      // Another category is picked while the hat page is still in flight.
       act(() => h.session().backpack.query({ page: 0, pageSize: 16, category: 'feet' }))
       const feet = h.driver.last('catalogQuery')!
       h.driver.emit(page(feet.requestId, [{ ...wearable('urn:boots'), category: 'feet' }]))
@@ -201,7 +178,6 @@ describe('wearables domain', () => {
       act(() => h.session().backpack.query({ page: 0, pageSize: 16, category: 'hat' }))
       h.driver.emit(page(h.driver.last('catalogQuery')!.requestId, [], true))
       act(() => h.session().backpack.query({ page: 0, pageSize: 16, category: 'feet' }))
-      // Retry now asks for the category on screen, not the one that failed.
       act(() => h.session().backpack.retry())
       expect(h.driver.last('catalogQuery')).toMatchObject({ category: 'feet' })
       h.driver.emit(page(h.driver.last('catalogQuery')!.requestId, [{ ...wearable('urn:boots'), category: 'feet' }]))

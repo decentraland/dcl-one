@@ -133,7 +133,6 @@ fn a_reference_without_a_network_duplicates_a_named_one() {
         on(Some("MATIC"), "7")
     ]));
     assert!(has_unique_items(&[on(None, "7"), on(Some("MATIC"), "8")]));
-    // Padded aliases of one item.
     assert!(!has_unique_items(&[on(None, "07"), on(None, "7")]));
     assert!(!has_unique_items(&[
         on(Some("MATIC"), "007"),
@@ -351,7 +350,6 @@ async fn authoring_is_signed_and_allowlisted_and_drafts_never_leak() {
     let id = new_id();
     let req = request(&id);
 
-    // Unsigned: the static 401 body, no verifier detail.
     let (status, _, v) = send(
         &r.app,
         "POST",
@@ -366,7 +364,6 @@ async fn authoring_is_signed_and_allowlisted_and_drafts_never_leak() {
         json!({ "error": "unauthorized", "message": "This endpoint requires a signed-fetch request (ADR-44)." })
     );
 
-    // Signed by a wallet outside the allowlist: 403 not_allowed.
     let h = signed_headers(&r.stranger, "post", "/shop-api/v1/outfits").await;
     let (status, _, v) = send(&r.app, "POST", "/shop-api/v1/outfits", h, Some(body(&req))).await;
     assert_eq!(
@@ -377,7 +374,6 @@ async fn authoring_is_signed_and_allowlisted_and_drafts_never_leak() {
         )
     );
 
-    // A scene-signed chain is refused before verification (400, as rejectIfSigner).
     let h = signed_headers_with(
         &r.creator,
         "post",
@@ -389,7 +385,6 @@ async fn authoring_is_signed_and_allowlisted_and_drafts_never_leak() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
     assert_eq!(v["error"], "invalid_signer");
 
-    // The creator: 201 with the row, the author from the signature and the addresses lowercased.
     let h = signed_headers(&r.creator, "post", "/shop-api/v1/outfits").await;
     let (status, _, v) = send(&r.app, "POST", "/shop-api/v1/outfits", h, Some(body(&req))).await;
     assert_eq!(status, StatusCode::CREATED, "{v}");
@@ -420,7 +415,6 @@ async fn authoring_is_signed_and_allowlisted_and_drafts_never_leak() {
         ]
     );
 
-    // A replay of the same client id: 200 with the stored row (whatever the body says now).
     let mut replay = req.clone();
     replay.name = "Renamed in the replay".into();
     let h = signed_headers(&r.creator, "post", "/shop-api/v1/outfits").await;
@@ -435,7 +429,6 @@ async fn authoring_is_signed_and_allowlisted_and_drafts_never_leak() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(v["outfit"]["name"], "Summer look");
 
-    // A draft: 404 to the public and to a signed stranger, 200 to the creator; the public list omits it.
     let path = format!("/shop-api/v1/outfits/{id}");
     let (status, _, v) = send(&r.app, "GET", &path, HeaderMap::new(), None).await;
     assert_eq!(
@@ -469,7 +462,6 @@ async fn authoring_is_signed_and_allowlisted_and_drafts_never_leak() {
             .all(|o| o["id"] != id),
         "a draft is not listed publicly"
     );
-    // The authoring view lists it, for the creator only.
     let (status, _, _) = send(
         &r.app,
         "GET",
@@ -497,7 +489,6 @@ async fn authoring_is_signed_and_allowlisted_and_drafts_never_leak() {
             .any(|o| o["id"] == id)
     );
 
-    // Publishing needs the bar: thumbnail + both stops + items.
     let mut publish = req.clone();
     publish.published = true;
     let h = signed_headers(&r.creator, "put", &path).await;
@@ -533,7 +524,6 @@ async fn authoring_is_signed_and_allowlisted_and_drafts_never_leak() {
         )
     );
 
-    // The thumbnail: length required, the cap, the sniffed type, the sha256 id, the immutable bytes.
     let h = signed_headers(&r.creator, "post", "/shop-api/v1/outfits/thumbnails").await;
     let (status, _, _) = send_raw(&r.app, "POST", "/shop-api/v1/outfits/thumbnails", h, None).await;
     assert_eq!(status, StatusCode::LENGTH_REQUIRED);
@@ -627,7 +617,6 @@ async fn authoring_is_signed_and_allowlisted_and_drafts_never_leak() {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
-    // Published: the public read and the listing serve it, newest first.
     publish.thumbnail_hash = hash.clone();
     publish.gradient_from = "#FF00AA".into();
     publish.gradient_to = "#000000".into();
@@ -654,7 +643,6 @@ async fn authoring_is_signed_and_allowlisted_and_drafts_never_leak() {
     assert_eq!(headers.get(header::CACHE_CONTROL).unwrap(), "no-store");
     assert_eq!(v["outfits"][0]["id"], id, "newest first");
 
-    // Delete is idempotent; the thumbnail stays (shared, content-addressed).
     let h = signed_headers(&r.creator, "delete", &path).await;
     let (status, _, v) = send(&r.app, "DELETE", &path, h, None).await;
     assert_eq!((status, v), (StatusCode::OK, json!({ "ok": true })));
@@ -673,7 +661,6 @@ async fn authoring_is_signed_and_allowlisted_and_drafts_never_leak() {
     .await;
     assert_eq!(status, StatusCode::OK);
 
-    // A signature over another path does not open this route.
     let other = new_id();
     let h = signed_headers(&r.creator, "post", "/shop-api/v1/outfits/thumbnails").await;
     let (status, _, _) = send(

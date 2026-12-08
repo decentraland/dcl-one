@@ -48,7 +48,6 @@ async function getDclIgnorePatterns(
     const response = await dataLayer.getFile({ path: '.dclignore' });
     const content = Buffer.from(response.content).toString('utf-8');
 
-    // Parse the file: split by lines and filter out empty lines and comments
     const patterns = content
       .split('\n')
       .map(line => line.trim())
@@ -56,14 +55,12 @@ async function getDclIgnorePatterns(
 
     return patterns.length > 0 ? patterns : DEFAULT_DCL_IGNORE_PATTERNS;
   } catch (error) {
-    // File doesn't exist or can't be read, just return default patterns
     return DEFAULT_DCL_IGNORE_PATTERNS;
   }
 }
 
 export interface UseCleanAssetsResult {
   assets: AssetFile[];
-  /** The last scan read all of the scene's code. */
   codeScanned: boolean;
   isScanning: boolean;
   scanAssets: () => Promise<AssetFile[]>;
@@ -96,7 +93,7 @@ export function useScanAssets(ignoredPatterns: string[] = []): UseCleanAssetsRes
 
       const dclIgnorePatterns = await getDclIgnorePatterns(dataLayer);
       const allIgnoredPatterns = [...dclIgnorePatterns, ...ignoredPatterns];
-      const uniquePatterns = Array.from(new Set(allIgnoredPatterns)); // Remove duplicates
+      const uniquePatterns = Array.from(new Set(allIgnoredPatterns));
 
       const { files } = await dataLayer.getFilesSizes({
         path: DIRECTORY.ASSETS,

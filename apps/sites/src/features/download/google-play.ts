@@ -1,8 +1,5 @@
 import { collectCampaignParams } from "@/core/lib/telemetry/campaign-params";
 
-// The Google Play link the legacy site sent visitors to (decentraland/sites `src/modules/googlePlayUrl.js` and
-// `src/modules/downloadConstants.ts`): the site's own "QR code" campaign tag, overlaid by the visitor's campaign.
-
 export const GOOGLE_PLAY_BASE_URL = "https://play.google.com/store/apps/details?id=org.decentraland.godotexplorer";
 
 export const GOOGLE_PLAY_DEFAULT_UTM = {
@@ -14,9 +11,7 @@ export const GOOGLE_PLAY_DEFAULT_UTM = {
 } as const;
 
 /**
- * Sets each `utm_*` on the base URL, then mirrors the final utm set into `referrer`: the bare parameters tag only
- * the store-page visit, while the Play Install Referrer API reads `referrer`, the one way an install joins a
- * campaign.
+ * Sets each `utm_*` on the base URL, then mirrors the final set into `referrer`, the one way the Play Install Referrer API sees the campaign.
  */
 export function buildGooglePlayUrl(baseUrl: string, utmParams: Record<string, string>): string {
   const url = new URL(baseUrl);
@@ -30,7 +25,6 @@ export function buildGooglePlayUrl(baseUrl: string, utmParams: Record<string, st
   return url.toString();
 }
 
-/** The Google Play link for a visitor who arrived with `search`: the defaults, overlaid by their normalized utm_*. */
 export function googlePlayHref(search = ""): string {
   return buildGooglePlayUrl(GOOGLE_PLAY_BASE_URL, { ...GOOGLE_PLAY_DEFAULT_UTM, ...collectCampaignParams(search) });
 }

@@ -74,7 +74,6 @@ function isCameraToggle(e: KeyboardEvent): boolean {
 
 function isForwardedKey(e: KeyboardEvent, isTransformInputArmed: () => boolean): boolean {
   if (isCameraToggle(e)) return true;
-  // Modifier combos are always editor shortcuts (undo/redo/copy/paste/save/dup).
   if (e.metaKey || e.ctrlKey) return true;
   if (BARE_SHORTCUT_KEYS.has(e.key) || BARE_SHORTCUT_KEYS.has(e.key.toLowerCase())) return true;
   return (
@@ -85,9 +84,7 @@ function isForwardedKey(e: KeyboardEvent, isTransformInputArmed: () => boolean):
 
 export interface InputFocusBridgeOptions {
   engineWindow: Window;
-  /** The host window to re-dispatch onto. Defaults to the real `window`. */
   hostWindow?: Window;
-  /** The engine iframe element, refocused on viewport pointer-down. */
   iframe?: HTMLIFrameElement;
   /** True while editing is on (default). When editing is OFF (the "Interact"
    * toggle, #1458), BARE editor-shortcut keys (F, Delete…) are NOT forwarded to
@@ -95,15 +92,9 @@ export interface InputFocusBridgeOptions {
    * combos (undo/save/copy) are still forwarded (they don't conflict with scene
    * input). Defaults to always-on. */
   isEditingEnabled?: () => boolean;
-  /** True while numeric transform entry is armed, gating TRANSFORM_INPUT_KEYS.
-   * Injected rather than imported so the bridge stays a pure function of its
-   * options. Defaults to never-armed. */
   isTransformInputArmed?: () => boolean;
 }
 
-/**
- * Wire the engine iframe's input to the host. Returns a disconnect fn.
- */
 export function createInputFocusBridge(options: InputFocusBridgeOptions): () => void {
   const { engineWindow } = options;
   const hostWindow = options.hostWindow ?? window;
@@ -154,7 +145,6 @@ export function createInputFocusBridge(options: InputFocusBridgeOptions): () => 
     );
   };
 
-  // Returning to the viewport resumes movement without a deliberate focus click.
   const onPointerDown = () => iframe?.focus();
 
   for (const type of ['keydown', 'keyup'] as const) {

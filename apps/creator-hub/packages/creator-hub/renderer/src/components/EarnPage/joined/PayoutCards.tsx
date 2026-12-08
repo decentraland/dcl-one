@@ -18,7 +18,6 @@ import styles from './PayoutsTab.module.css';
 
 const GET_A_WALLET_URL = 'https://docs.decentraland.org/blockchain-integration/get-a-wallet';
 
-/** A Payouts card's title; `titleRef` makes it a focus target after a modal closes. */
 function CardTitle({
   id,
   titleRef,
@@ -40,7 +39,6 @@ function CardTitle({
   );
 }
 
-/** Why the payout wallet step is locked. */
 export type WalletLock = 'unverified_email' | 'no_active_place';
 
 const WALLET_LOCK_HINT: Record<WalletLock, TranslationPath> = {
@@ -48,12 +46,6 @@ const WALLET_LOCK_HINT: Record<WalletLock, TranslationPath> = {
   no_active_place: 'earn.joined.payouts.wallet.no_active_place',
 };
 
-/**
- * The payout wallet, the second setup step: its short address as a chip that copies it, and EDIT; ADD WALLET when
- * none is set. While `lock` is set the buttons are disabled and a line beside them says why.
- * @param props.wallet - `undefined` while it loads.
- * @param props.lock - why the step is locked, or `null` when it is open.
- */
 export function WalletCard({
   wallet,
   lock,
@@ -142,11 +134,6 @@ export function WalletCard({
   );
 }
 
-/**
- * The enrollment's name and read-only email, the first setup step, with VERIFY EMAIL until the email is verified.
- * Locked while none of the creator's places is in the program, since the service sends no code then: VERIFY EMAIL is
- * disabled and a line says why: beside it when the line fits there on one line, otherwise on its own row under it.
- */
 export function ContactCard({
   enrollment,
   locked,

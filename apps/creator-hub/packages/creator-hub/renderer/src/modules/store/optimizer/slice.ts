@@ -15,11 +15,8 @@ type Status = 'idle' | 'loading' | 'succeeded' | 'failed';
 
 type OptimizerState = {
   isOpen: boolean;
-  // The creator has seen the disclosure (what the feature uses) and chosen to continue.
-  // Reset every time the window opens, so the decision is made each session.
   acknowledged: boolean;
   activePath: string | null;
-  // The pinned toolchain and whether it is on disk yet; installed on demand after consent.
   tools: OptimizeToolsInfo | null;
   installStatus: Status;
   scan: OptimizeScanResult | null;

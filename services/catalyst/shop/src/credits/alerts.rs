@@ -484,7 +484,6 @@ impl Delivery {
             ));
         }
         messages.sort_by_key(|(alerts, _)| alerts[0].id);
-        // Once Slack rate limits, the rest of the pass waits as it asked.
         let mut hold = None;
         for (alerts, text) in messages {
             if let Some((limited_at, until)) = hold {

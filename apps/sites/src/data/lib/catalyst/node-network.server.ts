@@ -11,7 +11,6 @@ const READ_TIMEOUT_MS = 3000;
 const FAILURE_TTL_MS = 10_000;
 const KNOWN_TTL_MS = 600_000;
 
-/** What the page needs from its node's `/about`: the chain it works on and the address it serves lambdas at. */
 export type NodeAbout = { networkId: number; lambdasUrl?: string };
 
 let known: NodeAbout | undefined;

@@ -7,18 +7,6 @@ import { createEnumEntityId } from '../../enum-entity';
 import { ROOT } from '../../tree';
 import { addAsset } from './index';
 
-/**
- * Integration coverage for `addAsset` in the multi-entity custom-asset path.
- *
- * Reproduces the on-disk shape produced by `create-custom-asset` when the
- * user packs two smart items into one custom asset: two root entities
- * (composite IDs 512 and 513), each carrying its own `GltfContainer` with a
- * `{assetPath}/…` placeholder. After spawning, both spawned entities'
- * GltfContainer must hold the substituted path. With the old walker (or any
- * regression in `toProtoComposite`/`substituteAssetPathInComposite`
- * integration on the inspector side), the literal `{assetPath}` token would
- * survive into the engine — which is what the user's bug report shows.
- */
 describe('addAsset — multi-entity custom asset', () => {
   const context = initTestEngine({
     baseUrl: '/',
@@ -93,15 +81,11 @@ describe('addAsset — multi-entity custom asset', () => {
 
     const GltfContainer = engine.getComponent(GltfEngine.componentName) as typeof GltfEngine;
 
-    // Collect every GltfContainer.src — there are pre-existing scene entries
-    // (spawn-point visuals etc.) the test doesn't control, so filter to the
-    // ones we just spawned by name pattern.
     const ourSrcs: string[] = [];
     for (const [, value] of engine.getEntitiesWith(GltfContainer)) {
       if (value.src.endsWith('/A.glb') || value.src.endsWith('/B.glb')) {
         ourSrcs.push(value.src);
       }
-      // Defensive: nothing in the spawned subtree should keep the placeholder.
       expect(value.src).not.toContain('{assetPath}');
     }
 
@@ -109,12 +93,6 @@ describe('addAsset — multi-entity custom asset', () => {
   });
 
   it('substitutes {assetPath} for a 2-entity-parented-to-0 composite (user repro)', async () => {
-    // Exact shape produced by `create-custom-asset` when the user packs a
-    // Siren-like smart item together with a Click Area: two entities (512 and
-    // 513) both parented to a synthetic root (entity 0), only 512 carrying
-    // resource-bearing components, including a PLAY_SOUND Action with a
-    // `{assetPath}/…` path in its `jsonPayload`. Mirrors the composite from
-    // the user's bug report verbatim down to shape.
     const { inspectorEngine, tick } = context;
     const engine: IEngine = inspectorEngine;
     const enumEntity = createEnumEntityId(engine);
@@ -205,8 +183,6 @@ describe('addAsset — multi-entity custom asset', () => {
 
     const GltfContainer = engine.getComponent('core::GltfContainer') as typeof GltfEngine;
 
-    // The only spawned GltfContainer should be on the Siren entity, with the
-    // substituted path — never the literal `{assetPath}` token.
     let sirenSrc: string | undefined;
     for (const [, value] of engine.getEntitiesWith(GltfContainer)) {
       if (value.src.endsWith('Siren.glb')) sirenSrc = value.src;
@@ -214,9 +190,6 @@ describe('addAsset — multi-entity custom asset', () => {
     }
     expect(sirenSrc).toBe(`${base}/Siren.glb`);
 
-    // Walk the live Actions component on the Siren entity and confirm the
-    // PLAY_SOUND `jsonPayload.src` was substituted — the regression surface
-    // the user is seeing.
     const Actions = engine.getComponent('asset-packs::Actions') as any;
     let playSoundSrc: string | undefined;
     for (const [, actions] of engine.getEntitiesWith(Actions)) {

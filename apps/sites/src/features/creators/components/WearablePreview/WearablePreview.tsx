@@ -6,10 +6,8 @@ import { isLocalName } from '@/data/lib/creators/config/env'
 import styles from './WearablePreview.module.css'
 import type { WearablePreviewProps } from './types'
 
-// How long option changes are coalesced before they are pushed to the iframe.
 const UPDATE_DEBOUNCE_MS = 500
 
-// The option each prop travels as in the iframe's URL, where its name differs.
 const PARAM_NAMES: Record<string, string> = { urns: 'urn', unityMode: 'mode' }
 
 function toUrl(baseUrl: string, options: Record<string, unknown>, dev: boolean): string {
@@ -40,7 +38,6 @@ function blobId(blob: object): number {
   return id
 }
 
-/** The wearable preview in an iframe: its options travel in the URL, and later changes (and a `blob`, always) as messages. */
 export function WearablePreview({ id, dev = false, onLoad, onError, onUpdate, ...options }: WearablePreviewProps) {
   const baseUrl = config.get('WEARABLE_PREVIEW_URL')
   const frame = useRef<HTMLIFrameElement>(null)
@@ -50,12 +47,10 @@ export function WearablePreview({ id, dev = false, onLoad, onError, onUpdate, ..
   // A blob holds files, which JSON drops: it is told apart by identity.
   const serialized = JSON.stringify({ ...options, blob: options.blob ? blobId(options.blob) : undefined })
   const url = useMemo(() => toUrl(baseUrl, options, dev), [baseUrl, serialized, dev])
-  // The URL the iframe was mounted with: changing `src` would reload the preview, so it never changes.
   const src = useRef(url).current
   const allow = useMemo(frameAllow, [])
 
   const ready = useRef(false)
-  // What the iframe already has. The mount URL carries everything but a blob.
   const delivered = useRef(options.blob ? null : serialized)
 
   const push = useRef(() => undefined as void)

@@ -9,7 +9,6 @@ export const PENDING_ACTION_TTL_MS = 10 * 60_000;
 
 type Marker = { communityId: string; action: CommunityAction; nonce: string; ts: number };
 
-/** The tab's session storage, or null where it is unavailable (private mode, blocked site data). */
 function tabStorage(): Storage | null {
   try {
     return typeof window === "undefined" ? null : window.sessionStorage;
@@ -24,7 +23,6 @@ function newNonce(): string {
     : `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
 }
 
-/** Records the action before sign-in; its nonce goes in the return URL. Null when it cannot be recorded. */
 export function rememberAction(
   communityId: string,
   action: CommunityAction,

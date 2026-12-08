@@ -38,8 +38,7 @@ export default function NftCard({ asset }: { asset: AccountNft }) {
       </span>
     ) : null,
     asset.estateSize != null ? <span key="estate" className="acct-card__coord">{asset.estateSize} LAND</span> : null,
-    // A parcel both for sale and offered for rent or held by a tenant: the label is the sale's price, so the rental
-    // is a badge, in the words the label would use.
+    // A parcel for sale and for rent: the label shows the sale price, and the rental is a badge.
     asset.isOnSale && asset.openRentalId ? (
       <span key="rental" className="acct-card__coord">
         {asset.rentalStatus === "executed" ? "Rented" : "Listed for rent"}

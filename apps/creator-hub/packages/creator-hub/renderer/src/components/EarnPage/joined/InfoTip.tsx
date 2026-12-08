@@ -14,11 +14,8 @@ import parts from './parts.module.css';
 import styles from './PayoutsTab.module.css';
 
 /**
- * An info button whose interactive tooltip explains something and ends in "Learn More". The
- * tooltip is drawn at the end of the page, so Tab is moved by hand: from the button into "Learn
- * More", and from "Learn More" on from the button. It stays open while focus is in either.
- * While open it is the top overlay layer, so inside a dialog Escape closes the tooltip, not the
- * dialog.
+ * Info button with a tooltip that ends in "Learn More". The tooltip sits at the end of the page, so Tab is moved by hand
+ * between the button and the link. While open it is the top overlay layer: inside a dialog, Escape closes the tooltip only.
  * @param props.label - the button's accessible name.
  * @param props.text - the tooltip text before "Learn More".
  * @param props.href - the page "Learn More" opens in the browser.

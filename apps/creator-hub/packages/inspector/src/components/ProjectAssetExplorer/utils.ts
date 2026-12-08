@@ -45,7 +45,6 @@ export function buildAssetTree(
     for (let i = 0; i < parts.length; i++) {
       let childNode = currentNode.children.find(child => child.name === parts[i]);
       if (!childNode) {
-        // it's not the last level
         if (i < parts.length - 1) {
           childNode = { name: parts[i], parent: currentNode, type: 'folder', children: [] };
           currentNode.children.push(childNode);
@@ -90,7 +89,7 @@ export function isAssetNode(node: AssetNode | TreeNode): node is AssetNodeItem {
   return node.type === 'asset';
 }
 
-export const DEFAULT_FILTERS: Filter[] = [Filter.All /* Filter.Recents */];
+export const DEFAULT_FILTERS: Filter[] = [Filter.All];
 export const FILTERS_IN_ORDER: Filter[] = [
   Filter.Models,
   Filter.Emotes,
@@ -140,12 +139,10 @@ export function getFilterFromTree(filters: Set<Filter>): Filter[] {
 
 export const BUILT_IN_ANIMATIONS_FOLDER = 'Built-in animations';
 
-/** The built-in animations folder and its entries, which exist only in the explorer. */
 export function isBuiltInPath(path: string): boolean {
   return path === BUILT_IN_ANIMATIONS_FOLDER || path.startsWith(BUILT_IN_ANIMATIONS_FOLDER + '/');
 }
 
-/** Paths the explorer never renames, moves, duplicates or deletes, nor accepts drops into. */
 export function isReadOnlyPath(path: string): boolean {
   return isProtectedPath(path) || isBuiltInPath(path);
 }
@@ -179,10 +176,6 @@ export function buildBuiltInAnimationsFolder(assets: Asset[]): AssetNodeFolder {
   return folder;
 }
 
-/**
- * The saved thumbnail of each model in `sources` (asset paths as the tree lists them), keyed by
- * source. A thumbnail is named after its model's path hash; older scenes name it after the file.
- */
 export async function findAssetThumbnails(
   sources: readonly string[],
   thumbnails: readonly { path: string; content: Uint8Array }[],

@@ -9,14 +9,12 @@ import { CatalystError, postJSON, signedGetJSON } from "@/data/lib/catalyst/clie
 import type { EventProfile, ManagedEvent } from "@/data/lib/catalyst/places/event-management";
 
 export const MODERATOR = "0x1111111111111111111111111111111111111111";
-/** The creator of the fixture events: another wallet than the signed-in one. */
 export const CREATOR = "0x5555555555555555555555555555555555555555";
 
 export function makeIdentity(signer = MODERATOR): AuthIdentity {
   return { signer, ephemeral: { address: "0x2222222222222222222222222222222222222222", privateKey: "0x01" }, expiration: "2099-01-01T00:00:00Z", authChain: [] };
 }
 
-/** A complete Events API record, so the real loaders parse it. */
 export function makeEvent(overrides: Partial<ManagedEvent> = {}): ManagedEvent {
   return {
     id: "pending-one", name: "Moon concert", image: "https://example.com/cover.png", image_vertical: null, description: "A concert",
@@ -37,22 +35,12 @@ export function makeEvent(overrides: Partial<ManagedEvent> = {}): ManagedEvent {
 
 export type FakeEventsApi = {
   profile: EventProfile;
-  /** The moderator-only list; `"forbidden"` answers 403 as for an account that is not a moderator. */
   profiles: EventProfile[] | "forbidden";
   events: ManagedEvent[];
-  /**
-   * Other wallets' stored settings, as one wallet's read answers them. A wallet not named here answers its
-   * grants in `profiles`, as the server stores one set for both reads, or none when it is not listed.
-   */
   settings?: Record<string, EventProfile>;
-  /** Fails the next request of each kind once, with this error. */
   failNext: Partial<Record<"profile" | "profiles" | "events" | "moderate" | "settings" | "save", Error>>;
 };
 
-/**
- * Answers the Events API at the Catalyst client boundary (the test mocks `signedGetJSON` and `postJSON`
- * of `@/data/lib/catalyst/client` with `vi.fn()`), so the real loaders, parsers and queries run.
- */
 export function fakeEventsApi(api: FakeEventsApi) {
   const take = (kind: keyof FakeEventsApi["failNext"]) => {
     const error = api.failNext[kind];
@@ -97,10 +85,8 @@ export function fakeEventsApi(api: FakeEventsApi) {
 }
 
 /**
- * The API's signed event PATCH (explore `events/writes.rs`, `patch_event_as_wallet` and `update_event`):
- * another creator's event refuses a wallet without `edit_any_event`; `approved` applies from an
- * `approve_any_event` grant, or the owner's `approve_own_event`; `rejected` from the owner or an
- * `edit_any_event` grant. A field the account may not set is ignored, as the API ignores it.
+ * The API's signed event PATCH rules (explore `events/writes.rs`): another creator's event needs `edit_any_event`; `approved` needs
+ * `approve_any_event` or the owner's `approve_own_event`; `rejected` needs the owner or `edit_any_event`. A field the account may not set is ignored.
  */
 function moderate(api: FakeEventsApi, id: string, patch: { approved?: boolean; rejected?: boolean }) {
   const event = api.events.find((candidate) => candidate.id === id);
@@ -115,7 +101,6 @@ function moderate(api: FakeEventsApi, id: string, patch: { approved?: boolean; r
   return { approved: rejected ? false : approved, rejected };
 }
 
-/** How many reads of one Events API path were made. */
 export const readsOf = (path: string) => vi.mocked(signedGetJSON).mock.calls.filter(([called]) => called === path).length;
 
 function Location() {
@@ -123,15 +108,8 @@ function Location() {
   return <output aria-label="Location">{location.pathname + location.search}</output>;
 }
 
-/** The router location the page is at, as the probe beside it shows it. */
 export const currentPath = () => screen.getByRole("status", { name: "Location" }).textContent;
 
-/**
- * Renders a page at `path` beside a /events probe, under a fresh query client. `strict` wraps it in
- * StrictMode, as the Sites client entry renders it, so effects run, clean up and run again as in
- * development; it also repeats the page's reads, so tests that count reads leave it off. `client` lets a
- * test seed the cache the page opens on.
- */
 export function renderAdminPage(page: ReactElement, path: string, { strict = false, client = new QueryClient({ defaultOptions: { queries: { retry: false } } }) } = {}) {
   const Wrap = strict ? StrictMode : Fragment;
   const view = render(

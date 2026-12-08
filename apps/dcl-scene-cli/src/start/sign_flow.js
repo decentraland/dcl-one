@@ -163,8 +163,6 @@ const signInit = () => {
     }
   };
 
-  // A run started with a deploy token (the URL's #token=) can be cancelled
-  // from the page too, through the same resource a program would use.
   const cancel = $('sign-cancel');
   const deployToken = new URLSearchParams(location.hash.replace(/^#/, '')).get('token');
   if (cancel && deployToken) {

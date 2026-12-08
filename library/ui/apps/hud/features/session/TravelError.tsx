@@ -1,5 +1,4 @@
-// "Can't travel there" — an in-world realm change the destination check refused. The player stays
-// where they are (Unity's RealmNavigator shows the same kind of notice instead of leaving).
+// "Can't travel there": a realm change the destination check refused. The player stays where they are.
 
 import { ModalShell, openPopup } from '../../design'
 import { Button } from '@dcl/one-ui'

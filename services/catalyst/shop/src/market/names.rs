@@ -721,8 +721,6 @@ WHERE n.owner = ANY($1) AND n.network = 'ethereum' AND n.contract_address = $2 A
         const ROW: &str = "SELECT 1 FROM shop.chain_cursor WHERE indexer = 'nft' AND network = 'ethereum' FOR UPDATE";
         let mut fold = db.pool.begin().await.unwrap();
         sqlx::query(ROW).execute(&mut *fold).await.unwrap();
-        // A second fold queues behind the first, then keeps the row once
-        // the first commits, until released.
         let (release, released) = tokio::sync::oneshot::channel::<()>();
         let pool = db.pool.clone();
         let queued = tokio::spawn(async move {
@@ -746,8 +744,6 @@ WHERE n.owner = ANY($1) AND n.network = 'ethereum' AND n.contract_address = $2 A
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         assert_eq!(waiting().await, 1, "the second fold is queued");
-        // The first fold commits 4 s into the hold's wait: a bound per lock
-        // would wait 4 s for the queue, then a full bound for the second.
         let first = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(4)).await;
             fold.commit().await.unwrap();
@@ -766,7 +762,6 @@ WHERE n.owner = ANY($1) AND n.network = 'ethereum' AND n.contract_address = $2 A
             matches!(held, Err(NamesError::NotEstablished(_))),
             "{held:?}"
         );
-        // About 5 s in all; a bound per lock would take about 9 s.
         assert!(
             waited >= wait && waited < wait + Duration::from_secs(3),
             "{waited:?}"
@@ -892,7 +887,6 @@ WHERE n.owner = ANY($1) AND n.network = 'ethereum' AND n.contract_address = $2 A
         mint(&db.pool, 7, A, "Alice").await;
         let warm = names.name_owner("ALICE", Purpose::Authorize).await.unwrap();
         assert_eq!(warm.value.as_deref(), Some(A));
-        // A label arrives bare: nothing here strips a suffix.
         let suffixed = names
             .name_owner("alice.dcl.eth", Purpose::Authorize)
             .await
@@ -1040,8 +1034,6 @@ WHERE n.owner = ANY($1) AND n.network = 'ethereum' AND n.contract_address = $2 A
             ]
         );
 
-        // Many wallets in one read: each list as its own read gives it, a
-        // wallet holding none present and empty, one observation for all.
         const C: &str = "0xcccc000000000000000000000000000000000003";
         let many = names
             .owned_names_of(
@@ -1071,8 +1063,6 @@ WHERE n.owner = ANY($1) AND n.network = 'ethereum' AND n.contract_address = $2 A
                 .observation
         );
 
-        // The batch is refused as each read is (a publication past the
-        // freshness window), never answered empty.
         sqlx::query("UPDATE shop.chain_cursor SET folded_at = timezone('UTC', now()) - interval '31 minutes' WHERE indexer = 'nft' AND network = 'ethereum'")
             .execute(&db.pool)
             .await
@@ -1109,7 +1099,6 @@ WHERE n.owner = ANY($1) AND n.network = 'ethereum' AND n.contract_address = $2 A
             Some(A.to_string())
         );
         assert_eq!(state.name_owner("nobody").await.unwrap(), None);
-        // A raw name's `.dcl.eth` is parsed once, at this boundary.
         assert_eq!(
             state
                 .name_owner("Alice.DCL.ETH")

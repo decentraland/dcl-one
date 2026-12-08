@@ -415,7 +415,6 @@ fn translate_body_shapes(metadata: &mut Value) {
             if item.is_empty() || item.contains(['/', ':']) || collection.contains(':') {
                 return None;
             }
-            // Both captured segments must be decodable by the URN resolver.
             urlencoding::decode(collection).ok()?;
             urlencoding::decode(item).ok()?;
             let namespace = match collection {
@@ -598,7 +597,6 @@ async fn process_profiles_observed(
                     );
                 }
             }
-            // A default profile claims no name (lamb2: nothing owned).
             let names = names_by_address
                 .get(address.as_str())
                 .filter(|_| !default)
@@ -816,7 +814,6 @@ pub(super) async fn profiles_under(
     publications: owned_items::Publications,
 ) -> Result<Vec<(String, Value)>, Failure> {
     let wanted = unique_pointers(pointers);
-    // Pointer -> its profile and the publications it was read under.
     let mut found: HashMap<String, ReadProfile> = Default::default();
     let mut missing: Vec<String> = Vec::new();
     for pointer in &wanted {
@@ -1358,7 +1355,6 @@ mod tests {
         );
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
 
-        // The outfits read the same view (lamb2's content client).
         let with = Arc::new(with);
         let resp = super::super::lambdas_catalog::outfits(State(with), Path(address.clone())).await;
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
@@ -1458,7 +1454,6 @@ mod tests {
                 })
             })
             .collect();
-        // Every other request joins the read before the content answers it.
         state.profile_flights.until(|c| c.joins() >= 7).await;
         gate.add_permits(tokio::sync::Semaphore::MAX_PERMITS);
         for request in requests {

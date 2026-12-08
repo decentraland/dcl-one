@@ -31,7 +31,6 @@ function committeeCall(chainId: number, collection: Collection, inner: ContractC
   }
 }
 
-/** Approves (mintable) or disables the collection on chain. */
 export function buildSetApprovedCall(chainId: number, collection: Collection, approved: boolean): ContractCall {
   const inner = { contract: collectionContract(chainId, collection), method: 'setApproved', args: [approved] }
   return committeeCall(chainId, collection, inner)
@@ -39,7 +38,6 @@ export function buildSetApprovedCall(chainId: number, collection: Collection, ap
 
 export type RescueEntry = { tokenId: string; contentHash: string; metadata: string }
 
-/** Rewrites the on-chain content hash and metadata of published items, one transaction per chunk. */
 export function buildRescueItemsCalls(chainId: number, collection: Collection, entries: RescueEntry[]): ContractCall[] {
   const calls: ContractCall[] = []
   for (let start = 0; start < entries.length; start += RESCUE_CHUNK_SIZE) {

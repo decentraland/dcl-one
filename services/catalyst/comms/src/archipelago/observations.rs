@@ -474,7 +474,6 @@ mod tests {
                 address: "probe".into(),
                 position: [0.; 3]
             }));
-            // Biased stop handling establishes the drain deadline before this probe.
             bus.publication_started.notified().await;
             tokio::time::advance(std::time::Duration::from_secs(4)).await;
             let beat = || Event::Heartbeat {

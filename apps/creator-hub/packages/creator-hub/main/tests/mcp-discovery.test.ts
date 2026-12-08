@@ -33,7 +33,6 @@ vi.mock('../src/modules/scene-mcp', () => ({
   getExternalMcpInfo: vi.fn(async () => {
     if (mocks.serverDown) throw new Error('port busy');
     if (!mocks.externalAccess) return null;
-    // Like the real one: the server starts asynchronously, and access may be revoked meanwhile.
     await new Promise(r => setTimeout(r, 0));
     return mocks.externalAccess ? MCP : null;
   }),
@@ -161,7 +160,7 @@ describe('the discovery file', () => {
 
       expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual(info);
       expect(fs.statSync(file).mode & 0o777).toBe(0o600);
-      expect(fs.readdirSync(mocks.userData)).toEqual([MCP_DISCOVERY_FILE]); // no temp left
+      expect(fs.readdirSync(mocks.userData)).toEqual([MCP_DISCOVERY_FILE]);
     });
 
     it('should overwrite a stale file from a previous run', () => {
@@ -194,7 +193,6 @@ describe('outside access to the MCP server', () => {
   const sceneFile = () => path.join(scene, CLAUDE_MCP_CONFIG_FILE);
 
   beforeEach(async () => {
-    // The module keeps the open scene and pending request; start each test clean.
     vi.resetModules();
     m = await import('../src/modules/mcp-discovery');
     scene = path.join(dir, 'scene');
@@ -373,17 +371,14 @@ describe('outside access to the MCP server', () => {
     });
   });
 
-  // fs.watch can deliver late while the whole suite runs in parallel, so a wait allows 5 s. Each
-  // case's timeout stays well above its waits, so a late event fails at waitFor with its own
-  // message, not at the test limit.
+  // fs.watch can deliver late under parallel load, so a wait allows 5 s. Case timeouts stay above the waits, so a late
+  // event fails at waitFor with its own message.
   const WATCH = { timeout: 5_000 };
 
   describe('when an agent asks for access', { timeout: 15_000 }, () => {
     const request = () => fs.writeFileSync(accessRequestFilePath(mocks.userData), '');
-    // On macOS a write in the moment after the watch starts can come before the system delivers
-    // events to it, most often while the whole suite runs. While the request file is still there
-    // (not handled yet), each check writes it again, so the watch sees a later write. The handler
-    // removes the file first, so a handled request is never written again.
+    // macOS can miss a write made just after the watch starts. While the request file is unhandled, each check rewrites
+    // it; the handler removes it first, so a handled request is never written again.
     const untilHandled = (check: () => void) =>
       vi.waitFor(
         () => {

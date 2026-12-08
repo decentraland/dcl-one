@@ -13,14 +13,12 @@ const OPTIONS: Array<{ value: BodyShapeType; icon: ReactNode }> = [
 
 type Props = {
   value: BodyShapeType
-  /** The pick is fixed (unisex kinds, a representation being added): the other options only show the hint. */
   locked?: boolean
   lockedHint?: string | null
   onChange: (value: BodyShapeType) => void
   testIdPrefix?: string
 }
 
-/** Both / Female / Male segmented control, an ARIA radio group: one tab stop, arrow keys move the pick. */
 export function BodyShapePicker({
   value,
   locked = false,

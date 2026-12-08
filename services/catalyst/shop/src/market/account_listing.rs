@@ -148,9 +148,7 @@ async fn mode_and_shape(
             "not_activated"
         });
     }
-    // A source transaction past the commit phase's bounds left a network's
-    // rows stale until the recompute job's pass ends. The page merges both
-    // networks, so either one sends it to the exact reader.
+    // A source transaction past the commit phase's bounds left a network's rows stale until the recompute job's pass ends; either network's staleness sends the page to the exact reader.
     if row.get::<bool, _>("dirty") {
         return exact("network_recompute");
     }
@@ -253,10 +251,7 @@ fn scalars_sql(now: &str, seller: &str, venue: &str, signers: bool) -> String {
                           OR (e.kind = 'signer_index_increased' AND e.caller = {signer})))) END"
         )
     };
-    // Each signer's bumps since the cursor, none once it is caught up: two
-    // arrays in caller order, from one grouped read of the network, that a
-    // row reads by its seller's position (parallel safe, unlike a per-row
-    // subquery).
+    // Each signer's bumps since the cursor, none once caught up: two arrays in caller order from one grouped read, read by seller position (parallel-safe, unlike a per-row subquery).
     let signer_bumps = |net: &str, cursor: &str, alias: &str| {
         format!(
             " LEFT JOIN LATERAL (
@@ -680,9 +675,7 @@ fn listed_page_sql(wide: bool, cap: i64, joined: bool) -> String {
         ""
     };
     let rows = format!("q.owner_match AND q.kind_code = ANY ($4::smallint[]){missing}");
-    // `q.kind` is selected for the plan, not only for the output: no index
-    // covers it, which keeps a full index-only scan of a page index out (see
-    // above). Do not swap it for `kind_code`, or cover it in an index.
+    // `q.kind` is selected for the plan, not only for output: no index covers it, which keeps a full index-only scan of a page index out. Do not swap it for `kind_code` or cover it in an index.
     bind_scalars(
         &format!(
             "WITH listed AS MATERIALIZED (
@@ -739,10 +732,7 @@ pub(super) async fn page_keys(
     let flagged: Vec<String> = sc.get("flagged");
     let missing: Vec<String> = sc.get("missing");
     let wide = !flagged.is_empty() || !missing.is_empty();
-    // The planner costs no cold I/O, so a large seller's total walk would
-    // stay serial: free parallel setup and tuples for this statement only.
-    // A small seller's index range stays under min_parallel_index_scan_size
-    // and serial. The caller's values come back after it (transaction-local).
+    // The planner costs no cold I/O, so a large seller's total walk would stay serial: parallel setup and tuples for this statement only (transaction-local). A small seller's range stays serial under min_parallel_index_scan_size.
     let (setup, tuple): (String, String) = sqlx::query_as(
         "SELECT current_setting('parallel_setup_cost'), current_setting('parallel_tuple_cost')",
     )
@@ -1177,9 +1167,7 @@ pub async fn build(pool: &PgPool) -> Result<i64> {
         .await?;
     }
     tx.commit().await?;
-    // A writer that read capture off, uncaptured, may still be running: the
-    // capture point is taken now that the start has committed, and the pages
-    // read that writer's rows only once it has ended.
+    // A writer that read capture off may still run: the capture point is taken once the start has committed; pages read that writer's rows only after it ends.
     let marked: bool = sqlx::query_scalar("SELECT shop.account_listing_capture_mark()")
         .fetch_one(pool)
         .await?;
@@ -1198,10 +1186,7 @@ pub async fn build(pool: &PgPool) -> Result<i64> {
         );
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
-    // The stamp, then a settle: a captured writer whose commit phase read the
-    // sources before a start-window writer committed has ended before the
-    // enumeration; a REPEATABLE READ one with an older snapshot fails to
-    // serialize. The build covers the overflows up to the stamp.
+    // The stamp, then a settle: a captured writer whose commit phase read the sources before a start-window writer committed has ended before the enumeration. The build covers overflows up to the stamp.
     let stamped: Vec<(String, i64)> =
         sqlx::query_as("SELECT network, dirty FROM shop.account_listing_stamp()")
             .fetch_all(pool)
@@ -1490,7 +1475,6 @@ pub async fn ensure(state: &super::MarketplaceState, switch: Switch) -> Result<(
                 "{missing} Account listing installs still wait on busy tables; a later pass retries"
             );
         }
-        // New rows are served only after the check below.
         if serving {
             deactivate(pool).await?;
         }
@@ -1514,8 +1498,7 @@ pub async fn ensure(state: &super::MarketplaceState, switch: Switch) -> Result<(
             .fetch_one(pool)
             .await?
     };
-    // While a network is dirty the reader falls back anyway, and the rows may
-    // differ from the exact reader until the recompute job's pass ends.
+    // While a network is dirty the reader falls back, and its rows may differ from the exact reader until the recompute job's pass ends.
     let dirty: bool = sqlx::query_scalar(
         "SELECT coalesce(bool_or(dirty > clean), false) FROM shop.account_listing_network",
     )

@@ -22,10 +22,7 @@ const ActionArea: React.FC<WithSdkProps & Props> = ({ sdk, ...props }) => {
   } = sdk;
   const { entity } = props;
 
-  // Subscribe to the components so the icon + toggle closure recompute when the
-  // component is added/removed (a plain useMemo over getOrNull never re-fires —
-  // its deps [entity, sdk] don't change on a component write — so the button
-  // would freeze on its first state and look dead after one click).
+  // Subscribes so the icon and toggle recompute on component add/remove; a useMemo would freeze on its first state.
   const isEntityLocked = useHasComponent(entity, Lock);
   const isEntityHidden = useHasComponent(entity, Hide);
 

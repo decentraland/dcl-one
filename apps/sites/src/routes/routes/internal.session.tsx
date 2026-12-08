@@ -3,12 +3,6 @@ import { ownedSessionCookies, readVerifiedWallet, requestSession } from "@/core/
 
 import type { Route } from "./+types/internal.session";
 
-/**
- * The visitor's session id and verified wallet, plus the public Sites Segment transport the root
- * would have published, for a document whose root loader did not run (a URL no route matches renders
- * the 404 without it). The root middleware reads or mints the sid and sets its cookie on this
- * response; nothing here may be stored by a shared cache.
- */
 export function loader({ request, context }: Route.LoaderArgs) {
   const session = requestSession(request, context);
   const headers = new Headers({ "Cache-Control": "no-store, private" });

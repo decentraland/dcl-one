@@ -22,7 +22,6 @@ export type FavoriteItem = {
   creator: string;
   isOnSale: boolean;
   available: number;
-  /** The server's credit price for the creator's listing; null when it could not quote one. */
   priceCredits: number | null;
 };
 
@@ -48,7 +47,6 @@ export function toFavoriteItem(row: Row): FavoriteItem {
 
 export async function fetchCatalogByIds(ids: string[], client: ShopClient): Promise<FavoriteItem[]> {
   const rows = await catalogRowsByIds<Row>(client, ids);
-  // One item per ID: the first row the catalogue lists, as when the read took one row per ID.
   const byKey = firstRowPerKey(rows, (row) => `${row.contractAddress.toLowerCase()}-${row.itemId}`);
   return ids.map((id) => byKey.get(id.toLowerCase())).filter((row): row is Row => !!row).map(toFavoriteItem);
 }

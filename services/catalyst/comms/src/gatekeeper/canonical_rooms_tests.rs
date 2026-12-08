@@ -111,7 +111,6 @@ impl SceneIdentity for Catalogue {
                         .await?,
                 )
             }
-            // One Genesis scene; any other is not deployed here.
             RoomRequest::Adapter {
                 realm: realm @ RealmId::Shared(_),
                 scene,
@@ -235,7 +234,6 @@ async fn world_scene_mints_share_the_last_slot_across_replicas() {
         .execute(&pool)
         .await
         .unwrap();
-    // Both replicas read the same empty provider inventory, including after a token is issued.
     let fixture = axum::Router::new().route(
         "/twirp/livekit.RoomService/ListRooms",
         axum::routing::post(|| async { Json(serde_json::json!({"rooms": []})) }),
@@ -297,7 +295,6 @@ async fn world_scene_mints_share_the_last_slot_across_replicas() {
     let explorer_full = serde_json::json!({"error": full});
     assert_eq!(&body, if wcs_won { &explorer_full } else { &wcs_full });
 
-    // A new process reads the reservation even if the winner has never reached LiveKit.
     let restarted = replica().await;
     let reissue = signed_mint_request(
         key,
@@ -979,7 +976,6 @@ async fn canonical_scene_and_world_scene_join_and_leave_reach_the_bus() {
             posted.push((id, at));
             let jwt = super::super::webhook::test_support::webhook_jwt(&raw, &key, &secret);
             assert_eq!(post_webhook(&app, Some(&jwt), &raw).await, StatusCode::OK);
-            // A redelivery is not published again.
             assert_eq!(post_webhook(&app, Some(&jwt), &raw).await, StatusCode::OK);
         }
     }
@@ -1452,7 +1448,6 @@ async fn canonical_moderation_metadata_and_kick_target_the_joined_scene_and_lobb
             capture.lock().push((method.clone(),body.clone()));
             if method=="ListRooms" { Json(serde_json::json!({"rooms":[{"name":body["names"][0],"sid":"RM_canonical","metadata":"{\"presenters\":[\"retained\"]}"}]})) }
             else if method=="ListParticipants" {
-                // The banned wallet's Cast watcher and another viewer's.
                 let room = body["room"].as_str().unwrap();
                 Json(serde_json::json!({"participants":[
                     {"identity":format!("watch:{room}:banned"),"sid":"PA_w1","attributes":{"dcl.castWatcher":address_of(KEY)}},
@@ -1570,7 +1565,6 @@ async fn canonical_stream_route_creates_and_persists_ingress_for_the_joined_scen
     let server = tokio::spawn(async move { axum::serve(listener, fixture).await.unwrap() });
     let state = Arc::new(state);
     let signer = super::super::auth::SCENE_SIGNER;
-    // With and without the parcel the world scene binds to its own deployment.
     for metadata in [
         serde_json::json!({"signer":signer,"realmName":"MiXeD.DCL.ETH","sceneId":"SceneB","parcel":"1,1"}),
         serde_json::json!({"signer":signer,"realmName":"MiXeD.DCL.ETH","sceneId":"SceneB"}),
@@ -1588,7 +1582,6 @@ async fn canonical_stream_route_creates_and_persists_ingress_for_the_joined_scen
             observed.lock().last().unwrap()["roomName"],
             "w1:d:mixed.dcl.ethSceneB"
         );
-        // The key is the scene's, stored under its place.
         let world = WorldName::parse("mixed.dcl.eth").unwrap();
         let scene_place = deployment(&world, "SceneB").place_key();
         let stored: String = sqlx::query_scalar(
@@ -1605,7 +1598,6 @@ async fn canonical_stream_route_creates_and_persists_ingress_for_the_joined_scen
             .await
             .unwrap();
     }
-    // A scene of the same world signed on a parcel it does not stand on.
     let foreign = serde_json::json!({"signer":signer,"realmName":"MiXeD.DCL.ETH","sceneId":"SceneA","parcel":"1,1"});
     let error = super::super::streaming::scene_stream_access(
         State(state.clone()),
@@ -1905,7 +1897,6 @@ async fn canonical_world_revocation_reaches_a_connected_room_after_redeployment(
                 address: Address::parse(&address_of(KEY)).unwrap(),
             }
         });
-        // The revocation runs on a detached task; the bound only ends a hang.
         tokio::time::timeout(std::time::Duration::from_secs(30), async {
             loop {
                 if removals.recv().await.as_deref() == Some("w1:d:mixed.dcl.ethSceneA") {
@@ -2197,7 +2188,6 @@ async fn a_failed_scene_lookup_keeps_that_room_and_the_pass_goes_on() {
         .iter()
         .map(|a| serde_json::json!({"identity": a.as_str(), "sid": "PA", "metadata": "{}"}))
         .collect();
-    // Cast watchers: the world policy reaches them through their token's wallet.
     let (denied_watcher, owner_watcher) = ("watch:mixed:denied", "watch:mixed:owner");
     for (identity, wallet) in [(denied_watcher, &denied), (owner_watcher, &owner)] {
         everyone.push(
@@ -2379,7 +2369,6 @@ async fn readmission_requires_signed_freshness_and_retains_failed_rosters() {
             Vec::<(String, serde_json::Value)>::new(),
         ));
         let capture = requests.clone();
-        // Both reconnected after the edit; only freshly signed authorization survives.
         let mut roster = serde_json::json!({"participants": [
             {"identity": stale.as_str(), "sid": "PA_a", "metadata": "{}", "joinedAt": "201"},
             {"identity": rejoined.as_str(), "sid": "PA_b", "metadata": "{\"displayName\":\"Unity replacement\"}", "attributes": {"dcl.worldAuthorization": fresh_metadata}, "joinedAt": "201"},

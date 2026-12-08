@@ -7,11 +7,9 @@ import styles from './ItemThumbnail.module.css'
 type Props = {
   src?: string | null
   rarity?: string | null
-  /** Overlays (badges, hover masks) rendered over the artwork. */
   children?: ReactNode
   className?: string
   testId?: string
-  /** Shows a spinner over the frame while the artwork is still being generated. */
   loading?: boolean
 }
 
@@ -22,7 +20,6 @@ function LoadingSpinner({ testId }: { testId: string }) {
   )
 }
 
-/** An item's artwork over its rarity-tinted media field; neutral when the rarity is unknown or missing. */
 export function ItemThumbnail({ src, rarity, children, className, testId = 'item-thumbnail', loading = false }: Props) {
   const backgroundImage = getRarityMediaBackground(rarity)
   return (

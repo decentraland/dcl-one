@@ -573,9 +573,6 @@ pub struct ValidatorConfig {
 /// The /about comms block (`content::about_comms`) and the v4 discovery it advertises.
 #[derive(Args, Clone, Debug)]
 pub struct AboutCommsConfig {
-    // content::about_comms: the /about comms block, advertised when
-    // COMMS_FIXED_ADAPTER (above) is set; healthy while archipelago's core
-    // status is (the clustering engine's engine.discovery heartbeat).
     #[arg(long, env = "COMMS_PROTOCOL", default_value = "v3")]
     pub comms_protocol: String,
 
@@ -689,9 +686,6 @@ mod tests {
         );
         assert_eq!(cli.content.deployment_rate_limit_ttl_profile_ms, Some(1500));
         assert!(with(&["--request-ttl-backwards-ms", "soon"]).is_err());
-        // A rate below one entity file and one maximal file, a source share
-        // below one maximal upload of either route (a world deploy, 350 MiB),
-        // or no upload at all refuse to start.
         assert!(with(&["--max-partial-upload-bytes-per-minute", "1048576"]).is_err());
         assert!(with(&["--max-in-flight-upload-bytes-per-source", "1048576"]).is_err());
         let mib = |n: u64| (n * 1024 * 1024).to_string();
@@ -704,9 +698,6 @@ mod tests {
             Some(350 * 1024 * 1024)
         );
         assert!(with(&["--max-concurrent-uploads-per-source", "0"]).is_err());
-        // A source share below one MAX_UPLOAD_TOTAL_SIZE form starts with a
-        // warning; a partial rate below the entity file and one
-        // MAX_UPLOAD_FILE_SIZE file is refused at startup.
         let warned = |extra: &[&str]| with(extra).unwrap().content.upload_limit_warnings();
         let checked = |extra: &[&str]| with(extra).unwrap().content.check_upload_limits();
         assert!(warned(&[]).is_empty());

@@ -187,7 +187,6 @@ mod tests {
         };
         let address = "0x1111111111111111111111111111111111111111";
         let now = super::super::store::now();
-        // Reproduce the old generator's double rounding deterministically.
         let generated = 40.0 + 5098.0 / 100.0;
         assert_ne!(generated, 90.98);
         let Challenge::Ready(first) =
@@ -508,9 +507,7 @@ pub async fn solve(
     let Some(row) = row else {
         return Ok((false, false));
     };
-    // The source compares Date.now() values. PostgreSQL truncates timestamp
-    // nanoseconds to microseconds, so subtracting full-precision Rust times
-    // could accept an exactly-one-second solve after the storage round trip.
+    // The source compares Date.now() values; PostgreSQL truncates timestamps to microseconds, so full-precision Rust times could accept a solve one second late.
     let generated_at = row.get::<chrono::NaiveDateTime, _>("generated_at");
     let elapsed_ms = now.and_utc().timestamp_millis() - generated_at.and_utc().timestamp_millis();
     let success =

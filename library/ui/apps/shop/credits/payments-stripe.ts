@@ -20,7 +20,6 @@ function buyerTimezone(): string | undefined {
   }
 }
 
-/** `review`, when given, is read after the order request is signed and right before it is sent (the Shop client). */
 export async function createPackCheckoutReal(packId: string, client: ShopClient, source: PackOrderSource = "website", review?: ReviewToken): Promise<CheckoutSession> {
   const timezone = buyerTimezone();
   let checkout: Awaited<ReturnType<typeof client.packs.order>>;
@@ -36,7 +35,6 @@ export async function createPackCheckoutReal(packId: string, client: ShopClient,
   return { orderId, ...(url ? { url } : {}), mock: false };
 }
 
-/** Statuses the poll keeps waiting on, including an order whose payment state is still unknown. */
 function stillWaiting(status: OrderStatus["status"]): boolean {
   return status === "processing" || status === "crediting" || status === "initiated" || status === "missing";
 }
@@ -61,12 +59,10 @@ const delay = (ms: number, signal?: AbortSignal) =>
  */
 export const ORDER_NOT_FOUND = "order not found";
 
-/** That error, as the client reads any of the node's errors (its code, as `creditsDisabled` does). */
 function isOrderNotFound(e: unknown): boolean {
   return isShopApiError(e) && e.status === 404 && e.code === ORDER_NOT_FOUND;
 }
 
-/** A poll's answer. `heard`: the node itself gave this status, so the order exists for this signer. */
 type Polled = { status: OrderStatus; heard: boolean };
 
 async function fetchOrderStatus(orderId: string, client: ShopClient, signal?: AbortSignal): Promise<Polled> {

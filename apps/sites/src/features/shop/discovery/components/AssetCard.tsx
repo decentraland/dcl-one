@@ -31,7 +31,6 @@ import Icon from "./Icon";
 import PriceTag, { formatCredits, formatCreditsFull } from "./PriceTag";
 import SaleTag from "./SaleTag";
 
-
 import { publicThumbnail, publicThumbnailSet } from "@web-core/thumbnail";
 import { sameOriginContentUrl } from "@web-core/catalyst/profile";
 import styles from "./AssetCard.module.css";
@@ -122,9 +121,6 @@ function CardFav({ item }: { item: CatalogItem }) {
   return <ShopCardFavorite saved={faved} count={count} label={label} testId="card-fav" onClick={toggle} />;
 }
 
-// Held blank while the profile loads, so a fresh grid does not flash every creator's address first; a feed that
-// carries the profile paints it at once and asks for none (its face after hydration: the same-origin face URL is
-// the browser's). Upstream shows the name with no "By"; a screen reader still hears it.
 export function CardCreator({
   address,
   name,
@@ -153,16 +149,10 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
   const [thumbFailures, setThumbFailures] = useState(0);
   const thumbSource = item.thumbnail ? (thumbFailures ? item.thumbnail : publicThumbnail(item.thumbnail, 320, thumbnailBase)) : undefined;
   const early = position !== undefined && position < 10;
-  // A browse card, in either mode (a creator's unlisted items and the off-catalogue grids are view cards), says
-  // NOT FOR SALE for a mint with no copies left, as upstream's AssetCard: to a buyer the two mean the same.
-  // The outfit pages, which read cardPrice directly, keep upstream's SOLD OUT.
   const fromFeed = cardPrice(item, session);
   const price: CardPrice = fromFeed.kind === "soldOut" ? { kind: "notForSale" } : fromFeed;
   const onSale = useSaleActive({ priceCredits: item.priceCredits, compareAtCredits: item.compareAtCredits, saleEndsAt: item.saleEndsAt });
   const resale = !!item.tokenId || item.listingType === "secondary";
-  // A flash sale is a native listing's (upstream applies it to fixed-price listings only). Resales are priced
-  // in MANA today, so cardPrice never gives them a was-price; this keeps the sale badge off the Resale tag
-  // should a resale ever be priced in Credits.
   const showSale = onSale && !resale && price.kind === "credits" && price.compareAt != null;
   const detailPath = detailRouteFor(item);
   const input = cartInputFor(item, source);
@@ -171,10 +161,6 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
   const stockCap = item.tokenId ? 1 : typeof item.available === "number" ? item.available : Infinity;
   const cartFull = !!line && line.quantity >= stockCap;
   const buyable = mode === "shop" && !!input && isListingForSale(item) && price.kind !== "notForSale";
-  // Nothing to buy, a view card included: as upstream's, VIEW stands where Add to cart would (revealed the same
-  // way, with Add to cart's hover) and the compact card shows a dark round arrow for the + button. As upstream's
-  // ViewCtaLink and ViewRoundLink, both are links to the detail page above the card's overlay link, hidden from
-  // assistive tech and out of the tab order: the overlay link is the one announced navigation.
   const viewPath = buyable ? null : detailPath;
   const genderIco = genderIcon(item.gender);
   const flapIco = categoryIcon(item);
@@ -191,7 +177,6 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
     else shopCartDrawer.open();
   };
 
-  // A card shows the Credits price only, a web3 session's too: MANA is offered as a way to pay at checkout.
   const priceNode =
     price.kind === "credits" ? (
       showSale && price.compareAt ? (
@@ -217,8 +202,6 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
       <PriceTag price={price} network={network} />
     );
 
-  // The links preload the detail page's code once the card is in view, so a click does not wait for its
-  // chunks one import level at a time.
   return (
     <DetailItem.Provider value={item}>
       <ShopCard
@@ -358,11 +341,6 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
   );
 }
 
-/**
- * VIEW on a card with nothing to buy, standing where Add to cart would: a link to the item's page with Add to
- * cart's look, as upstream's ViewCtaLink. Hidden from assistive tech and out of the tab order, since the card's
- * own link is the announced one.
- */
 export function CardViewLink({ to, state }: { to: string; state?: unknown }) {
   return (
     <Link className={styles.cart} data-variant="view" data-testid="card-view" to={to} state={state} prefetch="viewport" aria-hidden tabIndex={-1}>

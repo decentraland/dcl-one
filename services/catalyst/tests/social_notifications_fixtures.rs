@@ -149,13 +149,10 @@ async fn the_notification_fixtures_replay_against_the_mounted_router() {
     let me = Wallet(PrivateKeySigner::random());
     let other = Wallet(PrivateKeySigner::random());
 
-    // auth-error-production.json: an unsigned request answers upstream's envelope byte
-    // for byte (no `ok`, the ADR-44 sentence as the message).
     let (status, body) = send(&app, "GET", "/notifications/notifications", vec![], None).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(body, fixture("auth-error-production"));
 
-    // broadcast.json: the admin bearer broadcasts one badge_granted to two wallets.
     let broadcast = json!({ "type": "badge_granted", "metadata": { "badgeId": "welcome" }, "addresses": [me.address(), other.address()] });
     let (status, body) = send(
         &app,
@@ -181,7 +178,6 @@ async fn the_notification_fixtures_replay_against_the_mounted_router() {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "no bearer: {body}");
 
-    // list-response.json: the recipient lists it (signed fetch), one item with the fixture's keys.
     let (status, body) = send(
         &app,
         "GET",
@@ -203,7 +199,6 @@ async fn the_notification_fixtures_replay_against_the_mounted_router() {
     );
     let id = item["id"].as_str().unwrap().to_string();
 
-    // mark-read.json: one of the fixture's three ids exists here, so `updated` is 1.
     let (status, body) = send(
         &app,
         "PUT",
@@ -216,8 +211,6 @@ async fn the_notification_fixtures_replay_against_the_mounted_router() {
     assert_shape("mark-read", &body);
     assert_eq!(body["updated"], json!(1));
 
-    // subscription.json: a pending email makes `unconfirmedEmail` appear (set-email writes the
-    // row, then answers 500 because no mailer is configured, as the old service did).
     let (status, _) = send(
         &app,
         "PUT",
@@ -253,7 +246,6 @@ async fn the_notification_fixtures_replay_against_the_mounted_router() {
             assert_eq!(shape(&body[key]), shape(value), "{key}");
         }
     }
-    // `email` is absent until confirmed, as upstream's `undefined`.
     assert!(body.get("email").is_none(), "{body}");
     assert_eq!(
         body.as_object().unwrap().len() + 1,
@@ -269,7 +261,6 @@ async fn the_notification_fixtures_replay_against_the_mounted_router() {
     assert_eq!(body["details"]["ignore_all_email"], json!(false));
     assert_eq!(body["details"]["ignore_all_in_app"], json!(false));
 
-    // opt-out-created.json and community-opt-out.json.
     let community = Uuid::new_v4().to_string();
     let (status, body) = send(
         &app,

@@ -53,7 +53,6 @@ const config = {
   // The optimizer toolchain (sharp, gltf-transform, …) is NOT packaged: it is downloaded on
   // first use into userData (main/src/modules/optimizer/tools.ts).
   asarUnpack: ['node_modules/npm/**/*', 'node_modules/node-pty/**/*'],
-  // The languages the renderer has translations for (renderer/src/modules/store/translation/locales).
   electronLanguages: ['en', 'es', 'zh'],
   extraResources: [
     {
@@ -179,7 +178,6 @@ if (process.env.CODE_SIGN_SCRIPT_PATH) {
   config.win.signtoolOptions.sign = configuration => {
     console.log('Requested signing for ', configuration.path);
 
-    // Only proceed if the versioned .exe file is in the configuration path - skip signing everything else
     if (!/Decentraland Creator Hub-(\d+)\.(\d+)\.(\d+)-win-x64.exe$/.test(configuration.path)) {
       console.log('This is not the versioned .exe, skip signing');
       return true;
@@ -188,7 +186,6 @@ if (process.env.CODE_SIGN_SCRIPT_PATH) {
     const scriptPath = process.env.CODE_SIGN_SCRIPT_PATH;
 
     try {
-      // Execute the sign script synchronously
       process.env.INPUT_COMMAND = 'sign';
       process.env.INPUT_FILE_PATH = configuration.path;
       const env = {
@@ -208,8 +205,6 @@ if (process.env.CODE_SIGN_SCRIPT_PATH) {
       // Never log `env` itself: it holds the eSigner password and TOTP secret, and GitHub masks
       // only exact secret strings, not escaped copies of them.
       console.log(`Signing ${env.file_path} with eSigner (${env.environment_name})`);
-      // Use stdio 'inherit' so the esigner script output goes directly to the console.
-      // execSync throws automatically on non-zero exit codes, which is sufficient to detect failures.
       execSync(`node "${scriptPath}"`, {
         env: { ...process.env, ...env },
         stdio: 'inherit',
@@ -219,12 +214,10 @@ if (process.env.CODE_SIGN_SCRIPT_PATH) {
       throw error;
     }
 
-    return true; // Return true at the end of successful signing
+    return true;
   };
 
-  // sign only for Windows 10 and above - adjust for your code as needed
   config.win.signtoolOptions.signingHashAlgorithms = ['sha256'];
 }
 
 module.exports = config;
-//

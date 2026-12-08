@@ -5,7 +5,6 @@ import { FLAG_OVERRIDES_KEY, applyFlagOverrides } from './overrides';
 
 const SERVICE_FLAGS = { 'creatorhub-something': true };
 
-/** Stands in for localStorage so a test never depends on the real one. */
 const storageWith = (value: string | null) => ({ getItem: () => value });
 
 // A dev build with no AI sharing override, so a VITE_AI_SHARING_API_URL in the local .env never

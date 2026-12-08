@@ -5,16 +5,11 @@ import { BrowserWindow } from 'electron';
 import { MAIN_WINDOW_MIN_WIDTH, restoreOrCreateMainWindow } from '../src/mainWindow';
 import { destroyAllWindows } from '../src/modules/window';
 
-/**
- * Mock real electron BrowserWindow API
- */
 vi.mock('electron', () => {
-  // Use "as unknown as" because vi.fn() does not have static methods
   const bw = vi.fn() as unknown as MockedClass<typeof BrowserWindow>;
   bw.getAllWindows = vi.fn(() => bw.mock.instances);
   bw.prototype.loadURL = vi.fn((_: string, __?: Electron.LoadURLOptions) => Promise.resolve());
   bw.prototype.loadFile = vi.fn((_: string, __?: Electron.LoadFileOptions) => Promise.resolve());
-  // Use "any" because the on function is overloaded
   bw.prototype.on = vi.fn<any>();
   bw.prototype.destroy = vi.fn();
   bw.prototype.isDestroyed = vi.fn();
@@ -66,7 +61,6 @@ test('Should keep the main window at least 1080px wide', async () => {
 test('Should restore an existing window', async () => {
   const { mock } = vi.mocked(BrowserWindow);
 
-  // Create a window and minimize it.
   await restoreOrCreateMainWindow();
   expect(mock.instances).toHaveLength(1);
   const appWindow = vi.mocked(mock.instances[0]);
@@ -80,7 +74,6 @@ test('Should restore an existing window', async () => {
 test('Should create a new window if the previous one was destroyed', async () => {
   const { mock } = vi.mocked(BrowserWindow);
 
-  // Create a window and destroy it.
   await restoreOrCreateMainWindow();
   expect(mock.instances).toHaveLength(1);
   const appWindow = vi.mocked(mock.instances[0]);

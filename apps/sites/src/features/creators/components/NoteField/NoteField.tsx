@@ -8,14 +8,11 @@ type Props = {
   maxLength: number
   placeholder?: string
   disabled?: boolean
-  /** For a caller that shows the length itself. */
   hideCount?: boolean
-  /** Keeps the box at its height, without the drag handle. */
   fixedSize?: boolean
   testId?: string
 }
 
-/** A labelled free-text box with its length counter, for the messages creators and curators send each other. */
 export function NoteField({
   label,
   value,

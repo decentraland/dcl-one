@@ -52,7 +52,6 @@ export default function MpReplayDialog({
   const closeRef = useRef<HTMLButtonElement>(null)
   const hasOutcome = outcome !== null
 
-  // The focused submit action unmounts when the outcome replaces the form; focus would fall to the body.
   useEffect(() => {
     if (hasOutcome) closeRef.current?.focus()
   }, [hasOutcome])

@@ -40,7 +40,6 @@ import styles from './MyStore.module.css'
 
 type Track = (event: string, props?: Record<string, unknown>) => void
 
-/** Who is buying and what the resales of the creator's items paid them. */
 export function StoreAudienceTiles({
   stats,
   collectors,
@@ -140,7 +139,6 @@ export function StoreAudienceTiles({
   )
 }
 
-/** Each resale of the creator's items in the period and the royalty it paid, read only once opened. */
 export function StoreRoyalties({
   read,
   failed,
@@ -158,7 +156,6 @@ export function StoreRoyalties({
   page: number
   pages: number
   onPage: (page: number) => void
-  /** The catalogue by `<contract>-<itemId>`, so a row shows the item it moved, not just its ids. */
   itemsByKey: ReadonlyMap<string, { item: StoreItem; collection: string }>
   profiles: StoreProfiles | undefined
   rateBook: RateBook
@@ -252,7 +249,6 @@ export function StoreRoyalties({
 type BuyerColumn = 'items' | 'collections' | 'last' | 'spent'
 const BUYERS_PER_PAGE = 5
 
-/** Everyone who bought in the period, ranked by what they spent, five at a time. */
 export function StoreBuyers({
   buyers,
   profiles,
@@ -262,12 +258,10 @@ export function StoreBuyers({
   onTrack = () => {}
 }: {
   buyers: Buyer[]
-  /** Names and faces by lowercased address. */
   profiles: StoreProfiles | undefined
-  /**
-   * The addresses on screen, so the host reads only their profiles: a store with hundreds of customers would
-   * otherwise ask for hundreds of profiles to draw a page of five rows.
-   */
+/**
+ * The addresses on screen, so the host reads only their profiles: a store with hundreds of customers would ask for hundreds to draw five rows.
+ */
   onShown?: (addresses: string[]) => void
   buyerUsd: (buyer: Buyer) => number | null
   accountHref: (address: string) => string
@@ -375,8 +369,7 @@ const OWNER_COLUMNS: { key: TopOwnersSort; label: string; first: SortDir }[] = [
 ]
 
 /**
- * Who holds the creator's items today, however they got them, ranked and paged on the server. Without an answer
- * (a store too large to rank) it says so; hidden by the host while the read fails for any other reason.
+ * Who holds the creator's items today, ranked and paged on the server. Without an answer (a store too large to rank) it says so; the host hides it while the read fails for any other reason.
  */
 export function StoreOwners({
   owners,
@@ -396,7 +389,6 @@ export function StoreOwners({
   onPage: (page: number) => void
   profiles: StoreProfiles | undefined
   accountHref: (address: string) => string
-  /** Offered when someone is signed in to issue copies as. */
   onReward?: () => void
   onTrack?: Track
 }) {

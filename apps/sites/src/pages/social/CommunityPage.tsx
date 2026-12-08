@@ -31,12 +31,6 @@ const FAILED_COPY = {
   cancel: "Failed to cancel your request",
 } as const;
 
-/**
- * `/social/communities/:id`: the community's card (image, name, privacy, members, owner, the member's
- * call to action and description), then its members and upcoming events side by side, or behind
- * tabs on a narrow screen. A private community shows those only to its members. `?event=` opens
- * one of its events over the page; `sid` is the visitor's session, which that detail records under.
- */
 export function CommunityPage({ id, now, sid }: { id: string; now: number; sid: string }) {
   const { data: community } = useQuery({
     ...communityQuery(id),
@@ -60,7 +54,6 @@ export function CommunityPage({ id, now, sid }: { id: string; now: number; sid: 
 function CommunityBody({ community: anonymous, now, sid }: { community: CommunityInfo; now: number; sid: string }) {
   const { identity } = useAuth();
   const membership = useCommunityMembership(anonymous, identity);
-  // The member's own read adds their role and the freshest count.
   const community = membership.viewer ?? anonymous;
   const visible = canViewContent(community);
   // A private community waits for the member's own read before deciding they cannot see it.

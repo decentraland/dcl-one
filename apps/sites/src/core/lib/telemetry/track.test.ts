@@ -368,7 +368,6 @@ const HUMAN_UAS = [
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:132.0) Gecko/20100101 Firefox/132.0",
 ];
 
-/** A fresh module, as a newly loaded document has: its exempt decision is not the previous test's. */
 async function loadDocument() {
   vi.resetModules();
   return import("./track");
@@ -379,11 +378,9 @@ type BrowserOptions = {
   search?: string;
   userAgent?: string;
   publicEnv?: Record<string, string>;
-  /** The document's navigation entry, when it differs from the current location. */
   navigationUrl?: string;
 };
 
-/** A browser on `path + search`; returns its location, which a test mutates to navigate. */
 function stubBrowser({
   path = "/",
   search = "",
@@ -708,7 +705,6 @@ describe("page, identify, gates and the telemetry client (fetch mocked)", () => 
   describe("the auth source's payload", () => {
     const BOTH = { SEGMENT_WRITE_KEY: "key-1", AUTH_SEGMENT_WRITE_KEY: "auth-key" };
     const WALLET = "0x4e9c4a2502fdf71e93ed8ed6ca9ddbd891d6f295";
-    // Everything but the per-message ids and times.
     const pinned = (body: Record<string, any>) => {
       const { messageId: _m, timestamp: _t, sentAt: _s, ...rest } = body;
       return rest;

@@ -21,17 +21,11 @@ import { getToolsDir, getToolsInfo, installTools as installToolchain } from './t
 
 export { scan };
 
-// Host side of the optimizer. The heavy pipeline (pipeline.ts) runs in a worker child process on
-// the bundled real Node, with the downloaded toolchain on its module path; this module only
-// installs that toolchain, spawns the worker, relays its progress to the renderer, and handles
-// the fs-only operations (scan, revert) itself.
-
 const WORKER_PKG = '@dcl-creator-hub/optimizer-worker';
 const WORKER_BIN = 'optimizer-worker';
 
-// One run at a time, app-wide. The modal disables its buttons while a run is in flight, but the
-// IPC handlers are open to any renderer call; two runs (or a run and a revert) on the same scene
-// would race on the backup, the manifest and the GLB writes.
+// One run at a time, app-wide: the modal disables its buttons, but IPC is open to any renderer, and two runs (or a run
+// and a revert) would race on the backup, manifest and GLB writes.
 let running: Promise<unknown> | null = null;
 
 async function exclusive<T>(what: string, task: () => Promise<T>): Promise<T> {
@@ -68,14 +62,10 @@ export function run(projectPath: string, options: OptimizeOptions): Promise<Opti
   return exclusive('start a run', () => runWorker(projectPath, options));
 }
 
-// How much of the worker's stderr to put in front of the user. Native module loaders print a
-// long "possible solutions" block after the line that matters, so the tail is what carries the
-// reason; the full text goes to the log either way.
 const STDERR_TAIL_LINES = 10;
 
-// A worker that dies before `main()` gets to run — a native module that fails to load, an OOM
-// kill — writes no error line, so all `exitError` says is "exited with code=1". That is not
-// enough to diagnose anything from a bug report, and the reason is sitting on stderr.
+// A worker that dies before main() runs (a native module that fails to load, an OOM kill) writes no error line, only
+// "exited with code=1". The reason is on stderr, so surface it.
 function describeExit(exitError: Error, stderr: Buffer): string {
   const text = stderr.toString('utf8').trim();
   if (!text) return exitError.message;
@@ -94,10 +84,8 @@ async function runWorker(projectPath: string, options: OptimizeOptions): Promise
     bundle: 'optimizer-worker.js',
   });
 
-  // The toolchain is built for real Node's ABI. `resolveNodeRuntime` falls back to running the
-  // script on Electron when no Node binary is found, and sharp has no prebuilt binary for that
-  // ABI — the run would die deep inside the worker on a native load error that says nothing
-  // about the cause.
+  // The toolchain is built for real Node's ABI. Without a Node binary, resolveNodeRuntime falls back to Electron, and sharp
+  // has no prebuilt binary for that ABI, so the worker dies on an uninformative native load error.
   if (resolveNodeRuntime().source === 'electron') {
     throw new Error('Could not find the Node runtime the optimizer needs to run.');
   }
@@ -110,12 +98,9 @@ async function runWorker(projectPath: string, options: OptimizeOptions): Promise
     env: { OPTIMIZER_JOB: JSON.stringify(job) },
   });
 
-  // Progress has to reach the renderer while the run is still going, so it is read off the live
-  // stream. The OUTCOME is not: `bin`'s own 'exit' handler calls cleanup(), which does
-  // `stdout.removeAllListeners('data')` — and Node documents that 'exit' can fire before the
-  // child's stdio has drained. Any chunk still in the pipe is then dropped, which turns a run
-  // that finished fine into "exited without a result". So the result/error line is parsed from
-  // the COMPLETE buffer instead: wait() resolves with it, and StreamError carries it on failure.
+  // Progress is read off the live stdout stream. The OUTCOME is parsed from the complete buffer: bin's 'exit' handler
+  // calls cleanup(), which removes the data listeners, and 'exit' can fire before stdio drains, dropping the last chunks.
+  // wait() resolves with it, and StreamError carries it on failure.
   const live = createWorkerOutputReader({
     onLog: line => log.info(`[Optimizer] ${line}`),
     onMessage: message => {
@@ -146,7 +131,6 @@ async function runWorker(projectPath: string, options: OptimizeOptions): Promise
   outcome.push(stdout);
   outcome.flush();
 
-  // The worker's own error line says more than "exited with code 1", so it wins.
   if (failure) throw new Error(failure);
   if (exitError) throw new Error(describeExit(exitError, stderr));
   if (!result) throw new Error('The optimizer worker exited without a result.');

@@ -1,8 +1,5 @@
-// The item a gift notification names. A `transfer_received` notification carries the token's `tokenUri` (an
-// ERC-721 metadata document); its name, picture and `rarity` / `category` attributes are what the gift-received
-// popup shows. An emote is told from a wearable by its category.
+// The item a transfer_received notification names, from the token's `tokenUri` metadata. An emote is told from a wearable by category.
 
-/** The categories an emote's metadata names; any other category is a wearable's. */
 const EMOTE_CATEGORIES: ReadonlySet<string> = new Set(['dance', 'stunt', 'greetings', 'fun', 'poses', 'reactions', 'horror', 'miscellaneous'])
 
 export type GiftableKind = 'wearable' | 'emote'
@@ -10,11 +7,8 @@ export type GiftableKind = 'wearable' | 'emote'
 export interface GiftItem {
   name: string
   description: string
-  /** The item's thumbnail, else its image; '' when the document names neither. */
   imageUrl: string
-  /** Lowercase; 'common' when the document names none. */
   rarity: string
-  /** Lowercase; 'wearable' when the document names none. */
   category: string
   kind: GiftableKind
 }
@@ -28,7 +22,6 @@ interface Attribute {
 
 const text = (v: unknown): string => (typeof v === 'string' ? v : '')
 
-/** The item a token metadata document describes. */
 export function parseGiftItem(doc: unknown): GiftItem | null {
   if (doc == null || typeof doc !== 'object' || Array.isArray(doc)) return null
   const d = doc as Record<string, unknown>
@@ -52,7 +45,6 @@ export function parseGiftItem(doc: unknown): GiftItem | null {
   }
 }
 
-/** Reads the token's metadata from its `tokenUri`; null when it is missing, unreadable or not https. */
 export async function loadGiftItem(tokenUri: string | undefined, fetchImpl: typeof fetch = fetch, signal?: AbortSignal): Promise<GiftItem | null> {
   if (!tokenUri) return null
   let url: URL

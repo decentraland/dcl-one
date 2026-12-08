@@ -3,14 +3,12 @@
    with its confetti and check, and the method step's two notices. The dialog renders inside the shell's root, which
    carries the Shop's tokens (`data-shop-tokens`). */
 
-/* The method step's notice, when a new price and why Buy waits are both said. */
 .notes {
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 
-/* The purchase celebration over the whole viewport, behind the card's content. */
 .confetti {
   position: fixed;
   inset: 0;

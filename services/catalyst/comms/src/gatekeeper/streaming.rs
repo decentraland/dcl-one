@@ -557,7 +557,6 @@ async fn revocation_authority<'a>(
     match Context::resolve(state, metadata).await {
         Ok(bound) => return Ok(bound.place),
         Err(error) if error.code >= 500 => return Err(error),
-        // Not the current deployment (or not a bindable scene): the parcel decides.
         Err(_) => {}
     }
     let Some(parcel) = parcel.and_then(|raw| Parcel::parse(raw).ok()) else {
@@ -572,7 +571,6 @@ async fn revocation_authority<'a>(
         Err(crate::rooms::ResolveError::Db(error)) => {
             return Err(scene_identity_unavailable(&error));
         }
-        // No usable scene stands on the parcel: the place's owner alone.
         Err(_) => return Ok(stored),
     };
     Ok(scene_authority(state, &current, place_id)
@@ -609,7 +607,6 @@ async fn issue_access(
     signer: &Address,
     admin_place_key: &str,
 ) -> Result<SceneStreamAccessResponse, ApiError> {
-    // The caller has rechecked the place's keys ([`recheck_target`]).
     free_scene_place(state, (place_id, world_room), room).await?;
     if let Some(existing) = active_access(&state.pool, place_id, world_room).await? {
         match renewal(&existing, room, now_utc()) {
@@ -868,7 +865,6 @@ async fn free_scene_place(
         None => None,
     };
     if let Some(owner) = owner.filter(|owner| owner != place_id) {
-        // The move bumps the version, so a revocation prepared before it fails.
         let moved = sqlx::query(
             "UPDATE social.scene_stream_access \
              SET place_id = $3, admin_place_key = COALESCE(admin_place_key, $3), \
@@ -884,7 +880,6 @@ async fn free_scene_place(
         match moved {
             Ok(done) if done.rows_affected() == 1 => return Ok(()),
             Ok(_) => {}
-            // A concurrent mint took the other place.
             Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {}
             Err(error) => return Err(error.into()),
         }
@@ -1091,7 +1086,6 @@ pub(crate) async fn end_removed_place(
     world: Option<&str>,
     removed_at: NaiveDateTime,
 ) -> Result<Vec<Uuid>, sqlx::Error> {
-    // A key made after the removal belongs to the place that came back.
     let rows: Vec<(Uuid, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT id, streaming_state_version FROM social.scene_stream_access \
          WHERE {REMOVED_PLACE_KEYS} AND created_at <= $4 ORDER BY id FOR UPDATE"
@@ -1178,7 +1172,6 @@ async fn store_access(
     admin_place_key: &str,
     info: crate::shared::livekit::IngressInfo,
 ) -> Result<SceneStreamAccessResponse, ApiError> {
-    // A failed insertion discards the ingress minted for it.
     let inserted = match insert_access(pool, place_id, room, signer, admin_place_key, &info).await {
         Ok(inserted) => inserted,
         Err(error) => {
@@ -1433,7 +1426,6 @@ mod tests {
             )
             .await
             .unwrap();
-        // The signature gate answers before the LiveKit configuration is consulted.
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
         let resp = app
             .oneshot(Request::get(PATH).body(Body::empty()).unwrap())
@@ -1573,7 +1565,6 @@ mod scene_key_tests {
         let identity = Uuid::new_v4();
         sqlx::query("INSERT INTO explore.world_scene_place (world_name, identity, entity_id, parcels) VALUES ($1, $2, 'OldA', '{\"0,0\"}')")
             .bind(world.key()).bind(identity).execute(&pool).await.unwrap();
-        // A redeploy of the place retains the old binding.
         sqlx::query("UPDATE explore.world_scene_place SET entity_id = 'NewA' WHERE identity = $1")
             .bind(identity)
             .execute(&pool)
@@ -1743,7 +1734,6 @@ mod scene_key_tests {
                 sqlx::query(sql).bind(id).execute(&pool).await.unwrap();
             }
         };
-        // A concurrent request moved it first; the stale revocation leaves it.
         let moved = key(&pool, &place_a, &room_b).await;
         sqlx::query("UPDATE social.scene_stream_access SET place_id = $2, streaming_state_version = streaming_state_version + 1 WHERE id = $1")
             .bind(moved)
@@ -1761,7 +1751,6 @@ mod scene_key_tests {
             moved,
         )
         .await;
-        // Live: it stays.
         let live = key(&pool, &place_a, &room_b).await;
         set(
             "UPDATE social.scene_stream_access SET streaming = true WHERE id = $1",
@@ -1778,7 +1767,6 @@ mod scene_key_tests {
             live,
         )
         .await;
-        // Changed after the read: the revocation is not stored.
         let changed = key(&pool, &place_a, &room_b).await;
         let read: i64 = sqlx::query_scalar(
             "SELECT streaming_state_version FROM social.scene_stream_access WHERE id = $1",
@@ -1793,7 +1781,6 @@ mod scene_key_tests {
             Held::Changed
         );
         assert!(active(changed).await);
-        // Idle and still held: revoked.
         assert_eq!(
             revoke_held(&state, changed, &place_a).await.unwrap(),
             Held::Freed
@@ -1871,7 +1858,6 @@ mod scene_key_tests {
                 .await
                 .unwrap()
         );
-        // Another scene's key under a colliding place id is no replacement.
         let collided = key(&pool, &format!("p-{tag}"), &room(&world, "SceneB")).await;
         retire(collided).await;
         key(&pool, &format!("p-{tag}"), &room(&world, "SceneC")).await;

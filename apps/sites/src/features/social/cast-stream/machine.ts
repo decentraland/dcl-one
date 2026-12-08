@@ -26,7 +26,6 @@ type DeviceSelection = {
   camera: string;
 };
 
-/** The stream link checked; credentials come with it only where the token is minted up front. */
 export type TokenResult = { info: StreamInfo; credentials?: StreamerCredentials };
 
 export type ResolveTokenFn = (args: {
@@ -42,7 +41,6 @@ export type RequestPermissionsFn = (args: {
 
 export type EndCastFn = (args: { signal?: AbortSignal }) => Promise<void>;
 
-/** Joins the room as the streamer (token, connect, publish) and answers the credentials used. */
 export type GoLiveFn = (args: {
   token: string;
   identity: string;
@@ -84,12 +82,10 @@ type CastContext = {
   credentials?: StreamerCredentials;
   devices: DeviceSelection;
   permissionsDenied: boolean;
-  /** The devices were chosen with the page's one join action: go live once access is granted. */
   joinOnGrant: boolean;
   screenSharing: boolean;
   screenShareFailed: boolean;
   joinError?: string;
-  /** The room went away while live (closed, removed, or reconnection gave up). */
   connectionLost: boolean;
   /** The room ended the streamer on purpose: the Cast was closed or its link replaced. */
   removed: boolean;
@@ -103,7 +99,6 @@ type CastContext = {
 };
 
 type CastEvent =
-  /** `join`: the page's one join action chose the devices; join as soon as access is granted. */
   | { type: "SELECT_DEVICES"; devices: DeviceSelection; name?: string; join?: boolean }
   | { type: "GRANT" }
   | { type: "RETRY_PERMISSIONS" }
@@ -603,7 +598,6 @@ export const castMachine = setup({
         sharing: {
           on: {
             TOGGLE_SCREENSHARE: { target: "idle", actions: ["stopShare", "clearSharing"] },
-            // The browser's own "Stop sharing" ended the capture.
             SHARE_ENDED: { target: "idle", actions: "clearSharing" },
           },
         },
@@ -659,7 +653,6 @@ export function resolveCastSnapshot(args: {
     stopShare,
     track,
   } = args;
-  // A step that runs a request starts from the beginning of the real flow.
   if (step === "tokenCheck" || step === "joining") return undefined;
 
   const context: CastContext = {

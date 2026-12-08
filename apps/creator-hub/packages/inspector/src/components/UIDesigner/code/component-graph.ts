@@ -12,7 +12,6 @@ function jsxName(el: AstNode): string | null {
   return n?.type === 'JSXIdentifier' && typeof n.name === 'string' ? n.name : null;
 }
 
-/** Walk a program's JSX and collect the names of referenced elements that are in `known` (other roots). */
 export function collectComponentRefNames(
   program: AstNode | undefined,
   known: Set<string>,
@@ -41,7 +40,6 @@ function node_body(program: AstNode | undefined): unknown {
   return program?.body ?? program;
 }
 
-/** Can `from` reach `to` following edges in `refs`? Includes `from === to`. */
 export function reaches(refs: Map<string, string[]>, from: string, to: string): boolean {
   if (from === to) return true;
   const seen = new Set<string>();
@@ -56,7 +54,6 @@ export function reaches(refs: Map<string, string[]>, from: string, to: string): 
   return false;
 }
 
-/** Would nesting `child` inside `parent` create a cycle? Unsafe iff `child` already reaches `parent`. */
 export function wouldCycle(refs: Map<string, string[]>, parent: string, child: string): boolean {
   return reaches(refs, child, parent);
 }
@@ -66,7 +63,6 @@ function specifierBasename(spec: string): string {
   return last.replace(/\.[tj]sx?$/, '');
 }
 
-/** Whether a parsed module references root `name`: imports it by name (even unused) or renders `<Name />`. */
 export function referencesRoot(program: AstNode | undefined, name: string): boolean {
   for (const stmt of (program?.body ?? []) as AstNode[]) {
     if (stmt.type !== 'ImportDeclaration') continue;
@@ -81,7 +77,6 @@ export function referencesRoot(program: AstNode | undefined, name: string): bool
   return collectComponentRefNames(program, new Set([name])).length > 0;
 }
 
-/** Span edits that retarget every reference to root `oldName` in a referrer file onto `newName` (import source, specifier, and — for an unaliased import — JSX identifiers). */
 export function renameComponentRefEdits(
   program: AstNode | undefined,
   oldName: string,

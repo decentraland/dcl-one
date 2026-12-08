@@ -1,5 +1,3 @@
-// The in-browser backend: the shared Decentraland rule book (@dcl-regenesislabs/wearable-validator),
-// restricted to the model and emote groups plus the thumbnail rule, the parts the editor can act on.
 import { BodyShape } from '@dcl/schemas'
 import { englishMessage } from '../intl'
 import { fetchContent } from '../builder'
@@ -30,7 +28,6 @@ async function loadStored(path: string, hash: string | undefined, signal?: Abort
   return new Uint8Array(await (await fetchContent(hash, signal)).arrayBuffer())
 }
 
-/** The models to check: one per distinct main file, texture-only ones left out. */
 function modelsOf(source: ValidationSource): DistinctModel[] {
   if (source.kind === 'item') {
     if (source.item.data.representations.length === 0)
@@ -59,10 +56,6 @@ async function load(source: ValidationSource, model: DistinctModel, signal?: Abo
   return { mainFile: model.mainFile, bodyShapes: model.bodyShapes, files: new Map(entries) }
 }
 
-/**
- * The slice of entity metadata the model/emote checks read. The explicit representation names the model, so
- * the validator never has to guess it from the file extension.
- */
 function toMetadata(ctx: ValidationContext, { mainFile, bodyShapes, files }: Loaded) {
   const representations = [{ bodyShapes, mainFile, contents: [...files.keys()] }]
   return ctx.type === ItemType.EMOTE
@@ -128,7 +121,6 @@ async function validate(
   const models = modelsOf(source)
   const perModel = await Promise.all(models.map(model => validateModel(source, ctx, model, opts.signal)))
   if (models.length < 2) return { issues: perModel[0] ?? [] }
-  // A separate model per body shape: say which one each issue was found in.
   return {
     issues: perModel.flatMap((issues, index) =>
       issues.map(issue => ({ ...issue, bodyShapes: models[index].bodyShapes }))

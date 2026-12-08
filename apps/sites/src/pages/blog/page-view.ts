@@ -1,10 +1,6 @@
 import type { PageView } from "@/core/lib/telemetry/page-view";
 import type { BlogListPayload, BlogPostPayload } from "@/data/lib/blog/types";
 
-// The legacy blog's Segment page names and properties. Its names came from the English locale
-// (`blog.title`, `search.title`, `search.title_with_query`, `blog.posts_by`); the blog has no locale
-// switch here, so the English strings are the names. A missing page (404, CMS down) sends none.
-
 export function blogListPageView(data: BlogListPayload): PageView | null {
   if (data.state !== "ok") return null;
   switch (data.kind) {
@@ -37,7 +33,6 @@ export function blogPostPageView(data: BlogPostPayload): PageView | null {
       category: post.category.title,
       categorySlug: post.category.slug,
       author: post.author.name,
-      // A post without an author is the "Decentraland" author, whose slug the legacy site named so.
       authorSlug: post.author.slug || "decentraland",
       publishedDate: data.publishedDate,
     },

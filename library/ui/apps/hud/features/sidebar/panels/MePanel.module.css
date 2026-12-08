@@ -36,7 +36,6 @@
   font-weight: var(--fw-regular);
   color: var(--rail-tag);
 }
-/* the wallet address, copied on a press */
 .pill {
   display: flex;
   align-items: center;
@@ -58,7 +57,6 @@
   white-space: nowrap;
   cursor: pointer;
 }
-/* INVITE FRIENDS: the friend icon, the label in 10px capitals, the copy icon */
 .invite {
   font-size: var(--type-10);
 }

@@ -17,8 +17,6 @@ import { Button, Checkbox, MaskIcon, Photo } from '@dcl/one-ui'
 
 export interface ReelGridLayout {
   columns: number
-  /** Thumbnail size in canvas px. With `fitWidth` the width follows the grid's width and the height
-   *  keeps this aspect. */
   tileWidth: number
   tileHeight: number
   fitWidth?: boolean
@@ -31,12 +29,10 @@ export interface ReelGridLayout {
 
 export interface ReelGridMenu {
   showDelete: boolean
-  /** Resolves whether the service took the change. */
   onSetPublic: (photo: GalleryPhoto, isPublic: boolean) => Promise<boolean>
   onDelete?: (photo: GalleryPhoto) => void
 }
 
-// The header is one 18 px line.
 const GAP = 4
 const HEADER_SPACING = 20
 const HEADER_HEIGHT = 22
@@ -103,11 +99,9 @@ export function ReelGrid({
 }: {
   photos: GalleryPhoto[]
   layout: ReelGridLayout
-  /** The photo options; null where the reel isn't yours. */
   menu: ReelGridMenu | null
   onOpen: (index: number) => void
   onVisibleIndex: (index: number) => void
-  /** Set when the next page failed: the grid ends with a row that asks for it again. */
   onRetry?: () => void
   /** Selection mode (the player's own gallery): each thumbnail is a checkbox, and neither opens nor
    *  offers its menu. */
@@ -115,8 +109,6 @@ export function ReelGrid({
   'aria-label'?: string
 }): React.JSX.Element {
   const scrollRef = useRef<HTMLDivElement>(null)
-  // `measured` is false until the viewport has been read once: the first render can't know what is
-  // on screen, and reporting every row as visible then would read pages nobody scrolled to.
   const [view, setView] = useState({ top: 0, height: 0, width: 0, measured: false })
 
   useLayoutEffect(() => {
@@ -161,8 +153,6 @@ export function ReelGrid({
       onScroll={(e) => {
         const el = e.currentTarget
         setView((v) => (v.top === el.scrollTop ? v : { ...v, top: el.scrollTop }))
-        // The menu is placed once, at its ⋮: a scroll would leave it floating over another photo, or
-        // over none once the row unmounts.
         if (menuFor != null) setMenuFor(null)
       }}
     >

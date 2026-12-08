@@ -1,33 +1,20 @@
-// How a zip's wearable.json lands in a linked collection: which item it is (its URN) and which tokens unlock it.
 import type { Item } from './items'
 import { ItemFileError } from './itemFiles'
 import { DEFAULT_MAPPING, getItemMapping, mappingsFromManifest, type Mapping, type Mappings } from './mappings'
 import { decodeLinkedUrn, isValidUrnSuffix, type LinkedContract } from './thirdParty'
 
-/** The linked collection a zip is imported into. */
 export type LinkedManifestTarget = {
   collectionUrn: string
   contract: LinkedContract | null
-  /** Edit in bulk: the collection's items by URN. Each zip must name one of them, and keeps its mapping if it sets none. */
   updating?: Map<string, Item>
 }
 
 export type LinkedManifestFields = {
-  /** The item URN's own segment, when the manifest fixed it; generated from the name otherwise. */
   urnSuffix: string | null
-  /**
-   * The mapping the form shows. A zip without one gets "any token", shown in the form before anything is uploaded (the
-   * legacy builder refused such zips instead).
-   */
   mapping: Mapping
-  /** Edit in bulk without a manifest mapping: every rule the item has, kept whole while the form's mapping is untouched. */
   keptMappings: Mappings | null
 }
 
-/**
- * Reads the `id` and `mapping` of a wearable.json for a linked collection. Throws ItemFileError when the URN belongs
- * to another collection, the mapping is invalid, or (editing in bulk) the zip names no item of this collection.
- */
 export function resolveLinkedManifest(
   manifest: { id?: string | null; mapping?: unknown } | undefined,
   target: LinkedManifestTarget

@@ -36,10 +36,6 @@ function formatAngle(angle: number) {
   return value === '360.00' ? '0.00' : value;
 }
 
-/**
- * Creates a converter function that transforms TransformInput to TransformType.
- * Handles proportional scaling when enabled in config.
- */
 export function toTransform(currentValue?: TransformType, config?: TransformConfig) {
   return (inputs: TransformInput): TransformType => {
     const quaternion = Quaternion.RotationYawPitchRoll(
@@ -80,23 +76,8 @@ export const mapToNumber = <T extends Record<string, unknown>>(
 };
 
 /**
- * Calculates proportionally scaled values when one axis changes.
- *
- * When proportional scaling is enabled and one axis changes, the other axes
- * are scaled by the same ratio to maintain proportions.
- *
- * Formula: newValue[otherAxis] = oldValue[otherAxis] * (newValue[changedAxis] / oldValue[changedAxis])
- *
- * Special handling:
- * - If the changed value is 0 and would zero out all axes, only the changed axis
- *   is set to 0 while others are preserved. This prevents accidental data loss
- *   when typing decimal values like "0.5" (where "0" is an intermediate state).
- * - If the old changed value is 0, we can't calculate a ratio, so values are preserved.
- *
- * @param oldValue - The previous scale values
- * @param value - The new scale values (with one axis changed by the user)
- * @param maintainProportion - Whether proportional scaling is enabled
- * @returns The calculated scale values
+ * Scales the other axes by the changed axis's ratio when proportion is kept. A zero that would zero
+ * every axis changes only that axis, so typing "0.5" keeps the rest; an old zero keeps all values.
  */
 export const getScale = (
   oldValue: Vector3Type,
@@ -127,16 +108,11 @@ export const getScale = (
     return value;
   }
 
-  // If oldChangedValue is 0, we can't calculate a ratio directly.
-  // But if the other axes have a consistent value, use that as reference.
-  // This handles the case where user typed "0" then "0.25" - we want 0.25 to scale all axes.
   if (oldChangedValue === 0) {
-    // Find a non-zero reference value from other axes
     const otherKeys = (['x', 'y', 'z'] as const).filter(k => k !== changedFactor);
     const referenceKey = otherKeys.find(k => oldValue[k] !== 0);
 
     if (referenceKey) {
-      // Use the reference axis to calculate the ratio
       const ratio = newChangedValue / oldValue[referenceKey];
       const vector = { ...value };
       for (const key of otherKeys) {
@@ -144,7 +120,6 @@ export const getScale = (
       }
       return vector;
     }
-    // All axes are 0, can't calculate ratio
     return value;
   }
 
@@ -155,8 +130,6 @@ export const getScale = (
     const key = factor as keyof Vector3Type;
     if (changedFactor === key) continue;
 
-    // apply ratio to unchanged axes using their OLD values as the base
-    // Formula: newY = oldY * ratio
     vector[key] = oldValue[key] * ratio;
   }
 
@@ -193,11 +166,6 @@ export function fromTransformConfig(value: TransformConfig) {
   };
 }
 
-/**
- * Normalizes a TransformType to ensure consistent precision.
- * Position/scale are rounded to 2 decimal places; quaternion components to 10
- * decimal places to preserve rotation fidelity through Euler round-trips.
- */
 export function normalizeTransform(transform: TransformType): TransformType {
   const normalizeVector3 = (v: Vector3Type): Vector3Type => ({
     x: Math.round(v.x * 100) / 100,

@@ -2,8 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { act } from '@testing-library/react'
 import { renderSession, enterAsGuest } from '../harness'
 
-// DOMAIN: situational reactions — the emoji the player picks goes to the engine, which shows it
-// over their avatar, and each reaction the engine plays is handed to whoever shows them on screen.
+// Chat reactions: the emoji a player picks goes to the engine, and each reaction the engine plays is passed to whoever shows it.
 const MOJITO = '0x5854cce95d5e25817b41f4c41f06b695a83bc495'
 const FIRE = String.fromCodePoint(0x1f525)
 

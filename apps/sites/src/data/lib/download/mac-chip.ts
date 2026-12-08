@@ -1,9 +1,8 @@
 export type MacChip = "apple_silicon" | "intel" | "unknown";
 
 /**
- * A Mac's chip from the name of its GPU. Intel GPUs first: Chrome prefixes every Mac renderer with
- * "ANGLE (Apple, ANGLE Metal Renderer: …)", and NVIDIA and AMD shipped only in Intel-era Macs. Only a named
- * M-series chip proves Apple Silicon; Safari names every Mac "Apple GPU", which stays unknown.
+ * A Mac's chip from its GPU name. Intel GPUs are checked first: Chrome prefixes every Mac renderer with "ANGLE (Apple, ...)".
+ * Only a named M-series chip proves Apple Silicon; Safari's generic "Apple GPU" stays unknown.
  */
 export function macChipFromRenderer(renderer: string): MacChip {
   if (/intel|amd|radeon|nvidia|geforce|quadro/i.test(renderer)) return "intel";
@@ -11,10 +10,6 @@ export function macChipFromRenderer(renderer: string): MacChip {
   return "unknown";
 }
 
-/**
- * The chip of the Mac this page runs on. The User-Agent says "Intel" on every Mac, so the server cannot tell;
- * the WebGL renderer names the GPU in Chrome and Firefox.
- */
 export function detectMacChip(): MacChip {
   let renderer = "";
   try {
@@ -29,17 +24,12 @@ export function detectMacChip(): MacChip {
   return macChipFromRenderer(renderer);
 }
 
-/** An iPad names itself a Mac in its User-Agent; its touch screen gives it away. */
 export function isTouchMac(): boolean {
   return navigator.maxTouchPoints > 1;
 }
 
 type Build = { osKey: string; arch: string };
 
-/**
- * Puts the build for a Mac's chip first where it differs from the server's pick, which assumes Apple Silicon.
- * Other systems, and a Mac whose chip is unknown, keep the order they came in.
- */
 export function preferChip<T extends Build>(chip: MacChip, primary: T, others: T[]): { primary: T; others: T[] } {
   if (primary.osKey !== "macos") return { primary, others };
   const arch = chip === "intel" ? "amd64" : chip === "apple_silicon" ? "arm64" : null;

@@ -1,6 +1,3 @@
-// Calls on the ThirdPartyRegistry (Polygon), ported from the legacy builder's thirdParty sagas and the TP approval
-// flow: creators register their third party and buy item slots when publishing; curators set the Merkle root of the
-// approved items (consuming the creator's cheque) and enable or disable a third party.
 import { ContractName, getContract } from './chain/contracts'
 import { compactSignatureToSignature, parseCompactSignature, parseSignature, size, zeroHash, type Hex } from 'viem'
 import { readContract, type ContractCall } from './auth'
@@ -14,10 +11,6 @@ export function getThirdPartyRegistry(chainId: number) {
 // What the registry stores as the third party's resolver; legacy always sends this placeholder.
 const DISABLED_RESOLVER = 'Disabled'
 
-/**
- * Registers a virtual third party on chain and buys its first `slots` (legacy `addThirdParties` on the first
- * publish). `maxPriceWei` caps what the registry may pull in MANA for the slots.
- */
 export function buildAddThirdPartyCall(
   chainId: number,
   thirdParty: Pick<ThirdParty, 'id' | 'name' | 'description' | 'contracts' | 'managers' | 'isProgrammatic'>,
@@ -44,10 +37,7 @@ export function buildAddThirdPartyCall(
   }
 }
 
-/**
- * Rewrites a registered third party's metadata (name, description, linked contracts). Empty resolver, managers and
- * slots leave those as they are: the registry skips every empty field.
- */
+/** Rewrites a third party's metadata (name, description, linked contracts); empty resolver, managers and slots are left as they are. */
 export function buildUpdateThirdPartyCall(
   chainId: number,
   thirdParty: Pick<ThirdParty, 'id' | 'name' | 'description' | 'contracts'>
@@ -59,7 +49,6 @@ export function buildUpdateThirdPartyCall(
   }
 }
 
-/** Buys `qty` more item slots for a registered third party (legacy `buyItemSlots` on later publishes). */
 export function buildBuyItemSlotsCall(
   chainId: number,
   thirdPartyId: string,
@@ -73,7 +62,6 @@ export function buildBuyItemSlotsCall(
   }
 }
 
-/** The cheque as the registry's `consumeSlots` tuple: (qty, salt, sigR, sigS, sigV). */
 export type ChequeSlot = [string, string, string, string, number]
 
 export function toChequeSlot(cheque: SlotsCheque): ChequeSlot {
@@ -86,10 +74,6 @@ export function toChequeSlot(cheque: SlotsCheque): ChequeSlot {
   return [String(cheque.qty), cheque.salt, r, s, 27 + yParity]
 }
 
-/**
- * Sets the Merkle root of the third party's approved items, consuming the creator's cheque for the new slots
- * (an empty `slots` when the cheque was already consumed: a retry, or pushed changes that bought nothing).
- */
 export function buildReviewThirdPartyWithRootCall(
   chainId: number,
   thirdPartyId: string,
@@ -103,7 +87,6 @@ export function buildReviewThirdPartyWithRootCall(
   }
 }
 
-/** Enables (`true`) or disables (`false`) a whole third party, every collection under it included. */
 export function buildReviewThirdPartyCall(chainId: number, thirdPartyId: string, value: boolean): ContractCall {
   return {
     contract: getThirdPartyRegistry(chainId),
@@ -112,12 +95,10 @@ export function buildReviewThirdPartyCall(chainId: number, thirdPartyId: string,
   }
 }
 
-/** What the registry itself holds for a third party, ahead of whatever builder-server has indexed. */
 export type RegisteredThirdParty = {
   registered: boolean
   maxItems: number
   consumedSlots: number
-  /** The Merkle root of its approved items, empty when none was set. */
   root: string
 }
 
@@ -161,17 +142,12 @@ export async function fetchRegisteredContracts(chainId: number, thirdPartyId: st
 }
 
 export type ThirdPartyPrice = {
-  /** USD per item slot, in wei-like 18 decimals as the registry stores it. */
   itemSlotUsdWei: bigint
-  /** MANA per item slot at the oracle's current rate. */
   itemSlotManaWei: bigint
-  /** Slots a programmatic third party buys in one go, on its first publish. */
   programmaticMinSlots: number
-  /** USD per MANA, 18 decimals: the ChainlinkOracle rate (the registry charges `price * 1e18 / rate`). */
   usdPerManaWei: bigint
 }
 
-/** The registry's slot price and the programmatic pack size, with the oracle's MANA rate (legacy getThirdPartyPrice). */
 export async function fetchThirdPartyPrice(chainId: number): Promise<ThirdPartyPrice> {
   const registry = getThirdPartyRegistry(chainId)
   const oracle = getContract(ContractName.ChainlinkOracle, chainId)
@@ -190,7 +166,6 @@ export async function fetchThirdPartyPrice(chainId: number): Promise<ThirdPartyP
 
 const ONE = 10n ** 18n
 
-/** USD (18 decimals) to MANA wei at `usdPerManaWei`, the oracle's rate: MANA = USD / (USD per MANA). */
 export function usdToMana(usdWei: bigint, usdPerManaWei: bigint): bigint {
   if (usdPerManaWei === 0n) return 0n
   return (usdWei * ONE) / usdPerManaWei

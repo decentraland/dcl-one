@@ -1092,8 +1092,6 @@ pub async fn refresh_hints(
     let mut out = Refreshed::default();
     let mut unread = Vec::new();
     let mut budget = HINT_READS_PER_REFRESH;
-    // The indexes below each finalized size without a final row, every
-    // list's before any provisional read.
     let mut finals_to_read = Vec::new();
     for (factory, final_size, _) in &lists {
         let have: HashSet<i32> = sqlx::query_scalar(
@@ -1111,7 +1109,6 @@ pub async fn refresh_hints(
         let mut indexes = Vec::new();
         let mut i = 0u32;
         while i < *final_size && indexes.len() < budget.min(holes) {
-            // `final_size` fits an `integer`, so every index below it does.
             let Ok(index) = i32::try_from(i) else { break };
             if !have.contains(&index) {
                 indexes.push(index);
@@ -1138,13 +1135,10 @@ pub async fn refresh_hints(
         (provisional_to_read, &latest, false),
     ] {
         for (factory, indexes) in reads {
-            // Each chunk is kept as soon as it is read: an error later in
-            // the refresh loses none of it.
             for chunk in indexes.chunks(HINT_CHUNK) {
                 let calls: Vec<(String, Vec<u8>)> = chunk
                     .iter()
                     .map(|i| {
-                        // Indexes come from `u32` sizes, so they are non-negative.
                         let index = U256::from(i.unsigned_abs());
                         (
                             factory.to_string(),
@@ -1177,10 +1171,6 @@ pub async fn refresh_hints(
                         None => unread.push(format!("{factory}[{i}]")),
                     }
                 }
-                // Under the reads lock, and only while the walk has not
-                // rewound since the reads began: a rewind makes the rows it
-                // finds read past it provisional, and a chunk read before
-                // it must not finalize them again.
                 let mut tx = pool.begin().await?;
                 sqlx::query("SELECT pg_advisory_xact_lock_shared($1, $2)")
                     .bind(READS_LOCK)
@@ -1325,10 +1315,6 @@ pub async fn read_seeds(pool: &PgPool, rpc: &Rpc<'_>, which: Unread) -> anyhow::
         .bind(casts::len_i64(SEEDS_PER_GATE))
         .fetch_all(pool)
         .await?,
-        // The range names no `kind`, so none of the events' partial indexes
-        // fits it and the primary key is its only index, for the generic
-        // plan too: it reads the blocks walked since the publication,
-        // nothing older.
         Some(past) => sqlx::query_scalar(
             "WITH walked AS MATERIALIZED ( \
                  SELECT kind, contract_address, block_number, log_index FROM shop.collection_event \
@@ -1571,7 +1557,6 @@ pub async fn revalidate_reads(
     .bind(net.db_name())
     .fetch_optional(pool)
     .await?;
-    // The heights the walk's log does not decide.
     let heights: Vec<i64> = sqlx::query_scalar(
         "SELECT DISTINCT read_block FROM shop.collection_hint \
          WHERE network = $1 AND finalized IS TRUE AND verified IS FALSE \
@@ -1748,8 +1733,6 @@ pub async fn gate(
             "collections matic: the curation repair failed; the next attempt retries"
         ),
     }
-    // The check of curations resolved before the strict rule logs what it
-    // did itself.
     let (rechecked, resolved) = curate(pool, rpc).await;
     if let Err(e) = rechecked {
         tracing::warn!(
@@ -1967,7 +1950,6 @@ pub(super) enum Reply {
 }
 
 fn reply_of(envelope: &Value) -> Reply {
-    // An `"error": null` beside a result is no error.
     if envelope.get("error").is_some_and(|e| !e.is_null()) {
         Reply::Failed
     } else {
@@ -2055,11 +2037,8 @@ pub(super) async fn curation_envelopes(
         let wait = left().min(cap);
         let batch = tokio::time::timeout(wait, rpc.batch(&body)).await;
         if batch.is_err() && wait < cap {
-            // The deadline, not the endpoint, cut it short.
             return out;
         }
-        // A failed array (a transport error, an error status) or one cut at
-        // the cap is down or slow, not refusing: nothing is learned from it.
         if let Ok(Ok(answers)) = batch {
             let mut got: Vec<Option<&Value>> = vec![None; requests.len()];
             for answer in &answers {
@@ -2081,7 +2060,6 @@ pub(super) async fn curation_envelopes(
             if got.iter().all(Option::is_some) {
                 return got.into_iter().flatten().map(reply_of).collect();
             }
-            // Answered in part: keep those, send only the rest one by one.
             for (slot, answer) in out.iter_mut().zip(&got) {
                 if let Some(answer) = answer {
                     *slot = reply_of(answer);
@@ -2099,8 +2077,6 @@ pub(super) async fn curation_envelopes(
         }
         *slot = match tokio::time::timeout(wait, rpc.call(method, params.clone())).await {
             Ok(Ok(envelope)) => {
-                // Answered plainly after refusing an array: it refuses
-                // arrays; it is not down.
                 array_refusals(|learned| {
                     if learned
                         .pending
@@ -2116,8 +2092,6 @@ pub(super) async fn curation_envelopes(
                 array_refusals(|learned| learned.pending.remove(url));
                 Reply::Failed
             }
-            // Cut by the deadline rather than the cap: not the endpoint's
-            // failure, so not the event's.
             Err(_) if wait < cap => Reply::Untried,
             Err(_) => {
                 array_refusals(|learned| learned.pending.remove(url));
@@ -2229,22 +2203,8 @@ async fn resolve_share(
     cap: std::time::Duration,
     resolved: &mut usize,
 ) -> anyhow::Result<()> {
-    // The reads stop a tenth of the window before its end, so what they
-    // read is saved within it.
     let window = time_left(deadline);
     let calls_end = deadline - window / 10;
-    // The work: the due transactions, the one with the least tried, then the
-    // oldest, due event first, `page` of them. A due event another writer
-    // holds is not picked while it is held (`SKIP LOCKED`), so it never sits
-    // at the head of the queue. Then, for the fence, every unresolved event
-    // of those transactions in their blocks, each with its version, up to
-    // the attempt's rows: the events picked first (`due`), then their
-    // transactions' other due events (one held by another writer among
-    // them), then those waiting their retry, so no other event pushes the
-    // picked ones out. Each transaction's events come together, for its one
-    // read.
-    // The selection's row locks end with its transaction, committed at once,
-    // so the saves after the reads find the rows free.
     let mut tx = bounded(pool, deadline, cap).await?;
     let rows = sqlx::query(
         "WITH due AS ( \
@@ -2309,7 +2269,6 @@ async fn resolve_share(
             waiting: row.try_get("waiting")?,
         });
     }
-    // A transaction's events together, so they share its read.
     let left = casts::page(total).saturating_sub(rows.len());
     let txs = groups(pending, |a, b| a.block == b.block && a.tx_hash == b.tx_hash);
     if left > 0 {
@@ -2326,8 +2285,6 @@ async fn resolve_share(
         let rows: Vec<Pending> = txs.by_ref().take(chunk.max(1)).flatten().collect();
         let rows = rows.as_slice();
         let outcomes = read_chunk(rpc, rows, calls_end, cap).await;
-        // A chunk whose save fails goes behind the others like any unread
-        // event, and the next chunk still runs.
         match save_chunk(pool, rows, &outcomes, deadline, cap).await {
             Ok(saved) => *resolved += saved,
             Err(e) => {
@@ -2336,9 +2293,6 @@ async fn resolve_share(
                     events = rows.len(),
                     "collections matic: saving a chunk of curation transactions failed"
                 );
-                // Its due events behind the others, if the time and their
-                // locks allow; a row another writer holds waits for a later
-                // attempt, and the next chunk runs.
                 let due: Vec<&Pending> = rows.iter().filter(|p| !p.waiting).collect();
                 if let Err(e) = defer(pool, &due, deadline, cap).await {
                     tracing::warn!(
@@ -2439,9 +2393,6 @@ async fn read_chunk(
         })
         .collect();
     let replies = curation_envelopes(rpc, &requests, deadline, cap).await;
-    // What each position answered: the transaction's hash and curator, a
-    // failure, or nothing yet. Shared by the rows at a position, but each
-    // row takes it only if the hash is its own.
     let mut answered: HashMap<(i64, i32), Reply> = HashMap::new();
     for (position, reply) in positions.iter().zip(replies) {
         answered.insert(*position, reply);
@@ -2451,36 +2402,24 @@ async fn read_chunk(
             continue;
         };
         let kept = p.tx_index.is_some();
-        // The index to store when an attempt settles nothing: one just found
-        // in the logs, unless the read contradicts it.
         let found = (!kept).then_some(index);
         *outcome = match answered.get(&(p.block, index)) {
             None | Some(Reply::Untried) => Outcome::Placed(index),
             Some(Reply::Answer(tx)) => match tx_answer(tx, &p.tx_hash) {
-                // Only a proven reading settles it: a curator, or a call of
-                // no committee function.
                 TxAnswer::Own(Some(curations::Committee::NotCalled)) => Outcome::Read(index, None),
                 TxAnswer::Own(Some(curations::Committee::Curator(curator))) => {
                     Outcome::Read(index, Some(curator))
                 }
-                // Its own transaction, so the position stands: it waits on
-                // its backoff, unknown.
                 TxAnswer::Own(Some(curations::Committee::Undecodable)) => {
                     Outcome::Failed(found, Unsettled::Undecodable)
                 }
                 TxAnswer::Own(None) => Outcome::Failed(found, Unsettled::Malformed),
-                // Another transaction, or none, at the position: a kept
-                // one is forgotten; one just found in the logs is not kept.
                 TxAnswer::Other if kept => Outcome::Mislaid(Unsettled::OtherTx),
                 TxAnswer::Other => Outcome::Failed(None, Unsettled::OtherTx),
                 TxAnswer::Null if kept => Outcome::Mislaid(Unsettled::NoTx),
                 TxAnswer::Null => Outcome::Failed(found, Unsettled::NoTx),
-                // Not a transaction answer: it says nothing of the position,
-                // as an envelope without a result says nothing.
                 TxAnswer::Unreadable => Outcome::Failed(found, Unsettled::Malformed),
             },
-            // A failed request says nothing of the position: kept.
-            // An envelope without a result says nothing of the position.
             Some(Reply::Malformed) => Outcome::Failed(found, Unsettled::Malformed),
             Some(Reply::Failed) => Outcome::Failed(found, Unsettled::Rpc),
         };
@@ -2565,8 +2504,6 @@ async fn save_chunk(
         .iter()
         .copied()
         .filter_map(|(p, o)| match o {
-            // An event taken while its retry is ahead keeps its retry state:
-            // a read that failed for its transaction settles nothing of it.
             _ if p.waiting => None,
             Outcome::Failed(found, why) => Some((
                 p,
@@ -2869,16 +2806,6 @@ async fn recheck_share(
     let share = deadline.saturating_duration_since(std::time::Instant::now());
     let calls_end = deadline - share / 4;
     let cap = share / 4;
-    // The work: the due positions, the one with the least tried, then the
-    // oldest, due row first, `page` of them. A due row another writer holds
-    // is not picked while it is held (`SKIP LOCKED`). Then, for the fence,
-    // every legacy row of those transactions at those positions, each with
-    // its version, up to the attempt's rows: the rows picked first (`due`),
-    // then their positions' other due rows (one held by another writer
-    // among them), then those waiting their retry, so no other row pushes
-    // the picked ones out. Each position's rows come together, for its one
-    // read. The selection's row locks end with its transaction, committed at
-    // once, so the saves after the reads find the rows free.
     let mut tx = bounded(pool, deadline, cap).await?;
     let rows: Vec<Legacy> = sqlx::query_as(
         "WITH due AS ( \
@@ -2942,8 +2869,6 @@ async fn recheck_share(
                     rows = rows.len(),
                     "collections matic: saving a chunk of curation checks failed"
                 );
-                // Its due rows behind the others, if the share and their
-                // locks allow; the next chunk runs either way.
                 let due: Vec<(&Legacy, Option<Unsettled>)> = rows
                     .iter()
                     .filter(|r| !r.waiting)
@@ -3045,7 +2970,6 @@ async fn recheck_chunk(
         .map(|r| match answered.get(&(r.block_number, r.tx_index)) {
             None | Some(Reply::Untried) => Verdict::Untried,
             Some(Reply::Failed) => Verdict::Defer,
-            // No answer to read; it says nothing of the position either.
             Some(Reply::Malformed) => Verdict::Flip(Some(Unsettled::Malformed), false),
             Some(Reply::Answer(tx)) => match tx_answer(tx, &r.tx_hash) {
                 TxAnswer::Own(Some(curations::Committee::NotCalled)) => Verdict::Keep,
@@ -3127,7 +3051,6 @@ async fn save_recheck_by(
     let deferred: Vec<(&Legacy, Option<Unsettled>)> = held
         .iter()
         .copied()
-        // A row taken while its retry is ahead keeps its retry state.
         .filter_map(|(r, v)| {
             (*v == Verdict::Defer && !r.waiting).then_some((r, Some(Unsettled::Rpc)))
         })
@@ -3533,7 +3456,6 @@ mod tests {
                 Some(true)
             )
         );
-        // Transfer (the nft index's), BaseURI and the meta-transaction log.
         for (block, index) in [(97_751_770, 84), (97_707_994, 32), (97_751_770, 83)] {
             assert_eq!(
                 decode_log(POLYGON, at(&logs, block, index), 7).unwrap(),
@@ -3690,7 +3612,6 @@ mod tests {
             9,
             1,
         );
-        // The metadata's three bytes are the last word's first three.
         let at = bad_utf8.data.len() - 64;
         bad_utf8.data.replace_range(at..at + 2, "ff");
         let rescue = decode_log(POLYGON, &bad_utf8, 1).unwrap().unwrap();
@@ -4155,7 +4076,6 @@ mod tests {
         chain_walk::run_pass(&pool, &chain, &ix, &settings, &owner, None, &|_| {})
             .await
             .unwrap();
-        // The operator's rebuild request, as DATABASE.md gives it.
         sqlx::query(
             "UPDATE shop.chain_cursor SET rebuild_requested_at = timezone('UTC', now()), \
                     folded_block = NULL, folded_at = NULL, owner_generation = owner_generation + 1 \
@@ -4164,7 +4084,6 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        // A walk that rewound before: its epoch row exists already.
         sqlx::query("INSERT INTO shop.collection_walk (network, epoch) VALUES ('matic', 5)")
             .execute(&pool)
             .await
@@ -4248,8 +4167,6 @@ mod tests {
             .await
             .unwrap();
 
-        // A reorg to 97,700,000: the branch past it creates `replacement`
-        // where CREATED was, at the same list index.
         let replacement = "0x00000000000000000000000000000000000000b7";
         let to = 97_700_000i64;
         let cur = chain_walk::cursor(&pool, INDEXER_COLLECTIONS, ChainNet::Matic)
@@ -4633,8 +4550,6 @@ mod tests {
             .await
             .unwrap()
         };
-        // The walk starts late, so it never publishes: the catalogue is
-        // projected here, as a publication would project it.
         let project = || async {
             super::super::collections_projection::project(
                 &pool,
@@ -4758,8 +4673,6 @@ mod tests {
             logs: fixture(),
             finalized: 97_700_000,
         };
-        // The walk starts late (`start_block_matic`): it is given its whole
-        // history, so its passes publish.
         let earlier = Chain {
             logs: fixture(),
             finalized: 97_600_000,
@@ -4809,8 +4722,6 @@ mod tests {
         };
         assert_eq!(marks().await, (Some(97_700_000), Some(97_700_000)));
 
-        // Short of the next collection the fixture creates (at 97,707,994),
-        // which only the factory lists' gate can admit.
         let second = Chain {
             logs: fixture(),
             finalized: 97_705_000,
@@ -4867,8 +4778,6 @@ mod tests {
         let below = header(97_000_000).hash;
         hint_read(pool, 0, OLDER, 97_000_000, &below).await;
         hint_read(pool, 1, CREATED, 97_000_000, &below).await;
-        // The walk starts late (`start_block_matic`): it is given its whole
-        // history, so its passes publish.
         for (finalized, publishes) in [(97_600_000, false), (97_700_000, true)] {
             if publishes {
                 whole_history(pool).await;
@@ -5576,7 +5485,6 @@ mod tests {
                         ('ethereum','f',0,'a',true,false,NULL,NULL)",
             ).execute(&pool).await.unwrap();
             let mut reference = pool.begin().await.unwrap();
-            // Rank the whole log without a pending-hint guard, as the original proof did.
             sqlx::raw_sql(
                 "CREATE TEMP TABLE expected ON COMMIT DROP AS
                  WITH slots AS (
@@ -5635,7 +5543,6 @@ mod tests {
         };
         let elsewhere = "0x00000000000000000000000000000000000000e9";
         let read_at = 97_800_000u64;
-        // CREATED is the first collection V3 created in this walk's log.
         hint_read(&pool, 0, CREATED, read_at, &left_branch()).await;
         hint_read(&pool, 1, elsewhere, read_at, &left_branch()).await;
         let settings = walk_settings();
@@ -5648,14 +5555,12 @@ mod tests {
         chain_walk::run_pass(&pool, &chain, &ix, &settings, &owner, None, &|_| {})
             .await
             .unwrap();
-        // As a walk from the factories' deployment holds it.
         sqlx::query(
             "UPDATE shop.chain_cursor SET full_history = true WHERE indexer = 'collections' AND network = 'matic'",
         )
         .execute(&pool)
         .await
         .unwrap();
-        // A header asked at that height would fail the check.
         let mut calls = HashMap::new();
         calls.insert(
             ("block".to_string(), format!("0x{read_at:x}"), String::new()),
@@ -5715,8 +5620,6 @@ mod tests {
         chain_walk::run_pass(&pool, &chain, &ix, &settings, &owner, None, &|_| {})
             .await
             .unwrap();
-        // As a walk from the factories' deployment holds it: here CREATED is
-        // V3's first collection.
         sqlx::query(
             "UPDATE shop.chain_cursor SET full_history = true WHERE indexer = 'collections' AND network = 'matic'",
         )
@@ -5775,8 +5678,6 @@ mod tests {
         let read_at = 97_800_000u64;
         hint_read(&pool, 0, z, read_at, &left_branch()).await;
         hint_read(&pool, 1, CREATED, read_at, &left_branch()).await;
-        // The walked branch: the fixture's creation of CREATED by V3 at
-        // 97,707,994, then V3's creation of Y.
         let mut logs = fixture();
         logs.push(rpc_log(
             V3,
@@ -5806,8 +5707,6 @@ mod tests {
         )
         .await
         .unwrap();
-        // As a walk from the factories' deployment holds it: here CREATED is
-        // V3's first collection.
         sqlx::query(
             "UPDATE shop.chain_cursor SET full_history = true WHERE indexer = 'collections' AND network = 'matic'",
         )
@@ -6008,8 +5907,6 @@ mod tests {
             let id = req["id"].clone();
             let result = match req["method"].as_str().unwrap_or_default() {
                 "eth_chainId" => json!("0x89"),
-                // `("block", tag, "")` overrides a header: "<number hex> <hash>",
-                // or "null" for a block the endpoint does not serve.
                 "eth_getBlockByNumber" => {
                     let tag = req["params"][0].as_str().unwrap_or_default().to_string();
                     match calls.get(&("block".to_string(), tag.clone(), String::new())) {
@@ -6030,9 +5927,6 @@ mod tests {
                 "eth_call" => {
                     seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     let p = &req["params"];
-                    // A read pinned to the fake chain's own hash of block n
-                    // (0x{n:064x}) answers as a read at n; one pinned to any
-                    // other hash answers by that hash.
                     let block = match &p[1] {
                         Value::String(tag) => tag.clone(),
                         pinned => {
@@ -6182,7 +6076,6 @@ mod tests {
             .await
             .unwrap()
         };
-        // v2's index 1 does not answer: the attempt fails, the read hints stay.
         let err = gate(POLYGON, &pool, &rpc, None).await.unwrap_err();
         assert!(format!("{err:#}").contains(&format!("{v2}[1]")), "{err:#}");
         let seeded: i64 = sqlx::query_scalar("SELECT count(*) FROM shop.collection_seed")
@@ -6216,8 +6109,6 @@ mod tests {
             "creation reads wait for the walk to create each collection"
         );
 
-        // The provisional index is read again at every refresh; a reorg put
-        // another collection there, and the finalized block reaches it.
         let d = "0x00000000000000000000000000000000000000d4";
         calls
             .lock()
@@ -6260,7 +6151,6 @@ mod tests {
             ],
             "the address the reorg replaced stays a provisional hint"
         );
-        // Every list final up to the finalized block: only the four sizes.
         let before = seen.load(std::sync::atomic::Ordering::SeqCst);
         assert_eq!(
             refresh_hints(POLYGON, &pool, &rpc, &final_at(100))
@@ -6936,8 +6826,6 @@ mod tests {
             .route("/{*endpoint}", post(handle))
             .with_state(chain.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        // A path of its own: what this process learns about an endpoint
-        // (it refuses arrays) never reaches another test's on a reused port.
         static ENDPOINTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let url = format!(
             "http://{}/endpoint-{}",
@@ -7143,8 +7031,6 @@ mod tests {
         assert_eq!(resolve_curators(&pool, &rpc).await.unwrap(), 0);
         assert!(chain.asked.lock().unwrap().is_empty(), "nothing read");
 
-        // A walk that meets the stored events again keeps them, and its
-        // logs give them no row: they are another write's.
         assert_eq!(
             insert_events(&mut conn, ChainNet::Matic, &rows)
                 .await
@@ -7153,7 +7039,6 @@ mod tests {
         );
         assert!(tx_rows(&pool).await.is_empty());
 
-        // A rebuild: the walk rewinds past them and walks them again.
         CollectionsIndex::default()
             .rewind(&mut conn, 97_000_000)
             .await
@@ -7467,7 +7352,6 @@ mod tests {
                 (97_780_435, false, 1),
             ]
         );
-        // Once their retries are due, the failures take turns.
         retry_now(&pool).await;
         assert_eq!(
             resolve_curators_within(&pool, &rpc, 1, 10, long)
@@ -7482,7 +7366,6 @@ mod tests {
         );
         assert_eq!(latest_at(&pool, CREATED, 97_895_000).await, None);
         assert_eq!(latest_at(&pool, OLDER, 97_895_000).await, Some(None));
-        // Asked together, each collection is answered on its own.
         let mut conn = pool.acquire().await.unwrap();
         let both = curations::latest_curations(
             &mut conn,
@@ -7548,13 +7431,6 @@ mod tests {
             .store(200, std::sync::atomic::Ordering::SeqCst);
         let http = crate::http::Outbound::for_tests();
         let rpc = Rpc::at(&http, &url);
-        // Two events a chunk: two logs and two transactions, one request
-        // each, 800 ms at least. The reads stop at 2.7 s, so the six chunks'
-        // 4.8 s of reads never fit one attempt (nor the bound on its time
-        // below), while the first chunk leaves about 1.9 s for the
-        // selection, the saves and a slow runner; each request may wait 1 s,
-        // and a chunk the deadline cuts has 300 ms to save. A chunk cut short
-        // then waits for its retry (made due between attempts here).
         let budget = std::time::Duration::from_secs(3);
         let mut passes = Vec::new();
         while passes.iter().sum::<usize>() < 12 && passes.len() < 12 {
@@ -7564,8 +7440,6 @@ mod tests {
                     .await
                     .unwrap(),
             );
-            // The resolver stops its reads at the deadline itself; this bound
-            // only catches work that overruns it afterwards, such as a save.
             assert!(
                 started.elapsed() < budget + budget / 2,
                 "an attempt took {:?}",
@@ -7833,13 +7707,6 @@ mod tests {
             .store(600, std::sync::atomic::Ordering::SeqCst);
         let http = crate::http::Outbound::for_tests();
         let rpc = Rpc::at(&http, &url);
-        // Four blocks' logs and four transactions, one 600 ms request each,
-        // 4.8 s, take longer than the reads' 4.14 s window (the
-        // budget's last tenth is kept for the save), so the first attempt is
-        // always cut short; its logs and first transaction leave about 1.1 s
-        // of that window for the selection and a slow runner. Each request
-        // may wait a third of the budget, about 1.5 s, so a slow answer is
-        // not a failed one.
         let budget = std::time::Duration::from_millis(4_600);
         let mut passes = Vec::new();
         while passes.iter().sum::<usize>() < 5 && passes.len() < 4 {
@@ -7876,8 +7743,6 @@ mod tests {
             return;
         };
         bind_collections_cursor(&pool, 137).await;
-        // The cursor read waits on a lock the writer holds, once the
-        // reader's statement has its snapshot.
         sqlx::raw_sql(
             "ALTER TABLE shop.chain_cursor RENAME TO held_cursor; \
              CREATE FUNCTION shop.held(bigint) RETURNS bigint LANGUAGE plpgsql VOLATILE AS \
@@ -8164,8 +8029,6 @@ mod tests {
                     .into_response();
             }
             let vars = &body["variables"];
-            // The block a query is answered at: the one it names by hash,
-            // if served, else the newest.
             let at = if query.contains("block: { hash: $h }") {
                 let asked = vars["h"].as_str().unwrap_or_default();
                 match std::iter::once(&chain.at)
@@ -8504,7 +8367,6 @@ mod tests {
             let done = repair(&pool, &rpc_url, &graph_url, 1000).await;
             assert_eq!((done.confirmed, done.disagreed), (2, 1), "{case}: {done:?}");
             assert_eq!(disagreements(&pool).await, [(97_780_435, 8)], "{case}");
-            // Both observations, the chain's and the subgraph's.
             let reason = reasons(&pool).await.remove(0);
             let observed = if case == "another transaction" {
                 [format!("0x{:064x}", 12_345), later.clone()]
@@ -8839,9 +8701,6 @@ mod tests {
         retry_now(&pool).await;
         assert_eq!(resolve_curators(&pool, &rpc).await.unwrap(), 0);
         assert_eq!(kept().await, Some(33), "a failed read keeps it");
-        // A row written again while its failed read is in flight (an
-        // `eth_getLogs` is needed to run the statement, so its index is
-        // forgotten first).
         sqlx::query("UPDATE shop.collection_event_tx SET tx_index = NULL, attempts = 5 WHERE block_number = 97163148")
             .execute(&pool)
             .await
@@ -8886,8 +8745,6 @@ mod tests {
             .unwrap()
             .clone();
         let mut twin = original.clone();
-        // Its hash sorts after the original's, so "the first one wins"
-        // would publish the original.
         let other = format!("0x{}", "f".repeat(64));
         twin["id"] = json!(format!("{CREATED}-{other}-8"));
         twin["txHash"] = json!(other);
@@ -8896,8 +8753,6 @@ mod tests {
             .curations
             .sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
         let (graph_url, _) = graph_rpc(graph).await;
-        // One page an attempt: the original on the first, the twin on a
-        // later one.
         let first = repair_pages(&pool, &rpc_url, &graph_url, 1, 1).await;
         assert_eq!((first.pages, first.confirmed), (1, 0));
         assert_eq!(
@@ -8921,7 +8776,6 @@ mod tests {
             1,
             "the disputed event stays row-less"
         );
-        // The scan read again, at a new pin: still one disagreement.
         sqlx::query(
             "UPDATE shop.curation_attestation SET negatives_at = timezone('UTC', now()) - interval '2 days'",
         )
@@ -8930,8 +8784,6 @@ mod tests {
         .unwrap();
         repair(&pool, &rpc_url, &graph_url, 1).await;
         assert_eq!(disagreements(&pool).await, [(97_780_435, 8)]);
-        // The subgraph corrected: the next scan stages one curation of the
-        // event, nothing of the last scan's, and confirms it.
         sqlx::query(
             "UPDATE shop.curation_attestation SET negatives_at = timezone('UTC', now()) - interval '2 days'",
         )
@@ -9046,7 +8898,6 @@ mod tests {
             .find(|c| c["id"].as_str().unwrap().ends_with("-8"))
             .unwrap()
             .clone();
-        // Well-formed but for its curator, on a later page than the original.
         let other = format!("0x{}", "f".repeat(64));
         twin["id"] = json!(format!("{CREATED}-{other}-8"));
         twin["txHash"] = json!(other);
@@ -9171,15 +9022,12 @@ mod tests {
         .unwrap();
         assert!(!replaced, "a row for the replaced event");
 
-        // Another attempt pins meanwhile: this one writes nothing, and the
-        // next goes on with the scan now current.
         let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
             return;
         };
         pre_upgrade(&pool, &fixture).await;
         let (rpc_url, chain) =
             curation_rpc(fixture["transactions"].clone(), curation_logs_of(&fixture)).await;
-        // The other pin covers the same candidates, under its own scan id.
         *chain.meanwhile.lock().unwrap() = Some((
             pool.clone(),
             vec![
@@ -9192,9 +9040,6 @@ mod tests {
         assert_eq!(counts(&pool).await.rowless, 3);
         assert_eq!(repair(&pool, &rpc_url, &graph_url, 1000).await.confirmed, 3);
 
-        // An event stored past the pin once the scan began is no candidate of
-        // this scan: the curation it shares a key with attests only the
-        // event in the view.
         let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
             return;
         };
@@ -9298,8 +9143,6 @@ mod tests {
             .await
             .unwrap();
             assert!(!checked, "{case}: checked with a negative deferred");
-            // Never proven, it still lets the next scan come: a day after
-            // this one ended.
             sqlx::query(
                 "UPDATE shop.curation_attestation \
                  SET finished_at = timezone('UTC', now()) - interval '2 days'",
@@ -9406,8 +9249,6 @@ mod tests {
             assert_eq!(counts(&pool).await.rowless, 0, "{case}");
         }
 
-        // The least tried first: an event tried five times waits behind the
-        // fresh ones.
         let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
             return;
         };
@@ -9473,7 +9314,6 @@ mod tests {
         );
         assert!(disagreements(&pool).await.is_empty());
 
-        // So is a negative the subgraph's block contradicted.
         let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
             return;
         };
@@ -9639,7 +9479,6 @@ mod tests {
         assert!(free, "the blocked write still holds the reads lock");
         lock.rollback().await.unwrap();
 
-        // With every connection of the pool taken, too.
         let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
             return;
         };
@@ -9807,7 +9646,6 @@ mod tests {
         );
         let mut txs = fixture["transactions"].clone();
         let mut graph = graph_of(&fixture);
-        // Every owed event a negative, in two blocks.
         for hash in [&earlier, &later] {
             txs[hash]["input"] = json!("0xa9059cbb");
         }
@@ -9828,7 +9666,6 @@ mod tests {
         let (rpc_url, chain) = curation_rpc(txs, logs).await;
         let (graph_url, _) = graph_rpc(graph).await;
         assert_eq!(repair(&pool, &rpc_url, &graph_url, 1000).await.negatives, 3);
-        // The same negatives to settle again, one block a round.
         for statement in [
             "DELETE FROM shop.collection_event_tx WHERE block_number IN (97732792, 97780435)",
             "UPDATE shop.curation_attestation SET negatives_at = NULL, confirm_chunk = 1",
@@ -10072,14 +9909,11 @@ mod tests {
                     .map(|i| (PIN.0 + i, format!("0x{:064x}", 90 + i)))
                     .collect(),
                 "a newer one on another branch" => {
-                    // The subgraph has indexed past the pin, at another
-                    // hash than the walk's checkpoint there.
                     graph.also.push(graph.at.clone());
                     graph.at = (PIN.0 + 1, format!("0x{:064x}", 77));
                     vec![(PIN.0 + 1, format!("0x{:064x}", 78))]
                 }
                 _ => {
-                    // Left by an earlier search: nothing under it covers.
                     sqlx::query(
                         "INSERT INTO shop.curation_attestation (network, pin_below) VALUES ('matic', $1)",
                     )
@@ -10104,7 +9938,6 @@ mod tests {
             let (graph_url, _) = graph_rpc(graph).await;
             let mut done = repair(&pool, &rpc_url, &graph_url, 1000).await;
             if case == "a search mark below every checkpoint" {
-                // That attempt starts the search again from the newest.
                 assert_eq!(done, Default::default(), "{case}");
                 sqlx::query("UPDATE shop.curation_attestation SET retry_after = NULL")
                     .execute(&pool)
@@ -10152,8 +9985,6 @@ mod tests {
         let (rpc_url, chain) = curation_rpc(txs, logs).await;
         let (graph_url, graph) = graph_rpc(graph).await;
         assert_eq!(repair(&pool, &rpc_url, &graph_url, 1000).await.negatives, 1);
-        // The negative to settle again, nothing of it kept, one block a
-        // round, on a slow subgraph and a slow endpoint.
         for statement in [
             "DELETE FROM shop.collection_event_tx WHERE block_number = 97780435 AND log_index = 8",
             "DELETE FROM shop.curation_attestation_height",
@@ -10367,7 +10198,6 @@ mod tests {
                     .await
                     .unwrap();
             assert_eq!(disputes, 0, "{endpoint}, {events}");
-            // At most one completed and one cut request an attempt.
             let sends = *graph.calls.lock().unwrap() + chain.sends.load(Ordering::SeqCst);
             assert!(
                 sends <= 2 * attempts,
@@ -10429,8 +10259,6 @@ mod tests {
         assert_eq!(repair(&pool, &rpc_url, &graph_url, 1000).await.confirmed, 1);
         assert_eq!(counts(&pool).await.rowless, 0);
 
-        // Another transaction at the kept position now: forgotten as well,
-        // with no disagreement, and read again once due.
         let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
             return;
         };
@@ -10605,8 +10433,6 @@ mod tests {
             item(start + 6, 10, KIND_RESCUE_ITEM, "0", "f", 11),
             item(start + 7, 0, KIND_RESCUE_ITEM, "2", "x", 12),
             item(start + 8, 0, KIND_RESCUE_ITEM, "2", "y", 13),
-            // Another collection's curation, whose transaction no read
-            // answers: it stays unknown.
             CollectionEvent {
                 contract_address: d.into(),
                 ..approved(start - 5, 0, true, 14)
@@ -10661,7 +10487,6 @@ mod tests {
                 "through {through}"
             );
         }
-        // A post-start `SetApproved` and a pre-start rescue, without rows.
         sqlx::query("DELETE FROM shop.collection_event_tx WHERE block_number = ANY($1)")
             .bind(vec![start + 1, start - 7])
             .execute(&pool)
@@ -10671,7 +10496,6 @@ mod tests {
             latest_at(&pool, c, start + 2).await,
             Some(Some(curation(start, 0, 5, true)))
         );
-        // Asked together, each collection is answered on its own.
         let mut conn = pool.acquire().await.unwrap();
         let both = curations::latest_curations(&mut conn, 137, &[c.into(), d.into()], start + 8)
             .await
@@ -10812,7 +10636,6 @@ mod tests {
         let (rpc_url, chain) = curation_rpc(txs, curation_logs_of(&fixture)).await;
         let (graph_url, _) = graph_rpc(graph_of(&fixture)).await;
         assert_eq!(repair(&pool, &rpc_url, &graph_url, 1000).await.disagreed, 1);
-        // The next scan reads it again, and its transaction read fails.
         sqlx::query(
             "UPDATE shop.curation_attestation \
              SET negatives_at = timezone('UTC', now()) - interval '2 days', debt_checked_at = NULL",
@@ -11004,7 +10827,6 @@ mod tests {
                         .await
                         .unwrap();
                 }
-                // The held transaction is the pool's only connection.
                 "no connection" => {}
                 "unreadable" => {
                     sqlx::query("DROP TABLE shop.curation_status")
@@ -11447,11 +11269,9 @@ mod tests {
                 },
                 "{case}: {done:?}"
             );
-            // The attempt that finds nothing owed records it.
             repair(&pool, &rpc_url, &graph_url, 1000).await;
             match case {
                 "the walk moved" => {
-                    // A minute past the last debt check, on another walk.
                     for statement in [
                         RAISE_EPOCH,
                         "UPDATE shop.curation_attestation \
@@ -11553,8 +11373,6 @@ mod tests {
         let due = "UPDATE shop.curation_attestation_retry \
                    SET retry_after = timezone('UTC', now()) - interval '1 second'";
         let ten = ["empty"; 10];
-        // Nine log reads failing (HTTP errors), five empty answers, one more
-        // failure, then ten empty answers: disputed on the last alone.
         let broken: Vec<&str> = ["failed"; 9]
             .into_iter()
             .chain(["empty"; 5])
@@ -11619,10 +11437,8 @@ mod tests {
                 "{case}: {:?}",
                 reasons(&pool).await
             );
-            // The scan's work is done: the next attempt records nothing to do.
             repair(&pool, &rpc_url, &graph_url, 1000).await;
             assert!(idle_now(&pool).await, "{case}: quiet");
-            // Once the chain answers, the next scan settles it.
             chain.empty_logs.lock().unwrap().clear();
             sqlx::query(
                 "UPDATE shop.curation_attestation \
@@ -11880,7 +11696,6 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(left, (0, 0), "{case}: (run, deferral) written for it");
-            // And the other attempt's settlement stands.
             let stands: (i64, i64) = sqlx::query_as(
                 "SELECT (SELECT count(*) FROM shop.curation_disagreement d JOIN shop.curation_attestation a \
                            ON a.network = d.network AND a.scan_id = d.scan_id \
@@ -11985,7 +11800,6 @@ mod tests {
             };
             if case == "a confirmation after a dispute" {
                 assert_eq!(state().await, (0, 1), "{case}: (row, dispute)");
-                // The next scan confirms it, and clears the dispute.
                 sqlx::query(
                     "UPDATE shop.curation_attestation \
                      SET negatives_at = timezone('UTC', now()) - interval '2 days', debt_checked_at = NULL",
@@ -12035,8 +11849,6 @@ mod tests {
         .await
         .unwrap();
         chain.empty_logs.lock().unwrap().clear();
-        // 650 ms an answer in a 1.5 s attempt: the log is read, its
-        // transaction not.
         chain.delay_ms.store(650, Ordering::SeqCst);
         repair_within(
             &pool,
@@ -12235,7 +12047,6 @@ mod tests {
                         "a curator not an address" => c["curator"]["id"] = json!("<b>curator</b>"),
                         _ => {
                             let parts: Vec<&str> = id.split('-').collect();
-                            // Its own hash, so it keeps its place in id order.
                             c["id"] = json!(format!(
                                 "{}-{}{}-{}",
                                 parts[0],
@@ -12274,7 +12085,6 @@ mod tests {
         for c in &mut graph.curations {
             let id = c["id"].as_str().unwrap().to_string();
             if id.ends_with("-8") {
-                // The same collection with its last digit no hex digit.
                 let collection = c["collection"]["id"].as_str().unwrap();
                 let bad = format!("{}g", &collection[..collection.len() - 1]);
                 c["id"] = json!(id.replacen(collection, &bad, 1));
@@ -12337,7 +12147,6 @@ mod tests {
             .unwrap();
         sqlx::query(a_minute_later).execute(&pool).await.unwrap();
         assert_eq!(repair(&pool, &rpc_url, &graph_url, 1000).await.confirmed, 2);
-        // The next attempt finds nothing to do, and records it.
         assert_eq!(
             repair(&pool, &rpc_url, &graph_url, 1000).await,
             Default::default()
@@ -12385,8 +12194,6 @@ mod tests {
                 return;
             };
             pre_upgrade(&pool, &fixture).await;
-            // At one curation a page, by id: block 97,780,435's on page 1,
-            // block 97,732,792's (log indexes 10, then 9) on pages 2 and 3.
             let late = match case {
                 "before its page" => (97_732_792, 9),
                 _ => (97_780_435, 8),
@@ -12401,9 +12208,6 @@ mod tests {
                 );
             }
             if case == "after the pages, before the negatives" {
-                // Block 97,732,792's two events are negatives (their
-                // transaction calls no committee function, and no curation
-                // names it) whose height the subgraph refuses for now.
                 let hash = logs
                     .iter()
                     .find(|l| hex_field(l, "blockNumber") == Some(97_732_792))
@@ -12579,7 +12383,6 @@ mod tests {
                 "{case}"
             );
             let scan = scan_id(&pool).await;
-            // Missing while pages 2 and 3 are read.
             match case {
                 "out of the candidates rule" => {
                     let same = CollectionEvent {
@@ -12606,7 +12409,6 @@ mod tests {
                 2,
                 "{case}"
             );
-            // Owed as it was pinned again.
             match case {
                 "out of the candidates rule" => {
                     let other = CollectionEvent {
@@ -12776,8 +12578,6 @@ mod tests {
                 case,
                 "staged" | "disputed by its page" | "dropped during its page read"
             ) {
-                // Pinned, with no page read yet; the replacement or the drop
-                // comes with the first page, which holds its curation.
                 assert_eq!(
                     repair_pages(&pool, &rpc_url, &graph_url, 1, 0).await,
                     Default::default()
@@ -12796,7 +12596,6 @@ mod tests {
                 );
                 first
             };
-            // Nothing counted for it either.
             assert_eq!(first.disagreed, 0, "{case}: {first:?}");
             let scan = scan_id(&pool).await;
             let attached: (bool, bool, bool, bool, bool, bool) = sqlx::query_as(
@@ -12810,9 +12609,6 @@ mod tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-            // Staged while still covered, before the confirmation's read: a
-            // drop, unlike a replacement, leaves that row, which nothing
-            // reads without the coverage.
             let staged_before = case == "dropped during its confirmation";
             assert_eq!(
                 attached,
@@ -13357,7 +13153,6 @@ mod tests {
              WHERE c.indexer = 'collections' AND c.network = 'matic'",
             PIN.0, PIN.1
         );
-        // The repair's row: scan id, deployment, search mark, failures, backed off.
         type Schedule = (i64, Option<String>, Option<i64>, i32, bool);
         for case in ["refused", "failed", "pinned", "rewound"] {
             let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
@@ -13569,12 +13364,9 @@ mod tests {
                 json!(["0x5d402d3", "0x0"]),
             ),
         ];
-        // The two requests' blocks, 0x5d348b8 and 0x5d402d3.
         let blocks = [97_732_792, 97_780_435];
         let (cap, window) = (Duration::from_millis(400), Duration::from_millis(320));
         let deadline = || (Instant::now() + window).into_std();
-        // A blocking task in flight keeps Tokio from moving the paused clock
-        // while a loopback request does real I/O: only a held request moves it.
         let (release, guard) = std::sync::mpsc::channel::<()>();
         let mut watchdog: Watchdog = tokio::task::spawn_blocking(move || {
             guard.recv_timeout(std::time::Duration::from_secs(60))
@@ -13768,7 +13560,6 @@ mod tests {
         .unwrap();
         let done = repair(&pool, &rpc_url, &graph_url, 1000).await;
         assert_eq!((done.confirmed, done.disagreed), (2, 1), "{done:?}");
-        // The next attempt finds only the dispute left, and records it.
         assert_eq!(
             repair(&pool, &rpc_url, &graph_url, 1000).await,
             Default::default()
@@ -13862,9 +13653,6 @@ mod tests {
             "the waiting read answers null counts within its two seconds"
         );
 
-        // On a node with no summary, a failed read of the history (here,
-        // its events table locked past the two seconds) serves briefly (a
-        // second in tests), not for the whole thirty seconds.
         let Some(stalled) = crate::db::scratch::isolated_pool(2).await else {
             return;
         };
@@ -13905,7 +13693,6 @@ mod tests {
         let (rpc_url, _) =
             curation_rpc(fixture["transactions"].clone(), curation_logs_of(&fixture)).await;
         let (graph_url, _) = graph_rpc(graph_of(&fixture)).await;
-        // The events' reads wait on a lock, then fail.
         for statement in [
             "ALTER TABLE shop.collection_event RENAME TO events_behind",
             "CREATE FUNCTION shop.events_fault() RETURNS boolean VOLATILE LANGUAGE plpgsql AS $$ \
@@ -14095,8 +13882,6 @@ mod tests {
         let (url, _) = curation_rpc(txs, curation_logs_of(&fixture)).await;
         let http = crate::http::Outbound::for_tests();
         let rpc = Rpc::at(&http, &url);
-        // One event per chunk: the other event of the transaction is outside
-        // the chunk that reads it.
         assert_eq!(
             resolve_curators_within(&pool, &rpc, TXS_PER_GATE, 1, CURATION_BUDGET)
                 .await
@@ -14180,8 +13965,6 @@ mod tests {
         let fixture = curation_fixture();
         legacy_curations(&pool, &fixture).await;
         let counts = repair_counts_now(&pool).await;
-        // Three of the five are candidates: the `SetApproved` past the rescue
-        // start and `OLDER`'s rescue are no curation.
         assert_eq!(
             (counts.unchecked, counts.complete()),
             (3, false),
@@ -14197,7 +13980,6 @@ mod tests {
         txs[&fixture_hash(&fixture, "0x08a1d33095")]["input"] =
             json!(format!("0xa9059cbb{}", "00".repeat(64)));
         txs[&fixture_hash(&fixture, "0xa920b411d3")]["input"] = json!("0x0c53c51c00");
-        // Tried three times already: a flip keeps that.
         sqlx::query(
             "UPDATE shop.collection_event_tx SET attempts = 3 WHERE block_number = 97732808",
         )
@@ -14239,7 +14021,6 @@ mod tests {
             settlement_of(&pool, 97_732_808, 165).await,
             unsettled("undecodable", 3)
         );
-        // An undecodable call waits its backoff; a curator is read at once.
         let waits: Vec<(i64, i32, bool)> = sqlx::query_as(
             "SELECT block_number, log_index, retry_after > timezone('UTC', now()) \
              FROM shop.collection_event_tx WHERE NOT resolved AND block_number IN (97732792, 97732808) \
@@ -14294,7 +14075,6 @@ mod tests {
         );
         drop(conn);
 
-        // The resolver reads the returned rows under the strict rule.
         let (url, _) =
             curation_rpc(fixture["transactions"].clone(), curation_logs_of(&fixture)).await;
         retry_now(&pool).await;
@@ -14362,7 +14142,6 @@ mod tests {
         }
         let counts = repair_counts_now(&pool).await;
         assert_eq!((counts.unchecked, counts.complete()), (2, false));
-        // `/v1/indexes`, with the walk's cursor past the events.
         bind_collections_cursor(&pool, 137).await;
         sqlx::query(
             "UPDATE shop.chain_cursor SET last_block = 97895000 WHERE indexer = 'collections'",
@@ -14475,7 +14254,6 @@ mod tests {
             latest_at(&pool, CREATED, 97_895_000).await,
             Some(Some(subgraph_curation(&fixture, "-9")))
         );
-        // A reason an older binary left on a row it then settled is not counted.
         sqlx::query(
             "UPDATE shop.collection_event_tx SET reason = 'undecodable' \
              WHERE block_number = 97732792 AND log_index = 9",
@@ -14534,11 +14312,6 @@ mod tests {
         let http = crate::http::Outbound::for_tests();
         let rpc = Rpc::at(&http, &url);
 
-        // The check's share is a third of the budget, 2 s, short of the 5 s
-        // stall, and each of its requests may wait a quarter of it: the batch
-        // and the first stalled request take 1 s of its 1.5 s of reads, which
-        // leaves 500 ms for its selection and a slow runner, and its save has
-        // the share's last 500 ms.
         let budget = std::time::Duration::from_secs(6);
         let (rechecked, resolved) = curate_within(&pool, &rpc, page, 5, budget).await;
         assert_eq!(
@@ -14598,13 +14371,6 @@ mod tests {
         chain.tx_stalled.lock().unwrap().insert(97_163_148);
         let http = crate::http::Outbound::for_tests();
         let rpc = Rpc::at(&http, &url);
-        // As in `legacy_rows_never_starve_new_events`: the check's share is a
-        // third of the budget, 2 s, short of the 5 s stall, and each of its
-        // requests may wait a quarter of it, so the batch and the stalled
-        // request take 1 s of its 1.5 s of reads, leaving 500 ms for its
-        // selection and a slow runner, and its save has the share's last
-        // 500 ms. The row's backoff (30 s after its first attempt) outlasts
-        // the two later attempts, 6 s each at most.
         let budget = std::time::Duration::from_secs(6);
         let (rechecked, resolved) =
             curate_within(&pool, &rpc, TXS_PER_GATE, TXS_PER_CHUNK, budget).await;
@@ -14891,8 +14657,6 @@ mod tests {
         ));
         let http = crate::http::Outbound::for_tests();
         let rpc = Rpc::at(&http, &url);
-        // One transaction per chunk: the first one's logs are answered while
-        // the other transaction's event 10 is replaced.
         assert_eq!(
             resolve_curators_within(&pool, &rpc, TXS_PER_GATE, 1, CURATION_BUDGET)
                 .await
@@ -14921,7 +14685,6 @@ mod tests {
             .await
             .unwrap();
         drop(write);
-        // The resolver has already deferred log 10; its sibling is due.
         sqlx::query("UPDATE shop.collection_event_tx SET retry_after = now() + interval '6 hours' WHERE block_number = 97732792 AND log_index = 10").execute(&pool).await.unwrap();
         let mut writer = pool.begin().await.unwrap();
         sqlx::query("SELECT 1 FROM shop.collection_event_tx WHERE block_number = 97732792 AND log_index = 10 FOR UPDATE").execute(&mut *writer).await.unwrap();
@@ -14930,7 +14693,6 @@ mod tests {
         chain.tx_errors.lock().unwrap().insert(97_732_792);
         let http = crate::http::Outbound::for_tests();
         let rpc = Rpc::at(&http, &url);
-        // Drive the normal gate entry; allow twice its configured budget.
         let result = tokio::time::timeout(
             Duration::from_secs(3),
             curate_within(
@@ -15131,7 +14893,6 @@ mod tests {
             .await
             .unwrap();
         let cap = rows_per_attempt(TXS_PER_GATE);
-        // The second transaction already has two events. Make it exactly one cap.
         for table in ["collection_event", "collection_event_tx"] {
             let sql = format!(
                 "INSERT INTO shop.{table} SELECT (jsonb_populate_record(NULL::shop.{table}, to_jsonb(e) || jsonb_build_object('log_index', g))).* FROM shop.{table} e CROSS JOIN generate_series(1000, 1000+$1::int-3) g WHERE e.network='matic' AND block_number=97732792 AND log_index=9"
@@ -15396,7 +15157,6 @@ mod tests {
                 curation_rpc(fixture["transactions"].clone(), curation_logs_of(&fixture)).await;
             let http = crate::http::Outbound::for_tests();
             let rpc = Rpc::at(&http, &url);
-            // 97,732,792 (two events), then 97,732,808, then 97,780,435.
             for read in [2, 3, 4] {
                 one_pass(&pool, &rpc, legacy, 1).await;
                 assert_eq!(
@@ -15447,8 +15207,6 @@ mod tests {
                 .filter(|(block, _)| *block == 97_163_148)
                 .count();
             assert_eq!(reads, 1, "one read of the transaction, legacy {legacy}");
-            // Resolved under the strict rule, or kept (strict) or returned
-            // (unresolved) by the check.
             let settled: i64 = sqlx::query_scalar(
                 "SELECT count(*) FROM shop.collection_event_tx \
                  WHERE block_number = 97163148 \
@@ -15579,7 +15337,6 @@ mod tests {
         let fixture = curation_fixture();
         let page = page_of(legacy);
         let bound = rows_per_attempt(page);
-        // Keep one free tail event in the same transaction as a locked prefix.
         copy_event(&pool, 97_163_148, 413, 1000, bound).await;
         let mut writer = pool.begin().await.unwrap();
         let locked: Vec<i32> = sqlx::query_scalar(
@@ -15763,7 +15520,6 @@ mod tests {
             .connect_with(pool.connect_options().as_ref().clone())
             .await
             .unwrap();
-        // The private test cluster's default is local. Only this one session waits for an acknowledgement.
         let standby: String = sqlx::query_scalar("SHOW synchronous_standby_names")
             .fetch_one(&pool)
             .await

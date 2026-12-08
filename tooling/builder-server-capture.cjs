@@ -32,7 +32,6 @@ const INHERITED_ENVIRONMENT = ['PATH', 'HOME', 'TMPDIR', 'TZ']
 const MIGRATE_TIMEOUT_MS = 5 * 60 * 1000
 const MOVED_ITEM_FILE = 'bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy'
 
-/** A client-shaped wearable `item` body for `id`, in `collectionId` (null: no collection). */
 function movedItem(id, collectionId) {
   return {
     item: {
@@ -69,7 +68,6 @@ const ITEM_OTHER_MODEL = 'bafkreidt4shc7ymjpyczl3qv7kuk4jf5r254fdi4lbycn5jjtiauq
 const ITEM_EMPTY = 'bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku'
 const ITEM_DRAFT_MODEL = 'bafkreigtbcabv6bu27zstecfipauq63zdag7z3qmjbku3cfytp4cykvkka'
 const ITEM_NEVER = 'bafkreievhgfj53hbqd5f4dgteqoeoovwkos2zkxzyjrtartamlmuyo44ay'
-/** Upstream's bucket URL (`getBucketURL()` of bucket `conformance`) with `AWS_STORAGE_URL` on the reserved host `s3.example`. */
 const BUCKET_URL = 'https://s3.example/conformance'
 const ADDRESS = {
   owner: '0xc1aba94a79ca07d9d15a62ff5c9b382777e0c70e',
@@ -77,7 +75,6 @@ const ADDRESS = {
   committee: '0x01eba3f0e992f53debaf51ed3738dc2f23e09aee',
   manager: '0x1257bf35fafebbfc08ea47903e1f7c36ecda48c0'
 }
-/** The selector of the standard collection's `initialize(string,string,string,address,bool,bool,address,(string,uint256,address,string)[])`. */
 const INITIALIZE = 'd14fee77'
 const TOKEN_BASE = 'https://peer.decentraland.org/lambdas/collections/standard/erc721/'
 const COLLECTION_RARITIES = '0x17113b44fdd661a156cc01b5031e3acf72c32eb3'
@@ -533,7 +530,6 @@ const THIRD_PARTY_PUBLISH_CASES = [
   { name: '476-item-deployed-minted-owner', description: 'GET /items/{id} signed by the owner, a minted standard item the catalyst holds', method: 'GET', path: `/v1/items/${id('0b1')}`, signer: 'owner' }
 ]
 
-/** A wearable validator's result for collection `collection` as builder-server's schema takes it. */
 const validationResult = collection => ({
   validationId: 'c011ec71-0000-4000-8000-0000000005a1',
   collectionId: collection,
@@ -2565,7 +2561,6 @@ function caseOrderErrors(cases) {
   return errors
 }
 
-/** The source captures a gap of `ledger` (parity.json) lists that no case of `cases` records. */
 function ledgerCaptureErrors(ledger, cases) {
   const recorded = new Set(cases.map(({ name }) => `source/${name}.json`))
   return ['deliberate', 'open'].flatMap(kind =>
@@ -2597,7 +2592,6 @@ function passwordOf(databaseUrl) {
   }
 }
 
-/** The message with the database URL and every spelling of its password replaced; never throws. */
 function redact(message, databaseUrl) {
   const url = typeof databaseUrl === 'string' ? databaseUrl : ''
   const password = url ? passwordOf(url) : ''
@@ -2605,7 +2599,6 @@ function redact(message, databaseUrl) {
   return secrets.reduce((text, secret) => text.split(secret).join('<redacted>'), String(message))
 }
 
-/** The host `pg` connects to for `url`: its `host` parameter, else its host, else `PGHOST`; empty means localhost. */
 function databaseHost(url) {
   const { hostname, searchParams } = new URL(url)
   return searchParams.get('host') ?? (decoded(hostname) || process.env.PGHOST || '')
@@ -2617,7 +2610,6 @@ function databaseUrl(base, name) {
   return url.toString()
 }
 
-/** Creates a scratch database, runs `body` with its URL, and drops it afterwards, on failure and on SIGINT or SIGTERM. */
 async function withScratchDatabase(admin, adminUrl, body) {
   const name = `builder_capture_${process.pid}_${crypto.randomBytes(6).toString('hex')}`
   let dropping
@@ -2637,7 +2629,6 @@ async function withScratchDatabase(admin, adminUrl, body) {
   }
 }
 
-/** Replaces `output`, a folder of captures only, with exactly `fixtures` ([name, text] pairs) when `problems` is empty. */
 function finish(output, fixtures, problems) {
   if (problems.length) fail(`upstream reached a service the capture does not fake: ${[...new Set(problems)].join(', ')}`)
   const target = path.resolve(output)
@@ -2661,7 +2652,6 @@ function finish(output, fixtures, problems) {
   }
 }
 
-/** Installs upstream's locked dependencies with `npm ci`, which replaces whatever `node_modules` held. */
 function installLocked(upstream) {
   try {
     execFileSync('npm', ['ci', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd: upstream, stdio: ['ignore', 'ignore', 'pipe'] })
@@ -2704,13 +2694,6 @@ function wallets(req, seed) {
   return out
 }
 
-/**
- * The headers a client signs for `item`: the timestamped payload over its method and path with
- * `item.metadata` (`{}` by default), with the one defect `item.sign` names: `offset` moves the
- * timestamp, `path` or `method` signs another one, `sentMetadata` sends other metadata than was
- * signed, and `untimestamped` signs `method:path` below `/v1` alone, as pre-ADR-44 clients do,
- * sending the timestamp and metadata headers too with `withHeaders`.
- */
 async function signedHeaders(req, wallet, item) {
   const { Authenticator } = req('@dcl/crypto')
   const identity = await Authenticator.initializeAuthChain(
@@ -2738,7 +2721,6 @@ async function signedHeaders(req, wallet, item) {
   }
 }
 
-/** The collections subgraph's rows for `seed.chain`, in the shape upstream's fragments select. */
 function chainRows(seed, signers, req) {
   const addresses = roles => roles.map(role => signers[role].address)
   const accounts = addresses(seed.chain.committee).map(address => ({ id: address, address, isCommitteeMember: true }))
@@ -2818,10 +2800,6 @@ function registryRows(registry, address) {
   }))
 }
 
-/**
- * The content server's answer to `POST /content/entities/active {pointers}` from the seeded `entities`: each active
- * entity at a pointer asked for, pointers compared lowercased as the content server stores them.
- */
 function activeEntities(entities, bytes) {
   const asked = new Set((JSON.parse(bytes.toString('utf8') || '{}').pointers ?? []).map(pointer => String(pointer).toLowerCase()))
   return entities
@@ -2829,12 +2807,10 @@ function activeEntities(entities, bytes) {
     .map(entity => ({ version: 'v3', id: entity.entity_id, type: entity.type, pointers: [entity.pointer.toLowerCase()], timestamp: 1767225600000, content: [], metadata: entity.metadata }))
 }
 
-/** The third-party subgraph's `receipts` of the cheques the registry consumed, each `{id, qty, signer}`. */
 function receiptRows(receipts) {
   return receipts.map(r => ({ id: r.id, qty: String(r.qty), signer: r.signer }))
 }
 
-/** The Polygon Third Party Registry's EIP-712 typed data a manager signs to consume `qty` slots of `provider` under `salt`. */
 function chequeTypedData(provider, qty, salt) {
   return {
     domain: {
@@ -2848,10 +2824,6 @@ function chequeTypedData(provider, qty, salt) {
   }
 }
 
-/**
- * `item.body` with the cheque `item.cheque` describes: `signer` signs `qty` slots of `provider` under
- * `salt`; `sentQty` sends another quantity than was signed.
- */
 async function withCheque(item, signers) {
   if (!item.cheque) return item.body
   const { signer, provider, qty, salt, sentQty } = item.cheque
@@ -2860,26 +2832,19 @@ async function withCheque(item, signers) {
   return { ...item.body, cheque: { qty: sentQty ?? qty, salt, signature } }
 }
 
-/** The collections subgraph's `rarities` for `seed.chain.rarities`, with the fields upstream selects. */
 function rarityRows(rarities) {
   return rarities.map(r => ({ id: r.name, name: r.name, price: r.price, maxSupply: r.max_supply }))
 }
 
-/** One 32-byte ABI word of `value` (a hex string or a decimal string of a uint256). */
 function word(value) {
   return BigInt(value).toString(16).padStart(64, '0')
 }
 
-/** The ABI encoding of the string `text`: its byte length, then its UTF-8 bytes padded to whole words. */
 function abiString(text) {
   const bytes = Buffer.from(text, 'utf8')
   return word(bytes.length) + bytes.toString('hex').padEnd(Math.ceil(bytes.length / 32) * 64, '0')
 }
 
-/**
- * The `initialize` calldata the dapp sends with a draft save: the collection `Conformance saved`
- * (`DCL-CNFRMNCSVD`) that `creator` creates, completed, not approved and with no items.
- */
 function initializeCalldata(creator) {
   const tails = [...['Conformance saved', 'DCL-CNFRMNCSVD', TOKEN_BASE].map(abiString), word(0)]
   const offsets = tails.map((_, n) => word(8 * 32 + tails.slice(0, n).join('').length / 2))
@@ -2887,11 +2852,6 @@ function initializeCalldata(creator) {
   return `0x${INITIALIZE}${name}${symbol}${base}${word(creator)}${word(1)}${word(0)}${word(COLLECTION_RARITIES)}${items}${tails.join('')}`
 }
 
-/**
- * The rarities-with-oracle contract's answer to an `eth_call` of `getRarityByName(string)`:
- * the seeded rarity `(name, maxSupply, mana_price)` ABI-encoded, a revert for a name it doesn't
- * hold, and undefined for any other call.
- */
 function oracleAnswer(params, rarities) {
   const [call] = params
   const data = String(call?.data || '').replace(/^0x/, '')
@@ -2903,7 +2863,6 @@ function oracleAnswer(params, rarities) {
   return { result: `0x${word('0x20')}${word('0x60')}${word(rarity.max_supply)}${word(rarity.mana_price)}${abiString(name)}` }
 }
 
-/** The value of a GraphQL argument node, with its variables substituted. */
 function argumentValue(node, variables) {
   if (node.kind === 'Variable') return variables[node.name.value]
   if (node.kind === 'ListValue') return node.values.map(v => argumentValue(v, variables))
@@ -2912,7 +2871,6 @@ function argumentValue(node, variables) {
   return node.value
 }
 
-/** The rows of `field` its `where` argument selects; a filter the fake can't apply is reported. */
 function selected(field, rows, variables, unfaked) {
   const arg = name => {
     const node = (field.arguments || []).find(a => a.name.value === name)
@@ -2947,12 +2905,6 @@ function selected(field, rows, variables, unfaked) {
   return ordered.slice(skip, skip + first)
 }
 
-/**
- * The fake S3's answer to one request of upstream's AWS SDK: `PutObject`, `CopyObject` (a PUT
- * naming `x-amz-copy-source`) and `DeleteObject` on the `conformance` bucket, kept in `objects`,
- * and the public `GET` of an object upstream's `exists` probe sends (404 for a key it doesn't
- * hold); undefined for anything else.
- */
 function s3Answer(method, url, headers, bytes, objects) {
   const key = decodeURIComponent(url.replace(/^\/s3\/conformance\//, '').split('?')[0])
   if (method === 'PUT' && headers['x-amz-copy-source']) {
@@ -2975,14 +2927,8 @@ function s3Answer(method, url, headers, bytes, objects) {
   return undefined
 }
 
-/** The token upstream sends the fake warehouse as `x-token`. */
 const WAREHOUSE_TOKEN = 'example-warehouse-token'
 
-/**
- * The fake warehouse's answer to one request: a `POST /warehouse` with the configured `x-token` and a
- * JSON body is recorded in `received` and answered 200; a wrong or missing token 401, a body that isn't
- * JSON 400; undefined for anything else.
- */
 function warehouseAnswer(method, url, headers, bytes, received) {
   if (method !== 'POST' || url !== '/warehouse') return undefined
   if (headers['x-token'] !== WAREHOUSE_TOKEN) return { status: 401, body: { error: 'Unauthorized' } }
@@ -2994,19 +2940,10 @@ function warehouseAnswer(method, url, headers, bytes, received) {
   return { status: 200, body: {} }
 }
 
-/** The bot token upstream posts to the fake Slack with. */
 const SLACK_TOKEN = 'xoxb-example123'
-/** The curators' channel upstream posts to. */
 const SLACK_CHANNEL = 'curation-example'
 const SLACK_TS_SECONDS = Date.parse(CLOCK) / 1000
 
-/**
- * The fake Slack's answer to one request under Slack's origin: `POST /api/chat.postMessage` with the
- * bot token as a bearer, a channel and a text is recorded in `received` and answered as Slack's Web
- * API does, HTTP 200 with `ok: true`; a missing or wrong token, a missing channel or text, or a body
- * that isn't JSON is answered HTTP 200 with `ok: false` and Slack's error code; undefined for any
- * other method or path.
- */
 function slackAnswer(method, url, headers, bytes, received) {
   if (method !== 'POST' || url !== '/api/chat.postMessage') return undefined
   const refused = error => ({ status: 200, body: { ok: false, error } })
@@ -3026,24 +2963,15 @@ function slackAnswer(method, url, headers, bytes, received) {
   return { status: 200, body: { ok: true, channel: message.channel, ts, message: { type: 'message', text: message.text } } }
 }
 
-/**
- * The loopback `http.request` options that send a request upstream addresses to `slack.com` to the
- * fake Slack on `port`, under `/slack`; undefined for any other request.
- */
 function slackRoute(options, port) {
   if (!options || typeof options !== 'object' || options.hostname !== 'slack.com') return undefined
   return { protocol: 'http:', hostname: '127.0.0.1', port, path: `/slack${options.path}`, method: options.method, headers: options.headers }
 }
 
-/** What a capture records of the Slack messages its case sent: nothing, or `slack` in arrival order. */
 function slackRecord(messages) {
   return messages.length ? { slack: messages } : {}
 }
 
-/**
- * The fake newsletter service's answer to a request at `url` (below `/newsletter`), recording each
- * subscription it receives; it fails a subscription of `NEWSLETTER_FAILING_EMAIL` with 500.
- */
 function newsletterAnswer(method, url, headers, bytes, received) {
   if (method !== 'POST' || url !== `/v2/publications/${NEWSLETTER_PUBLICATION}/subscriptions`) return undefined
   let body
@@ -3057,31 +2985,21 @@ function newsletterAnswer(method, url, headers, bytes, received) {
   return { status: 201, body: { data: { id: 'sub_example', email: body?.email, status: 'active' } } }
 }
 
-/** What a capture records of the subscriptions its case forwarded: nothing, or `newsletter` in arrival order. */
 function newsletterRecord(calls) {
   return calls.length ? { newsletter: calls } : {}
 }
 
-/** The forum upstream posts to; the seed's forum links are under it. */
 const FORUM_ORIGIN = 'https://forum.example.org'
 const FORUM_HOST = 'forum.example.org'
-/** The API key upstream sends the fake forum. */
 const FORUM_KEY = 'sk-example-forum'
-/** The account upstream reads posts as. */
 const FORUM_USERNAME = 'builder-example'
-/** The category upstream files topics in. */
 const FORUM_CATEGORY = '12'
 
-/** Discourse's slug of `title`: lowercase letters and digits, every other run a hyphen, `topic` when empty. */
 function forumSlug(title) {
   const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
   return slug || 'topic'
 }
 
-/**
- * The fake forum's state: the seed collections' topics (a topic's id and slug from its link, its first post
- * the collection's `forum_id`), the topics and posts it makes from 1001 and 5001 on, and every call.
- */
 function forumState(collections) {
   const forum = { calls: [], topics: [], posts: [], madeTopics: 0, madePosts: 0 }
   for (const { forum_link: link, forum_id: post } of collections) {
@@ -3093,13 +3011,6 @@ function forumState(collections) {
   return forum
 }
 
-/**
- * The fake forum's answer to one request under the forum's origin, as Discourse answers the calls upstream
- * makes: `POST /posts.json` creates a topic (title, raw, category; a title another topic has, ignoring case,
- * is refused 422) or, with a topic_id, replies in it; `GET /posts/{id}.json` reads a post. Each call is
- * recorded with its path, its `Api-Username` and its JSON body; a missing or wrong `Api-Key` is refused 403;
- * undefined for any other method or path.
- */
 function forumAnswer(method, url, headers, bytes, forum) {
   const read = method === 'GET' && url.match(/^\/posts\/(\d+)\.json$/)
   if (!(method === 'POST' && url === '/posts.json') && !read) return undefined
@@ -3135,21 +3046,15 @@ function forumAnswer(method, url, headers, bytes, forum) {
   return { status: 200, body: { id: postId, topic_id: topic.id, topic_slug: topic.slug, post_number: 1 } }
 }
 
-/**
- * The loopback `http.request` options that send a request upstream addresses to the forum's host to the fake
- * forum on `port`, under `/forum`; undefined for any other request.
- */
 function forumRoute(options, port) {
   if (!options || typeof options !== 'object' || options.hostname !== FORUM_HOST) return undefined
   return { protocol: 'http:', hostname: '127.0.0.1', port, path: `/forum${options.path}`, method: options.method, headers: options.headers }
 }
 
-/** What a capture records of the forum calls its case made: nothing, or `forum` in arrival order. */
 function forumRecord(calls) {
   return calls.length ? { forum: calls } : {}
 }
 
-/** Sends this process's `https` requests to `slack.com` and the forum's host to the fakes on `port`; answers the undo. */
 function routeSlack(port) {
   const request = https.request
   https.request = (options, ...rest) => {
@@ -3179,12 +3084,10 @@ function trackNotices(notifications) {
   }
 }
 
-/** The secret the validator signs with, and one it doesn't. */
 const VALIDATOR_SECRET = 'example-validator-secret-0123456789abcdef'
 const WRONG_VALIDATOR_SECRET = 'example-wrong-secret-0123456789abcdefghij'
 const SNS_TOPIC = 'arn:aws:sns:us-east-1:000000000000:conformance'
 
-/** builder-server's validator headers for `rawBody`, signed as the case's `validator` says (another secret, a clock offset). */
 function validatorHeaders(validator, rawBody) {
   const timestamp = String(Date.now() + (validator.offset || 0))
   const secret = validator.secret === 'wrong' ? WRONG_VALIDATOR_SECRET : VALIDATOR_SECRET
@@ -3192,11 +3095,6 @@ function validatorHeaders(validator, rawBody) {
   return { 'x-wearable-validator-signature': `sha256=${signature}`, 'x-wearable-validator-timestamp': timestamp }
 }
 
-/**
- * The events topic's answer to upstream's SNS client (AWS query protocol): a `Publish` of a validation request on
- * the configured topic is recorded in `queued` as its manifest without the random `validationId`; anything else is
- * not faked.
- */
 function snsAnswer(method, url, bytes, queued) {
   if (method !== 'POST' || !/^\/sns\/?$/.test(url)) return undefined
   const form = new URLSearchParams(bytes.toString('utf8'))
@@ -3213,7 +3111,6 @@ function snsAnswer(method, url, bytes, queued) {
   }
 }
 
-/** What a capture records of the validation requests its case made upstream send: nothing, or `queue` in arrival order. */
 function queueRecord(manifests) {
   return manifests.length ? { queue: manifests } : {}
 }
@@ -3402,7 +3299,6 @@ function upstreamEnvironment(fakeBase, url, admins) {
   }
 }
 
-/** `environment` with only the `INHERITED_ENVIRONMENT` variables of this process added: what upstream runs with. */
 function upstreamProcessEnvironment(environment) {
   const inherited = INHERITED_ENVIRONMENT.filter(name => process.env[name] !== undefined).map(name => [name, process.env[name]])
   return { ...Object.fromEntries(inherited), ...environment }
@@ -3422,7 +3318,6 @@ function useUpstreamEnvironment(req, environment) {
   return cwd
 }
 
-/** Runs upstream's migrations in a child process that loads the offline guard first, from an empty directory. */
 function migrate(upstream, environment) {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'builder-capture-cwd-'))
   try {
@@ -3481,7 +3376,6 @@ function scrub(value, parts) {
   return 1
 }
 
-/** Fails when upstream's own answer or the request already holds a redaction or volatile marker. */
 function refuseMarkers(name, value, at = '') {
   if (typeof value === 'string') {
     if (value.includes('<<REDACTED')) fail(`${name}: upstream recorded <<REDACTED at ${at}`)
@@ -3501,7 +3395,6 @@ function valuesAt(value, parts) {
   return valuesAt(value[parts[0]], parts.slice(1))
 }
 
-/** The groups of the case's volatile paths whose recorded values were equal before masking. */
 function volatileEqualities(item, body) {
   const groups = new Map()
   for (const volatile of item.volatile || []) {
@@ -3513,7 +3406,6 @@ function volatileEqualities(item, body) {
   return [...groups.values()].filter(group => group.length > 1)
 }
 
-/** Masks the case's volatile paths in `body`; each must name a field in `allowed` and match a recorded value. */
 function scrubVolatile(item, body, allowed) {
   for (const volatile of item.volatile || []) {
     if (!allowed.includes(volatile.split('.').at(-1))) fail(`${item.name}: volatile path ${volatile} is not one of the volatile_fields`)
@@ -3522,10 +3414,6 @@ function scrubVolatile(item, body, allowed) {
   return body
 }
 
-/**
- * The `sign` value a capture keeps for `item` (the case's defect plus the metadata it signed when
- * timestamped), or undefined without one; refuses a defect the replay would not reproduce.
- */
 function recordedSign(item) {
   if (!item.sign) return undefined
   const sign = item.sign.untimestamped ? { ...item.sign, ...(item.metadata ? { metadata: item.metadata } : {}) } : { ...item.sign, metadata: item.metadata || '{}' }
@@ -3544,10 +3432,6 @@ function fixtureJson(fixture) {
   return JSON.stringify(fixture, null, 2) + '\n'
 }
 
-/**
- * What `item` sends and what its capture records of it: a JSON `body`, or `multipart` parts
- * (`name`, `filename`, `type` and the synthetic `text` of each file) sent as form data.
- */
 function requestBody(item) {
   if (item.multipart === undefined) {
     return { body: item.body === undefined ? undefined : JSON.stringify(item.body), recorded: { body: item.body === undefined ? null : item.body } }
@@ -3562,15 +3446,10 @@ function requestBody(item) {
   return { body: form, recorded: { body: null, multipart: item.multipart } }
 }
 
-/** `value` with the fake bucket's origin `bucket` written as `BUCKET_URL`. */
 function bucketNamed(value, bucket) {
   return bucket ? value.split(bucket).join(BUCKET_URL) : value
 }
 
-/**
- * The body `item` sends: its recorded body, except that a case with `validation_of` sends the validation id of
- * that collection's newest automated review start, which `latestStart` reads.
- */
 async function sentBody(item, body, latestStart) {
   if (!item.validation_of) return body
   return JSON.stringify({ ...item.body, validationId: await latestStart(item.validation_of) })
@@ -3759,7 +3638,6 @@ function failed(error) {
     .finally(() => process.exit(1))
 }
 
-/** Reports an uncaught error or rejection redacted, drops the scratch database and exits with 1. */
 function installFailureHandlers() {
   process.on('uncaughtException', failed)
   process.on('unhandledRejection', failed)

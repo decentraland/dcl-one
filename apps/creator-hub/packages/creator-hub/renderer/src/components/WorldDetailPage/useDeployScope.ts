@@ -9,12 +9,11 @@ import type { ManagedProject } from '/shared/types/manage';
 import type { DeployScope } from './worldPermissions';
 
 /**
- * How far the account's deploy grant on the World reaches, or `'loading'` while it is read. Owners
- * need no lookup. A failed lookup answers `'parcels'`: the narrower page never offers a save the
- * server would refuse.
+ * Deploy grant reach on the World, or `'loading'` while read. A failed lookup answers `'parcels'`,
+ * so the narrower page never offers a save the server would refuse.
  *
- * The answer is kept in local state rather than read from the store, because the Scenes tab refetches
- * the same permissions on mount; following the store's `loading` would unmount the tab and loop.
+ * Kept in local state, not the store: the Scenes tab refetches on mount, and following the store's
+ * `loading` would unmount the tab and loop.
  */
 export function useDeployScope(
   project: ManagedProject | undefined,

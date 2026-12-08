@@ -23,14 +23,12 @@ export async function wrapSignedFetch<T = unknown>(
   return [null, body ?? {}] as [null, T];
 }
 
-// Types for the result object with discriminated union
 export type Success<T> = [null, T];
 
 export type Failure<E> = [E, null];
 
 export type Result<T, E = Error> = Success<T> | Failure<E>;
 
-// Main wrapper function
 export async function tryCatch<T, E = Error>(promise: Promise<T>): Promise<Result<T, E>> {
   try {
     const data = await promise;
@@ -58,7 +56,7 @@ export function getDomain(realm: PBRealmInfo | undefined = realmCache) {
   return 'zone';
 }
 
-// Decentraland's own hosts, where each service has a host of its own.
+// Decentraland hosts serve each service on its own host.
 const DECENTRALAND_HOST = /^(?:[a-z0-9-]+\.)*decentraland\.(?:org|zone|today)$/i;
 
 // The origin of a realm that is a node: it serves every service, and the docs, under its origin.
@@ -69,9 +67,8 @@ function nodeOrigin(realm: PBRealmInfo | undefined): string | undefined {
 }
 
 /**
- * The URL of `path` on a service of the realm's deployment. A Decentraland realm's services each
- * have a host (`https://comms-gatekeeper.decentraland.org`). Any other realm is a node that serves
- * them under its origin (`https://<node>/comms-gatekeeper`), as its gateway routes them.
+ * URL of `path` on a realm service. Decentraland realms give each service its own host; other
+ * realms serve the services under their origin.
  */
 export function serviceUrl(
   service: string,

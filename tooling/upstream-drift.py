@@ -43,13 +43,9 @@ PIN = ROOT / 'rendering/bevy-explorer'
 CACHE = ROOT / '.cache/upstream-drift'
 API_CACHE = CACHE / 'api'
 DATA = CACHE / 'data.json'
-# Where Cargo takes the patched sources from: MIRROR of tooling/patched-sources.py.
 REPOSITORY = 'https://github.com/decentraland/dcl-one'
 USER_AGENT = f'dcl-one upstream-drift ({REPOSITORY})'
 EXPLORER = 'decentraland/bevy-explorer'
-
-
-# ---------------------------------------------------------------- cached fetchers
 
 def cached(key, fetch):
     API_CACHE.mkdir(parents=True, exist_ok=True)
@@ -61,7 +57,6 @@ def cached(key, fetch):
         path.write_text(json.dumps(value), encoding='utf-8')
     return value
 
-
 def gh_api(path):
     result = subprocess.run(['gh', 'api', path], capture_output=True, text=True)
     if result.returncode:
@@ -70,10 +65,8 @@ def gh_api(path):
         raise RuntimeError(f'gh api {path}: {result.stderr.strip()[:300]}')
     return json.loads(result.stdout)
 
-
 def gh(path):
     return cached('gh:' + path, lambda: gh_api(path))
-
 
 def gh_pages(path, per_page=100, limit=10):
     """Concatenate paginated list results."""
@@ -88,7 +81,6 @@ def gh_pages(path, per_page=100, limit=10):
             break
     return items
 
-
 def crates_io(name):
     def fetch():
         time.sleep(1.1)  # crates.io asks for one request per second
@@ -102,9 +94,6 @@ def crates_io(name):
             raise
     return cached('crates:' + name, fetch)
 
-
-# ---------------------------------------------------------------- pinned sources
-
 def lock_packages(cargo_lock_text):
     packages = []
     for block in cargo_lock_text.split('[[package]]')[1:]:
@@ -112,15 +101,12 @@ def lock_packages(cargo_lock_text):
         packages.append({'name': fields['name'], 'version': fields['version'], 'source': fields.get('source', '')})
     return packages
 
-
 def github_repo(url):
     match = re.fullmatch(r'https://github\.com/([^/]+)/([^/]+?)(?:\.git)?', url)
     return match.groups() if match else None
 
-
 def manifests(source_dir):
     return [source_dir / 'Cargo.toml', *sorted((source_dir / 'crates').glob('*/Cargo.toml'))]
-
 
 def patch_row(path):
     """The origin commit a patch of a series names in its header. A patch written in this repository
@@ -135,7 +121,6 @@ def patch_row(path):
             'date': fields.get('Date:', '')[:10], 'title': fields.get('Subject:', path.stem),
             'author': '/'.join(origin) if origin else ''}
 
-
 def patched_sources(patches_dir):
     """Every <name>/source.toml: the upstream commit this repository patches, with its series."""
     sources = []
@@ -144,7 +129,6 @@ def patched_sources(patches_dir):
         sources.append({'name': pin['name'], 'upstream': pin['upstream'], 'commit': pin['commit'], 'ref': pin.get('ref') or None,
                         'patches': [patch_row(p) for p in sorted((path.parent / 'series').glob('*.patch'))]})
     return sources
-
 
 def lock_git_sources(cargo_lock_text):
     """Every git source of a Cargo.lock with the crates it supplies. `ref` is the branch or tag
@@ -159,7 +143,6 @@ def lock_git_sources(cargo_lock_text):
         grouped.setdefault((url, params.get('branch') or params.get('tag'), commit), []).append((package['name'], package['version']))
     return [{'name': url.rstrip('/').rsplit('/', 1)[-1].removesuffix('.git'), 'upstream': url, 'commit': commit, 'ref': ref, 'crates': sorted(crates)}
             for (url, ref, commit), crates in sorted(grouped.items(), key=lambda item: (item[0][0], item[0][2]))]
-
 
 def harvest_reasons(manifest_text, urls):
     """The `#` comment block right above the first manifest line naming each git url."""
@@ -180,14 +163,12 @@ def harvest_reasons(manifest_text, urls):
             break
     return reasons
 
-
 def canonical(url):
     """A git URL without what GitHub does not read, as `pins` of tooling/patched-sources.py compares it."""
     url = url.lower()
     while url.endswith(('/', '.git')):
         url = url.removesuffix('/').removesuffix('.git')
     return url
-
 
 def pinned_sources(pin=PIN):
     """The patched sources, then the other git sources the lock keeps with the manifests' reasons."""
@@ -200,9 +181,6 @@ def pinned_sources(pin=PIN):
         source['reason'] = reasons.get(source['upstream'])
     return patched_sources(pin / 'patches') + locked
 
-
-# ---------------------------------------------------------------- check
-
 def scheme_tags(repo, ref, api):
     """The repository's tags in the naming scheme of `ref`; a ref that is not among them is a branch.
     GitHub answers with every matching ref at once."""
@@ -210,12 +188,10 @@ def scheme_tags(repo, ref, api):
     rows = api(f'repos/{repo}/git/matching-refs/tags/{urllib.parse.quote(prefix)}') or []
     return [name for name in (row['ref'].removeprefix('refs/tags/') for row in rows) if tag_prefix(name) == prefix]
 
-
 def newer_tags(tags, ref):
     """The tags past `ref`, oldest first. Pre-releases count only when `ref` is one."""
     newer = [tag for tag in tags if tag_order(tag) > tag_order(ref) and (tag_order(tag)[1] or not tag_order(ref)[1])]
     return sorted(newer, key=tag_order)
-
 
 def named_ref(repo, ref, api):
     """('tag' or 'branch', commit id) of the tag or branch with exactly this name, or None. GitHub
@@ -228,7 +204,6 @@ def named_ref(repo, ref, api):
         if target:
             return kind, target['sha']
     return None
-
 
 def check_source(source, api=gh_api):
     """How far the watched ref is from the pinned commit; for a tag, also the newer tags of its
@@ -246,7 +221,6 @@ def check_source(source, api=gh_api):
     return {'ref': ref, 'ahead': compare['ahead_by'], 'behind': compare['behind_by'], 'named': bool(source['ref']),
             'tag': kind == 'tag', 'newer_tags': newer_tags(tags, ref)}
 
-
 def off_ref(result):
     """Why the pinned commit is not on the ref the source names, or None. A source that names no
     ref watches the default branch, which claims nothing about the pin."""
@@ -257,7 +231,6 @@ def off_ref(result):
     if result['tag'] and result['ahead']:
         return f'the tag moved, or never named the pin: it is {result["ahead"]} commit(s) past it'
     return None
-
 
 def check_report(sources, api=gh_api):
     """(text, ok): one line per source; ok is false when a source could not be checked or is not
@@ -292,15 +265,10 @@ def check_report(sources, api=gh_api):
             f'pin not on its ref: {off}; not checked: {failed}.')
     return '\n'.join([head, '', *lines]) + '\n', not failed and not off
 
-
-# ---------------------------------------------------------------- drift map
-
-
 def commit_row(c):
     return {'sha': c['sha'], 'date': c['commit']['committer']['date'][:10],
             'title': c['commit']['message'].splitlines()[0][:200],
             'author': (c.get('author') or {}).get('login') or c['commit']['author']['name']}
-
 
 def compare_all(repo, base, head, cap=600):
     """Every commit of a compare (the API lists 250 per page), capped."""
@@ -318,16 +286,13 @@ def compare_all(repo, base, head, cap=600):
     return {'status': first['status'], 'ahead_by': first['ahead_by'], 'behind_by': first['behind_by'],
             'total_commits': first['total_commits'], 'commits': [commit_row(c) for c in commits[:cap]]}
 
-
 def tag_prefix(tag):
     """The non-numeric lead of a tag ('v', 'livekit-ffi/v', ''): one naming scheme per package."""
     return re.match(r'^[^0-9]*', tag).group(0)
 
-
 def version_key(tag):
     nums = re.findall(r'\d+', tag)
     return tuple(int(n) for n in nums[:4]) + (0,) * (4 - len(nums[:4]))
-
 
 def tag_order(tag):
     """Sort key of a tag within its scheme: (version, 1 for a release and 0 for a pre-release, the
@@ -336,7 +301,6 @@ def tag_order(tag):
     numbers = [int(n) for n in version.split('.') if n][:4]
     return (tuple(numbers) + (0,) * (4 - len(numbers)), int(not suffix),
             ''.join(re.findall(r'[a-z]+', suffix.lower())), tuple(int(n) for n in re.findall(r'\d+', suffix)))
-
 
 def releases_since(parent, base_date, base_tag):
     releases = gh_pages(f'repos/{parent}/releases', limit=3)
@@ -352,7 +316,6 @@ def releases_since(parent, base_date, base_tag):
         out.append({'tag': r['tag_name'], 'name': r.get('name') or r['tag_name'], 'date': published,
                     'prerelease': bool(r.get('prerelease')), 'url': r['html_url'], 'body': (r.get('body') or '')[:6000]})
     return sorted(out, key=lambda r: r['date'])
-
 
 def collect_sources(sources):
     """One entry per pinned source in the shape the site reads: `rev` is the pinned commit, `branch`
@@ -393,9 +356,6 @@ def collect_sources(sources):
               f'releases={len(entry["releases_since_base"])}', file=sys.stderr)
     return entries
 
-
-# ---------------------------------------------------------------- advisories
-
 def parse_version(v):
     parts = re.split(r'[.+-]', v)
     nums = []
@@ -404,7 +364,6 @@ def parse_version(v):
     while len(nums) < 3:
         nums.append(0)
     return tuple(nums), ('-' in v)
-
 
 def matches_req(version, req):
     """A conservative subset of Cargo version requirements."""
@@ -422,13 +381,12 @@ def matches_req(version, req):
         elif op == '<': ok &= v < t
         elif op == '=': ok &= v == t
         elif op == '~': ok &= v[:2] == t[:2] and v >= t
-        else:  # caret
+        else:
             digits = len([p for p in target.split('.') if p.isdigit()])
             if t[0] > 0: ok &= v[0] == t[0] and v >= t
             elif digits >= 2 and t[1] > 0: ok &= v[:2] == t[:2] and v >= t
             else: ok &= v == t
     return ok
-
 
 def parse_advisory(markdown):
     m = re.search(r'```toml\n(.*?)```', markdown, re.S)
@@ -446,14 +404,12 @@ def parse_advisory(markdown):
             'withdrawn': adv.get('withdrawn'),
             'patched': versions.get('patched', []), 'unaffected': versions.get('unaffected', [])}
 
-
 def affected(version, advisory):
     if any(matches_req(version, r) for r in advisory['patched']):
         return False
     if any(matches_req(version, r) for r in advisory['unaffected']):
         return False
     return True
-
 
 def advisory_files(tree):
     """Advisory blob shas per crate ({crate: [sha]}, in file-name order) from the recursive git tree
@@ -469,7 +425,6 @@ def advisory_files(tree):
         if entry['type'] == 'blob' and len(parts) == 3 and parts[0] == 'crates' and parts[2].endswith('.md'):
             files.setdefault(parts[1], []).append((parts[2], entry['sha']))
     return {crate: [sha for _name, sha in sorted(entries)] for crate, entries in files.items()}
-
 
 def collect_advisories(lock_pkgs):
     files_by_crate = advisory_files(gh('repos/rustsec/advisory-db/git/trees/main?recursive=1'))
@@ -500,9 +455,6 @@ def collect_advisories(lock_pkgs):
         print(f'  advisory {entry["crate"]} {entry["sha"]}: {entry["reason"]}', file=sys.stderr)
     return {'crates_with_entries': hits, 'findings': findings, 'withdrawn': withdrawn, 'unreadable': unreadable}
 
-
-# ---------------------------------------------------------------- direct deps vs crates.io
-
 def direct_registry_deps(source_dir):
     deps = {}
     for mf in manifests(source_dir):
@@ -516,7 +468,6 @@ def direct_registry_deps(source_dir):
                 elif isinstance(spec, dict) and 'git' not in spec and 'path' not in spec and 'version' in spec:
                     deps.setdefault(spec.get('package', name), spec['version'])
     return deps
-
 
 def collect_registry_drift(source_dir, lock_pkgs):
     deps = direct_registry_deps(source_dir)
@@ -549,9 +500,6 @@ def collect_registry_drift(source_dir, lock_pkgs):
     print(f'  registry: {len(rows)} direct crates.io dependencies, {sum(1 for r in rows if r["gap"] == "major")} a major behind', file=sys.stderr)
     return rows
 
-
-# ---------------------------------------------------------------- lock shape
-
 def lock_shape(lock_pkgs):
     by_source = {}
     for p in lock_pkgs:
@@ -563,7 +511,6 @@ def lock_shape(lock_pkgs):
     duplicates = sorted((n, sorted(v)) for n, v in names.items() if len(v) > 1)
     return {'packages': len(lock_pkgs), 'by_source': by_source,
             'duplicates': [{'name': n, 'versions': v} for n, v in duplicates]}
-
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -595,7 +542,6 @@ def main():
     data['registry'] = collect_registry_drift(source_dir, lock_pkgs)
     CACHE.mkdir(parents=True, exist_ok=True)
     DATA.write_text(json.dumps(data, indent=1), encoding='utf-8')
-    # one file per source for the research agents, with the advisories against its crates
     slices = CACHE / 'sources'
     slices.mkdir(exist_ok=True)
     for src in data['sources']:
@@ -606,7 +552,6 @@ def main():
     print(f'wrote {len(data["sources"])} source slices to {slices.relative_to(ROOT)}')
     print(f'wrote {DATA.relative_to(ROOT)} ({DATA.stat().st_size // 1024} KiB)')
     return 0
-
 
 if __name__ == '__main__':
     sys.exit(main())

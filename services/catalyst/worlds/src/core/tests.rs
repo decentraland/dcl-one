@@ -243,8 +243,6 @@ async fn access_log_drops_count_rows_by_queue_and_insert_failure() {
             .contains("worlds_access_log_rows_dropped_total{reason=\"insert_error\"} 0")
     );
 
-    // A constraint failure discards one whole batch during shutdown. The remaining
-    // two queued rows must still persist after admission has been closed.
     f.state
         .record_access(&world, "visitor", "invalid_action", "room");
     for _ in 1..(super::ACCESS_LOG_BATCH + 2) {
@@ -556,7 +554,6 @@ async fn deploy(
     footprint: &[&str],
     replacement: &Deploy,
 ) -> Result<(), super::http::ApiError> {
-    // deploy_scene requires the entity blob; seed it for canonical ids.
     if crate::auth::is_canonical_cid(entity_id) {
         f.storage
             .store(entity_id, bytes::Bytes::from(entity.to_string()))
@@ -668,7 +665,6 @@ async fn first_deploy_seeds_the_resolved_name_owner() {
         stored_owner(&f.pool, &world).await.as_deref(),
         Some(name_owner.address.as_str())
     );
-    // A stranger (no NAME) is refused with the old message, and nothing lands.
     let stranger = Wallet::random();
     let other = world_name();
     let d = deployment(&stranger, &other, "Nope", "0,0", &["0,0"]).await;
@@ -1098,8 +1094,6 @@ async fn a_base_outside_the_scene_footprint_never_becomes_the_scene_identity() {
         .collect();
     assert!(bases.contains(&("bafyliar".to_string(), Some("0,0".to_string()))));
     assert!(bases.contains(&("bafyhonest".to_string(), Some("1,1".to_string()))));
-    // The resolver agrees: the liar's base is its first parcel; each scene
-    // has its own storage scope whatever its base claims.
     let active = rooms::world_scene(&f.pool, &world, &SceneId::parse("bafyliar").unwrap())
         .await
         .unwrap()
@@ -1242,12 +1236,10 @@ async fn fractional_timestamps_compare_as_numbers() {
     };
     const T: f64 = 1_731_100_000_000.123;
     publish("bafyb", T).await.unwrap();
-    // Equal: the greater entity id wins.
     assert_newer_refusal(publish("bafya", T).await);
     publish("bafyc", T)
         .await
         .expect("an equal timestamp with a greater id");
-    // A thousandth older loses whatever its id; a thousandth newer wins.
     assert_newer_refusal(publish("bafyz", 1_731_100_000_000.122).await);
     publish("bafyd", 1_731_100_000_000.124)
         .await
@@ -1597,7 +1589,6 @@ async fn publishing_an_older_entity_answers_400_and_keeps_the_newer_scene() {
         body,
         json!({ "error": "Bad request", "message": "Deployment failed: a newer scene is already deployed on one or more of these parcels." })
     );
-    // Refused before any of its files is stored (upstream `entity-deployer.ts` fast-fail).
     assert!(!f.storage.exist(&older.thumb_hash).await.unwrap());
     assert_eq!(
         deployed_entity_ids(&f.pool, &world).await,
@@ -1932,7 +1923,6 @@ async fn replaced_and_undeployed_scenes_are_retained_until_evicted() {
 
     store::undeploy_world(&f.pool, &world).await.unwrap();
     assert_eq!(retired_ids(&f, &world).await, ["bafyretnew", "bafyretold"]);
-    // A re-publish of a retired entity makes it active only.
     deploy(
         &f,
         &world,
@@ -2119,7 +2109,6 @@ async fn publishes_and_undeploys_keep_a_storage_identity_per_scene() {
     .await
     .unwrap();
 
-    // A redeploy overlapping that scene alone keeps it, its base moved.
     publish("bafya2", timed(2, "0,2", &["0,1", "0,2"]), &["0,1", "0,2"]).await;
     assert_eq!(scene_identity(&f, &world, "bafya2").await, Some(a));
     assert_eq!(
@@ -2127,12 +2116,10 @@ async fn publishes_and_undeploys_keep_a_storage_identity_per_scene() {
         vec![(a, vec!["0,1".to_string(), "0,2".to_string()], true)]
     );
 
-    // A scene overlapping none gets its own.
     publish("bafyb", timed(3, "5,5", &["5,5"]), &["5,5"]).await;
     let b = scene_identity(&f, &world, "bafyb").await.unwrap();
     assert_ne!(a, b);
 
-    // One overlapping both gets a new one and retires both.
     publish("bafyc", timed(4, "5,5", &["0,2", "5,5"]), &["0,2", "5,5"]).await;
     let c = scene_identity(&f, &world, "bafyc").await.unwrap();
     assert!(c != a && c != b);
@@ -2143,7 +2130,6 @@ async fn publishes_and_undeploys_keep_a_storage_identity_per_scene() {
         .collect();
     assert_eq!(states, vec![(a, false), (b, false), (c, true)]);
 
-    // A publish beside it, then an undeploy of each: every identity retires.
     publish("bafyd", timed(5, "9,9", &["9,9"]), &["9,9"]).await;
     let d = scene_identity(&f, &world, "bafyd").await.unwrap();
     store::undeploy_scene(&f.pool, &world, Parcel::parse("0,2").unwrap(), None)
@@ -2977,7 +2963,6 @@ async fn permission_parcels_lifecycle() {
     assert!(!strm.is_world_wide);
     assert_eq!(strm.parcel_count, 1);
 
-    // Removing the last parcel drops the grant instead of widening it.
     assert!(
         store::remove_parcels_from_permission(
             &f.pool,
@@ -3012,7 +2997,6 @@ async fn permission_parcels_lifecycle() {
         .is_some()
     );
 
-    // A world-wide grant is untouched by removing parcels it never had.
     assert!(
         store::remove_parcels_from_permission(
             &f.pool,
@@ -3391,7 +3375,6 @@ async fn community_allow_lists_require_membership_and_revoke_on_exit() {
     let community_path = |c: Uuid| format!("/world/{w}/permissions/access/communities/{c}");
     let not_member = format!("You are not a member of the following communities: {foreign}.");
 
-    // Adding a community the signer is not a member of is refused on both routes.
     let meta = |communities: Vec<String>| {
         json!({ "type": "allow-list", "wallets": [listed.as_str(), granted.as_str()], "communities": communities })
             .to_string()
@@ -3430,7 +3413,6 @@ async fn community_allow_lists_require_membership_and_revoke_on_exit() {
     .await;
     recorded.take();
 
-    // Admission: a member by community, the listed wallet once, by its grant.
     let access = async |who: &Address| {
         let now = chrono::Utc::now().naive_utc();
         f.state
@@ -3449,7 +3431,6 @@ async fn community_allow_lists_require_membership_and_revoke_on_exit() {
     );
     assert_eq!(access(&stranger).await, Access::NotAllowed);
 
-    // Removing a wallet grant keeps a wallet a listed community still admits.
     sqlx::query("INSERT INTO worlds.world_scenes (world_name, entity_id, deployment_auth_chain, entity, deployer, parcels, size) VALUES ($1, 'bafyc', '[]', '{}', 'owner', ARRAY['0,0'], 0)")
         .bind(world.key())
         .execute(&f.pool)
@@ -3469,8 +3450,6 @@ async fn community_allow_lists_require_membership_and_revoke_on_exit() {
         Access::Allowed(AccessGrant::Community)
     );
 
-    // Leaving re-decides: the owner, the listed wallet and a member of
-    // another listed community stay; a community no world lists kicks nobody.
     for who in [&owner.address, &listed, &member] {
         leave_community(&f.pool, joined, who).await;
         f.state.community_member_removed(joined, who).await;
@@ -3487,7 +3466,6 @@ async fn community_allow_lists_require_membership_and_revoke_on_exit() {
         }]
     );
 
-    // Deleting a community, or taking it off the list, re-decides everyone.
     let before: (uuid::Uuid, chrono::NaiveDateTime) = sqlx::query_as(
         "SELECT revision,changed_at FROM social.world_access_rechecks WHERE world_name=$1",
     )
@@ -3515,8 +3493,6 @@ async fn community_allow_lists_require_membership_and_revoke_on_exit() {
             world: world.clone()
         }]
     );
-    // A completed check parks the row at infinity (comms `complete_recheck`).
-    // A closure makes it due again. The revision and the cutoff do not change.
     sqlx::query(
         "UPDATE social.world_access_rechecks SET next_attempt_at='infinity' WHERE world_name=$1",
     )
@@ -3768,7 +3744,6 @@ async fn community_closure_with_failed_queue_insert(f: Fixture) {
     for who in [&granted, &member] {
         leave_community(&f.pool, community, who).await;
     }
-    // Fail only this world's queue writes; policy and community rows remain readable.
     assert!(
         world
             .key()
@@ -3972,7 +3947,6 @@ async fn allow_list_edits_are_guarded_updates() {
         other => panic!("unexpected access {other:?}"),
     }
 
-    // Caps: the wallet list refuses its 1001st entry, communities their 51st.
     let many: Vec<String> = (0..999).map(|i| format!("0x{i:040x}")).collect();
     let communities: Vec<String> = (0..50).map(|_| Uuid::new_v4().to_string()).collect();
     store::store_access_for_owner(
@@ -4048,7 +4022,6 @@ async fn allow_list_edits_are_guarded_updates() {
         .unwrap(),
         AllowListEditOutcome::Applied
     );
-    // The policy reads the same rows: a listed wallet enters, a stranger does not.
     let now = chrono::Utc::now().naive_utc();
     assert_eq!(
         f.state
@@ -4066,7 +4039,6 @@ async fn allow_list_edits_are_guarded_updates() {
             .unwrap(),
         crate::policy::Access::NotAllowed
     );
-    // A type change drops the list: back to allow-list, nobody is listed.
     store::store_access_for_owner(&f.pool, &world, &owner, &AccessSetting::Unrestricted)
         .await
         .unwrap();
@@ -4107,7 +4079,6 @@ async fn active_content_keys_names_every_referenced_blob_and_fails_closed_on_an_
     )
     .await
     .unwrap();
-    // Same timestamp: the greater entity id wins the tie.
     deploy(
         &f,
         &world,
@@ -4149,9 +4120,6 @@ async fn active_content_keys_names_every_referenced_blob_and_fails_closed_on_an_
         );
     }
 
-    // The set is a whole-table scan, so the fail-closed half runs in the same
-    // test (a broken row must not be visible to the shared database's other
-    // tests while they read the set).
     let (world, owner) = (world_name(), Wallet::random().address);
     let id = format!("bafybroken{}", Uuid::new_v4().simple());
     deploy(
@@ -4194,7 +4162,6 @@ async fn active_content_keys_names_every_referenced_blob_and_fails_closed_on_an_
 #[tokio::test]
 async fn scoped_replacement_conflicts_on_unauthorized_overlap() {
     let Some(f) = fixture().await else { return };
-    // The 409 names the world as deployed (upstream `SceneReplacementConflictError`).
     let world = WorldName::parse(&format!("Mixed{}", world_name().display())).unwrap();
     let owner = Wallet::random().address;
     let thumb = store_png(&f).await;
@@ -4282,7 +4249,6 @@ async fn admin_pages_and_the_index_agree_on_the_scene_count() {
         .await
         .unwrap();
     assert!(empty.is_empty());
-    // Concurrent tests may add worlds between calls.
     assert!(total_past_end >= total, "{total_past_end} < {total}");
     let (empty, zero_limit_total) = store::admin_list_worlds_page(&f.pool, 0, 0).await.unwrap();
     assert!(empty.is_empty());
@@ -4611,7 +4577,6 @@ async fn every_route_answers_its_contract() {
         Some("thumbnail.png"),
         &vec![0u8; 2 * 1024 * 1024 + 1],
     )]);
-    // `world-settings-handler.spec.ts:1045-1080`.
     assert_eq!(
         expect(
             app,
@@ -4890,7 +4855,6 @@ async fn every_route_answers_its_contract() {
         identity: owner.display(),
         ..Default::default()
     };
-    // `serve` fans the webhook's events out to worlds beside the other consumers.
     struct Other(std::sync::Mutex<usize>);
     impl RoomEventSink for Other {
         fn observe_room_event(&self, _: &RoomEvent) {
@@ -5123,7 +5087,6 @@ async fn every_route_answers_its_contract() {
         200,
     )
     .await;
-    // Nothing left standing there still answers 200 with the same message.
     let again = expect(
         app,
         Case::new("delete", format!("/world/{w}/scenes/0,0"))
@@ -5170,7 +5133,6 @@ async fn every_route_answers_its_contract() {
     .await;
     assert_eq!(undeployed, json!({}));
     assert!(deployed_entity_ids(&f.pool, &world).await.is_empty());
-    // Upstream answers the string `{}`, so `text/plain` (`undeploy-entity-handler.ts`).
     post_entity(app, &good, 200).await;
     let request = Case::new("delete", format!("/entities/{w}"))
         .signed(&owner)
@@ -5345,7 +5307,6 @@ async fn owner_gated_permission_routes_verify_the_bare_path_through_the_gateway_
         "/world/{w}/permissions/deployment/address/{}/parcels",
         grantee.display()
     );
-    // Adding a community requires the signer to be one of its members.
     let community = format!(
         "/world/{w}/permissions/access/communities/{}",
         seed_community(&f.pool, &[&owner.address]).await
@@ -5413,7 +5374,6 @@ async fn a_worlds_rows_wait_for_a_send_in_flight_and_a_superseded_worker_claims_
     };
     let cancel = CancellationToken::new();
 
-    // Another worker is sending the first row.
     sqlx::query(
         "UPDATE worlds.forward_outbox SET status = 'sending', attempts = 1, \
              next_attempt_at = timezone('UTC', now()) + interval '5 minutes' WHERE entity_id = $1",
@@ -5429,9 +5389,6 @@ async fn a_worlds_rows_wait_for_a_send_in_flight_and_a_superseded_worker_claims_
         vec![("sending".to_string(), 1), ("queued".to_string(), 0)]
     );
 
-    // That worker died with its claim, which still has minutes to run. Past
-    // half the upstream's window the world's next publish no longer waits
-    // for it: waiting out the claim would leave it too old to be accepted.
     sqlx::query(
         "UPDATE worlds.forward_outbox SET updated_at = timezone('UTC', now()) - $2 * interval '1 millisecond' \
          WHERE entity_id = $1",
@@ -5449,7 +5406,6 @@ async fn a_worlds_rows_wait_for_a_send_in_flight_and_a_superseded_worker_claims_
     );
     assert_eq!(upstream.posts().len(), 1);
 
-    // The dead worker's claim ran out: its row is due again.
     sqlx::query(
         "UPDATE worlds.forward_outbox SET next_attempt_at = timezone('UTC', now()) - interval '1 second' \
          WHERE entity_id = $1",
@@ -5459,7 +5415,6 @@ async fn a_worlds_rows_wait_for_a_send_in_flight_and_a_superseded_worker_claims_
     .await
     .unwrap();
 
-    // A worker whose lease moved claims nothing and sends nothing.
     let namespace = format!("test-{}", uuid::Uuid::new_v4().simple());
     let leases = Arc::new(crate::jobs::Leases::new(
         f.pool.clone(),
@@ -5487,10 +5442,10 @@ async fn a_worlds_rows_wait_for_a_send_in_flight_and_a_superseded_worker_claims_
     );
     held.release().await;
 
-    // The fenced claim dropped its transaction rather than rolling it back:
-    // sqlx sends that ROLLBACK as the connection returns to the pool, so the
-    // row it locked stays locked a moment longer, and a claim, which skips
-    // locked rows, would pass it over until then. Wait for the lock to go.
+    // The fenced claim dropped its transaction rather than rolling back: sqlx
+    // sends that ROLLBACK when the connection returns to the pool, so the row
+    // stays locked a moment, and a claim that skips locked rows would pass it
+    // over. Wait for the lock.
     let until = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
         let mut probe = f.pool.begin().await.unwrap();
@@ -5658,8 +5613,6 @@ async fn local_publishes_are_forwarded_unchanged_and_replaced_ones_superseded() 
         404,
     )
     .await;
-    // Paged from just past each row, the newest accepted record is that
-    // one, whatever other tests queue on the shared database meanwhile.
     for entity_id in [&second.entity_id, &other.entity_id] {
         let id: i64 =
             sqlx::query_scalar("SELECT id FROM worlds.forward_outbox WHERE entity_id = $1")
@@ -5690,7 +5643,6 @@ async fn local_publishes_are_forwarded_unchanged_and_replaced_ones_superseded() 
     )
     .await;
 
-    // A re-publish of an accepted scene is a fresh record, queued again.
     sqlx::query("DELETE FROM worlds.world_scenes WHERE entity_id = $1")
         .bind(&other.entity_id)
         .execute(&f.pool)
@@ -5705,8 +5657,6 @@ async fn local_publishes_are_forwarded_unchanged_and_replaced_ones_superseded() 
             .unwrap();
     assert_eq!(again, ("queued".to_string(), 0));
 
-    // The upstream refuses it; the operator requeues it once the cause is
-    // fixed. A superseded record is not requeued: the scene is gone here.
     upstream.answer(400, "refused upstream");
     let report = forwarder.run_pass(&CancellationToken::new()).await.unwrap();
     assert_eq!((report.rejected, report.total()), (1, 1));
@@ -5925,7 +5875,6 @@ async fn an_unsigned_settings_put_is_refused_by_the_signed_fetch_before_the_body
             "{text}"
         );
     }
-    // Signed, the parser then refuses what is not a multipart form, in busboy's words.
     let body = expect(
         &f.app,
         Case::new("put", &path)
@@ -6027,7 +5976,6 @@ async fn settings_empty_values_follow_the_upstream_handler() {
     let owner = Wallet::random();
     let world = owned_world(&f, &owner).await;
 
-    // The handler's own `{error: <message>}` (`world-settings-handler.ts:208-213`).
     let body = put_settings(&f, &world, &owner, &[("title", None, b"")], 400).await;
     assert_eq!(
         body,
@@ -6128,7 +6076,6 @@ async fn parcel_bodies_are_schema_validated_on_every_parcel_route() {
                 answer["message"], "Invalid JSON body",
                 "{method} {path} {body}"
             );
-            // The schema validator's own shape, not the worlds envelope.
             assert_eq!(answer["ok"], false, "{answer}");
             assert!(answer["data"][0]["keyword"].is_string(), "{answer}");
         }
@@ -6247,8 +6194,6 @@ async fn deleting_an_address_grant_requires_a_valid_world() {
         )
     };
 
-    // Upstream's `isWorldValid` needs the row, not a scene: an owner who
-    // added a collaborator before the first deploy can remove it.
     let (sceneless, sceneless_owner) = (world_name(), Wallet::random());
     f.names.set(&sceneless_owner.address, sceneless.label());
     let grant = Case::new(
@@ -6273,8 +6218,6 @@ async fn deleting_an_address_grant_requires_a_valid_world() {
             .unwrap()
             .is_empty()
     );
-    // The `access` branch on the same world: the wallet leaves the
-    // allow-list and is re-decided (`RemoveWallet` + `revoke_unless_admitted`).
     let recorded = Arc::new(RecordedRevocations::default());
     f.state.add_revocation_sink(recorded.clone());
     let allow = Case::new(
@@ -6317,8 +6260,6 @@ async fn deleting_an_address_grant_requires_a_valid_world() {
     f.names.set(&unknown_owner.address, unknown.label());
     expect(&f.app, delete(&unknown).signed(&unknown_owner).await, 404).await;
 
-    // The deny list as `getRawWorldRecords` filters it: the entry without
-    // `.dcl`/`.eth` against the stored name, so a bare world name matches.
     let (bare, bare_owner) = (
         WorldName::parse(&format!(
             "bare{}",
@@ -6354,17 +6295,12 @@ async fn deleting_an_address_grant_requires_a_valid_world() {
                 .await
                 .unwrap()
         );
-        // `getAccessForWorld` reads the filtered-out world as the default.
         assert_eq!(access().await, "unrestricted");
-        // A bare name has no owner, so the route answers 401 before this check.
         expect(&f.app, delete(&bare).signed(&bare_owner).await, 401).await;
     }
 
     let world = owned_world(&f, &owner).await;
     {
-        // The one entry an owned world's stored name equals once `.eth` and
-        // `.dcl` are stripped once each (`String.replace`): the owner's
-        // DELETE answers 404 through the route.
         let entry = format!("{}.dcl.eth", world.key());
         let _denied = DenyListed::seed(&f.state.names, vec![entry]);
         let body = expect(&f.app, delete(&world).signed(&owner).await, 404).await;
@@ -6374,10 +6310,6 @@ async fn deleting_an_address_grant_requires_a_valid_world() {
         );
     }
     {
-        // `isWorldValid` first asks `checkNameDenyList` (`component.ts:71-74`):
-        // the name lowercased without its first `.eth` and `.dcl` against each
-        // entry lowercased, so a plain label entry in any case answers 404,
-        // while `getAccessForWorld` (route 1) still reads the stored access.
         store::store_access_for_owner(
             &f.pool,
             &world,
@@ -6762,7 +6694,6 @@ async fn served(app: &Router, method: &str, path: &str) -> (StatusCode, Option<S
 async fn worlds_contents_sniff_and_answer_legacy_sha256_keys() {
     let Some(f) = fixture().await else { return };
     let app = served_app(&f).await;
-    // `file-type` reads a PNG's chunks up to its IDAT: an IHDR, then an IDAT of 16 unique bytes.
     let png = bytes::Bytes::from(
         [
             &PNG_MAGIC[..],
@@ -6776,7 +6707,6 @@ async fn worlds_contents_sniff_and_answer_legacy_sha256_keys() {
     );
     let png_cid = hash_bytes_v1(&png);
     f.storage.store(&png_cid, png.clone()).await.unwrap();
-    // sha256("abc"), stored under the raw-leaf CIDv1 a deploy or import gives it.
     let abc_hex = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
     f.storage
         .store(&hash_bytes_v1(b"abc"), bytes::Bytes::from_static(b"abc"))
@@ -7017,8 +6947,6 @@ async fn index_lists_deny_listed_worlds_and_answers_upstream_fields() {
         let d = deployment(&owner, world, "Indexed", "0,0", &["0,0"]).await;
         post_entity(&f.app, &d, 200).await;
     }
-    // `getBannedNames` holds `BLOCKED_WORLD_NAMES` as configured (lowercased)
-    // and the list entries suffix-stripped; both compare with the full name.
     let (worlds, blobs) = served_states_with(
         &f,
         crate::Settings {
@@ -7029,8 +6957,6 @@ async fn index_lists_deny_listed_worlds_and_answers_upstream_fields() {
     worlds.names.seed(vec![banned.label().to_uppercase()]);
     let app = served_app_over(&f, worlds, blobs).await;
 
-    // A page size of its own: the index memo is process-wide (other tests'
-    // worlds may share the page).
     let body = expect(&app, Case::new("get", "/index?limit=9871"), 200).await;
     let entry = |world: &WorldName| {
         body["data"]
@@ -7219,7 +7145,6 @@ async fn configured_world_names_are_hidden_from_the_world_reads() {
     assert_eq!(names, vec![sibling.as_str()], "{body}");
     assert_eq!(body["total"], 1);
 
-    // The unblocked node serves the same world.
     expect(
         &f.app,
         Case::new("get", format!("/world/{name}/manifest")),
@@ -7302,7 +7227,6 @@ async fn configured_world_names_are_invalid_on_the_permission_routes() {
     let body = expect(&blocking.app, delete().signed(&owner).await, 404).await;
     assert_eq!(body["message"], json!(format!("World \"{w}\" not found.")));
 
-    // The unblocked node reads the stored access and accepts the DELETE.
     let body = expect(&f.app, read(), 200).await;
     assert_eq!(body["permissions"]["access"]["type"], "nft-ownership");
     expect(&f.app, delete().signed(&owner).await, 204).await;
@@ -7521,7 +7445,6 @@ async fn world_scenes_page_filter_and_count_like_the_old_listing() {
     )
     .await;
     assert_eq!((ids(&page), page["total"].clone()), (vec![b], json!(2)));
-    // `@dcl/schema-validator-component` 1.0.1's bodies (`scenes-handler.spec.ts:153-156` asserts `message`).
     assert_eq!(
         expect(&app, post(json!({ "coordinates": [] })), 400).await,
         json!({ "ok": false, "message": "Invalid JSON body", "data": [{
@@ -7552,8 +7475,6 @@ async fn world_scenes_page_filter_and_count_like_the_old_listing() {
         json!(0),
         "a coordinate past i32 matches no scene"
     );
-    // The Content-Type is checked before the body is read; a body over the
-    // cap answers `@dcl/http-server`'s own 413.
     let over = vec![b' '; crate::scenes::MAX_SCENES_QUERY_BODY_BYTES + 1];
     assert_eq!(
         expect(
@@ -7642,7 +7563,6 @@ async fn wallet_stats_report_names_space_and_block() {
     f.allowance.set(&owner.address, Some(5 * 1024 * 1024));
     let body = expect(&f.app, Case::new("get", &path), 200).await;
     assert_eq!(body["maxAllowedSpace"], json!("5242880"));
-    // A platform ban is not a quota block.
     sqlx::query("INSERT INTO worlds.blocked_wallets (wallet) VALUES ($1)")
         .bind(&owner.address)
         .execute(&f.pool)
@@ -7660,7 +7580,6 @@ async fn wallet_stats_report_names_space_and_block() {
     .unwrap();
     let body = expect(&f.app, Case::new("get", &path), 200).await;
     assert!(body["blockedSince"].as_str().unwrap().ends_with('Z'));
-    // An allowance outage degrades to the same caps.
     f.allowance.set(&owner.address, None);
     let body = expect(&f.app, Case::new("get", &path), 200).await;
     assert_eq!(
@@ -7691,7 +7610,6 @@ async fn permissions_owner_falls_back_to_the_name_holder() {
         200,
     )
     .await;
-    // `get-permissions.spec.ts`: `body.owner` is undefined.
     assert!(body.get("owner").is_none(), "{body}");
 }
 
@@ -7774,7 +7692,6 @@ async fn worlds_listing_reads_the_query_like_url_search_params_and_hides_banned_
     assert_eq!(body["total"], json!(1));
     f.state.names.seed(Vec::new());
 
-    // The first of a repeated key, as `searchParams.get` reads it.
     let body = expect(
         &f.app,
         Case::new("get", format!("{list}&sort=name&sort=bogus&search=other")),
@@ -7782,7 +7699,6 @@ async fn worlds_listing_reads_the_query_like_url_search_params_and_hides_banned_
     )
     .await;
     assert_eq!(body["total"], json!(2));
-    // `EthAddress.validate`: no `0X`, no surrounding whitespace.
     let address = Uuid::new_v4().simple().to_string() + "00000000";
     for bad in [format!("0X{address}"), format!("%200x{address}")] {
         expect(
@@ -7798,7 +7714,6 @@ async fn worlds_listing_reads_the_query_like_url_search_params_and_hides_banned_
         200,
     )
     .await;
-    // The 64 limit counts UTF-16 units: 30 CJK characters are 90 bytes.
     let cjk = "%E6%97%A5".repeat(30);
     expect(
         &f.app,
@@ -8014,7 +7929,6 @@ async fn world_limits_report_what_a_publish_is_checked_against() {
 
     let unowned = world_name();
     expect(app, limits_case(&unowned, ""), 404).await;
-    // A bare `foo` is not owned by the holder of `foo.dcl.eth`.
     let bare = WorldName::parse(world.owner_label().unwrap()).unwrap();
     expect(app, limits_case(&bare, ""), 404).await;
     set_limit_override(&f.pool, &unowned, None, Some(1234)).await;
@@ -8024,7 +7938,6 @@ async fn world_limits_report_what_a_publish_is_checked_against() {
         "an override's size needs no owner"
     );
 
-    // A publish reads the same limits.
     set_limit_override(&f.pool, &world, Some(5), Some(10)).await;
     assert_eq!(
         expect(app, limits_case(&world, ""), 200).await,
@@ -8113,7 +8026,6 @@ async fn deploy_parts_are_spooled_to_disk_and_removed_after_success_and_failure(
 async fn a_publish_past_the_upload_slots_gets_the_byte_budget_503() {
     let mut settings = test_settings();
     settings.upload_limits.max_concurrent_uploads = 1;
-    // The slot counter is process-wide: other tests' uploads only make the shed more certain.
     let _held = super::upload_limits::try_acquire_upload_slot(u64::MAX).expect("a slot");
     let Some(f) = fixture_full(PersonalWorldsPolicy::disabled(), None, None, settings).await else {
         return;
@@ -8195,7 +8107,6 @@ async fn a_deploy_reusing_a_blob_the_collector_removed_is_deferred_under_the_sto
         .await
         .unwrap();
 
-    // The collector's batch holds the exclusive side; the publish waits on the shared side.
     let mut batch = catalyst_storage::gc::lock_store_exclusive(&f.pool)
         .await
         .unwrap();
@@ -8248,8 +8159,6 @@ async fn a_deploy_reusing_a_blob_the_collector_removed_is_deferred_under_the_sto
     );
     assert!(entity_ids(&f, &world).await.is_empty());
 }
-
-// ── storage allowance, quota blocks and user notices ─────────────────────
 
 async fn set_scene_size(pool: &PgPool, world: &WorldName, entity_id: &str, size: i64) {
     sqlx::query(
@@ -8314,7 +8223,6 @@ async fn the_publish_cap_is_what_the_owners_allowance_leaves() {
     let app = &f.app;
     let size = |body: Value| body["maxSceneSizeInBytes"].as_str().unwrap().to_string();
 
-    // Only the scenes the publish replaces are credited back; no parcels credits the world.
     assert_eq!(
         size(expect(app, limits_case(&a, "?parcels=0,0"), 200).await),
         "150"
@@ -8329,19 +8237,16 @@ async fn the_publish_cap_is_what_the_owners_allowance_leaves() {
         size(expect(app, limits_case(&b, "?parcels=5,5"), 200).await),
         "0"
     );
-    // Capped per scene.
     f.allowance.set(&owner.address, Some(i64::MAX));
     assert_eq!(
         size(expect(app, limits_case(&b, ""), 200).await),
         crate::policy::MAX_SCENE_SIZE_BYTES.to_string()
     );
-    // A size override is outside the allowance.
     set_limit_override(&f.pool, &b, None, Some(7)).await;
     f.allowance.set(&owner.address, None);
     assert_eq!(size(expect(app, limits_case(&b, ""), 200).await), "7");
     expect(app, limits_case(&a, ""), 503).await;
 
-    // A publish is held to the same cap: 12 bytes over the 0,0 scene.
     let file: &[u8] = b"twelve bytes";
     let content = json!([{ "file": "a.bin", "hash": hash_bytes_v1(file) }]);
     let entity = publish_entity(&a, &["0,0"], content);
@@ -8354,7 +8259,6 @@ async fn the_publish_cap_is_what_the_owners_allowance_leaves() {
             .contains("storage allowance"),
         "{body}"
     );
-    // `b`'s override is outside the allowance: only the 1,0 scene stays charged.
     f.allowance.set(&owner.address, Some(50 + 10));
     let message = "Deployment failed: The deployment is too big. The maximum total size allowed is 10 bytes for scenes. You can upload up to 10 bytes but you tried to upload 12.";
     refused(app, &owner, entity.clone(), &[file], message).await;
@@ -8370,7 +8274,6 @@ async fn a_quota_block_warns_restricts_after_two_days_and_restores() {
     f.names.set(&owner, world.label());
     sized_scene(&f, &world, &owner, 'q', &["0,0"], 250).await;
     f.allowance.set(&owner, Some(100));
-    // Postgres keeps microseconds.
     let now = chrono::SubsecRound::trunc_subsecs(chrono::Utc::now().naive_utc(), 6);
     let t0 = now - chrono::TimeDelta::days(3);
     let hours = |h: i64| t0 + chrono::TimeDelta::hours(h);
@@ -8392,7 +8295,6 @@ async fn a_quota_block_warns_restricts_after_two_days_and_restores() {
     assert_eq!(warned[0].occurred_at, t0);
     assert!(!f.state.unblock_if_under_quota(&owner, hours(1)).await);
 
-    // Re-detected inside the grace: refreshed, no second warning.
     assert!(
         f.state
             .block_if_over_quota(&owner, hours(12))
@@ -8403,7 +8305,6 @@ async fn a_quota_block_warns_restricts_after_two_days_and_restores() {
     assert_eq!(notices_of(&f, MISSING_RESOURCES, &owner).len(), 1);
     assert!(notices_of(&f, ACCESS_RESTRICTED, &owner).is_empty());
 
-    // The world stays open for the grace, then /about and comms refuse it.
     let open = crate::policy::WorldAdmission::Open(crate::policy::AccessType::Unrestricted);
     assert_eq!(
         f.state
@@ -8438,7 +8339,6 @@ async fn a_quota_block_warns_restricts_after_two_days_and_restores() {
     assert_eq!(restricted.len(), 1);
     assert_eq!(restricted[0].occurred_at, hours(48));
 
-    // An allowance outage keeps the block.
     f.allowance.set(&owner, None);
     assert!(
         f.state
@@ -8462,7 +8362,6 @@ async fn a_quota_block_warns_restricts_after_two_days_and_restores() {
     assert!(!f.state.unblock_if_under_quota(&owner, now).await);
     assert!(!f.state.block_if_over_quota(&owner, now).await.unwrap());
 
-    // A size-overridden world does not count against the allowance.
     f.allowance.set(&owner, Some(100));
     set_limit_override(&f.pool, &world, None, Some(1024)).await;
     assert!(!f.state.block_if_over_quota(&owner, now).await.unwrap());
@@ -8492,7 +8391,6 @@ async fn a_publish_or_undeploy_that_frees_space_lifts_the_block() {
         200,
     )
     .await;
-    // The recheck runs off the request.
     let mut left: Option<String> = Some(String::new());
     for _ in 0..100 {
         left = sqlx::query_scalar("SELECT wallet FROM worlds.quota_blocks WHERE wallet = $1")
@@ -8521,7 +8419,6 @@ async fn the_allowance_follows_the_live_name_holder() {
         Wallet::random().address,
         Wallet::random().address,
     );
-    // `theirs` was sold to `owner` but is still stored under `previous`.
     sized_scene(&f, &theirs, &previous, 't', &["0,0"], 200).await;
     sized_scene(&f, &mine, &owner, 'm', &["0,0"], 100).await;
     f.names.set(&owner, theirs.label());
@@ -8588,7 +8485,6 @@ async fn a_quota_block_waits_for_a_concurrent_unblock_and_reevaluates() {
     sized_scene(&f, &world, &owner, 'r', &["0,0"], 250).await;
     f.allowance.set(&owner, Some(100));
 
-    // An undeploy holds the wallet's quota lock while it frees the space.
     let mut held = f.pool.begin().await.unwrap();
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
         .bind(format!("worlds.quota:{}", owner.as_str()))
@@ -8884,7 +8780,6 @@ async fn permission_edits_notify_each_address_actually_changed() {
             world.key()
         )
     );
-    // Granted again within the hour: the latest notice is the grant.
     expect(app, Case::new("put", &streamer).signed(&owner).await, 204).await;
     assert_eq!(count(PERMISSION_GRANTED, &d), 2);
     let latest = f
@@ -8992,7 +8887,6 @@ async fn concurrent_first_publishes_by_different_holders_report_the_replaced_own
             .map(|previous| (owner, previous))
         }));
     }
-    // Both publishes queue on the world's lock before either reads the owner.
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
         let waiting: i64 = sqlx::query_scalar(
@@ -9579,9 +9473,6 @@ async fn concurrent_publishes_cannot_overrun_the_allowance_together() {
             .await
         }));
     }
-    // The first publisher holds the catalogue revision row before waiting on quota;
-    // the second can wait on that publisher. Observe these exact sessions through
-    // the whole blocking chain, rather than requiring both to wait directly on quota.
     assert!(
         crate::shared::test_wait::until(async || {
             sqlx::query_scalar::<_, i64>(
@@ -9729,7 +9620,6 @@ async fn signed_routes_refuse_with_the_crypto_middleware_body() {
         ),
     ];
     let wallet = Wallet::random();
-    // The settings route reads a multipart body; an empty one carries the signed fetch.
     let case = |method: &'static str, path: &str| {
         let case = Case::new(method, path.to_string());
         if path.ends_with("/settings") {

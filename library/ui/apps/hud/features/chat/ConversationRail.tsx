@@ -1,6 +1,3 @@
-// The conversation rail beside the chat: the chat's close button, Nearby pinned first, then the
-// open DM tabs, then the open community chats. Each tab carries its unread count; a community's
-// also whether one of those lines @-mentions the local user, and whether it is streaming.
 
 import { useId } from 'react'
 import type { ChatState, CommunityConversation, Conversation } from '../session/useEngineSession'
@@ -18,7 +15,6 @@ function badge(count: number): React.JSX.Element | null {
   return count > 0 ? <span className={styles.railBadge}>{count > 9 ? '9+' : count}</span> : null
 }
 
-/** One DM tab on the rail: face, online dot, unread count; faded while the partner is unavailable. */
 function RailTab({ conversation, active, onSelect, onClose }: { conversation: Conversation; active: boolean; onSelect: () => void; onClose: () => void }): React.JSX.Element {
   const { name, picture, color } = usePartner(conversation.address)
   const { base } = splitName(name)
@@ -39,10 +35,7 @@ function RailTab({ conversation, active, onSelect, onClose }: { conversation: Co
 
 type RailStream = 'live' | 'listening' | null
 
-/** One community chat on the rail: its thumbnail (the initial while it has none), unread count,
- *  mention mark and live-stream mark. */
 function CommunityRailTab({ community, active, stream, onSelect, onClose }: { community: CommunityConversation; active: boolean; stream: RailStream; onSelect: () => void; onClose: () => void }): React.JSX.Element {
-  // the button's label hides what is inside it: the stream mark is its description instead
   const streamMark = useId()
   return (
     <Tooltip appearance="hud" surface="dark-bold" label={community.name} side="left" variant="rail">

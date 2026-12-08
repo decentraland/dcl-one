@@ -1,13 +1,7 @@
-// The in-world Shop's catalogue grid (wearables or emotes): the web Shop's fetchers
-// (shop/discovery/api), category map and sorts behind one TanStack key and options factory, so every
-// reader of one filter set and page shares one cache entry. As the web Shop's browse grid does
-// (shop/discovery/lib/itemsGrid), what is on sale reads the listings feed and anything wider the
-// catalogue; the card prices each row by the Shop's own rule (library/shop discovery/cardPrice).
 
 import { queryOptions, useQuery } from '@tanstack/react-query'
 import { fetchCatalogItems, fetchShopItems, type ShopSort } from '@shop/discovery/api'
 import { SUBCAT_MAP } from '@shop/discovery/lib/categories'
-// The design's ALL pill: the icon library's 3×3 `apps` grid (16px of 4px squares in the 26px slot).
 import allIcon from './assets/all.svg'
 import hairIcon from '@hud/assets/category-icons/hair.png'
 import upperBodyIcon from '@hud/assets/category-icons/upper_body.png'
@@ -24,7 +18,6 @@ export const SHOP_PAGE_SIZE = 48
 export type CatalogueKind = 'wearable' | 'emote'
 export type CatalogueStatus = 'all' | 'on_sale' | 'not_for_sale'
 
-/** A category pill: `all`, or a key of the web Shop's SUBCAT_MAP. */
 export interface CategoryPill {
   key: string
   label: string
@@ -62,15 +55,11 @@ export interface CatalogueFilters {
   kind: CatalogueKind
   category: string
   sort: CatalogueSort
-  /** Trimmed and lowercased, as the web Shop sends it. */
   search: string
-  /** Sorted, so one set of rarities is one key. */
   rarities: string[]
   minCredits: number | null
   maxCredits: number | null
-  /** The status picked in the filters; null until one is, which reads as the default for the search (`statusOf`). */
   status: CatalogueStatus | null
-  /** Creator sales only: needs the creator-sales rollout. */
   deals: boolean
   smart: boolean
 }
@@ -93,25 +82,18 @@ export function serverSort(filters: Pick<CatalogueFilters, 'search' | 'sort'>): 
   return filters.search !== '' && filters.sort === 'newest' ? 'relevance' : filters.sort
 }
 
-/** The web Shop's default status (its items grid's `defaultStatusFor`): what is on sale, or everything while searching. */
+/** The default status: on sale, or everything while searching. */
 export const defaultStatus = (search: string): CatalogueStatus => (search !== '' ? 'all' : 'on_sale')
 
-/** The status the catalogue reads: the one picked in the filters, else the default for the search. */
 export const statusOf = (filters: Pick<CatalogueFilters, 'status' | 'search'>): CatalogueStatus => filters.status ?? defaultStatus(filters.search)
 
-/** Deals are on-sale listings, so they read the listings feed whatever the status says. */
 export const readsListings = (filters: CatalogueFilters, creatorSales: boolean): boolean => statusOf(filters) === 'on_sale' || (creatorSales && filters.deals)
 
 export const pageCount = (total: number, size: number = SHOP_PAGE_SIZE): number => Math.max(1, Math.ceil(total / size))
 
 export const shopQueries = {
-  /**
-   * `creatorSales` is the rollout the fetchers' row mapping reads (discounted prices), so it is part of the key, as is
-   * `marketplace`: without it the listings are creators' primary sales only.
-   */
   catalogue: (filters: CatalogueFilters, page: number, { creatorSales, marketplace = false }: { creatorSales: boolean; marketplace?: boolean }) =>
     queryOptions({
-      // Keyed by the status it reads, so the default and the same status picked share their pages.
       queryKey: ['shop', 'catalogue', { ...filters, status: statusOf(filters) }, page, { creatorSales, marketplace }] as const,
       queryFn: ({ signal }) => {
         const categories = filters.category === 'all' ? undefined : SUBCAT_MAP[filters.category]
@@ -138,7 +120,6 @@ export const shopQueries = {
             },
             shopReads(signal)
           )
-        // Nothing not for sale has a price, so the range applies to the other statuses only.
         const status = statusOf(filters)
         const priced = status !== 'not_for_sale'
         return fetchCatalogItems(
@@ -161,13 +142,10 @@ export const shopQueries = {
     })
 }
 
-/** One page of the catalogue for a filter set; a new page or filter set keeps the last rows until it answers. */
 export function useShopCatalogue(filters: CatalogueFilters, page: number, { creatorSales, marketplace, enabled }: { creatorSales: boolean; marketplace: boolean; enabled: boolean }) {
   return useQuery({
     ...shopQueries.catalogue(filters, page, { creatorSales, marketplace }),
     enabled,
-    // A new page or filter of the same kind shows the last rows, dimmed, until it answers; another kind
-    // (wearables → emotes) has nothing in common with them, so it loads afresh.
     placeholderData: (previous, previousQuery) => (sameKind(previousQuery?.queryKey, filters.kind) ? previous : undefined)
   })
 }

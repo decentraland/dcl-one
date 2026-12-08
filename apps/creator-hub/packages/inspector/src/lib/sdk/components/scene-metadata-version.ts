@@ -32,7 +32,6 @@ type SceneComp = LastWriteWinElementSetComponentDefinition<Record<string, unknow
 export function resolveActiveSceneComponent(engine: IEngine): SceneComp {
   const versions = VERSIONS_REGISTRY[SCENE_METADATA];
   const names = versions.map(v => v.versionName);
-  // Newest → oldest: the highest version that has data on the root is the host's.
   for (let i = names.length - 1; i >= 0; i--) {
     const comp = engine.getComponentOrNull(names[i]) as
       | (SceneComp & {

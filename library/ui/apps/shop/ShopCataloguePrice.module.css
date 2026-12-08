@@ -59,7 +59,7 @@
     text-transform: uppercase;
     letter-spacing: 0.02em;
   }
-  /* The design system's shop-card (type=not-for-sale): label/xs-caps in Text/Secondary, no price. */
+  /* not-for-sale card: label/xs-caps in Text/Secondary, no price. */
   .price[data-kind='not-for-sale'] {
     color: var(--dcl-text-secondary);
     font-weight: 600;

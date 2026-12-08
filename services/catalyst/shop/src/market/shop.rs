@@ -1274,7 +1274,6 @@ pub async fn related_items(
     else {
         return Ok(Vec::new());
     };
-    // The anchor leaves the rail under its canonical item ID.
     let rows = fetch(
         &mut read.tx,
         build_related_items_sql(
@@ -1678,7 +1677,6 @@ pub async fn get_related_catalog(
     let p = Params::new(&pairs);
     let contract_address = p.get_address("contractAddress", true, None);
     let item_id = p.get_string("itemId", None);
-    // The anchor's network: Polygon's item first when none is named.
     let network = p
         .get_string("network", None)
         .and_then(|s| Network::parse(&s));
@@ -1731,7 +1729,6 @@ pub async fn get_trending_catalog(
         trending_clamp_first(req.first),
         trending_clamp_days(req.days),
     );
-    // Pool work first: the reads below hold their connection.
     let rate = match mana_usd_rate(&state).await {
         Ok(rate) => rate,
         Err(envelope) => return envelope,
@@ -1755,7 +1752,6 @@ pub async fn get_trending_catalog(
         Ok(read) => read,
         Err(r) => return r,
     };
-    // The native signal and the page on one snapshot.
     let (published, sales) = match fetched {
         Some(sales) => (None, sales),
         None => match trending_sales::recent(&state, &mut read.tx, days).await {
@@ -1928,7 +1924,6 @@ pub async fn get_suggested_catalog(
     let mut signal = None;
     if data.len() < limit {
         let sales = if trending_sales::native(&state) {
-            // The trending floor, from the sales signal on the same snapshot.
             match trending_sales::recent(&state, &mut read.tx, trending_clamp_days(None)).await {
                 Ok((published, sales)) => {
                     signal = Some(published);
@@ -1974,11 +1969,9 @@ pub async fn get_suggested_catalog(
             fill_with_trending(&mut data, trending, limit);
         }
     }
-    // A floor answers only while the sales it ranked are still published.
     if let Err(r) = trending_sales::ensure_fresh(signal.as_ref()) {
         return r;
     }
-    // The whole page answers from this read.
     read.note(&state);
     (
         [(CACHE_CONTROL, "private, no-store")],
@@ -2080,7 +2073,6 @@ pub async fn get_top_creators(
         } else {
             None
         };
-        // A 30-day answer first checks the database standings and repair witness on this read.
         let key = top_creators_key(days, from, &read, published.as_ref())
             .filter(|_| top_creators_clamp_days(days) != 30);
         let (stamp, sources) = (read.stamp(), read.sources());
@@ -2120,7 +2112,6 @@ pub async fn get_top_creators(
         let mut held = Some(read);
         match top_creators(&state, &mut held, first, days, from, sales).await {
             Ok(Some(data)) => {
-                // Released before the directory, which may read the pool.
                 drop(held);
                 stamp.note(&state);
                 break (data, sources, published);
@@ -2294,7 +2285,6 @@ mod tests {
 
     #[test]
     fn the_rail_is_re_ranked_for_variety_and_relaxes_in_tiers() {
-        // Eight items from one drop by one creator outscore everything else.
         let sub = |i: usize| {
             if i.is_multiple_of(2) {
                 "wearable:hat"
@@ -2363,7 +2353,6 @@ mod tests {
             vec!["h-0", "j-0", "i-0"],
             "no sub-category twice in a row while supply allows"
         );
-        // Short supply relaxes rather than returning a short rail.
         let rail = rerank_for_diversity(pool[..8].to_vec(), 5, 0.7);
         assert_eq!(
             rail.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
@@ -2638,7 +2627,6 @@ mod tests {
 
     #[test]
     fn clamps_and_floors_follow_the_old_bounds() {
-        // The native page and creator_rail_page partial index use these floors.
         assert_eq!(
             (top_creators_min_sales(30), TOP_CREATORS_MIN_ITEMS),
             (5, 10)
@@ -2732,7 +2720,6 @@ mod tests {
             "{}",
             legacy.sql
         );
-        // The parts of the open-trade CTE a read of `f` builds.
         let trades_parts = |f: &UnifiedCatalogFilters| {
             crate::market::catalog::unified_trades_cte_for_listing(
                 "$1",
@@ -2750,7 +2737,6 @@ mod tests {
             ManaUsdRate::parse_usd_per_mana("0.5").unwrap(),
             FeedClock::unbounded(),
         );
-        // Two branches of the feed's own, besides the open-trade CTE's parts.
         assert_eq!(
             unified.sql.matches("UNION ALL").count(),
             2 + trades_parts(&grouped),
@@ -3131,7 +3117,6 @@ mod tests {
         all.extend(sales("0xb", "2", 3, "1"));
         all.extend(sales("0xc", "3", 1, "1000"));
         all.extend(sales("0xd", "4", 2, "1"));
-        // Ethereum's item at a Polygon row's contract and item ID.
         all.extend(on("ethereum", "0xe", "5", 9, "1"));
         let signals = aggregate_sales(&all);
         assert_eq!(

@@ -438,7 +438,6 @@ pub async fn validate_item_access(
     } else {
         WEARABLE_ASSET_TYPES
     };
-    // Compare against the first key only, so the scan stays linear.
     let mut first: Option<(String, ItemAssetType)> = None;
     let mut multiple = false;
     for pointer in pointers {
@@ -1144,7 +1143,6 @@ mod tests {
         std::time::Duration::new(spec.tv_sec as u64, spec.tv_nsec as u32)
     }
 
-    // One thread runs the whole check, so its CPU time is the cost of the check.
     #[cfg(unix)]
     #[tokio::test(flavor = "current_thread")]
     async fn a_huge_pointer_list_is_refused_in_linear_time() {

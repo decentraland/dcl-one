@@ -31,12 +31,10 @@ function BlogMessage({ title, text, back }: { title: string; text: string; back:
   )
 }
 
-/** The page for a post, category or author the blog does not have (the route answers 404). */
 export function BlogNotFound({ kind }: BlogNotFoundProps) {
   return <BlogMessage title={TITLES[kind]} text="We couldn’t find that page on the blog." back />
 }
 
-/** The page shown while the blog's content source cannot be reached (the route answers 503). */
 export function BlogUnavailable() {
   return (
     <BlogMessage

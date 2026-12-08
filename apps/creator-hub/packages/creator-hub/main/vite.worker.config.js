@@ -4,10 +4,8 @@ import vendors from '../.electron-vendors.cache.json' with { type: 'json' };
 const PACKAGE_ROOT = import.meta.dirname;
 const PACKAGE_DIR = join(PACKAGE_ROOT, '..');
 
-// Second main-process bundle: the optimizer worker (src/optimizer-worker.ts). It runs on the
-// bundled real Node, not in Electron, so it gets its own entry instead of a chunk of index.js.
-// The toolchain is external on purpose — it is downloaded on first use into userData
-// (modules/optimizer/tools.ts) and resolved from there at runtime, never inlined here.
+// Second main-process bundle: the optimizer worker, run on the bundled Node. The toolchain stays external: it is
+// downloaded into userData (modules/optimizer/tools.ts).
 
 /**
  * @type {import('vite').UserConfig}

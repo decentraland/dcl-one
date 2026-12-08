@@ -254,8 +254,6 @@ impl PlacesComponent {
             return Ok((vec![], 0));
         }
         let source = self.scene_list_source(f, &scenes);
-        // The live-positions lead is `most_active`'s alone, which re-sorts
-        // and recounts its cut (`busiest_first`): no catalogue count for it.
         let with_total = !matches!(f.active, ActiveRows::Live(_));
         let (sql, binds, live_binds) = list_sql_from(f, with_total, source);
         let mut q = sqlx::query(sqlx::AssertSqlSafe(sql));
@@ -352,9 +350,7 @@ impl PlacesComponent {
         place_id: &str,
         viewer: Option<&str>,
     ) -> Result<Option<PlaceRow>, ApiError> {
-        // A canonical scene UUID belongs to Places even after retirement.
-        // Never let an unrelated upstream row revive or shadow that identity.
-        // Both lookups run at once; the scene answer wins.
+        // A canonical scene UUID belongs to Places even after retirement; no unrelated upstream row may revive or shadow it. Both lookups run at once; the scene answer wins.
         let (scene, row) = tokio::join!(
             self.find_world_scene_place(place_id, viewer),
             self.find_row_by_id_for(place_id, viewer)
@@ -496,8 +492,6 @@ impl PlacesComponent {
             .into_iter()
             .map(|row| (row.id.clone(), row))
             .collect();
-        // A missing mirror copy is not a disabled scene. Only suppress live
-        // mirrored rows; hidden/retired identities still return minimal status.
         let nonlocal: Vec<uuid::Uuid> = if crate::copies::origin::world_scenes_local_only() {
             let ids: Vec<uuid::Uuid> = scene_ids
                 .iter()
@@ -554,8 +548,6 @@ impl PlacesComponent {
         if let Some(cached) = cache_get(&self.category_cache, key) {
             return Ok(cached);
         }
-        // `Category/model.ts:34-51`: a LEFT JOIN over every place row, disabled
-        // ones included; `target` narrows to `p.world IS true|false`.
         let world_filter = match target {
             CategoryTarget::Worlds => "WHERE p.world IS TRUE",
             CategoryTarget::Places => "WHERE p.world IS FALSE",
@@ -794,8 +786,6 @@ fn list_sql_from(
     };
     let order = f.order_by.order_expr();
     let dir = if f.order_desc { "DESC" } else { "ASC" };
-    // `Place/model.ts:323-328,631`: `ts_rank_cd(textsearch, query) as rank`,
-    // selected and sorted first when a search is set.
     let rank_expr = f.search.as_ref().map(|_| {
         format!(
             "ts_rank_cd(textsearch, to_tsquery('english', NULLIF(${}, '')))",
@@ -848,9 +838,7 @@ fn list_sql_from(
         } else {
             String::new()
         };
-        // Cut each leg of place_indexed to the page, order the page among those keys, then
-        // read the columns of the page alone. Each cut sorts the leg's rows on the score
-        // they answer, with the recounts joined beside them.
+        // Cut each leg of place_indexed to the page, order the page among those keys, then read the page's columns alone; each cut sorts its leg on the score it answers.
         format!(
             r#"
             WITH cand AS (
@@ -883,8 +871,6 @@ fn list_sql_from(
         } else {
             ("", "")
         };
-        // One pass over the keys sorts, counts and cuts the page; the columns are read for the
-        // page alone. A scene source opens the WITH list itself.
         let cte_lead = if source.prefix.is_empty() {
             "WITH"
         } else {
@@ -906,7 +892,6 @@ fn list_sql_from(
             ORDER BY {order_clause}
             "#,
             cols = place_columns(),
-            // A scene source is aliased `place_indexed` too.
             recount_join = like_score_recount_join(f.order_by, "place_indexed"),
         )
     };
@@ -966,7 +951,6 @@ mod place_id_tests {
             world_deployment_place_id("harbour.dcl.eth", V0).to_string(),
             "71ba31a9-b64f-5692-b85b-f3279f0f2db5"
         );
-        // A world name outside ASCII is lowercased by Unicode case mapping.
         assert_eq!(
             world_deployment_place_id("Ñandú.DCL.eth", V1).to_string(),
             "fb9e3830-77d5-5ff8-bd74-c6588dded4a7"
@@ -1081,7 +1065,6 @@ mod list_sql_tests {
             sql.contains("WHERE id = ANY (ARRAY(SELECT id FROM cand)) AND"),
             "{sql}"
         );
-        // Every sort, the three cuts, the page and the read, orders on the served score.
         assert_eq!(
             sql.matches("ORDER BY CASE WHEN recount.imported > 0 THEN recount.like_score ELSE COALESCE(recount.like_score, like_score_num) END DESC NULLS LAST, deployed_at DESC, id ASC")
                 .count(),
@@ -1177,8 +1160,6 @@ mod list_sql_tests {
         ] {
             let (sql, _, _) = list_sql(&f, false);
             assert!(!sql.contains("cand"), "{sql}");
-            // A like-score sort over the whole relation reads the recounts beside the
-            // rows; another order reads the relation alone.
             let like_score = matches!(f.order_by, PlaceOrderBy::LikeScore);
             assert_eq!(
                 sql.matches(recount).count(),

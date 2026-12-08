@@ -4,7 +4,7 @@ import { renderSession, enterAsGuest } from '../harness'
 import { Pointer } from '../../features/pointer/Pointer'
 import type { HoverAction, ProximityTip } from '@explorer-core/engine/protocol'
 
-// DOMAIN: pointer — the world-entity hover/cursor-lock/proximity streams (scene → page only).
+// Pointer: world-entity hover, cursor-lock and proximity streams (scene to page only).
 describe('pointer domain', () => {
   it('hover stream populates the reticle actions', async () => {
     const h = renderSession()

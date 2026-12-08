@@ -1,5 +1,3 @@
-// The full-screen map: Genesis City with its marker layers, the category chips, the controls
-// and Layers panel, and the panel of search results, places and events on the right.
 
 import { MaskIcon } from '@dcl/one-ui'
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
@@ -43,7 +41,6 @@ import { useMapGridAge } from './useMapGridAge'
 import noticeStyles from './MapNotices.module.css'
 import styles from './MapPage.module.css'
 
-// Dismissing the worlds warning holds for the session.
 let worldWarningClosed = false
 
 const ARRIVAL_CHECK_MS = 250
@@ -60,7 +57,6 @@ export function MapPage({
   minimap: MinimapState
   profile: ProfileState
   gallery: GalleryState
-  /** Shown in the lobby's section modal; `onTravel` closes it once a jump goes ahead. */
   compact?: { onTravel: () => void }
   onNavigate: (page: string) => void
 }): React.JSX.Element | null {
@@ -81,7 +77,6 @@ export function MapPage({
   const address = profile.data?.address
   const { pose } = minimap
   const data = useMapLayerData(open, layers, address)
-  // The parcels map is drawn from the map API's grid; the satellite map is not.
   const gridAge = useMapGridAge(serviceUrl('mapApi'), open && layers.has('parcels'))
 
   const { translateTo, setPosition, resetZoom } = camera
@@ -105,8 +100,6 @@ export function MapPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
 
-  // the route is followed whether or not the map is open, and only in Genesis City: a World's
-  // parcels share the numbers but not the place
   useEffect(() => {
     if (destination == null || !genesis) return
     const timer = setInterval(() => {
@@ -143,7 +136,6 @@ export function MapPage({
   const onPlace = useCallback(
     (layer: 'pois' | 'search' | 'category', marker: PlaceMarker): void => {
       setSelected(`${layer}:${marker.id}`)
-      // the place opens at once, then again as the parcel it stands on once that has been read
       void nav.selectPlace(marker.place, { fromSearch: true })
       const base = parseParcel(marker.place.base_position)
       if (base != null) void nav.selectParcel(base, true)

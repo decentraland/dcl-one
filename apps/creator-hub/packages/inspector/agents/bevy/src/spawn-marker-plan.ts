@@ -1,14 +1,10 @@
 import type { SpawnArea } from '@dcl/inspector-bevy-protocol';
 
 /**
- * What the spawn markers (spawn-areas.ts) draw for a `set-spawn-areas`, worked out
- * without the SDK so the inspector's unit tests can import it
- * (`src/lib/renderer/bevy/agent-spawn-marker-plan.spec.ts`).
- *
- * Each spawn point draws two parts, keyed by its index in the scene metadata: its
- * avatar (with the hitbox and the area plane) and its camera-target cube. A part
- * is rebuilt only when its key changes, so selecting a spawn point, which adds or
- * removes one camera target, leaves every avatar as it is.
+ * Plans which spawn markers to draw for a `set-spawn-areas`, without the SDK so the
+ * unit tests can import it (`src/lib/renderer/bevy/agent-spawn-marker-plan.spec.ts`).
+ * Each spawn point has an avatar part and a camera-target part, keyed by its scene
+ * metadata index and rebuilt only when its key changes.
  */
 
 interface Offset {
@@ -18,14 +14,11 @@ interface Offset {
 }
 
 export interface SpawnMarkerParts {
-  /** Spawn index → key of its avatar, hitbox and area plane. */
   avatars: Map<number, string>;
-  /** Spawn index → key of its camera-target cube, for the spawn points that send one. */
   targets: Map<number, string>;
 }
 
-/** The parts to draw: none while the markers are hidden. The keys hold the scene
- * offset, so a new offset rebuilds every part in its new place. */
+/** Parts to draw: none while hidden. The keys include the scene offset, so a new offset rebuilds them. */
 export function spawnMarkerParts(
   areas: SpawnArea[],
   shown: boolean,
@@ -43,8 +36,7 @@ export function spawnMarkerParts(
   return { avatars, targets };
 }
 
-/** The drawn parts to remove (gone or changed) and the wanted ones to build (new
- * or changed). A changed part is in both lists. */
+/** Drawn parts to remove and wanted parts to build; a changed part is in both. */
 export function diffParts(
   drawn: ReadonlyMap<number, string>,
   wanted: ReadonlyMap<number, string>,
@@ -54,8 +46,7 @@ export function diffParts(
   return { remove, add };
 }
 
-/** The spawn point Stop teleports the player to: the one flagged default, else the
- * first. Known while the markers are hidden too. */
+/** The spawn point Stop teleports to: the flagged default, else the first. */
 export function defaultSpawnArea(areas: SpawnArea[]): SpawnArea | undefined {
   return areas.find(a => a.isDefault) ?? areas[0];
 }

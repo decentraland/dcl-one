@@ -126,13 +126,11 @@ const FieldMode: React.FC<
       },
       canDrop: (item: LocalAssetDrop | NativeFileDrop, monitor) => {
         if (disabled) return false;
-        // A file's name is unreadable until the drop, so its type is checked then.
         if (monitor.getItemType() === NativeTypes.FILE) return !isImportModalOpen;
         const { value, context } = item as LocalAssetDrop;
         const node = context.tree.get(value)!;
         return !!getNode(node, context.tree, isValidNode);
       },
-      // A catalog drag highlights every field that takes it; a file only the one under it.
       collect: monitor => {
         const isFile = monitor.getItemType() === NativeTypes.FILE;
         return {
@@ -168,7 +166,6 @@ const FieldMode: React.FC<
         setInvalidDrop(false);
         await onStartImport([file]);
       }
-      // reset input to allow re-selecting the same file
       if (inputRef.current) {
         inputRef.current.value = '';
       }
@@ -184,7 +181,6 @@ const FieldMode: React.FC<
     [notifyChange],
   );
 
-  // build dropdown options (include current URL value if applicable)
   const dropdownOptions = useMemo(() => {
     let opts = options;
 
@@ -284,10 +280,7 @@ const WrapperMode = React.forwardRef<InputRef, WrapperModeInternalProps>(
 
     const showDropOverlay = pendingAssetsCount === 0 && isHover;
 
-    // Files dropped anywhere in the editor import, not only over this panel. The overlay lets
-    // pointer events through, so a drop still reaches an asset field under it; the Bevy
-    // viewport's own overlay catches file drags above its iframe (Renderer).
-    // Without children it renders nothing in place: a drop-only importer.
+    // Drops anywhere in the editor import, through the overlay. Without children it renders nothing in place.
     return (
       <div className={cx('ImportAsset', { ImportAssetDropOnly: children === undefined })}>
         <FileInput
@@ -322,7 +315,6 @@ const ImportAsset = React.forwardRef<InputRef, ImportAssetProps>((props, ref) =>
   const multiple = props.multiple ?? !isField;
   const accept = props.accept ?? EXTENSIONS;
 
-  // use a ref to avoid stale closure issues with callbacks
   const propsRef = useRef(props);
   propsRef.current = props;
 

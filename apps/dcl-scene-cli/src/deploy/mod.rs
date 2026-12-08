@@ -156,7 +156,6 @@ const DEVELOPER_DCL_IGNORE: [&str; 27] = [
     "package.json",
     "package-lock.json",
     "yarn-lock.json",
-    // The pnpm workspace file can hold local paths.
     "pnpm-lock.yaml",
     "pnpm-workspace.yaml",
     "yarn.lock",
@@ -178,7 +177,6 @@ const DEVELOPER_DCL_IGNORE: [&str; 27] = [
     "*.md",
     "*.mdc",
     "*.map",
-    // Editor and agent files scene templates ship without a leading dot.
     "cursor.config",
     "cursorignore",
 ];

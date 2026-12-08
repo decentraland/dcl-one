@@ -51,8 +51,7 @@ async fn the_documented_reseed_repairs_a_truncate_with_every_trigger_disabled() 
     let projection = "SELECT count(*) FROM shop.curation_repair_projection";
     let revision = "SELECT revision FROM shop.collection_factory_revision WHERE network='matic' AND factory='factory'";
     let before: i64 = sqlx::query_scalar(revision).fetch_one(&pool).await.unwrap();
-    // The CASCADE also truncates `shop.collection_event_tx`, whose own
-    // TRUNCATE trigger clears the curation repair projection too.
+    // CASCADE also truncates `shop.collection_event_tx`, clearing the curation repair projection.
     sqlx::raw_sql(
         "BEGIN;
          ALTER TABLE shop.collection_event DISABLE TRIGGER USER;
@@ -148,8 +147,7 @@ async fn factory_slots_seed_once_and_follow_changes_to_chain_positions() {
          VALUES ('matic',100,65,1,'proxy_created','batch','crosses-boundary')",
         "DELETE FROM shop.collection_event WHERE block_number=100 AND log_index IN (2,65,64,96)",
         "UPDATE shop.collection_event SET log_index=1 WHERE block_number=100 AND log_index=90",
-        // Online the guard refuses a TRUNCATE; drained maintenance lifts
-        // it, and the slots' own TRUNCATE trigger still clears the groups.
+        // Online, the guard refuses TRUNCATE; drained maintenance lifts it.
         "BEGIN;
          ALTER TABLE shop.collection_event DISABLE TRIGGER collection_event_refuse_truncate;
          TRUNCATE shop.collection_event CASCADE;
@@ -278,8 +276,7 @@ async fn a_live_rewind_finishes_before_the_factory_slots_are_seeded() {
     let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
         return;
     };
-    // Restore the deployed schema and pause the real rewind between its seed
-    // delete and hint update. The pause uses a key unique to this database.
+    // Pause the real rewind between its seed delete and hint update.
     sqlx::raw_sql(
         "DROP FUNCTION shop.refresh_collection_factory_slots() CASCADE;
          DROP INDEX shop.collection_event_factory_position_idx, shop.collection_hint_pending_proof_idx;
@@ -396,8 +393,7 @@ async fn future_only_hints_do_not_scan_the_pending_network() {
     .fetch_one(&mut *tx)
     .await
     .unwrap();
-    // An empty proof can filter the cursor. Scanning the competing raw-height
-    // index would discard all 6,250 hints at execution time.
+    // An empty proof filters the cursor; scanning the raw-height index would discard all 6,250 hints.
     let mut nodes = vec![&plan[0]["Plan"]];
     while let Some(node) = nodes.pop() {
         if node["Relation Name"] == "collection_hint" {

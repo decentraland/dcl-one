@@ -373,7 +373,6 @@ pub async fn envelopes(State(state): State<SharedState>, request: Request, next:
             Err(error) => return error.into_response(),
         }
     } else {
-        // Preserve native/root federation's buffer → ADR-44 → typed verify.
         let (parts, body) = request.into_parts();
         let bytes = match axum::body::to_bytes(body, BODY_LIMIT).await {
             Ok(bytes) => bytes,
@@ -814,8 +813,6 @@ mod tests {
     }
 
     async fn claimed_name(pool: &PgPool, state: &CommunitiesState, w: &PrivateKeySigner) {
-        // One source shared by every federated test (their wallets are
-        // fresh), so a test's second named wallet joins its first.
         static NAMES: std::sync::LazyLock<std::sync::Arc<super::super::test_names::Held>> =
             std::sync::LazyLock::new(Default::default);
         NAMES.grant(&address(w), "Named");
@@ -1334,7 +1331,6 @@ mod tests {
             .await
             .unwrap();
 
-        // The REST ban: lock, then an open transaction that records the ban.
         let mut guard = super::super::write_support::acquire_membership(&pool, id)
             .await
             .unwrap();
@@ -1438,7 +1434,6 @@ mod tests {
         assert_eq!(count, 0, "a refused envelope writes nothing");
         assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
 
-        // A community the check never saw, to update by envelope.
         let id = CommunityId::new();
         let hex_id = id.as_uuid().simple().to_string();
         sqlx::query("INSERT INTO social.communities (id, name, description, owner_address, private, unlisted) VALUES ($1, 'Seeded', 'seeded community', $2, FALSE, FALSE)")
@@ -1976,7 +1971,6 @@ mod tests {
             "the ban signed before the moderator's promotion is superseded"
         );
 
-        // A delete whose record already landed (a replay) is not fresh.
         let delete = env(
             &owner,
             CommunityDelete {
@@ -2071,15 +2065,12 @@ mod tests {
             ),
         ];
         for (stored, expected) in cases {
-            // Every field the stored payload publishes keeps its value.
             assert_eq!(public(stored.clone()), expected, "{stored}");
-            // A field the projection does not name stays out of the feed.
             let mut extended = stored.clone();
             extended["note"] = json!("local");
             assert_eq!(public(extended), expected, "{stored}");
         }
         assert_eq!(public(Value::Null), Value::Null);
-        // An object of no known shape publishes only the community field.
         assert_eq!(
             public(json!({ "reason": "spam", "note": "local" })),
             json!({ "community_id": null })
@@ -2323,8 +2314,6 @@ mod tests {
             (StatusCode::BAD_REQUEST, Some("community_id mismatch"))
         );
 
-        // The role, with the old tie-break: an older action arriving later
-        // is logged and not projected.
         let promote = env_at(
             &owner,
             CommunityRoleUpdate {
@@ -2444,7 +2433,6 @@ mod tests {
                 &member,
                 CommunityPlacesAdd {
                     community_id: hex_id.clone(),
-                    // stored lowercased, case variants once
                     place_ids: vec!["P-1".into(), "p-2".into(), "p-1".into()],
                 },
             ),
@@ -2475,7 +2463,6 @@ mod tests {
         .unwrap();
         assert_eq!(places, ["p-1"]);
 
-        // A federated add holds the REST bounds: 1 to 100 ids of at most 256 characters.
         let actions_sql =
             "SELECT count(*) FROM social.community_signed_actions WHERE community_uuid = $1";
         let actions_before: i64 = sqlx::query_scalar(actions_sql)
@@ -2519,7 +2506,6 @@ mod tests {
             .unwrap();
         assert_eq!(actions_after, actions_before);
 
-        // A post whose body was uploaded first lands with its text.
         let (status, _) = call(
             &app,
             "POST",
@@ -2547,7 +2533,6 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND, "no post names it yet");
 
-        // A body over the post limit is refused at upload.
         let (status, _) = upload(&app, &owner, &"a".repeat(1001)).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "1001 characters");
         let (status, _) = upload(&app, &owner, "   ").await;
@@ -2670,7 +2655,6 @@ mod tests {
                 .unwrap();
         assert_eq!(left, 0);
 
-        // A request settles once; bans and unbans reach the member and ban rows.
         let request = Uuid::new_v4();
         sqlx::query("INSERT INTO social.community_requests (id, community_id, member_address, type) VALUES ($1, $2, $3, 'request_to_join')").bind(request).bind(id).bind(address(&other)).execute(&pool).await.unwrap();
         let (status, body) = send(
@@ -2718,7 +2702,6 @@ mod tests {
             "a late accept is only logged"
         );
 
-        // A request of another community is not this community's to settle.
         let elsewhere = Uuid::new_v4();
         sqlx::query("INSERT INTO social.communities (id, name, description, owner_address, private, unlisted) VALUES ($1, 'Elsewhere', 'd', $2, FALSE, FALSE)").bind(elsewhere).bind(address(&other)).execute(&pool).await.unwrap();
         let foreign = Uuid::new_v4();
@@ -2740,7 +2723,6 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
 
-        // Only the invitee settles an invite, and accepting it adds them.
         let invitee = PrivateKeySigner::random();
         let invite = Uuid::new_v4();
         sqlx::query("INSERT INTO social.community_requests (id, community_id, member_address, type) VALUES ($1, $2, $3, 'invite')").bind(invite).bind(id).bind(address(&invitee)).execute(&pool).await.unwrap();
@@ -2896,7 +2878,6 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "the owner cannot leave");
 
-        // A private community's actions and bodies stay out of the feeds.
         let private_name = format!("fed private {}", &Uuid::new_v4().simple().to_string()[..8]);
         let (status, created) = send(
             &app,
@@ -2946,7 +2927,6 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND, "a private community's body");
 
-        // The feeds peers pull.
         let (_, snap) = call(
             &app,
             "GET",
@@ -3009,7 +2989,6 @@ mod tests {
             mine[0]["payload"],
             json!({ "type": "CommunityCreate", "community_id": hex_id, "creator": address(&owner), "role": "owner" })
         );
-        // A ban travels with its target; its free-text reason stays local.
         let banned = mine.iter().find(|r| r["role"] == json!("banned")).unwrap();
         assert_eq!(
             (banned["target"].clone(), banned["payload"].clone()),
@@ -3114,7 +3093,6 @@ mod tests {
             StatusCode::BAD_REQUEST
         );
 
-        // A re-upload repairs a lost blob and refreshes the body's age.
         let cid: String =
             sqlx::query_scalar("SELECT cid FROM social.community_contents WHERE content_hash = $1")
                 .bind(&content)
@@ -3137,8 +3115,6 @@ mod tests {
             .unwrap();
         assert!(fresh);
 
-        // A body is taken only by its uploader's post: another public
-        // community naming a private body gets the hash, not the text.
         let mallory = PrivateKeySigner::random();
         claimed_name(&pool, &state, &mallory).await;
         let (status, theirs) = send(
@@ -3203,7 +3179,6 @@ mod tests {
         };
         assert_eq!(get(secret.clone()).await, StatusCode::NOT_FOUND);
 
-        // Privacy is the entry's: turning public publishes only what follows.
         let private_seq: i64 = sqlx::query_scalar(
             "SELECT seq FROM social.community_signed_actions WHERE kind = 'post' AND content_hash = $1 AND NOT public_at_entry",
         )
@@ -3271,8 +3246,6 @@ mod tests {
             [json!(opened)]
         );
 
-        // A body arriving after its post is bound as posted, so it stays
-        // served past the collector; an upper-case hash is refused.
         let late = hex::encode(Sha256::digest(b"late body"));
         let late_post = |hash: String| {
             env(
@@ -3317,7 +3290,6 @@ mod tests {
             "the collector keeps it"
         );
 
-        // The collector drops unposted bodies past the age floor.
         let (status, stale) = upload(&app, &owner, "never posted").await;
         assert_eq!(status, StatusCode::OK, "{stale}");
         let stale = stale["content_hash"].as_str().unwrap().to_string();
@@ -3344,7 +3316,6 @@ mod tests {
         .unwrap();
         assert_eq!(left, 0);
 
-        // Upload budgets: per uploader, then the per-signer rate.
         let poster = PrivateKeySigner::random();
         let uploads_community = Uuid::new_v4();
         sqlx::query("INSERT INTO social.communities (id, name, description, owner_address, private, unlisted) VALUES ($1, 'Uploads', 'd', $2, FALSE, FALSE)")
@@ -3385,8 +3356,6 @@ mod tests {
         let (status, _) = upload(&app, &poster, "again").await;
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "the signer's rate");
 
-        // The bounds are inclusive and count characters, not bytes: 100 ids, one of
-        // them 256 two-byte characters, are accepted.
         let edge: Vec<String> = (0..99)
             .map(|i| format!("edge-{i}"))
             .chain([String::from("é").repeat(256)])

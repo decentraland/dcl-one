@@ -316,7 +316,6 @@ export async function cancel(senderId: number, sessionId: string): Promise<void>
   await discard(s.dir);
 }
 
-/** Gives up on the transcript of the session being stopped, so stop() answers right away. */
 export async function skipTranscription(senderId: number, sessionId: string): Promise<void> {
   const pending = stopping.get(sessionId);
   if (!pending || pending.ownerId !== senderId) return;
@@ -324,7 +323,6 @@ export async function skipTranscription(senderId: number, sessionId: string): Pr
   pending.skip.abort();
 }
 
-/** Gives up on every transcript still running at quit, before the workers are killed. */
 export function abortTranscription(): void {
   for (const pending of stopping.values()) {
     log.info('[Recording] giving up on the transcript: the app is closing');
@@ -332,7 +330,6 @@ export function abortTranscription(): void {
   }
 }
 
-/** Waits out the stops still writing their session files, up to `timeoutMs`. */
 export async function waitForPendingStops(timeoutMs: number): Promise<void> {
   const pending = [...stopping.values()].map(entry => entry.done.catch(() => undefined));
   if (pending.length === 0) return;

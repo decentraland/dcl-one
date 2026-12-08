@@ -66,7 +66,6 @@ fn a_server_70_s_behind_fails_as_behind_though_a_deeper_rung_is_accepted() {
     let failure = verdict(&at_now, &ladder).unwrap_err();
     assert!(failure.contains("behind"), "{failure}");
     assert!(!failure.contains("ahead of this machine's by"), "{failure}");
-    // the last refused rung and the accepted one with its round trip bound it
     assert!(failure.contains("more than 60000 ms"), "{failure}");
     assert!(failure.contains("at most 92020 ms"), "{failure}");
 }
@@ -105,7 +104,6 @@ fn a_server_out_of_the_ladders_reach_fails_naming_both_ways() {
 
 #[test]
 fn the_notes_claim_only_what_the_verdict_claims() {
-    // behind: the behind bounds alone
     let (at_now, ladder) = scripted(-70_000);
     assert_eq!(
         reading(&at_now, &ladder),
@@ -115,7 +113,6 @@ fn the_notes_claim_only_what_the_verdict_claims() {
             ..Reading::default()
         }
     );
-    // ahead: the ahead bounds alone
     let (at_now, ladder) = scripted(90_000);
     assert_eq!(
         reading(&at_now, &ladder),
@@ -125,7 +122,6 @@ fn the_notes_claim_only_what_the_verdict_claims() {
             ..Reading::default()
         }
     );
-    // out of the ladder's reach: one way or the other, neither alone
     for offset in [-200_000, 200_000] {
         let (at_now, ladder) = scripted(offset);
         assert_eq!(
@@ -137,7 +133,6 @@ fn the_notes_claim_only_what_the_verdict_claims() {
             "{offset}"
         );
     }
-    // a refusal for another reason: nothing about the clock
     let (_, ladder) = scripted(0);
     let at_now = Attempt {
         behind_edge_ms: MAX_TIMESTAMP_SKEW_MS,
@@ -154,7 +149,6 @@ fn a_refusal_for_another_reason_fails_with_it_and_no_word_on_the_clock() {
         answer: Answer::Other(reason.to_owned()),
         round_trip_ms: 20,
     };
-    // the handshake signed at this machine's now
     let (_, ladder) = scripted(0);
     let failure = verdict(
         &other("refused: too many handshakes from this address"),
@@ -166,7 +160,6 @@ fn a_refusal_for_another_reason_fails_with_it_and_no_word_on_the_clock() {
         "{failure}"
     );
     assert!(!failure.contains("clock is"), "{failure}");
-    // a rung: the ladder stops there, and the probe fails with that rung's reason
     let (at_now, _) = scripted(0);
     let rung = Attempt {
         behind_edge_ms: 0,
@@ -255,7 +248,6 @@ fn the_ladder_starts_at_the_windows_edge_and_reaches_past_this_machines_now() {
         BEHIND_MS.windows(2).all(|pair| pair[0] < pair[1]),
         "{BEHIND_MS:?}"
     );
-    // one rung signs at this machine's now, and the ladder goes on behind it
     assert!(BEHIND_MS.contains(&MAX_TIMESTAMP_SKEW_MS), "{BEHIND_MS:?}");
     assert!(*BEHIND_MS.last().unwrap() > MAX_TIMESTAMP_SKEW_MS);
     assert_eq!(signed_at(1_000_000, 0), 1_000_000 + MAX_TIMESTAMP_SKEW_MS);
@@ -294,7 +286,6 @@ async fn the_server_accepts_the_windows_edge_and_refuses_past_it() {
                 error.as_deref().unwrap_or_default().contains("skew window"),
                 "{error:?}"
             );
-            // the probe reads this refusal, and only it, as the clock's
             assert_eq!(answer_of(&outcome), Answer::SkewRefused);
         } else {
             assert_eq!(outcome, HandshakeOutcome::Accepted);
@@ -333,7 +324,6 @@ async fn a_server_on_this_clock_accepts_the_first_rung() {
     let attempts = attempts.as_array().unwrap();
     assert_eq!(attempts.len(), 1, "{attempts:?}");
     assert_eq!(attempts[0]["outcome"], "accepted");
-    // and the handshake signed at this machine's now, the verdict's own
     let at_now = note("signed_at_now");
     assert_eq!(at_now["outcome"], "accepted");
     assert_eq!(at_now["signed_ahead_ms"].as_i64(), Some(0));
@@ -342,7 +332,6 @@ async fn a_server_on_this_clock_accepts_the_first_rung() {
         Some(MAX_TIMESTAMP_SKEW_MS)
     );
     let round_trip = attempts[0]["round_trip_ms"].as_u64().unwrap();
-    // nothing was refused, so nothing bounds the lag from below; the round trip bounds it above
     assert!(note("server_behind_more_than_ms").is_null());
     assert_eq!(note("server_behind_at_most_ms").as_u64(), Some(round_trip));
 }

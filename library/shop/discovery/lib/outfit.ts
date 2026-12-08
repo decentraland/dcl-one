@@ -31,15 +31,10 @@ export function slotRegion(item: Pick<CatalogItem, "category" | "wearableCategor
   return "item";
 }
 
-/**
- * An item's key in a fitting room's worn set: its catalogue ID and its chain. Ethereum and Polygon contracts can share an
- * address, so two items can have one catalogue ID.
- */
 export function wornKey(item: Pick<CatalogItem, "id" | "chainId">): string {
   return `${item.chainId}:${item.id}`;
 }
 
-/** A fresh fitting room: one wearable per slot (first wins), none the target body cannot wear. */
 export function defaultWorn(items: CatalogItem[], target: BodyShapeUrn | null = null): Set<string> {
   const worn = new Set<string>();
   const taken = new Set<string>();
@@ -52,7 +47,6 @@ export function defaultWorn(items: CatalogItem[], target: BodyShapeUrn | null = 
   return worn;
 }
 
-/** Equipping swaps out whatever holds the same slot; emotes cannot be equipped. */
 export function toggleWorn(worn: Set<string>, item: CatalogItem, all: CatalogItem[]): Set<string> {
   if (!isWearable(item)) return worn;
   const next = new Set(worn);
@@ -67,7 +61,6 @@ export function toggleWorn(worn: Set<string>, item: CatalogItem, all: CatalogIte
   return next;
 }
 
-/** The items (by `wornKey`) that share a slot with another. */
 export function conflictingIds(items: CatalogItem[]): Set<string> {
   const bySlot = new Map<string, string[]>();
   for (const item of items) {

@@ -5,7 +5,6 @@ import type { Profile } from '@explorer-core/engine/protocol'
 import { renderSession, enterAsGuest } from '../harness'
 import { peekProfile, requestPassport, subscribeProfile } from '../../features/session/profileStore'
 
-// DOMAIN: profile — the local player's passport, fetched on world entry.
 describe('profile domain', () => {
   const profile: Profile = {
     address: '0xme',
@@ -195,7 +194,6 @@ describe('profile domain', () => {
 
     act(() => h.session().profile.save({ description: 'gm from the beach' }))
     expect(h.driver.last('saveProfile')).toMatchObject({ kind: 'saveProfile', address: profile.address, description: 'gm from the beach' })
-    // Shown before the round trip — the deploy takes seconds, the catalyst reindex longer.
     expect(h.session().profile.saving).toBe(true)
     expect(h.session().profile.data?.description).toBe('gm from the beach')
     expect(peekProfile('0xme')?.description).toBe('gm from the beach')
@@ -321,14 +319,11 @@ describe('profile domain', () => {
     const h = renderSession()
     await enterAsGuest(h)
     h.driver.emit({ kind: 'profile', profile: { ...profile, version: 3 } })
-    // a chat line of yours keeps your profile shown
     subscribeProfile('0xme', () => {})
-    // a Backpack edit is announced and read, and the account signs out before its deploy result
     h.driver.emit({ kind: 'profileChanged', address: '0xme', version: 4 })
     h.driver.emit({ kind: 'userProfile', address: '0xme', profile: { ...profile, version: 4, description: 'edited' } })
     act(() => h.session().logout())
     await waitFor(() => expect(h.session().phase).toBe('login'))
-    // the same account signs in again, and the engine loads the version the failed deploy left
     await enterAsGuest(h)
     h.driver.emit({ kind: 'profile', profile: { ...profile, version: 3 } })
     expect(peekProfile('0xme')).toMatchObject({ version: 3, description: 'hi' })
@@ -376,7 +371,6 @@ describe('profile domain', () => {
     expect(h.driver.last('saveProfile')).toMatchObject({ kind: 'saveProfile', nameColor: { r: 1, g: 0, b: 0 } })
     expect(h.session().profile.data?.nameColor).toEqual({ r: 1, g: 0, b: 0 })
     expect(peekProfile('0xme')?.nameColor).toEqual({ r: 1, g: 0, b: 0 })
-    // Not the edit form's save: its SAVE button and error stay out of it.
     expect(h.session().profile.saving).toBe(false)
 
     h.driver.emit({ kind: 'profileSaved', ok: false, error: 'failed to deploy to server.' })
@@ -398,7 +392,6 @@ describe('profile domain', () => {
     expect(h.driver.sentOf('saveProfile')).toHaveLength(2)
     expect(h.driver.last('saveProfile')).toMatchObject({ kind: 'saveProfile', nameColor: { r: 0, g: 1, b: 0 } })
     expect(h.session().profile.data).toMatchObject({ description: 'gm', nameColor: { r: 0, g: 1, b: 0 } })
-    // The colour's own deploy is quiet: the form is no longer saving while it runs.
     expect(h.session().profile.saving).toBe(false)
 
     h.driver.emit({ kind: 'profileSaved', ok: true })

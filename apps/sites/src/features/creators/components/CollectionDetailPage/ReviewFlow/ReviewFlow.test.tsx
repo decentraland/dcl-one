@@ -99,7 +99,6 @@ type Options = {
   items?: Item[]
 }
 
-/** The failed item was saved again after the verdict: its findings are gone and there is something new to judge. */
 const editedItems = () => items.map(item => (item.id === 'i1' ? { ...item, currentContentHash: 'edited' } : item))
 
 function renderFlow(curation: CollectionCuration | null, events: CollectionEvent[] | null, options: Options = {}) {
@@ -121,7 +120,6 @@ function renderFlow(curation: CollectionCuration | null, events: CollectionEvent
 
 const handled = () => undefined
 
-/** The page's "Review again", on a rejection whose failed item was saved since. */
 function reviewAgain(events: CollectionEvent[], onRequestHandled = handled) {
   return renderFlow(rejectedByValidator, events, { items: editedItems(), request: 'validate', onRequestHandled })
 }

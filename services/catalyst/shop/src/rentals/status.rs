@@ -414,7 +414,6 @@ pub async fn sync_listing(
         return Ok(SyncOutcome::Applied);
     }
     let lessor: String = row.get("lessor");
-    // Compare published source versions independently from legacy metadata timestamps.
     let stored_metadata_block: i64 = row.get("metadata_block");
     let created_at = row
         .get::<NaiveDateTime, _>("created_at")
@@ -780,7 +779,6 @@ mod tests {
             adjacent_to_road: None,
             estate_size,
             created_at: 0,
-            // Newer than the seeded `nft_updated_at`.
             updated_at: Utc::now().timestamp() + 60,
             transferred_at: Utc::now().timestamp() + 60,
             transfer_block: Some(1),
@@ -868,7 +866,6 @@ mod tests {
             .unwrap();
         assert_eq!(state_of(pool, stale).await, cancelled(REASON_EXPIRED));
 
-        // A nonce bump the rentals index holds counts once it is published.
         let bumped = listing(pool, LAND_REGISTRY_MAINNET, "3", 4).await;
         sqlx::query("DELETE FROM shop.chain_cursor WHERE indexer='rentals'")
             .execute(pool)
@@ -926,8 +923,6 @@ mod tests {
             .unwrap();
         assert_eq!(state_of(pool, bumped).await, cancelled(index::CANCEL_NONCE));
 
-        // A rent of the expired listing indexed after its cancellation
-        // executes it.
         let rent = index::decode_log(
             &index::tests::rented_log(
                 LAND_REGISTRY_MAINNET,
@@ -1235,7 +1230,6 @@ mod tests {
             venue,
         )
         .await;
-        // The shared fixture defaults to mainnet. Exercise the signed Sepolia chain.
         sqlx::query("UPDATE signatures.rentals SET chain_id=11155111 WHERE id=$1")
             .bind(id)
             .execute(pool)
@@ -1288,8 +1282,6 @@ mod tests {
         .execute(pool)
         .await
         .unwrap();
-        // A separately published archival cursor on the same database does
-        // not change the status policy of a graph-only Sepolia process.
         sqlx::query("UPDATE shop.chain_cursor SET last_block=42,folded_block=41,folded_at=timezone('UTC',now()),full_history=true WHERE indexer='rentals_sepolia'").execute(pool).await.unwrap();
         assert_eq!(
             cancel_moved(pool, LAND_SEPOLIA, false, Utc::now())
@@ -1299,7 +1291,6 @@ mod tests {
             "there is no custody evidence for the venue"
         );
         assert_eq!(state_of(pool, id).await, open());
-        // A transfer away from the venue is established by LAND alone.
         sqlx::query(
             "UPDATE land_authz.token_right SET owner=$1, updated_block=41 WHERE token_id=55",
         )
@@ -1416,8 +1407,6 @@ mod tests {
         .await
         .unwrap();
         publish_land_index(pool, 45).await;
-        // The rent of each transfer's block, and for token 3 only a rent
-        // from before the previous lessor's claim.
         index_rent(pool, 1, LESSOR, 40, later).await;
         index_rent(pool, 2, OTHER, 41, later).await;
         index_rent(pool, 3, OTHER, 10, 1_600_000_000).await;
@@ -1498,7 +1487,6 @@ mod tests {
         let empty_at_head = listing(pool, estate, "11", 3).await;
         let later = Utc::now().timestamp() + 3_600;
         let before = 1_600_000_000_i64;
-        // Created in the very second of the head the first pass folds.
         sqlx::query("UPDATE signatures.rentals SET created_at = to_timestamp($2) AT TIME ZONE 'UTC' WHERE id = $1")
             .bind(empty_at_head)
             .bind(before as f64)

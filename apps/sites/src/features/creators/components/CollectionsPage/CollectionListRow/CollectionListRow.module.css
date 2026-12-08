@@ -11,7 +11,6 @@
     background 0.15s ease,
     box-shadow 0.15s ease;
 
-  /* Inner 2px gradient border: gradient layer with the padding-box masked out. */
   &::after {
     content: "";
     position: absolute;
@@ -38,11 +37,9 @@
     }
   }
 
-  /* Without an actions column the row reshapes into the card layout. */
   @media (max-width: 900px) {
     display: flex;
     flex-direction: column;
-    /* listColumns' align-items: center would center the stacked cells horizontally here. */
     align-items: stretch;
     justify-content: center;
     gap: 8px;
@@ -56,8 +53,6 @@
   }
 }
 
-/* The row's single real link: its ::after stretches over the row so the whole
-   surface navigates while keeping the actions button outside the anchor. */
 .rowLink {
   display: block;
   min-width: 0;
@@ -156,7 +151,6 @@
   display: flex;
   justify-content: flex-end;
 
-  /* Grid cards have no menu, so the row card hides its own too. */
   @media (max-width: 900px) {
     display: none;
   }

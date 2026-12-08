@@ -10,15 +10,11 @@ interface SafeAreaOverlayProps {
   width: number;
   height: number;
   device: DeviceKind;
-  /** `hud` outlines the interactable area; `device` outlines only the hardware insets. */
   variant?: 'hud' | 'device';
-  /** Draw the safe-area outline. Independent of the HUD guides. */
   showOutline?: boolean;
-  /** Draw the reference HUD guides (joystick, buttons). Independent of which area is outlined. */
   showHud?: boolean;
 }
 
-/** Outlines a device's safe area and draws its reference HUD. Visual only (pointer-events: none). */
 export const SafeAreaOverlay: React.FC<SafeAreaOverlayProps> = ({
   width,
   height,

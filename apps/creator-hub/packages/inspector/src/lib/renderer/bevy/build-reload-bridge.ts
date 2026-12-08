@@ -56,9 +56,7 @@ export function isOutsideSceneCode(file: string): boolean {
 }
 
 export interface BuildReloadBridgeOptions {
-  /** Subscribe to the relayed bundler events. Returns the unsubscribe. */
   subscribe: (listener: (event: SceneBuildEvent) => void) => () => void;
-  /** Was this trigger file written by the inspector itself? */
   isOwnWrite: (file: string) => boolean;
   /** Reload the engine scene (the Stop/reset path, preserving the run state). `reason`
    * names what made the bundle stale, for the console. */

@@ -5,9 +5,6 @@ use clap::Args;
 /// Worlds: the worlds content server mirror and what every world loads.
 #[derive(Args, Clone, Debug)]
 pub struct WorldsContentConfig {
-    // worlds: the worlds content server mirror (scenes and files). The
-    // `WORLDS_CONTENT_MIRROR_*` family names the worlds-content-server
-    // upstream; `WORLDS_MIRROR_UPSTREAM` above is the places API world list.
     #[arg(long, env = "WORLDS_CONTENT_MIRROR_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub worlds_content_mirror_enabled: bool,
 

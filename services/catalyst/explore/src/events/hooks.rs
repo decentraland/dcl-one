@@ -153,8 +153,7 @@ pub(super) async fn record(
         .unwrap_or(event_id)
         .to_ascii_lowercase();
     if kind == "edited" {
-        // Serialize per creator across different event row locks. Administrative
-        // transitions never wait behind this throttle or lose their alert.
+        // Serialize per creator across event row locks; administrative transitions never wait behind this throttle or lose their alert.
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 7421))")
             .bind(&creator)
             .execute(&mut **tx)
@@ -272,7 +271,6 @@ fn message(event_id: &str, kind: &str, event: &Value, links: &Links) -> Value {
     let edit = escape(&links.edit(event_id));
     let name = text(event, "name");
     let blocks: Vec<Value> = match kind {
-        // `notifyNewEvent` (`Slack/utils.ts:33-81`).
         "submitted" => {
             let review = escape(&links.review(event_id));
             let user_name = text(event, "user_name");
@@ -294,7 +292,6 @@ fn message(event_id: &str, kind: &str, event: &Value, links: &Links) -> Value {
                 ),
             );
             let image = links.image(text(event, "image"));
-            // Slack refuses the whole message over a relative `image_url` (no `PUBLIC_URL`).
             if image.starts_with("https://") || image.starts_with("http://") {
                 let scene = text(event, "scene_name");
                 details["accessory"] = json!({"type":"image","image_url":image,
@@ -329,7 +326,6 @@ fn message(event_id: &str, kind: &str, event: &Value, links: &Links) -> Value {
                 section("mrkdwn", at.join("\n")),
             ]
         }
-        // `notifyApprovedEvent` (`Slack/utils.ts:83-114`).
         "approved" => [
             Some(section(
                 "mrkdwn",
@@ -341,7 +337,6 @@ fn message(event_id: &str, kind: &str, event: &Value, links: &Links) -> Value {
         .into_iter()
         .flatten()
         .collect(),
-        // `notifyRejectedEvent` (`Slack/utils.ts:116-152`).
         "rejected" => [
             Some(section(
                 "mrkdwn",
@@ -356,7 +351,6 @@ fn message(event_id: &str, kind: &str, event: &Value, links: &Links) -> Value {
         .into_iter()
         .flatten()
         .collect(),
-        // `notifyDeletedEvent` (`Slack/utils.ts:154-188`).
         "deleted" => [
             Some(section(
                 "mrkdwn",
@@ -371,7 +365,6 @@ fn message(event_id: &str, kind: &str, event: &Value, links: &Links) -> Value {
         .into_iter()
         .flatten()
         .collect(),
-        // `notifyUpcomingEvent` (`Slack/utils.ts:222-257`).
         "upcoming" => vec![
             section(
                 "mrkdwn",
@@ -388,8 +381,6 @@ fn message(event_id: &str, kind: &str, event: &Value, links: &Links) -> Value {
                 ),
             ),
         ],
-        // `notifyEditedEvent` (`Slack/utils.ts:190-220`); the per-event
-        // minute throttle is `record`'s edit bucket.
         _ => {
             let user_name = text(event, "user_name");
             vec![
@@ -625,7 +616,6 @@ mod tests {
                 "{stored}"
             );
         }
-        // A root-relative image that is not a poster is dropped, as on read: no image.
         let notice = message(
             "ev-5",
             "submitted",
@@ -633,7 +623,6 @@ mod tests {
             &links(),
         );
         assert!(notice["blocks"][1].get("accessory").is_none());
-        // Without `PUBLIC_URL` a poster is root-relative: the notice goes out without the image.
         let notice = message(
             "ev-4",
             "submitted",
@@ -717,7 +706,6 @@ mod tests {
             block_text(&guest, 0),
             format!(":pencil2: user Guest just edited his event: *<{edit}|ev-1>*")
         );
-        // `Slack/utils.ts:222-257`
         let upcoming = message(
             "ev-1",
             "upcoming",
@@ -1244,7 +1232,6 @@ mod tests {
         };
         let now = Utc::now().naive_utc();
         let prefix = Uuid::new_v4().to_string();
-        // This integration test owns the activation singleton of its own database.
         sqlx::query("DELETE FROM explore.moderation_hook_activation")
             .execute(&pool)
             .await
@@ -1415,7 +1402,6 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(queued, 2, "owner edits are throttled once per event/minute");
-        // Any pre-existing disabled backlog remains behind the activation cutoff.
         sqlx::query("INSERT INTO explore.moderation_hooks (id,channel,subject,kind,payload,created_at) VALUES ($1,'events','old-hook','submitted','{}',(SELECT activated_at-interval '1 day' FROM explore.moderation_hook_activation WHERE singleton))")
             .bind(Uuid::new_v4()).execute(&pool).await.unwrap();
         assert_eq!(

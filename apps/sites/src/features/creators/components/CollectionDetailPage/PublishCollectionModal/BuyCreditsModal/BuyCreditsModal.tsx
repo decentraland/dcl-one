@@ -18,23 +18,15 @@ import { artForPack } from '../packArt'
 import { cx } from '@/data/lib/creators/cx'
 import styles from './BuyCreditsModal.module.css'
 
-// The catalogue has four packs; the placeholders keep the grid's shape while it loads.
 const SKELETON_PACKS = 4
 
 type Props = {
   balance: number
-  /** Credits the creator is short of the fee; drives the preselected pack and quantity. */
   shortfall: number
   onCancel: () => void
-  /** Starts the checkout; a rejection keeps the dialog open with an error line. */
   onBuy: (selection: PackSelection, totals: PackTotals) => Promise<void>
 }
 
-/**
- * The credit-pack picker stacked on the publish wizard: every pack, the recommended one preselected, and
- * the running total. While a single pack can cover the shortfall it is a plain one-pack picker; only when
- * none can does each pack grow a quantity stepper, since a checkout buys copies of a single pack.
- */
 export function BuyCreditsModal({ balance, shortfall, onCancel, onBuy }: Props) {
   const { t } = useTranslation()
   const { packs: catalogue } = useCreditPacks()

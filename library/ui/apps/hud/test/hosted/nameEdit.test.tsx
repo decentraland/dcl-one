@@ -8,10 +8,6 @@ import { PopupHost, resetPopups } from '../../design'
 import type { EngineSession } from '../../features/session/useEngineSession'
 import type { Profile } from '@explorer-core/engine/protocol'
 
-// COMPONENT: the name editor. A NAME is a different kind of choice from the rest of the profile —
-// a claimed one is picked from what the wallet owns, anything else is free text that the protocol
-// makes unique with four hex digits of the address — so it lives in its own popup, like
-// unity-explorer's Edit Username.
 afterEach(resetPopups)
 
 const CLAIMED: Profile = { address: '0x6f395cb5ff248b7b5e877b959ab1078dd0f821cf', name: 'Mojito', hasClaimedName: true, isGuest: false }
@@ -97,7 +93,6 @@ describe('without a claimed NAME', () => {
     renderModal(UNCLAIMED, [])
     expect(screen.queryByRole('tab')).toBeNull()
     expect(screen.getByLabelText('Username')).toHaveValue('bevyboy')
-    // The protocol appends this; it is shown, not editable.
     expect(screen.getByText('#7cd7')).toBeTruthy()
     expect(screen.getByText('7/15')).toBeTruthy()
   })
@@ -131,7 +126,6 @@ describe('claiming, saving and failing', () => {
     renderModal(UNCLAIMED, [])
     const save = screen.getByRole('button', { name: 'SAVE' })
     const claim = screen.getByRole('button', { name: 'CLAIM NAME' })
-    // DOCUMENT_POSITION_FOLLOWING: claim comes after save in document order.
     expect(save.compareDocumentPosition(claim) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 

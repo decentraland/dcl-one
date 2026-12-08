@@ -4,11 +4,6 @@
   gap: 0.75rem;
 }
 
-/* --- unique / non-unique --------------------------------------------------- */
-
-/* --- the typed name -------------------------------------------------------- */
-/* The suffix sits inside the field's box, so it reads as part of the name rather than as a
-   separate control the user could edit. */
 .field {
   position: relative;
   display: flex;
@@ -40,7 +35,6 @@
   color: var(--error-text);
 }
 
-/* Equal-width pair, as in unity-explorer's dialog. */
 .actions {
   display: flex;
   gap: 0.75rem;
@@ -50,9 +44,6 @@
   flex: 1;
 }
 
-/* --- claim a NAME ---------------------------------------------------------- */
-/* The lower half of the dialog in unity-explorer: a standing invitation to buy a NAME, shown
-   whether or not you already own one (the pitch differs, the destination doesn't). */
 .promo {
   margin: 0.5rem -1.25rem -1.25rem;
   padding: 1.25rem;

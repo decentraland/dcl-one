@@ -759,7 +759,6 @@ pub(super) async fn personal_rows(
                 item,
                 reason: SuggestionReason {
                     kind: source.reason(),
-                    // The wire names the seed by its `contract-itemId`.
                     item_id: c
                         .trigger
                         .and_then(|key| key.split_once(':').map(|(_, id)| id.to_string())),

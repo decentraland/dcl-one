@@ -14,7 +14,6 @@ export type PreviewRendererName = "unity" | "babylon" | "bevy";
 
 export type PreviewFrameOptions = {
   urns: string[];
-  /** Item definitions sent whole, for what the preview cannot name: a published emote (lib/emoteBase64). */
   base64s?: string[];
   profile?: string;
   bodyShape?: string;
@@ -26,7 +25,6 @@ export type PreviewFrameOptions = {
   disableBackground?: boolean;
   disableDefaultEmotes?: boolean;
   disableFadeEffect?: boolean;
-  /** The camera's distance, as a percentage of the framed view (Babylon). */
   zoom?: number;
   wheelZoom?: number;
   wheelStart?: number;
@@ -36,7 +34,6 @@ export type PreviewFrameOptions = {
    * It reads the same options, Unity's mode among them; this one only picks the page and is not sent.
    */
   bevy?: boolean;
-  /** Unity's mode: `marketplace` for an item on an avatar, `builder` for a mannequin dressed in a set of items. */
   unityMode?: "marketplace" | "builder";
 };
 
@@ -52,17 +49,14 @@ export const UNITY_LOAD_TIMEOUT_MS = 45_000;
 
 const onTestnet = (urns: string[]) => urns.some((urn) => /^urn:decentraland:(amoy|sepolia|mumbai|goerli):/i.test(urn));
 
-/** The preview that resolves these items: a testnet item is only on the testnet peers the .zone preview reads. */
 export function previewBase(urns: string[]): string {
   return onTestnet(urns) ? TESTNET_PREVIEW : MAINNET_PREVIEW;
 }
 
-/** The Bevy avatar preview, from the site serving this page (Sites, through the gateway's /avatar-preview route). */
 export function bevyPreviewBase(): string {
   return `${window.location.origin}/avatar-preview`;
 }
 
-/** The page these options mount: Bevy's when asked for, otherwise the wearable-preview that resolves their items. */
 function baseFor(options: PreviewFrameOptions): string {
   return options.bevy === true ? bevyPreviewBase() : previewBase(options.urns);
 }
@@ -164,7 +158,6 @@ const liveFor = (n: number, serialized: string, options: PreviewFrameOptions): L
 
 type Props = {
   options: PreviewFrameOptions;
-  /** Each change after the first plays the emote again, through the preview's controller. */
   replay?: number;
   /**
    * How long a mount may go without its first `load` or `error` before it counts as failed. The preview does not always

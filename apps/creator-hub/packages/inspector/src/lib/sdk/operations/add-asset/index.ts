@@ -86,7 +86,6 @@ export function addAsset(engine: IEngine) {
       EditorComponentNames.CustomAsset,
     ) as EditorComponents['CustomAsset'];
 
-    // Normalize position to plain object (fixes serialization issues with BabylonJS Vector3)
     const normalizedPosition: Vector3Type = {
       x: position.x ?? 0,
       y: position.y ?? 0,
@@ -105,13 +104,10 @@ export function addAsset(engine: IEngine) {
       // independent of where the source composite came from.
       composite = structuredClone(composite);
 
-      // Get all unique entity IDs from components
       const entityIds = new Set<Entity>();
 
-      // Track all created entities
       const entities = new Map<Entity, Entity>();
 
-      // Tranform tree
       const parentOf = new Map<Entity, Entity>();
       const transformComponent = composite.components.find(
         component => component.name === CoreComponents.TRANSFORM,
@@ -127,7 +123,6 @@ export function addAsset(engine: IEngine) {
         }
       }
 
-      // Store names
       const names = new Map<Entity, string>();
       const nameComponent = composite.components.find(
         component => component.name === Name.componentName,
@@ -138,14 +133,12 @@ export function addAsset(engine: IEngine) {
         }
       }
 
-      // Get all entity ids
       for (const component of composite.components) {
         for (const id of Object.keys(component.data)) {
           entityIds.add(Number(id) as Entity);
         }
       }
 
-      // Get all roots
       const roots = new Set<Entity>();
       for (const entityId of entityIds) {
         if (!parentOf.has(entityId)) {
@@ -153,7 +146,6 @@ export function addAsset(engine: IEngine) {
         }
       }
 
-      // Store initial transform values
       const transformValues = new Map<Entity, TransformType>();
       if (transformComponent) {
         for (const [entityId, transformData] of Object.entries(transformComponent.data)) {
@@ -168,23 +160,19 @@ export function addAsset(engine: IEngine) {
       let defaultParent = parent;
       let mainEntity: Entity | null = null;
 
-      // If multiple roots, create a new root as main entity
       if (roots.size > 1) {
         mainEntity = addChild(engine)(parent, `${name}_root`);
         Transform.createOrReplace(mainEntity, { parent, position: normalizedPosition });
         defaultParent = mainEntity;
       }
 
-      // If single entity, use it as root and main entity
       if (entityIds.size === 1) {
         mainEntity = addChild(engine)(parent, name);
         Transform.createOrReplace(mainEntity, { parent, position: normalizedPosition });
         entities.set(entityIds.values().next().value as Entity, mainEntity);
       } else {
-        // Track orphaned entities that need to be reparented
         const orphanedEntities = new Map<Entity, Entity>();
 
-        // Create all entities
         for (const entityId of entityIds) {
           const isRoot = roots.has(entityId);
           const intendedParentId = parentOf.get(entityId);
@@ -194,7 +182,6 @@ export function addAsset(engine: IEngine) {
               ? entities.get(intendedParentId)
               : undefined;
 
-          // If parent doesn't exist yet, temporarily attach to parentForChildren
           if (
             !isRoot &&
             typeof intendedParentId === 'number' &&
@@ -208,7 +195,6 @@ export function addAsset(engine: IEngine) {
             names.get(entityId) || (entityId === ROOT ? name : `${name}_${entityId}`),
           );
 
-          // Apply transform values from composite
           const transformValue = transformValues.get(entityId);
           if (transformValue) {
             Transform.createOrReplace(entity, {
@@ -222,7 +208,6 @@ export function addAsset(engine: IEngine) {
           entities.set(entityId, entity);
         }
 
-        // Reparent orphaned entities now that all entities exist
         for (const [entityId, intendedParentId] of orphanedEntities) {
           const entity = entities.get(entityId)!;
           const parentEntity = entities.get(intendedParentId)!;
@@ -247,7 +232,6 @@ export function addAsset(engine: IEngine) {
           }
         }
 
-        // If multiple entities but single root, use root as main entity
         if (roots.size === 1) {
           const root = Array.from(roots)[0];
           mainEntity = entities.get(root)!;
@@ -257,18 +241,8 @@ export function addAsset(engine: IEngine) {
 
       const adaptedComposite = toProtoComposite(composite);
 
-      // Apply {assetPath} substitution across the whole composite in one pass.
-      // The recursive walker handles every string-shaped occurrence — including
-      // those nested inside Action `jsonPayload` strings. `base` is already the
-      // asset directory (no filename); pass a synthetic composite src so the
-      // helper's `assetPathFrom` strips back to `base`. The walker mutates the
-      // proto-shape's inner `json`, which is shared by reference with the
-      // original inspector composite, so the originals are substituted too.
       substituteAssetPathInComposite(adaptedComposite, `${base}/composite.json`);
 
-      // Build the per-component shallow-copy bag *after* substitution so
-      // top-level string fields like `GltfContainer.src` carry the substituted
-      // value rather than the unresolved `{assetPath}` token.
       const values = new Map<string, any>();
       for (const component of composite.components) {
         for (const [entityId, value] of Object.entries(component.data)) {
@@ -276,9 +250,6 @@ export function addAsset(engine: IEngine) {
         }
       }
 
-      // Build the composite-entityId → spawned-Entity mapping the asset-packs
-      // helper expects (it walks each composite component and writes IDs onto
-      // the live spawned components by entity).
       const spawnedEntityByCompositeId = new Map<number, Entity>();
       for (const [compositeEntityId, destEntity] of entities) {
         spawnedEntityByCompositeId.set(compositeEntityId as number, destEntity);
@@ -301,7 +272,6 @@ export function addAsset(engine: IEngine) {
         if (v) v.id = newId;
       }
 
-      // Process and create components for each entity
       for (const component of composite.components) {
         const componentName = component.name;
         for (const [entityIdStr] of Object.entries(component.data)) {
@@ -390,7 +360,6 @@ export function addAsset(engine: IEngine) {
               `Failed to create component ${componentName} for entity ${targetEntity}:`,
               error,
             );
-            // Skip components that don't exist in the engine
           }
         }
       }
@@ -435,11 +404,9 @@ export function addAsset(engine: IEngine) {
         }
       }
 
-      // update selection
       updateSelectedEntity(engine)(mainEntity);
       return mainEntity;
     } else {
-      // Handle non-composite case
       const mainEntity = addChild(engine)(parent, name);
       Transform.createOrReplace(mainEntity, { parent, position: normalizedPosition });
 
@@ -449,7 +416,6 @@ export function addAsset(engine: IEngine) {
         invisibleMeshesCollisionMask: 3,
       });
 
-      // update selection
       updateSelectedEntity(engine)(mainEntity);
       return mainEntity;
     }

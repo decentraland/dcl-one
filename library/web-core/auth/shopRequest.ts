@@ -12,7 +12,6 @@ export function shopApiMode(override?: BrowserShopApiMode): BrowserShopApiMode {
   return value === "legacy" ? "legacy" : "canonical";
 }
 
-/** A transport over fetch. */
 export function fetchTransport(fetchImpl: typeof fetch = (...args) => fetch(...args)) {
   return async (req: Pick<RequestInit, "method" | "headers" | "body" | "signal"> & { url: string }) => {
     const res = await fetchImpl(req.url, {
@@ -30,7 +29,6 @@ function expired(expiration: string, now: number): boolean {
   return !Number.isFinite(at) || at <= now;
 }
 
-/** Signs with a web identity (sites' session, or the host's identity in the native contract). */
 export function identitySigner(identity: AuthIdentity | null, now: () => number = Date.now) {
   if (!identity || expired(identity.expiration, now())) return null;
   return {

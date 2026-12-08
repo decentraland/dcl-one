@@ -628,7 +628,6 @@ async fn uplink_cadence(ctx: Ctx) -> Result<()> {
             let from = link.clock();
             tokio::time::sleep(Duration::from_secs(15)).await;
             let to = link.clock();
-            // stop walking: the leg under way goes on to its end, and standing begins after it
             let _ = walking.send(true);
             tokio::time::sleep(Duration::from_secs_f32(LEG_SECONDS) + LEG_END_MARGIN).await;
             let stood = link.clock();
@@ -781,7 +780,6 @@ async fn walk_on_a_lossy_link(ctx: Ctx) -> Result<()> {
     let samples = watched.samples.lock().clone();
     let (baseline, _) = read(&up, &legs, marks[0], marks[1], &samples);
     let (measured, silences) = read(&up, &legs, marks[2], marks[3], &samples);
-    // each silence beside the losses that came before it: a hold a loss started follows it
     let attributed: Vec<Value> = silences
         .gaps
         .iter()
@@ -806,7 +804,6 @@ async fn walk_on_a_lossy_link(ctx: Ctx) -> Result<()> {
                 .any(|key| lost[key].as_u64().unwrap_or(0) > 0)
         })
         .count();
-    // how often a loss falls that close before any moment of the walk, for comparison
     let spans = spans(&legs, marks[2], marks[3]);
     let moments: Vec<Duration> = spans
         .iter()
@@ -931,9 +928,6 @@ async fn queued_stall(ctx: Ctx, round_trip: Duration) -> Result<()> {
         link.set(Direction::Uplink, slow);
         let released = link.clock();
         let counters = link.counters();
-        // The burst reaches Pulse half a round trip after the release, and the observer a moment
-        // later: where the observer sees the explorer then is where the burst left it. Walking on
-        // is movement past that.
         tokio::time::sleep(round_trip / 2 + LANDING).await;
         let landed = link.clock();
         let seen_after_burst = bot.view().of(&wallet).map(|seen| seen.world);
@@ -957,7 +951,6 @@ async fn queued_stall(ctx: Ctx, round_trip: Duration) -> Result<()> {
             },
         )
         .await;
-        // the session stays up, and the uplink is read, for a while after the burst
         tokio::time::sleep(AFTER_RELEASE).await;
         (
             [plain, slowed, stalled, released, landed, link.clock()],
@@ -1139,7 +1132,6 @@ mod tests {
     fn the_rate_floor_is_half_of_what_the_spacing_allows() {
         assert_eq!(walking_floor(8.4, at(800)), 2.86);
         assert_eq!(walking_floor(8.4, at(1200)), 2.22);
-        // a short round trip allows the plain-link rate
         assert_eq!(walking_floor(8.4, at(300)), 4.2);
         assert_eq!(walking_floor(8.4, LOSSY_ROUND_TRIP_LONGEST), 4.0);
     }
@@ -1165,11 +1157,8 @@ mod tests {
     #[test]
     fn movement_that_stops_fails() {
         let end = MEASURED_FROM + 30_000;
-        // altogether, from the start of the measure
         assert!(slow_walk(800, Vec::new()).is_err());
-        // half way through the measure
         assert!(slow_walk(800, beat(MEASURED_FROM, MEASURED_FROM + 15_000, 177, &[])).is_err());
-        // for the rest of every leg, after its first second
         let leg = (LEG_SECONDS * 1000.0) as u64;
         let rest: Vec<(u64, u64)> = (MEASURED_FROM / leg..end / leg + 1)
             .map(|index| (index * leg + 1000, (index + 1) * leg))
@@ -1183,13 +1172,11 @@ mod tests {
     #[test]
     fn holds_that_come_and_go_fail() {
         let end = MEASURED_FROM + 30_000;
-        // at 800 ms: holds of up to 400 ms, about every 1.4 s
         let held = holds(MEASURED_FROM + 700, end, 1400, 400);
         let error = slow_walk(800, beat(MEASURED_FROM, end, 177, &held))
             .expect_err("holds at 800 ms passed")
             .to_string();
         assert!(error.contains("silences"), "{error}");
-        // at 1.2 s: holds of up to 830 ms, about every 2.1 s
         let held = holds(MEASURED_FROM + 700, end, 2100, 830);
         assert!(slow_walk(1200, beat(MEASURED_FROM, end, 227, &held)).is_err());
     }
@@ -1209,16 +1196,12 @@ mod tests {
     #[test]
     fn the_lossy_walk_is_judged_by_the_same_rules() {
         let end = MEASURED_FROM + 60_000;
-        // the plain beat with one movement missing after a loss passes
         lossy_walk(beat(MEASURED_FROM, end, PLAIN_BEAT, &[(30_140, 30_150)])).unwrap();
-        // one movement a round trip of 300 ms fails
         let error = lossy_walk(beat(MEASURED_FROM, end, 300, &[]))
             .expect_err("a trickle passed")
             .to_string();
         assert!(error.contains("data datagrams a second"), "{error}");
-        // movement that stops fails
         assert!(lossy_walk(beat(MEASURED_FROM, MEASURED_FROM + 20_000, PLAIN_BEAT, &[])).is_err());
-        // holds that come and go fail
         let held = holds(MEASURED_FROM + 700, end, 3000, 500);
         assert!(lossy_walk(beat(MEASURED_FROM, end, PLAIN_BEAT, &held)).is_err());
     }
@@ -1246,14 +1229,11 @@ mod tests {
 
     #[test]
     fn a_burst_alone_does_not_count_as_walking_on() {
-        // the uplink stays held after the queue let go: only the burst went
         let error = after_stall(Vec::new())
             .expect_err("the burst alone passed")
             .to_string();
         assert!(error.contains("data datagrams a second"), "{error}");
-        // one movement a round trip after it is no walk either
         assert!(after_stall(beat(22_000, 32_000, 1200, &[])).is_err());
-        // movement at the designed spacing after it is
         after_stall(beat(22_000, 32_000, 227, &[])).unwrap();
     }
 

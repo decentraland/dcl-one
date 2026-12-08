@@ -419,7 +419,6 @@ const Compass: React.FC = () => (
   </svg>
 );
 
-/** The center reticle: a thin plus, no disc. */
 const Crosshair: React.FC = () => (
   <svg {...svg}>
     <g {...line}>
@@ -429,7 +428,6 @@ const Crosshair: React.FC = () => (
   </svg>
 );
 
-/** The overflow toggle: a plus in a disc. */
 const Plus: React.FC = () => (
   <DiscButton>
     <line

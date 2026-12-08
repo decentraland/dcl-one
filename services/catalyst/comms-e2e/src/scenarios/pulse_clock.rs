@@ -312,7 +312,6 @@ fn described(attempt: &Attempt, answer: &str) -> serde_json::Value {
 }
 
 async fn probe(ctx: Ctx) -> Result<()> {
-    // a client whose clock is this machine's, on a wallet no rung uses
     let (at_now, answer) = attempt(
         &ctx,
         crate::casts::index_u32(BEHIND_MS.len()),
@@ -323,7 +322,6 @@ async fn probe(ctx: Ctx) -> Result<()> {
     ctx.note("signed_at_now", described(&at_now, &answer));
     let mut ladder = Vec::new();
     let mut attempts = Vec::new();
-    // a handshake at now answered for another reason than the clock leaves nothing to measure
     if !matches!(at_now.answer, Answer::Other(_)) {
         for (index, behind) in BEHIND_MS.iter().enumerate() {
             let (rung, answer) = attempt(
@@ -334,7 +332,6 @@ async fn probe(ctx: Ctx) -> Result<()> {
             )
             .await?;
             attempts.push(described(&rung, &answer));
-            // the ladder ends at the first answer that is not a skew-window refusal
             let skew_refused = rung.answer == Answer::SkewRefused;
             ladder.push(rung);
             if !skew_refused {
@@ -352,8 +349,6 @@ async fn probe(ctx: Ctx) -> Result<()> {
             .find(|rung| rung.accepted())
             .map(|rung| rung.behind_edge_ms),
     );
-    // only what the verdict claims: one way's bounds, or that the clock is off past the ladder's
-    // reach one way or the other, or nothing when an answer was not about the clock
     ctx.note("server_behind_more_than_ms", read.behind_more_than_ms);
     ctx.note("server_behind_at_most_ms", read.behind_at_most_ms);
     ctx.note("server_ahead_more_than_ms", read.ahead_more_than_ms);

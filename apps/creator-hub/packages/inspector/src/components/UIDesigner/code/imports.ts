@@ -8,7 +8,6 @@ export interface NamedImport {
   specifiers: { imported: string; local: string }[];
 }
 
-/** Collect the named imports of a parsed module; default and namespace imports are skipped. */
 export function collectNamedImports(program: AstNode | undefined): NamedImport[] {
   const out: NamedImport[] = [];
   for (const stmt of (program?.body ?? []) as AstNode[]) {
@@ -30,7 +29,6 @@ export function collectNamedImports(program: AstNode | undefined): NamedImport[]
 
 const EXT = /\.[tj]sx?$/;
 
-/** Resolve a relative import specifier from `activeFilename` to the ordered list of scene-relative file paths to probe; null for a bare/package specifier. */
 export function resolveModuleCandidates(activeFilename: string, spec: string): string[] | null {
   if (!spec.startsWith('.')) return null;
   const stack = activeFilename.split('/').slice(0, -1);

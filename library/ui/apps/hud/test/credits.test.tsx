@@ -1,5 +1,3 @@
-// The Credits balance in the shared HUD (features/credits/useCredits): read from the host while its surface shows,
-// and shown by the navigation bar's Shop panel and the lobby's top bar.
 import { act, render, renderHook, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -76,7 +74,6 @@ describe('the Credits balance', () => {
     expect(view.result.current).toBe(1250)
     balance.mockResolvedValue(900)
     act(() => changed())
-    // the last answer stays while it is read again
     expect(view.result.current).toBe(1250)
     await settle()
     expect(view.result.current).toBe(900)
@@ -93,7 +90,6 @@ describe('the Credits balance', () => {
     expect(answers).toHaveLength(1)
     await act(async () => answers[0]!(1250))
     expect(view.result.current).toBe(1250)
-    // the three changes come to one more read, whose answer is the one kept
     expect(answers).toHaveLength(2)
     await act(async () => answers[1]!(900))
     expect(view.result.current).toBe(900)
@@ -105,7 +101,6 @@ describe('the Credits balance', () => {
     const view = renderHook(() => useCredits(true))
     await settle()
     expect(view.result.current).toBe(1250)
-    // the host's answer for a read that failed
     balance.mockResolvedValue(null)
     act(() => changed())
     await settle()
@@ -114,7 +109,6 @@ describe('the Credits balance', () => {
     act(() => changed())
     await settle()
     expect(view.result.current).toBe(1250)
-    // and the next good answer replaces it
     balance.mockResolvedValue(7)
     act(() => changed())
     await settle()

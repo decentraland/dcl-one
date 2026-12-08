@@ -110,8 +110,6 @@ export default function Items({ contracts, hideNames = false, seo, lockStatus, p
   useEffect(() => {
     if (settledCount !== null) setShownCount(settledCount);
   }, [settledCount]);
-  // NAMEs: the resale browse for a visitor with the Marketplace (NAME resale is its), else the claim page; while the
-  // access is unread nothing is sent anywhere.
   if (category === "names") {
     if (marketplaceAccess === "pending") return null;
     return <Navigate to={marketplaceAccess === "on" ? `${NAMES_ROUTE}?section=resale` : NAMES_ROUTE} replace />;
@@ -139,9 +137,6 @@ export default function Items({ contracts, hideNames = false, seo, lockStatus, p
     });
 
   const unavailable = indexUnavailable(grid.error);
-  // While a filter's results load over the previous ones, as many skeletons as cards were showing, up to a page
-  // (upstream's gridSkeletonCount reads them from the kept page): the grid keeps its height instead of collapsing to
-  // one card. The kept page is hidden during a placeholder, so the count is remembered above.
   const skeletonCount = grid.isPlaceholder ? Math.max(shownCount, 1) : 15;
 
   return (

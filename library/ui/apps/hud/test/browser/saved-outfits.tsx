@@ -1,6 +1,3 @@
-// The Backpack's Saved Outfits grid for the real-browser test (library/ui/test/saved-outfits.browser.build.test.ts):
-// the page's card, grid and rows around the real slot cards, with the styles a HUD host's page loads, inside a 1080-reference canvas scaled by
-// `?scale=` as MainMenuShell scales it. `?rows=single` saves outfits in the first row only.
 import { createRoot } from 'react-dom/client'
 import type { Outfit } from '@explorer-core/engine/protocol'
 import '../../../../foundations/foundations.css'

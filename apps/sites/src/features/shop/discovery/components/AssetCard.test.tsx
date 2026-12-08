@@ -1,7 +1,5 @@
 // @vitest-environment jsdom
 import "../../test-setup";
-// The product card's own parts: the rarity flap, the creator line while its profile loads and when its
-// picture fails, the sale price with what a screen reader hears, and which row the cart button replaces.
 
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createRoutesStub } from "react-router";
@@ -49,14 +47,8 @@ function card(it: CatalogItem, session: SessionKind = "signedOut", props: Partia
   );
 }
 
-/** Lets the batched profile read land inside act. */
 const settle = () => act(async () => new Promise((r) => setTimeout(r, 120)));
 
-/**
- * VIEW and the round arrow, as upstream's ViewCtaLink and ViewRoundLink: links to the detail page (so VIEW
- * takes the cart button's hover), hidden from assistive tech and out of the tab order, which the card's
- * overlay link already covers.
- */
 function expectViewLinks() {
   const detail = screen.getByTestId("card-link").getAttribute("href");
   expect(detail).toBeTruthy();
@@ -161,7 +153,6 @@ describe("the card's price row", () => {
     expect(now).toHaveTextContent("14");
     expect(within(now).getByText("14 Credits")).toBeTruthy();
     expect(within(was).getByText("was 20 Credits")).toBeTruthy();
-    // The unit is for assistive technology only: clipped, never drawn beside the coin.
     for (const unit of [within(now).getByText("14 Credits"), within(was).getByText("was 20 Credits")]) {
       expect(getComputedStyle(unit)).toMatchObject({ position: "absolute", width: "1px", height: "1px", overflow: "hidden" });
     }
@@ -204,7 +195,6 @@ describe("the card's price row", () => {
     await settle();
     expect(screen.getByTestId("card-nfs")).toHaveTextContent("Not for Sale");
     expect(screen.queryByTestId("card-sold-out")).toBeNull();
-    // The design's NOT FOR SALE label, drawn by the shared price as every card's (My Items' too).
     expect(screen.getByTestId("card-nfs")).toHaveClass("shop-price");
     expect(screen.getByTestId("card-nfs")).toHaveAttribute("data-kind", "not-for-sale");
     expect(screen.getByTestId("card-nfs").closest("[data-rarity]")).not.toBeNull();
@@ -220,7 +210,6 @@ describe("the card's price row", () => {
   });
 
   it("a store mint is for sale by its stock, not by a trade: none counted shows VIEW, some shows Add to cart", async () => {
-    // A store row carries no trade id; its price row still prices it, so only the store rule keeps it off sale.
     const unknownStock = item({ acquisition: "store", available: undefined });
     delete unknownStock.tradeId;
     const { unmount } = card(unknownStock);

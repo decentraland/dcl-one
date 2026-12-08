@@ -9,7 +9,6 @@ export interface CliSignInState {
   busy: boolean;
   message: string;
   url: string | null;
-  /** Whether the login also takes the code shown by `url`'s page. */
   acceptsCode: boolean;
   error: string | null;
 }
@@ -22,10 +21,6 @@ const IDLE: CliSignInState = {
   error: null,
 };
 
-// Drives a provider CLI login: it streams the auth URL/status while `<provider> login` runs, and
-// resets cleanly when the user cancels (the kill rejects the promise, so an expected cancel must
-// not surface as a scary "exited with code" error). Shared by the chat setup card and the
-// settings "Connect" section so both behave identically.
 export function useCliSignIn(provider: AiProvider, onSignedIn?: () => void) {
   const [signIn, setSignIn] = useState<CliSignInState>(IDLE);
   // Bumped by every start and cancel: a cancelled attempt still settles later (the kill rejects

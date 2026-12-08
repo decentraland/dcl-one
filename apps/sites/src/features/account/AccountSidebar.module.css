@@ -1,6 +1,3 @@
-/* The account menu, as decentraland.org's account sidebar: a translucent black panel with the member,
- * the sections (the open one a violet pill) and log out pinned to the bottom. The source's hover
- * white at 6% has no token; the 10% hover token stands in for it. */
 .root {
   display: flex;
   flex-direction: column;
@@ -134,7 +131,6 @@
   min-width: 0;
 }
 
-/* "Tap to open": only on the phone menu, not on the desktop rail. */
 .chevron {
   display: none;
   flex-shrink: 0;
@@ -150,7 +146,6 @@
   padding-top: var(--dcl-space-16);
 }
 
-/* The phone menu fills the screen edge to edge, so log out sits at the bottom. */
 @media (max-width: 1023.98px) {
   .root {
     flex: 1;
@@ -162,8 +157,6 @@
   }
 }
 
-/* The rail sticks just below the overlaid top bar, as the source's does (4px under it), and keeps log
- * out in view at rest: one screen less the frame's top padding (bar, 48px and 12px) and its 64px foot. */
 @media (min-width: 1024px) {
   .root {
     position: sticky;

@@ -507,9 +507,7 @@ impl Relayer {
         mut signed: Option<String>,
     ) -> Result<String, ApiError> {
         let url = self.transaction_url(tx_id);
-        // The checks run until the configured budget, `sleep × checks`: the
-        // backoff starts under one interval, so a count of attempts would
-        // give up early.
+        // The checks run until the configured budget (`sleep × checks`); counting attempts would give up early, since the backoff starts under one interval.
         let deadline =
             tokio::time::Instant::now() + self.sleep.saturating_mul(self.max_status_checks);
         let mut delays = Self::backoff(self.sleep);
@@ -561,9 +559,7 @@ impl Relayer {
                     .status_reason
                     .clone()
                     .unwrap_or_else(|| data.status.clone());
-                // A terminal status is the relayer's view, not proof that a transaction it signed
-                // can no longer land. Only an explicit null hash, with none seen before, says it
-                // never signed one.
+                // A terminal status is the relayer's view, not proof a signed transaction can no longer land. Only an explicit null hash, with none seen before, says it never signed one.
                 return Err(match (&data.hash, &signed) {
                     (Some(None), None) => {
                         ApiError::RelayerRefused(format!("Transaction {}: {}", data.status, reason))

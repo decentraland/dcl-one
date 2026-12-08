@@ -19,7 +19,6 @@ export type PublicationFee = {
   itemCount: number
   perItem: FeeAmount
   total: FeeAmount
-  /** MANA wei per credit at the current oracle rate (0 when the fee is free). */
   manaPerCredit: bigint
 }
 
@@ -40,7 +39,6 @@ function toFeeAmount(manaWei: bigint, usdWei: bigint): FeeAmount {
   return { manaWei, usdWei, credits: creditsForUsdWei(usdWei) }
 }
 
-/** The fee for publishing `itemCount` items, or null while the rarities carry no prices. */
 export function getPublicationFee(rarities: BlockchainRarity[], itemCount: number): PublicationFee | null {
   const prices = rarities[0]?.prices
   if (!prices) return null
@@ -56,7 +54,6 @@ export function getPublicationFee(rarities: BlockchainRarity[], itemCount: numbe
   }
 }
 
-/** MANA wei → a compact decimal string: whole numbers stay whole, fractions keep up to 2 decimals. */
 export function formatMana(wei: bigint, maxDecimals = 2): string {
   const value = Number(formatEther(wei))
   return value.toLocaleString('en-US', { maximumFractionDigits: maxDecimals })

@@ -34,7 +34,6 @@ function SavedItems({ hasTabs }: { hasTabs: boolean }) {
   const itemsPath = shopPath("items");
   const itemsHref = useHref(itemsPath);
   const openItems = useLinkClickHandler<HTMLAnchorElement>(itemsPath);
-  // Lists are the old Marketplace's (market/access.tsx); the old shop's favorites are one saved grid.
   const lists = useMarketplace() && !!account;
   const [visible, setVisible] = useState(PAGE_SIZE);
   const [picking, setPicking] = useState<{ key: string; name: string } | null>(null);

@@ -1,7 +1,3 @@
-/* Just the card — the popup layer (PopupHost's ModalBackdrop) draws the scrim, DPI-scales it (reference
-   canvas) and animates it in. Screen-relative caps use % — percentages resolve against the scaled box
-   the backdrop centres its content in, i.e. the visible screen. vw/vh would NOT: viewport units ignore
-   ancestor transforms, so at --ui-scale > 1 they overshoot the real screen. */
 .modal {
   position: relative;
   display: flex;
@@ -14,7 +10,6 @@
   overflow: hidden;
 }
 
-/* Main column (header + tabs + content). */
 .main {
   flex: 1;
   min-width: 0;
@@ -116,7 +111,6 @@
   background: var(--fill-5);
   transform: scale(1.08);
 }
-/* the header's Join / Request to Join / Leave: an outlined button */
 .headActions > button:not(.iconBtn):not(.kebab) {
   min-width: 130px;
   height: 40px;
@@ -167,7 +161,6 @@
   text-align: center;
 }
 
-/* Members — two columns. */
 .memberGrid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -240,7 +233,6 @@
   letter-spacing: 0.04em;
 }
 
-/* ⋮ context menu (copy link / leave). */
 .kebabWrap {
   position: relative;
 }
@@ -290,7 +282,6 @@
   color: #ff6b6b;
 }
 
-/* Places. */
 .placeGrid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
@@ -309,10 +300,7 @@
   border-radius: 10px;
   overflow: hidden;
 }
-/* A card with the places service's row: as unity-explorer's, hovering or focusing it shows its
-   actions, and the cover gives up the room they take so the card keeps its height. */
 .placeActionable {
-  /* the actions' height: 10px above, two 36px rows 8px apart */
   --place-actions-h: 90px;
   position: relative;
   container-type: inline-size;
@@ -357,7 +345,6 @@
   font-size: var(--type-14);
   font-weight: 600;
 }
-/* Delete on a place the user owns (owners and moderators): over the cover's top-right corner. */
 .placeDelete {
   position: absolute;
   z-index: 1;
@@ -379,7 +366,6 @@
   cursor: default;
   opacity: 0.5;
 }
-/* ADD PLACE: the grid's first tile for owners and moderators, opening the Edit Community form. */
 .addPlace {
   display: flex;
   flex-direction: column;
@@ -428,7 +414,6 @@
   gap: 4px;
 }
 
-/* Photos — square thumbnail grid. */
 .photoGrid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
@@ -450,7 +435,6 @@
   transform: scale(1.06);
 }
 
-/* Upcoming Events sidebar. */
 .events {
   flex: none;
   width: 470px;
@@ -535,7 +519,6 @@
   transform: scale(1.08);
 }
 
-/* The community's picture in the delete confirmation, as unity-explorer's. */
 .confirmThumb {
   display: block;
   width: 72px;
@@ -545,8 +528,6 @@
   object-fit: cover;
 }
 
-/* A member row (unity-explorer's member card): the row opens the passport; the menu button shows on
-   hover, on keyboard focus, and while its menu is open. */
 .member:hover,
 .memberActive {
   background: var(--white-10);
@@ -578,12 +559,10 @@
 .memberMenu:focus-visible {
   opacity: 1;
 }
-/* an action on this member is running: the button stays, dimmed, until the members come back */
 .memberMenu:disabled {
   cursor: default;
   opacity: 0.4;
 }
-/* Request Sent / Blocked: the button names the way back (Cancel Request / Unblock) on hover */
 .swap {
   border: none;
   font-family: inherit;
@@ -600,7 +579,6 @@
 .swap:focus-visible .swapHover {
   display: inline;
 }
-/* the transfer confirmation: the owner handing over to the member, then unity-explorer's warning */
 .confirmTransfer {
   display: flex;
   flex-direction: column;
@@ -613,19 +591,16 @@
   gap: 16px;
 }
 
-/* A request's, an invite's or a ban's own buttons, where Members rows show the friendship button. */
 .rowActions {
   flex: none;
   display: inline-flex;
   gap: 6px;
 }
 
-/* The Members tab's sections for owners and moderators (Members, Banned, Join Requests, Invited). */
 .memberTabs {
   margin-bottom: 12px;
 }
 
-/* A section's rows carry two buttons each: one row per line, so the names keep their room. */
 .sectionGrid {
   grid-template-columns: 1fr;
 }

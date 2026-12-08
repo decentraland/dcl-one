@@ -16,7 +16,6 @@ export function OsIcon({ os, className }: { os: DownloadOption["osKey"]; classNa
   return <Icon size={20} className={className} aria-hidden="true" />;
 }
 
-/** A Mac build is named by its chip; Windows has one build, and a releases-page placeholder is no build yet. */
 const byChip = (option: DownloadOption) => option.osKey === "macos" && Boolean(option.fileName);
 
 export const buildName = (option: DownloadOption) => (byChip(option) ? `${option.os} (${option.archLabel})` : option.os);
@@ -29,7 +28,6 @@ type Props = {
   className?: string;
 };
 
-/** The Creator Hub builds offered besides the main button, each named by a tooltip. */
 export default function OtherBuilds({ options, onDownload, className }: Props) {
   if (options.length === 0) return null;
   return (

@@ -21,7 +21,6 @@ export function useReadOnClose(read: () => void): { arm(): void; fire(): void } 
       armed.current = true;
       return;
     }
-    // No notice left to keep up, and no close or unmount still to come: read now, and only once.
     if (readAfterUnmount.current) return;
     readAfterUnmount.current = true;
     latest.current();

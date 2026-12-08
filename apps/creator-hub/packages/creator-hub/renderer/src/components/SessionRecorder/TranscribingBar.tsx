@@ -12,17 +12,11 @@ import { busyLabel } from './time';
 import styles from './ComposerRecorder.module.css';
 
 type Props = {
-  /** The button that ended the recording: the spinner takes its place. */
   endedWith: 'stop' | 'send' | null;
   tools: RecordingToolsStatus | null;
-  /** Called when the bar leaves while it still holds the keyboard. */
   onFocusRelease?: () => void;
 };
 
-/**
- * A stopped recording while its speech is transcribed, in the text field's place. It is sent
- * as soon as the transcript is ready, so nothing here can be pressed.
- */
 export function TranscribingBar({ endedWith, tools, onFocusRelease }: Props) {
   const label = busyLabel('stopping', tools);
   const barRef = useRef<HTMLDivElement>(null);

@@ -1,6 +1,3 @@
-// Three.js model analysis for uploaded items: emote detection, emote metrics and the GLB
-// validation suite. Ported from the legacy builder's lib/getModelData; rendering (metrics +
-// thumbnails) is NOT done here — that comes from the WearablePreview iframe controller.
 import { loadGltfLoader, loadThree, type GLTF } from './three'
 import type { WearableCategory } from '@dcl/schemas'
 import { ArmatureId } from '@dcl/schemas'
@@ -31,7 +28,6 @@ export type ModelAnalysis = {
   emoteMetrics?: AnimationMetrics
 }
 
-/** Blob URLs for every content file, so the loader can resolve a .gltf's external buffers/textures. */
 function toObjectURLs(contents: Record<string, Blob>): Record<string, string> {
   return Object.fromEntries(Object.entries(contents).map(([path, blob]) => [path, URL.createObjectURL(blob)]))
 }
@@ -58,7 +54,6 @@ export async function loadGltf(url: string, mappings: Record<string, string>): P
   const loader = new GLTFLoader(manager)
   return new Promise<GLTF>((resolve, reject) => {
     loader.load(url, resolve, undefined, error => {
-      // Surface the real parse failure for debugging and the error report; the user still gets friendly copy.
       console.error('GLTF load failed:', error)
       reject(
         missingResources.length > 0
@@ -118,11 +113,6 @@ async function validateAdvisory(source: ValidationSource, ctx: ValidationContext
   }
 }
 
-/**
- * Loads the main model once and derives everything the details step needs: wearable vs emote,
- * the full validation-issue list, a suggested category (wearables) and emote metrics (emotes).
- * PNG image wearables skip the 3D parse entirely.
- */
 export async function analyzeModel(
   model: string,
   contents: Record<string, Blob>,

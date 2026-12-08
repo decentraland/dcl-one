@@ -13,9 +13,7 @@ describe("the network a list of urns belongs to", () => {
   })
 
   /**
-   * The case that left an outfit's wearables unrendered: with the shopper's own avatar composed in, the
-   * list opens with their base wearables, and reading only the first urn resolved every dev item against
-   * the mainnet catalyst, where none of them exist.
+   * Regression: with the shopper's own avatar composed in, reading only the first urn resolved dev items against mainnet.
    */
   it("ignores the off-chain base wearables the try-on composition puts first", () => {
     expect(urnNetwork([BASE, BASE, AMOY, MATIC])).toBe("amoy")

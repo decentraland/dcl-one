@@ -817,8 +817,6 @@ async fn derive_catalogue(
                 });
             }
         }
-        // One primary-key lookup per bounded page. Immutable scene blobs are re-read only
-        // when their deployment or hash changes; a failed read is retried next pass.
         let ids: Vec<&str> = candidates
             .iter()
             .map(|(place, ..)| place.id.as_str())
@@ -872,7 +870,6 @@ async fn derive_catalogue(
                     match file {
                         Ok(SceneFile::Read(scene)) => apply_scene_file(&mut place, &scene, &meta),
                         Ok(SceneFile::Unavailable | SceneFile::Invalid) => {
-                            // Missing or withheld blobs may become readable without redeployment.
                             page.push(place);
                             derived += 1;
                             continue;
@@ -890,8 +887,6 @@ async fn derive_catalogue(
             page.push(place);
             derived += 1;
         }
-        // Preserve the last usable catalogue row on transient I/O failures; pruning still
-        // removes deployments absent from this pass, and failed rows remain due next pass.
         if !failed.is_empty() {
             sqlx::query("UPDATE explore.place SET fetched_at = timezone('UTC', clock_timestamp()) WHERE id = ANY($1) AND raw->>'source' = 'content'")
                 .bind(&failed).execute(pool).await?;
@@ -1317,7 +1312,6 @@ mod tests {
         assert_eq!(place.creator_address.as_deref(), Some("0xdeployer"));
         assert_eq!(place.raw["sdk"], "6");
         assert_eq!(place.raw["metadata_creator"], Value::Null);
-        // A scene.json without a creator falls back to the entity metadata's.
         metadata["v"]["creator"] = json!("0xMETA");
         apply_scene_file(&mut place, &json!({ "creator": "" }), &metadata);
         assert_eq!(place.raw["metadata_creator"], "0xMETA");
@@ -1333,8 +1327,6 @@ mod tests {
         };
         let deployer = "0x00000000000000000000000000000000000d0001";
         let author = "0x00000000000000000000000000000000000C0001";
-        // A mirrored place whose legacy owner and creator differ: the mirror
-        // stores the owner in the column (mirror.rs `MirrorRow`).
         let owner = "0x00000000000000000000000000000000000b0001";
         let legacy_creator = "0x00000000000000000000000000000000000B0002";
         let stranger = "0x00000000000000000000000000000000000e0001";
@@ -1345,8 +1337,6 @@ mod tests {
         apply_scene_file(&mut derived, &json!({ "creator": author }), &meta);
         let derived_id = derived.id.clone();
         upsert_page(&pool, vec![derived], None).await.unwrap();
-        // A mirrored row carries no `metadata_creator`; its column (the owner)
-        // and its document's `creator_address` match.
         let mirrored_id = uuid::Uuid::new_v4().to_string();
         sqlx::query(
             "INSERT INTO explore.place (id, base_position, title, creator_address, raw) \
@@ -1451,7 +1441,6 @@ mod tests {
                 "{creator}"
             );
         }
-        // Any other value of the flag leaves the filter as it is.
         assert_eq!(
             listed("/api/places?only_served_creator=1", author.to_string()).await,
             vec![(derived_id, deployer.to_string())]
@@ -1780,7 +1769,6 @@ mod tests {
         tokio::fs::remove_file(&path).await.unwrap();
         tokio::fs::create_dir(&path).await.unwrap();
         assert!(scene_file(&storage, "first", &hash).await.is_err());
-        // Both unchanged deployments use the cached immutable blob despite an I/O fault.
         assert_eq!(
             run_once_with_storage(&pool, DeriveScope::All, "/content", Some(&storage), None)
                 .await
@@ -1802,7 +1790,6 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        // One changed deployment faults; the other still refreshes and pruning retains the old usable row.
         assert_eq!(
             run_once_with_storage(&pool, DeriveScope::All, "/content", Some(&storage), None)
                 .await
@@ -1887,7 +1874,6 @@ mod tests {
         assert_eq!(categories("70,70").await, ["poi"]);
         assert!(categories("72,72").await.is_empty());
 
-        // A regular pass reads the latest operator overlay and checks existing tags.
         crate::api::lists::set_local(&pool, crate::api::lists::POIS, "70,71", false)
             .await
             .unwrap();
@@ -2045,8 +2031,6 @@ mod tests {
             Some(("content".into(), "upstream".into()))
         );
 
-        // the places mirror's retire keeps the local rows, and so does its
-        // sweep however stale the row is (a stalled derive job)
         super::super::mirror::retire_derived(&pool, None)
             .await
             .unwrap();
@@ -2085,7 +2069,6 @@ mod tests {
             "reclassified, not swept"
         );
 
-        // unpublished: the next pass prunes it
         sqlx::query("UPDATE content.local_entities SET tombstoned_at = timezone('UTC', now()) WHERE entity_id = $1").bind(&gone_id).execute(&pool).await.unwrap();
         run_once(&pool, DeriveScope::Local, "https://node.example/content")
             .await
@@ -2093,7 +2076,6 @@ mod tests {
         assert_eq!(row(place(&gone_base)).await, None);
         assert!(row(place(&local_base)).await.is_some());
 
-        // the whole-catalogue scope derives the synced scene too
         run_once(&pool, DeriveScope::All, "https://node.example/content")
             .await
             .unwrap();
@@ -2102,7 +2084,6 @@ mod tests {
             Some(("content".into(), "upstream".into()))
         );
 
-        // a mirrored row at a derived id is the mirror's
         sqlx::query("UPDATE explore.place SET raw = raw || '{\"source\": \"mirror\"}'::jsonb, title = 'upstream', origin = 'upstream' WHERE id = $1").bind(place(&local_base)).execute(&pool).await.unwrap();
         run_once(&pool, DeriveScope::Local, "https://node.example/content")
             .await
@@ -2288,7 +2269,6 @@ mod tests {
         .unwrap();
         assert!(private, "an access-restricted world is private");
 
-        // the places mirror's next pass leaves the local world alone
         super::super::mirror::upsert_world(&pool, &upstream("local.dcl.eth"))
             .await
             .unwrap();
@@ -2367,7 +2347,6 @@ mod tests {
             );
         }
 
-        // the last local scene unpublished: pruned, and the mirror lists it again
         let mut edit = pool.begin().await.unwrap();
         sqlx::query("DELETE FROM worlds.world_scenes WHERE world_name = 'local.dcl.eth'")
             .execute(&mut *edit)
@@ -2459,7 +2438,6 @@ mod tests {
         let pool = db.pool.clone();
         let cfg = notices();
         let place = |base: &str| super::super::parcel_place_id(base);
-        // A row an older binary derived (no `entity_id`) and a mirrored row.
         let old = scene(&pool, "bafyold", "5,5", &["5,5"], None).await;
         pass(&pool, None).await;
         sqlx::query("UPDATE explore.place SET raw = raw - 'entity_id' WHERE id = $1")
@@ -2496,7 +2474,6 @@ mod tests {
             "a redeployment notifies once"
         );
 
-        // A deployment on 6,6 and 5,5 overwrites the old scene based on 5,5.
         let b = scene(&pool, "bafyb", "6,6", &["6,6", "5,5"], None).await;
         supersede(&pool, old, Some(b)).await;
         pass(&pool, Some(&cfg)).await;
@@ -2518,7 +2495,6 @@ mod tests {
             ":x: 1 place overwritten in: 5,5"
         );
 
-        // An undeployment prunes the place without a notice.
         supersede(&pool, a2, None).await;
         let out = pass(&pool, Some(&cfg)).await;
         assert_eq!(out.pruned, 1);
@@ -2547,8 +2523,6 @@ mod tests {
                 .map(|(kind, _)| kind)
                 .collect::<Vec<_>>()
         };
-        // An empty catalogue (a fresh Local node) and one deployment: its own
-        // notice.
         scene(&pool, "bafylone", "0,0", &["0,0"], None).await;
         pass(&pool, Some(&cfg)).await;
         assert_eq!(kinds(pool.clone()).await, vec!["new"]);
@@ -2680,8 +2654,6 @@ mod tests {
                 ),
             ]
         );
-        // The invalid scene redeployed within the hour is another entity on
-        // the same place: its error is not reported again.
         let again = raw_scene(&pool, "bafyinvalidagain", scene_meta("7,7"), &[], 0).await;
         sqlx::query("INSERT INTO content.content_files (deployment, content_hash, key) VALUES ($1, $2, 'scene.json')")
             .bind(again).bind(&hash).execute(&pool).await.unwrap();

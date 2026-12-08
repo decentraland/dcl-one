@@ -289,8 +289,6 @@ pub async fn fetch(
         })
         .collect();
     if batches.is_empty() {
-        // No address to ask: one page with no log request still proves the
-        // blocks covered and their hashes.
         batches.push(Batch {
             requests: Vec::new(),
             next: from,
@@ -525,7 +523,6 @@ pub(super) fn compare_with_filters(
     out.fetched = Some((fetched.from, common));
     let upto = common.min(read.reached);
 
-    // The hashes the RPC side observed, up to the common upper.
     let mut rpc_hashes: BTreeMap<u64, String> = BTreeMap::new();
     let mut rpc_conflict = false;
     let mut note =

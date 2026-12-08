@@ -9,7 +9,6 @@
 //! and `GET /api/status` reports how fresh each catalogue is. Writes (favorites,
 //! likes, RSVPs, event/schedule creation, reports) arrive with stage 5.
 
-// Production routes go through `shared::routing` (explore/clippy.toml); test routers may use axum's.
 #![cfg_attr(not(test), deny(clippy::disallowed_methods))]
 #![cfg_attr(
     test,
@@ -19,7 +18,6 @@
     )
 )]
 
-// The crates this one builds on, under their module names (AGENTS.md).
 pub(crate) use catalyst_chain_index as chain_index;
 pub(crate) use catalyst_config::config;
 pub(crate) use catalyst_content as content;
@@ -743,9 +741,7 @@ impl ExploreState {
                 }
             });
         } else if self.settings.events_adopt {
-            // The cut-over (`events::mirror::adopt_upstream`) under the
-            // mirror's lease: it waits for a replica still mirroring, runs
-            // once per database and finishes.
+            // The cut-over (`events::mirror::adopt_upstream`) runs once per database under the mirror's lease, waiting for any replica still mirroring.
             let pool = self.pool.clone();
             jobs.spawn_leased("events-mirror", move |ctx| {
                 let pool = pool.clone();
@@ -1124,8 +1120,6 @@ pub fn router(state: SharedState) -> Router {
         .route("/openapi.json", get(openapi_json))
         .route("/api", any(api_not_found))
         .route("/api/{*rest}", any(api_not_found))
-        // express fell through to the catch-all on a known path with another
-        // method; axum's 405 answers the same JSON 404 (a per-route default).
         .method_not_allowed_fallback(erase(api_not_found))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
@@ -1163,8 +1157,6 @@ mod tests {
             mirror_pass_failure("worlds", false, true, Some(100), 0, 2).as_deref(),
             Some("worlds pass incomplete: 0 failed pages, 2 failed rows; resumed at offset 100")
         );
-        // A resumed pass that stopped at the offset ceiling has no failed
-        // page or row, yet it did not reach the listing's end.
         assert_eq!(
             mirror_pass_failure("events", false, false, Some(500), 0, 0).as_deref(),
             Some(
@@ -1247,7 +1239,6 @@ mod tests {
                 .is_some()
         );
 
-        // The root mount verifies with or without the forwarded path.
         for headers in [signed.clone(), forwarded(signed.clone(), "/api/events")] {
             let ok = state.signer(&headers, "post", "/api/events").await.unwrap();
             assert_eq!(ok, address());
@@ -1364,7 +1355,6 @@ mod tests {
             Method::PATCH,
             Method::DELETE,
         );
-        // wkc (places): PUT and POST
         for path in [
             "/api/places",
             "/api/places/status",
@@ -1387,7 +1377,6 @@ mod tests {
             "wkc PATCH stays 200"
         );
         assert!(!answers_created(&patch, "/api/places/x/disable"));
-        // gatsby handle (events): POST, PUT and PATCH
         for path in [
             "/api/events",
             "/api/events/search",
@@ -1405,7 +1394,6 @@ mod tests {
             assert!(!answers_created(&get, path), "{path}");
             assert!(!answers_created(&delete, path), "{path}");
         }
-        // dcl-one-only paths keep their 200
         for path in [
             "/api/report/upload/abc.json",
             "/api/pois",
@@ -2026,7 +2014,6 @@ mod tests {
         )
         .await;
         assert_eq!(h["access-control-allow-origin"], "https://mvfw.org");
-        // the places reads echo listed origins only (the lookup fails offline; the headers are set anyway)
         let (_, h, _) = send(
             &app,
             Method::GET,
@@ -2073,7 +2060,6 @@ mod tests {
             h.get("access-control-allow-origin").is_none(),
             "categories meet the app list only"
         );
-        // the social cards: no CORS; the dcl-one-only paths: the shared reflecting CORS
         let (_, h, _) = send(
             &app,
             Method::GET,

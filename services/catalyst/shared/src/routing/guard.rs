@@ -218,7 +218,6 @@ fn code_only(text: &str) -> String {
             out.push(' ');
             i += 1;
         } else if c == '\'' {
-            // A char literal closes within a few chars; otherwise it is a lifetime.
             let end = if next == Some('\\') {
                 chars[i + 2..]
                     .iter()
@@ -249,8 +248,6 @@ fn code_only(text: &str) -> String {
 fn production_lines(text: &str) -> Vec<(usize, String)> {
     let code = code_only(text);
     let mut lines = Vec::new();
-    // Brace depth, the depth a skipped test item closes at, and whether
-    // a test-only item has not reached its `;` or `{` yet.
     let (mut depth, mut skip_until, mut pending) = (0i64, None, false);
     for (number, (line, original)) in code.lines().zip(text.lines()).enumerate() {
         let trimmed = line.trim();
@@ -274,7 +271,6 @@ fn production_lines(text: &str) -> Vec<(usize, String)> {
             depth += delta;
             continue;
         }
-        // Attributes are matched before literals are blanked.
         if TEST_CFGS.contains(&original.trim()) || trimmed.starts_with("#[cfg(all(test") {
             pending = true;
             continue;
@@ -292,7 +288,6 @@ const TOKIO_SPAWNS: [&str; 2] = ["tokio::spawn", "tokio::task::spawn"];
 /// `task::spawn` through an imported `tokio::task`.
 fn spawn_lines(text: &str) -> Vec<usize> {
     let ident = |c: char| c.is_alphanumeric() || c == '_';
-    // `name` at a token start, not followed by more of an identifier.
     let names = |line: &str, name: &str| {
         line.match_indices(name).any(|(at, _)| {
             let before = line[..at].chars().next_back();
@@ -301,7 +296,6 @@ fn spawn_lines(text: &str) -> Vec<usize> {
         })
     };
     let mut found = Vec::new();
-    // The aliases `tokio::task` is imported under, and an open `use tokio` statement.
     let (mut task_modules, mut statement) = (Vec::<String>::new(), None::<(usize, String)>);
     for (number, line) in production_lines(text) {
         let mut trimmed = line.trim();
@@ -410,8 +404,6 @@ fn use_paths(prefix: &str, tree: &str, out: &mut Vec<(String, String)>) {
 /// router or import `axum::routing` as a module.
 fn direct_lines(text: &str) -> Vec<usize> {
     let mut found = Vec::new();
-    // Inside a multi-line `use axum::{ .. }` or `use axum::routing::{ .. }`.
-    // A routing group nested in `use axum::{ .. }` ends at its own `}`.
     let (mut axum_group, mut routing_group, mut nested) = (false, false, false);
     for (number, line) in production_lines(text) {
         let line = line.as_str();
@@ -602,7 +594,6 @@ fn d() { other::tk::spawn(f); }
                 "src/bus/x.rs",
             ]
         );
-        // A test-only declaration inside an inline module exempts nothing.
         let inline = "mod a {\n    #[cfg(test)]\n    mod load;\n}\n";
         let none = super::test_module_paths(std::path::Path::new("src/bus/broker.rs"), inline);
         assert!(none.is_empty());

@@ -1,9 +1,6 @@
 import { PreviewEmote } from '@dcl/schemas';
 
-/**
- * Built-in animations have no file in the catalog, but the avatar preview knows a few of them by
- * name. Keys are the names scene code uses (`triggerEmote({ predefinedEmote })`).
- */
+/** Built-in animations with no catalog file, keyed by the names scene code uses (`triggerEmote({ predefinedEmote })`). */
 const BUILT_IN_PREVIEW_EMOTES: Record<string, PreviewEmote> = {
   clap: PreviewEmote.CLAP,
   dab: PreviewEmote.DAB,
@@ -16,10 +13,8 @@ export function getBuiltInPreviewEmote(name?: string): PreviewEmote | undefined 
   return name ? BUILT_IN_PREVIEW_EMOTES[name] : undefined;
 }
 
-// The rest of the classic built-ins are published on the content server as off-chain "base
-// emotes" (the explorers resolve them the same way), so their animation files can be fetched and
-// played on the avatar. Newer scene-only emotes are not published; they keep their animated
-// thumbnail.
+// The other classic built-ins are published as off-chain base emotes, so they play on the avatar.
+// Newer scene-only emotes are not published and keep their animated thumbnail.
 const CONTENT_SERVER = 'https://peer.decentraland.org/content';
 const BASE_EMOTE_URN = 'urn:decentraland:off-chain:base-emotes:';
 const DEFAULT_BODY_SHAPE = 'urn:decentraland:off-chain:base-avatars:BaseMale';
@@ -59,7 +54,6 @@ async function resolve(name: string): Promise<File | undefined> {
   return new File([await file.arrayBuffer()], representation.mainFile);
 }
 
-/** The animation file of a built-in emote, or undefined when it is not published as a base emote. */
 export function fetchBaseEmoteFile(name: string): Promise<File | undefined> {
   let result = cache.get(name);
   if (!result) {

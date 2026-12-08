@@ -1,5 +1,4 @@
-/* The profile Places panel around the shared PlaceCard, Tabs, Button and Spinner. The grid's 260px and 220px column
- * floors follow the source and have no tokens. */
+/* Profile Places panel around the shared PlaceCard, Tabs, Button and Spinner; the 260px and 220px column floors have no tokens. */
 .root {
   width: 100%;
 }

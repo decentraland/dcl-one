@@ -1,7 +1,3 @@
-// World password prompt — a password-protected world the player is travelling to. The engine
-// holds the travel until this is answered (ipfs::world_access): the password goes back as a
-// worldPasswordResolve, and a refused one comes back as a fresh prompt with the reason. Same
-// violet card as the scene permission prompt.
 
 import { useState } from 'react'
 import { TextInput, openPopup } from '../../design'
@@ -30,8 +26,6 @@ export function WorldPasswordDialog({
     if (password.length > 0) onResolve(password)
   }
 
-  // Just the card — the popup layer draws the scrim, and dismissing it (Escape / scrim-click) gives
-  // up via openWorldPasswordDialog's onClose. stopPropagation keeps a click on the card from dismissing.
   return (
     <form
       className={styles.modal}
@@ -79,10 +73,6 @@ export function WorldPasswordDialog({
   )
 }
 
-/** Open a world password prompt as a popup; returns the close handle. Escape / scrim-click give up
- *  (the travel is refused). Resolves at most once, and not at all when closed through the handle:
- *  the owner closing it (a newer prompt replacing this one, or the engine withdrawing it) is not an
- *  answer. */
 export function openWorldPasswordDialog(
   request: WorldPasswordRequestMessage,
   resolve: (password: string | null) => void

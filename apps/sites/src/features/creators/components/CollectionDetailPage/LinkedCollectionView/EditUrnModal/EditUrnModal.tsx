@@ -9,19 +9,15 @@ import nameModal from '../../../CollectionNameModal/CollectionNameModal.module.c
 import shared from '../../../../styles/shared.module.css'
 
 type Props = {
-  /** Which URN is edited; only the copy changes. */
   kind: 'collection' | 'item'
-  /** Everything before the editable last segment, without the trailing colon. */
   urnPrefix: string
   initialSuffix: string
   isPending: boolean
-  /** Friendly error copy for the failed save. */
   error: string | null
   onSubmit: (suffix: string) => void
   onClose: () => void
 }
 
-/** Edits the last segment of a linked collection's or item's URN, with the whole URN previewed as it is typed. */
 export function EditUrnModal({ kind, urnPrefix, initialSuffix, isPending, error, onSubmit, onClose }: Props) {
   const { t } = useTranslation()
   const [suffix, setSuffix] = useState(initialSuffix)

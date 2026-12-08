@@ -390,7 +390,6 @@ async fn exact_key_cas_restore_and_pages_preserve_sibling_generations_and_ttls()
         (restored.generation, restored.expires_at, restored.scope),
         (sibling.generation, sibling.expires_at, sibling.scope)
     );
-    // Both interleavings leave the new generation, including a late restore.
     for _ in 0..8 {
         let previous = db.voice_notification(&upper).await.unwrap().unwrap();
         let barrier = Arc::new(tokio::sync::Barrier::new(2));
@@ -423,7 +422,6 @@ async fn exact_key_cas_restore_and_pages_preserve_sibling_generations_and_ttls()
             sibling.generation
         );
     }
-    // One canonical community can occupy more than two bounded pages.
     sqlx::query("DELETE FROM social.community_voice_notifications WHERE community_id=$1")
         .bind(cid)
         .execute(pool)
@@ -599,8 +597,6 @@ async fn active_raw_aliases_refresh_through_real_comms_presence_and_end_after_mo
     }
     assert!(to_member.try_recv().is_err());
     assert!(to_guest.try_recv().is_err());
-    // A connected ordinary participant does not keep a room active once the
-    // only moderator's interrupted presence expires. This is Comms' real predicate.
     sqlx::query("UPDATE social.community_voice_chat_users SET status='connection_interrupted',status_updated_at=timezone('UTC',now())-interval '1 year' WHERE community_id=$1 AND is_moderator").bind(cid).execute(pool).await.unwrap();
     assert!(!runtime.community_voice_chat_active(cid).await.unwrap());
     restarted

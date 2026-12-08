@@ -9,9 +9,7 @@ import re
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-
 API_ROOT = 'https://api.github.com'
-# This version returns workflow_run_id when GitHub accepts a dispatch.
 API_VERSION = '2026-03-10'
 CI_WORKFLOW = '.github/workflows/bevy-explorer-ci.yml'
 BENCHMARK = '/repos/decentraland/performance-testing/actions/workflows/bevy-explorer-benchmark.yml/dispatches'
@@ -19,27 +17,23 @@ SHA = re.compile(r'[0-9a-f]{40}')
 DECIMAL = re.compile(r'[1-9][0-9]*')
 WEB_ARTIFACT = re.compile(r'bevy-explorer-web-[0-9a-f]{40}')
 RETRY_HINT = 'Check the private workflow run list before retrying.'
-# Temporary: every Explorer PR should be benchmarked, and the laptops cannot take that many builds
-# yet, so a PR asks for it with this label. Bevy Explorer / CI optimizes the web build on the same
-# label. Remove both conditions when the fleet has the capacity (benchmark.md).
+# Temporary: every Explorer PR is benchmarked once the fleet has the capacity;
+# until then a PR asks with this label. Bevy Explorer / CI optimizes the web
+# build on the same label. Remove both conditions with that capacity
+# (benchmark.md).
 LABEL = 'performance-suite'
-
 
 class Skip(Exception):
     """The event no longer qualifies for a benchmark."""
 
-
 class RequestError(Exception):
     """Safe API context for job logs and summaries."""
-
 
 class RejectRedirects(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
 
-
 OPENER = build_opener(RejectRedirects)
-
 
 def api(path, body=None):
     method = 'POST' if body is not None else 'GET'
@@ -61,10 +55,8 @@ def api(path, body=None):
     except (HTTPException, OSError, ValueError):
         raise RequestError(f'{method} {path} returned no readable response.{ambiguous_response_hint}') from None
 
-
 def positive_int(value):
     return type(value) is int and value > 0
-
 
 def run_identity(run, repo):
     """The identifiers common to the webhook and the current run API response."""
@@ -83,7 +75,6 @@ def run_identity(run, repo):
     if not positive_int(run_id) or not positive_int(attempt) or not SHA.fullmatch(sha):
         raise Skip('The CI run lacks a valid run ID, attempt or head SHA.')
     return run_id, attempt, pulls[0]['number'], sha, repository['id']
-
 
 def resolve(event, repo):
     if event.get('action') != 'completed' or not event.get('workflow_run'):
@@ -127,7 +118,6 @@ def resolve(event, repo):
         raise Skip(f'PR #{number} does not have the {LABEL} label.')
     return {'pr': str(number), 'change_sha': sha, 'artifact_id': str(artifact['id'])}
 
-
 def frozen_inputs():
     values = {key: os.environ.get(f'FROZEN_{key.upper()}', '') for key in ('pr', 'change_sha', 'artifact_id')}
     if not (DECIMAL.fullmatch(values['pr']) and SHA.fullmatch(values['change_sha'])
@@ -135,13 +125,11 @@ def frozen_inputs():
         raise RequestError('The dispatch inputs must include a PR number, full head SHA and web artifact ID.')
     return values
 
-
 def note(message):
     print(message)
     if summary := os.environ.get('GITHUB_STEP_SUMMARY'):
         with Path(summary).open('a', encoding='utf-8') as file:
             print(message, file=file)
-
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
@@ -174,7 +162,6 @@ def main(argv=None):
         note(f'Bevy benchmark {args.command} failed. {detail}')
         return 1
     return 0
-
 
 if __name__ == '__main__':
     raise SystemExit(main())

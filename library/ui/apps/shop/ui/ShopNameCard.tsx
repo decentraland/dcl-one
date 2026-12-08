@@ -1,8 +1,4 @@
-// ShopNameCard — a NAME's tile in the Shop's RESALE NAME grid: the design system's shop card in its NAMEs
-// variant. Its art is drawn, not a picture: the NAME's mark, "Name" and "DCL.ETH" on Brand/Purple under a
-// warm and a cool glow, with the corner flap holding the claimed badge. Below it, the NAME, "Decentraland
-// Name" and its price. Hovered or focused it takes the shop card's ring; clicking it is the page's to say. Selected, it
-// keeps the ring. Disabled (a page's card still on screen while the next one loads), it takes no press and no ring.
+// ShopNameCard: a NAME's tile in the Shop's RESALE NAME grid, the shop card's NAMEs variant. Its art is drawn, not a picture: the NAME's mark, 'Name' and 'DCL.ETH' on Brand/Purple under a warm and a cool glow, with the corner flap holding the claimed badge. Below it: the NAME, 'Decentraland Name' and its price. Hovered, focused or selected it takes the ring; clicking is the page's to say. Disabled (a card still on screen while the next one loads) it takes no press and no ring.
 
 import type { ShopCardLinkComponent } from '@dcl/one-ui'
 import nameIcon from '../assets/names/card/name-icon.svg'
@@ -14,19 +10,14 @@ import verifiedOutline from '../assets/names/card/verified-outline.svg'
 import styles from './ShopNameCard.module.css'
 
 export interface ShopNameCardProps {
-  /** The NAME, without `.dcl.eth`. */
   name: string
   networkLabel?: string
   href?: string
   linkLabel?: string
   linkComponent?: ShopCardLinkComponent
-  /** Its price line (a resale's MANA). */
   price?: React.ReactNode
-  /** Without it the tile isn't clickable. */
   onSelect?: () => void
-  /** The tile the player picked: it keeps its ring. */
   selected?: boolean
-  /** It can't be picked now: its button is disabled, and it shows no ring. */
   disabled?: boolean
 }
 

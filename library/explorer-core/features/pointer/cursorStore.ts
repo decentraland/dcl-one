@@ -1,9 +1,5 @@
-// Shared cursor-position store. The engine canvas shares this document (no iframe), so a single
-// window `mousemove` gives us the pointer directly — the bridge no longer streams it. The listener is
-// always-on but near-free: it only records the coords. It wakes subscribers (<Pointer>) ONLY while a
-// hover is active (`hoverActive`), so idle mouse movement never triggers a re-render. Because the
-// coords stay current even while idle, a consumer reading getCursor() at any moment — e.g. the instant
-// a nearby-avatar click arrives, to anchor the profile card — gets the live pointer position.
+// Shared cursor-position store. The engine canvas shares this document, so one window `mousemove` gives the pointer directly.
+// The listener only records coords and wakes subscribers (<Pointer>) while `hoverActive`, so idle movement never re-renders. getCursor() is always current, e.g. to anchor a nearby-avatar profile card.
 let cursor = { x: 0, y: 0 }
 let hoverActive = false
 const listeners = new Set<() => void>()

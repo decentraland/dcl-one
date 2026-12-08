@@ -27,7 +27,6 @@ const NAVIGATION = {
   "sec-fetch-site": "none",
 };
 
-/** Visitor A's browser storage: the signed identity and a cart with one line. */
 function storageOfA(): CartStorage {
   const data = new Map<string, string>();
   const storage: CartStorage = { getItem: (k) => data.get(k) ?? null, setItem: (k, v) => void data.set(k, v), removeItem: (k) => void data.delete(k) };
@@ -40,25 +39,21 @@ function storageOfA(): CartStorage {
   return storage;
 }
 
-/** The rollout flag service: one answer for everyone. */
 const flags = (async (input: RequestInfo | URL) =>
   String(input).endsWith("/dapps.json") ? Response.json({ flags: { "dapps-shop-my-store": true } }) : new Response(null, { status: 404 })) as typeof fetch;
 
-/** The pipeline the Sites server runs (`createRequestHandler`) over the real entry, root, Shop layout and cart. */
 const handler = testRequestHandler(entry, [
   { id: "root", path: "", module: root },
   { id: "routes/shop", parentId: "root", path: "shop", module: shop, loader: false },
   { id: "routes/shop.cart", parentId: "routes/shop", path: "cart", module: cart, clientLoader: true },
 ]);
 
-/** A page whose render fails after the first part of the page is ready: its one boundary waits, then throws. */
 let failing: Promise<never> | undefined;
 function Late(): null {
   use((failing ??= new Promise<never>((_, reject) => setTimeout(() => reject(new Error("late render error")), 10))));
   return null;
 }
 
-/** The same pipeline over root and that page, with the shared cart's middleware. */
 const lateHandler = testRequestHandler(entry, [
   { id: "root", path: "", module: root },
   {
@@ -71,7 +66,6 @@ const lateHandler = testRequestHandler(entry, [
 
 type Answer = { response: Response; body: string };
 
-/** A request of visitor A (wallet, session and language cookies), with A's storage reachable while it is answered. */
 async function visitorA(path: string, headers: Record<string, string>): Promise<Answer> {
   vi.stubGlobal("localStorage", storageOfA());
   try {
@@ -82,7 +76,6 @@ async function visitorA(path: string, headers: Record<string, string>): Promise<
   }
 }
 
-/** A first visitor: no cookie. */
 async function visitorB(path: string, headers: Record<string, string>): Promise<Answer> {
   const response = await handler(new Request(`https://dcl.test${path}`, { headers }));
   return { response, body: await response.text() };

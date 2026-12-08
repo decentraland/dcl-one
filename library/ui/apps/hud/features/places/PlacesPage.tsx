@@ -1,7 +1,3 @@
-// React Places — a full-screen page inside MainMenuShell (mirrors CommunitiesPage): browse
-// Decentraland Places / Worlds and teleport to one. The browser body (tabs, search, categories,
-// grid) is shared with the post-jump-in picker via PlacesBrowser; here a card opens the place's
-// detail, whose Jump In teleports (parcel) or visits (world) and closes the page.
 
 import { MainMenuShell } from '../menu/MainMenuShell'
 import { MenuBackdrop } from '../menu/MenuBackdrop'
@@ -35,7 +31,6 @@ export function PlacesPage({
   places: PlacesState
   account?: string | null
   profile: ProfileState
-  /** Shown in the lobby's section modal; `onTravel` closes it once a jump goes ahead. */
   compact?: { onTravel: () => void }
   onNavigate: (page: string) => void
   onTeleport: (x: number, y: number) => TravelOutcome
@@ -44,7 +39,6 @@ export function PlacesPage({
   const isStartup = useOptionalSession()?.phase === 'lobby'
   if (!places.open && compact == null) return null
 
-  // the startup lobby's pick closes every page itself: a toggle would reopen this one
   const jumpIn = (picked: DiscoverPlace, origin?: PlaceCardOrigin): boolean => {
     const outcome = travelToPlace(picked, { teleportToPlace: onTeleport, changeRealm: onVisitWorld })
     if (outcome === 'refused') return false

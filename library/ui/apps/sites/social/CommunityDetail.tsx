@@ -12,7 +12,6 @@ import {
 import { useBrokenImage } from '../useBrokenImage'
 import styles from './CommunityDetail.module.css'
 
-/** The page's brand gradient and column, under the Sites top bar. */
 export function CommunityFrame({
   dialog,
   children
@@ -39,7 +38,6 @@ export function CommunityLoading() {
   )
 }
 
-/** A face, or the name's initial when there is none or it fails to load. */
 function Face({
   src,
   name,
@@ -62,22 +60,14 @@ function Face({
 export type CommunityInfoCardProps = {
   name: string
   privacy: 'public' | 'private'
-  /** "1.3K Members". */
   membersLabel: string
   thumbnailSrc: string
   owner: { name: string; face?: string | undefined }
-  /** The member's call to action. */
   action: ReactNode
-  /** Why the last membership change failed. */
   error?: string
-  /** Shown only to whoever may see the community's content. */
   description?: string | null
 }
 
-/**
- * The community's card: image, name, privacy, members, owner, the call to action and the
- * description. A grid, so the description moves under the image row on a tablet, as source.
- */
 export function CommunityInfoCard({
   name,
   privacy,
@@ -145,7 +135,6 @@ export type CommunityMembershipState =
 
 export type CommunityMembershipActionProps = {
   state: CommunityMembershipState
-  /** A join, request or cancel is on its way. */
   pending: boolean
   onSignIn: () => void
   onRetry: () => void
@@ -154,7 +143,6 @@ export type CommunityMembershipActionProps = {
   onCancel: () => void
 }
 
-/** What the visitor can do here: sign in, join, ask to join, withdraw the request, or nothing. */
 export function CommunityMembershipAction({
   state,
   pending,
@@ -241,7 +229,6 @@ export function CommunityMembershipAction({
   }
 }
 
-/** A private community waits for the member's own read before deciding they cannot see it. */
 export function CommunityDeciding() {
   return (
     <div className={styles.deciding}>
@@ -267,7 +254,6 @@ export function CommunityPrivateNotice() {
 
 type Section = 'members' | 'events'
 
-/** Members and upcoming events side by side from 991px; below that, tabs pick which one shows. */
 export function CommunitySections({ members, events }: { members: ReactNode; events: ReactNode }) {
   const ids = useId()
   const [section, setSection] = useState<Section>('members')

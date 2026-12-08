@@ -8,21 +8,12 @@ import { collectAnalyticsPlaces } from './analyticsLocations';
 import type { LocationMetrics } from './metricsApi';
 import { fetchMetrics } from './metricsApi';
 
-/** One request's worth of analytics: the export it came from, and a row per place. */
 export type AnalyticsSnapshot = {
-  /** The warehouse's export stamp — an "as of" date, not our load time. */
   exportedAt: string;
   places: AnalyticsPlace[];
-  /** Keyed by `AnalyticsPlace.placeId`, so a place with no row is simply absent. */
   metricsByPlaceId: Record<string, LocationMetrics>;
 };
 
-/**
- * Analytics for every scene the signed-in wallet owns or collaborates on.
- *
- * One batched request answers the list and every tab of the detail page, so this
- * runs once and each projection reads from the same snapshot.
- */
 export async function fetchAnalytics(
   projects: ManagedProject[],
   lands: Land[],

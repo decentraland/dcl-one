@@ -43,7 +43,6 @@ mod tests {
     use super::*;
     #[test]
     fn legacy_heartbeat_encodings_receive_identical_rate_accounting() {
-        // All three packets carry x=1. The last two terminate after that heartbeat.
         for bytes in [
             vec![26, 7, 10, 5, 13, 0, 0, 128, 63],
             vec![26, 7, 10, 5, 13, 0, 0, 128, 63, 0],
@@ -429,7 +428,6 @@ impl Assignments {
                 ));
                 return false;
             }
-            // Mailbox ownership transfers the existing credit; no reservation can wait here.
             if pending.push(frame, &queue.budget).is_err() {
                 return false;
             }
@@ -593,7 +591,6 @@ impl WebSocket {
             ..Queue::default()
         });
         let permit = Arc::new(permit);
-        // The parser is dropped before either half releases its capacity share.
         sink.1 = Some(permit.clone());
         incoming.1 = Some(permit.clone());
         crate::shared::task::spawn(writer(sink, queue.clone(), state.clone(), permit.clone()));
@@ -764,7 +761,6 @@ impl WebSocket {
                         return message;
                     }
                     if self.queue.raw.is_none() && matches!(message, Some(Ok(_))) { self.idle.activity(Instant::now()); }
-                    // Application data uses the same decoder and rate accounting for both opcodes.
                     let message = message.map(|result| result.map(|message| match message {
                         Message::Text(text) => Message::Binary(text.as_bytes().to_vec().into()),
                         other => other,
@@ -804,7 +800,6 @@ async fn commit_position<F, C, A>(
     {
         return;
     }
-    // Cancellation before this point leaves both the retained sample and deadline untouched.
     pending.take();
     if valid && !sample.link.is_closed() && apply(sample) {
         *next = Instant::now() + POSITION_INTERVAL;
@@ -941,7 +936,6 @@ async fn enqueue(
         if let Some(assignments) = assignments.as_deref_mut() {
             match assignments.progress(queue, state) {
                 Ok(true) => {
-                    // Hand off one accepted item, then let the physical writer release its credit.
                     tokio::task::yield_now().await;
                     continue;
                 }
@@ -1192,8 +1186,6 @@ async fn write_frame<S: Sink<Message> + Unpin>(
                 return FrameWrite::Retired;
             }
         }
-        // Remote authorization has its own bounded budget; its time is
-        // excluded from the remaining readiness-and-flush budget.
         let remaining = physical_deadline.saturating_duration_since(Instant::now());
         // Readiness may have waited for earlier transport bytes. Obtain fresh
         // remote evidence afterward, with no local lock held across that wait.
@@ -1208,9 +1200,6 @@ async fn write_frame<S: Sink<Message> + Unpin>(
         } else {
             None
         };
-        // Reading can queue an automatic control reply during authorization.
-        // If readiness was lost, discard this unstarted frame; only assignment
-        // frames have a reconciliation retry. Never loop remote authorization.
         match futures::future::poll_fn(|cx| Poll::Ready(Pin::new(&mut *sink).poll_ready(cx))).await
         {
             Poll::Ready(Ok(())) => {}
@@ -1440,7 +1429,6 @@ mod bounds_tests {
             }
         }
         fn start_send(self: Pin<&mut Self>, message: Message) -> Result<(), ()> {
-            // Expose a physical frame prefix. A later flush would drain the secret.
             let mut wire = self.0.lock();
             wire.messages.push(message);
             wire.bytes.extend_from_slice(&[0x82, 6]);
@@ -1760,7 +1748,6 @@ mod bounds_tests {
             assert_eq!(permits.available_permits(), 0);
             let flushes = wire.lock().flushes;
             queue.peer_closed();
-            // Even a now-writable transport must not drain a retained credential.
             {
                 let mut wire = wire.lock();
                 wire.ready = true;
@@ -1819,7 +1806,6 @@ mod bounds_tests {
             job.await;
             let wire = wire.lock();
             if held_flush {
-                // A terminal packet would flush the retained credential first.
                 assert_eq!(wire.bytes, [0x82, 6]);
                 assert_eq!(wire.flushes, flushes);
                 assert_eq!(wire.messages.len(), 1);
@@ -2064,8 +2050,6 @@ mod bounds_tests {
             .registry
             .on_peer_disconnected(&snapshot.wallet, &snapshot.session, owner.id);
         if !peer_close {
-            // An unchanged remote answer cannot authorize the replaced local
-            // generation, even before the old handler receives its kick.
             assert!(!owner.is_closed());
             bus.release.add_permits(1);
             assert!(futures::poll!(&mut job).is_pending());
@@ -2073,7 +2057,6 @@ mod bounds_tests {
             assert!(!queue.closed.is_cancelled());
             queue.peer_closed();
         }
-        // Peer Close cancels unreleased authority without waiting for its timeout.
         tokio::time::timeout(Duration::from_secs(1), job)
             .await
             .unwrap();
@@ -2546,9 +2529,6 @@ mod bounds_tests {
                 .unwrap();
             }
             "hazard" => {
-                // The rows `SafetyStore::prepare_takeover` and `begin_takeover`
-                // leave for a fresh wallet: an open takeover receipt, its
-                // dispatched cleanup, and two fence generation advances.
                 let dispatch = uuid::Uuid::new_v4();
                 let mut tx = pool.begin().await.unwrap();
                 sqlx::query("INSERT INTO social.island_cleanup_dispatches(dispatch_id,wallet,purpose,pulse_source,pulse_takeover_id,room_name,participant_identity,cutoff,fence_generation,phase,state) VALUES ($1,$2,'pulse_takeover','other-source','queued',$3,$2,floor(extract(epoch FROM timezone('UTC',clock_timestamp())))::bigint+5,$4,'initial','dispatched')")
@@ -2630,9 +2610,7 @@ mod bounds_tests {
             );
             pending.done = true;
         }
-        // Final-lane recovery uses the same typed terminal output path as a session kick.
         queue.terminal(Terminal::Kick(conflict.clone()));
-        // Force cleanup to win the scheduling race rather than relying on platform timing.
         owner.close();
         let frames = Arc::new(Mutex::new(vec![]));
         let permits = Arc::new(tokio::sync::Semaphore::new(1));
@@ -2666,7 +2644,6 @@ mod bounds_tests {
         for millis in (0..10_400).step_by(20) {
             assert!(!rate.sample(start + Duration::from_millis(millis)));
         }
-        // Threshold is reached20 samples after starting; every subsequent rolling window stays excessive.
         assert!(rate.sample(start + Duration::from_millis(10_400)));
     }
     #[tokio::test(start_paused = true)]

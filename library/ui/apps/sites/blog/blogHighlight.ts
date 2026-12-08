@@ -1,12 +1,7 @@
-/** A piece of text and whether it matches the search. */
 export type BlogHighlightRun = { text: string; match: boolean }
 
 const WORD = /[\p{L}\p{N}]+/gu
 
-/**
- * Splits `text` into runs, marking every word that starts with one of the query's words (ignoring
- * case), as the search dropdown highlights them: "decen" marks the whole of "Decentraland".
- */
 export function blogHighlightRuns(text: string, query: string): BlogHighlightRun[] {
   const terms = (query.toLocaleLowerCase().match(WORD) ?? []).filter(Boolean)
   if (!text) return []

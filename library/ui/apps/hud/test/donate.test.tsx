@@ -1,5 +1,3 @@
-// Donate in the shared HUD (features/donate/useDonate, notifications/summary's tipTarget): shown only where the
-// host can tip and the place has a creator, and a tip's notification opens the tipper's passport.
 import { act, renderHook } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -58,7 +56,6 @@ describe('Donate', () => {
     const notWeb3 = renderHook(() => useDonate(PLACE))
     await settle()
     expect(notWeb3.result.current.visible).toBe(false)
-    // The place is looked up only for a session that may tip.
     expect(host.donations!.tippable).not.toHaveBeenCalled()
     const nowhere = renderHook(() => useDonate(null))
     await settle()
@@ -113,8 +110,6 @@ describe('Donate', () => {
     open?.()
     expect(passport).toHaveBeenCalledWith('0xabc')
     expect(tipTarget({ id: '2', type: 'badge_granted', address: '0x', timestamp: '0', read: false, metadata: {} } as never)).toBeUndefined()
-    // The notification carries the tipper's address only: their name when the HUD already has their profile, else
-    // the short address.
     const sender = '0x' + 'ab'.repeat(20)
     expect(summarize({ id: '3', type: 'tip_received', address: '0x', timestamp: '0', read: false, metadata: { senderAddress: sender, amount: '166.456' } } as never)).toMatchObject({
       title: 'New Tip received!',

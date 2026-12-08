@@ -77,7 +77,6 @@ impl ServerTransportConfig {
         if limit == 0 || base >= ENTITY_NUMBER_SPACE as u64 {
             return 0;
         }
-        // At most ENTITY_NUMBER_SPACE, a u32.
         u32::try_from((u64::from(ENTITY_NUMBER_SPACE) - base) / limit).unwrap_or(u32::MAX)
     }
 
@@ -782,7 +781,6 @@ impl SceneRuntime for JsRuntime {
             .closes
             .insert(client_index, close.clone());
         if !self.is_running() {
-            // Stopped: nothing serves this client (see `close_clients`).
             close.cancel();
         }
         InitState {
@@ -842,7 +840,6 @@ impl SceneRuntime for JsRuntime {
     }
 
     fn on_client_close(&self, client_index: u32) -> Vec<Vec<u8>> {
-        // Before the close frees the index for a new client.
         self.handle.shared.outbound.remove(&client_index);
         self.handle.shared.outbound_meters.remove(&client_index);
         self.handle.shared.closes.remove(&client_index);
@@ -1315,13 +1312,11 @@ mod tests {
     fn a_full_scene_budget_drops_frames_without_closing_the_sender() {
         let limits = RuntimeLimits {
             client_inbound_max_bytes: 100,
-            // 150 readable, 50 for held frames.
             scene_inbound_max_bytes: 200,
             ..RuntimeLimits::default()
         };
         let rt = js_runtime(NEVER_READS, limits);
         let (a, b) = (js_open(&rt), js_open(&rt));
-        // In-range frames the scene keeps until read: 1024.. for a, 1536.. for b.
         let (fa, fb, fc) = (put_frame(1100, 66), put_frame(1600, 26), put_frame(1601, 0));
         assert_eq!((fa.len(), fb.len(), fc.len()), (90, 50, 24));
         assert!(rt.on_client_crdt(a, &fa).is_ok());
@@ -1363,7 +1358,6 @@ mod tests {
     fn only_a_sender_holding_its_fair_share_is_closed_to_resync() {
         let limits = RuntimeLimits {
             client_inbound_max_bytes: 120,
-            // 150 readable: a fair share is 75 with two clients holding bytes.
             scene_inbound_max_bytes: 200,
             ..RuntimeLimits::default()
         };
@@ -1419,7 +1413,6 @@ mod tests {
         for _ in 0..5 {
             assert_eq!(budget.reserve(0, 24), Err(InboundRefusal::Scene));
         }
-        // Room frees up and a frame fits: the count is kept.
         budget.release(1, 50, 1);
         budget.reserve(0, 24).unwrap();
         budget.reserve(1, 36).unwrap();
@@ -1507,9 +1500,7 @@ mod tests {
     #[test]
     fn held_frames_stay_within_their_share_of_the_scene_bound() {
         let limits = RuntimeLimits {
-            // 100 bytes held per client before registration.
             client_inbound_max_bytes: 3200,
-            // 300 readable, 100 held across the scene.
             scene_inbound_max_bytes: 400,
             ..RuntimeLimits::default()
         };
@@ -1575,7 +1566,6 @@ mod tests {
         assert_ne!(late.index, a.index, "no index of an open socket is reused");
         assert!(late.cancel.is_cancelled(), "nothing serves a late joiner");
 
-        // What each socket loop does once its token fires.
         assert!(scene.remove_connection(a.index, a.id));
         assert!(scene.remove_connection(late.index, late.id));
         assert_eq!(rt.handle.shared.slots.live(), 0);

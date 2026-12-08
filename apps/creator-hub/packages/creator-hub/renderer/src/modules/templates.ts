@@ -27,21 +27,11 @@ export type Template = {
   tags: string[];
   difficulty: Difficulty;
   repo: string;
-  /** Card artwork; with a `videoUrl` it becomes the video's poster frame. */
   imageUrl?: string;
-  /** Hover preview, muted and looped. */
   videoUrl?: string;
-  /** ISO date; drives the "Newest" sort. */
   createdAt: string;
 };
 
-/**
- * The scene templates offered on the Templates page and the Home row.
- *
- * The template code lives in the linked GitHub repos; only the catalog (names, blurbs,
- * tags, artwork) is bundled here. To add a template: drop its artwork in `assets/templates/`
- * and append an entry.
- */
 export const TEMPLATES: Template[] = [
   {
     id: 'video-streaming',

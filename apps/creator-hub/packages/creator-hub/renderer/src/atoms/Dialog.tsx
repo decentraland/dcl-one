@@ -10,21 +10,14 @@ export type DialogCloseReason = 'escape' | 'backdrop' | 'close';
 
 export type DialogProps = {
   open: boolean;
-  /** With no `onClose` the dialog has no close button and stays open on Escape and on a backdrop press. */
   onClose?: (reason: DialogCloseReason) => void;
-  /** Names the dialog. With no title, give `aria-label` or `aria-labelledby`. */
   title?: ReactNode;
-  /** Element of the title. The look does not change with it. */
   titleAs?: 'h1' | 'h2' | 'h3' | 'h4' | 'h5' | 'h6';
   subtitle?: ReactNode;
-  /** Content above the title row, edge to edge. */
   header?: ReactNode;
-  /** Buttons under the content; each one takes an equal share of the row. */
   actions?: ReactNode;
-  /** Shows the back button before the title. */
   onBack?: () => void;
   size?: 'tiny' | 'small' | 'medium';
-  /** Replaces the width of `size`. A number is in pixels. */
   width?: number | string;
   closeIcon?: ReactNode;
   backIcon?: ReactNode;
@@ -32,19 +25,15 @@ export type DialogProps = {
   backLabel?: string;
   closeOnBackdrop?: boolean;
   closeOnEscape?: boolean;
-  /** Element that takes focus when the dialog opens. The default is the dialog itself. */
   initialFocus?: RefObject<HTMLElement | null>;
-  /** Stop the page behind from scrolling while the dialog is open. */
   lockScroll?: boolean;
   role?: 'dialog' | 'alertdialog';
-  /** No title row and no padding: the children draw the whole content. */
   bare?: boolean;
   className?: string;
   backdropClassName?: string;
   'aria-label'?: string;
   'aria-labelledby'?: string;
   'aria-describedby'?: string;
-  /** Goes on the dialog element, for tests. */
   'data-testid'?: string;
   children?: ReactNode;
 };
@@ -84,9 +73,6 @@ const chevron = (
   </svg>
 );
 
-/** A modal dialog in a portal on `document.body`: focus stays inside it and goes back to the opener on close. */
-// How many open dialogs hold each element inert. An element is inert while any dialog holds it, whatever order
-// the dialogs close in; one that was inert before the first dialog opened stays inert.
 const inertHolds = new Map<Element, number>();
 function holdInert(element: Element) {
   const holds = inertHolds.get(element);
@@ -160,9 +146,8 @@ export default function Dialog({
     });
   const opener = opened.opener;
 
-  // The page behind the dialog is inert while it is open: no focus, no pointer, out of the accessibility tree.
-  // A dialog over another one makes the lower one inert and gives it back on close. Live regions stay readable,
-  // and layers that open after the dialog (a select, a menu) come into the page after this and stay usable.
+  // The page behind is inert while the dialog is open (no focus, no pointer, hidden from the accessibility tree). Live
+  // regions stay readable, and layers opened after it (a select, a menu) stay usable.
   useEffect(() => {
     const backdrop = paper.current?.parentElement;
     if (!open || !backdrop) return;
@@ -184,8 +169,7 @@ export default function Dialog({
   useEffect(() => {
     if (!open) return;
     const node = paper.current;
-    // The update that opened the dialog can also remove the opener (a menu item, the dialog of a step before).
-    // Focus is then where the cleanups of that update put it, outside this dialog.
+    // The update that opened the dialog may remove the opener; focus is then where that update's cleanups put it.
     const active = document.activeElement;
     const back = opener?.isConnected
       ? opener
@@ -244,8 +228,7 @@ export default function Dialog({
   return createPortal(
     <div
       className={styles.backdrop + (backdropClassName ? ' ' + backdropClassName : '')}
-      // A press on the backdrop while a menu or a select is open over the dialog closes that one, not the dialog.
-      // In a browser that close can commit before this handler runs, so the dialog is the top layer again here.
+      // A press on the backdrop while a menu or select is open over the dialog closes that one; the dialog is the top layer again here.
       onPointerDown={event => {
         pressedBackdrop.current =
           event.target === event.currentTarget &&

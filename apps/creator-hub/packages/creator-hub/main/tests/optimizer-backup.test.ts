@@ -169,7 +169,6 @@ describe('optimizer backup', () => {
       expect(manifest?.removedFiles).toEqual([]);
       expect(manifest?.outputs).toEqual({});
       expect(manifest?.updatedAt).toBe(1);
-      // Those runs wrote sidecars to the project root; the scene keeps that folder.
       expect(manifest?.texturesDir).toBe('optimized-textures');
       expect(manifest?.modifiedGlbs).toEqual(['a.glb']);
     });
@@ -227,8 +226,7 @@ describe('optimizer backup', () => {
     });
 
     it('should refuse a manifest entry that resolves outside the project, before touching anything', async () => {
-      // The manifest is a plain JSON file inside the scene: an entry that climbs out of the
-      // project must not turn revert into a write or delete anywhere else on disk.
+      // The manifest is plain JSON in the scene: an entry climbing out of the project must not turn revert into a write or delete elsewhere.
       const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'optimizer-outside-'));
       try {
         await write(path.join(outside, 'precious.txt'), 'keep me');
@@ -256,7 +254,6 @@ describe('optimizer backup', () => {
         );
 
         expect(await fs.readFile(path.join(outside, 'precious.txt'), 'utf8')).toBe('keep me');
-        // Nothing was restored either: the whole manifest is vetted first.
         expect(await fs.readFile(path.join(project, 'models/a.glb'), 'utf8')).toBe('optimized a');
       } finally {
         await fs.rm(outside, { recursive: true, force: true });

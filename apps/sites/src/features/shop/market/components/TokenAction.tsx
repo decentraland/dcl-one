@@ -21,7 +21,6 @@ import { EnsureQueryClient, LoadFailure, Loading } from "./kit";
 
 export type TokenRecord = MyAsset & { owner: string };
 
-/** `:contractAddress` and `:tokenId` (or `:itemId`), validated: a malformed id never reaches a request. */
 export function useTokenParams(): { contractAddress: string; tokenId: string | null; itemId: string | null } | null {
   const params = useParams();
   const contractAddress = parseEvmAddress(params.contractAddress ?? "");
@@ -65,7 +64,6 @@ export function TokenFrame({ token, title, subtitle, children }: { token: Pick<M
   );
 }
 
-/** Loads the token of the route and renders `children(token)`; handles bad ids, loading, errors and unknown tokens. */
 export function WithRouteToken({ title, children }: { title: string; children: (token: TokenRecord) => ReactNode }) {
   const ids = useTokenParams();
   const query = useToken(ids?.contractAddress ?? null, ids?.tokenId ?? null);

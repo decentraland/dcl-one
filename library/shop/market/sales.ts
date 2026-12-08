@@ -16,9 +16,7 @@ export type SaleRow = {
   contractAddress: string;
   buyer: string;
   seller: string;
-  /** MANA wei. */
   price: string;
-  /** Milliseconds. */
   timestamp: number;
   type: "mint" | "order" | "bid";
   network: string;
@@ -30,7 +28,6 @@ function toRow(s: Sale): SaleRow {
   return { id: s.id, itemId: s.itemId, contractAddress: s.contractAddress, buyer: s.buyer, seller: s.seller, price: s.price, timestamp: s.timestamp, type, network: s.network, tokenId: s.tokenId };
 }
 
-/** Upstream `weiOf`: a wei figure as a bigint, or zero for a malformed row (never throws in a render). */
 export function weiOf(value: string | null | undefined): bigint {
   try {
     return BigInt(value || "0");
@@ -39,7 +36,6 @@ export function weiOf(value: string | null | undefined): bigint {
   }
 }
 
-/** Upstream `fetchSalesSummary`. */
 export async function fetchSalesSummary(filters: { seller: string; from?: number; to?: number }, c: ShopClient): Promise<SalesSummary> {
   const res = await c.market.salesSummary<{ data: SalesSummary }>({ seller: filters.seller.toLowerCase(), from: filters.from, to: filters.to });
   return res.data;
@@ -71,12 +67,10 @@ async function get(filters: SalesFilters, c: ShopClient): Promise<{ data: SaleRo
   return { data: (res.data ?? []).map(toRow), total: res.total ?? 0 };
 }
 
-/** Upstream `countSales`: how many match, without fetching one. */
 export async function countSales(filters: Omit<SalesFilters, "first" | "skip">, c: ShopClient): Promise<number> {
   return (await get({ ...filters, first: 1 }, c)).total;
 }
 
-/** Upstream `fetchSalesPage`: one page, for a table that pages. */
 export async function fetchSalesPage(
   filters: Omit<SalesFilters, "first" | "skip">,
   page: { first: number; skip: number },
@@ -86,7 +80,6 @@ export async function fetchSalesPage(
   return { rows: data, total };
 }
 
-/** Upstream `fetchSellerSales`: every sale in the window up to `cap`, and whether that cut it short. */
 export async function fetchSellerSales(
   filters: Omit<SalesFilters, "first" | "skip">,
   opts: { cap?: number },

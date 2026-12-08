@@ -277,7 +277,6 @@ impl Fills {
         if waits.is_empty() {
             return false;
         }
-        // `wait_for`'s answer borrows the channel; only whether it ended is kept.
         let all = futures::future::join_all(
             waits
                 .iter_mut()
@@ -917,7 +916,6 @@ impl Upstream {
                 return;
             }
         }
-        // Sync may have taken its hold during the lookup.
         if is_buffered(id) {
             return;
         }
@@ -990,7 +988,6 @@ async fn unlink_refused(pool: &PgPool, storage: &Storage, id: &str) -> Result<()
         .bind(id)
         .execute(&mut *lock)
         .await?;
-    // A failed unlink is logged there; the collector removes the file later.
     let unlinked =
         gc::unlink_orphans_on(&mut lock, gc::Pins::new(storage, &[]), &keys, &scan).await;
     lock.rollback().await?;

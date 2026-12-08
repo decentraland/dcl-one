@@ -1,7 +1,3 @@
-/*
- * decentraland.org's jump card (decentraland-ui2 breakpoints: xs 768, sm 991, md 1024, xl 1500). Its fills (#380a4d, the phone gradients)
- * are the reference's own colours, which no token names.
- */
 .root {
   display: flex;
   width: 100%;
@@ -87,7 +83,6 @@
   margin-bottom: 30px;
 }
 
-/* 48px from 1024px, where --dcl-font-size-heading-lg is 48px; the media rules below set the smaller widths. */
 .title {
   display: -webkit-box;
   margin: 0 0 var(--dcl-space-16);
@@ -117,7 +112,6 @@
   height: 32px;
   overflow: hidden;
   border-radius: 34px;
-  /* The disc every Decentraland client draws behind a profile's face, from the display name. */
   background: var(--avatar-bg, var(--dcl-neutrals-white));
   object-fit: cover;
 }
@@ -136,7 +130,7 @@
 }
 
 .creatorLink:hover {
-  color: #ff4d75; /* MUI primary hover, no token */
+  color: #ff4d75;
   text-decoration: underline;
 }
 
@@ -218,12 +212,10 @@
   line-height: 1.6;
 }
 
-/* On a desktop the actions are the content section's last flex child; on a phone they are a fixed bar. */
 .bottom {
   display: contents;
 }
 
-/* Jump In is the shared Button (primary, md) across the card's width. */
 .jumpIn {
   width: 100%;
 }

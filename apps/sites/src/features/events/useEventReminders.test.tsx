@@ -25,7 +25,6 @@ import { useEventReminders } from "./useEventReminders";
 
 let ana: AuthIdentity;
 let bob: AuthIdentity;
-/** The endpoint answers every unfinished event with the member's flag; only the flagged ones are reminders. */
 const attending = (...ids: string[]) => ({
   ok: true,
   data: [
@@ -47,7 +46,6 @@ function setup(who: AuthIdentity | null, onSignIn = vi.fn()) {
   return { client, hook, onSignIn };
 }
 
-/** Writes that wait until the test settles them, one per event. */
 function deferredWrites() {
   const settle = new Map<string, { ok: () => void; fail: () => void }>();
   http.postJSON.mockImplementation(
@@ -194,7 +192,6 @@ describe("useEventReminders", () => {
           expect(hook.result.current.get("b").pending).toBe(true);
           await act(async () => writes.get("b")!.ok());
           await waitFor(() => expect(hook.result.current.get("b").pending).toBe(false));
-          // B's success replaces A's failure notice.
           expect(hook.result.current.failed).toBeNull();
         });
 

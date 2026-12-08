@@ -42,7 +42,6 @@ export const FOCUS_SELECTED = 'f';
 export const TOGGLE_FREE_CAMERA = `${SHIFT}+c`;
 
 interface UseHotkeyOptions {
-  /** Skip registration entirely while false (default true). */
   enabled?: boolean;
 }
 
@@ -69,7 +68,6 @@ export const useHotkey = (
   const formattedKeys = Array.isArray(keys) ? keys.join(',') : keys;
 
   useEffect(() => {
-    // Uses document when the node is undefined
     const targetDocument = node !== undefined ? node : document;
     if (!targetDocument || !enabled) return;
     const handler: KeyHandler = (event, hotkeysEvent) => {

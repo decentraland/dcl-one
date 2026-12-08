@@ -280,8 +280,7 @@ pub(super) async fn progress_at(
 ) -> Result<CreditsProgramProgressResponse, ApiError> {
     let is_paused = paused(state).await;
     if state.settings.writes_enabled {
-        // Assignment initialization is idempotent. Finish it before opening
-        // the response snapshot, which needs no claim or worker locks.
+        // Assignment initialization is idempotent; finish it before opening the response snapshot, which needs no claim or worker locks.
         let mut conn = state.credits.pool.acquire().await?;
         if let Some(season) = current(&mut conn, now).await? {
             initialize(&mut conn, address, season.id, season.week(now).0).await?;
@@ -416,7 +415,6 @@ pub(super) async fn progress_at(
 fn ceil_weeks(secs: i64) -> i32 {
     const WEEK: i64 = 604_800;
     let weeks = secs.div_euclid(WEEK) + i64::from(secs.rem_euclid(WEEK) != 0);
-    // chrono's date range spans under 2^31 weeks.
     i32::try_from(weeks).unwrap_or(i32::MAX)
 }
 

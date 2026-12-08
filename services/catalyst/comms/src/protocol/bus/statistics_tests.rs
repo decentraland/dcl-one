@@ -15,14 +15,12 @@ fn producer_churn_keeps_recent_fences_and_never_refuses_a_new_incarnation() {
         !assembler.retired.contains(&id(0)),
         "the oldest fence is forgotten at capacity"
     );
-    // Past the fence capacity, a new Pulse incarnation still replaces a quiet one.
     let extra = id(100_000);
     let frame = frames(&Snapshot::default(), extra, 1, 1024).unwrap();
     assert!(assembler.receive_update(&frame[0], now).is_some());
     assert_eq!(assembler.retired.len(), MAX_PRODUCERS);
     assert!(assembler.retired.contains(&id(MAX_PRODUCERS + 1)));
     assert!(!assembler.retired.contains(&id(1)));
-    // Recently retired incarnations stay fenced, even after the active one goes quiet.
     now += PRODUCER_QUIET;
     for retired in [MAX_PRODUCERS + 1, MAX_PRODUCERS, 2] {
         let stale = frames(&Snapshot::default(), id(retired), 999, 1024).unwrap();
@@ -35,7 +33,6 @@ fn producer_churn_keeps_recent_fences_and_never_refuses_a_new_incarnation() {
         assert!(assembler.receive_update(&partial[0], now).is_none());
         assert!(assembler.pending.iter().flatten().count() <= 2);
     }
-    // An incarnation whose fence was forgotten can again replace a quiet producer.
     now += PRODUCER_QUIET;
     let returning = frames(&Snapshot::default(), id(0), 1, 1024).unwrap();
     assert!(assembler.receive_update(&returning[0], now).is_some());

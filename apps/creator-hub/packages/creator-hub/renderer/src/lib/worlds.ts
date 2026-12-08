@@ -222,7 +222,6 @@ export type WorldsWalletStats = {
   blockedSince?: string;
 };
 
-/** What the worlds server will enforce for a scene deployed on the given parcels. */
 export type WorldLimits = {
   maxSceneSizeInBytes: number;
 };
@@ -250,7 +249,7 @@ export type SharedSecretPermissionSetting = {
 
 export type AddressWorldPermission = {
   permission: 'deployment' | 'streaming';
-  worldWide: boolean; // If worldWide is set, parcels will not be returned
+  worldWide: boolean;
   parcelCount?: number;
 };
 
@@ -402,7 +401,7 @@ export class Worlds {
 
     for (const [key, value] of Object.entries(formattedSettings)) {
       if (key === 'thumbnail' && typeof value === 'string' && value.startsWith('data:')) {
-        const blob = await fetch(value) // Convert base64 data URL to Blob for file upload
+        const blob = await fetch(value)
           .then(res => res.blob())
           .catch(() => 'null');
         formData.append(key, blob);
@@ -410,7 +409,7 @@ export class Worlds {
         value.forEach(item => formData.append(key, String(item)));
       } else if (value !== undefined) {
         formData.append(key, String(value));
-      } // Ignore undefined values similar to how JSON serialization works.
+      }
     }
 
     const encodedWorldName = encodeURIComponent(worldName);
@@ -420,7 +419,6 @@ export class Worlds {
       body: formData,
     });
 
-    // Parse error from response body for 400 Bad Request
     if (result.status === 400) {
       const { error } = await result.json().catch(() => ({ error: '' }));
       return { success: false, error };
@@ -429,7 +427,6 @@ export class Worlds {
     return { success: result.status === 200 };
   }
 
-  /** Unpublish a single scene from a world given one of the coordinates (any of them) from the scene */
   public async unpublishWorldScene(address: string, worldName: string, sceneCoord: string) {
     const encodedWorldName = encodeURIComponent(worldName);
     const encodedSceneCoords = encodeURIComponent(sceneCoord);
@@ -443,7 +440,6 @@ export class Worlds {
     return result.status === 200;
   }
 
-  /** Unpublish all scenes from a given world */
   public async unpublishEntireWorld(address: string, worldName: string) {
     const encodedWorldName = encodeURIComponent(worldName);
     const result = await fetch(`${this.url}/entities/${encodedWorldName}`, {

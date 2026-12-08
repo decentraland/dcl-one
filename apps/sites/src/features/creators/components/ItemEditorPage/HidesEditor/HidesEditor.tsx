@@ -15,7 +15,6 @@ type Props = {
   testId?: string
 }
 
-/** Which base body parts and wearable slots the wearable hides on the avatar (legacy Overrides section). */
 export function HidesEditor({ contents, category, hides, disabled = false, onChange, testId = 'hides-editor' }: Props) {
   const { t } = useTranslation()
   const bodyParts = useMemo(() => getHideableBodyPartCategories(contents), [contents])
@@ -34,11 +33,9 @@ export function HidesEditor({ contents, category, hides, disabled = false, onCha
   const hiddenBodyParts = useMemo(() => hides.filter(value => bodyParts.includes(value)), [hides, bodyParts])
   const hiddenCategories = useMemo(() => hides.filter(value => !bodyParts.includes(value)), [hides, bodyParts])
 
-  // Each select owns its half of the list; the other half is carried over untouched.
   const setBodyParts = (values: string[]) => onChange([...values, ...hiddenCategories])
   const setCategories = (values: string[]) => onChange([...hiddenBodyParts, ...values])
 
-  // Read-only (curators, locked items) lists every hidden slot as a pill: a disabled select truncates long lists.
   function renderReadOnly(label: (value: string) => string, values: string[], fieldTestId: string) {
     if (values.length === 0)
       return (

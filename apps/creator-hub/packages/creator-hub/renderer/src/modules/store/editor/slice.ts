@@ -28,7 +28,6 @@ import { actions as deploymentActions } from '../deployment';
 import { registerDeployServer } from '../deployment/deploy-api';
 import { actions as workspaceActions } from '../workspace';
 
-// actions
 export const fetchVersion = createAsyncThunk('editor/fetchVersion', editor.getVersion);
 export const install = createAsyncThunk('editor/install', editor.install);
 export const startInspector = createAsyncThunk('editor/startInspector', editor.startInspector);
@@ -72,8 +71,6 @@ async function sendSurvivingReload<T>(
     for (let target = scene; ; target = getActiveSceneClient() ?? target) {
       const reload = waitForActiveSceneReady();
       try {
-        // An unanswered request may have reached a page that is reloading: keep waiting
-        // for the reload until the deadline instead of giving up on the client's timeout.
         const answer = send(target).catch((error: unknown) => {
           if (error instanceof SceneRpcTimeoutError) return never;
           throw error;
@@ -105,13 +102,6 @@ const toEditorLayout = (scene: Partial<Scene>['scene']): EditorLayout | null =>
     ? { base: toCoords(scene.base), parcels: scene.parcels.map(toCoords) }
     : null;
 
-/**
- * Hands the parcels picked in the publish dialog to the open editor, whose Scene component
- * owns the layout in scene.json. Written only to disk, the pick is reverted by the flush
- * below and again by the editor's next autosave, and the deploy targets the old parcels.
- *
- * @returns whether the editor took it.
- */
 async function pushLayoutToEditor(layout: EditorLayout): Promise<boolean> {
   const scene = getActiveSceneClient();
   if (!scene) return false;
@@ -135,7 +125,6 @@ async function pushLayoutToEditor(layout: EditorLayout): Promise<boolean> {
 
 const parcelId = ({ x, y }: { x: number; y: number }) => `${x},${y}`;
 
-/** Same base and same set of parcels; the editor may list the parcels in another order. */
 function sameLayout(held: unknown, wanted: EditorLayout): boolean {
   const layout = held as Partial<EditorLayout> | undefined;
   if (!layout?.base || !Array.isArray(layout.parcels)) return false;
@@ -147,11 +136,6 @@ function sameLayout(held: unknown, wanted: EditorLayout): boolean {
   );
 }
 
-/**
- * Whether the editor on screen now holds `layout`. A reloaded editor reports no settings
- * until its data layer has streamed the scene in, so an empty answer is polled, within
- * the placement budget.
- */
 async function editorHoldsLayout(layout: EditorLayout): Promise<boolean> {
   const deadline = Date.now() + PLACEMENT_BUDGET_MS;
   for (;;) {
@@ -174,13 +158,6 @@ async function editorHoldsLayout(layout: EditorLayout): Promise<boolean> {
   }
 }
 
-/**
- * Leaves the pick in the open editor and the editor flushed to disk. Under Bevy, storing the
- * pick reloads the inspector at the new base, and an edit answered by the iframe that is
- * about to go away never reaches its data layer. The flush rides the same connection as the
- * edit, so once it returns the data layer holds whatever the editor answered for; reading
- * the layout back afterwards tells a lost edit apart, and one more round fixes it.
- */
 async function flushEditorWithLayout(updates: Partial<Scene> | undefined) {
   const layout = toEditorLayout(updates?.scene);
   for (let attempt = 1; ; attempt++) {
@@ -208,9 +185,6 @@ async function flushEditorToDisk() {
   const scene = getActiveSceneClient();
   if (!scene) return;
 
-  // Stops the publish when the editor answers that the save failed, or when it neither
-  // answers nor reloads within the budget: either way its pending edits may not be on disk.
-  // A reload is not a failure: the reloaded editor is flushed instead.
   try {
     await sendSurvivingReload(scene, 'save_scene', editor => editor.saveScene(), FLUSH_BUDGET_MS);
   } catch (error) {
@@ -227,7 +201,6 @@ async function flushEditorToDisk() {
 }
 
 export type PublishSceneOptions = DeployOptions & {
-  /** What the publish dialog chose (parcels, world): must be in the scene.json deployed. */
   sceneUpdates?: Partial<Scene>;
 };
 
@@ -235,8 +208,6 @@ export const publishScene = createAsyncThunk(
   'editor/publishScene',
   async ({ sceneUpdates, ...opts }: PublishSceneOptions, { dispatch, getState }) => {
     const { translation } = getState();
-    // Before marking anything replaced: a failed flush starts no deploy, so the previous
-    // deployment must stay retryable.
     await flushEditorWithLayout(sceneUpdates);
     if (sceneUpdates) {
       // Last write before the deploy reads scene.json: a data layer bundled in an older
@@ -246,7 +217,6 @@ export const publishScene = createAsyncThunk(
         workspaceActions.updateSceneJson({ path: opts.path, updates: sceneUpdates }),
       ).unwrap();
     }
-    // Main stops the previous CLI, so a retry of the previous deployment must not start another.
     dispatch(deploymentActions.markDeploymentReplaced({ path: opts.path }));
     const server = await editor.publishScene({ ...opts, language: translation.locale });
     const { supportsDeployResource, hasCancelToken } = registerDeployServer(server);
@@ -287,17 +257,14 @@ export const getMobileQR = createAsyncThunk(
   },
 );
 
-// state
 export type EditorState = {
   version: string | null;
   supportsMultiInstance: boolean;
   supportsMcp: boolean;
   supportsUiDesigner: boolean;
-  // Whether the open scene's SDK can run the Bevy editor; null until its version is read.
   supportsBevyRenderer: boolean | null;
   project?: Project;
   capabilityPath: string | null;
-  // The scene last asked to open. Set as soon as it starts opening, unlike `project`.
   openingProjectPath?: string;
   inspectorPort: number;
   publishPort: number;
@@ -309,8 +276,6 @@ export type EditorState = {
   // (or after a newer run took over) must not touch the state of the scene now open.
   previewRun: { requestId: string; path: string } | null;
   isPreviewRunning: boolean;
-  // The scene whose preview `isPreviewRunning` describes, so a late stop of a scene the
-  // user already left can't clear the flag for the preview of the scene now open.
   runningPreviewPath: string | null;
   isInstalling: boolean;
   isInstalled: boolean;
@@ -344,12 +309,10 @@ const initialState: EditorState = {
   error: null,
 };
 
-// slice
 export const slice = createSlice({
   name: 'editor',
   initialState,
   reducers: {
-    // The editor was closed: a scene that was still opening no longer is.
     leaveProject: state => {
       state.openingProjectPath = undefined;
     },
@@ -372,7 +335,6 @@ export const slice = createSlice({
       state.supportsUiDesigner = supportsUiDesigner(action.payload.version);
       state.supportsBevyRenderer = supportsBevyRenderer(action.payload.version);
     });
-    // A version that can't be read opens the scene in Babylon rather than waiting forever.
     builder.addCase(workspaceActions.fetchSdkCommandsVersion.rejected, (state, action) => {
       if (state.capabilityPath !== null && action.meta.arg !== state.capabilityPath) return;
       state.supportsBevyRenderer = false;
@@ -533,7 +495,6 @@ export const slice = createSlice({
   },
 });
 
-// exports
 export const actions = {
   ...slice.actions,
   fetchVersion,

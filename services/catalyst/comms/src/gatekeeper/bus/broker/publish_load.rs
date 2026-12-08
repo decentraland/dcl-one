@@ -152,7 +152,6 @@ async fn production_feed_position_load() {
     let audience = "a".repeat(256);
     let realm = "r".repeat(256);
     let mut owners = Vec::with_capacity(10000);
-    // Each player has its own exact current session/realm ownership permit.
     for player in 1..=10000 {
         let wallet = format!("0x{player:040x}");
         let session = format!("0x{:040x}", player + 10000);
@@ -177,7 +176,6 @@ async fn production_feed_position_load() {
     let fence_counter = fences.clone();
     let fence_task = tokio::spawn(async move {
         while let Some(message) = inboxes.next().await {
-            // Readiness fences carry an eight-byte sequence; lookup replies are two bytes.
             if message.payload.len() == 8 {
                 fence_counter.fetch_add(1, Ordering::Relaxed);
             }
@@ -622,7 +620,6 @@ async fn pending_submission_deadline_cancels_the_bounded_queue() {
     let url = std::env::var("BUS_PUBLISH_TEST_URL").expect("test-owned broker URL");
     let client = async_nats::connect(url.clone()).await.unwrap();
     let bus = Arc::new(BrokerBus::new(Some(url), "pending-submission-test"));
-    // Keep the real SDK connected but deliberately do not start the supervisor writer.
     let link = Arc::new(Link::default());
     link.client.set(client).ok().unwrap();
     link.ready_revision.store(1, Ordering::SeqCst);
@@ -720,7 +717,7 @@ impl OwnedBroker {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+            command.creation_flags(0x08000000);
         }
         if let Some(config) = config {
             command.arg("--config").arg(config);
@@ -1008,7 +1005,7 @@ async fn sdk_accepted_positions_may_arrive_after_reconnect() {
     let original = bus.shared.link().unwrap();
     let statistics = original.client.get().unwrap().statistics();
     let original_weak = Arc::downgrade(&original);
-    drop(original); // The observer must not keep an SDK client or retired link alive.
+    drop(original);
     proxy.hold_first_wire().await;
     let consumed_before = statistics.out_messages.load(Ordering::SeqCst);
     let mut accepted = 0_u64;
@@ -1096,10 +1093,8 @@ async fn sdk_accepted_positions_may_arrive_after_reconnect() {
             "replayed_sdk_ids":replayed,"same_link_object":bus.shared.link().is_some_and(|link|original_weak.upgrade().is_some_and(|old|Arc::ptr_eq(&old,&link)))
         })
     );
-    // Human-accepted contract: SDK acceptance can be followed by buffered delivery on a new
-    // wire. It promises neither delivery nor purge. Every observed marker was locally accepted.
-    // This deliberately created 32 queued markers: allowed-delay demonstration, not a
-    // measurement of SDK capacity. Separate SDK-full backpressure coverage checks saturation.
+    // SDK acceptance can be followed by buffered delivery on a new wire; it promises neither delivery
+    // nor purge. The 32 queued markers demonstrate allowed delay, not SDK capacity; SDK-full backpressure has its own coverage.
     assert!(
         replayed
             .iter()
@@ -1229,7 +1224,6 @@ async fn asynchronous_permission_error_invalidates_without_claiming_delivery() {
         "comms-bus-permission-{}.conf",
         uuid::Uuid::new_v4()
     ));
-    // These are test-only fixture credentials, not service credentials.
     std::fs::write(&config,r#"no_auth_user: fixture
 authorization { users: [{ user: fixture, password: fixture, permissions: { publish: { allow: [">"], deny: ["test.denied"] }, subscribe: ">" } }] }"#).unwrap();
     let broker = OwnedBroker::start_with_config(None, Some(&config)).await;
@@ -1295,7 +1289,6 @@ async fn asynchronous_slow_consumer_invalidates_the_incarnation() {
         None,
         Arc::new(move |_, _| {
             count.fetch_add(1, Ordering::Relaxed);
-            // Deliberately stall only this bounded subscription callback, not a runtime-wide gate.
             std::thread::sleep(Duration::from_millis(20));
         }),
     );

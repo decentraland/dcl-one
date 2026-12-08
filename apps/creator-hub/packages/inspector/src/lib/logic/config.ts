@@ -11,40 +11,19 @@ export type InspectorConfig = {
   segmentKey: string | null;
   projectId: string | null;
   catalystBaseUrl: string | null;
-  /**
-   * Serves the Marketplace catalog contract (`GET /v1/catalog`), which the AvatarShape panel
-   * searches for wearables and emotes by name. The Shop serves the same contract, so a host can
-   * point this at it.
-   */
+  /** Marketplace catalog contract (`GET /v1/catalog`), searched by the AvatarShape panel for wearables and emotes. */
   marketplaceApiUrl: string;
-  /**
-   * Realm the Bevy renderer loads its scene from — an HTTP URL to a running
-   * content server (e.g. a headless `sdk-commands start --no-browser
-   * --no-client`). The Bevy engine fetches /about + the scene bundle from here.
-   * Null → the engine loads its default realm (renders no project scene).
-   */
+  /** Realm the Bevy renderer loads its scene from: an HTTP URL of a running content server. */
   bevyRealm: string | null;
-  /** Parcel coords the Bevy engine spawns at, e.g. "0,0". */
   bevyPosition: string | null;
-  /**
-   * Realm URL of the super-user editor-agent scene loaded into the Bevy engine
-   * as a portable experience (the engine's `?systemScene=` param). It does
-   * viewport picking and posts results to the inspector over a BroadcastChannel.
-   * Null → no agent, so no viewport-side selection (edits still work forward).
-   */
+  /** Realm URL of the super-user editor-agent scene, loaded into the Bevy engine as a portable experience. */
   bevySystemScene: string | null;
   /**
-   * Which renderer to mount (a registered plugin id, e.g. "babylon" | "bevy").
-   * When set, it overrides the localStorage preference — this lets a host app
-   * (creator-hub) drive the renderer deterministically per session. Null → fall
-   * back to the persisted/localStorage choice.
+   * Renderer to mount (a registered plugin id, e.g. "babylon" | "bevy"). Overrides the localStorage preference when set.
    */
   renderer: string | null;
-  /** Whether the host enabled the UI Editor (2D mode) this session. */
   uiEditorEnabled: boolean;
-  /** Whether the scene's `@dcl/sdk` supports the UI Editor (gates the upgrade notice). */
   uiEditorSupported: boolean;
-  /** The scene's persisted 2D/3D mode, seeded by the host from `.editor/project.json`. */
   uiDesignerOpen: boolean;
 };
 

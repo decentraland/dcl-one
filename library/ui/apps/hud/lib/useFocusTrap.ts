@@ -7,15 +7,10 @@ import { isInputLocked } from '@explorer-core/lib/inputLock'
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), select, textarea, [tabindex]:not([tabindex="-1"])'
 
-/** The controls Tab stops at, in order: focusable, not taken out of the sequence (`tabIndex=-1`, a roving
- *  tab list's unselected tabs) and not inside an inert subtree. */
 function tabbable(root: HTMLElement): HTMLElement[] {
   return [...root.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.tabIndex >= 0 && el.closest('[inert]') == null)
 }
 
-/** While `active`, trap focus inside `ref`: focus it on activate, cycle Tab/Shift+Tab within it, and
- *  restore focus to the previously-focused element on deactivate. No-op while `ref` is unmounted.
- *  Only focus on the element or inside it is cycled: an upper dialog (a popup over it) keeps its own. */
 export function useFocusTrap(ref: RefObject<HTMLElement | null>, active: boolean): void {
   useEffect(() => {
     const root = ref.current
@@ -34,7 +29,6 @@ export function useFocusTrap(ref: RefObject<HTMLElement | null>, active: boolean
       }
       const first = f[0]
       const last = f[f.length - 1]
-      // From the element itself (where it starts) Shift+Tab goes to the last control, Tab to the first.
       if (e.shiftKey && (at === first || at === root)) {
         e.preventDefault()
         last.focus()

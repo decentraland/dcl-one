@@ -17,11 +17,9 @@ const ProfileLambdaSchema = z.object({
 type ProfileLambda = z.infer<typeof ProfileLambdaSchema>;
 
 export type ReferrerVM = {
-  /** The inviter's display name, as decentraland.org shows it: the profile's first avatar name, trimmed. */
   name: string | null;
   address: string | null;
   resolved: boolean;
-  /** The avatar's 256px face snapshot as the profile names it; the invite's card resolves it through `faceUrl`. */
   face256: string | null;
 };
 

@@ -178,7 +178,6 @@ pub fn expires_ms(raw: u128) -> i64 {
 /// One log as a row; `Ok(None)` for a topic this index does not model.
 pub fn decode_log(log: &RpcLog, block_time: i64) -> Result<Option<NftEvent>, DecodeError> {
     let (block, index) = chain_walk::log_position(log);
-    // A missing index (`log_position`'s `i64::MAX`) reads -1.
     let index = i32::try_from(index).unwrap_or(-1);
     let err = |what: &'static str, why: String| DecodeError {
         block,
@@ -765,7 +764,6 @@ async fn fold_registry_data(
             };
             fields
         } else {
-            // A malformed parcel Update clears both fields at its own position.
             raw.and_then(parse_land_data).unwrap_or_default()
         };
         cols.0.push(contract);
@@ -1218,7 +1216,6 @@ impl ChainIndex for NftIndex {
             .execute(&mut *conn)
             .await?;
         }
-        // Contracts taken in past the rewind are taken in again.
         sqlx::query("DELETE FROM shop.nft_contract WHERE network = $1 AND walked_from_block > $2")
             .bind(self.net.db_name())
             .bind(to)
@@ -1374,7 +1371,6 @@ impl ChainIndex for NftIndex {
                     }
                 }
                 let mut tx = pool.begin().await?;
-                // Late rows near the head below the producers' cursors are read again.
                 let blocks = rows.iter().map(|r| r.block_number);
                 if let (Some(first), Some(last)) = (blocks.clone().min(), blocks.max()) {
                     super::notice_cursor::replay(&mut tx, INDEXER_NFT, self.net, first - 1, last)

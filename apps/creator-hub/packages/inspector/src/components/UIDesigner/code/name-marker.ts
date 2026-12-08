@@ -13,7 +13,6 @@ interface AstNode {
 const MARKER_RE = /\/\*\s*@ui-name\s+([^*]*?)\s*\*\//;
 const MARKER_RE_ALL = new RegExp(MARKER_RE.source, 'g');
 
-/** Strip what would break out of the comment (`*`, `/`) and flatten whitespace; '' means no usable name. */
 export function sanitizeNodeName(input: string): string {
   return (input || '')
     .replace(/[*/\r\n\t]+/g, ' ')
@@ -21,7 +20,6 @@ export function sanitizeNodeName(input: string): string {
     .trim();
 }
 
-/** The marker's source text — the one place its format is spelled out. */
 export function nameMarkerText(name: string): string {
   return `/* @ui-name ${sanitizeNodeName(name)} */`;
 }
@@ -30,7 +28,6 @@ function openingOf(el: AstNode): AstNode {
   return (el.openingElement as AstNode | undefined) ?? el;
 }
 
-/** The node's `@ui-name`, or undefined when it carries no marker. */
 export function readNodeName(source: string, el: AstNode): string | undefined {
   const open = openingOf(el);
   const found = MARKER_RE.exec(source.slice(open.start, open.end));
@@ -38,7 +35,6 @@ export function readNodeName(source: string, el: AstNode): string | undefined {
   return name || undefined;
 }
 
-/** Edits to make `name` the node's marker — inserting, replacing, or (for an empty name) removing it; idempotent. */
 export function nodeNameEdit(el: AstNode, source: string, name: string): Edit[] {
   const open = openingOf(el);
   const text = source.slice(open.start, open.end);
@@ -61,12 +57,10 @@ export function nodeNameEdit(el: AstNode, source: string, name: string): Edit[] 
   return [{ start: open.start + from - before, end: open.start + to + after, text: ' ' }];
 }
 
-/** Seed a freshly generated element's JSX with `name`'s marker. */
 export function withNodeName(jsx: string, name: string): string {
   return jsx.replace(/^<\w+/, tag => `${tag} ${nameMarkerText(name)}`);
 }
 
-/** Give every marker in a verbatim copy of a subtree a free name, so duplicating a node can't produce colliding names. */
 export function renumberNodeNames(raw: string, taken: readonly string[]): string {
   const names = [...taken];
   return raw.replace(MARKER_RE_ALL, (_whole, current: string) => {

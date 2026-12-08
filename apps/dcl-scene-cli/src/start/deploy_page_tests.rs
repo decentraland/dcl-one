@@ -687,7 +687,6 @@ fn the_reuse_split_counts_files_and_bytes_by_server_hash() {
     assert_eq!(none.reused_files, 0);
     assert_eq!(none.upload_files, 4);
 
-    // A byte-identical copy travels with its original, once.
     let mut copied = files.clone();
     copied.push(("copy/b.glb".to_string(), Some(300)));
     let mut hashes = hashes;
@@ -1973,9 +1972,7 @@ async fn a_cold_cache_renders_now_and_the_reloads_converge() {
     st.deploy_dry_run = false;
     let st = Arc::new(st);
     *address_slot(&st) = Some("0x00000000000000000000000000000000000000ab".into());
-    // Every lookup stays on this machine: the target refuses, and the chain
-    // and worlds lookups (public hosts by default) go to a stand-in that
-    // lists no worlds and knows nothing else.
+    // Every lookup stays local: the target refuses, and chain and worlds lookups go to a stand-in that lists no worlds.
     let mut dest = resolve_dest(&project.scene_json, Some("http://127.0.0.1:9"), None);
     let stand_in = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let local = format!("http://{}", stand_in.local_addr().unwrap());
@@ -2001,8 +1998,6 @@ async fn a_cold_cache_renders_now_and_the_reloads_converge() {
     );
     assert_eq!(rights.address, "0x00000000000000000000000000000000000000ab");
 
-    // The warm-ups run on their own tasks and say nothing when they land; the
-    // render is what a page polls, so the test polls it too.
     let status = crate::test_wait::until(Duration::from_secs(10), async || {
         let (status, _, warming) = status_and_rights(&st, &project, &dest, &preview, "aaaa").await;
         (!warming).then_some(status)
@@ -2818,8 +2813,7 @@ async fn standalone_browser_server_stays_available_after_publish() {
             "persistent-signing",
             json!({"runtimeVersion": "7", "scene": {"parcels": ["0,0"], "base": "0,0"}}),
         );
-        // Bound here and handed over, so no other socket can take the port
-        // between the test choosing it and the server binding it.
+        // Bound here and handed over, so no other socket can take the port between choosing it and binding it.
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let workspace = crate::workspace::Workspace::load(&project.root).unwrap();

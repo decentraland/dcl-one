@@ -75,8 +75,7 @@ export default function NamesPage({ client, offerSource, loadBanned, debounceMs 
   }, [client]);
 
   useEffect(() => {
-    // A link may name the NAME to register (`?name=`, the in-world Shop's CLAIM NAME): taken out of the URL
-    // once read, as a navigation's resume is.
+    // A link may name the NAME to register (`?name=`): it is removed from the URL once read.
     const params = new URLSearchParams(location.search);
     const linked = params.get("name");
     params.delete("name");

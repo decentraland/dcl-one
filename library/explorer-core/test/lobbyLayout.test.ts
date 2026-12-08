@@ -117,14 +117,12 @@ describe('LobbyLayout pushes', () => {
   it('pushes off the next cheapest side when the grid blocks the cheapest', () => {
     layout.tryPlace('Landing4By3', 'TopLeft', cell(0, 0))
     const pushed = layout.resolvePush('FriendsOnline4By2', 'TopLeft', cell(0, 1))
-    // up would leave the grid, so the widget goes down
     expect(pushedCell(pushed, 'Landing4By3')).toEqual(cell(0, 3))
   })
 
   it('pushes sideways on a grid too short to push down', () => {
     layout = new LobbyLayout(grids(TOP, cell(6, 2)))
     layout.tryPlace('UpcomingEvents3By2', 'BottomLeft', cell(0, 0))
-    // right would leave a six-column grid and down a two-row one
     expect(layout.resolvePush('FriendsOnline4By2', 'BottomLeft', cell(0, 0))).toBeNull()
 
     layout = new LobbyLayout(grids())
@@ -140,7 +138,6 @@ describe('LobbyLayout pushes', () => {
     const pushed = layout.resolvePush('Landing4By3', 'TopLeft', cell(0, 0))
     expect(pushed).toHaveLength(2)
     expect(pushedCell(pushed, 'UpcomingEvents3By2')).toEqual(cell(4, 1))
-    // down off the pushed widget: right would leave the grid
     expect(pushedCell(pushed, 'LiveEvents3By3')).toEqual(cell(6, 3))
   })
 
@@ -193,7 +190,6 @@ describe('LobbyLayout pushes', () => {
     expect(layout.tryPlacePushing('FriendsOnline4By2', 'TopLeft', cell(0, 0))).toBe(true)
     expect(layout.all).toHaveLength(2)
     expect(layout.placement('FriendsOnline4By2')?.cell).toEqual(cell(0, 0))
-    // the pushed widget takes the cells the moved one leaves
     expect(layout.placement('Landing4By3')?.cell).toEqual(cell(0, 2))
   })
 

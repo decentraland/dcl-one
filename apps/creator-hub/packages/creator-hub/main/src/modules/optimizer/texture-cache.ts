@@ -4,12 +4,9 @@ import type { TextureCategory, TextureOptions } from '/shared/types/optimizer';
 
 import { OPTIMIZE_DIR, optimizeDir, resolveOnDisk } from './backup';
 
-// Textures the re-encode could not shrink, remembered across runs. On Genesis Plaza 266 originals
-// were already optimal, and finding that out costs a full re-encode each — a third of every run,
-// for nothing. The key is the pixel hash (already computed for dedup) plus every compress option
-// the outcome depends on; the value is the byte size that had no gain, so a re-encoded, larger
-// file with the same pixels is still tried. Lives in `.optimize/`, so a revert clears it with
-// the backup.
+// Textures the re-encode could not shrink, remembered across runs (Genesis Plaza: 266 originals were already optimal, a third
+// of each run). Key: the pixel hash plus every compress option the outcome depends on. Value: the byte size with no gain, so a
+// larger re-encode of the same pixels is still tried. Lives in `.optimize/`, so revert clears it with the backup.
 
 const CACHE_FILE = 'texture-cache.json';
 const CACHE_VERSION = 1;
@@ -38,7 +35,6 @@ export class TextureCache {
     ].join('|');
   }
 
-  // True when compressing pixels `pixelHash` of `bytes` bytes (or fewer) is known to gain nothing.
   hasNoGain(key: string, bytes: number): boolean {
     const known = this.noGain.get(key);
     return known !== undefined && bytes <= known;

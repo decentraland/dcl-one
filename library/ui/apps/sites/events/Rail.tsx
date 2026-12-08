@@ -20,7 +20,6 @@ function measure(el: HTMLElement): Paging {
   return { pages, active }
 }
 
-/** The page count and the page in view of a horizontally scrolling element. */
 function useScrollPages<T extends HTMLElement = HTMLDivElement>(count: number) {
   const ref = useRef<T | null>(null)
   const [paging, setPaging] = useState<Paging>({ pages: 1, active: 0 })
@@ -44,14 +43,12 @@ function useScrollPages<T extends HTMLElement = HTMLDivElement>(count: number) {
   const goTo = useCallback((page: number) => {
     const el = ref.current
     if (!el) return
-    // A visitor who asks for less motion gets the page at once.
     const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
     el.scrollTo({ left: page * el.clientWidth, behavior: reduce ? 'auto' : 'smooth' })
   }, [])
   return { ref, ...paging, sync, goTo }
 }
 
-/** One dot per page, named for the rail's section; the current one is marked for assistive technology. */
 function RailDots({
   pages,
   active,

@@ -1,4 +1,3 @@
-// The website supplies its recorded sign-in kind, account signer and API client to the Shop.
 import { useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useLocation } from "react-router";
 
@@ -18,7 +17,6 @@ import SitesTopBar from "@/features/components/chrome/SitesTopBar";
 
 const noSubscription = () => () => {};
 
-/** The wallet host for the Shop from sites' auth; the return destination is the page the buyer is on. */
 export function useSitesShopHost(): ShopWalletHost {
   const auth = useAuth();
   // The session lives in localStorage, which the server and the hydrating render cannot read: until
@@ -53,7 +51,6 @@ export function useSitesShopHost(): ShopWalletHost {
   }, [identity, disconnect, hydrated]);
 }
 
-/** The providers every Shop page needs, for a host that already knows its wallet host. */
 export function ShopProviders({ host, services, children }: { host: ShopWalletHost; services?: Partial<ShopServices>; children: ReactNode }) {
   const value = useMemo<Partial<ShopServices>>(
     () => ({ signer: identitySigner(host.identity), ...services }),
@@ -82,7 +79,6 @@ function ShopTopBar() {
   );
 }
 
-/** The web Shop frame and its document session. */
 export default function SitesShopFrame({ children }: { children: ReactNode }) {
   useState(installSitesShopClient);
   const host = useSitesShopHost();

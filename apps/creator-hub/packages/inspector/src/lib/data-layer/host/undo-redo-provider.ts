@@ -65,8 +65,8 @@ export interface UndoRedoOptions {
   enableStateVerification?: boolean;
   persistToStorage?: boolean;
   storageKey?: string;
-  maxStorageSize?: number; // max size in bytes for localStorage
-  ignoredComponents?: string[]; // components to ignore for undo/redo
+  maxStorageSize?: number;
+  ignoredComponents?: string[];
   shouldCapture?: (operation: Operation, prevValue: unknown) => boolean;
 }
 
@@ -76,21 +76,21 @@ interface SerializedUndoRedo {
     entity?: Entity;
     componentName?: string;
     operation?: CrdtMessageType;
-    prevValue?: string; // JSON serialized
-    newValue?: string; // JSON serialized
-    path?: string; // for file operations
+    prevValue?: string;
+    newValue?: string;
+    path?: string;
   }>;
   fileOperations?: Array<{
     path: string;
-    prevValue?: string; // base64 encoded
-    newValue?: string; // base64 encoded
+    prevValue?: string;
+    newValue?: string;
   }>;
   crdtOperations?: Array<{
     entity: Entity;
     componentName: string;
     operation: CrdtMessageType;
-    prevValue?: string; // JSON serialized
-    newValue?: string; // JSON serialized
+    prevValue?: string;
+    newValue?: string;
   }>;
   timestamp: number;
 }
@@ -138,11 +138,11 @@ export class UndoRedoProvider implements StateProvider {
       maxEntries: options.maxEntries ?? 1024,
       maxSize: options.maxSize ?? DEFAULT_UNDO_MAX_SIZE,
       enableValidation: options.enableValidation ?? true,
-      enableStateVerification: options.enableStateVerification ?? false, // off by default for performance
+      enableStateVerification: options.enableStateVerification ?? false,
       persistToStorage: options.persistToStorage ?? false,
       storageKey: options.storageKey ?? 'inspector-undo-redo-history',
-      maxStorageSize: options.maxStorageSize ?? 1024 * 1024 * 10, // 10MB limit for localStorage
-      ignoredComponents: options.ignoredComponents ?? [], // components to ignore for undo/redo
+      maxStorageSize: options.maxStorageSize ?? 1024 * 1024 * 10,
+      ignoredComponents: options.ignoredComponents ?? [],
       shouldCapture: options.shouldCapture ?? (() => true),
     };
 
@@ -437,7 +437,6 @@ export class UndoRedoProvider implements StateProvider {
     const composite = this.getComposite();
     if (!composite) return;
 
-    // Skip capturing undo operation if component is in ignore list
     if (this.options.ignoredComponents.includes(operation.componentName)) {
       return;
     }
@@ -467,9 +466,7 @@ export class UndoRedoProvider implements StateProvider {
   async onTransactionComplete(transaction: Transaction): Promise<void> {
     const operations = this.pendingCrdtOperations.get(transaction.id);
     if (operations && operations.length > 0) {
-      // Check if we're in deferred mode and should create a composite entry
       if (this.deferredFileOperations) {
-        // Clear the timeout since we're creating a composite entry
         if (this.deferredTimeout) {
           clearTimeout(this.deferredTimeout);
           this.deferredTimeout = null;
@@ -484,7 +481,6 @@ export class UndoRedoProvider implements StateProvider {
         this.saveToStorage();
         this.deferredFileOperations = null;
       } else {
-        // Normal CRDT-only operation
         this.redoList.clear();
         this.undoList.push({ $case: 'crdt', operations });
         this.saveToStorage();
@@ -647,7 +643,6 @@ export class UndoRedoProvider implements StateProvider {
           }
         }
       } else if (message.$case === 'composite') {
-        // Execute file operations first, then CRDT operations
         for (const operation of message.fileOperations) {
           try {
             const isValid = await this.validateFileOperation(operation, getValue);
@@ -678,7 +673,6 @@ export class UndoRedoProvider implements StateProvider {
           }
         }
 
-        // Then execute CRDT operations
         for (const operation of message.crdtOperations) {
           try {
             const isValid = await this.validateCrdtOperation(operation);
@@ -751,7 +745,6 @@ export class UndoRedoProvider implements StateProvider {
     if (operations.length === 0) {
       return;
     }
-    // start deferred mode to potentially group with subsequent CRDT operations
     this.startDeferredMode(operations);
   }
 
@@ -784,7 +777,7 @@ export class UndoRedoProvider implements StateProvider {
         this.deferredFileOperations = null;
       }
       this.deferredTimeout = null;
-    }, 100); // 100ms timeout - should be enough for immediate CRDT operations
+    }, 100);
   }
 
   endDeferredMode(): void {
@@ -907,9 +900,6 @@ export class UndoRedoProvider implements StateProvider {
     return { ...result, verified: true };
   }
 
-  /**
-   * Get storage statistics
-   */
   getStorageInfo(): {
     enabled: boolean;
     storageKey: string;
@@ -985,7 +975,6 @@ export class UndoRedoProvider implements StateProvider {
       this.saveToStorage();
     }
 
-    // Clean up deferred timeout
     if (this.deferredTimeout) {
       clearTimeout(this.deferredTimeout);
       this.deferredTimeout = null;

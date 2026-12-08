@@ -12,23 +12,18 @@ import { ValidationSeverity, type ValidationIssue } from '@/data/lib/creators/va
 import { ItemFileThumbnail, ItemThumbnail } from '../ItemThumbnail'
 import styles from './ItemValidationCard.module.css'
 
-/** The item the results are about, shown above them. */
 export type ValidationSubject = {
   name: string
   type: ItemType
   category?: string
-  /** Omitted (not null) when there is no artwork tile at all, e.g. a live preview; a saved item's names its stored file. */
   thumbnail?: string | null | { item: Pick<Item, 'isPublished'>; hash: string }
-  /** Tints the artwork tile like everywhere else the item shows. */
   rarity?: string | null
 }
 
 type Props = {
   subject?: ValidationSubject
   issues: ValidationIssue[]
-  /** Checks the item again; the card shows a spinner until it settles. */
   onRerun?: () => Promise<unknown>
-  /** Makes the subject a button, e.g. to open the item. */
   onSelect?: () => void
   testId?: string
 }
@@ -38,7 +33,6 @@ function shapeLabel(shapes: BodyShape[] | undefined): 'male' | 'female' | null {
   return shapes[0] === BodyShape.MALE ? 'male' : 'female'
 }
 
-/** One item's validation results: what it is, its issues (or that it passes) and a way to check it again. */
 export function ItemValidationCard({ subject, issues, onRerun, onSelect, testId = 'item-validation' }: Props) {
   const { t } = useTranslation()
   const [isRunning, setRunning] = useState(false)

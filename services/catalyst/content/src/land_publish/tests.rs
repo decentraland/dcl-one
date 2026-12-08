@@ -364,7 +364,6 @@ async fn unpublish_of_another_scene_than_the_active_one_is_a_conflict() {
         "active"
     );
 
-    // A peer scene replaced the authorized one between the lookup and the call.
     let t = insert_deployment(&pool, &peer, 3_000, &[&p]).await;
     set_deleter(&pool, &local, t).await;
     set_active_pointer(&pool, &p, &peer).await;
@@ -391,7 +390,6 @@ async fn a_second_concurrent_unpublish_finds_the_scene_gone() {
     set_active_pointer(&pool, &p, &local).await;
     record_provenance(&pool, &local, "0xowner").await;
 
-    // The first unpublish's effect, uncommitted, under the pointer lock it takes.
     let mut first = pool.begin().await.unwrap();
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
         .bind(&p)
@@ -413,7 +411,6 @@ async fn a_second_concurrent_unpublish_finds_the_scene_gone() {
         let (pool, p, local) = (pool.clone(), p.clone(), local.clone());
         async move { unpublish_local_scene(&pool, &p, &local).await }
     });
-    // Commit only once the second call waits on the lock.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
         let waiting: bool = sqlx::query_scalar(

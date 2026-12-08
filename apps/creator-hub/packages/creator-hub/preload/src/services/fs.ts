@@ -20,14 +20,12 @@ export async function readFile(path: string) {
   return fs.readFile(path);
 }
 
-/** Up to `length` bytes of the file from `offset`, read without loading the rest of it. */
 export async function readFileRange(path: string, offset: number, length: number) {
   if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(length) || offset < 0 || length < 0) {
     throw new Error(`Invalid byte range: ${offset}+${length}`);
   }
   const file = await fs.open(path, 'r');
   try {
-    // Never allocate past the end of the file, whatever length was asked for.
     const count = Math.max(0, Math.min(length, (await file.stat()).size - offset));
     const buffer = Buffer.alloc(count);
     const { bytesRead } = await file.read(buffer, 0, count, offset);
@@ -72,20 +70,15 @@ export async function isDirectory(path: string) {
   }
 }
 
-/**
- * Returns whether or not the provided directory is writable (can create files/folders inside it).
- * The directory should exist. If it doesn't, it will return false.
- */
 export async function isWritable(path: string): Promise<boolean> {
   const testFilePath = nodePath.join(path, '.Test-Write' + Date.now());
 
   try {
-    // Try to create the file and then delete it
     await fs.writeFile(testFilePath, '');
     await fs.rm(testFilePath);
     return true;
   } catch (error) {
-    return false; // Permission denied, directory does't exist or some other error
+    return false;
   }
 }
 
@@ -109,13 +102,6 @@ export async function openPath(path: string) {
   await shell.openPath(path);
 }
 
-/**
- * Reveals `path` in the OS file manager, selecting it without opening it.
- *
- * Preferred over `openPath` for any path this process did not choose itself: `openPath`
- * invokes the handler the OS registered for the path's type, and some types run on open. A
- * "is it a directory" test does not distinguish them, since a macOS bundle is a directory.
- */
 export async function showItemInFolder(path: string) {
   shell.showItemInFolder(path);
 }
@@ -123,9 +109,8 @@ export async function showItemInFolder(path: string) {
 const realpathNative = promisify(realpathCallback.native);
 
 /**
- * `resolveWithin` for a path the Inspector creates, changes or deletes. The path is checked as
- * written and again as the file system stores it: a case-insensitive volume, a Windows short
- * name or a link inside `base` can reach a file under a different name.
+ * `resolveWithin` for a path the Inspector creates, changes or deletes. Checked as written and as the file system stores
+ * it: case-insensitive volumes, short names and links can reach a file under another name.
  */
 export async function resolveWritableWithin(base: string, relativePath: string) {
   const resolved = await resolveWithin(base, relativePath);

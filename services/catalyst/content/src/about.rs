@@ -108,7 +108,6 @@ pub struct AboutBff {
 
 fn network_id(eth_network: &str) -> u64 {
     if let Some(pair) = crate::shared::network::ChainPair::from_eth_network(eth_network) {
-        // Chain ids are positive.
         return pair.chain_ids().0.unsigned_abs();
     }
     match eth_network {
@@ -138,8 +137,6 @@ fn above_ninety_percent(
         total => total.saturating_sub(mem_available).approx_f64() * 100.0 / total.approx_f64(),
     };
     let overloaded = cpu_load > 90.0 || mem_load > 90.0;
-    // `/about` is polled several times a second: log the transitions, not
-    // every busy answer.
     static OVERLOADED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if OVERLOADED.swap(overloaded, std::sync::atomic::Ordering::Relaxed) != overloaded {
         if overloaded {
@@ -301,9 +298,6 @@ pub async fn get_about(State(state): State<SharedState>) -> impl IntoResponse {
             user_count: 0,
             public_url: "/bff".to_string(),
         }),
-        // The console's accepting-users toggle takes a healthy node out of
-        // the realm pickers; the old live node stored the toggle without
-        // reading it here.
         accepting_users: accepting_users && state.is_accepting_users(),
     };
 

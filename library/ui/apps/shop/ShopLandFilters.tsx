@@ -22,14 +22,11 @@ import landStyles from './ShopLandFilters.module.css'
 
 /** What LAND to list by its orders: `unlisted` is LAND with no open sale order. */
 export type ShopLandStatus = 'all' | 'sale' | 'rent' | 'unlisted'
-/** `land` is parcels and estates alike. */
 export type ShopLandCategory = 'land' | 'parcel' | 'estate'
 
-/** The filters this panel edits; the page's own filter state may carry more (sort, search, page). */
 export type ShopLandFilterValues = {
   status: ShopLandStatus
   category: ShopLandCategory
-  /** MANA, as typed. */
   minPrice: string
   maxPrice: string
   minEstateSize: string
@@ -49,7 +46,7 @@ export const LAND_STATUS_LABEL: Record<ShopLandStatus, string> = {
 
 const STATUSES: readonly ShopLandStatus[] = ['all', 'sale', 'rent', 'unlisted']
 
-/** The plaza distances the Near a plaza slider spans, in parcels (upstream LocationFilter's 1 to 10). */
+/** Plaza distance range for the Near a plaza slider, in parcels. */
 export const PLAZA_DISTANCE_MIN = 1
 export const PLAZA_DISTANCE_MAX = 10
 
@@ -63,7 +60,6 @@ export type ShopLandFiltersProps = {
   filters: ShopLandFilterValues
   /** A change to commit, at once: the page writes it to the URL and reads the list again. */
   onChange: (patch: Partial<ShopLandFilterValues>, how?: ShopLandChange) => void
-  /** The rental periods to offer while For Rent is picked, as days and their label. */
   rentalPeriods: readonly { days: number; label: string }[]
 }
 
@@ -131,7 +127,6 @@ export function ShopLandFilters({ filters, onChange, rentalPeriods }: ShopLandFi
     onBlur: () => commitField(name),
     onKeyDown: (e: KeyboardEvent<HTMLInputElement>) => e.key === 'Enter' && commitField(name)
   })
-  // The price range's typed bounds, applied on blur or Enter as the other fields are.
   const priceField = (name: 'minPrice' | 'maxPrice', label: string, ariaLabel: string, placeholder: string) => ({
     label,
     'aria-label': ariaLabel,
@@ -278,8 +273,7 @@ function PriceRange({
   // What a release sends: a moved handle's step, or a bound's own text (a decimal `Number` would round).
   let lowText = drag.low !== undefined ? String(low) : min.trim()
   let highText = drag.high !== undefined ? String(high) : max.trim()
-  // Handles that meet share one step, which stands for both amounts: the one that moved takes the other's exact
-  // amount, its typed text included, so a 2,400.5 maximum and a minimum dragged onto it never send 2,500 to 2,400.5.
+  // Handles that meet share one step; the moved one takes the other's exact typed amount, so the step never overrides it.
   if (lowPos >= highPos) {
     if (drag.high !== undefined && drag.low === undefined) {
       high = low

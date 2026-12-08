@@ -60,11 +60,9 @@ describe("a relayed submission's claim", () => {
     claim.release();
     expect(await claimRelayedSubmission(REQUEST, SENDER, later())).toBe("taken");
     markRelayedSubmissionDelivered(REQUEST);
-    // The delivered record stays as the request's marker: a page that loaded the request earlier can't submit it again.
     expect(readRelayedSubmission(REQUEST)).toMatchObject({ outcome: { result: HASH }, delivered: true });
     expect(await claimRelayedSubmission(REQUEST, SENDER, later())).toBe("taken");
 
-    // Once the request has expired, so has its marker.
     vi.spyOn(Date, "now").mockReturnValue(later() + 1);
     expect(readRelayedSubmission(REQUEST)).toBeNull();
   });
@@ -82,7 +80,6 @@ describe("a relayed submission's claim", () => {
     expect(await claimRelayedSubmission(REQUEST, SENDER, Date.now())).toBe("expired");
     await vi.waitFor(() => expect(locks.isHeld(LOCK)).toBe(false));
     expect(localStorage.getItem(`dcl:auth:relayed-call:v1:${REQUEST}`)).toBeNull();
-    // A request whose expiry can't be read is kept for a day, as before.
     claimed(await claimRelayedSubmission(REQUEST, SENDER, Number.NaN)).release();
     expect(readRelayedSubmission(REQUEST)?.expiresAt).toBeGreaterThan(Date.now() + 60 * 60 * 1000);
   });
@@ -101,7 +98,6 @@ describe("a relayed submission's claim", () => {
   });
 });
 
-/** Storage that takes no record of the request's longer than `limit` characters, as a quota at a fixed level would. */
 function storageUpTo(limit: number) {
   const setItem = Storage.prototype.setItem;
   return vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, name: string, value: string) {
@@ -110,7 +106,6 @@ function storageUpTo(limit: number) {
   });
 }
 
-/** The length of the claim record for SENDER, the smallest record a page writes for the request. */
 function claimRecordLength(): number {
   return JSON.stringify({ sender: SENDER, outcome: null, ending: null, delivered: false, expiresAt: later() }).length;
 }
@@ -120,7 +115,6 @@ describe("a claim for an answer that sends nothing", () => {
     const claim = claimed(await claimRelayedAnswer(REQUEST, SENDER, later()));
     expect(locks.isHeld(LOCK)).toBe(true);
     expect(readRelayedSubmission(REQUEST)).toMatchObject({ sender: SENDER, outcome: null, ending: null, delivered: false });
-    // A wallet prompt left open elsewhere signs meanwhile: its call isn't claimed.
     expect(await claimRelayedSubmission(REQUEST, SENDER, later())).toBe("taken");
     settleRelayedSubmission(REQUEST, DECLINED);
     claim.release();
@@ -144,11 +138,9 @@ describe("a claim for an answer that sends nothing", () => {
     const limit = claimRecordLength();
     const quota = storageUpTo(limit);
     const claim = claimed(await claimRelayedAnswer(REQUEST, SENDER, later()));
-    // The denial doesn't fit: the claim record stays, and still holds back the call's claim.
     expect(settleRelayedSubmission(REQUEST, DECLINED)).toBe(false);
     expect(readRelayedSubmission(REQUEST)).toMatchObject({ outcome: null, delivered: false });
     expect(await claimRelayedSubmission(REQUEST, SENDER, later())).toBe("taken");
-    // Once the app is told, the record says so in no more room than the claim took.
     markRelayedSubmissionDelivered(REQUEST, DECLINED);
     expect(readRelayedSubmission(REQUEST)).toMatchObject({ outcome: null, delivered: true });
     claim.release();
@@ -163,7 +155,6 @@ describe("a claim for an answer that sends nothing", () => {
     await vi.waitFor(() => expect(locks.isHeld(LOCK)).toBe(false));
     expect(readRelayedSubmission(REQUEST)).toBeNull();
     quota.mockRestore();
-    // Without Web Locks nothing makes a claim atomic across tabs: no answer is claimed, as no call is.
     locks.uninstall();
     expect(await claimRelayedAnswer(REQUEST, SENDER, later())).toBe("unrecorded");
     expect(await claimRelayedAnswer(REQUEST, SENDER, later())).toBe("unrecorded");
@@ -172,7 +163,6 @@ describe("a claim for an answer that sends nothing", () => {
   });
 
   it("waits briefly for a lock held by a page that recorded nothing, rather than dropping the answer", async () => {
-    // A page reading the record, or a claim on its way out, holds the lock for a moment.
     const letGo = locks.hold(LOCK);
     await Promise.resolve();
     const answering = claimRelayedAnswer(REQUEST, SENDER, later(), 5_000);
@@ -181,7 +171,6 @@ describe("a claim for an answer that sends nothing", () => {
     claimed(await answering).release();
     expect(readRelayedSubmission(REQUEST)).toMatchObject({ sender: SENDER, outcome: null });
 
-    // Held past the wait: the answer follows whoever holds it.
     localStorage.clear();
     await vi.waitFor(() => expect(locks.isHeld(LOCK)).toBe(false));
     const stillHeld = locks.hold(LOCK);
@@ -202,14 +191,12 @@ describe("an outcome storage refuses", () => {
     });
     expect(settleRelayedSubmission(REQUEST, SENT)).toBe(false);
     expect(readRelayedSubmission(REQUEST)).toMatchObject({ outcome: null, delivered: false });
-    // Told, while it still doesn't fit: the record only says so, and a waiting page settles nothing.
     markRelayedSubmissionDelivered(REQUEST, SENT);
     expect(readRelayedSubmission(REQUEST)).toMatchObject({ outcome: null, delivered: true });
     claim.release();
     expect(await awaitRelayedSubmission(REQUEST, 5_000, UNKNOWN)).toBe("delivered");
     expect(readRelayedSubmission(REQUEST)).toMatchObject({ outcome: null, delivered: true });
 
-    // Once it fits, the outcome is kept with the record.
     refuse.mockRestore();
     markRelayedSubmissionDelivered(REQUEST, SENT);
     expect(readRelayedSubmission(REQUEST)).toMatchObject({ outcome: { result: HASH }, ending: "sent", delivered: true });
@@ -245,7 +232,6 @@ describe("the fake lock manager", () => {
     await Promise.resolve();
     const queued = navigator.locks.request(LOCK, async () => "queued");
     letGo();
-    // Released, but the queued request comes first.
     expect(await navigator.locks.request(LOCK, { ifAvailable: true }, async (lock) => (lock ? "granted" : "refused"))).toBe(
       "refused",
     );
@@ -253,10 +239,6 @@ describe("the fake lock manager", () => {
   });
 });
 
-/**
- * Storage that holds at most `quota` characters of keys and values in all, as a browser's quota does: a write that would
- * pass it throws, whatever it replaces is counted out first.
- */
 function storageQuota(quota: number) {
   const setItem = Storage.prototype.setItem;
   const used = (store: Storage) => {
@@ -275,7 +257,6 @@ function storageQuota(quota: number) {
   });
 }
 
-/** The room the request's claim record takes: its key and its value. */
 function claimRoom(expiresAt: number): number {
   const value = JSON.stringify({ sender: SENDER, outcome: null, ending: null, delivered: false, expiresAt });
   return `dcl:auth:relayed-call:v1:${REQUEST}`.length + value.length;
@@ -316,7 +297,6 @@ describe("whether this browser can answer a relayed request", () => {
     const expiresAt = later();
     const stale = JSON.stringify({ sender: SENDER, outcome: UNKNOWN, ending: "unknown", delivered: true, expiresAt: Date.now() - 1 });
     localStorage.setItem("dcl:auth:relayed-call:v1:old-request", stale);
-    // Full with the expired record: there is room for the claim only once it is dropped.
     const quota = storageQuota(claimRoom(expiresAt) + 10);
     expect(canAnswerRelayedRequests(REQUEST, SENDER, expiresAt)).toBe(true);
     expect(localStorage.getItem("dcl:auth:relayed-call:v1:old-request")).toBeNull();
@@ -335,20 +315,17 @@ describe("waiting for another page's submission", () => {
   });
 
   it("settles the outcome as unknown, holding the lock, once the submitting page went away without an answer", async () => {
-    // A page that never heard back: its record, and no lock.
     claimed(await claimRelayedSubmission(REQUEST, SENDER, later())).release();
     expect(await awaitRelayedSubmission(REQUEST, 5_000, UNKNOWN)).toMatchObject({ outcome: UNKNOWN, delivered: false });
     expect(readRelayedSubmission(REQUEST)).toMatchObject({ outcome: UNKNOWN, delivered: false });
   });
 
   it("settles nothing while the submitting page still holds the lock past the wait, and reads its hash once it lets go", async () => {
-    // A submitting page the browser froze: its record, and the lock it still holds.
     const claim = claimed(await claimRelayedSubmission(REQUEST, SENDER, later()));
     expect(await awaitRelayedSubmission(REQUEST, 20, UNKNOWN)).toBe("pending");
     expect(readRelayedSubmission(REQUEST)).toMatchObject({ outcome: null, delivered: false });
     expect(locks.isHeld(LOCK)).toBe(true);
 
-    // It wakes up with the relayer's answer.
     settleRelayedSubmission(REQUEST, SENT);
     claim.release();
     expect(await awaitRelayedSubmission(REQUEST, 5_000, UNKNOWN)).toMatchObject({ outcome: { result: HASH } });

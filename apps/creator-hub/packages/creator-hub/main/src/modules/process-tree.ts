@@ -3,9 +3,8 @@ import { execFile } from 'node:child_process';
 type Done = (error?: Error | null) => void;
 
 /**
- * Kills a process and all the processes below it. On Windows `taskkill` stops the tree by
- * force, with any signal. On the other systems each process of the tree gets the signal.
- * A process that is gone is not an error. `done` gets the error when the kill fails.
+ * Kills a process and its descendants: `taskkill /T /F` on Windows, the signal to each process
+ * elsewhere. A process already gone is not an error.
  */
 export function killProcessTree(pid: number, signal?: NodeJS.Signals, done?: Done): void {
   if (process.platform === 'win32') {
@@ -27,7 +26,6 @@ export function killProcessTree(pid: number, signal?: NodeJS.Signals, done?: Don
   });
 }
 
-/** Reads the lines of `ps -o pid= -o ppid=` into the children of each parent. */
 export function parsePsOutput(output: string): Map<number, number[]> {
   const children = new Map<number, number[]>();
   for (const line of output.split('\n')) {
@@ -39,7 +37,6 @@ export function parsePsOutput(output: string): Map<number, number[]> {
   return children;
 }
 
-/** Gives `root` and each process below it, one time each, with the children of a process before it. */
 export function processTree(root: number, children: Map<number, number[]>): number[] {
   const tree = new Set<number>();
   const parents = [root];

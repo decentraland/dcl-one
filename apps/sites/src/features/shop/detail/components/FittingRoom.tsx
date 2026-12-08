@@ -19,8 +19,6 @@ import AvatarStage from "./AvatarStage";
 export default function FittingRoom({ items, onClose }: { items: CatalogItem[]; onClose: () => void }) {
   const { account } = useShopWallet();
   const profile = useWearerProfile(account);
-  // Her body once her profile settles, held while it is read again (a purchase evicts it), so the room neither
-  // resets her ticks nor remounts the stage meanwhile.
   const [settled, setSettled] = useState<{ account: string; shape: BodyShapeUrn | null } | null>(null);
   if (account && !profile.isLoading) {
     const shape = avatarShape(profile.data);
@@ -29,12 +27,10 @@ export default function FittingRoom({ items, onClose }: { items: CatalogItem[]; 
   const known = account && settled?.account === account ? settled : null;
   const profileLoading = !!account && !known;
   const ownShape = known?.shape ?? null;
-  // Her avatar only when the cart holds something it can wear; otherwise the cart's body, so something can be ticked.
   const fitsOwn = !!ownShape && items.some((i) => isWearable(i) && isCompatible(i, ownShape));
   const ownAddress = fitsOwn ? account : null;
   const target = useMemo(() => (fitsOwn ? ownShape : null) ?? requiredShape(items) ?? dominantShape(items), [fitsOwn, ownShape, items]);
   const [worn, setWorn] = useState(() => defaultWorn(items, target));
-  // Her body becomes known once the profile answers: the ticked set is chosen again for it.
   const [seededFor, setSeededFor] = useState(target);
   if (seededFor !== target) {
     setSeededFor(target);
@@ -51,7 +47,6 @@ export default function FittingRoom({ items, onClose }: { items: CatalogItem[]; 
         const shape = itemShapes(item);
         const compatible = isCompatible(item, target);
         return {
-          // Its chain too: the two networks' items at a shared address have one catalogue ID.
           id: wornKey(item),
           name: item.name,
           thumbnail: item.thumbnail,
@@ -68,12 +63,9 @@ export default function FittingRoom({ items, onClose }: { items: CatalogItem[]; 
       renderStage={
         urns.length
           ? (cover, unavailable) =>
-              // Mounted once with its final avatar, so the stage never draws a mannequin and then her.
               profileLoading ? (
                 cover
               ) : (
-                // Her own avatar in its outfit plus the ticked items, or a default mannequin of the chosen body in
-                // exactly those items.
                 <AvatarStage
                   options={{
                     urns,

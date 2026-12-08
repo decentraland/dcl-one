@@ -1,10 +1,6 @@
 import { createCameraBridge } from './camera-bridge';
 
-/**
- * The camera bridge posts camera intent (mode/focus/reset) to the agent and, when
- * an `onPose` handler is given, receives the agent's live `camera-pose` stream
- * (scene-local) for the minimap. Driven with a fake channel.
- */
+/** Tests the camera bridge with a fake channel: intent posts (mode, focus, reset) and the live camera-pose stream for the minimap. */
 describe('createCameraBridge', () => {
   let posted: any[];
   let onmessage: ((ev: { data: unknown }) => void) | null;

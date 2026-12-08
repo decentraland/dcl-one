@@ -268,9 +268,7 @@ fn parse_filters(
         list = EventListType::Active;
     }
 
-    // getEventList.ts:204-230: `position` and every `positions[]` entry are
-    // checked (an out-of-bounds one is `[]`), then `model.ts:168-179,242-249`
-    // filters on `position` alone when it is set.
+    // getEventList.ts:204-230: `position` and every `positions[]` entry are checked (an out-of-bounds one is `[]`); `model.ts:168-179,242-249` then filters on `position` alone when set.
     let mut position: Option<(i32, i32)> = None;
     if let Some(p) = &q.position {
         match parse_position(p) {
@@ -317,8 +315,6 @@ fn parse_filters(
         }
     };
 
-    // getEventList.ts:240-248: `String(Number(query.estate_id))`, so `0042`
-    // filters on `42`; a non-finite value is `[]`.
     let estate_id = match q.estate_id.as_deref() {
         Some(e) if !e.is_empty() => match number_from_str(e) {
             n if n.is_finite() => Some(number_to_string(n)),
@@ -533,7 +529,6 @@ async fn list_as(
     body_place_ids: Vec<String>,
     body_community_id: Option<String>,
 ) -> Result<Json<ApiData<EventListData>>, ApiError> {
-    // getEventList.ts:144-151.
     if resolve_owner(q) && user.is_none() {
         return Err(ApiError::unauthorized(
             "owner filter requires authentication",
@@ -551,8 +546,7 @@ async fn list_as(
     else {
         return Ok(Json(ApiData::ok(EventListData::Events(Vec::new()))));
     };
-    // getEventList.ts:259-264: after the empty answers (`limit=0`, a short
-    // search, a position outside the world, a bad estate or creator).
+    // getEventList.ts:259-264: the empty answers (`limit=0`, a short search, a position outside the world, a bad estate or creator).
     if q.only_attendee.is_some() && anonymous {
         return Err(ApiError::unauthorized(
             "only_attendee filter requieres autentication",
@@ -588,9 +582,7 @@ pub(super) async fn fill_connected(
     let connected = live.connected_by_key(keys).await;
     for e in events {
         let key = connected_key(e.world, e.server.as_deref(), e.x, e.y);
-        // `addConnectedUsersToEvents` (`getEventList.ts:317-323`): every item
-        // carries the array, an unknown observation as an empty one (upstream
-        // fell back to `[]` when the gatekeeper failed).
+        // `addConnectedUsersToEvents` (`getEventList.ts:317-323`): every item carries the array; an unknown observation is an empty one, as upstream's `[]` on a gatekeeper failure.
         e.connected_addresses = Some(connected.get(&key).cloned().flatten().unwrap_or_default());
     }
 }
@@ -643,8 +635,6 @@ pub async fn post_event_search(
     let user = state.viewer(&headers, "post", uri.path()).await;
     let access = access(&state, &headers, user.as_deref()).await?;
     let body = body.map(|Json(v)| v).unwrap_or(Value::Null);
-    // `req.body.placeIds || []` (`getEventList.ts:135`): a JSON-falsy value
-    // (`null`, `false`, `0`, `""`) is the empty list.
     let place_ids = body
         .get("placeIds")
         .filter(|v| !js_falsy(v))
@@ -706,8 +696,6 @@ pub(crate) async fn load_visible_event(
     let access = if bearer_honoured {
         access(state, headers, viewer).await?
     } else {
-        // The attendee routes mount no `adminBearer`: a `Bearer` header is
-        // simply an anonymous request there.
         let permissions = match viewer {
             Some(v) => Some(super::profiles::event_permissions(&state.pool, v).await?),
             None => None,
@@ -910,8 +898,6 @@ mod tests {
                 .iter()
                 .map(|event| event["id"].as_str().unwrap())
                 .collect();
-            // getEventList.ts:166-171: a granted wallet gets allow_pending, not
-            // the admin filters, so `approved=false` is ignored for it.
             let mut ids = ids;
             ids.sort();
             let mut expected = if granted {
@@ -975,7 +961,6 @@ mod tests {
                     .unwrap()
                     .iter()
                     .map(|event| event["id"].as_str().unwrap().to_string())
-                    // The scratch database is shared with the other tests.
                     .filter(|id| seeded.contains(id))
                     .collect();
                 ids.sort();
@@ -1159,7 +1144,6 @@ mod tests {
             .unwrap();
         assert_eq!(f.list, EventListType::Active);
         assert_eq!(f.highlighted, Some(true));
-        // model.ts:168-179: `position` wins over `positions[]`.
         assert_eq!(f.positions, vec![(10, -20)]);
         assert_eq!(
             f.creator.as_deref(),

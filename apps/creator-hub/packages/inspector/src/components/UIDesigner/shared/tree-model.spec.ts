@@ -12,9 +12,6 @@ import type { UINode } from './tree-model';
 describe('visibleRange', () => {
   const node = (entity: number, children: UINode[] = []): UINode =>
     ({ entity, type: 'UiEntity', name: 'UiEntity', children }) as unknown as UINode;
-  // 1 ── 2 ── 3
-  //  │    └── 4
-  //  └── 5
   const tree = node(1, [node(2, [node(3), node(4)]), node(5)]);
   const children = (n: UINode) => n.children;
   const allOpen = () => true;
@@ -151,8 +148,6 @@ describe('when filtering the node tree by name', () => {
   });
 
   it('should label a plain UiEntity by its classified widget kind', () => {
-    // The raw parse-side name is "UiEntity" for both Container and Image, so the
-    // filter has to see the classified label or neither would ever match.
     expect(nodeLabelText(node({ entity: 1 }))).toBe('Container');
   });
 

@@ -1,20 +1,14 @@
-// The Shop's All home: the published outfits in a carousel (picking one dresses the avatar in it), then
-// the Trending and New rows, each with a way to the full catalogue. What it shows comes in as props; the
-// page reads it (homeQuery) and draws each row's card.
+// The All home: the published outfits in a carousel (picking one dresses the avatar in it), then the Trending and New rows, each with a way to the full catalogue. The page reads the data (homeQuery) and passes it in as props.
 
 import { ChevronRight, Rail } from '@hud/design'
 import { pressedWith, type PressedWith } from './pressedWith'
 import { Button, EmptyState, ShopCardSkeleton } from '@dcl/one-ui'
 import styles from './ShopHome.module.css'
 
-/** A row shows five whole cards and the sixth's edge, so it pages five at a time. */
 const ROW_PAGE = 5
-/** A hovered or selected card's ring sits 8px outside it. */
 const HOVER_ROOM = 12
-/** A hovered outfit's render rises 56px over its card (46px at rest), as the design draws it. */
 const OUTFIT_RISE = 56
 
-/** An outfit's tile: its picture on its gradient. */
 export interface ShopHomeOutfit {
   id: string
   name: string
@@ -23,14 +17,12 @@ export interface ShopHomeOutfit {
   gradientTo?: string
 }
 
-/** What a hovered outfit offers: how many items it has, their price when it has one, and BUY (without it, none). */
 export interface ShopHomeOutfitOffer {
   items: number
   price?: React.ReactNode
   onBuy?: (input: PressedWith) => void
 }
 
-/** A row's items, that they are still coming, or that they couldn't be read. */
 export interface ShopHomeRow<T> {
   items: readonly T[] | undefined
   pending: boolean
@@ -50,13 +42,10 @@ export function ShopHome<T extends { id: string }, O extends ShopHomeOutfit>({
   outfits: readonly O[] | undefined
   trending: ShopHomeRow<T>
   newest: ShopHomeRow<T>
-  /** The grid's own card, so a row's item selects and tries on as it does there. */
   renderCard: (item: T) => React.ReactNode
   onOutfit: (outfit: O) => void
-  /** The hovered outfit's name row: its items, their price and BUY. */
   outfitOffer?: (outfit: O) => ShopHomeOutfitOffer
   onViewAll: (row: 'trending' | 'newest') => void
-  /** Reads a row again after it failed. */
   onRetry: (row: 'trending' | 'newest') => void
 }): React.JSX.Element {
   const shows = (row: ShopHomeRow<T>): boolean => row.pending || row.error === true || (row.items?.length ?? 0) > 0

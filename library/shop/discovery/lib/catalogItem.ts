@@ -44,7 +44,6 @@ export type CatalogItem = {
   coupon?: ShopCoupon;
   saleUnitsLeft?: number;
   onSale?: boolean;
-  /** The creator's profile when the feed carries it: the card then asks for none. */
   creatorProfile?: CreatorProfile;
 };
 
@@ -71,12 +70,10 @@ export type RawCollectionItem = {
   };
 };
 
-/** An item's network as the catalogue names it (`/v3/catalog/related`'s `network`). */
 export type CatalogNetwork = "ETHEREUM" | "MATIC";
 
 /**
- * The catalogue's name for an item's network: from its chain, else from its `network`. Ethereum and Polygon contracts
- * can share an address, so a contract and item ID name one item only with this.
+ * The catalogue's name for an item's network: from its chain, else from its `network`. A contract and item ID name one item only with this.
  */
 export function catalogNetwork(item: { chainId?: number | null; network?: string | null }): CatalogNetwork | undefined {
   if (typeof item.chainId === "number") {
@@ -128,7 +125,6 @@ export function toCatalogItem(r: RawCollectionItem): CatalogItem {
     ...(r.tradeId ? { tradeId: r.tradeId } : {}),
     ...(mana ? { manaWei: mana } : {}),
     available: toAvailable(r.available),
-    // A closed mint reports a zero price; a live one is what makes the item buyable from its creator.
     hasPrimaryListing: !!r.price && r.price !== "0",
     onSale: r.isOnSale ?? undefined,
     gender: toGender(r.data?.wearable?.bodyShapes),

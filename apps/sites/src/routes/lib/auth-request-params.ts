@@ -69,11 +69,8 @@ export type RejectionKind =
   | "impersonated_sign_in"
   | "malformed_signature"
   | "malformed_transaction"
-  /** A call to a Decentraland contract this page relays, but not one of the calls it sends (auth-request-route.ts). */
   | "unrelayed_call"
-  /** A relayed call whose request names another chain than the one the site relays on. */
   | "wrong_chain"
-  /** A credits purchase whose credit the ledger debits differently than the signed purchase says. */
   | "charge_mismatch";
 
 export type RequestRejection = {
@@ -88,7 +85,6 @@ type ValidationResult =
   | { ok: true; request: ValidatedRequest }
   | { ok: false; rejection: RequestRejection };
 
-/** A plain object: neither null nor an array. */
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -118,15 +114,10 @@ const EIP712_DOMAIN_FIELD_TYPES: ReadonlyMap<string, string> = new Map([
   ["salt", "bytes32"],
 ]);
 
-/** Whether a domain names only fields EIP-712 defines. */
 export function domainUsesEip712Fields(domainKeys: string[]): boolean {
   return domainKeys.every((key) => EIP712_DOMAIN_FIELD_TYPES.has(key));
 }
 
-/**
- * Whether an explicit `types.EIP712Domain` declares exactly the domain's fields: each one once, with EIP-712's type for
- * it. EIP-712 hashes the declared struct, so a field the domain shows but the declaration leaves out isn't signed.
- */
 export function declaresDomainExactly(domainType: unknown, domainKeys: string[]): boolean {
   return (
     Array.isArray(domainType) &&
@@ -144,9 +135,8 @@ export function declaresDomainExactly(domainType: unknown, domainKeys: string[])
 
 const META_TRANSACTION_PRIMARY_TYPE = "MetaTransaction";
 
-// Wire into signatureParamsProblem only alongside a Decentraland contract registry: upstream refuses
-// a deviating MetaTransaction only once the verifying contract is known to be Decentraland's, and
-// serves every other one raw behind the acknowledgment, which is what this page does for all of them.
+// Wire into signatureParamsProblem only with a Decentraland contract registry: a deviating MetaTransaction is refused
+// only once its verifying contract is known to be Decentraland's; every other one is served raw behind the acknowledgment.
 export function metaTransactionDomainProblem(typedData: unknown): string | null {
   if (!isRecord(typedData) || typedData.primaryType !== META_TRANSACTION_PRIMARY_TYPE) return null;
   const { types, domain, message } = typedData;

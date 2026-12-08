@@ -17,8 +17,7 @@ function isAggregateField(rule: FieldRule, value: unknown): boolean {
     && (rule.values.includes(value) || ('http_code' in rule && rule.http_code && /^http_\d{3}$/.test(value)))
 }
 
-// The shell posts across a window boundary with the payer's address for routing.
-// Strip order details and validate values from the payment provider before posting.
+// The shell posts across a window boundary with the payer's address; order details are stripped and provider values validated first.
 function aggregateFields(event: ShellEvent, properties: Record<string, unknown>): Record<string, unknown> {
   const fields: Record<string, unknown> = {}
   for (const key of commerceWire.events[event].fields) {
@@ -67,7 +66,6 @@ export function shellCommerceMessage(account: string, event: ShellEvent, propert
   return { type: SHELL_ANALYTICS, account, event, properties: aggregateFields(event, properties) }
 }
 
-/** The wallet-owning shell reports outcomes to the signed-in HUD's own analytics session. */
 export function listenForShellCommerce(account: string | null): (() => void) | undefined {
   if (!inShell || !account) return
   return onShellMessage(SHELL_ANALYTICS, (message) => {

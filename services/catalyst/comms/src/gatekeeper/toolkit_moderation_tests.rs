@@ -321,7 +321,6 @@ async fn toolkit_baseline_optional_parcel_hostname_and_flat_realm_reach_authoriz
             .as_object_mut()
             .unwrap()
             .remove("hostname");
-        // Dated baseline capture uses a bare hostname, not an absolute URL.
         let mut bare_hostname = nested.clone();
         bare_hostname["realm"]["hostname"] = json!(if realm == "main" {
             "realm-provider.example"
@@ -363,7 +362,6 @@ async fn toolkit_stripped_world_realm_from_unity_and_the_web_reaches_authorizati
     for (realm, hostname, expected) in [
         ("mixed", unity, StatusCode::FORBIDDEN),
         ("mixed", web, StatusCode::FORBIDDEN),
-        // Another world, an owner's realm name and another host stay refused.
         ("colon", unity, StatusCode::BAD_REQUEST),
         ("Custom-Realm", unity, StatusCode::BAD_REQUEST),
         ("mixed", "realm-provider.example", StatusCode::BAD_REQUEST),
@@ -800,7 +798,6 @@ async fn a_server_signed_admin_list_answers_as_the_resolver_says() {
     let mut state = comms_state(lazy_pool(), Settings::for_tests());
     state.scenes = Arc::new(ToolkitScenes);
     let app = super::super::router(Arc::new(state));
-    // 500: the request reached the deliberately closed store.
     for (scene, path, expected) in [
         ("SceneB", "/scene-admin", 500),
         ("SceneB", "/scene-admin?place_id=SceneB", 500),
@@ -1062,8 +1059,6 @@ async fn toolkit_ban_listings_admit_extended_holders() {
                 assert_eq!(status, StatusCode::UNAUTHORIZED, "{case} {path}: {value}");
             }
         }
-        // The writes share the gate: a holder reaches the store, an outsider
-        // is refused.
         for (method, path, key) in [
             ("POST", "/scene-admin", "admin"),
             ("DELETE", "/scene-admin", "admin"),
@@ -1073,14 +1068,12 @@ async fn toolkit_ban_listings_admit_extended_holders() {
             let body = json!({ key: "0x00000000000000000000000000000000000000aa" });
             let (status, value) = call(&app, method, path, meta, body.clone(), KEY).await;
             if outcome == StatusCode::INTERNAL_SERVER_ERROR {
-                // Past the gate: the store behind it has no database here.
                 assert_eq!(
                     (status, value),
                     past_gate_store_fault(method, path, in_world),
                     "{case} {method} {path}"
                 );
             } else if outcome == StatusCode::UNAUTHORIZED {
-                // A write refuses with 403 where a listing answers 401.
                 assert_eq!(
                     status,
                     StatusCode::FORBIDDEN,
@@ -1323,7 +1316,6 @@ async fn toolkit_all_writes_persist_get_state_and_target_canonical_metadata_and_
     state.livekit.configured = true;
     state.livekit.api_url = url;
     let app = super::super::router(Arc::new(state));
-    // Literals independent of the room helper pin canonical mixed-case scope.
     for (realm, scene, parcel, rooms) in [
         ("main", "GenesisA", "42,42", vec!["scene:main:GenesisA"]),
         (

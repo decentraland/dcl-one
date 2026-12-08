@@ -897,9 +897,6 @@ fn usd_pegged_settlement(
 fn mana_quote(line: &Authoritative, rate: Option<&ManaUsdRate>) -> Result<ManaWei, Refusal> {
     let asset = line.asset;
     let (price, discount) = offer_price(&line.offer)?;
-    // The coupon applies where the contract applies it: to each received
-    // amount as signed (`amount - floor(amount * ppm / 1e6)`), so a USD price
-    // is discounted in USD and only then converted at the rate.
     let amount = match price {
         OfferPrice::Usd(usd_wei) => {
             let usd_wei = match discount {
@@ -1329,9 +1326,6 @@ pub fn guard_group_credit_spend(
                     got: key.chain_id,
                 });
             }
-            // A credit for part of the price is bounded by that part's share of
-            // the line's MANA price: the whole-price cap would let a small
-            // reservation sign a full-value credit.
             let cap = match leg {
                 Some(leg) => partial_credit_cap(lines, sizing, *leg)?,
                 None => credit_cap(lines, sizing)?,

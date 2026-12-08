@@ -570,9 +570,7 @@
     return chips;
   };
 
-  // Which web player opens the preview is this browser's choice, not the project's, so it
-  // lives in localStorage: the last player picked, and the last custom URL typed (kept
-  // even while a preset is selected, so "Custom URL…" comes back filled in).
+  // The web player choice is this browser's, not the project's, so it lives in localStorage: the last player and the last custom URL, kept while a preset is selected.
   const PLAYER_KEY = 'dclSceneCliPlayer';
   const PLAYER_URL_KEY = 'dclSceneCliPlayerUrl';
   const stored = (key) => {
@@ -600,14 +598,12 @@
       store(PLAYER_KEY, player);
     }
   };
-  // Picking "Custom URL…" submits before the field it reveals exists.
   const recallPlayer = (params) => {
     if (params.get('player') === 'custom' && !params.get('playerUrl') && stored(PLAYER_URL_KEY)) {
       params.set('playerUrl', stored(PLAYER_URL_KEY));
     }
     return params;
   };
-  // A link that names no player opens with the remembered one.
   const restorePlayer = () => {
     const params = new URLSearchParams(location.search);
     const player = stored(PLAYER_KEY);
@@ -867,7 +863,6 @@
         8000
       );
       refresh();
-      // the rebuild that attaches or drops the server lands after the save
       try {
         await pageWaitForDocument((doc) => {
           const server = doc.getElementById('mp-status')?.dataset.server;

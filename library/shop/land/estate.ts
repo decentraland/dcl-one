@@ -14,22 +14,17 @@ export const estateRegistryAbi = parseAbi([
   "function estateLandIds(uint256 estateId, uint256 index) view returns (uint256)",
 ]);
 
-/** The registry's `getFingerprintV2` for an estate, read now. */
 export function readEstateFingerprint(reader: ChainReader, registry: string, estateId: string, signal?: AbortSignal): Promise<Hex> {
   return readContract<Hex>(reader, registry, estateRegistryAbi, "getFingerprintV2", [BigInt(estateId)], signal);
 }
 
-/** `getFingerprintV2`, computed off-chain from the land ids in the registry's storage order. */
 export function computeEstateFingerprint(estateId: string, landIds: readonly string[]): Hex {
   return keccak256(encodeAbiParameters(parseAbiParameters("string, uint256, uint256[]"), ["estateId", BigInt(estateId), landIds.map((id) => BigInt(id))]));
 }
 
-/** A parcel carries no fingerprint: the zero word, as upstream's `randomBytes(32).map(() => 0)`. */
 export const ZERO_FINGERPRINT: Hex = `0x${"00".repeat(32)}`;
 
-/** Estates larger than this cannot honor a pre-upgrade (v1) fingerprint. */
 export const ESTATE_LR_XOR_SAFE_MAX_SIZE = 18;
-/** Unix seconds from which listings are signed against getFingerprintV2. */
 export const ESTATE_V2_FINGERPRINT_LISTING_CUTOFF = 1779284232;
 
 const toSeconds = (t: number) => (t > 1e12 ? Math.floor(t / 1000) : t);

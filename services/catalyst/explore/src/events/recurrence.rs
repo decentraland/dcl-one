@@ -130,8 +130,6 @@ pub(super) fn recompute(raw: &mut Map<String, Value>, now: DateTime<Utc>) -> Res
         && frequency.is_some()
         && (count.is_some() || until.is_some());
     let mut dates = vec![start];
-    // `futureRecurrentDates` (`utils.ts:204-211`): a rule that already ended
-    // expands to nothing and the series falls back to the start.
     let ended = until.is_some_and(|until| until < now || until < start);
     if recurrent && !ended {
         let mut rule = format!(
@@ -139,8 +137,7 @@ pub(super) fn recompute(raw: &mut Map<String, Value>, now: DateTime<Utc>) -> Res
             start.format("%Y%m%dT%H%M%SZ"),
             frequency.unwrap_or("DAILY")
         );
-        // `until` bounds the rule; a `count` beside it truncates the result
-        // below (RFC 5545 forbids both in one RRULE; rrule.js took both).
+        // `until` bounds the rule; a `count` beside it truncates it (RFC 5545 forbids both; rrule.js took both).
         match (count, until) {
             (_, Some(until)) => {
                 rule.push_str(&format!(";UNTIL={}", until.format("%Y%m%dT%H%M%SZ")))
@@ -182,14 +179,7 @@ pub(super) fn recompute(raw: &mut Map<String, Value>, now: DateTime<Utc>) -> Res
             .unwrap_or(MAX_OCCURRENCES);
         let mut result = set.clone().all(budget);
         if result.limited && count.is_none() {
-            // Longer than the stored window: keep the occurrences from now on
-            // (`futureRecurrentDates` kept only future ones) so the series
-            // does not end before it reaches the present. An occurrence under
-            // way (started less than `duration` ago) stays in the series, and
-            // so do the occurrences of the last day: the reads project only
-            // the unfinished ones, and the community metrics job
-            // (`social/notifications/event_ended.rs`) still finds an
-            // occurrence that ended since its last pass.
+            // Longer than the stored window: keep the occurrences from now on, so the series does not end before the present. Occurrences under way and of the last day stay: the reads project only the unfinished ones, and the community metrics job (`social/notifications/event_ended.rs`) still finds one that ended since its last pass.
             let anchor = now
                 - Duration::milliseconds(duration)
                 - Duration::hours(ENDED_OCCURRENCE_GRACE_HOURS);
@@ -256,8 +246,6 @@ pub(crate) async fn run_once(pool: &PgPool, now: DateTime<Utc>) -> anyhow::Resul
             Err(error) => {
                 failed += 1;
                 tracing::warn!(%id, %error, "could not expand recurring event");
-                // The failing write rolled back its check time. Rotate this series
-                // independently so later pages can advance across restarts.
                 if let Err(stamp_error) = sqlx::query(
                     "UPDATE explore.event SET recurrence_checked_at=timezone('UTC',clock_timestamp()) WHERE id=$1 AND origin='local'",
                 )
@@ -558,9 +546,7 @@ mod tests {
         count_until.insert("recurrent_until".into(), json!("2199-06-10T18:00:00Z"));
         recompute(&mut count_until, written).unwrap();
         insert(&pool, &id("count_until"), "local", &count_until).await;
-        // Complete: the last occurrence (Jul 13) ends within the horizon and
-        // before `until` (Jul 19), but the seven stored dates are the whole
-        // series, so there is nothing to expand on any pass.
+        // Complete: the last occurrence ends within the horizon and before `until`, and the stored dates are the whole series, so no pass expands it.
         let mut complete = json!({"start_at":"2099-06-01T18:00:00Z", "duration":3600000, "recurrent":true, "recurrent_frequency":"WEEKLY", "recurrent_until":"2099-07-19T18:00:00Z"})
             .as_object().unwrap().clone();
         recompute(&mut complete, written).unwrap();

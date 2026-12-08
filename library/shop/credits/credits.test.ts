@@ -60,7 +60,6 @@ describe("naming the purchase a credit is for (operationId)", () => {
     ];
     await authorizeUsdCreditGroup(units, "website", stub, reviewAttempt(), undefined, { operationId: OP });
     expect(sent).toEqual([{ route: "group", body: { items: units, source: "website", operationId: OP } }]);
-    // No line carries it: the node digests the lines apart from the id.
     expect((sent[0]!.body as { items: object[] }).items.every((l) => !("operationId" in l))).toBe(true);
   });
 

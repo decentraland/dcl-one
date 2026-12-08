@@ -1,15 +1,10 @@
-/* The navigation column, as unity-explorer's sidebar: 42px circles at x=10 with 8px between them, a
-   top group 13px from the top and a bottom group 16px from the bottom, on no surface of its own. translateZ(0)/contain isolate hover paints
-   from the engine's per-frame work on the shared main thread (same document). */
+/* Navigation column, as unity-explorer's sidebar. translateZ(0) and contain isolate hover paints from the engine's per-frame work. */
 .root {
   position: fixed;
   left: 0;
   top: 0;
   width: 52px;
-  /* A reference-height box scaled by --ui-scale, so the column and what opens beside it track
-     the viewport together. */
   height: calc(100% / var(--ui-scale));
-  /* Above the minimap and chat, so the hover labels aren't covered. */
   z-index: calc(var(--z-hud) + 1);
   transform: scale(var(--ui-scale)) translateZ(0);
   transform-origin: top left;
@@ -18,21 +13,16 @@
   flex-direction: column;
   justify-content: space-between;
   align-items: flex-start;
-  padding: 13px 0 18.5px 10px; /* the bottom group's last button 18.5px from the bottom */
+  padding: 13px 0 18.5px 10px;
   box-sizing: border-box;
-  /* the world between the two groups takes the pointer */
   pointer-events: none;
-  /* the hover labels: 36px high, 13px from the edge to the text, 12px corners (the shared Tooltip
-     reads these) */
   --tooltip-pad: 9.5px 13px;
   --tooltip-radius: var(--r-md);
-  /* Auto-hide: slide the column off-screen; `translate` composes with the scale transform. */
   transition: translate 0.2s ease;
 }
 .root[data-hidden='true'] {
   translate: -100% 0;
 }
-/* With auto-hide on, the whole column takes the pointer: entering and leaving it drive the hide. */
 .root[data-autohide='true'] {
   pointer-events: auto;
 }
@@ -51,7 +41,6 @@
   --rail-badge-right: 5.5px;
 }
 
-/* The optional debug launcher at the screen's bottom right. */
 button.debugLauncher {
   position: fixed;
   right: calc(8px * var(--ui-scale));
@@ -66,7 +55,6 @@ button.debugLauncher {
   transform-origin: bottom right;
 }
 
-/* The second copy of a raster glyph, over the first (see RasterButton). */
 .root button > .overlay {
   position: absolute;
   inset: 0;
@@ -95,7 +83,6 @@ button.debugLauncher {
   color: var(--text);
 }
 
-/* Invisible strip on the screen edge that brings a hidden column back. */
 .reveal {
   position: fixed;
   left: 0;
@@ -150,7 +137,6 @@ div.config {
   padding: 0 12px;
   font-size: 13.5px;
   white-space: nowrap;
-  /* the 32x18 switch with a 15px knob (the shared Switch reads these) */
   --toggle-w: 32px;
   --toggle-h: 18px;
   --toggle-pad: 1.5px;
@@ -165,7 +151,6 @@ div.config {
   inset: 0;
   z-index: calc(var(--z-hud) + 1);
 }
-/* The debug row. */
 .configExtra {
   height: 36px;
   margin: 0 2px 2px;
@@ -182,12 +167,9 @@ div.config {
   background: var(--fill-3);
 }
 
-/* Nearby Voice while the player hears nobody: the glyph steps back. */
 .root .voiceOff > img {
   opacity: 0.5;
 }
-/* Speaking bars on the voice button, where the glyph's sound waves are: 2px dots while quiet, a
-   ping-pong wave while heard. */
 .root .bars {
   position: absolute;
   left: 27px;

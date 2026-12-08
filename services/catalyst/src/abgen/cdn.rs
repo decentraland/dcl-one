@@ -128,7 +128,6 @@ impl Cdn {
             drain(response).await;
             return Seen::Unknown(format!("the CDN answered {}", status.as_u16()));
         }
-        // An HTTP date is read as an RFC 2822 one: `GMT` is a zone that format names.
         let modified = response
             .headers()
             .get(reqwest::header::LAST_MODIFIED)

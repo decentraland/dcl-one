@@ -24,7 +24,6 @@ import {
 
 const DETAIL_STORY: StoryId = "admin/whats-on-detail";
 
-/** A plain click opens the detail in place; a modified click keeps the browser's own behaviour. */
 export function isPlainClick(event: MouseEvent<HTMLAnchorElement>): boolean {
   return !(
     event.defaultPrevented ||
@@ -36,7 +35,6 @@ export function isPlainClick(event: MouseEvent<HTMLAnchorElement>): boolean {
   );
 }
 
-/** Jump In to an event or place: `/play`, or on a phone the app with the store as its fallback. */
 export function eventJumpIn(target: Target, platform: DetectedPlatform): JumpIn {
   const { jumpInHref, onJumpIn } = jumpInFor(playHref(target), mobileLaunch(platform, target));
   return { href: jumpInHref ?? playHref(target), onJumpIn };
@@ -46,11 +44,6 @@ export function remindControl(reminder: Reminder): RemindControl {
   return { active: reminder.active, pending: reminder.pending, onToggle: reminder.toggle };
 }
 
-/**
- * An event's detail dialog, as the events page and a community page open it in place. Both record
- * its views and Jump Ins under the events page's story; without a session id (`sid`, which a client
- * navigation has none of) it records none.
- */
 export function EventDetail({
   sid,
   event,

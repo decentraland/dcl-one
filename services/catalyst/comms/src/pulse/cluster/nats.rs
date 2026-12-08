@@ -203,7 +203,6 @@ impl ClusterFeedPublisher for NatsClusterFeed {
         Some(self.shared.current.clone())
     }
     fn control_snapshot(&self) -> ControlSnapshot {
-        // Poisoned: no control member joins the pass.
         let Ok(mut control) = self.shared.control.lock() else {
             self.shared.control_poisoned();
             return ControlSnapshot::default();
@@ -243,7 +242,6 @@ impl ClusterFeedPublisher for NatsClusterFeed {
         realm: &str,
         session: &ClusterSession,
     ) {
-        // The complete pass commits authority and derives hints in replace_assignments.
         let _ = (wallet, cluster_id, realm, session);
     }
 
@@ -525,7 +523,6 @@ async fn publish_statistics_with<F: Future<Output = bool>>(
             return;
         };
         let producer = shared.statistics_epoch;
-        // Await one encoding at a time; a cancelled blocking task may still finish.
         let Ok(Some(parts)) = tokio::task::spawn_blocking(move || {
             Frames::new(&update, producer, previous + 1, limit)
         })
@@ -597,7 +594,6 @@ async fn serve_control_positions(shared: &Shared, client: &async_nats::Client) {
         }
     }
     if poisoned {
-        // Unpolled subscriptions would fill and turn into slow-consumer drops.
         drop(updates);
         control_poisoned(shared).await;
     }
@@ -1148,7 +1144,6 @@ mod tests {
         assert_eq!(feed.control_snapshot(), ControlSnapshot::default());
         assert!(lost.is_cancelled(), "the pass fences and ends this process");
         assert!(feed.shared.control_poison_logged.load(Ordering::Relaxed));
-        // Later passes still fail closed without logging again.
         assert_eq!(feed.control_snapshot(), ControlSnapshot::default());
         assert!(feed.shared.control_poison_logged.load(Ordering::Relaxed));
     }

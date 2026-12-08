@@ -33,7 +33,6 @@ import { resetSessionChangeForTests, useSessionChangeRevalidation } from "@/data
 
 const WALLET = "0x4e9c4a2502fdf71e93ed8ed6ca9ddbd891d6f295";
 
-// The cookies the server reads on the next request; the sign-out's answer clears the verified one.
 let cookies = "";
 let auth: ReturnType<typeof useAuth> | null = null;
 
@@ -52,7 +51,6 @@ function Root() {
 function setup() {
   const rootLoader = vi.fn(() => ({
     sid: "visitor-sid",
-    // What root.tsx's loader reads (routes/root.pageview.test.tsx runs the real one, in Node).
     analyticsUserId: readVerifiedWallet(new Request("https://example.test/", { headers: { cookie: cookies } })),
   }));
   const router = createMemoryRouter(
@@ -76,7 +74,6 @@ describe("page views around a sign-out", () => {
     cookies = `sid=visitor-sid; dcl_wallet_verified=${WALLET}`;
     answer = null;
     fail = null;
-    // The callback's answer is held until the test gives it; the answer clears the cookie, as the server's does.
     vi.stubGlobal(
       "fetch",
       vi.fn(
@@ -118,7 +115,6 @@ describe("page views around a sign-out", () => {
     });
     await waitFor(() => expect(answer).not.toBeNull());
 
-    // The callback has not answered: the server would still read the verified cookie.
     await act(() => router.navigate("/help"));
     await waitFor(() => expect(viewsOf("/help")).toHaveLength(1));
     expect(viewsOf("/help")[0]?.[2]).toEqual({ sid: "visitor-sid" });
@@ -126,10 +122,8 @@ describe("page views around a sign-out", () => {
 
     const loadsBefore = rootLoader.mock.calls.length;
     await act(async () => answer!(Response.json({ ok: true })));
-    // The answer reloads root's data in place, now without the wallet...
     await waitFor(() => expect(rootLoader.mock.calls.length).toBe(loadsBefore + 1));
     await act(async () => {});
-    // ...and sends no second view of the page it is on.
     expect(viewsOf("/help")).toHaveLength(1);
 
     await act(() => router.navigate("/events"));
@@ -149,12 +143,10 @@ describe("page views around a sign-out", () => {
     await act(() => router.navigate("/help"));
     await waitFor(() => expect(viewsOf("/help")).toHaveLength(1));
 
-    // A gateway error: no Set-Cookie, so the verified cookie survives.
     const loadsBefore = rootLoader.mock.calls.length;
     const keep = cookies;
     await act(async () => {
       answer!(new Response("bad gateway", { status: 502 }));
-      // Restored in the same tick, before any continuation of the answer runs.
       cookies = keep;
     });
     await waitFor(() => expect(rootLoader.mock.calls.length).toBeGreaterThan(loadsBefore));
@@ -181,7 +173,6 @@ describe("page views around a sign-out", () => {
     await act(async () => fail!(new TypeError("Failed to fetch")));
     await waitFor(() => expect(signedOut).toBe(true));
 
-    // The cookie was never cleared, so root's data still names the wallet: the drop holds.
     await act(() => router.navigate("/help"));
     await waitFor(() => expect(viewsOf("/help")).toHaveLength(1));
     expect(viewsOf("/help")[0]?.[2]).toEqual({ sid: "visitor-sid" });

@@ -208,10 +208,6 @@ async function findWindowsEditors(): Promise<EditorConfig[]> {
   }
 }
 
-/**
- * The command that starts each editor on Linux, from its own package, a snap or a Flatpak.
- * Notepad++ has no Linux build.
- */
 const LINUX_EDITOR_COMMANDS: Record<string, string> = {
   code: EditorType.VSCode,
   'code-insiders': 'Visual Studio Code - Insiders',
@@ -240,7 +236,6 @@ function linuxEditorDirs(): string[] {
   return [...new Set(dirs.filter(Boolean))];
 }
 
-/** True for a file that the user can run, which is what a shell takes as a command. */
 async function isExecutableFile(filePath: string): Promise<boolean> {
   try {
     if (!(await fs.stat(filePath)).isFile()) return false;
@@ -446,11 +441,9 @@ export async function addEditorsPathsToConfig() {
         editor.name.toLowerCase().includes(EditorType.VSCode.toLowerCase()),
       );
       if (vscode) {
-        // Set VS Code as default editor if it exists
         vscode.isDefault = true;
         log.info('[Editor Discovery] Set VS Code as default editor');
       } else if (allEditors.length > 0) {
-        // Set the first editor as default editor if no default editor is found
         allEditors[0].isDefault = true;
         log.info(`[Editor Discovery] Set ${allEditors[0].name} as default editor`);
       }

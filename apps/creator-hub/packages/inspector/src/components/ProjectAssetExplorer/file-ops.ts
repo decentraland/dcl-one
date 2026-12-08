@@ -1,19 +1,10 @@
-/**
- * Pure helpers for the Local Assets tab file operations (rename / duplicate / copy-paste).
- * Paths here are relative to the `assets/` directory, e.g. `my-pack/model.glb`.
- */
-
 import { DIRECTORY, getParentPath } from '../../lib/data-layer/host/fs-utils';
 import { resolveScriptFile } from '../../lib/utils/script-files';
 
 export { getParentPath } from '../../lib/data-layer/host/fs-utils';
 export { joinPath, normalizePath } from '../../lib/utils/path-utils';
 
-/**
- * The scene's own folder (`assets/scene`, holding `main.composite`) is listed like any other
- * because `.composite` is a catalogued extension, but the build and the preview read it from
- * that fixed path: it must never be renamed, moved or deleted from the explorer.
- */
+/** The scene's own folder (`assets/scene`, holding `main.composite`) must never be renamed, moved or deleted here. */
 export function isProtectedPath(path: string): boolean {
   return path === DIRECTORY.SCENE || path.startsWith(DIRECTORY.SCENE + '/');
 }
@@ -23,12 +14,10 @@ export function getBaseName(path: string): string {
   return idx === -1 ? path : path.slice(idx + 1);
 }
 
-/** Whether a `normalizePath` result is empty, climbs above the assets folder or names a drive. */
 export function isOutsideAssets(path: string): boolean {
   return !path || path === '..' || path.startsWith('../') || path.includes(':');
 }
 
-/** The names `paths` take directly inside `folder` (a file, or the first folder on the way). */
 export function namesBelow(folder: string, paths: string[]): string[] {
   const prefix = folder ? folder + '/' : '';
   const names = paths
@@ -37,7 +26,6 @@ export function namesBelow(folder: string, paths: string[]): string[] {
   return Array.from(new Set(names));
 }
 
-/** Splits `model.final.glb` into `{ base: 'model.final', ext: '.glb' }`. Folders pass `isFolder`. */
 export function splitName(name: string, isFolder = false): { base: string; ext: string } {
   if (isFolder) return { base: name, ext: '' };
   const idx = name.lastIndexOf('.');
@@ -45,7 +33,6 @@ export function splitName(name: string, isFolder = false): { base: string; ext: 
   return { base: name.slice(0, idx), ext: name.slice(idx) };
 }
 
-/** Returns an error message when `name` can't be used as a file/folder name, otherwise undefined. */
 export function validateName(name: string, siblings: Iterable<string>, current?: string) {
   const trimmed = name.trim();
   if (!trimmed) return 'The name cannot be empty';
@@ -61,7 +48,6 @@ export function validateName(name: string, siblings: Iterable<string>, current?:
   return undefined;
 }
 
-/** `model.glb` -> `model copy.glb` -> `model copy 2.glb`, skipping any name in `siblings`. */
 export function getUniqueCopyName(name: string, siblings: Iterable<string>, isFolder = false) {
   const taken = new Set(Array.from(siblings, $ => $.toLowerCase()));
   const { base, ext } = splitName(name, isFolder);
@@ -74,11 +60,7 @@ export function getUniqueCopyName(name: string, siblings: Iterable<string>, isFo
   return candidate;
 }
 
-/**
- * Builds a function that maps a path inside `from` (the file itself or anything below it, when
- * it is a folder) to the equivalent path below `to`, ignoring letter case as the explorer's file
- * lookup does. Returns undefined for unrelated paths.
- */
+/** Maps a path under `from` to the same path under `to`, ignoring letter case. Undefined for unrelated paths. */
 export function createPathMapper(from: string, to: string) {
   const lowerFrom = from.toLowerCase();
   return (path: string): string | undefined => {
@@ -92,9 +74,7 @@ export function createPathMapper(from: string, to: string) {
 type PathMap = (path: string) => string | undefined;
 type OnUnreachable = (path: string) => void;
 
-// `scriptPath` is the CALL_SCRIPT_METHOD action's copy of a Script component `path`.
-// `expressionTriggerId` (AvatarShape) holds a scene `_emote.glb` path or a built-in emote's name;
-// the mapper leaves a name alone, since it matches no path.
+// A name that matches no path (such as a built-in emote) is left alone by the mapper.
 const REFERENCE_KEYS = new Set([
   'src',
   'audioClipUrl',
@@ -124,7 +104,6 @@ const SCRIPT_LAYOUT_KEY = 'layout';
 type ScriptParam = {
   type?: unknown;
   value?: unknown;
-  // Object params describe their fields, list params their item; the value holds plain data.
   fields?: Record<string, ScriptParam>;
   item?: ScriptParam;
 };
@@ -168,7 +147,6 @@ function collectFileParams(
   }
 }
 
-/** Every string a Script parameter holds that names a file, including inside object and list params. */
 function getFileParams(layout: string, scriptPath: string): FileParam[] {
   const { params } = (parseJsonPayload(layout) ?? {}) as ScriptLayout;
   const into: FileParam[] = [];
@@ -220,13 +198,9 @@ function replaceScriptParams(
 }
 
 /**
- * Deep-walks a component value replacing the string fields that hold asset paths
- * (`src`, `audioClipUrl`, `path`, `scriptPath`, also inside an Action's `jsonPayload`) through
- * `map`, and the file names a Script's string parameters give relative to its folder.
- * Returns the same reference when nothing changed.
- *
- * @param onUnreachable - called with each moved file a Script parameter can't name, because the
- * script only reads files inside its own folder; the parameter is left as it was.
+ * Deep-walks a component value, mapping its asset path fields (also inside an Action's `jsonPayload`)
+ * and the files its Script parameters name. Returns the same reference when nothing changed.
+ * `onUnreachable` gets each moved file a Script parameter cannot name; that parameter is left as is.
  */
 export function replaceAssetReferences<T>(
   value: T,
@@ -272,7 +246,6 @@ export function replaceAssetReferences<T>(
   return value;
 }
 
-/** Every asset path a component value references, read from the same fields `replaceAssetReferences` rewrites. */
 export function collectAssetReferences(value: unknown, into: string[] = []): string[] {
   if (Array.isArray(value)) {
     for (const item of value) collectAssetReferences(item, into);
@@ -291,13 +264,11 @@ export function collectAssetReferences(value: unknown, into: string[] = []): str
   return into;
 }
 
-/** Drops the paths that are inside another path of the list: the ancestor already covers them. */
 export function pruneNestedPaths(paths: string[]): string[] {
   const unique = Array.from(new Set(paths));
   return unique.filter(path => !unique.some($ => $ !== path && path.startsWith($ + '/')));
 }
 
-/** The items between `from` and `to` (both included) in `ordered`, in display order. */
 export function getRange(ordered: string[], from: string, to: string): string[] {
   const start = ordered.indexOf(from);
   const end = ordered.indexOf(to);

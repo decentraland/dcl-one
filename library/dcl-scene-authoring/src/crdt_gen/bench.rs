@@ -114,8 +114,7 @@ fn composites_to_crdt() {
 #[test]
 #[ignore = "benchmark"]
 fn objects_with_repeated_keys() {
-    // 48 keys: a size between two powers of two, near the count from which
-    // the parser stops comparing a key with each key before it.
+    // 48 keys: a size between two powers of two, near the count from which the parser stops comparing a key with each key before it.
     for unique in [8, 16, 32, 48, 64, 128, 256, 512, 1024] {
         for repeated in [0, unique / 2] {
             let text = format!("{{{}}}", members(unique, repeated, |i| i.to_string()));

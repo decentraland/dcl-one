@@ -1,6 +1,4 @@
-// ManaPill — the Shop header's MANA balance, beside the Credits': its network's MANA mark (Polygon's, where the in-world
-// Shop pays in MANA; Ethereum's, where a NAME is paid with Ethereum MANA) and the MANA the buyer
-// holds there, to two decimals and never rounded up. The same pill as the Credits' (its stylesheet).
+// ManaPill: the Shop header's MANA balance, beside the Credits' pill: its network's MANA mark (Polygon's, where the in-world Shop pays in MANA; Ethereum's for a NAME paid in Ethereum MANA) and the MANA the buyer holds, to two decimals, never rounded up.
 
 import { ShopManaMark } from '@dcl/one-ui'
 import { formatMana, type ManaWei } from '@shop/model/money'

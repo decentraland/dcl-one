@@ -142,7 +142,6 @@ export function TokenSellView({ token }: { token: TokenRecord }) {
           You are not the owner of <b>{token.name}</b>.
         </p>
       ) : (
-        // Reached only through the Marketplace's gate (market/access.tsx), which needs the node's resales on.
         <WalletGate what="Listing an item">
           <SellForm token={token} />
         </WalletGate>

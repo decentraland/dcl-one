@@ -392,7 +392,6 @@ async fn pass(
             blobs = report.blobs - blobs_before,
             "content history prune: batch"
         );
-        // A full batch may leave more in the window: continue after its last id.
         after_id = if pruned.found < batch {
             until_id
         } else {
@@ -660,8 +659,6 @@ mod tests {
             .unwrap();
         let young = deployment(&pool, &young_entity, &p, one_hour, Some(active)).await;
         content_file(&pool, young, &young_file, "y.glb").await;
-        // Landed two days ago, superseded an hour ago (by `young`): its
-        // superseded-at is the deleter's landing.
         let late = deployment(&pool, &late_entity, &p, two_days, Some(young)).await;
         content_file(&pool, late, &late_file, "late.glb").await;
         let orphan = deployment(&pool, &orphan_entity, &q, two_days, None).await;
@@ -695,7 +692,6 @@ mod tests {
             .unwrap();
         assert_eq!(rows, 7, "a refused pass deletes nothing");
 
-        // Batches of one: the keyset walks past the first pruned row to the second.
         let report = run_once(&pool, &storage, &options(grace, 1)).await.unwrap();
         assert_eq!(report.skipped, None);
         assert_eq!(

@@ -2,18 +2,12 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, act, within } from '@testing-library/react'
 import { ToastHost, showToast, dismissToast } from '../design'
 
-// The toast queue is the HUD's: one module list, its timers and the keys. ToastHost draws each item with the
-// shared Toast, whose own timer is off (`duration={0}`). These tests pin what the queue owns: its order, one
-// toast per key, the timers, and the toasts that stay until acted on.
-
 const notices = (): string[] => screen.queryAllByRole('status').map((t) => t.textContent ?? '')
 
 beforeEach(() => {
   vi.useFakeTimers()
 })
 
-// The queue is a module list with no reset: every test names its lasting toasts by key and takes them down here,
-// and the timers take down the rest.
 const KEYS = ['progress', 'other', 'offer']
 afterEach(() => {
   act(() => {
@@ -89,7 +83,6 @@ describe('a keyed toast', () => {
     act(() => showToast('2 / 3', { key: 'progress', duration: null, busy: true }))
     act(() => showToast('done', { key: 'progress', duration: null }))
     expect(notices()).toEqual(['before', 'done', 'after'])
-    // the same toast changed its text: it was not taken down and shown again
     expect(screen.getByText('done').closest('[role="status"]')).toBe(region)
     expect(region).not.toHaveAttribute('aria-busy')
   })

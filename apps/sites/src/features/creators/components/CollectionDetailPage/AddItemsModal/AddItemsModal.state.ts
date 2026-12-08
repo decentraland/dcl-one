@@ -1,6 +1,3 @@
-// Pure state model for the add-items modal: drafts, review/check bookkeeping and completeness
-// rules. All async work (file loading, model analysis, thumbnails, upload) lives outside and
-// feeds results in through actions, so this reducer stays fully unit-testable.
 import { EmoteCategory, WearableCategory } from '@dcl/schemas'
 import type { ValidationIssue } from '@/data/lib/creators/validation'
 import type { Mapping, Mappings } from '@/data/lib/creators/mappings'
@@ -22,48 +19,35 @@ export type ItemDraft = {
   fileName: string
   name: string
   status: DraftStatus
-  /** i18n key under add_items_modal.file_error when status is 'failed'. */
   errorKey?: string
   errorParams?: Record<string, string | number>
   type: ItemType | null
   contents: Record<string, Blob>
   model: string
   bodyShape: BodyShapeType
-  /** True when the zip structure fixed the shape (male/+female/ folders or a manifest), or the item is unisex by nature. */
   bodyShapeLocked: boolean
-  /** Wearable shipping scene code (a zip with scene.json). Unisex, no variants, needs a preview video (contents['video.mp4']) to be saved. */
   isSmart: boolean
   requiredPermissions: string[]
   isVariant: boolean
   variantTargetId: string | null
   category: string | null
-  /** Category guessed from the model's geometry; shown as a hint while the user keeps it. */
   suggestedCategory: string | null
   rarity: string
-  /** From wearable.json / emote.json when the zip ships one. */
   description: string
   utility: string
   tags: string[]
   blockVrmExport: boolean
-  /** Wearables only: the live preview's hides, else the manifest's hides and replaces. Saved and used by every triangle check. */
   hides: string[]
   playMode: EmotePlayMode
-  /** Data URL of the current thumbnail; also stored as contents['thumbnail.png'] once final. */
   thumbnail: string | null
-  /** True when we generated the thumbnail (not zip-provided or user-picked), so it can be regenerated. */
   isAutoThumbnail: boolean
-  /** Category the auto thumbnail was rendered for; its pose decides whether a category change regenerates it. */
   autoThumbnailCategory: string | null
   metrics: ItemMetrics | null
   emoteMetrics: AnimationMetrics | null
   validationIssues: ValidationIssue[]
-  /** Category the validation issues were computed for; a different pick re-runs the validator. */
   validatedCategory: string | null
-  /** Linked collections only: which tokens of the linked contract unlock the item. */
   mapping: Mapping | null
-  /** Edit in bulk: the item's whole mappings, saved as they are while `mapping` is left untouched. */
   keptMappings: Mappings | null
-  /** Linked collections only: the URN suffix a zip's wearable.json fixed; generated from the name otherwise. */
   urnSuffix: string | null
   checked: boolean
 }
@@ -75,7 +59,6 @@ export type AddItemsState = {
   selectedId: string | null
   view: AddItemsView
   failureReason: UploadFailureReason | null
-  /** The node's own words for the failed upload, when it refused at one of its bounds. */
   refusal: BoundRefusal | null
   isUploading: boolean
 }
@@ -147,7 +130,6 @@ export type AddItemsAction =
     }
   | { type: 'retryRequested' }
 
-/** A wearable model whose issues were computed for another category than the one now picked. */
 export function isValidationStale(draft: ItemDraft): boolean {
   return (
     draft.status === 'ready' &&
@@ -183,7 +165,6 @@ export function addItemsReducer(state: AddItemsState, action: AddItemsAction): A
     case 'draftRemoved': {
       const drafts = state.drafts
         .filter(draft => draft.id !== action.id)
-        // A variant pointing at the removed draft loses its target and needs re-review.
         .map(draft =>
           draft.variantTargetId === action.id ? { ...draft, variantTargetId: null, checked: false } : draft
         )
@@ -199,7 +180,6 @@ export function addItemsReducer(state: AddItemsState, action: AddItemsAction): A
       return { ...state, drafts, selectedId }
     }
     case 'draftUpdated':
-      // Any edit invalidates a previous review: the draft must be saved (checked) again.
       return updateDraft(state, action.id, draft => ({
         ...draft,
         ...action.patch,
@@ -208,7 +188,6 @@ export function addItemsReducer(state: AddItemsState, action: AddItemsAction): A
       }))
     case 'draftChecked': {
       const checkedState = updateDraft(state, action.id, draft => ({ ...draft, checked: true }))
-      // SAVE & NEXT advances to the next unchecked draft, wrapping around.
       const index = checkedState.drafts.findIndex(draft => draft.id === action.id)
       const ordered = [...checkedState.drafts.slice(index + 1), ...checkedState.drafts.slice(0, index)]
       const next = ordered.find(draft => !draft.checked)
@@ -237,14 +216,12 @@ export function addItemsReducer(state: AddItemsState, action: AddItemsAction): A
 export type VariantTargetOption = {
   id: string
   label: string
-  /** The body shape the target already has (the variant supplies the other one). */
   bodyShape: BodyShapeType
 }
 
 /**
- * Items a single-shape draft can become a representation of: other batch drafts and unpublished
- * collection wearables that are missing exactly the draft's body shape and are the same kind of
- * wearable (a PNG can only pair with eyes/eyebrows/mouth, a model only with model categories).
+ * Items a single-shape draft can become a representation of: unpublished wearables missing exactly its body shape,
+ * of the same kind (a PNG pairs only with face categories, a model only with model categories).
  */
 export function getVariantTargets(
   draft: ItemDraft,
@@ -285,12 +262,10 @@ function isImageCategory(category: string | undefined): boolean {
   return category !== undefined && IMAGE_WEARABLE_CATEGORIES.includes(category)
 }
 
-/** Wearable made of a plain PNG (eyes / eyebrows / mouth) rather than a 3D model. */
 export function isImageWearable(draft: ItemDraft): boolean {
   return draft.type !== ItemType.EMOTE && !Object.keys(draft.contents).some(isModelFile)
 }
 
-/** Category choices for the draft: model vs image wearable lists, or emote categories. */
 export function getCategoryOptions(draft: ItemDraft): string[] {
   if (draft.type === ItemType.EMOTE) {
     return EmoteCategory.schema.enum as string[]
@@ -302,15 +277,11 @@ export function getCategoryOptions(draft: ItemDraft): string[] {
 }
 
 export type DraftRules = {
-  /** Linked collections: no rarity, and a token mapping is required when the collection has a linked contract. */
   linked?: boolean
   requiresMapping?: boolean
 }
 
-/**
- * The size limit of the item a draft will be saved as. A body-shape variant joins its target, so the target's
- * category decides (9 MB for a skin, 3 MB otherwise).
- */
+/** The size limit of the item a draft is saved as: a body-shape variant joins its target, so the target's category decides (9 MB for a skin, 3 MB otherwise). */
 export function getDraftSizeLimit(draft: ItemDraft, drafts: ItemDraft[], collectionItems: Item[]): number {
   if (!draft.isVariant) return getItemSizeLimit(draft.type, draft.category)
   const batchTarget = drafts.find(candidate => candidate.id === draft.variantTargetId)
@@ -320,10 +291,6 @@ export function getDraftSizeLimit(draft: ItemDraft, drafts: ItemDraft[], collect
   return getItemSizeLimit(draft.type, category)
 }
 
-/**
- * What a draft's size depends on, across the batch (a variant is saved inside its target): the files, the rarity its
- * image is rendered for and how the drafts pair up. Names, descriptions and tags never measure again.
- */
 export function draftSizeInputs(drafts: ItemDraft[]): unknown[] {
   return drafts.flatMap(draft => [
     draft.id,
@@ -338,11 +305,7 @@ export function draftSizeInputs(drafts: ItemDraft[]): unknown[] {
   ])
 }
 
-/**
- * Whether the draft satisfies every requirement to be saved (mirrors legacy validateItemDraft). `size` is the item
- * the draft will be saved as, measured the catalyst way (lib/itemSize); unknown, it blocks nothing, since the upload
- * measures again.
- */
+/** Whether the draft meets every requirement to be saved (mirrors legacy validateItemDraft). An unknown `size` blocks nothing, since the upload measures again. */
 export function isDraftComplete(
   draft: ItemDraft,
   drafts: ItemDraft[],
@@ -352,7 +315,6 @@ export function isDraftComplete(
 ): boolean {
   if (draft.status !== 'ready' || !draft.type || !draft.thumbnail || !draft.metrics) return false
   if (size && isOverSizeLimit(size)) return false
-  // Legacy UploadVideoStep made the preview video mandatory for smart wearables.
   if (draft.isSmart && !draft.contents[VIDEO_PATH]) return false
 
   if (draft.isVariant) {

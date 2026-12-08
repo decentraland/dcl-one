@@ -107,7 +107,6 @@ pub fn routes(state: Shared) -> Router {
         .route("/status", get(status))
         .route("/health", get(health))
         .with_state(state)
-        // The Registry names its http server `server` (`components.ts`).
         .merge(crate::shared::health::status_checks_router_with(
             crate::shared::health::SERVER_PASS,
         ))
@@ -238,8 +237,6 @@ fn pointers_rule(body: &[u8]) -> Result<(), Response> {
         .deserialize(&mut de)
         .and_then(|shape| de.end().map(|()| shape));
     let present = match shape {
-        // `JSON.parse` reads a number beyond `f64` (`1e400`) as an infinity,
-        // which has no `pointers`; serde_json refuses it as a value.
         Err(_) if is_number(body) => false,
         Err(_) | Ok(Shape::Null) => {
             return Err((
@@ -254,7 +251,6 @@ fn pointers_rule(body: &[u8]) -> Result<(), Response> {
     if present {
         Ok(())
     } else {
-        // Written out: `json!` would sort the keys, the Registry sends `ok` first.
         Err((
             StatusCode::BAD_REQUEST,
             [(header::CONTENT_TYPE, "application/json")],
@@ -279,8 +275,7 @@ fn pointers_given(text: &str) -> bool {
         Some(b'"') => text != r#""""#,
         Some(b't') => true,
         Some(b'f' | b'n') => false,
-        // A number, falsy only at zero. JavaScript reads one beyond `f64`
-        // as an infinity, as Rust's parser does.
+        // Falsy only at zero. JavaScript reads a value beyond `f64` as infinity, as Rust's parser does.
         _ => !is_zero(text),
     }
 }
@@ -534,7 +529,6 @@ fn layout_manifest(layout: &WorldLayout) -> Value {
         sum_x += i128::from(x);
         sum_y += i128::from(y);
     }
-    // The squared distance to the centroid, scaled by the parcel count.
     let off_centre = |&(x, y): &(i32, i32)| {
         (count * i128::from(x) - sum_x).pow(2) + (count * i128::from(y) - sum_y).pow(2)
     };
@@ -763,7 +757,6 @@ async fn forward(
     let path = format!("{}{}", url.path().trim_end_matches('/'), uri.path());
     url.set_path(&path);
     if url.path() != path {
-        // Encoded dot segments the URL parser would normalize out of the route.
         return Err(message(StatusCode::BAD_REQUEST, "Invalid Registry path"));
     }
     url.set_query(uri.query());
@@ -798,9 +791,7 @@ async fn forward(
             }
         }
         if native {
-            // Never trust a caller-supplied path: the native verifier binds
-            // signed fetch to the path Catalyst actually received, which may
-            // carry the gateway's Registry prefix. The query is not signed.
+            // Never trust a caller-supplied path: the native verifier binds signed fetch to the path Catalyst received (which may carry the gateway's Registry prefix). The query is not signed.
             request = request.header("x-original-path", original_uri.path());
         }
         let mut response = request.send().await?;
@@ -1090,7 +1081,6 @@ mod tests {
         );
         server.abort();
         let _ = server.await;
-        // A fresh source has no pooled connection to the earlier mock server.
         let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let closed_addr = closed.local_addr().unwrap();
         drop(closed);
@@ -1260,9 +1250,7 @@ mod tests {
             let headers: serde_json::Map<String, Value> = response
                 .headers()
                 .iter()
-                // The capture keeps the CORS headers; axum also adds framing
-                // (`content-length`) and `Allow` for a route without an
-                // OPTIONS handler.
+                // The capture keeps the CORS headers; axum also adds framing (`content-length`) and `Allow` for a route without an OPTIONS handler.
                 .filter(|(name, _)| name.as_str().starts_with("access-control-") || *name == "vary")
                 .map(|(name, value)| (name.to_string(), Value::from(value.to_str().unwrap())))
                 .collect();
@@ -1489,7 +1477,6 @@ mod tests {
                 "{spawn:?}"
             );
         }
-        // Inside the bounds of the occupied parcels, though not occupied.
         assert_eq!(
             manifest_of(&["0,0", "2,0", "0,2"], Some("2,2"))["spawn_coordinate"],
             json!({"x": 2, "y": 2})

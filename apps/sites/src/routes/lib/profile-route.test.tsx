@@ -78,14 +78,12 @@ function Other() {
   return <button onClick={() => navigate(`/profile/${A}`)}>back to profile</button>;
 }
 
-/** The profile routes as Sites declares them, with the loader the browser runs on a navigation. */
 function mount(path: string, loader: () => unknown = profileClientLoader) {
   const route = {
     loader,
     Component: () => <ProfileRoute loaderData={null} />,
     ErrorBoundary: ProfileErrorBoundary,
   };
-  // Under a root route with its own boundary, as Sites' root.tsx has.
   const router = createMemoryRouter(
     [
       {
@@ -108,7 +106,6 @@ function mount(path: string, loader: () => unknown = profileClientLoader) {
   return router;
 }
 
-/** The first document: the server's loader data is handed to the page as its props. */
 function mountDocument(path: string, data: ProfileLoaderData) {
   const router = createMemoryRouter(
     [
@@ -137,11 +134,6 @@ function serverState(name: string): ProfileLoaderData {
   return { sid: "sid-1", address: A, own: false, dehydratedState: dehydrate(server), card: {} };
 }
 
-/**
- * The unavailable screen, once the failed page no longer observes the profile read. React can show
- * the screen one task before it unsubscribes the page. A step taken in between acts on a read that
- * the page still owns: Retry reads through the page, and the page's exit cancels a read in flight.
- */
 async function unavailable() {
   const heading = await screen.findByRole("heading", { name: "Profile unavailable" });
   await waitFor(() =>
@@ -413,7 +405,6 @@ describe("profile route, client navigation", () => {
         });
 
         it("should read it again and render it", async () => {
-          // The retry is a navigation plus a fresh read; allow for a loaded test machine.
           expect(await screen.findByRole("heading", { name: "Alice" }, { timeout: 3000 })).toBeTruthy();
           expect(net.fetchProfile).toHaveBeenCalledTimes(2);
         });
@@ -519,7 +510,6 @@ describe("profile route, places", () => {
 
       await act(async () => {
         await client.refetchQueries({ queryKey: profileKeys.profile(A) });
-        // Query observers notify on the next tick; let the page render the failed re-read.
         await new Promise((resolve) => setTimeout(resolve, 0));
       });
     });

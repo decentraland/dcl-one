@@ -1,11 +1,8 @@
-// Enough of `.dclignore` to tell whether a file the optimizer wrote would be left out of the
-// deploy. `@dcl/sdk-commands` feeds the file's lines (plus the defaults below) to the `ignore`
-// package, i.e. gitignore semantics: a pattern without a slash matches a basename at any depth,
-// one with a slash is anchored at the project root, a trailing slash means directories only,
-// `!` un-ignores, and the last matching pattern wins. A directory that matches takes everything
-// under it with it.
+// Enough of `.dclignore` to tell whether an optimizer output is left out of the deploy. sdk-commands feeds the lines
+// (plus defaults) to the `ignore` package: gitignore semantics. A slash-less pattern matches at any depth, a slashed one
+// anchors at the root, a trailing slash means directories, `!` un-ignores, and the last match wins. A matched directory
+// takes everything under it.
 
-// Mirrors `defaultDclIgnore` in sdk-commands' dcl-ignore.ts, which the deploy always adds.
 export const DEFAULT_DCLIGNORE = [
   '.*',
   'package.json',
@@ -90,7 +87,6 @@ function matches(rule: Rule, relPath: string, isDirectory: boolean): boolean {
   return rule.regex.test(subject);
 }
 
-// `relPath` is project-relative posix, the way the manifest records files.
 export function createIgnoreMatcher(patterns: string[]): (relPath: string) => boolean {
   const rules = patterns.map(compile).filter((rule): rule is Rule => rule !== null);
   return relPath => {

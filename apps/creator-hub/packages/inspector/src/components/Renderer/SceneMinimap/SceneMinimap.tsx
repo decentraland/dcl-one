@@ -103,22 +103,17 @@ const SceneMinimap = withSdk<WithSdkProps>(({ sdk }) => {
       if (now - lastRenderTime < RENDER_INTERVAL_MS) return;
       lastRenderTime = now;
 
-      // Re-read the ground planes each render rather than caching at mount: a
-      // renderer whose scene loads asynchronously (Bevy) may not have the layout
-      // yet when this effect first runs, and its metrics.onChange may not fire.
-      // The read is a cheap map over the layout parcels.
+      // Re-reads the ground planes each render: an async renderer (Bevy) may not have the layout yet.
       const planes = viewport.getGroundPlanes();
       const bounds = computeBounds(planes);
 
       ctx.clearRect(0, 0, MINIMAP_SIZE, MINIMAP_SIZE);
 
-      // Background
       ctx.fillStyle = COLORS.bg;
       ctx.beginPath();
       ctx.roundRect(0, 0, MINIMAP_SIZE, MINIMAP_SIZE, 6);
       ctx.fill();
 
-      // Parcel grid
       for (const plane of planes) {
         const px = plane.x;
         const pz = plane.z;
@@ -134,9 +129,7 @@ const SceneMinimap = withSdk<WithSdkProps>(({ sdk }) => {
         ctx.strokeRect(tl.x, tl.y, w, h);
       }
 
-      // Entity dots — collect ids first, then batch the world-position read so
-      // it stays a single call across the renderer boundary (one message/frame
-      // even out-of-process), rather than a per-entity round-trip.
+      // Collects ids, then makes one batched world-position read: one message per frame, even out-of-process.
       const { Transform } = sdk.components;
       const selectedEntities = new Set(sdk.operations.getSelectedEntities());
 
@@ -163,7 +156,6 @@ const SceneMinimap = withSdk<WithSdkProps>(({ sdk }) => {
         ctx.fill();
       }
 
-      // Camera indicator
       const { position: camPos, target: camTarget, fov } = rendererCamera.getPose();
       const camMapped = worldToMinimap(camPos.x, camPos.z, bounds);
 
@@ -175,11 +167,9 @@ const SceneMinimap = withSdk<WithSdkProps>(({ sdk }) => {
         const ndx = dx / len;
         const ndz = dz / len;
 
-        // Minimap directions: x same as world x, y inverted from world z
         const mdx = ndx;
         const mdy = -ndz;
 
-        // FOV cone
         const halfFov = fov * 0.5;
         const cosF = Math.cos(halfFov);
         const sinF = Math.sin(halfFov);
@@ -200,7 +190,6 @@ const SceneMinimap = withSdk<WithSdkProps>(({ sdk }) => {
         ctx.fillStyle = COLORS.cameraFov;
         ctx.fill();
 
-        // Direction line
         ctx.beginPath();
         ctx.moveTo(camMapped.x, camMapped.y);
         ctx.lineTo(
@@ -212,7 +201,6 @@ const SceneMinimap = withSdk<WithSdkProps>(({ sdk }) => {
         ctx.stroke();
       }
 
-      // Camera dot
       ctx.beginPath();
       ctx.arc(camMapped.x, camMapped.y, CAMERA_DOT_RADIUS, 0, Math.PI * 2);
       ctx.fillStyle = COLORS.camera;

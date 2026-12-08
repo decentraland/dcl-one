@@ -1,14 +1,8 @@
 import { Modal, Notice, useEventsCopy, Button } from "@dcl/one-ui";
 import { useLayoutEffect, useRef, type MouseEvent } from "react";
 
-/** Why the last delete did not happen: the request failed, or the signed-in account is no longer the editor's. */
 export type DeleteEventError = "failed" | "session";
 
-/**
- * Confirms deleting an event; it cannot be dismissed while the delete is in flight. Its buttons are
- * disabled meanwhile, so focus waits on the dialog itself instead of falling to the page, and a failed
- * delete hands it back to the Delete button for the retry.
- */
 export default function DeleteEventDialog({ busy, error, onCancel, onConfirm }: {
   busy: boolean;
   error: DeleteEventError | null;
@@ -16,14 +10,10 @@ export default function DeleteEventDialog({ busy, error, onCancel, onConfirm }: 
   onConfirm: () => void;
 }) {
   const { text } = useEventsCopy();
-  /** Focus starts on Cancel, the action that keeps the event. */
   const cancelButton = useRef<HTMLButtonElement | null>(null);
-  /** The Delete button that started the delete, set by its click. */
   const deleteButton = useRef<HTMLButtonElement | null>(null);
   const wasBusy = useRef(busy);
-  // Only a delete that starts disables Delete event: focus waits on the dialog while it runs and comes back
-  // when it ends without deleting. A delete refused before it starts never takes focus off the button.
-  // Layout timing moves focus before the browser drops it from the disabled button.
+  // Only a started delete disables Delete event; a refusal before it starts never takes focus off the dialog.
   useLayoutEffect(() => {
     if (busy) deleteButton.current?.closest("dialog")?.focus();
     else if (wasBusy.current) deleteButton.current?.focus();

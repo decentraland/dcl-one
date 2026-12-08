@@ -160,14 +160,12 @@ export async function generateEntityNamesType(
   fs: FileSystemInterface,
 ): Promise<void> {
   try {
-    // Find the Name component definition
     const NameComponent: typeof Name = engine.getComponentOrNull(Name.componentId) as typeof Name;
 
     if (!NameComponent) {
       throw new Error('Name component not found in engine');
     }
 
-    // Collect all names from entities
     const names: string[] = [];
     for (const [_, nameValue] of engine.getEntitiesWith(NameComponent)) {
       if (nameValue.value) {
@@ -175,7 +173,6 @@ export async function generateEntityNamesType(
       }
     }
 
-    // Sort names for consistency
     names.sort();
     const namesSet = new Set(names);
 
@@ -185,22 +182,17 @@ export async function generateEntityNamesType(
 
     __ENTITY_NAMES_CACHE = namesSet;
 
-    // Remove duplicates
     const uniqueNames = Array.from(namesSet);
 
-    // Generate valid TypeScript identifiers and handle duplicates in a single pass
     const validNameMap = new Map<string, string>();
     const finalNames: Array<{ original: string; valid: string }> = [];
 
     for (const name of uniqueNames) {
-      // Create a valid TypeScript identifier
       let validName = name
         .replace(/[^a-zA-Z0-9_]/g, '_') // Replace non-alphanumeric chars with underscore
         .replace(/^[0-9]/, '_$&'); // Prepend underscore if starts with number
 
-      // Handle collision if this valid name already exists
       if (validNameMap.has(validName)) {
-        // Add numeric suffix for uniqueness
         let suffix = 1;
         while (validNameMap.has(`${validName}_${suffix}`)) {
           suffix++;
@@ -208,15 +200,12 @@ export async function generateEntityNamesType(
         validName = `${validName}_${suffix}`;
       }
 
-      // Store the mapping and add to result
       validNameMap.set(validName, name);
       finalNames.push({ original: name, valid: validName });
     }
 
-    // Generate the .d.ts file content
     let fileContent = '// Auto-generated entity names from the scene\n\n';
 
-    // Add a constant object with name keys for IDE autocompletion
     fileContent +=
       '\n/**\n * Object containing all entity names in the scene for autocomplete support.\n */\n';
     fileContent += `export enum ${typeName} {\n`;
@@ -227,17 +216,14 @@ export async function generateEntityNamesType(
 
     fileContent += '} \n';
 
-    // Check if file exists and compare content before writing
     const fileExists = await fs.existFile(outputPath);
     if (fileExists) {
       const existingContent = (await fs.readFile(outputPath)).toString('utf-8');
       if (existingContent === fileContent) {
-        // Content is identical, no need to write
         return;
       }
     }
 
-    // Write to file only if content is different or file doesn't exist
     await fs.writeFile(outputPath, Buffer.from(fileContent, 'utf-8'));
   } catch (e) {
     console.error(`Fail to generate entity names types: ${e}\n`);

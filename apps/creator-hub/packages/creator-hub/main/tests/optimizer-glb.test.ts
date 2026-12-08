@@ -10,8 +10,7 @@ const GLB_MAGIC = 0x46546c67;
 const JSON_CHUNK = 0x4e4f534a;
 const BIN_CHUNK = 0x004e4942;
 
-// A GLB assembled by hand, with the JSON chunk left exactly as long as its text — which is
-// what a spec-violating exporter produces when the text length is not a multiple of 4.
+// A GLB assembled by hand with its JSON chunk exactly as long as the text, as a spec-violating exporter writes it.
 function rawGlb(json: object, bin: Buffer): Buffer {
   const jsonBuf = Buffer.from(JSON.stringify(json), 'utf8');
   const total = 12 + 8 + jsonBuf.length + 8 + bin.length;
@@ -51,7 +50,6 @@ describe('GLB helpers', () => {
     });
 
     it('should return an already aligned buffer untouched', () => {
-      // rawGlb writes no padding, so alignment depends on the text length: this one is 52 bytes
       const json = { asset: { version: '2.0' }, extras: { pad: 'abcde' } };
       const glb = rawGlb(json, Buffer.alloc(4));
       expect(glb.readUInt32LE(12) % 4).toBe(0);

@@ -673,7 +673,6 @@ fn is_retryable(e: &reqwest::Error) -> bool {
 /// through the delete path (the blobs are withheld, as for an owner's
 /// delete). Returns how many it deleted, or would delete on a dry run.
 async fn prune(target: &PgPool, seen: &HashSet<Uuid>, dry_run: bool) -> anyhow::Result<u64> {
-    // Only the delete path is used: no URLs, and a cache that holds nothing.
     let db = crate::db::Database::new(target.clone(), "", 0, 0);
     let mut pruned = 0u64;
     let mut after = Uuid::nil();

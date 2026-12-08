@@ -17,15 +17,12 @@
   background: var(--dcl-neutrals-onix);
 }
 
-/* The shop-card's land type: the network in body/xs, Text/Secondary. */
 .network {
   color: var(--dcl-text-secondary);
   font-size: var(--dcl-font-size-body-xs);
   line-height: 1.5;
 }
 
-/* The coordinates or estate size: the design system's tag (light container, secondary tone), a 14px pin before a
-   parcel's coordinates. */
 .tag {
   display: inline-flex;
   box-sizing: border-box;
@@ -45,7 +42,6 @@
   padding-left: var(--dcl-space-8);
 }
 
-/* The LAND category chip: the shop/land icon on a 26px square at radius/xs on White/10. */
 .category {
   display: inline-flex;
   box-sizing: border-box;

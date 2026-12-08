@@ -668,7 +668,6 @@ fn options(shared: &Shared, link: &Arc<Link>) -> async_nats::ConnectOptions {
 }
 
 async fn supervise(shared: Arc<Shared>, mut rx: mpsc::Receiver<Outbound>) {
-    // connect() spawns this only for an enabled bus.
     let Some(url) = shared.url.clone() else {
         tracing::error!("NATS link supervisor started without a URL");
         return;
@@ -1290,7 +1289,6 @@ mod tests {
         })
         .await
         .expect("ready");
-        // Startup/readiness exchanges are independent of publication.
         while timeout(Duration::from_millis(50), fences.next())
             .await
             .is_ok()
@@ -1312,7 +1310,6 @@ mod tests {
                 .is_err(),
             "ordinary publications must not generate private-inbox confirmation traffic"
         );
-        // The periodic transport fence remains: it does not acknowledge these publications.
         assert!(
             timeout(Duration::from_secs(6), fences.next())
                 .await

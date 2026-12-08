@@ -1,7 +1,5 @@
 #!/usr/bin/env node
-// Output fixture: services/catalyst/tests/fixtures/conformance/social/source-contracts/referral-numbers.json
-// Actual config provider, referral component/adapter, PG wrapper and HTTP error
-// middleware. PostgreSQL TEMP relations; all outbound providers injected.
+// Output fixture: services/catalyst/tests/fixtures/conformance/social/source-contracts/referral-numbers.json. Runs the source config provider, referral adapter, PG wrapper and HTTP error middleware on TEMP relations; providers injected.
 const { requireNode26, sourceCapture, sha256, requireDatabaseUrl } = require('./social-capture-common.cjs')
 requireNode26()
 if (!process.argv[2] || !process.argv[3]) throw Error('Usage: node tooling/social-service-referral-number-cases.cjs <upstream-checkout> <output.json>')

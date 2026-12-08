@@ -74,7 +74,6 @@ async fn ban_and_privacy_write_failures_preserve_source_committed_stages() {
         for place in std::iter::once(old_place)
             .chain((name == "update-place-insert-failure").then_some(new_place))
         {
-            // An already-held replacement passes real ownership preflight.
             sqlx::query("INSERT INTO social.community_places(place_id,community_id,added_by) VALUES($1,$2,$3)").bind(place).bind(id).bind(&owner.address).execute(&rig.pool).await.unwrap();
         }
         let fault = match name {
@@ -113,8 +112,6 @@ async fn ban_and_privacy_write_failures_preserve_source_committed_stages() {
         let suffix = Uuid::new_v4().simple().to_string();
         let function = format!("social.reject_{suffix}");
         let trigger = format!("reject_{suffix}");
-        // Identifiers are random UUID hex or fixed table/event variants; all
-        // predicate values are UUIDs and messages are fixed fixture names.
         if let Some((table, event, predicate)) = &fault {
             sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE FUNCTION {function}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION '%',TG_ARGV[0]; END $$; CREATE TRIGGER {trigger} BEFORE {event} ON social.{table} FOR EACH ROW WHEN ({predicate}) EXECUTE FUNCTION {function}('fixture {name}')"))).execute(&rig.pool).await.unwrap();
         }
@@ -179,7 +176,6 @@ async fn ban_and_privacy_write_failures_preserve_source_committed_stages() {
         let state:(bool,i64,i64,i64,i64,Option<Vec<String>>)=sqlx::query_as("SELECT (SELECT private FROM social.communities WHERE id=$1),(SELECT count(*) FROM social.community_members WHERE community_id=$1 AND member_address=$2),(SELECT count(*) FROM social.community_post_likes WHERE post_id=$3 AND user_address=$2),(SELECT count(*) FROM social.community_bans WHERE community_id=$1 AND active),(SELECT count(*) FROM social.community_requests WHERE community_id=$1),(SELECT array_agg(place_id ORDER BY place_id) FROM social.community_places WHERE community_id=$1)").bind(id).bind(&member.address).bind(post).fetch_one(&rig.pool).await.unwrap();
         let mut expected = case["state"].clone();
         if name == "update-place-insert-failure" {
-            // the place replacement is one transaction here: a failed insert keeps the places it would remove
             let mut places = vec![old_place, new_place];
             places.sort();
             expected["places"] = json!(places);

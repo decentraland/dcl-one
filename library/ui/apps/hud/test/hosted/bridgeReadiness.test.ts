@@ -8,11 +8,9 @@ import { FakeDriver, renderSession, enterAsGuest } from '../harness'
 // TRANSPORT: the page↔scene handshake. A BroadcastChannel drops anything posted before the other
 // end subscribes, so the page holds its messages until the scene answers `hello` (issue #1233).
 
-/** A stand-in for the bridge scene: records what the page posts, answers when told to. */
 class FakeScene {
   readonly received: PageToScene[] = []
   private readonly ch: BroadcastChannel
-  /** Answer every hello, like the real scene does. */
   autoAnswer = false
 
   constructor(name: string) {
@@ -42,14 +40,10 @@ class FakeScene {
   }
 }
 
-/** BroadcastChannel delivery is asynchronous, and on a loaded CI runner it takes more than the one
- *  macrotask a bare setTimeout(0) waits for — so poll for the outcome rather than assume a turn.
- *  (A single `settle()` passed locally and failed in CI: bridgeReadiness at Build and Deploy Web.) */
 const until = (check: () => boolean): Promise<void> =>
   vi.waitFor(() => {
     if (!check()) throw new Error('not yet')
   })
-
 
 let open: Array<{ close: () => void }> = []
 const track = <T extends { close: () => void }>(x: T): T => {
@@ -81,7 +75,6 @@ describe('bridge readiness handshake', () => {
     ch.send({ kind: 'getProfile' })
     ch.send({ kind: 'getNotifications' })
     await until(() => scene.kinds().includes('hello'))
-    // Nothing but the handshake has gone out.
     expect(scene.kinds().filter((k) => k !== 'hello')).toEqual([])
     expect(ch.isReady()).toBe(false)
 
@@ -108,7 +101,6 @@ describe('bridge readiness handshake', () => {
     const ch = track(new BridgeChannel(name, () => {}))
     ch.send({ kind: 'getProfile' })
 
-    // The scene subscribes only now, having missed every hello so far.
     const scene = track(new FakeScene(name))
     scene.autoAnswer = true
     await vi.advanceTimersByTimeAsync(600)
@@ -124,7 +116,6 @@ describe('bridge readiness handshake', () => {
     const onUnavailable = vi.fn()
     track(new BridgeChannel(name, () => {}, onUnavailable))
 
-    // Before sign-in there is legitimately no bridge scene on web.
     await vi.advanceTimersByTimeAsync(120_000)
     expect(onUnavailable).not.toHaveBeenCalled()
   })
@@ -152,7 +143,6 @@ describe('bridge readiness handshake', () => {
     await vi.advanceTimersByTimeAsync(31_000)
     expect(onUnavailable).toHaveBeenCalledTimes(1)
 
-    // The session arms on every phase change past launch (entering → world).
     ch.expectReady()
     await vi.advanceTimersByTimeAsync(60_000)
     expect(onUnavailable).toHaveBeenCalledTimes(1)
@@ -190,11 +180,10 @@ describe('bridge readiness handshake', () => {
     const scene = track(new FakeScene(name))
     const ch = track(new BridgeChannel(name, () => {}))
 
-    ch.send({ kind: 'getProfile' }) // belongs to the scene: queued
+    ch.send({ kind: 'getProfile' })
     ch.sendNow({ kind: 'rpc:req', id: 'a', method: 'loginPrevious' })
     await until(() => scene.kinds().includes('rpc:req'))
 
-    // Sign-in reaches the engine while the scene is still booting; the scene's own request waits.
     expect(scene.kinds()).not.toContain('getProfile')
   })
 
@@ -235,7 +224,6 @@ describe('an unreachable bridge is surfaced, not silent', () => {
   it('stays quiet with the HUD hidden: no panels to explain (the places embed, ?hud=0)', async () => {
     const h = renderSession()
     await enterAsGuest(h)
-    // read when the report lands (a ?hud=0 boot skips the lobby enterAsGuest drives)
     history.replaceState(null, '', '/?hud=0')
     try {
       h.driver.emit({ kind: 'bridgeUnavailable' })
@@ -251,7 +239,6 @@ describe('an unreachable bridge is surfaced, not silent', () => {
 describe("Verifying's clock follows the bridge", () => {
   afterEach(() => vi.useRealTimers())
 
-  /** A guest sign-in that sits in Verifying: no welcome answer comes. */
   async function verifyingWith(bridgeReady: () => boolean) {
     const driver = new FakeDriver()
     driver.welcome = null

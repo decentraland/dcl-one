@@ -53,8 +53,7 @@ function watch<T>(watcher: Watcher<T>): Watcher<unknown> {
   return watcher as Watcher<unknown>;
 }
 
-// What the user changed in the inspector's own UI state. Each watcher compares one
-// selector's result by reference, so unrelated store updates cost a few `===` checks.
+// Each watcher compares one selector by reference, so unrelated store updates cost a few `===` checks.
 const WATCHERS: Watcher<unknown>[] = [
   watch({
     select: s => s.ui.hiddenPanels,
@@ -146,7 +145,6 @@ const WATCHERS: Watcher<unknown>[] = [
   }),
 ];
 
-/** Records panel, tab, mode and preference changes made in the inspector's own UI. */
 export function trackRedux({ store, emit }: ReduxTrackerOptions): StopTracker {
   let previous = WATCHERS.map(watcher => watcher.select(store.getState()));
 

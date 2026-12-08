@@ -18,11 +18,8 @@ import {
 } from './interaction-convention';
 import { findComponentFn } from './parse-adapter';
 
-// These helpers take the raw ESTree PROGRAM, so obtain it via parseSync directly.
 const prog = (source: string) => parseSync('Ui.tsx', source).program as any;
 
-// Locate the returned JSX element's sole spread and resolve it, mirroring what
-// parse-adapter does at the `hasSpread` gate.
 function resolve(source: string): InteractionAst | null {
   const program = prog(source);
   const fn = findComponentFn(program) as any;
@@ -105,7 +102,6 @@ describe('when writing interaction layers', () => {
       setInteractionNested(ast, 'hover', 'uiBackground', { color: { r: 1, g: 0, b: 0, a: 1 } }),
     );
     expect(next).toContain('hover: { uiBackground: { color: { r: 1, g: 0, b: 0, a: 1 } } }');
-    // The base layer is untouched.
     expect(next).toContain('base: { uiBackground: { color: { r: 1, g: 1, b: 1, a: 1 } } }');
   });
 
@@ -205,8 +201,6 @@ export function Ui() {
 }
 `;
 
-  // Mirrors parse-adapter.isLayerableProp for a UiEntity (the store injects the
-  // real one); `key` is deliberately NOT layerable.
   const isLayerable = (n: string) =>
     n === 'uiTransform' || n === 'uiBackground' || n.startsWith('onMouse');
 
@@ -242,7 +236,6 @@ export function Ui() {
     const next = wrap(PLAIN);
     expect(next).toContain('uiTransform: { width: 400, height: 200 }');
     expect(next).toContain('onMouseDown: () => onClick({ state, props })');
-    // `key` is not a style/event the editor models — it stays an attribute.
     expect(next).toMatch(/<UiEntity[\s\S]*key="k"/);
     expect(next).not.toContain('uiTransform={{');
   });

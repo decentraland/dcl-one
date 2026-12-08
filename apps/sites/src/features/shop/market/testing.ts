@@ -1,6 +1,3 @@
-// Test doubles for the seller and marketplace flows: an EIP-1193 wallet backed by a real private key (so
-// typed-data signatures recover to its address, as a wallet's would), recording every transaction it is
-// asked to send, and an in-memory JSON-RPC answering the reads and receipts those flows make.
 
 import { decodeFunctionData, encodeFunctionResult, type Abi, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
@@ -19,7 +16,6 @@ export type FakeWallet = Eip1193Provider & {
   chainId: number;
   sent: SentTx[];
   signed: unknown[];
-  /** Make the next wallet request of `method` fail with this error. */
   failNext(method: string, error: unknown): void;
 };
 
@@ -73,20 +69,14 @@ export function fakeWallet(opts: { key?: Hex; chainId?: number } = {}): FakeWall
   return wallet;
 }
 
-/** A stub's answer that never comes: the read stalls (an RPC that does not respond). */
 export const STALL = Symbol("stall");
 
 export type ContractStub = { abi: Abi; answer: (functionName: string, args: readonly unknown[]) => unknown };
 
-/**
- * Installs an in-memory JSON-RPC: `eth_call` is decoded against the stubbed contract's ABI and answered
- * by `answer`; receipts are successful unless listed in `reverted` or `pending`. Returns the restore.
- */
 export function fakeChain(opts: {
   contracts?: Record<string, ContractStub>;
   reverted?: Set<string>;
   pending?: Set<string>;
-  /** Receipts whose read never answers (a stalled RPC). */
   stalled?: Set<string>;
   calls?: { chainId: ChainId; method: string; params: unknown[] }[];
 }): () => void {
@@ -116,19 +106,16 @@ export const noWait = { sleep: async () => {}, pollMs: 0, timeoutMs: 0 };
 
 export type FakeReply = { status?: number; body: unknown };
 
-/** A reply that never comes: the page's loading state stays on screen. */
 export const PENDING = (): Promise<FakeReply> => new Promise<FakeReply>(() => {});
 
 export type FakeRoute = {
   method: string;
-  /** Matched against the path under /shop-api (canonical mode). */
   path: RegExp;
   reply: (req: { url: URL; body: unknown; headers: Record<string, string> }) => FakeReply | Promise<FakeReply>;
 };
 
 export type FakeShop = { client: ShopClient; requests: { method: string; url: URL; body: unknown; signed: boolean }[] };
 
-/** A ShopClient over an in-memory transport: unmatched routes answer 501 (never an invented body). */
 export function fakeShop(routes: FakeRoute[], opts: { signer?: string | null } = {}): FakeShop {
   const requests: FakeShop["requests"] = [];
   const signerAddress = opts.signer === undefined ? "0x0000000000000000000000000000000000000b0b" : opts.signer;

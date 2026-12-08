@@ -9,9 +9,7 @@ export function mapValueToInputAction(value: string): InputAction | undefined {
   return INPUT_ACTIONS.find($ => $.value === Number(value))?.value;
 }
 
-// `maxCameraDistance` stays optional: the proto's default is "none", and the
-// inspector doesn't model the field — defaulting it would write a real camera
-// distance limit into every pointer event.
+// `maxCameraDistance` stays optional: defaulting it would write a real camera limit into every event.
 type PointerEventInfoDefaults = Required<Omit<PBPointerEvents_Info, 'maxCameraDistance'>> &
   Pick<PBPointerEvents_Info, 'maxCameraDistance'>;
 

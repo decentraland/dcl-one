@@ -18,7 +18,6 @@ spec.loader.exec_module(build)
 artifact = build.artifact
 SHA = 'a' * 40
 
-
 class EngineCacheTests(unittest.TestCase):
     def test_hashing_changes_invalidate_web_artifacts_but_reuse_the_engine(self):
         path = 'library/hashing/src/index.ts'
@@ -30,7 +29,6 @@ class EngineCacheTests(unittest.TestCase):
         web_after = artifact.inputs(self.root)
         self.assertNotEqual(web_after, web_before)
         self.assertEqual(artifact.engine_inputs(self.root), engine_before)
-        # bevy-ci.py selects no lane for markdown, so markdown is not part of the fingerprint.
         self.write('library/hashing/README.md', 'prose')
         subprocess.run(['git', 'add', 'library/hashing/README.md'], cwd=self.root, check=True)
         self.assertEqual(artifact.inputs(self.root), web_after)
@@ -125,8 +123,7 @@ class EngineCacheTests(unittest.TestCase):
                 self.assertNotEqual(engine_key, artifact.engine_inputs(self.root))
                 self.write(path, 'input')
 
-    # The write keys are compiled in: a changed value misses the engine cache, but the Sites
-    # import, which runs without the variables, still verifies the build CI made with them.
+    # The write keys are compiled in: a changed value misses the engine cache, but the Sites import (no variables) still verifies the CI build made with them.
     def test_segment_write_keys_miss_the_engine_cache_but_not_the_import(self):
         with patch.dict(os.environ, {name: '' for name in artifact.BUILD_ENV}):
             cache_key = artifact.engine_cache_key(self.root)
@@ -248,7 +245,6 @@ class EngineCacheTests(unittest.TestCase):
             self.assertEqual(sum(c[0] == 'wasm-pack' for c in calls), 2)
             self.assertTrue(any(c[0] == 'bash' for c in calls))
             self.assertIn(('bash', './build.sh'), calls)
-            # The optimized preview is packaged under the size limit.
             self.assertIn(('--max-wasm-gzip', str(build.PREVIEW_MAX_WASM_GZIP)),
                           [c[3:5] for c in calls if str(c[1]).endswith('tools/package.py')])
             self.assertFalse((self.cache / 'pkg/sandbox_worker.bundle.js').exists())
@@ -306,7 +302,6 @@ class EngineCacheTests(unittest.TestCase):
         cargo = ('cargo', 'build', '--locked', '--release', '--target', 'wasm32-unknown-unknown',
                  '--lib', '-p', 'decentra-bevy', '-p', 'dcl_scene_wasm', '--no-default-features',
                  '--features=decentra-bevy/livekit,decentra-bevy/social')
-        # The bindings script compiles a test build in the same target.
         bindings = ('bash', './scripts/gen-ts-bindings.sh')
         self.assertEqual(run('--no-opt', '--target-only'), [cargo, bindings])
         # The settings Cargo hashes are the ones of a pull request's shared build.
@@ -315,13 +310,11 @@ class EngineCacheTests(unittest.TestCase):
         self.assertEqual(environment['RUSTUP_TOOLCHAIN'], 'nightly-2026-04-15')
         self.assertEqual(run('--target-only'), [cargo, bindings])
         self.assertNotIn('CARGO_PROFILE_RELEASE_CODEGEN_UNITS', calls[0][1])
-        # This mode packs no engine and takes no engine option.
         for flags in (('--engine-cache', str(self.root / 'engine')), ('--shared-build',)):
             with self.assertRaises(SystemExit), patch.object(sys, 'stderr'):
                 run('--target-only', *flags)
             self.assertEqual(calls, [])
         self.assertFalse((self.root / 'engine').exists())
-
 
 if __name__ == '__main__':
     unittest.main()

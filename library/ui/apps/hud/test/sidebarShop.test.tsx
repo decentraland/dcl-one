@@ -5,8 +5,6 @@ import { siteUrl } from '@hud-host'
 import { Sidebar } from '../features/sidebar/Sidebar'
 import { fakeSession, renderSettled } from './harness'
 
-// The cases below are for a host with no in-world Shop. The Play host has one, and this file runs in its project too,
-// so the switch is set here and not read from the host.
 vi.mock('@hud-host', async (original) => ({ ...(await original<object>()), IN_WORLD_SHOP: false }))
 
 afterEach(() => {
@@ -14,8 +12,6 @@ afterEach(() => {
   history.replaceState(null, '', location.pathname)
 })
 
-// A host with no in-world Shop: its bar opens the web Shop. The mock HUD has no engine, and opens its Shop all the
-// same so it can be seen beside the bar.
 describe('the bar’s Shop button', () => {
   it('?mock=1 opens the in-world Shop in place of the web Shop, with no panel', async () => {
     history.replaceState(null, '', '?mock=1')

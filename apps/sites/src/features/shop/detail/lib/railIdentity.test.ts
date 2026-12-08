@@ -30,15 +30,10 @@ describe("the related rail's anchor", () => {
   });
 
   it("takes a token's item only from a row on the anchor's network", () => {
-    // An Ethereum token with no item, and a Polygon card for token 42 of item 9 at the same address: no item, so the
-    // read waits rather than pairing Ethereum with the Polygon token's item.
     const shownWithoutItem = { ...ON_ETHEREUM, itemId: null };
     expect(railIdentity({ routeItemId: null, routeTokenId: "42", shown: [shownWithoutItem, null], passed: { ...ON_POLYGON, itemId: "9" }, meta: null })).toEqual({ network: "ETHEREUM", itemId: null });
-    // The same with a resale row on Polygon.
     expect(railIdentity({ routeItemId: null, routeTokenId: "42", shown: [shownWithoutItem, { ...ON_POLYGON, itemId: "9" }], passed: null, meta: null })).toEqual({ network: "ETHEREUM", itemId: null });
-    // A row that names no network isn't established on Ethereum either.
     expect(railIdentity({ routeItemId: null, routeTokenId: "42", shown: [shownWithoutItem, { itemId: "9" }], passed: null, meta: null }).itemId).toBeNull();
-    // An Ethereum card or resale for the token is a fallback that holds.
     expect(railIdentity({ routeItemId: null, routeTokenId: "42", shown: [shownWithoutItem, null], passed: { ...ON_ETHEREUM, itemId: "7" }, meta: null })).toEqual({ network: "ETHEREUM", itemId: "7" });
     expect(railIdentity({ routeItemId: null, routeTokenId: "42", shown: [shownWithoutItem, { ...ON_ETHEREUM, itemId: "7" }], passed: null, meta: null })).toEqual({ network: "ETHEREUM", itemId: "7" });
   });

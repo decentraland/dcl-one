@@ -34,22 +34,17 @@ import {
 type Thumbnails = { path: string; content: Uint8Array }[];
 
 type Options = {
-  /** Unfiltered tree: the filters and the search only hide nodes, they must not hide siblings. */
   tree: Map<string, TreeNode>;
   thumbnails: Thumbnails;
-  /** Empty folders that only exist in the explorer until something is put inside. */
   virtualFolders: string[];
 };
 
-/** A transfer refused for a reason the user can act on; its message is shown as is. */
 class TransferError extends Error {}
 
-/** A transfer's written paths, plus what went wrong after: sources not removed, references not updated. */
 type TransferOutcome = { written: string[]; leftBehind: string[]; staleReferences: boolean };
 
 const READ_ONLY_HINT = 'the scene folder and the built-in animations are read only';
 
-/** File and folder operations of the Local Assets tab. Paths are relative to `assets/`. */
 export function useAssetOperations({ tree, thumbnails, virtualFolders }: Options) {
   const dispatch = useAppDispatch();
   const sdk = useSdk();
@@ -67,7 +62,6 @@ export function useAssetOperations({ tree, thumbnails, virtualFolders }: Options
     [tree, virtualFolders],
   );
 
-  /** Every file below `path` (or the file itself), keyed by its path relative to `path`'s parent. */
   const readEntries = useCallback(async (path: string, isFolder: boolean) => {
     const dataLayer = getDataLayerInterface();
     if (!dataLayer) throw new Error('Data layer is not available');
@@ -84,7 +78,6 @@ export function useAssetOperations({ tree, thumbnails, virtualFolders }: Options
     return entries;
   }, []);
 
-  /** The file at `path` (relative to `assets/`), or undefined when there is none. */
   const readIfExists = useCallback(async (path: string): Promise<Uint8Array | undefined> => {
     const dataLayer = getDataLayerInterface();
     if (!dataLayer) throw new Error('Data layer is not available');
@@ -93,7 +86,6 @@ export function useAssetOperations({ tree, thumbnails, virtualFolders }: Options
     return file?.success ? file.content : undefined;
   }, []);
 
-  /** Adds copies of the files transferred models load by relative URI, where they will look. */
   const addGltfResources = useCallback(
     async (files: { from: string; to: string }[], content: Map<string, Uint8Array>) => {
       for (const { from, to } of files) {
@@ -155,7 +147,6 @@ export function useAssetOperations({ tree, thumbnails, virtualFolders }: Options
     [sdk],
   );
 
-  /** Copies `fromPath` to `toPath`, or moves it with `removeSource`. */
   const transfer = useCallback(
     async (
       fromPath: string,
@@ -220,7 +211,6 @@ export function useAssetOperations({ tree, thumbnails, virtualFolders }: Options
     [pushNotification],
   );
 
-  /** Renames `path` to `newName` in the same folder. Returns the new path when it worked. */
   const rename = useCallback(
     async (path: string, newName: string): Promise<string | undefined> => {
       const node = tree.get(path);
@@ -256,11 +246,6 @@ export function useAssetOperations({ tree, thumbnails, virtualFolders }: Options
     [tree, getSiblingNames, transfer, notifyError],
   );
 
-  /**
-   * Copies (or moves, with `move`) every path into `targetFolder`, or into each path's own folder
-   * when it is omitted. Names already taken in the destination get a "copy" suffix, including the
-   * ones taken earlier in the same batch. Returns the new paths of the items that made it.
-   */
   const transferMany = useCallback(
     async (
       paths: string[],
@@ -357,7 +342,6 @@ export function useAssetOperations({ tree, thumbnails, virtualFolders }: Options
     [copyLines],
   );
 
-  /** Validates a folder name in `parentPath` (`current` when renaming); returns the path when free. */
   const getNewFolderPath = useCallback(
     (parentPath: string, name: string, current?: string): string | undefined => {
       const trimmed = name.trim();

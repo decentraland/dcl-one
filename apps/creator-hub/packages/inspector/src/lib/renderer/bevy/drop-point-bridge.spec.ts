@@ -1,11 +1,6 @@
 import { createDropPointBridge } from './drop-point-bridge';
 
-/**
- * The drop-point bridge turns the one-way bus into a request/response: it posts
- * `query-drop-point` and resolves with the agent's `drop-point` reply (correlated
- * by id), or null on a miss / timeout. Driven with a fake channel that records
- * posts and lets the test play the agent's reply back through `onmessage`.
- */
+/** Tests the drop-point request/response bridge with a fake channel: the reply is correlated by id, and a miss or timeout resolves null. */
 describe('createDropPointBridge', () => {
   let posted: any[];
   let onmessage: ((ev: { data: unknown }) => void) | null;
@@ -22,7 +17,6 @@ describe('createDropPointBridge', () => {
     close() {},
   };
 
-  // Play a reply from the agent back onto the channel.
   const reply = (msg: unknown) => onmessage?.({ data: { to: 'page', msg } });
 
   beforeEach(() => {
@@ -97,7 +91,6 @@ describe('createDropPointBridge', () => {
       const id2 = posted[1].msg.id;
       expect(id1).not.toBe(id2);
 
-      // Reply out of order.
       reply({ kind: 'drop-point', id: id2, position: { x: 2, y: 0, z: 2 } });
       reply({ kind: 'drop-point', id: id1, position: { x: 1, y: 0, z: 1 } });
 

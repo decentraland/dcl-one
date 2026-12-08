@@ -1,11 +1,9 @@
-// Runs the rule book off the main thread when the browser allows it, so parsing a model never freezes the page.
 import { captureError } from '../monitoring'
 import { runRuleBook, type RuleBookJob, type RuleBookOutput } from './ruleBook'
 
 type Reply = { id: number; output?: RuleBookOutput; error?: string }
 type Pending = { resolve: (output: RuleBookOutput) => void; reject: (error: Error) => void; timer: number }
 
-/** A run still going after this is taken as hung: the worker is replaced so checks (and the publish modal) move on. */
 export const WORKER_TIMEOUT_MS = 60_000
 
 let worker: Promise<Worker | null> | null = null
@@ -44,7 +42,6 @@ async function spawn(): Promise<Worker | null> {
   }
 }
 
-/** Stops `instance` and fails its in-flight runs; their bytes were transferred, so they can't be resent. */
 function discard(instance: Worker, error: Error) {
   for (const job of pending.values()) {
     clearTimeout(job.timer)

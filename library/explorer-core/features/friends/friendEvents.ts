@@ -1,5 +1,4 @@
-// Outcome of each friend action as the bridge reports it, for surfaces that wait on one (the
-// request popups show "Friend Request Sent" only once the service accepted it).
+// Outcome of each friend action as the bridge reports it, for surfaces that wait on one.
 import type { FriendAction } from '../../engine/protocol'
 
 export interface FriendEvent {

@@ -9,11 +9,9 @@ import {
 } from './modules/optimizer/compress-pool';
 import { runPipeline } from './modules/optimizer/pipeline';
 
-// Entry of the optimizer worker: a separate bundle (main/vite.worker.config.js) that the host
-// (modules/optimizer/index.ts) copies next to the downloaded toolchain and runs on the bundled
-// real Node. The job arrives in OPTIMIZER_JOB; progress, the result, and errors go back as one
-// JSON object per stdout line. Texture compression fans out over worker threads that load this
-// same file with `workerData.role` set, so the entry first checks which role it was started in.
+// Entry of the optimizer worker: a separate bundle the host copies next to the toolchain and runs on the bundled Node.
+// The job arrives in OPTIMIZER_JOB; results and errors come back as one JSON object per stdout line. Texture threads
+// load this same file with `workerData.role` set, so the entry checks its role first.
 
 function send(message: OptimizeWorkerMessage): Promise<void> {
   return new Promise(resolve => {

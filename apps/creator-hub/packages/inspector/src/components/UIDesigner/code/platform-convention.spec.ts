@@ -15,17 +15,13 @@ import {
   wrapInPlatformEdits,
 } from './platform-convention';
 
-// These helpers take the raw ESTree PROGRAM, so obtain it via parseSync directly.
 const prog = (source: string) => parseSync('Ui.tsx', source).program as any;
 
 const componentOf = (source: string) => findComponentFn(prog(source)) as any;
 
-// The expression the component returns, plus the statements it's scoped by —
-// mirroring what parse-adapter feeds parsePlatformConditional.
 function returned(source: string): { expr: any; statements: any[] } {
   const fn = componentOf(source);
   const statements = componentStatements(fn);
-  // A concise-body arrow has no statements — its body IS the returned expression.
   let expr = statements.length
     ? statements.find((s: any) => s.type === 'ReturnStatement')?.argument
     : fn?.body;
@@ -33,7 +29,6 @@ function returned(source: string): { expr: any; statements: any[] } {
   return { expr, statements };
 }
 
-// The sole JSX child expression container of the returned element.
 function soleChildContainer(source: string): { expr: any; statements: any[] } {
   const { expr, statements } = returned(source);
   const container = (expr?.children ?? []).find((c: any) => c.type === 'JSXExpressionContainer');
@@ -69,7 +64,6 @@ describe('when parsing the platform convention', () => {
     const ast = resolveRoot(ROOT_FORM)!;
     expect(ROOT_FORM.slice(ast.mobile.start, ast.mobile.end)).toBe('<MobileMenu />');
     expect(ROOT_FORM.slice(ast.desktop.start, ast.desktop.end)).toBe('<DesktopBar />');
-    // The root form has no expression container, so `outer` IS the conditional.
     expect(ast.outer).toBe(ast.conditional);
   });
 

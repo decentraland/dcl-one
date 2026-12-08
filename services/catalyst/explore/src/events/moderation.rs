@@ -210,8 +210,6 @@ pub fn apply_admin_state(
         raw.insert("description".into(), json!(description));
         handled = true;
     }
-    // Editing an existing rejection's explanation is independent of deciding
-    // the verdict again, so retain its original actor and feature decisions.
     if body.reason.is_some() && flag(raw, "rejected") {
         raw.insert("rejection_reason".into(), json!(body.reason));
         handled = true;
@@ -312,7 +310,6 @@ pub fn apply_admin_state_change(
 ) -> bool {
     match state {
         AdminState::Approve => {
-            // buildApprovalChanges (:131-146)
             if flag(raw, "approved")
                 && !flag(raw, "rejected")
                 && text(raw, "rejection_reason").is_none()
@@ -322,7 +319,6 @@ pub fn apply_admin_state_change(
             set_approved(raw, actor);
         }
         AdminState::Unapprove => {
-            // unapproveEventByActor (:184-195)
             if !flag(raw, "approved") && text(raw, "approved_by").is_none() {
                 return false;
             }
@@ -330,7 +326,6 @@ pub fn apply_admin_state_change(
             raw.insert("approved_by".into(), Value::Null);
         }
         AdminState::Reject(reason) => {
-            // buildRejectionChanges (:148-166): the reason compared as sent.
             if flag(raw, "rejected") && text(raw, "rejection_reason").as_deref() == Some(reason) {
                 return false;
             }
@@ -339,7 +334,6 @@ pub fn apply_admin_state_change(
             raw.insert("trending".into(), json!(false));
         }
         AdminState::Unreject => {
-            // unrejectEventByActor (:216-228)
             if !flag(raw, "rejected")
                 && text(raw, "rejected_by").is_none()
                 && text(raw, "rejection_reason").is_none()
@@ -417,9 +411,7 @@ where
     if mirrored && body.reason.is_some() && flag(&raw, "rejected") {
         let resolved = body.resolved()?;
         if resolved.rejected != Some(true) {
-            // Keep the ownership check and local moderation update in the
-            // same row-locked transaction. A feature-only overlay does not
-            // grant authority over the upstream's rejection decision.
+            // Keep the ownership check and local moderation update in one row-locked transaction; a feature-only overlay grants no authority over upstream's rejection decision.
             let locally_rejected: bool = sqlx::query_scalar(
                 "SELECT COALESCE(rejected, false) FROM explore.event_moderation WHERE event_id=$1",
             )
@@ -1193,7 +1185,6 @@ pub(super) async fn validate_references<'e, E>(
 where
     E: sqlx::PgExecutor<'e>,
 {
-    // `createEvent.ts:165-176`, `updateEvent.ts:362-373`.
     if let Some(categories) = raw.get("categories").and_then(Value::as_array) {
         let known = super::categories::list();
         if categories.len() > 25
@@ -1210,7 +1201,6 @@ where
             ));
         }
     }
-    // `updateEvent.ts:302-323`: `Schedule not found: <missing ids>`.
     if let Some(schedules) = raw.get("schedules").and_then(Value::as_array) {
         if schedules.len() > 100 {
             return Err(ApiError::bad_request("too many schedules"));
@@ -1284,7 +1274,6 @@ pub async fn create_as(
     places: Option<&crate::places::PlacesComponent>,
 ) -> Result<String, ApiError> {
     let mut body = body.clone();
-    // `createEvent.ts:83-93`: the custom url, then the images.
     if let Some(u) = body.url.as_deref().filter(|u| !u.is_empty()) {
         validate_event_url(u)?;
     }

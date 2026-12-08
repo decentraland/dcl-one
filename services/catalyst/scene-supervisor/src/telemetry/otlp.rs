@@ -138,7 +138,6 @@ fn window_ms(seconds: f64) -> i64 {
 }
 
 fn to_json(body: &impl Serialize) -> Bytes {
-    // plain structs of strings and finite numbers always serialize
     serde_json::to_vec(body).unwrap_or_default().into()
 }
 
@@ -370,7 +369,6 @@ pub fn metrics_body(
                 .unwrap_or_default()
         })
         .collect();
-    // name -> (kind, unit, description, points), in first-seen order
     let mut merged: Vec<(
         String,
         MetricKind,
@@ -416,7 +414,6 @@ pub fn metrics_body(
         .map(|(name, kind, unit, description, data_points)| {
             let (gauge, sum) = match kind {
                 MetricKind::Gauge => (Some(Gauge { data_points }), None),
-                // AGGREGATION_TEMPORALITY_DELTA
                 MetricKind::Sum => (
                     None,
                     Some(Sum {

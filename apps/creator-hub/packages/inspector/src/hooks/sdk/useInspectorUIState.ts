@@ -8,8 +8,7 @@ const INITIAL_UI_STATE: InspectorUIStateType = {
 };
 
 /**
- * Hook to read and update the InspectorUIState ECS component.
- * This component is stored on the RootEntity and persists UI state across sessions.
+ * Reads and updates the InspectorUIState component on the RootEntity, which persists UI state across sessions.
  */
 export const useInspectorUIState = () => {
   const [uiState, setUiState] = useState<InspectorUIStateType | null>(null);
@@ -19,7 +18,6 @@ export const useInspectorUIState = () => {
     setUiState(currentState || INITIAL_UI_STATE);
   });
 
-  // Listen for changes to the component
   useChange((event, { engine, components }) => {
     if (
       event.entity === engine.RootEntity &&

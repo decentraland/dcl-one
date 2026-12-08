@@ -472,7 +472,6 @@ pub fn is_loopback_host(host: &str) -> bool {
     if host == "localhost" {
         return true;
     }
-    // a private or link-local address can be anything on a network this machine reaches
     match host.parse::<IpAddr>() {
         Ok(ip) => ip.is_loopback(),
         Err(_) => false,
@@ -503,7 +502,6 @@ mod tests {
             assert!(refusal.to_string().contains("example.com"), "{refusal}");
             assert!(refusal.to_string().contains("--allow-host"), "{refusal}");
         }
-        // named with --allow-host: an ordinary scenario runs, a hostile one does not
         public
             .ensure_safe_for(false, &named("example.com"), &[])
             .unwrap();
@@ -514,7 +512,6 @@ mod tests {
             refusal.to_string().contains("--allow-hostile-host"),
             "{refusal}"
         );
-        // a hostile scenario needs both
         public
             .ensure_safe_for(true, &named("example.com"), &named("example.com"))
             .unwrap();
@@ -528,7 +525,6 @@ mod tests {
                 .ensure_safe_for(false, &[], &named("example.com"))
                 .is_err()
         );
-        // another host named does not admit this one
         assert!(
             public
                 .ensure_safe_for(false, &named("example.org"), &[])
@@ -672,7 +668,6 @@ mod tests {
             .iter()
             .map(|line| {
                 if line.starts_with(replaced) {
-                    // `replaced` is the start of the line; `public` is the whole new line
                     public.to_owned()
                 } else {
                     (*line).to_owned()
@@ -717,7 +712,6 @@ mod tests {
                 "livekit_media = { front = \"127.0.0.1:6215\", real = \"8.8.8.8:5215\" }",
             ),
         ];
-        // the all-loopback stack is the control: nothing here refuses it
         stack_with_one_public("never matches", "")
             .ensure_safe_for(true, &[], &[])
             .unwrap();
@@ -786,14 +780,12 @@ mod tests {
         assert_eq!(index, encoder.encode(1, -1));
         assert_eq!(local, [8.0, 1.5, 8.0]);
         assert_eq!(grid.world(index, local), [24.0, 1.5, -8.0]);
-        // one parcel past the padded edge, on each axis, and anything not finite
         let far_x = crate::casts::f32_from_i32(grid.max_parcel_x + grid.padding + 1) * 16.0 + 1.0;
         assert!(grid.locate([far_x, 0.0, 0.0]).is_none());
         let far_z = crate::casts::f32_from_i32(grid.min_parcel_z - grid.padding - 1) * 16.0 + 1.0;
         assert!(grid.locate([0.0, 0.0, far_z]).is_none());
         assert!(grid.locate([f32::NAN, 0.0, 0.0]).is_none());
         assert!(grid.locate([1e30, 0.0, 0.0]).is_none());
-        // the last padded parcel is still inside
         let edge_x = crate::casts::f32_from_i32(grid.max_parcel_x + grid.padding) * 16.0 + 1.0;
         assert!(grid.locate([edge_x, 0.0, 0.0]).is_some());
     }

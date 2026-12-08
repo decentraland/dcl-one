@@ -27,8 +27,6 @@ export const getDclCastBackgrounds = () => ({
   },
 });
 
-// ── Speaker Showcase ───────────────────────────────────────────────────
-
 export const SHOWCASE_DROPDOWN_COLORS = {
   idle: COLORS.textSecondary,
   hover: COLORS.primary,

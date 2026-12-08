@@ -4,7 +4,6 @@ import { useLocation, useRouteLoaderData } from "react-router";
 import { adoptSitesSegmentConfig, page, type TelemetrySource } from "./track";
 import { trackedUserDropped } from "./tracked-user";
 
-/** A Segment page call's name and properties, as the legacy site's `usePageViewTracking` took them. */
 export type PageView = { name: string; properties?: Record<string, unknown> };
 
 /**
@@ -13,7 +12,6 @@ export type PageView = { name: string; properties?: Record<string, unknown> };
  * verbatim from the legacy site's `isPageTrackingExempt`, so `/events` itself is tracked.
  */
 export function isPageTrackingExempt(path: string): boolean {
-  // React Router matches routes case-insensitively, so `/Blog/x/y` is the blog post's page.
   const pathname = path.toLowerCase();
   if (pathname === "/blog" || pathname.startsWith("/blog/")) return true;
   if (pathname === "/whats-on" || pathname.startsWith("/whats-on/")) return true;
@@ -59,7 +57,6 @@ export function isOutsideLegacySites(path: string): boolean {
 
 type RootSession = { sid?: string | null; analyticsUserId?: string | null };
 
-/** The root loader's session id and Segment `userId` (the server-verified wallet only). */
 function useRootSession(): { sid: string; userId: string } {
   const root = useRouteLoaderData("root") as RootSession | undefined;
   return { sid: root?.sid ?? "", userId: root?.analyticsUserId ?? "" };
@@ -73,7 +70,6 @@ export function useAnalyticsUserId(): string {
   return useRootSession().userId;
 }
 
-/** The visitor's session id from the root loader, for a route whose own loader may not run (a `clientLoader`). */
 export function useAnalyticsSid(): string {
   return useRootSession().sid;
 }
@@ -91,7 +87,6 @@ function useSendPageView(
   source: TelemetrySource = "sites",
 ): void {
   const { pathname } = useLocation();
-  // The key only compares views; what is sent is the view itself, so an undefined property survives.
   const key = view?.name ? JSON.stringify([pathname, view.name, view.properties ?? {}]) : null;
   const latest = useRef(view);
   latest.current = view;
@@ -108,7 +103,6 @@ function useSendPageView(
     page(current.name, current.properties ?? {}, {
       sid,
       ...(source !== "sites" ? { source } : {}),
-      // The auth source sends the anonymous id only (track.ts identity).
       ...(user && source !== "auth" ? { userId: user } : {}),
     });
   }, [key, sid, userId, source]);
@@ -126,17 +120,11 @@ export function usePageView(view: PageView | null | undefined, source: Telemetry
   useSendPageView(view, sid, userId, source);
 }
 
-/** The sign-in pages, which report to the auth dapp's Segment source, never the Sites one. */
 export function isAuthSurface(path: string): boolean {
   const pathname = path.toLowerCase();
   return pathname === "/auth" || pathname.startsWith("/auth/");
 }
 
-/**
- * The root's page view: `page(pathname)`, except under `isPageTrackingExempt` and `isOutsideLegacySites`. The
- * sign-in pages send theirs to the auth source instead, as decentraland.org/auth's `analytics.page()` did on each
- * location: the warehouse's auth pages come from there.
- */
 export function useRoutePageView(): void {
   const { pathname } = useLocation();
   const auth = isAuthSurface(pathname);

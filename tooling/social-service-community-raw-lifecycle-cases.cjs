@@ -1,7 +1,5 @@
 #!/usr/bin/env node
-// Output fixture: services/catalyst/tests/fixtures/conformance/social/community-raw-lifecycle-source-cases.json
-// Run: node this-file <clean-social-pin> <output.json>.
-// Cache component rebuilds share a controlled, JSON-serializing Redis facade.
+// Output fixture: services/catalyst/tests/fixtures/conformance/social/community-raw-lifecycle-source-cases.json. Run: node this-file <clean-social-pin> <output.json>.
 const { requireNode26, sourceCapture, sha256 } = require('./social-capture-common.cjs')
 requireNode26()
 if (!process.argv[2] || !process.argv[3]) throw Error('Usage: node tooling/social-service-community-raw-lifecycle-cases.cjs <upstream-checkout> <output.json>')

@@ -125,7 +125,6 @@ async fn both(pool: &PgPool) -> (Missing, Missing) {
 async fn exact(pool: &PgPool, step: &str) -> Missing {
     let (set, live) = both(pool).await;
     assert_eq!(set, live, "{step}: the set is the anti-join");
-    // The coverage check, old and new, at cutoffs around every time.
     for network in ["ethereum", "matic"] {
         for cutoff in [0, 99, 100, 149, 150, 199, 200, 249, 250, 1_000] {
             let (old, new): (bool, bool) = sqlx::query_as(
@@ -196,8 +195,6 @@ async fn the_set_follows_every_write() {
     )
     .await;
     assert_eq!(exact(pool, "a watch's identity moves").await.len(), 3);
-    // The projection's upsert: one collection new and one with a new
-    // creation time in one statement, which fires both statement triggers.
     run(
         pool,
         &format!(
@@ -218,7 +215,6 @@ async fn the_set_follows_every_write() {
     )
     .await;
     exact(pool, "one statement over both networks").await;
-    // A watch moved onto the other network's collection.
     run(
         pool,
         &format!(
@@ -237,7 +233,6 @@ async fn the_set_follows_every_write() {
     .await;
     run(pool, "UPDATE shop.collections SET name = 'renamed'").await;
     assert_eq!(exact(pool, "progress and names").await, before);
-    // A projection rebuild: the network's rows replaced in one transaction.
     let mut tx = pool.begin().await.unwrap();
     sqlx::query("DELETE FROM shop.collections WHERE network = 'matic'")
         .execute(&mut *tx)
@@ -480,8 +475,6 @@ async fn concurrent_writers_keep_the_set_exact_at_either_isolation() {
 
 /// The database as before the set: none of its objects.
 async fn without_the_objects(pool: &PgPool) {
-    // The sales admission's backfill objects claim this fence: a database
-    // older than the set has neither.
     run(
         pool,
         "DROP TRIGGER nft_contract_sale_backfill_insert ON shop.nft_contract; \
@@ -623,7 +616,6 @@ async fn a_writer_older_than_the_objects_retries_into_the_set() {
     watch(pool, "matic", 9).await;
     let writer = at(&db, "repeatable read").await;
     let mut old = writer.begin().await.unwrap();
-    // The snapshot, taken without touching either source.
     sqlx::query("SELECT 1").execute(&mut *old).await.unwrap();
     schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
         .await

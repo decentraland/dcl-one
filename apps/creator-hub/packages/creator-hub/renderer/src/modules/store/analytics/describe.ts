@@ -19,10 +19,6 @@ const PATH_OR_URL = new RegExp(
   'gi',
 );
 
-/**
- * The error's message for an analytics property: secrets, emails, URL paths and file paths
- * replaced, length capped.
- */
 export function describeError(error: { message?: string; name?: string } | undefined): string {
   const message = error?.message || error?.name || 'unknown';
   return redactText(message)

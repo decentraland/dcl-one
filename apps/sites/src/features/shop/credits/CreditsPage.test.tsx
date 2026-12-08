@@ -15,13 +15,11 @@ import { bindBuyNowTopUp, bindTopUpReturn, stashBuyNowTopUp, stashTopUpReturn, t
 
 afterEach(() => sessionStorage.clear());
 
-/** The item page the credits page sends a Buy now buyer back to, showing the state it was handed. */
 function ItemState() {
   const { state } = useLocation();
   return <p data-testid="item-state">{JSON.stringify(state)}</p>;
 }
 
-/** The cart, showing the state it was handed: `resumeCheckout` is what makes it pay on its own. */
 function CartState() {
   const { state } = useLocation();
   return (
@@ -132,7 +130,6 @@ describe("the credits page", () => {
     await waitFor(() => expect(first.openExternal).toHaveBeenCalled());
     expect(sessionStorage.getItem(RESUME_CART_KEY)).toBeNull();
     first.unmount();
-    // Back from Stripe for that order: the cart, with no instruction to pay.
     renderCredits({ path: "/shop/credits?order=o-1", handlers: { packOrder: () => ({ status: "credited", creditsGranted: 100 }) } });
     await screen.findByText("CART PAGE");
     expect(screen.getByTestId("cart-state")).not.toHaveTextContent("resumeCheckout");
@@ -185,11 +182,9 @@ describe("the credits page", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       renderCredits({ path: "/shop/credits?order=made-up", handlers: { packOrder: () => ({ status: 404, body: { ok: false, error: ORDER_NOT_FOUND, message: ORDER_NOT_FOUND } }) } });
-      // Past the grace a lagging replica needs, while the poll would still be waiting for a payment.
       await act(async () => {
         await vi.advanceTimersByTimeAsync(20_000);
       });
-      // For this account: the node answers the same for an order another account paid for.
       expect((await screen.findByTestId("credits-error")).textContent).toContain(
         "We couldn't find that Credits purchase for this account. If you paid with another account, sign in with it to see your Credits.",
       );

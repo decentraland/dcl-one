@@ -71,8 +71,7 @@ export function AnalyticsDetailPage() {
 
   const isLoading = status === 'idle' || status === 'loading';
 
-  // One batched request answers every tab, so a deep link only has to make sure
-  // the snapshot is loaded.
+  // One batched request answers every tab; a deep link only needs the snapshot loaded.
   useEffect(() => {
     if (isSignedIn && status === 'idle') dispatch(placeAnalyticsActions.fetchAnalytics());
   }, [isSignedIn, status, dispatch]);
@@ -226,9 +225,7 @@ export function AnalyticsDetailPage() {
                 </div>
               </div>
               {/*
-               * An empty bag means either "no rows in today's export" or "this
-               * wallet may not read it" — deliberately indistinguishable, and
-               * never an error.
+               * An empty bag means no rows today or an unreadable wallet: deliberately indistinguishable, and never an error.
                */}
               {projections.isEmpty ? (
                 <div className="EmptyContainer">

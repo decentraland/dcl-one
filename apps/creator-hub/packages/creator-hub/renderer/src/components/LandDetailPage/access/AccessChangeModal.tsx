@@ -19,7 +19,6 @@ export type AccessRequest = {
   stepLabels?: string[];
 };
 
-/** The DefaultModal content that confirms an access change, then follows its transactions. */
 export function useAccessChange(
   request: AccessRequest | null,
   onClose: () => void,
@@ -49,7 +48,6 @@ export function useAccessChange(
   };
 }
 
-/** Confirms an access change, then follows its transactions. */
 export function AccessChangeModal({
   request,
   onClose,
@@ -66,6 +64,5 @@ export function AccessChangeModal({
   ) : null;
 }
 
-/** Looks the LAND up in the store, for an `isApplied` check after a refetch. */
 export const landIn = (state: AppState, id: string): Land | undefined =>
   state.land.data.find(item => item.id === id);

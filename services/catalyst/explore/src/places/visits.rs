@@ -102,11 +102,7 @@ pub struct Refreshed {
 pub async fn refresh(pool: &PgPool, now: NaiveDateTime) -> Result<Refreshed> {
     let start = now - chrono::Duration::days(WINDOW_DAYS);
     let mut tx = pool.begin().await.context("place visits begin")?;
-    // A job, not a request: the serve pool's 60 s statement_timeout is for
-    // the routes. The statement deduplicates every (place, wallet) pair of
-    // the window, which `DATABASE.md` "Place visits workload" measures; the
-    // bound stays finite so a runaway pass fails into the job's backoff and
-    // `last_error`, and the work memory keeps that deduplication in memory.
+    // A job, not a request: the serve pool's 60 s statement_timeout is for the routes. The statement deduplicates every (place, wallet) pair of the window (`DATABASE.md` "Place visits workload"); the bound stays finite so a runaway pass fails into the job's backoff, and work memory keeps that deduplication in memory.
     sqlx::query(STATEMENT_SETTINGS_SQL)
         .execute(&mut *tx)
         .await
@@ -267,7 +263,6 @@ mod tests {
             &[("0,0", &["0xa", "0xb"]), ("5,5", &["0xa"])],
         )
         .await;
-        // 0xa again at the base, and in another realm; 0xc at a non-base parcel.
         pass(
             &pool,
             at(20),
@@ -294,7 +289,6 @@ mod tests {
         );
         assert_eq!(served(&pool, "world-at-origin").await, 0);
 
-        // Ten days later the 10th's pass leaves the window: the tower drops out.
         let out = refresh(&pool, at(30) + chrono::Duration::days(11))
             .await
             .unwrap();
@@ -334,8 +328,6 @@ mod tests {
 
         let now = at(30);
         let start = now - chrono::Duration::days(WINDOW_DAYS);
-        // The ids follow the order written: the two passes outside the
-        // window sit between the window's first and last ids.
         let first = pass(
             &pool,
             start + chrono::Duration::microseconds(1),
@@ -425,7 +417,6 @@ mod tests {
         assert_eq!(served(&pool, "derived").await, 2);
         assert_eq!(served(&pool, "unknown").await, 0);
 
-        // The list path `POST /api/places?order_by=user_visits` takes.
         let places = super::super::PlacesComponent::new(pool.clone(), "/content", None);
         let (rows, total) = places
             .list_page(&super::super::rows::PlaceListFilters {
@@ -475,14 +466,10 @@ mod tests {
             return;
         };
         let pool = db.pool.clone();
-        // "0,0": the base of `based`, and held by the newer `holder`.
         place_at(&pool, "based", "0,0", &["0,0"], false, at(1)).await;
         place_at(&pool, "holder", "9,9", &["9,9", "0,0"], false, at(5)).await;
-        // "2,2": the base of two enabled places; the newer one counts.
         place_at(&pool, "shared-old", "2,2", &["2,2"], false, at(1)).await;
         place_at(&pool, "shared-new", "2,2", &["2,2"], false, at(3)).await;
-        // "5,5": nobody's base, held by two places deployed together; the
-        // smaller id counts.
         place_at(&pool, "tie-b", "6,6", &["6,6", "5,5"], false, at(2)).await;
         place_at(&pool, "tie-a", "7,7", &["7,7", "5,5"], false, at(2)).await;
 

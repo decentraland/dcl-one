@@ -21,13 +21,11 @@ import { setCurrentLocale } from '/@/modules/store/translation/utils';
 import { createTestStore } from '../../../../../../tests/utils/testStore';
 import { PublishToWorld } from './component';
 
-/** The real store module boots the app on import. */
 vi.mock('#store', async () => {
   const { useDispatch, useSelector } = await import('react-redux');
   return { useDispatch, useSelector };
 });
 
-/** The flow under test lives in the step, not in the modal shell or the wallet summary. */
 vi.mock('../../PublishModal', () => ({
   PublishModal: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
 }));
@@ -102,8 +100,6 @@ describe('PublishToWorld', () => {
   };
 
   beforeEach(() => {
-    // The worlds server answers for an empty world: no settings yet (404) and no scenes. Every
-    // other request fails, which the publish to an owned, empty world does not need.
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
@@ -137,7 +133,6 @@ describe('PublishToWorld', () => {
     order = [];
     deployedSceneJson = undefined;
     onStep = vi.fn();
-    // scene.json as the editor loaded it: on LAND, with no world.
     const loaded = {
       display: { title: 'My scene' },
       scene: { base: '5,5', parcels: ['5,5', '6,5'] },

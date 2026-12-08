@@ -4,7 +4,6 @@
   gap: 16px;
 
   @media (max-width: 900px) {
-    /* Mobile is a viewer: collections are searched and managed from desktop. */
     display: none;
   }
 }
@@ -76,7 +75,6 @@
 }
 
 .list {
-  /* The header and every row (CollectionListRow) share these columns, so they stay aligned. */
   --list-columns: minmax(220px, 2fr) minmax(90px, 1fr) minmax(110px, 1fr) minmax(140px, 1fr) minmax(110px, 1fr) 56px;
   display: flex;
   flex-direction: column;
@@ -134,7 +132,6 @@
   }
 
   @media (max-width: 900px) {
-    /* Mobile is a viewer: collections are created from desktop. */
     display: none;
   }
 }

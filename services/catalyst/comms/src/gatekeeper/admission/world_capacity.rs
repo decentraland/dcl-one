@@ -72,7 +72,6 @@ pub(super) async fn mint(
     let issue = async {
         for attempt in 0..2 {
             if attempt > 0 {
-                // The transaction has rolled back. RoomService may need another pool checkout.
                 read()
                     .await
                     .map_err(|e| CapacityError::Unavailable(e.into()))?;
@@ -436,7 +435,6 @@ mod tests {
             .execute(&replica)
             .await
             .unwrap();
-        // Retry only a test-runner stall past the handler's short lock deadline.
         for _ in 0..5 {
             let w = world(&pool).await;
             let mut first = pool.begin().await.unwrap();
@@ -543,7 +541,6 @@ mod tests {
             .unwrap(),
             Decision::PendingLimit
         ));
-        // Even an already-charged wallet is refused when the operator lowers the ceiling below usage.
         assert!(matches!(
             reserve_on(&pool, &world, true, &a, &p, 2, b"other")
                 .await

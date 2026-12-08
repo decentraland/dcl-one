@@ -526,7 +526,6 @@ impl ProfileImagesState {
                 loop {
                     let next = rx.lock().await.recv().await;
                     let Some(entity) = next else { break };
-                    // A face already stored is warm: no need to read its blob.
                     if !state.cache.holds(&entity, ImageKind::Face).await {
                         let _ = state.image_for(&entity, ImageKind::Face, Asker::Warm).await;
                     }

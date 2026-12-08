@@ -25,7 +25,6 @@ const OUTFIT = {
 
 const preview = vi.hoisted(() => ({
   emote: null as null | ((playback: { base64: string; loop: boolean } | null) => void),
-  // A read that only ends when it is aborted, as fetchEmoteBase64 does then: with null.
   stall: false,
   aborted: false,
 }));
@@ -85,7 +84,6 @@ describe("an outfit", () => {
     await waitFor(() => expect(screen.getByTestId("outfit-detail-cta")).toHaveTextContent("Added to cart"));
   });
 
-  /** Item 7's Ethereum twin: the item at the same address and ID on the other network, in the catalogue and its feed. */
   const ETHEREUM_TWIN = { ...PRIMARY_WEARABLE, chainId: 1, network: "ETHEREUM", name: "Ethereum Twin", tradeId: "trade-ethereum-7" };
   const catalogWithTwin = () => {
     const items = defaultAnswers()["/v3/catalog/items"]!(new URL("http://shop.test/v3/catalog/items")) as { data: unknown[] };
@@ -110,7 +108,6 @@ describe("an outfit", () => {
     outfit({
       [`/v1/outfits/${OUTFIT.id}`]: { outfit: named },
       "/v3/catalog/items": catalogWithTwin(),
-      // The item's read lists the Polygon item first, then the Ethereum one the outfit names.
       "/v3/catalog/unified": (url: URL) => (url.searchParams.get("itemId") === "7" ? { data: feed, total: feed.length } : answers["/v3/catalog/unified"]!(url)),
     });
     const list = await screen.findByTestId("outfit-items");
@@ -133,7 +130,6 @@ describe("an outfit", () => {
     const aliases = { ...OUTFIT, items: [{ contractAddress: COLLECTION, itemId: "7" }, { contractAddress: COLLECTION, itemId: "7", network: "MATIC" }] };
     outfit({ [`/v1/outfits/${OUTFIT.id}`]: { outfit: aliases } });
     await waitFor(() => expect(screen.getByTestId("outfit-detail-cta")).toHaveTextContent(/Add 1 item/));
-    // The outfit's total counts it once too: the price the button adds.
     const total = screen.getByTestId("outfit-total").textContent!;
     expect(total).toMatch(/\d/);
     expect(screen.getByTestId("outfit-detail-cta").textContent).toContain(total);
@@ -233,7 +229,6 @@ describe("reading an outfit emote's definition", () => {
       const error = (await settled) as Error | null;
       expect(preview.aborted).toBe(true);
       expect(error).toBeInstanceOf(Error);
-      // The query waits on an AbortError instead of ending (query.ts): this must not be one.
       expect(error!.name).not.toBe("AbortError");
     } finally {
       vi.useRealTimers();

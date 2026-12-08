@@ -86,7 +86,6 @@ mod tests {
 
     #[test]
     fn the_declared_count_is_clamped_and_divides_a_limit() {
-        // The one test that writes the process-wide count.
         assert_eq!((api_processes(), share(120)), (1, 120));
         set_api_processes(3);
         assert_eq!((api_processes(), share(120), share(2)), (3, 40, 1));

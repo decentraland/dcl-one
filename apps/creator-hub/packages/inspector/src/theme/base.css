@@ -1,8 +1,4 @@
-/*
- * Page defaults that the component styles are written on top of: border-box sizing, a 14px root
- * size (every `rem` resolves against it), and the text, heading, link, form control, selection
- * and scrollbar defaults. This file loads before the other stylesheets of `index.tsx`.
- */
+/* Page defaults the component styles build on; loads before the other stylesheets. */
 *,
 ::before,
 ::after {

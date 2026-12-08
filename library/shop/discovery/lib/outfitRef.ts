@@ -14,24 +14,20 @@ function canonicalId(itemId: string): string {
   return normalizeDecimal(itemId) ?? itemId;
 }
 
-/** The catalogue ID a reference is read by: its contract and canonical item ID, the same for both networks' rows. */
 export function outfitItemKey(ref: Pick<OutfitItemRef, "contractAddress" | "itemId">): string {
   return `${ref.contractAddress.toLowerCase()}-${canonicalId(ref.itemId)}`;
 }
 
-/** A reference's own identity: its network and catalogue ID. The two networks' items at a shared address are two references. */
 export function outfitRefKey(ref: OutfitItemRef): string {
   return `${ref.network ?? "any"}:${outfitItemKey(ref)}`;
 }
 
-/** The reference naming this row, its network included; null for a row without an item ID. */
 export function outfitRefOf(item: Pick<CatalogItem, "contractAddress" | "itemId" | "chainId" | "network">): OutfitItemRef | null {
   if (item.itemId == null) return null;
   const network = catalogNetwork(item);
   return { contractAddress: item.contractAddress.toLowerCase(), itemId: canonicalId(item.itemId), ...(network ? { network } : {}) };
 }
 
-/** A stored reference as the outfit gave it, or null when it names no item. A network other than these two is not kept. */
 export function parseOutfitItemRef(raw: unknown): OutfitItemRef | null {
   if (raw == null || typeof raw !== "object") return null;
   const { contractAddress, itemId, network } = raw as { contractAddress?: unknown; itemId?: unknown; network?: unknown };
@@ -39,11 +35,6 @@ export function parseOutfitItemRef(raw: unknown): OutfitItemRef | null {
   return { contractAddress, itemId, ...(network === "ETHEREUM" || network === "MATIC" ? { network } : {}) };
 }
 
-/**
- * The item a reference names, among the catalogue's rows for its contract and item ID: the one on its network, or, for a
- * reference saved without one, the only one there is. Rows on both networks for a reference without one are
- * `"ambiguous"`: neither is taken, so the outfit never shows or sells the other network's item in its place.
- */
 export function resolveOutfitItem(ref: OutfitItemRef, rows: readonly CatalogItem[]): CatalogItem | "ambiguous" | null {
   const key = outfitItemKey(ref);
   const named = rows.filter((r) => r.itemId != null && outfitItemKey({ contractAddress: r.contractAddress, itemId: r.itemId }) === key);
@@ -52,10 +43,6 @@ export function resolveOutfitItem(ref: OutfitItemRef, rows: readonly CatalogItem
   return named[0] ?? null;
 }
 
-/**
- * Each reference's item, in the outfit's order: none for a reference that names no row or two, and a row once however
- * many references name it. Fewer items than references means the outfit can't be priced or bought as a whole.
- */
 export function resolveOutfitItems(refs: readonly OutfitItemRef[], rows: readonly CatalogItem[]): CatalogItem[] {
   const items: CatalogItem[] = [];
   const taken = new Set<string>();

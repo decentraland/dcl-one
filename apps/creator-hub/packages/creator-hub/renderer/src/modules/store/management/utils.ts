@@ -15,13 +15,9 @@ type SceneCoords = { x: number; y: number };
 const PAGE_LIMIT = 100;
 
 /**
- * Where a deployed scene sits, as the analytics API keys it.
- *
- * `scene.base` is the authoritative base parcel; the lowest parcel is the
- * fallback for a deployment whose metadata is missing it, so a scene is never
- * dropped for want of a coordinate. Compared as coordinates rather than as
- * strings — `"10,0"` sorts before `"9,0"` — because two scenes resolving to the
- * same base collide downstream.
+ * Where a deployed scene sits, as the analytics API keys it. `scene.base` is authoritative; the
+ * lowest parcel is the fallback, so a scene is never dropped for want of a coordinate. Compared as
+ * coordinates, not strings (`"10,0"` sorts before `"9,0"`), since two scenes on one base collide.
  */
 function sceneBase(scene: WorldScene): SceneCoords | null {
   const base = scene.entity?.metadata?.scene?.base;
@@ -65,11 +61,9 @@ async function readAllPages<T>(
 }
 
 /**
- * Base coordinates of every scene deployed in a world, for analytics lookups.
- *
- * `null` means the lookup failed, which is a different answer from `[]`: a world
- * whose scenes cannot be listed contributes no analytics rows, and reading that
- * as "no scenes" is how a transient failure turns into a silently shorter list.
+ * Base coordinates of every scene deployed in a world, for analytics lookups. `null` is a failed
+ * lookup, not `[]`: a world whose scenes cannot be listed contributes no rows, and reading that as
+ * "no scenes" silently shortens the list.
  */
 export async function fetchWorldSceneCoords(
   worldsApi: Worlds,
@@ -78,7 +72,6 @@ export async function fetchWorldSceneCoords(
   return toSceneCoords(await fetchWorldSceneList(worldsApi, worldName));
 }
 
-/** Every scene of a World, read page by page; null when a page could not be read. */
 export async function fetchWorldSceneList(
   worldsApi: Worlds,
   worldName: string,
@@ -175,7 +168,6 @@ export async function toStreamOnlyProject(
   };
 }
 
-/** A World resolved by its NAME, for a detail page whose World the loaded Manage lists miss. */
 export async function resolveWorldProject(
   worldsApi: Worlds,
   ens: { subdomain: string; nftOwnerAddress?: string },
@@ -193,15 +185,9 @@ export async function resolveWorldProject(
 }
 
 /**
- * Every world the wallet has deployed to, whoever is asking and whatever the
- * Manage page is currently showing.
- *
- * The Manage page's own list is narrowed by its search box, sort and page, so
- * anything that needs the whole set has to ask for it separately.
- *
- * Throws rather than answering short: a world whose scenes could not be listed
- * contributes none, which reads downstream as a creator who owns fewer than
- * they do.
+ * Every world the wallet has deployed to, whatever the Manage page shows: its own list is narrowed
+ * by search, sort and page, so this asks for the whole set. Throws rather than answering short, since
+ * a world that could not be listed would read as fewer owned worlds.
  */
 export async function fetchAllDeployedWorlds(
   worldsApi: Worlds,
@@ -251,7 +237,6 @@ export const getThumbnailUrlFromDeployment = (
 
 const parcelIds = (land: Land) => ownedCoords([land]).map(([x, y]) => coordsToId(x, y));
 
-/** Each LAND's deployments, keyed by LAND id; a LAND with none is left out. */
 export function groupLandDeployments(
   lands: Land[],
   deployments: LandDeployment[],
@@ -279,7 +264,6 @@ function landPlace(land: Land): LandPlace {
   return { kind: 'estate', size: land.parcels?.length ?? land.size ?? 0, base: { x, y } };
 }
 
-/** The name a LAND card shows: its on-chain name, else "Parcel x,y" or "Estate id". */
 export function getLandName(project: ManagedProject): string {
   if (project.displayName) return project.displayName;
   return project.place?.kind === 'parcel'
@@ -287,7 +271,6 @@ export function getLandName(project: ManagedProject): string {
     : t('manage.cards.land.estate_name', { id: project.id });
 }
 
-/** A LAND as a managed project, summarising its most recent deployment. */
 export function toLandProject(
   land: Land,
   deployments: LandDeployment[],
@@ -318,7 +301,6 @@ export function toLandProject(
   };
 }
 
-/** The Worlds list: published worlds in server order, then the empty worlds narrowed by search and sorted. */
 export function selectWorldProjects(
   published: ManagedProject[],
   empty: ManagedProject[],
@@ -349,7 +331,6 @@ export function selectWorldProjects(
     : [...published, ...publishedStreams, ...unpublished.sort(byName)];
 }
 
-/** A scene deployed on a LAND, as the Scenes tab lists it. */
 export type LandScene = {
   id: string;
   title: string;
@@ -359,7 +340,6 @@ export type LandScene = {
   thumbnail: string;
 };
 
-/** The LAND's deployments as Scenes-tab rows. */
 export function toLandScenes(
   deployments: LandDeployment[],
   getContentSrcUrl: (hash: string) => string,
@@ -376,7 +356,6 @@ export function toLandScenes(
 
 export type ManagerState = 'full' | 'land-only' | 'estate-only';
 
-/** The account's UpdateManagers, one per address; `land-only` or `estate-only` when only that registry approved it. */
 export function getManagers(
   authorizations: Authorization[],
 ): Array<{ address: string; state: ManagerState }> {
@@ -395,7 +374,6 @@ export function getManagers(
   }));
 }
 
-/** LAND projects narrowed by the publish filter and search (name or `x,y`), then sorted. */
 export function selectLandProjects(
   projects: ManagedProject[],
   lands: Land[],

@@ -99,7 +99,6 @@ async fn batch(pool: &PgPool, net: ChainNet) -> anyhow::Result<bool> {
     let n = net.db_name();
     let mut connection = pool.acquire().await?;
     let mut tx = connection.begin_with(BEGIN_WORK).await?;
-    // The scan cursor also serializes successor workers across a lease handover.
     sqlx::query("INSERT INTO shop.sale_category_scan(network,contract_address) VALUES($1,'') ON CONFLICT DO NOTHING")
         .bind(n).execute(&mut *tx).await?;
     sqlx::query(

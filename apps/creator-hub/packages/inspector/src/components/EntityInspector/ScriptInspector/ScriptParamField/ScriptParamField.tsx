@@ -25,13 +25,10 @@ import styles from './ScriptParamField.module.css';
 const asEntity = (value: unknown) =>
   typeof value === 'number' && value > 0 ? (value as Entity) : undefined;
 
-// the picker only edits RGB, so a Color4 keeps the alpha it already had
 const fromHex = (hex: string, previous: ScriptColor): ScriptColor =>
   toColorOfKind({ ...toColor3(hex), a: previous.a }, previous.a !== undefined);
 
-// `@enabledIf key` reads the sibling's current value, `@enabledIf !key` its opposite. A key with no
-// sibling (a typo, or a field shown without its siblings) leaves the field enabled rather than
-// locking it for good.
+// `@enabledIf key` reads the sibling's value, `@enabledIf !key` its opposite. A missing sibling leaves the field enabled.
 export function isParamEnabled(enabledIf: string | undefined, siblings?: Record<string, unknown>) {
   if (!enabledIf) return true;
   const negated = enabledIf.startsWith('!');

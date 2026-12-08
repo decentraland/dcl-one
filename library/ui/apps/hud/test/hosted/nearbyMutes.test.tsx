@@ -14,8 +14,6 @@ function renderCard(props: Partial<React.ComponentProps<typeof ProfileCardPresen
   return { onClose }
 }
 
-// DOMAIN: nearby-mutes — saved mutes for nearby voice: the profile menu's Hush / Hear, backed by
-// the engine's per-account list.
 describe('saved mutes for nearby voice', () => {
   it("follows the engine's list, in any case", async () => {
     const h = renderSession()
@@ -23,7 +21,6 @@ describe('saved mutes for nearby voice', () => {
     expect(h.session().nearbyMutes.muted.size).toBe(0)
     act(() => h.driver.emit({ kind: 'nearbyMutes', addresses: [ADDR.toUpperCase().replace('0X', '0x')] }))
     expect(h.session().nearbyMutes.muted.has(ADDR)).toBe(true)
-    // the list is whole on every change: an account change empties it
     act(() => h.driver.emit({ kind: 'nearbyMutes', addresses: [] }))
     expect(h.session().nearbyMutes.muted.size).toBe(0)
   })

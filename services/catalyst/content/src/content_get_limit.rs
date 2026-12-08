@@ -389,7 +389,6 @@ mod tests {
         let now = Instant::now();
         let ip = "198.51.100.9";
         assert_eq!(statuses(&l, &[ip, ip, ip], now), [true, false, false]);
-        // The burst window ended; one hourly unit is still left.
         let later = now + Duration::from_secs(61);
         assert_eq!(statuses(&l, &[ip, ip], later), [true, false]);
         let v = l
@@ -544,7 +543,6 @@ mod tests {
         };
         let node = TestNode::without_db_settings("content-limit", settings).await;
         node.store(TEST_CID, bytes::Bytes::from_static(b"x")).await;
-        // Through the gateway: a trusted proxy socket that names the client.
         let send = |method: &str, path: String, ip: &str| {
             let request = axum::http::Request::builder()
                 .method(method)
@@ -589,7 +587,6 @@ mod tests {
             assert_eq!(peer.status(), StatusCode::OK);
             assert!(peer.headers().get("ratelimit-limit").is_none());
         }
-        // A direct socket naming the sync peer is counted as itself.
         let direct = |ip: &str| {
             let request = axum::http::Request::builder()
                 .uri(format!("/contents/{TEST_CID}"))

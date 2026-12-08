@@ -9,7 +9,6 @@ import type {
   WearableWithBlobs
 } from '@dcl/schemas'
 
-/** The part of the wearable-preview controller protocol the app calls; another implementation has to answer exactly these. */
 export type WearablePreviewController = {
   emote: Pick<
     IPreviewController['emote'],
@@ -19,10 +18,6 @@ export type WearablePreviewController = {
   physics: Pick<IPreviewController['physics'], 'setSpringBonesParams'>
 }
 
-/**
- * Options baked into the preview at mount. It renders an iframe with `id` that speaks the
- * wearable-preview postMessage protocol, so `lib/previewBridge` and `createWearablePreviewController` can reach it.
- */
 export type WearablePreviewProps = {
   id: string
   blob?: WearableWithBlobs | EmoteWithBlobs
@@ -47,7 +42,6 @@ export type WearablePreviewProps = {
   dev?: boolean
   onLoad?: (renderer?: PreviewRenderer) => void
   onError?: (error: Error) => void
-  /** Fired when the iframe is sent new options. */
   onUpdate?: () => void
 }
 

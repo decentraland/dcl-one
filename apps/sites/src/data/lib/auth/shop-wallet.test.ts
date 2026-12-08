@@ -93,13 +93,11 @@ describe("the identity's kind from this browser's facts", () => {
     facts.recorded = "web3";
     expect(web3Usable(me)).toBe(true);
     expect(playShopWallet().marketplace?.(ACCOUNT)).toBe(true);
-    // A Magic or shared sign-in with MetaMask installed: managed by record, or only guessed.
     facts.recorded = "managed";
     expect(web3Usable(me)).toBe(false);
     facts.recorded = null;
     expect(web3Usable(me)).toBe(false);
     expect(playShopWallet().marketplace?.(ACCOUNT)).toBe(false);
-    // WalletConnect: web3 by record, but nothing here to sign with.
     facts.injected = false;
     facts.recorded = "web3";
     expect(web3Usable(me)).toBe(false);

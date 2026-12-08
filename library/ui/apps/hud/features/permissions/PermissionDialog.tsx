@@ -1,12 +1,3 @@
-// Scene permission prompt — restores the "the scene wants permission to …" dialog (e.g. a scene
-// asking to move you to a new realm) that the native Bevy HUD shows but the react-web HUD lost.
-// The engine relays the request over the bridge (domains/permissions.ts); the user's choice goes
-// back as a permissionResolve. Violet design-system treatment, matching the Create-a-Community
-// modal; wording + Scene/Realm/Global scopes mirror unity-explorer / the native dialog, with
-// "This visit" (the page remembers the answer for the scene) in place of their "Once".
-// The same card, with the same scopes, reviews a permission the scene already used (the rail's
-// permissions list): there is no request to answer, so the choice only rewrites the rule
-// (permissionRule) for next time.
 
 import { useState } from 'react'
 import { openPopup } from '../../design'
@@ -36,7 +27,6 @@ const PASSIVE: Record<string, string> = {
   OpenExplorerUi: 'open an explorer menu panel (map, backpack, settings, ...) or the purchase confirmation for an item'
 }
 
-/** The "wants permission to …" clause for a permission type. */
 export function describePermission(ty: string): string {
   return PASSIVE[ty] ?? 'perform a restricted action'
 }
@@ -72,15 +62,13 @@ function Card({
   label: string
   prompt: React.ReactNode
   additional?: string
-  /** Leave "This visit" out: the choice is about a stored rule. */
   storedOnly?: boolean
   initial: PermissionRuleLevel
   onChoose: (allow: boolean, level: PermissionRuleLevel) => void
 }): React.JSX.Element {
   const [level, setLevel] = useState<PermissionRuleLevel>(initial)
 
-  // Just the card — the popup layer draws the scrim, and dismissing it (Escape / scrim-click) is the
-  // opener's onClose. stopPropagation keeps a click on the card from dismissing.
+  // Just the card: the popup layer draws the scrim. A click here must not dismiss it.
   return (
     <div className={styles.modal} role="alertdialog" aria-modal="true" aria-label={label} onClick={(e) => e.stopPropagation()}>
       <span className={styles.icon}>
@@ -140,8 +128,6 @@ export function PermissionDialog(mode: Mode): React.JSX.Element {
   return <Card label="Scene permission review" prompt={describeSubject(subject)} initial={initial} storedOnly={storedOnly} onChoose={onRule} />
 }
 
-/** A visit answer or a scene rule: "The scene X may / may not / asks before it can …" (a visit
- *  answer, "… this visit"). A realm or global rule: "Scenes …". */
 function describeSubject(subject: PermissionSubject): React.ReactNode {
   const passive = describePermission(subject.ty)
   if (subject.scope === 'visit' || subject.scope === 'scene') {
@@ -161,8 +147,7 @@ function describeSubject(subject: PermissionSubject): React.ReactNode {
   )
 }
 
-/** Open a scene-permission prompt as a popup; returns the close handle. Escape / scrim-click deny once
- *  (the prompt never silently grants); Allow/Deny carry the chosen scope. Resolves exactly once. */
+/** Opens a scene-permission prompt as a popup. Escape or scrim-click denies once. Resolves exactly once. */
 export function openPermissionDialog(
   request: PermissionRequestMessage,
   resolve: (id: number, allow: boolean, level: PermissionLevelChoice) => void
@@ -188,9 +173,6 @@ export function openPermissionDialog(
   )
 }
 
-/** Review a visit answer or a stored rule: the same card and scopes, applied to next time, opening
- *  on `initial` (a stored rule's own level). Dismissing it changes nothing. `storedOnly` leaves
- *  "This visit" out, whose answer forgets the rules of every level. */
 export function openPermissionReview(
   subject: PermissionSubject,
   setRule: (subject: PermissionSubject, allow: boolean, level: PermissionRuleLevel) => void,

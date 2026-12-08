@@ -1,6 +1,4 @@
-// Money and dates as the LAND and NAME screens print them. MANA is always its exact token amount
-// (SHOP.md: a displayed conversion never changes a charge); these screens never print a credit price
-// for LAND, an estate, a rental or a resale.
+// MANA is always its exact token amount: these screens never print a credit price for LAND, an estate, a rental or a resale.
 
 import { ShopManaMark as ManaMark } from "@dcl/one-ui";
 import { formatMana, manaWei, type ManaWei } from "@shop/model/money";
@@ -10,10 +8,7 @@ export function manaText(wei: bigint | string): string {
   return formatMana(manaWei(typeof wei === "string" ? BigInt(wei) : wei) as ManaWei, { group: true });
 }
 
-/**
- * The MANA mark and an exact amount; `network` picks the Ethereum or Polygon glyph. `text` is for the
- * map service's display number (the atlas tile price), which is not a charge.
- */
+/** MANA mark and exact amount; `text` is the map's display number (atlas tile price), not a charge. */
 export function Mana({ wei, text, network = "ethereum", suffix }: { wei?: bigint | string; text?: string; network?: "ethereum" | "polygon"; suffix?: string }) {
   const value = wei !== undefined ? manaText(wei) : (text ?? "");
   return (
@@ -45,7 +40,6 @@ export function relativeText(ms: number, now: number = Date.now()): string {
   return RELATIVE.format(hours, "hour");
 }
 
-/** Orders and listings carry expiry in seconds or milliseconds. */
 export function epochMs(t: number): number {
   return t < 1e12 ? t * 1000 : t;
 }

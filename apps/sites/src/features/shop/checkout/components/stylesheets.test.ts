@@ -17,7 +17,6 @@ const classes = (css: string): Set<string> => new Set([...css.replace(/\/\*[\s\S
 
 test("the cart's payment choice and the detail page's price panel define no class in common", () => {
   const panel = classes(paymentPanelCss);
-  // `shop-price*` are PriceTag's own classes, which both style inside themselves.
   const shared = [...classes(paymentChoiceCss)].filter((c) => panel.has(c) && !c.startsWith("shop-price"));
   expect(shared).toEqual([]);
 });

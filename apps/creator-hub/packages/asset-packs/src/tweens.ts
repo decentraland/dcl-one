@@ -1,13 +1,7 @@
 import { EasingFunction } from '@dcl/ecs';
 import { InterpolationType } from './enums';
 
-/**
- * Maps an EasingFunction to the provided InterpolationType
- *
- * @param type - an InterpolationType enum type
- * @returns An EasingFunction enum type
- * @public
- */
+/** Maps an EasingFunction to an InterpolationType. */
 export function getEasingFunctionFromInterpolation(type: InterpolationType): EasingFunction {
   switch (type) {
     case InterpolationType.LINEAR:

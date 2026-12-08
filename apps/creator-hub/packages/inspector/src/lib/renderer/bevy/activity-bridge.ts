@@ -36,7 +36,6 @@ export interface ActivityBridge extends RendererActivityTracking {
 }
 
 export interface ActivityBridgeOptions {
-  /** Test seam: the channel to post on. Defaults to a real BroadcastChannel. */
   channel?: Channel;
 }
 
@@ -50,7 +49,6 @@ function toVector3(v: BusVec3): Vector3 {
   return Vector3.create(v.x, v.y, v.z);
 }
 
-/** Map a bus activity to the renderer contract, or null when it is malformed. */
 export function toRendererActivity(activity: unknown): RendererActivity | null {
   if (!activity || typeof activity !== 'object') return null;
   const a = activity as Partial<BusActivity> & {

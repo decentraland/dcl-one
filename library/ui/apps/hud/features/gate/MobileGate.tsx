@@ -56,14 +56,11 @@ function ChromeIcon(): React.JSX.Element {
   )
 }
 
-// "try anyway" — mirror the engine gate's escape hatch: set the shared bypass cookie + reload.
 function tryAnyway(): void {
   document.cookie = 'bypass_browser_check=1;path=/;max-age=2592000'
   location.reload()
 }
 
-// Shown for the brief async GPU probe (App decides gate vs boot) so there's no white flash before the
-// engine's own loading screen — same magenta backdrop as the gate/login.
 export function GateChecking(): React.JSX.Element {
   return (
     <div className={styles.root}>
@@ -90,8 +87,8 @@ export function MobileGate({ reason = 'mobile' }: { reason?: 'mobile' | 'browser
             <FlagStep hint="Turn on “Use graphics acceleration when available”" target="chrome://settings/system" />
             <FlagStep hint="Set “Unsafe WebGPU Support” to Enabled" target="chrome://flags/#enable-unsafe-webgpu" />
           </ol>
-          {/* Bespoke text-link, not a Button: no link/text variant exists yet — tracked in
-              docs/backlog.md (Button extend). */}
+          {
+}
           <button type="button" className={styles.tryAnyway} onClick={tryAnyway}>
             try anyway…
           </button>

@@ -14,11 +14,9 @@ type Props<T extends string> = {
   options: MultiSelectOption<T>[]
   onChange: (values: T[]) => void
   placeholder?: string
-  /** Trigger text once something is picked, instead of the comma list of labels. */
   summary?: string
   disabled?: boolean
   tone?: 'default' | 'dark'
-  /** `compact` is the short uppercase toolbar trigger, as in `Select`. */
   variant?: 'default' | 'compact'
   ariaLabel?: string
   testId?: string
@@ -26,7 +24,6 @@ type Props<T extends string> = {
 
 const LIST_MIN_WIDTH = 230
 
-/** Multiple-choice listbox: the trigger lists the picked labels, options toggle without closing the list. */
 export function MultiSelect<T extends string>({
   values,
   options,
@@ -49,7 +46,6 @@ export function MultiSelect<T extends string>({
     minWidth: LIST_MIN_WIDTH
   })
   const selected = useMemo(() => options.filter(option => values.includes(option.value)), [options, values])
-  // The short compact trigger counts the picks beyond the first instead of truncating a comma list.
   const summary =
     selected.length === 0
       ? placeholder

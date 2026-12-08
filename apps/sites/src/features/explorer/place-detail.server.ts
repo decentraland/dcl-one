@@ -7,10 +7,6 @@ import type { Place } from "@/data/lib/catalyst/places/index";
 import { isMobileRequest, loadLivePlayers } from "@/data/lib/catalyst/places/live-players.server";
 import { loadPlaceTravel, loadWorldScenes } from "@/data/lib/catalyst/places/world-scenes";
 
-/**
- * The scene page's data for the place `find` reads: travel, players in it now and, for a world, its scenes.
- * `path` is the page's own path; with `id`, a place the API resolves to another id redirects to that id's page.
- */
 export async function loadPlaceDetail(request: Request, context: Readonly<RouterContextProvider>, find: (signal: AbortSignal) => Promise<Place | null>, { path, id }: { path: string; id?: string }) {
   const { sid, wrap, data } = await pageLoaderWith(request, context, { variant: "base" }, async () => {
     try {
@@ -22,8 +18,7 @@ export async function loadPlaceDetail(request: Request, context: Readonly<Router
   const { place, unavailable } = data;
   const url = new URL(request.url);
 
-  // A derive-era parcel id (the places API resolves it to the row serving that parcel today)
-  // gets one canonical URL, so crawlers and bookmarks stop carrying the retired id forward.
+  // A derive-era parcel id gets one canonical URL, so crawlers and bookmarks stop carrying the retired id.
   if (id !== undefined && place && place.id !== id) {
     return redirect(`/places/${encodeURIComponent(place.id)}${url.search}`, 301);
   }

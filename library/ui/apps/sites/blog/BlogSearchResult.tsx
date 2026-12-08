@@ -5,7 +5,6 @@ import styles from './BlogSearchResult.module.css'
 
 export type BlogSearchResultProps = {
   post: BlogSearchSuggestion
-  /** The text typed: the words it starts are highlighted in the title and description. */
   query: string
 }
 

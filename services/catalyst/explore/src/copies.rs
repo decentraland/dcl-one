@@ -364,7 +364,6 @@ pub async fn gate(State(state): State<SharedState>, request: Request, next: Next
             }
         }) else {
             if destinations && parsed.as_ref().is_some_and(|v| v.is_object()) {
-                // Position/world-name selectors still use both catalogue legs.
                 return gate_with_freshness(state, request, next, DESTINATIONS).await;
             }
             return gate_with_freshness(state, request, next, mirrors).await;
@@ -464,8 +463,6 @@ async fn gate_with_freshness(
             OWN_ROWS_ONLY.scope(own_rows_only, served).await
         }
         Err(err) => {
-            // The markers say how old the copy is; they are not the data:
-            // serve without a stamp.
             tracing::warn!(%err, "explore: reading the copy's markers failed");
             next.run(request).await
         }

@@ -58,10 +58,8 @@ describe('when the editor writes scene.json after the project changed', () => {
     const wrapper = ({ children }: { children: ReactNode }) => (
       <Provider store={store as never}>{children}</Provider>
     );
-    // The inspector RPC keeps the handler from when the editor loaded.
     const { updateScene } = renderHook(() => useEditor(), { wrapper }).result.current;
 
-    // A publish to a World records the world after the editor loaded.
     store.dispatch(
       workspaceActions.updateProject({
         ...PROJECT,
@@ -69,7 +67,6 @@ describe('when the editor writes scene.json after the project changed', () => {
       }),
     );
 
-    // Publishing captures the scene before the editor saves scene.json.
     store.dispatch(
       workspaceActions.saveAndGetThumbnail.fulfilled(CAPTURED_THUMBNAIL, 'id', {
         path: PROJECT.path,
@@ -77,7 +74,6 @@ describe('when the editor writes scene.json after the project changed', () => {
       }),
     );
 
-    // The publish's record reaches only the workspace entry.
     store.dispatch(
       workspaceActions.recordDeployment.fulfilled(
         { 'world:my-world.dcl.eth:0,0': DEPLOYMENT },

@@ -46,7 +46,6 @@ const sdkCommands = resolve(SDK_COMMANDS_DIR, sdkCommandsPackage.bin['sdk-comman
 // it, and the process stays open for that time.
 const SDK_COMMANDS_ENV = { ...process.env, DCL_DISABLE_ANALYTICS: 'true' };
 
-/** Newest mtime under `dir`, recursively (directory entries included — harmless for a max). */
 function newestMtime(dir: string): number {
   return fs
     .readdirSync(dir, { recursive: true, encoding: 'utf8' })
@@ -76,10 +75,8 @@ function buildAgentIfStale(): void {
 buildAgentIfStale();
 
 const about = resolve(DEST, REALM_NAME, 'about');
-// Outside `public/`, so the stamp is neither served nor published.
 const STAMP = resolve(import.meta.dirname, '../node_modules/.cache/bevy-agent-export.sha256');
 
-/** Every file under `dir` as a sorted relative path, without the top-level folder `skip`. */
 function listFiles(dir: string, skip?: string): string[] {
   if (!fs.existsSync(dir)) return [];
   return fs
@@ -108,7 +105,6 @@ function exportStamp(): string {
 function exportAgent(): void {
   console.log('Exporting agent scene → static realm at "public/bevy-agent"...');
 
-  // Fresh each export so a changed agent can't leave stale content-hash files behind.
   fs.rmSync(DEST, { recursive: true, force: true });
   fs.mkdirSync(DEST, { recursive: true });
 
@@ -138,7 +134,6 @@ function exportAgent(): void {
   console.log(`Exported agent realm → ${DEST} (systemScene = <origin>/bevy-agent/bevy-agent)`);
 }
 
-// The export takes several seconds, so a build with no agent change keeps the last one.
 if (
   fs.existsSync(about) &&
   fs.existsSync(STAMP) &&

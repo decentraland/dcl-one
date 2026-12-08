@@ -1,4 +1,4 @@
-/* The What's On section and its event card as decentraland.org draws them; the owning route's animation sits behind the content. */
+/* What's On section and its event card, as decentraland.org draws them. */
 .root {
   position: relative;
   isolation: isolate;
@@ -30,7 +30,6 @@
   text-align: center;
 }
 
-/* Desktop: the cards share one row; phones: source's carousel instead. */
 .grid {
   display: none;
   gap: var(--dcl-space-24);
@@ -45,8 +44,7 @@
   width: 100%;
 }
 
-/* The reference card is a button (ui2 EventCard): what it does not style takes the browser's button
-   font. */
+/* The card is a button: properties it does not style take the browser's button font. */
 .card {
   font-family: Arial; /* reference Arial, the browser's button font, no token */
   font-size: 13.3333px; /* reference 13.3333px, the browser's button font size, no token */

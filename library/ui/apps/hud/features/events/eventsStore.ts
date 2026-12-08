@@ -1,6 +1,3 @@
-// The events the Events page and the lobby hold, by id, and which of them each of their lists
-// shows. One copy of an event serves the calendar, the day view, the banner, the lobby's cards and
-// the detail, so a reminder set in one shows in all.
 
 import type { EventData, EventPlace } from '@explorer-core/engine/protocol'
 import { addDays, eventStart, sameDay, startOfDay } from './eventFormat'
@@ -17,8 +14,6 @@ export interface EventsStore {
   byId: Record<string, EventData>
   queries: Record<EventsQuery, EventsQueryState>
   places: Record<string, EventPlace>
-  /** The events that were reminded when their list was read. A card keeps the size it was given
-   *  then: a reminder set afterwards changes its background, not its size. */
   remindedWhenRead: string[]
   pending: string[]
 }
@@ -46,7 +41,6 @@ export type EventsAction =
 
 export function eventsReducer(store: EventsStore, action: EventsAction): EventsStore {
   switch (action.type) {
-    // the lobby keeps showing its last list while it reads again, and after a failed read
     case 'loading':
       return { ...store, queries: { ...store.queries, [action.query]: { status: 'loading', ids: action.query === 'lobby' ? store.queries.lobby.ids : [] } } }
     case 'loaded': {
@@ -81,7 +75,6 @@ export function eventsReducer(store: EventsStore, action: EventsAction): EventsS
   }
 }
 
-/** What the Events page closing leaves: the lobby's list, its events and their places. */
 function keepLobby(store: EventsStore): EventsStore {
   const lobby = store.queries.lobby
   const empty = emptyEventsStore()
@@ -96,7 +89,6 @@ function keepLobby(store: EventsStore): EventsStore {
     queries: { ...empty.queries, lobby },
     places,
     remindedWhenRead: store.remindedWhenRead.filter((id) => kept.has(id)),
-    // a reminder in flight settles after the page closes
     pending: store.pending
   }
 }
@@ -107,9 +99,6 @@ export const highlightedEvents = (store: EventsStore): EventData[] => events(sto
 export const dayEvents = (store: EventsStore): EventData[] => events(store, 'day')
 export const lobbyEvents = (store: EventsStore): EventData[] => events(store, 'lobby')
 
-/** The calendar's columns: the range's events under the local day each next starts on, from
- *  `startDay` for `days` days. When the calendar starts today, events live since an earlier day
- *  join today's column, after the live events that started today. */
 export function calendarColumns(store: EventsStore, startDay: Date, days: number, now: Date = new Date()): EventData[][] {
   const columns: EventData[][] = Array.from({ length: days }, () => [])
   for (const event of events(store, 'range')) {

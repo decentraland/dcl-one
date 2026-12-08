@@ -13,8 +13,6 @@ function parse(source: string) {
   return parsed;
 }
 
-// The store's write path for `ui::button` (spliceComponentPatch), composed from the
-// same two functions: the panel's PB patch → ergonomic fields → attribute splices.
 function patchRoot(source: string, patch: Record<string, unknown>): string {
   const parsed = parse(source);
   const ast = parsed.astNodes.get(parsed.root.entity as unknown as number) as any;
@@ -146,7 +144,6 @@ describe("when writing a Button's own props", () => {
     expect(isLayerableProp('Button', 'variant')).toBe(false);
     expect(isLayerableProp('Button', 'disabled')).toBe(false);
     expect(isLayerableComponent(UI_BUTTON)).toBe(false);
-    // An Input's `disabled` is a real PBUiInput field and stays layerable.
     expect(isLayerableProp('Input', 'disabled')).toBe(true);
     expect(isLayerableComponent('core::UiText')).toBe(true);
   });

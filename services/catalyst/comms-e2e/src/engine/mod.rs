@@ -487,7 +487,6 @@ fn fresh_run_id() -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
-    // short, unique enough per machine, and safe inside a realm name
     format!("{:x}{:03x}", now.as_secs(), now.subsec_millis())
 }
 

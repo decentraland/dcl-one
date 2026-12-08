@@ -39,9 +39,6 @@ async fn community_voice_membership_pages_match_executed_source_failure_boundari
     .unwrap();
     sqlx::query("INSERT INTO social.community_members(community_id,member_address,role) SELECT $1,address,CASE WHEN address=$3 THEN 'owner' ELSE 'member' END FROM unnest($2::text[]) AS address")
         .bind(community).bind(&subscribers).bind(creator.to_lowercase()).execute(pool).await.unwrap();
-    // Replacing this relation is safe only in the owned database. No global
-    // pool state, production seam, migration or shared test relation changes.
-    // nextval remains observable even when the selected page raises an error.
     sqlx::raw_sql("ALTER TABLE social.community_members RENAME TO fanout_member_rows;
         CREATE SEQUENCE social.fanout_member_reads;
         CREATE TABLE social.fanout_member_fault(fail_at bigint NOT NULL);
@@ -122,9 +119,6 @@ async fn community_voice_membership_pages_match_executed_source_failure_boundari
                 .await
                 .unwrap();
         let reads = if called { last } else { 0 };
-        // Physical query widths differ: source pages100 results, local probes
-        //256 keys. Both must stop on the injected second failure, and public
-        //ENDED must not access membership at all.
         let expected = if case["ended"] == true && scope == Scope::All {
             0
         } else if case["fail_at"] == 2 {

@@ -10,9 +10,7 @@ import styles from './Tabs.module.css';
 
 type TabsContextValue = {
   value: string;
-  /** Start of the ids of the tabs and the panels: the `idBase` of the caller, or a generated one. */
   idBase: string;
-  /** True when a panel with this value has the id the tab would name. */
   hasPanel: (value: string) => boolean;
   select: (value: string) => void;
 };
@@ -23,33 +21,21 @@ const tabId = (idBase: string, value: string) => `${idBase}-tab-${value}`;
 const panelId = (idBase: string, value: string) => `${idBase}-panel-${value}`;
 
 export type TabsProps = {
-  /** The `value` of the selected `Tab`. */
   value: string;
   onChange?: (value: string) => void;
   orientation?: 'horizontal' | 'vertical';
-  /** One row that scrolls when the tabs are wider than the list. */
   scrollable?: boolean;
-  /** `auto` selects a tab when the arrow keys move focus to it; `manual` waits for Enter, Space or a click. */
   activation?: 'manual' | 'auto';
-  /**
-   * Only for panels rendered outside the list: links each tab to the `TabPanel` with the same `idBase` and
-   * `value`. Render a panel for every tab.
-   */
   idBase?: string;
   className?: string;
   'aria-label'?: string;
   'aria-labelledby'?: string;
-  /**
-   * `Tab` elements, and the `TabPanel` elements of the list as direct children: those are drawn after the
-   * list, linked to their tabs with generated ids, and the panel of the selected tab is the active one.
-   */
   children?: ReactNode;
 };
 
 const isPanel = (node: unknown): node is ReactElement<TabPanelProps> =>
   isValidElement(node) && node.type === TabPanel;
 
-/** The list of tabs. One tab is in the tab order; the arrow keys move between the others. */
 export function Tabs({
   value,
   onChange,
@@ -68,7 +54,6 @@ export function Tabs({
   const context: TabsContextValue = {
     value,
     idBase: idBase ?? generatedId,
-    // With an `idBase` the caller renders the panels; with none, only the panels drawn here have the id.
     hasPanel: panel => idBase !== undefined || panels.some(node => node.props.value === panel),
     select: next => {
       if (next !== value) onChange?.(next);
@@ -118,9 +103,7 @@ export function Tabs({
 
 export type TabProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'type' | 'role' | 'value'> & {
   value: string;
-  /** The text of the tab; `children` replace it. */
   label?: ReactNode;
-  /** Decorative glyph before the label. */
   icon?: ReactNode;
 };
 
@@ -168,11 +151,8 @@ export function Tab({
 
 export type TabPanelProps = Omit<HTMLAttributes<HTMLDivElement>, 'role' | 'hidden'> & {
   value: string;
-  /** An inactive panel is hidden. A direct child of `Tabs` is active when its tab is selected; `active` replaces that. */
   active?: boolean;
-  /** For a panel outside its `Tabs`: the same `idBase` as the `Tabs`, so the panel takes its name from its tab. */
   idBase?: string;
-  /** Keep the children of an inactive panel mounted. */
   keepMounted?: boolean;
 };
 

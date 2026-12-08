@@ -1,5 +1,3 @@
-// Shows the photo viewer over the whole screen, whichever page, panel or popup asked for it: the
-// viewer is a popup of its own, so it stacks by open order with the passport and the dialogs.
 
 import { useEffect, useLayoutEffect, useState, useSyncExternalStore } from 'react'
 import { openPopup, subscribePopups, topPopupOrder } from '../../design'
@@ -31,13 +29,11 @@ function photoSource(): {
 
 function LivePhoto({ source }: { source: ReturnType<typeof photoSource> }): React.JSX.Element | null {
   const props = useSyncExternalStore(source.subscribe, source.get)
-  // It mounts as the top popup; a later one (a passport, a confirm) covers it.
   const [own] = useState(topPopupOrder)
   const top = useSyncExternalStore(subscribePopups, topPopupOrder)
   return props != null ? <PhotoDetail {...props} covered={top !== own} /> : null
 }
 
-/** The viewer is open while `props` is set; `props.onClose` runs when the player closes it. */
 export function usePhotoViewer(props: PhotoViewerProps | null): void {
   const [source] = useState(photoSource)
   useLayoutEffect(() => source.set(props))

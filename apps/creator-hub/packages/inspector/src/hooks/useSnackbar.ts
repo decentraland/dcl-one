@@ -6,18 +6,12 @@ export type NotificationType = 'success' | 'info' | 'warning' | 'error' | 'loadi
 export type NotificationRequest = {
   severity: NotificationType;
   message: string;
-  /** Auto-hide delay in ms. 0 = persistent (renders a close button). Omit for the
-   * host default (5s, no close button). */
+  /** Auto-hide delay in ms; 0 keeps it until closed. Omit for the host default (5s). */
   duration?: number;
-  /** Secondary detail shown under the message. A notification with a description
-   * renders as a closeable alert (title + detail + X). */
   description?: string;
 };
 
-/**
- * Snackbar hook for inspector package.
- * It relies on creator-hub snackbar system via RPC.
- */
+/** Snackbar hook; shows through the creator-hub snackbar over RPC. */
 export const useSnackbar = () => {
   const pushNotification = React.useCallback(async (type: NotificationType, message: string) => {
     try {

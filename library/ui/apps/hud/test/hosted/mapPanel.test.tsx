@@ -11,8 +11,6 @@ vi.mock('@explorer-core/features/map/mapApi', async (original) => ({
   fetchPlaceAt: vi.fn(async () => null)
 }))
 
-// The panel the navigation bar's Map button shows. It is the HUD's minimap under the name "Map":
-// these cover the name, where the title comes from, and that every minimap control is still there.
 async function renderPanel(sceneTitle = 'Genesis Plaza'): Promise<{ session: ReturnType<typeof fakeSession>; unmount: () => void }> {
   const session = fakeSession()
   const view = await renderSettled(
@@ -62,17 +60,14 @@ describe('map panel', () => {
     const map = panel.getByRole('button', { name: 'Open map' })
     const zoom = panel.getByRole('group', { name: 'Minimap zoom' })
 
-    // the header row holds the collapse button, the title and the menu; the parcel is a row of its own
     const header = collapse.parentElement!
     expect(header).toContainElement(title)
     expect(header).toContainElement(menu)
     expect(header).not.toContainElement(parcel)
-    // top to bottom: header, parcel, map
     const inOrder = [collapse, title, menu, parcel, map, zoom]
     inOrder.slice(1).forEach((el, i) => {
       expect(inOrder[i]!.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     })
-    // the four compass badges stand on the map
     expect(['N', 'E', 'S', 'W'].map((point) => within(map).getByText(point).dataset.point)).toEqual(['N', 'E', 'S', 'W'])
 
     fireEvent.click(collapse)
@@ -92,7 +87,6 @@ describe('map panel', () => {
     expect(screen.getByRole('button', { name: 'Expand minimap' })).toHaveAttribute('aria-expanded', 'false')
     expect(screen.getByText('Genesis Plaza')).toBeInTheDocument()
 
-    // Hidden by the Map button and shown again: the panel remounts and reads the stored state.
     first.unmount()
     await renderPanel()
     expect(screen.getByRole('button', { name: 'Expand minimap' })).toBeInTheDocument()

@@ -1,18 +1,9 @@
-// Windows laptops usually carry two GPUs, and Chromium runs WebGPU on the one the rest of the
-// browser uses — normally the integrated one — ignoring `powerPreference: "high-performance"`.
-// Nothing on this side can pick the other GPU; the player switches the browser over in Windows'
-// graphics settings or with the browser's own flag, then relaunches it. This decides when the HUD
-// shows that guide (features/gate/IntegratedGpuGuide.tsx): on Windows, with an Intel adapter, the
-// one case where the integrated GPU is near-certain. An AMD APU cannot be told from a discrete AMD
-// card by what WebGPU reports, so it gets no guide.
+// Windows laptops often run WebGPU on the integrated GPU, and nothing here can pick the other one: the player switches the browser in Windows' graphics settings, then relaunches.
+// This decides when the HUD shows that guide (IntegratedGpuGuide.tsx): Windows with an Intel adapter. An AMD APU looks like a discrete card, so it gets no guide.
 
 import type { GpuAdapterInfo } from './gpu'
 
-/** Intel's discrete line, Arc: switching would change nothing. Chrome fills `architecture` by
- *  default and `description` only with WebGPU developer features on, so the architecture is the
- *  reliable tell: Dawn's "Gen 12 HP" (Arc A, Alchemist) and "Xe 2 HPG" (Arc B, Battlemage),
- *  reported as `gen-12hp` / `xe-2hpg`. The description's model number backs it up; the bare
- *  "Arc" brand does not, Core Ultra iGPUs read "Intel(R) Arc(TM) Graphics". */
+/** Intel's discrete Arc architectures (`gen-12hp`, `xe-2hpg`): the reliable tell, since the bare "Arc" brand also names Core Ultra iGPUs. */
 const INTEL_DISCRETE_ARCHITECTURES = new Set(['gen12hp', 'xe2hpg'])
 const INTEL_DISCRETE_MODEL = /\bArc(?:\(TM\))?\s+[AB]\d{3}\b/i
 
@@ -31,8 +22,6 @@ export interface ChromiumBrowser {
   flagsUrl: string
 }
 
-/** The Chromium browser the UA names: Edge and Opera mark theirs, the rest (Chrome, Brave, which
- *  hides itself) read as Chrome. */
 export function chromiumBrowser(ua: string = navigator.userAgent): ChromiumBrowser {
   const [name, scheme] = /\bEdg\//.test(ua) ? ['Edge', 'edge'] : /\bOPR\//.test(ua) ? ['Opera', 'opera'] : ['Chrome', 'chrome']
   return { name, flagsUrl: `${scheme}://flags/#force-high-performance-gpu` }

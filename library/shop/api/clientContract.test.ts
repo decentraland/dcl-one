@@ -41,7 +41,6 @@ describe("the client's wire contract", () => {
         ["GET", `https://node.test${prefix}/v3/catalog/suggested?first=2`, `${prefix}/v3/catalog/suggested`, true, null],
         ["GET", `https://node.test${prefix}/v3/catalog/shop`, `${prefix}/v3/catalog/shop`, false, null],
       ]);
-      // The query never enters the signed path; the signer gets the method, that path and the metadata.
       expect(signer.calls).toEqual([
         ["POST", `${prefix}${trades}`, { intent: "x" }],
         ["GET", `${prefix}/v3/catalog/suggested`, {}],
@@ -82,7 +81,6 @@ describe("the client's wire contract", () => {
     const one = createShopApi({ base: "https://one.test", mode: "canonical", signer: signerAs("0x1"), transport: a.transport });
     const two = createShopApi({ base: "https://two.test", mode: "legacy", signer: signerAs("0x2"), transport: b.transport });
     await Promise.all([one.request(ENDPOINTS.catalogSuggested), two.request(ENDPOINTS.catalogSuggested), one.request(ENDPOINTS.catalogShop)]);
-    // Signing is async, so the order across requests is not part of the contract.
     expect(a.log.map((r) => [r.url, r.headers["x-test-signed"] ?? null]).sort()).toEqual([
       ["https://one.test/shop-api/v3/catalog/shop", null],
       ["https://one.test/shop-api/v3/catalog/suggested", "0x1 GET /shop-api/v3/catalog/suggested"],
@@ -93,7 +91,6 @@ describe("the client's wire contract", () => {
   });
 
   it("a write whose review ends while it is signed never reaches the transport; a live one goes through", async () => {
-    // The signer holds its signature until released, as a wallet does.
     let release = () => {};
     const held = new Promise<void>((r) => (release = r));
     let signing = () => {};
@@ -103,13 +100,11 @@ describe("the client's wire contract", () => {
     const api = createShopApi({ base: "https://node.test", mode: "canonical", signer, transport: rec.transport });
     const review = reviewAttempt();
     const order = api.request(ENDPOINTS.createPackOrder, { body: { packId: "p" }, review });
-    // The review ends once the signer is signing, then the signature arrives.
     await started;
     review.revoke();
     release();
     await expect(order).rejects.toBeInstanceOf(ReviewEndedError);
     expect(rec.log).toHaveLength(0);
-    // Ended before it is signed: not even signed.
     const unsigned = signerAs("0x1");
     const ended = reviewAttempt();
     ended.revoke();
@@ -117,7 +112,6 @@ describe("the client's wire contract", () => {
     await expect(before.request(ENDPOINTS.authorizeCredit, { body: {}, review: ended })).rejects.toBeInstanceOf(ReviewEndedError);
     expect(unsigned.calls).toHaveLength(0);
     expect(rec.log).toHaveLength(0);
-    // A live review: signed and sent.
     await before.request(ENDPOINTS.authorizeCredit, { body: {}, review: reviewAttempt() });
     expect(rec.log).toHaveLength(1);
   });
@@ -125,7 +119,6 @@ describe("the client's wire contract", () => {
   it("a write whose review ends inside its last callback never reaches the transport; a live callback sends once", async () => {
     const rec = recorder();
     const api = createShopApi({ base: "https://node.test", mode: "canonical", signer: signerAs("0x1"), transport: rec.transport });
-    // The callback returns normally, but it ended the review on its way out.
     const review = reviewAttempt();
     let ran = 0;
     const failure = await api
@@ -135,7 +128,6 @@ describe("the client's wire contract", () => {
     expect(failure).toBeInstanceOf(ReviewEndedError);
     expect(raisedBeforeTransport(failure)).toBe(true);
     expect(rec.log).toHaveLength(0);
-    // The same callback that leaves the review live: sent once.
     let live = 0;
     await api.request(ENDPOINTS.authorizeCredit, { body: {}, review: reviewAttempt(), beforeSend: () => void live++ });
     expect(live).toBe(1);

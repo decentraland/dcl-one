@@ -20,8 +20,7 @@ import {
 import { getThirdPartyId } from '@/data/lib/creators/thirdParty'
 
 /**
- * The drafts of a linked collection (never submitted, or rejected). builder-server filters by a curation's status but
- * not by its absence, so every item and curation is read and filtered here.
+ * The drafts of a linked collection (never submitted, or rejected). Builder-server does not filter by absence, so every item and curation is filtered here.
  */
 async function fetchDraftLinkedItems(address: string, collectionId: string): Promise<Item[]> {
   const [items, curations] = await Promise.all([
@@ -31,10 +30,6 @@ async function fetchDraftLinkedItems(address: string, collectionId: string): Pro
   return items.filter(item => isLinkedDraft(curations.get(item.id)))
 }
 
-/**
- * Reads every item of a linked collection across pages: under a filter (drafts included) for "Select all", or all
- * of them without one.
- */
 export function useFetchLinkedItems(address: string, collectionId: string) {
   return useCallback(
     (filter?: LinkedItemFilter): Promise<Item[]> =>
@@ -45,14 +40,12 @@ export function useFetchLinkedItems(address: string, collectionId: string) {
   )
 }
 
-// Same page size as the legacy third-party collection page.
 export const LINKED_ITEMS_PAGE_SIZE = 50
 
 export function itemCurationsKey(address: string | undefined, collectionId: string | undefined) {
   return privateKey(address, 'item-curations', collectionId)
 }
 
-/** The latest curation of each item of a linked collection, keyed by item id. */
 export function useItemCurations(address: string | undefined, collection: Collection | undefined, items?: Item[]) {
   const itemIds = useMemo(() => items?.map(item => item.id), [items])
   return useQuery({
@@ -68,7 +61,6 @@ export function thirdPartyKey(address: string | undefined, thirdPartyId: string 
   return privateKey(address, 'third-party', thirdPartyId)
 }
 
-/** The linked collection's third party: its name for the header, its managers for access, its kind and root. */
 export function useThirdParty(address: string | undefined, collection: Collection | undefined) {
   const thirdPartyId = collection ? getThirdPartyId(collection) : undefined
   return useQuery({
@@ -88,7 +80,6 @@ export function linkedItemsKey(address: string | undefined, collectionId: string
   return privateKey(address, 'linked-items', collectionId)
 }
 
-/** One server-filtered page of a linked collection's items. */
 export function useLinkedCollectionItems(
   address: string | undefined,
   collection: Collection | undefined,
@@ -104,7 +95,6 @@ export function useLinkedCollectionItems(
     placeholderData: keepPreviousData,
     staleTime: 30_000
   })
-  // Drafts are filtered here from the whole collection: read once, then each page is a slice of the same list.
   const draftsQuery = useQuery<Item[], Error, LinkedItemsPage>({
     queryKey: [...linkedItemsKey(address, collection?.id), LinkedItemFilter.DRAFT],
     queryFn: () => fetchDraftLinkedItems(address!, collection!.id),
@@ -123,7 +113,6 @@ export function useLinkedCollectionItems(
 
 const NO_IDS: string[] = []
 
-/** How many items the server counts under a filter, from a one-row page. */
 function useLinkedItemCount(address: string | undefined, collection: Collection | undefined, filter: LinkedItemFilter) {
   return useQuery({
     queryKey: [...linkedItemsKey(address, collection?.id), 'count', filter],
@@ -134,18 +123,12 @@ function useLinkedItemCount(address: string | undefined, collection: Collection 
   })
 }
 
-/**
- * Whether the collection holds anything to publish or push, across every page: never-submitted items with a mapping,
- * rejected ones, and approved ones whose content changed. Undefined until known.
- */
 export function useHasLinkedWork(
   address: string | undefined,
   collection: Collection | undefined,
   curations: Map<string, ItemCuration> | undefined
 ): boolean | undefined {
   const unsynced = useLinkedItemCount(address, collection, LinkedItemFilter.READY_TO_PUSH)
-  // Counted first: only collections from before mappings existed have any, and only those pay for listing them whole
-  // (to tell the curated ones apart).
   const missingCount = useLinkedItemCount(address, collection, LinkedItemFilter.PENDING_MAPPING)
   const missingMapping = useQuery({
     queryKey: [...linkedItemsKey(address, collection?.id), 'ids', LinkedItemFilter.PENDING_MAPPING],
@@ -161,8 +144,7 @@ export function useHasLinkedWork(
     staleTime: 30_000
   })
   const missingMappingIds = missingCount.data === 0 ? NO_IDS : missingMapping.data
-  // A failed count fails open: hiding Publish would leave the creator with no way forward and no message, while the
-  // button's own checks and the publish run still stop anything that can't go through.
+  // A failed count fails open: hiding Publish would leave the creator stuck, and the publish run still gates anything invalid.
   const countFailed = unsynced.isError || missingCount.isError || missingMapping.isError
   return useMemo(() => {
     if (countFailed && collection) return true

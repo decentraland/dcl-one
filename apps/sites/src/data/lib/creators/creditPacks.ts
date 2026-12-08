@@ -9,7 +9,6 @@ export type CreditPack = {
   /** The charge, in dollars. Priced above `credits × $0.10` on purpose: the premium covers the card fee. */
   usd: number
   credits: number
-  /** Artwork published by the catalogue; absent on the bundled fallback. */
   artUrl?: string
 }
 
@@ -31,7 +30,6 @@ export const CREDIT_PACKS: CreditPack[] = [
   { id: 'pack_50', usd: 59.99, credits: 540 }
 ]
 
-/** One checkout buys several copies of one pack at most; the server refuses more. */
 export const MAX_PACK_QUANTITY = 5
 
 type ServerCreditPack = {
@@ -59,10 +57,6 @@ export async function fetchCreditPacks(): Promise<CreditPack[]> {
     })
 }
 
-/**
- * The pack and quantity to preselect for a creator `shortfall` credits short: the cheapest single pack
- * that covers it, or, when none does, as many of the largest pack as it takes. Null with nothing to buy.
- */
 export function recommendPack(packs: CreditPack[], shortfall: number): PackSelection | null {
   if (packs.length === 0) return null
   const needed = Math.max(0, shortfall)
@@ -77,7 +71,6 @@ export function recommendPack(packs: CreditPack[], shortfall: number): PackSelec
   return { packId: largest.id, quantity: Math.min(MAX_PACK_QUANTITY, Math.ceil(needed / largest.credits)) }
 }
 
-/** What a selection buys, in credits and dollars (dollars kept to cents, so 3 × 5.99 is 17.97). */
 export type PackTotals = { credits: number; usd: number }
 
 export function selectionTotals(packs: CreditPack[], selection: PackSelection | null): PackTotals {

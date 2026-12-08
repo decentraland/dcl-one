@@ -20,9 +20,7 @@ export type ValidationFlow = 'publish' | 'push_changes'
 type Props = {
   collectionId: string
   flow: ValidationFlow
-  /** The collection's item checks, run by the page; items still loading count as validating. */
   validation: { isValidating: boolean; results: ItemCheck[] }
-  /** Errors block the flow (`block-publish-on-validation-errors`): no way past the issues view while any remain. */
   blockOnErrors: boolean
   onPass: () => void
   onClose: () => void
@@ -36,17 +34,10 @@ function totals(checks: ItemCheck[]) {
   return countIssues(checks.flatMap(check => check.issues))
 }
 
-/**
- * The pre-step before publishing or sending changes for review: waits for the item checks and the items' sizes, then
- * shows anything they found. Clean results pass straight through; the decision is made once per opening. An item over
- * its size limit always blocks, whatever the flag says: the catalyst would refuse it at deploy.
- */
 export function ValidationGate({ collectionId, flow, validation, blockOnErrors, onPass, onClose }: Props) {
   const { t } = useTranslation()
   const [decided, setDecided] = useState(false)
   const openedAt = useRef(Date.now())
-  // The items the issues view lists: those with issues when it opened, errors first. A re-run that clears
-  // one keeps its card so the creator sees it pass.
   const [flaggedIds, setFlaggedIds] = useState<string[]>([])
 
   useEffect(() => {
@@ -128,9 +119,7 @@ export function ValidationGate({ collectionId, flow, validation, blockOnErrors, 
   }, [flaggedIds, checks])
   const rerunItemValidation = useRerunItemValidation()
   const rerun = useCallback(
-    // The re-run reports the rule book's verdict it replaces, without the size issues this step adds.
     (check: ItemCheck) => {
-      // A size that could not be measured is measured again with the checks.
       if (sizes.unknown.has(check.item.id)) void sizes.remeasure(check.item)
       return rerunItemValidation(
         check.item,

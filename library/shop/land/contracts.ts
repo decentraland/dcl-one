@@ -11,7 +11,6 @@ import { selectEthereumChain, type ShopChainSelection } from "../checkout/chain/
 
 export type LandNetwork = {
   chainId: ChainId;
-  /** The public read-only JSON-RPC path under the node (`/rpc/{network}`, the rpc.decentraland.org relay). */
   rpcNetwork: string;
   land: EvmAddress;
   estate: EvmAddress;
@@ -47,7 +46,6 @@ export const LAND_NETWORKS: Record<number, LandNetwork> = {
 /** The Rentals contract's EIP-712 domain (`Rentals`, version 1), as the signatures server verifies it. */
 export const RENTALS_DOMAIN = { name: "Rentals", version: "1" } as const;
 
-/** The contracts on the host's chosen chain. */
 export function landNetwork(chainId: ChainId): LandNetwork {
   const found = LAND_NETWORKS[chainId];
   if (!found) throw new RangeError(`LAND and NAMEs do not live on chain ${chainId}`);
@@ -65,7 +63,6 @@ export function landTokenId(x: number, y: number): string {
 
 export type LandCategory = "parcel" | "estate";
 
-/** Which LAND registry a contract is, on any configured network; null for anything else. */
 export function landCategoryOf(contract: string): { category: LandCategory; network: LandNetwork } | null {
   const lower = contract.toLowerCase();
   for (const network of Object.values(LAND_NETWORKS)) {

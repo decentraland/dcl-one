@@ -20,11 +20,6 @@ interface Control {
   onClick: () => void;
 }
 
-/**
- * Run / Pause / Stop for the 3D preview: [Run][Reload] while stopped, [Pause][Stop]
- * while running and [Resume][Stop] while paused. Each slot stays one element, so
- * keyboard focus stays on the button the user just pressed.
- */
 const PreviewControls: React.FC<Props> = ({ state, onRun, onPause, onStop, onReload }) => {
   const primary: Control =
     state === 'running'

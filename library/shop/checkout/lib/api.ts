@@ -13,7 +13,6 @@ import { centsFromUsdWeiCeil } from "../../model/money";
 import { ASSET_TYPE, type ListingCoupon, type SignedTrade } from "./trade";
 import { isResale } from "../../market/access-rule";
 
-/** Upstream `usdWeiToCents`: a USD-pegged amount (1e18 = $1) in cents, rounded UP; 0 when unparseable. */
 export function usdWeiToCents(amount?: string | null): number {
   if (!amount) return 0;
   try {
@@ -23,7 +22,6 @@ export function usdWeiToCents(amount?: string | null): number {
   }
 }
 
-/** A trade id that no longer resolves: it was re-signed (availability, window) or it sold. */
 export class TradeNotFoundError extends Error {
   override name = "TradeNotFoundError";
   constructor(readonly tradeId: string) {
@@ -40,7 +38,6 @@ function unwrap<T>(body: unknown): T {
   return ((b as { data?: T })?.data ?? b) as T;
 }
 
-/** GET /shop-api/v1/trades/{id}: the signed trade needed to execute a purchase. */
 export async function fetchTrade(tradeId: string, client: ShopClient): Promise<SignedTrade> {
   try {
     return unwrap<SignedTrade>(await client.market.trade<unknown>(tradeId));
@@ -50,13 +47,11 @@ export async function fetchTrade(tradeId: string, client: ShopClient): Promise<S
   }
 }
 
-/** Upstream `pickItemListing`: the mint over a resale, then USD-pegged over legacy. */
 export function pickItemListing(items: UnifiedListing[]): UnifiedListing | null {
   const rank = (l: UnifiedListing) => (l.tokenId ? 2 : 0) + (l.source === "native" ? 0 : 1);
   return [...items].sort((a, b) => rank(a) - rank(b))[0] ?? null;
 }
 
-/** The unified-feed listing an item page and the cart price from (`/v3/catalog/unified`). */
 export async function fetchUnifiedListingForItem(contractAddress: string, itemId: string, client: ShopClient): Promise<UnifiedListing | null> {
   const body = await client.catalog.unified<{ data?: UnifiedListing[] }>({ contractAddress, itemId, first: 5 });
   return pickItemListing(body?.data ?? []);
@@ -172,7 +167,6 @@ export async function fetchStoreMintState(contractAddress: string, itemId: strin
   }
 }
 
-/** What a receipt or an activity line shows for a bought asset. */
 export type PurchaseDisplay = { name: string; thumbnail: string; contractAddress: string; tokenId?: string; itemId?: string };
 
 type ItemRow = { name?: string; thumbnail?: string };
@@ -188,7 +182,6 @@ async function nftMeta(contractAddress: string, tokenId: string, client: ShopCli
   return body?.data?.[0]?.nft ?? null;
 }
 
-/** Name and thumbnail for a sold or bought asset: a token (resale) or an item (mint). Never throws. */
 export async function fetchAssetDisplay(
   contractAddress: string,
   { tokenId, itemId }: { tokenId?: string | null; itemId?: string | null },
@@ -206,7 +199,6 @@ export async function fetchAssetDisplay(
   return null;
 }
 
-/** A purchased trade resolved to something renderable (the sold asset's typed id, never the on-chain `value`). */
 export async function fetchTradeDisplay(tradeId: string, client: ShopClient): Promise<PurchaseDisplay | null> {
   let trade: SignedTrade;
   try {
@@ -290,7 +282,6 @@ export async function fetchTransakOrder(orderId: string, client: ShopClient): Pr
   return read;
 }
 
-/** POST /shop-api/v1/wert/sign: a signed Wert session for a card purchase. */
 export async function signWertSession(message: Record<string, unknown>, client: ShopClient): Promise<{ signature: string; sessionId?: string }> {
   return unwrap<{ signature: string; sessionId?: string }>(await client.onramp.wertSign<unknown>(message));
 }

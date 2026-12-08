@@ -13,9 +13,8 @@ host.$RefreshReg$ ??= () => {};
 host.$RefreshSig$ ??= () => type => type;
 host.__vite_plugin_react_preamble_installed__ = true;
 
-// Framework HMR rebuilds the website router. Explorer owns a memory router
-// instead, so invalidate this graph and reload on edits rather than invoking
-// the framework's absent hydration globals. Ordinary website HMR stays intact.
+// Framework HMR rebuilds the website router, which the Explorer's memory router does not use: invalidate this graph
+// and reload on edits instead.
 const validate = RefreshRuntime.validateRefreshBoundaryAndEnqueueUpdate;
 RefreshRuntime.validateRefreshBoundaryAndEnqueueUpdate = (...args) =>
   host.__reactRouterDataRouter

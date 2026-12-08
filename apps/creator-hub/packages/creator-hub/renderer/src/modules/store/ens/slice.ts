@@ -23,7 +23,6 @@ const DEFAULT_CHAIN_ID: ChainId = Number(config.get('CHAIN_ID')) || ChainId.ETHE
 const REQUESTS_BATCH_SIZE = 25;
 const limit = createLimit(REQUESTS_BATCH_SIZE);
 
-// actions
 const fetchContributableDomains = async (address: string) => {
   try {
     return await new Worlds().fetchContributableDomains(address);
@@ -120,7 +119,6 @@ export const fetchDCLNames = createAsyncThunk(
           withENSRecordClient(config.get('RPC_URL'), client =>
             client.getEnsAddress({ name: subdomain, universalResolverAddress, strict: true }),
           ),
-          // An ancestor can resolve the name even without a direct registry resolver.
           withENSRecordClient(config.get('RPC_URL'), client =>
             resolveContent(client, subdomain, universalResolverAddress),
           ),
@@ -273,11 +271,9 @@ export const fetchENSList = createAsyncThunk(
   { condition: isSignedInAccount },
 );
 
-// state
 export type ENSState = {
   chainId: ChainId;
   data: Record<string, ENS>;
-  /** NAME list requests still in flight for the current account, oldest first. */
   requestIds: string[];
 };
 
@@ -289,7 +285,6 @@ export const initialState: Async<ENSState> = {
   requestIds: [],
 };
 
-// slice
 export const slice = createSlice({
   name: 'ens',
   initialState,
@@ -334,7 +329,6 @@ export const slice = createSlice({
   },
 });
 
-// exports
 export const actions = { ...slice.actions, fetchENSList };
 export const reducer = slice.reducer;
 export const selectors = { ...slice.selectors };

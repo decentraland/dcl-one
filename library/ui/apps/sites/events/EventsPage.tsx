@@ -2,11 +2,6 @@ import type { ReactNode } from 'react'
 import topBackground from '../assets/events/top_background.webp'
 import styles from './EventsPage.module.css'
 
-/**
- * The /events page frame: the purple backdrop with source's theatre photo behind the top, and a
- * polite status region for notices such as a failed reminder. The region stays in the page so
- * announcements are heard, and takes no space while it is empty.
- */
 function EventsPage({
   title,
   notice,

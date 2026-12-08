@@ -6,15 +6,11 @@ import '../../../scripts/rolldown-env.js';
 import { build, createServer } from 'vite';
 import electronPath from 'electron';
 
-/** @type 'production' | 'development'' */
 const mode = (process.env.MODE = process.env.MODE || 'development');
 
 /** @type {import('vite').LogLevel} */
 const logLevel = 'warn';
 
-/**
- * Setup TypeScript type checking in watch mode for all packages
- */
 function setupTypeChecker() {
   const processes = ['main', 'preload', 'renderer'].map(pkg => {
     const tsc = spawn(
@@ -29,7 +25,6 @@ function setupTypeChecker() {
     return tsc;
   });
 
-  // Cleanup when the process exits
   const cleanup = () => {
     processes.forEach(proc => proc.kill('SIGINT'));
     process.exit();
@@ -59,10 +54,6 @@ function setupMainPackageWatcher({ resolvedUrls }) {
     logLevel,
     configFile: 'main/vite.config.js',
     build: {
-      /**
-       * Set to {} to enable rollup watcher
-       * @see https://vitejs.dev/config/build-options.html#build-watch
-       */
       watch: {},
       /**
        * main/dist also holds optimizer-worker.js, written by the worker watcher below. The
@@ -76,20 +67,17 @@ function setupMainPackageWatcher({ resolvedUrls }) {
       {
         name: 'reload-app-on-main-package-change',
         writeBundle() {
-          /** Kill electron if process already exist */
           if (electronApp !== null) {
             electronApp.removeListener('exit', process.exit);
             electronApp.kill('SIGINT');
             electronApp = null;
           }
 
-          /** Spawn new electron process */
           const extraArgs = process.argv.slice(2);
           electronApp = spawn(String(electronPath), ['--inspect', '.', ...extraArgs], {
             stdio: 'inherit',
           });
 
-          /** Stops the watch script when the application has been quit */
           electronApp.addListener('exit', process.exit);
         },
       },
@@ -125,10 +113,6 @@ function setupPreloadPackageWatcher({ ws }) {
     logLevel,
     configFile: 'preload/vite.config.js',
     build: {
-      /**
-       * Set to {} to enable rollup watcher
-       * @see https://vitejs.dev/config/build-options.html#build-watch
-       */
       watch: {},
     },
     plugins: [
@@ -144,19 +128,12 @@ function setupPreloadPackageWatcher({ ws }) {
   });
 }
 
-/**
- * Dev server for Renderer package
- * This must be the first,
- * because the {@link setupMainPackageWatcher} and {@link setupPreloadPackageWatcher}
- * depend on the dev server properties
- */
 const rendererWatchServer = await createServer({
   mode,
   logLevel,
   configFile: 'renderer/vite.config.js',
 }).then(s => s.listen());
 
-// Start TypeScript type checking in watch mode
 setupTypeChecker();
 
 await setupPreloadPackageWatcher(rendererWatchServer);

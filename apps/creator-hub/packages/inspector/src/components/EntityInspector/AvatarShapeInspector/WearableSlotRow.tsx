@@ -26,12 +26,10 @@ type Props = {
   swatch?: ReactNode;
   /** Extra buttons before the remove button, for example "Play again". */
   actions?: ReactNode;
-  /** Opens the picker of this slot. */
   onOpen: (event: React.MouseEvent<HTMLButtonElement>) => void;
   /** Absent on a slot that can't be emptied (eyes, eyebrows, mouth). */
   onRemove?: () => void;
   removeLabel?: string;
-  /** The row whose picker is open. */
   active?: boolean;
 };
 

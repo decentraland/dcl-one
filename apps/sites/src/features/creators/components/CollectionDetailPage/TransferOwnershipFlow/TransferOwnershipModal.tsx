@@ -20,13 +20,10 @@ export type TransferStep = 'details' | 'confirm'
 type Props = {
   collection: Collection
   step: TransferStep
-  /** The chosen new owner (lowercased), or '' while none is chosen. */
   newOwner: string
-  /** What was typed to confirm; must match the collection's name. */
   confirmation: string
   friends: Friend[] | undefined
   isLoadingFriends: boolean
-  /** A submit is in flight (custodial wallet, no prompt to wait for): the button spins. */
   busy: boolean
   canContinue: boolean
   onStep: (step: TransferStep) => void
@@ -36,10 +33,6 @@ type Props = {
   onClose: () => void
 }
 
-/**
- * Two steps, like sending items: pick the new owner and type the collection's name, then read the chosen
- * wallet once more and TRANSFER OWNERSHIP.
- */
 export function TransferOwnershipModal({
   collection,
   step,

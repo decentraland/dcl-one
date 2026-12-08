@@ -11,7 +11,6 @@ const stripComments = (css: string) => css.replace(/\/\*[\s\S]*?\*\//g, " ");
 const names = (css: string, pattern: RegExp) => [...stripComments(css).matchAll(pattern)].flatMap((m) => (m[1] ? [m[1]] : []));
 const declared = (css: string) => new Set(names(css, /(--[\w-]+)\s*:/g));
 
-/** The names a stylesheet reads with no fallback that belong to `legacy` and none of `scopes` declares. */
 function undeclaredLegacyReads(css: string, legacy: Set<string>, scopes: Set<string>[]): string[] {
   const reads = names(css, /var\(\s*(--[\w-]+)\s*\)/g);
   return [...new Set(reads)].filter((name) => legacy.has(name) && !scopes.some((scope) => scope.has(name)));
@@ -20,7 +19,6 @@ function undeclaredLegacyReads(css: string, legacy: Set<string>, scopes: Set<str
 const LEGACY = declared(read("library/ui/apps/sites/primitives.css"));
 const THEME = "apps/sites/src/routes/shop/frames/shoptheme.css";
 const theme = read(THEME);
-// Include shared Shop components and the stylesheets Sites serves for its Shop routes.
 const SHOP_DIRS = ["library/ui/apps/shop/preview", "apps/sites/src/features/shop", "apps/sites/src/routes/shop"];
 const SHOP_CSS = SHOP_DIRS.flatMap((dir) =>
   (readdirSync(`${repo}${dir}`, { recursive: true }) as string[]).map((path) => `${dir}/${path.replace(/\\/g, "/")}`),

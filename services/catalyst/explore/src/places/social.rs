@@ -184,8 +184,6 @@ pub(super) fn canonical_position(position: &str, glue: &str) -> Option<String> {
     if pieces.len() != 2 {
         return None;
     }
-    // `Number(piece)`: whitespace-trimmed, empty is 0; the pieces carry no
-    // `.`, so an integral value is the only one a parcel can be.
     let number = |piece: &str| -> Option<i64> {
         let piece = piece.trim();
         if piece.is_empty() {
@@ -463,7 +461,6 @@ mod tests {
             Some("150.150".into()),
             "a run of separators is one"
         );
-        // `Number("")` is 0: `split(/[,.;|]+/)` keeps the empty edge piece.
         assert_eq!(canonical_position(",1", "."), Some("0.1".into()));
         assert_eq!(canonical_position("1,", "."), Some("1.0".into()));
         assert_eq!(canonical_position(" 1e1 , 2", "."), Some("10.2".into()));

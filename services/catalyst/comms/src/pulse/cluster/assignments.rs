@@ -42,9 +42,8 @@ impl PartialEq for CurrentAssignment {
 }
 impl Eq for CurrentAssignment {}
 
-// Distinct native, WebTransport and control-position wallets may coexist.
-// Reserve a second complete cohort for departures inside the retention window.
-// This is finite backpressure, never permission to discard unfinished recovery.
+// Distinct native, WebTransport and control-position wallets may coexist. A second complete cohort is
+// reserved for departures inside the retention window: finite backpressure, never permission to discard unfinished recovery.
 const SIMULTANEOUS_WALLETS: usize =
     super::control::SUPPORTED_TRANSPORT_PEERS + super::control::DEFAULT_CONTROL_POSITION_CAPACITY;
 const RECOVERY_CHURN_RESERVE: usize = SIMULTANEOUS_WALLETS;
@@ -180,9 +179,8 @@ impl CurrentAssignments {
             })
             .collect();
         let now = unix_seconds();
-        // Account for every departure before reclaiming or admitting any new
-        // identity. Wallet sort order must not keep safely expired records in
-        // front of a new wallet that sorts earlier.
+        // Account for every departure before reclaiming or admitting any identity, so safely expired records
+        // cannot sit ahead of a new wallet that sorts earlier.
         let mut departed = Vec::new();
         for (wallet, record) in &mut view.records {
             if !desired.contains_key(wallet)
@@ -350,7 +348,6 @@ impl CurrentAssignments {
                 .then_some(record.floor),
         };
         if snapshot.encoded_len() > crate::protocol::bus::cluster::MAX_REPLY_BYTES {
-            // No incomplete recovery plan can become ready.
             return None;
         }
         if active && snapshot.token_not_before.is_some() && snapshot.pending_takeovers.is_empty() {
@@ -473,9 +470,8 @@ impl CurrentAssignments {
                 return None;
             }
         }
-        // Record reclamation retains every current, blocked and pending record.
-        // A missing record therefore cannot hide selected work in this complete
-        // view. Its GC age, control TTL and SQL lease are not retirement proofs.
+        // Reclamation retains every current, blocked and pending record, so a missing record cannot hide selected
+        // work in this view. GC age, control TTL and SQL lease are not retirement proofs.
         Some(crate::protocol::bus::cluster::SelectionRetirementReply {
             lookup: lookup.clone(),
             pass: view.pass,
@@ -616,7 +612,6 @@ mod current_tests {
             .expect("controls lock poisoned")
             .enable("retirement")
             .unwrap();
-        // No control source is bound for this synthetic selected legacy pass.
         let mut a = assignment(session, 9);
         a.wallet = wallet.into();
         a.selected_origin = 3;
@@ -919,9 +914,8 @@ mod current_tests {
             .collect()
     }
 
-    // The paused clock keeps each `replace` inside its validity window however
-    // long one pass over the cohort takes on a slow runner: what is under test is
-    // how many wallets the view holds, not how fast a debug build walks them.
+    // The paused clock keeps each `replace` inside its validity window however long a pass takes on a slow
+    // runner: the test measures how many wallets the view holds, not walk speed.
     #[tokio::test(start_paused = true)]
     async fn configured_transport_and_control_capacity_plus_one_churn_cohort_fit() {
         let current = CurrentAssignments::default();
@@ -960,7 +954,6 @@ mod current_tests {
                 "churn cannot forget potentially admitted predecessors"
             );
         }
-        // An old owner returning inside retention still requires its predecessor cleanup.
         let mut returning = cohort(0, 1, "c");
         returning.extend(cohort(simultaneous, simultaneous, "b"));
         current.replace(3, Duration::from_secs(2), returning);
@@ -1193,7 +1186,6 @@ mod current_tests {
     async fn ready_pass_exposure_retains_a_but_never_blocked_b_in_a_b_c() {
         let current = CurrentAssignments::default();
         current.replace(1, Duration::from_secs(2), vec![assignment("a", 1)]);
-        // A is potentially admitted at completed-pass Snapshot, even without a lookup.
         let b = pass(&current, 2, "b");
         let c = pass(&current, 3, "c");
         assert_eq!(b.pending_takeovers, c.pending_takeovers);
@@ -1318,7 +1310,6 @@ mod current_tests {
                     .is_none()
             );
         }
-        // Inject a second independent retained operation to check out-of-order aggregate handling.
         {
             let mut view = current.view.lock().expect("view lock poisoned");
             let record = view.records.get_mut("wallet").unwrap();

@@ -20,7 +20,6 @@ import { ItemType, type Item } from './items'
 const collection = { id: 'c1', contractAddress: '0xcontract' } as Collection
 const EMPTY = 'bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku'
 
-// A live mainnet wearable (…0x69d18b9b…:0) as the Catalyst serves it, with its on-chain content hash.
 const live: Item = {
   id: 'i1',
   name: 'Paint Shirt',
@@ -266,7 +265,6 @@ describe('buildLinkedItemEntity', () => {
     const parsed = JSON.parse(new TextDecoder().decode(entity.entityFile))
     expect(parsed).toMatchObject({ version: 'v3', type: 'wearable', pointers: [linked.urn], timestamp: 123 })
     expect(parsed.metadata.merkleProof.entityHash).toBe('deadbeef')
-    // The Catalyst's third-party validator refuses any difference, in either direction.
     expect(
       Object.fromEntries(parsed.content.map((entry: { file: string; hash: string }) => [entry.file, entry.hash]))
     ).toEqual(parsed.metadata.content)

@@ -115,8 +115,6 @@ pub async fn get_active_voice_chats(
         let (positions, worlds) = if r.is_member {
             (Vec::new(), Vec::new())
         } else {
-            // upstream `getPlacesWithPositionsAndWorlds`: a failed lookup is
-            // no places
             let ids = places.get(&r.community_id).cloned().unwrap_or_default();
             match destinations_of(&state, ids.iter().map(String::as_str)).await {
                 Ok(destinations) => positions_and_worlds(&destinations),

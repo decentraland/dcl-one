@@ -16,7 +16,6 @@ interface AstNode {
 
 const INTERACTION_HELPER = 'useInteraction';
 
-/** Interaction layers in precedence order (later wins); `active` is app-state-driven. */
 export const INTERACTION_STATES = ['base', 'hover', 'press', 'active'] as const;
 export type InteractionStateKey = (typeof INTERACTION_STATES)[number];
 
@@ -52,7 +51,6 @@ function keyNameOf(prop: AstNode): string | null {
   return key == null ? null : String(key);
 }
 
-/** Parse a `useInteraction(layers, active?)` call; null when it isn't one or its layers map isn't a plain object literal. */
 export function parseInteractionCall(node: AstNode | undefined): InteractionAst | null {
   if (!node) return null;
   const call = unparen(node);
@@ -82,7 +80,6 @@ function bodyStatements(fnNode: AstNode | null | undefined): AstNode[] {
   return (body.body ?? []) as AstNode[];
 }
 
-/** Resolve a `{...x}` spread on a JSX element to its backing interaction call (const or inline form), or null. */
 export function findInteractionForSpread(
   spreadArgument: AstNode | null | undefined,
   fnNode: AstNode | null | undefined,
@@ -117,7 +114,6 @@ export function soleSpreadArgument(el: AstNode): AstNode | undefined {
   return soleSpreadAttribute(el)?.argument as AstNode | undefined;
 }
 
-/** Patch fields of a nested prop bag in one layer, creating the layer and/or bag when absent. */
 export function setInteractionNested(
   ast: InteractionAst,
   stateKey: InteractionStateKey,
@@ -133,7 +129,6 @@ export function setInteractionNested(
   });
 }
 
-/** Patch flat top-level element props of one layer (those living directly in the layer bag). */
 export function setInteractionFlat(
   ast: InteractionAst,
   stateKey: InteractionStateKey,
@@ -146,19 +141,16 @@ export function setInteractionFlat(
   return setFieldsInObject(ast.map, { [stateKey]: Object.fromEntries(setEntries) });
 }
 
-/** Add an empty layer; no-op when it exists. */
 export function addInteractionState(ast: InteractionAst, stateKey: InteractionStateKey): Edit[] {
   if (ast.states.has(stateKey)) return [];
   return setFieldsInObject(ast.map, { [stateKey]: {} });
 }
 
-/** Drop a whole layer. */
 export function removeInteractionState(ast: InteractionAst, stateKey: InteractionStateKey): Edit[] {
   if (!ast.states.has(stateKey)) return [];
   return removeObjectProperty(ast.map, stateKey);
 }
 
-/** Set or clear the expression driving the `active` layer; clearing removes the second argument. */
 export function setInteractionActive(ast: InteractionAst, expr: string | undefined): Edit[] {
   if (expr === undefined) {
     if (!ast.activeArg) return [];
@@ -170,7 +162,6 @@ export function setInteractionActive(ast: InteractionAst, expr: string | undefin
   return [{ start: ast.map.end, end: ast.map.end, text: `, ${expr}` }];
 }
 
-/** Source text of the `const <name> = useInteraction({ base: … })` statement, with `baseBody` as the base layer's serialized body. */
 export function interactionStatement(name: string, baseBody: string): string {
   const base = baseBody.trim() ? `{ ${baseBody} }` : '{}';
   return `const ${name} = ${INTERACTION_HELPER}({ base: ${base} })`;
@@ -187,7 +178,6 @@ function attrValueSource(attr: AstNode, source: string): string {
   return source.slice(v.start, v.end);
 }
 
-/** Convert a plain element into an interactive one: its modeled attributes move verbatim into the `base` layer and it gains `{...name}` as its first attribute. */
 export function wrapInInteractionEdits(args: {
   program: { body?: AstNode[] };
   fnNode: AstNode;
@@ -217,7 +207,6 @@ export function wrapInInteractionEdits(args: {
   ];
 }
 
-/** Unwrap back to a plain element: the `base` layer's props return as JSX attributes and the call + spread are deleted (overrides dropped). */
 export function unwrapInteractionEdits(ast: InteractionAst, el: AstNode, source: string): Edit[] {
   const spread = soleSpreadAttribute(el);
   if (!spread) return [];

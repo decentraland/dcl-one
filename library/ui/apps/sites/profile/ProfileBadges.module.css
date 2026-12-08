@@ -1,5 +1,4 @@
-/* The badges row and the stacking of its shared Tooltip. The design system has no Badge yet, so it is drawn
- * here. The source's 30px gap has no spacing token; the nearest one (32px) is used. */
+/* Badges row and its shared Tooltip stacking. No Badge in the design system yet; the 30px gap uses the 32px token. */
 .root {
   width: 100%;
 }

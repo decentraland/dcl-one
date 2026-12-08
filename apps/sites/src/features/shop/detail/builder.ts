@@ -22,7 +22,6 @@ export function builderContentUrl(hash: string): string {
   return `${builderV1()}/storage/contents/${hash}`;
 }
 
-/** The Builder's `file name -> hash` map for a published item; empty when unavailable. */
 export async function fetchItemContents(contractAddress: string, itemId: string, signal?: AbortSignal): Promise<Record<string, string>> {
   try {
     const res = await fetch(`${builderV1()}/items/${contractAddress.toLowerCase()}/${itemId}/contents`, { signal });
@@ -35,7 +34,6 @@ export async function fetchItemContents(contractAddress: string, itemId: string,
   }
 }
 
-/** The showcase video's URL, or null when the creator uploaded none (or the Builder cannot say). */
 export async function fetchItemVideoUrl(contractAddress: string, itemId: string, signal?: AbortSignal): Promise<string | null> {
   const contents = await fetchItemContents(contractAddress, itemId, signal);
   const key = Object.keys(contents).find((name) => name.endsWith(VIDEO_FILE));
@@ -44,7 +42,6 @@ export async function fetchItemVideoUrl(contractAddress: string, itemId: string,
 
 type ActiveEntity = { content?: { file: string; hash: string }[] };
 
-/** The permissions a smart wearable's scene asks for (scene.json `requiredPermissions`); [] when none or unknown. */
 export async function fetchSmartWearableRequiredPermissions(urn: string, signal?: AbortSignal): Promise<string[]> {
   const peer = peerUrlFor([urn], shopPeers());
   try {

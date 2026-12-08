@@ -12,7 +12,6 @@ import type { Collection } from '@/data/lib/creators/collections'
 import type { ValidationContext, ValidationSource } from '@/data/lib/creators/validation'
 import { useWallet } from '../../store/wallet'
 
-// ui2 lazy-loads MUI and talks to a real iframe; the page's own behaviour is what's under test.
 vi.mock('../WearablePreview', () => ({
   WearablePreview: ({ id }: { id: string }) => (
     <iframe id={id} src="https://wearable-preview.decentraland.zone/?x=1" title="preview" />
@@ -161,7 +160,6 @@ describe('LivePreviewPage', () => {
     await screen.findByTestId('avatar-preview')
     expect(screen.getByTestId('live-preview-animation')).toBeInTheDocument()
     expect(screen.queryByTestId('live-preview-properties')).not.toBeInTheDocument()
-    // The overlay mounts after the renderer is picked; `avatar-preview` also marks the loader.
     expect(await screen.findByTestId('ui2-emote-controls')).toBeInTheDocument()
   })
 

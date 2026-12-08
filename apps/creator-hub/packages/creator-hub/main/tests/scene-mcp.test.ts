@@ -196,11 +196,8 @@ describe('scene-mcp server', () => {
     await expect(open('not-the-token')).rejects.toBeTruthy();
   });
 
-  // Dynamic explorer_* tools: when a preview connects/disconnects, the gateway's tool set
-  // changes and each live session must gain/lose the matching explorer_<name> tools and be
-  // told via tools/list_changed.
   it('registers and removes explorer_* tools live and notifies the client', async () => {
-    gatewayMock.setTools([]); // start with no preview
+    gatewayMock.setTools([]);
     const client = await open(info.token);
     let changed = 0;
     client.setNotificationHandler(ToolListChangedNotificationSchema, () => {
@@ -210,7 +207,6 @@ describe('scene-mcp server', () => {
     const before = (await client.listTools()).tools.map(t => t.name);
     expect(before).not.toContain('explorer_walk');
 
-    // a preview connects, exposing a `walk` tool
     gatewayMock.setTools([
       {
         name: 'walk',
@@ -223,14 +219,13 @@ describe('scene-mcp server', () => {
       expect(names).toContain('explorer_walk');
     });
 
-    // the preview stops
     gatewayMock.setTools([]);
     await vi.waitFor(async () => {
       const names = (await client.listTools()).tools.map(t => t.name);
       expect(names).not.toContain('explorer_walk');
     });
 
-    await vi.waitFor(() => expect(changed).toBeGreaterThan(0)); // list_changed was pushed
+    await vi.waitFor(() => expect(changed).toBeGreaterThan(0));
     await client.close();
   });
 });

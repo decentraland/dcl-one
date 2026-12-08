@@ -536,9 +536,7 @@ fn settled_lines(
         U256::ZERO
     });
     let group_cents: i64 = lines.iter().map(|l| l.charged_cents.max(0)).sum();
-    // total * cents / group as (total / group) * cents + (total % group) *
-    // cents / group: neither product can overflow, since a line's cents are
-    // at most the group's, whatever the total.
+    // total * cents / group as (total / group) * cents + (total % group) * cents / group: neither product can overflow.
     let mut shares: Vec<U256> = lines
         .iter()
         .map(|l| match u64::try_from(group_cents) {
@@ -589,11 +587,7 @@ impl Credits {
         fence: Option<&crate::jobs::Fence>,
     ) -> Result<CreditUsageDiff, ApiError> {
         let mut tx = self.pool.begin().await?;
-        // The settlement facts are read in their own statements once the lock
-        // is held, at a pinned READ COMMITTED: a statement that waited for
-        // the lock still reads from the snapshot it started with, so a count
-        // taken alongside the lock could miss the settlement the previous
-        // holder just committed, and two passes would both settle a purchase.
+        // Settlement facts are read in their own statements once the lock is held, at a pinned READ COMMITTED: a count taken before the lock could miss the previous holder's commit, and two passes would settle one purchase.
         sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
             .execute(&mut *tx)
             .await?;
@@ -609,13 +603,10 @@ impl Credits {
         let oracle_rate: Option<String> = row.get("oracle_rate");
         let oracle_decimals: Option<i16> = row.get("oracle_decimals");
         let credit_hash: Option<String> = row.get("credit_hash");
-        // Released or expired: its hold no longer counted against the balance.
         let status: String = row.get("status");
         let recovered = matches!(status.as_str(), "released" | "expired");
-        // A later log of an already consumed credit (a remainder) moves no pledge.
         let newly_consumed = status != "consumed";
         let trade_id: Option<String> = row.get("trade_id");
-        // Another pass settled this log while this one waited for the lock.
         if let Some(recorded) = sqlx::query(
             "SELECT kind, debited_credits::text AS debited FROM credits.usage_settlements \
              WHERE chain_id = $1 AND block_number = $2 AND log_index = $3",
@@ -637,9 +628,7 @@ impl Credits {
                 kind: recorded.get("kind"),
             });
         }
-        // A credit's purchase is its first use: a log waits while an earlier
-        // log of its salt is unsettled, whichever pass reached it first, and
-        // the pass that covers the earlier one settles both in order.
+        // A credit's purchase is its first use: a log waits while an earlier log of its salt is unsettled, whichever pass reaches it first.
         let earlier_unsettled: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM credits.usages u \
                  WHERE u.salt = $1 AND u.chain_id = $2 AND u.contract = $3 \
@@ -707,10 +696,7 @@ impl Credits {
         } else {
             format!("credit-used:{}:{}:{}", c.salt, c.block_number, c.log_index)
         };
-        // Out of the held set before the debit: the wallet's held sum counts
-        // `authorized` and `retired` pledges, and this credit's own pledge is
-        // the one being paid, not a hold against it. A refused debit rolls
-        // the status back with the transaction.
+        // Out of the held set before the debit: the wallet's held sum counts this credit's own pledge, which is the one being paid. A refused debit rolls the status back with the transaction.
         sqlx::query("UPDATE credits.authorizations SET status = 'consumed', consumed_at = COALESCE(consumed_at, $2) WHERE id = $1")
             .bind(&c.salt)
             .bind(now())
@@ -725,9 +711,7 @@ impl Credits {
             Err(e) => {
                 tx.rollback().await?;
                 tracing::error!(credit = %c.salt, %address, kind, error = %e, "credit-used debit FAILED: the credit was used on chain but the wallet cannot cover it; retried by the reconciler's full pass");
-                // Once per log, however often the fold retries it. A failed
-                // insert is logged and the pass goes on: the next fold retries
-                // the debit and queues the alert then.
+                // Once per log, however often the fold retries it. A failed insert is logged and the pass goes on; the next fold retries the debit and queues the alert.
                 let queued = async {
                     alerts::record(
                         &mut *self.pool.acquire().await?,
@@ -786,7 +770,6 @@ impl Credits {
             .await?;
         }
         alerts::record_cap_near_limit(&mut tx, &c.salt, &c.tx_hash).await?;
-        // The feed's line, once: a replayed debit was reported when recorded.
         if kind == "purchase" && !spent.replayed {
             alerts::record_purchase_settled(
                 &mut tx,
@@ -816,11 +799,7 @@ impl Credits {
         if newly_consumed {
             metrics::pledges(metrics::Pledge::Consumed, 1);
         }
-        // The settlement row's key makes this the one pass that recorded the
-        // purchase, so it is reported once, after the commit: one event per
-        // line, as credits-server reported one per intent. A purchase debit
-        // the ledger already held (a replay: the purchase was recorded, and
-        // reported, before this settlement row) is not reported again.
+        // The settlement row's key makes this the one pass that recorded the purchase, so it is reported once, after the commit. A debit the ledger already held (a replay) is not reported again.
         if kind == "purchase" && !spent.replayed {
             for line in settled_lines(usd_cents, trade_id.as_deref(), &lines, &c.value_wei) {
                 events::fire(
@@ -1061,7 +1040,6 @@ impl Revoker {
             )),
             Ok((ReceiptOutcome::Pending, _)) => match row.signed_tx.as_deref() {
                 Some(raw) => self.resend(&row.credit_hash, hash, raw).await,
-                // A send recorded without its bytes is left to its receipt.
                 None => Ok(RevocationStep::Nothing),
             },
             Err(e) => {
@@ -1401,7 +1379,6 @@ pub fn spawn_settlement_job(
     }
     let gate = Arc::new(PassGate::new(JOB_NAME));
     let report = Arc::new(StaleProcessingReport::default());
-    // The pass's gauges are cleared when the lease they were set under ends.
     let gauges = Arc::new(metrics::LeaseGauges::settlement());
     jobs.spawn_periodic_leased(
         JOB_NAME,
@@ -1470,9 +1447,7 @@ pub(super) async fn settlement_pass(
     if let Some(Ok(outcome)) = &revoked {
         metrics::revocations(outcome.sent, outcome.confirmed, outcome.failed);
     }
-    // The settlement gauges, from one read per pass, taken whatever the
-    // revoker did (an RPC outage is when pending revocations matter); a
-    // failed read leaves them as they were and never fails the pass.
+    // Settlement gauges, read once per pass whatever the revoker did (RPC outages are when pending revocations matter); a failed read leaves them unchanged.
     match metrics::Snapshot::read(credits).await {
         Ok(snapshot) => snapshot.record(),
         Err(e) => {

@@ -8,13 +8,9 @@ import { useListbox } from './useListbox'
 export type SelectOption<T extends string> = {
   value: T
   label: string
-  /** Leading glyph shown before the label, in the trigger and in the list. */
   icon?: ReactNode
-  /** Trailing badge (e.g. a rarity's supply), shown in the list and, unless `triggerLabel` is set, in the trigger. */
   trailing?: ReactNode
-  /** Compact text for the closed trigger, replacing `label` + `trailing`. */
   triggerLabel?: string
-  /** Draws a separator line above this option (the start of a new group). */
   dividerBefore?: boolean
 }
 
@@ -23,11 +19,8 @@ type Props<T extends string> = {
   options: SelectOption<T>[]
   onChange: (value: T) => void
   placeholder?: string
-  /** `glyph` is a compact trigger showing only the selected option's icon, for a select sitting inside another field; `compact` is a short uppercase trigger for toolbars. */
   variant?: 'default' | 'glyph' | 'compact'
-  /** `dark` sits the select on the editor's dark surfaces instead of the violet ones. */
   tone?: 'default' | 'dark'
-  /** A label drawn inside the field, left of the value (the value then aligns right). */
   inlineLabel?: string
   disabled?: boolean
   ariaLabel?: string
@@ -36,7 +29,6 @@ type Props<T extends string> = {
 
 const LIST_MIN_WIDTH = { default: 230, glyph: 150, compact: 230 }
 
-/** Custom listbox select: portaled to <body> so scroll containers never clip it, keyboard navigable. */
 export function Select<T extends string>({
   value,
   options,

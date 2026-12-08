@@ -11,12 +11,10 @@ import { Button } from '@dcl/one-ui'
 interface ErrorPopupInput {
   title: string
   description: string
-  /** Exit Application: the popup closes before it runs, unless `stayOnExit`. */
   exit: () => void
   /** Keep the popup up after Exit Application: leaving is the only way on, so a page or engine
    *  that does not go at once must not show the world behind it. */
   stayOnExit?: boolean
-  /** The second button, beside Exit Application. A pending promise disables it. */
   retry?: { label: string; run: () => void | Promise<void> }
 }
 
@@ -31,7 +29,6 @@ function RetryButton({ label, run }: { label: string; run: () => void | Promise<
   }}>{label}</Button>
 }
 
-/** Opens the popup; the returned handle closes it. */
 export function openErrorPopup(input: ErrorPopupInput): () => void {
   const dismiss = openPopup(() => (
     <ModalShell width={600} className={styles.modal} bodyless role="alertdialog" ariaLabel={input.title} closeButton={false}>

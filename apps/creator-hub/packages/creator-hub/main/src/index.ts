@@ -80,9 +80,6 @@ if (import.meta.env.PROD) {
   });
 }
 
-/**
- * Prevent electron from running multiple instances.
- */
 const isSingleInstance = app.requestSingleInstanceLock();
 if (!isSingleInstance) {
   app.quit();
@@ -130,9 +127,6 @@ app.on('open-url', (event: Electron.Event, url: string) => {
   void handleDeeplink(url);
 });
 
-/**
- * Shut down background process if all windows was closed
- */
 app.on('window-all-closed', async () => {
   await killAll();
   if (platform !== 'darwin') {
@@ -140,14 +134,7 @@ app.on('window-all-closed', async () => {
   }
 });
 
-/**
- * @see https://www.electronjs.org/docs/latest/api/app#event-activate-macos Event: 'activate'.
- */
 app.on('activate', restoreOrCreateMainWindow);
-
-/**
- * Create the application window when app is ready.
- */
 
 app
   .whenReady()
@@ -207,7 +194,7 @@ const PENDING_STOP_TIMEOUT_MS = QUIT_CLEANUP_TIMEOUT_MS;
 
 export async function killAll() {
   const promises: Promise<unknown>[] = [
-    stopExplorerGateway(), // disconnect the AI's Explorer MCP client, then kill its preview
+    stopExplorerGateway(),
     killAllPreviews(),
     killAllRealms(),
     stopAllProjectWatchers(),
@@ -216,13 +203,13 @@ export async function killAll() {
     promises.push(deployServer.stop());
   }
   killInspectorServer();
-  aiStop(); // reap any in-flight AI CLI turn (synchronous kill of its process group)
+  aiStop();
   abortRecording('the app was closed');
   abortTranscription();
   promises.push(waitForPendingStops(PENDING_STOP_TIMEOUT_MS));
-  stopSceneMcpServer(); // close the localhost MCP server
+  stopSceneMcpServer();
   stopWatchingAccessRequests();
-  clearMcpDiscovery(); // and stop advertising it to outside agents
+  clearMcpDiscovery();
   promises.push(killAllUtilityProcesses());
 
   // Cap cleanup here so every quit path inherits the bound — before-quit,

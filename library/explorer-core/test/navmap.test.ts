@@ -55,7 +55,6 @@ describe('map search', () => {
     const s = nav.getSnapshot()
     expect(s.results.loading).toBe(false)
     expect(s.results.places).toHaveLength(3)
-    // worlds are listed but have no marker
     expect(s.searchMarkers.map((m) => m.place.id)).toEqual(['plaza', 'club'])
     expect(s.categoryMarkers).toEqual([])
   })
@@ -120,7 +119,6 @@ describe('map search', () => {
     expect(pagination(49, 0)).toEqual({ shown: false, next: false, prev: false })
     expect(pagination(120, 0)).toEqual({ shown: true, next: true, prev: false })
     expect(pagination(120, 2)).toEqual({ shown: true, next: false, prev: true })
-    // a full last page has nothing after it
     expect(pagination(50, 0)).toEqual({ shown: true, next: false, prev: false })
     expect(pagination(100, 0)).toEqual({ shown: true, next: true, prev: false })
     expect(pagination(100, 1)).toEqual({ shown: true, next: false, prev: true })
@@ -141,7 +139,6 @@ describe('map search', () => {
     expect(s.section).toBe('place')
     expect(s.searchMarkers).toEqual([])
     expect(s.results.places).toEqual([])
-    // the place is the only thing to go back from
     await nav.back()
     await nav.back()
     expect(nav.getSnapshot().input.interactable).toBe(true)
@@ -285,7 +282,6 @@ describe('map place panel', () => {
     await nav.selectPlace(PLAZA)
     nav.updatePlace({ ...PLAZA, user_like: true })
     expect(nav.getSnapshot().place?.place.user_like).toBe(true)
-    // a change to another place is not this panel's
     nav.updatePlace({ ...CLUB, user_like: true })
     expect(nav.getSnapshot().place?.place.id).toBe('plaza')
   })
@@ -301,7 +297,6 @@ describe('map place panel', () => {
     expect(nav.getSnapshot().resultHover).toBe('-20,60')
     nav.clickResult(CLUB)
     expect(nav.getSnapshot()).toMatchObject({ resultSelected: '-20,60', resultHover: null, section: 'place' })
-    // the markers stay while a place opened from the list is shown
     expect(nav.getSnapshot().searchMarkers).toHaveLength(2)
   })
 })
@@ -367,7 +362,6 @@ describe('map history', () => {
     await nav.selectPlace(CLUB, { fromSearch: true })
     await nav.selectPlace(PLAZA, { fromSearch: true })
     await nav.back()
-    // one step back from the second place is the search, not the first place
     expect(nav.getSnapshot().section).toBe('search')
   })
 
@@ -497,7 +491,6 @@ describe('map history', () => {
     expect(s.expanded).toBe(false)
     expect(s.searchMarkers).toEqual([])
     expect(s.results).toMatchObject({ loading: false, places: [] })
-    // nothing entered the history
     await nav.back()
     expect(nav.getSnapshot().input.text).toBe('')
   })
@@ -603,10 +596,8 @@ describe('navigation', () => {
     store.start(CLUB)
     const destination = parcelCenter({ x: -20, y: 60 })
     const r = Math.hypot(destination.x, destination.y)
-    // a point as far from the map's origin as the destination, two parcels to the side of it
     const angle = Math.atan2(destination.y, destination.x) + 40 / r
     expect(store.playerMoved({ x: Math.cos(angle) * r, y: Math.sin(angle) * r })).toBe(false)
-    // then onto the spot, still as far from the origin: the old throttle never checked here
     const onSpot = Math.atan2(destination.y, destination.x) + 3 / r
     expect(store.playerMoved({ x: Math.cos(onSpot) * r, y: Math.sin(onSpot) * r })).toBe(true)
     expect(store.getSnapshot()).toBeNull()

@@ -323,8 +323,7 @@ impl Settings {
                         .or(config.rpc.rpc_upstream_matic.as_deref()),
                     "RPC_UPSTREAM_POLYGON",
                 );
-                // CryptoKitties is an Ethereum contract: its API is a remote
-                // leg like the chain's, read only beside an Ethereum upstream
+                // CryptoKitties is an Ethereum contract: a remote leg like the chain's, read only beside an Ethereum upstream.
                 opensea::Settings {
                     fallback: Some(value_or(
                         &config.explore.opensea_fallback_url,
@@ -424,8 +423,7 @@ impl Settings {
                     registry::Backend::Native(_)
                 )
             {
-                // The local abgen runtime: loopback by construction, never an
-                // SSRF target; a public Registry takes the checks below.
+                // The local abgen runtime is loopback by construction, never an SSRF target; a public Registry takes the checks below.
                 continue;
             }
             let parsed = self
@@ -704,7 +702,6 @@ impl State {
                 },
             );
         }
-        // The Foundation names follow the flags service whatever the mirror switch says.
         if !self.settings.events_flags_url.is_empty() {
             let s = self.clone();
             jobs.spawn_periodic_leased(
@@ -972,7 +969,6 @@ mod realm_comms_adapter_tests {
             ),
             "fixed-adapter:livekit:wss://sfu.example?access_token=t"
         );
-        // An adapter that names one is advertised as set.
         assert_eq!(
             derived(
                 "fixed-adapter:archipelago:wss://node.example/ws",

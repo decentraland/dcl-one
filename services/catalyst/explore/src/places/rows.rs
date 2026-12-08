@@ -482,7 +482,6 @@ fn ts(r: &sqlx::postgres::PgRow, col: &str) -> Option<DateTime<Utc>> {
     r.try_get::<Option<DateTime<Utc>>, _>(col).unwrap_or(None)
 }
 
-// Keep the accepted key forms in sync with content::get_content's worlds mount.
 pub(super) fn world_thumbnail_key(key: &str) -> Option<std::borrow::Cow<'_, str>> {
     if crate::auth::is_canonical_cid(key) {
         Some(std::borrow::Cow::Borrowed(key))
@@ -998,7 +997,6 @@ mod wire_tests {
         let v = serde_json::to_value(&row).unwrap();
         assert_eq!(v["realms_detail"], serde_json::json!([]));
 
-        // this realm, with the row's headcount, when anyone is there
         let mut row = sample_row();
         row.user_count = Some(4);
         row.apply_realms_detail(Some("main"));

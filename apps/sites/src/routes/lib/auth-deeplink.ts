@@ -10,11 +10,6 @@ const AUTH_REQUEST_ID_PARAM = "authRequestId";
 const TARGET_CONFIG_PARAM = "targetConfigId";
 const EXPLORER_DEEP_LINK = "decentraland://";
 
-/**
- * The desktop app a deep-link sign-in hands back to, picked by `targetConfigId`.
- * `holdsVerifier`: the app derives its request id from a verifier it presents
- * when it fetches the identity.
- */
 export type DeepLinkTarget = { appName: string; deepLink: string; holdsVerifier: boolean };
 
 const EXPLORER_TARGET: DeepLinkTarget = {
@@ -32,10 +27,6 @@ export function getDeepLinkTarget(params: URLSearchParams): DeepLinkTarget {
   return Object.hasOwn(DEEP_LINK_TARGETS, id) ? DEEP_LINK_TARGETS[id] : EXPLORER_TARGET;
 }
 
-/**
- * The request id a deep-link identity is bound to: only for an app that holds
- * the verifier, since the server then refuses any pickup without it.
- */
 export function identityBindingFor(loaded: {
   id: string;
   deepLinkIdValid: boolean;
@@ -185,7 +176,6 @@ export function launchDeepLink(url: string): Promise<boolean> {
   });
 }
 
-// The `loginMethod` an app asks for, by the kind of account it signs in. Anything else asks for nothing in particular.
 const WALLET_LOGIN_METHODS = new Set(["metamask", "coinbase", "rabby", "wallet-connect", "fortmatic"]);
 const MANAGED_LOGIN_METHODS = new Set(["email", "google", "apple", "discord", "x"]);
 
@@ -219,19 +209,10 @@ export function isSessionMismatch(kind: SignInKind | null, loginMethod: string):
 export const MIN_HANDOFF_LIFETIME_MS = 24 * 60 * 60 * 1000;
 
 export type DeepLinkSessionStep =
-  // No live session: the visitor signs in, with nothing to sign out.
   | { kind: "sign_in" }
-  // A session that ends within a day: never handed over. The visitor chooses to sign in again.
   | { kind: "renew"; identity: AuthIdentity }
-  // A session to hand over once the visitor confirms. `requestedMethod`: the app's `loginMethod` when the session was
-  // signed in another way (a managed account asked for a wallet, or the reverse), so the visitor can switch to it.
   | { kind: "continue"; identity: AuthIdentity; requestedMethod: string | null };
 
-/**
- * What a deep-link sign-in offers with this browser's session. Only a visitor without a live session is sent anywhere
- * on their own: the link decides nothing about a signed-in visitor, who confirms the handover, switches to the app's
- * method or signs in again, so opening a link never signs anyone out.
- */
 export function deepLinkSessionStep(
   identity: AuthIdentity | null,
   kind: SignInKind | null,
@@ -244,7 +225,6 @@ export function deepLinkSessionStep(
   return { kind: "continue", identity, requestedMethod };
 }
 
-/** Whether two sessions are the same handover: same account, same delegated key, same expiration. */
 export function isSameHandoff(a: AuthIdentity, b: AuthIdentity): boolean {
   return (
     a.signer.toLowerCase() === b.signer.toLowerCase() &&
@@ -253,7 +233,6 @@ export function isSameHandoff(a: AuthIdentity, b: AuthIdentity): boolean {
   );
 }
 
-/** The sign-in page for a deep-link visitor: it comes back to `returnTo` and starts the app's chosen method. */
 export function deepLinkLoginPath(returnTo: string, loginMethod: string): string {
   const path = loginPath(returnTo);
   const method = normalizeLoginMethod(loginMethod);
@@ -267,7 +246,6 @@ function messageOf(err: unknown, fallback: string): string {
   return typeof message === "string" && message ? message : fallback;
 }
 
-/** Posts the session's identity for the app to pick up; a failure keeps nothing, so Try again posts it once more. */
 export async function handOffIdentity(
   identity: AuthIdentity,
   postIdentity: (identity: AuthIdentity) => Promise<{ identityId: string }>,

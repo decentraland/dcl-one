@@ -1,4 +1,3 @@
-// Whether Sites chrome can offer Marketplace links, using the same session and rollout rules as Shop.
 import { useSyncExternalStore } from "react";
 
 import { hostOr } from "@dcl/one-ui/apps/shop/flags";

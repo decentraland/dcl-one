@@ -1,4 +1,3 @@
-/* Select World Modal */
 [role="dialog"] .SelectWorld {
   width: 100%;
   height: 100%;
@@ -8,8 +7,6 @@
   justify-content: center;
   gap: 24px;
 }
-
-/* Selection */
 
 [role="dialog"] .SelectWorld .selection {
   display: flex;
@@ -27,7 +24,6 @@
   color: var(--dcl-silver);
 }
 
-/* The select keeps one line colour in every state and a box of 56px. */
 [role="dialog"] .SelectWorld-ENSProvider > div,
 [role="dialog"] .SelectWorld-WorldName > div {
   border-color: var(--transparent-gray-light);
@@ -35,8 +31,6 @@
   opacity: 1;
 }
 
-/* Focus and open: a line of 2px in the same colour. The top line grows half a pixel up and the
-   content stays in place. */
 [role="dialog"] .SelectWorld-ENSProvider > div:is([data-open], :focus-within),
 [role="dialog"] .SelectWorld-WorldName > div:is([data-open], :focus-within) {
   margin-top: -0.5px;
@@ -73,7 +67,6 @@
 [role="dialog"] .SelectWorld .selection [role="combobox"] > span {
   display: flex;
   align-items: center;
-  /* Room for the overhang of the italic placeholder. */
   margin-right: -2px;
   padding-right: 2px;
 }
@@ -103,7 +96,6 @@
   align-items: center;
 }
 
-/* The popup is drawn outside the dialog. It touches the select and sits on whole pixels. */
 .SelectWorld-SelectMenu.SelectWorld-SelectMenu {
   top: round(calc(var(--popover-top) - 4px), 1px);
   left: round(var(--popover-left), 1px);
@@ -128,7 +120,6 @@
   gap: 0;
 }
 
-/* The loader stays left of the arrow: 38px from the outer edge of the select. */
 .SelectWorld-WorldName .Loader {
   margin-right: 37px;
   width: max-content;
@@ -181,8 +172,6 @@
   padding: 4px;
 }
 
-/* Advanced Settings */
-
 [role="dialog"] .SelectWorld .AdvancedSettings {
   display: flex;
   flex-direction: column;
@@ -210,8 +199,6 @@
   white-space: pre-line;
 }
 
-/* The switch keeps its look: a 34x14 track and a 20px knob that hangs 3px over each edge, in a
-   58x32 area. */
 [role="dialog"] .SelectWorld .AdvancedSettings .toggle {
   --w: 34px;
   --h: 14px;
@@ -260,7 +247,6 @@
   background: color-mix(in srgb, var(--brand) 38%, #ffffff);
 }
 
-/* The hover ring around the knob. */
 [role="dialog"] .SelectWorld .AdvancedSettings .toggle:hover:not(:disabled) .toggle__knob::before {
   content: "";
   position: absolute;
@@ -337,7 +323,6 @@
   gap: 24px;
 }
 
-/* Select Location Modal */
 [role="dialog"] .SelectLocation {
   width: 100%;
   height: 100%;
@@ -379,7 +364,6 @@
   color: var(--text-on-secondary);
 }
 
-/* Confirm Overwrite Modal */
 [role="dialog"] .ConfirmOverwrite {
   display: flex;
   flex-direction: column;
@@ -411,7 +395,6 @@
   margin-top: 16px;
 }
 
-/* Empty Names Modal */
 [role="dialog"] .EmptyNames {
   display: flex;
   flex-direction: column;

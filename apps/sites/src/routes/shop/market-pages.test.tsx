@@ -81,7 +81,6 @@ describe("My items", () => {
       vi.unstubAllGlobals();
     });
     const m = mountShop({ path: "/shop/my-items?section=land", who: "web3", routes: [nfts(), importable(0)], marketplace: null });
-    // The page's frame with the grid's skeleton cards, announced as loading, never a spinner.
     const loading = await screen.findByRole("status", { name: "Loading your items…" });
     expect(within(loading).getAllByTestId("skeleton-card").length).toBeGreaterThan(0);
     expect(screen.getByTestId("my-items-browse")).toBeInTheDocument();
@@ -102,7 +101,6 @@ describe("My items", () => {
     expect(listed.getByTestId("shop-asset-price")).toHaveTextContent("12.5");
     expect(listed.getByTestId("shop-asset-price")).toHaveTextContent("MANA");
     expect(document.body.textContent).not.toMatch(/credit/i);
-    // The card is the catalogue's: VIEW on hover opens the token's page, which holds Sell, Transfer and the rest.
     expect(listed.getByTestId("card-view")).toHaveAttribute("href", `/shop/token/${BOOK.collection}/105312`);
     expect(listed.queryByRole("link", { name: "Update price" })).toBeNull();
     expect(listed.queryByRole("link", { name: "Remove from sale" })).toBeNull();
@@ -123,7 +121,6 @@ describe("My items", () => {
 
   it("the old Marketplace section names land on their Shop section; empty, error and outage each explain themselves", async () => {
     const m = mountShop({ path: "/shop/my-items?section=ens", who: "web3", routes: [nfts([]), importable(0)] });
-    // The section nav is the Collectibles category nav, as upstream's: NAMEs is pressed.
     expect(await screen.findByRole("button", { name: "NAMEs" })).toHaveAttribute("aria-pressed", "true");
     expect(await screen.findAllByTestId("shop-asset-tile")).toHaveLength(1);
     m.unmount();
@@ -144,7 +141,6 @@ describe("My items", () => {
     expect(within(screen.getByTestId("my-items-sidebar")).getByRole("button", { name: "Items" })).toHaveAttribute("aria-expanded", "true");
     expect(within(screen.getByTestId("my-items-sidebar")).queryByRole("link", { name: /my store/i })).toBeNull();
     const last = () => m.shop.requests.filter((r) => r.url.pathname.endsWith("/v1/nfts")).at(-1)!.url.searchParams;
-    // A group is its flag, as the catalog's: never a list of categories the server would narrow to the first.
     fireEvent.click(await screen.findByRole("button", { name: "Head" }));
     await waitFor(() => expect(last().get("isWearableHead")).toBe("true"));
     expect(last().getAll("wearableCategory")).toEqual([]);
@@ -154,7 +150,6 @@ describe("My items", () => {
     expect(last().get("isWearableHead")).toBeNull();
     fireEvent.click(await screen.findByRole("button", { name: "Upper Body" }));
     await waitFor(() => expect(last().getAll("wearableCategory")).toEqual(["upper_body"]));
-    // The chip clears it, and so does Clear all.
     fireEvent.click(within(screen.getByTestId("filter-chips")).getByRole("button", { name: /Upper Body/ }));
     await waitFor(() => expect(last().getAll("wearableCategory")).toEqual([]));
     fireEvent.click(await screen.findByRole("button", { name: "Head" }));
@@ -174,7 +169,6 @@ describe("My items", () => {
     const last = () => m.shop.requests.filter((r) => r.url.pathname.endsWith("/v1/nfts")).at(-1)!.url.searchParams;
     fireEvent.click(await screen.findByRole("button", { name: "Dance" }));
     await waitFor(() => expect(last().getAll("emoteCategory")).toEqual(["dance"]));
-    // The header's My Assets tab: /shop/my-items with no section, i.e. Wearables.
     await act(async () => void (await m.router.navigate("/shop/my-items")));
     await waitFor(() => expect(last().get("category")).toBe("wearable"));
     expect(last().getAll("wearableCategory")).toEqual([]);
@@ -217,7 +211,6 @@ describe("My items", () => {
     expect(screen.getByTestId("browse-sidebar")).toHaveAttribute("data-open", "true");
     fireEvent.click(screen.getByRole("button", { name: "Head" }));
     await waitFor(() => expect(m.shop.requests.some((r) => r.url.searchParams.get("isWearableHead") === "true")).toBe(true));
-    // A section without sub-categories closes the drawer on the way.
     fireEvent.click(screen.getByRole("button", { name: "NAMEs" }));
     await waitFor(() => expect(m.router.state.location.search).toContain("section=names"));
     expect(screen.getByTestId("browse-sidebar")).not.toHaveAttribute("data-open");
@@ -227,14 +220,12 @@ describe("My items", () => {
     const none: FakeRoute = { method: "GET", path: /^\/v1\/nfts$/, reply: () => ({ body: { data: [], total: 0 } }) };
     const m = mountShop({ path: "/shop/my-items?section=names", who: "web3", routes: [none, importable(0)] });
     expect(await screen.findByTestId("owned-empty")).toHaveTextContent("No NAMEs yet");
-    // A status with no match is no match, not "no NAMEs".
     fireEvent.click(screen.getByRole("radio", { name: "On Sale" }));
     await waitFor(() => expect(screen.getByTestId("owned-empty")).toHaveTextContent("Nothing matches these filters"));
     expect(screen.getByTestId("owned-empty").querySelector("img")!.getAttribute("src")).toBe(salesEmptyArt);
     fireEvent.click(within(screen.getByTestId("owned-empty")).getByRole("button", { name: "Clear all" }));
     await waitFor(() => expect(screen.getByTestId("owned-empty")).toHaveTextContent("No NAMEs yet"));
     m.unmount();
-    // A search with no match offers to clear it, never to explore the Shop.
     const w = mountShop({ path: "/shop/my-items", who: "web3", routes: [none, importable(0)] });
     expect(await screen.findByTestId("owned-empty")).toHaveTextContent("Nothing here... yet!");
     fireEvent.change(screen.getByRole("searchbox", { name: "Search your items" }), { target: { value: "zzz" } });
@@ -254,7 +245,6 @@ describe("My items", () => {
     });
     expect(await screen.findByTestId("shop-outage")).toHaveTextContent("We can't load your wearables on this node right now: the NFT index is still catching up");
     expect(screen.queryByTestId("owned-empty")).toBeNull();
-    // No count over an outage: "0 Items" would read as an empty backpack.
     expect(screen.getByTestId("browse-count")).not.toHaveTextContent("0 Items");
   });
 

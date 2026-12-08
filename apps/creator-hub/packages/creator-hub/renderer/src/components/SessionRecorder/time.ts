@@ -9,7 +9,6 @@ import {
 
 import { t } from '/@/modules/store/translation/utils';
 
-/** How long a recording that began at `startedAt` has been running, capped at the limit. */
 export function elapsed(startedAt: number | null, now: number): string {
   return formatRecordingDuration(
     startedAt === null ? 0 : Math.min(MAX_RECORDING_MS, now - startedAt),
@@ -18,7 +17,6 @@ export function elapsed(startedAt: number | null, now: number): string {
 
 export const LIMIT = formatRecordingDuration(MAX_RECORDING_MS);
 
-// The current time, refreshed twice a second while `live`, for the recording timer.
 export function useNow(live: boolean): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {

@@ -4,7 +4,6 @@
 // the contract does not declare.
 import { parseAbi, type Abi } from "viem";
 
-/** The MANA token on Polygon and Amoy (the PoS child token). */
 export const MANA_ABI: Abi = parseAbi([
   "function CHILD_CHAIN_ID() view returns (uint256)",
   "function CHILD_CHAIN_ID_BYTES() view returns (bytes)",
@@ -41,7 +40,6 @@ export const MANA_ABI: Abi = parseAbi([
   "function withdraw(uint256 amount)",
 ]);
 
-/** A wearable collection: the ERC721CollectionV2 implementation every factory-deployed collection runs. */
 export const COLLECTION_ABI: Abi = parseAbi([
   "function COLLECTION_HASH() view returns (bytes32)",
   "function ISSUED_ID_BITS() view returns (uint8)",
@@ -107,5 +105,4 @@ export const COLLECTION_ABI: Abi = parseAbi([
   "function transferOwnership(address newOwner)",
 ]);
 
-/** What the request page asks a collection factory: whether it deployed an address. */
 export const COLLECTION_FACTORY_ABI: Abi = parseAbi(["function isCollectionFromFactory(address) view returns (bool)"]);

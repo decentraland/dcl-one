@@ -3,18 +3,13 @@ import { type AiSharingDevEnv, buildEnv, devAiSharingUrl } from '/@/lib/aiSharin
 import { FeatureFlag } from './types';
 
 /**
- * Locally forced feature flags.
- *
- * A flag the service does not know yet is off everywhere, which leaves no way
- * to open a feature that is still being built behind one. In development the
- * flags fetched from the service are merged with whatever this key holds:
+ * Locally forced feature flags, merged over the service's in development. A flag the service does
+ * not know is off everywhere, so this is how to open one still being built:
  *
  *   localStorage.setItem('creator-hub:feature-flags', '{"creatorhub-analytics":true}')
  *
- * A dev build started with `VITE_AI_SHARING_API_URL` (a local Assistant Insights) also gets
- * `creatorhub-ai-prompt-sharing` on; the stored overrides still win over it.
- *
- * Never applied in a packaged or release build.
+ * A dev build with `VITE_AI_SHARING_API_URL` also turns `creatorhub-ai-prompt-sharing` on; stored
+ * overrides still win. Never applied in a packaged build.
  */
 export const FLAG_OVERRIDES_KEY = 'creator-hub:feature-flags';
 

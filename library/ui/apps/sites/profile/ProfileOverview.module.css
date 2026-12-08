@@ -1,6 +1,4 @@
-/* The Overview tab: the avatar's full-body snapshot, and About, details and links in the source's
- * translucent card. The design system has no equivalent. The source's link color #57C2FF has no
- * token; the link token stands in for it. */
+/* Overview tab: avatar snapshot, and About, details and links in a translucent card. Link colour #57C2FF has no token; the link token stands in. */
 .root {
   position: relative;
   display: flex;
@@ -159,8 +157,7 @@
   height: 100%;
   object-fit: contain;
   object-position: center bottom;
-  /* The snapshot's frame cuts wide or tall wearables at its left, right and top edges: fade those
-   * edges out so the cut blends into the page instead of showing the frame. */
+  /* Fade the frame's cut edges so wide or tall wearables blend into the page. */
   -webkit-mask-image:
     linear-gradient(to right, transparent, black 6%, black 94%, transparent),
     linear-gradient(to bottom, transparent, black 3%);

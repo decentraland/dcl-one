@@ -46,7 +46,6 @@ async fn duplicate_rpc_streams_send_the_pinned_final_notice_and_source_metrics()
         "SubscribeToPrivateVoiceChatUpdates",
         "SubscribeToCommunityVoiceChatUpdates",
     ];
-    // Reserve each first subscription without depending on database snapshots.
     let mut active: Vec<_> = procedures
         .iter()
         .map(|name| ctx.try_subscription(1, name).unwrap())
@@ -97,7 +96,6 @@ async fn duplicate_rpc_streams_send_the_pinned_final_notice_and_source_metrics()
                     ..Default::default()
                 }
             );
-            // Independently pin the wire field number, including empty update data.
             let payload = notice.encode_to_vec();
             let mut expected = vec![($tag << 3) | 2, payload.len() as u8];
             expected.extend(payload);
@@ -368,7 +366,6 @@ async fn friendship_rpc_resolves_profiles_for_every_action_without_hiding_raw_ev
         let expected = update(&known, action);
         ctx.pubsub()
             .publish(&me, SocialEvent::Friendship(expected.clone()));
-        // Both events remain available to the JSON transport's raw subscriber.
         assert!(matches!(
             &*raw.recv().await.unwrap(),
             SocialEvent::Friendship(_)

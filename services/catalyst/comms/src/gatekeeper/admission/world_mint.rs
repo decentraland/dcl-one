@@ -544,10 +544,8 @@ async fn mint(
         ),
         None => None,
     };
-    // A world published here advertises its `/about` realm name without
-    // `.dcl.eth` (`WORLDS_REALM_NAME_STRIP_ENS`), and an explorer builds the
-    // scene-room mint from that name: a bare label no world is stored under
-    // names the `.dcl.eth` world.
+    // A world published here advertises its `/about` realm name without `.dcl.eth`
+    // (`WORLDS_REALM_NAME_STRIP_ENS`); explorers build the scene-room mint from it, so a bare label names no stored world.
     let mut world = world;
     if matches!(admission, Some(WorldAdmission::Unknown))
         && !crate::world_identity::is_world_realm_name(world_name)
@@ -617,9 +615,8 @@ async fn mint(
             scene_id.unwrap_or_default()
         ))
     };
-    // A scene that is not in the world is answered after the world's access, as upstream asks
-    // the owner and the access setting before it looks the scene up: a caller without access
-    // learns nothing about the world's scenes.
+    // A scene not in the world is answered after the world's access check, as upstream asks owner and
+    // access before the scene lookup, so a caller without access learns nothing about the world's scenes.
     let missing_scene = || async {
         let access = decide_access(
             state,
@@ -653,7 +650,6 @@ async fn mint(
     let resolved = match state.scenes.resolve(request).await {
         Ok(r) => r,
         Err(ResolveError::SceneNotInWorld { .. }) => return Err(missing_scene().await),
-        // The lobby: the row vanished since `world_admission`, still an unknown world.
         Err(ResolveError::UnresolvedRoom(_)) if scene_id.is_none() => {
             return Err(invalid_world(world_name, explorer_handshake));
         }
@@ -851,7 +847,6 @@ mod throttle_tests {
         let Some(pool) = crate::db::scratch::pool(4).await else {
             return;
         };
-        // Resolve the installed function names outside the stamp's own bound.
         crate::gatekeeper::admission::functions::installed(&pool)
             .await
             .unwrap();
@@ -873,11 +868,9 @@ mod throttle_tests {
             .execute(&pool)
             .await
             .unwrap();
-        // The stamp's lock wait gives up after its function-local lock timeout
-        // (55P03), which refuses the mint. A host stall longer than that
-        // between the observed wait and the edit's commit is therefore a
-        // refused stamp, never an early one: only that refusal reruns the
-        // scenario, and every accepted stamp must follow the edit.
+        // The stamp's lock wait gives up after its 55P03 lock timeout, refusing the mint. A stall longer
+        // than that between the observed wait and the edit's commit is a refused stamp, never an early one;
+        // only that refusal reruns the scenario.
         let mut refusals = Vec::new();
         for _ in 0..5 {
             let started = std::time::Instant::now();

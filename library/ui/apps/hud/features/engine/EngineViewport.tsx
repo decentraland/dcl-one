@@ -1,7 +1,3 @@
-// A transparent placeholder that carves out a screen region for the engine to render
-// into (the rich map, or the avatar preview). It measures its own on-screen rect and
-// reports it to the scene over the bridge; the scene draws the engine view there, behind
-// the React DOM, showing through this transparent hole. Clears the rect on unmount.
 
 import { useLayoutEffect, useRef } from 'react'
 import { subscribeHudScale } from '@explorer-core/lib/hudScale'
@@ -17,14 +13,8 @@ export function EngineViewport({
   clip
 }: {
   region: EngineViewportRegion
-  /** Stable callback (useCallback) — reports the rect (in CSS pixels) and the current
-   *  `devicePixelRatio`, or null to clear. */
   report: (region: EngineViewportRegion, rect: Rect | null, dpr?: number, focus?: Rect, clip?: Rect) => void
-  /** An element whose box, inside the region, is where the engine frames its subject (the avatar
-   *  preview's avatar): reported with the rect. */
   focus?: React.RefObject<HTMLElement | null>
-  /** An element whose box bounds what the engine may draw of the region (a modal the region runs
-   *  past): reported with the rect. */
   clip?: React.RefObject<HTMLElement | null>
 }): React.JSX.Element {
   const ref = useRef<HTMLDivElement>(null)

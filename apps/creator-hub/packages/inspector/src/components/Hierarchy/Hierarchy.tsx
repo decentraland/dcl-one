@@ -102,7 +102,6 @@ const Hierarchy = withSdk(({ sdk }) => {
 
   const searchTerm = search.trim().toLowerCase();
 
-  // Entities that match the search (or have a matching descendant), or null when not filtering
   const visibleEntities = useMemo(
     () => (searchTerm ? filterEntityTree([ROOT, CAMERA], getChildren, getLabel, searchTerm) : null),
     [searchTerm, getChildren, getLabel],
@@ -129,7 +128,6 @@ const Hierarchy = withSdk(({ sdk }) => {
 
   const handleSetOpen = useCallback(
     (entity: Entity, open: boolean) => {
-      // while filtering, matches are forced open; don't touch the persisted open state
       if (isFiltering) return;
       void setOpen(entity, open);
     },
@@ -171,7 +169,7 @@ const Hierarchy = withSdk(({ sdk }) => {
 
       allEntities.forEach((entity, index) => {
         if (index >= startIndex && index <= endIndex) {
-          void select(entity, index > startIndex); // first item replaces selection, others add to selection
+          void select(entity, index > startIndex);
         }
       });
     },
@@ -197,17 +195,15 @@ const Hierarchy = withSdk(({ sdk }) => {
     [lastSelectedItem],
   );
 
-  /** Deselect entities when clicking on the background of the hierarchy. */
   const handleBackgroundDeselect = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
-      if (e.target !== e.currentTarget) return; // Ignore clicks on children elements
+      if (e.target !== e.currentTarget) return;
       spawnPointManager.select(null);
       void select(ROOT, false);
     },
     [select, spawnPointManager],
   );
 
-  /** Open every collapsed ancestor of an entity so its row is rendered in the tree. */
   const revealInTree = useCallback(
     async (entity: Entity) => {
       const ancestors: Entity[] = [];
@@ -233,7 +229,6 @@ const Hierarchy = withSdk(({ sdk }) => {
 
   const handleClearSearch = useCallback(() => {
     setSearch('');
-    // keep the current selection visible after the filter is removed
     const selected = selectedEntities.find(entity => entity !== ROOT && entity !== PLAYER);
     if (selected !== undefined) {
       void revealInTree(selected);
@@ -251,19 +246,15 @@ const Hierarchy = withSdk(({ sdk }) => {
     [handleClearSearch],
   );
 
-  /** Reveal an entity's row (outside of an active search) and queue a scroll to it. */
   const revealAndScrollTo = useCallback(
     (entity: Entity) => {
       if (entity === ROOT || entity === PLAYER) return;
-      // while filtering every visible row is already revealed; don't touch persisted open state
       if (!isFiltering) void revealInTree(entity);
       setScrollTarget(entity);
     },
     [isFiltering, revealInTree],
   );
 
-  // auto-scroll to a newly selected entity (e.g. picked in the 3D viewport) so the
-  // selection is always visible in the tree
   const prevSelectedRef = useRef<Entity[]>([]);
   useEffect(() => {
     const prev = prevSelectedRef.current;
@@ -272,16 +263,13 @@ const Hierarchy = withSdk(({ sdk }) => {
     if (added.length === 1) revealAndScrollTo(added[0]);
   }, [selectedEntities, revealAndScrollTo]);
 
-  // scroll to the entity the camera focuses on (F key), even if it was already selected
   useEffect(() => {
     const handleFocusEntity = ({ entity }: { entity: Entity }) => revealAndScrollTo(entity);
     sdk.events.on('focusEntity', handleFocusEntity);
     return () => sdk.events.off('focusEntity', handleFocusEntity);
   }, [sdk, revealAndScrollTo]);
 
-  // scroll to the pending target once its row exists — collapsed ancestors may need to be
-  // re-opened first, and a filtered-out row only appears after the search is cleared;
-  // rows already fully in view are left alone so tree clicks never cause jumps
+  // Scrolls to the pending target once its row exists; rows already in view stay put so clicks never jump.
   useEffect(() => {
     if (scrollTarget === null) return;
     const container = treeRef.current;

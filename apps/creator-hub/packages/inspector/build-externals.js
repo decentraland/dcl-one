@@ -11,14 +11,12 @@ const esmModulesToBundle = [
   '@dcl/gltf-validator-ts',
   '@dcl/ecs-math',
   '@babylonjs/core',
-  // The bundled @dcl/mini-rpc requires these two.
   'mitt',
   'fp-future',
-  // An ES module only. The Node entry is CommonJS, and not every supported Node can `require` one.
+  // An ES module only: the Node entry is CommonJS, which not every supported Node can require.
   '@noble/hashes',
 ];
 
-/** The folder Node loads `name` from when `fromDir` requires it, or null when it is not installed. */
 function findPackageDir(name, fromDir) {
   // Asking for the manifest keeps a package named like a Node builtin (`buffer`) on the same path.
   const manifest = `${name}/package.json`;
@@ -29,12 +27,10 @@ function findPackageDir(name, fromDir) {
   return null;
 }
 
-/** Whether `dir` is a package of this repository; a dependency lives under a `node_modules`. */
 function isLocalPackage(dir) {
   return !dir.split(path.sep).includes('node_modules');
 }
 
-/** Modules left as runtime `require`s in the Node tooling bundle: every dependency, direct or not. */
 function getNotBundledModules() {
   const root = fs.realpathSync(__dirname);
   const externalModules = new Set();

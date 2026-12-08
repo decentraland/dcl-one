@@ -14,7 +14,6 @@ WORKFLOW = '.github/workflows/bevy-explorer-ci.yml'
 SOURCE = 'rendering/bevy-explorer/source/'
 SCENES_WORKFLOW = '.github/workflows/bevy-explorer-scenes.yml'
 SCENE_SUITE = 'apps/bevy-explorer/scene-tests.txt'
-# The Sites /play web host. Sites compiles it into its image; no Explorer lane or scene builds it.
 PLAY_HOST = 'apps/bevy-explorer/src/play/'
 SNAPSHOT_SCENES = ('52,-62', '52,-64', '52,-66')
 PRODUCERS = {'web': 'Web engine, HUD and bridge scene', 'headless': 'Headless Smoke'}
@@ -30,7 +29,6 @@ GATEWAY_HUD_INPUTS = (PLAY_HOST + 'lib/baseDomain.ts',
                       'rendering/bevy-explorer/source/react-web/src/lib/loopbackHost.ts',
                       'library/explorer-core/lib/gateway.ts',
                       'library/explorer-core/engine/generated/serviceTable.ts')
-# Sources the web HUD compiles from library/: the ones tooling/play-artifact.py fingerprints with it.
 _ARTIFACT = importlib.util.spec_from_file_location('play_artifact', Path(__file__).with_name('play-artifact.py'))
 _artifact = importlib.util.module_from_spec(_ARTIFACT)
 _ARTIFACT.loader.exec_module(_artifact)
@@ -39,7 +37,6 @@ _ARTIFACT.loader.exec_module(_artifact)
 # scenes run install-protoc.py instead.
 PATCHES = 'rendering/bevy-explorer/patches'
 PATCH_TOOL = 'tooling/patched-sources.py'
-# The in-tree exact-bytes crates and the tools that prove them against their public repositories.
 PROVENANCE_INPUTS = ('rendering/bevy-explorer/vendor', 'tooling/vendor-provenance.py', 'tooling/enet-provenance.py')
 TOOLS_INPUTS = ('flake.nix', 'flake.lock', 'infra/packages/default.nix', 'infra/packages/tools.nix', '.github/actions/bevy-explorer-tools')
 # What scenes run in (rendering/bevy-explorer/scene-runtime) is built from that folder, the
@@ -131,7 +128,6 @@ IMAGES_PACKAGING = (
 )
 IMAGES_JOBS = {'APIs + Sites / build (amd64, ubuntu-26.04)',
                'APIs + Sites / build (arm64, ubuntu-26.04-arm)'}
-# Main's packaging matrix builds the Linux ARM64 engine; the headless image takes it from there.
 HEADLESS_ARM64_JOB = 'Headless packages / build (linux-arm64, linux-arm64, ubuntu-22.04-arm, aarch64-unknown-linux-gnu)'
 HEADLESS_JOBS = {
     'Headless packages / build (macos-arm64, darwin-arm64, macos-15, aarch64-apple-darwin)',
@@ -166,7 +162,6 @@ APP_INPUTS = {
     'Dockerfile.headless': ('headless',),
     'image-smoke.py': ('web', 'headless'),
     'Makefile': ('web', 'headless'),
-    # Each producer has its own build script; web edits must not rebuild headless.
     'build-web.py': ('web',),
     # What scenes run in: the web package carries it, the headless engine runs scenes in it and
     # the Test Suite holds it to V8.
@@ -174,17 +169,14 @@ APP_INPUTS = {
     'install-web-tools.py': ('web',),
     'build-headless.py': ('headless',),
     'install-linux-deps.py': (*LANES, 'scenes'),
-    # The Test Suite on each platform and the graphical scenes link CEF.
     'install-cef.py': ('test', 'native-matrix', 'scenes'),
     'install-tools.sh': (*LANES, 'native-matrix'),
     'prepare-native-cache.py': ('headless', 'native-matrix', 'scenes'),
     'scene-tests.txt': ('scenes',),
 }
 
-
 def git(*args):
     return subprocess.check_output(['git', *args], cwd=ROOT, text=True, env={**os.environ, 'GIT_GLOB_PATHSPECS': '1'})
-
 
 def tested_base(merge, pr_head, fallback):
     """GitHub tests a PR as `Merge <head> into <base tip>`; pull_request.base.sha goes stale when only main moves."""
@@ -196,7 +188,6 @@ def tested_base(merge, pr_head, fallback):
     parents = [line.split()[1] for line in header.splitlines() if line.startswith('parent ')]
     return parents[0] if len(parents) == 2 and parents[1] == pr_head else fallback
 
-
 def event_pull_request():
     try:
         pull_request = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())['pull_request']
@@ -204,13 +195,11 @@ def event_pull_request():
     except (KeyError, OSError, TypeError, ValueError):
         return {}
 
-
 def event_pr_head():
     try:
         return event_pull_request()['head']['sha']
     except (KeyError, TypeError):
         return None
-
 
 def hold_for_draft(result, pull_request):
     """A draft does not run the held jobs; they wait until it is ready for review or labelled.
@@ -230,17 +219,14 @@ def hold_for_draft(result, pull_request):
     return {**result, **dict.fromkeys((*HELD_ON_DRAFT, 'native-matrix'), False), 'held': True,
             'reason': result['reason'] + '; draft: ' + ', '.join(held) + ' wait until it is ready for review'}
 
-
 def api(path):
     return json.loads(subprocess.check_output(['gh', 'api', path], text=True, timeout=60))
-
 
 def trusted_run(run, repo):
     return (run['status'] == 'completed' and run['conclusion'] == 'success'
             and run['head_branch'] == 'main' and run['event'] in ('push', 'workflow_dispatch')
             and run['head_repository']['full_name'] == repo and run['path'] == WORKFLOW
             and re.fullmatch(r'[0-9a-f]{40}', run['head_sha']))
-
 
 def produced_artifacts(jobs):
     """Each product needs its own successful producer; explicit skips preserve its tags."""
@@ -256,7 +242,6 @@ def produced_artifacts(jobs):
             products.append(product)
     return products
 
-
 def headless_arm64(jobs):
     """The headless image gets its ARM64 variant only from a passed ARM64 package job."""
     arm64 = [job for job in jobs if job['name'] == HEADLESS_ARM64_JOB]
@@ -264,13 +249,11 @@ def headless_arm64(jobs):
         raise ValueError('Duplicate Linux ARM64 headless package job')
     return bool(arm64) and arm64[0]['status'] == 'completed' and arm64[0]['conclusion'] == 'success'
 
-
 def run_jobs(repo, run_id):
     data = api(f'repos/{repo}/actions/runs/{run_id}/jobs?per_page=100')
     if data['total_count'] != len(data['jobs']):
         raise ValueError('Incomplete source job list')
     return data['jobs']
-
 
 def passed_lane(jobs, lane):
     if lane == 'test':
@@ -284,7 +267,6 @@ def passed_lane(jobs, lane):
         if len(selected) != 1:
             return False
     return all(job['status'] == 'completed' and job['conclusion'] == 'success' for job in selected)
-
 
 def main_baselines(repo):
     """A web-only pass cannot advance the baseline of unexecuted native jobs."""
@@ -302,7 +284,6 @@ def main_baselines(repo):
             break
     return baselines
 
-
 def ensure_commit(sha):
     if not sha or not re.fullmatch(r'[0-9a-f]{40}', sha) or sha == '0' * 40:
         raise ValueError('Missing comparison commit')
@@ -312,21 +293,17 @@ def ensure_commit(sha):
         subprocess.run(['git', 'fetch', '--no-tags', '--depth=1', 'origin', sha], cwd=ROOT,
                        check=True, timeout=60)
 
-
 def full_selection(reason):
     return {**dict.fromkeys((*LANES, 'native-matrix', 'scenes', 'relay-wake', 'movement-scene'), True),
             'benchmark': False, 'reason': reason}
-
 
 def platform_input(path):
     """A source path whose change can behave differently on Windows or macOS."""
     path = path.removeprefix(SOURCE)
     return (path == 'Cargo.toml' or re.fullmatch(r'build\w*\.rs', path.rsplit('/', 1)[-1]) is not None
             or path.startswith(('.cargo/', 'rust-toolchain', 'local-harness/benchmark/', 'local-harness/web-driver/',
-                                # The native platform layer: OS paths, profiles, files and deep links.
                                 'crates/platform/src/native.rs', 'crates/platform/src/native/'))
             or re.search(r'(^|/)(windows|macos)(\.rs$|/)', path) is not None)
-
 
 def locked_packages(rev):
     """The engine's locked (name, version, source) set at rev, or None when it cannot be read."""
@@ -337,7 +314,6 @@ def locked_packages(rev):
     except (ImportError, ValueError, KeyError, TypeError, subprocess.CalledProcessError):
         return None
 
-
 def changed_inputs(base, head, inputs):
     spec = importlib.util.spec_from_file_location('ci_paths', Path(__file__).with_name('ci_paths.py'))
     module = importlib.util.module_from_spec(spec)
@@ -347,7 +323,6 @@ def changed_inputs(base, head, inputs):
                   base, head, '--', *inputs).split('\0')
     removed = module.matching_paths(removed, ('**/*.md', *('!' + path for path in module.PROSE_TREES)))
     return set(module.non_documentation(filter(None, changed))) | set(removed)
-
 
 def select(base, head):
     ensure_commit(base)
@@ -389,7 +364,6 @@ def select(base, head):
         elif path.startswith(('tooling/tests/test_bevy_', 'tooling/tests/test_play_')) or path in (
                 'tooling/tests/test_hud_shared_inputs.py', 'tooling/tests/hud_manifest_fixture.py',
                 'tooling/tests/hud_manifest_invalid_cases.json', 'tooling/tests/check_hud_manifest_nix.py'):
-            # The always-run source job executes these tests; they aren't build inputs.
             affected = ()
         elif path == PATCH_TOOL or path.startswith(PATCHES + '/bevy/'):
             # The Test Suite rebuilds the Bevy tree from its series with the tool and tests its crates
@@ -446,14 +420,11 @@ def select(base, head):
             old, new = locked_packages(base), locked_packages(head)
             affected = (*LANES, 'scenes') if old is not None and old == new else (*LANES, 'native-matrix', 'scenes')
         elif path.startswith('library/protocol/proto/') or (path.startswith(SOURCE) and not platform_input(path)):
-            # Linux validates platform-neutral source on PRs; main pushes and ci:macos add Windows and macOS.
             affected = (*LANES, 'scenes')
         else:
-            # Source, selector and unknown input changes validate all jobs.
             affected = (*LANES, 'native-matrix', 'scenes')
         for lane in affected:
             selected[lane] = True
-        # A fallback web build or removal of prose can validate CI without using a laptop.
         if 'web' in affected and not path.lower().endswith('.md'):
             benchmark = True
         if path.startswith(RELAY_WAKE_INPUTS):
@@ -463,7 +434,6 @@ def select(base, head):
     names = [name for name, enabled in selected.items() if enabled]
     return {**selected, 'benchmark': benchmark, 'base': base,
             'reason': 'Selected: ' + ', '.join(names) if names else 'Inputs unchanged; integrity checks only'}
-
 
 def plan(event, base, head, repo):
     if event == 'workflow_dispatch':
@@ -493,12 +463,10 @@ def plan(event, base, head, repo):
         print(f'Conservative full build: {exc}')
         return full_selection('Comparison unavailable; full run')
 
-
 def pin_names(paths):
     """The patched sources whose pin file, patches/<name>/source.toml, is among the paths."""
     pin = re.compile(re.escape(PATCHES) + r'/([A-Za-z0-9_.-]+)/source\.toml')
     return sorted({match.group(1) for match in map(pin.fullmatch, paths) if match})
-
 
 def guards_plan(event, base, head):
     """The online guards of the `source` job that a change needs. `pins`: the patched sources whose
@@ -528,7 +496,6 @@ def guards_plan(event, base, head):
         provenance, reason = True, 'Comparison unavailable; every online source guard runs'
     return {'pins': ' '.join(pins), 'verify': ' '.join(verify), 'provenance': provenance, 'reason': reason}
 
-
 def scenes_plan(event, base, head):
     if event == 'workflow_dispatch':
         return {'scenes': True, 'sha': head, 'reason': 'Manual or nightly graphical run'}
@@ -543,7 +510,6 @@ def scenes_plan(event, base, head):
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
         print(f'Conservative graphical run: {exc}')
         return {'scenes': True, 'sha': head, 'reason': 'Comparison unavailable; run graphical tests'}
-
 
 def scene_suite(suite):
     """The --test_scenes argument: each scene's parcel, then the failures it allows."""
@@ -562,13 +528,11 @@ def scene_suite(suite):
         raise ValueError(f'Empty {suite} scene suite')
     return ';'.join(scenes)
 
-
 def unescape(text):
     """The text of a Rust `{:?}` string literal body."""
     escapes = {'n': '\n', 'r': '\r', 't': '\t', '0': '\0'}
     return re.sub(r'\\u\{([0-9a-fA-F]+)\}|\\(.)',
                   lambda m: chr(int(m[1], 16)) if m[1] else escapes.get(m[2], m[2]), text)
-
 
 def scene_summary(suite, outcome, log):
     """One step-summary line: assertion counts, failures the suite does not list, listed ones
@@ -604,14 +568,12 @@ def scene_summary(suite, outcome, log):
         text += '. Listed but passing, remove them: ' + ', '.join(stale)
     return text + '. Only the full suite establishes graphical acceptance; see the scene-test log artifact.\n'
 
-
 def image_matrix(products, with_headless_arm64=False):
     return {'include': [
         {'product': product, 'arch': arch, 'runner': 'ubuntu-26.04' + ('-arm' if arch == 'arm64' else '')}
         for product in products
         for arch in (('amd64', 'arm64') if product == 'web' or (product == 'headless' and with_headless_arm64)
                      else ('amd64',))]}
-
 
 def consumer_ready(jobs, consumer):
     expected = IMAGES_JOBS if consumer == 'images' else HEADLESS_JOBS
@@ -623,7 +585,6 @@ def consumer_ready(jobs, consumer):
     names = [job['name'] for job in selected]
     if len(set(names)) != len(names) or not expected <= set(names) <= expected | optional:
         raise ValueError(f'Incomplete or duplicate {consumer} build matrix')
-    # an optional platform's result never decides publication
     selected = [job for job in selected if job['name'] in expected]
     if consumer == 'headless':
         selected += [job for job in jobs if job['name'] == PRODUCERS['headless']]
@@ -633,7 +594,6 @@ def consumer_ready(jobs, consumer):
         raise ValueError(f'Every {consumer} platform must pass before publication')
     return True
 
-
 def consumer_changed(base, head, consumer):
     if consumer == 'headless':
         return select(base, head)['headless']
@@ -642,7 +602,6 @@ def consumer_changed(base, head, consumer):
     ensure_commit(base)
     ensure_commit(head)
     return bool(changed_inputs(base, head, IMAGES_INPUTS))
-
 
 def consumer_plan(event, base, head, repo):
     if event == 'workflow_dispatch':
@@ -669,7 +628,6 @@ def consumer_plan(event, base, head, repo):
         print(f'Conservative image build: {exc}')
         return {'images': True, 'reason': 'Image comparison unavailable; build both architectures'}
 
-
 def consumer_source(run, repo, consumer):
     ready = consumer_ready(run_jobs(repo, run['id']), consumer)
     if ready:
@@ -678,7 +636,6 @@ def consumer_source(run, repo, consumer):
         else:
             names = {f'bevy-headless-{platform}-{run["head_sha"]}' for platform in
                      ('linux-x64', 'darwin-x64', 'darwin-arm64', 'win32-x64')}
-        # the optional ARM64 package ships when it was built, never holds the others back
         optional = set() if consumer == 'images' else {f'bevy-headless-linux-arm64-{run["head_sha"]}'}
         data = api(f'repos/{repo}/actions/runs/{run["id"]}/artifacts?per_page=100')
         found = [row['name'] for row in data['artifacts']
@@ -688,7 +645,6 @@ def consumer_source(run, repo, consumer):
             raise ValueError(f'Missing, expired or duplicate {consumer} artifacts')
     return {'sha': run['head_sha'], 'run_id': str(run['id']), 'attempt': str(run['run_attempt']), 'build': ready,
             'reason': f'{consumer} builds passed' if ready else f'{consumer} builds were not selected'}
-
 
 def write_outputs(values):
     print(json.dumps(values, indent=2))
@@ -700,7 +656,6 @@ def write_outputs(values):
     if os.environ.get('GITHUB_STEP_SUMMARY'):
         with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
             summary.write(f"Explorer CI: {values['reason']}.\n")
-
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -755,7 +710,6 @@ def main():
         write_outputs({**values, 'build-matrix': image_matrix(products, values['headless-arm64']),
                        'reason': 'Build images from successful producers: ' + ', '.join(products) if products else
                        'Both producers explicitly skipped; image tags stay unchanged'})
-
 
 if __name__ == '__main__':
     main()

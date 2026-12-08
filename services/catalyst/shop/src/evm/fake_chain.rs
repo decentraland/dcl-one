@@ -383,7 +383,6 @@ impl FakeChain {
                 "replacement transaction underpriced".into()
             });
         }
-        // Every mined nonce is held, so the check above refused any lower one.
         debug_assert!(nonce >= ledger.mined_count(from));
         ledger.txs.insert(
             hash,
@@ -667,7 +666,6 @@ mod tests {
         let to = Address::repeat_byte(0x11);
         chain.hold_mining(true);
 
-        // Nonces 0 and 1 are free, and another holder of the key took 2.
         let outside = chain.take_outside(relayer, 2);
         let (taken_hash, taken_raw) = signed_at(&key, 2, &[2]);
         let waiting = signer.rebroadcast(&taken_hash, &taken_raw).await;
@@ -677,8 +675,6 @@ mod tests {
         );
         assert!(chain.violations().is_empty(), "{:?}", chain.violations());
 
-        // Its own sends take nonces 0 and 1: `pending` passes 2 and shows the
-        // outside transaction there.
         for data in [[0u8], [1u8]] {
             signer
                 .send_direct_call(to, Bytes::copy_from_slice(&data))
@@ -690,8 +686,6 @@ mod tests {
         assert_eq!(chain.holder(relayer, 2), Some(outside));
         assert!(chain.violations().is_empty(), "{:?}", chain.violations());
 
-        // A recorded transaction at 4 waits for 3, which nothing holds yet,
-        // and goes out once a send takes 3.
         let (free_hash, free_raw) = signed_at(&key, 4, &[4]);
         let gap = signer.rebroadcast(&free_hash, &free_raw).await;
         assert!(matches!(gap, Err(ApiError::RelayerTimeout(_))), "{gap:?}");

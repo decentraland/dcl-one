@@ -11,13 +11,6 @@ import type { Props } from './types';
 
 import './WalletList.css';
 
-/**
- * Controlled list of wallet addresses.
- *
- * `onChange` fires on blur with the whole list, and only when the edited row
- * holds a valid address or is empty. It is a commit, not a keystroke — do not
- * debounce it.
- */
 const WalletList: React.FC<Props> = ({ label, info, addLabel, removeLabel, value, onChange }) => {
   const handleAdd = useCallback(() => onChange([...value, '']), [value, onChange]);
 

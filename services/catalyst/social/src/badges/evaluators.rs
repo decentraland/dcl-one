@@ -73,7 +73,6 @@ pub const EVALUATED: [&str; 20] = [
 pub(crate) fn tier_grant(badge_id: &str) -> TierGrant {
     match badge_id {
         TRAVELER => TierGrant::Reached,
-        // One event adds its whole step count.
         WALKABOUT_WANDERER => TierGrant::OnePerWrite,
         _ => TierGrant::OnePerStep,
     }
@@ -485,7 +484,6 @@ mod tests {
 
     #[test]
     fn walkabout_adds_the_step_count_and_ignores_non_positive_counts() {
-        // walkabout-wanderer.spec: 1000 then 9000 steps reach the starter tier
         let mut p = progress(0, json!({}));
         walkabout_wanderer(&mut p, 1000);
         walkabout_wanderer(&mut p, 9000);
@@ -503,8 +501,8 @@ mod tests {
         let mut p = progress(0, json!({}));
         let t = 1_700_000_000_000_i64;
         moves_master(&mut p, t);
-        moves_master(&mut p, t + 10_000); // same minute
-        moves_master(&mut p, t - 120_000); // older than the last counted
+        moves_master(&mut p, t + 10_000);
+        moves_master(&mut p, t - 120_000);
         let next = (t / 60_000 + 1) * 60_000;
         moves_master(&mut p, next + 5);
         assert_eq!(p.steps, 2);
@@ -583,22 +581,18 @@ mod tests {
     #[test]
     fn traveler_counts_scenes_with_a_minute_spent_on_them() {
         let mut p = progress(0, json!({}));
-        // traveler.spec: the first movement of a session counts nothing
         traveler(&mut p, &[mv("A", 0)]);
         assert_eq!(p, progress(0, json!({})));
-        // 30 s on A then a move to B: A has not had its minute yet
         traveler(&mut p, &[mv("A", 0), mv("B", 30_000)]);
         assert_eq!(
             p.document(),
             json!({"steps": 0, "scenes_titles_visited": []})
         );
-        // back on A after 90 s on B: B counts
         traveler(&mut p, &[mv("A", 0), mv("B", 30_000), mv("A", 120_000)]);
         assert_eq!(
             p.document(),
             json!({"steps": 1, "scenes_titles_visited": ["B"]})
         );
-        // C after another 40 s on A: A sums 30 s + 40 s
         let moves = [
             mv("A", 0),
             mv("B", 30_000),
@@ -611,7 +605,6 @@ mod tests {
             json!({"steps": 2, "scenes_titles_visited": ["A", "B"]}),
             "new titles first, then the visited ones, as upstream's Set"
         );
-        // a move into a counted scene counts nothing, even with time owed
         let before = p.clone();
         traveler(&mut p, &[mv("C", 0), mv("B", 600_000)]);
         assert_eq!(p, before);
@@ -681,7 +674,6 @@ mod tests {
 
     #[test]
     fn open_for_business_counts_each_sub_goal_once() {
-        // open-for-business.spec: the store then a collection completes it
         let mut p = progress(0, json!({}));
         open_for_business(&mut p, BusinessStep::Store);
         open_for_business(&mut p, BusinessStep::Store);
@@ -691,7 +683,6 @@ mod tests {
             p.document(),
             json!({"steps": 2, "store_completed": true, "collection_submitted": true})
         );
-        // an imported half: the collection was submitted under TS
         let mut p = progress(1, json!({"collection_submitted": true}));
         open_for_business(&mut p, BusinessStep::Collection);
         assert_eq!(p.steps, 1);
@@ -751,7 +742,6 @@ mod tests {
 
     #[test]
     fn creators_never_count_an_imported_item_twice() {
-        // imported under another id format: the mirror's ids do not match it
         let mut p = progress(
             2,
             json!({"published_emotes": [
@@ -768,7 +758,6 @@ mod tests {
         assert_eq!(p.steps, 3);
         let listed = p.state["published_emotes"].as_array().unwrap().len();
         assert_eq!(listed, 3, "the URN entries stand for their items");
-        // a stored count above the mirror's is kept
         let mut q = progress(9, json!({}));
         creator(&mut q, EMOTE_CREATOR, &items);
         assert_eq!(q.steps, 9);
@@ -852,7 +841,6 @@ mod tests {
 
     #[test]
     fn the_evaluators_match_upstreams_declarations() {
-        // `badge-evaluators.ts`: (id, observer, import)
         let declared = [
             ("dclcitizen", true, false),
             ("epic_ensemble", true, true),

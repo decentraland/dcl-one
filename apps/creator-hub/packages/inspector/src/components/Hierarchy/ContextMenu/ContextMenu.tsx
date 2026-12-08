@@ -29,7 +29,6 @@ const ContextMenu = (value: Entity) => {
 
   const handleCreateCustomAsset = useCallback(async () => {
     if (!sdk) return;
-    // If not a multi-selection, ensure the right-clicked entity is selected
     if (!hasMultipleSelection) {
       await select(value);
     }
@@ -45,10 +44,8 @@ const ContextMenu = (value: Entity) => {
   }, [selectedEntities, dispatch, currentTab, sdk, value, select, hasMultipleSelection]);
 
   const handleAddComponent = async (id: string) => {
-    // Only allow adding components when a single entity is selected
     if (hasMultipleSelection) return;
 
-    // Ensure the right-clicked entity is selected
     await select(value);
     addComponent(value, Number(id));
     if (sdk) {

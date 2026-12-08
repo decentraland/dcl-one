@@ -9,8 +9,6 @@ export function arrowStep(key: string, index: number, count: number): number | n
   return null
 }
 
-/** Moves focus between the elements with `role` under the key event's container, and returns the
- *  index it moved to (null when the key moves nothing). */
 export function moveFocus(e: React.KeyboardEvent<HTMLElement>, role: 'radio' | 'menuitem'): number | null {
   const items = [...e.currentTarget.querySelectorAll<HTMLElement>(`[role="${role}"]`)]
   const next = arrowStep(e.key, items.indexOf(document.activeElement as HTMLElement), items.length)

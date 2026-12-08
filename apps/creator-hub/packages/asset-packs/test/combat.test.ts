@@ -45,7 +45,7 @@ describe('dealHealToPlayers', () => {
   });
 
   it('does not heal a target that is not rooted at the player', () => {
-    const target = makeAt(Vector3.create(0, 0, 0)); // no player parent
+    const target = makeAt(Vector3.create(0, 0, 0));
     registerHealTarget(target);
     const spy = vi.fn();
     onHeal(target, spy);

@@ -471,7 +471,6 @@ mod tests {
             p("0,\"Fashion Street\",\"A, quoted description\""),
             some(Some("Fashion Street"), Some("A, quoted description"))
         );
-        // a quoted value ends at the next quote: no "" escape
         assert_eq!(
             p("0,\"say \"\"hi\"\"\",\"d\""),
             some(Some("say "), Some("hi"))
@@ -479,9 +478,7 @@ mod tests {
         // a trailing unquoted value with no comma after it is dropped
         assert_eq!(p("0,Name"), some(None, None));
         assert_eq!(p("0,Name,"), some(Some("Name"), None));
-        // empty values are skipped
         assert_eq!(p("0,,\"n\""), some(Some("n"), None));
-        // "0" alone yields no values: not version 0
         assert_eq!(p("0"), None);
         assert_eq!(p("1,\"x\""), None);
         assert_eq!(p(" 0,\"x\""), None);
@@ -533,7 +530,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(created.estate_id, "501");
-        // the LAND registry's parcel Update shares the topic: not an estate
         assert!(
             decode_estate_data(
                 ESTATE_REGISTRY_MAINNET,
@@ -565,7 +561,6 @@ mod tests {
                 "{bad}"
             );
         }
-        // NULs are dropped, invalid UTF-8 is read lossily
         let nul = abi("0,\"a\u{0}b\",\"c\"");
         assert_eq!(
             decode_estate_data(

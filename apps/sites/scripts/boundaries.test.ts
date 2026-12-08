@@ -7,7 +7,6 @@ import { describe, expect, it } from "vitest";
 const SITES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SRC = path.join(SITES, "src");
 
-// src/boundaries.json: layer -> the layers it may import through "@/<layer>/".
 type Layer = { name: string; absRoot: string; mayImport: string[] };
 
 const rules = JSON.parse(fs.readFileSync(path.join(SRC, "boundaries.json"), "utf8")) as Record<
@@ -139,7 +138,6 @@ describe("layer boundaries", () => {
     expect(violations).toEqual([]);
   });
 
-  // Parses and prints every source file; on CI runners this passes the 5 s default.
   it("cross-layer filesystem coupling stays within the pinned inventory", () => {
     const roots = layers.map((l) => {
       const segs = path.relative(SITES, l.absRoot).split(path.sep);
@@ -154,7 +152,6 @@ describe("layer boundaries", () => {
       const allowed = new Set(l.mayImport);
       for (const file of walk(l.absRoot)) {
         const src = fs.readFileSync(file, "utf8");
-        // Source attribution comments can mention paths from other repositories.
         const syntax = ts.createSourceFile(file, src, ts.ScriptTarget.Latest);
         const code = ts.createPrinter({ removeComments: true }).printFile(syntax);
         const dense = code.replace(/\s+/g, "");

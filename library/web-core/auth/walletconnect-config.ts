@@ -5,7 +5,6 @@ export function hasWalletConnect(): boolean {
   return walletConnectProjectId().length > 0;
 }
 
-/** The explorer is served as a static document, outside the sites root loader. */
 export async function loadWalletConnectConfig(): Promise<boolean> {
   if (hasWalletConnect()) return true;
   const response = await fetch("/internal/auth-config");

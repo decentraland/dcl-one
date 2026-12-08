@@ -40,7 +40,6 @@ export function isUserRejection(e: unknown): boolean {
   return (e as { code?: unknown } | null)?.code === USER_REJECTED;
 }
 
-/** The chain the wallet is on right now (`eth_chainId`, never a cached network). Throws on a bad answer. */
 export async function readChainId(provider: WalletRequests): Promise<number> {
   const raw = (await provider.request({ method: "eth_chainId" })) as string | number;
   const parsed = typeof raw === "string" ? Number.parseInt(raw, 16) : Number(raw);
@@ -48,13 +47,11 @@ export async function readChainId(provider: WalletRequests): Promise<number> {
   return parsed;
 }
 
-/** Refuses to continue unless the wallet is already on `chainId`. Never prompts, never switches. */
 export async function requireChain(provider: WalletRequests, chainId: number): Promise<void> {
   const current = await readChainId(provider);
   if (current !== chainId) throw new WrongNetworkError(current, chainId);
 }
 
-/** Asks the wallet to change networks. Call ONLY from the buyer's click. */
 export async function requestChainSwitch(provider: WalletRequests, chainId: number): Promise<void> {
   try {
     await provider.request({ method: "wallet_switchEthereumChain", params: [{ chainId: `0x${chainId.toString(16)}` }] });
@@ -67,11 +64,9 @@ export async function requestChainSwitch(provider: WalletRequests, chainId: numb
   }
 }
 
-/**
- * Did the WALLET refuse the request as unauthorized (-32006 / 4100, or an HTTP 401 inside a provider
- * error)? Never a contract problem, though providers dress it up as a revert. Matched on codes only,
- * walking the nested errors wallets stack up; a message match would also catch our own API's 401s.
- */
+  /**
+   * Did the WALLET refuse the request as unauthorized (-32006, 4100 or HTTP 401)? Matched on codes only, walking nested errors.
+   */
 export function isWalletUnauthorizedError(e: unknown, depth = 0): boolean {
   if (!e || typeof e !== "object" || depth > 4) return false;
   const err = e as { code?: unknown; data?: { httpStatus?: number }; error?: unknown; cause?: unknown };
@@ -80,13 +75,10 @@ export function isWalletUnauthorizedError(e: unknown, depth = 0): boolean {
   return isWalletUnauthorizedError(err.error, depth + 1) || isWalletUnauthorizedError(err.cause, depth + 1);
 }
 
-/**
- * What an account is by the bytecode a node read for it: `eoa` only for exactly `0x`, `contract` for one or more whole bytes
- * of hex, and `unknown` for anything else (a failed read, half a byte, not hex at all). Every reader of an account's kind
- * goes through this one classification, so an answer is never a contract in one place and inconclusive in another.
- * An EIP-7702 delegated account (`0xef0100` and an address) is a contract here, on purpose: its sends may run through its
- * delegate as a call to itself, so it is followed as a smart wallet is (fails safe), never kept by a call it may not carry.
- */
+  /**
+   * What an account is by the bytecode a node read: `eoa` only for exactly `0x`, `contract` for whole bytes of hex, else `unknown`.
+   * EIP-7702 delegated accounts count as contracts, so they are followed as smart wallets are.
+   */
 export function accountCodeKind(code: unknown): "eoa" | "contract" | "unknown" {
   if (code === "0x") return "eoa";
   return typeof code === "string" && /^0x(?:[0-9a-fA-F]{2})+$/.test(code) ? "contract" : "unknown";

@@ -3,9 +3,6 @@ import { createPortal } from 'react-dom';
 
 import styles from './chart.module.css';
 
-// Shared parts of the SVG charts (LineChart, StackedBarChart): the measured width, the axis labels, the
-// tooltip at the pointer and the data table for assistive technology.
-
 export type ChartMargin = { left: number; right: number; top: number; bottom: number };
 export type ChartArea = { left: number; top: number; width: number; height: number };
 export type ChartPointer = { x: number; y: number };
@@ -16,7 +13,6 @@ export const DEFAULT_CHART_HEIGHT = 300;
 
 export const cx = (...names: Array<string | undefined | false>) => names.filter(Boolean).join(' ');
 
-/** The chart takes the width of its container, in whole pixels, unless a fixed width is given. */
 export function useChartWidth(fixed?: number) {
   const ref = useRef<HTMLDivElement>(null);
   const [measured, setMeasured] = useState(0);
@@ -65,7 +61,6 @@ export function ChartGrid({ area, ys }: GridProps) {
 
 type TickProps = { at: number; label?: string; offset: number; tick?: number; labelShift?: number };
 
-/** A label under the plot, `offset` pixels below the axis. `tick` draws a mark of that length. */
 export function XTick({ at, label, offset, tick, labelShift = 0 }: TickProps) {
   return (
     <g transform={'translate(' + at + ', 0)'}>
@@ -90,10 +85,6 @@ export function XTick({ at, label, offset, tick, labelShift = 0 }: TickProps) {
   );
 }
 
-/**
- * A label left of the plot, `offset` pixels from the axis. `tick` draws a mark of that length.
- * The label sits in a `tspan`: without it the browser paints the glyphs on other sub-pixels.
- */
 export function YTick({ at, label, offset, tick }: TickProps) {
   return (
     <g transform={'translate(0, ' + at + ')'}>
@@ -124,11 +115,6 @@ export function YTick({ at, label, offset, tick }: TickProps) {
 
 type TooltipProps = { at: ChartPointer; className?: string; children: ReactNode };
 
-/**
- * A box whose top left corner is at the pointer (viewport coordinates), on whole device pixels. It goes to
- * the left of the pointer when the right side has no room, and moves up to stay in the viewport. It never
- * takes pointer events.
- */
 export function ChartTooltip({ at, className, children }: TooltipProps) {
   const ref = useRef<HTMLDivElement>(null);
   const [place, setPlace] = useState<{ left: number; top: number } | null>(null);
@@ -167,7 +153,6 @@ export function ChartTooltip({ at, className, children }: TooltipProps) {
   );
 }
 
-/** The tooltip content when the caller gives none: a title, then a mark, a name and a value for each series. */
 export function ChartTooltipTable({ title, rows }: { title: string; rows: ChartTooltipRow[] }) {
   return (
     <div className={styles.tooltipPaper}>
@@ -202,7 +187,6 @@ type DataTableProps = {
   rows: Array<{ key: string | number; head: string; cells: string[] }>;
 };
 
-/** The chart data as a table that only assistive technology reads. */
 export function ChartDataTable({ caption, columns, rows }: DataTableProps) {
   return (
     <table className={styles.dataTable}>

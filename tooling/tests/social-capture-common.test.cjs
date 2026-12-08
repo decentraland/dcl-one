@@ -28,8 +28,7 @@ function fixture(t) {
   const output = path.join(directory, 'output.json')
   const events = path.join(directory, 'events')
   const preload = path.join(directory, 'preload.cjs')
-  // Only child tests substitute a temporary commit's expected identity. The actual
-  // Git root, status, staged changes and untracked files still come from Git.
+  // Only child tests substitute a temporary commit's expected identity; root, status, staged and untracked files still come from Git.
   fs.writeFileSync(preload, `
 const fs = require('node:fs'), path = require('node:path'), cp = require('node:child_process'), Module = require('node:module');
 const exec = cp.execFileSync, originalLoad = Module._load;

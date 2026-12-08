@@ -1,7 +1,5 @@
 #!/usr/bin/env node
-// Output fixture: services/catalyst/tests/fixtures/conformance/social/domain-boundary-source-cases.json
-// Actual pinned domain/DB adapters on PostgreSQL TEMP relations, controlled
-// external providers and barriers. No provider endpoint is contacted.
+// Output fixture: services/catalyst/tests/fixtures/conformance/social/domain-boundary-source-cases.json. Runs the pinned domain/DB adapters on PostgreSQL TEMP relations; no provider is contacted.
 const { requireNode26, sourceCapture, sha256, requireDatabaseUrl } = require('./social-capture-common.cjs')
 requireNode26()
 if (!process.argv[2] || !process.argv[3]) throw Error('Usage: node tooling/social-service-domain-boundary-cases.cjs <upstream-checkout> <output.json>')

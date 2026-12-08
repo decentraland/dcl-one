@@ -133,7 +133,6 @@ describe('when a creator discounts a collection from the builder', () => {
     expect(screen.queryByTestId('creator-sale-error')).not.toBeInTheDocument()
   })
 
-  // Only that same signed coupon may be retried: the flow around the modal settles it.
   it('should hand over a coupon whose storing got no answer', async () => {
     const { onUnconfirmed } = open({ onSubmit: vi.fn().mockRejectedValue(new DiscountError('unconfirmed')) })
     fireEvent.click(screen.getByTestId('creator-sale-continue'))
@@ -170,7 +169,6 @@ describe('when a creator discounts a collection from the builder', () => {
     expect(onClose).toHaveBeenCalled()
   })
 
-  // A dropped WalletConnect session never answers: the creator has to be able to walk away from it.
   it('should ask a wallet creator to confirm in their wallet, and let them back out to the review', async () => {
     open()
     fireEvent.click(screen.getByTestId('creator-sale-continue'))
@@ -286,7 +284,6 @@ describe('when a creator discounts a collection from the builder', () => {
     opener.remove()
   })
 
-  // The discount may still be created once the open prompt is signed: closing then is not a drop-off.
   it('should not count closing with the wallet prompt open as leaving without a discount', async () => {
     open()
     fireEvent.click(screen.getByTestId('creator-sale-continue'))
@@ -304,7 +301,6 @@ describe('when a creator discounts a collection from the builder', () => {
     expect(screen.getByTestId('creator-sale-success-modal')).toBeInTheDocument()
   })
 
-  // With reduced motion (or a long press) the calendar is already folded when the click lands on the backdrop.
   it('should only fold the calendar on a backdrop click that started with it open', async () => {
     const matchMedia = window.matchMedia
     window.matchMedia = (query: string) =>
@@ -326,7 +322,6 @@ describe('when a creator discounts a collection from the builder', () => {
     window.matchMedia = matchMedia
   })
 
-  // What the creator reviews must be what the coupon yields: 30% off 1 MANA at $0.11 sells for 1 credit, not 2.
   it('should quote a discounted MANA item at what its MANA sale amount converts to', () => {
     const mana: SaleableCollection = {
       ...collection,

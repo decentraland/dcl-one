@@ -25,7 +25,6 @@ export const FileInput = React.forwardRef<InputRef, React.PropsWithChildren<Prop
       () => ({
         accept: [NativeTypes.FILE],
         drop(item: { files: File[] }, monitor) {
-          // A nested file target (an asset field) already took the files.
           if (monitor.didDrop()) return;
           if (onDrop) onDrop(item.files);
         },
@@ -42,9 +41,7 @@ export const FileInput = React.forwardRef<InputRef, React.PropsWithChildren<Prop
       [props],
     );
 
-    // A document-wide target registers the root element, so every part of the page (canvas,
-    // hierarchy, inspector, any assets tab) accepts the files. It only accepts native file
-    // drags, so react-dnd drags between the page's own targets are unaffected.
+    // A document-wide target accepts native file drags anywhere; react-dnd drags are unaffected.
     useEffect(() => {
       if (dropTarget !== 'document') return;
       drop(document.documentElement);
@@ -61,7 +58,6 @@ export const FileInput = React.forwardRef<InputRef, React.PropsWithChildren<Prop
       (e: React.ChangeEvent<HTMLInputElement>): void => {
         const files = Array.from(e.target.files ?? []);
         onDrop && onDrop(files);
-        // Reset the input value so the same file can be selected again
         e.target.value = '';
       },
       [onDrop],

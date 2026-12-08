@@ -13,7 +13,6 @@ export type WalletReturn = {
   itemName: string;
   itemHref: string;
   returnTo: string;
-  /** The account the buyer was signed in as when the switch started. */
   fromAccount: string | null;
   /** Cart lines to bring to the account the buyer switches to (never a price: each is re-quoted). */
   carry?: CartAddInput[];
@@ -34,7 +33,6 @@ export function stashWalletReturn(storage: CartStorage | null, entry: Omit<Walle
   }
 }
 
-/** Returns and clears the stashed destination; stale or foreign entries are dropped. */
 export function takeWalletReturn(storage: CartStorage | null, now: number = Date.now()): WalletReturn | null {
   const s = storage;
   if (!s) return null;

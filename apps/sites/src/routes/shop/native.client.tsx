@@ -15,10 +15,6 @@ import { installSitesShopClient } from "@/data/lib/auth/shop-client";
 import { nativeShopRoutes } from "./native-routes";
 import "./native.css";
 
-// The Explorer's native Shop mounts version 1 of the host contract: the same Shop pages and
-// route table the website serves, in the Explorer's own document and memory router, on the identity and
-// wallet the Explorer hands over. Old /marketplace paths resolve to their Shop page here too.
-
 export function mountShop(container: HTMLElement, host: ShopHost): ShopMount {
   let closed = false;
   setHostIdentity(host.identity);
@@ -73,7 +69,6 @@ export function mountShop(container: HTMLElement, host: ShopHost): ShopMount {
           defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
         }),
     );
-    // Styles and native DOM share the Explorer document; the router owns only this subtree.
     useEffect(() => {
       container.dataset.marketplaceReady = "true";
       container.dataset.shopReady = "true";
@@ -90,15 +85,12 @@ export function mountShop(container: HTMLElement, host: ShopHost): ShopMount {
       </QueryClientProvider>
     );
   }
-  // The first render waits (briefly) for the flags, so what the pages read and show agrees with them from the start.
   void primeDappsFlags().then(() => {
     if (!closed) root.render(<NativeRoot />);
   });
   return {
     updateIdentity(next) {
       if (closed) return;
-      // An account switch is an event, not a reload (the Explorer keeps its engine): the cart and every
-      // open purchase rescope to the new account through the wallet seam.
       setHostIdentity(next);
     },
     navigate(path) {
@@ -120,5 +112,4 @@ export function mountShop(container: HTMLElement, host: ShopHost): ShopMount {
   };
 }
 
-/** The old name the Explorer's marketplace runtime loader imports. */
 export const mountMarketplace = mountShop;

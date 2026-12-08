@@ -76,7 +76,6 @@ function configureUpdater(config: UpdaterConfig) {
   updater.autoUpdater.autoInstallOnAppQuit = false;
   updater.autoUpdater.allowPrerelease = false;
 
-  // enable dev app update for local development
   if (import.meta.env.VITE_ENABLE_DEV_APP_UPDATE === 'true') {
     updater.autoUpdater.forceDevUpdateConfig = true;
     log.info('[AutoUpdater] Dev app update enabled');
@@ -102,7 +101,6 @@ export async function checkForUpdates(config: UpdaterConfig = {}) {
 
 let installInFlight: Promise<void> | null = null;
 
-/** A second call while one is cleaning up joins it instead of running the cleanup and installer twice. */
 export function quitAndInstall(version: string, beforeQuitCleanup: () => Promise<void>) {
   installInFlight ??= runQuitAndInstall(version, beforeQuitCleanup).finally(() => {
     installInFlight = null;
@@ -165,11 +163,6 @@ export async function deleteVersionFile(): Promise<void> {
   }
 }
 
-/**
- * Fetches release notes from GitHub API for a specific version.
- * @param version - The version tag to fetch (e.g., "0.31.0")
- * @returns ReleaseNotes object with version and content
- */
 export async function getReleaseNotes(version: string): Promise<ReleaseNotes | undefined> {
   try {
     const response = await fetch(`${GITHUB_RELEASES_API_URL}/${version}`);

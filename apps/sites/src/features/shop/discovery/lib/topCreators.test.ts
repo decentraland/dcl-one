@@ -3,11 +3,6 @@ import { describe, it, expect } from "vitest"
 import type { CreatorProfile } from "./topCreators"
 import { selectTopCreators } from "./topCreators"
 
-// A ranking row. The tuple is [address, window sales]; the figures the card shows are derived from it so
-// a test can tell which number reached the card without spelling out four every time.
-// A ranking row. The tuple is [address, window sales]; the figures the card shows are derived from it so
-// a test can tell which number reached the card without spelling out four every time. `items` can be
-// overridden per address to drive the catalogue floor.
 const ranked = (...rows: [string, number][]) =>
   rows.map(([id, sales]) => ({ id, sales, totalSales: sales * 100, collections: 3, items: 30 }))
 
@@ -32,11 +27,6 @@ describe("selectTopCreators", () => {
     ])
   })
 
-  /**
-   * The one that put a wallet called `test` third on the production row. An unclaimed name renders as
-   * `test#488a`, which is not a creator anyone can be introduced to — and buying a name is the cheapest
-   * signal available that there is a real storefront behind the sales.
-   */
   it("should drop a creator whose name is not claimed, however well they sell", () => {
     const selected = selectTopCreators(
       ranked(["0xtest", 999], ["0xreal", 1]),
@@ -67,8 +57,6 @@ describe("selectTopCreators", () => {
     expect(selected.map(creator => creator.name)).toEqual(["Saus"])
   })
 
-  // A creator can hold several wallets, and two cards under one name read as a bug rather than as two
-  // people. The higher-ranked wallet is the one that stays.
   it("should show a name once, keeping the better-selling wallet", () => {
     const selected = selectTopCreators(
       ranked(["0xmain", 62], ["0xalt", 20], ["0xother", 5]),
@@ -86,8 +74,6 @@ describe("selectTopCreators", () => {
     ])
   })
 
-  // The rail asks for far more candidates than it can show, precisely so the filters have something to
-  // eat into; the surplus must not reach the row.
   it("should stop at the limit", () => {
     const rows = ranked(["0xa", 5], ["0xb", 4], ["0xc", 3])
     const all = profiles({
@@ -99,8 +85,6 @@ describe("selectTopCreators", () => {
     expect(selectTopCreators(rows, all, 2).map(creator => creator.name)).toEqual(["A", "B"])
   })
 
-  // The ranking's addresses come from the indexer and the profiles from the Catalyst, which echoes back
-  // its own casing — matching them literally would drop every creator on the row.
   it("should match an address regardless of how either side cased it", () => {
     const selected = selectTopCreators(
       ranked(["0xAbC", 62]),

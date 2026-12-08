@@ -434,7 +434,6 @@ mod tests {
                 Some("title.dcl.eth")
             );
         }
-        // Without a world in the realm URL the stripped name is a shared realm.
         let err = Context::resolve(
             &state,
             &serde_json::json!({"realm":{"serverName":"title","hostname":"node.example"},"sceneId":"SceneB","parcel":"1,1"}),

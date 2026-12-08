@@ -8,14 +8,7 @@ type EntitySyncResult = {
   syncComponentIds: number[];
 };
 
-/**
- * Adds SyncComponents to multiple entities.
- *
- * @param sdk - The SDK instance
- * @param entities - Array of entities to add SyncComponents to
- * @param componentIds - Optional array of component IDs to synchronize
- * @returns A record of results per entity
- */
+/** Adds SyncComponents to multiple entities; returns a result per entity. */
 export function addSyncComponentsToEntities(
   sdk: SdkContextValue,
   entities: Entity[],
@@ -29,7 +22,6 @@ export function addSyncComponentsToEntities(
   const results: Record<Entity, boolean> = {};
   let needsDispatch = false;
 
-  // Precompute entity component presence map
   const getEntityComponentIds = (entity: Entity): Set<number> => {
     const ids = new Set<number>();
 
@@ -99,7 +91,6 @@ export function addSyncComponentsToEntities(
     const hasSyncComponents = SyncComponents.has(entity);
 
     if (!hasSyncComponents) {
-      // For new sync components, ensure we don't add both Transform and Tween (priotizing Tweens)
       if (validComponentIds.includes(transformId) && validComponentIds.includes(tweenId)) {
         validComponentIds = validComponentIds.filter(id => id !== transformId);
       }
@@ -112,12 +103,10 @@ export function addSyncComponentsToEntities(
       const currentValue = SyncComponents.get(entity);
       const currentIds = new Set(currentValue.componentIds || []);
 
-      // If Tween exists in Sync, don't add Transform
       if (currentIds.has(tweenId) && validComponentIds.includes(transformId)) {
         validComponentIds = validComponentIds.filter(id => id !== transformId);
       }
 
-      // If Transform exists in Sync, don't add Tween
       if (currentIds.has(transformId) && validComponentIds.includes(tweenId)) {
         validComponentIds = validComponentIds.filter(id => id !== tweenId);
       }
@@ -159,13 +148,7 @@ export function addSyncComponentsToEntities(
   return results;
 }
 
-/**
- * Removes SyncComponents and NetworkEntity from multiple entities
- *
- * @param sdk - The SDK instance
- * @param entities - Array of entities to remove components from
- * @returns A record of results per entity
- */
+/** Removes SyncComponents and NetworkEntity from multiple entities. */
 export async function removeSyncComponentsFromEntities(
   sdk: SdkContextValue,
   entities: Entity[],
@@ -200,13 +183,7 @@ export async function removeSyncComponentsFromEntities(
   return results;
 }
 
-/**
- * Gets the current sync status for multiple entities
- *
- * @param sdk - The SDK instance
- * @param entities - Array of entities to check
- * @returns A record of sync status per entity
- */
+/** Current sync status for multiple entities, per entity. */
 export function getEntitiesSyncStatus(
   sdk: SdkContextValue,
   entities: Entity[],

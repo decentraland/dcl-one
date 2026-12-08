@@ -18,8 +18,7 @@ const EPHEMERAL_ADDRESS_PREFIX = "Ephemeral address: ";
 const EXPIRATION_PREFIX = "Expiration: ";
 
 /**
- * An ephemeral payload's expiration as `@dcl/crypto` reads it: `Date.parse` of the text after
- * `Expiration: `, untrimmed. Null where that is NaN.
+ * An ephemeral payload's expiration as `@dcl/crypto` reads it (`Date.parse` of the untrimmed text), or null when NaN.
  */
 export function parseExpiration(raw: string): number | null {
   const millis = Date.parse(raw);
@@ -27,8 +26,7 @@ export function parseExpiration(raw: string): number | null {
 }
 
 /**
- * A login delegation, line by line as `dcl-auth`'s `verify_login_chain` reads it. `message`
- * is the payload without carriage returns: the text the delegation's signature covers.
+ * A login delegation as `dcl-auth`'s `verify_login_chain` reads it; `message` is the payload without carriage returns.
  */
 function parseEphemeral(
   payload: string,

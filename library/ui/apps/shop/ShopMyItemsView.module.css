@@ -1,4 +1,3 @@
-/* Page width and insets follow the Shop My Assets surface. */
 .root {
   box-sizing: border-box;
   width: 100%;
@@ -42,8 +41,7 @@
   }
 }
 
-/* The Shop's card grid, as the catalogue's (Sites' .shop-grid): columns of 220px at least that share the row,
-   16px apart; two columns 12px apart on a phone. */
+/* Card grid as the catalogue's: 220px-minimum columns, 16px apart; two 12px-apart columns on a phone. */
 .grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
@@ -77,8 +75,7 @@
   font-size: 13px;
 }
 
-/* The search over the owned grid: the design system's searchbar-semi-transparent (product=web), a 2px
-   White/40 border at radius/md, 10px by 12px insets and body/md in Neutrals/Silver for the placeholder. */
+/* Owned-grid search: a 2px White/40 border at radius/md, body/md placeholder in Neutrals/Silver. */
 .searchInput {
   padding-block: 10px;
   border: 2px solid var(--dcl-transparencies-white-40);

@@ -35,12 +35,10 @@ export interface AvatarHitboxesBridgeOptions {
     'onChange' | 'editorComponents' | 'engine' | 'getForwardableComponent' | 'Transform'
   >;
   isRunning(): boolean;
-  /** Test seam: the channel to post on. Defaults to a real BroadcastChannel. */
   channel?: Channel;
 }
 
 export interface AvatarHitboxesBridge {
-  /** Re-post after the run state changes. */
   refresh(): void;
   disconnect(): void;
 }
@@ -95,7 +93,6 @@ export function createAvatarHitboxesBridge(
     Hide.componentId,
   ]);
   const off = context.onChange((_entity, _op, component) => {
-    // An entity delete carries no component.
     if (!component || watched.has(component.componentId)) post();
   });
 

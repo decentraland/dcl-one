@@ -4,7 +4,6 @@ import { type Market } from './market'
 import { previewPageHtml, type PreviewOptions } from './preview'
 import { type Chain } from './rpc'
 
-/** The part of an intercepted request the fakes read and answer. */
 export type Req = {
   url: () => string
   method: () => string
@@ -29,19 +28,16 @@ export const CORS = {
   'access-control-allow-methods': 'GET,POST,PUT,PATCH,DELETE,OPTIONS'
 }
 
-// 1×1 transparent PNG.
 const PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
   'base64'
 )
 
 export type Flags = Record<string, boolean>
-/** Forced responses keyed `[METHOD ]path-suffix`, e.g. `{ 'POST /collections/<id>/tos': { status: 500 } }`. */
 export type ForcedErrors = Record<string, { status: number; body?: unknown }>
 
 export type Credits = { balanceCents: number; credits: number }
 
-/** The Blender add-on's local bridge: the state it reports and the model it serves. Mutate `state` to export again. */
 export type Bridge = { port: number; state: Record<string, unknown>; model: Buffer }
 
 export type RouteContext = {
@@ -51,12 +47,10 @@ export type RouteContext = {
   market: Market
   credits: Credits
   bridge?: Bridge
-  /** Controller answers and held loads the fake preview reported, in order. */
   previewAnswers: Array<{ method: string; result: string }>
   flags: Flags
   errors: ForcedErrors
   preview: PreviewOptions
-  /** Builder storage files by content hash. */
   storage: Record<string, Buffer>
   data: ExternalData
 }
@@ -64,7 +58,6 @@ export type RouteContext = {
 export type ExternalData = {
   hotScenes: unknown[]
   blogPosts: unknown[]
-  /** What the Catalyst answers to `POST /content/entities/active`. */
   catalystEntities: unknown[]
 }
 
@@ -96,10 +89,7 @@ export const DEFAULT_EXTERNAL_DATA: ExternalData = {
   catalystEntities: []
 }
 
-/**
- * Stands in for analytics.js: replays the snippet's queue and forwards every later call to node (`__e2eAnalytics`),
- * so tracked events survive reloads and navigations.
- */
+/** Stands in for analytics.js: forwards queued calls to node (__e2eAnalytics) so events survive navigations. */
 const ANALYTICS_JS = `(function () {
   var queue = window.analytics || [];
   function record(method, args) {
@@ -138,10 +128,8 @@ function parseBody(req: Req): unknown {
   }
 }
 
-/** The services the page reaches on the node serving it, by path. */
 export const NODE_SERVICE = /^\/(builder-api\/v1|marketplace-api|transactions-api\/v1|credits|content|lambdas)(\/.*)$/
 
-/** Answers every request the page makes: the app's own assets pass through, everything else is mocked. */
 export function route(req: Req, ctx: RouteContext): Promise<void> {
   const url = new URL(req.url())
   const { hostname, pathname } = url
@@ -159,8 +147,7 @@ export function route(req: Req, ctx: RouteContext): Promise<void> {
     }
     return json(req, {}, 404)
   }
-  // Vite proxies /auth to the real auth site, so a sign-in click must stop here.
-  // The same match as the dev proxy in vite.config.ts, which leaves `/authorizations` alone.
+  // Vite proxies /auth to the real auth site, so sign-in clicks stop here (same match as vite.config.ts).
   if (url.origin === ctx.appOrigin && /^\/auth(\/|$)/.test(pathname)) {
     return req.respond({
       status: 200,
@@ -168,7 +155,6 @@ export function route(req: Req, ctx: RouteContext): Promise<void> {
       body: '<!doctype html><title>auth</title>'
     })
   }
-  // The site reads the flag service on its server; the page only ever asks the site.
   if (url.origin === ctx.appOrigin && pathname === '/internal/feature-flags') return json(req, { flags: ctx.flags, variants: {} })
   if (url.origin === ctx.appOrigin && pathname === '/internal/client-error') return req.respond({ status: 204 })
   if (url.origin === ctx.appOrigin && pathname.startsWith('/shop-api/')) return json(req, {}, 404)
@@ -176,7 +162,7 @@ export function route(req: Req, ctx: RouteContext): Promise<void> {
   if (!service && (url.origin === ctx.appOrigin || url.protocol === 'data:' || url.protocol === 'blob:')) {
     return req.continue()
   }
-  // A failed preflight would surface as "Failed to fetch" and hide the forced error the spec asked for.
+  // Answer preflights so a forced error shows, not 'Failed to fetch'.
   if (method === 'OPTIONS') return req.respond({ status: 204, headers: CORS })
 
   const forced = Object.entries(ctx.errors).find(([key]) => {
@@ -197,7 +183,7 @@ export function route(req: Req, ctx: RouteContext): Promise<void> {
         ? req.respond({ status: 200, headers: { 'content-type': 'application/octet-stream', ...CORS }, body: file })
         : req.respond({ status: 404, headers: CORS, body: '' })
     }
-    // The bytes were captured in the page before the request left (see UPLOAD_CAPTURE_SCRIPT).
+    // Bytes captured in the page before the request left (UPLOAD_CAPTURE_SCRIPT).
     if (method === 'POST' && /^\/items\/[^/]+\/(files|videos)$/.test(path)) return json(req, { ok: true })
     const answer = ctx.builder.handle(method, path, url.searchParams, parseBody(req))
     if (answer) return json(req, answer.body, answer.status)
@@ -220,7 +206,6 @@ export function route(req: Req, ctx: RouteContext): Promise<void> {
     if (pathname.endsWith('/blog/posts'))
       return json(req, { items: ctx.data.blogPosts, total: ctx.data.blogPosts.length })
     if (pathname.endsWith('/blog/categories')) return json(req, { items: [] })
-    // No campaign and no cover assets unless a spec serves them.
     return json(req, {}, 404)
   }
 
@@ -250,12 +235,10 @@ export function route(req: Req, ctx: RouteContext): Promise<void> {
     return json(req, ctx.chain.relay(req.postData() ?? '{}'))
   }
 
-  // The read-only provider: no chain is ever reached.
   if (hostname.startsWith('rpc-') || hostname.includes('rpc.') || pathname.includes('/rpc')) {
     return json(req, ctx.chain.handleRpc(req.postData() ?? '{}'))
   }
 
-  // Monitoring and analytics sinks.
   if (hostname.endsWith('sentry.io') || hostname.startsWith('api.e.')) return empty(req)
   if (hostname.startsWith('evs.e.') || hostname === 'cdn.segment.com') {
     return req.respond({
@@ -266,7 +249,6 @@ export function route(req: Req, ctx: RouteContext): Promise<void> {
   }
   if (hostname.includes('intercom')) return empty(req, 'application/javascript')
 
-  // The preview iframe can't render headless; this page speaks its protocol instead.
   if (hostname.startsWith('wearable-preview') && pathname === '/__e2e/answer') {
     ctx.previewAnswers.push({
       method: url.searchParams.get('method') ?? '',
@@ -286,8 +268,7 @@ export function route(req: Req, ctx: RouteContext): Promise<void> {
   if (type === 'image')
     return req.respond({ status: 200, headers: { 'content-type': 'image/png', ...CORS }, body: PNG })
   if (type === 'font' || type === 'media' || type === 'stylesheet') return empty(req)
-  // Third-party embeds (the footer's newsletter form) and top-level navigations away from the app both need
-  // HTML: anything else makes a navigation a download.
+  // Embeds and top-level navigations need HTML; anything else would download.
   if (type === 'document') {
     return req.respond({
       status: 200,

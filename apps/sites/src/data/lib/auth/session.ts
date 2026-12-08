@@ -57,10 +57,6 @@ function readOwn(): AuthIdentity | null {
   return identity;
 }
 
-/**
- * Keeps a session in this site's record and the shared one. Wallet selection can leave the previous signature
- * available. Explicit sign-out ends every shared session on this origin.
- */
 function writeStorage(
   identity: AuthIdentity | null,
   previous: AuthIdentity | null,
@@ -122,7 +118,6 @@ function setSuspendedSigner(signer: string | null): void {
   }
 }
 
-/** Keeps the saved session available to the wallet watcher while this tab is signed out. */
 export function getSavedWebsiteIdentity(): AuthIdentity | null {
   ensureHydrated();
   return hostOwnsSession() ? null : current;
@@ -156,7 +151,6 @@ export function setIdentity(identity: AuthIdentity | null): void {
   updateIdentity(identity, false);
 }
 
-/** A wallet-driven switch keeps the previous signature reusable. */
 export function setBrowserWalletIdentity(identity: AuthIdentity, rdns: string, fromWalletEvent = false): void {
   if (hostOwnsSession()) throw new Error("Use the explorer to change accounts.");
   const suspended = getSuspendedWalletSigner() !== null;
@@ -164,7 +158,6 @@ export function setBrowserWalletIdentity(identity: AuthIdentity, rdns: string, f
   updateIdentity(identity, fromWalletEvent || suspended);
 }
 
-/** Native marketplace host owns this session. Never overwrite the website wallet. */
 export function setHostIdentity(identity: AuthIdentity | null | undefined): void {
   hostIdentity = identity;
   current = identity === undefined ? readStorage() : identity;
@@ -176,17 +169,10 @@ export function clearIdentity(): void {
   setIdentity(null);
 }
 
-/** Whether a host (the Explorer) owns this document's session, leaving the website's untouched. */
 export function hostOwnsSession(): boolean {
   return hostIdentity !== undefined;
 }
 
-/**
- * Points the server-side wallet hint at this document's session: the website's own on a page of
- * its own (mending one the Explorer's Create panel left behind when its tab closed or crashed), or
- * the Explorer's in a hub it frames (taking it back from a website tab that re-pointed it).
- * Returns whether the hint named another wallet until now, so loaders ran for that account.
- */
 export function resyncWalletCookie(): boolean {
   if (typeof document === "undefined") return false;
   const identity = getIdentity();
@@ -197,12 +183,6 @@ export function resyncWalletCookie(): boolean {
   return before !== null && before !== mine && walletInCookies(document.cookie) === mine;
 }
 
-/**
- * Takes the wallet hint back for this document's session whenever the document is used again
- * (focused, pressed, shown, restored from the back/forward cache). Meanwhile other documents of
- * the origin point it at their own account, the Explorer's Create panel at the Explorer's and a
- * website tab at the website's, and this document's next loader request must not read theirs.
- */
 export function claimWalletCookieOnUse(win: Window): () => void {
   const claim = () => void resyncWalletCookie();
   const onVisibility = () => {
@@ -243,7 +223,6 @@ function onStorage(e: StorageEvent) {
     current = readStorage();
     if (suspendedSigner && current && current.signer.toLowerCase() !== suspendedSigner) setSuspendedSigner(null);
     syncWalletCookie(getIdentity());
-    // Signed out in another tab: this tab's page views stop naming the account at once.
     if (before && !current) signedOutElsewhere();
     emit();
   }

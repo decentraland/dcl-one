@@ -8,9 +8,8 @@ type Coord = { x: number; y: number };
 const manhattan = (a: Coord, b: Coord) => Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
 
 /**
- * The parcels the LAND covers as the map draws them. For an estate (`estateId`, its token), the parcels its record
- * lists plus every atlas tile the map puts in that estate, since the index's list can lag the map; the atlas
- * highlights the same set. A parcel (`estateId` null) is just its own coordinates.
+ * The parcels the LAND covers as the map draws them: for an estate, its record's parcels plus every atlas tile in it,
+ * since the index can lag the map. A parcel (`estateId` null) is just its own coordinates.
  */
 export function landFootprint(tiles: Tiles | null, parcels: readonly Coord[], estateId: string | null): Coord[] {
   const out = new Map<string, Coord>();
@@ -21,10 +20,7 @@ export function landFootprint(tiles: Tiles | null, parcels: readonly Coord[], es
   return [...out.values()];
 }
 
-/**
- * The plaza nearest to any of the LAND's parcels, with its name and the parcels between them (0 when adjacent), or
- * null when none is under `PROXIMITY_MAX_DISTANCE`: the reach and cut-off of `proximity.ts`, which the rent page reads.
- */
+/** The plaza nearest to any of the LAND's parcels, with the parcels between them (0 when adjacent), or null beyond `PROXIMITY_MAX_DISTANCE`. */
 export function nearestPlaza(tiles: Tiles, parcels: readonly Coord[]): { name: string | null; distance: number } | null {
   // a plaza token's own tiles are not a plaza next to it
   const own = new Set(parcels.map((p) => coordsId(p.x, p.y)));
@@ -84,10 +80,7 @@ export type NearbyLand = {
   distance: number;
 };
 
-/**
- * LAND on sale nearest to this LAND, one card per estate, nearest first: the cards of Explore Nearby LAND. The
- * LAND itself (its parcels, or its estate) is left out.
- */
+/** LAND on sale nearest to this LAND, one card per estate, nearest first; the LAND itself is left out. */
 export function nearbyOnSale(tiles: Tiles, parcels: readonly Coord[], ownEstateId: string | null, limit = 10): NearbyLand[] {
   if (!parcels.length) return [];
   const own = new Set(parcels.map((p) => `${p.x},${p.y}`));

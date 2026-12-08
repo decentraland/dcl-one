@@ -7,21 +7,17 @@ import LandMap from "./LandMap";
 import { sampleTiles } from "./fixtures";
 import type { LandTile, Tiles } from "@shop/land/tiles";
 
-// jsdom has no layout and no canvas. The shell is 340 x 340 at 10,20 of the page: at zoom 10 a parcel
-// is 10 px, and the middle of parcel x,y is at 175 + 10x, 165 - 10y of the shell.
 const SHELL = { left: 10, top: 20, width: 340, height: 340 };
 const at = (x: number, y: number) => ({ clientX: SHELL.left + x, clientY: SHELL.top + y });
 const parcel = (x: number, y: number) => at(175 + 10 * x, 165 - 10 * y);
 
 const KIND_COLORS: Record<string, string> = { "--_taken": "#111111", "--_unowned": "#222222", "--_road": "#333333", "--_plaza": "#444444", "--_district": "#555555", "--_sale": "#666666" };
 
-/** Gives the shell a size, the canvas a 2D context that records, and runs animation frames at once. */
 function stubBrowser() {
   vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
     () => ({ ...SHELL, right: SHELL.left + SHELL.width, bottom: SHELL.top + SHELL.height, x: SHELL.left, y: SHELL.top, toJSON: () => ({}) }) as DOMRect,
   );
   const fills: string[] = [];
-  // The rectangles of the last paint, each with its colour.
   const rects: { color: string; x: number; y: number; w: number; h: number }[] = [];
   let current = "";
   const ctx = {
@@ -52,7 +48,6 @@ function stubBrowser() {
   return { ctx, fills, rects };
 }
 
-/** LAND on every parcel from -20 to 20 on both axes. */
 function landGrid(): Tiles {
   const tiles: Tiles = {};
   for (let x = -20; x <= 20; x++) {
@@ -64,7 +59,6 @@ function landGrid(): Tiles {
   return tiles;
 }
 
-/** The grid with parcel 2,3 on sale and parcel -5,1 for rent. */
 function listed(): Tiles {
   const tiles = landGrid();
   tiles["2,3"] = { ...tiles["2,3"]!, price: 4000 };
@@ -74,10 +68,8 @@ function listed(): Tiles {
 
 const SURFACES = ["atlas", "tiles"] as const;
 
-/** The element of the map that takes the pointer: the first in the region. Nothing else names it. */
 const pointerTarget = (container: HTMLElement) => container.querySelector('[role="region"]')!.firstElementChild as HTMLElement;
 
-/** A map painted from the tile data, unless the test asks for the atlas image. */
 function renderMap(props: Partial<Parameters<typeof LandMap>[0]> = {}) {
   const onOpen = vi.fn<(href: string, tile: LandTile) => void>();
   const view = render(<LandMap tiles={landGrid()} surface="tiles" initialZoom={10} onOpen={onOpen} label="Test map" {...props} />);
@@ -153,13 +145,11 @@ describe("LandMap over the atlas image", () => {
     expect(container.querySelectorAll("img").length).toBe(1);
     rerender(<LandMap tiles={landGrid()} initialZoom={10} />);
     expect(container.querySelectorAll("img").length).toBe(1);
-    // No layer is on: there is nothing to paint, so there is no canvas.
     expect(container.querySelector("canvas")).toBeNull();
     expect(rects).toEqual([]);
   });
 
   it("paints the LAND on sale as the whole parcel in the colour of the mark at a high and a low zoom, and no other parcel", () => {
-    // Parcel 2,3 is from 190 to 200 across and from 130 to 140 down at zoom 10, and 1 px at 172,166 at zoom 1.
     const cases = [
       { zoom: 10, rect: { x: 190, y: 130, w: 10, h: 10 } },
       { zoom: 1, rect: { x: 172, y: 166, w: 1, h: 1 } },
@@ -248,7 +238,6 @@ describe("LandMap LAND on sale, on a map of tile data", () => {
     const { rects } = stubBrowser();
     render(<LandMap tiles={listed()} surface="tiles" initialZoom={10} layers={{ onSale: true }} />);
     const marks = rects.filter((r) => r.color === SALE);
-    // Four lines, all inside parcel 2,3: from 190 to 200 across and from 130 to 140 down.
     expect(marks.length).toBe(4);
     for (const r of marks) {
       expect(r.x).toBeGreaterThanOrEqual(190);
@@ -262,7 +251,6 @@ describe("LandMap LAND on sale, on a map of tile data", () => {
   it("paints a parcel on sale in the colour of the mark at a low zoom, and no parcel that is not on sale", () => {
     const { rects } = stubBrowser();
     render(<LandMap tiles={listed()} surface="tiles" initialZoom={1} layers={{ onSale: true }} />);
-    // At zoom 1 a parcel is 1 px: parcel 2,3 is at 172,166.
     expect(rects.filter((r) => r.color === SALE)).toEqual([{ color: SALE, x: 172, y: 166, w: 1, h: 1 }]);
     expect(rects.length).toBe(41 * 41);
   });
@@ -311,7 +299,6 @@ describe.each(SURFACES)("LandMap pointer, surface %s", (surface) => {
     fireEvent.pointerMove(target, { pointerId: 1, ...parcel(4, -4) });
     fireEvent.pointerUp(target, { pointerId: 1, button: 0, ...parcel(4, -4) });
     expect(opened()).toEqual([]);
-    // The map moved four parcels to the left: the same point is now four parcels further east.
     click(parcel(8, -4));
     expect(opened()).toEqual(["12,-4"]);
   });
@@ -355,7 +342,6 @@ describe.each(SURFACES)("LandMap pointer, surface %s", (surface) => {
     fireEvent.pointerMove(target, { pointerId: 1, ...parcel(2, -4) });
     fireEvent.pointerUp(target, { pointerId: 1, button: 0, ...parcel(2, -4) });
     expect(opened()).toEqual([]);
-    // Only the two parcels before the cancel count.
     click(parcel(8, -4));
     expect(opened()).toEqual(["10,-4"]);
   });
@@ -676,7 +662,6 @@ describe("LandMap layers and parcel callbacks", () => {
 
   it("paints the parcels of `overscan` beyond the view, and none of them without it", () => {
     const { rects } = stubBrowser();
-    // Parcel -18,0 is the column on the left of the view.
     const beyond = [(x: number, y: number) => (x === -18 && y === 0 ? { color: "#aa0000", scale: 2 } : null)];
     const { unmount } = renderMap({ paintLayers: beyond });
     expect(rects.filter((r) => r.color === "#aa0000")).toHaveLength(0);

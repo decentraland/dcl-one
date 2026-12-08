@@ -1,6 +1,3 @@
-/* The notifications section, as decentraland.org's notifications page: one translucent black panel
- * holding the email card and the notification categories, in two columns from 1024px that each grow
- * on their own when a category opens. */
 .root {
   display: flex;
   flex-direction: column;

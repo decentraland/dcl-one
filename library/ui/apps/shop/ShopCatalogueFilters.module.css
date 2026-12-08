@@ -7,7 +7,6 @@
     width: 100%;
     font-family: var(--shop-sans, 'Inter', system-ui, sans-serif);
   }
-  /* The filter-section's divider: Transparencies/White 20. */
   .filter_divider {
     width: 100%;
     height: 1px;
@@ -15,8 +14,7 @@
     border: 0;
     background: var(--dcl-transparencies-white-20);
   }
-  /* shop-filters (ShopCatalogueFilters, ShopFilterSidebar): the sections stack with no gap; each divider ends its
-     section, space/8 under its content and space/8 over the next section's own space/8. */
+  /* Sections stack with no gap; each divider has space/8 above and below. */
   .filters[data-layout='shop-filters'] {
     gap: 0;
   }
@@ -111,8 +109,7 @@
       font-size: 16px;
     }
   }
-  /* ShopFilterSection variant="filterSection": the design system's filter-section, space/8 above and below. Its
-     content starts space/8 under the header, inside the collapse, so a closed section keeps no gap. */
+  /* filterSection: space/8 above and below; content starts space/8 under the header, so a closed section has no gap. */
   .filter_section[data-variant='filterSection'] {
     gap: 0;
     padding: var(--dcl-space-8) 0;
@@ -199,9 +196,7 @@
     }
   }
 
-  /* filter-status's radio-label rows: the design system's radio (style outline, md): a 32px box with a 20px ring
-     (1.5px, White 40), the Ruby dot when checked; the body/sm label (line-height 1) space/4 after it, rows space/4
-     apart. */
+  /* filter-status radio rows: 32px box, 20px ring (1.5px, White 40), Ruby dot when checked; rows space/4 apart. */
   .filter_radios {
     display: flex;
     flex-direction: column;
@@ -213,7 +208,6 @@
     display: flex;
     min-height: 32px;
   }
-  /* An option's icon (Body shape's), between the radio and its label, in the label's colour. */
   .filter_radio_icon {
     flex: none;
     margin-inline-end: var(--dcl-space-4);
@@ -227,9 +221,7 @@
     transform: rotate(180deg);
   }
 
-  /* ShopCategoryFilter: the shop-filters categories. filter-wearables and filter-emotes (and
-     Head and Accessories inside Wearables) are filter-sections of their own: the header with a 16px icon, its rows
-     space/16 in. The other rows are bold/menu-item: 36px, space/12 in, a 20px icon space/8 before the label. */
+  /* Category rows: filter-section headers over rows space/16 in; other rows bold/menu-item, 36px, space/12 in. */
   .fs_content {
     display: flex;
     flex-direction: column;
@@ -279,7 +271,6 @@
   .fs_item:hover {
     background: var(--dcl-bg-hover);
   }
-  /* The filter-section's selected header (the category being browsed): Transparencies/White 20. */
   .fs_head[data-selected] {
     background: var(--dcl-transparencies-white-20);
   }
@@ -308,7 +299,6 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  /* navbar/places: its pin sits inside the 20px box, inset as the design's vector is. */
   .fs_places {
     display: inline-flex;
     flex: none;
@@ -318,8 +308,7 @@
     padding: 3.28px 4.29px 3.02px 4.72px;
   }
 
-  /* The on/off filters after the sections: bold/menu-item rows with a trailing switch, size sm (28x18: a White 10
-     track, action/primary when on, and a 14px Snow knob). */
+  /* On/off filters: bold/menu-item rows with a 28x18 trailing switch. */
   .filter_switches {
     display: flex;
     flex-direction: column;

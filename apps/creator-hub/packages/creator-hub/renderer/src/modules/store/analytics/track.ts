@@ -29,16 +29,11 @@ type RejectedAction<M = void> = {
   meta: { arg: M; requestId?: string; rejectedWithValue?: boolean };
 };
 
-/**
- * Why a thunk failed. One that fails through `rejectWithValue` carries its error as the payload,
- * and RTK sets `action.error.message` to `'Rejected'`.
- */
 function rejectionError(action: RejectedAction<unknown>): { name?: string; message?: string } {
   const error = isRejectedWithValue(action) ? action.payload : action.error;
   return (error ?? {}) as { name?: string; message?: string };
 }
 
-/** Where a publish goes. A world publish names no target, only the Worlds content server. */
 function publishTarget(options: DeployOptions) {
   return {
     target: options.target || (options.targetContent ? 'worlds' : 'unknown'),
@@ -48,7 +43,6 @@ function publishTarget(options: DeployOptions) {
 
 type AnalyticsHandler<T, E extends keyof Events = keyof Events> = {
   eventName: E;
-  /** Returns null when the action is not worth an event. */
   getPayload: (action: T, getState: GetState) => Events[E] | null;
 };
 
@@ -60,7 +54,6 @@ const UNTRACKED_SETTINGS = new Set<string>([
   'analyticsWatchlist',
 ]);
 
-/** The names of the settings that differ, one level deep into objects such as `previewOptions`. */
 export function changedSettings(previous: AppSettings, next: AppSettings): string[] {
   const changed: string[] = [];
   const keys = new Set([...Object.keys(previous), ...Object.keys(next)]);
@@ -222,7 +215,7 @@ export const analyticsConfig: Record<string, AnalyticsHandler<any>> = {
 
       return {
         world_name: worldName,
-        world_settings: { ...previousSettings, ...changedSettings, thumbnail: undefined }, // Thumbnail is omitted as it can be a large base64 string
+        world_settings: { ...previousSettings, ...changedSettings, thumbnail: undefined },
         changed_fields: {
           title: changedSettings.title !== undefined,
           description: changedSettings.description !== undefined,
@@ -279,10 +272,8 @@ export const analyticsConfig: Record<string, AnalyticsHandler<any>> = {
     ): Events['Execute Scene Deployment Failed'] | null => {
       const state = getState();
       const deployment = state.deployment.deployments[action.meta.arg];
-      // A run the creator published over: the reducer ignores it, and so does analytics.
       if (deployment && deployment.executeRequestId !== action.meta.requestId) return null;
       const error = rejectionError(action);
-      // Cancelling is the creator's choice, not a failure.
       if (error.name === 'DEPLOYMENT_CANCELLED') return null;
       return {
         project_id: projectIdForPath(state, action.meta.arg),
@@ -349,7 +340,6 @@ export const analyticsConfig: Record<string, AnalyticsHandler<any>> = {
   },
   [workspaceActions.importProject.fulfilled.type]: {
     eventName: 'Import Project',
-    // No project: the creator closed the folder picker.
     getPayload: (
       action: ActionWithPayload<Project | undefined>,
     ): Events['Import Project'] | null =>
@@ -434,7 +424,6 @@ export const analyticsConfig: Record<string, AnalyticsHandler<any>> = {
   },
   [aiSharingActions.decide.fulfilled.type]: {
     eventName: 'AI Sharing Decided',
-    // Signed out: nothing was saved.
     getPayload: (
       action: ActionWithPayload<boolean, boolean>,
     ): Events['AI Sharing Decided'] | null =>

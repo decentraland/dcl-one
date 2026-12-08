@@ -101,7 +101,6 @@ impl Notices {
         } else {
             format!("Your {permission} permission for {target} has been revoked.")
         };
-        // Keyed on the change itself, so a later change is always a new notice.
         let version = now.and_utc().timestamp_micros();
         addresses
             .iter()
@@ -141,7 +140,6 @@ impl Notices {
     ) -> UserNotification {
         let ends = created_at + QUOTA_BLOCK_GRACE;
         let when = ends.and_utc().timestamp_millis();
-        // Restricted only once access is refused (`world_blocked`'s `>`).
         if updated_at - created_at <= QUOTA_BLOCK_GRACE {
             quota_notice(
                 MISSING_RESOURCES,
@@ -320,7 +318,6 @@ mod tests {
         let base = 3600 * 500_000;
         let first = id(true, Permission::Deployment, base);
         assert_eq!(first, id(true, Permission::Deployment, base));
-        // Grant, revoke, grant within the hour: the last grant is not dropped.
         assert_ne!(first, id(true, Permission::Deployment, base + 2));
         assert_ne!(first, id(false, Permission::Deployment, base));
         assert_ne!(first, id(true, Permission::Streaming, base));
@@ -415,7 +412,6 @@ mod tests {
                 "address": WALLET,
             })
         );
-        // The same block re-detected keeps its id; the restriction is another notice.
         let again = notices.quota_block(&wallet, created, created + chrono::TimeDelta::hours(12));
         assert_eq!(again.id, warn.id);
         assert_eq!(notices.quota_block(&wallet, created, ends).id, warn.id);

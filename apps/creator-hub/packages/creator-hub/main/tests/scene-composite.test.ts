@@ -40,7 +40,7 @@ const composite = {
     { name: 'core::GltfContainer', data: { '512': { json: { src: 'assets/door.glb' } } } },
     { name: 'core::MeshRenderer', data: { '513': { json: {} } } },
     { name: 'asset-packs::Triggers', data: { '514': { json: { value: [] } } } },
-    { name: 'inspector::Selection', data: { '512': { json: {} } } }, // hidden bookkeeping
+    { name: 'inspector::Selection', data: { '512': { json: {} } } },
   ],
 };
 

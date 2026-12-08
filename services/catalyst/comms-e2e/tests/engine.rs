@@ -82,12 +82,10 @@ async fn a_failed_repeat_reports_its_seed() {
     };
     assert_eq!((*seed, *repeat), (103, 3));
     assert!(expectation.contains("seed 103 breaks it"));
-    // it stopped at the first failure
     assert_eq!(report.results[0].repeats_run, 4);
     assert!(report.failed(false));
     assert!(report.render(10).contains("--seed 103"));
 
-    // the reported seed replays it on the first repeat
     let replay = run_scenarios(
         stack(),
         &[&failing],
@@ -150,7 +148,6 @@ async fn a_hostile_scenario_is_refused_against_a_public_host_before_it_runs() {
     );
     assert_eq!(RAN.load(Ordering::SeqCst), 0);
 
-    // --allow-host alone admits ordinary scenarios, not a hostile one
     let allowed = RunOptions {
         allowed_hosts: vec!["8.8.8.8".to_owned()],
         ..options()
@@ -196,7 +193,6 @@ async fn an_ordinary_scenario_is_refused_against_a_host_that_is_not_named() {
         "{expectation}"
     );
     assert!(expectation.contains("--allow-host"), "{expectation}");
-    // the report names no host that is not loopback unless asked to
     assert!(!expectation.contains("203.0.113.5"), "{expectation}");
     assert!(!report.render(10).contains("203.0.113.5"));
     assert_eq!(RAN.load(Ordering::SeqCst), 0);
@@ -312,7 +308,6 @@ async fn expect_within_reports_what_and_when() {
         "{error}"
     );
 
-    // the last reason travels with the failure
     let error = expect_or(&ctx, "three peers", Duration::from_millis(30), || {
         Err::<(), _>("saw 2".to_owned())
     })
@@ -321,7 +316,6 @@ async fn expect_within_reports_what_and_when() {
     .to_string();
     assert!(error.ends_with("saw 2"), "{error}");
 
-    // a fatal reason ends the wait at once
     let started = Instant::now();
     let error = expect_or(&ctx, "still connected", Duration::from_secs(30), || {
         Err::<(), _>("fatal: disconnected with code 11".to_owned())
@@ -332,7 +326,6 @@ async fn expect_within_reports_what_and_when() {
     assert!(started.elapsed() < Duration::from_secs(1));
     assert!(error.ends_with("disconnected with code 11"), "{error}");
 
-    // a met expectation returns its value
     let mut calls = 0;
     let value = expect_within(&ctx, "third look", Duration::from_secs(1), || {
         calls += 1;
@@ -386,7 +379,6 @@ fn assert_clean(text: &str, through: &str) {
     ] {
         assert!(!text.contains(secret), "{through} leaked {secret}: {text}");
     }
-    // the rest of the message is intact
     for kept in [
         "wss://host.example/rtc?access_token=<redacted>&room=r1",
         "0xabc123",
@@ -488,10 +480,8 @@ fn the_order_of_two_actors_comes_from_the_seed_alone() {
     let first = |repeat, seed| {
         Ctx::new(stack(), "run", "order", repeat, seed, std::env::temp_dir()).first_of_two()
     };
-    // a failure at repeat 3 of a run seeded 100 is replayed as repeat 0 of a run seeded 103
     assert_eq!(first(3, 103), first(0, 103));
     assert_eq!(first(1, 101), first(0, 101));
-    // one repeat after another still covers both orders
     assert_ne!(first(0, 100), first(1, 101));
 }
 
@@ -519,7 +509,6 @@ async fn each_scenario_and_repeat_dials_a_loopback_stack_from_its_own_address() 
     let repeat = Ctx::new(loopback.clone(), "run", "one", 1, 1, work.clone());
     let other = Ctx::new(loopback.clone(), "run", "two", 0, 1, work.clone());
     if cfg!(target_os = "macos") {
-        // one loopback address there: nothing to spread over
         assert_eq!(first.source_address(), None);
         return;
     }
@@ -535,16 +524,13 @@ async fn each_scenario_and_repeat_dials_a_loopback_stack_from_its_own_address() 
         0,
         "never 127.0.x.x, where everything else on the machine is"
     );
-    // every bot of one scenario and repeat shares the address, whatever the seed
     assert_eq!(first.source_address(), again.source_address());
     assert_ne!(first.source_address(), repeat.source_address());
     assert_ne!(first.source_address(), other.source_address());
 
-    // a run may ask for the ordinary address
     first.use_one_source_address();
     assert_eq!(first.source_address(), None);
 
-    // a stack that is not on loopback is dialled from wherever the machine routes it
     let remote = Arc::new(Stack::pulse_only("10.1.2.3:9000".parse().unwrap()));
     let far = Ctx::new(remote, "run", "one", 0, 1, work);
     assert_eq!(far.source_address(), None);

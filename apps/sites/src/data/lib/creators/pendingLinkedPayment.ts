@@ -1,5 +1,3 @@
-// The payment an unfinished linked publish sent, remembered per chain, wallet and collection so that closing the
-// wizard (or reloading) and coming back resumes it instead of paying a second time.
 import type { SentRoot } from './approveLinkedCollection'
 import type { TransactionSender } from './auth'
 import type { LinkedPayment } from './publishLinkedItems'
@@ -9,7 +7,6 @@ type StorageLike = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
 export type PendingPublishScope = { chainId: number; address: string; collectionId: string }
 
 export type PendingPublish = {
-  /** A registration or slot purchase sent and not yet known to be consumed. */
   payment?: LinkedPayment
 }
 
@@ -58,7 +55,6 @@ export function loadPendingPublish(scope: PendingPublishScope, store = storage()
   }
 }
 
-/** Stores what is left to resume, or forgets it once nothing is. */
 export function savePendingPublish(scope: PendingPublishScope, pending: PendingPublish, store = storage()): void {
   try {
     if (pending.payment) store?.setItem(keyOf(scope), JSON.stringify(pending))
@@ -74,10 +70,7 @@ const ROOT_KEY_PREFIX = 'linked-approval.root.'
 
 const rootKeyOf = ({ chainId, thirdPartyId }: SentRootScope) => `${ROOT_KEY_PREFIX}${chainId}.${thirdPartyId}`
 
-/**
- * The root transaction a curator sent and hasn't seen settle, per third party: closing the approval (or reloading)
- * and approving again then waits on it instead of spending the cheque twice.
- */
+/** The root transaction a curator sent and hasn't seen settle, per third party: approving again waits on it instead of spending the cheque twice. */
 export function loadSentRoot(scope: SentRootScope, store = storage()): SentRoot | undefined {
   try {
     const raw = store?.getItem(rootKeyOf(scope))

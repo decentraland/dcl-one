@@ -83,7 +83,6 @@ describe("the sign-in page's events", () => {
     await typeCode();
     expect(tracker.otpVerified).toHaveBeenCalledTimes(1);
     expect(tracker.checkpointReached).toHaveBeenCalledWith("0xabc", "email");
-    // On the website the click carries the method, as upstream's success does without it.
     expect(tracker.loginSuccess).toHaveBeenCalledWith("0xabc", "web2");
     for (const call of Object.values(tracker).flatMap((spy) => spy.mock.calls)) {
       expect(JSON.stringify(call)).not.toContain("jane.doe@example.com");
@@ -96,13 +95,11 @@ describe("the sign-in page's events", () => {
     render(<LoginPage redirectTo="/" layoutVariant="two-options" magicApiKey="pk_example123" />);
     await sendCode();
     await typeCode();
-    // The tracker gets the failure itself and sends only its category (telemetry.test.ts).
     expect(tracker.otpFailed).toHaveBeenCalledWith(refused);
     expect(tracker.loginSuccess).not.toHaveBeenCalled();
   });
 
   it("counts a resend once the new code is on its way, and not a refused one", async () => {
-    // The modal's 90-second resend cooldown ticks on timeouts this test drives.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       render(<LoginPage redirectTo="/" layoutVariant="two-options" magicApiKey="pk_example123" />);

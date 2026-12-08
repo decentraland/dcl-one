@@ -882,8 +882,6 @@ pub(crate) mod test_support {
             .execute(pool)
             .await
             .unwrap();
-            // The fold that published it folded the legacy order book too,
-            // on the branch of the walk's recovery point at block 100.
             sqlx::query(
                 "INSERT INTO shop.chain_checkpoint (indexer, network, block_number, block_hash, block_time) \
                  VALUES ('nft', $1, 100, '0x' || repeat('0', 64), 0) ON CONFLICT DO NOTHING",
@@ -957,18 +955,14 @@ mod tests {
     fn the_rules_read_the_publish_marker_not_the_walk_position() {
         let now = Utc::now();
         let cursor = |full, folded, last, age| cursor_at(now, full, folded, last, age);
-        // Published, and the next window already advanced past it.
         let mid_pass = cursor(true, Some(100), 140, Some(0));
         assert!(Rule::Complete.holds(&mid_pass, now));
         assert!(Rule::Fresh.holds(&mid_pass, now));
-        // Published an hour ago: complete, not fresh.
         let stale = cursor(true, Some(100), 100, Some(60));
         assert!(Rule::Complete.holds(&stale, now));
         assert!(!Rule::Fresh.holds(&stale, now));
-        // Rewound (or never published), or a bounded window.
         assert!(!Rule::Complete.holds(&cursor(true, None, 100, None), now));
         assert!(!Rule::Complete.holds(&cursor(false, Some(100), 100, Some(0)), now));
-        // Another indexer's cursor never answers for ownership.
         let mut other = cursor(true, Some(100), 100, Some(0));
         other.indexer = chain_walk::INDEXER_SALES.to_string();
         assert!(!Rule::Complete.holds(&other, now));
@@ -997,15 +991,12 @@ mod tests {
             })
         );
         for other in [
-            // The L1 spelling the index never builds, and Polygon's alias.
             "urn:decentraland:mainnet:collections-v1:halloween_2019:jester_feet".to_string(),
             format!("urn:decentraland:polygon:collections-v2:{c}:12"),
-            // A checksummed contract, a padded or non-decimal item id.
             "urn:decentraland:matic:collections-v2:0x00000000000000000000000000000000000000C1:12"
                 .to_string(),
             format!("urn:decentraland:matic:collections-v2:{c}:012"),
             format!("urn:decentraland:matic:collections-v2:{c}:0x1"),
-            // With its token id, third party, off-chain, v1 off Ethereum.
             format!("urn:decentraland:matic:collections-v2:{c}:12:5"),
             "urn:decentraland:matic:collections-thirdparty:p:c:1".to_string(),
             "urn:decentraland:off-chain:base-avatars:hat".to_string(),
@@ -1092,7 +1083,6 @@ mod tests {
         use super::super::catalogue::owning;
         let nets = [ChainNet::Matic];
         test_support::publish(&pool, &nets, true, std::time::Duration::from_secs(60)).await;
-        // A node that projects nothing: the mirror's rule off the index.
         let node = MarketplaceState::new(
             pool.clone(),
             crate::http::Outbound::for_tests(),
@@ -1118,12 +1108,9 @@ mod tests {
             "the mirror serves Polygon"
         );
 
-        // Published two hours ago: a descriptive read still serves it.
         owning::own(&pool, "matic", 137, 100, 2 * 3600).await;
         assert!(checked(pool.clone()).await.is_ok());
 
-        // Rewound, or walked on another chain: refused by the index, though
-        // the items mirror's pass is recorded.
         owning::rewind(&pool, "matic").await;
         match checked(pool.clone()).await {
             Err(ReadError::NotReady(Source::CollectionsIndex, _)) => {}
@@ -1135,8 +1122,6 @@ mod tests {
             other => panic!("another chain: {other:?}"),
         }
 
-        // Handed back (the hand-back clears the network's rows and the
-        // mirrors' passes with the ownership): the mirror's rule again.
         assert!(
             super::super::collections_projection::hand_back(&pool, ChainNet::Matic)
                 .await

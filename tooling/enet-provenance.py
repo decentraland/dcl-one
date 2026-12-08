@@ -15,24 +15,19 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "library/vendor/rusty_enet"
-# Independent review anchors. Updating the import requires reviewing these too.
 REPOSITORY = "https://github.com/robtfm/rusty_enet"
 REVISION = "6fa651d50554f6db8f8a4bd98aaf95ef3238b408"
 MANIFEST_SHA256 = "7bce19bf15feb754a84a36ffd7e17f1d2a540cda764a2f7179b69021c3394fca"
-
 
 def require(condition, message):
     if not condition:
         raise ValueError(message)
 
-
 def git_environment():
-    # Inherited repository/config redirects must not change the independent source.
     environment = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     environment.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
                        GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never")
     return environment
-
 
 def git(*arguments):
     try:
@@ -45,14 +40,12 @@ def git(*arguments):
         raise ValueError(f"Git operation failed (exit {error.returncode}); check network, Git availability and reviewed pin") from error
     return result.stdout
 
-
 def validate_pin(pin, manifest_bytes):
     require(pin.get("repository") == REPOSITORY and pin.get("revision") == REVISION,
             "reviewed public upstream pin mismatch; review repository/revision before updating the guard")
     require(hashlib.sha256(manifest_bytes).hexdigest() == MANIFEST_SHA256
             and pin.get("manifests", {}).get("upstream-files.sha256") == MANIFEST_SHA256,
             "reviewed pristine manifest mismatch; review pristine bytes before updating the guard")
-
 
 def parse_manifest(content):
     entries = {}
@@ -67,12 +60,10 @@ def parse_manifest(content):
     require(entries, "empty pristine manifest")
     return entries
 
-
 def verify_tree(repository, revision, manifest):
     require(re.fullmatch(r"[0-9a-f]{40}", revision) is not None,
             "upstream revision must be a full commit SHA")
     with tempfile.TemporaryDirectory(prefix="enet-public-pin-") as temporary:
-        # No checkout, submodules, worktree filters, template hooks or fetched executables.
         git("init", "--bare", "--template=", temporary)
         try:
             git("-C", temporary, "fetch", "--no-tags", "--depth=1", repository, revision)
@@ -98,18 +89,14 @@ def verify_tree(repository, revision, manifest):
                     f"upstream blob mismatch: {path}")
     return len(tree)
 
-
 def validate_workflow(workflow):
-    # Fixed contract for this root workflow, alongside the existing runtime guards. The path list is push.paths
-    # only: pull requests run the workflow unfiltered and its `changes` plan (tooling/dev-ci.py) reads that list.
+    # Fixed contract for this root workflow. push.paths lists only push paths; PRs run unfiltered and their changes plan (tooling/dev-ci.py) decides.
     for path in ("library/**", "tooling/enet-provenance.py", "tooling/tests/**"):
         require(workflow.count(f"      - '{path}'\n") == 1,
                 f"online provenance selection missing/duplicated: {path}")
     jobs = re.findall(r"^  rust:\n(.*?)(?=^  [\w-]+:|\Z)", workflow, re.M | re.S)
     require(len(jobs) == 1, "online provenance Rust job missing/conditional")
-    # The only condition allowed keeps it running whatever happens to the jobs it needs, skipping it only when the
-    # plan compared the change and found none of push.paths (library/** among them) touched, or no input of the
-    # Rust tests (RUST_INPUTS in tooling/dev-ci.py; the ENet source and this check are on that list).
+    # The condition keeps the job running whatever happens to the jobs it needs, skipping only when the plan found no push.paths or RUST_INPUTS change.
     conditions = re.findall(r"^    (?:if|continue-on-error):.*$", jobs[0], re.M)
     needs = re.search(r"^    needs:", jobs[0], re.M)
     require(conditions == (["    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' && needs.changes.outputs.rust != 'false' }}"] if needs else []),
@@ -123,7 +110,6 @@ def validate_workflow(workflow):
     require(steps == ["        run: nix develop .#ci --command python3 tooling/enet-provenance.py\n"],
             "online provenance step missing/conditional/changed; retain explicit failure")
 
-
 def main(arguments):
     require(not arguments, "usage: enet-provenance.py (no arguments); "
             "tooling/vendor-provenance.py proves the Explorer's in-tree crates")
@@ -133,7 +119,6 @@ def main(arguments):
     validate_pin(pin, manifest_bytes)
     count = verify_tree(REPOSITORY, REVISION, parse_manifest(manifest_bytes))
     print(f"Verified exact public upstream {REPOSITORY}@{REVISION}: {count} pristine paths and byte hashes; no fetched code executed.")
-
 
 if __name__ == "__main__":
     try:

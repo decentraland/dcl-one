@@ -20,7 +20,6 @@ type RawRow = {
   rarity?: string;
   thumbnail?: string;
   available?: string | number | null;
-  /** Seconds. */
   createdAt?: number;
 };
 
@@ -48,10 +47,6 @@ export function oneNetworkPerContract<T extends { contractAddress: string; chain
   return rows.filter((row) => chosen.get(row.contractAddress.toLowerCase()) === chainOf(row));
 }
 
-/**
- * The creator's published items from the public feeds. Supply comes from `available` against the rarity's cap, which
- * is the remaining supply the item page shows a buyer rather than a listing's stock.
- */
 export async function fetchPublicCatalogue(creator: string, c: ShopClient, signal?: AbortSignal): Promise<PublishableItem[]> {
   const account = creator.toLowerCase();
   // The two reads stop together: once either fails, or the caller's signal aborts, the item pages ask for no more, so
@@ -107,19 +102,11 @@ export async function fetchPublicCatalogue(creator: string, c: ShopClient, signa
   });
 }
 
-/**
- * The Builder's catalogue, plus the public items of every collection the Builder did not return. Collections the
- * Builder does return are never replaced: its figures are the ones the rest of the page is built on. A public
- * collection at the same address as one of the Builder's, on another network, is left out too: the page keys a
- * collection by its address, and merging the two would put one network's items under the other's row. The added rows
- * are for display only; writes resolve against the Builder's items alone.
- */
 export function withMissingCollections(builder: PublishableItem[], publicItems: PublishableItem[]): PublishableItem[] {
   const known = new Set(builder.map((item) => item.contractAddress.toLowerCase()));
   return [...builder, ...publicItems.filter((item) => !known.has(item.contractAddress.toLowerCase()))];
 }
 
-/** Every page of the creator's rows; a stopped read asks for no further page. */
 async function fetchCreatorRows(creator: string, c: ShopClient, signal: AbortSignal | undefined, stopped: () => boolean): Promise<RawRow[]> {
   const all: RawRow[] = [];
   for (let skip = 0; ; skip += PAGE) {

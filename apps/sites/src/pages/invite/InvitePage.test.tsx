@@ -35,7 +35,6 @@ vi.mock("@dcl/one-ui", async (importOriginal) => ({
 
 const ADDRESS = "0xAbCdEf0123456789aBcDeF0123456789AbCdEf01";
 
-// Loaded once up front, so a page that asks for the renderer gets it within a tick in every test.
 beforeAll(async () => {
   await import("@/features/wearable-preview/WearablePreview");
 });
@@ -99,7 +98,6 @@ describe("when the invite page renders", () => {
 
     it("should draw no avatar", async () => {
       const { container } = render(<InvitePage referrerName={null} referrerAddress={null} />);
-      // Long enough for the preloaded renderer to have mounted, had the page asked for it.
       await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
       expect(avatarSlots(container)).toEqual([0, 0]);
     });

@@ -34,8 +34,8 @@ function handleOpenDevtoolsWithPort(value: string): void {
 }
 
 /**
- * Restarts the app: quitting runs the before-quit cleanup, whose exit then starts it again with
- * the same arguments, minus a cold-start deeplink, which was handled already.
+ * Restarts the app. Quitting runs the before-quit cleanup, and the exit starts the app again with the same args,
+ * minus a cold-start deeplink already handled.
  */
 export function relaunch(): void {
   log.info('[App] Relaunch requested');
@@ -48,13 +48,6 @@ const ARG_HANDLERS: Record<string, (value: string) => Env | null | void> = {
   '--open-devtools-with-port=': handleOpenDevtoolsWithPort,
 };
 
-/**
- * Handles app CLI arguments: --env= and --open-devtools-with-port=.
- * Invokes the matching handler for each recognized prefix (env override, DevTools window).
- *
- * @param argv - Command line arguments array
- * @returns void
- */
 export function handleAppArguments(argv: string[]): void {
   const args = getArgs(argv);
 

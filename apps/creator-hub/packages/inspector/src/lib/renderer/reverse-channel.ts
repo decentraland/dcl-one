@@ -105,7 +105,6 @@ export function connectReverseChannel(
         // both !isLocked() and !isHidden() before emitting a pick. Ignore the pick.
         if (editorComponents.Lock.getOrNull(target.entity)?.value) break;
         if (editorComponents.Hide.getOrNull(target.entity)?.value) break;
-        // Expand the clicked entity's ancestors in the tree, then select it.
         const ancestors = getAncestors(engine, target.entity);
         const nodes = mapNodes(engine, node =>
           isAncestor(ancestors, node.entity) ? { ...node, open: true } : node,
@@ -251,7 +250,6 @@ export function connectReverseChannel(
   context.rendererEvents.on('gizmoCommitEnd', onGizmoCommitEnd);
 
   return () => {
-    // Flush any drag still in flight at teardown rather than stranding the write.
     flushPending();
     context.rendererEvents.off('pick', onPick);
     context.rendererEvents.off('gizmoCommit', onGizmoCommit);

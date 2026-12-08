@@ -34,7 +34,6 @@ describe('SkyboxController', () => {
     new (SkyboxController as any)('src', 512 as Entity, ...params) as SkyboxControllerClass;
 
   beforeEach(async () => {
-    // The controller tracks the enabled items in its module, so each test gets a fresh one.
     vi.resetModules();
     const ecs = await import('@dcl/sdk/ecs');
     root = ecs.engine.RootEntity;
@@ -86,7 +85,6 @@ describe('SkyboxController', () => {
       expect(sky().skyboxTexture).toBe('assets/scene/Images/sky.png');
     });
 
-    // The ambient light follows the sky colours even under a texture.
     it('should still send the sky colours', () => {
       const skybox = create();
       skybox.skyboxTexture = 'assets/scene/Images/sky.png';
@@ -343,7 +341,6 @@ describe('SkyboxController', () => {
       skybox.sunHeight = 0;
       skybox.sunDirection = 90;
       skybox.start();
-      // a sun in the east (+X) sends its light towards -X
       expect(sun().direction.x).toBeCloseTo(-1);
     });
   });

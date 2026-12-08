@@ -2,18 +2,15 @@ import enableSalesArt from '../../../assets/enable-sales.png'
 import { ConfirmModal } from '../../ConfirmModal'
 import { useTranslation } from '@/data/lib/creators/intl'
 
-/** Why sales must be enabled: a collection's first sale, or one already selling on an older marketplace. */
 export type EnableSalesReason = 'first-sale' | 'marketplace-upgrade'
 
 type Props = {
   reason: EnableSalesReason
-  /** The transaction is being signed by a custodial wallet, with no prompt to wait for. */
   busy: boolean
   onCancel: () => void
   onConfirm: () => void
 }
 
-/** The current off-chain marketplace must be allowed to mint the collection's items before it can sell them. */
 export function EnableSalesModal({ reason, busy, onCancel, onConfirm }: Props) {
   const { t } = useTranslation()
   return (

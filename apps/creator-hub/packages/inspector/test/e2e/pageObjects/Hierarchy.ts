@@ -66,7 +66,6 @@ class HierarchyPageObject {
     positions: Positions = { x: 'inside', y: 'inside' },
   ) {
     const sel = this.getItemSelectorById(entityId);
-    // Row's current position, to detect the move landing. Re-resolves the locator.
     const prevTop = await page
       .locator(sel)
       .first()
@@ -141,10 +140,6 @@ class HierarchyPageObject {
     const rowSelector = this.getItemSelectorById(entityId);
     const itemSelector = `.contexify_item[itemid="${itemId}"]`;
 
-    // Retry only the menu *open*. A `contextmenu` event can be swallowed by a
-    // remounting row, so re-issue the right-click (re-resolving the row locator)
-    // until the item appears. Escape between tries clears a half-open menu so
-    // the next right-click opens a fresh one.
     const deadline = Date.now() + 10_000;
     let opened = false;
     let lastError: unknown;
@@ -171,7 +166,6 @@ class HierarchyPageObject {
     await page.click(itemSelector, { timeout: 10_000 });
   }
 
-  // Post-mutation sync point: wait for the new row to land in the DOM.
   private async waitForLabel(label: string, timeout = 5_000) {
     await page.locator(this.getTreeSelectorByLabel(label)).first().waitFor({
       state: 'attached',
@@ -197,7 +191,6 @@ class HierarchyPageObject {
   async rename(entityId: number, newLabel: string) {
     await this.openContextMenuItem(entityId, 'rename', 'rename');
 
-    // Rename's Input is pre-filled; select-all so keystrokes replace, not append.
     await page.locator('input.Input').first().waitFor({ state: 'visible', timeout: 5_000 });
     await page.waitForFunction(
       () =>
@@ -240,7 +233,6 @@ class HierarchyPageObject {
   async duplicate(entityId: number) {
     const beforeCount = await page.locator('.Hierarchy .Tree').count();
     await this.openContextMenuItem(entityId, 'duplicate', 'duplicate');
-    // Wait for the new subtree to render before returning.
     await page
       .waitForFunction(
         ({ selector, expected }) => document.querySelectorAll(selector).length > expected,

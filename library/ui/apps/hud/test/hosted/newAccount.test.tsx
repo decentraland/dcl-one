@@ -1,4 +1,3 @@
-// The screens after a sign-in: Verifying, then a new account's starting look and name.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -79,7 +78,6 @@ describe('after sign-in', () => {
 
     await userEvent.click(screen.getByRole('radio', { name: 'Look 3' }))
     expect(session.welcome.showLook).toHaveBeenLastCalledWith(3, PRESETS.a[2].look)
-    // body type B keeps the slot
     await userEvent.click(screen.getByRole('button', { name: /BODY TYPE A/i }))
     await userEvent.click(within(screen.getByRole('menu', { name: 'Body type' })).getByRole('menuitemradio', { name: /BODY TYPE B/i }))
     expect(session.welcome.showLook).toHaveBeenLastCalledWith(7, PRESETS.b[2].look)
@@ -112,14 +110,12 @@ describe('after sign-in', () => {
 
     const name = screen.getByRole('textbox', { name: 'Username' })
     await userEvent.type(name, 'Nova River')
-    // letters and numbers only
     expect(name).toHaveValue('NovaRiver')
     expect(screen.getByText('9/15')).toBeInTheDocument()
     const terms = screen.getByRole('checkbox', { name: /Terms of Use/i })
     await userEvent.click(screen.getByText(/I agree with Decentraland/))
     expect(terms).toBeChecked()
     expect(jump).toBeEnabled()
-    // a link in the text opens its document and leaves the box as it is
     await userEvent.click(screen.getByRole('link', { name: 'Terms of Use' }))
     expect(session.welcome.openLegal).toHaveBeenCalledWith('terms')
     expect(terms).toBeChecked()
@@ -146,7 +142,6 @@ describe('after sign-in', () => {
     const { rerender } = await renderSettled(view(session))
     await userEvent.click(screen.getByRole('radio', { name: 'Look 3' }))
     await userEvent.click(screen.getByRole('button', { name: /CONTINUE/i }))
-    // BACK on the name screen signs out: the first screen, then a new guest's welcome
     await act(async () => rerender(view({ ...session, phase: 'login' })))
     await act(async () => rerender(view(session)))
     expect(screen.getByRole('heading', { name: 'Choose a Starting Look' })).toBeInTheDocument()

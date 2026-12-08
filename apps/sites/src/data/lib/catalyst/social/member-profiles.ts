@@ -7,12 +7,6 @@ import { siteBase } from "../bases";
 import { catalystBase, postPublicJSON, type GetOptions } from "../client";
 import { ETH_ADDRESS_RE } from "../format/address";
 
-/**
- * The name, face and claimed-name flag of a batch of wallets, read from the node's profile faces
- * (`/lambdas/profiles` without the items) 100 wallets at a time. Client-safe.
- */
-
-/** A profile's name and face change rarely. */
 export const MEMBER_PROFILES_STALE_MS = 5 * 60_000;
 
 export type MemberProfile = { name: string; picture: string | null; claimed: boolean | null };
@@ -20,7 +14,6 @@ export type MemberProfiles = Record<string, MemberProfile>;
 
 const BATCH = 100;
 
-/** The wallet a value names, lowercased; null for anything that is not a wallet. */
 export function asAddress(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
   const value = raw.trim();
@@ -60,7 +53,6 @@ const Envelope = z
 
 type Avatar = z.infer<typeof Envelope>["avatars"][number];
 
-/** A name that is a wallet is no name. */
 export const memberName = (name: string) => (asAddress(name) ? "" : name.trim());
 
 function faceUrl(avatar: Avatar, base: string): string | null {
@@ -70,7 +62,6 @@ function faceUrl(avatar: Avatar, base: string): string | null {
   return `${base}/content/contents/${snap}`;
 }
 
-/** One entry per wallet that has a profile; a wallet without one is left out. */
 export async function fetchMemberProfiles(
   addresses: readonly string[],
   opts: Pick<GetOptions, "base" | "signal" | "fetchImpl"> = {},
@@ -85,7 +76,6 @@ export async function fetchMemberProfiles(
     const ids = addresses.slice(i, i + BATCH);
     const batch = await postProfileFaces((path) => postPublicJSON(path, { ids }, { ...opts, base, allowEmpty: true }));
     for (const envelope of Array.isArray(batch) ? batch : []) {
-      // One unreadable profile must not cost the rest of its batch their names.
       const parsed = Envelope.safeParse(envelope);
       if (!parsed.success) continue;
       for (const avatar of parsed.data.avatars) {

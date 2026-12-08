@@ -54,7 +54,6 @@ import { markReviewModalSeen, wasReviewModalSeen } from '@/data/lib/creators/rev
 import type { ItemCheck } from '@/data/lib/creators/validation'
 import styles from './ReviewFlow.module.css'
 
-/** What the page asks for: a modal (right after publishing, or at the daily limit), another automated review, or a curator's. */
 export type ReviewFlowRequest = 'reviewing' | 'limit' | 'validate' | 'appeal'
 
 type ReviewModal =
@@ -64,19 +63,13 @@ type Props = {
   collection: Collection
   address: string
   curation: CollectionCuration | null
-  /** `null` while the timeline is unavailable: no notice shows then, as without auto curation. */
   events: CollectionEvent[] | null
   items: Item[]
-  /** Owner or collaborator: may review again and ask for a curator. */
   canManage: boolean
   request: ReviewFlowRequest | null
   onRequestHandled: () => void
 }
 
-/**
- * What the creator sees about a published collection's review: a one-line notice per stage, the modals the
- * review opens by itself (running, rejected, handed to a curator) and the ones the creator opens (ask a curator).
- */
 export function ReviewFlow({
   collection,
   address,
@@ -158,7 +151,6 @@ export function ReviewFlow({
     onRequestHandled()
   }, [request, open, validateAgain, requestReview, onRequestHandled])
 
-  // The verdict and the hand-off announce themselves once; the notice reopens the findings any time.
   useEffect(() => {
     if (modal || !canManage) return
     if (stage === ReviewStage.REJECTED_BY_VALIDATOR && verdict && automatedResults.length > 0) {
@@ -183,7 +175,6 @@ export function ReviewFlow({
     appeal.mutate({ collection, note: note || undefined }, { onSuccess: () => open('sent') })
   }
 
-  /** From the limit modal: its copy already says what a curator review means, so it asks without a second dialog. */
   function requestReviewNow() {
     if (appealOpen) {
       showToast(t('review_flow.appeal_open'), { type: 'warn' })
@@ -199,7 +190,6 @@ export function ReviewFlow({
       : appeal.isError
         ? t('review_flow.appeal_error')
         : null
-  // Only a rejection can be sent to a curator; the limit modal on submitted changes just says to wait.
   const canAppeal = canManage && isRejectedStage(stage)
 
   const modals = (
@@ -280,13 +270,9 @@ export function ReviewFlow({
   }
   if (!text && curatorComments === 0) return modals
 
-  // The findings modal carries the creator's next steps, so the notice only opens it.
   const hasIssues = stage === ReviewStage.REJECTED_BY_VALIDATOR && automatedResults.length > 0
-  // A curator's reasons and message are read in the activity, and the next review is asked for from the page.
   const curatorFixes = stage === ReviewStage.REJECTED_BY_CURATOR
-  // Reading the feedback comes first; once items were updated, asking for the review does.
   const fixesMade = curatorFixes && hasUpdatesSinceRejection(curation, items)
-  // Only a curator's unanswered comments are flagged here; writing first is done from the activity.
   const canReply = canManage && events !== null && curatorComments > 0
   const commentsHint = t('review_flow.notice.curator_comments', { count: curatorComments })
 

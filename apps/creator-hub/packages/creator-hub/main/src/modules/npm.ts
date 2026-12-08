@@ -25,11 +25,9 @@ export async function install(
   await installCommand.wait();
 }
 
-// The preview's comms relay in `@dcl/sdk-commands` before 7.35.1 comes from `@dcl/mini-comms`,
-// which builds peer updates without the `recipients` field. Some `@dcl/protocol` builds throw on
-// such an update, which stops the preview; newer ones encode it. `npm install` keeps a locked
-// build, so a scene that installed one of those keeps it until the protocol is updated.
-// From 7.35.1 sdk-commands relays with its own encoder (`dist/commands/start/server/rooms.js`).
+// sdk-commands before 7.35.1 relays comms via `@dcl/mini-comms`, which builds peer updates without `recipients`. Some
+// `@dcl/protocol` builds throw on that and stop the preview. `npm install` keeps a locked build, so the scene keeps it
+// until the protocol updates. From 7.35.1, sdk-commands uses its own encoder.
 const OWN_RELAY = 'dist/commands/start/server/rooms.js';
 const ENCODER = '@dcl/protocol/out-js/decentraland/kernel/comms/rfc5/ws_comms.gen.js';
 const UNGUARDED_RECIPIENTS = 'for (const v of message.recipients) {';
@@ -43,7 +41,6 @@ async function exists(file: string): Promise<boolean> {
   );
 }
 
-/** The protocol the scene's preview relays peer updates with, through mini-comms. */
 async function relayProtocol(projectPath: string): Promise<RelayProtocol> {
   let miniComms: string;
   try {
@@ -78,7 +75,6 @@ async function runBounded(projectPath: string, args: string[]): Promise<boolean>
   }, PROTOCOL_UPDATE_TIMEOUT_MS);
   try {
     await command.wait();
-    // stopping npm settles wait() without an error
     if (killed) {
       await killed;
       log.warn(`[npm] Timed out running npm ${args[0]} in ${projectPath}`);
@@ -95,10 +91,9 @@ async function runBounded(projectPath: string, args: string[]): Promise<boolean>
 }
 
 /**
- * Moves a scene off a `@dcl/protocol` build whose peer update encoder stops the preview, within
- * the version ranges the scene already allows, and reinstalls the scene from its lock file when
- * that protocol is missing (an update stopped while npm was writing). Returns whether the
- * update ran and finished.
+ * Moves a scene off a `@dcl/protocol` build whose peer update encoder stops the preview, within the version ranges the
+ * scene allows, and reinstalls from the lock file when that protocol is missing (an update stopped mid-write).
+ * Returns whether it ran and finished.
  */
 export async function updateUnguardedProtocol(projectPath: string): Promise<boolean> {
   let state = await relayProtocol(projectPath);
@@ -139,15 +134,6 @@ export async function getContextFiles(path: string) {
   }
 }
 
-/**
- * Fetches information about outdated dependencies for a given project directory.
- * It runs the `npm outdated` command and parses the output to return a list of outdated packages.
- *
- * @param _path - The directory path where the npm command should be executed.
- * @param packages - An optional array of specific package names to check for outdated versions.
- * @returns A Promise that resolves to an object containing details about outdated packages.
- *          If no outdated packages are found or an error occurs, an empty object is returned.
- */
 export async function getOutdatedDeps(_path: string, packages: string[] = []): Promise<Outdated> {
   try {
     const npmOutdated = run('npm', 'npm', {
@@ -165,13 +151,6 @@ export async function getOutdatedDeps(_path: string, packages: string[] = []): P
   }
 }
 
-/**
- * Parses the result of `npm outdated --depth=0 --json` to match the `Outdated` structure.
- * Handles cases where the package info may be an array or an object.
- *
- * @param buffer - The Buffer output from the `npm outdated` command.
- * @returns An object matching the `Outdated` type, containing package names with their current and latest versions.
- */
 export function parseOutdated(buffer: Buffer): Outdated {
   try {
     const parsed = JSON.parse(buffer.toString('utf8'));

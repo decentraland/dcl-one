@@ -39,7 +39,6 @@ const DEFAULT_SET: OptionSet = {
   secondary: "metamask",
   extra: ["google", "discord", "apple", "x", "coinbase", "wallet-connect"],
 };
-// On a phone the OS decides: no extension wallets, the platform's own sign-in first.
 const IOS_SET: OptionSet = { primary: "apple", secondary: "google", extra: ["metamask", "wallet-connect"] };
 const ANDROID_SET: OptionSet = { primary: "google", secondary: "apple", extra: ["metamask", "wallet-connect"] };
 
@@ -55,7 +54,6 @@ export function optionSetFor(userAgent: string, maxTouchPoints = 0): OptionSet {
   return DEFAULT_SET;
 }
 
-/** The rollout's variant: none is the full layout, `two-options` is Google and MetaMask, any other is MetaMask alone. */
 export function signInOptionsMode(variant: string | null | undefined): SignInOptionsMode {
   if (!variant) return "full";
   return variant === "two-options" ? "two" : "one";
@@ -63,7 +61,6 @@ export function signInOptionsMode(variant: string | null | undefined): SignInOpt
 
 export type Layout = { first?: ConnectionOption; second?: ConnectionOption; more: ConnectionOption[] };
 
-/** Where each option sits. `hasInjectedWallet` is whether the browser carries a wallet (`window.ethereum`). */
 export function layoutOptions(set: OptionSet, mode: SignInOptionsMode, hasInjectedWallet: boolean): Layout {
   const primaryIsWallet = set.primary !== "email";
   const all = [...(primaryIsWallet ? [set.primary] : []), ...(set.secondary ? [set.secondary] : []), ...set.extra];
@@ -87,20 +84,16 @@ export function layoutOptions(set: OptionSet, mode: SignInOptionsMode, hasInject
   return { more: [google, metamask, ...rest].filter((o): o is ConnectionOption => o !== undefined) };
 }
 
-// The spellings upstream accepts for a link meant for someone without an account yet (auth@e081cc6 LoginPage.tsx).
 const NEW_USER_PARAMS = ["newUser", "newuser", "new-user", "new_user"];
 
-/** Whether the sign-in link is for someone without an account yet: the page then asks them to create one. */
 export function isNewUserLink(params: URLSearchParams): boolean {
   return NEW_USER_PARAMS.some((name) => params.has(name));
 }
 
-/** A `?loginMethod=` the Explorer passes when the player picked a method there: one of the options, or null. */
 export function requestedOption(value: string | null): ConnectionOption | null {
   return value != null && Object.hasOwn(OPTION_TITLES, value) ? (value as ConnectionOption) : null;
 }
 
-/** Whether `layout` offers `option`, so a requested one is started only where the page would show it. */
 export function layoutOffers(layout: Layout, option: ConnectionOption): boolean {
   return layout.first === option || layout.second === option || layout.more.includes(option);
 }

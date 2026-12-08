@@ -1,6 +1,4 @@
-// Typed client for the Decentraland Places API (places.decentraland.org/api).
-// Plain fetch; the pure helpers below derive card fields from a DiscoverPlace and
-// are kept side-effect free so they're unit-testable.
+// Typed client for the Places API. Plain fetch; the pure helpers derive card fields from a DiscoverPlace and stay side-effect free for tests.
 
 import { gatewaySignedPath, serviceUrl } from '@hud-host'
 import { inShell, shellRequest } from '../../lib/shell'
@@ -27,10 +25,8 @@ export interface FetchPlacesArgs {
   order_by?: PlacesOrderBy
   order?: PlacesOrder
   search?: string
-  /** Only points of interest (featured). */
   only_pois?: boolean
   categories?: string[]
-  /** Filter to a creator address (My Places). */
   owner?: string
 }
 
@@ -41,7 +37,7 @@ function buildParams(args: FetchPlacesArgs, withCategories: boolean): URLSearchP
   params.set('order_by', args.order_by ?? 'most_active')
   params.set('order', args.order ?? 'desc')
   if (args.search) params.set('search', args.search)
-  if (args.owner) params.set('owner', args.owner) // creator filter — applies to places and worlds alike
+  if (args.owner) params.set('owner', args.owner)
   if (withCategories) {
     if (args.only_pois) params.set('only_pois', 'true')
     for (const c of args.categories ?? []) params.append('categories', c)
@@ -66,16 +62,11 @@ async function getPlaces(path: string, params: URLSearchParams, login?: StoredLo
   return { ok: true, total: json.total ?? json.data.length, data: json.data }
 }
 
-// ---- request cache ----
-// The Places page unmounts when closed, so each open would otherwise refetch a list we just had.
-// Memoize each endpoint response by its full URL for a few minutes; usePlaces reads it synchronously
-// on mount so the grid paints instantly (no spinner). prefetchPlaces() warms the default entry during
-// login so the post-jump-in picker is instant too. Cached promises run to completion (no abort) — the
-// consumer guards against stale results itself rather than aborting a promise others may share.
+// Request cache: the Places page unmounts on close, so each response is memoized by full URL for five minutes. usePlaces reads it on mount so the grid paints at once; prefetchPlaces() warms the default entry during login.
+// Cached promises run to completion (no abort); consumers guard against stale results themselves, since others may share a promise.
 const CACHE_TTL = 5 * 60_000
 const cache = new Map<string, { at: number; promise: Promise<PlacesResponse> }>()
 
-/** Drop public catalogue snapshots when a consumer explicitly needs fresh reads. */
 export function clearPlacesCache(): void {
   cache.clear()
 }
@@ -87,7 +78,7 @@ function cachedGet(path: string, params: URLSearchParams): Promise<PlacesRespons
   const promise = getPlaces(path, params)
   cache.set(url, { at: Date.now(), promise })
   promise.catch(() => {
-    if (cache.get(url)?.promise === promise) cache.delete(url) // don't cache a failure
+    if (cache.get(url)?.promise === promise) cache.delete(url)
   })
   return promise
 }
@@ -101,10 +92,8 @@ export function fetchWorlds(args: FetchPlacesArgs = {}): Promise<PlacesResponse>
   return cachedGet('/worlds', buildParams(args, false))
 }
 
-// ---- destinations ----
-// The feed decentraland.org/places and the desktop client read: places AND worlds in one list,
-// ordered `highlighted DESC, user_count DESC`, with live presence when with_realms_detail is set.
-// It ignores every order_by but most_active, and only matches searches of 3+ characters.
+// Destinations: the places-and-worlds feed the web and desktop clients read, ordered `highlighted DESC, user_count DESC`, with live presence when with_realms_detail is set.
+// It ignores every order_by but most_active, and matches searches of 3+ characters only.
 
 export interface FetchDestinationsArgs {
   limit?: number
@@ -139,12 +128,9 @@ export function fetchDestinations(args: FetchDestinationsArgs = {}, login?: Stor
 
 export const BROWSE_ARGS = { limit: 48, offset: 0, order_by: 'most_active' as const }
 
-/** Warm the default Places view during login so the picker paints from cache (the cache dedupes). */
 export function prefetchPlaces(): void {
   void fetchDestinations(BROWSE_ARGS).catch(() => {})
 }
-
-// ---- pure, side-effect-free helpers (unit-tested) ----
 
 export function placeCoords(p: DiscoverPlace): string {
   return p.world ? (p.world_name ?? '') : (p.base_position ?? p.positions?.[0] ?? '')
@@ -172,8 +158,8 @@ export function placeIsFeatured(p: DiscoverPlace): boolean {
 
 // Template cover art: the same bytes always hash the same, so a match means the creator never set one.
 const DEFAULT_THUMBNAIL_HASHES = new Set([
-  'bafkreidj26s7aenyxfthfdibnqonzqm5ptc4iamml744gmcyuokewkr76y', // SDK7 scene template
-  'bafkreiccptidkodtsbcmk7uw3afmuysu6eboocnr57dmwdg7voylyzg5hy' // empty scene template
+  'bafkreidj26s7aenyxfthfdibnqonzqm5ptc4iamml744gmcyuokewkr76y',
+  'bafkreiccptidkodtsbcmk7uw3afmuysu6eboocnr57dmwdg7voylyzg5hy'
 ])
 
 function isPlaceholderImage(image?: string): boolean {
@@ -187,7 +173,6 @@ function isJunkContactName(name?: string | null): boolean {
   return !trimmed || trimmed === 'sdk'
 }
 
-/** Test deploys, auto roads, "Empty" scenes and placeholder covers — hidden like decentraland.org/places does. */
 export function isHiddenPlace(p: DiscoverPlace): boolean {
   const title = (p.title ?? '').trim().toLowerCase()
   if (title.includes('interactive-text') || title === 'empty') return true

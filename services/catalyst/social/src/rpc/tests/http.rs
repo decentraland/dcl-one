@@ -87,7 +87,6 @@ async fn the_rpc_host_routes_follow_upstream_and_keep_the_local_ones() {
         "{v}"
     );
 
-    // any method on the liveness check; every other method or path is the JSON 404
     for method in [
         Method::GET,
         Method::POST,
@@ -115,7 +114,6 @@ async fn the_rpc_host_routes_follow_upstream_and_keep_the_local_ones() {
         (Method::GET, "/social-rpc/v1/does-not-exist"),
         (Method::POST, "/social-rpc/v1/does-not-exist"),
         (Method::GET, "/social-rpc/"),
-        // upstream's `app.get` is GET alone and `app.ws('/')` upgrades alone
         (Method::HEAD, "/social-rpc/status"),
         (Method::HEAD, unknown.as_str()),
         (Method::GET, "/social-rpc"),
@@ -136,7 +134,6 @@ async fn the_rpc_host_routes_follow_upstream_and_keep_the_local_ones() {
         }
     }
 
-    // the explicit routes keep precedence over the catch-all
     let (status, _, body) = call(&app, Method::GET, "/social-rpc/info").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
@@ -159,7 +156,6 @@ async fn the_rpc_host_routes_follow_upstream_and_keep_the_local_ones() {
         "the admin nest is outside the rpc host's layer"
     );
 
-    // privacy-settings: stored or `all`, the address lowercased and never trimmed
     let wallet = addr("pr02");
     let path = |a: &str| format!("/social-rpc/v1/users/{a}/privacy-settings");
     let read = |a: String| {

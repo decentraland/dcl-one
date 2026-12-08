@@ -26,10 +26,7 @@ export function invalidateShopQueries(prefix?: string): void {
   notify();
 }
 
-/**
- * Stores a read's answer only while that read is still current: one invalidated (or left by every reader) meanwhile
- * may still resolve, as a request already answered does, and must not replace what a later read stored.
- */
+// Store only while the read is still current, so a stale answer cannot replace a later one.
 export function storeShopQuery(id: string, signal: AbortSignal, data: unknown): void {
   if (!signal.aborted) cache.set(id, { data, at: Date.now() });
 }
@@ -73,12 +70,10 @@ export function primeShopQuery(key: readonly unknown[], data: unknown, at: numbe
   notify();
 }
 
-/** Starts the read under `key` before a page asks for it, unless it holds an answer younger than `staleMs` or is already being read. */
 export function prefetchShopQuery<T>(createController: () => RequestController, key: readonly unknown[], fetcher: (signal: AbortSignal) => Promise<T>, staleMs: number = DEFAULT_STALE_MS): void {
   const id = keyOf(key);
   const cached = cache.get(id);
   if ((cached && Date.now() - cached.at < staleMs) || inflight.has(id)) return;
-  // Held until it lands, so a page that mounts meanwhile joins it rather than asking again.
   const flight = joinShopQuery(createController, id, fetcher);
   flight.promise.then((data) => storeShopQuery(id, flight.signal, data), () => {}).finally(flight.leave);
 }
@@ -91,7 +86,6 @@ export function peekShopQuery<T>(key: readonly unknown[], staleMs: number = DEFA
 export function keyOf(key: readonly unknown[]): string {
   return JSON.stringify(key);
 }
-
 
 export function subscribeShopQueries(listener: () => void): () => void {
   listeners.add(listener);

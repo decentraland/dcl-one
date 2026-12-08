@@ -150,7 +150,6 @@ describe('automated review', () => {
       () => !document.querySelector<HTMLButtonElement>('[data-testid="review-action-reject"]')?.disabled
     )
     await clickTestId(page, 'review-action-reject')
-    // A curator who doesn't hold the review takes it over before deciding.
     await waitForTestId(page, 'assign-curator-modal')
     await clickTestId(page, 'assign-curator-submit')
     await page.waitForFunction(() => !document.querySelector('[data-testid="assign-curator-modal"]'))
@@ -159,7 +158,6 @@ describe('automated review', () => {
     await clickTestId(page, 'reject-reasons')
     await clickTestId(page, 'reject-reasons-option-clipping')
     await clickTestId(page, 'reject-reasons-option-thumbnail')
-    // The list stays open between picks; the trigger closes it.
     await clickTestId(page, 'reject-reasons')
     await clickTestId(page, 'reject-reason-pill-clipping-remove')
     await clickTestId(page, 'reject-curation-confirm')

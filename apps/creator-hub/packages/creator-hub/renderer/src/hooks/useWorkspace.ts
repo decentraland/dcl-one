@@ -79,10 +79,6 @@ export const useWorkspace = () => {
     return dispatch(workspaceActions.updateSceneJson({ path, updates }));
   }, []);
 
-  /**
-   * Returns whether or not the provided directory is a valid path to create a new project.
-   * If the project name is provided, it ensures that the path is not used by another project yet.
-   */
   const validateProjectPath = useCallback(async (projectPath: string, projectName?: string) => {
     // Distinguish the two failure modes so the modal can show an accurate message:
     // 'invalid-dir' = the Path isn't an existing writable folder (e.g. the user
@@ -90,7 +86,7 @@ export const useWorkspace = () => {
     // project already lives at <path>/<name>. `true` = ok.
     const isValidDirectory = await workspacePreload.validateScenesPath(projectPath);
     if (!isValidDirectory) return 'invalid-dir' as const;
-    if (!projectName) return true; // no name provided → directory check is enough
+    if (!projectName) return true;
     const isPathAvailable = await workspacePreload.isProjectPathAvailable(
       `${projectPath}/${projectName}`,
     );

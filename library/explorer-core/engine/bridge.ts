@@ -1,9 +1,3 @@
-// Page-side client for the bridge protocol (mock + reference). Transport-agnostic:
-// it only touches a BroadcastChannel, so the same client works wherever the bridge
-// scene runs (its JS isolate, same-origin).
-//
-// Like dcl-editor's bus, streams/events are delivered through ONE generic
-// `on(msg => …)` subscription; only request/response (login) is correlated by id.
 
 import { createEmailIdentity, createGuestIdentity } from '../features/auth/guest'
 import { encodeIdentity, type AuthIdentity } from '../features/auth/sso'
@@ -30,7 +24,6 @@ const QUICK_RPC_TIMEOUT_MS: Partial<Record<RpcMethod, number>> = {
   guestSession: 10_000
 }
 
-// Answered by the bridge scene, not the engine's boot shim.
 const SCENE_RPCS: ReadonlySet<RpcMethod> = new Set(['guestLogin', 'guestSign', 'guestSession', 'emailStart', 'emailComplete'])
 
 export class BridgeClient implements LoginDriver {
@@ -58,23 +51,18 @@ export class BridgeClient implements LoginDriver {
     return this.rpc<void>('loginGuest')
   }
 
-  // Native: the bridge scene makes the thirdweb calls and keeps the session id (the page's
-  // cef:// origin is not one thirdweb accepts); the identity then goes in through the engine
-  // console. The mock has no engine console, so it stays a plain guest.
+  // Native: the bridge scene makes the thirdweb calls and keeps the session id (the page's cef:// origin is not one thirdweb accepts); the identity then goes in through the engine console.
   async loginPersistentGuest(pick?: NewAccountPick): Promise<void> {
     if (!('engine_console_command' in window)) return this.loginGuest()
     const identity = await createGuestIdentity({
       login: (sessionId) => this.rpc<GuestWallet>('guestLogin', { sessionId }),
       sign: (token, message) => this.rpc<string>('guestSign', { token, message }),
-      // the guest that signed out, or that an account signed in over, comes back the same
       keptSessionId: () => this.rpc<string | null>('guestSession')
     })
     await this.command(`/login_identity ${encodeIdentity(identity)} --guest${newAccountFlags(pick)}`)
   }
 
-  // Native email sign-in: as for the guest, the bridge scene makes the thirdweb calls and this page
-  // builds the identity, which goes in through the engine console. The mock has no console: its
-  // identity goes in as the stored sign-in does there.
+  // Native email sign-in: as for the guest, the bridge scene makes the thirdweb calls and this page builds the identity, which goes in through the engine console.
   emailSendCode(email: string): Promise<void> {
     return this.rpc<void>('emailStart', { email })
   }
@@ -108,15 +96,11 @@ export class BridgeClient implements LoginDriver {
     return this.rpc<void>('logout')
   }
 
-  // Hand the same-domain SSO identity to the engine. The mock just acknowledges and spawns
-  // the player; the real path is EngineDriver's `/login_identity` console command.
   loginWithIdentity(_identity: AuthIdentity): Promise<void> {
     return this.rpc<void>('loginIdentity')
   }
 
-  // "Jump in": reuse the existing login. The engine (BevyApi) has no log-in-with-raw-identity
-  // surface — only `loginPrevious` — so jump-in maps to that. (`loginIdentity` would hit the
-  // bridge scene's default case and throw "unsupported method".)
+  // "Jump in": reuse the existing login. The engine (BevyApi) has no log-in-with-raw-identity surface — only `loginPrevious` — so jump-in maps to that.
   async jumpIn(defaultOnError = false): Promise<void> {
     // The scene's loginPrevious can't carry the flag; the engine console can.
     if (defaultOnError) {
@@ -127,9 +111,6 @@ export class BridgeClient implements LoginDriver {
     if (r && r.success === false) throw new Error(r.error || 'Could not reuse your login')
   }
 
-  // Fresh sign-in via the engine's remote-wallet flow: the verification code arrives
-  // mid-flight as a 'loginCode' message (generic `on` subscription); this resolves once the
-  // user approves in the external browser the engine opened.
   async loginNew(): Promise<void> {
     const r = await this.rpc<LoginPreviousResult>('loginNew')
     if (r && r.success === false) throw new Error(r.error || 'Sign-in failed')
@@ -163,8 +144,6 @@ export class BridgeClient implements LoginDriver {
     this.listeners.clear()
   }
 
-  // Native: the CEF shim installs window.engine_console_command (see lib/cefNativeBridge). The
-  // mock has no engine console.
   command(line: string): Promise<string> {
     const run = (window as Window & { engine_console_command?: (line: string) => Promise<string> }).engine_console_command
     return run ? run(line) : Promise.reject(new Error('engine console not available'))
@@ -179,16 +158,13 @@ export class BridgeClient implements LoginDriver {
         reject(new Error(`bridge rpc ${method} timed out`))
       }, limit)
       this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, timer })
-      // The engine's boot shim answers the login rpcs before any bridge scene exists, so they skip
-      // the handshake queue rather than gating the login screen on a scene sign-in does not
-      // involve. The guest rpcs are the scene's, so they wait for it.
+      // The engine's boot shim answers the login rpcs before any bridge scene exists, so they skip the handshake queue rather than gating the login screen on a scene sign-in does not involve.
       const msg: RpcRequest = { kind: 'rpc:req', id, method, params }
       if (SCENE_RPCS.has(method)) this.ch.send(msg)
       else this.ch.sendNow(msg)
     })
   }
 
-  // rpc replies are correlated here; everything else fans out to `on` listeners.
   private handle(msg: SceneToPage): void {
     if (msg.kind === 'rpc:res') {
       const p = this.pending.get(msg.id)

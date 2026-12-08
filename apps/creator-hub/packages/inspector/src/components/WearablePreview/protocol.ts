@@ -11,8 +11,7 @@ function isPreviewEnv(value: string | undefined): value is PreviewEnv {
 }
 
 /**
- * The hosted preview for the page that shows it: the page's `env` query parameter chooses first,
- * then the top-level domain of its host; any other page gets production.
+ * The hosted preview: the page's `env` query parameter, else the host's top-level domain, else production.
  */
 export function resolvePreviewUrl({ search, host }: Pick<Location, 'search' | 'host'>): string {
   const params = new URLSearchParams(search);
@@ -27,7 +26,6 @@ export function resolvePreviewUrl({ search, host }: Pick<Location, 'search' | 'h
 export const PREVIEW_URL = resolvePreviewUrl(window.location);
 export const PREVIEW_ORIGIN = new URL(PREVIEW_URL).origin;
 
-/** True for a message that the hosted preview inside `frame` sent. */
 export function isPreviewMessage(
   event: MessageEvent,
   frame: HTMLIFrameElement | null | undefined,

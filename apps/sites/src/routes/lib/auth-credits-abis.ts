@@ -1,8 +1,7 @@
-// The functions a credits purchase is read through, taken from the purchase rails' own ABIs
-// (@shop/checkout/chain/abi, whose selectors are checked against the contracts' fixtures there). Each purchase ABI here
-// holds only its one function (`useCredits`, `accept`, `buy`): a call to any other function of these contracts reads as
-// no purchase, and the request is refused. The feed's ABIs are only read: the marketplace's `manaUsdAggregator`, and the
-// aggregator's own two reads (Chainlink's AggregatorV3Interface `decimals` and `latestRoundData`).
+// Functions a credits purchase is read through, from the purchase rails' ABIs (@shop/checkout/chain/abi, selectors
+// checked against the contracts' fixtures there). Each purchase ABI holds only its one function (`useCredits`, `accept`,
+// `buy`): any other function of these contracts reads as no purchase. The feed's ABIs are read only: the marketplace's
+// `manaUsdAggregator` and Chainlink's `decimals` and `latestRoundData`.
 import { getAbiItem, type Abi } from "viem";
 
 import {

@@ -1,9 +1,4 @@
-/* The card reuses the scrimless ModalShell; the gate owns its full-screen layer (like MobileGate's
-   .root — App renders the gate INSTEAD of the app, so no PopupHost is mounted to draw one). Only the
-   parts specific to a security stop-sign live here. */
 
-/* The app isn't rendered behind this gate, so a translucent scrim would sit over a blank page.
-   Paint it opaque — and darker than --menu-bg, because this is a stop sign, not a menu. */
 .layer {
   position: fixed;
   inset: 0;
@@ -14,7 +9,6 @@
   background: radial-gradient(circle at 50% 30%, #3b1063 0%, #240a3d 55%, #14051f 100%);
 }
 
-/* Alert-style centered header — logo + title-scale type, not the shell's compact panel heading. */
 .head {
   display: flex;
   flex-direction: column;
@@ -77,13 +71,10 @@
 .exit:hover:not(:disabled) {
   background: var(--brand-hover);
 }
-/* Autofocused, so its ring is on screen from the first paint — the UA default blue fights the
-   palette. */
 .exit:focus-visible {
   outline: 2px solid var(--text);
   outline-offset: 3px;
 }
-/* Understated on purpose — the risky path shouldn't look like the recommended one. */
 .proceed {
   border: 1px solid var(--error);
   color: var(--error-text);

@@ -17,8 +17,7 @@ const owned = (id: number, category: string, extra: Partial<RollItem> = {}): Rol
   ...extra
 })
 
-// A random source that always returns `value`: 0 includes every category, prefers owned wearables and
-// takes the first index; 0.9 skips optional categories and skin, prefers base and takes a late index.
+// Random source returning `value`: 0 keeps every category and the first index; 0.9 skips optional ones and takes a late index.
 const always = (value: number) => () => value
 
 const NO_OWNED = new Map<string, number>()
@@ -127,7 +126,6 @@ describe('outfit conflicts', () => {
   })
 
   it('repicks a core category left bare by a conflict', () => {
-    // 0.4 takes the first hair, which hides the hat; the repick can only take the other one
     const r = new OutfitRandomizer(always(0.4))
     r.buildCatalog([base('cap', 'hat'), base('long', 'hair', { hides: ['hat'] }), base('short', 'hair')], MALE)
     const outfit = r.roll(['hat', 'hair'])

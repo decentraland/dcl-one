@@ -190,7 +190,6 @@ fn frame_line(id: u64, frame: &Frame) -> Vec<u8> {
         frame.width, frame.height
     )
     .into_bytes();
-    // Base64 needs no JSON escaping; encoded in place, with no second copy.
     let start = line.len();
     line.resize(start + rgba.len().div_ceil(3) * 4, 0);
     let written = BASE64
@@ -365,7 +364,6 @@ fn spawn_reader(
                 "bot exited before connecting".into(),
             )));
         }
-        // Fail what is still waiting; dropping the senders tells the session.
         pending.lock().clear();
     });
 }

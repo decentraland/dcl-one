@@ -5,7 +5,6 @@ import { SatelliteDetail, base64ToBlob, type DetailView } from '../features/map/
 const around = (x: number, y: number, half: number): ParcelRect => ({ xMin: x - half, xMax: x + half, yMin: y - half, yMax: y + half })
 const view = (rect: ParcelRect, doublings: number): DetailView => ({ rect, pxPerParcel: BASE_PX_PER_PARCEL * 2 ** doublings })
 
-// every base chunk has tiles
 const FULL: SatelliteManifest = new Map(Array.from({ length: 64 }, (_, n) => [`${n % 8},${Math.floor(n / 8)}`, 'v1']))
 
 interface Pending {
@@ -35,7 +34,6 @@ function setup(options: { capacity?: number; manifest?: SatelliteManifest | null
   return { store, requests, fetchTile, revokeUrl }
 }
 
-/** Lets the replies the store is waiting on run. */
 const settle = async (): Promise<void> => {
   for (let i = 0; i < 20; i++) await Promise.resolve()
 }
@@ -72,7 +70,6 @@ describe('SatelliteDetail', () => {
     store.setView(view(around(0, 0, 2), 5))
     await settle()
     expect(requests).toHaveLength(4)
-    // the tile holding the centre parcel is among the first four: level 8, i=122, j=121 (section 3,3)
     expect(requests.some((r) => r.path.endsWith('/8/122%2C121.ktx2') || r.path.endsWith('/8/121%2C121.ktx2') || r.path.endsWith('/8/122%2C122.ktx2') || r.path.endsWith('/8/121%2C122.ktx2'))).toBe(true)
     expect(requests.every((r) => r.path.startsWith('sections/'))).toBe(true)
 
@@ -134,7 +131,6 @@ describe('SatelliteDetail', () => {
 
     store.setView(view(around(0, 0, 0.5), 5))
     await settle()
-    // level-8 tiles are on their way; the level-5 tile still covers them
     expect(store.getSnapshot().map((t) => t.key)).toEqual(coarse.map((t) => t.key))
 
     const fine = requests.filter((r) => r.path.includes('/8/'))
@@ -143,7 +139,6 @@ describe('SatelliteDetail', () => {
     await settle()
     const levels = store.getSnapshot().map((t) => t.level)
     expect(levels).toContain(8)
-    // coarse first, so the fine tiles draw on top
     expect(levels).toEqual([...levels].sort((a, b) => a - b))
   })
 
@@ -231,7 +226,6 @@ describe('SatelliteDetail', () => {
       await settle()
       expect(loadManifest).toHaveBeenCalledTimes(2)
 
-      // eight failures in a row with nothing loaded: no more attempts, and no retry left pending
       for (let i = 0; i < 10; i++) {
         await vi.advanceTimersByTimeAsync(30_000)
         await settle()

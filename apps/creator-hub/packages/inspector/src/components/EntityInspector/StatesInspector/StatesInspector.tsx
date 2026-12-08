@@ -34,7 +34,6 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
     isValidInput({ value: items, defaultValue: items[0] }),
   );
 
-  // Check if a state is the default in all entities
   const isDefaultInAllEntities = useCallback(
     (state: string): boolean => {
       return allEqualTo(entities, ent => entityValuesMap.get(ent)?.defaultValue, state);
@@ -42,14 +41,12 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
     [entities, entityValuesMap],
   );
 
-  // Handle adding a new state to all entities
   const handleNewState = useCallback(() => {
     const allExistingStates = Array.from(entityValuesMap.values()).flatMap(s => s.value);
     const newState = getUniqueState(NEW_STATE, allExistingStates);
     addItem(newState);
   }, [entityValuesMap, addItem]);
 
-  // Handle removing a state from all entities
   const handleRemove = useCallback(
     (state: string) => () => {
       removeItem(state);
@@ -57,7 +54,6 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
     [removeItem],
   );
 
-  // Handle setting a state as default for all entities
   const handleDefault = useCallback(
     (state: string) => () => {
       entities.forEach(entity => {
@@ -74,7 +70,6 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
     [entities, entityValuesMap, States, sdk.operations],
   );
 
-  // Handle removing the States component from all entities
   const handleDelete = useCallback(async () => {
     for (const entity of entities) {
       sdk.operations.removeComponent(entity, States);
@@ -82,7 +77,6 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
 
     await sdk.operations.dispatch();
 
-    // Analytics - handle case where GltfContainer might not exist
     const gltfContainer = GltfContainer.getOrNull(entities[0]);
     const asset = gltfContainer?.src ? getAssetByModel(gltfContainer?.src) : undefined;
     analytics.track(Event.REMOVE_COMPONENT, {
@@ -96,7 +90,6 @@ export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
     return null;
   }
 
-  // Check if a state is repeated (for validation)
   const isStateRepeated = (state: string): boolean => {
     return isRepeated(state, commonItems);
   };

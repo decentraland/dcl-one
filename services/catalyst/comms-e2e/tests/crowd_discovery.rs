@@ -117,7 +117,6 @@ async fn connector() -> std::net::SocketAddr {
                         )))
                         .await
                         .unwrap();
-                    // another island's news is not this island's
                     stream
                         .send(packet(server_packet::Message::JoinIsland(
                             JoinIslandMessage {
@@ -181,7 +180,6 @@ async fn the_archipelago_bot_keeps_the_island_roster_and_records_no_token() {
     assert_eq!(bot.assignments().len(), 1);
     assert_eq!(bot.assignments()[0].island, "island-1");
 
-    // nothing the bot recorded holds the token, and the record of the assignment says so
     let timeline = serde_json::to_string(&ctx.timeline().snapshot()).unwrap();
     assert!(!timeline.contains(SECRET), "{timeline}");
     assert!(!timeline.contains("c2VjcmV0"), "{timeline}");
@@ -246,14 +244,12 @@ fn one_island_for_all_passes_and_a_split_or_a_missing_one_fails() {
 
 #[test]
 fn an_island_roster_the_message_carries_must_list_the_others() {
-    // the roster lists both others: passes
     let full = [
         client("0x1", "i", &["0x2", "0x3"], &[], 0),
         client("0x2", "i", &["0x1", "0x3"], &[], 0),
         client("0x3", "i", &["0x1", "0x2"], &[], 0),
     ];
     assert!(island_verdict(&full).is_ok());
-    // one roster lacks a player: fails, naming who
     let mut short = full.clone();
     short[2].island_peers = vec!["0x1".into()];
     let failure = island_verdict(&short).unwrap_err();
@@ -275,7 +271,6 @@ fn every_room_view_must_list_every_other_player() {
     short[0].room_participants = vec!["0x2".into()];
     let failure = room_verdict(&short).unwrap_err();
     assert!(failure.contains("2 of 3"), "{failure}");
-    // identities compare without case, as LiveKit hands back what the token says
     let mut cased = met.clone();
     cased[0].room_participants = vec!["0X2".into(), "0x3".into()];
     assert!(room_verdict(&cased).is_ok());
@@ -438,7 +433,6 @@ async fn a_room_count_set_without_a_livekit_client_fails() {
         expectation.contains("LiveKit client") && expectation.contains("CE2E_CROWD_ROOM_PLAYERS"),
         "{expectation}"
     );
-    // no room asked for: the run goes on to discovery
     let result = discovery_with_room(stack, 2, Some(0)).await;
     let Outcome::Failed { expectation, .. } = &result.outcome else {
         panic!("nothing answers at the API, got {:?}", result.outcome);

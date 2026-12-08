@@ -6,11 +6,9 @@ import os
 from pathlib import Path
 import subprocess
 
-
 def api(path):
     return json.loads(subprocess.check_output(
         ['gh', 'api', f'repos/{os.environ["GITHUB_REPOSITORY"]}/{path}'], text=True, timeout=60))
-
 
 def consumer_changed(base, head, consumer):
     spec = importlib.util.spec_from_file_location('bevy_ci', Path(__file__).with_name('bevy-ci.py'))
@@ -18,9 +16,7 @@ def consumer_changed(base, head, consumer):
     spec.loader.exec_module(ci)
     return ci.consumer_changed(base, head, consumer)
 
-
 def current():
-    # Tags and explicitly requested manual releases are never superseded by a push.
     event = os.environ['GITHUB_EVENT_NAME']
     if event == 'workflow_run':
         run_id, revision = os.environ['SOURCE_RUN'], os.environ['SOURCE_SHA']
@@ -54,13 +50,11 @@ def current():
                        for row in newer)
     return not newer
 
-
 def main():
     allowed = current()
     with Path(os.environ['GITHUB_OUTPUT']).open('a') as output:
         output.write(f'publish={str(allowed).lower()}\n')
     print('Publishing this run.' if allowed else 'Skipping publication: a newer successful main run supersedes this run.')
-
 
 if __name__ == '__main__':
     main()

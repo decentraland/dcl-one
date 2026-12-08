@@ -15,26 +15,20 @@ import {
   type BlogRichTextNode,
 } from "@dcl/one-ui";
 
-/** A raw CMS entry or asset: `sys.id` plus untyped, already localized `fields`. */
 export type CmsEntry = { sys: { id: string }; fields?: Record<string, unknown> };
 
 export type CmsList = { items: CmsEntry[]; total: number };
 
-/** A category as the loaders use it: the view's slug and title, plus what the pages show. */
 export type BlogCmsCategory = BlogCategory & { id: string; description: string; isShownInMenu: boolean };
 
-/** An author with the CMS ids the loaders resolve: the entry's and its picture's. */
 export type BlogCmsAuthor = { id: string; slug: string; name: string; description: string; imageId: string };
 
-/** A post card plus what only the article page needs. */
 export type BlogCmsPost = BlogCard & {
   id: string;
   body: BlogRichTextNode | null;
-  /** The CMS's own `publishedDate`, unchanged (an ISO date-time with its offset), or "": the page view sends it. */
   publishedDate: string;
 };
 
-/** Assets the caller fetched, by id; null for one the CMS did not return. */
 export type AssetLookup = ReadonlyMap<string, BlogImage | null>;
 
 /** Home, category and author lists page as decentraland/sites does: 7 posts, then 6 per "Load more". */
@@ -50,7 +44,6 @@ export const SEARCH_MAX_PAGES = 10;
 
 const WORDS_PER_MINUTE = 200;
 
-/** As sites: lower-case, drop non-word characters, collapse separators to single hyphens. */
 export const slugify = (value: string): string =>
   value
     .toLowerCase()
@@ -72,17 +65,14 @@ export const decodeHtmlEntities = (value: string): string =>
 const text = (value: unknown): string => (typeof value === "string" ? value : "");
 const decoded = (value: unknown): string => decodeHtmlEntities(text(value));
 
-/** The id a `{ sys: { id } }` link points at, or "". */
 export const linkId = (value: unknown): string => {
   const id = (value as { sys?: { id?: unknown } } | null | undefined)?.sys?.id;
   return typeof id === "string" ? id : "";
 };
 
-/** `?q=` trimmed and capped; "" means no search. */
 export const parseBlogQuery = (value: string | null | undefined): string =>
   (value ?? "").trim().slice(0, BLOG_QUERY_MAX).trim();
 
-/** `?page=`: a whole number from 1 to MAX_PAGES; anything else is the first page. */
 export function parseBlogPage(value: string | null | undefined): number {
   const n = Number(value);
   return Number.isInteger(n) && n >= 1 ? Math.min(n, MAX_PAGES) : 1;
@@ -90,7 +80,6 @@ export function parseBlogPage(value: string | null | undefined): number {
 
 type FileField = { url?: unknown; details?: { image?: { width?: unknown; height?: unknown } } };
 
-/** An asset as an image; null without a file URL. Protocol-relative URLs get https, as sites. */
 export function mapAsset(asset: CmsEntry | null | undefined): BlogImage | null {
   const file = asset?.fields?.file as FileField | undefined;
   const url = text(file?.url);
@@ -104,7 +93,6 @@ export function mapAsset(asset: CmsEntry | null | undefined): BlogImage | null {
   };
 }
 
-/** As sites: the slug is `fields.id`, else the raw title slugified (decoding never moves a URL). */
 export function mapCategory(entry: CmsEntry): BlogCmsCategory | null {
   const fields = entry.fields ?? {};
   const slug = text(fields.id) || slugify(text(fields.title));
@@ -118,7 +106,6 @@ export function mapCategory(entry: CmsEntry): BlogCmsCategory | null {
   };
 }
 
-/** As sites: `fields.id`, else the slugified title, else the entry id. */
 export function mapAuthor(entry: CmsEntry): BlogCmsAuthor | null {
   const fields = entry.fields ?? {};
   if (!entry.sys?.id) return null;
@@ -131,12 +118,9 @@ export function mapAuthor(entry: CmsEntry): BlogCmsAuthor | null {
   };
 }
 
-/** A post without a known category, as sites. */
 export const UNCATEGORIZED: BlogCategory = { slug: "uncategorized", title: "Uncategorized" };
-/** A post without a known author, as sites names it; no page to link. */
 const NO_AUTHOR: BlogAuthor = { slug: "", name: "Decentraland", image: "" };
 
-/** The UTC calendar date of a CMS date-time (sites formats it in UTC), or "". */
 export function publishedAt(value: unknown): string {
   const raw = text(value);
   if (!raw) return "";
@@ -144,7 +128,6 @@ export function publishedAt(value: unknown): string {
   return Number.isNaN(date.getTime()) ? "" : date.toISOString().slice(0, 10);
 }
 
-/** The words of a rich-text body, for reading time and plain-text uses. */
 export function richTextWords(body: BlogRichTextNode | null | undefined): number {
   let words = 0;
   const walk = (node: BlogRichTextNode) => {
@@ -158,7 +141,6 @@ export function richTextWords(body: BlogRichTextNode | null | undefined): number
 export const readMinutes = (body: BlogRichTextNode | null | undefined): number =>
   Math.max(1, Math.ceil(richTextWords(body) / WORDS_PER_MINUTE));
 
-/** Ids of the assets a body embeds. */
 export function bodyAssetIds(body: BlogRichTextNode | null | undefined): string[] {
   const ids = new Set<string>();
   const walk = (node: BlogRichTextNode) => {
@@ -172,7 +154,6 @@ export function bodyAssetIds(body: BlogRichTextNode | null | undefined): string[
   return [...ids];
 }
 
-/** A stable hue (0-359) from the slug, for the gradient shown when a post has no picture. */
 export function blogHue(slug: string): number {
   let hash = 0;
   for (const ch of slug) hash = (hash * 31 + ch.charCodeAt(0)) % 360;
@@ -185,7 +166,6 @@ export type PostLookups = {
   assets: AssetLookup;
 };
 
-/** The asset ids a list of post entries needs: each post's picture and its author's. */
 export function postAssetIds(entries: CmsEntry[], authors: ReadonlyMap<string, BlogCmsAuthor>): string[] {
   const ids = new Set<string>();
   for (const entry of entries) {
@@ -197,7 +177,6 @@ export function postAssetIds(entries: CmsEntry[], authors: ReadonlyMap<string, B
   return [...ids];
 }
 
-/** A post entry as a card and body; null without a slug or a title. */
 export function mapPost(entry: CmsEntry, lookups: PostLookups): BlogCmsPost | null {
   const fields = entry.fields ?? {};
   const slug = text(fields.id);
@@ -225,7 +204,6 @@ export function mapPost(entry: CmsEntry, lookups: PostLookups): BlogCmsPost | nu
   };
 }
 
-/** A card without the body, for lists. */
 export function toCard(post: BlogCmsPost): BlogCard {
   const { id: _id, body: _body, publishedDate: _publishedDate, ...card } = post;
   void _id;
@@ -234,7 +212,6 @@ export function toCard(post: BlogCmsPost): BlogCard {
   return card;
 }
 
-/** Reads a list response; null when it is not `{ items: [], total: number }`. */
 export function asCmsList(value: unknown): CmsList | null {
   const v = value as { items?: unknown; total?: unknown } | null;
   if (!v || typeof v !== "object" || !Array.isArray(v.items)) return null;

@@ -170,8 +170,6 @@
   margin-bottom: 12px;
 }
 
-/* The pill holds the heart button and, from one save up, the count button: each fills its half, so the whole pill
-   stays clickable and the gap and paddings are theirs. At zero the count sits inside the heart, which saves. */
 .shop-pdp .shop-fav {
   flex: none;
   min-width: 40px;
@@ -201,7 +199,6 @@
   font-family: inherit;
   cursor: pointer;
 }
-/* The heart takes the pill's colour (red once saved); the count keeps .shop-fav__count's own size, weight and colour. */
 .shop-pdp .shop-fav__heart {
   min-width: 40px;
   color: inherit;
@@ -369,7 +366,6 @@
   line-height: 48px;
 }
 
-/* Upstream's CollectionCarousel Root: 40px over the item page's rail (the cart supplies its own spacing). */
 .shop-pdp .shop-pdp__rail {
   margin-top: 40px;
 }
@@ -748,7 +744,6 @@ button.shop-pdp__textlink {
   }
 }
 
-/* One column under 900px. The bottom padding is the page's own plus 88px for the fixed buy bar (upstream .page + Detail). */
 @media (max-width: 900px) {
   .shop-pdp {
     padding-bottom: 168px;

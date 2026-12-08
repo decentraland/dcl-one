@@ -9,13 +9,8 @@ import type { Eip1193Provider } from "../auth/wallet";
 import { CatalystError, getJSON, postPublicJSON } from "../catalyst/client";
 import { ETH_ADDRESS_RE } from "../catalyst/format/address";
 
-/**
- * The account's MANA on the two networks the wallets section shows. Every read is one the node already
- * serves, or one the member's own wallet answers without a prompt; nothing here signs or sends.
- */
 export type WalletNetwork = "ethereum" | "polygon";
 
-/** `relay` is the node's JSON-RPC relay name (`POST /rpc/{network}`), `index` its transfer index's. */
 export const WALLET_NETWORKS = {
   ethereum: { chainId: CHAIN.ETHEREUM, relay: "mainnet", index: "ethereum" },
   polygon: { chainId: CHAIN.POLYGON, relay: "polygon", index: "matic" },
@@ -57,10 +52,6 @@ async function readThroughRelay(network: WalletNetwork, call: EthCall, signal?: 
   return weiOf(reply.result);
 }
 
-/**
- * The same read through the member's own wallet. It answers only for the account it lists and the
- * chain it is on, and it is never asked to connect or to switch: each request here is silent.
- */
 async function readThroughOwnWallet(
   wallet: OwnWallet,
   account: string,
@@ -85,18 +76,12 @@ async function readThroughOwnWallet(
   return weiOf(result);
 }
 
-/** The browser wallet of a recorded web3 sign-in as `identity`; null for a managed session or none here. */
 export function ownWalletOf(identity: Pick<AuthIdentity, "signer">): OwnWallet | null {
   return web3Usable(identity) ? browserProvider() : null;
 }
 
 type BalanceOptions = { signal?: AbortSignal; ownWallet?: () => OwnWallet | null };
 
-/**
- * `account`'s MANA on `network`, in wei as a decimal string. The node's relay is read first; where it
- * has no upstream for the network the member's own wallet is asked, when one is given. With neither the
- * relay's failure is thrown: the caller shows the balance as not available, never as zero.
- */
 export async function fetchManaBalance(
   account: string,
   network: WalletNetwork,
@@ -137,7 +122,6 @@ const TransfersPageSchema = z.object({
 
 export type ManaTransfersCursor = z.infer<typeof TransfersCursorSchema>;
 
-/** One confirmed MANA transfer the account sent or received; `amount` is wei, `at` milliseconds. */
 export type ManaTransfer = {
   id: string;
   hash: string;
@@ -153,11 +137,6 @@ export const MANA_TRANSFERS_PAGE_SIZE = 20;
 
 type TransfersOptions = { cursor?: ManaTransfersCursor | null; signal?: AbortSignal };
 
-/**
- * A page of `account`'s MANA transfers on `network`, newest first, from the node's transfer index. The
- * index holds confirmed transfers only, so a row is Sent or Received by its two addresses; it knows no
- * pending transfer and no bridge state. A transfer to oneself reads as sent.
- */
 export async function fetchManaTransfers(
   account: string,
   network: WalletNetwork,
@@ -205,10 +184,6 @@ export function isHistoryUnavailable(error: unknown): boolean {
 
 const WEI_PER_HUNDREDTH = 10n ** 16n;
 
-/**
- * Wei as the section shows MANA: grouped, cut (never rounded up) to two decimals. An amount under a
- * hundredth is not zero, so it reads "< 0.01".
- */
 export function formatManaAmount(wei: string): string {
   const value = BigInt(wei);
   if (value > 0n && value < WEI_PER_HUNDREDTH) return "< 0.01";

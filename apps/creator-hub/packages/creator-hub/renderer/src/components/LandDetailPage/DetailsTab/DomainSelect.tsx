@@ -13,21 +13,17 @@ type Props = {
   value: string;
   onChange: (value: string) => void;
   'aria-label': string;
-  /** What the field shows while `value` is empty. */
   placeholder?: ReactNode;
   renderValue?: (value: string) => ReactNode;
   defaultOpen?: boolean;
   className?: string;
-  /** `SelectOption` elements. */
   children?: ReactNode;
 };
 
-/** The 46px outlined select of the detail tabs; its list has the look of the ViewBar lists. */
 export function DomainSelect({ defaultOpen = false, className, children, ...props }: Props) {
   const [open, setOpen] = useState(defaultOpen);
   const pressed = useRef(false);
   const target = useRef<HTMLSpanElement>(null);
-  // The field owns the keys of the list. A list that is open from the start has no press that gives it the focus.
   useEffect(() => {
     if (!defaultOpen) return;
     target.current?.querySelector<HTMLElement>('[role="combobox"]')?.focus({ preventScroll: true });

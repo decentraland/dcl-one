@@ -148,7 +148,6 @@ impl LegacyProducer {
             }
         }
         drop(missing);
-        // Allocation may have awaited while a newer heartbeat replaced the retained sample.
         let candidates = if allocated {
             state.registry.legacy_candidates()
         } else {

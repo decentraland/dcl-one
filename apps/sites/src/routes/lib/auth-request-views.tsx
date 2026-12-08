@@ -1,6 +1,3 @@
-// The approval page's views: the generic review of a request (ApprovalCard, and what it shows of the payload), the
-// phone wallet's pairing panel, the deep-link sign-in, and the terminal states with their one action. They draw what
-// the route decides (auth.requests.$id.tsx) and decide nothing themselves.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Button } from "@dcl/one-ui";
 
@@ -41,7 +38,6 @@ const UNVERIFIABLE_NOTICE: Record<UnverifiableReason, string> = {
     "This page can't preview what this transaction will do with your assets. Only send it if you trust the app that requested it.",
 };
 
-// The payload as the card would show it whole; `shown` then cuts it to what the page can display.
 function typedDataText(value: unknown): string {
   if (typeof value === "string") {
     try {
@@ -67,10 +63,6 @@ function droppedFieldsText(dropped: string[]): string {
   return `Not sent to the wallet: ${listed.join(", ")}${rest > 0 ? ` and ${rest} more` : ""}`;
 }
 
-/**
- * What the card shows of a request. `truncated`: the page cut the detail or the note short, measured on the whole text
- * before cutting (never read back from what is shown, which a message could imitate).
- */
 type RequestSummary = { title: string; detail: string; note?: string; truncated: boolean };
 
 export function describeRequest(request: ReadyRequest): RequestSummary {
@@ -101,10 +93,6 @@ export function describeRequest(request: ReadyRequest): RequestSummary {
   }
 }
 
-/**
- * Whether the card could not show the whole request: an account the page signs for has no wallet window to show the
- * rest, so it can't approve what the card cut short.
- */
 export function previewIncomplete(request: ReadyRequest): boolean {
   return describeRequest(request).truncated;
 }
@@ -119,10 +107,6 @@ export function formatCountdown(ms: number): string {
   return `${minutes}:${seconds.toString().padStart(2, "0")}`;
 }
 
-/**
- * A phone wallet's approval in progress: the pairing code until it pairs, then Cancel until it answers (a wallet that
- * never shows the prompt can't hold the reader).
- */
 export function WalletConnectPanel({
   pairing,
   waiting,
@@ -133,7 +117,6 @@ export function WalletConnectPanel({
   onCancel?: () => void;
 }) {
   if (pairing) {
-    // Part of the page, not a modal: it takes no focus, so it is a labelled region rather than a dialog.
     return (
       <div className={actions.panel} role="region" aria-label="Pair your phone wallet">
         <p className={actions.hint}>Scan this code with your phone wallet, then approve the request there.</p>
@@ -147,7 +130,6 @@ export function WalletConnectPanel({
       </div>
     );
   }
-  // The status stays mounted, empty until the phone has the request, so screen readers announce the hint when it comes.
   return (
     <div className={waiting ? actions.panel : undefined}>
       <p className={actions.status} role="status">
@@ -175,16 +157,11 @@ type ApprovalCardProps = {
   error: string | null;
   isSigning: boolean;
   walletDetected: boolean;
-  /** The page signs for this account (an email or social sign-in), so there is no wallet window to wait for. */
   signsInPage?: boolean;
-  /** A phone wallet approves through WalletConnect: Approve shows a pairing code first. */
   viaWalletConnect?: boolean;
-  /** The pairing code while it waits for the phone wallet. */
   pairing?: { qrDataUrl: string; uri: string } | null;
-  /** The phone wallet paired and has the request: Cancel stays until it answers. */
   walletConnectWaiting?: boolean;
   onCancelPairing?: () => void;
-  /** The transaction is relayed through Decentraland (auth-request-route.ts): what the decoded call does. */
   relayed?: RelayedFact[] | null;
   onApprove: () => void;
   onDeny: () => void;
@@ -368,7 +345,6 @@ export function ApprovalCard({
   );
 }
 
-/** A submission another tab still holds: looked at again on request, with nothing signed, sent or told meanwhile. */
 export function CheckAgain({ onCheck }: { onCheck: () => void }) {
   return (
     <div className={actions.action}>
@@ -379,7 +355,6 @@ export function CheckAgain({ onCheck }: { onCheck: () => void }) {
   );
 }
 
-/** An outcome the app hasn't been told yet: delivered again on request, with nothing signed or sent again. */
 export function DeliveryRetry({ onRetry }: { onRetry: () => void }) {
   return (
     <div className={actions.action}>
@@ -409,7 +384,6 @@ export function Terminal({
   );
 }
 
-/** A terminal state's one action. */
 export function TerminalAction({ onClick, children }: { onClick: () => void; children: string }) {
   return (
     <div className={styles.actions}>
@@ -424,22 +398,14 @@ type DeepLinkContinueCardProps = {
   appName: string;
   host: string;
   account: string;
-  /** The session ends within a day: it is not handed over, and the visitor signs in again instead. */
   renew: boolean;
-  /** The app's method, named, when the session was signed in another way. */
   requestedMethod: string | null;
   isSigningIn: boolean;
   error: string | null;
   onContinue: () => void;
-  /** Signs out, then the sign-in page (with the app's method, if any), which comes back here. */
   onSignInAgain: () => void;
 };
 
-/**
- * A deep-link sign-in in a browser that is already signed in. The visitor hands that account to the app, or signs out
- * and signs in again: with another account, with the method the app asked for, or for a fresh session when this one is
- * about to end. The page is opened by a link, so nothing is handed over or signed out without a click here.
- */
 export function DeepLinkContinueCard({
   appName,
   host,
@@ -504,9 +470,8 @@ export function DeepLinkContinueCard({
 
 const CONTINUE_COUNTDOWN_SECONDS = 5;
 
-// Sign-in has already succeeded here, so a launch the page can't confirm is never reported as a
-// failure: the browser's "Open the app?" prompt keeps the page in focus, which looks the same
-// as a launch that didn't happen.
+// Sign-in already succeeded, so a launch the page can't confirm is not reported as a failure: the browser's "Open the
+// app?" prompt keeps the page in focus, which looks the same as a launch that did not happen.
 export function ContinueInApp({ appName, deepLinkUrl }: { appName: string; deepLinkUrl: string }) {
   const [countdown, setCountdown] = useState(CONTINUE_COUNTDOWN_SECONDS);
   const [hasAttempted, setHasAttempted] = useState(false);

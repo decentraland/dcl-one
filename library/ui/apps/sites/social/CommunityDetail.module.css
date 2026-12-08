@@ -1,11 +1,5 @@
-/* The community page, as decentraland.org's: brand gradient, the community card, then members and
- * events. Its breakpoints are the source's: 768px (the card's image goes beside its details), 991px
- * (members and events side by side instead of tabs; the larger image) and 1024px (wider padding).
- * The design system has no community card, avatar or privacy badge, so they are drawn here from the
- * shared tokens. The source's own colours have no token; the nearest stand in: its radial gradient
- * (#7434B1 -> #481C6C -> #2B1040) takes the brand purples and the web background, its 34px title the
- * 32px heading, its 0.3 black card the 0.2 transparency, and off-scale spacings (40px, 60px) sums of
- * spacing tokens. */
+/* Community page: brand gradient, community card, then members and events; breakpoints 768px, 991px and 1024px follow the source.
+ * Off-token colours and spacings take the nearest token. */
 .root {
   position: relative;
   isolation: isolate;
@@ -31,8 +25,7 @@
   width: 100%;
 }
 
-/* The community card. A grid, so the description can sit beside the image (from 991px), under the
- * image row (768px to 991px) or under the details (a phone) without rendering it twice. */
+/* Community card as a grid: the description sits beside the image from 991px, under it below. */
 .info {
   display: grid;
   grid-template-areas:
@@ -203,7 +196,6 @@
   padding: var(--dcl-space-48) 0;
 }
 
-/* A private community, to someone who is not a member. */
 .private {
   display: flex;
   flex-direction: column;
@@ -253,14 +245,12 @@
   min-width: 0;
 }
 
-/* Below 768px the image stacks above the details, centred in the card. */
 @media (max-width: 767.98px) {
   .thumbnail {
     justify-self: center;
   }
 }
 
-/* A phone: the image spans the card from 391px down, as source. */
 @media (max-width: 390.98px) {
   .thumbnail {
     width: 100%;

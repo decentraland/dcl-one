@@ -6,7 +6,6 @@ export interface RetryOptions {
   gap?: number;
 }
 
-/** Run `action`, await `verify`, and retry the pair up to `retries` times with linear backoff. */
 export async function actUntil(
   action: () => Promise<unknown>,
   verify: () => Promise<unknown>,
@@ -44,7 +43,6 @@ export interface OpenThenSelectOptions extends RetryOptions {
   reset?: () => Promise<unknown>;
 }
 
-/** Click `trigger`, click `item`, and retry the open+select until `effect` is observed. */
 export async function openThenSelect(
   trigger: Locator,
   item: Locator,
@@ -63,7 +61,6 @@ export async function openThenSelect(
   );
 }
 
-/** Hover `row` to reveal `button`, click it, and retry until `effect` is observed. */
 export async function revealThenClick(
   row: Locator,
   button: Locator,

@@ -1,6 +1,5 @@
 #!/usr/bin/env node
-// Output fixture: services/catalyst/tests/fixtures/conformance/social/startup-source-cases.json
-// Executes pinned lifecycle/pubsub/RPC startup with controlled Redis promises.
+// Output fixture: services/catalyst/tests/fixtures/conformance/social/startup-source-cases.json. Runs pinned lifecycle, pubsub and RPC startup with controlled Redis promises.
 const { requireNode26, sourceCapture } = require('./social-capture-common.cjs')
 requireNode26()
 if (!process.argv[2] || !process.argv[3]) throw Error('Usage: node tooling/social-service-startup-cases.cjs <upstream-checkout> <output.json>')

@@ -28,7 +28,6 @@ const { DEPLOY_REQUEST_TIMEOUT_MS } = await import('./utils');
 
 const URL = 'http://localhost:4000/api';
 
-/** Adopts the CLI on `port` with `deployToken`, as after main starts a deploy. */
 const adoptCli = (deployToken: string | undefined, port = 4000) =>
   registerDeployServer({ port, supportsDeployResource: true, deployToken });
 const PAYLOAD = { address: '0xabc', authChain: [], chainId: ChainId.ETHEREUM_MAINNET };
@@ -70,7 +69,6 @@ const sseResponse = (chunks: string[]) =>
     { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
   );
 
-/** An event stream that stays open after sending its chunks, as a silent server's does. */
 const openSseResponse = (chunks: string[]) =>
   new Response(
     new ReadableStream<Uint8Array>({
@@ -90,7 +88,6 @@ const sseEvent = (deployState: DeployState) =>
 
 type Route = (init?: RequestInit) => Response | Promise<Response>;
 
-/** Routes the mocked fetch by method and Accept header, one queued answer per call. */
 const mockServer = (routes: Record<string, Route[]>) => {
   fetchMock.mockImplementation(async (_input: string, init?: RequestInit) => {
     const method = (init?.method ?? 'get').toUpperCase();

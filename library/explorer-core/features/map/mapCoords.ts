@@ -1,6 +1,4 @@
-// Map space for the full-screen map: 20 map units per parcel, y up. Parcel (x, y) covers the
-// half-open square (20x-20, 20x] × (20y-20, 20y], so its centre is (20x-10, 20y-10) and a
-// position maps back to its parcel by rounding up.
+// Map space: 20 units per parcel, y up. Parcel (x, y) covers (20x-20, 20x] × (20y-20, 20y], centred on (20x-10, 20y-10); a position rounds up to its parcel.
 
 import { PARCEL_METERS } from './atlas'
 
@@ -67,7 +65,6 @@ export const VISIBLE_WORLD_BOUNDS: Rect = {
   yMax: WORLD_MAX_COORDS.y * PARCEL_UNITS
 }
 
-// The city is not square: two strips of extra parcels sit along its north and east edges.
 const INTERACTABLE_PARCEL_RECTS: Rect[] = [
   { xMin: MIN_PARCEL.x, yMin: MIN_PARCEL.y, xMax: MAX_SQUARE_CITY_PARCEL.x, yMax: MAX_SQUARE_CITY_PARCEL.y },
   { xMin: 62, yMin: 151, xMax: 162, yMax: MAX_PARCEL.y },

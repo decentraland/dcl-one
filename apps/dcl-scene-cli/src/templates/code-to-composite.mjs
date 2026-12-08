@@ -1,19 +1,3 @@
-// dcl-scene-cli code-to-composite driver. Runs the scene's built bundle once
-// under node against a mock renderer, keeps what the visual editor can edit
-// and writes assets/scene/main.composite + main.crdt. Ported from upstream
-// @dcl/sdk-commands commands/code-to-composite/{scene-executor,asset-migrator,
-// name-generator,composite-generator}.ts. The bundle is this CLI's split
-// loader, so it is loaded as the host runtime loads it (driver-common.mjs);
-// the ~system answers below are this capture's own: offline, with empties.
-//
-//   node code-to-composite.mjs <sceneRoot>
-//
-// The scene's @dcl/inspector and @dcl/ecs are used (the vendored ones, or a
-// real install): the editor engine is createEngineContext()'s, so the
-// component set written is exactly what the editor reads back. The one
-// stdout line is a JSON summary; scene console output goes to stderr. The
-// process exits when the summary is written, so a timer or a socket that the
-// scene left open does not keep it.
 import { createRequire } from 'node:module'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -33,8 +17,6 @@ if (typeof inspector.createEngineContext !== 'function' || typeof inspector.dump
 }
 const { ReadWriteByteBuffer } = req('@dcl/ecs/dist-cjs/serialization/ByteBuffer')
 
-// the editor engine: every component the inspector knows, plus react-ecs UI
-// so UI entities can be recognised and dropped (upstream filter)
 const { engine } = inspector.createEngineContext()
 const uiComponentIds = new Set()
 for (const name of ['UiTransform', 'UiText', 'UiBackground', 'UiInput', 'UiInputResult', 'UiDropdown', 'UiDropdownResult']) {
@@ -52,8 +34,6 @@ async function feed(bytes) {
   await engine.update(0)
 }
 
-// the renderer's initial state for the scene (upstream getInitialCrdtState):
-// a player and camera Transform, the UI canvas and the camera mode
 function putOperation(entity, component, value) {
   const data = new ReadWriteByteBuffer()
   component.schema.serialize(value, data)
@@ -86,9 +66,6 @@ function initialCrdtState() {
 const mainCrdtPath = path.join(root, 'main.crdt')
 const existingCrdt = fs.existsSync(mainCrdtPath) ? new Uint8Array(fs.readFileSync(mainCrdtPath)) : null
 
-// ~system/* for the bundle: Runtime serves the scene's own files (the loader
-// reads its chunks through it), EngineApi pipes what the scene sends its
-// renderer into the editor engine; everything else answers with empties
 const STATIC = {
   '~system/Runtime': {
     readFile: async ({ fileName }) => ({
@@ -209,8 +186,6 @@ for (const k of ['log', 'info', 'debug', 'warn', 'error', 'trace']) {
 }
 const fakeGlobal = { require: hostRequire, console: sceneConsole }
 
-// upstream filterInspectorCompatibleComponents: drop UI entities whole, and
-// the player Transform the initial state planted
 function filterInspectorCompatible() {
   const uiEntities = new Set()
   for (const component of engine.componentsIter()) {
@@ -229,9 +204,6 @@ function filterInspectorCompatible() {
   return uiEntities.size
 }
 
-// upstream migrateAssets: referenced files are copied under assets/scene/<Type>/
-// (models into their own folder with their gltf dependencies) and every
-// component path is rewritten
 const ASSET_TYPES = {
   Models: ['.gltf', '.glb'],
   Images: ['.png', '.jpg', '.jpeg', '.bmp'],
@@ -304,10 +276,6 @@ function fileDependency(uri) {
   return segments.join('/')
 }
 
-// External images and buffers a .gltf (JSON) or .glb (JSON chunk) names,
-// relative to the model file; data: URIs are embedded and need no copy.
-// `rejected` holds the uris that are not file dependencies (see
-// fileDependency), which are left as they are.
 function gltfDependencies(file) {
   const none = { deps: [], rejected: [] }
   const deps = []
@@ -350,9 +318,6 @@ function destinationFor(rel, prefix = '') {
   return path.join('assets', 'scene', type, file)
 }
 
-// What a copy of `fromAbs` to `toRel` would find there: nothing ('free'), a
-// file with the same bytes ('same') or anything else ('other'). The files are
-// read only when their sizes are equal.
 function found(fromAbs, toRel) {
   const toAbs = path.join(root, toRel)
   if (path.resolve(fromAbs) === path.resolve(toAbs)) return 'same'
@@ -407,7 +372,6 @@ function destination(toRel) {
 function copyInto(fromAbs, toRel) {
   if (!inside(root, fromAbs)) throw new Error(`${fromAbs} is outside the project`)
   const toAbs = destination(toRel)
-  // A destination that exists holds these bytes: claimDestination compared them.
   if (fs.existsSync(toAbs)) return
   fs.mkdirSync(path.dirname(toAbs), { recursive: true })
   fs.copyFileSync(fromAbs, toAbs)
@@ -461,7 +425,6 @@ function migrateAssets() {
   return { moved: Array.from(mapping, ([from, to]) => ({ from, to })), missing, skipped }
 }
 
-// upstream generateEntityNames: first matching component names the entity
 function stem(p) {
   return path.parse(path.basename(p)).name
 }
@@ -542,5 +505,4 @@ const summary = JSON.stringify({
   missingAssets: assets.missing,
   skippedDependencies: assets.skipped
 })
-// The run ends here, whatever the scene left running: a timer, a socket.
 process.stdout.write(summary + '\n', () => process.exit(0))

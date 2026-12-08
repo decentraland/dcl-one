@@ -15,7 +15,6 @@ type Click = (event: MouseEvent<HTMLElement>) => void
 type DesktopOs = 'windows' | 'macos'
 type AlternativeIcon = DesktopOs | 'ios' | 'android'
 
-/** An alternative platform: a link to its download, or a button (e.g. opening a QR dialog). */
 type DownloadAlternative = {
   icon: AlternativeIcon
   label: string
@@ -23,20 +22,15 @@ type DownloadAlternative = {
 } & ({ href: string; external?: boolean } | { href?: undefined; external?: undefined })
 
 type DownloadActionsProps = {
-  /** Opt into the landing layout (the reference's CTA widths and spacing) without changing other download contexts. */
+  /** Landing layout: the reference's CTA widths and spacing. */
   appearance?: DownloadAppearance
-  /** The installer for the visitor's OS; absent when none can run there. Without `os` (a desktop
-      the installers do not cover) the label keeps source's blank icon slot. */
+  /** The installer for the visitor's OS; absent when none can run there, and the label keeps a blank icon slot. */
   primary?: { label: ReactNode; os?: DesktopOs; osName?: string; href: string; onClick?: Click }
   epic?: { label: ReactNode; iconLabel: string; href: string; onClick?: Click }
-  /** The download counter line, e.g. "Total Downloads: +400K". */
   downloads?: ReactNode
-  /** Other platforms as icon-only controls, each named by `label`, in groups. Source's hero keeps each
-      platform in a group of its own (an empty one when the visitor's OS has no other installer). */
+  /** Other platforms as icon-only controls, grouped; each is named by `label`. */
   alternativeGroups?: readonly (readonly DownloadAlternative[])[]
-  /** The counter takes its own width; source's hero reserves 210px for it. */
   fit?: boolean
-  /** `center` for centered layouts such as the home hero; rows start-align by default. */
   align?: 'start' | 'center'
 }
 
@@ -71,7 +65,6 @@ function AlternativeImage({ icon, source }: { icon: AlternativeIcon; source: boo
   )
 }
 
-/** The desktop download CTAs shared by /download, the home hero and Come Hang Out. */
 function DownloadActions({
   primary,
   epic,
@@ -96,8 +89,8 @@ function DownloadActions({
         >
           {primary ? (
             <Button className={actionClass} href={primary.href} onClick={primary.onClick}>
-              {/* The OS mark names the platform, so it stays in the label rather than a decorative icon slot.
-                  The space keeps the accessible name "Download for Windows", not "forWindows". */}
+              {/* The OS mark stays in the label, so the name reads
+                  "Download for Windows", not "forWindows". */}
               <span className={styles.label}>
                 {primary.label}{' '}
                 {primary.os ? (
@@ -192,8 +185,7 @@ type StoreBadgeProps = {
   onClick?: Click
 }
 
-/** The official store badge on the primary action, as a new-tab link; the image is decorative, the
-    link is named. */
+/** Official store badge on the primary action: a new-tab link, named; the image is decorative. */
 function StoreBadge({ badge, label, href, onClick, appearance = 'default' }: StoreBadgeProps) {
   return (
     <Button

@@ -1,14 +1,10 @@
 import { StandardMerkleTree } from '@openzeppelin/merkle-tree'
 import { type SentTransaction } from './rpc'
 
-/** OffChainMarketplace V3 on Amoy: where every new trade is listed. */
 export const MARKETPLACE_V3 = '0x36fd1434a6c4b8ade80c9847c1d15033ce34488c'
-/** CouponManager for OffChainMarketplace V3 on Amoy: the manager new discounts are signed against. */
 export const COUPON_MANAGER_V3 = '0x6c956587d9fe70032781edcdc626310648575382'
-/** `received` asset type of a trade priced in USD-pegged MANA, which is what a credits price is. */
 const USD_PEGGED_MANA = 2
 
-/** A primary listing as `GET /v1/items` reports it. */
 export type MarketItem = {
   itemId: string
   contractAddress: string
@@ -18,7 +14,6 @@ export type MarketItem = {
   tradeContractAddress: string | null
 }
 
-/** A primary listing as `GET /v3/catalog/unified` reports it. */
 export type CatalogRow = {
   itemId: string
   contractAddress: string
@@ -33,7 +28,6 @@ export type MarketResponse = { status: number; body: unknown }
 
 const ok = (data: unknown): MarketResponse => ({ status: 200, body: { ok: true, data } })
 
-/** An in-memory marketplace-server: listings, trades and coupons, so a listing created in a spec shows up. */
 export function createMarket(seed: MarketSeed = {}) {
   const items = [...(seed.items ?? [])]
   const catalog = [...(seed.catalog ?? [])]
@@ -61,7 +55,6 @@ export function createMarket(seed: MarketSeed = {}) {
     if (method === 'POST' && path === '/v1/coupons') {
       const sent = body as { collections: string[]; checks: { effective: number } }
       const collections = [...new Set(sent.collections.map(c => c.toLowerCase()))]
-      // What the server adds: the manager it was signed against, the root it rebuilds, and its status.
       const coupon = {
         id: `coupon-${coupons.length + 1}`,
         ...sent,
@@ -93,7 +86,6 @@ export function createMarket(seed: MarketSeed = {}) {
     return null
   }
 
-  /** A public item order is what the shop lists: mirror it in both listing feeds. */
   function list(trade: Record<string, unknown>) {
     const [sent] = trade.sent as Array<{ contractAddress: string; itemId: string }>
     const [received] = trade.received as Array<{ assetType: number; amount: string }>
@@ -124,7 +116,6 @@ export function createMarket(seed: MarketSeed = {}) {
     }
   }
 
-  // A cancelled signature takes its trade off the market, as the indexer would.
   function applyTransaction(tx: SentTransaction) {
     if (tx.fn !== 'cancelSignature') return
     for (const coupon of coupons) {

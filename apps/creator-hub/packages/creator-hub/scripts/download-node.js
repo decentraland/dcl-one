@@ -1,17 +1,7 @@
 /**
- * Downloads a real Node.js binary into `node-bin/` so the packaged app can spawn scene
- * tooling on it instead of on Electron.
- *
- * Why: the Hub runs `sdk-commands`, npm and the scene optimizer as child processes. On
- * Electron, `process.execPath` is the Electron Helper and native modules load against
- * Electron's module ABI. The optimizer toolchain (sharp) ships builds for Node's ABIs only,
- * so the optimizer refuses to run without a real Node (`main/src/modules/optimizer`).
- *
- * The preview of a scene with `authoritativeMultiplayer` can also start a multiplayer server
- * through the scene's own sdk-commands. That server uses `isolated-vm`, which ships builds for
- * Node's ABIs only. Node 22 (ABI 127) matches the vendored Intel Mac build below.
- *
- * Runs as part of the electron-builder `beforePack` hook, once per target arch.
+ * Downloads a real Node.js binary into `node-bin/`, so scene tooling (`sdk-commands`, npm, the scene
+ * optimizer) runs on Node rather than on Electron. Node's ABI is what `sharp` and `isolated-vm` ship
+ * builds for. Runs in the electron-builder `beforePack` hook, once per target arch.
  */
 import path from 'path';
 import fs from 'fs';
@@ -22,13 +12,8 @@ import { execFileSync } from 'child_process';
 const NODE_VERSION = 'v22.23.2';
 const DIST_BASE = `https://nodejs.org/dist/${NODE_VERSION}`;
 
-// electron-builder's platform names -> the ones nodejs.org uses.
 const PLATFORMS = { darwin: 'darwin', mas: 'darwin', win32: 'win', linux: 'linux' };
 
-/**
- * electron-builder hands us an Arch enum value, whose numeric ordering is not something we
- * want to depend on. Prefer the name when it is available.
- */
 function archName(context) {
   const raw = context.arch;
   if (typeof raw === 'string') return raw;
@@ -42,11 +27,6 @@ async function fetchBuffer(url) {
   return Buffer.from(await res.arrayBuffer());
 }
 
-/**
- * The published SHASUMS256.txt lists every artifact for the release; pick out the line for
- * the one we are downloading. A missing entry means we built the filename wrong, so treat
- * it as a failure rather than skipping the check.
- */
 function expectedHash(shasums, archiveName) {
   const line = shasums.split('\n').find(l => l.trim().endsWith(` ${archiveName}`));
   if (!line) throw new Error(`no SHASUMS256 entry for ${archiveName}`);
@@ -54,15 +34,9 @@ function expectedHash(shasums, archiveName) {
 }
 
 /**
- * Unpacks the archive whole, keeping the layout Node ships with.
- *
- * The layout is not incidental: npm derives its global prefix from `process.execPath` —
- * `dirname(dirname(execPath))` on unix, `dirname(execPath)` on Windows — and then expects
- * `<prefix>/lib/node_modules` (or `<prefix>/node_modules`) to exist. Shipping a bare binary in a
- * flat directory gives npm a prefix that points at nothing, and `npm exec` dies with ENOENT on
- * `lstat` the moment it looks at the global tree. Keeping the stock layout makes the prefix
- * correct by construction, and also lets sdk-commands' own `findNpxCliJs()` resolve npx from the
- * binary the same way it would for any normal Node install.
+ * Unpacks the archive whole, keeping Node's own layout. npm derives its global prefix from
+ * `process.execPath` and expects `<prefix>/lib/node_modules` beside it; a flat binary gives it a prefix
+ * with nothing under it, and `npm exec` fails with ENOENT.
  */
 function extract(archive, archiveName, destDir, isWindows) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-node-'));
@@ -73,7 +47,6 @@ function extract(archive, archiveName, destDir, isWindows) {
     fs.mkdirSync(destDir, { recursive: true });
 
     if (isWindows) {
-      // unzip cannot strip leading path components, so unpack and lift the inner directory.
       execFileSync('unzip', ['-q', '-o', archivePath, '-d', tmp]);
       const stripped = path.basename(archiveName, '.zip');
       for (const entry of fs.readdirSync(path.join(tmp, stripped))) {
@@ -106,11 +79,9 @@ function extract(archive, archiveName, destDir, isWindows) {
 }
 
 /**
- * The Linux binary ships with its symbol table and debug info, which only a native debugger
- * reads: native addons bind through the dynamic symbol table, and `strip` keeps that one.
- * Only called once the archive has passed its checksum. macOS and Windows binaries are signed,
- * and a strip would change the signed bytes, so they stay as downloaded. A failure (no `strip`
- * on the build machine, or one built for another architecture) ships the binary as downloaded.
+ * Strips the Linux binary's debug info, keeping the dynamic symbol table that native addons bind
+ * through. Only after the archive's checksum passes. macOS and Windows binaries are signed, so they
+ * are left alone; a failed strip ships the binary as downloaded.
  */
 function stripLinuxBinary(binary, platform) {
   if (platform !== 'linux' || process.platform !== 'linux') return;
@@ -127,17 +98,12 @@ function stripLinuxBinary(binary, platform) {
 }
 
 /**
- * `isolated-vm` ships prebuilt binaries for every platform the Hub targets EXCEPT Intel Mac,
- * where it would otherwise try to compile from source (needs Xcode and a C++20 compiler,
- * which creators do not have). We vendor a cross-compiled one.
+ * `isolated-vm` has no prebuild for Intel Mac and would otherwise compile from source, which needs
+ * Xcode and creators do not have. A cross-compiled build is vendored and dropped beside the binary,
+ * where node-gyp-build looks for `prebuilds/`.
  *
- * node-gyp-build looks for a `prebuilds/` directory next to the running node binary once the
- * package's own lookup comes up empty, so dropping the file beside the binary is all it takes —
- * nothing has to patch the copy that npx installs at runtime. Note "beside the binary" means the
- * directory holding the executable itself, not the top of the install.
- *
- * Built with: npx node-gyp rebuild --release --arch=x64 --target=<NODE_VERSION minus the v>
- * from inside node_modules/isolated-vm, on any Mac. Rebuild if NODE_VERSION crosses a major.
+ * Built with: npx node-gyp rebuild --release --arch=x64 --target=<NODE_VERSION minus the v> from
+ * node_modules/isolated-vm, on any Mac. Rebuild when NODE_VERSION crosses a major.
  */
 function copyVendoredPrebuilds(binaryDir, platform, arch) {
   if (platform !== 'darwin' || arch !== 'x64') return;

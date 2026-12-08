@@ -91,7 +91,6 @@ type FakeChild = {
   exit: () => void;
   crash: (err: Error) => void;
   release: () => void;
-  /** One output chunk of a stream, delivered to the matchers that listen to it. */
   print: (chunk: string, stream?: 'stdout' | 'stderr') => void;
 };
 
@@ -630,7 +629,6 @@ describe('bevy-realm restarts', () => {
         next = createFakeChild();
         mocks.child = next.child;
         vi.mocked(getAvailablePort).mockResolvedValueOnce(8005);
-        // a pipe chunk can end mid-line
         fake.print(SERVER_EXITED.slice(0, 30));
         fake.print(SERVER_EXITED.slice(30));
       });

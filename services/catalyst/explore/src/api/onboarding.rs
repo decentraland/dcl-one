@@ -372,8 +372,6 @@ fn validate_checkpoint(body: &CheckpointRequest) -> Result<(), String> {
     if texts.into_iter().flatten().any(|text| text.contains('\0')) {
         return Err("text fields must not contain NUL characters".to_string());
     }
-    // A wallet identifier is stored lowercased, and lowercasing can lengthen a
-    // string ('İ' is two characters lowercased): the stored form is measured.
     let ulen = if body.identifier_type == "wallet" {
         body.user_identifier.to_lowercase().chars().count()
     } else {
@@ -404,7 +402,6 @@ fn validate_checkpoint(body: &CheckpointRequest) -> Result<(), String> {
         if !metadata.is_object() {
             return Err("metadata must be an object".to_string());
         }
-        // jsonb refuses a NUL, in a key or a value alike.
         if json_has_nul(metadata) {
             return Err("metadata must not contain NUL characters".to_string());
         }
@@ -1000,12 +997,10 @@ mod tests {
                 "metadata must not contain NUL characters"
             );
         }
-        // a literal backslash-u text is no NUL
         let mut escaped = base();
         escaped.metadata = Some(serde_json::json!({ "k": "\\u0000" }));
         assert!(validate_checkpoint(&escaped).is_ok());
 
-        // 'İ' lowercases to two characters: 255 of them store as 510
         let mut wallet = base();
         wallet.wallet = Some("İ".repeat(MAX_WALLET_LEN));
         assert_eq!(

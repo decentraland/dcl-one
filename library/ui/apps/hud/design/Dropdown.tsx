@@ -1,6 +1,3 @@
-// Dropdown — the shared Dropdown as the HUD's sort list: plain text options with full keyboard nav (arrows,
-// Home/End, Enter), controlled or uncontrolled. While its list is open it is a cancel layer, so the engine's
-// Cancel action (key or gamepad) closes just the list and not the panel around it.
 
 import { Dropdown as SharedDropdown } from '@dcl/one-ui'
 import { registerCancelLayer } from '@explorer-core/lib/cancelLayers'

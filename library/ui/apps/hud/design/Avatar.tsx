@@ -1,29 +1,17 @@
-// Avatar — the shared ProfilePic in its HUD look, with the HUD's handling of a picture that is not there yet:
-// the host's picture URL, and a failed picture probed again and brought back everywhere it shows.
 
 import { useEffect, useSyncExternalStore, type HTMLAttributes } from 'react'
 import { nativeProfileImage } from '@hud-host'
 import { ProfilePic } from '@dcl/one-ui'
 
-/** A failed picture is probed again after each of these: a fresh profile's snapshot URL is published
- *  before the server has rendered it (~10-15 s), and nothing says when it lands. */
 const RETRY_DELAYS_MS = [2_000, 4_000, 8_000, 16_000, 32_000]
 
-// Failed pictures, shared by every Avatar showing the same URL: one probe per retry, and a load
-// (the probe's, or an <img> that was still in flight) puts the picture back up everywhere at once.
-// Each failure is its own object, so a probe from an earlier failure of the same URL stands down.
-// A URL is probed only while an Avatar shows it: the last one to unmount forgets its failure, so no
-// timer outlives the pictures it is for, and the next to mount tries the <img> again.
 interface Failure {
   attempt: number
-  /** The pending retry, while one waits. */
   timer?: ReturnType<typeof setTimeout>
-  /** A probe is loading; its result schedules the next retry. */
   probing?: boolean
 }
 const failedAttempts = new Map<string, Failure>()
 const listeners = new Set<() => void>()
-/** How many mounted Avatars show each URL. */
 const shown = new Map<string, number>()
 
 function subscribe(listener: () => void): () => void {
@@ -73,11 +61,9 @@ function failed(src: string): void {
 
 function scheduleProbe(src: string, failure: Failure): void {
   if (failure.attempt >= RETRY_DELAYS_MS.length) {
-    // out of retries: Avatars showing the initial keep it, the next one to mount tries again
     failedAttempts.delete(src)
     return
   }
-  // an <img> that failed before its Avatar's effect ran: show() schedules the retry
   if (!shown.has(src)) return
   failure.timer = setTimeout(() => {
     failure.timer = undefined
@@ -97,8 +83,6 @@ function scheduleProbe(src: string, failure: Failure): void {
 
 type Status = 'online' | 'away' | 'offline'
 
-/** Whether `src` failed and waits for a probe, and the handlers that report its `<img>`'s load or failure. The
- *  failure is shared by URL with every Avatar, so a picture that comes back shows everywhere at once. */
 export function useRetriedPicture(src: string | undefined): { failed: boolean; onLoad?: () => void; onError?: () => void } {
   const isFailed = useSyncExternalStore(subscribe, () => src != null && failedAttempts.has(src))
   useEffect(() => (src ? show(src) : undefined), [src])
@@ -106,20 +90,13 @@ export function useRetriedPicture(src: string | undefined): { failed: boolean; o
 }
 
 interface AvatarProps extends Omit<HTMLAttributes<HTMLSpanElement>, 'children' | 'color'> {
-  /** Face snapshot URL; falls back to the colored initial when absent or it fails. */
   src?: string
-  /** Used for the initial fallback + alt text. */
   name: string
-  /** The picture's text alternative when it is not the name; `""` for a picture shown beside the name. */
   alt?: string
-  /** Fallback background / ring tint. */
   color?: string
-  /** Diameter in px (default 32). */
   size?: number
   status?: Status
-  /** The picture inset in its colour disc under a thin ring, as on the sidebar rail. */
   framed?: boolean
-  /** Status dot corner: bottom-right (default) or a smaller dot at the top-right (friends list). */
   dotPosition?: 'bottom' | 'top'
 }
 

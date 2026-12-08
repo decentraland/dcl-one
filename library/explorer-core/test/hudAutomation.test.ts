@@ -41,7 +41,6 @@ beforeEach(() => {
   vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
     return boxes.get(this) ?? new DOMRect(0, 0, 0, 0)
   })
-  // the topmost placed element whose box holds the point, as a hit test would find it
   atPoint = (x, y) => {
     const hits = Array.from(document.body.querySelectorAll('*')).filter((el) => {
       const box = boxes.get(el)
@@ -91,7 +90,6 @@ describe('finding controls', () => {
   it('reads adjacent text nodes as one run, and an element boundary as a space', () => {
     const root = render('<button><span>Genesis Plaza</span><span class="rating"><svg aria-hidden="true"></svg></span></button>')
     const rating = root.querySelector('.rating')!
-    // what JSX's `{rating}%` renders: two text nodes side by side
     rating.append(document.createTextNode('97'), document.createTextNode('%'))
     place(root.querySelector('button')!, 0, 0)
     expect(listControls()).toEqual([{ role: 'button', name: 'Genesis Plaza 97%' }])
@@ -286,7 +284,6 @@ describe('scrolling a control into view', () => {
   })
 
   it('scrolls instantly to the nearest edge for a click, and measures after', () => {
-    // a panel clips the button: its centre is in the window but under the panel's footer
     const root = render('<button>Equip</button><div id="footer"></div>')
     const button = place(root.firstElementChild!, 10, 90, 100, 30)
     place(root.querySelector('#footer')!, 0, 100, 500, 100)
@@ -391,7 +388,6 @@ describe('the commands', () => {
   })
 
   it("take the name window.engine's wrapper sends as a JSON string", () => {
-    // engine.hudClick('Backpack') arrives as "Backpack", quotes included
     expect(parseSelector('"Backpack"')).toEqual({ name: 'Backpack' })
     expect(parseSelector(' "Explore as guest" ')).toEqual({ name: 'Explore as guest' })
     expect(parseSelector('["Backpack"]')).toEqual({ name: '["Backpack"]' })
@@ -424,7 +420,6 @@ describe('the commands', () => {
 })
 
 describe('waiting for a control', () => {
-  // the page changes while a wait polls: advance fake time, then change the DOM
   const later = async (ms: number, change: () => void = () => undefined): Promise<void> => {
     await vi.advanceTimersByTimeAsync(ms)
     change()
@@ -459,7 +454,6 @@ describe('waiting for a control', () => {
     await later(250, () => root.remove())
     await later(100)
     expect(await wait).toEqual({ ok: true, value: { found: false } })
-    // already gone: at once
     expect(await waitForControl({ name: 'Spinner', state: 'hidden' })).toEqual({ found: false })
   })
 
@@ -487,7 +481,6 @@ describe('waiting for a control', () => {
     const root = render('<button>Equip</button><div id="cover"></div>')
     place(root.firstElementChild!, 0, 0)
     place(root.querySelector('#cover')!, 0, 0, 500, 500)
-    // visible and enabled count at once; actionable waits for the cover to go
     expect(await waitForControl({ name: 'Equip', state: 'enabled' })).toMatchObject({ actionable: false })
     const wait = settled(waitForControl({ name: 'Equip', state: 'actionable' }))
     await later(200, () => root.querySelector('#cover')!.remove())
@@ -553,7 +546,6 @@ describe('waiting for a control', () => {
     await later(100)
     expect(await wait).toMatchObject({ ok: false, error: expect.stringContaining('timed out after 10000 ms') })
 
-    // the control arrives just before the deadline: still found
     wait = settled(waitForControl({ name: 'Late', timeout: 1000 }))
     await later(990, () => place(render('<button>Late</button>').firstElementChild!, 0, 0))
     await later(10)
@@ -588,7 +580,6 @@ describe('waiting for a control', () => {
     place(root.firstElementChild!, 0, 0)
     const run = PAGE_COMMANDS['/hud_wait'].run
     expect(JSON.parse(await run('Backpack'))).toMatchObject({ found: true })
-    // what window.engine.hudWait('Backpack') sends
     expect(JSON.parse(await run('"Backpack"'))).toMatchObject({ found: true })
     expect(JSON.parse(await run('{"name":"Backpack","state":"actionable","timeout":500}'))).toMatchObject({ actionable: true })
     expect(JSON.parse(await run('{"name":"Gone","state":"hidden"}'))).toEqual({ found: false })
@@ -619,14 +610,11 @@ describe('trusted input from a test runner', () => {
     __dclTrustedInputDone?: (id: number, error: string | null) => void
   }
   const runnerWindow = window as RunnerWindow
-  // a request as the runner receives it: the page chooses the id
   const req = (fields: object) => ({ id: expect.any(Number), ...fields })
 
   let runner: ReturnType<typeof vi.fn<(json: string) => void>>
   let sent: Sent[]
-  // what the input does to the page, as the browser would
   let effect: (request: Sent) => void
-  // the runner's answer to a request: an error message, null for done, false for none
   let answer: (request: Sent) => string | null | false
 
   beforeEach(() => {
@@ -637,7 +625,6 @@ describe('trusted input from a test runner', () => {
       const request = JSON.parse(json) as Sent
       sent.push(request)
       effect(request)
-      // the runner answers once its input call has returned: on a later turn
       const reply = answer(request)
       if (reply !== false) queueMicrotask(() => runnerWindow.__dclTrustedInputDone?.(request.id, reply))
     })
@@ -651,7 +638,6 @@ describe('trusted input from a test runner', () => {
   })
 
   const placeButton = (): Element => place(render('<button>Backpack</button>').firstElementChild!, 10, 20, 100, 40)
-  // the command's promise, whether or not it ran to a promise
   const command = (name: string, rest: string): Promise<string> => Promise.resolve(PAGE_COMMANDS[name].run(rest))
 
   it('asks for input with one JSON string, a distinct integer id each time', async () => {
@@ -695,7 +681,6 @@ describe('trusted input from a test runner', () => {
   describe('filling a field', () => {
     const placeField = (html: string): HTMLInputElement =>
       place(render(html).firstElementChild!, 10, 20, 200, 30) as HTMLInputElement
-    // the field's text a browser would replace when typing: what is selected, and where focus is
     const watchTyping = (input: HTMLInputElement, typed: { selected: string; focused: boolean }[]) =>
       (request: Sent): void => {
         if (request.op === 'click') return
@@ -715,7 +700,6 @@ describe('trusted input from a test runner', () => {
         req({ op: 'click', x: 110, y: 35, button: 'left' }),
         req({ op: 'insertText', text: 'Genesis' })
       ])
-      // the field is focused, though the click was not a DOM event that could focus it
       expect(typed).toEqual([{ selected: 'old', focused: true }])
       expect(result).toMatchObject({ found: true, name: 'Search', value: 'Genesis', input: 'trusted' })
     })
@@ -735,7 +719,6 @@ describe('trusted input from a test runner', () => {
 
     it('reports the value the field holds afterwards, not the text it was given', async () => {
       placeField('<input aria-label="Search" value="old">')
-      // the page refuses the change
       const result = JSON.parse(await PAGE_COMMANDS['/hud_fill'].run('{"name":"Search","text":"Genesis"}'))
       expect(result).toMatchObject({ value: 'old', input: 'trusted' })
     })
@@ -934,7 +917,6 @@ describe('trusted input from a test runner', () => {
     it('names the request that was not answered', async () => {
       vi.useFakeTimers()
       place(render('<input aria-label="Search">').firstElementChild!, 0, 0)
-      // the click is answered, the text is not
       answer = (request) => (request.op === 'click' ? null : false)
       const fill = command('/hud_fill', '{"name":"Search","text":"x"}').catch((e: Error) => e.message)
       await vi.advanceTimersByTimeAsync(TRUSTED_INPUT_TIMEOUT_MS)
@@ -981,7 +963,6 @@ describe('without a test runner', () => {
     const w = window as Window & { __dclPageCommands?: Record<string, unknown>; __dclTrustedInputDone?: unknown }
     expect(typeof w.__dclTrustedInputDone).toBe('function')
     expect(Object.keys(w.__dclPageCommands ?? {})).toEqual(Object.keys(PAGE_COMMANDS))
-    // the sign-in commands are a test runner's: a page nobody drives gets neither
     expect(w.__dclPageCommands).not.toHaveProperty('/hud_login')
     expect(w.__dclPageCommands).not.toHaveProperty('/hud_logout')
     delete w.__dclPageCommands
@@ -1047,7 +1028,7 @@ describe("the native bridge's hudAutomation listener", () => {
     }
     vi.stubGlobal('BroadcastChannel', class { postMessage() {} })
     installCefNativeBridge()
-    replies.length = 0 // what the bridge sends as it starts is not a reply
+    replies.length = 0
     hear = listeners.get('hudAutomation')!
   })
   afterEach(() => {

@@ -13,7 +13,6 @@ const markerTitle = (title: string): string => (title.length > MAX_TITLE_LENGTH 
 
 export interface PlaceMarker {
   id: string
-  /** The parcel the marker is keyed and clustered by. */
   key: Vec2
   position: Vec2
   title: string
@@ -37,13 +36,11 @@ function placeParcels(place: DiscoverPlace): Vec2[] {
   return out
 }
 
-/** The parcel a place's marker stands on, or null for a place without parcels. */
 function placeMarkerParcel(place: DiscoverPlace): Vec2 | null {
   const parcels = placeParcels(place)
   return parcels.length > 0 ? parcelsCenter(parcels) : null
 }
 
-/** One marker per live event that is not in a world; where two share a parcel the first stands. */
 export function liveEventMarkers(events: readonly EventData[]): EventMarker[] {
   const seen = new Set<string>()
   const out: EventMarker[] = []
@@ -58,7 +55,6 @@ export function liveEventMarkers(events: readonly EventData[]): EventMarker[] {
   return out
 }
 
-/** Points of interest, keyed and drawn on each place's centre parcel. */
 export function poiMarkers(places: readonly DiscoverPlace[]): PlaceMarker[] {
   const seen = new Set<string>()
   const out: PlaceMarker[] = []
@@ -73,7 +69,6 @@ export function poiMarkers(places: readonly DiscoverPlace[]): PlaceMarker[] {
   return out
 }
 
-/** Search and category results: keyed by base parcel, drawn on the centre parcel; worlds have no place on the map. */
 export function resultMarkers(places: readonly DiscoverPlace[]): PlaceMarker[] {
   const seen = new Set<string>()
   const out: PlaceMarker[] = []

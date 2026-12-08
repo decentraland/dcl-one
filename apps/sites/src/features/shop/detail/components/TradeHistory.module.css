@@ -1,7 +1,3 @@
-/* Owners and latest sales as decentraland.org's Shop lays out a table of accounts: its resellers table
-   (ResellersModal.styles.ts: TableWrap, Table, Owner, rowButton on the glass Button, Pager) under the item
-   page's rail title. Tokens: dark.hairline rgba(255,255,255,.12), dark.raised rgba(255,255,255,.06),
-   dark.focusEdge rgba(255,255,255,.4), glassFaint .1, glass .2, glassText .7, softWhite #fcfcfc, text2 #242129. */
 
 .section {
   display: flex;
@@ -17,7 +13,6 @@
   gap: 12px;
 }
 
-/* The PDP rail's title ("You might also like"). */
 .title {
   margin: 0;
   font-size: 22px;
@@ -33,7 +28,6 @@
   white-space: nowrap;
 }
 
-/* overlayLight, the veil the Shop's cart panels sit on, so the table reads as a surface rather than lines on the field. */
 .wrap {
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 16px;
@@ -90,7 +84,6 @@
   background: rgba(255, 255, 255, 0.1);
 }
 
-/* Owners: the item number and the action keep to their content; the owner takes the rest. */
 .owners th:first-of-type,
 .owners td:first-of-type {
   width: 120px;
@@ -102,7 +95,6 @@
   padding-right: 16px;
 }
 
-/* Sales: the two accounts share most of the row; type, date and price take what their longest value needs. */
 .sales th:nth-of-type(1),
 .sales th:nth-of-type(2) {
   width: 26%;
@@ -122,7 +114,6 @@
   text-overflow: ellipsis;
 }
 
-/* Inline boxes in a cell (the account, the MANA amount) centred on the row like its plain text. */
 .table td > * {
   vertical-align: middle;
 }
@@ -130,7 +121,6 @@
 .person {
   display: inline-flex;
   align-items: center;
-  /* An inline-flex box sits on the text baseline; centred instead, so the name lines up with the row's other cells. */
   vertical-align: middle;
   gap: 10px;
   min-width: 0;
@@ -173,7 +163,6 @@
   white-space: nowrap;
 }
 
-/* The row action: rowButton on the glass Button, shown on the row it belongs to (always on touch). */
 .actions {
   text-align: right;
 }
@@ -256,7 +245,6 @@
   white-space: nowrap;
 }
 
-/* Phone widths: every row stacks into a card, each cell under its column's name (data-label), as upstream. */
 @media (max-width: 768px) {
   .table {
     min-width: 0;

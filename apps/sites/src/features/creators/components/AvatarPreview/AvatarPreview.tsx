@@ -28,7 +28,6 @@ type Props = {
   id: string
   source: AvatarPreviewSource
   avatar: AvatarAttributes
-  /** Ignored while an emote item is the subject: the item owns the animation then. */
   emote?: PreviewEmote
   onLoad?: (renderer?: PreviewRenderer) => void
   onError?: (error: Error) => void
@@ -42,11 +41,6 @@ type Props = {
   testId?: string
 }
 
-/**
- * The shared avatar preview. Picks the renderer once (`usePreviewRenderer`), then mounts the
- * WearablePreview once with a frozen snapshot of the URL-bound options and pushes every later change
- * through `lib/previewBridge`, so avatar and item changes never reload the iframe.
- */
 export function AvatarPreview(props: Props) {
   const renderer = usePreviewRenderer()
   const testId = props.testId ?? 'avatar-preview'
@@ -93,7 +87,6 @@ function MountedPreview({
   const onControllerRef = useRef(onController)
   onControllerRef.current = onController
 
-  // The iframe exists once the preview has committed; the bridge and the controller attach to it by id.
   useEffect(() => {
     const iframe = document.getElementById(id)
     if (!(iframe instanceof HTMLIFrameElement)) return

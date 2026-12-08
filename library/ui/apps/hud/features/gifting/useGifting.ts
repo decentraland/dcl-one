@@ -1,14 +1,8 @@
-// Gift, where the host can sign a transfer (`@hud-host`'s `gifting`; Sites /play): whether to offer it, and the
-// tokens already sent as gifts that the owned catalog may still list. The host checks and signs each gift itself.
 import { useEffect, useState } from 'react'
 import { gifting } from '@hud-host'
 import type { PendingGift } from '@explorer-core/hostContract'
 import { useOptionalSession } from '../session/SessionContext'
 
-/**
- * Whether Gift is offered to this session: a host that can sign, and its yes for this sign-in (the session's phase
- * and account), asked as the surface opens. Hidden on any failure, and while the answer is pending.
- */
 export function useGiftingAvailable(): boolean {
   const session = useOptionalSession()
   const signIn = `${session?.phase ?? ''}|${session?.login.account ?? ''}`
@@ -28,10 +22,6 @@ export function useGiftingAvailable(): boolean {
   return gifting != null && available
 }
 
-/**
- * The tokens sent as gifts that may not have left the account yet: read from the host as the picker opens, plus each
- * one the host sends while it is open. Gifts the host reports while the read is in flight are kept.
- */
 export function usePendingGifts(): readonly PendingGift[] {
   const [pending, setPending] = useState<readonly PendingGift[]>([])
   useEffect(() => {

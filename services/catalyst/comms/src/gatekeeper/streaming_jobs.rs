@@ -94,7 +94,6 @@ pub fn spawn_jobs(state: &Arc<CommsState>, jobs: &Jobs) {
             },
         );
     }
-    // Notifications only queue hints. Destructive effects retain this fleet lease.
     let state = state.clone();
     jobs.spawn_leased("comms-streaming-key-listener", move |ctx| {
         let state = state.clone();
@@ -268,10 +267,8 @@ pub(super) async fn prepare(
     let mut grant_candidates: Option<GrantCandidates> = None;
     let event = if let Some(kind) = command.notification() {
         let result = tokio::time::timeout(Duration::from_secs(5), async {
-            // Freeze the admins with their granters alongside the place context
-            // and binding lookups, so neither waits on the other: a re-grant
-            // before a retry overwrites both on the row. A failed freeze leaves
-            // the retry to capture them, as before.
+            // Freeze the admins with their granters alongside the place context and binding lookups, so neither
+            // waits on the other. A failed freeze leaves the retry to capture them.
             let saved_key = admin_place_key.clone();
             let freeze = async {
                 match scene_grant_candidates(&state.pool, saved_key.as_deref(), room.as_deref(), at).await {
@@ -280,7 +277,6 @@ pub(super) async fn prepare(
                 }
             };
             let capture = async {
-                // Keep the original context even if binding recovery fails or times out.
                 context = key_context(state, &place_id, room.as_deref()).await?;
                 if binding_pending {
                     admin_place_key = notification_admin_key(&state.pool, id, room.as_deref()).await?;
@@ -402,13 +398,9 @@ async fn world_key_context(
             positions: serde_json::json!([]),
         })
     };
-    // The scene's own footprint, so the holders of its parcels are told; the
-    // room names the scene, not its parcels, so the resolver reads them. A
-    // resolver that cannot be read fails the preparation, and the job tries
-    // the key again later (fail closed: never a notice with fewer holders).
-    // A room whose scene is gone keeps the catalogue row's footprint, or none
-    // (`positions = []`) without a catalogue row: parcel grantees are then
-    // not told.
+    // The scene's own footprint, so its parcel holders are told: the room names the scene, not its
+    // parcels, so the resolver reads them. A failed read fails the preparation and the job retries
+    // later (fail closed). A room whose scene is gone keeps the catalogue footprint, or none (`positions = []`).
     let request = crate::rooms::RoomRequest::NamedWorldScene { room };
     match state.scenes.resolve(request).await {
         Ok(resolved) => {
@@ -567,7 +559,6 @@ pub(super) async fn enqueue_prepared<'e, E: sqlx::PgExecutor<'e>>(
     let (recipients, recipients_resolved) = snapshot.unwrap_or((&[], false));
     let kind = command.notification().map(|kind| kind.as_str());
     let force = command.permits_running();
-    // The predicate rechecks expiry and the webhook version after the snapshot lookup.
     let changed:Option<Uuid> = sqlx::query_scalar(
         "WITH removed AS (UPDATE social.scene_stream_access SET active=false,streaming=false \
          WHERE id=$1 AND active AND ($3 OR NOT streaming) AND streaming_state_version=$4 \
@@ -715,7 +706,6 @@ const RESET_REPLACEMENT_GRACE: chrono::Duration = chrono::Duration::hours(1);
 /// key is refused since its intent was stored); a failure retries the row,
 /// which skips the ingress already deleted and tells the owner once.
 async fn deliver(state: &CommsState, row: &Cleanup, token: Uuid) -> Result<(), ApiError> {
-    // Each failure is logged here: the caller reports one of them.
     let failed = |error: &ApiError| tracing::warn!(access_id = %row.access_id, %error, "stream cleanup step failed");
     let ingress = delete_ingress(state, row, token).await.inspect_err(failed);
     let evicted = evict_publishers(state, row).await.inspect_err(failed);
@@ -725,7 +715,6 @@ async fn deliver(state: &CommsState, row: &Cleanup, token: Uuid) -> Result<(), A
 async fn delete_ingress(state: &CommsState, row: &Cleanup, token: Uuid) -> Result<(), ApiError> {
     if !row.ingress_deleted {
         if let Some(id) = row.ingress_id.as_deref().filter(|id| !id.is_empty()) {
-            // LiveKit answers when the ingress worker stopped the push.
             tokio::time::timeout(Duration::from_secs(5), state.ingress().delete_ingress(id))
                 .await
                 .map_err(|_| ApiError::internal("stream cleanup ingress timed out"))?
@@ -779,9 +768,8 @@ async fn notify(state: &CommsState, row: &Cleanup, token: Uuid) -> Result<(), Ap
         // converted: recipients already told of the reset are not told again.
         if kind == StreamingNotificationKind::KeyReset && !replacement && !row.notification_started
         {
-            // A replacement commits with its reset intent (`replace_access`), so one still
-            // missing after the grace period never will (an intent from before that, or the
-            // replacement revoked in turn): the reset is delivered as the revocation it is.
+            // A replacement commits with its reset intent (`replace_access`), so one still missing after the
+            // grace period never will; the reset is then delivered as the revocation it is.
             let now = chrono::Utc::now().naive_utc();
             if now - row.occurred_at > RESET_REPLACEMENT_GRACE {
                 sqlx::query("UPDATE social.scene_stream_cleanup SET notification_kind='streaming_key_revoke', metadata=NULL, recipient_cursor=0, notification_started=false \
@@ -851,7 +839,6 @@ async fn notify(state: &CommsState, row: &Cleanup, token: Uuid) -> Result<(), Ap
             if changed.rows_affected() == 0 {
                 return Err(ApiError::internal("stream cleanup lease lost"));
             }
-            // Expand scalar-era intents; a saved owner is not a complete set.
             if let Some(recipient) = &row.recipient {
                 recipients.push(recipient.clone());
             }
@@ -915,7 +902,6 @@ async fn notify(state: &CommsState, row: &Cleanup, token: Uuid) -> Result<(), Ap
                 saved_context["admin_grants"] = serde_json::json!(grants);
             }
             let grants = super::notifications::grant_pairs(saved_context.get("admin_grants"));
-            // Save exact evidence before another authority lookup can fail or retire.
             let changed = sqlx::query("UPDATE social.scene_stream_cleanup SET source_context=$3 WHERE access_id=$1 AND claim_token=$2 AND NOT recipients_resolved")
                 .bind(row.access_id).bind(token).bind(&saved_context).execute(&state.pool).await?;
             if changed.rows_affected() == 0 {
@@ -980,9 +966,8 @@ async fn notify(state: &CommsState, row: &Cleanup, token: Uuid) -> Result<(), Ap
     if cursor > recipients.len() {
         return Err(ApiError::internal("invalid stream notification cursor"));
     }
-    // Commit the delivery decision before the first possible acceptance. A
-    // replacement created after acceptance cannot suppress an unfinished suffix,
-    // even if a crash prevented the first cursor checkpoint.
+    // Commit the delivery decision before the first possible acceptance, so a replacement created after
+    // acceptance cannot suppress an unfinished suffix, even if a crash skipped the first checkpoint.
     if !row.notification_started {
         let changed=sqlx::query("UPDATE social.scene_stream_cleanup SET notification_started=true WHERE access_id=$1 AND claim_token=$2 AND recipient_cursor=$3")
             .bind(row.access_id).bind(token).bind(row.recipient_cursor).execute(&state.pool).await?;
@@ -1059,7 +1044,6 @@ async fn reconcile_kind(state: &CommsState, kind: &str) -> Result<(), ApiError> 
         AND (streaming_checked_at IS NULL OR streaming_checked_at<=$3) \
         ORDER BY streaming_checked_at NULLS FIRST,id LIMIT $1")))
         .bind(RECONCILE_BATCH).bind(started_before).bind(checked_before).fetch_all(&state.pool).await?;
-    // At most 20 reads in groups of five; each group finishes before the next.
     for group in rows.chunks(5) {
         let results = futures::future::join_all(group.iter().map(|row| async {
             if !row.eligible(now) { return Ok(()); }
@@ -1071,7 +1055,6 @@ async fn reconcile_kind(state: &CommsState, kind: &str) -> Result<(), ApiError> 
             } else if let Err(error) = status {
                 tracing::warn!(access_id=%row.id,error=%error,"stream state reconciliation failed; flag preserved");
             }
-            // Rotate the bounded read set even on transport errors to avoid starving later rows.
             sqlx::query("UPDATE social.scene_stream_access SET streaming_checked_at=timezone('UTC',now()) WHERE id=$1 AND streaming_state_version=$2")
                 .bind(row.id).bind(row.streaming_state_version).execute(&state.pool).await?;
             Ok::<(),sqlx::Error>(())
@@ -1301,7 +1284,6 @@ mod tests {
             (place.as_str(), wallet(8), true),
             ("unrelated-scene", wallet(9), true),
         ] {
-            // Granted by the owner, who holds the world-wide authority.
             sqlx::query("INSERT INTO social.scene_admins (place_id,admin_address,added_by,active,removed_at) VALUES ($1,$2,$3,$4,CASE WHEN $4 THEN NULL ELSE timezone('UTC',now()) END)")
                 .bind(key).bind(admin).bind(wallet(1)).bind(active).execute(&pool).await.unwrap();
         }
@@ -1389,7 +1371,6 @@ mod tests {
         let facts: (bool, bool, bool) = sqlx::query_as("SELECT a.active,c.recipients_resolved,(c.source_context->>'admin_binding_pending')::boolean FROM social.scene_stream_access a JOIN social.scene_stream_cleanup c ON c.access_id=a.id WHERE a.id=$1")
             .bind(id).fetch_one(&state.pool).await.unwrap();
         assert_eq!(facts, (false, false, true));
-        // Retire before any deferred binding recovery. The sibling remains live.
         sqlx::query("UPDATE explore.world_scene_place SET active=false,entity_id=NULL WHERE world_name=$1 AND entity_id='fanout-scene'")
             .bind(&name).execute(&state.pool).await.unwrap();
         sqlx::query("DELETE FROM explore.place WHERE id=$1")
@@ -1445,7 +1426,6 @@ mod tests {
         let id = Uuid::new_v4();
         sqlx::query("INSERT INTO social.scene_stream_access(id,place_id,room_id,streaming_url,streaming_key,generated_by) VALUES ($1,$2,$3,'rtmp://example.invalid/live','test','test')")
             .bind(id).bind(&place).bind(&room).execute(&state.pool).await.unwrap();
-        // Simulate an older cleanup intent without a place snapshot or saved key.
         assert!(enqueue(&state, id, CleanupCommand::Revoke).await.unwrap());
         sqlx::query("UPDATE social.scene_stream_access SET admin_place_key=NULL WHERE id=$1")
             .bind(id)
@@ -1533,7 +1513,6 @@ mod tests {
             sqlx::query("INSERT INTO social.scene_admins(place_id,admin_address,added_by,added_at) VALUES ($1,$2,$3,timezone('UTC',now())-interval '1 hour')")
                 .bind(replacement.to_string()).bind(wallet(11)).bind(wallet(1)).execute(&state.pool).await.unwrap();
         } else {
-            // This retirement predates installation of the binding history trigger.
             sqlx::query("DELETE FROM explore.world_scene_binding WHERE world_name=$1")
                 .bind(&name)
                 .execute(&state.pool)
@@ -1820,8 +1799,6 @@ mod tests {
             return;
         };
         let id = fanout_access(&state, &place, CleanupCommand::Reset).await;
-        // The reset reached everyone, but ingress deletion kept failing, the
-        // replacement was revoked in turn, and the grace period passed.
         let told = directory.streaming_notifications.lock().len();
         sqlx::query("UPDATE social.scene_stream_cleanup SET ingress_deleted=false, ingress_id='IN_failing', notification_started=true, recipient_cursor=cardinality(recipients), occurred_at=timezone('UTC',now())-interval '2 hours', due_at=timezone('UTC',now()) WHERE access_id=$1")
             .bind(id).execute(&state.pool).await.unwrap();
@@ -1945,7 +1922,6 @@ mod tests {
             CleanupCommand::KeyExpiry,
             CleanupCommand::DurationExpiry,
         ] {
-            // A world key names its scene; a key without one tells no scene admin.
             let key = world.then_some("fanout-scene");
             let id = fanout_access_bound(&state, &place, command, key).await;
             cleanup_access(&state, id).await.unwrap();
@@ -1997,8 +1973,6 @@ mod tests {
                 .is_some_and(|pairs| pairs.contains(&original)),
             "preparation froze each admin with its granter: {saved}"
         );
-        // As if the authority lookup had failed: the list is resolved later,
-        // after a wallet without authority re-granted wallet(2).
         sqlx::query("UPDATE social.scene_stream_cleanup SET recipients='{}',recipients_resolved=false WHERE access_id=$1")
             .bind(id).execute(&state.pool).await.unwrap();
         sqlx::query("UPDATE social.scene_admins SET added_by=$2,added_at=timezone('UTC',now())+interval '1 second',active=true,removed_at=NULL WHERE admin_address=$1")
@@ -2046,7 +2020,6 @@ mod tests {
             &crate::world_identity::SceneId::parse("fanout-scene").unwrap(),
         );
         let id = Uuid::new_v4();
-        // A legacy key under the catalogue place: stored, then given its scene.
         sqlx::query("INSERT INTO social.scene_stream_access(id,place_id,room_id,streaming_url,streaming_key,generated_by) VALUES ($1,$2,$3,'rtmp://example.invalid/live','test','test')")
             .bind(id).bind(&place).bind(&room).execute(&state.pool).await.unwrap();
         sqlx::query("UPDATE social.scene_stream_access SET admin_place_key=CASE WHEN $2 THEN (SELECT identity::text FROM explore.world_scene_place WHERE world_name=$3 AND entity_id='fanout-scene') END WHERE id=$1")
@@ -2281,7 +2254,6 @@ mod tests {
         .unwrap();
         assert_eq!(cursor, 12);
         directory.streaming_delay_ms.store(0, Ordering::SeqCst);
-        // A restarted worker resumes after the canceled worker's lease expires.
         sqlx::query("UPDATE social.scene_stream_cleanup SET claim_until=timezone('UTC',now())-interval '1 second' WHERE access_id=$1")
             .bind(id).execute(&state.pool).await.unwrap();
         cleanup_access(&state, id).await.unwrap();
@@ -2474,7 +2446,6 @@ mod tests {
             let attempted = deletions.clone();
             let cleanup = tokio::spawn(async move {
                 run_budgeted(&cleanup_cancel, async {
-                    // A failed due delivery does not consume a different workflow's budget.
                     tokio::time::sleep(Duration::from_secs(5)).await;
                     attempted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     Ok(())
@@ -2545,7 +2516,6 @@ mod tests {
         assert!(row.eligible(now + chrono::Duration::seconds(180)));
         row.streaming_start_time = None;
         assert!(!row.eligible(now + chrono::Duration::hours(1)));
-        // A flag that is down has no settling window.
         row.streaming = false;
         assert!(row.eligible(now + chrono::Duration::hours(1)));
     }
@@ -2593,9 +2563,8 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(unchanged, (true, true, false));
-        // Revoke intentionally permits a running stream; IdleReplacement is the
-        // only non-forced command exposed by the lifecycle API.
-        // A start/end webhook after metadata capture invalidates that snapshot.
+        // Revoke permits a running stream; IdleReplacement is the only non-forced command. A start/end
+        // webhook after metadata capture invalidates that snapshot.
         assert!(
             !enqueue_prepared(
                 &pool,
@@ -2689,7 +2658,6 @@ mod tests {
             .await
             .unwrap();
 
-        // The four-day credential deadline waits for a stream running since before it.
         let running = Uuid::new_v4();
         sqlx::query("INSERT INTO social.scene_stream_access(id,place_id,streaming_url,streaming_key,generated_by,streaming,streaming_start_time,expiration_time) VALUES($1,$2,'rtmp://example.org','test-key','test',true,timezone('UTC',now())-interval '1 minute',timezone('UTC',now())+interval '4 days')")
             .bind(running).bind(format!("deadline-test-{running}")).execute(&pool).await.unwrap();
@@ -2727,7 +2695,6 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        // Unresolved historic owner does not prevent durable revocation intent.
         assert!(
             enqueue_prepared(
                 &pool,
@@ -2759,7 +2726,6 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        // A streaming flag with no recorded start has no grace.
         let unstarted = Uuid::new_v4();
         sqlx::query("INSERT INTO social.scene_stream_access(id,place_id,streaming_url,streaming_key,generated_by,streaming,expiration_time) VALUES($1,$2,'rtmp://example.org','test-key','test',true,timezone('UTC',now())-interval '1 second')")
             .bind(unstarted).bind(format!("unstarted-test-{unstarted}")).execute(&pool).await.unwrap();

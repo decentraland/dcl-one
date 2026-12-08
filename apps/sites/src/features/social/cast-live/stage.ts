@@ -1,18 +1,15 @@
-// Which video a Cast page shows. Pure, so it is tested without LiveKit.
 
-/** LiveKit's `Track.Source` values a Cast room carries. */
 export type CastSource = "camera" | "microphone" | "screen_share" | "screen_share_audio" | "unknown";
 
 export type StageCandidate = {
-  /** The participant's LiveKit identity (`stream:…`, `presentation-bot:…`, a wallet). */
   identity: string;
   source: CastSource;
   muted: boolean;
   local: boolean;
 };
 
-/** The identities the gatekeeper mints for Cast publishers (`stream:<place>:<uuid>`,
- * `presentation-bot:<room>:<uuid>`), as the Bevy explorer classifies them. */
+/** Identities the gatekeeper mints for Cast publishers, as the Bevy explorer classifies them:
+ * `stream:<place>:<uuid>` and `presentation-bot:<room>:<uuid>`. */
 export function isCastPublisher(identity: string): boolean {
   return identity.startsWith("stream:") || identity.startsWith("presentation-bot:");
 }
@@ -26,8 +23,6 @@ function rank(c: StageCandidate): number {
   return 3;
 }
 
-/** The video a watcher sees: a screen share before a camera, a Cast publisher before anyone
- * else in the scene room, and never a muted or non-video track. Ties keep the input order. */
 export function pickWatcherStage<T extends StageCandidate>(tracks: readonly T[]): T | null {
   let best: T | null = null;
   for (const t of tracks) {
@@ -37,7 +32,6 @@ export function pickWatcherStage<T extends StageCandidate>(tracks: readonly T[])
   return best;
 }
 
-/** What a streamer sees of themself: the screen they share, then their camera. */
 export function streamerStage<T extends StageCandidate>(tracks: readonly T[]): T[] {
   const own = tracks.filter((t) => t.local && !t.muted);
   return [

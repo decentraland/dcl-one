@@ -358,7 +358,6 @@ impl LiveKitJoin {
                 }
                 match join.poll_exit() {
                     Some(code) => {
-                        // an error line printed just before the exit has been read by now
                         if let Some(message) = join.shared.view.lock().errors.first() {
                             return Err(format!("fatal: {message}"));
                         }
@@ -445,7 +444,6 @@ impl LiveKitJoin {
                 let _ = input.write_all(b"leave\n").await;
                 let _ = input.flush().await;
             }
-            // closing the input leaves as well
             *stdin = None;
         }
         let outcome = expect_or(
@@ -522,7 +520,6 @@ fn signal_url(base: &url::Url) -> String {
     } else {
         "ws"
     };
-    // an IPv6 host already comes in its brackets
     let host = base.host_str().unwrap_or("127.0.0.1");
     let port = base.port_or_known_default().unwrap_or(80);
     format!("{scheme}://{host}:{port}")
@@ -660,7 +657,6 @@ fn enum_field(value: &Value, key: &str, names: &[&str], default: &str) -> String
 
 pub fn parse_rooms(body: &Value) -> Result<Vec<Room>> {
     let Some(rooms) = body.get("rooms") else {
-        // an empty list is omitted from the answer
         return Ok(Vec::new());
     };
     rooms
@@ -769,7 +765,6 @@ mod tests {
 
     #[tokio::test]
     async fn livekit_tokens_go_only_over_tls_or_to_loopback() {
-        // over plain http and ws to another host: nothing is sent, and no token is handed out
         let plain = room_service_at("http://203.0.113.5:7880");
         let refused = format!("{:#}", plain.rooms().await.unwrap_err());
         assert!(
@@ -781,7 +776,6 @@ mod tests {
             refused.contains("plain ws") && refused.contains("not loopback"),
             "{refused}"
         );
-        // over TLS to any host, or to loopback over either
         assert!(
             room_service_at("https://livekit.example")
                 .mint_join("room", "0xa")
@@ -800,9 +794,7 @@ mod tests {
         let signal = |base: &str| signal_url(&url::Url::parse(base).unwrap());
         assert_eq!(signal("http://127.0.0.1:7880"), "ws://127.0.0.1:7880");
         assert_eq!(signal("http://livekit.example/"), "ws://livekit.example:80");
-        // an IPv6 host keeps its one pair of brackets
         assert_eq!(signal("http://[::1]:7880/"), "ws://[::1]:7880");
-        // a base over TLS is dialled over TLS
         assert_eq!(
             signal("https://livekit.example"),
             "wss://livekit.example:443"
@@ -826,7 +818,6 @@ mod tests {
                 )
             })
             .collect();
-        // `None` is an explicit removal from the inherited environment
         for variable in ["E2E_MODERATOR", "E2E_SCENE", "E2E_KEY", "E2E_SECRET"] {
             assert_eq!(environment.get(variable), Some(&None), "{variable}");
         }
@@ -894,7 +885,6 @@ mod tests {
 
     #[test]
     fn a_replacement_session_survives_the_old_one_being_reported_gone_after_it() {
-        // the new session is announced before the old one leaves
         let view = view_of(&[
             r#"{"event":"participant_connected","identity":"you","sid":"PA_old"}"#,
             r#"{"event":"participant_connected","identity":"you","sid":"PA_new"}"#,
@@ -905,7 +895,6 @@ mod tests {
             Some("PA_new")
         );
         assert_eq!(view.arrivals_of("you"), (2, 1));
-        // and the other order
         let view = view_of(&[
             r#"{"event":"participant_connected","identity":"you","sid":"PA_old"}"#,
             r#"{"event":"participant_disconnected","identity":"you","sid":"PA_old"}"#,
@@ -956,7 +945,6 @@ mod tests {
             to_real_address("livekit:ws://127.0.0.1:6214/rtc?access_token=a.b.c", &relay),
             "livekit:ws://127.0.0.1:5214/rtc?access_token=a.b.c"
         );
-        // another address is left alone, and so is a token that happens to contain the text
         assert_eq!(
             to_real_address(
                 "livekit:ws://10.0.0.1:6214?access_token=//127.0.0.1:6214",
@@ -1100,7 +1088,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_child_that_prints_an_error_fails_the_start_with_its_message() {
-        // the stand-in stays alive after the error line: the start must not wait for it to exit
         let command =
             printing_then_idle(&[r#"{"event":"error","message":"connect failed: refused"}"#]);
         let started = Instant::now();
@@ -1156,7 +1143,6 @@ mod tests {
     #[tokio::test]
     async fn a_client_that_exits_after_it_connected_is_not_alive() {
         let ctx = ctx();
-        // connected, then gone a second later without a `disconnected` line
         let command = if cfg!(windows) {
             stand_in(&format!(
                 "echo {CONNECTED} & ping -n 2 127.0.0.1 > nul & exit 4"

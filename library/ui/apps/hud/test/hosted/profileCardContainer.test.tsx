@@ -10,12 +10,9 @@ import { seedProfiles } from '../../features/session/profileStore'
 import { PopupHost, resetPopups } from '../../design'
 import type { EngineSession } from '../../features/session/useEngineSession'
 
-// View Profile opens the passport popup, Add Friend the request popup; stub both to assert the trigger.
 vi.mock('../../features/profile/Passport', () => ({ openPassport: vi.fn() }))
 vi.mock('../../features/friends/FriendRequestPopup', () => ({ openFriendRequest: vi.fn() }))
 
-// COMPONENT: the smart <ProfileCard userId> resolves name/picture from the profile store and the
-// relationship from the session, and renders the presentational card; openProfileCard mounts it as a popup.
 afterEach(() => {
   resetPopups()
   vi.mocked(openPassport).mockClear()
@@ -34,16 +31,15 @@ describe('ProfileCard container — resolution', () => {
   it('resolves name + avatar from the store and the relationship from the session by userId', () => {
     seedProfiles([{ address: '0xabc', name: 'Alice', picture: 'alice.png' }])
     renderWithSession(card('0xabc'), (s) => {
-      s.friends.received = [{ id: 'r1', address: '0xabc', name: 'Alice' }] // → incoming
+      s.friends.received = [{ id: 'r1', address: '0xabc', name: 'Alice' }]
     })
     expect(screen.getByText('Alice')).toBeTruthy()
     expect(document.querySelector('img')?.getAttribute('src')).toBe('alice.png')
-    // incoming relationship → Accept Friend
     expect(screen.getByRole('button', { name: 'Accept Friend' })).toBeTruthy()
   })
 
   it('resolves an address however the store learned it — here from a friends-list seed', () => {
-    seedProfiles([{ address: '0xDEF', name: 'Bob', picture: 'bob.png' }]) // case-insensitive
+    seedProfiles([{ address: '0xDEF', name: 'Bob', picture: 'bob.png' }])
     renderWithSession(card('0xdef'), (s) => {
       s.friends.list = [{ address: '0xdef', name: 'Bob', status: 'online', picture: 'bob.png' }]
     })
@@ -55,14 +51,14 @@ describe('ProfileCard container — resolution', () => {
     const addr = '0xabc0000000000000000000000000000000000abc'
     renderWithSession(card(addr))
     expect(screen.getByRole('dialog')).toBeTruthy()
-    expect(screen.getByText(addr)).toBeTruthy() // name falls back to the raw address
-    expect(document.querySelector('img')).toBeNull() // Avatar with no picture → initials, no <img>
+    expect(screen.getByText(addr)).toBeTruthy()
+    expect(document.querySelector('img')).toBeNull()
   })
 })
 
 describe('ProfileCard container — action wiring', () => {
   const asAlice = (): void => {
-    seedProfiles([{ address: '0xabc', name: 'Alice' }]) // relationship none → ADD FRIEND
+    seedProfiles([{ address: '0xabc', name: 'Alice' }])
   }
 
   it('Add Friend opens the send-request popup for the user', async () => {

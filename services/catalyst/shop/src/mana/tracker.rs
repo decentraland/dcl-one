@@ -984,7 +984,6 @@ mod tests {
                 .unwrap(),
             Some(true)
         );
-        // A receipt re-mined at another height cannot use the old indexed logs.
         assert_eq!(
             index_confirms(&db.pool, chain, &execution, receipt_block + 1)
                 .await
@@ -1122,15 +1121,11 @@ mod tests {
                 U256::from(1000u32).to_be_bytes_vec(),
             )
         };
-        // A Safe-like wallet: its owner sends, the MANA token moves the wallet's MANA.
         let paid = receipt_from(owner, vec![mana_from(Address::repeat_byte(0xaa))]);
         assert!(contract_wallet_settles(true, &r, &paid, wallet));
-        // The same event from any other contract proves nothing.
         let forged = receipt_from(owner, vec![mana_from(Address::repeat_byte(0x99))]);
         assert!(!contract_wallet_settles(true, &r, &forged, wallet));
-        // An EOA actor never delegates to another sender.
         assert!(!contract_wallet_settles(false, &r, &paid, wallet));
-        // A contract actor the receipt never names stays a mismatch.
         let silent = receipt_from(owner, vec![]);
         assert!(!contract_wallet_settles(true, &r, &silent, wallet));
         assert!(

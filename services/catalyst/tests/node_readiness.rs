@@ -280,8 +280,6 @@ async fn api_standby_finishes_a_persisted_place_removal_after_primary_loss() {
     );
     assert_eq!(holder().await, Some(original));
 
-    // The trigger captures an imported disabled place. Hold its old grant so the
-    // pending event is committed and observable when the primary exits.
     sqlx::query("INSERT INTO social.scene_admins (place_id,admin_address,added_by) VALUES ('8,9','standby-test','owner')")
         .execute(&db.pool).await.unwrap();
     let mut guard = db.pool.begin().await.unwrap();

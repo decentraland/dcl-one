@@ -12,7 +12,6 @@ import jumpIn from '../../assets/startup/jump-in.png'
 import styles from './NewAccountName.module.css'
 
 const NAME_MAX = 15
-// letters and digits only, as typed; up to three times the limit, so "Character limit reached" can show
 const TYPED_MAX = NAME_MAX * 3
 const LEGAL = {
   terms: 'https://decentraland.org/terms',
@@ -26,7 +25,6 @@ export function NewAccountName({
   onBack,
   onLegal
 }: {
-  /** The address an email sign-in used: its newsletter box shows. */
   email: string | null
   saving: boolean
   onJumpIn: (name: string, newsletter: boolean) => void

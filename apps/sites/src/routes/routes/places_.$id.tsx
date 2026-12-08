@@ -25,15 +25,10 @@ import type { Route } from "./+types/places_.$id";
 
 export const handle = { agentMarkdown: "placeDetail" } satisfies AgentMarkdownHandle;
 
-/**
- * The place's card, canonical at its own row's page and with its schema.org Place. An unknown place
- * answers 404 and gets no card; while the catalogue is unreachable the page keeps the section card.
- */
 export function meta({ loaderData, matches, params }: Route.MetaArgs) {
   return placeDetailMeta(loaderData, publicBase(matches), sectionCard(PLACES_SECTION), `/places/${encodeURIComponent(params.id)}`);
 }
 
-/** Every place id is a UUID; anything else under `/places/` is a World's name, which cards used to link here. */
 const PLACE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function loader({ request, params, context }: Route.LoaderArgs) {
@@ -51,13 +46,11 @@ export function headers({ loaderHeaders, parentHeaders }: Route.HeadersArgs) {
   return headers;
 }
 
-// Likes and favorites are the visitor's own signed writes; signed out, they open sign-in and the button reverts.
 function signInFirst(): Promise<never> {
   openSignIn();
   return Promise.reject(new Error("Sign in to rate or save places."));
 }
 
-// A world's pane, which never joins a room (see `fetchSceneRoom`).
 const WORLD_CHAT: SceneChat = { status: "unavailable", messages: [] };
 
 export default function PlaceDetailRoute({ loaderData }: Route.ComponentProps) {
@@ -69,12 +62,8 @@ export default function PlaceDetailRoute({ loaderData }: Route.ComponentProps) {
   const navigate = useNavigate();
   const navigation = useNavigation();
   const location = useLocation();
-  // A picked scene of a world is where Jump in lands; until one is picked it is the world's own entry.
   const picked = sceneId === null ? undefined : scenes.find((s) => s.entityId === sceneId);
   const jumpHref = picked && place?.world_name ? sceneTravelHref(place.world_name, picked.base, travel?.playBase) : travel?.jumpHref;
-  // The chat joins the scene's room only where the live view renders it: a desktop visitor with players in the scene.
-  // It reads as a guest: the visitor's signer is for the like and favorite writes only. A world place never joins:
-  // the node counts each participant of a world's scene rooms against the world's player limit.
   const chat = useSceneChat(place && !place.world && place.base_position && !mobile && (livePlayers ?? 0) > 0 ? { location: place.base_position } : null);
   const creator = usePlaceDetailCreator(place);
   const chatView = usePlaceDetailChat(place?.world ? WORLD_CHAT : chat);

@@ -6,9 +6,7 @@ import {
 } from '/@/modules/store/deployment/utils';
 
 export type SceneSizeLimit = {
-  /** The whole-scene size limit of the publish target, `null` when it is not known. */
   limit: number | null;
-  /** True while the limit is being fetched, so publishing can wait for it. */
   isLoading: boolean;
 };
 
@@ -16,9 +14,7 @@ export function useSceneSizeLimit(target?: {
   isWorld: boolean;
   worldName?: string;
   parcels: string[];
-  /** The world's scenes are all removed before deploying, so the whole world is credited back. */
   replacesWorld?: boolean;
-  /** Fetches the limit again for every deployment, as earlier ones change what the world holds. */
   deploymentId?: string;
 }): SceneSizeLimit {
   const isWorld = target?.isWorld;
@@ -31,7 +27,6 @@ export function useSceneSizeLimit(target?: {
       ? `${worldName}|${replacesWorld ? '*' : parcelsKey}|${target?.deploymentId ?? ''}`
       : null;
 
-  // Tagged with the request it answers, so a stale result is never read as the current target's.
   const [worldLimit, setWorldLimit] = useState<{ requestKey: string; limit: number | null }>();
 
   useEffect(() => {

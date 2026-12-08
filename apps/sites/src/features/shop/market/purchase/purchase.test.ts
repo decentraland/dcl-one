@@ -199,7 +199,6 @@ describe("a legacy on-chain order", () => {
 
   it("a listing that changes while its approval waits on the wallet sends no sale: the approval stays tracked, the order is never sent", async () => {
     const wallet = fakeWallet({ chainId: CHAIN.ETHEREUM });
-    // No allowance yet: the approval goes first, and the buyer's review ends while the wallet handles it.
     restore = fakeChain({ contracts: { [MANA_ETH]: { abi: ERC20_ABI, answer: () => 0n } } });
     const review = reviewAttempt();
     const provider = {
@@ -228,7 +227,6 @@ describe("a legacy on-chain order", () => {
 describe("a MANA approval still confirming", () => {
   const SPENDER = `0x${"5".repeat(40)}`;
   const AMOUNT = manaFromWhole(3);
-  /** Each relayed approval gets its own hash, in order. */
   const approvalHash = (n: number) => `0x${n.toString(16).padStart(64, "0")}`;
   let allowance = 0n;
   let allowanceDown = false;
@@ -237,7 +235,6 @@ describe("a MANA approval still confirming", () => {
   const pending = new Set<string>();
   const reverted = new Set<string>();
   const stalled = new Set<string>();
-  /** What the chain does when the n-th approval is relayed (by default, nothing until a test says so). */
   let onRelay: (n: number) => void = () => {};
 
   beforeEach(() => {
@@ -273,7 +270,6 @@ describe("a MANA approval still confirming", () => {
     });
   });
 
-  /** A wallet whose account can change (or disconnect, or stop answering its account) between two purchases. */
   function switchable(first = fakeWallet()) {
     const box: { current: ReturnType<typeof fakeWallet> | null; stallAccounts: boolean; stallSign: boolean } = { current: first, stallAccounts: false, stallSign: false };
     const provider: Eip1193Provider = {
@@ -369,11 +365,9 @@ describe("a MANA approval still confirming", () => {
   it("a purchase queued behind one whose wallet request never settles gives up unsent, and so does the next", async () => {
     const { provider, box } = switchable();
     box.stallSign = true;
-    // The wallet dropped the signature request without rejecting it: this decision never ends.
     void approve(provider).catch(() => {});
     const behind = () => ensureManaAllowance({ review: reviewAttempt(), provider, chainId: CHAIN.POLYGON, spender: SPENDER, amount: AMOUNT, wait: noWait, queueTimeoutMs: 20 });
     await expect(behind()).rejects.toMatchObject({ name: "ApprovalBusyError" });
-    // Giving up does not let a later purchase past the stuck one.
     await expect(behind()).rejects.toMatchObject({ name: "ApprovalBusyError" });
     expect(relayed).toHaveLength(0);
   });
@@ -382,9 +376,7 @@ describe("a MANA approval still confirming", () => {
     pending.add(approvalHash(1));
     const wallet = fakeWallet();
     await expect(approve(wallet)).rejects.toMatchObject({ name: "TxPendingError", txHash: approvalHash(1) });
-    // Still unmined and the nonce has not moved: it still holds a second approval back.
     await expect(approve(wallet)).rejects.toMatchObject({ name: "TxPendingError", txHash: approvalHash(1) });
-    // The relay's replacement ran (the nonce moved) and a sale spent that allowance; the first hash never mines.
     nonceNow = 1n;
     await expect(approve(wallet)).resolves.toBe(approvalHash(2));
     expect(relayed).toHaveLength(2);

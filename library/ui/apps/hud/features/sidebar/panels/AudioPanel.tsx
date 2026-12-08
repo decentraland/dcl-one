@@ -1,7 +1,4 @@
-// AudioPanel — the panel the Volume button opens: unity-explorer's AUDIO menu, four sliders over the
-// engine's volume settings. "In-World Music & SFX" moves the scenes' sounds and their streams together,
-// as unity-explorer's moves its World and Music channels together. A slider whose setting the engine
-// does not list is not drawn. The bar places it and closes it.
+// The Volume panel, as unity-explorer's AUDIO menu: four sliders over the engine's volume settings. 'In-World Music & SFX' moves the scenes' sounds and streams together. A slider whose setting the engine does not list is not drawn.
 
 import { MenuPanel, Slider } from '@dcl/one-ui'
 import type { EngineSession } from '../../session/useEngineSession'

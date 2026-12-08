@@ -23,14 +23,6 @@ export type { RecorderStatus };
 
 type Rpc = ReturnType<typeof initRpc>;
 
-/**
- * Binds the session recorder to the editor: its state comes from the store, its controls are
- * the controller's, and it lends the controller this editor's project and inspector iframe.
- *
- * @param enabled The assistant is on — that is where a recording goes, so nothing records without it.
- * @param inspectorReadyNonce Bumped whenever the inspector's scene RPC reports ready again.
- * @param onFinished Called once a stopped recording has reached the assistant.
- */
 export function useSessionRecorder({
   enabled,
   project,

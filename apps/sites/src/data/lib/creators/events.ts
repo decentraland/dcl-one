@@ -44,9 +44,7 @@ export type FindingSeverity = 'error' | 'warning'
 
 export type BodyShape = 'male' | 'female'
 
-/** One validator finding, as the validation job reports it back. */
 export type ValidationFinding = {
-  /** Rule-book id, e.g. M-01. */
   rule: string
   check?: string
   severity: FindingSeverity
@@ -62,22 +60,15 @@ export type ValidationFinding = {
 export type ValidationItemResult = {
   itemId: string
   contentHash: string
-  /** `null` when the item could not be validated; never a pass. */
   passed: boolean | null
   findings: ValidationFinding[]
   visualSummary?: string
-  /** Undecided because the validator cannot judge this kind of item, not because something failed. */
   unsupported?: boolean
-  /** Why the item could not be validated. */
   error?: string
 }
 
 export type ValidationVerdict = 'passed' | 'rejected' | 'error'
 
-/**
- * Payload of `review.automated_passed` / `review.automated_rejected` / `review.automated_error`: the validator's whole result.
- * `validationId` only reaches the committee; `collectionId` and `rulesVersion` are missing on older rows.
- */
 export type ValidationVerdictPayload = {
   validationId?: string
   collectionId?: string
@@ -86,7 +77,6 @@ export type ValidationVerdictPayload = {
   retryable?: boolean
   rulesVersion?: string
   items: ValidationItemResult[]
-  /** Items edited while the validator ran: the verdict is about content that is already gone. */
   staleItemIds?: string[]
 }
 
@@ -102,15 +92,12 @@ const PUBLISH_FAILED_REASON = 'publish_failed'
 
 export type CollectionEventPayload = Omit<Partial<ValidationVerdictPayload>, 'reason'> &
   CurationDecisionPayload & {
-    /** `third_party` / `unsupported_items` / `validator_error` on `review.human_required`, `FinalAutomatedErrorReason` on `review.automated_error`; open for newer ones. */
     reason?: string
     trigger?: string
     itemIds?: string[]
-    /** `review.automated_started`: the content hash of every item sent, so a later run can tell what changed. */
     contentHashes?: Record<string, string>
     note?: string
     assignee?: string | null
-    /** `review.comment`: the text, and the item it is about when the author anchored it to one. */
     message?: string
     itemId?: string
   }
@@ -118,7 +105,6 @@ export type CollectionEventPayload = Omit<Partial<ValidationVerdictPayload>, 're
 export type CollectionEvent = {
   id: string
   collectionId: string
-  /** One of `COLLECTION_EVENT_TYPES`; kept open so a newer server type renders as an unknown row, not a crash. */
   type: string
   actor: CollectionEventActor
   actorAddress: string | null
@@ -138,7 +124,6 @@ const HUMAN_DECISION_TYPES = new Set(['review.approved', 'review.rejected'])
 
 export const VALIDATION_ATTEMPTS_PER_DAY = 5
 
-/** The newest verdict the validator produced, if any. `events` newest first, as the server lists them. */
 export function getLatestVerdict(
   events: CollectionEvent[]
 ): (CollectionEvent & { payload: ValidationVerdictPayload }) | null {
@@ -150,7 +135,6 @@ export function getLatestVerdict(
       validationId: event.payload.validationId,
       verdict: event.payload.verdict ?? (event.type === 'review.automated_passed' ? 'passed' : 'rejected'),
       rulesVersion: event.payload.rulesVersion,
-      // An older or malformed row may lack findings; every consumer reads them as a list.
       items: event.payload.items.map(item => (Array.isArray(item.findings) ? item : { ...item, findings: [] })),
       staleItemIds: event.payload.staleItemIds
     }
@@ -161,10 +145,6 @@ export type CuratorVerdictOutcome = 'passed' | 'rejected' | 'unsupported'
 
 export type CuratorVerdict = CollectionEvent & { payload: ValidationVerdictPayload; outcome: CuratorVerdictOutcome }
 
-/**
- * The newest automated result a curator can open: a pass, a rejection, or a run that left items it can't judge
- * to a curator. `events` newest first.
- */
 export function getCuratorVerdict(events: CollectionEvent[]): CuratorVerdict | null {
   const event = events.find(candidate => VERDICT_TYPES.has(candidate.type) || isUnsupportedItemsReview(candidate))
   if (!event || !Array.isArray(event.payload.items)) return null
@@ -188,10 +168,6 @@ export function getCuratorVerdict(events: CollectionEvent[]): CuratorVerdict | n
   }
 }
 
-/**
- * The newest automated result of the current review request; an older run belongs to another request, unless the
- * creator opened this one by asking a curator to look past that result. `events` newest first.
- */
 export function getCurrentVerdict(
   events: CollectionEvent[],
   curation: { createdAt: number } | null
@@ -216,7 +192,6 @@ export function startOfUtcDay(now: number): number {
 const HOUR_MS = 3_600_000
 const MINUTE_MS = 60_000
 
-/** How long until the day's automated reviews are back (00:00 UTC), rounded up so nobody returns too early. */
 export function getValidationResetIn(now = Date.now()): { unit: 'hours' | 'minutes'; count: number } {
   const left = startOfUtcDay(now) + 24 * HOUR_MS - now
   return left > HOUR_MS
@@ -224,12 +199,6 @@ export function getValidationResetIn(now = Date.now()): { unit: 'hours' | 'minut
     : { unit: 'minutes', count: Math.max(1, Math.ceil(left / MINUTE_MS)) }
 }
 
-/**
- * Automated reviews used today: every run the creator caused (the publish, a retry, submitted changes; never
- * the server's own re-sends) newer than the later of today 00:00 UTC and the newest curator decision. A run
- * whose request never reached the validator doesn't count. The server counts the same way, so the counter
- * and the 429 agree. `events` newest first.
- */
 export function countValidationAttempts(events: CollectionEvent[], now = Date.now()): number {
   const dayStart = startOfUtcDay(now)
   // The server records the failed send right after its start; creators get no validationId to pair them by.
@@ -254,14 +223,12 @@ export const COMMENT_EVENT_TYPE = 'review.comment'
 export const COMMENT_MAX_LENGTH = 2000
 export const NOTE_MAX_LENGTH = 2000
 
-/** Events that say nothing about the review stage: an assignment, a submitted change or a comment leaves it where it was. */
 const STAGE_NEUTRAL_EVENT_TYPES = new Set(['review.assigned', 'changes.submitted', COMMENT_EVENT_TYPE])
 
 export function latestStageEvent(events: CollectionEvent[]): CollectionEvent | undefined {
   return events.find(event => !STAGE_NEUTRAL_EVENT_TYPES.has(event.type))
 }
 
-/** `review.human_required` written because the validator cannot check some items (e.g. facial-feature PNGs). */
 const UNSUPPORTED_ITEMS_REASON = 'unsupported_items'
 
 export function isUnsupportedItemsReview(event: CollectionEvent | undefined): boolean {
@@ -276,19 +243,16 @@ const FINAL_AUTOMATED_ERROR_REASONS: readonly string[] = [
   TOO_LARGE_REASON
 ] satisfies FinalAutomatedErrorReason[]
 
-/** The request was too large to send: a curator reviews it, and an edit does not unblock a retry. */
 export function isTooLargeError(event: CollectionEvent | undefined): boolean {
   return event?.type === 'review.automated_error' && event.payload.reason === TOO_LARGE_REASON
 }
 
-/** The validator gave up on the latest request: no verdict will come without a curator or a new request. */
 export function isFinalValidationError(event: CollectionEvent | undefined): boolean {
   if (event?.type === 'review.automated_error')
     return FINAL_AUTOMATED_ERROR_REASONS.includes(event.payload.reason ?? '')
   return event?.type === 'review.human_required' && event.payload.reason === VALIDATOR_ERROR_REASON
 }
 
-/** A verdict is still to come: the validator is working, or failed and the server's sweep will resend. */
 export function isValidationInProgress(events: CollectionEvent[]): boolean {
   const latest = latestStageEvent(events)
   return (
@@ -297,14 +261,12 @@ export function isValidationInProgress(events: CollectionEvent[]): boolean {
   )
 }
 
-/** The appeal endpoint answers 409 while the latest event is still the open appeal. */
 export function hasOpenAppeal(events: CollectionEvent[]): boolean {
   return events.find(event => event.type !== COMMENT_EVENT_TYPE)?.type === 'review.appeal_requested'
 }
 
 export type ReviewParty = 'creator' | 'curator'
 
-/** Events by which one side of the review answers the other; the automated review and assignments are neither. */
 const CONVERSATION_EVENT_TYPES = new Set([
   COMMENT_EVENT_TYPE,
   'review.rejected',
@@ -313,11 +275,6 @@ const CONVERSATION_EVENT_TYPES = new Set([
   'changes.submitted'
 ])
 
-/**
- * Who owes the next answer in the creator–curator conversation: the side that did not write the newest comment.
- * `null` when the newest exchange is not a comment (a decision, an appeal or new changes already answer it).
- * `events` newest first.
- */
 export function getAwaitedReply(events: CollectionEvent[]): ReviewParty | null {
   const latest = events.find(event => CONVERSATION_EVENT_TYPES.has(event.type))
   if (latest?.type !== COMMENT_EVENT_TYPE) return null
@@ -325,7 +282,6 @@ export function getAwaitedReply(events: CollectionEvent[]): ReviewParty | null {
   return latest.actor === 'creator' ? 'curator' : null
 }
 
-/** How many comments the other side wrote in a row that `party` has not answered yet. */
 export function countUnansweredComments(events: CollectionEvent[], party: ReviewParty): number {
   if (getAwaitedReply(events) !== party) return 0
   let count = 0
@@ -337,25 +293,21 @@ export function countUnansweredComments(events: CollectionEvent[], party: Review
   return count
 }
 
-/** The newest comment the other side wrote that `party` has not answered yet. */
 export function getUnansweredComment(events: CollectionEvent[], party: ReviewParty): CollectionEvent | null {
   if (getAwaitedReply(events) !== party) return null
   return events.find(event => event.type === COMMENT_EVENT_TYPE) ?? null
 }
 
-/** The items the validator did not pass, in payload order; `null` (not checked) is listed too, never as a pass. */
 export function getFailedItems(payload: ValidationVerdictPayload): ValidationItemResult[] {
   return payload.items
     .filter(item => item.passed !== true)
     .map(item => (Array.isArray(item.findings) ? item : { ...item, findings: [] }))
 }
 
-/** Items the validator explicitly failed; an unchecked (`null`) item is not counted as one. */
 export function countFailedItems(items: ValidationItemResult[]): number {
   return items.filter(item => item.passed === false).length
 }
 
-/** A verdict's items split by what a curator should look at first: failures, then undecided, then passes. */
 export function groupVerdictItems<T extends Pick<ValidationItemResult, 'passed'>>(
   items: T[]
 ): { failed: T[]; unchecked: T[]; passed: T[] } {
@@ -368,10 +320,6 @@ export function groupVerdictItems<T extends Pick<ValidationItemResult, 'passed'>
 
 const BODY_SHAPE_FOLDER = /^("?)(male|female)\//i
 
-/**
- * One row per finding, with the body shapes it was found on: the same finding on both shapes' files differs only
- * in `bodyShape` and the shape's folder in `where`. Order follows each row's first occurrence.
- */
 export function mergeBodyShapeFindings<F extends { bodyShape?: BodyShape; where?: string }>(
   findings: F[]
 ): (Omit<F, 'bodyShape'> & { bodyShapes: BodyShape[] })[] {
@@ -398,7 +346,6 @@ export function isValidationTrigger(value: unknown): value is ValidationTrigger 
   return typeof value === 'string' && (VALIDATION_TRIGGERS as readonly string[]).includes(value)
 }
 
-/** One validator finding as the item checks show it, so the automated review reads like the browser's. */
 function toValidationIssue(finding: ValidationFinding): ValidationIssue {
   return {
     code: finding.rule,
@@ -412,11 +359,6 @@ function toValidationIssue(finding: ValidationFinding): ValidationIssue {
   }
 }
 
-/**
- * A finding on a body shape whose model file is the very same file as the other shape's (the usual one-model item
- * stored under both folders) is about the item, not that shape: it loses its shape and the folder in its texts, so
- * both copies merge into one.
- */
 function unshapeSharedModelFinding(finding: ValidationFinding, contents: Record<string, string>): ValidationFinding {
   const match = finding.bodyShape && finding.where ? BODY_SHAPE_FOLDER.exec(finding.where) : null
   if (!match || !finding.where) return finding
@@ -435,10 +377,6 @@ function unshapeSharedModelFinding(finding: ValidationFinding, contents: Record<
   }
 }
 
-/**
- * An item's findings as validation issues for a curator: one per finding across body shapes, without the fix. With
- * the item's `contents`, findings about a model both shapes share are shown once, for the item.
- */
 export function toCuratorIssues(
   findings: ValidationFinding[],
   contents: Record<string, string> = {}
@@ -456,10 +394,6 @@ export function toCuratorIssues(
   }))
 }
 
-/**
- * Whether an item was saved or added after the automated review last judged it. The same content always gets
- * the same result, so only then is another automated review worth asking for (the server refuses it otherwise).
- */
 export function hasChangesSinceVerdict(
   events: CollectionEvent[],
   items: Pick<Item, 'id' | 'currentContentHash'>[]
@@ -481,10 +415,6 @@ export function hasChangesSinceVerdict(
   })
 }
 
-/**
- * The newest rejection's findings per item that did not pass, keyed by item id; empty once the validator
- * passed the collection or while no verdict exists. Items edited during the run or saved since are left out.
- */
 export function getAutomatedIssuesByItem(
   events: CollectionEvent[],
   items: Pick<Item, 'id' | 'currentContentHash'>[]
@@ -497,7 +427,6 @@ export function getAutomatedIssuesByItem(
   const verdictIndex = events.findIndex(event => event.id === verdict.id)
   if (events.slice(0, verdictIndex).some(event => event.type === 'review.approved')) return issues
   const stale = new Set(verdict.payload.staleItemIds ?? [])
-  // An item saved since the run carries another hash: its findings were about content that is gone.
   const currentHashes = new Map(items.map(item => [item.id, item.currentContentHash]))
   for (const result of getFailedItems(verdict.payload)) {
     const currentHash = currentHashes.get(result.itemId)

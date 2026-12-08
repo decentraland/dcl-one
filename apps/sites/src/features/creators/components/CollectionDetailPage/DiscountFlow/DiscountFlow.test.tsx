@@ -74,7 +74,6 @@ describe('when a creator creates a discount', () => {
     expect(await screen.findByTestId('creator-sale-success-modal')).toBeInTheDocument()
   })
 
-  // Signed, but whether it was stored is unknown: the flow settles that coupon instead of offering a new one.
   it('should switch to settling the signed coupon when storing it got no answer', async () => {
     create.mutateAsync.mockRejectedValue(new DiscountError('unconfirmed'))
     renderCreate()
@@ -116,7 +115,6 @@ describe("when a creator looks at the collection's discounts", () => {
     expect(onEnd).toHaveBeenCalledWith(scheduled)
   })
 
-  // A social login cannot move its wallet to Polygon or pay the gas, so its discounts run until their date.
   it('should list the discounts without a way to end them when the creator cannot', () => {
     render(<CollectionDiscounts discounts={[running]} now={Date.now()} />, { wrapper: Providers })
     expect(screen.getByTestId('collection-discount')).toHaveTextContent('-30%')

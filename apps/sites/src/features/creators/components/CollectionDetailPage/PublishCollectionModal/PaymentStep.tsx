@@ -42,7 +42,6 @@ import shared from '../../../styles/shared.module.css'
 import method from './PaymentMethodCard.module.css'
 
 const SUMMARY_COLUMNS = 'minmax(0, 2fr) 1fr 1fr 1fr'
-// Anchors keep their href for a11y; navigation goes through the host-facing helper.
 const openLink = (url: string) => (event: React.MouseEvent) => {
   event.preventDefault()
   openExternal(url)
@@ -56,9 +55,7 @@ type Props = {
   session: Session
   paymentMethod: PaymentMethod | null
   onPaymentMethodChange: (method: PaymentMethod) => void
-  /** Whether the node already refused to issue a credit for this fee, which leaves MANA. */
   creditsUnavailable: boolean
-  /** The contact email confirmed in step 1, recorded with the ToS acceptance. */
   email: string
   accepted: boolean
   onAcceptedChange: (accepted: boolean) => void
@@ -68,7 +65,6 @@ type Props = {
   onFailed: (error: PublishCollectionError) => void
 }
 
-/** Step 3: fee summary, payment method, terms — and the publish transaction itself. */
 export function PaymentStep({
   collection,
   items,
@@ -110,11 +106,8 @@ export function PaymentStep({
   useEffect(() => {
     onBusyChange(isSubmitting)
   }, [isSubmitting, onBusyChange])
-  // A wallet prompt is pending: leaving the page now would orphan the transaction.
   useBeforeUnloadGuard(isSubmitting)
 
-  // A lone method is the selection; a vanished one (balance refetch) falls back to the first available.
-  // The still-unread flag would offer a list the creator never sees, so nothing is selected until it lands.
   useEffect(() => {
     if (creditsFlag.isLoading) return
     if (paymentMethod && !methods.includes(paymentMethod)) onPaymentMethodChange(methods[0])
@@ -165,7 +158,6 @@ export function PaymentStep({
         onError: error => {
           setStatus('idle')
           const publishError = toPublishError(error)
-          // A wallet rejection is the creator changing their mind, not a failure to report.
           if (publishError.reason !== 'rejected') onFailed(publishError)
         }
       }
@@ -177,10 +169,8 @@ export function PaymentStep({
     setBuyingCredits(true)
   }
 
-  // Leaves for Stripe's hosted page; the hand-off record brings the creator back to this step.
   async function buyCredits(selection: PackSelection, totals: PackTotals) {
     const checkout = await createCreditsCheckout(address, selection)
-    // Blocked storage only costs the wizard's reopening; the credits still land, so the checkout goes on.
     const resumeSaved = saveTopUpResume({
       collectionId: collection.id,
       orderId: checkout.orderId,

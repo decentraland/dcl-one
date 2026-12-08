@@ -31,7 +31,6 @@ const { DraftProcessor, BOOT_BUDGET_MS, READ_BUDGET_MS, RUN_BUDGET_MS } = await 
 
 const REAL_METRICS = { triangles: 708, materials: 3, meshes: 5, textures: 4, bodies: 5, entities: 1 }
 const EMPTY_SCENE_METRICS = { triangles: 0, materials: 0, meshes: 0, textures: 0, bodies: 0, entities: 1 }
-// Babylon's boot scene holds one empty mesh.
 const BOOT_SCENE_METRICS = { triangles: 0, materials: 0, meshes: 1, textures: 0, bodies: 1, entities: 1 }
 
 function wearableDraft(): PreviewDraft {
@@ -53,7 +52,6 @@ function wearableDraft(): PreviewDraft {
   }
 }
 
-/** Plays the iframe's side of the handshake: the UPDATE with the model goes out, then a LOAD comes back. */
 async function iframeLoads() {
   const props = previewProps[previewProps.length - 1]
   await act(async () => {
@@ -191,7 +189,6 @@ describe('DraftProcessor', () => {
     await elapse(BOOT_BUDGET_MS)
 
     expect(onError).toHaveBeenCalledWith('draft-1', 'timeout')
-    // The next file starts on a fresh iframe instead of the wedged one.
     expect(document.querySelector('iframe')).not.toBe(retried)
     expect(captureError).toHaveBeenCalledWith(
       expect.any(Error),

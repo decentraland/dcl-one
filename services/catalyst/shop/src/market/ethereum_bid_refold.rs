@@ -199,11 +199,8 @@ pub(super) async fn run_with_budget(
                 .increment(1);
             return Err(error.context("single-key Ethereum bid refold timed out"));
         }
-        // A timeout may race COMMIT or a successor worker. Change only the
-        // checkpoint that timed out and never move the resume key here.
-        // An abandoned SQL statement can still own the cursor for the rest
-        // of its server timeout. Queue behind it. If this pass ends first,
-        // the next pass starts with a full recovery window at the same key.
+        // A timeout may race COMMIT or a successor worker: change only the checkpoint that timed out, never the resume key here.
+        // An abandoned statement can still own the cursor for its server timeout; the next pass starts a full recovery window at the same key.
         let recovery = until
             .saturating_duration_since(Instant::now())
             .min(page_budget + Duration::from_millis(100));

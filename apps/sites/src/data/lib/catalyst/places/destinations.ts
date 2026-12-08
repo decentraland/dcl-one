@@ -12,7 +12,6 @@ export type DestinationParams = {
   only_favorites?: boolean; only_highlighted?: boolean; world_names?: string;
   order_by?: "most_active";
 };
-/** A destinations row: the place, plus what only this feed carries (the running event, the deployer, the member's save). */
 export type Destination = Place & {
   live: boolean;
   live_event_name: string | null;
@@ -50,7 +49,6 @@ export async function fetchDestinations(params: DestinationParams = {}, options:
   return { data, total: envelope.total, copy: readCopy(raw), received: envelope.data.length };
 }
 
-/** Hide unfinished catalogue entries on the default public view; explicit searches and personal views keep their matches. */
 export function hiddenFromBrowse(place: Place): boolean {
   const title = place.title?.trim().toLowerCase() ?? "";
   if (title === "empty" || title.includes("interactive-text")) return true;
@@ -60,7 +58,6 @@ export function hiddenFromBrowse(place: Place): boolean {
   return !place.owner && (!contact || contact === "sdk") && (!place.world || (place.user_count ?? 0) === 0);
 }
 
-/** The place at a `x,y` parcel, for the `/places/place/<x,y>` address. */
 export async function resolveLegacyPlace(value: string, options: GetOptions = {}): Promise<string | null> {
   if (!/^-?\d+,-?\d+$/.test(value)) return null;
   const positions = value.split(",").map(Number);
@@ -76,7 +73,6 @@ const WorldRow = WorldRowSchema.pick({
   like_rate: true, created_at: true, updated_at: true,
 });
 
-/** A world by its name, as decentraland.org's world page reads it (`/api/worlds?names=`); null when no world has it. */
 export async function loadWorldPlace(name: string, options: GetOptions = {}): Promise<Place | null> {
   const world = name.trim().toLowerCase();
   // 255 is the longest DNS name, and a World name is one; a comma would make `names` a list of two.

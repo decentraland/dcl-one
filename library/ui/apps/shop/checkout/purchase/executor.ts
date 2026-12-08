@@ -69,10 +69,8 @@ export type SplitPlan = {
 export type CheckoutDeps = {
   ctx: RailContext;
   store: CartStore;
-  /** A self-custody wallet approves MANA spending explicitly; resolves true once the approval is granted. */
   requestApproval?: (request: ApprovalRequest) => Promise<boolean>;
   guard?: SpendGuard;
-  /** A credits group of one unit paid with Credits and MANA together (see SplitPlan); absent, credits pay it all. */
   split?: SplitPlan;
   /**
    * A credits group paid by its credits (no `split`): its credit and its useCredits as built, before anything is signed for
@@ -104,7 +102,6 @@ export type CheckoutDeps = {
    * (runGroups and resumeCheckout run nothing with it).
    */
   operationId?: string;
-  /** With `operationId`: how long one post may take, its answer read whole, before it is taken as unanswered (AUTHORIZE_MS). */
   authorizeTimeoutMs?: number;
   /**
    * With `operationId`: the exact request about to be posted (`attempt` 1, or 2 for the one retry), before it goes, so the
@@ -119,13 +116,10 @@ export type CheckoutDeps = {
   onAuthorized?: (credit: { id: string; expiresAt: number }) => boolean | void;
 };
 
-/** How long one named authorization post may take, its answer read whole, before it counts as unanswered. */
 export const AUTHORIZE_MS = 20_000;
 
-/** A credits group's authorization request as it is about to be posted, with the signed session that goes beside it. */
 export type AuthorizationDispatch = { operationId: string; attempt: 1 | 2; body: CreditBatchRequest; session?: SignedSession };
 
-/** The MANA a unit's sale moves: a mint's price, or a MANA listing's after its coupon; null for a USD-pegged one. */
 export function splitPriceOf(unit: ResolvedLine): bigint | null {
   if (unit.acquisition === "trade") return tradeManaPrice(unit.trade, unit.coupon);
   return BigInt(unit.priceWei);
@@ -141,7 +135,6 @@ export type GroupResult =
       failure: GroupFailure;
       topUp?: TopUpNeeded;
       released: string[];
-      /** Which of the node's refusals of the credit it was, when its caller acts on them apart. */
       refusal?: "priceChanged" | "operationReused" | "tooManyLive";
     }
   | { status: "skipped"; reason: string }
@@ -165,10 +158,8 @@ function progressOf(store: CartStore, keyId: string): GroupProgress | null {
   return store.getSnapshot().checkout?.groups.find((g) => g.keyId === keyId) ?? null;
 }
 
-/** How long a read of the buyer's account may take before a kept group stops, nothing sent. */
 export const ACCOUNT_READ_MS = 10_000;
 
-/** Thrown before the wallet is handed anything when what the buyer's account is couldn't be read: nothing was sent. */
 class AccountUnreadError extends Error {
   constructor() {
     super("We couldn't check your wallet's account, so nothing was sent and nothing was charged. Try again.");
@@ -226,7 +217,6 @@ type Asked =
   | { kind: "unkept" }
   | { kind: "unknown" };
 
-/** An answer that doesn't name a credit as the node issues one; it is read as no answer. */
 class UnreadableAuthorization extends Error {
   constructor() {
     super("The node's answer to the credit authorization couldn't be read.");
@@ -234,7 +224,6 @@ class UnreadableAuthorization extends Error {
   }
 }
 
-/** A named attempt given up (timed out) before it was sent: thrown from its last check, so it never goes. */
 class AttemptOver extends Error {
   constructor() {
     super("This attempt at the credit authorization was given up before it was sent.");
@@ -242,7 +231,6 @@ class AttemptOver extends Error {
   }
 }
 
-/** A post that took longer than its bound, its answer not read whole: whatever comes of it later is never used. */
 class AuthorizationTimedOut extends Error {
   constructor() {
     super("The credit authorization took too long to answer.");
@@ -252,7 +240,6 @@ class AuthorizationTimedOut extends Error {
 
 const SALT = /^0x[0-9a-f]{64}$/i;
 
-/** The credit as the node issues it: a bytes32 salt and a positive whole number of Unix seconds, read as they are. */
 function readable(auth: CreditBatchAuthorization): CreditBatchAuthorization {
   const credit = (auth as { credit?: { id?: unknown; expiresAt?: unknown } } | null)?.credit;
   if (!credit || typeof credit.id !== "string" || !SALT.test(credit.id)) throw new UnreadableAuthorization();
@@ -260,7 +247,6 @@ function readable(auth: CreditBatchAuthorization): CreditBatchAuthorization {
   return auth;
 }
 
-/** A refusal the node gave in its own words: a 4xx carrying its envelope (`ok: false`, `error`). Nothing was reserved by it. */
 function nodeRefusal(e: unknown): boolean {
   // A 408 is a request timed out on its way, whatever its body says: it may have been carried out.
   if (!isShopApiError(e) || e.status < 400 || e.status >= 500 || e.status === 408) return false;
@@ -278,7 +264,6 @@ function beforePost(e: unknown): boolean {
 
 const OPERATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** `deps`' hook at a checkpoint: false, or a throw, is the caller not keeping it. */
 function checkpoint(check: () => boolean | void): boolean {
   try {
     return check() !== false;
@@ -288,7 +273,6 @@ function checkpoint(check: () => boolean | void): boolean {
   }
 }
 
-/** A group's credit asked for as it always was (no operationId): its answer, or its refusal, whatever it is. */
 async function authorizeOnce(post: (named?: NamedAuthorization) => Promise<CreditBatchAuthorization>): Promise<Asked> {
   try {
     return { kind: "authorized", auth: await post() };
@@ -360,7 +344,6 @@ async function authorizeNamed(
   }
 }
 
-/** Credits group: one credit, one useCredits. */
 async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: ResolvedLine[]): Promise<GroupResult> {
   const { ctx, store } = deps;
   const guard = (deps.guard ??= createSpendGuard());
@@ -600,7 +583,6 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
   }
 }
 
-/** The MANA each spender of a group must be allowed to pull (the group total, per spender). */
 function spendersOf(lines: ResolvedLine[]): { spender: string; chainId: number; requiredWei: bigint }[] {
   const bySpender = new Map<string, { spender: string; chainId: number; requiredWei: bigint }>();
   for (const unit of toUnits(lines)) {
@@ -614,7 +596,6 @@ function spendersOf(lines: ResolvedLine[]): { spender: string; chainId: number; 
   return [...bySpender.values()];
 }
 
-/** MANA group: allowance (explicit for a self-custody wallet), then accept or mint. */
 async function runManaGroup(deps: CheckoutDeps, group: CartGroup, lines: ResolvedLine[]): Promise<GroupResult> {
   const { ctx, store } = deps;
   const keyId = group.keyId;
@@ -695,7 +676,6 @@ async function runManaGroup(deps: CheckoutDeps, group: CartGroup, lines: Resolve
   }
 }
 
-/** Run one idle/failed/expired group. `resolved` maps cart line ids to their settlement material. */
 export async function runGroup(deps: CheckoutDeps, group: CartGroup, resolved: Map<string, ResolvedLine>): Promise<GroupResult> {
   const progress = progressOf(deps.store, group.keyId);
   if (!progress) return { status: "skipped", reason: "not in this checkout" };
@@ -706,14 +686,11 @@ export async function runGroup(deps: CheckoutDeps, group: CartGroup, resolved: M
   return group.key.method === "credits" ? runCreditsGroup(deps, group, lines) : runManaGroup(deps, group, lines);
 }
 
-/** Why no group ran: a named authorization runs one group at a time, through runGroup. */
 export const NAMED_ONE_AT_A_TIME = "a named authorization runs one group at a time";
 const named = (deps: CheckoutDeps): boolean => deps.operationId !== undefined || deps.onAuthorizeDispatch !== undefined;
 
-/** Why a group didn't run: another group of the checkout was handed off and isn't confirmed yet. */
 export const AFTER_PENDING = "another part of this checkout is still being confirmed";
 
-/** Whether a group of the checkout was handed off and isn't confirmed yet. */
 function inFlight(store: CartStore): boolean {
   return (store.getSnapshot().checkout?.groups ?? []).some((g) => g.status === "submitted" || g.status === "pending");
 }

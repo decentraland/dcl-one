@@ -96,7 +96,6 @@ beforeEach(() => {
   vi.mocked(fetchEvents).mockImplementation(async (params) => {
     if (params?.list === "live") return { data: live, total: live.length };
     if (params?.list === "upcoming") return { data: upcoming, total: upcoming.length };
-    // A dated read asks for one-time and recurring events apart.
     const rows = params?.recurrent === undefined ? calendar : calendar.filter((event) => Boolean(event.recurrent) === params.recurrent);
     return { data: rows, total: rows.length };
   });
@@ -110,9 +109,7 @@ beforeEach(() => {
     .mockReset()
     .mockResolvedValue({ ok: true, data: [{ id: "up", name: "Watch Party", attending: false }] });
   http.postJSON.mockReset();
-  // afterEach resets every mock, so the spy gets the real sign-in back here.
   signIn.openSignIn.mockImplementation(signIn.real!);
-  // Creator faces: no profiles unless a test says otherwise, and never the real network.
   vi.stubGlobal(
     "fetch",
     vi.fn(async () => Response.json([])),
@@ -778,7 +775,6 @@ describe("when /events opens My Events", () => {
       expect(within(items[0]!).getByText("Pending")).toBeTruthy();
       expect(within(items[1]!).getByText("Rejected")).toBeTruthy();
       expect(within(items[2]!).getByText("Approved")).toBeTruthy();
-      // Only the cover of an event still in review fades; its title and status keep their contrast.
       expect(items[0]!.querySelector("[data-dimmed]")?.contains(within(items[0]!).getByRole("link", { name: "Draft Night" }))).toBe(false);
       expect(items[0]!.querySelector("[data-dimmed]")).toBeTruthy();
       expect(items[2]!.querySelector("[data-dimmed]")).toBeNull();
@@ -912,7 +908,6 @@ describe("when /events pages without a date range", () => {
 });
 
 describe("when /events is linked with a date range", () => {
-  /** An event on the local calendar day `day` days after NOW, at 15:00. */
   const onDay = (id: string, day: number) => {
     const start = new Date(2026, 10, 19 + day, 15);
     const finish = new Date(2026, 10, 19 + day, 16);

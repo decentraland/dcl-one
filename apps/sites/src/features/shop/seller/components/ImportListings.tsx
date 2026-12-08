@@ -33,8 +33,6 @@ const PHASE_TEXT: Record<ImportPhase["step"], string> = {
 type Outcome = { state: "done" } | { state: "failed"; message: string; unlisted: boolean } | { state: "working"; phase: string };
 
 export function ImportListingsView({ creations, owned }: { creations: ImportItem[]; owned: ImportItem[] }) {
-  // Resales (tokens the account owns) are the Marketplace's (market/access.tsx): their panel and its "Change price"
-  // only with it; a creator's own listings are the Shop's and always shown.
   const marketplace = useMarketplace();
   const qc = useQueryClient();
   const { account } = useShopWallet();
@@ -44,7 +42,6 @@ export function ImportListingsView({ creations, owned }: { creations: ImportItem
   const [prices, setPrices] = useState<Record<string, string>>(() => Object.fromEntries(creations.map((c) => [c.oldTradeId, c.suggestedCredits ? String(c.suggestedCredits) : ""])));
   const [outcomes, setOutcomes] = useState<Record<string, Outcome>>({});
   const [running, setRunning] = useState(false);
-  // The seller's confirmation of this run (`@shop/model/review`), ended when the screen goes.
   const attempts = useReviewAttempts();
   const [confirmations, setConfirmations] = useState<{ total: number } | null>(null);
 
@@ -169,7 +166,6 @@ export function ImportListingsView({ creations, owned }: { creations: ImportItem
   );
 }
 
-/** The import tool as a panel: My Store renders it, and so can the Activity page's listings section. */
 export default function ImportListings() {
   const { account } = useShopWallet();
   const query = useImportable(account);

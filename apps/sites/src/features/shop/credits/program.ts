@@ -59,8 +59,7 @@ export function parseSseChunk(buffer: string): { events: string[]; rest: string 
 }
 
 /**
- * Follow `GET /shop-api/v1/users/{address}/credits/stream`. `onBalance` gets each decoded update;
- * `onGiveUp` fires after the retries, and the caller keeps polling instead.
+ * Follows `GET /shop-api/v1/users/{address}/credits/stream`. `onBalance` gets each update; `onGiveUp` fires after the retries, and the caller keeps polling instead.
  */
 export function openCreditsStream(opts: {
   address: string;

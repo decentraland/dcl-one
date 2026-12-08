@@ -71,7 +71,6 @@ it("signs a framed hub as the Explorer account, with the Explorer's sign-in and 
 
   expect(adoptExplorerHost(win as unknown as Window)).toBe(host);
   expect(explorerHost()).toBe(host);
-  // A copy in this document's realm, not the website's own wallet.
   expect(session.getIdentity()).toEqual(explorer);
   expect(session.getIdentity()).not.toBe(explorer);
   signin.openSignIn();
@@ -134,7 +133,6 @@ it("says whether the wallet cookie named another wallet, only once it points at 
   expect(session.resyncWalletCookie()).toBe(true);
   expect(walletCookie()).toBe(website.signer);
 
-  // Cookies the browser refuses: no write takes effect, so nothing asks for a reload.
   let jar = `dcl_wallet=${explorer.signer}`;
   Object.defineProperty(document, "cookie", { get: () => jar, set: () => {}, configurable: true });
   expect(session.resyncWalletCookie()).toBe(false);
@@ -158,13 +156,11 @@ it("takes the wallet cookie back for a website tab whenever it is used after the
     () => win.dispatchEvent(new Event("pageshow")),
     () => document.dispatchEvent(new Event("visibilitychange")),
   ]) {
-    // The Explorer's Create panel opens on another account, then the website tab is used again.
     scopeWalletCookie(explorerTab as unknown as Document, explorer);
     expect(walletCookie()).toBe(explorer.signer);
     use();
     expect(walletCookie()).toBe(website.signer);
   }
-  // A guest Explorer clears it; a hidden tab leaves it to the tab in use.
   scopeWalletCookie(explorerTab as unknown as Document, null);
   Object.assign(document, { visibilityState: "hidden" });
   document.dispatchEvent(new Event("visibilitychange"));
@@ -188,7 +184,6 @@ it("keeps Escape inside the framed hub and takes the wallet cookie back before t
   win.dispatchEvent(Object.assign(new Event("keydown", { cancelable: true }), { key: "Escape" }));
   expect(win.parent.postMessage).not.toHaveBeenCalled();
 
-  // A website tab loading meanwhile pointed the cookie at the website account.
   document.cookie = `dcl_wallet=${website.signer}; Path=/`;
   win.dispatchEvent(new Event("pointerdown"));
   expect(walletCookie()).toBe(explorer.signer);
@@ -215,7 +210,6 @@ it("sends a location that leaves /create to the Explorer once and steps back to 
   expect(keep(at("/create/preview?sort=recent", "a"), base)).toBeNull();
   expect(keep(at("/shop/names", "b"), base)).toBe("/create/preview?sort=recent");
   expect(host.openLink).toHaveBeenCalledWith("https://node.example/shop/names");
-  // The same location rendering again is not a second request.
   expect(keep(at("/shop/names", "b"), base)).toBeNull();
   expect(host.openLink).toHaveBeenCalledOnce();
 
@@ -241,7 +235,6 @@ it("leaves sign-out to the Explorer and switches accounts through its sign-in", 
   actions.onSwitchAccount?.();
   expect(host.signIn).toHaveBeenCalledOnce();
 
-  // Anything that still disconnects (the Shop's switch account) leaves the website's session alone.
   let disconnect = () => {};
   renderToString(createElement(() => {
     disconnect = useAuth().disconnect;

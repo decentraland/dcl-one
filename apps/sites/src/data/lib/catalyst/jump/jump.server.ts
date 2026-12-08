@@ -24,8 +24,7 @@ async function postActiveEntity(url: string, pointer: string, opts: GetOptions):
 }
 
 /**
- * A World's active scene; null when the worlds server answers that the name has none, an outage throws.
- * `opts.base` names a catalyst node, not a worlds server, so it does not move this lookup.
+ * A World's active scene, or null when the worlds server reports none; an outage throws. `opts.base` names a catalyst node, so it does not move this lookup.
  */
 export function loadWorldEntity(realm: string, opts: GetOptions = {}): Promise<ActiveEntity | null> {
   return postActiveEntity(`${worldsBase()}/entities/active`, realm.toLowerCase(), opts);
@@ -33,7 +32,6 @@ export function loadWorldEntity(realm: string, opts: GetOptions = {}): Promise<A
 
 export type JumpCreator = { address: string; name: string; avatar?: string; hasClaimedName?: boolean };
 
-/** The fields a card reads from a profile. */
 const ProfileRow = z
   .object({
     avatars: z.array(
@@ -53,11 +51,6 @@ const ProfileRow = z
   })
   .passthrough();
 
-/**
- * Null when the wallet has no profile name, so the card keeps the catalogue's name. Asked as decentraland.org
- * asks it: `POST /lambdas/profiles` with the one
- * id, spelled as the deployment or event names it. The profile's own address feeds the avatar colour.
- */
 export async function loadCreator(address: string, opts: GetOptions = {}): Promise<JumpCreator | null> {
   const avatar = z.array(ProfileRow).parse(await postPublicJSON("/lambdas/profiles", { ids: [address] }, opts))[0]?.avatars[0];
   const name = avatar?.name || avatar?.realName;
@@ -72,7 +65,6 @@ export async function loadCreator(address: string, opts: GetOptions = {}): Promi
 
 const Deployments = z.object({ deployments: z.array(z.object({ deployedBy: z.string() }).passthrough()) });
 
-/** Who deployed the scene at a Genesis City parcel; null when the parcel is empty. */
 export async function loadParcelCreator(coordinates: [number, number], opts: GetOptions = {}): Promise<JumpCreator | null> {
   const entity = await postActiveEntity(`${catalystBase(opts.base)}/content/entities/active`, coordinates.join(","), opts);
   if (!entity) return null;
@@ -82,7 +74,6 @@ export async function loadParcelCreator(coordinates: [number, number], opts: Get
   return deployedBy ? loadCreator(deployedBy, opts) : null;
 }
 
-/** The fields a jump card reads, out of the full event record the events client already validated. */
 const JumpEventRow = EventRecordSchema.pick({
   id: true,
   name: true,
@@ -102,14 +93,8 @@ const JumpEventRow = EventRecordSchema.pick({
   deleted_by_admin: true,
 });
 
-/** The events client has already validated the whole record; this keeps only what a card reads. */
 const toJumpEvent = (event: unknown): JumpEventRecord => JumpEventRow.parse(event);
 
-/**
- * The event a link names: by id, else the first one at the link's World or Genesis City parcel. A Genesis
- * City lookup asks for no World events, which mostly sit at 0,0 too. The node sends one row: the card shows
- * one event. Null when there is none.
- */
 export async function loadJumpEvent(
   target: { id: string | null; lookup: [number, number] | undefined; realm: string | undefined },
   opts: GetOptions = {},
@@ -123,7 +108,6 @@ export async function loadJumpEvent(
       throw error;
     }
   }
-  // A World link without a position asks for the World's events wherever they are in it.
   const position = target.lookup?.join(",");
   const params = target.realm ? { position, world_names: target.realm, limit: 1 } : { position, world: false as const, limit: 1 };
   const { data } = await fetchEvents(params, opts);

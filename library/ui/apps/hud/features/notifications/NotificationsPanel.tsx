@@ -1,6 +1,3 @@
-// React notifications panel — the list the bridge scene fetches on world entry and on open, plus
-// the new ones its poll pushes (`notificationsNew`). Title/body/image come from `summary.ts`.
-// Mark-all-read clears the badge and persists through the bridge's signed PUT.
 
 import { EventEntry, NotificationsPanel as SharedNotificationsPanel, eventEntryBadge } from '@dcl/one-ui'
 import { ControlButton } from '../../design'
@@ -110,17 +107,11 @@ export function NotificationsPanel({
   anchor = 'rail'
 }: {
   notifications: NotificationsState
-  /** Docked by the sidebar in-world; dropped under the lobby's bell (left of a Close in-world). */
   anchor?: 'rail' | 'lobby' | 'lobbyInWorld'
-  /** Makes friendship notifications open the request, the friends panel or the passport. */
   friends?: FriendsState
-  /** Makes a community stream notification join the stream. */
   voiceChat?: VoiceChatSession
-  /** A stream notification opens the community's chat. */
   chat?: ChatState
-  /** Makes a platform ban notification check the ban again. */
   platformBan?: Pick<EngineSession['platformBan'], 'recheck'>
-  /** Opens a ban warning's Support page in the system browser on native. */
   openExternalUrl?: OpenExternalUrl
 }): React.JSX.Element | null {
   if (!notifications.open) return null

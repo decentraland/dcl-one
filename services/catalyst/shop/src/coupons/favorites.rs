@@ -276,9 +276,7 @@ async fn announce(
         .collect::<HashSet<_>>()
         .into_iter()
         .collect();
-    // The caps are read and spent in one transaction under a lock of every
-    // announcement: two passes that overlap (a pass still running after its
-    // lease moved) would otherwise both read the caps before either spends.
+    // Caps are read and spent in one transaction under a lock on every announcement: overlapping passes (one still running after its lease moved) would both read the caps before either spends.
     let mut txn = pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext('favorite-discount-caps'))")
         .execute(&mut *txn)
@@ -339,7 +337,6 @@ async fn catalogue_listings(
 ) -> anyhow::Result<Vec<Discounted>> {
     let coupon_id = coupon.id.to_string();
     let mut out: HashMap<String, Discounted> = HashMap::new();
-    // The discounts are prices: one priced catalogue read covers every page.
     let mut read = crate::market::catalogue::begin(
         state,
         crate::market::catalogue::Purpose::Priced,
@@ -349,8 +346,6 @@ async fn catalogue_listings(
     )
     .await
     .map_err(|_| anyhow::anyhow!("the shop catalogue cannot price the coupon's listings yet"))?;
-    // The listings join the open trades: their pass and verdicts, read in the
-    // same snapshot.
     read.trades_ready(state)
         .await
         .map_err(|_| anyhow::anyhow!("the shop's trades cannot be read yet"))?;
@@ -688,7 +683,6 @@ mod tests {
         .unwrap();
         let t1 = t0 + D::minutes(2);
 
-        // Another pass holds the lock and spends the user's day.
         let mut other = pool.begin().await.unwrap();
         sqlx::query("SELECT pg_advisory_xact_lock(hashtext('favorite-discount-caps'))")
             .execute(&mut *other)
@@ -698,7 +692,6 @@ mod tests {
             let pool = pool.clone();
             tokio::spawn(async move { run_once(&pool, "https://x/shop/", t1, &fake).await })
         };
-        // The pass is waiting once its lock request shows ungranted.
         for attempt in 0.. {
             let queued: bool = sqlx::query_scalar(
                 "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted \

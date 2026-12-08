@@ -339,7 +339,6 @@ impl<'de> serde::Deserialize<'de> for OrderedKeys {
                 self,
                 mut map: A,
             ) -> Result<OrderedKeys, A::Error> {
-                // The set keeps a body of many distinct keys linear.
                 let mut keys: Vec<String> = Vec::new();
                 let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
                 while let Some((key, _)) = map.next_entry::<String, serde::de::IgnoredAny>()? {

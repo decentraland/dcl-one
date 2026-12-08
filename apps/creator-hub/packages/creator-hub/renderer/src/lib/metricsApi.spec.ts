@@ -5,7 +5,6 @@ import { buildMetricsUrl } from '../../../shared/urls';
 const BASE = 'http://localhost:8787/v1';
 const ADDRESS = '0xdeadbeef';
 
-/** Captures what the signer was asked to sign, without needing real crypto. */
 const signedHeaders = vi.fn(
   async () => new Headers({ 'x-identity-auth-chain-0': '{"type":"SIGNER"}' }),
 );
@@ -20,7 +19,6 @@ vi.mock('./auth', () => ({ AuthServerProvider: { getAccount: vi.fn(() => ADDRESS
 const { metrics } = await import('#preload');
 const { MAX_LOCATIONS_PER_REQUEST, fetchMetrics } = await import('./metricsApi');
 
-/** Answers each request with one entry per requested location, as the service does. */
 function answerWith(
   build: (location: { world?: string; x: number; y: number }, index: number) => object = () => ({}),
 ) {

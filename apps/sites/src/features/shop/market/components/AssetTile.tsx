@@ -26,10 +26,7 @@ export function listingLabel(asset: Pick<MyAsset, "listing" | "chainId">): React
   );
 }
 
-/**
- * `subtitle` replaces the issued number under the name (an account's NFT names its network when it has none), and
- * `badges` follow the rarity label (an account's NFT: its category, body shape, smart, parcel and rental tags).
- */
+/** `subtitle` replaces the issued number under the name; `badges` follow the rarity label. */
 export default function AssetTile({ asset, subtitle, badges }: { asset: MyAsset; subtitle?: ReactNode; badges?: ReactNode }) {
   const href = shopPath("tokenDetail", { contractAddress: asset.contractAddress, tokenId: asset.tokenId });
   return (

@@ -20,10 +20,8 @@ export type PreviewOptions = {
   /** A local model. It cannot go in the URL, so the frame gets it in a message. */
   blob?: WearableWithBlobs | EmoteWithBlobs;
   profile?: string;
-  /** Wearables to dress the avatar in, by URN. */
   urns?: string[];
   bodyShape?: PreviewOptionsBodyShape;
-  /** Hex colours without the `#`, as the preview URL takes them. */
   skin?: string;
   hair?: string;
   eyes?: string;
@@ -38,11 +36,9 @@ export type PreviewOptions = {
 };
 
 export type Props = PreviewOptions & {
-  /** The frame's element id, which `createController` takes. */
   id: string;
   onLoad?: () => void;
   onError?: (error: Error) => void;
-  /** Called each time the options are sent to the frame. */
   onUpdate?: () => void;
 };
 
@@ -69,9 +65,7 @@ export function buildPreviewUrl(options: PreviewOptions): string {
 }
 
 /**
- * The hosted avatar preview in a frame. The URL carries the options the frame starts with; each
- * time the frame reports it is ready it gets all of them in a message, and again when one changes.
- * A frame that reloads reports ready again, so it gets the model again.
+ * The hosted avatar preview in a frame. The options go in a message each time the frame reports ready or one changes.
  */
 export function WearablePreview({
   id,

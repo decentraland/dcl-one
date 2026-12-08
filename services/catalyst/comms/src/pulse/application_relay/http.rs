@@ -136,12 +136,9 @@ impl HttpAuthority {
         let mut instance = [0; 16];
         getrandom::fill(&mut instance)
             .map_err(|_| anyhow::anyhow!("cannot create room authority instance"))?;
-        // The pulse process's one HTTP client, built from the one client
-        // configuration (`crate::http::HttpClientCfg`: no redirects followed,
-        // the shared user agent and pool limits) with a 750 ms budget. Not
-        // `Outbound`: its SSRF guard refuses the loopback authority fixture,
-        // and this endpoint is operator configuration checked above (exact
-        // https URL, or loopback http only when explicitly allowed).
+        // The pulse process's one HTTP client, from the shared `crate::http::HttpClientCfg` (no redirects, shared
+        // user agent and pool limits) with a 750 ms budget. Not `Outbound`: its SSRF guard refuses the loopback
+        // fixture, and this endpoint's URL is operator-checked above.
         let client = crate::http::HttpClientCfg::default()
             .with_total_timeout(Duration::from_millis(750))
             .builder()
@@ -771,9 +768,8 @@ mod tests {
             server.await.unwrap();
         }
 
-        // The authority never answers. Once it holds the request the 750 ms budget runs out
-        // on a clock the test moves; a request still in flight when real time spends the
-        // budget has timed out the same way.
+        // The authority never answers. Once it holds the request, the 750 ms budget runs out on the test's clock;
+        // a request still in flight at real-time expiry times out the same way.
         let (held, holding) = tokio::sync::oneshot::channel();
         let (authority, server) = fixture(vec![(200, lease(7, 2000), Answer::Never(held))]).await;
         let mut join = std::pin::pin!(authority.authorize(credential()));
@@ -807,7 +803,6 @@ mod tests {
             tokio::task::yield_now().await;
         }
         authority.release(admitted());
-        // The lease arrives only after the release.
         answer.send(()).unwrap();
         assert!(job.await.unwrap().is_err());
         assert!(
@@ -1202,7 +1197,6 @@ mod tests {
             "0x2222222222222222222222222222222222222222".into(),
         );
         assert!(relay.join(1000, join.clone(), 0).is_empty());
-        // A duplicate pending ID stays a noop even when its supplied proof differs.
         let mut duplicate = join.clone();
         duplicate.proof[0] ^= 1;
         assert!(relay.join(1000, duplicate, 0).is_empty());
@@ -1228,9 +1222,8 @@ mod tests {
         while chrono::Utc::now().timestamp() < expiry {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        // JWT expiry and the cache lease use different clocks. Re-arm the cache
-        // after the real expiry wait so that wait cannot consume the warm-cache
-        // window. Preserve the original lease and the normal lease duration.
+        // JWT expiry and the cache lease use different clocks. Re-arm the cache after the real expiry wait, so
+        // that wait cannot consume the warm-cache window; keep the original lease and normal duration.
         {
             let mut registry = authority
                 .inner

@@ -9,7 +9,6 @@ import { shopPeers } from "@web-core/shop-content";
 import { peerUrlFor } from "@shop/detail/lib/urn";
 import { fetchEntities, type Entity } from "../../../wearable-preview/outfit";
 
-/** The Catalyst the item's entities are read from: the item's network's peer, else the host's base. */
 export function entityBase(urns: string[]): string {
   return peerUrlFor(urns, shopPeers());
 }
@@ -27,15 +26,10 @@ export function sharedEntityBase(urns: string[]): string | undefined {
   return peers.size === 1 ? [...peers][0] : undefined;
 }
 
-/**
- * Entities by lowercased pointer, through the preview's entity cache: what is read here under `base`, a preview given
- * the same base does not read again.
- */
 function readEntities(urns: string[], base: string = entityBase(urns)): Promise<Map<string, Entity>> {
   return fetchEntities(base, urns);
 }
 
-/** Whether VRM export is blocked for the wearable; null when it could not be read (no badge on a guess). */
 export async function fetchVrmExportBlocked(urn: string): Promise<boolean | null> {
   try {
     const data = (await readEntities([urn])).get(urn.toLowerCase())?.metadata?.data;
@@ -45,10 +39,6 @@ export async function fetchVrmExportBlocked(urn: string): Promise<boolean | null
   }
 }
 
-/**
- * The rules for a list of equipped URNs, in the order asked; unknown URNs are absent. `alsoRead` (the body and the
- * item the preview mounts next) goes in the same request, so the preview finds those entities cached.
- */
 export async function fetchWearableRules(urns: string[], alsoRead: string[] = [], base?: string): Promise<WearableRule[]> {
   if (urns.length === 0 && alsoRead.length === 0) return [];
   try {

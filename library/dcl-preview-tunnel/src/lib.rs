@@ -574,7 +574,6 @@ impl Drop for ChannelSlot {
                 code: self.close_code,
                 reason: self.close_reason.map(str::to_owned),
             });
-            // A full trunk queue still gets the close, bounded like any other send.
             if let Err(mpsc::error::TrySendError::Full(close)) = self.conn.tx.try_send(close)
                 && let Ok(runtime) = tokio::runtime::Handle::try_current()
             {
@@ -664,7 +663,6 @@ async fn handle_public_http(
     if declared.is_some_and(|len| len > st.cfg.body_max_bytes as u64) {
         return too_large();
     }
-    // Claim the slot before buffering, so a request over the limit costs no body.
     let Some((mut slot, reply_rx, events_rx)) = open_channel(&st, &conn, false) else {
         return too_many_channels();
     };
@@ -732,7 +730,6 @@ async fn handle_public_http(
                 }
                 builder = builder.header(name, value);
             }
-            // The body owns the slot: a client that goes away frees it.
             let stream = futures::stream::unfold(
                 (events_rx, slot),
                 |(mut events_rx, mut slot)| async move {
@@ -834,7 +831,6 @@ async fn handle_public_ws(
         Some(sp) => upgrade.protocols([sp]),
         None => upgrade,
     };
-    // A failed upgrade drops the closure, and the slot with it.
     upgrade.on_upgrade(move |socket| pump_public_ws(socket, slot, events_rx))
 }
 

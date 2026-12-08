@@ -10,7 +10,6 @@ interface AstNode {
 
 const PLATFORM_HELPER = 'usePlatform';
 
-/** Platform kinds, desktop first for a stable branch order. */
 export const PLATFORMS = ['desktop', 'mobile'] as const;
 
 function isPlatformLiteral(v: unknown): v is DeviceKind {
@@ -24,7 +23,6 @@ export interface PlatformVariantAst {
   mobile: AstNode;
 }
 
-/** The JSXElement a branch slot holds, or null when that branch is unauthored. */
 export function branchElement(slot: AstNode): AstNode | null {
   return slot.type === 'JSXElement' ? slot : null;
 }
@@ -35,7 +33,6 @@ function unparen(node: AstNode): AstNode {
   return n;
 }
 
-/** Statements of a component function's block body (or [] for a concise arrow). */
 export function componentStatements(fnNode: AstNode | null | undefined): AstNode[] {
   const body = fnNode?.body as AstNode | undefined;
   if (!body || body.type !== 'BlockStatement') return [];
@@ -51,7 +48,6 @@ function isPlatformCall(node: AstNode | undefined): boolean {
   );
 }
 
-/** The `const <name> = usePlatform()` declaration in scope, when present. */
 export function findPlatformConst(
   statements: AstNode[],
 ): { name: string; declaration: AstNode } | null {
@@ -90,7 +86,6 @@ function isBranchSlot(node: AstNode): boolean {
   return node.type === 'JSXElement' || (node.type === 'Literal' && node.value === null);
 }
 
-/** Parse a platform conditional from a JSX child container or a component's return expression; null for any other conditional. */
 export function parsePlatformConditional(
   node: AstNode | undefined,
   statements: AstNode[],
@@ -119,7 +114,6 @@ export function platformStatement(varName: string): string {
   return `const ${varName} = ${PLATFORM_HELPER}()`;
 }
 
-/** Wrap an element in a platform conditional: it becomes the desktop branch and `seedJsx` seeds the mobile one. */
 export function wrapInPlatformEdits(args: {
   program: { body?: AstNode[] };
   fnNode: AstNode;
@@ -140,7 +134,6 @@ export function wrapInPlatformEdits(args: {
   ];
 }
 
-/** Fill in a branch that isn't authored yet; no-op when the branch exists. */
 export function addPlatformBranchEdits(
   ast: PlatformVariantAst,
   platform: DeviceKind,
@@ -151,7 +144,6 @@ export function addPlatformBranchEdits(
   return [{ start: slot.start, end: slot.end, text: jsx }];
 }
 
-/** Collapse the conditional back to a single node, keeping one branch and dropping the other. */
 export function unwrapPlatformEdits(
   ast: PlatformVariantAst,
   keep: DeviceKind,

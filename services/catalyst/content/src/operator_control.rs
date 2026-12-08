@@ -194,7 +194,6 @@ mod tests {
             "/content/snapshots",
             "/content/entities/active/scenes",
         ];
-        // Exercise the memoized history/list handlers through their router.
         let mut expected = Vec::new();
         for path in &routes[..] {
             let response = node

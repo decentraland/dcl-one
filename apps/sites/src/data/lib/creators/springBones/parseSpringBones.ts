@@ -1,12 +1,9 @@
-// Reads the node tree straight out of a GLB/glTF's JSON chunk (no Three.js): spring bones are named
-// `*springbone*` and the physics editor only needs names and parent/child links.
-// Kept equal to the validator manifest's springBoneToken by springBones.spec.ts.
 export const SPRING_BONE_TOKEN = 'springbone'
 
 export const isSpringBoneName = (name: string) => name.toLowerCase().includes(SPRING_BONE_TOKEN)
 
-const GLB_MAGIC = 0x46546c67 // 'glTF'
-const JSON_CHUNK_TYPE = 0x4e4f534a // 'JSON'
+const GLB_MAGIC = 0x46546c67
+const JSON_CHUNK_TYPE = 0x4e4f534a
 const GLB_HEADER_SIZE = 12
 const CHUNK_HEADER_SIZE = 8
 
@@ -14,7 +11,6 @@ export type BoneNode = {
   name: string
   nodeId: number
   type: 'spring' | 'avatar'
-  /** The node is a skin joint: a real bone, not a mesh, armature or other container node. */
   isJoint: boolean
   children: number[]
 }
@@ -22,7 +18,6 @@ export type BoneNode = {
 type GltfNode = { name?: string; children?: number[] }
 type GltfSkin = { joints?: unknown }
 
-/** The glTF JSON of a binary GLB, or of a plain .gltf; null when the bytes are neither. */
 export function extractGltfJson(buffer: ArrayBuffer): Record<string, unknown> | null {
   if (buffer.byteLength >= GLB_HEADER_SIZE + CHUNK_HEADER_SIZE) {
     const view = new DataView(buffer)
@@ -46,7 +41,6 @@ function parseJson(bytes: Uint8Array): Record<string, unknown> | null {
   }
 }
 
-/** The nodes referenced as joints by any skin, or null when the model declares none. */
 function collectJoints(skins: unknown): Set<number> | null {
   if (!Array.isArray(skins)) return null
   const joints = new Set<number>()
@@ -57,7 +51,6 @@ function collectJoints(skins: unknown): Set<number> | null {
   return joints.size > 0 ? joints : null
 }
 
-/** Every node of the model as a bone entry, spring bones flagged by name and joints by the skins. */
 export function parseSpringBones(buffer: ArrayBuffer): BoneNode[] {
   const json = extractGltfJson(buffer)
   const nodes = json?.nodes

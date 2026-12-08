@@ -455,10 +455,8 @@ impl VoiceDb {
         sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
             .execute(&mut *txn)
             .await?;
-        // Same-id credential writers serialize before reading the immutable
-        // party pair. The two-key advisory namespace is separate from the
-        // existing single-key wallet locks. Never hold a row lock while waiting
-        // for wallets: pending/expiry paths may already be waiting on that row.
+        // Same-id credential writers serialize before reading the immutable party pair, on a two-key advisory
+        // namespace separate from the single-key wallet locks. Never hold a row lock while waiting for wallets.
         sqlx::query(
             "SELECT pg_advisory_xact_lock(hashtext('private-voice-call'),hashtext($1::text))",
         )
@@ -1093,9 +1091,8 @@ mod tests {
         let (a1, b1) = (a.clone(), b.clone());
         let first = tokio::spawn(async move { writer.create_private_call(call, &a1, &b1).await });
         let first_pid = waiting_on(&pool, pid).await;
-        // Acceptance takes this call's row lock. It must finish while the
-        // credential writer waits for a wallet, proving there is no row→wallet
-        // inversion. Existing callers/callees are retained on the later conflict.
+        // Acceptance takes this call's row lock and must finish while the credential writer waits for a wallet,
+        // proving no row→wallet inversion. Existing callers and callees are kept on the later conflict.
         assert!(
             tokio::time::timeout(
                 std::time::Duration::from_secs(10),
@@ -1107,7 +1104,6 @@ mod tests {
         );
         let writer = db.clone();
         let (a1, b1) = (a.clone(), b.clone());
-        // The same pair in the other order is the same room.
         let second = tokio::spawn(async move { writer.create_private_call(call, &b1, &a1).await });
         waiting_on(&pool, first_pid).await;
         let pending_db = db.clone();

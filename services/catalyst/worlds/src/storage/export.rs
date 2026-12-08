@@ -620,7 +620,6 @@ pub(super) fn body(
     #[allow(unused_mut, reason = "only the test hooks take from the slot")] mut slot: Slot,
     settings: ExportSettings,
 ) -> Body {
-    // A timeout past what an Instant can hold sets no deadline.
     let deadline = slot.admitted.checked_add(settings.timeout);
     let (tx, rx) = mpsc::channel::<Bytes>(4);
     let (completed, completion) = oneshot::channel();
@@ -657,7 +656,6 @@ pub(super) fn body(
                 pause.wait().await?;
             }
             let raw = out.raw;
-            // A database failure must not follow a valid gzip trailer.
             tx_db.rollback().await.map_err(Abort::Db)?;
             out.finish().await?;
             Ok(raw)
@@ -886,7 +884,6 @@ mod lifecycle_tests {
             ..ExportSettings::default()
         });
         let first = limits.open("scene").unwrap();
-        // A concurrent caller under the scene cap gets the cooldown, as upstream's.
         match limits.open("scene") {
             Err(Refusal::Cooldown { retry_after_secs }) => {
                 assert!((1..=10).contains(&retry_after_secs))
@@ -894,7 +891,6 @@ mod lifecycle_tests {
             Err(other) => panic!("expected the cooldown, got {other:?}"),
             Ok(_) => panic!("expected the cooldown"),
         }
-        // A start that failed still consumed it.
         drop(first);
         assert!(matches!(
             limits.open("scene"),
@@ -935,7 +931,6 @@ mod lifecycle_tests {
             ..ExportSettings::default()
         });
         assert!(matches!(pod.open("scene"), Err(Refusal::PodBusy)));
-        // Neither refusal started a cooldown.
         assert!(pod.counters.lock().last_start.is_empty());
     }
 
@@ -958,7 +953,6 @@ mod lifecycle_tests {
 
     #[tokio::test]
     async fn a_database_failure_after_admission_cuts_the_stream_and_keeps_the_cooldown() {
-        // An unrepresentable timeout sets no deadline; the failure is the connection's.
         for timeout in [Duration::MAX, Duration::ZERO] {
             let settings = ExportSettings {
                 timeout,

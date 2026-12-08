@@ -48,7 +48,6 @@ pub(super) async fn ops_states(
         },
         sources.eip1654.clone(),
     ));
-    // Before the jobs, so the first settlement is reported too.
     if let Some(analytics) = sources.analytics {
         credits.attach_revenue_events(Arc::new(super::adapters::CreditsRevenueEvents::new(
             analytics,
@@ -299,7 +298,6 @@ pub(super) async fn worlds_states(
             non_empty(&config.economy.rpc_endpoint_polygon).as_deref(),
             &config.node.eth_network,
         ))
-        // World notices persist through social's directory, as comms' do.
         .with_notices(worlds::core::notices::Notices::new(
             Some(Arc::new(social::comms_directory::Directory::new(
                 pool.clone(),
@@ -551,7 +549,6 @@ pub(super) async fn comms_states(
         archipelago::build_state(archipelago_settings, gatekeeper.clone(), logins, jobs)
             .await
             .context("wiring archipelago")?;
-    // Social reads the union of Pulse islands and World presence from events and recovery.
     gatekeeper
         .presence
         .attach_topology(archipelago.feed.topology.clone());
@@ -949,8 +946,6 @@ pub(super) fn social_states(
         eip1654,
         comms.clone(),
     ));
-    // Membership changes and deletions reach the open RPC streams; a voice
-    // start reads the community's places and thumbnail.
     communities.set_updates(rpc.ctx.pubsub().clone());
     rpc.ctx.set_communities(communities.clone());
 

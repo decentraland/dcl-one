@@ -30,7 +30,6 @@ function statusText(group: Row, progress: GroupProgress | undefined, result: Gro
   if (!progress) return { text: "Ready to confirm", tone: "idle" };
   switch (progress.status) {
     case "idle":
-      // Held while another group of the checkout is in flight (executor runGroups), read from the live progress.
       if (othersInFlight) return { text: "Waiting for another payment in this checkout to be confirmed.", tone: "wait" };
       return { text: "Ready to confirm", tone: "idle" };
     case "authorizing":

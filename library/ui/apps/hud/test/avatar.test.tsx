@@ -2,10 +2,6 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { Avatar } from '../design/Avatar'
 
-// PRIMITIVE: Avatar — a face that fails falls back to the initial and is probed again a few times:
-// a fresh profile's snapshot URL is published before the server has rendered the picture. The
-// failure is shared by URL, so every Avatar showing it comes back together.
-// (The failure store is module state: each test uses its own URLs.)
 class FakeImage {
   static probes: FakeImage[] = []
   onload: (() => void) | null = null
@@ -71,7 +67,6 @@ describe('Avatar', () => {
         <Avatar src="https://faces/e.png" name="robtfm" />
       </>
     )
-    // the second <img> finishes loading before the failure has taken both down
     const [first, second] = imgs()
     act(() => {
       fireEvent.error(first)
@@ -87,7 +82,6 @@ describe('Avatar', () => {
       const { unmount } = render(<Avatar src="https://faces/f.png" name="robtfm" />)
       fireEvent.error(imgs()[0])
       unmount()
-      // the test environment is gone: a probe built now would throw, as after a test file's teardown
       vi.stubGlobal('Image', undefined)
       expect(vi.getTimerCount()).toBe(0)
       expect(() => vi.advanceTimersByTime(600_000)).not.toThrow()
@@ -114,7 +108,6 @@ describe('Avatar', () => {
       render(<Avatar src="https://faces/h.png" name="robtfm" />)
       expect(imgs()).toHaveLength(1)
       fireEvent.error(imgs()[0])
-      // the first retry of a fresh failure, not the fourth of the old one
       act(() => vi.advanceTimersByTime(2_000))
       expect(FakeImage.probes).toHaveLength(1)
     })

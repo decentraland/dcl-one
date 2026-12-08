@@ -1,4 +1,3 @@
-// Reads the next page when a list's end comes into view: the browse grid and the announcements.
 import { useEffect, useRef } from 'react'
 import styles from './LoadMore.module.css'
 

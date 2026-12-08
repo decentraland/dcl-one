@@ -22,19 +22,10 @@ const GIVE_UP_AFTER_MS = 30_000;
 type PreviewState = 'loading' | 'ready' | 'failed';
 
 /**
- * Reports a preview's outcome exactly once, with a thumbnail or without one.
- *
- * The import dialog gates its button on every model and image preview reporting back, so a
- * preview that can neither succeed nor fail leaves the dialog stuck with no error surfaced
- * anywhere — the failure mode of #694, #1456 and #1485. Both previews below can fail in ways
- * they cannot observe directly, a frame the browser refused to load reporting nothing at all,
- * so giving up after `GIVE_UP_AFTER_MS` is what makes reporting back unconditional rather than
- * best-effort. A failure `reason` can originate in the preview frame, so it is logged and never
- * rendered.
- *
- * `onScreenshot` is held in a ref so that `finish` — and with it the deadline — keeps a stable
- * identity no matter how often the caller re-renders with a fresh callback. A deadline that
- * restarts on every render is a deadline that never arrives.
+ * Reports a preview's outcome exactly once, with a thumbnail or without one. A frame the browser
+ * refuses reports nothing, so each preview gives up after `GIVE_UP_AFTER_MS`; the import dialog
+ * waits on every report. A failure `reason` comes from the preview frame, so it is logged, never rendered.
+ * `onScreenshot` sits in a ref so `finish`, and its deadline, keep a stable identity.
  */
 function usePreviewOutcome(onScreenshot: (thumbnail?: string) => void) {
   const [state, setState] = useState<PreviewState>('loading');
@@ -108,7 +99,6 @@ function isSupersededRender(error: unknown) {
   return error instanceof Error && /newer render/i.test(error.message);
 }
 
-/** The load the frame reports for its initial empty scene, before the model arrives. */
 async function isPlaceholderSceneLoad(wp: PreviewController) {
   return (await wp.scene.getMetrics()).triangles === 0;
 }

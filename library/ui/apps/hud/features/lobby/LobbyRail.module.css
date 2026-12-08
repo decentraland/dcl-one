@@ -60,7 +60,6 @@
   opacity: 1;
 }
 .dots {
-  /* The pill keeps the outer 4px from each end dot's former margin. */
   margin-inline: 10px;
 }
 @media (prefers-reduced-motion: reduce) {

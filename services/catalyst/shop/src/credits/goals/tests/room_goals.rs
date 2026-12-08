@@ -184,7 +184,6 @@ async fn short_visits_accumulate_by_event_and_only_a_verified_session_can_fire_t
     let now = first + TimeDelta::minutes(12);
     let state = fixture_state(db.pool.clone(), true);
 
-    // The leave can commit before the join. Pair their source timestamps.
     let left = first + TimeDelta::seconds(100);
     let mut leave = world("left-early", "sid1", EVENT_WORLD, left);
     leave.joined = false;
@@ -209,7 +208,6 @@ async fn short_visits_accumulate_by_event_and_only_a_verified_session_can_fire_t
     let rejoin = first + TimeDelta::seconds(200);
     enqueue(&state, world("rejoin", "sid3", EVENT_WORLD, rejoin)).await;
     rooms::process_batch(&state, || now, None).await.unwrap();
-    // A restart loses in-memory state and roster observations, not the timer.
     let restarted = fixture_state(db.pool.clone(), true);
     let due = rejoin + TimeDelta::seconds(200);
     stays::process_due(&restarted, || due, &|_, _, _| None)
@@ -227,8 +225,6 @@ async fn short_visits_accumulate_by_event_and_only_a_verified_session_can_fire_t
     .unwrap();
     assert_eq!(room_steps(&db.pool, "visit-event-and-stay").await, 1);
 
-    // The scene's stored next occurrence already expired. Its actual recurring
-    // occurrence qualifies; a join in the gap beforehand does not.
     for (id, sid, at) in [
         ("scene-in-gap", "sid4", first - TimeDelta::minutes(4)),
         ("scene-in-occurrence", "sid5", first + TimeDelta::minutes(5)),
@@ -401,8 +397,6 @@ async fn leave_and_roster_only_count_time_inside_the_pinned_occurrence() {
     scene.scene_id = Some("active-scene");
     enqueue(&state, scene).await;
 
-    // The room facts retain their initial event evidence after both an edit
-    // and content cleanup while the goal worker is behind.
     sqlx::query("UPDATE explore.event SET approved=false WHERE id IN ('world','scene')")
         .execute(&db.pool)
         .await
@@ -466,8 +460,6 @@ async fn unknown_venue_remains_retryable_and_does_not_hold_login() {
     );
 
     seed_events(&db.pool, first).await;
-    // A mirror pass whose scan started before the join cannot establish an
-    // empty venue at that time, even if it finished later.
     sqlx::query(
         "INSERT INTO explore.mirror_state
            (mirror, source_url, last_pass_complete, pass_started_at, last_complete_pass_at)
@@ -632,8 +624,6 @@ async fn a_stale_event_from_the_previous_mirror_cannot_authorize_a_stay() {
         0
     );
 
-    // A completed pass on B cannot prove any omitted row from A, even if it
-    // is retained by Explore's sweep protection until the next confirmation.
     let pass = first + TimeDelta::minutes(1);
     sqlx::query("UPDATE explore.mirror_state SET source_url=$1,pass_started_at=$2,last_complete_pass_at=$3 WHERE mirror='events'")
         .bind(mirror_b).bind(pass).bind(now).execute(&db.pool).await.unwrap();
@@ -656,8 +646,6 @@ async fn a_stale_event_from_the_previous_mirror_cannot_authorize_a_stay() {
     assert!(notice_ids(&db.pool).await.is_empty());
     assert_eq!(room_steps(&db.pool, "visit-event-and-stay").await, 0);
 
-    // A subsequent fact can use a row that B has actually observed in the
-    // published pass. It cannot revive the earlier rejected session.
     let joined = first + TimeDelta::seconds(45);
     sqlx::query(
         "UPDATE explore.event SET raw=raw-'deleted_by_admin',fetched_at=$1 WHERE id='world'",

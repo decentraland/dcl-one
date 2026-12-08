@@ -657,7 +657,6 @@ async fn create_order_on_the_legacy_marketplaces_is_refused_before_simulation() 
     }
     let mut execute_order = super::abi::executeOrderCall::SELECTOR.to_vec();
     execute_order.extend_from_slice(&[0u8; 32 * 3]);
-    // Each reaches a later check: the zero price, or the unreachable database.
     for (contract, inner, later) in [
         (
             "0x02080031b45a3c67d338dd4a2cc309d28756a160",
@@ -721,8 +720,6 @@ async fn a_trial_relay_refuses_a_non_buyer_create_order_as_forbidden() {
 /// leaves the window. A sale in the window is no free call and moves nothing.
 #[tokio::test]
 async fn a_spent_free_call_budget_says_when_the_next_one_is_admitted() {
-    // Its own database, so no other test's free calls count, and one connection: the refusal
-    // holds the budget lock on it, so the read must not wait for a second one.
     let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
         return;
     };
@@ -801,7 +798,6 @@ async fn the_free_call_budget_never_holds_back_a_sale() {
         return;
     };
     let tc = component(pool.clone());
-    // A day no other test reserves in.
     let at = chrono::NaiveDate::from_ymd_opt(2100, 1, 1)
         .unwrap()
         .and_hms_opt(0, 0, 0)
@@ -886,7 +882,6 @@ fn sales_and_credits_spends_are_paid_calls() {
         &settings,
         &call(credits_manager, meta(use_credits.clone()))
     ));
-    // The checkout client relays credits spends in the combined-signature form.
     let combined = format!(
         "0x{}",
         hex::encode(
@@ -1007,7 +1002,6 @@ async fn reserve_enforces_daily_limit_and_release_refunds_a_slot() {
         .expect("reserve after release");
     assert_eq!(row_count(&pool, &addr).await, MAX);
 
-    // The window is the request clock's: a day later the same address is free again.
     let tomorrow = now() + chrono::Duration::seconds(super::QUOTA_WINDOW_SECS + 1);
     tc.reserve_quota(
         MAX,
@@ -2069,8 +2063,6 @@ async fn a_target_outside_the_allowlist_is_refused_only_after_a_complete_mirror_
     let user = format!("{:#x}", key.address());
     let calldata = signed_split_calldata(&key, FS);
 
-    // The shared marker may already be set by a sibling test; the "no pass"
-    // half runs only when this test finds it absent.
     let marker: Option<bool> = sqlx::query_scalar(
         "SELECT last_complete_pass_at IS NOT NULL FROM shop.mirror_state WHERE mirror = 'collections' AND network = 'matic'",
     )
@@ -2147,8 +2139,6 @@ async fn on_an_owned_network_membership_follows_the_index() {
     assert_eq!(get(COLLECTION.into()).await, (200, r#"{"ok":true}"#.into()));
     assert_eq!(get(unknown.clone()).await.0, 404);
 
-    // A collections event walked past the publication (a revoked approval,
-    // a new collection): no target is enrolled or refused on it.
     owning::walk_past(&pool, "matic", 101, COLLECTION).await;
     for address in [COLLECTION.to_string(), unknown.clone()] {
         let (status, text) = get(address).await;
@@ -2167,8 +2157,6 @@ async fn on_an_owned_network_membership_follows_the_index() {
     );
     assert_eq!(row_count(&pool, &user).await, 0);
 
-    // Published past the window, or rewound: unavailable, though the
-    // mirror's pass is recorded.
     owning::own(&pool, "matic", 137, 101, 31 * 60).await;
     assert_eq!(get(COLLECTION.into()).await.0, 503);
     owning::own(&pool, "matic", 137, 101, 60).await;
@@ -2240,9 +2228,6 @@ async fn spawn_mock_upstream(behaviour: MockBehaviour, seen: Seen) -> String {
 
 /// No local broadcast provider and no chain, so the only route is the upstream forward.
 fn upstream_app(pool: &PgPool, upstream_base: &str, timeout: Duration) -> axum::Router {
-    // A forwarding relay is a testnet relay: a Polygon mainnet one refuses to
-    // start with an upstream (`Settings::validate`, which also refuses this
-    // loopback stub, so the state is built without it).
     let settings = Settings {
         transactions_upstream_url: Some(upstream_base.to_string()),
         transactions_upstream_timeout: timeout,
@@ -2378,8 +2363,6 @@ async fn upstream_timeout_keeps_the_slot_even_when_the_broadcast_lands_late() {
         seen.clone(),
     )
     .await;
-    // The forward times out only once the test moves the clock past it, after the
-    // upstream holds the request; on real time the bound is a hang guard.
     let upstream_timeout = Duration::from_secs(60);
     let app = upstream_app(&pool, &mock, upstream_timeout);
     let buyer = unique_address();
@@ -2724,9 +2707,6 @@ async fn the_write_gate_refuses_every_write_but_payments_verify() {
             "{path}: {text}"
         );
     }
-    // The relayer controls pass the data-write gate and stop at the
-    // admin bearer, so an operator can pause
-    // broadcasting or pick the signer before writes are turned on.
     for path in ["/v1/admin/relayer/toggle", "/v1/admin/relayer/signer"] {
         let (status, text) = send(&app, "POST", path, Some("{}".into()), &[]).await;
         assert_eq!(status, 403, "{path}: {text}");
@@ -2735,10 +2715,8 @@ async fn the_write_gate_refuses_every_write_but_payments_verify() {
             "{path}: {text}"
         );
     }
-    // A read passes the gate and reaches the route (a chain read, no Postgres).
     let (status, _) = get_json(&app, "/v1/payments/config").await;
     assert_eq!(status, 200);
-    // verify passes the gate; the admin bearer is the next door.
     let (status, text) = send(
         &app,
         "POST",
@@ -2795,7 +2773,6 @@ async fn money_routes_need_the_admin_bearer() {
     let v: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(v["provisioned"]["direct"], true);
     assert_eq!(v["signerPreference"], "auto");
-    // No NAMEs chain signer (no ETH_RPC_URL): the bearer passes and nothing is broadcast.
     let (status, text) = send(
         &app,
         "POST",
@@ -2858,7 +2835,6 @@ async fn a_direct_relay_is_signed_locally_and_recorded_with_its_target() {
     .await
     .unwrap();
     assert_eq!(rows.len(), 1);
-    // The relayer's own address can never be relayed for.
     let relayer = format!("{:#x}", relayer_key.address());
     let (status, body) = post_transaction(
         &app,
@@ -2895,7 +2871,6 @@ async fn a_broadcast_whose_hash_cannot_be_recorded_still_answers_the_hash() {
     let app = router(state(pool.clone(), settings));
     let user_key = PrivateKeySigner::random();
     let user = format!("{:#x}", user_key.address());
-    // Recording a hash fails for this buyer only: the scratch database is shared.
     let name = format!("refuse_hash_{}", &user[2..14]);
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "CREATE FUNCTION economy.{name}() RETURNS trigger LANGUAGE plpgsql AS $$ \
@@ -4219,7 +4194,6 @@ async fn a_rebroadcast_never_sends_beside_another_transaction_at_its_nonce() {
     let key = hex::encode(PrivateKeySigner::random().to_bytes());
     let [a, b] = twin_signers(&url, &key, [Some(pool_a), Some(pool_b)]);
     let to = Address::repeat_byte(0x11);
-    // Sign and record without sending: the record step refuses, as a crash after it would.
     let signed = Mutex::new(None);
     let slot = &signed;
     let _ = a
@@ -4241,7 +4215,6 @@ async fn a_rebroadcast_never_sends_beside_another_transaction_at_its_nonce() {
         "re-sent at its nonce"
     );
 
-    // The node drops it and another process signs nonce 0 again.
     chain.nonces.lock().unwrap().clear();
     chain.hashes.lock().unwrap().clear();
     b.send_direct_call(to, Bytes::from_static(&[1]))
@@ -4452,7 +4425,6 @@ async fn a_trial_never_reuses_the_relayer_key_on_the_names_chain() {
     let trial = State::new(pool.clone(), Outbound::for_tests(), with_eth(trial_relay()))
         .expect("a complete trial relay starts");
     assert!(trial.eth_signer.is_none());
-    // The NAME routes' error and the startup log say the trial is why, not a missing key.
     let why = trial.settings.names_signer_absence();
     assert!(why.contains("CREDITS_TRIAL_MODE"), "{why}");
     let open = State::new(
@@ -4465,7 +4437,6 @@ async fn a_trial_never_reuses_the_relayer_key_on_the_names_chain() {
     )
     .expect("outside a trial the relay starts as before");
     assert!(open.eth_signer.is_some());
-    // The fee cap is the collections-chain signer's alone: the NAMEs chain signer keeps its fees.
     assert_eq!(
         open.transaction
             .direct_signer()
@@ -4508,7 +4479,6 @@ async fn without_a_relayer_key_dcl_ones_manager_is_refused_here_and_never_forwar
     let Some(pool) = scratch_pool().await else {
         return;
     };
-    // A collection the mirror read on Amoy, as the profile's collections mirror reads them.
     let amoy_collection = unique_address();
     seed_collection_on(&pool, &amoy_collection, 80_002).await;
     let map = spawn_contract_map(json!({
@@ -4602,7 +4572,6 @@ async fn with_a_relayer_key_the_testnet_relay_signs_on_amoy_alone_and_admits_dcl
     assert_eq!(signer.chain_id(), 80_002);
     assert_eq!(signer.max_fee_per_gas(), Some(200_000_000_000));
     assert!(keyed.eth_signer.is_none(), "no NAMEs chain signer");
-    // An operator who hits a NAME route here is told the flag is why, not to set the key again.
     assert_eq!(
         keyed.settings.names_signer_absence(),
         "off (NAMES_SIGNER_ENABLED=false)"
@@ -4613,11 +4582,9 @@ async fn with_a_relayer_key_the_testnet_relay_signs_on_amoy_alone_and_admits_dcl
     );
     let manager = format!("{:#x}", crate::policy_entry::DCL_ONE_AMOY_MANAGER);
     assert!(keyed.contracts.is_whitelisted(&manager).await.unwrap());
-    // The flag is what keeps it off: on, the same key would sign on NAMES_CHAIN_ID over ETH_RPC_URL.
     let named =
         State::new(lazy_pool(), Outbound::for_tests(), testnet(true)).expect("the relay starts");
     assert_eq!(named.eth_signer.as_ref().map(|s| s.chain_id()), Some(1));
-    // With the flag on and no key, the missing pieces are what it names.
     let keyless = Settings {
         relayer_private_key: None,
         ..testnet(true)
@@ -5726,11 +5693,9 @@ async fn a_known_look_behind_a_free_nonce_clears_a_dead_look_and_sends_nothing()
         return;
     };
     let chain = Arc::new(ScriptedChain::default());
-    // Another sender's transaction holds nonce 0, so the buy signs at 1.
     chain.taken_nonces.store(1, SeqCst);
     let (app, key, body, recorded) = recorded_unsent_name_buy(&pool, &chain, "queued").await;
 
-    // A backend where a finalized transaction holds nonce 1 notes a dead look.
     chain.taken_nonces.store(2, SeqCst);
     chain.finalized_taken_nonces.store(2, SeqCst);
     let (status, _) = keyed_post(&app, "/v1/broker/names/buy", &key, &body).await;
@@ -5738,7 +5703,6 @@ async fn a_known_look_behind_a_free_nonce_clears_a_dead_look_and_sends_nothing()
     assert_eq!(dead_seen(&pool, &key).await, (true, None));
     age_dead_look(&pool, &key, 11, None).await;
 
-    // Another backend has nonce 0 free and the recorded transaction queued at 1.
     chain.taken_nonces.store(0, SeqCst);
     chain.finalized_taken_nonces.store(0, SeqCst);
     chain.known.lock().unwrap().push(recorded.clone());
@@ -6101,9 +6065,6 @@ async fn relayer_controls_are_shared_durable_and_audited() {
             .await
             .is_err()
     );
-    // Pause the first edit inside its audit insert while it still holds the
-    // control row. The second edit must wait on SELECT FOR UPDATE, then read
-    // the first edit's committed value before changing the other field.
     sqlx::raw_sql("CREATE FUNCTION ops.pause_relayer_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(31300001); RETURN NEW; END; $$; CREATE TRIGGER pause_relayer_audit BEFORE INSERT ON ops.admin_audit FOR EACH ROW EXECUTE FUNCTION ops.pause_relayer_audit();")
         .execute(&db.pool).await.unwrap();
     let mut barrier = db.pool.begin().await.unwrap();
@@ -6403,7 +6364,6 @@ async fn toggling_a_no_rpc_local_relayer_never_skips_signature_verification() {
     db.drop().await;
 }
 
-// Query the server's wait state, rather than assuming two spawned tasks overlap.
 async fn wait_for_relayer_sql_lock(pool: &PgPool, query: &str) {
     tokio::time::timeout(Duration::from_secs(1), async {
         loop {
@@ -6469,7 +6429,6 @@ async fn relayer_authorization_captures_one_provider_across_operator_edit() {
         .set_enabled(false, "operator")
         .await
         .unwrap();
-    // A previously captured provider remains authorized even after both edits.
     let reply = authorized
         .upstream()
         .unwrap()
@@ -6479,8 +6438,6 @@ async fn relayer_authorization_captures_one_provider_across_operator_edit() {
     assert!(reply.is_success());
     assert!(seen.lock().unwrap().is_some());
     assert!(first.transaction.authorize_relay().await.is_err());
-    // Exercise the local send branch too: it formerly performed a second
-    // control read after the HTTP handler selected the route.
     second
         .relayer_control
         .set_enabled(true, "operator")
@@ -6560,8 +6517,6 @@ async fn relayer_sql_deadlines_release_backends_and_preserve_pool_settings() {
             control.read().await
         };
         assert!(matches!(failure, Err(ApiError::RelayerUnavailable(_))));
-        // The table stays locked: client cancellation alone cannot make the
-        // blocked statement finish. Server bounds must free this same backend.
         let (reused_pid, settings): (i32, (String, String)) =
             tokio::time::timeout(Duration::from_secs(1), async {
                 let reused_pid = sqlx::query_scalar("SELECT pg_backend_pid()")
@@ -6577,7 +6532,6 @@ async fn relayer_sql_deadlines_release_backends_and_preserve_pool_settings() {
         assert_eq!(settings, before);
     }
     blocker.rollback().await.unwrap();
-    // A statement that holds no contended lock is still bounded server-side.
     sqlx::raw_sql("CREATE FUNCTION ops.slow_relayer_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(10); RETURN NEW; END; $$; CREATE TRIGGER slow_relayer_audit BEFORE INSERT ON ops.admin_audit FOR EACH ROW EXECUTE FUNCTION ops.slow_relayer_audit();")
         .execute(&db.pool).await.unwrap();
     let error = control.set_enabled(false, "operator").await.unwrap_err();
@@ -6727,8 +6681,6 @@ async fn a_recorded_name_transfer_is_resent_and_a_dead_one_released_for_a_new_tr
             .dead_seen
     );
     age_action_dead_look(&db.pool, "name_transfers", &key).await;
-    // The age that counts is the transaction's record, not the claim's: an
-    // old key whose transaction was recorded just now is still released.
     sqlx::query(
         "UPDATE shop.name_transfers SET created_at = timezone('UTC', now()) - interval '30 days' \
          WHERE idempotency_key = $1",
@@ -6742,7 +6694,6 @@ async fn a_recorded_name_transfer_is_resent_and_a_dead_one_released_for_a_new_tr
     assert_eq!((row.status.as_str(), row.tx_hash), ("error", None));
     assert_eq!(row.released_tx_hashes, Some(vec![dead.clone()]));
 
-    // The released key is never re-armed for another recipient.
     let elsewhere = json!({ "tokenId": "7", "toAddress": ESCROW });
     let (status, reply) = keyed_post(&app, "/v1/broker/names/transfer", &key, &elsewhere).await;
     assert_eq!(status, 409, "{reply}");
@@ -6767,8 +6718,6 @@ async fn a_recorded_name_transfer_is_resent_and_a_dead_one_released_for_a_new_tr
     );
     db.drop().await;
 }
-
-// An approval request's relayed call, sent at most once across devices (`shared::auth_relays`).
 
 /// An approval request for `sender` reviewing the call to `to` with `data`, in `status`, expiring
 /// `expires_in` from now; its id.
@@ -7058,7 +7007,6 @@ async fn a_post_after_its_request_expired_is_answered_from_the_claim() {
     let (code, body) = first.await.unwrap();
     assert_eq!(code, 200, "{body}");
     let hash = body["txHash"].as_str().unwrap().to_string();
-    // Mined: the phone's checks now fail on the spent nonce.
     nonce.store(1, Ordering::SeqCst);
     let (code, body) = post_for_request(&app, &user, COLLECTION, &phone, &id).await;
     assert_eq!(code, 200, "{body}");
@@ -7225,8 +7173,6 @@ async fn a_request_is_claimed_only_by_its_sender_for_its_reviewed_call() {
     let call = signed_split_calldata(&key, FS);
     let open = chrono::TimeDelta::minutes(5);
 
-    // Signed over another inner call: the outer meta-transaction is valid, the call is not the
-    // one reviewed.
     let other_inner: Vec<u8> = [FS, &[0x00, 0x01]].concat();
     let cases: Vec<(&str, String, String, u16, &str)> = vec![
         (
@@ -7297,8 +7243,6 @@ async fn a_request_is_claimed_only_by_its_sender_for_its_reviewed_call() {
         assert_eq!(row_count(&pool, &user).await, 0, "{case}: no quota slot");
     }
 
-    // A request with no record left (never there, or deleted with any claim it had) sends and
-    // claims nothing, but is no evidence that nothing was relayed for it: no `not_sent`.
     let missing = Uuid::new_v4().to_string();
     let (got, body) = post_for_request(&app, &user, COLLECTION, &call, &missing).await;
     assert_eq!(got, 409, "{body}");
@@ -7307,7 +7251,6 @@ async fn a_request_is_claimed_only_by_its_sender_for_its_reviewed_call() {
     assert_eq!(relay_claim_row(&pool, &missing).await, None);
     assert_eq!(row_count(&pool, &user).await, 0, "no quota slot");
 
-    // The contract in another case is the same contract.
     let upper = format!(
         "0x{}",
         COLLECTION.trim_start_matches("0x").to_ascii_uppercase()
@@ -7461,7 +7404,6 @@ async fn a_node_that_cannot_verify_signatures_claims_no_request() {
     assert_eq!(row_count(&pool, &buyer).await, 0);
     assert!(seen.lock().unwrap().is_none(), "nothing forwarded");
 
-    // The same call naming a request with no record left.
     sqlx::query("DELETE FROM explore_api.auth_requests WHERE request_id = $1")
         .bind(&id)
         .execute(&pool)
@@ -7949,7 +7891,6 @@ async fn a_post_after_the_first_call_is_mined_is_answered_from_the_claim() {
     let (code, body) = post_for_request(&app, &user, COLLECTION, &first, &id).await;
     assert_eq!(code, 200, "{body}");
     let hash = body["txHash"].as_str().unwrap().to_string();
-    // Mined: the account's nonce moves on.
     nonce.store(1, Ordering::SeqCst);
 
     for (case, calldata, same_call) in [
@@ -7996,8 +7937,6 @@ async fn a_post_after_the_first_call_is_mined_is_answered_from_the_claim() {
     assert_eq!(code, 400, "another call: {body}");
     assert_eq!(body["code"], "invalid_transaction", "{body}");
     assert!(body.get("txHash").is_none(), "{body}");
-    // The sender's own signed call, posted as another account's (`from`): every relay refuses a
-    // post whose `from` is not the account its calldata is signed for, and so does recovery.
     let (code, body) = post_for_request(&app, &other_user, COLLECTION, &first, &id).await;
     assert_eq!(code, 400, "another `from`: {body}");
     assert!(body.get("txHash").is_none(), "{body}");
@@ -8249,7 +8188,6 @@ async fn a_post_that_loses_the_request_during_its_checks_is_answered_from_the_cl
     .await;
     assert_eq!(code, 200, "the computer: {body}");
     let hash = body["txHash"].as_str().unwrap().to_string();
-    // Mined: the nonce the phone's signature is over is spent.
     nonce.store(1, Ordering::SeqCst);
     release.add_permits(1);
 
@@ -8312,8 +8250,6 @@ async fn a_refused_post_waits_for_a_claim_being_taken() {
     }
     assert_eq!(nonce_reads.load(Ordering::SeqCst), 1);
 
-    // Another device is taking the request: it holds the row's lock, its claim not yet
-    // committed, and its call has spent the nonce the phone's signature is over.
     let mut claiming = crate::shared::auth_relays::begin(&pool).await.unwrap();
     sqlx::query("SELECT 1 FROM explore_api.auth_requests WHERE request_id = $1 FOR UPDATE")
         .bind(&id)
@@ -8623,7 +8559,6 @@ async fn a_sent_call_recorded_after_its_request_expired_reaches_another_device()
     assert_eq!(code, 200, "{body}");
     let hash = body["txHash"].as_str().unwrap().to_string();
 
-    // Past the request's expiry, the retries keep failing and keep going.
     tokio::time::sleep(Duration::from_millis(2500)).await;
     let retries = failpoint::retry_results(&id);
     assert!(!retries.contains(&"expired"), "{retries:?}");
@@ -8697,7 +8632,6 @@ async fn a_post_whose_request_has_no_record_left_is_never_told_not_sent() {
         assert_eq!(body["not_sent"], true, "{case}: {body}");
     };
 
-    // Cleaned up after the call was sent and mined: the later post fails on the spent nonce.
     let nonce = Arc::new(AtomicU64::new(0));
     let (chain, _) = spawn_fake_chain_with_nonce(nonce.clone()).await;
     let sent = json!({ "success": true, "data": { "id": "oz-sent", "hash": format!("0x{:064x}", 0xe6), "status": "submitted" } });
@@ -8738,7 +8672,6 @@ async fn a_post_whose_request_has_no_record_left_is_never_told_not_sent() {
     );
     assert_eq!(submissions.load(Ordering::SeqCst), 1);
 
-    // Never claimed, expired but still there, with a spent nonce: nothing was relayed for it.
     let expired = seed_auth_request(
         &pool,
         &user,
@@ -8761,7 +8694,6 @@ async fn a_post_whose_request_has_no_record_left_is_never_told_not_sent() {
     );
     cleanup_user(&pool, &user).await;
 
-    // Revoked while the call is with the relayer: the later post reaches the claim step.
     let release = Arc::new(tokio::sync::Semaphore::new(0));
     let (relayer, submissions) = spawn_oz_gated(release.clone()).await;
     let app = oz_app_over(&pool, relayer).await;
@@ -8805,7 +8737,6 @@ async fn a_post_whose_request_has_no_record_left_is_never_told_not_sent() {
     assert_eq!(code, 200, "{body}");
     assert_eq!(submissions.load(Ordering::SeqCst), 1, "one submission");
 
-    // Never claimed, expired but still there: refused at the claim.
     let expired = seed_auth_request(
         &pool,
         &user,

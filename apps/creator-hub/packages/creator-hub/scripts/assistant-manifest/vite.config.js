@@ -11,7 +11,6 @@ const STUBBED =
 /** @type {import('vite').UserConfig} */
 export default {
   root: ROOT,
-  // Nothing here runs in a browser: no dependency scan or pre-bundling of the renderer's packages.
   optimizeDeps: { noDiscovery: true, entries: [], include: [] },
   resolve: {
     alias: {

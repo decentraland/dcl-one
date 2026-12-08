@@ -1,10 +1,7 @@
 type Task = () => Promise<unknown>;
 type Waiter = { resolve: () => void; reject: (error: unknown) => void };
 
-/**
- * Runs tasks with a limit on how many run at the same time. After the first task that
- * fails, the queue starts no more tasks and `onIdle` rejects with the error of that task.
- */
+/** Runs tasks with a concurrency limit. After the first failure no new task starts and `onIdle` rejects with that error. */
 export class Queue {
   private readonly concurrency: number;
   private readonly tasks: Task[] = [];
@@ -21,7 +18,6 @@ export class Queue {
     this.next();
   }
 
-  /** Resolves when no task runs and no task waits. Rejects when a task failed. */
   onIdle(): Promise<void> {
     if (this.failure) return Promise.reject(this.failure.error);
     if (this.running === 0 && this.tasks.length === 0) return Promise.resolve();

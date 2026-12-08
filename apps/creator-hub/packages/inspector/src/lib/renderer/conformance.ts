@@ -27,11 +27,8 @@ import type { IRenderer } from './types';
  */
 
 export interface RendererConformanceSetup {
-  /** The renderer under test. */
   renderer: IRenderer;
-  /** Its `@dcl/ecs` engine (so the suite can create entities + drive changes). */
   engine: IEngine;
-  /** Tear it down after each case. */
   dispose(): void;
 }
 
@@ -58,9 +55,7 @@ export interface ConformanceMatchers {
 }
 
 export interface RendererConformanceOptions {
-  /** The test framework primitives (injected, not assumed-global). */
   harness: ConformanceHarness;
-  /** Build a fresh renderer (+ engine) for each test case. */
   setup: () => RendererConformanceSetup | Promise<RendererConformanceSetup>;
   /**
    * Skip cases for capabilities you haven't implemented yet (the contract allows
@@ -122,7 +117,6 @@ export function createRendererConformanceSuite(options: RendererConformanceOptio
       it('reflects a set pose in the reported position', () => {
         renderer.camera.setPose({ x: 5, y: 6, z: 7 }, { x: 0, y: 0, z: 0 });
         const { position } = renderer.camera.getPose();
-        // The contract requires setPose to take effect on the reported pose.
         expect(position.x).toBeCloseTo(5, 3);
         expect(position.y).toBeCloseTo(6, 3);
         expect(position.z).toBeCloseTo(7, 3);
@@ -135,7 +129,6 @@ export function createRendererConformanceSuite(options: RendererConformanceOptio
       });
 
       it('omits nonexistent entities from getEntityWorldPositions (per contract)', () => {
-        // A never-created entity id must not appear in the result map.
         const positions = renderer.viewport.getEntityWorldPositions([987654 as Entity]);
         expect(positions.has(987654 as Entity)).toBe(false);
       });
@@ -143,7 +136,7 @@ export function createRendererConformanceSuite(options: RendererConformanceOptio
       it('onFrame returns a working unsubscribe', () => {
         const off = renderer.viewport.onFrame(() => {});
         expect(isFn(off)).toBe(true);
-        off(); // must not throw
+        off();
       });
     });
 
@@ -155,7 +148,6 @@ export function createRendererConformanceSuite(options: RendererConformanceOptio
         // run here is necessary, not sufficient.
         engine.addEntity();
         await engine.update(1);
-        // reaching here = no throw
         expect(true).toBe(true);
       });
     });
@@ -202,7 +194,7 @@ export function createRendererConformanceSuite(options: RendererConformanceOptio
       describe('gizmos', () => {
         it('reports a boolean alignment state and accepts setEnabled', () => {
           expect(typeof renderer.gizmos.isWorldAligned()).toBe('boolean');
-          renderer.gizmos.setEnabled(true); // must not throw
+          renderer.gizmos.setEnabled(true);
           expect(true).toBe(true);
         });
       });

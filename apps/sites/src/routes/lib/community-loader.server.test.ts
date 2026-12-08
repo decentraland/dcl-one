@@ -53,13 +53,11 @@ async function run(id: string): Promise<Outcome> {
   }
 }
 
-/** The loaded data, failing the test when the loader threw instead. */
 function loaded(result: Outcome): CommunityLoaderData {
   if (!result.ok) throw new Error("expected the loader to resolve");
   return result.data;
 }
 
-/** What the loader threw, failing the test when it resolved instead. */
 function failure(result: Outcome): Thrown {
   if (result.ok) throw new Error("expected the loader to throw");
   return result.thrown;
@@ -170,7 +168,6 @@ describe("communityLoader", () => {
       expect(calls).toHaveLength(1);
     });
 
-    // The page hides a private community's description from non-members; so does its meta.
     it("should hide its description", () => {
       expect(loaded(result).description).toBe("");
     });

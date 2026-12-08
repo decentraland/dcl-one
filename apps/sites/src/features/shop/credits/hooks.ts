@@ -14,7 +14,6 @@ import { getUsdBalance, type UsdBalance } from "@shop/credits/credits";
 import { creditsBalanceKey, nextBalancePoll } from "@shop/credits/balance-query";
 import { CREDIT_PACKS, fetchCreditPacks, type CreditPack } from "@shop/credits/packs";
 
-/** The signed-in account's spendable credits (1 credit = $0.10). */
 export function useBalance(address: string | null | undefined) {
   const { client } = useShopServices();
   return useQuery<UsdBalance>({
@@ -32,7 +31,6 @@ export function balanceLabel(balance: UsdBalance | undefined, isError: boolean):
   return isError ? "—" : (balance?.credits ?? 0);
 }
 
-/** The pack catalogue; always populated (the bundled fallback) so the no-funds pickers never break. */
 export function useCreditPacks(): { packs: CreditPack[]; isLoading: boolean; isError: boolean } {
   const { client } = useShopServices();
   const { data, isLoading, isError } = useQuery({
@@ -45,7 +43,6 @@ export function useCreditPacks(): { packs: CreditPack[]; isLoading: boolean; isE
   return { packs, isLoading: isLoading && data === undefined, isError };
 }
 
-/** MANA the account holds on one chain (the settlement chain by default), over our RPC. */
 export function useManaBalance(address: string | null | undefined, chainId: number = settlementChainId()) {
   const { reader } = useShopServices();
   return useQuery({
@@ -56,7 +53,6 @@ export function useManaBalance(address: string | null | undefined, chainId: numb
   });
 }
 
-/** The reference MANA/USD rate. */
 export function useManaRate(enabled = true) {
   const { reader } = useShopServices();
   return useQuery({ ...manaRateQueryOptions({ reader }), enabled });

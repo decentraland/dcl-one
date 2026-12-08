@@ -126,7 +126,6 @@ describe.skipIf(!ADMIN_URL)("pair store on PostgreSQL", () => {
     const first = created.find(Boolean)!;
     expect(await b.get(first.id)).not.toBeNull();
 
-    // A cancelled session frees its slot; a wrong token cancels nothing.
     expect(await a.cancel(first.id, "A".repeat(43))).toBe(false);
     expect(await a.cancel(first.id, first.pollToken)).toBe(true);
     expect(await b.get(first.id)).toBeNull();

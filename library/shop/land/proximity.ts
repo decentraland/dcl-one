@@ -16,7 +16,6 @@ const KINDS: ProximityKind[] = ["plaza", "road", "district"];
 
 export type ProximityIndex = Record<ProximityKind, Coord[]>;
 
-/** The special tiles of the grid, grouped by kind, once per grid. */
 export function proximityIndex(tiles: Tiles): ProximityIndex {
   const index: ProximityIndex = { plaza: [], road: [], district: [] };
   for (const tile of Object.values(tiles)) {
@@ -40,7 +39,6 @@ function minDistance(from: Coord, targets: readonly Coord[]): number | undefined
   return best;
 }
 
-/** A parcel's proximity; undefined when nothing special is within reach. */
 export function parcelProximity(parcel: Coord, index: ProximityIndex, self?: LandTile): Proximity | undefined {
   if (self && (self.kind === "road" || self.kind === "plaza")) return undefined;
   const out: Proximity = {};
@@ -51,7 +49,6 @@ export function parcelProximity(parcel: Coord, index: ProximityIndex, self?: Lan
   return Object.keys(out).length ? out : undefined;
 }
 
-/** An estate's proximity: for each kind, its closest parcel's (upstream `getEstateProximity`). */
 export function estateProximity(parcels: readonly Coord[], index: ProximityIndex): Proximity | undefined {
   let out: Proximity | undefined;
   for (const parcel of parcels) {
@@ -66,7 +63,6 @@ export function estateProximity(parcels: readonly Coord[], index: ProximityIndex
   return out;
 }
 
-/** "Adjacent" or "N parcels away" (upstream `getDistanceText`). */
 export function distanceText(d: number): string {
   if (d === 0) return "Adjacent";
   return `${d} ${d === 1 ? "parcel" : "parcels"} away`;

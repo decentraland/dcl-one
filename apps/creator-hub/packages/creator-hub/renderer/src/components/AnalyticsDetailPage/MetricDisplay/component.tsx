@@ -9,12 +9,9 @@ import './styles.css';
 
 export type Metric = {
   label: string;
-  /** Explains how the metric is computed. Shown on the label's info button. */
   tooltip: string;
   value: ReactNode;
-  /** Set beside the value at regular weight, e.g. "min". */
   unit?: string;
-  /** Palette path for the value, e.g. "success.main", or a CSS color. */
   color?: string;
 };
 
@@ -23,7 +20,6 @@ const PALETTE_COLORS: Record<string, string> = {
   'primary.main': 'var(--primary)',
 };
 
-/** A labelled figure: the label with its info tooltip, then the value. */
 export function MetricDisplay({ label, tooltip, value, unit, color }: Metric) {
   return (
     <div className="MetricDisplay">

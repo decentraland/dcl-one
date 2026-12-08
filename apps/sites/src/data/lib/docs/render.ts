@@ -1,6 +1,3 @@
-// Committed docs Markdown -> the page body HTML the docs layout shows: GitHub alerts back
-// into GitBook hints, GitHub-style heading ids, collapsible <details> and lazy images
-// with their intrinsic dimensions.
 import { Marked, type Tokens } from "marked";
 
 import { pageIconSvg } from "./icons";
@@ -28,7 +25,6 @@ function plainText(html: string): string {
   return decodeEntities(html.replace(/<[^>]*>/g, "")).trim();
 }
 
-/** GitHub's (and pandoc's gfm) heading identifier: the ids the upstream anchors point at. */
 export function headingSlugger(): (text: string) => string {
   const seen = new Map<string, number>();
   return (text) => {
@@ -89,7 +85,6 @@ export interface RenderInput {
   images?: (src: string) => DocsMediaEntry | undefined;
 }
 
-/** The page body: the stored agent Markdown minus its description quote, which becomes the lead. */
 export function renderDocsPage({ markdown, description, icon, images }: RenderInput): { html: string; toc: DocsTocEntry[] } {
   let md = markdown;
   if (description && md.startsWith(`> ${description}\n\n`)) md = md.slice(description.length + 4);

@@ -21,7 +21,6 @@ export function IssueForm({
 }: {
   item: PublishableItem;
   chainId?: ChainId;
-  /** One copy each, as the store's "reward your top owners" hands them over; the rows stay editable. */
   initialRecipients?: string[];
   onClose: () => void;
 }) {

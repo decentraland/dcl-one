@@ -1,5 +1,4 @@
-// The LAND page while it loads, in the page's own layout (breadcrumb, the preview, land-info), so nothing jumps when
-// the LAND arrives. Its own module, so the item page can show it before the LAND page's code has loaded.
+// Loading skeleton for the LAND page, in its own layout so nothing jumps; its own module, so the item page can show it early.
 import { Skeleton } from "@dcl/one-ui";
 import "./landbranch.css";
 import "./landpdp.css";

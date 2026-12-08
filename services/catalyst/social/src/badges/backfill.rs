@@ -288,7 +288,6 @@ pub fn parse(kind: Kind, def: &Def, data: &Value) -> Option<Input> {
             description: str_of(field("description")?)?,
         }),
         Kind::OpenForBusiness => {
-            // absent is fine; present must be an integer (null is not)
             let optional = |k: &str| match field(k) {
                 None => Some(None),
                 Some(v) => int(v).map(Some),
@@ -455,7 +454,6 @@ pub fn merge(
                     visited.push(id.clone());
                 }
             }
-            // a JavaScript Set keeps the first of equal ids, in insertion order
             let mut unique: Vec<String> = Vec::with_capacity(visited.len());
             for id in visited {
                 if !unique.contains(&id) {
@@ -510,7 +508,6 @@ pub fn merge(
                 tiers,
             },
         ) => {
-            // upstream rebuilds the row from the backfill alone
             user = UserState {
                 steps: *used,
                 doc: Map::from_iter([
@@ -659,7 +656,6 @@ pub fn merge(
 /// Upstream's `validateUserProgress`: the errors of a merged row.
 pub fn validate(user: &UserState, def: &Def) -> Vec<String> {
     let mut errors = Vec::new();
-    // distinct, so a repeated tier cannot stand in for a missing one
     let achieved = user
         .tiers
         .iter()
@@ -753,7 +749,6 @@ async fn backfill_one(
         target: criteria_steps.unwrap_or(1) as i64,
         tiers: tiers.into_iter().map(|(id, s)| (id, s as i64)).collect(),
     };
-    // apply_progress's lock, taken here so the merge reads what it will write over
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
         .bind(format!("badge-progress:{}:{badge_id}", address.as_str()))
         .execute(&mut *conn)
@@ -887,8 +882,6 @@ pub async fn backfill_badge(
     let Some(registries) = registries else {
         return Ok(message(StatusCode::BAD_REQUEST, "Invalid body"));
     };
-    // every registry is checked before anything is written, as upstream merges
-    // them all before its first write
     let mut inputs = Vec::with_capacity(registries.len());
     for (address, data) in registries {
         let Some(input) = data.as_ref().and_then(|d| parse(kind, &def, d)) else {

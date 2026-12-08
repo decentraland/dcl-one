@@ -790,7 +790,6 @@ impl Session {
                     );
                 }
                 let admission = self.ctx().admission();
-                // A socket a newer one displaced holds no slot; its close is under way.
                 if !admission.holds(address, &self.close) {
                     return self.error(
                         "stream_error",
@@ -807,7 +806,6 @@ impl Session {
                 }
                 self.next_serial += 1;
                 let serial = self.next_serial;
-                // Subscribed before `subscribed` is sent: nothing published after it is missed.
                 let tasks = spawn_stream(
                     self.ctx().clone(),
                     address.to_string(),
@@ -951,7 +949,6 @@ fn spawn_stream(
         },
     );
     crate::shared::task::spawn(async move {
-        // Upstream waits for the socket to drain before each event.
         if stream == Stream::FriendConnectivity {
             for friend in online_friends(&ctx, &me).await {
                 if buffered.wait_for(|waiting| *waiting == 0).await.is_err() {
@@ -1270,7 +1267,6 @@ mod tests {
             }));
             assert!(futures::poll!(&mut handoff).is_pending());
 
-            // The socket becomes busy while the check is awaiting its result.
             buffered_bytes.send(1).unwrap();
             online.set(false);
             finish_check.send(()).unwrap();
@@ -1422,7 +1418,6 @@ mod tests {
                 None
             ))
         );
-        // 64 UTF-16 units, as JS counts `id.length`: 32 astral characters fit.
         let astral = "\u{1F600}".repeat(32);
         assert!(parse(&format!(r#"{{"type":"unsubscribe","id":"{astral}"}}"#)).is_ok());
         let astral = "\u{1F600}".repeat(33);

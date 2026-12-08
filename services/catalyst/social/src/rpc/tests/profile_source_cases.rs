@@ -20,8 +20,6 @@ async fn historical_and_positive_profiles_match_executed_source_rpc_answers() {
     let second = fixture["second"].as_str().unwrap();
     let db = Db::new(pool.clone());
     for case in fixture["cases"].as_array().unwrap() {
-        // The source fixture creates a fresh injected Redis map per scenario.
-        // Reset only these fixture-owned keys, preserving cache within steps.
         sqlx::query("DELETE FROM social.registry_profile_cache WHERE profile_key=ANY($1::text[])")
             .bind(vec![me, owner, alias, second])
             .execute(&pool)
@@ -44,8 +42,6 @@ async fn historical_and_positive_profiles_match_executed_source_rpc_answers() {
                 .bind(pointer).bind(&entity).execute(&pool).await.unwrap();
             deployed.push((pointer.clone(), entity));
         }
-        // Independent contexts alternate A/B/A against shared cache facts,
-        // as two actual source registries share injected Redis in the capture.
         let ctx_a = test_ctx(db.clone(), Arc::new(FakeVoiceRooms::new(pool.clone())));
         let ctx_b = test_ctx(db.clone(), Arc::new(FakeVoiceRooms::new(pool.clone())));
         for step in case["steps"].as_array().unwrap() {

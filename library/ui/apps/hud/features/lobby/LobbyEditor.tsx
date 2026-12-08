@@ -1,5 +1,3 @@
-// Reset to Default shows the shipped layout without storing it; Cancel, Back and Escape drop the
-// changes.
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import closeIcon from '../../assets/map/panel/close-thin.png'
@@ -45,7 +43,6 @@ const FAMILY_ICONS: Record<LobbyWidgetFamily, string> = {
   GoTo: goToIcon
 }
 
-/** Fewest cards first; the first is the one the modal starts on. */
 const sizesOf = (family: LobbyWidgetFamily): LobbyWidgetId[] => [...familyVariants(family)].sort((a, b) => widgetCardCount(a) - widgetCardCount(b))
 
 type Canvas = { width: number; height: number }
@@ -54,9 +51,7 @@ interface Drag {
   widget: LobbyWidgetId
   from: 'grid' | 'modal'
   pointer: number
-  /** The pointer's offset from the dragged widget's top-left corner. */
   grab: { x: number; y: number }
-  /** The dragged widget's top-left corner on the canvas. */
   at: { x: number; y: number }
 }
 
@@ -77,7 +72,6 @@ export function dropTarget(layout: LobbyLayout, drag: Drag, canvas: Canvas): Dro
 }
 
 export interface LayoutEditor {
-  /** The layout the page draws while editing: the draft, or where a drag would leave it. */
   display: LobbyLayout
   lifted: { widget: LobbyWidgetId; rect: Rect } | null
   changed: boolean
@@ -116,7 +110,6 @@ export function useLayoutEditor(saved: LobbyLayout, canvas: Canvas, toCanvas: (c
       if (e.button !== 0) return
       e.preventDefault()
       const p = toCanvas(e.clientX, e.clientY)
-      // a stand-in from the modal hangs from its centre; a placed widget keeps where it was grabbed
       const grab = from === 'modal' ? { x: rect.width / 2, y: rect.height / 2 } : { x: p.x - rect.x, y: p.y - rect.y }
       const first: Drag = { widget, from, pointer: e.pointerId, grab, at: { x: p.x - grab.x, y: p.y - grab.y } }
       dragRef.current = first
@@ -150,7 +143,6 @@ export function useLayoutEditor(saved: LobbyLayout, canvas: Canvas, toCanvas: (c
         if (d == null || ev.pointerId !== d.pointer) return
         const at = toCanvas(ev.clientX, ev.clientY)
         const last = { ...d, at: { x: at.x - d.grab.x, y: at.y - d.grab.y } }
-        // never a grid drop, even where the modal covers a grid: a row's press and release is its Add click
         const onModal = onTheModal(ev)
         setDraft((current) => {
           const next = current.clone()
@@ -196,7 +188,6 @@ export function useLayoutEditor(saved: LobbyLayout, canvas: Canvas, toCanvas: (c
         next.resetToDefault()
         return next
       }),
-    /** Place a widget from the modal without dragging: the first free cell of the first grid with room. */
     placeAnywhere: (widget: LobbyWidgetId) =>
       setDraft((current) => {
         const next = current.clone()
@@ -370,7 +361,6 @@ export function CustomizeModal({
                       aria-checked={w === chosen}
                       tabIndex={w === chosen ? 0 : -1}
                       className={`${styles.size} ${w === chosen ? styles.sizeSelected : ''}`.trim()}
-                      // a size toggle takes the pointer for itself: it picks the size, the row drags
                       onPointerDown={(e) => e.stopPropagation()}
                       onClick={() => setSizes((s) => ({ ...s, [family]: w }))}
                     >

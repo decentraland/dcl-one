@@ -15,16 +15,12 @@ type Props = {
   method: PaymentMethod
   price: string
   balance: string
-  /** Extra line under the price (e.g. the MANA-per-credit rate). */
   note?: string
   hasEnough: boolean
   getMoreUrl: string
-  /** Buys the currency without leaving the wizard; the external link is the fallback when absent. */
   onGetMore?: () => void
   selected: boolean
-  /** Hidden when it's the only method: a lone card is always the selection. */
   showCheckbox: boolean
-  /** With several cards the buy button reads just "Buy"; alone it names the currency. */
   compactBuy: boolean
   disabled: boolean
   onSelect: () => void
@@ -46,7 +42,6 @@ export function PaymentMethodCard({
 }: Props) {
   const { t } = useTranslation()
   const isDisabled = disabled || !hasEnough
-  // An auto-selected lone method with no balance must not look chosen.
   const isSelected = selected && hasEnough
 
   return (

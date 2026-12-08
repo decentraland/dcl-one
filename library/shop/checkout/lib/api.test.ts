@@ -70,7 +70,6 @@ describe("a line's listing, read again at checkout, on its own chain", () => {
 
 describe("a line's listing, wherever it comes among the item's listings", () => {
   const twin = (i: number) => ({ ...PRIMARY_WEARABLE, chainId: 1, network: "ETHEREUM", tradeId: `trade-twin-${i}`, coupon: { id: `coupon-twin-${i}` } });
-  /** The item's listings, served a page at a time with their total. */
   const paged = (rows: object[]) =>
     catalog((url) => {
         const skip = Number(url.searchParams.get("skip") ?? 0);
@@ -94,13 +93,11 @@ describe("a line's listing, wherever it comes among the item's listings", () => 
     const { client, calls } = paged([...Array.from({ length: 1000 }, (_, i) => own(i)), { ...PRIMARY_WEARABLE, tradeId: "trade-exact", coupon: ours }]);
     expect(await resolveLiveCoupon({ contractAddress: COLLECTION, itemId: ITEM_ID, chainId: 137, tradeId: "trade-exact" }, client)).toEqual(ours);
     expect(calls.map((url) => url.searchParams.get("skip"))).toEqual(["0", "1000"]);
-    // A trade id listed nowhere: every page is read, and nothing is taken in its place.
     expect(await resolveLiveCoupon({ contractAddress: COLLECTION, itemId: ITEM_ID, chainId: 137, tradeId: "trade-nowhere" }, client)).toBeUndefined();
   });
 });
 
 describe("a store mint's live state", () => {
-  /** The same item's creator trade in MANA, listed after the mint was created: newest first, it comes before the mint. */
   const LEGACY_TRADE = { contractAddress: COLLECTION, acquisition: "trade", source: "legacy" as const, tradeId: "trade-legacy-mint-item", itemId: STORE_EMOTE.itemId, manaWei: "1000000000000000000" };
 
   it("is found among the item's legacy rows, even when its creator's MANA trade comes first", async () => {

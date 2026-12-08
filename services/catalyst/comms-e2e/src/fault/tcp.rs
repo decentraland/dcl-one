@@ -31,7 +31,6 @@ pub(super) async fn start(
     listen: SocketAddr,
     upstream: SocketAddr,
 ) -> Result<(SocketAddr, Vec<AbortHandle>)> {
-    // a port that a link dropped a moment ago may still be on its way out
     let mut attempt = 0;
     let listener = loop {
         match TcpListener::bind(listen).await {
@@ -103,7 +102,6 @@ async fn relay(
     let _ = server.set_nodelay(true);
     let (client_read, client_write) = client.into_split();
     let (server_read, server_write) = server.into_split();
-    // one pump ending tells the other, which then lets go of its halves too
     let (over, _) = watch::channel(false);
     let up = pump(
         shared.clone(),
@@ -141,7 +139,6 @@ enum Gate {
 }
 
 fn gate(shared: &Shared, direction: Direction, generation: u64) -> Gate {
-    // a dropped link ends everything, a half-open connection included
     if shared.closed.load(Ordering::SeqCst) {
         return Gate::Close;
     }
@@ -153,7 +150,6 @@ fn gate(shared: &Shared, direction: Direction, generation: u64) -> Gate {
         };
     }
     match shared.fault(direction) {
-        // the bytes of a queue wait in the sockets, as on a stall
         Fault::Stall | Fault::Queue { .. } => Gate::Wait,
         _ => Gate::Open,
     }
@@ -184,8 +180,6 @@ async fn pump<R, W>(
     let mut buffer = vec![0u8; 16 * 1024];
     let mut held: VecDeque<Held> = VecDeque::new();
     let mut held_bytes = 0;
-    // nothing more is read (the source ended, or the other direction did): what is held is
-    // still written, then this direction ends
     let mut done_reading = false;
     let orphaned = loop {
         // Register for a change before looking, so one that lands in between is not missed.
@@ -196,8 +190,6 @@ async fn pump<R, W>(
         if other_ended {
             done_reading = true;
         }
-        // Past a stall or a half-open nothing is read and nothing is written: what is held waits,
-        // unless the other direction is over, which ends this one too.
         match gate(&shared, direction, generation) {
             Gate::Close => break false,
             Gate::Orphan => break true,
@@ -211,7 +203,6 @@ async fn pump<R, W>(
             }
             Gate::Open => {}
         };
-        // What is due goes first.
         let next_due = held.front().map(|chunk| chunk.due);
         if next_due.is_some_and(|due| due <= Instant::now()) {
             let chunk = held.pop_front().expect("a chunk is due");
@@ -235,15 +226,12 @@ async fn pump<R, W>(
                 Some(read)
             }
             _ = until_due => None,
-            // a fault set while this side was quiet: look again
             _ = &mut changed => None,
             _ = ended.changed() => None,
         };
         match read {
             Some(Ok(length)) if length > 0 => {
                 shared.count(direction, length);
-                // The fault that is on now, not the one this pass began with: a fault set while
-                // the pump waited may not have woken it before the bytes did.
                 let delay = match shared.fault(direction) {
                     Fault::Delay { by } => by,
                     Fault::Link { delay, .. } => delay,
@@ -260,7 +248,6 @@ async fn pump<R, W>(
         }
     };
     if orphaned {
-        // the stack-side half stays open in the link; the client-side half closes here
         let mut parked = shared.parked.lock();
         match direction {
             Direction::Uplink => parked.push(Box::new(to)),
@@ -308,13 +295,11 @@ mod tests {
             over.clone(),
         ));
         stack_side.write_all(b"reply").await.unwrap();
-        // the pump has read the reply once it has counted it
         let read_by = Instant::now() + Duration::from_secs(2);
         while shared.down_bytes.load(Ordering::Relaxed) < 5 {
             assert!(Instant::now() < read_by, "the pump did not read the reply");
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        // the other direction ends while the reply is held for its delay
         over.send_replace(true);
         let mut written = Vec::new();
         tokio::time::timeout(
@@ -330,8 +315,7 @@ mod tests {
 
     #[tokio::test]
     async fn bytes_that_arrive_once_a_delay_is_set_take_that_delay() {
-        // The bytes and the wake-up for the new fault can both be ready when the pump next
-        // runs. Whichever it takes first, bytes that arrive under a delay are delayed.
+        // The bytes and the wake-up for a new fault can both be ready; bytes that arrive under a delay are delayed.
         let by = Duration::from_millis(60);
         for round in 0..24 {
             let shared = shared();
@@ -346,7 +330,6 @@ mod tests {
                 0,
                 over.clone(),
             ));
-            // the pump reaches its wait on a plain link
             tokio::time::sleep(Duration::from_millis(5)).await;
             shared.faults.lock().down = Fault::Delay { by };
             shared.changed.notify_waiters();
@@ -379,7 +362,6 @@ mod tests {
             peer,
             stack_side.local_addr().unwrap(),
         );
-        // the cut lands after the accept and before the connection's task first runs
         shared.end_generation(ending::CUT);
         shared.changed.notify_waiters();
         tokio::spawn(connection);

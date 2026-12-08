@@ -35,8 +35,7 @@ export function preloadable<P extends object>(load: () => Promise<{ default: Com
 }
 
 /**
- * Around on-demand dialogs: one that throws (its code did not load, say) is closed through `onClose`, which must
- * unmount it, and the page stays. The next open loads its code again.
+ * Around on-demand dialogs: one that throws is closed through `onClose`, which must unmount it. The next open loads its code again.
  */
 export class DialogBoundary extends Component<{ onClose: () => void; children: ReactNode }, { failed: boolean }> {
   override state = { failed: false };

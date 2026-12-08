@@ -8,13 +8,11 @@ import { connectReverseChannel } from './reverse-channel';
 import { getRegisteredRenderers, getRendererPlugin } from './plugin';
 import type { MountedRenderer, RendererMountContext } from './plugin';
 
-/** A renderer id is now an open string (any registered plugin), not a fixed union. */
 export type RendererId = string;
 
 const DEFAULT_RENDERER: RendererId = 'babylon';
 const STORAGE_KEY = 'inspector:renderer';
 
-/** The renderers available to pick, in registration order. */
 export function getAvailableRenderers(): { id: string; label: string }[] {
   return getRegisteredRenderers().map(({ id, label }) => ({ id, label }));
 }
@@ -53,12 +51,10 @@ export function setSelectedRenderer(id: RendererId): void {
   }
 }
 
-/** What `createSdkContext` gets from building the selected renderer. */
 export interface BuiltRenderer extends MountedRenderer {
   id: RendererId;
 }
 
-/** In-process asset loading via the data layer. */
 async function loadAssetFromDataLayer(src: string): Promise<Uint8Array | null> {
   const dataLayer = getDataLayerInterface();
   if (!dataLayer || !src) return null;

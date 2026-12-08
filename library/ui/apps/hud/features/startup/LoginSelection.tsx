@@ -1,9 +1,3 @@
-// "Log in or Sign up": an email code (recommended), Google or MetaMask, and more methods behind MORE
-// OPTIONS. The email gets its code here and moves on to VerificationOtp; any other method leaves for the
-// sign-in page (web) or opens it in the browser (desktop), which shows a spinner and Cancel here
-// meanwhile (`inProgress`).
-//
-// Laid out on the startup screens' canvas, its 1080 rows centred vertically.
 import { Button, MaskIcon, Spinner, SubmitField } from '@dcl/one-ui'
 import { useEffect, useRef, useState } from 'react'
 import { EMAIL_MAX, EMAIL_PATTERN } from '@explorer-core/features/auth/email'
@@ -27,7 +21,6 @@ import coinbase from '../../assets/startup/coinbase.png'
 import walletConnect from '../../assets/startup/wallet-connect.png'
 import styles from './LoginSelection.module.css'
 
-// The More options row. Fortmatic isn't offered: the sign-in page can't sign in with it yet.
 const MORE: { method: LoginMethod; label: string; icon: string }[] = [
   { method: 'discord', label: 'Discord', icon: discord },
   { method: 'apple', label: 'Apple', icon: apple },
@@ -48,9 +41,7 @@ export function LoginSelection({
 }: {
   flow: LoginFlow
   initialEmail?: string
-  /** Back from the code with an address thirdweb refused. */
   initialEmailError?: boolean
-  /** A browser sign-in under way (desktop): the methods give way to a spinner and Cancel. */
   inProgress?: boolean
   onBack: () => void
   onEmailSent: (email: string) => void
@@ -61,7 +52,6 @@ export function LoginSelection({
   const [invalid, setInvalid] = useState(initialEmailError)
   const [sending, setSending] = useState(false)
   const [more, setMore] = useState(false)
-  // Back during a send: its answer comes to nothing
   const live = useRef(true)
   const reported = useRef(false)
   useEffect(() => {

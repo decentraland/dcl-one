@@ -16,8 +16,6 @@ type VariantStateColors = {
   disabled: Color4;
 };
 
-// Hover feedback is a white outline stroke around the button — the fill is
-// unchanged; only the border turns white on hover.
 export const BTN_BACKGROUND_COLOR: Record<ButtonVariant, VariantStateColors> = {
   primary: {
     active: COLORS.primary,
@@ -46,8 +44,6 @@ export const BTN_BACKGROUND_COLOR: Record<ButtonVariant, VariantStateColors> = {
   },
 };
 
-// The button's own border is unchanged on hover — the hover feedback is a
-// separate white ring floating just outside the button (see HoverRing below).
 export const BTN_BORDER_COLOR: Record<ButtonVariant, VariantStateColors> = {
   primary: {
     active: COLORS.transparent,
@@ -76,7 +72,6 @@ export const BTN_BORDER_COLOR: Record<ButtonVariant, VariantStateColors> = {
   },
 };
 
-// Gap between the button edge and the hover ring.
 const HOVER_RING_GAP = 3;
 
 interface ButtonStateProps {
@@ -84,10 +79,8 @@ interface ButtonStateProps {
   borderColor: (variant: ButtonVariant) => Color4;
 }
 
-// Store button states and visual properties in a Map
 const buttonStates = new Map<string, ButtonStateProps>();
 
-// Pre-compute the visual states
 const ACTIVE_STATE: ButtonStateProps = {
   getColor: variant => BTN_BACKGROUND_COLOR[variant].active,
   borderColor: variant => BTN_BORDER_COLOR[variant].active,
@@ -144,14 +137,12 @@ export const Button = (props: CompositeButtonProps) => {
     buttonStates.set(buttonId, disabled ? DISABLED_STATE : ACTIVE_STATE);
   }, [disabled]);
 
-  // Cleanup on unmount
   ReactEcs.useEffect(() => {
     return () => {
       buttonStates.delete(buttonId);
     };
   }, []);
 
-  // Get or set initial state
   if (!buttonStates.has(buttonId)) {
     buttonStates.set(buttonId, disabled ? DISABLED_STATE : ACTIVE_STATE);
   }

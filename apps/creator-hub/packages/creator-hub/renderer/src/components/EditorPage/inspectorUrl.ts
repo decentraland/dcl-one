@@ -18,7 +18,6 @@ export type InspectorUrlInput = {
   useDevAssetCatalog?: boolean;
 };
 
-/** Builds the inspector iframe URL, including every host-supplied config query param. */
 export function buildInspectorUrl({
   inspectorPort,
   useBevy,
@@ -52,7 +51,6 @@ export function buildInspectorUrl({
     );
   }
 
-  // The dev-CDN toggle (non-production only) wins over the build-time env override.
   if (useDevAssetCatalog) {
     params.append('contentUrl', DEV_ASSET_CONTENT_URL);
   } else if (import.meta.env.VITE_ASSET_PACKS_CONTENT_URL) {

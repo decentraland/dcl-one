@@ -18,7 +18,6 @@ const copy = {
 
 const COPIED_MS = 2000;
 
-/** What a visitor on a system without an installer (a phone, a tablet, Linux) can do instead of downloading. */
 export default function CreatorHubElsewhere({ sid }: { sid: string }) {
   const [copied, setCopied] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);

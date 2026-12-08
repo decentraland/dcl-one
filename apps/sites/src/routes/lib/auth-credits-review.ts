@@ -31,7 +31,6 @@ import { RPC_INVALID_PARAMS, type RequestRejection } from "./auth-request-params
 import { RefusedDecentralandCall } from "./auth-request-route";
 import { RARITIES, readCapped } from "./auth-transfer";
 
-/** The credits the screen states: always the ledger's charge, checked against the signed price. */
 export type CreditsPricing =
   | { kind: "exact"; credits: bigint }
   | { kind: "converted"; credits: bigint; manaWei: bigint; rate: ManaUsdRate };
@@ -41,12 +40,11 @@ export type PurchasedItem = { name: string; imageUrl: string; rarity: string };
 export type CreditsReview = {
   purchase: CreditsPurchase;
   pricing: CreditsPricing;
-  /** Cosmetic: null when the item couldn't be named, and the screen names it by its identifiers. */
   item: PurchasedItem | null;
   chainId: number;
   /**
-   * Addresses the call reaches that had no code when checked, other than the buyer's: code could be deployed there
-   * before the call executes, so approving asks for that to be acknowledged.
+   * Addresses the call reaches that had no code when checked, other than the buyer's. Code could be deployed there
+   * before execution, so approval asks for that to be acknowledged.
    */
   callbackAddresses: string[];
 };
@@ -54,16 +52,12 @@ export type CreditsReview = {
 /**
  * What a credits purchase request turned out to be:
  * - `screen`: vouched for whole, shown as the purchase screen;
- * - `generic`: something needed to vouch for it couldn't be had (no session of the buyer's to ask the ledger with, a
- *   ledger or a feed that didn't answer, a counterparty or collection that can't be confirmed), so the payload is shown
- *   whole, and the purchase's own deadline (the credit's or the listing's) still bounds the approval. Its `chainId` is
- *   the chain it was validated for, as the screen's is: the typed data names it only in its domain's salt, so it is what
- *   a phone wallet is paired and asked on;
+ * - `generic`: something needed to vouch for it could not be had (no buyer session for the ledger, a ledger or feed that
+ *   did not answer, an unconfirmed counterparty or collection), so the payload is shown whole, bounded by the purchase's
+ *   own deadline. Its `chainId` is the chain it was validated for, which is what the phone wallet is paired and asked on;
  * - `refused`: the ledger confirmed the credit debits something other than this purchase (another amount, other lines,
- *   no longer pending, or no such credit for this account). The payload can't show an off-chain debit, so no review of
- *   it can make that safe to sign. That answer wins over anything else missing: it needs nothing more to be conclusive.
- *   A request for the Credits contract that is no longer a purchase this page signs (its credit or listing expired since
- *   it was loaded, say) is refused too, never handed back as a generic review without its deadline.
+ *   not pending, or no such credit). No review can make that safe to sign, so it wins over anything else missing. A
+ *   request for the Credits contract that is no longer a purchase this page signs is refused too.
  */
 export type CreditsOutcome =
   | { kind: "screen"; review: CreditsReview }
@@ -78,7 +72,6 @@ function chargeVerdict(result: AuthorizedChargeResult, bounds: { minCents: bigin
   return verdict === "verified" ? "unavailable" : verdict;
 }
 
-/** A lookup's answer, or `fallback` when it failed: one lookup failing never hides another's answer. */
 function settled<T, F>(lookup: () => Promise<T>, fallback: F): Promise<T | F> {
   return Promise.resolve()
     .then(lookup)
@@ -93,7 +86,6 @@ const CONFIRMED_MISMATCH: Readonly<Record<Exclude<ChargeVerdict, "verified" | "u
 };
 
 export type CreditsReviewDeps = {
-  /** The buyer's own session on this site: the ledger answers only them. Null means the charge can't be read. */
   identity: AuthIdentity | null;
   isCollection: (address: string, chainId: number) => Promise<boolean>;
   isWithoutCode: (address: string, chainId: number) => Promise<boolean>;
@@ -106,14 +98,12 @@ export type CreditsReviewDeps = {
 type Counterparties = {
   /** The ones without code, other than the buyer's; null when any is code the request chose, or couldn't be checked. */
   callbackAddresses: string[] | null;
-  /** Whether each address with code was a collection Decentraland deployed (false when that couldn't be checked). */
   collections: ReadonlyMap<string, boolean>;
 };
 
 /**
- * Whether every address the purchase reaches is one the screen can stand behind; the ones without code, other than the
- * buyer's, are returned so approval can ask about them. The collection check each address with code needed is kept, so
- * the item's contract isn't asked about twice.
+ * Whether every address the purchase reaches is one the screen can stand behind. The code-free ones, other than the
+ * buyer's, are returned so approval can ask about them; collection checks are kept so the item's contract is not asked twice.
  */
 async function checkCounterparties(
   purchase: CreditsPurchase,
@@ -155,13 +145,11 @@ export async function creditsReview(
   if (method !== "eth_signTypedData_v4" && method !== "eth_signTypedData_v3") return null;
   const signer = typeof params[0] === "string" ? params[0].toLowerCase() : null;
   if (!signer || (sender !== null && signer !== sender.toLowerCase())) return null;
-  // One clock reading for the whole check: the purchase recognized below is the one checked here, at the same instant.
   const nowSeconds = (deps.now ?? Date.now)() / 1000;
   let call: ReturnType<typeof checkCreditsMetaTransaction>;
   try {
     call = checkCreditsMetaTransaction(params[1], signer, chainId, method, nowSeconds);
   } catch (err) {
-    // Aimed at the Credits contract but not a purchase this page signs, now: refused, as it would be on loading.
     if (err instanceof RefusedDecentralandCall) return { kind: "refused", rejection: err.rejection };
     return null;
   }
@@ -209,9 +197,8 @@ export async function creditsReview(
   }
   if (verdict !== "verified" || charge?.status !== "found" || !counterparties?.callbackAddresses) return generic;
   const { callbackAddresses, collections } = counterparties;
-  // The collection the item comes from must be one Decentraland deployed: an address that merely has no code delivers
-  // nothing, and the counterparty check alone would let that through. Its answer for the item's contract is reused; an
-  // item contract it didn't ask about (one without code, say) is asked about here.
+  // The item's collection must be one Decentraland deployed: an address with no code delivers nothing, and the
+  // counterparty check alone would let it through. Its answer is reused for the item's contract; one not asked is asked here.
   const asset = purchase.asset.contractAddress;
   const fromCollection =
     collections.get(asset) ?? (await settled(() => deps.isCollection(asset, chainId), false));
@@ -228,11 +215,6 @@ export async function creditsReview(
 
 const MAX_ENTITY_BYTES = 256 * 1024;
 
-/**
- * A collection item's name, rarity and thumbnail, from the node's catalyst (`/content/entities/active`), addressed by the
- * collection and item id in the signed trade. The thumbnail is served by content hash from the node itself, so nothing
- * the item's author wrote picks a host.
- */
 export async function fetchCollectionItem(
   contractAddress: string,
   itemId: string,

@@ -15,7 +15,6 @@ package = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(package)
 HASHED = r'[0-9a-f]{16}'
 
-
 class PreviewPackageTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -64,7 +63,6 @@ class PreviewPackageTests(unittest.TestCase):
                 self.assertIn('assets/' + name, files)
         self.assertRegex(page, rf"url\('\.\./assets/avatar-preview/ui/Stop\.{HASHED}\.png'\)")
         self.assertNotIn("url('ui/", page)
-        # preview.js names its modules and emotes relative to itself.
         source = (self.out / 'assets' / script[1]).read_text()
         table = json.loads(re.search(r'const FILES = (\{.*\});', source)[1])
         self.assertEqual(set(table), {'pkg/', 'pkg-gl/', 'emotes/love.glb'})
@@ -89,15 +87,13 @@ class PreviewPackageTests(unittest.TestCase):
         first = self.published()
         self.package()
         self.assertEqual(self.published(), first)
-        # A rebuilt WebGL2 module renames its directory and preview.js, which names it; the WebGPU
-        # module, the emotes and the page's images keep their names, so browsers keep them.
+        # A rebuilt WebGL2 module renames its directory and preview.js, which names it; the WebGPU module, emotes and page images keep their names, so browsers keep them.
         self.write('web/pkg-gl/dcl_avatar_preview_bg.wasm', b'\0asm\x01\0\0\0rebuilt')
         self.package()
         second = self.published()
         changed = sorted(set(first) ^ set(second))
         self.assertTrue(all(re.match(rf'assets/(pkg-gl\.{HASHED}/|preview\.{HASHED}\.js)', name) for name in changed), changed)
         self.assertTrue(any(name.startswith('assets/pkg-gl.') for name in changed))
-        # An image changes the page alone.
         self.write('web/ui/Stop.png', b'another png')
         self.package()
         changed = sorted(set(second) ^ set(self.published()))
@@ -131,7 +127,6 @@ class PreviewPackageTests(unittest.TestCase):
         for name in re.findall(r"url\('(ui/[^']+)'\)", (web / 'index.html').read_text()):
             with self.subTest(name=name):
                 self.assertTrue((web / name).is_file())
-
 
 if __name__ == '__main__':
     unittest.main()

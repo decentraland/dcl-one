@@ -56,13 +56,12 @@ describe("slotOf", () => {
   })
 })
 
-// The worn set holds each item's wornKey: its chain and catalogue ID. These items are all on Amoy.
 const keys = (...ids: string[]): string[] => ids.map((id) => `80002:${id}`)
 
 describe("defaultWorn", () => {
   it("equips one wearable per slot (first wins) and skips emotes", () => {
     const worn = defaultWorn([hatA, hatB, top, danceEmote])
-    expect([...worn].sort()).toEqual(keys("a", "c")) // hatB dropped (slot taken), emote excluded
+    expect([...worn].sort()).toEqual(keys("a", "c"))
   })
 })
 
@@ -76,7 +75,7 @@ describe("toggleWorn", () => {
 
   it("swaps out the item already in the same slot", () => {
     const worn = toggleWorn(new Set(keys("a", "c")), hatB, all)
-    expect([...worn].sort()).toEqual(keys("b", "c")) // hatA swapped out for hatB
+    expect([...worn].sort()).toEqual(keys("b", "c"))
   })
 
   it("unequips an already-worn item", () => {
@@ -124,7 +123,6 @@ describe("outfitPreviewUrns", () => {
     expect(outfitPreviewUrns([hatA, top])).toEqual([urn("10"), urn("12")])
   })
 
-  // Position, not membership: Unity's marketplace mode reads urns[0] and ignores the rest.
   it("puts the emote FIRST, ahead of every wearable", () => {
     expect(outfitPreviewUrns([hatA, top, danceEmote])).toEqual([urn("13"), urn("10"), urn("12")])
   })
@@ -149,7 +147,6 @@ describe("playingEmote", () => {
 })
 
 describe("the two networks' items at one address and ID", () => {
-  // Same catalogue ID, two chains: the Ethereum item has its own URN; the Polygon one's is synthesized.
   const ETHEREUM_URN = "urn:decentraland:ethereum:collections-v1:twins:blue_hat"
   const ethHat = item({ id: "0xc-7", itemId: "7", wearableCategory: "hat", chainId: 1, network: "ETHEREUM", urn: ETHEREUM_URN })
   const polyHat = item({ id: "0xc-7", itemId: "7", wearableCategory: "hat", chainId: 137, network: "MATIC" })
@@ -178,7 +175,6 @@ describe("the two networks' items at one address and ID", () => {
     const { urn: _, ...bare } = ethHat
     expect(look([bare as CatalogItem])).toEqual([])
     expect(outfitPreviewUrns([bare as CatalogItem])).toEqual([])
-    // Polygon and Amoy items still get theirs.
     expect(look([polyHat])).toEqual([POLYGON_URN])
     expect(look([hatA])).toEqual(["urn:decentraland:amoy:collections-v2:0xc:10"])
   })

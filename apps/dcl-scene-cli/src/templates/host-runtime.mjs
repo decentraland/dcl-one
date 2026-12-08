@@ -1,20 +1,3 @@
-// dcl-scene-cli host runtime -- the authoritative-server isolate (design doc
-// M1). Runs a built scene under node with isServer() == true, bridged to the
-// preview's mini-comms room through the JSON host door. Pure node built-ins:
-// the only modules loaded are the scene's own bundle and chunks.
-//
-//   node host-runtime.mjs <sceneRoot> <doorWsUrl>
-//
-// The ~system table is the golden harness's grown live: readFile serves the
-// real files (and points the sdk chunk's '@dcl/sdk/server' at host-storage.mjs
-// -- see PATCH below), EngineApi answers isServer with true and feeds the
-// scene a RealmInfo whose isConnectedSceneRoom follows the door,
-// CommunicationsController bridges the room, and Storage/EnvVar ride the
-// preview's storage routes. The sync transport, registerMessages and getRoom
-// are upstream's own (@dcl/sdk auth-server line): room messages are
-// binaryMessageBus frames, and every inbound frame is stamped
-// [senderLen][sender][payload] with the relay-verified sender, exactly as the
-// engine stamps them for a client.
 'use strict'
 
 import fs from 'node:fs'
@@ -30,11 +13,8 @@ if (!doorUrl) {
 }
 const sceneJson = JSON.parse(fs.readFileSync(path.join(root, 'scene.json'), 'utf8'))
 const mainFile = sceneJson.main
-// Mark harness lifecycle events for Rust to render with the SDK's timestamp
-// and continuation gutter. Scene console output remains untouched.
 const log = (...a) => console.log('DCL_ONE_MULTIPLAYER:status:' + a.join(' '))
 const tech = (...a) => console.log('DCL_ONE_MULTIPLAYER:detail:' + a.join(' '))
-// one headline no matter which side of the boot/welcome race prints first
 let announced = false
 const announce = () => {
   if (announced) return
@@ -42,14 +22,8 @@ const announce = () => {
   log('host joined the room')
 }
 
-// ---------------------------------------------------------------------------
-// rfc4 comms envelope: explorer clients wrap every scene binary message as
-// Packet{ scene: Scene{ scene_id, data }, protocol_version } before it hits
-// the ws-room, so the host speaks the same. Hand-rolled varint codec for the
-// three fields involved (rfc4/comms.proto: Packet.scene = 6,
-// Scene.scene_id = 1, Scene.data = 2, protocol_version = 11 -- explorers
-// stamp version 100).
-// ---------------------------------------------------------------------------
+// rfc4 comms envelope: explorers wrap each scene binary message as Packet{scene: Scene{scene_id, data}, protocol_version} before the ws-room, so the host does the same.
+// Hand-rolled varint codec (rfc4/comms.proto: Packet.scene=6, Scene.scene_id=1, Scene.data=2, protocol_version=11; explorers stamp 100).
 function varint(n) {
   const out = []
   while (n > 127) {
@@ -80,8 +54,6 @@ function readVarint(buf, at) {
   }
   return [n >>> 0, at]
 }
-/* the scene message inside an rfc4 packet, or null for anything else
-   (positions, profiles, chat -- the room carries them all) */
 function rfc4Unwrap(buf) {
   let at = 0
   while (at < buf.length) {
@@ -97,7 +69,6 @@ function rfc4Unwrap(buf) {
       const body = buf.subarray(at, at + len)
       at += len
       if (field === 6) {
-        // Scene { scene_id = 1, data = 2 }
         let sAt = 0
         let sceneId = ''
         let data = null
@@ -126,8 +97,6 @@ function rfc4Unwrap(buf) {
   return null
 }
 
-// the id explorers stamp on this scene's messages: fetched from the preview,
-// and adopted from the first inbound scene packet either way
 let sceneId = ''
 async function learnSceneId() {
   try {
@@ -145,15 +114,10 @@ async function learnSceneId() {
 }
 learnSceneId()
 
-// ---------------------------------------------------------------------------
-// room door: JSON websocket, relay-verified senders
-// ---------------------------------------------------------------------------
 let ws = null
 let welcomed = false
 let conceded = false
-// alias -> address, from welcome/join/leave frames
 const peers = new Map()
-// inbound scene binary, sender-stamped, drained by sendBinary
 let inboundSync = []
 let reconnectDelay = 1000
 
@@ -170,7 +134,6 @@ function connect() {
   ws = new WebSocket(doorUrl)
   ws.addEventListener('open', () => {
     reconnectDelay = 1000
-    // the welcome line carries the details; a bare connect is noise
   })
   ws.addEventListener('message', (ev) => {
     let frame
@@ -249,8 +212,6 @@ connect()
 
 function doorSend(bytes, to) {
   if (!ws || ws.readyState !== 1) return
-  // wrap for explorer peers when the scene id is known; raw until then
-  // (before the first client, only test peers can be listening anyway)
   const wire = sceneId ? rfc4Wrap(sceneId, bytes) : Buffer.from(bytes)
   const frame = { type: 'update', body: wire.toString('base64') }
   if (to && to.length) frame.to = to
@@ -272,13 +233,8 @@ function onPresence() {
 }
 const presenceEntities = new Map()
 
-// RealmInfo -> the sdk sync transport. Its room-ready logic hangs off
-// RealmInfo.onChange(RootEntity).isConnectedSceneRoom, and ecs onChange fires
-// only for CRDT arriving over a transport, never for local writes, so the
-// host plays renderer: the next crdtSendToRenderer answers with a
-// PUT_COMPONENT for the root entity (reserved, which the renderer transport
-// alone may touch). Wire layout, @dcl/ecs PutComponentOperation.write:
-// u32 LE length, type=1, entity, componentId, timestamp, dataLength, data.
+// RealmInfo feeds the sdk sync transport. Its room-ready logic needs CRDT over a transport (ecs onChange never fires for local writes), so the host plays renderer:
+// the next crdtSendToRenderer answers with a PUT_COMPONENT for the root entity.
 let realmDirty = true
 let realmConnected = false
 let realmTimestamp = 0
@@ -314,7 +270,7 @@ function pushRealmInfo() {
   const body = data.toBinary()
   const msg = Buffer.alloc(24 + body.length)
   msg.writeUInt32LE(msg.length, 0)
-  msg.writeUInt32LE(1, 4) // CrdtMessageType.PUT_COMPONENT
+  msg.writeUInt32LE(1, 4)
   msg.writeUInt32LE(engine.RootEntity, 8)
   msg.writeUInt32LE(RealmInfo.componentId, 12)
   msg.writeUInt32LE(++realmTimestamp, 16)
@@ -350,19 +306,10 @@ function reconcilePresence() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// the ~system table (live where multiplayer needs it, golden-stub elsewhere)
-// ---------------------------------------------------------------------------
 const HOST_ADDRESS = '0x0000000000000000000000000000000000000000'
 
-// PATCH: the sdk chunk's module.exports IS the split-loader registry. The
-// suffix appended here runs inside the chunk wrapper, so it can rebind one
-// key before the scene chunk evaluates: '@dcl/sdk/server' becomes
-// host-storage.mjs (upstream's module resolves its storage URL from the
-// realm; ours is bound to the preview's routes and tested against them),
-// and the registry itself is exposed for the presence and RealmInfo
-// bridges. This lives only in the host harness -- client bundles are
-// untouched and get upstream's module, which throws off-server.
+// PATCH: the sdk chunk's module.exports is the split-loader registry. This suffix rebinds '@dcl/sdk/server' to host-storage.mjs (bound to the preview's routes) and exposes the registry for presence and RealmInfo.
+// Client bundles are untouched and get upstream's module, which throws off-server.
 const SDK_CHUNK_SUFFIX = `
 ;(function () {
   var __reg = module.exports
@@ -425,7 +372,6 @@ const HOST_MODULES = {
     })
   }),
   '~system/EngineApi': () => ({
-    // this isolate IS the authoritative server
     isServer: async () => ({ isServer: true }),
     // no renderer behind this isolate: the CRDT the scene emits for one is
     // dropped, what comes back is the RealmInfo feed (pushRealmInfo), and the
@@ -516,9 +462,6 @@ function hostRequire(spec) {
   return factory()
 }
 
-// ---------------------------------------------------------------------------
-// sandbox + the forever frame loop
-// ---------------------------------------------------------------------------
 const fakeGlobal = {
   require: hostRequire,
   console,

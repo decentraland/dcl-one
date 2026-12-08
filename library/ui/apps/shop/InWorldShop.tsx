@@ -68,22 +68,17 @@ const SECTIONS: TabItem<Section>[] = [
 const SECTION_LABELS: Record<Section, string> = { all: 'Shop home', wearables: 'Wearables', emotes: 'Emotes', names: 'Names', lands: 'Lands', favourites: 'Favourites' }
 /** Lands is the Marketplace's: without its rollout (or a web3 player) the tab isn't there. */
 const SECTIONS_WITHOUT_LANDS = SECTIONS.filter((s) => s.id !== 'lands')
-/** The sections that list the catalogue; All and Names lead into the wearables one. */
 type Catalogue = 'wearables' | 'emotes'
 const KIND: Record<Catalogue, CatalogueKind> = { wearables: 'wearable', emotes: 'emote' }
 const isCatalogue = (s: Section): s is Catalogue => s === 'wearables' || s === 'emotes'
-/** The NAME field takes one letter past the limit, so typing past it shows it (the design's 16/15). */
 const NAME_TYPED_MAX = NAME_MAX_LENGTH + 1
 const SEARCH_DEBOUNCE_MS = 350
-/** The design's scroll thumb: 203px, whatever the page's length. */
 const THUMB_LENGTH = 203
-/** The stage image (assets/stage.jpg) is the design's 1920×1080 frame, its top 70px under the top bar. */
 const STAGE = { width: 1920, height: 1080, top: 70 }
 /** What Names' nametag reads while no NAME is typed, in the design's silver (DCL/Silver, #a09ba8). The engine draws
  *  the tag, so the colour goes to it as numbers, which a CSS token can't reach. */
 export const NAMETAG_PLACEHOLDER = 'YourName'
 const NAMETAG_PLACEHOLDER_COLOR = { r: 160 / 255, g: 155 / 255, b: 168 / 255 }
-/** How long "1 Item Added to Cart" stays up. */
 const TOAST_MS = 3000
 type Rect = { x: number; y: number; width: number; height: number }
 
@@ -92,20 +87,14 @@ export interface InWorldShopProps {
   profile: ProfileState
   onNavigate: (page: string) => void
   setEngineViewport: (region: EngineViewportRegion, rect: { x: number; y: number; width: number; height: number } | null) => void
-  /** The look the avatar wears now (empty until the engine has sent it): try-on swaps one category of it. */
   equipped: Wearable[]
-  /** The Backpack's preview: a wearable set on the preview avatar, never saved; null restores the look. */
   preview: (urns: string[] | null) => void
-  /** Frames the preview avatar, whose framing the Backpack shares. */
   focus: (focus: PreviewFocus) => void
   /** Where the page draws its stage image, for the engine to draw the same behind the avatar, and how the page
    *  draws the avatar; null restores the Backpack's backdrop. */
   stage: (rect: Rect | null, framing?: PreviewStageFraming) => void
-  /** The nametag the engine draws over the preview avatar; null takes it away. */
   nametag: (nametag: PreviewNametag | null) => void
-  /** Plays an emote on the preview avatar (again on every call); null stops it. */
   emote: (urn: string | null) => void
-  /** Turns the preview avatar by these degrees (a drag over it). */
   rotate: (degrees: number) => void
   /** Zooms the preview avatar's camera to this many times its framing, keeping the height `anchor` of its view
    *  in place (the wheel over it). */
@@ -123,7 +112,6 @@ export interface InWorldShopProps {
   emoteTryOn?: boolean
 }
 
-/** Asks first, then opens the item on the web Shop in the browser. */
 async function openOnWeb(item: CatalogItem): Promise<void> {
   await openWebShop(webShopUrl(item))
 }
@@ -153,7 +141,6 @@ async function openWebShop(
 }
 
 export default function InWorldShop({ shop, profile, onNavigate, setEngineViewport, equipped, preview, focus, stage, nametag, emote, rotate, zoom, noEngine = false, emoteTryOn = !noEngine, modal = false, previewReady = false }: InWorldShopProps): React.JSX.Element | null {
-  // The Shop opens on the wearables catalogue, as the design's every frame of this flow does.
   const [section, setSection] = useState<Section>('wearables')
   const queryClient = useQueryClient()
   const kind: CatalogueKind = section === 'emotes' ? 'emote' : 'wearable'
@@ -178,17 +165,13 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const [menu, setMenu] = useState<'sort' | 'filters' | null>(null)
   const [selected, setSelected] = useState<CatalogItem | null>(null)
   const [tryingOn, setTryingOn] = useState<string | null>(null)
-  // The emote playing on the avatar (an item id), which STOP EMOTE stops.
   const [playing, setPlaying] = useState<string | null>(null)
   const [cartOpen, setCartOpen] = useState(false)
-  // Names: its tab, the NAME typed (letters and digits), whether its field has the focus, and RESALE NAME's page.
   const [nameTab, setNameTab] = useState<ShopNamesTab>('unique')
   const [resalePage, setResalePage] = useState(0)
-  // The NAME on resale the player picked: its nametag shows over the avatar, and its panel offers BUY RESALE.
   const [resalePicked, setResalePicked] = useState<NameResale | null>(null)
   const resaleScroller = useRef<HTMLDivElement>(null)
   const [nameDraft, setNameDraft] = useState('')
-  // Each ADD TO CART shows the toast again (its key restarts it).
   const [toast, setToast] = useState(0)
   const cartArea = useRef<HTMLDivElement>(null)
   const cartButton = useRef<HTMLButtonElement>(null)
@@ -197,10 +180,8 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const engineClip = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const homeScroller = useRef<HTMLDivElement>(null)
-  // Favourites: its page, and its scroller.
   const [favouritesPage, setFavouritesPage] = useState(0)
   const favouritesScroller = useRef<HTMLDivElement>(null)
-  // Lands: its page, and its scroller.
   const [landsPage, setLandsPage] = useState(0)
   const landsScroller = useRef<HTMLDivElement>(null)
 
@@ -267,7 +248,6 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   // The buyer's saved ids are read where a heart or Favourites shows them; only Favourites' page of them is read whole.
   const favouriteIds = useFavoriteIds(loginAddress, shop.open && (section === 'favourites' || selected != null))
   const favouritesPages = pageCount(favouriteIds.data?.length ?? 0)
-  // Removing the last items of the last page shows the page before it.
   const favouritesShown = Math.min(favouritesPage, favouritesPages - 1)
   const favourites = useFavoritePage(loginAddress, favouriteIds.data, favouritesShown, creatorSales, shop.open && section === 'favourites' && flagsKnown)
   const toggleFavourite = useToggleFavorite(loginAddress, () => showToast("Your favourites couldn't be updated. Try again in a moment.", { tone: 'error' }))
@@ -364,7 +344,6 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   }, [resaleTotal, resalePage, queryClient])
   const onHome = shop.open && section === 'all'
   const outfits = useShopOutfits(onHome)
-  // Each outfit's items, for its tile's price (wearing it reads the same query).
   const outfitReads = useQueries({ queries: (onHome ? (outfits.data ?? []) : []).map((o) => homeQueries.outfitItems(o)) })
   const trending = useTrending({ creatorSales, marketplace: marketplaceFlag }, onHome && flagsKnown)
   const newest = useNewest({ creatorSales, marketplace: marketplaceFlag }, onHome && flagsKnown)
@@ -439,7 +418,6 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     previewing.current = false
     preview(null)
   }, [preview])
-  // Likewise only an emote this page played is stopped.
   const emoting = useRef(false)
   const stopEmote = useCallback(() => {
     setPlaying(null)
@@ -534,7 +512,6 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const tagKey = tag == null ? null : JSON.stringify(tag)
   const tagRef = useRef(tag)
   tagRef.current = tag
-  // Told once per change of what it reads, and taken away when the Shop closes or unmounts.
   useEffect(() => {
     nametag(tagKey == null ? null : tagRef.current)
   }, [nametag, tagKey])
@@ -556,7 +533,6 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     setTryingOn(null)
     restoreLook()
   }
-  // An emote is tried on by playing it on the avatar, over whatever it wears.
   const playEmote = (item: CatalogItem): void => {
     const urn = tryOnUrn(item)
     if (urn == null || !emoteTryOn) return
@@ -571,7 +547,6 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     } else if (tryingOn === item.id) takeOff()
     else wearOn(item)
   }
-  // An outfit dresses the avatar in what of it fits the player's body shape, over nothing else.
   const wearOutfit = async (outfit: OutfitSummary): Promise<void> => {
     if (!lookKnown) return
     const ticket = ++previewTicket.current
@@ -579,10 +554,8 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     try {
       items = await queryClient.fetchQuery(homeQueries.outfitItems(outfit))
     } catch {
-      // The outfit's items didn't load: the avatar keeps what it wears.
       return
     }
-    // Closed, taken off or replaced by another preview meanwhile.
     if (ticket !== previewTicket.current) return
     const body = equipped.find((w) => w.category === 'body_shape')?.urn ?? null
     // The engine's URN in whatever case it came; the outfit's fit is checked against the canonical one.
@@ -676,7 +649,6 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     }
   }
   const select = (item: CatalogItem): void => {
-    // Whatever is picked now, an outfit still loading is no longer wanted.
     previewTicket.current++
     setSelected(item)
     if (item.category === 'emote') playEmote(item)
@@ -694,13 +666,11 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     takeOff()
     stopEmote()
     setMenu(null)
-    // The All home's and Names' filters and sort lead into the wearables catalogue, so they keep theirs.
     setFilters({ ...defaultFilters(isCatalogue(next) ? KIND[next] : 'wearable'), search: draft.trim().toLowerCase() })
     setPage(0)
     setFavouritesPage(0)
     setLandsPage(0)
   }
-  // The tab already open keeps its filters, page, panel and try-on when clicked again.
   const pickSection = (next: Section): void => {
     if (next !== section) enterSection(next)
   }
@@ -792,7 +762,6 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
       // goes to its own choice (the web, or checking the earlier request).
       const retrying = session.buyer != null && observedNames.retryFor(session.buyer, name) !== undefined
       if (capabilities?.nameEthereumMana && !retrying) {
-        // Claims of an earlier sign-in or Shop opening can no longer continue.
         for (const [id, asked] of nameClaims.current) if (asked.session !== nameClaimSession.current) nameClaims.current.delete(id)
         const claim = crypto.randomUUID()
         nameClaims.current.set(claim, { name: name.toLowerCase(), session })
@@ -945,7 +914,6 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                 disabled={!purchase.available}
                 title={purchase.available ? undefined : 'The cart is in the web Explorer'}
                 onClick={() => {
-                  // The cart says what was added: the toast goes as it opens.
                   setToast(0)
                   if (!cartOpen) trackShop('shop_cart_opened', { source: 'shop', cart_size: cartUnits(cart) })
                   setCartOpen((o) => !o)
@@ -1006,7 +974,6 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
             </div>
           )}
           {playing != null && (
-            // The design's EMOTE controls, over the avatar while an emote plays.
             <EmoteControls className={styles.emoteControls} onStop={stopEmote} />
           )}
           {grid.isPending && isCatalogue(section) && (
@@ -1270,7 +1237,6 @@ function SectionBody({ scroller, panel, children }: { scroller: React.RefObject<
   )
 }
 
-/** A grid's placeholder cards while its first page loads. */
 function GridSkeleton({ label, count = 12, className = styles.grid }: { label: string; count?: number; className?: string }): React.JSX.Element {
   return (
     <div className={className} role="status" aria-label={label}>
@@ -1286,7 +1252,6 @@ function LoadError({ title, onRetry }: { title: string; onRetry: () => void }): 
   return <EmptyState variant="inline" tone="error" title={title} subtitle="Please try again in a moment." actions={[{ label: 'Retry', onClick: onRetry }]} />
 }
 
-/** A page of cards, dimmed and busy while the next page loads in its place. */
 function CardGrid({ stale, className = styles.grid, children }: { stale: boolean; className?: string; children: React.ReactNode }): React.JSX.Element {
   return (
     <div className={`${className} ${stale ? styles.stale : ''}`.trim()} aria-busy={stale}>

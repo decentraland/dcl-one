@@ -3,11 +3,8 @@ import os from 'os';
 import path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// ai.ts → scene-mcp → explorer-gateway → cli → path.ts calls electron `app.getAppPath()` at
-// import. This suite only tests pure parseLine/PATH helpers, so stub the gateway to keep the
-// module graph node-loadable without an Electron app.
-// analytics pulls @sentry/electron/main → electron (named `app` import) which won't load in
-// the node test env. This suite tests pure parser/PATH/buildArgs helpers, so stub it out.
+// ai.ts reaches electron (app.getAppPath() at import) and analytics reaches @sentry/electron/main, which won't
+// load in the node test env. Only pure helpers are tested, so both are stubbed.
 vi.mock('../src/modules/analytics', () => ({
   track: vi.fn(),
   getProjectId: vi.fn(async () => 'test-project-id'),
@@ -64,8 +61,6 @@ import { redactSecrets } from '../src/modules/redact';
 
 const PROJECT = '/home/user/scene';
 
-// Collect what a provider's parseLine emits, so a CLI output-format change is caught by
-// something instead of silently dropping text or tool chips.
 function run(provider: AiProvider, line: string) {
   const texts: string[] = [];
   const tools: Array<[string, string]> = [];
@@ -344,7 +339,7 @@ describe('cursor parseLine', () => {
       }),
     );
     expect(session).toBe('c-2');
-    expect(texts).toEqual([]); // the result text would duplicate the assistant events
+    expect(texts).toEqual([]);
   });
 
   it('ignores non-JSON chatter', () => {
@@ -363,8 +358,8 @@ describe('cursor buildArgs', () => {
     expect(args).toContain('-p');
     expect(args.join(' ')).toContain('--output-format stream-json');
     expect(args).toContain('-f');
-    expect(args[args.length - 1]).toBe('hi'); // prompt is the last positional
-    expect(stdin).toBeUndefined(); // cursor has no stdin prompt channel
+    expect(args[args.length - 1]).toBe('hi');
+    expect(stdin).toBeUndefined();
   });
 
   it('adds --model only for a non-default model', () => {
@@ -378,13 +373,12 @@ describe('cursor buildArgs', () => {
     expect(args[args.indexOf('--resume') + 1]).toBe('chat-123');
   });
 
-  // Cursor's rules ride in a project rule file (writeCursorRules), never on argv — so even a big
-  // prompt keeps argv to just the flags + the user's own text, no ~7KB blob (Windows cmd.exe cap).
+  // Cursor's rules go in a project rule file, not argv (Windows cmd.exe caps the command line).
   it('keeps the DCL rules off argv', () => {
     const TOKEN = 'ZZ_USER_PROMPT_ZZ';
     const joined = PROVIDERS.cursor.buildArgs({ ...base, text: TOKEN }).args.join(' ');
-    expect(joined).toContain(TOKEN); // the user prompt is on argv (cursor has no stdin)
-    expect(joined.replace(TOKEN, '').length).toBeLessThan(100); // nothing else large inlined
+    expect(joined).toContain(TOKEN);
+    expect(joined.replace(TOKEN, '').length).toBeLessThan(100);
   });
 });
 
@@ -475,16 +469,15 @@ describe('gemini buildArgs', () => {
     expect(args[args.indexOf('-m') + 1]).toBe('gemini-3-flash');
   });
 
-  // The DCL rules ride on stdin; the user prompt goes via -p. That keeps the ~7KB constant off
-  // argv (Windows cmd.exe cap, #1588) while staying in the documented headless (-p) mode.
+  // DCL rules go on stdin, the user prompt via -p: keeps the ~7KB constant off argv (Windows cap, #1588).
   it('puts the rules on stdin and the user prompt via -p, keeping the rules off argv', () => {
     const TOKEN = 'ZZ_USER_PROMPT_ZZ';
     const { args, stdin } = PROVIDERS.gemini.buildArgs({ ...base, text: TOKEN });
     expect(typeof stdin).toBe('string');
-    expect((stdin ?? '').length).toBeGreaterThan(100); // the system prompt
-    expect(stdin).not.toContain(TOKEN); // the user prompt is NOT in the rules blob
-    expect(args[args.indexOf('-p') + 1]).toBe(TOKEN); // ...it's the -p value
-    expect(args.join(' ').replace(TOKEN, '').length).toBeLessThan(100); // no big blob on argv
+    expect((stdin ?? '').length).toBeGreaterThan(100);
+    expect(stdin).not.toContain(TOKEN);
+    expect(args[args.indexOf('-p') + 1]).toBe(TOKEN);
+    expect(args.join(' ').replace(TOKEN, '').length).toBeLessThan(100);
   });
 });
 
@@ -510,7 +503,7 @@ describe('gemini MCP config (prepareTurn writes .gemini/settings.json)', () => {
     expect(s.mcpServers['creator-hub'].httpUrl).toBe(MCP.url);
     expect(s.mcpServers['creator-hub'].headers.Authorization).toBe('Bearer $CREATOR_HUB_MCP_TOKEN');
     expect(s.mcpServers['creator-hub'].trust).toBe(true);
-    expect(raw).not.toContain(MCP.token); // the token rides via the env var, never the file
+    expect(raw).not.toContain(MCP.token);
   });
 
   it('merges into existing settings without clobbering the user’s own servers', () => {
@@ -521,9 +514,9 @@ describe('gemini MCP config (prepareTurn writes .gemini/settings.json)', () => {
     );
     PROVIDERS.gemini.prepareTurn?.({ text: 'hi', projectDir: dir, attachments: [], mcp: MCP });
     const s = settings();
-    expect(s.theme).toBe('dark'); // unrelated key preserved
-    expect(s.mcpServers.mine.httpUrl).toBe('http://x/mcp'); // user's server preserved
-    expect(s.mcpServers['creator-hub'].httpUrl).toBe(MCP.url); // ours added
+    expect(s.theme).toBe('dark');
+    expect(s.mcpServers.mine.httpUrl).toBe('http://x/mcp');
+    expect(s.mcpServers['creator-hub'].httpUrl).toBe(MCP.url);
   });
 
   it('does nothing when the MCP server is unavailable', () => {
@@ -565,8 +558,8 @@ describe('cursor MCP config (prepareTurn writes .cursor/mcp.json)', () => {
     fs.writeFileSync(mcpFile(), JSON.stringify({ mcpServers: { mine: { command: 'x' } } }));
     PROVIDERS.cursor.prepareTurn?.({ text: 'hi', projectDir: dir, attachments: [], mcp: MCP });
     const s = config();
-    expect(s.mcpServers.mine.command).toBe('x'); // user's server preserved
-    expect(s.mcpServers['creator-hub'].url).toBe(MCP.url); // ours added
+    expect(s.mcpServers.mine.command).toBe('x');
+    expect(s.mcpServers['creator-hub'].url).toBe(MCP.url);
   });
 
   it('does not duplicate the gitignore entry across turns', () => {
@@ -605,8 +598,8 @@ describe('nvmBinDirs', () => {
   });
 });
 
-// The env filter is the security boundary: force subscription billing by default, allow
-// API-key billing when opted in, but ALWAYS drop endpoint/session overrides. (Fake values.)
+// The env filter is the security boundary: subscription billing by default, API-key billing only when opted in;
+// endpoint and session overrides are always dropped.
 describe('filterEnvForChild', () => {
   const base = {
     HOME: '/home/u',
@@ -642,8 +635,7 @@ describe('filterEnvForChild', () => {
     expect(env.ANTHROPIC_API_KEY).toBe('sk-ant-example');
     expect(env.OPENAI_API_KEY).toBe('sk-openai-example');
     expect(env.ANTHROPIC_AUTH_TOKEN).toBe('tok-example');
-    // security-critical: an inherited endpoint override could redirect the token, so it is
-    // dropped regardless of billing mode.
+    // An inherited endpoint override could redirect the token, so it is always dropped.
     expect(env.ANTHROPIC_BASE_URL).toBeUndefined();
     expect(env.OPENAI_BASE_URL).toBeUndefined();
     expect(env.CLAUDECODE).toBeUndefined();
@@ -651,14 +643,10 @@ describe('filterEnvForChild', () => {
   });
 });
 
-// Both providers must receive the CH MCP server (scene + Explorer-gateway tools) — the
-// point of Codex parity — each in its own format, and never leak the token via argv.
 describe('codex buildArgs working dir', () => {
   const base = { text: 'hi', projectDir: PROJECT, attachments: [] };
 
-  // Regression: `codex exec resume` doesn't define `-C`, so passing it failed every follow-up
-  // turn with `unexpected argument '-C' found`. The child spawns with cwd=projectDir, so -C is
-  // dropped from BOTH subcommands and cwd is the single source of the working dir.
+  // `codex exec resume` has no `-C`, so -C is dropped from both subcommands; cwd is the working-dir source.
   it('never passes -C (resume rejects it; cwd carries the working dir)', () => {
     expect(PROVIDERS.codex.buildArgs({ ...base }).args).not.toContain('-C');
     expect(PROVIDERS.codex.buildArgs({ ...base, resume: 'thread-1' }).args).not.toContain('-C');
@@ -669,9 +657,7 @@ describe('codex buildArgs working dir', () => {
     expect(args.slice(0, 3)).toEqual(['exec', 'resume', 'thread-1']);
   });
 
-  // Regression: `codex exec resume` (0.166) defines no `--sandbox` flag either, so every
-  // follow-up turn failed with `unexpected argument '--sandbox' found`. The sandbox policy
-  // rides on `-c sandbox_mode=…`, which both subcommands accept.
+  // `codex exec resume` has no `--sandbox`; the policy rides on `-c sandbox_mode=…`, which both subcommands accept.
   it('never passes --sandbox (resume rejects it; the policy rides on -c sandbox_mode)', () => {
     for (const ctx of [{ ...base }, { ...base, resume: 'thread-1' }]) {
       const { args } = PROVIDERS.codex.buildArgs(ctx);
@@ -689,8 +675,7 @@ describe('codex buildArgs working dir', () => {
     expect(args).not.toContain('resume');
   });
 
-  // codex's -i flag is image-only; models/audio/other files reach it as paths in the prompt text
-  // (aiSend lists them there), so they must NOT be passed via -i.
+  // codex's -i is image-only; other files go as paths in the prompt text.
   it('passes only image attachments via -i', () => {
     const { args } = PROVIDERS.codex.buildArgs({
       ...base,
@@ -716,7 +701,7 @@ describe('buildArgs MCP wiring', () => {
     const i = args.indexOf('--mcp-config');
     expect(i).toBeGreaterThan(-1);
     expect(typeof args[i + 1]).toBe('string');
-    expect(args.join(' ')).not.toContain(MCP.token); // token is in the file, never on the command line
+    expect(args.join(' ')).not.toContain(MCP.token);
   });
 
   it('claude: no --mcp-config when the server is unavailable', () => {
@@ -727,18 +712,16 @@ describe('buildArgs MCP wiring', () => {
     const { args } = PROVIDERS.codex.buildArgs({ ...base, mcp: MCP });
     expect(args).toContain(`mcp_servers.creator-hub.url="${MCP.url}"`);
     expect(args).toContain('mcp_servers.creator-hub.bearer_token_env_var="CREATOR_HUB_MCP_TOKEN"');
-    expect(args.join(' ')).not.toContain(MCP.token); // token comes from the child env, never argv
+    expect(args.join(' ')).not.toContain(MCP.token);
   });
 
   it('codex: no mcp_servers override when the server is unavailable', () => {
     expect(PROVIDERS.codex.buildArgs({ ...base }).args.join(' ')).not.toContain('mcp_servers');
   });
 
-  // The regression this fixes: on Windows cross-spawn runs the CLI's `.cmd` shim through
-  // `cmd.exe /c`, whose command line caps at 8191 chars. The ~7KB DCL system prompt inline on
-  // argv overflowed it ("The command line is too long"), failing every turn. Both providers now
-  // keep the big text OFF argv — Claude via a system-prompt FILE + the prompt on stdin, Codex
-  // via the whole thing on stdin — so argv stays short regardless of prompt size.
+  // Windows cross-spawn runs the CLI's `.cmd` shim via cmd.exe, which caps the command line at 8191 chars; an inline
+  // ~7KB system prompt overflowed it. Both providers keep the prompt off argv (Claude: a system-prompt file plus stdin;
+  // Codex: stdin).
   describe('keeps the system prompt off argv (Windows cmd.exe 8191-char cap)', () => {
     const TOKEN = 'ZZ_USER_PROMPT_ZZ';
     const big = { text: TOKEN, projectDir: PROJECT, attachments: [] };
@@ -747,25 +730,23 @@ describe('buildArgs MCP wiring', () => {
       const { args, stdin } = PROVIDERS.claude.buildArgs({ ...big });
       const joined = args.join(' ');
       expect(joined).toContain('--append-system-prompt-file');
-      expect(joined).not.toContain('--append-system-prompt '); // no inline string variant
-      expect(stdin).toBe(TOKEN); // the user prompt rides on stdin, not argv
-      expect(joined).not.toContain(TOKEN); // ...and is absent from argv
-      // argv must stay well under cmd.exe's 8191-char limit
+      expect(joined).not.toContain('--append-system-prompt ');
+      expect(stdin).toBe(TOKEN);
+      expect(joined).not.toContain(TOKEN);
       expect(joined.length).toBeLessThan(2000);
     });
 
     it('codex: instructions (rules + prompt) on stdin via the `-` token, none inline', () => {
       const { args, stdin } = PROVIDERS.codex.buildArgs({ ...big });
-      expect(args[args.length - 1]).toBe('-'); // read prompt from stdin
-      expect(stdin).toContain(TOKEN); // prompt is on stdin
-      expect(args.join(' ')).not.toContain(TOKEN); // ...not argv
+      expect(args[args.length - 1]).toBe('-');
+      expect(stdin).toContain(TOKEN);
+      expect(args.join(' ')).not.toContain(TOKEN);
       expect(args.join(' ').length).toBeLessThan(2000);
     });
   });
 });
 
 describe('friendlyCliError', () => {
-  // The exact blob the old CLI relays for a model it can't serve (the Fable-on-2.1.39 case).
   const versionTooOld =
     'API Error: 400 {"type":"error","error":{"type":"invalid_request_error","message":"Claude Code 2.1.39 does not support this model; version 2.1.251 or newer is required. Run \'claude update\', or update the Claude desktop app, then try again.","details":{"error_code":"claude_code_version_too_old"}},"request_id":"req_011CeiMWbNfXe9zppoJqNSwo"}';
 

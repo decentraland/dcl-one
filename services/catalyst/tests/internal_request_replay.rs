@@ -211,8 +211,6 @@ async fn partition_clocks_preserve_future_skew_expiry_and_rollback_exclusion() {
     let Some(db) = db::scratch_database().await else {
         return;
     };
-    // A persisted high-water mark ahead of the wall clock gives deterministic second
-    // boundaries and also exercises the production clock-rollback policy.
     let base = now(&db.pool).await + 3000;
     for (domain, scope, skew) in [
         (Authority::Pulse, PULSE_SCOPE, 5),
@@ -335,8 +333,6 @@ async fn additive_migration_and_reapplication_preserve_consumed_requests() {
     let Some(db) = db::scratch_database().await else {
         return;
     };
-    // Only this disposable fixture is altered to model a populated database predating
-    // the new tables. The real migrator creates them from the canonical bootstrap.
     sqlx::query("DROP FUNCTION social.admit_internal_request_ff7f44ab39da(text,bytea,bigint)")
         .execute(&db.pool)
         .await
@@ -624,8 +620,6 @@ async fn cleanup_reads_only_its_batch_with_fresh_and_current_statistics() {
         .execute(&db.pool).await.unwrap();
     let (source, settings): (String,Vec<String>) = sqlx::query_as("SELECT p.prosrc,p.proconfig FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='social' AND p.proname='admit_internal_request_ff7f44ab39da'")
         .fetch_one(&db.pool).await.unwrap();
-    // Read the actual deployed function's cleanup and scoped planner settings:
-    // testing a separately copied DELETE could miss a production access-path regression.
     let cleanup = source
         .split_once("DELETE FROM social.internal_request_nonce")
         .unwrap()
@@ -694,8 +688,6 @@ async fn cleanup_reads_only_its_batch_with_fresh_and_current_statistics() {
             .execute(&mut *tx)
             .await
             .unwrap();
-        // SQL comes only from the installed canonical function, with its two
-        // typed values rebound; no request text is interpolated.
         let plan: serde_json::Value = sqlx::query_scalar(sqlx::AssertSqlSafe(cleanup.clone()))
             .bind(PULSE_SCOPE)
             .bind(2_000_000_000i64)
@@ -900,7 +892,6 @@ async fn shard_migration_inherits_every_clock_and_rejects_overfull_existing_part
             .unwrap();
     assert!(absent, "overfull upgrade rolled back all new objects");
     assert_eq!(count(&db.pool).await, 65);
-    // This disposable fixture models an ordinary old-authority expiry before retry.
     sqlx::query("DELETE FROM social.internal_request_nonce WHERE nonce=$1")
         .bind(nonce_in_shard(ROUTER_SCOPE, 0, 64).as_slice())
         .execute(&db.pool)
@@ -1213,8 +1204,6 @@ async fn closed_admission_legacy_expiry_recovers_overfull_migration_without_rese
     )
     .await
     .unwrap();
-    // A separate pre-upgrade fixture has a clock floor and retained expiries
-    // ahead of real time. The stale cleanup must leave those facts intact.
     sqlx::query("DROP TABLE social.internal_request_shard")
         .execute(&db.pool)
         .await

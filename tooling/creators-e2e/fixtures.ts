@@ -1,4 +1,3 @@
-// Builder-server rows in the wire shape (snake_case, `{ ok, data }` unwrapped), as `lib/builder` reads them.
 import { TEST_ADDRESS } from './helpers/session'
 
 const NOW = '2026-11-01T12:00:00.000Z'
@@ -70,7 +69,6 @@ export type RemoteItemRow = {
   updated_at: string
 }
 
-/** Content hashes of the committed fixture files; the fake storage serves each one's real bytes. */
 export const HASH = {
   hat: 'bafyhat',
   tshirtMale: 'bafytshirtmale',
@@ -120,7 +118,6 @@ export function collection(overrides: Partial<RemoteCollectionRow> = {}): Remote
   }
 }
 
-/** A collection on chain and approved: what the list shows as Published. */
 export function publishedCollection(overrides: Partial<RemoteCollectionRow> = {}): RemoteCollectionRow {
   return collection({
     contract_address: '0x' + 'a1'.repeat(20),
@@ -134,7 +131,6 @@ export function publishedCollection(overrides: Partial<RemoteCollectionRow> = {}
 }
 
 export const THIRD_PARTY_ID = 'urn:decentraland:amoy:collections-thirdparty:brand-x'
-/** The NFT contract every linked fixture maps its items to. */
 export const LINKED_CONTRACT = '0x' + 'c3'.repeat(20)
 
 export function thirdParty(overrides: Partial<RemoteThirdPartyRow> = {}): RemoteThirdPartyRow {
@@ -153,7 +149,6 @@ export function thirdParty(overrides: Partial<RemoteThirdPartyRow> = {}): Remote
   }
 }
 
-/** A linked collection with a submitted item: what builder-server marks published. */
 export function linkedCollection(overrides: Partial<RemoteCollectionRow> = {}): RemoteCollectionRow {
   const id = overrides.id ?? nextId()
   return collection({
@@ -202,7 +197,6 @@ export function wearable(overrides: Partial<RemoteItemRow> = {}): RemoteItemRow 
   }
 }
 
-/** An upper-body wearable with a model per body shape; `invalid` uses the polo pair, which fails texture-size. */
 export function upperBody(overrides: Partial<RemoteItemRow> = {}, { invalid = false } = {}): RemoteItemRow {
   const [male, female] = invalid ? [HASH.poloMale, HASH.poloFemale] : [HASH.tshirtMale, HASH.tshirtFemale]
   return wearable({
@@ -237,7 +231,6 @@ export function emote(overrides: Partial<RemoteItemRow> = {}): RemoteItemRow {
   })
 }
 
-/** Every rarity costs the same: 3.7 MANA, or 1 USD (10 credits), per item. */
 const PRICES = { MANA: '3700000000000000000', USD: '1000000000000000000' }
 
 export const RARITIES = [
@@ -251,7 +244,6 @@ export const RARITIES = [
   ['unique', '1']
 ].map(([name, maxSupply]) => ({ id: name, name, price: PRICES.MANA, maxSupply, prices: PRICES }))
 
-/** An item of a published collection: on chain with a token id, approved unless overridden. */
 export function publishedItem(
   parent: RemoteCollectionRow,
   index: number,
@@ -270,7 +262,6 @@ export function publishedItem(
   })
 }
 
-/** An item of a linked collection, mapped to any token of its contract. */
 export function linkedItem(parent: RemoteCollectionRow, index: number, overrides: Partial<RemoteItemRow> = {}) {
   return wearable({
     name: `Linked Hat ${index}`,

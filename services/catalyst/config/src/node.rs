@@ -346,18 +346,9 @@ impl NodeConfig {
 /// settings.
 #[derive(Args, Clone, Debug)]
 pub struct WritesConfig {
-    // social: the first slice where this node is the authority for user
-    // writes (communities, friendships, blocks, settings, moderation,
-    // notifications, badges). Off by default: every mutating request to a
-    // social route answers 503 until it is turned on; back up first
-    // (DATABASE.md, "Bootstrap, schema versions and local writes").
     #[arg(long, env = "SOCIAL_WRITES_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub social_writes_enabled: bool,
 
-    // content writes (src/content/writes.rs): the content server's local
-    // write path, POST /entities and DELETE /scenes/{coord}. Off by default:
-    // both answer 503 until it is turned on; back up first (DATABASE.md,
-    // "Bootstrap, schema versions and local writes"); the social switch's twin.
     #[arg(long, env = "CONTENT_WRITES_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub content_writes_enabled: bool,
 
@@ -397,10 +388,8 @@ pub struct WritesConfig {
     #[arg(long, env = "CATALYRST_CONTENT_ADMIN_TOKEN", hide_env_values = true)]
     pub catalyrst_content_admin_token: Option<String>,
 
-    // data plane, market half: the economy relay and broker ledgers, the
-    // signatures (rentals) store, the presence archive and the marketplace's
-    // local lists, cancellations and moderation are local authority too, so
-    // they sit behind the social switch's twin (`marketplace::DataWrites`).
+    // Data plane, market half: the economy relay and broker ledgers, the signatures (rentals) store, the presence archive,
+    // and the marketplace's local lists, cancellations and moderation are local authority too, behind the social switch's twin (`marketplace::DataWrites`).
     #[arg(long, env = "DATA_WRITES_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub data_writes_enabled: bool,
 }

@@ -1,9 +1,3 @@
-// The web2 MANA guidance (SHOP.md): for a buyer without a web3 wallet on a MANA-only purchase, say the
-// purchase is paid in MANA and why, show the network, the exact balance required and any gas, and
-// offer a clear connect/setup path. The signed-in account's own wallet comes first; a different
-// wallet is an explicit account switch that names the address the item will go to. The item and the
-// return destination are kept across the switch, and the purchase is revalidated afterwards. Nothing
-// here suggests credits.
 
 import { useId, useState } from 'react'
 
@@ -24,13 +18,10 @@ export type ShopManaGuidanceProps = {
   guidance: WalletGuidance
   /** The server's MANA quote for this purchase, in exact units; null while unavailable. */
   required: ManaWei | null
-  /** What to say instead of "unavailable" when the buyer sets the amount (a bid): `required` is then null. */
   requiredNote?: string
   reasons: Reason[]
   item: { name: string; href: string }
-  /** Preserve the purchase context immediately before leaving for a wallet action. */
   onPreserveReturn(): void
-  /** The wallet as the session sees it, once one is connected. */
   wallet?: {
     account: string | null
     chainId: number | null
@@ -41,7 +32,6 @@ export type ShopManaGuidanceProps = {
   onConnectWallet?(): void
   onSwitchAccount?(): void
   onSwitchNetwork?(chainId: number): void
-  /** A page on setting up a wallet. */
   setupUrl?: string
   revalidation?: GuidanceRevalidation | null
 }

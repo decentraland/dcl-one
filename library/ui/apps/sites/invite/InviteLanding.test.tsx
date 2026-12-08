@@ -111,7 +111,6 @@ describe('when the second hero decides whether to play its clip', () => {
     return (entry: Entry) => act(() => observed.forEach((callback) => callback([entry])))
   }
 
-  // A window `width` px wide, with the clip's IntersectionObserver reporting `inView` once observed.
   const setup = (width: number, { inView = true, reduced = false } = {}) => {
     vi.stubGlobal('matchMedia', (query: string) => {
       const min = /min-width:\s*(\d+)px/.exec(query)
@@ -171,7 +170,6 @@ describe('when the second hero decides whether to play its clip', () => {
   })
 
   describe('and width or motion change after the clip has started', () => {
-    // Live media queries: `set` changes one and notifies its listeners, as a browser does.
     const live = (width: number, reduced: boolean) => {
       const state = { width, reduced }
       const listeners = new Set<() => void>()
@@ -197,7 +195,6 @@ describe('when the second hero decides whether to play its clip', () => {
       const report = stubObserver()
       const { container } = renderLanding()
       const video = container.querySelector('video')!
-      // As in a browser, the loaded resource (currentSrc) outlives a removed src attribute until load() runs.
       let current = ''
       const play = vi.fn(() => {
         current = video.getAttribute('src') ?? ''

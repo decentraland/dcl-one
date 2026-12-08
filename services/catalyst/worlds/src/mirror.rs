@@ -405,9 +405,6 @@ async fn scenes_pass(
                 Err(e) => {
                     out.failed += 1;
                     let error = format!("{e:#}");
-                    // The same error as the last pass (an upstream that keeps serving a
-                    // body that does not hash, say) is one WARN, then INFO per pass while it
-                    // lasts; the row keeps the error either way (`last_error`).
                     let repeated = !name.is_empty()
                         && stored_error(pool, &name).await?.as_deref() == Some(error.as_str());
                     if repeated {
@@ -808,7 +805,6 @@ mod tests {
             )
             .is_err()
         );
-        // The loopback is admitted only through the test constructor.
         let dev = MirrorSettings::for_tests("http://127.0.0.1:9/");
         assert!(dev.allows_private_source());
         assert_eq!(dev.source, "http://127.0.0.1:9");
@@ -950,8 +946,6 @@ mod tests {
             let pool = pool.clone();
             async move { retire_unlisted(&pool, None).await }
         });
-        // Wait for actual lock contention, not a scheduler sleep that could
-        // let either implementation win the race accidentally.
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
                 let blocked: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))")

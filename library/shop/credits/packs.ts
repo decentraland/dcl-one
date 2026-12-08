@@ -9,7 +9,6 @@ export type CreditPack = {
   usd: number;
   credits: number;
   bestValue?: boolean;
-  /** The catalogue's artwork (webp first), when it publishes one. */
   artUrl?: string;
 };
 
@@ -21,23 +20,13 @@ export const CREDIT_PACKS: CreditPack[] = [
   { id: "pack_50", usd: 59.99, credits: 540 },
 ];
 
-/**
- * The pack the Buy Credits page marks Recommended: the one the catalogue flags; with none flagged, the second in
- * order, as the bundled catalogue above and decentraland.org's live catalogue (pack_10) both recommend. A single
- * pack, flagged or not, is never marked: there is nothing to recommend it over.
- */
 export function recommendedPackId(packs: CreditPack[]): string | null {
   if (packs.length < 2) return null;
   return (packs.find((p) => p.bestValue) ?? packs[1])?.id ?? null;
 }
 
-/** How many packs a no-funds picker offers in one row. */
 export const MAX_OFFER_PACKS = 4;
 
-/**
- * The bonus a pack carries over the ENTRY pack's rate (the only baseline the buyer can transact at);
- * null for the entry pack, a single-pack catalogue, or a pack that does not beat the entry rate.
- */
 export function packBonus(pack: CreditPack, packs: CreditPack[]): { baseline: number; bonus: number } | null {
   const entry = packs.reduce<CreditPack | undefined>((cheapest, p) => (!cheapest || p.usd < cheapest.usd ? p : cheapest), undefined);
   if (!entry || entry.id === pack.id || !(entry.usd > 0)) return null;
@@ -46,11 +35,6 @@ export function packBonus(pack: CreditPack, packs: CreditPack[]): { baseline: nu
   return bonus > 0 ? { baseline, bonus } : null;
 }
 
-/**
- * Which packs a no-funds picker may offer. Every pack there promises that buying it FINISHES the
- * purchase, so one smaller than the shortfall is filtered out; when nothing covers it the whole list is
- * offered and `closesGap` says the recommendation is progress, not the answer.
- */
 export function offerablePacks(packs: CreditPack[], shortfallCredits: number): { packs: CreditPack[]; recommended: CreditPack | null; closesGap: boolean } {
   const shortfall = Math.max(0, shortfallCredits);
   const covering = shortfall > 0 ? packs.filter((p) => p.credits >= shortfall) : packs;
@@ -65,7 +49,6 @@ export function offerablePacks(packs: CreditPack[], shortfallCredits: number): {
 
 type ServerCreditPack = { id: string; usd: number; credits: number; recommended?: boolean; order?: number; imageUrl?: string; imageUrlWebp?: string };
 
-/** GET /shop-api/v1/packs, mapped onto CreditPack and ordered. */
 export async function fetchCreditPacks(client: ShopClient, signal?: AbortSignal): Promise<CreditPack[]> {
   const body = (await client.packs.list<{ packs?: ServerCreditPack[] }>({ signal })) ?? {};
   const packs = Array.isArray(body.packs) ? body.packs : [];
@@ -79,12 +62,10 @@ export async function fetchCreditPacks(client: ShopClient, signal?: AbortSignal)
     });
 }
 
-/** Credits for a USD amount at the spend peg (not the buy rate). */
 export function creditsForUsd(usd: number): number {
   return Math.round(usd / USD_PER_CREDIT);
 }
 
-/** USD for an amount of credits at the spend peg. */
 export function usdForCredits(credits: number): number {
   return Math.round(credits * USD_PER_CREDIT * 100) / 100;
 }

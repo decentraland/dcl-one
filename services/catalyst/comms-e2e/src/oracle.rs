@@ -116,7 +116,6 @@ fn parse_sample(line: &str) -> Result<Sample> {
     } else {
         (BTreeMap::new(), rest)
     };
-    // a value, then an optional timestamp
     let value = rest
         .split_whitespace()
         .next()
@@ -327,7 +326,6 @@ latency_bucket{le="+Inf"} 12
             metrics.value("requests_total", &[("route", "/ws")]),
             Some(7.0)
         );
-        // a labelled-only metric has no unlabelled sample
         assert_eq!(metrics.value("requests_total", &[]), None);
         assert_eq!(metrics.value("requests_total", &[("route", "/none")]), None);
         assert_eq!(metrics.value("odd", &[("kind", "x")]), Some(2.5));
@@ -350,7 +348,6 @@ latency_bucket{le="+Inf"} 12
             8.0
         );
         assert_eq!(metrics.sum("missing"), 0.0);
-        // a name that only starts like another is not it
         assert_eq!(metrics.sum("request"), 0.0);
     }
 
@@ -383,7 +380,6 @@ latency_bucket{le="+Inf"} 12
 
         let peers = parse_peers(PEERS, &islands).unwrap();
         assert_eq!(peers[0].island.as_deref(), Some("I1"));
-        // a peer no island lists has none
         assert_eq!(peers[1].island, None);
         assert_eq!(of_wallet(&peers, "0xB").len(), 1);
         assert!(of_wallet(&peers, "0xzz").is_empty());

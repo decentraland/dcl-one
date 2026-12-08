@@ -151,7 +151,6 @@ async fn unsigned_scene_signed_and_missigned_requests_are_refused() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
 
-    // A proxy that strips the prefix forwards the public path.
     let mut headers = signed("get", "/notifications/notifications").await;
     headers.insert(
         "x-original-path",
@@ -175,8 +174,6 @@ async fn signed_list_read_subscription_and_opt_outs_round_trip() {
     };
     let pool = state.store.pool().clone();
     let me = signer();
-    // The test wallet is shared by this process's tests: scope by a window
-    // far in the future, unique to this test.
     let base = chrono::Utc::now().timestamp_millis()
         + (Uuid::new_v4().as_u128() % 1_000_000_000) as i64
         + 1_000_000_000_000;
@@ -275,7 +272,6 @@ async fn signed_list_read_subscription_and_opt_outs_round_trip() {
     )
     .await;
     assert_eq!((status, body), (StatusCode::NO_CONTENT, Value::Null));
-    // An older client's partial list keeps every type it does not send.
     let partial = json!({ "ignore_all_email": false, "ignore_all_in_app": false,
         "message_type": { "bid_received": { "email": false, "in_app": false } } });
     let (status, _) = send(
@@ -970,7 +966,6 @@ async fn confirm_email_answers_the_old_messages_and_rechecks_the_blacklist() {
     let sub = state.store.get_subscription(&ok).await.unwrap();
     assert_eq!(sub.email, Some(Some("me@example.com".into())));
 
-    // A disposable domain is refused at confirm time once the list holds it.
     let disposable = fresh_address();
     sqlx::query("INSERT INTO social.unconfirmed_emails (address, email, code, source) VALUES ($1, 'me@Mailinator.com', $2, 'credits')")
         .bind(&disposable)
@@ -1264,7 +1259,6 @@ async fn common_email_is_bearer_gated_and_validated() {
             )
         );
     }
-    // The bearer is checked before the body is parsed.
     let (status, body) = send_raw(
         app(state.clone()),
         "POST",
@@ -1535,8 +1529,6 @@ async fn the_notifications_host_answers_as_its_captures() {
         let auth = signed_headers_by(&wallet, "get", &path, metadata, true, &timestamp).await;
         let notes =
             crate::test_fixtures::replay_signed(&app, "/notifications", name, &fx, &auth).await;
-        // friend_first_wear and land_transfer_received are this service's
-        // own types; item_discounted postdates the capture.
         let expected: &[&str] = if *name == "subscription-signed" {
             &[
                 "details.message_type.friend_first_wear extra",
@@ -1628,7 +1620,6 @@ async fn bodies_are_json_whatever_the_content_type_and_refusals_keep_the_envelop
         );
     }
 
-    // A handler on axum's `Json`: the header is supplied, the rejection enveloped.
     let confirm = "/notifications/confirm-email";
     let (status, body) = send_raw(
         app(state.clone()),
@@ -1682,7 +1673,6 @@ async fn only_mark_read_accepts_the_pre_6_signed_payload() {
     let Some(state) = state(Settings::default()).await else {
         return;
     };
-    // Uppercase metadata is where the folded legacy payload and 6.x differ.
     let metadata = r#"{"signer":"dcl:navbar","intent":"dcl:navbar:SeeNotifications"}"#;
     let legacy = |method: &'static str, path: &'static str| async move {
         signed_headers(method, path, metadata, false).await
@@ -1898,7 +1888,6 @@ mod ingest {
         let mut big = ok.clone();
         big["metadata"] = json!({ "pad": "x".repeat(MAX_METADATA_BYTES - 10) });
         assert!(validate(&json!([big]), Producer::Governance, NOW).is_ok());
-        // No item cap: more than the old 10,000 small items pass.
         assert_eq!(
             validate(&json!(vec![ok.clone(); 20_000]), Producer::Governance, NOW)
                 .unwrap()
@@ -2047,7 +2036,6 @@ mod ingest {
         );
 
         state.store.mark_read(&to, &[id]).await.unwrap();
-        // The outbox prunes terminal rows; a later update must not re-queue an email.
         sqlx::query("DELETE FROM social.notification_deliveries WHERE notification_id = $1")
             .bind(id)
             .execute(state.store.pool())
@@ -2084,7 +2072,6 @@ mod ingest {
             .map(|i| entry(kind, &to, &format!("c{i}"), 1_700_000_000_000))
             .collect();
         let mut batch = validate(&json!(body), Producer::Governance, NOW).unwrap();
-        // Chunks follow id order, so the largest id is in the second chunk.
         let last = batch.iter_mut().max_by_key(|n| n.id()).unwrap();
         last.metadata = json!({ "title": "boom" });
         sqlx::query("ALTER TABLE social.notifications ADD CONSTRAINT ingest_chunk_test CHECK (metadata->>'title' IS DISTINCT FROM 'boom')")
@@ -2192,7 +2179,6 @@ mod ingest {
         let to = fresh_address();
         let kind = "reward_assignment";
         let community = Uuid::new_v4();
-        // Stored in the canonical spelling, whatever the wallet sent.
         state
             .store
             .create_opt_out(&to, "community", &community.simple().to_string())
@@ -2239,7 +2225,6 @@ mod ingest {
                 "upper" => community.to_string().to_uppercase(),
                 _ => community.simple().to_string(),
             };
-            // Rows written before `create_opt_out` canonicalised the id.
             sqlx::query(
                 "INSERT INTO social.subscription_opt_outs (address, scope, scope_id, created_at) \
                  VALUES ($1, 'community', $2, now())",
@@ -2263,7 +2248,6 @@ mod ingest {
             assert_eq!(status, StatusCode::NO_CONTENT);
             assert!(row(&state, id_of(kind, &to, key)).await.is_none(), "{key}");
 
-            // The settings API reads and removes the same legacy row.
             let canonical = community.to_string();
             assert!(
                 state
@@ -2351,7 +2335,6 @@ mod ingest {
             "stored once, no per-wallet rows, no email"
         );
 
-        // A wallet with no subscription row sees it, on the old wire (`address: null`).
         let (status, body) = send(
             app(state.clone()),
             "GET",
@@ -2387,7 +2370,6 @@ mod ingest {
         assert!(read(stranger.clone()).await);
         assert!(!read(subscriber.clone()).await, "reads are per wallet");
 
-        // A repeat updates the broadcast and keeps the reads.
         post(&state, json!([announcement("ann-1", t0 + 500_000, "new")])).await;
         let listed = state.store.list(&stranger, 10, None, false).await.unwrap();
         assert_eq!(
@@ -2451,7 +2433,6 @@ mod ingest {
             stamps(store.list(&me, 1, Some(t + 2), true).await.unwrap()),
             vec![2]
         );
-        // Another wallet sees only the broadcasts, both unread.
         assert_eq!(
             stamps(store.list(&fresh_address(), 10, None, true).await.unwrap()),
             vec![4, 2]
@@ -2481,7 +2462,6 @@ mod ingest {
                 .map(|i| i.metadata["title"].clone())
                 .collect::<Vec<_>>()
         };
-        // The default keeps every broadcast, as upstream.
         assert_eq!(
             titles(state.store.list(&me, 10, None, false).await.unwrap()),
             vec![json!("new"), json!("old")]
@@ -2518,7 +2498,6 @@ mod ingest {
         .unwrap();
         assert_eq!((pruned, left), (1, (1, 1)));
 
-        // A shorter horizon hides and prunes the rest.
         let short = crate::notifications::store::NotificationsStore::new(pool.clone())
             .with_broadcast_horizon(Some(std::time::Duration::from_secs(30 * 86_400)));
         assert!(short.list(&me, 10, None, false).await.unwrap().is_empty());
@@ -2565,7 +2544,6 @@ mod ingest {
             return;
         };
         let to = fresh_address();
-        // ~1 MiB: four times the router's default limit.
         let batch: Vec<Value> = (0..2_000)
             .map(|i| {
                 let mut e = entry(

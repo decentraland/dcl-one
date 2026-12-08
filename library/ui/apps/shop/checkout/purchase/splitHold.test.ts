@@ -43,7 +43,6 @@ const ASSET = itemAsset(CHAIN.POLYGON, BOOK.collection, "7");
 const LINE = splitHoldLine(ASSET);
 const CREDIT = `0x${"c1".repeat(32)}`;
 const seconds = () => Math.floor(Date.now() / 1000);
-/** A split's terms, as the web Shop's dialog or the in-world Shop keeps them with its hold. */
 const SALE: SplitSale = {
   buyer: ACCOUNT.toLowerCase(),
   chainId: CHAIN.POLYGON,
@@ -78,7 +77,6 @@ describe("what a hold is kept under", () => {
     expect(splitHoldLine(itemAsset(CHAIN.POLYGON, BOOK.collection, "8"))).not.toBe(line);
     writeSplitHold(ACCOUNT, line, hold());
     expect(readSplitHold(ACCOUNT, splitHoldLine(itemAsset(CHAIN.POLYGON, BOOK.collection, "7")))).not.toBeNull();
-    // The key and the lock name lowercase the account, so a checksummed address finds the same hold.
     expect(splitHoldKey(ACCOUNT.toUpperCase().replace("0X", "0x"), LINE)).toBe(splitHoldKey(ACCOUNT, LINE));
     expect(splitHoldLockName(ACCOUNT.toUpperCase().replace("0X", "0x"), LINE)).toBe(splitHoldLockName(ACCOUNT, LINE));
   });
@@ -110,7 +108,6 @@ describe("an account's splits that may still spend its allowance", () => {
       expect(() => readAccountSplitHolds(ACCOUNT)).toThrow();
       expect(readSplitHoldRecord(ACCOUNT, OTHER)).not.toBeNull();
     }
-    // A bare timestamp (the first format), and a record from before the credit, its terms or the expiry note were kept.
     localStorage.setItem(splitHoldKey(ACCOUNT, OTHER), JSON.stringify(Date.now()));
     localStorage.setItem(splitHoldKey(ACCOUNT, LINE), JSON.stringify({ at: Date.now(), attempt: null, txHash: null }));
     expect(readAccountSplitHolds(ACCOUNT).map((h) => h.line).sort()).toEqual([LINE, OTHER].sort());
@@ -121,7 +118,6 @@ describe("an account's splits that may still spend its allowance", () => {
     expect(readAccountSplitHolds(ACCOUNT)).toEqual([{ line: LINE, hold: expect.objectContaining({ itemName: "Rainbow Hat" }) }]);
     localStorage.setItem(splitHoldKey(ACCOUNT, LINE), JSON.stringify({ at: Date.now(), attempt: "a", txHash: null, chainId: CHAIN.POLYGON, creditId: CREDIT, creditExpiresAt: 1 }));
     expect(readAccountSplitHolds(ACCOUNT)[0]?.hold.itemName).toBeNull();
-    // A blank name is none, and one with spaces around it is read without them.
     expect(writeSplitHold(ACCOUNT, LINE, hold({ itemName: "   " }))).toBe(true);
     expect(readAccountSplitHolds(ACCOUNT)[0]?.hold.itemName).toBeNull();
     expect(writeSplitHold(ACCOUNT, LINE, hold({ itemName: "  Rainbow Hat " }))).toBe(true);
@@ -176,7 +172,6 @@ describe("claiming a line", () => {
     const claimed = (first.kind === "claimed" ? first : second) as Extract<typeof first, { kind: "claimed" }>;
     expect(claimed.attempt).toMatch(/^[0-9a-f]{32}$/);
     claimed.release();
-    // A lock is let go once its holder's callback settles, a turn later, as Web Locks do.
     await vi.waitFor(() => expect(locks.held.size).toBe(0));
     expect((await claimSplitHold(locks, ACCOUNT, LINE)).kind).toBe("claimed");
   });
@@ -203,7 +198,6 @@ describe("the record of an attempt", () => {
     expect(writeSplitHold(ACCOUNT, LINE, hold({ attempt: "a" }))).toBe(true);
     expect(writeSplitHold(ACCOUNT, LINE, hold({ attempt: "b" }))).toBe(false);
     expect(readSplitHold(ACCOUNT, LINE)?.attempt).toBe("a");
-    // Its own attempt rewrites it (the hash it learned).
     expect(writeSplitHold(ACCOUNT, LINE, hold({ attempt: "a", txHash: "0xab" }))).toBe(true);
     localStorage.setItem(splitHoldKey(ACCOUNT, LINE), String(Date.now() - SPLIT_HOLD_MS - 1));
     expect(readSplitHold(ACCOUNT, LINE)).toBeNull();
@@ -228,7 +222,6 @@ describe("the record of an attempt", () => {
   it("a stale attempt never wipes a newer one: not when it clears, not when its outcome is applied", async () => {
     const older = hold({ attempt: "older", creditExpiresAt: seconds() - 1 });
     writeSplitHold(ACCOUNT, LINE, older);
-    // Another window settled the older one and sent a newer split of the line.
     localStorage.removeItem(splitHoldKey(ACCOUNT, LINE));
     const newer = hold({ attempt: "newer" });
     expect(writeSplitHold(ACCOUNT, LINE, newer)).toBe(true);
@@ -236,7 +229,6 @@ describe("the record of an attempt", () => {
     expect(readSplitHold(ACCOUNT, LINE)).toEqual(newer);
     expect(await clearSettledSplitHold(createFakeLocks(), ACCOUNT, LINE, older)).toEqual({ kind: "replaced", current: newer });
     expect(readSplitHold(ACCOUNT, LINE)).toEqual(newer);
-    // Its own outcome clears it.
     expect(await clearSettledSplitHold(createFakeLocks(), ACCOUNT, LINE, newer)).toEqual({ kind: "cleared" });
     expect(readSplitHoldRecord(ACCOUNT, LINE)).toBeNull();
   });
@@ -250,7 +242,6 @@ describe("the record of an attempt", () => {
     expect(await clearSettledSplitHold(createFakeLocks(), ACCOUNT, LINE, read)).toEqual({ kind: "busy", unremoved: true });
     expect(clearSplitHold(ACCOUNT, LINE, "a")).toBe(false);
     expect(readSplitHoldRecord(ACCOUNT, LINE)?.attempt).toBe("a");
-    // One that keeps it without a word is caught too: the record is read back.
     refused.mockImplementation(() => {});
     expect(await clearSettledSplitHold(createFakeLocks(), ACCOUNT, LINE, read)).toEqual({ kind: "busy", unremoved: true });
     refused.mockRestore();
@@ -268,13 +259,11 @@ describe("the record of an attempt", () => {
 });
 
 describe("reading a credit's record from the history", () => {
-  /** A full page of other credits' lines, `page` apart from every other page. */
   const otherLines = (page: number) =>
     Array.from({ length: 200 }, (_, n) => ({ id: `0x${(page * 200 + n + 1).toString(16).padStart(64, "0")}:0`, status: "SETTLED", usdCents: 10, createdAt: 1, txHash: null }));
 
   it("a history that never ends (full pages, no total) is read at most HISTORY_MAX_PAGES pages, then is no answer: held", async () => {
     let calls = 0;
-    // A server that sends no total; it runs dry only well past the cap, so a lookup without one shows here as more calls.
     const shop = createFakeShop({ userPurchases: () => ({ purchases: ++calls > HISTORY_MAX_PAGES + 10 ? [] : otherLines(calls) }) });
     await expect(findCreditRecord(ACCOUNT, CREDIT, shop.client)).rejects.toBeInstanceOf(HistoryUnfinishedError);
     expect(calls).toBe(HISTORY_MAX_PAGES);
@@ -283,7 +272,6 @@ describe("reading a credit's record from the history", () => {
 
   it("full pages none of whose rows decode, with no total, are read up to the cap only: no answer, held", async () => {
     let calls = 0;
-    // Every row has a status the decoder drops: no line to compare, so only the cap stops it.
     const undecodable = (page: number) => otherLines(page).map((line) => ({ ...line, status: "SOMETHING_NEW" }));
     const shop = createFakeShop({ userPurchases: () => ({ purchases: ++calls > HISTORY_MAX_PAGES + 10 ? [] : undecodable(calls) }) });
     await expect(findCreditRecord(ACCOUNT, CREDIT, shop.client)).rejects.toBeInstanceOf(HistoryUnfinishedError);
@@ -324,7 +312,6 @@ describe("what settles a hold", () => {
     chain.receipts.set(hash.toLowerCase(), status);
   };
 
-  /** The sale as dispatched in `tx`: its terms and the identity of those bytes. */
   const dispatchedAs = (tx: ReturnType<typeof splitSaleTransaction>): SplitSale => ({ ...SALE, envelope: splitEnvelope(tx.input) });
   const ANOTHER_SIGNATURE = `0x${"22".repeat(65)}` as const;
 
@@ -333,13 +320,11 @@ describe("what settles a hold", () => {
     mined(ok.chain, HASH, splitSaleTransaction(SALE));
     expect(await settleSplitHold(hold({ txHash: HASH }), ok.deps)).toEqual({ kind: "spent", txHash: HASH });
     const tx = splitSaleTransaction(SALE);
-    // Still reserved, or not listed (the index may be behind a sibling that ran): held, its credit not given back.
     for (const listed of [null, { status: "PENDING" as const }]) {
       const reverted = deps(listed);
       mined(reverted.chain, HASH, tx, "reverted");
       expect(await settleSplitHold(hold({ txHash: HASH, sale: dispatchedAs(tx) }), reverted.deps), JSON.stringify(listed)).toBeNull();
     }
-    // Expired unspent, its credit past its expiry (twenty minutes ago): let go only past the grace, as any other.
     const expired = deps({ status: "EXPIRED" });
     mined(expired.chain, HASH, tx, "reverted");
     const over = { creditExpiresAt: seconds() - 20 * 60 };
@@ -355,7 +340,6 @@ describe("what settles a hold", () => {
       mined(other.chain, HASH, splitSaleTransaction(SALE, { signature: ANOTHER_SIGNATURE }), "reverted");
       expect(await settleSplitHold(hold({ txHash: HASH, sale: dispatchedAs(mine) }), other.deps)).toBeNull();
     }
-    // Nor with no envelope kept at all.
     const none = deps(null);
     mined(none.chain, HASH, mine, "reverted");
     expect(await settleSplitHold(hold({ txHash: HASH }), none.deps)).toBeNull();
@@ -367,7 +351,6 @@ describe("what settles a hold", () => {
     mined(replay.chain, HASH, tx, "reverted");
     mined(replay.chain, SETTLED_BY, tx);
     expect(await settleSplitHold(hold({ txHash: HASH, sale: dispatchedAs(tx) }), replay.deps)).toEqual({ kind: "spent", txHash: SETTLED_BY });
-    // Its credit SETTLED by another purchase: spent elsewhere. SETTLED by nothing it can read: held.
     const elsewhere = deps({ status: "SETTLED", txHash: SETTLED_BY });
     mined(elsewhere.chain, HASH, tx, "reverted");
     mined(elsewhere.chain, SETTLED_BY, splitSaleTransaction({ ...SALE, callData: "0x0bad" }));
@@ -415,7 +398,6 @@ describe("what settles a hold", () => {
     const elsewhere = deps({ status: "SETTLED", txHash: SETTLED_BY });
     mined(elsewhere.chain, SETTLED_BY, splitSaleTransaction({ ...SALE, callData: "0x0bad" }));
     expect(await settleSplitHold(hold(), elsewhere.deps)).toEqual({ kind: "elsewhere" });
-    // SETTLED alone, with nothing on chain to read: the salt says the credit was spent, not on what.
     expect(await settleSplitHold(hold(), deps({ status: "SETTLED", txHash: SETTLED_BY }).deps)).toBeNull();
     expect(await settleSplitHold(hold(), deps({ status: "PENDING" }).deps)).toBeNull();
     expect(await settleSplitHold(hold(), deps(null).deps)).toBeNull();
@@ -423,7 +405,6 @@ describe("what settles a hold", () => {
 
   it("EXPIRED, its credit past its expiry, lets it go only once seen so for the whole grace: before, it is expiring", async () => {
     const { deps: d } = deps({ status: "EXPIRED" });
-    // Its credit expired twenty minutes ago: every sighting below is past it.
     const over = { creditExpiresAt: seconds() - 20 * 60 };
     expect(await settleSplitHold(hold(over), d)).toEqual({ kind: "expiring" });
     const seen = Date.now() - SPLIT_EXPIRY_CONFIRM_MS + 1_000;
@@ -447,12 +428,10 @@ describe("what settles a hold", () => {
 
   it("when its credit was first seen EXPIRED is noted on the attempt that was read, under the line's lock", async () => {
     const locks = createFakeLocks();
-    // Its credit expired at 1 s: the sightings below, at 5 s and 9 s, are past it.
     const read = hold({ attempt: "a", creditExpiresAt: 1 });
     writeSplitHold(ACCOUNT, LINE, read);
     expect(await noteSplitHoldExpiry(locks, ACCOUNT, LINE, read, 5_000)).toBe("noted");
     expect(readSplitHoldRecord(ACCOUNT, LINE)?.expiryProvenAt).toBe(5_000);
-    // Noted once: a later look does not move it.
     expect(await noteSplitHoldExpiry(locks, ACCOUNT, LINE, read, 9_000)).toBe("noted");
     expect(readSplitHoldRecord(ACCOUNT, LINE)?.expiryProvenAt).toBe(5_000);
     expect(await noteSplitHoldExpiry(locks, ACCOUNT, LINE, hold({ attempt: "older", creditExpiresAt: 1 }))).toBe("replaced");
@@ -463,15 +442,11 @@ describe("what settles a hold", () => {
   it("a sighting from before its credit's expiry doesn't start the grace: held until expiry, then the first sighting past it counts", async () => {
     const { chain, deps: d } = deps({ status: "EXPIRED" });
     const expiry = (seconds() + 60) * 1000;
-    // The chain's finalized time has reached the expiry: only the local sightings are early or not.
     chain.chainTime = expiry / 1000;
-    // EXPIRED was noted a minute before the credit's own expiry.
     const early = hold({ attempt: "a", creditExpiresAt: expiry / 1000, expiryProvenAt: expiry - 60_000 });
     writeSplitHold(ACCOUNT, LINE, early);
     expect(await settleSplitHold(early, { ...d, now: expiry - 1 })).toBeNull();
-    // Just past its expiry: expiring, not released on the early sighting.
     expect(await settleSplitHold(early, { ...d, now: expiry + 1 })).toEqual({ kind: "expiring" });
-    // That look is noted in its place, under the attempt's lock, and the grace runs from it.
     expect(await noteSplitHoldExpiry(createFakeLocks(), ACCOUNT, LINE, early, expiry + 1)).toBe("noted");
     const noted = readSplitHoldRecord(ACCOUNT, LINE)!;
     expect(noted.expiryProvenAt).toBe(expiry + 1);
@@ -487,11 +462,9 @@ describe("what settles a hold", () => {
   it("EXPIRED with its expiry past on this browser's clock but not yet at the chain's finalized block is no answer: held, however old the sighting", async () => {
     const { chain, deps: d } = deps({ status: "EXPIRED" });
     const expiresAt = seconds() - 20 * 60;
-    // A clock running ahead: the finalized block is a second short of the credit's expiry, so the manager can still spend it.
     chain.chainTime = expiresAt - 1;
     expect(await settleSplitHold(hold({ creditExpiresAt: expiresAt }), d)).toBeNull();
     expect(await settleSplitHold(hold({ creditExpiresAt: expiresAt, expiryProvenAt: Date.now() - 10 * SPLIT_EXPIRY_CONFIRM_MS }), d)).toBeNull();
-    // The finalized block reaches it: expiring, then released once seen so for the whole grace.
     chain.chainTime = expiresAt;
     expect(await settleSplitHold(hold({ creditExpiresAt: expiresAt }), d)).toEqual({ kind: "expiring" });
     expect(await settleSplitHold(hold({ creditExpiresAt: expiresAt, expiryProvenAt: Date.now() - SPLIT_EXPIRY_CONFIRM_MS }), d)).toEqual({ kind: "released" });
@@ -510,7 +483,6 @@ describe("what settles a hold", () => {
 
   it("a sighting noted before the chain's proof was asked counts for nothing: the grace runs from the first proven one, noted on the attempt", async () => {
     const { deps: d } = deps({ status: "EXPIRED" });
-    // Noted half an hour ago by a clock an hour ahead of the credit's expiry, which the chain proves only now.
     const legacy = hold({ attempt: "a", creditExpiresAt: seconds() - 60 * 60, expiredSeenAt: Date.now() - 30 * 60 * 1000 });
     writeSplitHold(ACCOUNT, LINE, legacy);
     expect(await settleSplitHold(legacy, d)).toEqual({ kind: "expiring" });

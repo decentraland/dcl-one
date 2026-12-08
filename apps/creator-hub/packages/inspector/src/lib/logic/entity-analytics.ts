@@ -4,8 +4,7 @@ import { EDITOR_ENTITIES } from '../sdk/tree';
 import { analytics, type EntityActionSource, type Event } from './analytics';
 
 /**
- * Tracks one user action over a set of entities. The root, player and camera are left out of the
- * count, so pressing Delete with only the scene root selected reports nothing.
+ * Tracks one user action over a set of entities. The root, player and camera are not counted.
  */
 export function trackEntityAction(
   event: Event.DELETE_ENTITY | Event.DUPLICATE_ENTITY,

@@ -50,7 +50,6 @@ interface InitIpcOptions {
 }
 
 export function initIpc({ beforeQuitCleanup }: InitIpcOptions) {
-  // electron
   handleSync('electron.getEnvOverride', () => electron.getEnvOverride());
   handleSync('electron.isEnvFromArgument', () => electron.isEnvFromArgument());
   handle('electron.getAppVersion', () => electron.getAppVersion());
@@ -75,7 +74,6 @@ export function initIpc({ beforeQuitCleanup }: InitIpcOptions) {
   // analytics API (fetched here because the renderer's `Origin: null` fails CORS)
   handle('metrics.request', (_event, request) => metrics.request(request));
 
-  // updater
   handle('updater.checkForUpdates', (_event, config) => updater.checkForUpdates(config));
   handle('updater.quitAndInstall', (_event, version) =>
     updater.quitAndInstall(version, beforeQuitCleanup),
@@ -86,7 +84,6 @@ export function initIpc({ beforeQuitCleanup }: InitIpcOptions) {
   handle('updater.deleteVersionFile', () => updater.deleteVersionFile());
   handle('updater.getReleaseNotes', (_event, version) => updater.getReleaseNotes(version));
 
-  // inspector
   handle('inspector.start', () => inspector.start());
   handle('inspector.attachSceneDebugger', (event, path) =>
     inspector.attachSceneDebugger(event.sender, path),
@@ -95,23 +92,19 @@ export function initIpc({ beforeQuitCleanup }: InitIpcOptions) {
     inspector.detachSceneDebugger(event.sender, path),
   );
 
-  // bevy realm (headless sdk-commands server feeding the embedded Bevy editor engine)
   handle('bevyRealm.start', (_event, path) => bevyRealm.start(path));
   handle('bevyRealm.kill', (_event, path) => bevyRealm.kill(path));
   handle('bevyRealm.ensure', (_event, path) => bevyRealm.ensure(path));
 
-  // project asset watcher (auto-refresh the inspector catalog on out-of-editor file drops)
   handle('projectWatcher.start', async (_event, path) => projectWatcher.startProjectWatcher(path));
   handle('projectWatcher.stop', (_event, path) => projectWatcher.stopProjectWatcher(path));
 
-  // cli
   handle('cli.init', (_event, path, repo) => cli.init(path, repo));
   handle('cli.start', (_event, path, opts, mobile) => cli.start(path, { ...opts, mobile }));
   handle('cli.deploy', (_event, opts) => cli.deploy(opts));
   handle('cli.killPreview', (_event, path) => cli.stopPreview(path));
   handle('cli.getMobilePreview', (_event, path) => cli.getMobilePreview(path));
 
-  // mobile debug session
   handle('mobileDebug.getSessions', async () => mobileDebug.getMobileDebugSessionInfos());
   handle('mobileDebug.subscribeEntries', async event => {
     mobileDebug.subscribeEntries(event.sender);
@@ -138,7 +131,6 @@ export function initIpc({ beforeQuitCleanup }: InitIpcOptions) {
   handle('mobileDebug.getServerStatus', async () => mobileDebug.getMobileDebugServerStatus());
   handle('mobileDebug.getStandaloneDeeplink', async () => mobileDebug.getStandaloneDeeplink());
 
-  // config
   handle('config.getConfig', () => config.getConfig());
   handle('config.writeConfig', async (_event, _config) => {
     const wasExposed = (await config.getConfig()).settings.exposeMcpServer;
@@ -149,17 +141,14 @@ export function initIpc({ beforeQuitCleanup }: InitIpcOptions) {
       void mcpDiscovery.syncExposeMcpServer(_config.settings.exposeMcpServer);
   });
 
-  // bin
   handle('bin.install', () => bin.install());
 
-  // code settings
   handle('code.open', (_event, path) => code.open(path));
   handle('code.getEditors', () => code.getEditors());
   handle('code.addEditor', (_event, path) => code.addEditor(path));
   handle('code.setDefaultEditor', (_event, path) => code.setDefaultEditor(path));
   handle('code.removeEditor', (_event, path) => code.removeEditor(path));
 
-  // analytics
   handle('analytics.track', (_event, eventName, data) => analytics.track(eventName, data!));
   handle('analytics.identify', (_event, userId, traits) => analytics.identify(userId, traits));
   handle('analytics.getAnonymousId', () => analytics.getAnonymousId());
@@ -167,7 +156,6 @@ export function initIpc({ beforeQuitCleanup }: InitIpcOptions) {
 
   handle('feedback.send', (_event, report) => feedback.send(report));
 
-  // npm
   handle('npm.install', (_event, path, packages) => npm.install(path, packages));
   handle('npm.updateUnguardedProtocol', (_event, path) => npm.updateUnguardedProtocol(path));
   handle('npm.getOutdatedDeps', (_event, path, packages) => npm.getOutdatedDeps(path, packages));
@@ -177,10 +165,9 @@ export function initIpc({ beforeQuitCleanup }: InitIpcOptions) {
 
   handle('oxc.parse', (_event, filename, source) => oxc.parse(filename, source));
 
-  // ai assistant — `ai.send` streams AiEvents back to the calling WebContents over
-  // AI_STREAM_EVENT; the returned turnId lets the renderer correlate the stream.
-  // Scans and turns wait out a running update of an app-installed CLI (npm removes the binary
-  // before linking the new one); see detectThenUpdate / startTurnWhenIdle.
+  // ai assistant: `ai.send` streams AiEvents to the calling WebContents over AI_STREAM_EVENT; the turnId lets the renderer
+  // correlate them. Scans and turns wait out an update of an app-installed CLI (npm removes the binary before linking);
+  // see detectThenUpdate / startTurnWhenIdle.
   handle('ai.detectProviders', (_event, apiKeyFromEnv) =>
     aiCli.detectThenUpdate(() => ai.detectProviders(apiKeyFromEnv), ai.aiBusy),
   );
@@ -212,8 +199,6 @@ export function initIpc({ beforeQuitCleanup }: InitIpcOptions) {
     ai.aiDeleteSession(path, sessionId),
   );
   handle('ai.isBusy', async () => ai.aiBusy());
-  // AI sign-in without a CLI (#1531): install the official CLI on demand + drive its
-  // subscription login; steps stream over AI_CLI_LOGIN_EVENTS.
   handle('ai.signInCli', (_event, provider) =>
     aiCli.signInCli(provider).then(() => ai.clearNeedsLogin(provider)),
   );
@@ -226,34 +211,26 @@ export function initIpc({ beforeQuitCleanup }: InitIpcOptions) {
   handle('ai.sceneOpResult', (_event, id, ok, payload) => resolveSceneOp(id, ok, payload));
   handle('ai.askResult', (_event, id, answer) => resolveUserPrompt(id, answer));
   handle('ai.revertTurn', (_event, count) => revertTurn(count));
-  // The details an agent outside the Hub connects with; null while outside access is off.
   handle('ai.getMcpServerInfo', () => getExternalMcpInfo());
-  // The editor window reports which scene it has open, so the MCP server targets it and,
-  // while outside access is on, Claude Code in that folder finds it (mcp-discovery).
   handle('ai.sceneOpened', (_event, path) => mcpDiscovery.sceneOpened(path));
   handle('ai.sceneClosed', async (_event, path) => mcpDiscovery.sceneClosed(path));
   handle('ai.takeExternalAccessRequest', async () => mcpDiscovery.takeExternalAccessRequest());
-  // Detached AI window (#1504): lifecycle + the mirror/command relay between the two
-  // renderer windows (see ai-window.ts).
   handle('ai.openWindow', (_event, locale) => aiWindow.openAiWindow(locale));
   handle('ai.closeWindow', async () => aiWindow.closeAiWindow());
   handle('ai.isWindowOpen', async () => aiWindow.isAiWindowOpen());
   handle('ai.mirrorPush', (_event, state) => aiWindow.pushMirrorState(state));
   handle('ai.remoteCommand', (_event, command) => aiWindow.forwardRemoteCommand(command));
-  // Detached console window (#1272): lifecycle + the preview-running relay to it.
   handle('console.openWindow', (_event, path, locale) =>
     consoleWindow.openConsoleWindow(path, locale),
   );
   handle('console.closeWindow', async () => consoleWindow.closeConsoleWindow());
   handle('console.isWindowOpen', async () => consoleWindow.isConsoleWindowOpen());
   handle('console.mirrorPush', (_event, state) => consoleWindow.pushMirrorState(state));
-  // optimizer (model/texture optimization)
   handle('optimizer.scan', (_event, path) => optimizer.scan(path));
   handle('optimizer.run', (_event, path, options) => optimizer.run(path, options));
   handle('optimizer.revert', (_event, path) => optimizer.revert(path));
   handle('optimizer.tools', () => optimizer.tools());
   handle('optimizer.installTools', (_event, path) => optimizer.installTools(path));
-  // session recorder (Record button: speech + editor actions for the AI assistant)
   handle('recording.start', (event, path, title, language) =>
     recording.start(event.sender, path, title, language),
   );

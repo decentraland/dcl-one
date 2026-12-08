@@ -1,4 +1,3 @@
-/* The screen's 1080 rows, centred vertically on the canvas; positions are from the frame's top-left. */
 .frame {
   position: absolute;
   left: 0;
@@ -40,7 +39,6 @@
   font-size: var(--type-24);
   font-weight: var(--fw-semibold);
 }
-/* 572x42, radius 12; a ring 6px outside it while focused, red on an invalid name */
 .field {
   position: absolute;
   left: 206px;

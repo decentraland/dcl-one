@@ -31,8 +31,7 @@ export function BlogIndexView(data: BlogIndexData) {
   const location = useLocation();
   const viewKey = data.state === "ok" ? data.viewKey : null;
   const total = data.state === "ok" ? data.total : 0;
-  // Once per list view (the home, a category, an author), as on main where each was a page load.
-  // "Load more" and a search keep the view; a search page reports none of its own.
+  // Reports once per list view (home, category, author); load more and search keep it.
   const viewed = useRef<string | null>(null);
   useEffect(() => {
     if (!viewKey || viewed.current === viewKey) return;

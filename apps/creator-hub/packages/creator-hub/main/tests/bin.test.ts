@@ -87,8 +87,7 @@ describe('when the resolved runtime is a real Node binary', () => {
     await expect(child.wait()).rejects.toThrow(/exited with code=1/);
   });
 
-  // The whole reason this branch exists: children of this process inherit `process.execPath`,
-  // so it has to be a real Node — not Electron pretending to be one via ELECTRON_RUN_AS_NODE.
+  // Children inherit process.execPath, so it must be a real Node, not Electron.
   it('should give the script a real Node runtime, with no Electron in its versions', async () => {
     fs.writeFileSync(
       scriptPath,
@@ -102,8 +101,7 @@ describe('when the resolved runtime is a real Node binary', () => {
     expect(reported.execPath).toBe(process.execPath);
   });
 
-  // node-gyp-build reads this variable as "load an Electron-tagged native build", which would
-  // fail on a real Node runtime — so it must not survive into the child.
+  // node-gyp-build would load the Electron-tagged build on a real Node, so keep it out of the child.
   it('should not pass ELECTRON_RUN_AS_NODE down to the script', async () => {
     fs.writeFileSync(
       scriptPath,

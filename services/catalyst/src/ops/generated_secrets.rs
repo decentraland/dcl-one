@@ -374,7 +374,6 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    // unix only: Windows cannot fsync a directory, which `write_private` does last.
     #[cfg(unix)]
     #[test]
     fn a_second_run_changes_nothing() {
@@ -402,7 +401,6 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    // unix only: Windows cannot fsync a directory, which `write_private` does last.
     #[cfg(unix)]
     #[test]
     fn a_pulse_file_from_before_the_authoritative_slot_gains_it_alone() {
@@ -437,7 +435,6 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    // unix only: Windows cannot fsync a directory, which `write_private` does last.
     #[cfg(unix)]
     #[test]
     fn a_deleted_line_is_rotated_alone_and_the_pulse_file_follows() {
@@ -477,7 +474,6 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    // unix only: Windows cannot fsync a directory, which `write_private` does last.
     #[cfg(unix)]
     #[test]
     fn an_operators_key_keeps_its_value_and_gets_its_derived_address() {

@@ -233,7 +233,6 @@ impl Session {
                         subject.sequence = delta.new_seq;
                         subject.world = messages::world_of(&grid, &subject.state);
                     }
-                    // a delta at or behind what is held is a late duplicate, not a gap
                     Some(subject) if delta.new_seq <= subject.sequence => {}
                     Some(subject) => gap = Some(subject.sequence),
                     None => self.view.unknown_subject_messages += 1,
@@ -422,10 +421,8 @@ mod tests {
         assert_eq!(session.view.resyncs_requested, 1);
         assert_eq!(seen.replies.len(), 1);
         assert_eq!(seen.replies[0].1, messages::resync(7, 5));
-        // the subject did not advance on a delta it could not apply
         assert_eq!(session.view.of("0xabc").unwrap().sequence, 5);
 
-        // a late duplicate is neither applied nor a gap
         session.on_frame(&delta(7, 3, 4));
         assert_eq!(session.view.sequence_gaps, 1);
     }
@@ -492,7 +489,6 @@ mod tests {
             (2, 1)
         );
         assert_eq!(session.view.leaves_of("0xme"), 0);
-        // a leave for a subject never announced is counted, not ignored
         session.on_frame(&frame(Message::PlayerLeft(PlayerLeft { subject_id: 99 })));
         assert_eq!(session.view.unknown_subject_messages, 1);
     }

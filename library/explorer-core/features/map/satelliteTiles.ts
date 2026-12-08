@@ -1,11 +1,5 @@
-// The full-screen map's satellite tile imagery, drawn over the base chunks: which detail tiles the view needs, their
-// loading through the engine, and the decoded images kept for drawing. A plain store, read with
-// useSyncExternalStore, so a tile arriving re-renders only the layer that draws them.
-//
-// The view says where it looks and how sharp it must be (`setView`). The store plans the tiles
-// (atlas.ts), asks for the missing ones nearest the view's centre first with a few requests in
-// flight, and publishes what can be drawn: each wanted tile once loaded, otherwise the nearest
-// coarser tile already loaded, so a zoom never shows a gap.
+// The full-screen map's satellite detail tiles, drawn over the base chunks: their loading and the decoded images kept for drawing. A plain store read with useSyncExternalStore, so a tile arriving re-renders only its layer.
+// The view sets where it looks and how sharp (`setView`). The store plans tiles (atlas.ts), requests the missing ones nearest the centre first, and publishes each wanted tile once loaded, else the nearest coarser loaded tile, so a zoom never shows a gap.
 
 import {
   DETAIL_BASE_LEVEL,
@@ -23,32 +17,23 @@ import {
 
 export interface DetailView {
   rect: ParcelRect
-  /** Device px per parcel on screen. */
   pxPerParcel: number
 }
 
-/** A decoded tile ready to draw. */
 export interface DetailTile {
   key: string
   level: number
   url: string
-  /** Parcel-space rect it covers. */
   rect: ParcelRect
 }
 
 export interface SatelliteDetailOptions {
-  /** One tile as base64 JPEG bytes, or null when it cannot be had. */
   fetchTile: (path: string) => Promise<string | null>
-  /** The manifest, or null when the source has no detail tiles; rejects on a network failure. */
   loadManifest?: () => Promise<SatelliteManifest | null>
-  /** Tiles requested at once. */
   maxInFlight?: number
-  /** Decoded tiles kept. */
   capacity?: number
-  /** Wait before a failed tile or manifest is asked for again, ms. */
   retryMs?: number
   now?: () => number
-  /** Makes an object URL from a tile's bytes and resolves once it can be drawn. */
   createImage?: (bytes: Blob) => Promise<string>
   revokeUrl?: (url: string) => void
 }
@@ -56,7 +41,6 @@ export interface SatelliteDetailOptions {
 const MAX_IN_FLIGHT = 4
 const CAPACITY = 128
 const RETRY_MS = 30_000
-/** Failures in a row, with no tile ever loaded, after which the store stops asking. */
 const GIVE_UP_AFTER = 8
 
 export function base64ToBlob(data: string, type = 'image/jpeg'): Blob {
@@ -87,8 +71,7 @@ async function createDecodedUrl(bytes: Blob): Promise<string> {
 
 let manifestRequest: Promise<SatelliteManifest | null> | null = null
 
-/** The manifest, fetched once per session. A missing manifest (404) means no detail tiles; a
- *  network failure rejects and is asked for again next time. */
+/** Fetched once per session. A 404 means no detail tiles; a network failure rejects and is retried next time. */
 export function loadSatelliteManifest(): Promise<SatelliteManifest | null> {
   manifestRequest ??= fetch(satelliteManifestUrl())
     .then(async (res) => {
@@ -103,7 +86,6 @@ export function loadSatelliteManifest(): Promise<SatelliteManifest | null> {
   return manifestRequest
 }
 
-/** Forgets the session's manifest; for tests. */
 export function resetSatelliteManifest(): void {
   manifestRequest = null
 }
@@ -126,7 +108,6 @@ export class SatelliteDetail {
   private manifest: SatelliteManifest | null | undefined
   private manifestLoading = false
   private manifestFailedAt = -Infinity
-  /** Decoded tiles, least recently drawn first. */
   private readonly cache = new Map<string, Loaded>()
   private readonly inFlight = new Set<string>()
   private readonly failedAt = new Map<string, number>()
@@ -138,7 +119,6 @@ export class SatelliteDetail {
   private snapshot: readonly DetailTile[] = []
   private snapshotKey = ''
   private disposed = false
-  /** The one pending retry after a failure, so a still view recovers without moving. */
   private retryTimer: ReturnType<typeof setTimeout> | null = null
   private readonly listeners = new Set<() => void>()
 
@@ -162,14 +142,12 @@ export class SatelliteDetail {
 
   getSnapshot = (): readonly DetailTile[] => this.snapshot
 
-  /** Where the map looks now, or null when it needs no detail (another realm, another style). */
   setView(view: DetailView | null): void {
     if (this.disposed) return
     this.view = view
     this.refresh()
   }
 
-  /** Revokes every tile and stops; replies still in flight are discarded. */
   dispose(): void {
     this.disposed = true
     this.clearRetry()
@@ -190,7 +168,6 @@ export class SatelliteDetail {
     this.pump()
   }
 
-  /** The wanted tiles, the ones nearest the view's centre first. */
   private plan(view: DetailView): TileId[] {
     const { tiles } = planDetail(view.rect, view.pxPerParcel)
     const cx = (view.rect.xMin + view.rect.xMax) / 2
@@ -202,7 +179,6 @@ export class SatelliteDetail {
     return tiles.map((t) => ({ t, d: distance(t) })).sort((a, b) => a.d - b.d).map(({ t }) => t)
   }
 
-  /** Failures in a row, manifest and tiles alike, with no tile ever loaded: the source is out of reach. */
   private gaveUp(): boolean {
     return this.failures >= GIVE_UP_AFTER && !this.everLoaded
   }
@@ -212,8 +188,7 @@ export class SatelliteDetail {
     this.retryTimer = null
   }
 
-  /** After a failure, look again once the wait is over: a failed tile or manifest is asked for
-   *  again only by a refresh, and a view that stays still makes none. */
+  /** After a failure, retry once the wait is over; a failed tile is asked for again only by a refresh. */
   private failed(): void {
     this.failures++
     this.clearRetry()
@@ -287,7 +262,6 @@ export class SatelliteDetail {
       })
   }
 
-  /** Drops the least recently drawn tiles beyond capacity, never one the view wants. */
   private evict(): void {
     if (this.cache.size <= this.capacity) return
     const keep = new Set(this.wanted.map(tileKey))
@@ -299,8 +273,6 @@ export class SatelliteDetail {
     }
   }
 
-  /** Each wanted tile once loaded, else its nearest loaded ancestor, coarse before fine so the
-   *  finer tiles draw on top. */
   private publish(usable: readonly TileId[]): void {
     const chosen = new Map<string, Loaded>()
     for (const tile of usable) {
@@ -317,7 +289,6 @@ export class SatelliteDetail {
     }
     const list = [...chosen.entries()].sort(([, a], [, b]) => a.tile.level - b.tile.level)
     const key = list.map(([k]) => k).join('|')
-    // drawn tiles move to the back of the eviction order
     for (const [k, loaded] of list) {
       this.cache.delete(k)
       this.cache.set(k, loaded)

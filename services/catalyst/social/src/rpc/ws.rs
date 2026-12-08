@@ -45,10 +45,6 @@ pub async fn ws_upgrade(
     _uri: Uri,
     ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Response {
-    // upstream's `app.ws('/')` takes upgrades only; a request that is not one
-    // (no `Sec-WebSocket-Key`) falls to its `ANY /*`. A broken upgrade keeps
-    // axum's answer (400, 405 or 426): what uWS answers it is not in the
-    // reference's source.
     let ws = match ws {
         Ok(ws) => ws,
         Err(_) if !headers.contains_key(axum::http::header::SEC_WEBSOCKET_KEY) => {
@@ -63,8 +59,6 @@ pub async fn ws_upgrade(
     // The mounted alias is retained for shipped clients; proxy headers do not
     // choose the signed path. The source protocol path remains accepted.
     let paths = vec!["/".to_owned(), "/social-rpc".to_owned()];
-    // The handshake verifies after the upgrade, in the task it spawns: it
-    // keeps the request's client source for the EIP-1654 budget.
     crate::shared::eip1654_budget::on_upgrade(
         ws.max_message_size(state.settings.ws_max_payload_bytes),
         move |socket| async move {
@@ -121,7 +115,6 @@ async fn handle_connection(state: Arc<State>, paths: Vec<String>, socket: WebSoc
         state.ctx.admission().release(&address_key, &slot.close);
         return Err(anyhow!("attach transport: {e:?}"));
     }
-    // The socket keeps its place in the pool until its close frame is out.
     let _ = writer.await;
     // The server's close handler also frees it; writer completion releases
     // admission even when the server has not processed transport cleanup yet.

@@ -6,13 +6,11 @@ import { serviceUrl } from '@hud-host'
 
 export interface ItemEntity {
   description: string
-  /** Categories the wearable hides or replaces, once each. */
   hides: string[]
 }
 
 type EntityRow = { metadata?: { description?: unknown; data?: { hides?: unknown; replaces?: unknown } } }
 
-/** The strings of a metadata list, which the catalyst serves as the deployer wrote it. */
 const strings = (list: unknown): string[] => (Array.isArray(list) ? list.filter((h): h is string => typeof h === 'string') : [])
 
 export async function fetchItemEntity(urn: string, signal?: AbortSignal): Promise<ItemEntity> {
@@ -40,7 +38,6 @@ export const itemEntityQuery = (urn: string) =>
     staleTime: 5 * 60_000
   })
 
-/** The selected item's entity; nothing is asked for while no URN is known. */
 export function useItemEntity(urn: string | null) {
   return useQuery({ ...itemEntityQuery(urn ?? ''), enabled: urn != null })
 }

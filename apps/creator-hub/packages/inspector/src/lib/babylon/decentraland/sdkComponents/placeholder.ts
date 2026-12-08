@@ -85,18 +85,15 @@ async function loadPlaceholder(entity: EcsEntity, filePath: string) {
         mesh.metadata = { ...mesh.metadata, isPlaceholder: true };
       }
 
-      // Remove any previous placeholder children
       const prevChildren = entity.getChildren();
       for (const child of prevChildren) {
         if (child instanceof EcsEntity || child.id.startsWith('BoundingMesh')) continue;
-        // Only remove placeholder-tagged children, not gltf children
         if ((child as any).metadata?.isPlaceholder) {
           child.setEnabled(false);
           child.dispose(false, true);
         }
       }
 
-      // Attach the root mesh to the entity
       assetContainer.meshes
         .filter($ => $.name === '__root__')
         .forEach(mesh => {
@@ -106,8 +103,7 @@ async function loadPlaceholder(entity: EcsEntity, filePath: string) {
 
       entity.setPlaceholderAssetContainer(assetContainer);
 
-      // Intentionally do NOT call entity.generateBoundingBox()
-      // Placeholder entities should not be checked for out-of-bounds
+      // No bounding box: placeholders must not be checked for out-of-bounds.
     },
     undefined,
     (_scene, message, _exception) => {

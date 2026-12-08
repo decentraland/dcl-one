@@ -21,10 +21,7 @@ export const AMOY = 80002;
 
 const RPC_NETWORKS: Readonly<Record<number, string>> = { [POLYGON]: "polygon", [AMOY]: "amoy" };
 
-/**
- * The chain a site relays meta-transactions on, as upstream's environments do: Amoy on the development environment
- * (decentraland.zone), Polygon everywhere else, staging and dcl.dev included.
- */
+/** The chain a site relays meta-transactions on: Amoy on decentraland.zone, Polygon everywhere else. */
 export function relayChainFor(host: string): number {
   const hostname = host.replace(/:\d+$/, "").toLowerCase();
   return hostname === "decentraland.zone" || hostname.endsWith(".decentraland.zone") ? AMOY : POLYGON;
@@ -34,9 +31,8 @@ export function relayChainFor(host: string): number {
 export type RelayContract = ContractData & { kind: "mana" | "collection"; address: `0x${string}` };
 
 /**
- * The answer to "is this address a Decentraland contract on this chain". Three-valued on purpose: a collection lookup
- * that fails is not a "no", and reading it as one would hand Polygon calldata to the wallet as a transaction on whatever
- * chain it is on.
+ * Whether an address is a Decentraland contract on this chain. Three-valued on purpose: a failed collection lookup is
+ * not a "no", which would hand Polygon calldata to the wallet on whatever chain it is on.
  */
 export type ContractResolution =
   | { status: "found"; contract: RelayContract }
@@ -53,9 +49,8 @@ export type DecodedCall = {
   forwardsCall: boolean;
 };
 
-// The functions that run calldata they are given rather than an action of their own. Of the two ABIs here, only
-// `executeMetaTransaction` (payable on both): a request that asks for one is a meta-transaction inside a transaction,
-// whose inner call the page can't review.
+// Functions that run calldata they are given. Of the two ABIs here, only `executeMetaTransaction` (payable on both):
+// a request for one is a meta-transaction inside a transaction, whose inner call the page can't review.
 const FORWARDING_FUNCTIONS: ReadonlySet<string> = new Set(["executeMetaTransaction"]);
 
 // The CollectionFactory (v2) that deployed the older collections: decentraland-transactions has it on Polygon only.
@@ -160,8 +155,8 @@ export async function isDecentralandCollection(address: string, chainId: number,
 export type CollectionLookup = (address: string, chainId: number) => Promise<boolean>;
 
 /**
- * Whether `address` is a Decentraland contract a call may be relayed to on `chainId`: MANA, then a collection one of the
- * factories deployed. A lookup that fails resolves to `unavailable`, never to `not_found`.
+ * Whether `address` is a Decentraland contract a call may be relayed to on `chainId`: MANA, or a collection a factory
+ * deployed. A failed lookup resolves to `unavailable`, never `not_found`.
  */
 export async function resolveRelayContract(
   address: string,
@@ -186,10 +181,8 @@ function isAbiFunction(item: Abi[number]): item is AbiFunction {
 const CALLDATA_RE = /^0x([0-9a-fA-F]{2})*$/;
 
 /**
- * Reads `data` against the ABI and proves the reading exact: the arguments are encoded again and must give back the
- * input byte for byte. viem alone accepts trailing bytes, extra words and dirty address padding, any of which would let
- * calldata that reads as one call run as another; its encoder also range-checks every word. Null for anything that is
- * not a canonical call to a function the ABI declares.
+ * Reads `data` against the ABI and proves the reading exact: the arguments must encode back to the same bytes (viem alone
+ * accepts trailing bytes and dirty address padding). Null for anything that is not a canonical call to a declared function.
  */
 export function decodeCanonicalCall(abi: Abi, data: string): DecodedCall | null {
   if (!CALLDATA_RE.test(data)) return null;

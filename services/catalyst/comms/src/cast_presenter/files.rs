@@ -33,7 +33,6 @@ pub fn magic_bytes_match(bytes: &[u8], file_type: FileType) -> bool {
 fn basename(path: &str) -> &str {
     let trimmed = path.trim_end_matches('/');
     if trimmed.is_empty() {
-        // basename('/') and basename('') are both ''.
         return "";
     }
     trimmed.rsplit('/').next().unwrap_or(trimmed)
@@ -57,7 +56,6 @@ fn extname(name: &str) -> &str {
     let bytes = name.as_bytes();
     let mut start_dot: Option<usize> = None;
     let mut end: Option<usize> = None;
-    // 0: no character seen before the dot yet; 1: only dots; -1: something else.
     let mut pre_dot_state = 0i8;
     for i in (0..bytes.len()).rev() {
         if end.is_none() {
@@ -188,7 +186,6 @@ pub fn download_filename(content_disposition: Option<&str>, final_url: &url::Url
         .and_then(|d| FILENAME.captures(d))
         .map(|c| c[1].to_string())
     {
-        // decodeURIComponent; a malformed escape keeps the raw value.
         return match urlencoding::decode(&raw) {
             Ok(decoded) if !has_bad_escape(&raw) => decoded.into_owned(),
             _ => raw,

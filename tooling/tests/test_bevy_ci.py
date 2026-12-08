@@ -17,20 +17,16 @@ SPEC = importlib.util.spec_from_file_location('bevy_ci', Path(__file__).parents[
 ci = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(ci)
 
-
 def source_run(**changes):
     return {'id': 42, 'status': 'completed', 'conclusion': 'success', 'head_branch': 'main',
             'event': 'push', 'head_repository': {'full_name': 'example/project'},
             'path': ci.WORKFLOW, 'head_sha': 'a' * 40, **changes}
 
-
 def producers(outcome='success'):
     return [{'name': name, 'status': 'completed', 'conclusion': outcome} for name in ci.PRODUCERS.values()]
 
-
 def headless_arm64(outcome='success'):
     return {'name': ci.HEADLESS_ARM64_JOB, 'status': 'completed', 'conclusion': outcome}
-
 
 def path_packages(source):
     """{package name: directory} of each manifest the workspace at `source` reaches: its members and
@@ -52,7 +48,6 @@ def path_packages(source):
         queue += [directory / spec['path'] for table in tables for spec in table.values()
                   if isinstance(spec, dict) and 'path' in spec]
     return found
-
 
 def locked_path_dependencies(source, crate, root):
     """The directories, relative to `root`, of `crate` and of each package without a registry or git
@@ -77,7 +72,6 @@ def locked_path_dependencies(source, crate, root):
     directories = path_packages(source)
     assert reached <= directories.keys(), f'no manifest found for {sorted(reached - directories.keys())}'
     return {directories[name].relative_to(root).as_posix() + '/' for name in reached}
-
 
 class WorkflowTest(unittest.TestCase):
 
@@ -161,7 +155,6 @@ class WorkflowTest(unittest.TestCase):
             patterns = re.findall(r"^ +- '?([^'\n]+)'?$", (ci.ROOT / name).read_text(), re.M)
             return any(fnmatch.fnmatchcase(path, pattern) for pattern in patterns)
         tool, crate = 'tooling/patched-sources.py', 'rendering/bevy-explorer/vendor/bevy_dui/Cargo.toml'
-        # The guards, the Changes job and the Test Suite of this workflow run the tool on the series.
         for path in (tool, crate, 'rendering/bevy-explorer/patches/bevy/source.toml',
                      'rendering/bevy-explorer/patches/bevy/series/0001-scene-spawner.patch'):
             with self.subTest(path=path):
@@ -178,13 +171,11 @@ class WorkflowTest(unittest.TestCase):
         source = workflow.split('\n  source:\n', 1)[1].split('\n  changes:\n', 1)[0]
         daily = (ci.ROOT / '.github/workflows/bevy-explorer-upstream.yml').read_text()
         self.assertIn('run: python3 tooling/patched-sources.py verify\n', daily)
-        # The names reach the shell through the environment, and the tool reads the restored directory.
         self.assertIn("        if: steps.guards.outputs.verify != ''\n"
                       '        env:\n'
                       '          DCL_PATCHED_SOURCES_CACHE: ${{ github.workspace }}/.cache/patched-sources\n'
                       '          NAMES: ${{ steps.guards.outputs.verify }}\n'
                       '        run: python3 tooling/patched-sources.py verify $NAMES\n', source)
-        # The job reads the cache that the daily run saves, with the same key and directory.
         self.assertEqual(self.upstream_commit_cache(source), self.upstream_commit_cache(daily))
         guards, restore, verify = (source.index(step) for step in (
             'run: python3 tooling/bevy-ci.py guards-plan', 'actions/cache/restore@', 'patched-sources.py verify $NAMES'))
@@ -196,7 +187,6 @@ class WorkflowTest(unittest.TestCase):
                      'run: python3 tooling/upstream-drift.py check $PINS',
                      "if: steps.guards.outputs.provenance == 'true'\n        run: python3 tooling/vendor-provenance.py"):
             self.assertIn(step, source)
-        # A change to only a pin, the upstream check, its tests or a provenance tool starts the run.
         for event, end in (('push', 'pull_request'),):
             block = workflow.split('  ' + event + ':', 1)[1].split('  ' + end + ':', 1)[0]
             patterns = [line.strip()[2:] for line in block.splitlines() if line.strip().startswith('- ')]
@@ -210,7 +200,6 @@ class WorkflowTest(unittest.TestCase):
         daily = (ci.ROOT / '.github/workflows/bevy-explorer-upstream.yml').read_text()
         self.assertIn('run: python3 tooling/upstream-drift.py check | tee -a "$GITHUB_STEP_SUMMARY"\n', daily)
         self.assertIn('run: python3 tooling/vendor-provenance.py\n', daily)
-        # The directory mode moved out of the ENet tool; no workflow or action may still call it.
         for path in sorted((ci.ROOT / '.github').rglob('*.yml')):
             self.assertNotRegex(path.read_text(encoding='utf-8'), r'enet-provenance\.py[ \t]+\S', path.name)
 
@@ -244,17 +233,14 @@ class WorkflowTest(unittest.TestCase):
     def test_a_failed_daily_run_on_main_opens_one_issue_or_adds_a_comment_to_it(self):
         daily = (ci.ROOT / '.github/workflows/bevy-explorer-upstream.yml').read_text()
         report = daily.split('\n  report:\n', 1)[1]
-        # A cancelled run and a run of another branch report nothing.
         self.assertIn("    needs: drift\n    if: ${{ failure() && github.ref == 'refs/heads/main' }}\n", report)
         self.assertIn('          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}\n', report)
-        # A failed search stops the step: it does not open a second issue.
         self.assertIn('        shell: bash\n', report)
         title = re.search(r"^          TITLE: '(.+)'$", report, re.M).group(1)
         script = re.sub(r'(?m)^ {10}', '', report.split('        run: |\n', 1)[1])
         self.assertNotIn('${{', script)
         with tempfile.TemporaryDirectory() as directory:
             calls, stub = Path(directory, 'calls'), Path(directory, 'gh')
-            # Records each call; the search prints the numbers of the open issues with the title.
             stub.write_text('#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$CALLS"\nif [ "$2" = list ]; then printf %s "$FOUND"; fi\n')
             stub.chmod(0o755)
 
@@ -292,12 +278,10 @@ class WorkflowTest(unittest.TestCase):
         step = plan[plan.rfind('- name:', 0, published):select]
         self.assertNotIn('if:', step)
         self.assertRegex(step, r"echo '::error::.+`python3 tooling/patched-sources\.py publish --remote [^`]+`\.'\n +exit 1\n")
-        # The plan job's default runner image has the Python the tool needs.
         self.assertRegex(plan, r"(?m)^    runs-on: .*'ubuntu-26\.04'")
 
     def test_a_push_to_main_publishes_the_pinned_revisions(self):
         workflow = (ci.ROOT / ci.WORKFLOW).read_text(encoding='utf-8')
-        # The CI workflow only reads the repository: its pending runs on main can be cancelled.
         self.assertNotIn('contents: write', workflow)
         publish = (ci.ROOT / '.github/workflows/bevy-explorer-publish-sources.yml').read_text()
         # One run for each push to main that changes a source, and none is cancelled: a cancelled run would leave
@@ -310,11 +294,9 @@ class WorkflowTest(unittest.TestCase):
         job = jobs['publish']
         self.assertIn("    if: github.ref == 'refs/heads/main'\n", job)
         self.assertEqual(re.findall(r'^    permissions:\n((?:      .+\n)+)', job, re.M), ['      contents: write\n'])
-        # The token is in the environment of the publish step alone, not in the checkout's configuration.
         self.assertIn('          persist-credentials: false\n', job)
         self.assertEqual(job.count('github.token'), 1)
         self.assertNotIn('secrets.', job)
-        # It rebuilds from the upstream commits that the daily run caches: the same key and directory.
         daily = (ci.ROOT / '.github/workflows/bevy-explorer-upstream.yml').read_text()
         self.assertEqual(self.upstream_commit_cache(job), self.upstream_commit_cache(daily))
         self.assertIn('      DCL_PATCHED_SOURCES_CACHE: ${{ github.workspace }}/.cache/patched-sources\n', job)
@@ -327,12 +309,9 @@ class WorkflowTest(unittest.TestCase):
         workflow = (ci.ROOT / ci.WORKFLOW).read_text(encoding='utf-8')
         jobs = dict(re.findall(r'(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)', workflow.split('\njobs:\n', 1)[1]))
         self.assertEqual([name for name, job in jobs.items() if 'materialise' in job], ['test', 'clippy'])
-        # Clippy compiles `common`'s tests, which include a shader of the Bevy tree.
         clippy = jobs['clippy']
         self.assertIn('        run: python3 "$GITHUB_WORKSPACE/tooling/patched-sources.py" materialise bevy\n', clippy)
-        # Written before the file times are restored, so an unchanged tree keeps its cached times.
         self.assertLess(clippy.index('patched-sources.py" materialise bevy'), clippy.index('bevy-mtimes.py" restore'))
-        # It reads the same cache as the Test Suite: the key from the root, restored before the rebuild.
         self.assertIn('        id: bases\n        working-directory: .\n', clippy)
         self.assertIn('        env:\n'
                       '          DCL_PATCHED_SOURCES_CACHE: ${{ github.workspace }}/.cache/patched-sources\n'
@@ -343,7 +322,6 @@ class WorkflowTest(unittest.TestCase):
         python, rebuild, tests = (job.index(step) for step in (
             "python-version: '3.12'\n", 'run: python "$GITHUB_WORKSPACE/tooling/patched-sources.py" materialise bevy\n',
             '- name: Test the patched Bevy crates\n'))
-        # The tool reads TOML with the standard library of Python 3.11; not every runner image has it.
         self.assertLess(python, rebuild)
         self.assertLess(rebuild, tests)
         # The upstream commit comes from the cache that the daily run saves on Linux: the same key
@@ -359,16 +337,12 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn('        env:\n'
                       '          DCL_PATCHED_SOURCES_CACHE: ${{ github.workspace }}/.cache/patched-sources\n'
                       '        run: python "$GITHUB_WORKSPACE/tooling/patched-sources.py" materialise bevy\n', job)
-        # The job's commands run in the Explorer workspace; the key command reads paths from the root.
         self.assertIn('        id: bases\n        working-directory: .\n', job)
-        # Only the daily run saves the directory: each step of this workflow that names it restores it.
         self.assertEqual(re.findall(r'uses: (actions/cache\S*)@\S+ # v[\d.]+\n +with:\n +path: \.cache/patched-sources\n', workflow),
                          ['actions/cache/restore'] * 3)
-        # The rebuilt workspace has no lock file: it starts from the explorer's.
         self.assertIn('          cp Cargo.lock ../bevy/Cargo.lock\n          cargo test --manifest-path ../bevy/Cargo.toml ', job[tests:])
 
     def test_the_windows_ffmpeg_archive_is_accepted_only_with_its_pinned_digest(self):
-        # The desktop package ships the libraries of this archive, and a release tag can get a new file.
         pins = set()
         for name in ('bevy-explorer-ci.yml', 'bevy-explorer-desktop.yml'):
             workflow = (ci.ROOT / '.github/workflows' / name).read_text()
@@ -423,7 +397,6 @@ class WorkflowTest(unittest.TestCase):
     def test_main_runs_are_not_cancelled_by_the_next_push(self):
         workflow = (ci.ROOT / ci.WORKFLOW).read_text(encoding='utf-8')
         lines = workflow.split('\nconcurrency:\n', 1)[1].splitlines(True)
-        # The workflow-level block only: it ends at the next top-level key.
         block = ''.join(lines[:next(i for i, line in enumerate(lines) if line[:1] not in (' ', '#'))])
         self.assertIn("  group: bevy-explorer-ci-${{ github.event.pull_request.number && format('pr-{0}', "
                       "github.event.pull_request.number) || github.ref }}\n", block)
@@ -449,7 +422,6 @@ class WorkflowTest(unittest.TestCase):
         workflow = (ci.ROOT / ci.WORKFLOW).read_text(encoding='utf-8')
         jobs = dict(re.findall(r'(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)', workflow.split('\njobs:\n', 1)[1]))
         closed = "    if: github.event.action != 'closed'\n"
-        # A closed PR runs only the cleanup: the guards, the format checks and the plan skip it themselves.
         for name in ('source', 'changes', 'fmt', 'toml'):
             self.assertIn(closed, jobs[name], name)
             self.assertNotIn('needs:', jobs[name], name)
@@ -473,17 +445,14 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(workflow.count("build: 'true'"), 1)
         for name in ('headless-packages', 'images', 'publish-web'):
             self.assertIn('source', needs(name), name)
-        # The packages compile beside the web build; only the image assembly waits for it.
         self.assertEqual(needs('images-compile'), {'source', 'changes'})
         self.assertEqual(needs('images'), {'source', 'changes', 'build-deploy-web', 'images-compile'})
         self.assertIn("needs.images-compile.result == 'success'", jobs['images'])
         self.assertIn('    uses: ./.github/workflows/apis-sites-compile.yml\n', jobs['images-compile'])
         self.assertIn('    permissions:\n      contents: read\n    uses:', jobs['images-compile'])
-        # The plan reads a finished image build from the jobs of this name; the compile job is not one.
         compile_name = re.search(r'(?m)^    name: (.+)$', jobs['images-compile']).group(1)
         self.assertFalse(any(job.startswith(compile_name + ' / ') for job in ci.IMAGES_JOBS))
         self.assertFalse((compile_name + ' / packages (amd64, ubuntu-26.04)').startswith('APIs + Sites / build ('))
-        # The rollout reads the published package and waits for the guards itself.
         self.assertEqual(needs('rollout-web'), {'source', 'publish-web'})
         rollout = jobs['rollout-web']
         self.assertIn("    if: github.event_name == 'push' && github.ref == 'refs/heads/main'\n", rollout)
@@ -501,7 +470,6 @@ class WorkflowTest(unittest.TestCase):
                       "github.event.pull_request.head.repo.full_name == github.repository\n", stop)
         self.assertIn('    permissions:\n      actions: write\n', stop)
         self.assertIn('gh run cancel "${{ github.run_id }}" --repo "${{ github.repository }}"\n', stop)
-        # No other job may cancel a run.
         self.assertEqual(workflow.count('actions: write'), 1)
         self.assertEqual(workflow.count('gh run cancel'), 1)
 
@@ -549,7 +517,6 @@ class WorkflowTest(unittest.TestCase):
         workflow = (ci.ROOT / ci.WORKFLOW).read_text(encoding='utf-8')
         jobs = dict(re.findall(r'(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)', workflow.split('\njobs:\n', 1)[1]))
         gate = jobs['gate']
-        # A path filter on pull requests would leave a required gate waiting for ever.
         pull_request = workflow.split('\n  pull_request:\n', 1)[1].split('\n  workflow_dispatch:\n', 1)[0]
         self.assertNotIn('paths:', pull_request)
         self.assertIn('    name: Explorer CI gate\n', gate)
@@ -558,7 +525,6 @@ class WorkflowTest(unittest.TestCase):
                      'preview-cleanup'}
         self.assertEqual(needs, set(jobs) - unchecked)
         self.assertIn('RESULTS: ${{ toJSON(needs) }}', gate)
-        # An earlier run's gate stands until the next one reports: a held draft or an unmerged close fails.
         self.assertIn("    if: ${{ always() && !(github.event.action == 'closed' && github.event.pull_request.merged) }}\n",
                       gate)
         self.assertIn('      held: ${{ steps.plan.outputs.held }}\n', jobs['changes'])
@@ -583,14 +549,12 @@ class WorkflowTest(unittest.TestCase):
                       "github.event.pull_request.head.repo.full_name == github.repository && "
                       "github.head_ref != 'main' && github.head_ref != 'master') }}\n", job)
         self.assertIn('      publish: ${{ env.BEVY_WEB_PUBLISH }}\n', job)
-        # The package job and the publish job read only that answer.
         self.assertIn("      - name: Upload the stamped package for publication\n"
                       "        if: needs.build-deploy-web.outputs.publish == 'true'\n", job)
         self.assertIn("\n  publish-web:\n    if: needs.build-deploy-web.outputs.publish == 'true'\n", workflow)
         self.assertIn("(github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' ||\n"
                       "          !startsWith(github.ref, 'refs/heads/') ||\n"
                       "          inputs.publish-tag == 'next' || inputs.publish-tag == 'latest')\n", workflow)
-        # No label gates the preview or its removal.
         self.assertNotIn('ci:preview', workflow)
         cleanup = workflow.split('\n  preview-cleanup:\n', 1)[1].split('\n    name:', 1)[0]
         self.assertNotIn('labels', cleanup)
@@ -626,7 +590,6 @@ class WorkflowTest(unittest.TestCase):
                       '          restore-keys: avatar-preview-v1-optimized-${{ steps.preview-inputs.outputs.key }}\n', job)
         self.assertIn("verify-preview .cache/avatar-preview ${{ env.BEVY_WEB_OPT == 'optimized' && '--production' || '' }}\n",
                       job)
-        # The compilers are set up when either the engine or the preview is compiled.
         either = ("(steps.engine-cache.outputs.cache-matched-key == '' || "
                   "steps.preview-cache.outputs.cache-matched-key == '')")
         for step in ('Install the web build tools from the flake', 'Install the pinned WASM binding generator and optimizer',
@@ -664,7 +627,6 @@ class WorkflowTest(unittest.TestCase):
         def step(job, name):
             return job.split(f'      - name: {name}\n', 1)[1].split('\n      - ', 1)[0]
 
-        # Both jobs name the dependencies with one expression, or a PR never finds main's entry.
         hashes = [re.search(r'echo "hash=(\$\{\{ hashFiles\(.*?\) \}\})"', step(job, 'Identify the wasm dependencies'),
                             re.S).group(1) for job in (web, main)]
         self.assertEqual(hashes[0], hashes[1])
@@ -693,13 +655,11 @@ class WorkflowTest(unittest.TestCase):
         self.assertTrue((own + '\n').endswith('          key: bevy-web-unopt-v1-pr-${{ steps.wasm-deps.outputs.hash }}\n'
                                               '          restore-keys: bevy-web-unopt-v1-main-\n'))
         save = step(web, 'Save the pull request wasm target cache')
-        # Once, when neither main nor the PR had an entry for these dependencies, and never from a fork.
         self.assertIn(f"          {unoptimised} &&\n"
                       "          steps.wasm-pr-cache.outputs.cache-matched-key == '' && "
                       "steps.wasm-own-cache.outputs.cache-hit != 'true' &&\n"
                       "          github.event.pull_request.head.repo.full_name == github.repository\n", save)
         self.assertIn('          key: ${{ steps.wasm-own-cache.outputs.cache-primary-key }}', save)
-        # Cargo compares file times in both modes.
         self.assertTrue(step(web, "Restore the path dependencies' cached file times").startswith(
             "        if: (steps.engine-cache.outputs.cache-matched-key == '' || steps.preview-cache.outputs.cache-matched-key == '')\n"
             '        run: python3 "$GITHUB_WORKSPACE/tooling/bevy-mtimes.py" restore target ../../avatar-preview/target'))
@@ -717,7 +677,6 @@ class WorkflowTest(unittest.TestCase):
         # first attempt runs: the cleanup keeps the newest entry, and a later attempt of an older run
         # would save a newer one.
         condition = ' '.join(re.search(r'(?m)^    if: >-\n((?:^      .*\n)+)', main)[1].split())
-        # Not behind the remote benchmark flag: a PR without the benchmark label builds this way either way.
         self.assertEqual(condition, "needs.changes.outputs.web == 'true' && github.event_name == 'push' && "
                          "github.ref == 'refs/heads/main' && github.run_attempt == '1'")
         self.assertTrue(main.rstrip().endswith('    timeout-minutes: 45\n    needs:\n      - changes'))
@@ -726,7 +685,6 @@ class WorkflowTest(unittest.TestCase):
             mine = re.search(rf'^ +{line}.*$', main, re.M).group().strip()
             self.assertIn(mine, [found.strip() for found in re.findall(rf'^ +{line}.*$', web, re.M)], line)
         self.assertIn('    permissions:\n      contents: read\n', main)
-        # A push that changes no engine input finds its entry without a download, and every later step is skipped.
         probe = step(main, 'Look for the pull request wasm target cache')
         self.assertTrue((probe + '\n').endswith(f'          lookup-only: true\n          key: {main_key}\n'))
         self.assertNotIn('restore-keys', probe)
@@ -762,7 +720,6 @@ class WorkflowTest(unittest.TestCase):
 
     def test_the_avatar_renderer_binary_is_tested_and_linted_with_the_feature_the_node_build_ships(self):
         workflow = (ci.ROOT / ci.WORKFLOW).read_text(encoding='utf-8')
-        # The bin needs its feature, so neither `cargo test --all` nor `cargo clippy --workspace` builds it.
         manifest = tomllib.loads((ci.ROOT / 'rendering/bevy-explorer/source/Cargo.toml').read_text(encoding='utf-8'))
         binary = next(bin for bin in manifest['bin'] if bin['name'] == 'avatar_render')
         self.assertEqual(binary['required-features'], ['avatar_render'])
@@ -781,11 +738,9 @@ class WorkflowTest(unittest.TestCase):
         step = after.split('      - ', 1)[0]
         self.assertIn(f'cargo clippy --locked {flags} --message-format=json-render-diagnostics -- -D warnings'
                       ' > target/cargo-messages/avatar-render.jsonl', step)
-        # The tests are in the job and the lint in the job that the gate requires.
         jobs = dict(re.findall(r'(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)', workflow.split('\njobs:\n', 1)[1]))
         self.assertIn('Test the avatar renderer binary', jobs['test'])
         self.assertIn('Avatar renderer binary with its feature', jobs['clippy'])
-
 
 class SelectionTest(unittest.TestCase):
     def setUp(self):
@@ -932,7 +887,6 @@ class SelectionTest(unittest.TestCase):
                                   if selected[lane]}, {'web'})
 
     def test_movement_scene_changes_rebuild_the_web_app_that_carries_it_not_the_engines(self):
-        # The web app exports the scene beside the engine; no Rust lane compiles it.
         for name in ('movement-scene/src/index.ts', 'movement-scene/assets/clip.glb',
                      'scripts/scene-export.mjs'):
             with self.subTest(path=name):
@@ -960,7 +914,6 @@ class SelectionTest(unittest.TestCase):
     def test_shared_hud_sources_validate_web_only(self):
         for name in SHARED:
             if name in ci.GATEWAY_HUD_INPUTS:
-                # the route contract also reads it (test_the_web_hud_gateway_resolvers_select_...)
                 continue
             with self.subTest(path=name):
                 before = self.git('rev-parse', 'HEAD')
@@ -1170,15 +1123,12 @@ class SelectionTest(unittest.TestCase):
         jobs = dict(re.findall(r'(?ms)^  ([a-z-]+):\n(.*?)(?=^  [a-z-]+:\n|\Z)', workflow.split('\njobs:\n', 1)[1]))
         larger = {name for name, body in jobs.items() if re.search(r'runs-on: .*(16core|xlarge)', body)}
         conditions = {'test': 'test', 'headless-smoke': 'headless'}
-        # web-pr-target runs only on main, where no pull request waits for it.
         self.assertEqual(larger, {*conditions, 'build-deploy-web', 'web-pr-target'})
         self.assertEqual(set(conditions.values()), set(ci.HELD_ON_DRAFT))
-        # The development smoke job and the images read the web job's output, so a draft still builds it.
         for name in ('build-deploy-web', 'images'):
             self.assertNotRegex(jobs[name], r'needs\.changes\.outputs\.(test|headless)\b', name)
         for name, lane in conditions.items():
             self.assertRegex(jobs[name], rf"if: .*needs\.changes\.outputs\.{lane} == 'true'")
-        # Marking a draft ready starts the run that the hold skipped.
         self.assertIn('    types: [opened, synchronize, reopened, ready_for_review, closed]\n', workflow)
 
     def test_pr_base_falls_back_unless_github_merged_the_pr_head(self):
@@ -1186,7 +1136,6 @@ class SelectionTest(unittest.TestCase):
         head = self.commit()
         self.assertEqual(ci.tested_base(head, head, self.base), self.base)
         self.assertEqual(self.run_main('plan', head, self.base, head)['test'], 'true')
-        # A branch's own merge of main has two parents, but its second is not the PR head.
         self.git('checkout', '-q', '--detach', self.base)
         self.write('apps/sites/main-only.ts', 'main')
         main_tip = self.commit()
@@ -1208,7 +1157,6 @@ class SelectionTest(unittest.TestCase):
             run('init', '-q')
             run('config', 'maintenance.auto', 'false')
             run('config', 'gc.auto', '0')
-            # What actions/checkout does for a pull_request: the merge commit at depth 1.
             run('remote', 'add', 'origin', self.root.as_uri())
             run('fetch', '-q', '--no-tags', '--depth=1', 'origin', f'+{merge}:refs/remotes/pull/1/merge')
             run('checkout', '-q', '--detach', merge)
@@ -1246,7 +1194,6 @@ class SelectionTest(unittest.TestCase):
         self.assertFalse(any(result[lane] for lane in ci.LANES))
 
     def test_the_upstream_and_provenance_tools_run_the_guards_and_build_nothing(self):
-        # The workflow filters start the run for these; the `source` job tests and runs them.
         for name in ('tooling/upstream-drift.py', 'tooling/upstream-drift-site.py', 'tooling/tests/test_upstream_drift.py',
                      'tooling/vendor-provenance.py', 'tooling/enet-provenance.py'):
             self.write(name, 'changed')
@@ -1578,7 +1525,6 @@ class SelectionTest(unittest.TestCase):
                 self.write(path, 'changed')
                 result = ci.select(before, self.commit())
                 self.assertEqual({lane for lane in (*ci.LANES, 'native-matrix', 'scenes') if result[lane]}, {*ci.LANES, 'native-matrix'})
-        # The other package definitions feed the images, not the engine lanes.
         before = self.git('rev-parse', 'HEAD')
         self.write('infra/packages/play.nix', 'changed')
         result = ci.select(before, self.commit())
@@ -1604,7 +1550,6 @@ class SelectionTest(unittest.TestCase):
                 self.assertFalse(ci.consumer_changed(before, head, 'headless'))
 
     def test_in_tree_crates_select_every_lane_and_rebuild_the_images(self):
-        # Cargo compiles the crates tracked as exact bytes from their paths.
         self.write('rendering/bevy-explorer/vendor/bevy_dui/src/lib.rs', 'changed')
         head = self.commit()
         result = ci.select(self.base, head)
@@ -1619,7 +1564,6 @@ class SelectionTest(unittest.TestCase):
         self.write(f'{vendor}/bevy_dui/src/lib.rs', 'one')
         before = self.commit()
         cases = [
-            # A patch, a document and a file beside the pin change no pin.
             ({f'{pins}/bevy/series/0001-one.patch': 'two', f'{pins}/README.md': 'text', f'{pins}/winit/notes.toml': 'x'}, '', False),
             ({f'{pins}/winit/source.toml': 'name = "winit"\ncommit = "2"\n'}, 'winit', False),
             ({f'{pins}/bevy/source.toml': 'commit = "3"\n', f'{pins}/new/source.toml': 'commit = "1"\n'}, 'bevy new', False),
@@ -1637,7 +1581,6 @@ class SelectionTest(unittest.TestCase):
                 result = ci.guards_plan('pull_request', before, head)
                 self.assertEqual((result['pins'], result['provenance']), (expected, provenance))
                 before = head
-        # A removed source has no pin to prove.
         (self.root / pins / 'old/source.toml').unlink()
         self.assertEqual(ci.guards_plan('push', before, self.commit())['pins'], '')
 
@@ -1719,7 +1662,6 @@ class SelectionTest(unittest.TestCase):
         self.assertTrue(selected['scenes'])
         self.assertFalse(any(selected[lane] for lane in (*ci.LANES, 'native-matrix')))
 
-
 class RelayWakeCrateDirsTest(unittest.TestCase):
     """RELAY_WAKE_CRATE_DIRS lists by hand the directories of the crates the relay wake browser test
     compiles. A path dependency that dcl_wasm gains, directly or through another crate, must fail here
@@ -1753,7 +1695,6 @@ class RelayWakeCrateDirsTest(unittest.TestCase):
                 (root / path).write_text(text, encoding='utf-8')
             self.assertEqual(locked_path_dependencies(root / 'source', 'top', root),
                              {'source/crates/top/', 'source/crates/a/', 'vendor/b/', 'vendor/c/'})
-
 
 class SceneSuiteTest(unittest.TestCase):
     SCENES = ['52,-52', '52,-54', '52,-56', '52,-58', '52,-60', '52,-62', '52,-64', '52,-66', '52,-68',
@@ -1857,7 +1798,6 @@ class SceneSuiteTest(unittest.TestCase):
         self.assertIn('bevy-ci.py scene-summary --suite "$SCENE_SUITE" --outcome "$SCENE_OUTCOME"', text)
         self.assertIn('--log scene-tests.log | tee -a "$GITHUB_STEP_SUMMARY"', text)
         self.assertNotIn('52,-52;', text)
-
 
 class PublicationTest(unittest.TestCase):
     def test_only_successful_same_repository_main_ci_is_trusted(self):
@@ -2030,13 +1970,11 @@ class PublicationTest(unittest.TestCase):
             self.assertEqual(values['headless-arm64'], 'true')
             self.assertEqual(json.loads(values['build-matrix']), ci.image_matrix(['web', 'headless'], True))
 
-
 def load_tool(name):
     spec = importlib.util.spec_from_file_location(name.replace('-', '_'), Path(__file__).parents[1] / f'{name}.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
-
 
 def workflow_patterns(text):
     """Every entry of a `paths:` list and every argument of a hashFiles() call of a workflow or an action."""
@@ -2052,7 +1990,6 @@ def workflow_patterns(text):
     for call in re.findall(r'hashFiles\(([^)]*)\)', text, re.S):
         patterns.update(re.findall(r"'([^']+)'", call))
     return {pattern.lstrip('!') for pattern in patterns}
-
 
 class PathListTest(unittest.TestCase):
     """The Explorer's patch, in-tree crate and tool paths are repeated in workflow filters, cache
@@ -2110,7 +2047,6 @@ class PathListTest(unittest.TestCase):
                                               "    steps:\n      - run: echo ${{ hashFiles('rendering/bevy-explorer/source/vendor/enet/**', '!flake.lock') }}\n")}
         self.assertEqual(self.missing(lists), [('workflow', 'rendering/bevy-explorer/forks/**'),
                                                ('workflow', 'rendering/bevy-explorer/source/vendor/enet/**')])
-
 
 if __name__ == '__main__':
     unittest.main()

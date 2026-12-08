@@ -1168,7 +1168,6 @@ mod tests {
             )
         };
         let price = |data: Vec<u8>| get_sale_price(&data, 137, SaleKind::OffChainMarketplace);
-        // A 70% rate on 1000 settles 300.
         assert_eq!(
             price(with_coupon(
                 vec![trade(&[1000])],

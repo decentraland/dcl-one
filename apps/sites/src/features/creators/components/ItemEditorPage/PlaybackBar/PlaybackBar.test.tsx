@@ -41,7 +41,6 @@ function makeController({ hasSound = false } = {}) {
     on: (type: string, fn: () => void) => listeners.set(type, (listeners.get(type) ?? new Set()).add(fn)),
     off: (type: string, fn: () => void) => listeners.get(type)?.delete(fn)
   }
-  // The iframe only knows about the emote's audio once it has loaded it, which it announces by playing.
   const loadEmote = () =>
     act(async () => {
       soundLoaded = hasSound
@@ -51,7 +50,6 @@ function makeController({ hasSound = false } = {}) {
   return { stop, disableSound, enableSound, loadEmote, controller: { emote } as unknown as IPreviewController }
 }
 
-/** Mirrors the editor: whichever collection emote is on the avatar becomes the preview's subject. */
 function Bar({ controller }: { controller: IPreviewController }) {
   const dressedItemIds = useAvatarPreview(state => state.dressedItemIds)
   const subject = [dance].find(item => dressedItemIds.includes(item.id)) ?? null

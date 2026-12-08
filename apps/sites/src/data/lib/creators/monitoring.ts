@@ -7,10 +7,6 @@ import { errorChain } from './walletErrors'
 
 export type ErrorContext = Record<string, unknown>
 
-/**
- * An Error for a thrown value that is not one. Wallet and JSON-RPC failures arrive as plain objects
- * (`{ code, message, data }`); the original stack is kept when there is one, since a fresh Error's points here.
- */
 export function toReportable(value: unknown): unknown {
   if (value instanceof Error || !value || typeof value !== 'object') return value
   const raw = value as { message?: unknown; code?: unknown; stack?: unknown }
@@ -57,7 +53,6 @@ const SECRET_RE = /[A-Za-z0-9-]*secret[A-Za-z0-9-]*/gi
 const SENSITIVE_KEY =
   /(signature|private|identity|authchain|auth_chain|ephemeral|token|secret|password|cookie|authorization)/i
 
-/** Redact secret-shaped substrings from free text (messages, exception values, urls). */
 export function redact(input: string): string {
   return input
     .replace(SIGNATURE_RE, '<signature>')
@@ -66,7 +61,6 @@ export function redact(input: string): string {
     .replace(HEX32_RE, '<hex32>')
 }
 
-/** The context as one short line of its plain values, without the sensitive keys. */
 function describeContext(context: ErrorContext): string {
   const facts = Object.entries(context)
     .filter(
@@ -80,7 +74,6 @@ function describeContext(context: ErrorContext): string {
 // A thrown value of unknown shape may hold anything, so only these fields of it are reported.
 const VALUE_FACTS = ['code', 'status', 'statusCode', 'name', 'reason'] as const
 
-/** A thrown value that is not an Error, by its type and known facts: `Object [code=4001]`, not `[object Object]`. */
 function describeValue(value: unknown): string {
   if (typeof value !== 'object' || value === null) return String(value)
   const type = (value as { constructor?: { name?: unknown } }).constructor?.name
@@ -89,7 +82,6 @@ function describeValue(value: unknown): string {
   return `${typeof type === 'string' && type !== '' ? type : 'Object'}${describeContext(known)}`
 }
 
-/** Logs a failure, redacted, with the flow that produced it and the plain facts of its context. Never throws. */
 export function captureError(error: unknown, context: ErrorContext = {}): void {
   try {
     const label = typeof context.flow === 'string' ? `error in ${context.flow}` : 'error'

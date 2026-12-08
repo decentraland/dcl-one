@@ -199,7 +199,6 @@ mod tests {
             "Rate limit: dropped 2 log lines (12 bytes) in the last 10s"
         );
         assert_eq!(limiter.sweep(30_000), None);
-        // the notice can also ride on the take that finds it due
         let mut limiter = Limiter::new(small(), 10_000, 0);
         for _ in 0..3 {
             limiter.take(1, 0);

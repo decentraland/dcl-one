@@ -1,12 +1,5 @@
-// dcl-scene-cli host storage client -- the `@dcl/sdk/server` surface the host
-// isolate hands a scene: Storage (scene + player scopes) and EnvVar, ported
-// from js-sdk-toolchain's auth-server branch (packages/@dcl/sdk/src/server).
-// The preview server is the storage service: every call is one HTTP request
-// to the routes it serves under the realm base URL, so what a scene observes
-// here is what it observes in production -- a read cache with a short TTL
-// and negative entries, in-flight reads coalesced per key, writes serialized
-// per key with rapid ones collapsed to the latest value, unchanged writes
-// skipped, and boolean results that never throw on a network failure.
+// dcl-scene-cli host storage client: the @dcl/sdk/server surface a scene gets in the host isolate (Storage and EnvVar), ported from js-sdk-toolchain's auth-server branch.
+// The preview server is the storage service, so a scene sees production behaviour: a TTL read cache with negative entries, coalesced reads, per-key serialized writes collapsed to the latest, unchanged writes skipped, and no throw on network failure.
 'use strict'
 
 export const MODULE_NAME = 'Storage'
@@ -23,9 +16,7 @@ export function createStorageConfig(overrides) {
   return { ...DEFAULT_STORAGE_CONFIG, ...(overrides ?? {}) }
 }
 
-// Bounded, lazily-expiring cache of a key's last confirmed server-side state:
-// a serialized `{ value }` body, or a confirmed absence. Insertion order is
-// refreshed on every store so eviction drops the least recently written.
+// A key's last confirmed server state (a serialized `{ value }` or a confirmed absence), lazily expired. Stores refresh insertion order, so eviction drops the least recently written.
 export function createValueCache(config) {
   const entries = new Map()
   function insert(key, entry) {
@@ -64,9 +55,7 @@ export function createValueCache(config) {
   }
 }
 
-// Per-key write serializer: one op on the network, at most one queued behind
-// it whose payload later writes replace. N rapid writes cost at most two
-// requests and the server's final state is the last write issued.
+// Per-key write serializer: one request in flight and at most one queued whose payload later writes replace; N rapid writes cost at most two requests.
 export function createWriteQueue() {
   const keys = new Map()
   function makeOp(body, execute) {
@@ -156,14 +145,10 @@ function createFetchJson(fetchImpl, source) {
   }
 }
 
-// One key-value scope. `naming` turns the scope's identifiers (a key, or an
-// address and a key) into the request URL, the cache key and a label for
-// error lines; everything else is shared between scene and player storage.
+// One key-value scope. `naming` maps its identifiers to the request URL, cache key and error label; scene and player storage share the rest.
 function createScope(config, fetchJson, naming) {
   const cache = createValueCache(config)
-  // Each in-flight GET is a wrapper whose identity marks ownership: a
-  // set()/delete() drops it, so a stale response cannot overwrite the newer
-  // cache entry.
+  // An in-flight GET's identity marks ownership: set() or delete() drops it, so a stale response cannot overwrite a newer cache entry.
   const inflightGets = new Map()
   const writes = createWriteQueue()
 
@@ -260,10 +245,7 @@ function createScope(config, fetchJson, naming) {
         return { data: [], pagination: { offset: 0, total: 0 } }
       }
       const data = response?.data ?? []
-      // Seed the per-key cache so subsequent get()/set() on returned keys can
-      // skip the network. Only keys with no live entry and no pending write
-      // are seeded: existing per-key state comes from a confirmed operation
-      // that this page snapshot must not clobber. Absence is never seeded.
+      // Seeds the per-key cache so later get()/set() skip the network. Only keys with no live entry and no pending write are seeded; absence is never seeded.
       for (const entry of data) {
         const ck = naming.cacheKey({ ...ids, key: entry.key })
         if (entry.value !== undefined && !writes.isPending(ck) && cache.get(ck) === undefined) {
@@ -290,9 +272,7 @@ const enc = encodeURIComponent
 const NUL = String.fromCharCode(0)
 
 /**
- * The module a scene imports as `@dcl/sdk/server`, bound to the preview
- * serving the storage routes at `baseUrl`. `fetch` and `isServer` are
- * injectable for tests; the host passes neither.
+ * The module a scene imports as `@dcl/sdk/server`, bound to the preview's storage routes at `baseUrl`. `fetch` and `isServer` are injectable for tests.
  */
 export function createServerModule({ baseUrl, fetch: fetchImpl, source = 'scene', isServer = () => true, config } = {}) {
   if (!baseUrl) throw new Error('createServerModule needs the preview base URL')

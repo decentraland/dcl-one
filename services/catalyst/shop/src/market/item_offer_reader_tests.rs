@@ -510,7 +510,6 @@ async fn seed(fx: &Fx) -> (Trade, String, Trade) {
     let late = fx
         .item_order("matic", POLY, 6, CREATOR, 2, "6000000000000000000")
         .await;
-    // Its open verdict folded at block 8, within the cursor's 10.
     fx.sql(&format!(
         "UPDATE shop.trade_chain_state SET folded_block = 8 WHERE trade_id = '{}'",
         late.id
@@ -597,7 +596,6 @@ async fn seed(fx: &Fx) -> (Trade, String, Trade) {
     fx.in_store(POLY, 2, "1000000000000000000").await;
     fx.in_store(POLY, 0, "6000000000000000000").await;
 
-    // The creator's coupon on POLY: half off, ten uses, three spent.
     let marketplace = listings::offchain_marketplace_v3(137)
         .unwrap()
         .address
@@ -648,7 +646,6 @@ async fn the_gated_read_is_todays_read() {
         let (gate, _) = fx.read_parity_at(label, fx.now + later).await;
         assert_eq!(gate, Gate::Serve { live: vec![] }, "{label}");
     }
-    // A cursor folded back below a stored verdict.
     let fold = |block: i64| {
         format!(
             "UPDATE shop.chain_cursor SET folded_block = {block} WHERE indexer = 'trade_events' AND network = 'matic'"
@@ -658,7 +655,6 @@ async fn the_gated_read_is_todays_read() {
     fx.served("a verdict past the cursor", vec![]).await;
     fx.sql(&fold(10)).await;
 
-    // An item's change, journaled and not refreshed: its key reads live.
     fx.rename("matic", POLY, 0, "Renamed").await;
     fx.served("renamed", vec![live_key("matic", POLY, 0)]).await;
     // The same item sold out after its offers were decided: its open orders

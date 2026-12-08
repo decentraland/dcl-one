@@ -132,7 +132,7 @@ impl Event {
             }
             SocialEvent::Block(value) => (TargetKind::Block, encode_proto(value)?),
             SocialEvent::PrivateVoice(value) => (TargetKind::PrivateVoice, encode_proto(value)?),
-            _ => return None, // Every topology event is already derived on every replica.
+            _ => return None,
         };
         Some(Self::Target {
             recipient: recipient.to_lowercase(),
@@ -423,9 +423,7 @@ async fn announce_private_ring_catch_up(bus: &dyn NatsBus, source: Uuid) {
         wait_for_ready(bus).await;
         match bus.publish(SOCIAL_EVENTS_SUBJECT, bytes.clone()).await {
             PublishOutcome::Submitted => return,
-            // A revision can invalidate readiness between the check and submission.
             PublishOutcome::NoConnection => {}
-            // A locally rejected hint cannot have started a peer scan.
             PublishOutcome::Failed if !retried_local_rejection => retried_local_rejection = true,
             PublishOutcome::Failed | PublishOutcome::Unconfirmed => {
                 dcl_metrics::counter!("social_event_delivery_dropped", "reason" => "bus")
@@ -470,7 +468,6 @@ impl State {
                 }
             }
         }), restored.clone());
-        // Register first: readiness covers the revision containing Social's subject.
         let first_ready = Arc::new(std::sync::atomic::AtomicBool::new(!bus.is_enabled()));
         *admission = Some(first_ready.clone());
         drop(admission);
@@ -489,7 +486,6 @@ impl State {
             let initial_readiness = async {
                 wait_for_ready(bus.as_ref()).await;
                 first_ready.store(true, std::sync::atomic::Ordering::Release);
-                // A later outage retains the source's transient pub/sub behavior.
                 std::future::pending::<()>().await;
             };
             let publish = async {
@@ -511,7 +507,6 @@ impl State {
                 loop {
                     restored.notified().await;
                     catch_up.notify_one();
-                    // Even a replica with no private subscribers can be the caller's publisher.
                     let _ = tokio::time::timeout(
                         super::private_rings::recovery_window(&context),
                         announce_private_ring_catch_up(bus.as_ref(), source),
@@ -634,7 +629,6 @@ mod tests {
         })
         .unwrap();
         let base = serde_json::to_vec(&value).unwrap();
-        // JSON trailing whitespace is legal; test the decoder's exact byte boundary.
         let mut exact = base;
         exact.resize(MAX_BYTES, b' ');
         assert!(Event::decode(&exact, Uuid::new_v4()).is_some());

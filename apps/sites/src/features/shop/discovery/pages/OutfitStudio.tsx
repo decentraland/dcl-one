@@ -50,7 +50,6 @@ import { outfitRefOf } from "@shop/discovery/lib/outfitRef";
 import "./outfitstudio.css";
 import { shopReads } from "@/data/lib/shop/reads";
 
-
 const COPY = {
   title: "Outfit Studio",
   myOutfits: "My outfits",
@@ -294,9 +293,6 @@ function StudioEditor({ outfitId }: { outfitId: string | null }) {
 
   const keys = useMemo(() => [...new Set((draft?.items ?? []).map(outfitItemKey))].sort(), [draft]);
   const itemsQ = useShopQuery(keys.length ? ["outfit-item-rows", ...keys] : null, (signal) => fetchCatalogRowsByIds(keys, shopReads(signal)), { staleMs: 60_000 });
-  // Each reference's own item (resolveOutfitItem): one saved without its network, at an address with an item on both
-  // networks, has none.
-  // Keyed by each reference's identity (outfitRefKey): the two networks' items at a shared address are two references.
   const byKey = useMemo(() => {
     const m = new Map<string, CatalogItem>();
     for (const ref of draft?.items ?? []) {
@@ -306,7 +302,6 @@ function StudioEditor({ outfitId }: { outfitId: string | null }) {
     return m;
   }, [draft, itemsQ.data]);
   const resolving = keys.length > 0 && itemsQ.isLoading && !itemsQ.data;
-  // The picker's rows named by the outfit: a named reference's own, and the item a reference without a network resolves to.
   const selectedKeys = useMemo(() => {
     const selected = new Set<string>();
     for (const ref of draft?.items ?? []) {
@@ -469,7 +464,6 @@ function StudioEditor({ outfitId }: { outfitId: string | null }) {
         <div className="shop-studio__side">
           <div className="shop-studio__preview" data-testid="outfit-studio-preview" style={{ background: outfitRadialGradient(draft) }}>
             {urns.length > 0 ? (
-              // A default mannequin of the outfit's body in its wearables, in the colors of an imported avatar if any.
               <AvatarStage
                 options={{
                   urns,
@@ -483,7 +477,6 @@ function StudioEditor({ outfitId }: { outfitId: string | null }) {
                   disableBackground: true,
                   disableFadeEffect: true,
                 }}
-                // a browser without WebGL, or a preview that failed: said so over the outfit's colours
                 unavailable={<p className="shop-studio__preview-empty">{COPY.previewUnavailable}</p>}
               />
             ) : null}
@@ -713,7 +706,6 @@ function OutfitItemPicker({ selectedKeys, onPick, canPick }: { selectedKeys: Rea
 
   const first = PICKER_PAGE * pages;
   const q = useShopQuery(["outfit-picker", category, debounced, first], (signal) => fetchShopItems({ search: debounced || undefined, category, onSale: true, listingType: "primary", first, sortBy: "cheapest" }, shopReads(signal)), { staleMs: 60_000, keepPrevious: true });
-  // One choice per item, its network included: the two networks' items at a shared address are two choices.
   const seen = new Set<string>();
   const choices = (q.data?.items ?? []).flatMap((item) => {
     const ref = outfitRefOf(item);

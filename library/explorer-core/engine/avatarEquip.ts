@@ -1,5 +1,3 @@
-// The avatar look the Backpack edits, and the setAvatar deploy built from it. Shared with the bridge
-// scene (like protocol.ts); pure, so react-web's vitest covers it.
 
 import type { Color3, SetAvatarData } from './generated/index'
 
@@ -9,7 +7,6 @@ export interface AvatarLook {
   hair: Color3 | null
   skin: Color3 | null
   wearables: string[]
-  /** The emote wheel's slots as the profile has them ('' = empty). */
   emotes: string[]
   forceRender: string[]
 }
@@ -20,8 +17,6 @@ const sameColor = (a: Color3 | null, b: Color3 | null): boolean =>
 const sameItems = (a: string[], b: string[]): boolean =>
   a.length === b.length && a.every((item, i) => item === b[i])
 
-/** An outstanding Backpack close can still land or fail. Carry the player's changed fields relative
- *  to each possible prior look. Body and its fitting equipment deploy together. */
 export function lookDeploy(look: AvatarLook, ...prior: AvatarLook[]): SetAvatarData {
   const bodyShapeUrn = prior.some((from) => look.bodyShape !== from.bodyShape) ? look.bodyShape : ''
   const eyesColor = prior.some((from) => !sameColor(look.eyes, from.eyes)) ? look.eyes : null

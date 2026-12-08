@@ -52,7 +52,6 @@ pub async fn authorized_charge(
     if LOOKUPS.check(signer.as_str()) == RateLimitDecision::Deny {
         return Ok(too_many_lookups());
     }
-    // Either case on the wire; the database stores it lowercase.
     let Some(salt) = parse_bytes32(&salt).map(bytes32_hex) else {
         return Err(ApiError::bad_request(
             "\"salt\" must be a 32-byte hex string",

@@ -22,7 +22,6 @@ export type StoreRewardItem = {
   left: number
 }
 
-/** One issue sends at most this many copies. */
 export const MAX_COPIES_PER_ISSUE = 50
 const COUNTS = [5, 10, 25, MAX_COPIES_PER_ISSUE]
 const RANKINGS: TopOwnersSort[] = ['nfts', 'spent', 'recent']
@@ -42,9 +41,7 @@ export function StoreRewardOwners({
   onContinue,
   onClose
 }: {
-  /** How many owners there are, which caps the counts offered. */
   ownerCount: number
-  /** Every item with copies left, most left first. */
   items: StoreRewardItem[]
   count: number
   onCount: (count: number) => void
@@ -52,7 +49,6 @@ export function StoreRewardOwners({
   onRanking: (ranking: TopOwnersSort) => void
   item: StoreRewardItem | null
   onItem: (item: StoreRewardItem) => void
-  /** The owners the choice lands on, the creator left out; read by the host for the count and ranking. */
   recipients: TopOwner[]
   loading: boolean
   profiles: StoreProfiles | undefined

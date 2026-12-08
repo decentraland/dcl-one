@@ -440,8 +440,6 @@ struct Leader {
 impl Leader {
     async fn run(&self, ctx: JobContext) -> anyhow::Result<()> {
         let _authority = Authority::take(&self.status);
-        // A takeover starts where a process restart would: nothing is followed
-        // until the orchestrator has caught up with every peer again.
         self.status.set_state(SyncState::Bootstrapping);
         status_mirror::spawn_publisher(&self.jobs, &ctx, self.pool.clone(), self.status.clone());
         let settings = &self.settings;
@@ -816,7 +814,6 @@ mod tests {
         let none = SyncSettings::from_config(&config(&other)).unwrap().unwrap();
         assert!(none.dao.is_none(), "no registry on that network");
 
-        // A registry read that fails starts from SYNC_SOURCE.
         let unreachable = SyncSettings {
             dao: Some(DaoSource {
                 rpc_url: "https://127.0.0.1:9/".to_string(),
@@ -980,7 +977,6 @@ mod tests {
             SyncValidation::AuthChainOnly,
             &jobs,
         );
-        // The leased job settles once it spawned its helpers or stood down.
         let settled = |jobs: &Jobs| {
             jobs.report().iter().any(|job| {
                 job.name == "failed-deployments-prune"
@@ -1052,7 +1048,6 @@ mod tests {
         gate(None, Some(PRUNE_START)).1.await.unwrap();
         assert_eq!(start.elapsed(), Duration::ZERO, "no bootstrap to wait for");
 
-        // The retry loop's gate: no delay, only the bootstrap releases it.
         let (bootstrapped, rx) = watch::channel(false);
         let (_, mut started) = gate(Some(rx), None);
         tokio::time::sleep(PRUNE_START * 10).await;

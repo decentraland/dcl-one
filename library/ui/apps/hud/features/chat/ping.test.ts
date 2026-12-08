@@ -2,8 +2,6 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { PREF, getPref, setPref } from '@explorer-core/lib/prefs'
 import { clearPingMode, pingModeFor, resetPingPrefs, sendSoundEnabled, setPingDefault, setPingMode, shouldPing } from './ping'
 
-// DOMAIN: the chat notification ping — per-conversation All / Mentions Only / None, a default for
-// the rest, and what it decides for a line that landed.
 describe('chat ping prefs', () => {
   beforeEach(() => {
     localStorage.clear()
@@ -29,7 +27,6 @@ describe('chat ping prefs', () => {
     expect(pingModeFor('community:c1')).toBe('mentions')
     clearPingMode('community:c1')
     expect(pingModeFor('community:c1')).toBe('none')
-    // the settings tab's reset: every conversation back to the default
     setPingMode('Nearby', 'all')
     setPingMode('0xbob', 'mentions')
     clearPingMode()

@@ -36,9 +36,7 @@ export type RentalListingAsset = { chainId: number; contractAddress: string; tok
 
 export type RentalListingModalProps = {
   asset: RentalListingAsset;
-  /** The open listing to edit, or the claimable one to list again; null for a first listing. */
   rental: RentalListing | null;
-  /** The LAND can be claimed back and has no open listing: list it again at no cost. */
   listForRentAgain?: boolean;
   account: string;
   provider: Eip1193Provider;
@@ -46,10 +44,8 @@ export type RentalListingModalProps = {
   reader?: ChainReader;
   onClose(): void;
   onDone(rental: RentalListing): void;
-  /** Remove the open listing instead (the separate remove flow). */
   onRemove?(): void;
   returnFocusRef?: RefObject<HTMLElement | null>;
-  /** Poll and receipt tuning, for tests. */
   timing?: { poll?: { retries?: number; delayMs?: number }; wait?: { pollMs?: number; timeoutMs?: number } };
 };
 
@@ -131,7 +127,6 @@ export default function RentalListingModal({
     periods.length !== oldPeriods.length ||
     !oldPeriods.every((p) => periods.includes(p));
 
-  // Each step is the owner's confirmation, with a review token of its own (`@shop/model/review`), ended when the modal goes.
   const attempts = useReviewAttempts();
   const run = async (fn: (review: ReviewToken) => Promise<void>) => {
     setBusy(true);

@@ -1,8 +1,4 @@
-// An avatar dressed in a set of items, in the wearable-preview iframe: the fitting room and the outfit pages, as
-// decentraland.org's Shop draws them (shop@32377959 FittingRoom, OutfitPreview). The Bevy avatar preview where the
-// `shop-bevy-avatar-preview` flag and the device allow it, then Unity where the `unity-wearable-preview` flag does,
-// Babylon otherwise; a renderer that fails or stays silent is not asked for again for the rest of the stage's life.
-// Covered until the preview has drawn what it was last sent.
+// The avatar in the wearable-preview iframe, for the fitting room and outfit pages, as decentraland.org's Shop draws them. Renderer order: Bevy (`shop-bevy-avatar-preview`), then Unity (`unity-wearable-preview`), else Babylon. A renderer that fails or stays silent is not asked again for this stage's life. Covered until the preview has drawn what it was last sent.
 
 import { useState, type ReactNode } from 'react'
 import { frameRenderer, rendererOptions } from '../../../../shop/detail/lib/frameRenderer'
@@ -16,13 +12,9 @@ export type AvatarStageProps = {
   device: 'none' | 'full' | 'lite' | null
   unityFlag: boolean | null
   bevyFlag: boolean | null
-  /** What to draw. The renderer is the stage's to pick. */
   options: Omit<PreviewFrameOptions, 'unity' | 'bevy' | 'unityMode'>
-  /** Unity's mode, and Bevy's: `builder`, the default, draws a mannequin in exactly these items. */
   unityMode?: 'builder' | 'marketplace'
-  /** Over the stage until the preview has drawn what it was last sent. */
   cover?: ReactNode
-  /** In the preview's place when it cannot draw: no WebGL, or Babylon failed. The cover when absent. */
   unavailable?: ReactNode
 }
 
@@ -52,8 +44,7 @@ export function AvatarStage({
   // The renderer and its mode are read once, from the mount URL: a new one is a new frame, drawn again from the start.
   const frame = `${renderer === 'babylon' || renderer === null ? 'babylon' : `${renderer}:${unityMode}`}|${previewBase(options.urns)}`
   const scene = `${frame}|${JSON.stringify(options)}`
-  // Whether the preview has drawn or failed belongs to this visit to these options: coming back to options drawn or
-  // failed before starts over, covered and mounted. Reset during render, so no frame shows the last visit's answer.
+  // The drawn-or-failed state belongs to this visit: returning to these options starts over, covered and mounted, so no frame shows the last answer.
   const [visit, setVisit] = useState({ scene, drawn: false, failed: false })
   const current = visit.scene === scene ? visit : { scene, drawn: false, failed: false }
   if (current !== visit) setVisit(current)

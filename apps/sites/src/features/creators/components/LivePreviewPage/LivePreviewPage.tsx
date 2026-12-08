@@ -56,24 +56,16 @@ import editor from '../ItemEditorPage/ItemEditorPage.module.css'
 import type { WearablePreviewController } from '../WearablePreview'
 
 const PREVIEW_ID = 'live-preview'
-// The streamed model has no storage hash; the spring bones editor just needs a stable key.
 const SPRING_HASH = 'live'
 const SPRING_BONES_PUSH_DELAY_MS = 500
 const TIME_AGO_TICK_MS = 30_000
 const JUST_NOW_MS = 60_000
-// How long the label acknowledges a refresh that found nothing new.
 const UP_TO_DATE_MS = 4_000
 const BOTH_SHAPES = [BodyShape.MALE, BodyShape.FEMALE]
-// Panel sizes as react-resizable-panels wants them, percentages of the group.
 const LEFT_DEFAULT_PCT = 25
 const LEFT_MIN_PCT = 18
 const CENTER_MIN_PCT = 25
 
-/**
- * How old the model on screen is. Background polling never touches it; a refresh that found nothing
- * new briefly turns it into an "up to date" acknowledgement. Isolated so the periodic tick keeping
- * the time fresh doesn't re-render the page.
- */
 function UpdatedLabel({ timestamp, checkedAt }: { timestamp: number; checkedAt: number | null }) {
   const { t } = useTranslation()
   const { locale } = useIntl()
@@ -103,10 +95,6 @@ function UpdatedLabel({ timestamp, checkedAt }: { timestamp: number; checkedAt: 
   )
 }
 
-/**
- * Shown in the preview area, away from the address bar where the browser's own permission bubble
- * drops down and would cover a hint placed in the side panel.
- */
 function PermissionCard({ state, onRetry }: { state: 'prompt' | 'denied'; onRetry: () => void }) {
   const { t } = useTranslation()
   const denied = state === 'denied'
@@ -153,13 +141,11 @@ const LivePreviewPage = () => {
   const isConnected = bridge.status === 'connected' || bridge.status === 'connecting'
   const isEmote = !!state && isEmoteState(state)
 
-  // Panel tuning. A null category follows the bridge until the creator picks one.
   const [categoryOverride, setCategoryOverride] = useState<string | null>(null)
   const [hides, setHides] = useState<string[]>([])
   const [loop, setLoop] = useState(true)
   const category = categoryOverride ?? state?.category ?? null
 
-  // Avatar (session store), as in the item editor.
   const bodyShape = useAvatarPreview(s => s.bodyShape)
   const skin = useAvatarPreview(s => s.skin)
   const eyes = useAvatarPreview(s => s.eyes)
@@ -186,8 +172,6 @@ const LivePreviewPage = () => {
     [definition]
   )
 
-  // Spring bones, parsed from each streamed GLB. Params tuned on earlier pushes survive; bones that
-  // left the export are dropped, new chain roots get defaults, roots the creator removed stay removed.
   const [bones, setBones] = useState<BoneNode[]>([])
   const [springParams, setSpringParams] = useState<SpringBoneParamsByName>({})
   const removedRootsRef = useRef(new Set<string>())
@@ -230,7 +214,6 @@ const LivePreviewPage = () => {
     })
   }, [])
 
-  // Preview controller: spring bones are pushed on edits (debounced), on every load and on play.
   const [controller, setController] = useState<WearablePreviewController | null>(null)
   const [loadCount, setLoadCount] = useState(0)
   const onPreviewLoad = useCallback(() => setLoadCount(count => count + 1), [])
@@ -259,7 +242,6 @@ const LivePreviewPage = () => {
     if (loadCount > 0 || isPlaying) pushSpringBonesRef.current()
   }, [loadCount, isPlaying])
 
-  // Validation of the streamed model, re-run on every push and on category / hides edits.
   const validationSource = useMemo(
     () => (glb ? ({ kind: 'blob', contents: { [MODEL_KEY]: glb }, mainFile: MODEL_KEY } as const) : null),
     [glb]
@@ -278,7 +260,6 @@ const LivePreviewPage = () => {
     [validation.data?.issues, validation.isLoading]
   )
 
-  // One tune event per control per streamed version: the funnel wants "did they tune", not every drag.
   const tunedRef = useRef(new Set<string>())
   const trackTune = useCallback(
     (control: 'category' | 'hides' | 'loop' | 'spring_bones') => {
@@ -290,7 +271,6 @@ const LivePreviewPage = () => {
     [state?.version, isEmote]
   )
 
-  // Add to collection: the model is snapshotted so pushes while the modals are open don't affect it.
   const [adding, setAdding] = useState<{ file: File; prefill: AddItemsPrefill } | null>(null)
   const session = useWallet(s => s.session)
   const addToCollection = useCallback(() => {

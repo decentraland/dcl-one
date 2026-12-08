@@ -3,18 +3,13 @@ import { useLayoutEffect, useRef, useState } from 'react';
 
 export type OverlaySide = 'top' | 'bottom' | 'left' | 'right';
 export type OverlayPlacement = OverlaySide | `${OverlaySide}-start` | `${OverlaySide}-end`;
-/** An element, or anything with a box: a point from a pointer event places a context menu. */
 export type OverlayAnchor = Element | { getBoundingClientRect: () => DOMRect } | null | undefined;
 
 export type OverlayPositionOptions = {
   placement?: OverlayPlacement;
-  /** Distance from the anchor, in pixels. */
   offset?: number;
-  /** Shift along the anchor edge, in pixels. */
   crossOffset?: number;
-  /** Use the opposite side when the surface does not fit on the asked one. */
   flip?: boolean;
-  /** Smallest distance from the viewport edge, in pixels. */
   edge?: number;
 };
 
@@ -50,7 +45,6 @@ const UNPLACED: OverlayPosition = {
   ready: false,
 };
 
-/** Where a surface of `size` goes for an anchor box inside a viewport. No DOM access. */
 export function computeOverlayPosition(
   anchor: Box,
   size: Size,
@@ -100,11 +94,6 @@ export function computeOverlayPosition(
   };
 }
 
-/**
- * Fixed position of a floating surface next to its anchor. It is measured before paint after each render, and
- * again when the page scrolls, the window changes size, or the anchor or the surface change size. An anchor that
- * is not an element (a point for a context menu) can be a new object on each render.
- */
 export function useOverlayPosition(
   open: boolean,
   anchor: OverlayAnchor,
@@ -118,10 +107,8 @@ export function useOverlayPosition(
   }: OverlayPositionOptions = {},
 ): OverlayPosition {
   const [position, setPosition] = useState<OverlayPosition>(UNPLACED);
-  // The last position asked for, compared instead of the state an updater gets. React 18 replays a synchronous
-  // update on the state from before a pending lower-priority one (a remeasure from the resize listener), so an
-  // updater kept seeing the old position and returning a new object: every commit measured, set and rendered again
-  // until "Maximum update depth exceeded" (deleting a chat from Creator Hub's AI panel menu).
+  // The last position asked for, compared instead of the state an updater gets: React 18 replays updates on stale state,
+  // so the updater kept returning a new object and the commit looped until "Maximum update depth exceeded".
   const placed = useRef<OverlayPosition>(UNPLACED);
   const place = (next: OverlayPosition) => {
     placed.current = next;
@@ -131,7 +118,6 @@ export function useOverlayPosition(
   const anchored = open && !!anchor;
   const element = anchor instanceof Element ? anchor : null;
 
-  // The same position sets nothing, so a measure after a render does not render again.
   useLayoutEffect(() => {
     measure.current = () => {
       const surface = floating.current;

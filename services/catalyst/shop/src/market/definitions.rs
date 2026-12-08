@@ -328,14 +328,12 @@ mod tests {
 
     #[test]
     fn definitions_follow_lamb2_on_the_edges() {
-        // The base URL is lowercased, without its trailing slashes.
         let def = extract_wearable_definition(&entity(), "HTTPS://Peer.Example/Content//").unwrap();
         assert_eq!(
             def["image"],
             "https://peer.example/content/contents/bafyimage"
         );
 
-        // A thumbnail the entity does not list is left out; an image is kept.
         let mut e = entity();
         e["metadata"]["thumbnail"] = json!("gone.png");
         e["metadata"]["image"] = json!("gone.png");
@@ -343,7 +341,6 @@ mod tests {
         assert!(def.get("thumbnail").is_none());
         assert_eq!(def["image"], "gone.png");
 
-        // No representations or no id: no definition.
         let mut e = entity();
         e["metadata"]["data"]
             .as_object_mut()

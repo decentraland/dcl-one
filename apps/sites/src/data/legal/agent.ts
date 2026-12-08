@@ -1,7 +1,6 @@
 import type { AgentLegalDoc } from "../lib/agent/markdown";
 import type { LegalBlock, LegalDocument, LegalInline } from "./types";
 
-// The input of the legal markdown converter (legalDocToMarkdown), built from a legal document.
 type Element = { type: string; props: { href?: string; children: unknown } };
 
 function inline(node: LegalInline): string | Element {
@@ -24,11 +23,6 @@ function block(b: LegalBlock): AgentBlock {
   return { type: b.type, content: run(b.content) };
 }
 
-/**
- * The intro: one plain-text paragraph when it is a single paragraph, as before; otherwise (several
- * paragraphs, or a call to action) blocks the converter renders like a section body, so each
- * paragraph stays separate and links keep their href.
- */
 export function toAgentLegalDoc(doc: LegalDocument): AgentLegalDoc {
   const [only, ...more] = doc.intro;
   const plain =

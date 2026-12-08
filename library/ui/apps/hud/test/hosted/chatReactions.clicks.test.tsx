@@ -114,7 +114,6 @@ describe('the reactions bar', () => {
     expect(sent(chat)).toEqual([emoji.emoji, emoji.emoji])
     expect(screen.getByRole('dialog', { name: 'Emoji picker' })).toBeInTheDocument()
 
-    // Cancel takes the picker first, then the bar, which now offers the emoji picked
     expect(dispatchCancelLayer()).toBe(true)
     expect(await screen.findByRole('dialog', { name: 'Reactions' })).toBeInTheDocument()
     expect(screen.queryByRole('dialog', { name: 'Emoji picker' })).not.toBeInTheDocument()
@@ -136,11 +135,9 @@ describe('the reactions bar', () => {
     await userEvent.keyboard('{Escape}')
     expect(screen.queryByRole('dialog', { name: 'Emoji picker' })).not.toBeInTheDocument()
     expect(await screen.findByRole('dialog', { name: 'Reactions' })).toBeInTheDocument()
-    // an engine that saw the press too sends its Cancel: the picker took it already
     expect(dispatchCancelLayer()).toBe(true)
     expect(bar()).toBeInTheDocument()
 
-    // the next press is the bar's
     await new Promise((resolve) => setTimeout(resolve, 350))
     expect(dispatchCancelLayer()).toBe(true)
     await vi.waitFor(() => expect(bar()).not.toBeInTheDocument())
@@ -240,7 +237,6 @@ describe('the Chat Reactions switch in the bar', () => {
     else expect(toggle).not.toBeChecked()
     await userEvent.click(toggle)
     expect(vi.mocked(session.settings.set)).toHaveBeenCalledWith(CHAT_REACTIONS_SETTING, asked)
-    // the engine's answer moves it, not the press
     if (checked) expect(toggle).toBeChecked()
     else expect(toggle).not.toBeChecked()
     expect(bar()).toBeInTheDocument()

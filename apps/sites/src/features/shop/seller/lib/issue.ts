@@ -15,10 +15,8 @@ import { COLLECTION_V2_ABI, collectionV2 } from "@shop/market/lib/contracts";
 import { MetaTransactionError, sendMetaTransaction } from "../../market/lib/metaTx";
 import { declined, isTxPending, sendCall, waitForReceipt, type WaitOptions } from "../../market/lib/tx";
 
-/** Upstream `issueTokens`: one batch, gasless first; resolves with the confirmed hash. */
 export async function issueTokens(opts: {
   provider: Eip1193Provider;
-  /** The confirmation this is for (`@shop/model/review`): read right before each wallet or relay action. */
   review: ReviewToken;
   contractAddress: string;
   chainId: ChainId;

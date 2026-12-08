@@ -13,7 +13,6 @@ import { useFailedReadRecovery } from "@/features/components/useFailedReadRecove
 import type { ProfileLoaderData } from "./profile-loader.server";
 import { absoluteImage, absoluteUrl, notFoundMeta, publicBase, socialMeta } from "./social-meta";
 
-/** Client navigations fetch through the browser client; only the first document carries server data. */
 export async function profileClientLoader() {
   return null;
 }
@@ -36,12 +35,6 @@ export function ProfileRoute({ loaderData }: { loaderData: ProfileLoaderData | n
 
 export const PROFILE_DESCRIPTION = "Meet this Decentraland member: see their creations, communities, places and photos.";
 
-/**
- * A profile's link-preview card, as decentraland.org's: `{name} - Decentraland Profile`, the square
- * face as a small card, every tab canonical to the profile itself. An address that cannot be a
- * wallet is a missing page; any other state (a failed read, a client navigation) is the generic
- * profile card.
- */
 export function profileMeta({
   loaderData,
   params,
@@ -78,16 +71,10 @@ const COPY: Record<ProfileErrorReason, (address: string) => { title: string; bod
   }),
 };
 
-/**
- * The document request's 404/503 response and a client navigation's failed profile read render the
- * same screen. Retry resets only failed reads without data; leaving additionally requires the read
- * to be inactive and idle. Newer data and requests remain owned by their current observers.
- */
 export function ProfileErrorBoundary() {
   const error = useRouteError();
   const params = useParams();
   const address = normalizeAddress(params.address);
-  // A bug is the root boundary's to show, not a profile failure.
   if (!isProfileError(error)) throw error;
   const reason = profileErrorReason(error);
   const copy = COPY[reason](profileErrorAddress(error) ?? params.address ?? "");

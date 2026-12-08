@@ -331,7 +331,6 @@ pub(super) async fn trades_rows(
         }
         q
     };
-    // Check ownership source coverage before seller and pagination.
     let affected = |ownership_filter: &str| {
         let scope = trades_bids_scope(&format!("{extra} AND {ownership_filter}"));
         query(format!("SELECT EXISTS ({scope}) AS affected"), &binds)
@@ -381,7 +380,6 @@ pub(super) async fn trades_rows(
             }
         }
     }
-    // The legacy graph leg does not supply sellers for the local trades leg.
     if f.network != Some(Network::Matic)
         && !books
             .iter()
@@ -407,7 +405,6 @@ pub(super) async fn trades_rows(
         .iter()
         .map(|r| {
             let (network, _) = network_and_chain(&r.get::<String, _>("network"));
-            // The trade's own chain, which the leg keeps to the served one.
             let chain_id = wire_chain(r.get("chain_id"), network);
             let created_at: i64 = r.get("created_at");
             Bid {
@@ -739,7 +736,6 @@ pub(super) async fn bids_snapshot(
         .execute(&mut *tx)
         .await
         .map_err(read_error)?;
-    // The statement above established the snapshot.
     let now = Utc::now();
     let catalogue = state.settings.catalogue();
     let land = if nets.contains(&ChainNet::Ethereum) {

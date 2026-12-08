@@ -1,4 +1,3 @@
-/* The event actions are the shared Button: Add to calendar and Share outline, Remind me as the events dialog's. */
 .root {
   display: flex;
   flex-wrap: wrap;
@@ -31,12 +30,10 @@
   width: 100%;
 }
 
-/* A phone stacks the actions at full width; Share keeps its square. */
 .share {
   align-self: flex-start;
 }
 
-/* The share mark is the button's only content: as a block it sits in its middle. */
 .shareIcon {
   display: block;
 }

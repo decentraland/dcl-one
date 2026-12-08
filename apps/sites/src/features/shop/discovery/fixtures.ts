@@ -1,10 +1,3 @@
-// Catalogue answers for the discovery and detail tests and stories. The rows describe the same assets
-// payment/fixtures.ts builds server offers for (tests/shop/policy.rs facts: the live Polygon contracts
-// of tests/fixtures/shop/chain-reads.json, item 7, token 42, the collection and reseller addresses),
-// in the wire shapes of marketplace-server@ae872a4a5 src/ports/shop-catalog/types.ts, so a card, a
-// detail page and the offer behind them agree. `catalogTransport(scenario)` answers the /shop-api
-// catalogue routes through createShopClient's transport seam: `ok`, `empty`, `error` (500), `outage`
-// (the 503 unavailable envelope) and `loading` (never answers).
 
 import { createElement, useState, type ReactNode } from "react";
 import { MemoryRouter, Route, Routes } from "react-router";
@@ -56,7 +49,6 @@ const base = {
   manaWei: null,
 };
 
-/** A creator's USD-pegged listing of item 7 ($1.15 = 12 credits): eligible primary. */
 export const PRIMARY_WEARABLE: UnifiedListingRaw & { listingCount: number } = {
   ...base,
   tradeId: "trade-primary-7",
@@ -72,7 +64,6 @@ export const PRIMARY_WEARABLE: UnifiedListingRaw & { listingCount: number } = {
   listingCount: 2,
 };
 
-/** A CollectionStore mint of an emote, MANA-priced (4.02 MANA, $2.01 = 21 credits at the $0.50 rate). */
 export const STORE_EMOTE: UnifiedListingRaw & { listingCount: number } = {
   ...base,
   source: "legacy",
@@ -93,7 +84,6 @@ export const STORE_EMOTE: UnifiedListingRaw & { listingCount: number } = {
   listingCount: 1,
 };
 
-/** A running creator sale: 14 credits instead of 20, ending in a day. */
 export function saleWearable(now: number = Date.now()): UnifiedListingRaw & { listingCount: number } {
   return {
     ...base,
@@ -114,7 +104,6 @@ export function saleWearable(now: number = Date.now()): UnifiedListingRaw & { li
   };
 }
 
-/** Token 42 of item 7, resold by a reseller: a secondary sale, MANA only, whatever `priceCredits` says. */
 export const RESALE_WEARABLE: UnifiedListingRaw & { listingCount: number } = {
   ...base,
   tradeId: "trade-resale-42",
@@ -133,7 +122,6 @@ export const RESALE_WEARABLE: UnifiedListingRaw & { listingCount: number } = {
   listingCount: 1,
 };
 
-/** An Ethereum (L1) mint: MANA only, credits settle on Polygon. */
 export const L1_MINT: UnifiedListingRaw & { listingCount: number } = {
   ...base,
   source: "legacy",
@@ -154,7 +142,6 @@ export const L1_MINT: UnifiedListingRaw & { listingCount: number } = {
   listingCount: 1,
 };
 
-/** An eligible listing whose credit price the feed did not give: an outage, not MANA. */
 export const UNPRICED_WEARABLE: UnifiedListingRaw & { listingCount: number } = {
   ...PRIMARY_WEARABLE,
   tradeId: "trade-unpriced-11",
@@ -180,7 +167,6 @@ export function catalogRow(row: UnifiedListingRaw, onSale = true): RawCollection
     chainId: row.chainId,
     thumbnail: row.thumbnail,
     priceCredits: onSale ? row.priceCredits : 0,
-    // A trade row carries its USD price in wei (one credit is $0.10); a store mint its MANA price.
     price: onSale ? (row.manaWei ?? (row.tradeId && row.priceCredits > 0 ? String(BigInt(row.priceCredits) * 10n ** 17n) : null)) : null,
     tradeId: onSale ? row.tradeId : null,
     available: row.available,
@@ -242,7 +228,6 @@ const OUTAGE_BODY = JSON.stringify({ error: "Service Unavailable", message: "the
 
 export type CatalogAnswers = Partial<Record<string, unknown | ((url: URL) => unknown)>>;
 
-/** The default answer per canonical path (without the /shop-api prefix). */
 export function defaultAnswers(): Record<string, (url: URL) => unknown> {
   return {
     "/v3/catalog/unified": (url) => {
@@ -285,7 +270,6 @@ export function defaultAnswers(): Record<string, (url: URL) => unknown> {
   };
 }
 
-/** A transport answering the catalogue routes; `overrides` replaces or adds answers per path. */
 export function catalogTransport(scenario: CatalogScenario = "ok", overrides: CatalogAnswers = {}): ShopTransport & { calls: TransportRequest[] } {
   const calls: TransportRequest[] = [];
   const answers = { ...defaultAnswers(), ...overrides };
@@ -299,7 +283,6 @@ export function catalogTransport(scenario: CatalogScenario = "ok", overrides: Ca
     const answer = answers[path];
     if (answer === undefined) return { status: 404, body: JSON.stringify({ error: `no fixture for ${path}` }) };
     if (scenario === "empty") return { status: 200, body: JSON.stringify(path.endsWith("/suggested") ? { data: [], personalized: false } : { data: [], total: 0 }) };
-    // An answer may be a promise: a test holds a read open to see the page before it lands.
     const body = await (typeof answer === "function" ? (answer as (u: URL) => unknown)(url) : answer);
     return { status: 200, body: JSON.stringify(body) };
   };
@@ -322,7 +305,6 @@ export function fixtureIdentity(signer: string = BOOK.buyer, ms = 3_600_000): Au
   };
 }
 
-/** A host for ShopWalletProvider: signed out, a web2 (managed) account, or a web3 wallet. */
 export function fixtureHost(kind: SessionKind, account: EvmAddress = BOOK.buyer, actions: Partial<ShopWalletHost> = {}): ShopWalletHost {
   if (kind === "signedOut") return { identity: null, walletKind: null, ...actions };
   return { identity: fixtureIdentity(account), walletKind: kind === "web3" ? "web3" : "managed", ...actions };
@@ -330,9 +312,7 @@ export function fixtureHost(kind: SessionKind, account: EvmAddress = BOOK.buyer,
 
 export type HarnessProps = {
   children: ReactNode;
-  /** The route pattern the page is mounted at (e.g. `/shop/item/:contractAddress/:itemId`). */
   path?: string;
-  /** Where the memory router starts: a path, or a location with its navigation state. */
   entry?: string | { pathname: string; search?: string; state?: unknown };
   session?: SessionKind;
   scenario?: CatalogScenario;
@@ -341,15 +321,9 @@ export type HarnessProps = {
   offers?: OfferSource;
   host?: ShopWalletHost;
   cart?: CartStore;
-  /** The feature-flags service's answer (lib/remoteFlags.ts); every rollout flag is off unless named here. Null
-   * leaves it unanswered, so the page reads the service (a test stubs it). */
   remoteFlags?: Record<string, boolean> | null;
 };
 
-/**
- * Mounts a Shop page the way a host does: its route inside a memory router, the wallet seam, the offer
- * seam and the document's Shop client (installed before the first render). Stories and tests share it.
- */
 export function ShopHarness({ children, path = "*", entry = "/", session = "signedOut", scenario = "ok", overrides, client, offers = missingOfferRoute, host, cart, remoteFlags = {} }: HarnessProps) {
   const [installed] = useState(() => {
     resetShopQueries();

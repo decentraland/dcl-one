@@ -236,7 +236,6 @@ function exactMana(wei: string | null | undefined): string | null {
   return formatExactMana(parsed, { group: true });
 }
 
-/** The facts `cardPayment` reads, so a caller with a narrower row than `CatalogItem` can use it. */
 export type CardSaleFacts = Pick<
   CatalogItem,
   "isOnSale" | "price" | "minListingPrice" | "contractAddress" | "chainId" | "network" | "category" | "itemId" | "available"
@@ -265,7 +264,6 @@ export function cardPayment(item: CardSaleFacts, credits: string | null): CardPa
   return resale ? { kind: "mana", mana: resale } : { kind: "none" };
 }
 
-/** The price line of a Shop card on a website page, or null when the card is not priced. */
 export function collectiblePriceText(card: Pick<CollectibleCard, "payment">): string | null {
   switch (card.payment.kind) {
     case "credits":

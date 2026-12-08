@@ -446,8 +446,6 @@ async fn the_open_trades_are_the_same_rows_for_every_read() {
     seed(&pool).await;
     let now = Utc::now().naive_utc();
     let counts = compare_all(&pool, now).await;
-    // Both kinds and both payments reach the reads: two item orders and
-    // four resales, one of each paid in MANA per network and kind.
     assert_eq!(count(&counts, "None None"), 6, "{counts:?}");
     assert_eq!(count(&counts, "Some(Primary) Some(\"\")"), 2, "{counts:?}");
     assert_eq!(count(&counts, "None Some(\"\")"), 4, "{counts:?}");
@@ -461,10 +459,8 @@ async fn the_open_trades_are_the_same_rows_for_every_read() {
         6,
         "{counts:?}"
     );
-    // The listing legs, built, read the same rows.
     trade_listing::drain_all(&pool).await.unwrap();
     assert_eq!(compare_all(&pool, now).await, counts);
-    // Ethereum's verdicts go stale: its trades leave every read alike.
     sqlx::query(
         "UPDATE shop.chain_cursor SET folded_at = folded_at - interval '1 day' \
          WHERE indexer = 'trade_events' AND network = 'ethereum'",
@@ -474,8 +470,6 @@ async fn the_open_trades_are_the_same_rows_for_every_read() {
     .unwrap();
     let stale = compare_all(&pool, now).await;
     assert_eq!(count(&stale, "None None"), 4, "{stale:?}");
-    // Polygon's log holds a sale past the fold: the checks for such events
-    // run, and the sold resale leaves every read alike.
     sqlx::query(
         "INSERT INTO shop.trade_event (network, block_number, log_index, block_time, marketplace_address, kind, caller, \
              hashed_signature, signer, tx_hash) \

@@ -15,8 +15,8 @@ type WorldCard = {
 };
 
 /**
- * The `PlaceCard` props of a World: named by its World Name, else its scene's title, else its domain.
- * A stream-only World has no detail page, so its card has no link.
+ * `PlaceCard` props of a World: named by its World Name, else its scene's title, else its domain. A stream-only World
+ * has no detail page, so no link.
  */
 export function toWorldCard(project: ManagedProject): WorldCard {
   const { id, title, role, deployment, access } = project;

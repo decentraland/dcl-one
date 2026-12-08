@@ -15,7 +15,6 @@ export function searchHistoryMode(current: { pathname: string; search: string },
   return same ? "replace" : "push"
 }
 
-// Sorted params, so `a=1&b=2` and `b=2&a=1` are the same destination.
 function normalize(query: string): string {
   const params = new URLSearchParams(query)
   params.sort()

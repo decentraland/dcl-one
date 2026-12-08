@@ -7,11 +7,9 @@ import subprocess
 import tempfile
 import unittest
 
-
 ROOT = Path(__file__).resolve().parents[2]
 RUNNER = ROOT / 'tooling/social-voice-release-test.sh'
 WORKFLOW = ROOT / '.github/workflows/social-voice-release.yml'
-
 
 class SocialVoiceReleaseCiTests(unittest.TestCase):
     @classmethod
@@ -150,7 +148,6 @@ sys.exit(29)
     def test_workflow_isolates_release_cache_and_deletes_no_runner_software(self):
         workflow = WORKFLOW.read_text()
         self.assertIn('CARGO_TARGET_DIR: ${{ github.workspace }}/services/catalyst/target-social-voice-release', workflow)
-        # Dependencies only, in the exact directory Cargo receives, under a key family of its own.
         self.assertNotIn('actions/cache', workflow)
         self.assertEqual(workflow.count('uses: Swatinem/rust-cache@'), 1)
         self.assertIn('          workspaces: services/catalyst -> target-social-voice-release\n', workflow)
@@ -161,8 +158,7 @@ sys.exit(29)
         self.assertIn('          RUSTUP_HOME: /dev/null\n', workflow)
         for family in ('foundation-dev-', 'shared-key: dev-tests', 'social-voice-release-nodebug'):
             self.assertNotIn(family, workflow, 'no sharing with another cache family')
-        # Deleting the unused SDKs took half of the job time, so the step does it only on a runner with little room.
-        # test_dev_workflow runs the step against both sides of the limit.
+        # Deletes unused SDKs only on a runner with little room (about half the job time); test_dev_workflow covers both sides.
         self.assertEqual(workflow.count('sudo rm -rf'), 1)
         self.assertLess(workflow.index('if [ "${avail:-0}" -le 25 ]; then\n'), workflow.index('sudo rm -rf'))
         self.assertLess(workflow.index('sudo rm -rf'), workflow.index('uses: actions/checkout@'))
@@ -170,7 +166,6 @@ sys.exit(29)
         self.assertLess(workflow.index('uses: Swatinem/rust-cache@'), workflow.index('bash tooling/social-voice-release-test.sh'))
         self.assertIn("        if: runner.os == 'Linux' && runner.environment == 'github-hosted'\n", workflow)
         self.assertIn('sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift /opt/ghc /usr/local/.ghcup', workflow)
-
 
 if __name__ == '__main__':
     unittest.main()

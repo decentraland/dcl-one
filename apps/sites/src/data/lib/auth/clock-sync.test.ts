@@ -41,7 +41,6 @@ describe("checkClockSync", () => {
     expect(await checkClockSync("/auth-api", answer(null) as unknown as typeof fetch)).toBeNull();
   });
 
-  // A fetch that answers only when its signal aborts, or never, as a stalled connection would.
   const stalled = () =>
     vi.fn(
       (_url: string, init?: RequestInit) =>
@@ -49,10 +48,8 @@ describe("checkClockSync", () => {
           init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
         }),
     );
-  // A 200 whose body never finishes arriving.
   const endlessBody = () =>
     vi.fn(async () => new Response(new ReadableStream({ start() {} }), { status: 200 }));
-  // The same fetches, deaf to the signal: only the page's own deadline can end the wait.
   const deaf = () => vi.fn(() => new Promise<Response>(() => {}));
 
   async function withoutTimeoutHelper<T>(run: () => Promise<T>): Promise<T> {

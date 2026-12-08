@@ -12,7 +12,6 @@ import {
   mutualFriendsCountQuery,
 } from "@/data/lib/friends/queries";
 
-/** How the signed-in member and `address` stand; nothing is requested without an identity. */
 export function useFriendship(identity: AuthIdentity | null, address: string) {
   return useQuery({
     queryKey: friendsKeys.friendship(identity?.signer ?? "", address),
@@ -21,7 +20,6 @@ export function useFriendship(identity: AuthIdentity | null, address: string) {
   });
 }
 
-/** How many friends the signed-in member has. */
 export function useFriendsCount(identity: AuthIdentity | null) {
   return useQuery({
     queryKey: friendsKeys.count(identity?.signer ?? ""),
@@ -30,7 +28,6 @@ export function useFriendsCount(identity: AuthIdentity | null) {
   });
 }
 
-/** How many friends the signed-in member shares with `address`. */
 export function useMutualFriendsCount(identity: AuthIdentity | null, address: string) {
   return useQuery({
     queryKey: friendsKeys.mutualCount(identity?.signer ?? "", address),
@@ -39,7 +36,6 @@ export function useMutualFriendsCount(identity: AuthIdentity | null, address: st
   });
 }
 
-/** Whether the signed-in member blocked `address`, or is blocked by it, from the member's block lists. */
 export function useBlocking(identity: AuthIdentity | null) {
   return useQuery({
     queryKey: friendsKeys.blocking(identity?.signer ?? ""),
@@ -48,7 +44,6 @@ export function useBlocking(identity: AuthIdentity | null) {
   });
 }
 
-/** Sends, cancels, accepts or rejects a request, or removes a friend; then every read it changes is read again. */
 export function useChangeFriendship(identity: AuthIdentity | null, address: string) {
   const client = useQueryClient();
   return useMutation({
@@ -61,7 +56,6 @@ export function useChangeFriendship(identity: AuthIdentity | null, address: stri
   });
 }
 
-/** Blocks or unblocks `address`; then every read it changes is read again. */
 export function useSetBlocked(identity: AuthIdentity | null, address: string) {
   const client = useQueryClient();
   return useMutation({

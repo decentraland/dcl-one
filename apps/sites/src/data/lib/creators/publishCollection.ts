@@ -1,7 +1,3 @@
-// Everything the publish flow needs besides React: the createCollection arguments, the
-// CreditsManager external call, payment-method availability, and the publish sequence itself,
-// ported from the legacy builder's publish saga (the forum post lives in hooks/useForumPost).
-// Server and chain access is injected so the sequence is unit-testable end to end.
 import { ContractName, getContract } from './chain/contracts'
 import {
   concat,
@@ -35,7 +31,6 @@ import {
   type InitializeItem
 } from './saveCollection'
 
-/** 'card' (buying credits with Stripe) is the planned third method; only these two ship today. */
 export type PaymentMethod = 'credits' | 'mana'
 
 // Legacy builder cap: the curation tooling processes collections in chunks of 50 items and refuses
@@ -69,11 +64,6 @@ export function getMaticChainId(): number {
   return Number(config.get('MATIC_CHAIN_ID'))
 }
 
-/**
- * Which payment methods to offer: credits always, MANA only when the wallet holds some. With credits
- * off (`shop-credits-for-collections-fee`), MANA is the only way to pay and shows at any balance —
- * an empty wallet then sees the card disabled with its Get MANA link rather than no card at all.
- */
 export function getAvailablePaymentMethods(manaBalanceWei: bigint | undefined, creditsEnabled = true): PaymentMethod[] {
   if (!creditsEnabled) return ['mana']
   const methods: PaymentMethod[] = ['credits']
@@ -88,7 +78,6 @@ export function canPayWith(method: PaymentMethod, fee: PublicationFee, balances:
 
 export type CreditsAndMana = { credits: number; manaWei: bigint }
 
-/** How much MANA the CollectionManager may pull from `address` right now, read from the chain. */
 export async function fetchCollectionManagerAllowance(address: string): Promise<bigint> {
   const chainId = getMaticChainId()
   return fetchManaAllowance(address, getContract(ContractName.CollectionManager, chainId).address, chainId)
@@ -110,7 +99,6 @@ export async function getManaApprovalNeeded(
   return allowance < required ? required : null
 }
 
-// CollectionManager.createCollection(forwarder, factory, salt, name, symbol, baseURI, creator, items).
 export type CreateCollectionArgs = [string, string, string, string, string, string, string, InitializeItem[]]
 
 export function buildCreateCollectionArgs(
@@ -182,7 +170,6 @@ export function buildCollectionManagerExternalCall(
   }
 }
 
-/** CreditsManager.useCredits paying the whole fee with the server-issued credit: no MANA leaves the wallet. */
 export function buildUseCreditsCall(
   chainId: number,
   authorization: PublicationAuthorization,
@@ -205,7 +192,6 @@ export function buildUseCreditsCall(
   }
 }
 
-/** The node's answer while it cannot issue a credit at all: the fee is paid in MANA instead. */
 const CREDITS_UNAVAILABLE_STATUS = 503
 
 export type PublishFailureReason =
@@ -223,7 +209,6 @@ export type PublishFailureReason =
 
 export class PublishCollectionError extends Error {
   reason: PublishFailureReason
-  /** The underlying failure, when this one wraps it. */
   cause?: unknown
 
   constructor(reason: PublishFailureReason, message: string = reason, cause?: unknown) {
@@ -234,7 +219,6 @@ export class PublishCollectionError extends Error {
   }
 }
 
-/** Maps any failure of the sequence to the reason the UI shows copy for. */
 export function toPublishError(error: unknown): PublishCollectionError {
   if (error instanceof PublishCollectionError) return error
   if (error instanceof PublicationFeeMismatchError) return new PublishCollectionError('fee_mismatch', error.message)
@@ -277,11 +261,6 @@ async function retry<T>(
 
 const isTransientFailure = (error: unknown) => !isRefusedRequest(error)
 
-/**
- * The time a co-signed call must still have for the wallet prompt it is sent in.
- * A call the node took minutes to answer for, or one whose prompt outlived it, is replaced
- * rather than sent to a transaction that would revert.
- */
 const SIGNING_WINDOW_MS = 60_000
 
 const hasSigningWindow = (call: ExternalCall) => call.expiresAt * 1000 - SIGNING_WINDOW_MS > serverNow()
@@ -292,16 +271,13 @@ export type PublishParams = {
   items: Item[]
   paymentMethod: PaymentMethod
   fee: PublicationFee
-  /** The contact email from step 1, recorded with the Terms of Service acceptance. */
   email: string
   chainId: number
 }
 
-/** The server and chain calls the sequence needs, so it can run against fakes in tests. */
 export type PublishDeps = {
   saveCollection: (collection: Collection, items: Item[]) => Promise<Collection>
   fetchItems: (collectionId: string) => Promise<Item[]>
-  /** Re-hashes and re-saves an item whose files still carry legacy hashes; answers the saved item. */
   rehashItem: (item: Item) => Promise<Item>
   saveTOS: (collection: Collection, email: string) => Promise<void>
   authorizePublication: (params: {
@@ -320,14 +296,6 @@ export type PublishResult = {
   txHash: string
 }
 
-/**
- * The publish sequence: re-save the collection (regenerates salt + contract address), verify the
- * items match the server, re-save items still carrying legacy hashes, record the ToS, pay and send
- * createCollection, then lock the collection. A locked collection is not re-saved. A
- * collection whose createCollection arguments derive another address than the one it stored is
- * refused, as `locked` when it is locked.
- * Errors are normalized to PublishCollectionError.
- */
 export async function publishCollection(params: PublishParams, deps: PublishDeps): Promise<PublishResult> {
   const { address, paymentMethod, fee, email, chainId } = params
   try {
@@ -411,9 +379,7 @@ export type SyncDeps = {
 
 export type ConsolidateDeps = SyncDeps & {
   waitForTransaction: (txHash: string) => Promise<boolean>
-  /** Whether the collection's contract exists on chain: a retry can revert because an earlier attempt landed. */
   isCollectionDeployed?: () => Promise<boolean>
-  /** Runs once the server holds the published items, e.g. to open the collection's forum topic. */
   onSynced?: () => void
 }
 
@@ -431,7 +397,6 @@ const isNotIndexedYet = (error: unknown): boolean =>
     (error.status === 503 && error.message === CHAIN_UNKNOWN) ||
     (error.status === 409 && error.message === NOT_PUBLISHED))
 
-/** Syncs a published collection's item token ids, polling `POST /collections/:id/publish` while `isNotIndexedYet`. */
 export async function syncPublishedItems(
   collectionId: string,
   deps: SyncDeps,
@@ -449,10 +414,8 @@ export async function syncPublishedItems(
   }
 }
 
-// Matches the forum post's recovery window: older collections keep reading To review without a request.
 const REVIEW_RECOVERY_MAX_AGE_MS = 30 * 24 * 60 * 60_000
 
-/** Whether a publish finished on a later visit still gets its review request: only within a month of publishing. */
 export function isRecentPublication(collection: Pick<Collection, 'lock' | 'updatedAt'>, now = Date.now()): boolean {
   return now - Math.max(collection.lock ?? 0, collection.updatedAt) < REVIEW_RECOVERY_MAX_AGE_MS
 }
@@ -464,10 +427,6 @@ export type ReviewRequestDeps = {
 
 const ALREADY_REQUESTED_STATUS = 400
 
-/**
- * Opens a published collection's first review request and returns the collection's latest one; a request that
- * already exists (a retry, or a curator who acted first) is returned as is, never reopened.
- */
 export async function openFirstReviewRequest(
   collectionId: string,
   deps: ReviewRequestDeps
@@ -486,7 +445,6 @@ export async function openFirstReviewRequest(
   }
 }
 
-/** The publish transaction was mined but reverted: nothing was charged and nothing went on chain. */
 export class PublishTransactionRevertedError extends Error {
   txHash: string
 
@@ -497,7 +455,6 @@ export class PublishTransactionRevertedError extends Error {
   }
 }
 
-/** Waits for the publish transaction to be mined, then runs the server sync and `onSynced`. */
 export async function consolidatePublishedCollection(
   collectionId: string,
   txHash: string,
@@ -506,8 +463,6 @@ export async function consolidatePublishedCollection(
   retryDelayMs = CONSOLIDATE_RETRY_DELAY_MS
 ): Promise<void> {
   const mined = await deps.waitForTransaction(txHash)
-  // Code at the address can only be this exact collection: the factory derives it from the salt, its caller (the
-  // CollectionManager's forwarder) and the full initialize calldata, creator included.
   if (!mined && !(await deps.isCollectionDeployed?.().catch(() => false))) {
     throw new PublishTransactionRevertedError(txHash)
   }

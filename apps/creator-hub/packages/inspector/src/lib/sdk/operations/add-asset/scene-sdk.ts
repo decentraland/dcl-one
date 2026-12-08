@@ -2,9 +2,8 @@ import { getSceneClient } from '../../../rpc/scene';
 import { isSdkTooOld, type SdkRequirement } from './compatibility';
 
 /**
- * Pairs the `@dcl/sdk` an asset needs with the one the scene has, asking the host for it. An
- * asset with no `minSdkVersion` costs no request. With no host (the standalone inspector), or one
- * that can't answer, `installed` stays unknown and the asset is let through.
+ * Pairs the asset's `minSdkVersion` with the scene's SDK, asked from the host. No request without
+ * a requirement; with no host or no answer, `installed` stays unknown and the asset passes.
  */
 export async function getSdkRequirement(
   minSdkVersion: string | undefined,
@@ -21,15 +20,11 @@ export async function getSdkRequirement(
   }
 }
 
-/** Whether the host can update the scene's SDK from here. */
 export function canUpdateSceneSdk(): boolean {
   return !!getSceneClient();
 }
 
-/**
- * Updates the scene's SDK through the host. True only when the scene then has an SDK that
- * satisfies `minSdkVersion`: the host reports success for an update that changed nothing.
- */
+/** Updates the scene's SDK via the host; true only if the result satisfies `minSdkVersion`. */
 export async function updateSceneSdk(minSdkVersion: string): Promise<boolean> {
   const client = getSceneClient();
   if (!client) return false;

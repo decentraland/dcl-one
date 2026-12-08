@@ -1,6 +1,5 @@
-// What a failed or unfinished wallet step tells the buyer. A declined request is an answer, not an
-// error; a transaction that may still land is pending, never "failed, try again"; a wrong network
-// names both networks. None of these ever points to credits.
+// What a failed or unfinished wallet step tells the buyer: a declined request is an answer, not an error;
+// a transaction that may still land is pending; a wrong network names both networks. Never credits.
 
 import { isShopApiError } from "@shop/api/client";
 import { chainLabel } from "@shop/model/chain";

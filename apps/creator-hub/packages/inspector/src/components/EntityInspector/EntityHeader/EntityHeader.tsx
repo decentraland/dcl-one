@@ -316,7 +316,6 @@ export default React.memo(
         createOption(sdk.components.Script, 'Script', {
           description:
             'Write code that is linked to the entity. Scripts can handle initialization and per-frame updates.',
-          // link: 'https://docs.decentraland.org/creator/scene-editor/extend-with-code/scripts/',
         }),
         createOption(sdk.components.SyncComponents, 'Multiplayer', {
           description:

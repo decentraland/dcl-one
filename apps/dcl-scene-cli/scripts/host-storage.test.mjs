@@ -1,9 +1,5 @@
-// Behavioural contract of the host's `@dcl/sdk/server` client
-// (src/templates/host-storage.mjs) against an in-process stand-in for the
-// preview's storage routes: JSON values round-trip, reads are cached for the
-// TTL with negative entries, in-flight reads coalesce, writes serialize per
-// key and collapse to the latest value, unchanged writes are skipped, and
-// nothing throws on a failing request.
+// Contract of the host's `@dcl/sdk/server` storage client against an in-process stand-in for the preview's storage routes.
+// Covers TTL caching with negative entries, coalesced reads, per-key serialized writes, skipped unchanged writes, and no throw on failure.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
@@ -186,14 +182,11 @@ test('getValues pages through the scene scope', async () => {
       pagination: { offset: 1, total: 3 }
     })
     assert.equal(s.log.at(-1).path, '/values?prefix=a&limit=2&offset=1')
-    // upstream builds the query from truthy options only
     await Storage.getValues({ prefix: '', limit: 0, offset: 0 })
     assert.equal(s.log.at(-1).path, '/values')
-    // a page seeds the per-key cache: the next get of a listed key is free
     const requests = s.log.length
     assert.equal(await Storage.get('a1'), 'A1')
     assert.equal(s.log.length, requests, 'served from the seeded cache')
-    // and a failing list answers upstream's empty page
     const q = quiet()
     try {
       assert.deepEqual(await createServerModule({ baseUrl: `${s.base}/boom` }).Storage.getValues({ offset: 4 }), {
@@ -217,7 +210,6 @@ test('a missing key is an outcome, not an error line', async () => {
     assert.deepEqual(q.lines, [], 'a 404 is not logged')
     assert.equal(await Storage.get('nope'), null)
     assert.equal(s.log.length, 1, 'the absence is cached too')
-    // EnvVar keeps upstream's one line: it has no cache and no absent state
     assert.equal(await EnvVar.get('NOPE'), '')
     assert.deepEqual(q.lines, ["Failed to fetch environment variable 'NOPE': 404 Not Found"])
   } finally {

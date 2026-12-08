@@ -1,6 +1,4 @@
-// The friends panel's own glyphs, drawn for it.
 
-/** The no-friends badge: a framed person with a heart, the shoulder's near side in orange. */
 export function FriendsBadge({ size = 72 }: { size?: number }): React.JSX.Element {
   return (
     <svg viewBox="0 0 72 72" width={size} height={size} aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
@@ -13,7 +11,6 @@ export function FriendsBadge({ size = 72 }: { size?: number }): React.JSX.Elemen
   )
 }
 
-/** The profile menu's kebab as the hint shows it: three dots on a dark tab. */
 export function KebabTab(): React.JSX.Element {
   return (
     <svg viewBox="0 0 10 18" width="10" height="18" aria-hidden="true">

@@ -1,13 +1,11 @@
-// How this browser's identity was signed, recorded when the sign-in completes: a browser wallet (an extension, or
-// WalletConnect) is web3; an in-app (thirdweb) or Magic account is managed. Who sees the Shop's Marketplace follows
-// it (src/features/shop/market/access.tsx), never whether a wallet extension happens to be installed in this browser.
+// Recorded when the sign-in completes: a browser wallet is web3, a thirdweb or Magic account is managed.
+// Who sees the Shop's Marketplace follows it (src/features/shop/market/access.tsx), not an installed extension.
 
 export type SignInKind = "web3" | "managed";
 
 const KEY = "dcl:auth:signin-kind:v1";
 export const UNRECORDED_BROWSER_WALLET = Symbol("unrecorded browser wallet");
 
-/** Notes how `signer` signed in. */
 export function recordSignIn(signer: string, kind: SignInKind, walletRdns: string | null = null): void {
   try {
     localStorage.setItem(KEY, JSON.stringify({ signer: signer.toLowerCase(), kind, walletRdns }));
@@ -29,7 +27,6 @@ function signInRecord(signer: string): { kind: SignInKind; walletRdns?: unknown 
   }
 }
 
-/** How `signer` signed in on this browser, when that was recorded. */
 export function signInKindFor(signer: string): SignInKind | null {
   return signInRecord(signer)?.kind ?? null;
 }

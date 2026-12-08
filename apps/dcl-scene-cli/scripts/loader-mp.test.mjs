@@ -1,8 +1,5 @@
-// The split loader's authoritative-multiplayer arming
-// (src/templates/split-loader.js): the trust flag the sdk chunk's sync
-// transport reads, and the re-labelling of the preview host's frames as
-// 'authoritative-server' -- only with scene.json's flag, and only for the
-// zero address mini-comms gives the host.
+// Arming of the split loader's authoritative multiplayer: the trust flag the sdk sync transport reads, and host frames relabelled 'authoritative-server'.
+// Only with scene.json's flag, and only for the zero address mini-comms gives the host.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'

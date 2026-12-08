@@ -28,10 +28,7 @@ async function readSceneJson(fs: Awaited<ReturnType<typeof feededFileSystem>>['f
   return JSON.parse(new TextDecoder().decode(buffer));
 }
 
-// The UI engine talks to the data-layer engine through CRDT binary serialization,
-// which can drop values the in-memory object would keep (e.g. Schemas.Optional
-// serializes falsy values as "not present"). Round-tripping here ensures the test
-// exercises the same constraints as the real transport.
+// The UI engine's CRDT binary serialization can drop values the in-memory object keeps (e.g. Schemas.Optional).
 function serializationRoundTrip<T>(
   component: LastWriteWinElementSetComponentDefinition<T>,
   value: T,
@@ -41,7 +38,6 @@ function serializationRoundTrip<T>(
   return component.schema.deserialize(buffer) as T;
 }
 
-/** Makes writes to one path fail until `stop()` is called. */
 function breakWritesTo(
   fs: Awaited<ReturnType<typeof feededFileSystem>>['fs'],
   path: string,
@@ -92,7 +88,6 @@ describe('SceneProvider', () => {
         serializationRoundTrip(Scene, { ...current, hideLandscapeTerrain: true }),
       );
       await mocked.engine.update(1);
-      // state-manager batches operations with setTimeout(0) and saving is async
       await new Promise(resolve => setTimeout(resolve, 50));
 
       const sceneJson = await readSceneJson(mocked.fs);
@@ -134,7 +129,6 @@ describe('SceneProvider', () => {
         }),
       );
       await mocked.engine.update(1);
-      // state-manager batches operations with setTimeout(0) and saving is async
       await new Promise(resolve => setTimeout(resolve, 50));
 
       const sceneJson = await readSceneJson(mocked.fs);
@@ -198,8 +192,7 @@ describe('SceneProvider', () => {
   describe('when the scene name keeps changing while the previous change is still being saved', () => {
     it('should persist the last name into scene.json', async () => {
       const mocked = await mockedRpcInit();
-      // A slow file system keeps the state manager busy persisting the first keystroke while
-      // the next ones land, like the real host writing scene.json + main.composite to disk.
+      // A slow file system keeps the first keystroke's write busy while the next ones land.
       const fs = {
         ...mocked.fs,
         writeFile: async (path: string, content: Buffer) => {
@@ -248,15 +241,13 @@ describe('SceneProvider', () => {
       await mocked.engine.update(1);
       await new Promise(resolve => setTimeout(resolve, 50));
 
-      // The autosave failed, so the title the creator typed is not on disk. save() has to
-      // say so: a save() that resolves here lets a publish package the previous scene.json.
+      // A failed autosave must make save() reject: a resolved save would let publish package the previous scene.
       expect((await readSceneJson(mocked.fs)).display.title).not.toBe('Renamed before publishing');
       await expect(rpc.save({}, {} as any)).rejects.toThrow(/EBUSY/);
 
       locked.stop();
 
-      // The edit is still pending, so the retry inside save() writes it — no further engine
-      // change needed to unstick it.
+      // The retry inside save() writes the pending edit; no further engine change is needed.
       await rpc.save({}, {} as any);
       expect((await readSceneJson(mocked.fs)).display.title).toBe('Renamed before publishing');
     });
@@ -275,7 +266,6 @@ describe('SceneProvider', () => {
       const Scene = mocked.engine.getComponent(
         EditorComponentNames.Scene,
       ) as LastWriteWinElementSetComponentDefinition<EditorComponentsTypes['Scene']>;
-      // What the publish dialog writes: the parcels picked on the map plus the target world.
       const onDisk = await readSceneJson(mocked.fs);
       await writeSceneJson(mocked.fs, {
         ...onDisk,
@@ -320,7 +310,6 @@ describe('SceneProvider', () => {
     it('should write a layout the editor itself changed, keeping the world', async () => {
       const { mocked, rpc, Scene } = await openEditorAndPublishFromOutside();
 
-      // The publish dialog pushes the picked layout into the open editor too.
       const current = Scene.get(mocked.engine.RootEntity);
       Scene.createOrReplace(
         mocked.engine.RootEntity,

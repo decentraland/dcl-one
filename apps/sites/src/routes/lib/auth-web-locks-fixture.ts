@@ -1,12 +1,8 @@
-// Test fixture: an in-memory Web Locks manager (exclusive locks only) for jsdom, which has none. Every page rendered in
-// one test shares it, as the tabs of one browser share theirs.
 
 type Waiter = { start: () => void; abandon: () => void };
 
 export type FakeLocks = {
-  /** Whether a lock named `name` is held. */
   isHeld: (name: string) => boolean;
-  /** Takes `name` for a page that never lets go (a frozen tab), until the returned function is called. */
   hold: (name: string) => () => void;
   uninstall: () => void;
 };

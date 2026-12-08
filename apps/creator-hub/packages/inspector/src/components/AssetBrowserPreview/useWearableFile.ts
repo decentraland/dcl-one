@@ -5,9 +5,7 @@ import { getSceneWearableCategory } from '../../lib/logic/wearables';
 import { readRiggedModel } from '../../lib/logic/wearable-models';
 
 export type WearableFile = {
-  /** The slot the file name gives. */
   category?: WearableCategory;
-  /** The slot the mesh names suggest, for a rigged model without one in its name. */
   suggestedCategory?: WearableCategory;
 };
 

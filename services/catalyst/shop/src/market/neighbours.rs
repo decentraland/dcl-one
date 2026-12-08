@@ -165,7 +165,6 @@ pub fn build_co_ownership_neighbors(
                 if hits >= in_block.len() {
                     break;
                 }
-                // Not a candidate (-1) or outside the block: skipped.
                 if let Ok(column) = usize::try_from(column_of[ix(matrix.items[i])])
                     && column >= block_start
                     && column < block_end
@@ -373,7 +372,6 @@ impl MatrixBuilder {
         contract: &str,
         item: &str,
     ) -> Result<(), OutOfRange> {
-        // Every offset, the final one included, fits.
         casts::len_i32(self.items.len() + 1)?;
         if self.wallet.as_deref() != Some(wallet) {
             if self.wallet.is_some() {
@@ -414,7 +412,6 @@ impl MatrixBuilder {
     /// The matrix (weights from each wallet's size) and the item keys by id.
     pub fn finish(mut self) -> (AcquisitionMatrix, Vec<ItemKey>) {
         if self.wallet.is_some() {
-            // `push` keeps the length within `i32`.
             self.offsets
                 .push(i32::try_from(self.items.len()).unwrap_or(i32::MAX));
         }
@@ -522,8 +519,7 @@ pub async fn rebuild_from_fenced(
         });
     }
     let mut guard = pool.acquire().await?;
-    // A cancelled lock acquisition can have reached PostgreSQL. Never return
-    // this session to the pool while a rebuild lock could still be held.
+    // A cancelled lock acquisition may have reached PostgreSQL: never return this session to the pool while a rebuild lock could be held.
     guard.close_on_drop();
     let held: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
         .bind(REBUILD_SESSION_LOCK_KEY)
@@ -1411,7 +1407,6 @@ mod tests {
         );
         assert_eq!(kept().await, ("newer".to_string(), Some(500), 1));
 
-        // The holder's rebuild swaps: no holdings here, so an empty table.
         let out = super::rebuild_from(&pool, &["matic".to_string()], Some(600), None)
             .await
             .unwrap();
@@ -1867,7 +1862,6 @@ mod tests {
         ] {
             built(&pool, ALGORITHM, age).await;
             if publish {
-                // Polygon's walk is ahead of its fold, as for part of every pass.
                 let (matic, ethereum) = (ChainNet::Matic, ChainNet::Ethereum);
                 nft_cursor(
                     &pool,

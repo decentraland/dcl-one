@@ -431,7 +431,6 @@ pub fn compose(
         .iter()
         .map(|d| (key(&d.contract_address, &d.token_id), d))
         .collect();
-    // One open listing per asset; should two arrive, the newest wins.
     let mut rentals: HashMap<(String, String), &LandRental> = HashMap::new();
     for r in &market.rentals {
         let slot = rentals
@@ -445,7 +444,6 @@ pub fn compose(
     let estate_key = |token: &str| (estate_registry.to_string(), token.to_string());
 
     let mut tiles: HashMap<String, Tile> = HashMap::with_capacity(land.lands.len());
-    // Tile id -> when its legacy order was created (ms), which a trade must beat.
     let mut order_created: HashMap<String, i64> = HashMap::new();
     let specials = special_tiles();
     for row in &land.lands {
@@ -531,9 +529,7 @@ pub fn compose(
         tiles.insert(id, tile);
     }
 
-    // A road or plaza no LAND row holds (never on mainnet, where every one
-    // is minted): the atlas's name for it, `updatedAt` 0 so an unchanged
-    // grid builds the same body.
+    // A road or plaza no LAND row holds (never on mainnet): the atlas's name for it, `updatedAt` 0 so an unchanged grid builds the same body.
     for (&(x, y), (special, name)) in specials {
         let id = coords_to_id(x, y);
         tiles.entry(id.clone()).or_insert_with(|| Tile {
@@ -566,8 +562,6 @@ pub fn compose(
         });
     }
 
-    // The estate joins: an owned estate tile's neighbours above, to its
-    // left and above-left carrying the same estate (`getEstateFlags`).
     let joins: Vec<(String, bool, bool, bool)> = tiles
         .values()
         .filter(|t| t.tile_type == TileType::Owned)

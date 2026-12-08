@@ -1,6 +1,3 @@
-// The committee's approval flow for a standard collection, ported from the legacy builder's
-// handleInitiateApprovalFlow: token ids → rescue content hashes on chain → deploy entities → approve.
-// Every step is idempotent, so running the flow again resumes where a closed or failed run stopped.
 import type { Entity } from '@dcl/schemas'
 import type { ContractCall } from './auth'
 import type { Collection } from './collections'
@@ -34,7 +31,6 @@ export class ApprovalError extends Error {
     | 'changed'
     | 'unsubmitted'
     | 'has_video'
-  /** The items the error is about, when the curator must be told which. */
   items?: Item[]
 
   constructor(reason: ApprovalError['reason'], message: string, items?: Item[]) {
@@ -45,10 +41,6 @@ export class ApprovalError extends Error {
   }
 }
 
-/**
- * Published items whose on-chain content hash no longer matches the builder copy. Emotes and items with
- * no server-computed hash are hashed here, in both formats, since older items may carry the Qm one.
- */
 export async function findItemsToRescue(
   collection: Collection,
   items: Item[],
@@ -78,20 +70,16 @@ export type RescueDeps = {
   waitForTransaction: (txHash: string) => Promise<boolean>
   fetchItems: () => Promise<Item[]>
   sleep?: (ms: number) => Promise<void>
-  /** Called with each chunk's targets once its transaction is mined, so a retry can leave them out. */
   onChunkMined?: (targets: RescueTarget[]) => void
-  /** Targets a previous attempt already mined: not sent again, but still waited on until indexed. */
   alreadyMined?: RescueTarget[]
 }
 
 const INDEXER_POLL_MS = 2000
 export const INDEXER_TIMEOUT_MS = 10 * 60_000
-/** How long the approval waits for builder-server to read the collection as approved before showing success anyway. */
 export const APPROVAL_INDEX_TIMEOUT_MS = 2 * 60_000
 
 const defaultSleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
 
-/** Rewrites the stale hashes on chain, one transaction per chunk, then waits until builder-server reads the new ones. */
 export async function rescueItems(
   collection: Collection,
   targets: RescueTarget[],
@@ -122,8 +110,7 @@ export async function rescueItems(
 }
 
 /**
- * Polls `read` until builder-server reflects an on-chain change. A failed read counts as "not yet": a retry of
- * the step would resend (and pay for) its transactions.
+ * Polls `read` until builder-server reflects an on-chain change; a failed read counts as "not yet", since a retry would resend (and pay for) the step's transactions.
  */
 export async function waitForIndexer<T>(
   read: () => Promise<T>,
@@ -143,8 +130,7 @@ export async function waitForIndexer<T>(
 }
 
 /**
- * Published items whose Catalyst entity is missing or differs from the builder copy. `missingOnly` leaves out edited
- * items: the Catalyst rejects them until their new hash is approved on chain.
+ * Published items missing from the Catalyst or differing from the builder copy. `missingOnly` drops edited items, which the Catalyst rejects until their hash is approved on chain.
  */
 export function findItemsToDeploy(items: Item[], entities: Entity[], missingOnly = false): Item[] {
   const byPointer = new Map<string, Entity>()
@@ -184,7 +170,6 @@ async function deployItem(collection: Collection, item: Item, deps: DeployDeps):
 export type DeployFailure = { item: Item; message: string }
 export type DeployResult = { deployed: Item[]; failed: DeployFailure[] }
 
-/** Deploys every item's entity; one failure doesn't stop the rest, the caller retries the failed ones. */
 export async function deployItems(
   collection: Collection,
   items: Item[],
@@ -211,7 +196,6 @@ export type ApproveDeps = {
   waitForTransaction: (txHash: string) => Promise<boolean>
 }
 
-/** Makes the collection mintable (also "Enable" for a disabled one). */
 export async function approveOnChain(collection: Collection, deps: ApproveDeps): Promise<string> {
   const txHash = await deps.sendTransaction(buildSetApprovedCall(deps.chainId, collection, true))
   if (!(await deps.waitForTransaction(txHash))) throw new ApprovalError('reverted', `Approval ${txHash} reverted`)

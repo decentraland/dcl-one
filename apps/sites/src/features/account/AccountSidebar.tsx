@@ -13,7 +13,6 @@ import {
   type IconProps,
 } from "@dcl/one-ui";
 
-
 import { shortAddress } from "@/data/lib/catalyst/format/address";
 
 import styles from "./AccountSidebar.module.css";
@@ -43,15 +42,10 @@ function Avatar({ imageUrl }: { imageUrl?: string }) {
 type AccountSidebarProps = {
   address: string;
   active: AccountSection | null;
-  /** Carried by each section link, so Close knows where the reader entered the settings. */
   linkState: AccountLinkState;
   className?: string;
 };
 
-/**
- * The account menu: who is signed in, the sections and log out. A rail beside the section from 1024px;
- * below it the whole `/account` screen, where each row reads as "open this section".
- */
 export function AccountSidebar({ address, active, linkState, className }: AccountSidebarProps) {
   const titleId = useId();
   const auth = useChromeAuth();

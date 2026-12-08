@@ -1,7 +1,5 @@
 // @vitest-environment jsdom
 import "../../test-setup";
-// The fitting room draws the ticked items on the shopper's own avatar, or on a mannequin when she has none, in the
-// wearable-preview iframe, and a change of items reloads the scene in place, not the iframe.
 
 import { useState } from "react";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
@@ -98,7 +96,6 @@ describe("when the shopper is signed in", () => {
   });
 
   it("should tick again for her body once the profile answers", async () => {
-    // Before her profile, the male-only shirt decides a male body and is ticked; on her female body it cannot be.
     const shirt = item("shirt", HOODIE, "upper_body", "Shirt", "male");
     render(<FittingRoom items={[shirt, ITEMS[1]!]} onClose={() => {}} />);
     expect(screen.getByRole("checkbox", { name: /Shirt/ })).toBeChecked();
@@ -132,7 +129,6 @@ describe("when the shopper is signed in", () => {
     await answerProfile({ avatar: { bodyShape: FEMALE } });
     const mounted = frame();
     fireEvent.click(screen.getByRole("checkbox", { name: /Hat/ }));
-    // A purchase evicts every Shop read, her profile included.
     act(() => invalidateShopQueries());
     expect(frame()).toBe(mounted);
     expect(params().get("profile")).toBe(ACCOUNT);
@@ -209,7 +205,6 @@ test("the ticked items go on a default mannequin through Unity's builder mode, a
   expect(frame().contentWindow).toBe(win);
   const update = posted.mock.calls.at(-1)![0] as { type: string; payload: { options: Record<string, unknown> } };
   expect(update).toMatchObject({ type: "update", payload: { options: { urns: [HOODIE] } } });
-  // Unity applies no fade setting from an update, and logs one it is sent: it stays on the mount URL.
   expect(params().get("disableFadeEffect")).toBe("true");
   expect(Object.keys(update.payload.options)).not.toContain("disableFadeEffect");
 });

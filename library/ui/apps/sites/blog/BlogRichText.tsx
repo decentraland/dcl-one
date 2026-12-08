@@ -4,13 +4,8 @@ import type { BlogImage, BlogRichTextNode } from './blogModel'
 import { BlogLink } from './BlogRouting'
 import styles from './BlogRichText.module.css'
 
-// A post body from the CMS (Contentful rich text). The node and mark set, and the link rules, follow
-// decentraland/sites (see NOTICE). A node outside the set renders its children, so its text is kept
-// and nothing throws.
-
 export type BlogRichTextProps = {
   body: BlogRichTextNode | null
-  /** The pictures the body embeds, by CMS asset id. */
   assets: Readonly<Record<string, BlogImage>>
 }
 
@@ -107,7 +102,6 @@ function render(node: BlogRichTextNode, ctx: Context): ReactNode {
   return block ? block(children) : children
 }
 
-/** The lowest heading level the body uses, so it renders as h2 under the page's h1. */
 function headingShift(body: BlogRichTextNode): number {
   let min = 7
   const walk = (node: BlogRichTextNode) => {
@@ -119,7 +113,6 @@ function headingShift(body: BlogRichTextNode): number {
   return min === 7 ? 0 : min - 2
 }
 
-/** A post body. Headings are shifted so the body's highest level renders as h2 under the page's h1. */
 export function BlogRichText({ body, assets }: BlogRichTextProps) {
   if (!body) return null
   return <div className={styles.body}>{render(body, { assets, shift: headingShift(body) })}</div>

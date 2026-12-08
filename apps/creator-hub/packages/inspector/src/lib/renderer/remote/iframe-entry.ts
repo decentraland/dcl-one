@@ -6,12 +6,10 @@ import { RendererHost } from './host';
 import type { InspectorRequest, InspectorRequestResult } from './protocol';
 import { serveRendererHost } from './rpc-transport';
 
-/** Ask the inspector to fulfil a request (assets). Passed to the renderer factory. */
 export type RequestInspector = <K extends InspectorRequest['kind']>(
   request: Extract<InspectorRequest, { kind: K }>,
 ) => Promise<InspectorRequestResult[K]>;
 
-/** Load file bytes through the boundary — what an iframe renderer wires getFile to. */
 export type RemoteAssetLoader = (src: string) => Promise<Uint8Array | null>;
 
 /**
@@ -43,9 +41,7 @@ export interface RendererIframeOptions {
    * data layer directly.
    */
   createRenderer: (loadAsset: RemoteAssetLoader) => IRenderer;
-  /** Override the parent window (tests). Defaults to window.parent. */
   parentWindow?: Window;
-  /** Override the local window (tests). Defaults to window. */
   selfWindow?: Window;
   /**
    * Provide the mini-rpc transport directly instead of building a

@@ -1,7 +1,6 @@
 import type { FeatureFlag } from './generated'
 
-/** A flag's parsed JSON payload, read as the engine reads one (`FeatureFlags::payload`): only from
- *  the enabled variant of that name. Null without a JSON payload that parses. */
+/** A flag's parsed JSON payload, read as the engine reads one (`FeatureFlags::payload`): only from the enabled variant of that name. Null without a JSON payload that parses. */
 export function flagJsonPayload(flag: FeatureFlag | undefined, variant: string): unknown {
   const served = flag?.variant
   const payload = served?.enabled === true && served.name === variant ? served.payload : null

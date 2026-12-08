@@ -1,6 +1,5 @@
-// Spring bone physics for wearables, ported from the legacy builder's lib/springBones: default
-// params, chain roots, subtree sizes (the MAX_SPRING_BONES cap counts every bone a chain drives) and
-// the merge back into `item.data.springBones`, keyed by representation model hash.
+// Spring bone physics for wearables, ported from the legacy builder: chain roots, subtree sizes
+// (capped by MAX_SPRING_BONES) and the merge into `item.data.springBones`, keyed by model hash.
 import type { BuiltItem } from '../itemFactory'
 import type { SpringBoneParams, SpringBonesData } from '@dcl/schemas'
 import { ItemType, type Item } from '../items'
@@ -29,10 +28,7 @@ export function getDefaultSpringBoneParams(): SpringBoneParams {
   return { stiffness: 2, gravityPower: 0, gravityDir: [0, -1, 0], drag: 0.5, center: undefined, isRoot: true }
 }
 
-/**
- * The tunable half of a chain's params, without `isRoot`: what the editor's copy/paste moves between
- * chains. `center` is always present so pasting a chain without one clears the target's.
- */
+/** The tunable half of a chain's params (without `isRoot`) that copy/paste moves; `center` is always kept, so pasting clears the target's. */
 export function pickTunableSpringBoneParams(params: SpringBoneParams): Omit<SpringBoneParams, 'isRoot'> {
   return {
     stiffness: params.stiffness,
@@ -55,10 +51,7 @@ function sameParams(a: SpringBoneParams, b: SpringBoneParams): boolean {
   )
 }
 
-/**
- * Whether two sets of params are the same, by value: the editor's dirty check. Key order is not
- * content — deleting a chain and adding it back must not read as an edit.
- */
+/** Value equality of two param sets for the editor's dirty check; key order does not count. */
 export function sameSpringBoneParams(a: SpringBoneParamsByHash, b: SpringBoneParamsByHash): boolean {
   const hashes = Object.keys(a)
   if (hashes.length !== Object.keys(b).length) return false
@@ -113,10 +106,7 @@ export function getChainRoots(bones: BoneNode[]): BoneNode[] {
   })
 }
 
-/**
- * Default params for the chain roots, admitted greedily in node order while the driven-bone total
- * stays within the cap (a root too big for the remaining budget is skipped, smaller ones may still fit).
- */
+/** Default params for chain roots, admitted greedily in node order while the driven-bone total stays within the cap. */
 export function getDefaultSpringBoneRoots(bones: BoneNode[]): SpringBoneParamsByName {
   const subtreeSizes = buildSubtreeSizes(bones)
   const roots: SpringBoneParamsByName = {}
@@ -136,11 +126,7 @@ export type BoneTreeNode = {
   children: BoneTreeNode[]
 }
 
-/**
- * The model's bones as a tree. Nodes that are not skin joints (meshes, the armature, empty
- * containers) are dropped and their bone descendants lift to the nearest bone ancestor, so the
- * picker shows the skeleton and nothing else.
- */
+/** The model's bones as a tree: non-joint nodes are dropped and their bone descendants lift to the nearest bone ancestor. */
 export function buildBoneTree(bones: BoneNode[]): BoneTreeNode[] {
   const boneById = new Map(bones.map(bone => [bone.nodeId, bone]))
   const childIds = new Set(bones.flatMap(bone => bone.children))
@@ -193,11 +179,7 @@ export function getInitialSpringBoneParams(item: Item, hash: string, bones: Bone
 /** What a model change carries spring bones from: the item as it stood and its params per model hash. */
 export type SpringBonesCarrySource = { item: Item; params: SpringBoneParamsByHash }
 
-/**
- * Params for a model change, carried over per body shape: a new model inherits the chains of the
- * model that served its first body shape, kept by bone name, and defaults only for roots that are
- * new to the model. Unchanged models keep their params as they are.
- */
+/** Params for a model change: a new model inherits chains by bone name from the model that served its first body shape; only new roots get defaults. */
 export function carrySpringBoneParams(
   source: SpringBonesCarrySource,
   next: Item,
@@ -265,10 +247,7 @@ export function isSpringBoneItem(item: Item): boolean {
   return item.type === ItemType.WEARABLE
 }
 
-/**
- * For a two-model item, the hashes whose model has spring bones but no chain configured while the
- * other model has some: saving would ship physics for one body shape only.
- */
+/** For a two-model item: hashes whose model has spring bones but no chain configured while the other has some; saving would ship physics for one shape only. */
 export function getShapesMissingSpringBones(
   paramsByHash: SpringBoneParamsByHash,
   bonesByHash: Record<string, BoneNode[]>
@@ -290,12 +269,7 @@ export function pendingBlobsByHash(pending: BuiltItem): Record<string, Blob> {
   return blobs
 }
 
-/**
- * The spring bones to store with a model change saved on its own: the params as they stand (the form's,
- * unsaved tuning included, else the saved ones) carried onto the new models by bone name, defaults for
- * roots new to them. `null` when no new model has spring bones (the replaced model's params go),
- * `undefined` for items without models.
- */
+/** Spring bones to store with a model change saved on its own: the params carried onto the new models by bone name. `null` when no new model has spring bones; `undefined` for items without models. */
 export async function carrySpringBonesForSave(
   fetchBones: (hash: string, blob?: Blob) => Promise<BoneNode[]>,
   item: Item,

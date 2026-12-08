@@ -47,7 +47,6 @@ export type ConfirmOptions = {
   sleep?: (ms: number) => Promise<void>;
 };
 
-/** Wait for a relayed hash; resolves only on a successful receipt. */
 export async function confirmMetaTx(txHash: string, what: string, opts: ConfirmOptions): Promise<string> {
   const reader = opts.reader ?? shopChainReader();
   const receipt = await waitForReceipt(reader, opts.chainId, txHash, {

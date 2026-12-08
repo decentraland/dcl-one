@@ -24,14 +24,10 @@ export type BuilderSeed = {
   items?: RemoteItemRow[]
   curations?: RemoteCurationRow[]
   thirdParties?: RemoteThirdPartyRow[]
-  /** Item slots each third party has left, by id. */
   slots?: Record<string, number>
   itemCurations?: RemoteItemCurationRow[]
-  /** What GET /collections/:id/approvalData answers, by collection id (linked collections). */
   approvalData?: Record<string, LinkedApprovalDataRow>
-  /** Addresses seated on the curation committee. */
   committee?: string[]
-  /** The review timeline (builder-server #813), in any order: the server lists it newest first. */
   events?: RemoteCollectionEventRow[]
 }
 
@@ -57,7 +53,6 @@ export type BuilderResponse = { status: number; body: unknown }
 type Status = 'draft' | 'published' | 'under_review' | 'rejected' | 'disabled'
 const STATUSES: Status[] = ['published', 'draft', 'under_review', 'rejected', 'disabled']
 
-// What builder-server keeps from its own row on a PUT, whatever the client sends.
 const SERVER_OWNED_COLLECTION_FIELDS = [
   'eth_address',
   'urn',
@@ -89,7 +84,6 @@ const notFound = (what: string): BuilderResponse => ({ status: 404, body: { ok: 
 
 const isLinked = (row: RemoteCollectionRow) => row.urn.split(':')[3] === 'collections-thirdparty'
 
-// Mirrors builder-server's `/:address/collections` status filter (Collection.getStatusStatement).
 function statusOf(row: RemoteCollectionRow): Status | null {
   if (isLinked(row)) return null
   if (!row.is_published) return 'draft'
@@ -119,7 +113,6 @@ export type RemoteCurationRow = {
   collection_id: string
   status: 'pending' | 'approved' | 'rejected'
   assignee: string | null
-  /** `'validator'` or the deciding curator; null while undecided. */
   reviewed_by?: string | null
   rejection_reasons?: string[] | null
   rejection_message?: string | null
@@ -140,10 +133,6 @@ const AMOY_COLLECTION_FACTORY = '0x802de0c509add2ee29de24de7225daaff4741c43'
 const AMOY_FORWARDER = '0x7b1fe9de545b22cb553766817b84d655ce8121c9'
 const AMOY_COLLECTION_CODE_HASH = '0xe8aa6287567a0945907cc65108e8b18ba8cd8bff5675eb3b3d405125525ed1cf'
 
-/**
- * An in-memory builder-server: reads answer from the store and writes mutate it, so a reload shows what was
- * saved and a spec asserts outcomes rather than requests. Routes the suite doesn't need yet answer null.
- */
 export function createBuilderServer(seed: BuilderSeed = {}) {
   const collections = new Map((seed.collections ?? []).map(row => [row.id, structuredClone(row)]))
   const items = new Map((seed.items ?? []).map(row => [row.id, structuredClone(row)]))
@@ -210,7 +199,6 @@ export function createBuilderServer(seed: BuilderSeed = {}) {
     return ok({ ...paginate(rows, query), counts })
   }
 
-  // builder-server's curation filters (Collection.model getCurationStatusStatement), standard collections only.
   function curationStatusMatches(row: RemoteCollectionRow, status: string): boolean {
     const curation = curations.get(row.id)
     const onChain = !!row.contract_address && row.is_published
@@ -289,7 +277,6 @@ export function createBuilderServer(seed: BuilderSeed = {}) {
     return ok(withCount(saved))
   }
 
-  // What the indexer behind builder-server would learn from a mined transaction.
   function applyTransaction(tx: SentTransaction) {
     const row = byContract(tx.to)
     const args = tx.args
@@ -356,7 +343,6 @@ export function createBuilderServer(seed: BuilderSeed = {}) {
               (!!item.catalyst_content_hash && item.catalyst_content_hash === item.local_content_hash)
         )
         .filter(item => mappingStatus !== 'missing_mapping' || !item.mappings)
-        // No fixture has a mapping waiting for migration.
         .filter(() => mappingStatus !== 'unpublished_mapping')
       return ok(query.has('page') ? paginate(rows, query) : rows)
     }
@@ -529,7 +515,6 @@ export function createBuilderServer(seed: BuilderSeed = {}) {
       return row ? ok(withCount(row)) : notFound('collection')
     }
     if (method === 'GET' && parts.length === 1 && head === 'collections') return listCurationCollections(query)
-    // An appeal opens a new pending request over the rejection, as builder-server does.
     if (head === 'collections' && id && sub === 'curation' && subPath === 'appeal' && method === 'POST') {
       // The same answers as builder-server, which the client tells apart by message.
       const latest = eventsOf(id)[0]

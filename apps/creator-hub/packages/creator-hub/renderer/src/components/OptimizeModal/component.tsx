@@ -57,8 +57,6 @@ function InfoTip({ tip }: { tip: string }) {
   );
 }
 
-// Text button with a chevron that reveals a block below it, so optional detail (the tool list,
-// the per-model table) reads as "more info" rather than as a setting.
 function Disclosure({
   open,
   label,
@@ -118,7 +116,6 @@ function SizeField({
   );
 }
 
-// Label + info icon, for a switch or a field. `id` lets the control take the text as its name.
 function LabelWithInfo({ id, text, tip }: { id?: string; text: string; tip: string }) {
   return (
     <span className="label-with-info">
@@ -184,7 +181,6 @@ export function OptimizeModal({ project }: { project?: Project | null }) {
   const isRunning = runStatus === 'loading';
   const isReverting = revertStatus === 'loading';
 
-  // The consent screen lists the pinned toolchain, so fetch that list as soon as the modal opens.
   useEffect(() => {
     if (isOpen) dispatch(actions.loadTools());
   }, [isOpen, dispatch]);
@@ -193,29 +189,24 @@ export function OptimizeModal({ project }: { project?: Project | null }) {
     if (isOpen) setDontShowAgain(false);
   }, [isOpen]);
 
-  // A creator who asked not to see the disclosure again goes straight to the scan.
   useEffect(() => {
     if (isOpen && !acknowledged && settings.optimizerConsentAcknowledged) {
       dispatch(actions.acknowledge());
     }
   }, [isOpen, acknowledged, settings.optimizerConsentAcknowledged, dispatch]);
 
-  // Nothing is downloaded until the creator has seen the disclosure and continued.
   useEffect(() => {
     if (isOpen && acknowledged && projectPath && tools?.status === 'missing') {
       if (installStatus === 'idle') dispatch(actions.installTools(projectPath));
     }
   }, [isOpen, acknowledged, projectPath, tools?.status, installStatus, dispatch]);
 
-  // Scan the scene only once the tools are on disk — so nothing touches the creator's files
-  // before they've decided to proceed and the run can actually happen.
   useEffect(() => {
     if (isOpen && acknowledged && projectPath && tools?.status === 'ready') {
       dispatch(actions.scanProject(projectPath));
     }
   }, [isOpen, acknowledged, projectPath, tools?.status, dispatch]);
 
-  // Stream progress for this scene while the modal is open.
   useEffect(() => {
     if (!isOpen || !projectPath) return;
     const { cleanup } = optimizerPreload.subscribeProgress(projectPath, p =>
@@ -247,8 +238,6 @@ export function OptimizeModal({ project }: { project?: Project | null }) {
     if (!isRunning && !isReverting) dispatch(actions.close());
   }, [isRunning, isReverting, dispatch]);
 
-  // Configuring and running a job should not be lost to a stray click beside the dialog, so
-  // only the X, Escape and the buttons close it.
   const handleModalClose = useCallback(
     (_event?: unknown, reason?: ModalCloseReason) => {
       if (reason === 'backdropClick') return;
@@ -287,8 +276,6 @@ export function OptimizeModal({ project }: { project?: Project | null }) {
     const counts = { optimized: 0, unchanged: 0, skipped: 0, up_to_date: 0, failed: 0 };
     for (const f of files) counts[f.status]++;
     const saved = (f: (typeof files)[number]) => f.bytesBefore - f.bytesAfter;
-    // Failures first (the only rows that need acting on), then most-impactful — what a creator
-    // wants to scan.
     const sorted = [...files].sort((a, b) => {
       if ((a.status === 'failed') !== (b.status === 'failed')) {
         return a.status === 'failed' ? -1 : 1;

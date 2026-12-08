@@ -1,13 +1,9 @@
 /**
- * The legacy site's `mac_arch` on a download `Click` (decentraland/sites `src/modules/macArchHint.ts`), kept with its
- * original classification so the warehouse series does not shift: any renderer naming Apple counts as Apple Silicon,
- * including Safari's masked "Apple GPU" and Chrome's "ANGLE (Apple, …)" prefix over an Intel or AMD GPU. Installer
- * selection uses `detectMacChip` (`data/lib/download/mac-chip.ts`) instead, which tells those apart; the two must
- * stay separate.
+ * The legacy site's `mac_arch` on a download `Click` (decentraland/sites `src/modules/macArchHint.ts`), kept so the warehouse series does not shift.
+ * Any renderer naming Apple counts as Apple Silicon, including masked Safari and Chrome's ANGLE prefix. Installer selection uses `detectMacChip` instead.
  */
 export type LegacyMacArch = "apple_silicon" | "intel" | "unknown";
 
-/** The legacy classification of a WebGL unmasked renderer; null means no renderer could be read. */
 export function legacyMacArchFromRenderer(renderer: string | null): LegacyMacArch {
   if (!renderer) return "unknown";
   if (/apple/i.test(renderer)) return "apple_silicon";
@@ -27,7 +23,6 @@ function readWebGlRenderer(): string | null {
   return renderer;
 }
 
-/** Null off a real Mac: an iPhone never says "Macintosh", and an iPad that does has a touch screen. */
 function detect(): LegacyMacArch | null {
   if (!/Macintosh/.test(navigator.userAgent)) return null;
   if (navigator.maxTouchPoints > 1) return null;
@@ -46,7 +41,6 @@ export function legacyMacArch(): LegacyMacArch | null {
   return cached;
 }
 
-/** Test hook: forget the memoized value so a test can change the browser. */
 export function resetLegacyMacArch(): void {
   cached = undefined;
 }

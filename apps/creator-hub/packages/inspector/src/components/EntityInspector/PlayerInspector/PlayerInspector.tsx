@@ -39,32 +39,22 @@ export default withSdk<Props>(({ sdk }) => {
 
   const [spawnPoints, addSpawnPoint, modifySpawnPoint, removeSpawnPoint, setSpawnPoints] =
     useArrayState<SceneSpawnPoint>(componentValue?.spawnPoints ?? []);
-  // Whether a spawn-area input is focused — gates the render-time CRDT→local sync
-  // below so live writes don't clobber the field mid-typing.
+  // A focused spawn-area input blocks the render-time CRDT sync, so live writes don't clobber typing.
   const [isFocused, setIsFocused] = useState(false);
 
-  // Render-time sync: ensure spawnPoints stays in sync with componentValue.spawnPoints
-  // before effects run. useArrayState defers its sync to a useEffect, which means
-  // downstream effects (like the sync effect below) can see stale spawnPoints and
-  // accidentally push old data back to the engine — causing an infinite update loop
-  // when an external source (e.g. PlayerTree) modifies spawnPoints.
+  // Render-time sync: useArrayState syncs in an effect, which would push stale spawnPoints back to
+  // the engine and loop when an external source (e.g. PlayerTree) changes them.
   const prevCvSpawnPointsRef = useRef(componentValue?.spawnPoints);
   if (prevCvSpawnPointsRef.current !== componentValue?.spawnPoints) {
     prevCvSpawnPointsRef.current = componentValue?.spawnPoints;
     const cvSpawnPoints = componentValue?.spawnPoints ?? [];
-    // Don't pull the CRDT value back into local state WHILE a field is focused:
-    // writes are now live (see the effect below), so the async round-trip can lag
-    // the user's typing — re-syncing then would clobber the input mid-edit and jump
-    // the cursor. Skip while focused; a blur re-runs this and reconciles.
+    // Skipped while focused: the async round-trip of live writes would clobber typing. A blur re-runs this.
     if (!isFocused && recursiveCheck(cvSpawnPoints, spawnPoints, 2)) {
       setSpawnPoints([...cvSpawnPoints]);
     }
   }
 
-  // Spawn-point handles go through the renderer-agnostic contract. A renderer
-  // without in-scene handles no-ops them; the panel still edits spawn-point
-  // values via the form. (Named *controller* to avoid colliding with the
-  // `spawnPoints` array-state above.)
+  // Spawn-point handles go through the renderer contract; a renderer without handles no-ops them.
   const spawnPointController = sdk.renderer.spawnPoints;
 
   const [selectedSpawnPointIndex, setSelectedSpawnPointIndex] = useState<number | null>(() =>
@@ -147,7 +137,6 @@ export default withSdk<Props>(({ sdk }) => {
       );
     };
 
-    // Attach handle for any already-selected spawn point
     const currentIndex = spawnPointController.getSelectedIndex();
     if (currentIndex !== null) {
       attachGizmo(currentIndex, spawnPointController.getSelectedTarget());
@@ -188,11 +177,7 @@ export default withSdk<Props>(({ sdk }) => {
     [showBoundsWarning],
   );
 
-  // Persist spawn-point edits LIVE (not only on blur): writing on every change lets
-  // the marker + move gizmo track the field as you type. This is safe because the
-  // fields' displayed value comes from local `spawnPoints` (not the CRDT), and the
-  // render-time sync above is skipped while focused — so the async CRDT round-trip
-  // can't clobber the input mid-edit. isComponentEqual drops redundant writes.
+  // Spawn-point edits persist live so the gizmo tracks typing; isComponentEqual drops redundant writes.
   useEffect(() => {
     if (isComponentEqual({ ...componentValue, spawnPoints })) return;
     setComponentValue({ ...componentValue, spawnPoints });

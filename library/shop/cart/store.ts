@@ -23,7 +23,6 @@ import type { CartStorage } from "./storage";
 export type { CartStorage } from "./storage";
 
 export type CartSnapshot = {
-  /** Lowercase active account, or null when signed out. */
   account: string | null;
   lines: CartLine[];
   checkout: PurchaseState | null;

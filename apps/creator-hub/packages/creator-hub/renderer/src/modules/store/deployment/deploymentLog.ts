@@ -9,13 +9,8 @@ import { deploy, executeDeployment, statusRegistryPolled } from './slice';
 
 const write = (entry: DeploymentLogEntry) => misc.logDeployment(entry).catch(() => undefined);
 
-/** The rootCID and registry each `executeDeployment` run reads its status from. */
 const polling = new Map<string, { rootCID: string; registry: string }>();
 
-/**
- * Writes each publish's outcome to the app log, which a bug report attaches: the upload, the
- * registry its status is read from, and how that status ended.
- */
 export const deploymentLogMiddleware: Middleware = () => next => action => {
   const result = next(action);
   if (statusRegistryPolled.match(action)) {
@@ -28,7 +23,6 @@ export const deploymentLogMiddleware: Middleware = () => next => action => {
   ) {
     const { requestId } = action.meta;
     const polled = polling.get(requestId);
-    // A run that never polled failed before the upload finished: `deploy` logged that.
     if (polled) {
       polling.delete(requestId);
       void write({ outcome: 'status', ...polled, result: statusResult(action) });

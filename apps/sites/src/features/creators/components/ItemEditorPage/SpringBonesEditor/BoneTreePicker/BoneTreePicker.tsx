@@ -10,17 +10,14 @@ import { useListbox } from '../../../Select/useListbox'
 import type { BoneNode, BoneTreeNode } from '@/data/lib/creators/springBones'
 import styles from './BoneTreePicker.module.css'
 
-/** The picker needs a value for "no bone"; the schema's own value for it is `undefined`. */
 export const NO_BONE = '__none__'
 
 type Props = {
   tree: BoneTreeNode[]
   value: string | undefined
   onChange: (name: string | undefined) => void
-  /** Label of the "no bone" row, also shown in the trigger while nothing is picked. */
   noneLabel: string
   clearLabel: string
-  /** Bones of this type are listed for context but cannot be picked. */
   disabledType?: BoneNode['type']
   disabled?: boolean
   ariaLabel?: string
@@ -33,7 +30,6 @@ const ROW_PADDING = 10
 
 type Row = { bone: BoneNode; depth: number; hasChildren: boolean; expanded: boolean; selectable: boolean }
 
-/** Bone hierarchy dropdown: the model's skeleton as a collapsible tree, one bone selectable. */
 export function BoneTreePicker({
   tree,
   value,

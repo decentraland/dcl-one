@@ -110,18 +110,12 @@ type DCLNamesPage = {
 /** lamb2's largest `pageSize` for `/lambdas/users/{address}/names`. */
 const NAMES_PAGE_SIZE = 1000;
 
-/** How many `/lambdas/names/{name}/owner` lookups run at once. */
 const OWNER_LOOKUPS = createLimit(8);
 
-/**
- * DCL NAMEs from the content server's lambdas (`PEER_URL`), the node's own NAME source: on a
- * dcl-one node its nft index, on another catalyst lamb2's reader.
- */
 export class DCLNames {
   private lambdas = `${config.get('PEER_URL')}/lambdas`;
   private timeout = 10000;
 
-  /** Every DCL NAME `address` holds, as `<name>.dcl.eth`, walked page by page. */
   public async fetchNames(address: string) {
     const owner = encodeURIComponent(address.toLowerCase());
     const results: string[] = [];
@@ -188,7 +182,6 @@ export class DCLNames {
   }
 }
 
-/** Releases a response whose body is not read, so its connection is not held until collected. */
 async function discard(response: Response) {
   await response.body?.cancel().catch(() => undefined);
 }

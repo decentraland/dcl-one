@@ -919,7 +919,6 @@ async fn create(
         ));
     }
     for row in &rows {
-        // A claimed slot is uploaded when its bytes are in the store.
         let uploaded = match row.get::<Option<String>, _>("content_hash") {
             Some(hash) => state.storage.exist(&hash).await.map_err(|error| {
                 tracing::error!(%error, "reading report evidence");
@@ -1112,7 +1111,6 @@ async fn evidence(
             (CACHE_CONTROL, "private, no-store".to_string()),
             (X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
             (CONTENT_SECURITY_POLICY, "sandbox".to_string()),
-            // The key is `sanitize_filename`'s output: no quote, no control character.
             (
                 CONTENT_DISPOSITION,
                 format!("attachment; filename=\"{key}\""),
@@ -1411,7 +1409,6 @@ mod tests {
             super::upload_path(report_id.parse().unwrap(), &key)
         );
 
-        // The bytes must be what the presign declared.
         let headers = signed_at_mount(&reporter_key, "put", &upload_path).await;
         let (status, _, _) = call(
             &app,
@@ -1454,7 +1451,6 @@ mod tests {
         assert_eq!(value["data"]["id"], report_id);
         assert_eq!(value["data"]["evidenceKeys"], json!([key]));
 
-        // A second filing, or another upload, of a filed report is refused.
         let headers = signed_at_mount(&reporter_key, "post", CREATE).await;
         let (status, _, _) = call(
             &app,
@@ -1478,7 +1474,6 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::CONFLICT);
 
-        // The moderator token reads the queue; nobody else does.
         let list_path = format!("/api/reports?reported={reported}");
         let (status, _, _) = call(&app, "get", &list_path, HeaderMap::new(), "", vec![]).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -1557,8 +1552,6 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::FORBIDDEN);
 
-        // The signer itself cannot file before every upload landed, nor with
-        // a key the presign never named, nor under an unknown report id.
         let headers = signed_at_mount(&reporter_key, "post", CREATE).await;
         let (status, _, _) = call(
             &app,
@@ -1593,7 +1586,6 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
 
-        // Unsigned requests (no auth chain) never reach the rows.
         let (status, _, _) = call(
             &app,
             "post",
@@ -1615,7 +1607,6 @@ mod tests {
         };
         let reporter_key = random_key();
         let reported = fresh_wallet();
-        // Slots presigned ahead of the limit are refused at filing time.
         let (spare_id, spare_key, spare_upload) = presign_one(&app, &reporter_key).await;
         let headers = signed_at_mount(&reporter_key, "put", &spare_upload).await;
         let (status, value, _) = call(
@@ -1643,7 +1634,6 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
-        // A new presign is refused early, with the same status.
         let body = json!({ "files": [{ "filename": "late.png", "contentType": "image/png", "fileSize": PNG.len() }] });
         let headers = signed_at_mount(&reporter_key, "post", PRESIGN).await;
         let (status, _, _) = call(
@@ -1656,7 +1646,6 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
-        // The limit is per wallet.
         let (status, value) = file_one(&app, &random_key(), &reported).await;
         assert_eq!(status, StatusCode::OK, "{value}");
         let list_path = format!("/api/reports?reported={reported}");
@@ -1680,14 +1669,12 @@ mod tests {
             eprintln!("SKIP: player reports need CATALYST_TEST_DATABASE_URL");
             return;
         };
-        // Each presign is a fresh key, so no wallet quota is near.
         for _ in 0..SOURCE_SLOTS_PER_DAY as usize / MAX_FILES {
             let (status, value) = presign_full(&app, &random_key(), "203.0.113.7").await;
             assert_eq!(status, StatusCode::OK, "{value}");
         }
         let (status, _) = presign_full(&app, &random_key(), "203.0.113.7").await;
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
-        // An IPv6 client is its /64, and another address has its own budget.
         for _ in 0..SOURCE_SLOTS_PER_DAY as usize / MAX_FILES {
             let (status, value) = presign_full(&app, &random_key(), "2001:db8:0:1::7").await;
             assert_eq!(status, StatusCode::OK, "{value}");
@@ -1712,7 +1699,6 @@ mod tests {
             let (status, value) = presign_full(&app, &wallet, address).await;
             assert_eq!(status, StatusCode::OK, "{value}");
         }
-        // Kept, these refusals would spend the whole of the address's budget.
         for _ in 0..SOURCE_SLOTS_PER_DAY as usize / MAX_FILES {
             let (status, value) = presign_full(&app, &wallet, address).await;
             assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{value}");
@@ -1765,8 +1751,6 @@ mod tests {
             eprintln!("SKIP: player reports need CATALYST_TEST_DATABASE_URL");
             return;
         };
-        // Each presign is a fresh wallet at a fresh address, so no wallet
-        // quota and no address budget is near. A small file counts for the floor.
         let (status, value) = presign_sized(&app, "203.0.113.21", MAX_FILE_BYTES_I64).await;
         assert_eq!(status, StatusCode::OK, "{value}");
         let first = Uuid::parse_str(value["reportId"].as_str().unwrap()).unwrap();
@@ -1774,7 +1758,6 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{value}");
         let (status, value) = presign_sized(&app, "203.0.113.23", 1).await;
         assert_eq!(status, StatusCode::OK, "{value}");
-        // The bound is full: one more byte is refused and mints no slot.
         let (status, value) = presign_sized(&app, "203.0.113.24", 1).await;
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{value}");
         assert!(
@@ -1786,7 +1769,6 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(slots, 3);
-        // A slot past the window no longer counts.
         sqlx::query(
             "UPDATE social.player_report_evidence \
              SET created_at = created_at - ($2::int + 1) * interval '1 hour' \
@@ -1848,7 +1830,6 @@ mod tests {
         };
         assert_eq!(source_share(NODE_SHARE_DIVISOR * share), share);
         assert_eq!(source_share(1), NODE_SHARE_FLOOR_BYTES);
-        // Five addresses take all they may, each presign a fresh wallet.
         for n in 1..=5 {
             let address = format!("203.0.113.{n}");
             for _ in 0..6 {
@@ -1859,7 +1840,6 @@ mod tests {
             assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{value}");
             assert!(value.to_string().contains("This address"), "{value}");
         }
-        // The node still takes the files of a sixth.
         let (status, value) = presign_sized(&app, "203.0.113.6", MAX_FILE_BYTES_I64).await;
         assert_eq!(status, StatusCode::OK, "{value}");
         let _ = std::fs::remove_dir_all(dir);
@@ -1876,10 +1856,8 @@ mod tests {
         let (filled, _, filled_path) = presign_one(&app, &filled_key).await;
         let status = put_from(&app, &filled_key, &filled_path, "203.0.113.30", PNG).await;
         assert_eq!(status, StatusCode::OK);
-        // Both slots count in their upload time.
         let (status, value) = presign_sized(&app, "203.0.113.31", 1).await;
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{value}");
-        // Past it the slot nobody filled leaves the count; the filled one stays.
         for id in [&empty, &filled] {
             age(&pool, id, RESERVATION_MINUTES + 1).await;
         }
@@ -1887,7 +1865,6 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{value}");
         let (status, value) = presign_sized(&app, "203.0.113.33", 1).await;
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{value}");
-        // The slot that left the count takes no file.
         let status = put_from(&app, &empty_key, &empty_path, "203.0.113.30", PNG).await;
         assert_eq!(status, StatusCode::GONE);
         assert_eq!(content_hash_of(&pool, &empty).await, None);
@@ -1904,13 +1881,11 @@ mod tests {
         let (report_id, _, upload_path) = presign_one(&app, &key).await;
         let status = put_from(&app, &key, &upload_path, "203.0.113.41", PNG).await;
         assert_eq!(status, StatusCode::OK);
-        // Other bytes are refused, whatever address sends them.
         let other = other_png();
         for address in ["203.0.113.42", "203.0.113.43", "2001:db8:0:42::1"] {
             let status = put_from(&app, &key, &upload_path, address, &other).await;
             assert_eq!(status, StatusCode::CONFLICT);
         }
-        // The same bytes again answer as the first time.
         let status = put_from(&app, &key, &upload_path, "203.0.113.44", PNG).await;
         assert_eq!(status, StatusCode::OK);
         let (first, second) = (
@@ -1935,14 +1910,12 @@ mod tests {
         };
         let key = random_key();
         let (report_id, _, upload_path) = presign_one(&app, &key).await;
-        // A file where the store keeps its tree: every write fails.
         let tree = dir.join("contents");
         std::fs::remove_dir_all(&tree).unwrap();
         std::fs::write(&tree, b"").unwrap();
         let status = put_from(&app, &key, &upload_path, "203.0.113.45", PNG).await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(content_hash_of(&pool, &report_id).await, None);
-        // The slot is free again: with the store back it takes a body, any one.
         std::fs::remove_file(&tree).unwrap();
         std::fs::create_dir_all(&tree).unwrap();
         let other = other_png();
@@ -1963,7 +1936,6 @@ mod tests {
         };
         let key = random_key();
         let (report_id, slot, upload_path) = presign_one(&app, &key).await;
-        // The claim of a `PUT` whose write to the store has not ended.
         sqlx::query(
             "UPDATE social.player_report_evidence \
              SET content_hash = $2, uploaded_at = timezone('UTC', now()) WHERE report_id = $1",
@@ -1999,7 +1971,6 @@ mod tests {
             eprintln!("SKIP: player reports need CATALYST_TEST_DATABASE_URL");
             return;
         };
-        // The table as it was before the step, with one slot.
         sqlx::raw_sql(
             "ALTER TABLE social.player_report_evidence DROP COLUMN source_key; \
              INSERT INTO social.player_report_evidence \
@@ -2016,7 +1987,6 @@ mod tests {
         let keys = "SELECT source_key FROM social.player_report_evidence ORDER BY created_at";
         let before: Vec<Option<String>> = sqlx::query_scalar(keys).fetch_all(&pool).await.unwrap();
         assert_eq!(before, [None]);
-        // That slot counts for the node, and a new slot keeps its address.
         let (status, value) = presign_sized(&app, "203.0.113.46", 1).await;
         assert_eq!(status, StatusCode::OK, "{value}");
         let (status, value) = presign_sized(&app, "203.0.113.47", 1).await;
@@ -2032,9 +2002,8 @@ mod tests {
             eprintln!("SKIP: player reports need CATALYST_TEST_DATABASE_URL");
             return;
         };
-        // Two files' bytes over a day would refill a KiB every 8.4 s, which a
-        // slow runner can reach between the spends below: over a month, not
-        // one KiB refills while the test runs.
+        // Two files' bytes over a day would refill a KiB every 8.4 s, which a slow runner can reach between
+        // spends: over a month, not one KiB refills while the test runs.
         let month = std::time::Duration::from_secs(30 * 24 * 60 * 60);
         let budget = FleetLimiter::new(KIB_SCOPE, kib(2 * MAX_FILE_BYTES), month)
             .with_store_deadline(STORE_WAIT);
@@ -2063,7 +2032,6 @@ mod tests {
         assert!(spent(first.clone(), kib(MAX_FILE_BYTES)).await);
         assert!(!spent(first.clone(), 1).await);
         assert!(spent(second, 1).await);
-        // A failed store gives the bytes back.
         charge.refund(&pool).await;
         assert!(spent(first, 1).await);
     }
@@ -2118,7 +2086,6 @@ mod tests {
         let (status, value) = file_one(&app, &reporter_key, &fresh_wallet()).await;
         assert_eq!(status, StatusCode::OK, "{value}");
         let filed = value["data"]["id"].as_str().unwrap().to_string();
-        // The abandoned and the filed slots are past the window; the pending one is not.
         for id in [&abandoned, &filed] {
             sqlx::query(
                 "UPDATE social.player_report_evidence \
@@ -2146,7 +2113,6 @@ mod tests {
         assert!(!left.contains(&Uuid::parse_str(&abandoned).unwrap()));
         assert!(left.contains(&Uuid::parse_str(&pending).unwrap()));
         assert!(left.contains(&Uuid::parse_str(&filed).unwrap()));
-        // The filed slot past the window lost its address key; the pending one has it.
         let keyed: Vec<Uuid> = sqlx::query_scalar(
             "SELECT report_id FROM social.player_report_evidence \
              WHERE report_id = ANY($1) AND source_key IS NOT NULL",
@@ -2160,7 +2126,6 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(keyed, [Uuid::parse_str(&pending).unwrap()]);
-        // Nothing is left to sweep, and the expired report cannot be filed.
         assert_eq!(sweep_expired_slots(&pool).await.unwrap(), 0);
         let headers = signed_at_mount(&reporter_key, "post", CREATE).await;
         let (status, _, _) = call(

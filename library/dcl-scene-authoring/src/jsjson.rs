@@ -234,8 +234,7 @@ impl Parser<'_> {
             self.i += 1;
             self.ws();
             let val = self.value()?;
-            // A repeated key keeps its first position and takes its last
-            // value, as in a JavaScript object.
+            // A repeated key keeps its first position and takes its last value, as in a JavaScript object.
             let scanned = entries.len().min(OBJECT_SCAN_KEYS);
             if let Some(entry) = entries[..scanned].iter_mut().find(|(k, _)| *k == key) {
                 entry.1 = val;
@@ -632,8 +631,7 @@ mod tests {
 
     #[test]
     fn an_object_of_any_size_is_the_object_that_assignment_makes() {
-        // Around `OBJECT_SCAN_KEYS`, at the first size of the index (64 slots
-        // hold 32 keys) and past several of its growths.
+        // Around `OBJECT_SCAN_KEYS`, at the first size of the index (64 slots hold 32 keys) and past several of its growths.
         for unique in [0, 1, 31, 32, 33, 63, 64, 65, 97, 200, 5000] {
             let mut members: Vec<(String, f64)> = Vec::new();
             for i in 0..unique {
@@ -678,8 +676,7 @@ mod tests {
         let (first, second) = ONE_HASH;
         assert_ne!(first, second);
         assert_eq!(KeyIndex::hash(first), KeyIndex::hash(second));
-        // Both keys are past the first `OBJECT_SCAN_KEYS`, so the index holds
-        // them in two slots with one hash.
+        // Both keys are past the first `OBJECT_SCAN_KEYS`, so the index holds them in two slots with one hash.
         let mut members = numbered("k", 40);
         members.push((first.to_string(), 1.0));
         members.push((second.to_string(), 2.0));
@@ -702,8 +699,7 @@ mod tests {
 
     #[test]
     fn an_indexed_object_inside_an_indexed_object() {
-        // Two objects of more than `OBJECT_SCAN_KEYS` keys, each with a key
-        // of the first `OBJECT_SCAN_KEYS` and keys after them named again.
+        // Two objects of more than `OBJECT_SCAN_KEYS` keys, each with a key of the first `OBJECT_SCAN_KEYS` and keys after them named again.
         let mut kept = numbered("i", 50);
         kept.push(("i45".to_string(), 1000.0));
         kept.push(("i3".to_string(), 2000.0));
@@ -770,9 +766,7 @@ mod tests {
 
     #[test]
     fn escaped_empty_and_non_ascii_keys_past_the_scanned_keys() {
-        // After `OBJECT_SCAN_KEYS` keys: a key with an escape and its `\u`
-        // spelling, the empty key, and a key outside ASCII and its `\u`
-        // spelling, each one key named two times.
+        // After `OBJECT_SCAN_KEYS` keys: a key with an escape and its `\u` spelling, the empty key, and a key outside ASCII and its `\u` spelling, each one key named two times.
         let first = numbered("k", 32);
         let text = format!(
             "{{{},{}}}",

@@ -26,8 +26,6 @@ fn cast_presenter_public_url(raw: &str) -> Result<String, String> {
     Ok(url.as_str().trim_end_matches('/').into())
 }
 
-// @well-known-components/env-config-provider getNumber uses parseFloat,
-// including numeric prefixes and Infinity, and rejects NaN.
 fn source_number(raw: &str) -> Result<f64, String> {
     let raw =
         raw.trim_start_matches(|c: char| c == '\u{feff}' || (c != '\u{85}' && c.is_whitespace()));
@@ -894,10 +892,6 @@ pub struct SocialConfig {
     #[arg(long, env = "MEDIA_CONVERT_REMOTE_SOURCES", default_value_t = false, action = clap::ArgAction::Set)]
     pub media_convert_remote_sources: bool,
 
-    // social/profile_images: avatar face/body images from the profile
-    // entity's own files, the renderer and the upstream service as gated
-    // fallbacks. Rendered and fetched images are blobs in the ONE store
-    // (social.profile_images); this directory only holds render scratch.
     #[arg(
         long,
         env = "PROFILE_IMAGES_CACHE_DIR",
@@ -1357,8 +1351,6 @@ mod tests {
                     )
                 })
                 .collect::<Vec<_>>();
-            // Compliance is configured by any of its settings; without its key
-            // a model configures it, and the source's key requirement applies.
             if omitted == Some("OPEN_AI_API_KEY") {
                 pairs.push(("OPEN_AI_MODEL", "fixture"));
             }
@@ -1564,7 +1556,6 @@ mod tests {
         );
     }
 
-    // Executed source values: source-contracts/referral-numbers.json.
     #[test]
     fn referral_numbers_use_the_executed_source_configuration_values() {
         for name in ["REFERRAL_MAX_IP_MATCHES", "REFERRAL_MIN_LOGIN_DAYS"] {

@@ -10,7 +10,6 @@ import type {
 import { GizmoType } from '../../utils/gizmo';
 import type { BevySceneContext } from './BevySceneContext';
 
-/** Map the ECS Selection gizmo enum → the wire's gizmo mode string. */
 function toGizmoMode(gizmo: GizmoType | undefined): GizmoMode {
   switch (gizmo) {
     case GizmoType.POSITION:
@@ -37,7 +36,6 @@ function toGizmoMode(gizmo: GizmoType | undefined): GizmoMode {
  * works for all gizmo modes.
  */
 
-/** Minimal BroadcastChannel surface (also used by pick-bridge). */
 interface Channel {
   postMessage(msg: unknown): void;
   close(): void;
@@ -56,7 +54,6 @@ export interface SelectionBridgeOptions {
     getSnap(): { position: number; rotation: number; scale: number } | null;
     onChange(cb: () => void): () => void;
   };
-  /** Test seam: the channel to post on. Defaults to a real BroadcastChannel. */
   channel?: Channel;
 }
 
@@ -87,7 +84,6 @@ export function createSelectionBridge(options: SelectionBridgeOptions): () => vo
       // (set-spawn-gizmo). Posting an entity selection for them here would fight
       // that — clear the entity gizmo instead by skipping them.
       if (e === context.engine.PlayerEntity || e === context.engine.RootEntity) continue;
-      // Hidden entities are invisible — no gizmo and nothing to outline.
       if (Hide.getOrNull(e)?.value) continue;
       // A locked entity still gets an outline (selection feedback), just no gizmo:
       // it can be selected in the tree to see/edit its components but must not be
@@ -107,7 +103,7 @@ export function createSelectionBridge(options: SelectionBridgeOptions): () => vo
     const entities: SelectionEntity[] = [];
     for (const e of selected) {
       const wp = worldPositions.get(e) ?? null;
-      if (wp === null) continue; // no transform tracked → can't place a handle
+      if (wp === null) continue;
       const wr = context.getEntityWorldRotation(e);
       entities.push({
         entity: e as number,
@@ -142,7 +138,6 @@ export function createSelectionBridge(options: SelectionBridgeOptions): () => vo
     if (
       component.componentId === Selection.componentId ||
       component.componentId === context.Transform.componentId ||
-      // Locking/hiding a selected entity adds/removes its gizmo, so re-post.
       component.componentId === Lock.componentId ||
       component.componentId === Hide.componentId
     ) {

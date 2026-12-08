@@ -26,7 +26,6 @@
   border-radius: 8px;
 }
 
-/* Red text with no fill, as the text button before. */
 .footer .reset.reset.reset {
   margin-left: 8px;
   padding: 0;
@@ -43,7 +42,6 @@
   height: 45px;
 }
 
-/* The primary action of each step keeps its former hover and disabled colours. */
 .action.action.action.action:hover:not(:disabled) {
   background-color: #f26276 !important;
   box-shadow:
@@ -75,8 +73,6 @@
   gap: 8px;
 }
 
-/* A white border and grey text, as the outlined secondary button before. With the border, the
-   padding is the one of the button beside it, so the two have the same width. */
 .warningActions .cancel.cancel.cancel {
   padding: 7px 21px;
   border: 1px solid rgb(255 255 255 / 50%);

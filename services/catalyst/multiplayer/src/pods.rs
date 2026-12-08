@@ -98,14 +98,11 @@ impl PodTemplate {
     pub fn from_cli(cli: &Cli) -> anyhow::Result<Self> {
         let mut engine_args = vec![
             "--orchestrated".to_owned(),
-            // No Pulse listener session without the controller's grant.
             "--require-pulse-grant".to_owned(),
             "--scene-threads".to_owned(),
             cli.scene_threads.to_string(),
         ];
-        // Genesis City's realm, the node the controller reads `/about` from: content and signed
-        // fetches name it, never the engine's `localhost:8000` default. It lists no scenes, and
-        // an orchestrated engine loads none by distance.
+        // Genesis City's realm (the node `/about` is read from), never the engine's `localhost:8000` default; it lists no scenes.
         let about = cli
             .genesis_about_url
             .clone()
@@ -267,7 +264,6 @@ impl PodTemplate {
                 container_port: SUPERVISOR_PORT,
                 ..Default::default()
             }]),
-            // The engine container starts only once the FIFOs exist.
             startup_probe: Some(Probe {
                 failure_threshold: Some(60),
                 period_seconds: Some(1),

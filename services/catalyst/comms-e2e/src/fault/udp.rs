@@ -123,7 +123,6 @@ fn decide(shared: &Shared, direction: Direction, fault: Fault) -> Action {
 fn join_line(shared: &Shared, direction: Direction, at: Instant, packet: Vec<u8>, send: Sender) {
     let lines = shared.lines.lock();
     let Some(lines) = lines.as_ref() else {
-        // the link is gone
         return;
     };
     let line = match direction {
@@ -143,7 +142,6 @@ async fn line(
     mut packets: mpsc::UnboundedReceiver<Due>,
 ) {
     while let Some(due) = packets.recv().await {
-        // what waits is dropped with the link, sockets and all
         if !shared.sleep_until_unless_closed(due.at).await {
             return;
         }
@@ -186,8 +184,7 @@ async fn act(
             go(shared, direction, packet.clone(), send.clone()).await;
             go(shared, direction, packet, send).await;
         }
-        // A held packet lives no longer than the link: the task that holds it also holds the
-        // listen socket, which must be free when the link is dropped, whatever the delay.
+        // A held packet lives no longer than the link: its task holds the listen socket, which must be free when the link drops.
         Action::Alone(at) => {
             shared.delayed.fetch_add(1, Ordering::Relaxed);
             let shared = shared.clone();
@@ -224,7 +221,6 @@ pub(super) fn release(shared: &Arc<Shared>, faults: &mut Faults, direction: Dire
     } in kept
     {
         if shared.fate(generation).is_some() {
-            // its flow was half-opened or cut while it waited: it goes nowhere
             shared.dropped.fetch_add(1, Ordering::Relaxed);
             continue;
         }
@@ -270,8 +266,7 @@ struct Flow {
 }
 
 impl Drop for Flow {
-    // The pump holds the listen socket: a flow that goes must take its pump along, or the port
-    // stays bound after the link is dropped.
+    // The pump holds the listen socket: a flow that goes takes its pump along, or the port stays bound.
     fn drop(&mut self) {
         self.pump.abort();
     }
@@ -363,8 +358,6 @@ async fn relay(
     let mut flows: HashMap<SocketAddr, Flow> = HashMap::new();
     let mut buffer = vec![0u8; MAX_DATAGRAM];
     loop {
-        // A closed port: take the socket away from the flows (keeping the port where the
-        // platform allows), wait for the restore, bind the same port again.
         if shared.port_closed.load(Ordering::SeqCst) {
             let taken = listen.lock().take();
             let reserved = match taken {
@@ -399,7 +392,6 @@ async fn relay(
             continue;
         }
         let (length, client) = tokio::select! {
-            // a close that has arrived wins over a datagram waiting in the socket
             biased;
             _ = &mut changed => continue,
             received = socket.recv_from(&mut buffer) => match received {
@@ -432,7 +424,6 @@ async fn uplink(
     packet: Vec<u8>,
 ) {
     if shared.port_closed.load(Ordering::SeqCst) {
-        // the port closed while this datagram was being received: a closed port passes nothing
         shared.lose(Direction::Uplink, packet.len());
         return;
     }
@@ -442,11 +433,9 @@ async fn uplink(
         .and_then(|flow| shared.fate(flow.generation));
     match fate {
         Some(ending::HALF_OPEN) => {
-            // this flow is silent for good, whatever happened to the link since
             shared.lose(Direction::Uplink, packet.len());
             return;
         }
-        // cut: the next packet starts a new flow, from a new upstream port
         Some(_) => {
             flows.remove(&client);
         }
@@ -512,12 +501,10 @@ async fn downlink(
             Err(_) => continue,
         };
         if shared.fate(generation).is_some() {
-            // half-open or cut: this flow answers nobody any more
             shared.lose(Direction::Downlink, length);
             continue;
         }
         if shared.port_closed.load(Ordering::SeqCst) {
-            // a closed port has no socket to answer from
             shared.lose(Direction::Downlink, length);
             continue;
         }
@@ -530,7 +517,6 @@ async fn downlink(
             generation,
             packet,
             move |packet| {
-                // the socket is looked up per packet: a closed port has none
                 let socket = listen.lock().clone();
                 let counted = counted.clone();
                 async move {
@@ -622,7 +608,6 @@ mod tests {
         let stack = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let listen: Listen = Arc::new(Mutex::new(None));
         let mut flows = HashMap::new();
-        // what the relay does with a datagram its receive returned after the close
         uplink(
             &link.shared,
             &mut flows,
@@ -638,7 +623,6 @@ mod tests {
         assert!(arrived.is_err(), "a datagram crossed a closed port");
         assert_eq!(link.counters().dropped, 1);
         assert_eq!(link.counters().up_packets, 0);
-        // the history notes it, as lost
         let up: Vec<(usize, Fate)> = link
             .history(Direction::Uplink)
             .iter()

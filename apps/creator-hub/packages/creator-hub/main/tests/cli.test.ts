@@ -78,18 +78,15 @@ const BASE_OPTS: PreviewOptions = {
   client: PREVIEW_CLIENT.DESKTOP,
 };
 
-// Fake bin.Child whose output, failure and death the test controls. Output is delivered
-// per chunk like the real stdout stream: a waitFor() settles only on a chunk its pattern
-// matches, so a test can reproduce sdk-commands printing two lines in separate chunks.
-// Chunks printed before start() registers its waitFor (it awaits a scene.json read first)
-// are replayed to it, as tests print the ready line right after calling start().
+// Fake bin.Child: its output, failure and death are test-controlled. Output arrives per chunk like the real stdout,
+// so waitFor() settles only on the chunk its pattern matches. Chunks printed before start() registers its waitFor
+// are replayed to it.
 function createFakeChild() {
   let alive = true;
   let settleWait!: () => void;
   const waitPromise = new Promise<Buffer>(resolve => {
     settleWait = () => resolve(Buffer.from(''));
   });
-  // start() awaits waitFor/wait through a race; an unconsumed rejection is fine
   waitPromise.catch(() => {});
   const printed: string[] = [];
   const pendingWaits: { pattern: RegExp; resolve: (chunk: string) => void }[] = [];
@@ -134,11 +131,8 @@ function createFakeChild() {
 
   return {
     child,
-    // one stdout chunk, as the real process would deliver it
     print,
-    // the line sdk-commands prints once the preview is ready (the sdk also self-opens then)
     printDeeplink: (params: string) => print(`Desktop client: decentraland://${params}`),
-    // process death before any deeplink (crash, or an external kill)
     die: () => {
       alive = false;
       settleWait();
@@ -149,8 +143,7 @@ function createFakeChild() {
 const BEVY_WEB_URL =
   'https://decentraland.org/bevy-web/?preview=true&realm=http://127.0.0.1:8000&position=0,0';
 
-// Drives a Bevy web start to its ready state the way sdk-commands prints it: the
-// server-ready line and the browser URL arrive in separate stdout chunks.
+// Drives a Bevy web start to ready: the server-ready line and the browser URL come in separate stdout chunks.
 async function startBevyWeb(path: string, fake: ReturnType<typeof createFakeChild>) {
   const promise = start(path, { ...BASE_OPTS, client: PREVIEW_CLIENT.BEVY_WEB });
   fake.print('Preview server is now running!\n');
@@ -160,7 +153,6 @@ async function startBevyWeb(path: string, fake: ReturnType<typeof createFakeChil
 }
 
 function setSceneJsonMissing() {
-  // missing scene.json keeps the default landscapeTerrain behavior
   mocks.readFile.mockRejectedValue(new Error('ENOENT'));
 }
 
@@ -177,7 +169,6 @@ describe('cli preview start', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    // a unique path per test isolates the module-level preview cache between tests
     path = `/scenes/scene-${++sceneCount}`;
     setSceneJsonMissing();
     mocks.install.mockResolvedValue(undefined);
@@ -265,7 +256,6 @@ describe('cli preview start', () => {
   });
 
   describe('when the Bevy editor realm is already running for the scene', () => {
-    // what the scene's sdk-commands start command declares, read from its dist
     function setStartCommand(source: string) {
       mocks.readFile.mockImplementation(async (file: string) => {
         if (file.includes('commands/start/index.js')) return source;
@@ -754,7 +744,6 @@ describe('cli preview start', () => {
       const fake = createFakeChild();
       mocks.run.mockReturnValue(fake.child);
 
-      // no flush between them: both calls race the awaits inside start()
       const first = start(path, BASE_OPTS);
       const second = start(path, BASE_OPTS);
 
@@ -786,14 +775,12 @@ describe('cli preview start', () => {
       crashed.die();
       await vi.waitFor(() => expect(mocks.install).toHaveBeenCalledTimes(1));
 
-      // lands while the reinstall is still underway (no spawn alive at this moment)
       const second = start(path, BASE_OPTS);
       resolveInstall();
       await vi.waitFor(() => expect(mocks.run).toHaveBeenCalledTimes(2));
       retried.printDeeplink('realm=http://127.0.0.1:8000&position=0,0');
       await Promise.all([first, second]);
 
-      // crashed spawn + its retry only: the second start never spawned a third process
       expect(mocks.run).toHaveBeenCalledTimes(2);
       expect(getPreview(path)?.url).toContain('realm=http');
     });
@@ -1002,7 +989,6 @@ describe('cli preview stop', () => {
       await vi.waitFor(() => expect(mocks.install).toHaveBeenCalledTimes(1));
 
       await stopPreview(path);
-      // the user came back to the scene and pressed Preview before the stopped start settled
       const fresh = createFakeChild();
       mocks.run.mockImplementation(() => fresh.child);
       const second = start(path, BASE_OPTS);
@@ -1162,8 +1148,6 @@ describe('getDeployCommandSupport', () => {
   });
 });
 
-// Fake deploy runner (src/deploy-runner.ts): prints the given stdout chunks once cli.ts listens,
-// then exits with `exitCode` when `exitAfter` is set. Without it, it runs until killed.
 function createFakeRunner(chunks: string[], opts: { exitAfter?: boolean; exitCode?: number } = {}) {
   let alive = true;
   let settle!: (error?: Error) => void;
@@ -1243,7 +1227,6 @@ describe('deploy', () => {
       expect(env[DEPLOY_TOKEN_ENV]).toBe(result.deployToken);
     });
 
-    // The spawned command line goes to the Electron log in full.
     it('should keep the token off the command line', () => {
       expect(args.join(' ')).not.toContain(result.deployToken);
     });

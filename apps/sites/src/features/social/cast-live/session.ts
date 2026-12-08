@@ -7,27 +7,20 @@ import type { CastCredentials } from "@/data/lib/catalyst/cast";
 import type { CastSource, StageCandidate } from "./stage";
 
 export type StageTrack = StageCandidate & {
-  /** Stable key for rendering. */
   key: string;
   track: Track;
 };
 
 export type CastSession = {
-  /** Every subscribed or local track, live. */
   tracks: () => StageTrack[];
   participantCount: () => number;
-  /** Fires on any change of tracks, participants, audio playback or connection. */
   subscribe: (listener: () => void) => () => void;
   setMicrophone: (on: boolean) => Promise<void>;
   setCamera: (on: boolean) => Promise<void>;
-  /** False when the browser refused or the viewer cancelled the picker. */
   setScreenShare: (on: boolean) => Promise<boolean>;
   isPublishing: (source: "microphone" | "camera" | "screen_share") => boolean;
-  /** False while the browser blocks playback until a user gesture (Safari). */
   canPlaybackAudio: () => boolean;
-  /** Unblocks audio playback; call it from a click. */
   startAudio: () => Promise<void>;
-  /** True once the room is gone: the server closed it, removed us, or reconnection gave up. */
   disconnected: () => boolean;
   /** True when the room ended this participant on purpose (see `joinCast`): joining again with
    * the same link would fail or be undone. */
@@ -37,7 +30,6 @@ export type CastSession = {
   disconnect: () => Promise<void>;
 };
 
-/** What a streamer publishes on joining. */
 export type Publish = { microphone: boolean; camera: boolean };
 
 function candidate(pub: TrackPublication, identity: string, local: boolean): StageTrack | null {
@@ -53,7 +45,6 @@ function candidate(pub: TrackPublication, identity: string, local: boolean): Sta
   };
 }
 
-/** The events that change what a Cast page shows. */
 function watchedEvents(RoomEvent: typeof RoomEventEnum): RoomEventEnum[] {
   return [
     RoomEvent.TrackPublished,
@@ -158,9 +149,6 @@ export function sessionOf(
   };
 }
 
-/** Connects with the token the gatekeeper minted. A streamer then publishes what `publish` names
- * (a missing device is skipped, not fatal: a microphone and a screen share make a Cast); a
- * watcher's token is subscribe-only and publishes nothing. */
 export async function joinCast(
   credentials: CastCredentials,
   opts: { publish?: Publish; signal?: AbortSignal } = {},
@@ -193,8 +181,6 @@ export async function joinCast(
   return session;
 }
 
-/** Which of the camera and microphone this browser may open, each asked for on its own so a
- * machine without a camera still streams its microphone and screen. */
 export async function probeDevices(): Promise<Publish> {
   const md = typeof navigator !== "undefined" ? navigator.mediaDevices : undefined;
   if (!md?.getUserMedia) return { microphone: false, camera: false };

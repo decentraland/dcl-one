@@ -47,14 +47,11 @@ describe('when splicing visual edits back into the source', () => {
       const edits = setObjectField(rootAst(parsed), 'uiTransform', 'width', 999);
       const next = applyEdits(SOURCE, edits);
 
-      // The reparsed tree reflects the change...
       const reparsed = parse(next);
       expect((reparsed.root.uiTransform as Record<string, number>).width).toBe(999);
 
-      // ...and the untouched regions are preserved verbatim.
       expect(next).toContain('height: 200');
       expect(next).toContain('<Label value="Hi" fontSize={12} />');
-      // Only "400" → "999" changed; the rest of the string is identical.
       expect(next).toBe(SOURCE.replace('width: 400', 'width: 999'));
     });
   });
@@ -64,9 +61,7 @@ describe('when splicing visual edits back into the source', () => {
       const parsed = parse(SOURCE);
       const edits = setObjectField(rootAst(parsed), 'uiTransform', 'display', 'flex');
       const next = applyEdits(SOURCE, edits);
-      // The field is inserted into the source object literal...
       expect(next).toContain('display: "flex"');
-      // ...and the existing fields are preserved.
       const reparsed = parse(next);
       expect((reparsed.root.uiTransform as Record<string, number>).width).toBe(400);
       expect((reparsed.root.uiTransform as Record<string, number>).height).toBe(200);
@@ -79,7 +74,6 @@ describe('when splicing visual edits back into the source', () => {
       const edits = setObjectField(rootAst(parsed), 'uiBackground', 'color', 'red');
       const reparsed = parse(applyEdits(SOURCE, edits));
       expect(reparsed.root.uiBackground).toEqual({ color: 'red' });
-      // uiTransform untouched.
       expect((reparsed.root.uiTransform as Record<string, number>).width).toBe(400);
     });
   });
@@ -95,7 +89,6 @@ describe('when splicing visual edits back into the source', () => {
       const added = reparsed.root.children[1] as CodeUINode;
       expect(added.type).toBe('UiEntity');
       expect((added.uiTransform as Record<string, number>).width).toBe(10);
-      // The pre-existing Label is untouched.
       expect(reparsed.root.children[0].type).toBe('Label');
     });
   });
@@ -166,7 +159,6 @@ describe('when splicing visual edits back into the source', () => {
     it('should bind an attribute to a raw expression (variable reference)', () => {
       const parsed = parse(LABEL);
       const next = applyEdits(LABEL, setAttributeExpr(rootAst(parsed), 'value', 'score'));
-      // Unquoted expression, not a string literal.
       expect(next).toContain('value={score}');
       expect(next).not.toContain('value="score"');
     });
@@ -205,7 +197,6 @@ describe('when splicing visual edits back into the source', () => {
         ]),
       );
       expect(next).toContain('value={`Score: ${state.score}`}');
-      // Round-trips: the reparse recovers the segments.
       const reparsed = parse(next);
       expect(reparsed.root.bindings?.[0].segments).toEqual([
         { kind: 'literal', value: 'Score: ' },
@@ -275,7 +266,6 @@ describe('ensureNamedImport', () => {
     }
 
     it('imports each name exactly once no matter how often it is added', () => {
-      // The real generator output, so this fixture cannot drift from it.
       const src = generateRootComponent('MainUI');
       expect(src).toContain(`import ReactEcs from '${ECS}'`);
 
@@ -477,7 +467,6 @@ describe('removeReturnJsx (delete the returned root, leaving an empty GUI)', () 
       expect(parseSync('S.tsx', next).errors).toHaveLength(0);
       expect(next).toContain('export const state = { n: 0 }');
       expect(next).toMatch(/return\s*\n\s*}/);
-      // The destination state: no root JSX means codeToUINodes yields no tree.
       expect(codeToUINodes(parseSync('S.tsx', next).program as any, next)).toBeNull();
     });
   });

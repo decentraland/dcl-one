@@ -93,7 +93,6 @@ export type ManagementState = {
   worldSettings: WorldSettingsState;
   worldPermissions: WorldPermissionsState;
   lands: LandProjectsState;
-  /** The latest request id of each wallet-scoped thunk, keyed by its type prefix. */
   requestIds: Partial<Record<string, string>>;
 };
 
@@ -126,10 +125,8 @@ export const initialState: Async<ManagementState> = {
 
 const PROJECTS_PAGE_LIMIT = 50;
 
-/** Scene lookups fan out one request per world, so they run a few at a time. */
 const limit = createLimit(6);
 
-/** Gets all user ENS, LANDs, storage stats and filtered managed projects */
 export const fetchAllManagedProjectsData = createAsyncThunk(
   'management/fetchAllManagedProjectsData',
   async ({ address }: { address: string }, { dispatch }) => {
@@ -149,7 +146,6 @@ export const fetchAllManagedProjectsData = createAsyncThunk(
   { condition: isSignedInAccount },
 );
 
-/** Fetches managed projects according to current filters in the state */
 export const fetchManagedProjectsFiltered = createAsyncThunk(
   'management/fetchManagedProjectsWithFilters',
   async (args: { resetPage?: boolean } | undefined, { dispatch, getState }) => {
@@ -172,7 +168,6 @@ export const fetchManagedProjectsFiltered = createAsyncThunk(
   },
 );
 
-/** Fetches published worlds (world settings configured) where the user is an owner or collaborator */
 export const fetchWorlds = createAsyncThunk(
   'management/fetchWorlds',
   async ({ address }: { address: string }, { getState }) => {
@@ -201,7 +196,6 @@ export const fetchWorlds = createAsyncThunk(
   { condition: isSignedInAccount },
 );
 
-/** Fetches unpublished worlds (0 published scenes) where the user is an owner or collaborator */
 export const fetchEmptyWorlds = createAsyncThunk(
   'management/fetchEmptyWorlds',
   async (
@@ -247,7 +241,6 @@ export const fetchEmptyWorlds = createAsyncThunk(
   { condition: isSignedInAccount },
 );
 
-/** Fetches the Worlds the account can stream to but not publish to, as unlinked collaborator cards */
 export const fetchStreamOnlyWorlds = createAsyncThunk(
   'management/fetchStreamOnlyWorlds',
   async ({ names }: { address: string; names: string[] }) => {
@@ -530,7 +523,6 @@ export const removeParcelsPermission = createAsyncThunk(
   },
 );
 
-/** Fetches the account's LANDs as managed projects, one per parcel or estate, with their deployments */
 export const fetchLandProjects = createAsyncThunk(
   'management/fetchLandProjects',
   async (_: void, { dispatch }) => {
@@ -553,7 +545,6 @@ export const fetchLandProjects = createAsyncThunk(
   },
 );
 
-/** Fetches who deployed each of the given scene entities, skipping the ones already known. */
 export const fetchLandDeployers = createAsyncThunk(
   'management/fetchLandDeployers',
   async (entityIds: string[], { getState }) => {
@@ -563,7 +554,6 @@ export const fetchLandDeployers = createAsyncThunk(
   },
 );
 
-/** Unpublishes a LAND scene by deploying an empty scene over it, then refetches the LAND projects */
 export const unpublishLandScene = createAsyncThunk(
   'management/unpublishLandScene',
   async ({ scene }: { scene: { base: string; parcels: string[] } }, { dispatch, getState }) => {

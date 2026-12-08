@@ -43,38 +43,30 @@ SUITE_PATHS = ('apps/bevy-explorer/e2e/', '.github/workflows/bevy-explorer-e2e.y
 # The label a maintainer puts on a pull request whose code may run the scenarios. The workflow's
 # concurrency group names it too.
 RUN_LABEL = 'ci:e2e'
-# How long a pull request's job waits for the commit's Bevy Explorer / CI run, and how often it asks.
 DEFAULT_WAIT_SECONDS = 5400
 DEFAULT_POLL_SECONDS = 30
-# How long a CI run may take to appear after the push: past it, the commit started none.
 START_SECONDS = 180
-
 
 def api(path):
     """Read JSON from the GitHub REST API through gh."""
     return json.loads(subprocess.check_output(['gh', 'api', '--method', 'GET', path], timeout=60))
 
-
 def api_delete(path):
     """A DELETE of the GitHub REST API through gh."""
     subprocess.check_output(['gh', 'api', '--method', 'DELETE', path], timeout=60)
 
-
 def skip(reason):
     return {'run': False, 'reason': reason, 'sha': '', 'web_artifact': '', 'web_run_id': '', 'pr': ''}
-
 
 def unlabel(repo, pr):
     """Take RUN_LABEL off the pull request: the commit it admitted is no longer the head."""
     api_delete(f'repos/{repo}/issues/{pr}/labels/{quote(RUN_LABEL, safe="")}')
-
 
 def web_artifacts(repo, run_id, require_complete=False):
     data = api(f'repos/{repo}/actions/runs/{run_id}/artifacts?per_page=100')
     if require_complete and data['total_count'] != len(data['artifacts']):
         raise ValueError(f'run {run_id} has more artifacts than one page lists')
     return [row for row in data['artifacts'] if WEB_ARTIFACT.fullmatch(row['name'])]
-
 
 def web_app_of(repo, run_id):
     """The run's web app artifact: (name, 'kept'), (name, 'expired') or (None, 'none'). Expired
@@ -87,10 +79,8 @@ def web_app_of(repo, run_id):
         return rows[0]['name'], 'expired'
     return None, 'none'
 
-
 def chosen(sha, artifact, run_id, pr, reason):
     return {'run': True, 'reason': reason, 'sha': sha, 'web_artifact': artifact, 'web_run_id': str(run_id), 'pr': pr}
-
 
 def changes_suite(repo, pr):
     """Whether the pull request changes a file under SUITE_PATHS (its files, a page at a time)."""
@@ -103,16 +93,13 @@ def changes_suite(repo, pr):
             return False
         page += 1
 
-
 def ci_runs(repo, query, events):
     runs = api(f'repos/{repo}/{RUNS_PATH}?{query}&per_page=100')['workflow_runs']
     return [run for run in runs if run['path'] == WORKFLOW and run['event'] in events
             and (run.get('head_repository') or {}).get('full_name') == repo]
 
-
 def successful_ci(run):
     return run['status'] == 'completed' and run['conclusion'] == 'success' and SHA.fullmatch(run['head_sha'])
-
 
 def newest_main(repo):
     """Main's newest successful push run that still has its web app: (artifact name, run), or None."""
@@ -123,20 +110,16 @@ def newest_main(repo):
                 return names.pop(), run
     return None
 
-
 def run_of(repo, sha):
     runs = ci_runs(repo, f'head_sha={sha}&status=success', ('push', 'pull_request', 'workflow_dispatch'))
     return next((run for run in runs if run['head_sha'] == sha and successful_ci(run)), None)
-
 
 def ci_runs_of(repo, sha, events):
     """The commit's Bevy Explorer / CI runs from this repository, newest first, whatever their state."""
     return [run for run in ci_runs(repo, f'head_sha={sha}', events) if run['head_sha'] == sha]
 
-
 class StillRunning(Exception):
     """The commit's CI run had not completed when the wait ran out; `args[0]` is its id."""
-
 
 def wait_for_ci(repo, sha, wait_seconds, poll_seconds=DEFAULT_POLL_SECONDS, sleep=time.sleep, clock=time.monotonic):
     """The commit's newest Bevy Explorer / CI pull request run once it has completed (any conclusion).
@@ -156,7 +139,6 @@ def wait_for_ci(repo, sha, wait_seconds, poll_seconds=DEFAULT_POLL_SECONDS, slee
         sleep(min(delay, remaining))
         delay = min(delay * 2, poll_seconds)
 
-
 def against_main(repo, sha, pr, why):
     """The pull request's suite against main's newest web app, when the pull request changes the suite."""
     if not changes_suite(repo, pr):
@@ -166,7 +148,6 @@ def against_main(repo, sha, pr, why):
         return skip(f"#{pr} {why} and no main run still has a web app")
     name, run = main
     return chosen(sha, name, run['id'], pr, f"#{pr} at {sha} ({why}) against main's web app from {run['head_sha']}")
-
 
 def resolve_pull_request(event, repo, wait):
     pull = event['pull_request']
@@ -202,7 +183,6 @@ def resolve_pull_request(event, repo, wait):
         return skip(f"#{pr} at {sha}: the web app CI run {run['id']} built has expired; re-run that CI run or push a new commit, then apply the label again")
     return against_main(repo, sha, pr, 'no web input changed')
 
-
 def resolve(event_name, event, repo, wait=None):
     if event_name == 'pull_request':
         return resolve_pull_request(event, repo, wait or (lambda repo_, sha: wait_for_ci(repo_, sha, DEFAULT_WAIT_SECONDS)))
@@ -231,7 +211,6 @@ def resolve(event_name, event, repo, wait=None):
         return chosen(run['head_sha'], name, run['id'], '', f"main at {run['head_sha']}: the newest web app")
     return skip(f'{event_name} does not start the suite')
 
-
 def write_outputs(values):
     print(json.dumps(values, indent=2))
     if os.environ.get('GITHUB_OUTPUT'):
@@ -246,7 +225,6 @@ def write_outputs(values):
                 where = f"pull request #{values['pr']}, " if values['pr'] else ''
                 summary.write(f"Code under test: {where}commit {values['sha']}.\n")
 
-
 def suite_changed(event, repo):
     """`suite-changed`: whether the pull request of the event changes the suite, as `changed`."""
     changed = changes_suite(repo, event['pull_request']['number'])
@@ -255,7 +233,6 @@ def suite_changed(event, repo):
         with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
             output.write(f'changed={json.dumps(changed)}\n')
     return 0
-
 
 def main(argv):
     event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text(encoding='utf-8'))
@@ -275,7 +252,6 @@ def main(argv):
         return 1
     write_outputs(values)
     return 0
-
 
 if __name__ == '__main__':
     raise SystemExit(main(sys.argv))

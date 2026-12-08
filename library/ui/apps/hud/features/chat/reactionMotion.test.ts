@@ -1,8 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { MAX_FLYING, SWAY, SWAY_PERIOD, flightEnd, reactionFlight } from './reactionMotion'
 
-/** The flight stepped through, a 240th of a second at a time: pushed by the swinging force and the
- *  lift, then slowed, then moved. */
 function stepped(kick: number, up: number, phase: number, life: number): { x: number; y: number } {
   const dt = 1 / 240
   let [x, y, vx, vy] = [0, 0, kick, up]
@@ -31,11 +29,8 @@ describe('the on-screen flight of a reaction', () => {
     expect(Math.abs(end.drift + end.sway - reference.x)).toBeLessThan(1.5)
   })
 
-  // Each draw at its least, its middle and its most, in every mix: the shortest life with the
-  // slowest start, the hardest kick with the longest life, and the rest.
   it('stays within its ranges whatever the dice say', () => {
     const rolls = [0, 0.5, 0.999999]
-    // a flight draws seven numbers
     const draws = 7
     for (let mix = 0; mix < rolls.length ** draws; mix++) {
       let drawn = 0
@@ -45,11 +40,9 @@ describe('the on-screen flight of a reaction', () => {
       expect(flight.life).toBeLessThanOrEqual(2.54)
       expect(flight.size).toBeGreaterThanOrEqual(30)
       expect(flight.size).toBeLessThanOrEqual(40)
-      // beside the button, never over it
       expect(flight.x).toBeGreaterThan(40 - 8 - SWAY - 1e-9)
       expect(flight.x).toBeLessThan(40 + 8 + SWAY + 1e-9)
       expect(Math.abs(flight.y)).toBeLessThanOrEqual(4)
-      // up most of half a screen, and a little to the right
       expect(flight.rise).toBeGreaterThan(340)
       expect(flight.rise).toBeLessThan(460)
       expect(flight.drift).toBeGreaterThan(10)

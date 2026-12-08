@@ -26,7 +26,6 @@
   font-size: 16px;
   line-height: 1.5;
   letter-spacing: 0.15008px;
-  /* MUI's CssBaseline, which upstream's page sits under. */
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
@@ -103,8 +102,6 @@
   gap: 48px;
 }
 
-/* Under the connection on a link for someone without an account yet (upstream's NewUserInfo): the way back to the
-   plain sign-in title, in the theme's primary colour. */
 .newUserInfo {
   margin: 0;
   font-size: 16px;
@@ -121,7 +118,6 @@
   cursor: pointer;
 }
 
-/* Connection */
 .connection {
   color: #fff;
   display: flex;
@@ -228,7 +224,6 @@
   background: rgba(255, 255, 255, 0.2);
 }
 
-/* The decentraland-ui2 contained button the two full-width options and the option grid are built on. */
 .button {
   display: inline-flex;
   align-items: center;
@@ -307,7 +302,6 @@
   text-transform: uppercase;
   cursor: pointer;
 }
-/* A click leaves upstream's button focused in the theme's ruby; a keyboard focus stays white. */
 .moreButton:focus:not(:focus-visible) {
   color: var(--ruby);
 }
@@ -351,7 +345,6 @@
   background-position: center;
 }
 
-/* The tooltip a hover over an option shows: MUI's, in the theme's dark grey. */
 .tip {
   position: relative;
   display: block;

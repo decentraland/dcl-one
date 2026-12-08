@@ -22,9 +22,7 @@ const RELEASES_LATEST_PAGE = "https://github.com/decentraland/creator-hub/releas
 const RELEASE_DOWNLOAD_PREFIX = "https://github.com/decentraland/creator-hub/releases/download/";
 // Unauthenticated GitHub API calls allow 60 an hour per IP, so each node reads the release at most every 10 minutes.
 const RELEASE_TTL_MS = 10 * 60_000;
-// A failed read is held for a minute, so a GitHub outage or rate limit does not repeat for each request.
 const RELEASE_FAILURE_TTL_MS = 60_000;
-// The download page waits for this read when the memo is cold.
 const RELEASE_TIMEOUT_MS = 3_000;
 
 const ReleaseSchema = z.object({
@@ -95,16 +93,13 @@ async function fetchLatestRelease(): Promise<ReleaseRead> {
   return { release, read: true };
 }
 
-// Keyless: the release URL is a constant, so every visitor shares one entry for the life of the process.
 const releaseMemo = ttlMemo({
   ttlMs: RELEASE_TTL_MS,
   ttlMsForValue: (r: ReleaseRead) => (r.read ? RELEASE_TTL_MS : RELEASE_FAILURE_TTL_MS),
-  // An expired release serves while one reload runs behind it, so a visitor waits only when the memo is cold.
   staleMs: RELEASE_TTL_MS,
   load: fetchLatestRelease,
 });
 
-/** The latest published Creator Hub release; after a failed read the last one read, else links to the releases page. */
 export async function loadLatestRelease(): Promise<DownloadRelease> {
   return (await releaseMemo()).release;
 }
@@ -117,7 +112,6 @@ export function resetLatestRelease(): void {
 export type OsKey = "macos" | "windows";
 type ArchKey = "arm64" | "amd64";
 
-/** The desktop system the User-Agent names; phones, tablets and Linux have no Creator Hub installer. */
 function detectOs(userAgent: string | null | undefined): OsKey | undefined {
   const ua = (userAgent ?? "").toLowerCase();
   if (/iphone|ipad|ipod|android|mobile/.test(ua)) return undefined;
@@ -150,9 +144,7 @@ function normalizeArch(v: string | null | undefined): ArchKey | undefined {
 type ResolvedDownload = {
   version: string;
   overridden: boolean;
-  /** The User-Agent names a Mac and the link names no chip: only the browser can tell which build fits. */
   macChipUnknown: boolean;
-  /** False when neither an override nor the User-Agent names Windows or macOS: the page offers no installer. */
   installable: boolean;
   detectedOs: OsKey;
   detectedArch: ArchKey;
@@ -186,7 +178,6 @@ export function resolveDownload(
   const primaryKey = pickKey(options, detectedOs, detectedArch) ?? DEFAULT_OPTION;
   const primary = options[primaryKey] ?? FALLBACK.options[DEFAULT_OPTION];
 
-  // Every other installer. Before a release is read they all lead to the releases page, so each system is offered once.
   const buildKey = (opt: DownloadOption) => (opt.fileName ? opt.url : opt.osKey);
   const secondary: DownloadOption[] = [];
   const seen = new Set<string>([buildKey(primary)]);
@@ -209,16 +200,10 @@ export function resolveDownload(
 }
 
 export type HeroDownloads = {
-  /** The installer for the visitor's system. */
   primary: DownloadOption;
-  /** Every other installer of the release, for a visitor who wants another build. */
   others: DownloadOption[];
 };
 
-/**
- * The installers a page offers in place: the one for the system the User-Agent names, then the rest. Null when
- * that system has no installer, or when the release could not be read and only the releases page is known.
- */
 export function heroDownloads(release: DownloadRelease, userAgent: string | null | undefined): HeroDownloads | null {
   const { installable, primary, secondary } = resolveDownload(release, userAgent);
   if (!installable || !primary.fileName) return null;

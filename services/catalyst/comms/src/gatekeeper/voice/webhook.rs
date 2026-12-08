@@ -227,7 +227,6 @@ pub(in crate::gatekeeper) async fn prepare_webhook_on(
             return Ok(());
         }
     } else if event.joined() {
-        // Lock calls before participants in the same order as direct admission.
         let limit = durable::MAX_PAYLOAD_BYTES / 36 + 1;
         let calls:Vec<Uuid>=sqlx::query_scalar("SELECT id FROM social.private_voice_chats WHERE id=$1 OR id IN(SELECT call_id FROM social.private_voice_chat_participants WHERE address=$2) ORDER BY id LIMIT $3 FOR UPDATE")
             .bind(target).bind(&p.voice_address).bind(crate::casts::len_i64(limit)).fetch_all(&mut *conn).await?;
@@ -315,7 +314,6 @@ pub(in crate::gatekeeper) async fn apply_webhook_plan(
     let mut teardown_superseded = false;
     for deletion in &plan.delete_rooms {
         let effect = "voice_delete";
-        // Dispatch authorization and membership validation share the room lock.
         let mut tx = durable::begin(&state.pool).await?;
         let completed: Option<bool> = sqlx::query_scalar("SELECT superseded FROM social.livekit_webhook_effects WHERE event_id=$1 AND effect=$2 AND completed")
             .bind(&receipt.event.id).bind(effect).fetch_optional(&mut *tx).await?;
@@ -366,7 +364,6 @@ pub(in crate::gatekeeper) async fn apply_webhook_plan(
             teardown_superseded = true;
             break;
         }
-        // Keep this same transaction through attempt recording. It ends before RPC.
         let attempt = durable::start_effect_on(&mut tx, receipt, effect).await?;
         tx.commit().await?;
         if let Some(attempt) = attempt {
@@ -382,9 +379,8 @@ pub(in crate::gatekeeper) async fn apply_webhook_plan(
             .session
             .as_ref()
             .ok_or_else(|| ApiError::internal("voice plan has no session"))?;
-        // A completed authorized deletion remains a fact even if a join raced
-        // its response. Without that deletion, an old RoomDeleted observation
-        // must still match the captured membership before ending its ranking.
+        // A completed authorized deletion stays a fact even if a join raced its response. Without it, an old
+        // RoomDeleted must still match the captured membership before its ranking ends.
         let deleted: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM social.livekit_webhook_effects WHERE event_id=$1 AND effect='voice_delete' AND completed AND NOT superseded)")
             .bind(&receipt.event.id).fetch_one(&mut *tx).await?;
         let current = deleted

@@ -23,11 +23,8 @@ export type ManagedProject = {
   displayName: string;
   type: ManagedProjectType;
   role: LandRoleType | WorldRoleType;
-  /** A World's own name, from its Details (the World settings title); unset when it has none. */
   title?: string;
-  /** What the account may do in a World it doesn't own: publish (`deploy`, the default) or only stream (`stream`). */
   access?: 'deploy' | 'stream';
-  /** A World's owner address, when known. */
   owner?: string;
   deployment?: ProjectDeployment;
   /**
@@ -39,7 +36,6 @@ export type ManagedProject = {
   place?: LandPlace;
 };
 
-/** Where a LAND sits: a parcel at its coordinates, or an estate of `size` parcels with its lowest parcel as `base`. */
 export type LandPlace =
   | { kind: 'parcel'; x: number; y: number }
   | { kind: 'estate'; size: number; base: { x: number; y: number } };

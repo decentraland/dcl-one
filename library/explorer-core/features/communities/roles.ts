@@ -6,24 +6,18 @@ export function isMemberRole(role: string): boolean {
   return role === 'owner' || role === 'moderator' || role === 'member'
 }
 
-/** The role shown beside a member, or null for a plain member. */
 export function roleLabel(role: string | undefined): string | null {
   if (role === 'owner') return 'Owner'
   if (role === 'moderator') return 'Moderator'
   return null
 }
 
-/** One entry of the member menu's owner/moderator section; `needsName` greys a transfer to a
- *  member without a claimed NAME. */
 export interface MemberActionEntry {
   action: CommunityMemberAction
   needsName?: boolean
 }
 
-/** The owner's and moderators' actions on a member, in unity-explorer's order and with its rules
- *  (MembersListView.OnContextMenuButtonClicked): only the owner promotes, demotes and hands over
- *  ownership (to a member or moderator, who must hold a NAME); the owner removes or bans anyone
- *  but the owner, a moderator only plain members. */
+/** The owner's and moderators' actions on a member, in unity-explorer's order and with its rules (MembersListView.OnContextMenuButtonClicked): only the owner promotes. */
 export function memberActions(viewerRole: string, member: { role: string; hasClaimedName?: boolean }): MemberActionEntry[] {
   const owner = viewerRole === 'owner'
   const out: MemberActionEntry[] = []

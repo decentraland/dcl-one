@@ -300,20 +300,16 @@
   cursor: pointer;
 }
 
-/* The Shop's card grid (discovery/components/browselayout.css .shop-grid), for items and NFTs alike: columns of
-   220px at least, 16px apart; two columns 12px apart on a phone (below). */
 .acct-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
   gap: 16px;
 }
-/* A card's place while the grid loads: the shop card's 188px thumbnail and 113px info. */
 .acct-skeleton {
   height: 301px;
   border-radius: 12px;
   background: rgba(22, 8, 34, 0.75);
 }
-/* The NFT card's tags, drawn as its badges (NftCard). */
 .acct-card__icon {
   display: inline-flex;
   align-items: center;

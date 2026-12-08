@@ -53,10 +53,6 @@ const OTHER = '0x00000000000000000000000000000000000000bb'
 const COLLECTION = '0x00000000000000000000000000000000000000ee'
 const HASH = `0x${'ab'.repeat(32)}`
 
-/**
- * A wallet's EIP-1193 provider on `chainId`, signed in as `account`, reacting to a switch request the way `behavior`
- * says. It knows the transactions it sent; `knowsSent: false` plays a wallet whose node doesn't return them yet.
- */
 function walletOn(chainId: number, behavior: Behavior = 'switches', account = ACCOUNT, knowsSent = true) {
   let current = chainId
   let active = account
@@ -77,7 +73,6 @@ function walletOn(chainId: number, behavior: Behavior = 'switches', account = AC
         if (behavior === 'needs-add-wrapped') {
           throw Object.assign(new Error('Internal'), { code: -32603, data: { originalError: { code: 4902 } } })
         }
-        // Magic answers the switch without moving.
         if (behavior === 'ignores') return null
         if (behavior === 'changes-account') active = OTHER
         current = Number(first.chainId)
@@ -111,7 +106,6 @@ function walletOn(chainId: number, behavior: Behavior = 'switches', account = AC
   return { session: { address: ACCOUNT, provider: { request } } as unknown as Session, request, sent }
 }
 
-/** The read node behind https://rpc.example.com, answering JSON-RPC by method. */
 function readNode(answers: Record<string, unknown>) {
   const fetch = vi.fn(async (_url: string, init: { body: string }) => {
     const body = JSON.parse(init.body) as { id: number; method: string }
@@ -176,7 +170,6 @@ describe('when sending a transaction from the wallet itself', () => {
     expect(sent()).toHaveLength(0)
   })
 
-  // A cancellation keyed by its caller mines fine from another account and ends nothing.
   it('should send nothing when the wallet has moved to another account', async () => {
     const { session, sent } = walletOn(80002, 'switches', OTHER)
     await expect(sendWalletTransaction(session, call)).rejects.toBeInstanceOf(WrongAccountError)
@@ -220,7 +213,6 @@ describe('when a call is sent through the relayer', () => {
   const transfer = { contract, method: 'transferCreatorship', args: [OTHER] }
   const RELAYER = `${window.location.origin}/transactions-api/v1/transactions`
 
-  /** The read node answering the nonce, and the relayer answering `relay`; returns what each was sent. */
   function nodeAndRelayer(relay: object = { ok: true, txHash: HASH }, status = 200) {
     const fetch = vi.fn(async (url: string, init: { body: string }) => {
       if (url === RELAYER) return new Response(JSON.stringify(relay), { status })

@@ -7,17 +7,14 @@ import type { Collection } from '@/data/lib/creators/collections'
 import { COMMENT_MAX_LENGTH, type ReviewParty } from '@/data/lib/creators/events'
 import styles from './CollectionActivityModal.module.css'
 
-// The limit rarely matters, so the length only shows once it is close.
 const COUNT_FROM = COMMENT_MAX_LENGTH * 0.8
 
 type Props = {
   collection: Collection
   address: string
-  /** The side of the review the signed-in wallet writes as. */
   role: ReviewParty
 }
 
-/** The box creators and curators write to each other from, on top of the timeline their messages land in. */
 export function CommentComposer({ collection, address, role }: Props) {
   const { t } = useTranslation()
   const post = usePostComment(address)

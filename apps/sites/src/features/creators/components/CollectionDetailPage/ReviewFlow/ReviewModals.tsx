@@ -17,7 +17,6 @@ import styles from './ReviewFlow.module.css'
 
 type AttemptsProps = { used: number; testId: string }
 
-/** "Automated reviews: N of 5 used today", under the copy of the review modals, with how the limit works. */
 function Attempts({ used, testId }: AttemptsProps) {
   const { t } = useTranslation()
   return (
@@ -38,7 +37,6 @@ function Attempts({ used, testId }: AttemptsProps) {
   )
 }
 
-/** Right after publishing: the automated review is running, the creator can close and wait. */
 export function ReviewingModal({ attemptsUsed, onDone }: { attemptsUsed: number; onDone: () => void }) {
   const { t } = useTranslation()
   return (
@@ -53,7 +51,6 @@ export function ReviewingModal({ attemptsUsed, onDone }: { attemptsUsed: number;
   )
 }
 
-/** The validator could not decide: a curator takes over, no action needed. */
 export function AdditionalReviewModal({ onDone }: { onDone: () => void }) {
   const { t } = useTranslation()
   return (
@@ -67,7 +64,6 @@ export function AdditionalReviewModal({ onDone }: { onDone: () => void }) {
   )
 }
 
-/** The appeal went through: a curator will look at the collection. */
 export function SentForReviewModal({ onDone }: { onDone: () => void }) {
   const { t } = useTranslation()
   return (
@@ -82,7 +78,6 @@ export function SentForReviewModal({ onDone }: { onDone: () => void }) {
 }
 
 type RequestProps = {
-  /** After a curator's request for fixes: the creator made them and asks for the next review. */
   afterFixes?: boolean
   busy: boolean
   error: string | null
@@ -90,7 +85,6 @@ type RequestProps = {
   onClose: () => void
 }
 
-/** Confirms the appeal before sending the rejected collection to a curator. */
 export function RequestCuratorReviewModal({ afterFixes, busy, error, onConfirm, onClose }: RequestProps) {
   const { t } = useTranslation()
   const [note, setNote] = useState('')
@@ -133,12 +127,10 @@ type LimitProps = {
   attemptsUsed: number
   busy?: boolean
   error?: string | null
-  /** Only when the collection was rejected: a curator can't review submitted changes ahead of the queue. */
   onRequestReview?: () => void
   onClose: () => void
 }
 
-/** The day's automated reviews are spent: wait, or ask a curator instead. */
 export function DailyLimitModal({ attemptsUsed, busy, error, onRequestReview, onClose }: LimitProps) {
   const { t } = useTranslation()
   const reset = useMemo(() => getValidationResetIn(), [])
@@ -172,12 +164,10 @@ export function DailyLimitModal({ attemptsUsed, busy, error, onRequestReview, on
 
 type IssuesProps = {
   results: ItemCheck[]
-  /** Hidden for viewers who cannot appeal. */
   onRequestReview?: () => void
   onClose: () => void
 }
 
-/** The validator's findings per item, in the same dress as the browser's checks before publishing. */
 export function AutomatedIssuesModal({ results, onRequestReview, onClose }: IssuesProps) {
   const { t } = useTranslation()
   const sorted = useMemo(() => [...results].sort((a, b) => a.item.name.localeCompare(b.item.name)), [results])

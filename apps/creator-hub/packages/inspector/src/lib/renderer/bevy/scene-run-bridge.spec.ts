@@ -1,10 +1,5 @@
 import { createSceneRunBridge } from './scene-run-bridge';
 
-/**
- * The scene-run bridge posts `set-scene-frozen` to the agent: running=true →
- * frozen:false (run live), running=false → frozen:true (static). No reverse
- * channel — the inspector owns the intent. Driven with a fake channel recorder.
- */
 describe('createSceneRunBridge', () => {
   let posted: unknown[];
   let closed: boolean;
@@ -36,7 +31,7 @@ describe('createSceneRunBridge', () => {
   });
 
   it('should track the last requested run state via isRunning', () => {
-    expect(bridge.isRunning()).toBe(false); // boots frozen
+    expect(bridge.isRunning()).toBe(false);
     bridge.setRunning(true);
     expect(bridge.isRunning()).toBe(true);
     bridge.setRunning(false);
@@ -80,15 +75,15 @@ describe('createSceneRunBridge', () => {
     it('should report each change once, and nothing for a Pause', () => {
       const changes: boolean[] = [];
       bridge.onStoppedChange(stopped => changes.push(stopped));
-      bridge.setRunning(true); // Play
-      bridge.setRunning(false); // Pause
-      bridge.setRunning(true);
-      bridge.reset(); // Stop
-      bridge.reset();
-      bridge.markRunPending(); // a Play waiting on the reset
       bridge.setRunning(true);
       bridge.setRunning(false);
-      bridge.markRestarted(); // a layout reboot of a paused scene
+      bridge.setRunning(true);
+      bridge.reset();
+      bridge.reset();
+      bridge.markRunPending();
+      bridge.setRunning(true);
+      bridge.setRunning(false);
+      bridge.markRestarted();
       expect(changes).toEqual([false, true, false, true]);
     });
 

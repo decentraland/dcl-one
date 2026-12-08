@@ -4,11 +4,6 @@ import { BevySceneContext } from './BevySceneContext';
 import { createSpawnAreasBridge, toSpawnAreas } from './spawn-areas-bridge';
 import type { SpawnAreasBridge } from './spawn-areas-bridge';
 
-/**
- * toSpawnAreas maps the Scene metadata's spawn points to drawable boxes: each
- * axis is a single value (a point → 0 half-extent) or a range (an area → half the
- * span), centered at the midpoint. Multiple points → multiple areas (#1374).
- */
 describe('toSpawnAreas', () => {
   it('returns [] for no spawn points', () => {
     expect(toSpawnAreas(undefined)).toEqual([]);
@@ -43,9 +38,9 @@ describe('toSpawnAreas', () => {
       {
         name: 'area',
         position: {
-          x: { $case: 'range', value: [4, 12] }, // center 8, half-extent 4
+          x: { $case: 'range', value: [4, 12] },
           y: { $case: 'single', value: 0 },
-          z: { $case: 'range', value: [10, 14] }, // center 12, half-extent 2
+          z: { $case: 'range', value: [10, 14] },
         },
       },
     ]);
@@ -116,11 +111,10 @@ describe('toSpawnAreas', () => {
           y: { $case: 'single', value: 0 },
           z: { $case: 'single', value: 4 },
         },
-        cameraTarget: { x: 4, y: 1, z: 8 }, // due +Z from the spawn → facing 0
+        cameraTarget: { x: 4, y: 1, z: 8 },
       },
     ]);
     expect(areas[0].cameraTarget).toEqual({ x: 4, y: 1, z: 8 });
-    // atan2(dx=0, dz=4) = 0 (facing +Z).
     expect(areas[0].facingY).toBeCloseTo(0);
   });
 
@@ -133,7 +127,7 @@ describe('toSpawnAreas', () => {
           y: { $case: 'single', value: 0 },
           z: { $case: 'single', value: 4 },
         },
-        cameraTarget: { x: 8, y: 1, z: 4 }, // due +X → atan2(4, 0) = π/2
+        cameraTarget: { x: 8, y: 1, z: 4 },
       },
     ]);
     expect(areas[0].facingY).toBeCloseTo(Math.PI / 2);
@@ -221,7 +215,7 @@ describe('createSpawnAreasBridge', () => {
   it('should omit hidden spawn points and re-post when visibility changes', async () => {
     const hidden = new Set<string>();
     let notify: (() => void) | undefined;
-    bridge.disconnect(); // rebuild the bridge with a visibility source
+    bridge.disconnect();
     bridge = createSpawnAreasBridge({
       context: ctx,
       visibility: {
@@ -263,11 +257,11 @@ describe('createSpawnAreasBridge', () => {
         },
       },
     ]);
-    expect(lastAreas().length).toBe(2); // both shown
+    expect(lastAreas().length).toBe(2);
 
     hidden.add('b');
-    notify?.(); // eye toggle hid 'b'
-    expect(lastAreas().length).toBe(1); // only 'a' remains
+    notify?.();
+    expect(lastAreas().length).toBe(1);
   });
 
   it("should keep each area's metadata index when an earlier spawn point is hidden", async () => {
@@ -368,7 +362,7 @@ describe('createSpawnAreasBridge', () => {
 
     it('should post shown:false on refresh, still with the areas for the Stop teleport', () => {
       expect(lastPost().shown).toBe(true);
-      shown = false; // Play
+      shown = false;
       bridge.refresh();
       expect(lastPost().shown).toBe(false);
       expect(lastPost().areas).toHaveLength(1);
@@ -377,7 +371,7 @@ describe('createSpawnAreasBridge', () => {
     it('should post shown:true again once the scene is stopped', () => {
       shown = false;
       bridge.refresh();
-      shown = true; // Stop
+      shown = true;
       bridge.refresh();
       expect(lastPost().shown).toBe(true);
     });
@@ -409,7 +403,7 @@ describe('createSpawnAreasBridge', () => {
       },
     ]);
     const before = posted.filter(p => p.msg?.kind === 'set-spawn-areas').length;
-    emitEditorReady(); // agent (re)booted — needs the areas resent
+    emitEditorReady();
     const after = posted.filter(p => p.msg?.kind === 'set-spawn-areas').length;
     expect(after).toBe(before + 1);
   });

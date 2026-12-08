@@ -33,7 +33,6 @@ function linkText(message: string, link: ReactNode) {
   );
 }
 
-// The card follows decentraland.org; the page itself stays out of the index.
 export function meta({ matches }: Route.MetaArgs) {
   return staticPageMeta("/download_success", publicBase(matches), { noindex: true });
 }
@@ -44,7 +43,6 @@ export function loader({ request }: Route.LoaderArgs) {
     params.get("lang") ?? parseCookies(request.headers.get("cookie")).lang,
   ).code;
   const selection = installerSelection(params);
-  // The installers come from the host the deployment configures; without one there is nothing to start.
   const url = installerUrl(selection.os, selection.arch);
   if (!url) throw new Response(null, { status: 404, statusText: "Not Found" });
   return {
@@ -75,7 +73,6 @@ export default function DownloadSuccessRoute({
     );
   }, []);
   useEffect(() => {
-    // Locale changes keep this attempt; a different artifact or a new mount starts another.
     const visit = href;
     if (started.current === visit) return;
     started.current = visit;

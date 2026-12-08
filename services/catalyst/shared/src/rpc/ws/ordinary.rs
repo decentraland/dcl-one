@@ -110,8 +110,6 @@ struct Queue {
     retry: Option<Instant>,
     active: bool,
     errors: Vec<String>,
-    // The production adapter observes physical acceptance in the shared writer.
-    // Callback fixtures still exercise source native send results directly.
     defer_socket_metrics: bool,
     #[cfg(test)]
     metrics: Vec<serde_json::Value>,
@@ -171,7 +169,6 @@ impl Queue {
             let _ = completion.send(Ok(()));
         } else if self.pending.len().approx_f64() >= self.capacity {
             self.fail("Message queue size limit reached");
-            // The overflowing source send returns an already resolved promise.
             let _ = completion.send(Ok(()));
         } else {
             self.pending.push_back(Pending {
@@ -320,17 +317,14 @@ impl OrdinaryLane {
             queue.close();
             return;
         }
-        // A flush can precede the worker's first poll. The empty-budget
-        // snapshot also supplies that drain, so a lost Notify cannot delay
-        // a healthy socket until its previous backoff timer.
+        // A flush can precede the worker's first poll. The empty-budget snapshot supplies that drain too, so a lost Notify cannot delay a healthy socket.
         if self.budget.used() == 0 {
             queue.retry = None;
         }
         queue.process(
             Instant::now(),
             |bytes| {
-                // uWS checks bytes already buffered, allowing one frame to cross
-                // the threshold. A zero-byte frame still costs one admission byte.
+                // uWS checks buffered bytes, so one frame may cross the threshold. A zero-byte frame still costs one admission byte.
                 let (permit, crossing) = match self.budget.try_reserve_buffered(bytes.len().max(1))
                 {
                     Ok(admitted) => admitted,
@@ -377,8 +371,7 @@ impl OrdinaryLane {
         close: Arc<SocketClose>,
     ) {
         loop {
-            // Register drain before checking state so a physical flush cannot
-            // be lost between observing bytes and waiting for its notification.
+            // Register drain before checking state, so a flush between observing bytes and waiting cannot be lost.
             let drained = budget.changed();
             tokio::pin!(drained);
             drained.as_mut().enable();
@@ -398,8 +391,7 @@ impl OrdinaryLane {
                 _ = close.ended() => { if let Some(lane) = weak.upgrade() { lane.close(); } return; },
                 _ = changed.notified() => {},
                 _ = &mut drained => {
-                    // Physical writer-budget release wakes retries. It is not a
-                    // native uWS drain callback and must not count as one.
+                    // Physical writer-budget release wakes retries; it is not a native uWS drain callback.
                     if let Some(lane) = weak.upgrade() { lane.queue.lock().retry = None; }
                 },
                 _ = async { if let Some(deadline) = deadline { tokio::time::sleep_until(deadline).await; } else { std::future::pending::<()>().await; } } => {},

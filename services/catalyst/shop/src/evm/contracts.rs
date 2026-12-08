@@ -307,7 +307,6 @@ impl ContractsComponent {
             .get_or_fetch((), || self.fetch_whitelist())
             .await?;
         if addresses.is_empty() {
-            // An empty list is never trusted past this call.
             self.cache.clear();
         }
         Ok(addresses.contains(&addr))

@@ -413,7 +413,6 @@ async fn logs_are_read_under_the_scene_key_of_the_deployed_base_parcel() {
     ]
     .join("\n");
     rule(&h, "FROM scene_logs", 200, &rows, false);
-    // A query string naming another scene is ignored: the scene is the signed path's.
     let url = format!(
         "{GENESIS}/logs?limit=1&level=warn&q=bo%25om&source=scene,stderr&sceneKey=genesis:0,0"
     );
@@ -436,18 +435,15 @@ async fn logs_are_read_under_the_scene_key_of_the_deployed_base_parcel() {
 
     let q = last_query(&h);
     assert_eq!(q.params["param_scene_key"], "genesis:-12,80");
-    // A logsPermissions member reads the deployed entity's rows only.
     assert_eq!(q.params["param_entity_id"], "bafygenesis");
     assert!(q.sql.contains("EntityId = {entity_id:String}"));
     assert_eq!(q.params["param_limit"], "2");
     assert_eq!(q.params["param_min_level"], "2");
-    // Sent in the store's escaped form: `\%` arrives as the LIKE escape it is.
     assert_eq!(q.params["param_pattern"], "%bo\\\\%om%");
     assert_eq!(q.params["param_sources"], "['scene','stderr']");
     assert_eq!(q.params["database"], "scene_telemetry");
     assert!(!q.params.values().any(|v| v.contains("example-password")));
 
-    // The next page positions after the cursor, still under the authorized scope.
     let url = format!("{GENESIS}/logs?order=asc&cursor={cursor}");
     let (status, _, _) = call(&h.app, signed(&h.member, &url, ALL)).await;
     assert_eq!(status, StatusCode::OK);
@@ -460,7 +456,6 @@ async fn logs_are_read_under_the_scene_key_of_the_deployed_base_parcel() {
     let (status, _, body) = call(&h.app, signed(&h.member, &url, ALL)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(error_of(&body), "Invalid cursor");
-    // Under three characters the store's text index cannot narrow the scan.
     let url = format!("{GENESIS}/logs?q=ab");
     let (status, _, body) = call(&h.app, signed(&h.member, &url, ALL)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -476,14 +471,12 @@ async fn refusals_carry_the_status_and_reason_the_cli_maps() {
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(error_of(&body).contains("no access"));
 
-    // No scene at the parcel.
     let (status, _, _) = call(
         &h.app,
         signed(&h.member, "/v1/realms/main/scenes/5,5/logs", ALL),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    // A path naming no parcel or realm.
     for bad in [
         "/v1/realms/main/scenes/5;5/logs",
         "/v1/realms/a:b/scenes/0,0/logs",
@@ -492,12 +485,10 @@ async fn refusals_carry_the_status_and_reason_the_cli_maps() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {body}");
     }
 
-    // The login must grant the route's operation.
     let metrics = format!("{GENESIS}/metrics");
     let (status, _, _) = call(&h.app, signed(&h.member, &metrics, &["logs-read"])).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 
-    // A grant bound to a resource never opens these routes, which name none.
     let bound = ScopedLoginGrant {
         resource: Some("scene:bafyother".into()),
         ..grant("logs-read")
@@ -505,7 +496,6 @@ async fn refusals_carry_the_status_and_reason_the_cli_maps() {
     let (status, _, _) = call(&h.app, signed_with(&h.member, &logs, &[bound])).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 
-    // A signature over another path: another route, or another scene.
     for other in [
         format!("{GENESIS}/executions"),
         "/v1/realms/main/scenes/-12,80/logs".to_owned(),
@@ -515,7 +505,6 @@ async fn refusals_carry_the_status_and_reason_the_cli_maps() {
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{other}");
     }
 
-    // Metadata changed after signing.
     let mut request = signed(&h.member, &logs, ALL);
     request.headers_mut().insert(
         "x-identity-metadata",
@@ -524,7 +513,6 @@ async fn refusals_carry_the_status_and_reason_the_cli_maps() {
     let (status, _, _) = call(&h.app, request).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
-    // No signature at all.
     let (status, _, body) = call(&h.app, Request::get(&logs).body(Body::empty()).unwrap()).await;
     assert!(status.is_client_error(), "{status}");
     assert!(serde_json::from_str::<Value>(&body).unwrap()["error"].is_string());
@@ -537,7 +525,6 @@ async fn only_the_insights_scoped_login_is_accepted() {
     let timestamp = chrono::Utc::now().timestamp_millis().to_string();
     let payload = create_payload("GET", &url, &timestamp, "{}");
 
-    // A full login (wallet to session key) is refused, though it verifies.
     let session = Wallet::random().unwrap();
     let chain = json!([
         { "type": "SIGNER", "payload": h.member.address(), "signature": "" },
@@ -548,8 +535,6 @@ async fn only_the_insights_scoped_login_is_accepted() {
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
     assert!(error_of(&body).contains("scoped login"), "{body}");
 
-    // The linker dApp's chain: wallet to the dApp's session key (full), which delegates the
-    // scoped login to the CLI's key, which signs the request.
     let dapp = Wallet::random().unwrap();
     let cli = Wallet::random().unwrap();
     let grants: Vec<_> = ALL.iter().map(|o| grant(o)).collect();
@@ -629,7 +614,6 @@ async fn world_access_follows_owner_and_collaborator_coverage() {
             assert_eq!(q.params.get("param_entity_id").map(String::as_str), entity);
         }
     }
-    // Any parcel names the scene; the key is its base. The bare name is a DCL name.
     let (status, _, _) = call(
         &h.app,
         signed(&owner, "/v1/realms/boedo/scenes/1,2/executions", ALL),
@@ -655,7 +639,6 @@ async fn world_access_follows_owner_and_collaborator_coverage() {
         "world:boedo.dcl.eth:5,5"
     );
 
-    // Covering every parcel of the scene is enough (after the decision cache).
     let h = harness_with(TailSettings::default(), Duration::from_millis(1)).await;
     {
         let mut n = h.node.lock();
@@ -701,7 +684,6 @@ async fn store_failures_map_to_timeout_busy_unavailable_and_too_large() {
         assert_eq!(headers.get("retry-after").map(String::as_str), retry);
         assert!(serde_json::from_str::<Value>(&body).unwrap()["error"].is_string());
     }
-    // A result over the size cap that cannot be read in smaller pages.
     rule(
         &h,
         "SELECT execution_id",
@@ -828,7 +810,6 @@ async fn metric_names_and_executions_answer_the_cli_shapes() {
     assert!(first["firstSeen"].as_str().unwrap().starts_with("2026-"));
     assert_eq!(body["truncated"], false);
 
-    // One row over the cap: the first 1000 and the flag.
     let rows: Vec<String> = (0..1001).map(execution).collect();
     rule(&h, "SELECT execution_id", 200, &rows.join("\n"), true);
     let (_, _, body) = call(&h.app, signed(&h.member, &executions, ALL)).await;
@@ -882,7 +863,6 @@ async fn the_tail_replays_follows_resumes_and_ends_on_revocation() {
     };
     let h = harness_with(settings, Duration::from_millis(1)).await;
     let logs = format!("{GENESIS}/logs");
-    // Positions inside the resume window: a minute ago, and a second later.
     let start_ms = chrono::Utc::now().timestamp_millis() - 60_000;
     let live_ms = start_ms + 1000;
     rule(
@@ -937,7 +917,6 @@ async fn the_tail_replays_follows_resumes_and_ends_on_revocation() {
     assert_eq!(live["message"], "live");
     let resume = logs_seen[1]["id"].clone();
     assert_eq!(TailPosition::decode(&resume).unwrap().inserted_ms, live_ms);
-    // The page's filters and the grant's scope apply to the replay and the polls.
     let queries = h.store.lock().queries.clone();
     let replay = queries
         .iter()
@@ -947,14 +926,12 @@ async fn the_tail_replays_follows_resumes_and_ends_on_revocation() {
     assert_eq!(replay.params["param_min_level"], "2");
     assert_eq!(replay.params["param_entity_id"], "bafygenesis");
 
-    // Another replica resumes from the id; the scene still comes from the signed path.
     let mut request = tail_request(signed(&h.member, &logs, ALL));
     request
         .headers_mut()
         .insert("last-event-id", resume.parse().unwrap());
     let response = h.app.clone().oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    // Access is revoked: the next recheck ends the stream with an error event.
     h.node.lock().genesis = Some(json!({
         "id": "bafygenesis", "type": "scene", "pointers": ["-12,80", "-12,81"],
         "metadata": { "scene": { "base": "-12,80", "parcels": ["-12,80", "-12,81"] }, "logsPermissions": [] }
@@ -1031,7 +1008,6 @@ async fn stopping_the_process_ends_open_tails_without_an_error() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     h.state.stop_tails();
-    // The stream ends on its own: `frames` returns at the end of the body.
     let events = frames(response, |_| false).await;
     assert!(!events.iter().any(|e| is_event(e, "error")));
 }
@@ -1039,7 +1015,6 @@ async fn stopping_the_process_ends_open_tails_without_an_error() {
 #[tokio::test]
 async fn a_scene_naming_a_base_outside_its_pointers_reads_nothing() {
     let h = harness().await;
-    // Deployed at -12,81 alone, its metadata names -12,80 (another scene's key) as its base.
     h.node.lock().genesis = Some(json!({
         "id": "bafyelsewhere",
         "type": "scene",
@@ -1106,7 +1081,6 @@ async fn health_is_served_apart_from_the_api_and_needs_the_store_and_the_node() 
     assert_eq!(status, StatusCode::OK);
     let (status, _, _) = call(&h.health, get(&format!("{GENESIS}/logs"))).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    // The fake store answers the probe with no row: not ready, and no query slot was needed.
     let (status, _, _) = call(&h.health, get("/health/ready")).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     let ping = last_query(&h);
@@ -1166,9 +1140,6 @@ async fn a_request_behind_the_gateway_verifies_over_the_path_the_client_signed()
     let h = harness().await;
     let logs = format!("{GENESIS}/logs");
     let prefixed = format!("{PREFIX}{logs}");
-    // The gateway strips its prefix and forwards the client's path as `x-original-path`. Both
-    // the route-local path (the CLI's) and the prefixed path (a signed fetch over the full URL)
-    // verify.
     for signed_path in [logs.as_str(), prefixed.as_str()] {
         let mut request = signed_over(
             &h.member,
@@ -1183,7 +1154,6 @@ async fn a_request_behind_the_gateway_verifies_over_the_path_the_client_signed()
         let (status, _, body) = call(&h.app, request).await;
         assert_eq!(status, StatusCode::OK, "{signed_path}: {body}");
     }
-    // The header never opens another route.
     let executions = format!("{GENESIS}/executions");
     let mut request = signed(&h.member, &executions, ALL);
     *request.uri_mut() = logs.parse().unwrap();
@@ -1199,7 +1169,6 @@ async fn the_parcel_is_signed_raw_as_x_comma_y() {
     let h = harness().await;
     let logs = format!("{GENESIS}/logs");
     assert!(logs.contains("-12,81"));
-    // Raw, directly and behind the gateway.
     let (status, _, body) = call(&h.app, signed(&h.member, &logs, ALL)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let mut request = signed(&h.member, &logs, ALL);
@@ -1209,8 +1178,6 @@ async fn the_parcel_is_signed_raw_as_x_comma_y() {
     );
     let (status, _, body) = call(&h.app, request).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    // Signed percent-encoded: the gateway forwards its normalized path (`,`) and the client's
-    // raw one (`%2C`), and neither is what was signed.
     let encoded = logs.replace(',', "%2C");
     let mut request = signed_over(&h.member, &logs, &encoded, &[grant("logs-read")]);
     request.headers_mut().insert(

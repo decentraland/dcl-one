@@ -22,9 +22,7 @@ import { processMaterialTextures } from './utils';
 const BASE_ENTITY_ID = 512 as Entity;
 const SINGLE_ENTITY_ID = 0 as Entity;
 
-// Components that must be excluded from the asset
 const excludeComponents: string[] = [
-  // Editor components that must be excluded from the asset
   EditorComponentNames.Selection,
   EditorComponentNames.Nodes,
   EditorComponentNames.TransformConfig,
@@ -33,7 +31,6 @@ const excludeComponents: string[] = [
   EditorComponentNames.Ground,
   EditorComponentNames.Tile,
   EditorComponentNames.CustomAsset,
-  // Core components that must be excluded from the asset
   CoreComponents.NETWORK_ENTITY,
 ];
 
@@ -57,7 +54,6 @@ for (const slot of PBR_TEXTURE_SLOTS) {
 }
 handleResource(CoreComponents.MATERIAL, ['material', 'unlit', 'texture', 'tex', 'texture', 'src']);
 
-// Add these action types at the top with other constants
 const RESOURCE_ACTION_TYPES = [
   ActionType.SHOW_IMAGE,
   ActionType.PLAY_CUSTOM_EMOTE,
@@ -140,12 +136,10 @@ export function createCustomAsset(engine: IEngine) {
       components: [],
     };
 
-    // Create a map to store components by their name
     const componentsByName: Record<string, { data: Record<string, { json: any }> }> = {};
 
-    // Phase 1: Create the custom asset entities and map the scene entities to them
     let entityCount = 0;
-    const entityIds = new Map<Entity, Entity>(); // mappings from scene entities to custom asset entities
+    const entityIds = new Map<Entity, Entity>();
     const allEntities = new Set<Entity>();
     const roots = new Set<Entity>();
 
@@ -160,7 +154,6 @@ export function createCustomAsset(engine: IEngine) {
             ? SINGLE_ENTITY_ID
             : ((BASE_ENTITY_ID + (isRoot ? index : entities.length + entityCount++)) as Entity);
 
-        // set the mapping
         entityIds.set(sceneEntity, assetEntity);
         if (isRoot) {
           roots.add(sceneEntity);
@@ -168,7 +161,6 @@ export function createCustomAsset(engine: IEngine) {
       }
     }
 
-    // Store transforms before processing components
     const transformValues = new Map<Entity, TransformType>();
     for (const entity of allEntities) {
       const Transform = engine.getComponent(TransformEngine.componentId) as typeof TransformEngine;
@@ -180,13 +172,11 @@ export function createCustomAsset(engine: IEngine) {
       }
     }
 
-    // Calculate centroid for multiple roots
     let centroid = { x: 0, y: 0, z: 0 };
     if (roots.size > 1) {
       centroid = calculateCentroid(transformValues, roots);
     }
 
-    // Phase 1b: Pre-pass to collect all resource paths and compute base path
     const collectedResources: string[] = [];
     for (const entity of allEntities) {
       for (const component of engine.componentsIter()) {
@@ -248,24 +238,20 @@ export function createCustomAsset(engine: IEngine) {
     }
     const resourcesBasePath = getResourcesBasePath(collectedResources);
 
-    // Phase 2: Process each component for each scene entity and map it to the custom asset entity
     for (const entity of allEntities) {
       const isRoot = roots.has(entity);
       const assetEntity = entityIds.get(entity)!;
 
-      // Process each component for the current entity
       for (const component of engine.componentsIter()) {
         const { componentId, componentName } = component;
 
-        // Skip editor components that are not part of asset-packs
         if (excludeComponents.includes(componentName)) {
           continue;
         }
 
-        // Handle Transform component specially for root entities in multi-root case
         if (componentName === CoreComponents.TRANSFORM) {
           if (isRoot && roots.size === 1) {
-            continue; // Skip transform for single root as before
+            continue;
           }
 
           const Component = engine.getComponent(
@@ -275,10 +261,8 @@ export function createCustomAsset(engine: IEngine) {
           const componentValue = Component.get(entity);
           if (!componentValue) continue;
 
-          // Process the component value with a deep copy
           const processedComponentValue: TransformType = JSON.parse(JSON.stringify(componentValue));
 
-          // Adjust position relative to centroid for root entities
           if (isRoot && roots.size > 1) {
             processedComponentValue.position = {
               x: processedComponentValue.position.x - centroid.x,
@@ -287,12 +271,10 @@ export function createCustomAsset(engine: IEngine) {
             };
           }
 
-          // Initialize component in map if it doesn't exist
           if (!componentsByName[componentName]) {
             componentsByName[componentName] = { data: {} };
           }
 
-          // Add the processed value to the component data
           componentsByName[componentName].data[assetEntity] = { json: processedComponentValue };
           continue;
         }
@@ -305,25 +287,20 @@ export function createCustomAsset(engine: IEngine) {
         const componentValue = Component.get(entity);
         if (!componentValue) continue;
 
-        // Process the component value with a deep copy
         let processedComponentValue: any = JSON.parse(JSON.stringify(componentValue));
 
-        // Handle special components
         if (componentsWithResources[componentName]) {
           for (const propertyKeys of componentsWithResources[componentName]) {
             let value = processedComponentValue;
 
-            // Navigate through the property chain safely
             for (let i = 0; i < propertyKeys.length - 1; i++) {
               if (value === undefined || value === null) break;
               value = value[propertyKeys[i]];
             }
 
-            // Only process if we have a valid value and final key
             if (value && propertyKeys.length > 0) {
               const finalKey = propertyKeys[propertyKeys.length - 1];
               const originalValue: string = value[finalKey];
-              // Only local asset resources are supported
               if (originalValue && !isValidHttpsUrl(originalValue)) {
                 const relativePath = getRelativeResourcePath(originalValue, resourcesBasePath);
                 value[finalKey] = `{assetPath}/${relativePath}`;
@@ -333,7 +310,6 @@ export function createCustomAsset(engine: IEngine) {
           }
         }
 
-        // Handle Actions component resources
         if (componentName === AssetPackComponentNames.ACTIONS) {
           if (Array.isArray(processedComponentValue.value)) {
             const actions = processedComponentValue.value as Action[];
@@ -353,14 +329,12 @@ export function createCustomAsset(engine: IEngine) {
           }
         }
 
-        // Handle Script component resources
         if (componentName === EditorComponentNames.Script) {
           if (Array.isArray(processedComponentValue.value)) {
             processedComponentValue.value = (processedComponentValue as Script).value.map(
               scriptItem => {
                 const updatedScriptItem = { ...scriptItem };
 
-                // Process script path
                 if (scriptItem.path) {
                   const originalPath: string = scriptItem.path;
                   const relativePath = getRelativeResourcePath(originalPath, resourcesBasePath);
@@ -374,7 +348,6 @@ export function createCustomAsset(engine: IEngine) {
           }
         }
 
-        // Replace id with {self}
         if (COMPONENTS_WITH_ID.includes(componentName)) {
           processedComponentValue.id = '{self}';
         }
@@ -429,17 +402,14 @@ export function createCustomAsset(engine: IEngine) {
           }
         }
 
-        // Initialize component in map if it doesn't exist
         if (!componentsByName[componentName]) {
           componentsByName[componentName] = { data: {} };
         }
 
-        // Add the processed value to the component data
         componentsByName[componentName].data[assetEntity] = { json: processedComponentValue };
       }
     }
 
-    // Phase 3: Map the entity ids to the target entity ids
     if (componentsByName[CoreComponents.TRANSFORM]) {
       const transform = componentsByName[CoreComponents.TRANSFORM] as {
         data: { [key: Entity]: { json: TransformType } };
@@ -454,7 +424,6 @@ export function createCustomAsset(engine: IEngine) {
       }
     }
 
-    // Convert the map to the final composite format
     composite.components = Object.entries(componentsByName).map(([name, data]) => ({
       name,
       data: data.data,

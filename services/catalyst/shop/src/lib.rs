@@ -33,7 +33,6 @@
     )
 )]
 
-// The crates this one builds on, under their module names (AGENTS.md).
 pub(crate) use catalyst_chain_index as chain_index;
 #[cfg(test)]
 pub(crate) use catalyst_comms as comms;

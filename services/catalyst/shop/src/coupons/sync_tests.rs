@@ -336,7 +336,6 @@ async fn a_valid_coupon_is_imported_once_and_the_next_pass_holds_it_without_aski
     let a = creator_coupon(&db.pool, 1, NOW_FOR_DB).await;
     let manager = Arc::new(Manager::default());
     let component = CouponsComponent::new(db.pool.clone(), manager.clone());
-    // three listings of one coupon: asked about once
     let feed = Feed::of(vec![
         listing("t1", &a),
         listing("t2", &a),
@@ -399,7 +398,6 @@ async fn a_refused_coupon_never_stalls_the_rows_after_it_and_the_next_pass_asks_
         assert_eq!(load_state(&db.pool).await.unwrap().unwrap().next_row, 1);
         assert!(!stored_for(&db.pool, &a.signer).await);
 
-        // the successor, after the handoff: resumes at row 1
         let tick2 = run.tick().await.unwrap();
         assert_eq!((tick2.imported, tick2.completed), (1, true), "{failure:?}");
         assert_eq!(manager.asked(), 2, "one manager call per tick");
@@ -536,7 +534,6 @@ async fn malformed_rows_are_refused_locally_and_never_shadow_a_valid_copy() {
         ctx: None,
     };
     let report = run.tick().await.unwrap();
-    // A field the signature doesn't cover is dropped, not stored: B's copy with one is B as signed.
     assert_eq!(
         (report.refused, report.imported, report.no_coupon),
         (3, 2, 1)
@@ -627,7 +624,6 @@ async fn a_superseded_pass_writes_nothing_over_its_successor() {
     let component = CouponsComponent::new(db.pool.clone(), manager.clone());
     let (_jobs, stale) = superseded_ctx(&db.pool).await;
 
-    // the successor's checkpoint: a pass in progress at row 0
     let empty = Feed::default();
     Run {
         pool: &db.pool,
@@ -647,7 +643,6 @@ async fn a_superseded_pass_writes_nothing_over_its_successor() {
     let before = load_state(&db.pool).await.unwrap().unwrap();
     assert!(before.started_at.is_some() && before.completed_at.is_none());
 
-    // admission: the coupon is not stored, the cursor not moved
     let feed = Feed::of(vec![listing("a", &a)]);
     let run = Run {
         pool: &db.pool,
@@ -662,7 +657,6 @@ async fn a_superseded_pass_writes_nothing_over_its_successor() {
     assert_eq!(stored(&db.pool).await, 0);
     assert_eq!(load_state(&db.pool).await.unwrap().unwrap(), before);
 
-    // completion: a short page with nothing to admit
     let nothing = Feed::of(vec![json!({ "tradeId": "no-coupon" })]);
     let run = Run {
         feed: &nothing,
@@ -671,7 +665,6 @@ async fn a_superseded_pass_writes_nothing_over_its_successor() {
     assert!(matches!(run.tick().await, Err(SyncError::Fenced(_))));
     assert_eq!(load_state(&db.pool).await.unwrap().unwrap(), before);
 
-    // failure: the same page answered at another offset
     let print = super::fingerprint(&[json!({ "tradeId": "no-coupon" })]);
     sqlx::query("UPDATE shop.coupon_sync_state SET next_row = 10, last_page_skip = 0, last_page_fingerprint = $1")
         .bind(&print)
@@ -807,7 +800,6 @@ async fn a_spent_validation_budget_stops_before_the_next_page_and_a_short_page_s
     assert!(last.completed);
     assert_eq!(skips(), vec![0, 1, 2]);
 
-    // the last validation spent on the last row of a short page: the pass completes in that tick
     let Some(db2) = Db::create().await else {
         return;
     };
@@ -859,7 +851,6 @@ async fn a_coupon_asked_about_this_pass_is_not_asked_again_by_the_successor() {
     let first = run.tick().await.unwrap();
     assert_eq!((first.retry, first.partial), (1, true));
     assert_eq!(manager.asked(), 1);
-    // the successor (a new worker: only what was stored)
     let second = run.tick().await.unwrap();
     assert_eq!(
         (second.duplicates, second.imported, second.completed),
@@ -902,7 +893,6 @@ async fn a_failed_fence_read_rolls_back_and_is_an_error_not_a_handoff() {
         .execute(&db.pool)
         .await
         .unwrap();
-    // the checkpoint that starts the pass
     let checkpoint = run.tick().await;
     assert!(
         matches!(checkpoint, Err(SyncError::Db(_))),
@@ -910,7 +900,6 @@ async fn a_failed_fence_read_rolls_back_and_is_an_error_not_a_handoff() {
     );
     assert!(load_state(&db.pool).await.unwrap().is_none(), "rolled back");
 
-    // the admission, on a pass a successor started
     let empty = Feed::default();
     Run {
         feed: &empty,
@@ -1013,7 +1002,6 @@ async fn only_what_the_coupon_signed_is_stored_whatever_the_upstream_adds_or_res
     .await
     .unwrap();
     let mut row = listing("a", &coupon);
-    // an unsigned proof of any size, a short and upper-case salt, and a time off by 999 ms
     row["coupon"]["checks"]["allowedProof"] = json!(vec![format!("0x{}", "ab".repeat(32)); 500]);
     row["coupon"]["checks"]["salt"] = json!("0X11");
     let effective = row["coupon"]["checks"]["effective"].as_i64().unwrap();
@@ -1063,7 +1051,6 @@ async fn listings_added_ahead_of_a_page_left_midway_do_not_fail_the_pass() {
     };
     assert!(run.tick().await.unwrap().partial);
     assert_eq!(load_state(&db.pool).await.unwrap().unwrap().next_row, 1);
-    // one listing added ahead: the window from row 1 reads [a, b] again
     feed.rows.lock().unwrap().insert(0, listing("x", &x));
     let resumed = run.tick().await.unwrap();
     assert_eq!(resumed.imported, 1, "{resumed:?}");
@@ -1089,7 +1076,6 @@ fn times_and_words_are_kept_as_the_signer_reads_them() {
     ] {
         assert_eq!(signed_time(&number(sent)), kept, "{sent}");
     }
-    // a fraction, a value past i64 and a string stay as sent, for the schema check to refuse
     for sent in ["1800000000999.5", "1e19", "-1e19", "\"1800000000000\""] {
         assert_eq!(signed_time(&number(sent)), number(sent), "{sent}");
     }

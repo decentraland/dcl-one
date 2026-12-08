@@ -1,6 +1,3 @@
-// The toast of a gift that arrived: a pill at the top centre naming who sent it, drawn by the new-notification
-// toast host (../notifications/NotificationToast) in the gift's turn. It plays the gift sound as it shows. Clicking
-// it opens the gift-received popup; nothing opens on its own, so a gift never covers the world.
 
 import { SpecialNotification } from '@dcl/one-ui'
 import { useEffect } from 'react'
@@ -17,7 +14,6 @@ export function GiftToast({
   onClick
 }: {
   gift: GiftNotice
-  /** The toast's accessible name: the notification's title and body. */
   label: string
   onClick: () => void
 }): React.JSX.Element {

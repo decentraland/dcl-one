@@ -15,7 +15,6 @@
   gap: var(--dcl-space-24);
 }
 
-/* The picture's 180 by 150 frame shows the 225px-wide illustration from 27px in, 12px above the title. */
 .art {
   position: relative;
   display: block;

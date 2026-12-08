@@ -5,11 +5,6 @@ import type { RendererEvents } from '../types';
 import type { EngineWindow } from './console';
 import { createPreviewBridge } from './preview-bridge';
 
-/**
- * The preview bridge pushes live (mid-drag) `previewTransforms` straight to the
- * engine as `set_component Transform` — so the entity tracks the gizmo without a
- * CRDT write per frame. Driven with a fake `send` recorder.
- */
 describe('createPreviewBridge', () => {
   let events: Emitter<RendererEvents>;
   let sent: Array<{ cmd: string; args: string[] }>;

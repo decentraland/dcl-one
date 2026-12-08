@@ -69,12 +69,10 @@ function axisPatch<Pin extends AnchorPin>(
   return patch;
 }
 
-/** Pin one axis, leaving the other axis's pin untouched. */
 export function anchorPatch(pin: AnchorPin, elem: Size): Record<string, unknown> {
   return isH(pin) ? axisPatch(H_AXIS, pin, 0, elem.width) : axisPatch(V_AXIS, pin, 0, elem.height);
 }
 
-/** Patch committing a canvas drag/resize as a top-left px pin at the drop point. */
 export function dragPinPatch(
   top: number,
   left: number,
@@ -99,7 +97,6 @@ function pointLength(t: Record<string, unknown> | null, key: string): number {
   return (t[key] as number | undefined) ?? 0;
 }
 
-/** The frame the canvas holds optimistically while the drag splice round-trips. */
 export function dragPinHold(
   top: number,
   left: number,
@@ -130,7 +127,6 @@ function readAxis<Pin extends AnchorPin>(t: Record<string, unknown>, axis: Axis<
   return null;
 }
 
-/** Which pin each axis reads as, or null for an unpinned axis or non-absolute node. */
 export function readAnchor(t: Record<string, unknown> | null): {
   h: AnchorH | null;
   v: AnchorV | null;
@@ -139,7 +135,6 @@ export function readAnchor(t: Record<string, unknown> | null): {
   return { h: readAxis(t, H_AXIS), v: readAxis(t, V_AXIS) };
 }
 
-/** The centered-pin counter-margins to clear when a node leaves the layout flow. */
 export function clearedCenterMargins(t: Record<string, unknown> | null): Record<string, unknown> {
   const { h, v } = readAnchor(t);
   const patch: Record<string, unknown> = {};

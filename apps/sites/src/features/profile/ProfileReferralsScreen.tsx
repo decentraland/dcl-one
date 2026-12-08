@@ -31,9 +31,7 @@ export type ProfileReferralsScreenProps = {
 };
 
 /**
- * The owner's Referral Rewards tab: the invite link, how the program works, and the tiers reached.
- * `own` with no identity yet is the server's render of the owner's page (the wallet cookie names
- * them): it shows loading until the browser has the identity that signs the read.
+ * The owner's Referral Rewards tab: invite link, program rules and reached tiers. `own` without an identity yet shows loading until the browser has it.
  */
 export function ProfileReferralsScreen({ profile, own, tabs, onTab }: ProfileReferralsScreenProps) {
   const { identity } = useAuth();

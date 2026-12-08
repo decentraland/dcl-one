@@ -1,6 +1,3 @@
-// Offscreen posed thumbnail render (legacy builder's lib/getScreenshot, ported from Babylon to three):
-// the wearable alone, front-facing orthographic camera, transparent background, avatar-reference
-// materials hidden. Used for categories with a pose; everything else screenshots the preview iframe.
 import { loadThree, type AnimationClip, type Material, type Object3D } from './three'
 import { loadGltf } from './models'
 
@@ -13,10 +10,6 @@ function baseName(name: string): string {
   return name.replace(/\.?\d{3}$/, '')
 }
 
-/**
- * Writes the first keyframe of every pose track straight into the matching bones of `target`,
- * so the rig holds a static pose without running the animation system.
- */
 export function applyPose(target: Object3D, animations: AnimationClip[]): void {
   const nodes: Object3D[] = []
   target.traverse(node => nodes.push(node))
@@ -44,7 +37,6 @@ function toObjectURLs(contents: Record<string, Blob>): Record<string, string> {
   return Object.fromEntries(Object.entries(contents).map(([path, blob]) => [path, URL.createObjectURL(blob)]))
 }
 
-/** Renders the model in the given pose to a 1024x1024 PNG data URL. */
 export async function renderPosedThumbnail(
   contents: Record<string, Blob>,
   model: string,
@@ -66,7 +58,6 @@ export async function renderPosedThumbnail(
 
     applyPose(root, pose.animations)
 
-    // Bounds follow the posed skin so the framing matches what is drawn.
     const bounds = new Three.Box3()
     root.traverse(node => {
       if (!(node instanceof Three.Mesh) || !node.visible) return

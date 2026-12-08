@@ -55,7 +55,6 @@ BRACE = re.compile(r'[{}]')
 NOT_NEWLINE = re.compile(r'[^\n]')
 # Stands for a literal's quotes in the text of a file's string literals.
 EDGE = '\x00'
-# A key of [upward].
 UPWARD_KEY = re.compile(rf'{IDENT} -> {IDENT}')
 # The rest of a dotted name that is the whole of its literal, as an audit action is
 # (`"builder.items.status"`): no SQL, though its first two parts may spell a table.

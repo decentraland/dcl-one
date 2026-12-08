@@ -203,9 +203,7 @@ async fn build_async(root: &Path, opts: &Options) -> Result<Report> {
         false => entity_names::collect(&scene),
     };
 
-    // entrypoint::generate (split, generated entrypoint). Its script-utils.js
-    // and split::write_generated's files are left out: the scene chunk keeps
-    // `~sdk/script-utils` external, and the others feed the source-path SDK chunk.
+    // The generated entrypoint and split files are left out: the scene chunk keeps `~sdk/script-utils` external.
     let work = root.join(WORK_DIR);
     std::fs::create_dir_all(&work).with_context(|| format!("creating {}", work.display()))?;
     write_new(&work.join(".gitignore"), "*\n")?;
@@ -227,7 +225,6 @@ async fn build_async(root: &Path, opts: &Options) -> Result<Report> {
     };
 
     let mut outputs = Vec::new();
-    // entity_names::write: before bundling, since a scene may import it.
     if !names.is_empty() {
         let rendered = entity_names::render(&names);
         let path = root.join(entity_names::OUTPUT_PATH);
@@ -241,7 +238,6 @@ async fn build_async(root: &Path, opts: &Options) -> Result<Report> {
         outputs.push(entity_names::OUTPUT_PATH.to_string());
     }
 
-    // build::emit_chunks over a prebuilt SDK.
     let sdk_rel = beside(&main, "sdk-runtime.js");
     let scene_rel = beside(&main, "scene.js");
     let smart_rel = beside(&main, "sdk-smart-items.js");
@@ -273,7 +269,6 @@ async fn build_async(root: &Path, opts: &Options) -> Result<Report> {
         let _ = std::fs::remove_file(root.join(&smart_rel));
     }
 
-    // split::Loader::write.
     let mp = scene_json
         .get("authoritativeMultiplayer")
         .and_then(Value::as_bool)
@@ -297,7 +292,6 @@ async fn build_async(root: &Path, opts: &Options) -> Result<Report> {
     write(&outfile, loader)?;
     outputs.push(main.clone());
 
-    // data_layer::regenerate_main_crdt, without the node fallback.
     let main_crdt = match opts.ignore_composite {
         true => MainCrdt::Skipped,
         false => match crdt_gen::generate(&scene) {

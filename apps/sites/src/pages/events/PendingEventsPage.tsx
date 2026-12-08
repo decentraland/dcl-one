@@ -31,7 +31,6 @@ import { useEventAdmin, type EventAdminAccess } from "@/features/explorer/event-
 import { useToast } from "@/features/explorer/event-management/useToast";
 import styles from "./PendingEventsPage.module.css";
 
-/** The Users and Pending pages render in English, as decentraland.org's (its admin copy has no translations). */
 const DATE_LOCALE = "en-US";
 const PENDING_PATH = "/events/admin/pending-events";
 const failure = (error: unknown) => error instanceof Error && error.message ? error.message : adminCopy.pending.actionError;
@@ -59,8 +58,7 @@ function PendingQueue({ access }: { access: EventAdminAccess }) {
   const [params, setParams] = useSearchParams();
   const queue = useQuery(identity ? moderationQueueQuery(identity) : { queryKey: eventAdminKeys.queue("anonymous"), queryFn: skipToken });
   const [rejecting, setRejecting] = useState<ManagedEvent | null>(null);
-  // The review a moderation just closed. Its id leaves the URL in a later commit than the reason
-  // dialog leaves state, so without this the review would show again for that commit.
+  // Clears the review a moderation just closed, so it does not show again.
   const [closing, setClosing] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -79,9 +77,8 @@ function PendingQueue({ access }: { access: EventAdminAccess }) {
   const reviewer = access.canApproveAny || access.canEditAny;
   const visible = (event: ManagedEvent) => reviewer || own(event);
   const pending = (queue.data?.events ?? []).filter(visible);
-  // As the API's signed event PATCH: another creator's event takes `edit_any_event` before any change
-  // (else 403), then `approve_any_event` to approve; the owner approves with either approval grant. A
-  // rejection reason is stored only from an `approve_any_event` reviewer, so Reject stays theirs.
+  // Another creator's event needs `edit_any_event` before any change, then `approve_any_event` to approve. A
+  // rejection reason is stored only from an `approve_any_event` reviewer.
   const mayEdit = (event: ManagedEvent) => access.canEditAny || own(event);
   const mayApprove = (event: ManagedEvent) => mayEdit(event) && (access.canApproveAny || (access.canApproveOwn && own(event)));
   const mayReject = (event: ManagedEvent) => mayEdit(event) && access.canApproveAny;
@@ -90,9 +87,8 @@ function PendingQueue({ access }: { access: EventAdminAccess }) {
   if (closing !== null && openId !== closing) setClosing(null);
   const review = openId && openId !== closing ? [...pending, ...recentlyApproved].find((event) => event.id === openId) ?? null : null;
   const now = new Date();
-  // A link (a notification, a shared URL) can name an event another moderator has handled since, or one
-  // this account does not review: once a read made for this page answers without it, say so and drop the
-  // id. A cached queue may predate the event, so it decides nothing until that read settles.
+  // A link can name an event handled since, or one this account does not review: once a read without it settles,
+  // say so and drop the id. A cached queue decides nothing until then.
   const unlisted = Boolean(openId) && openId !== closing && queue.isSuccess && queue.isFetchedAfterMount && !queue.isFetching && review === null;
   const cachedWithout = Boolean(openId) && openId !== closing && queue.isSuccess && !queue.isFetchedAfterMount && !queue.isFetching && review === null;
   const refetchQueue = queue.refetch;

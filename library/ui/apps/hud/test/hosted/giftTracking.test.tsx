@@ -1,5 +1,3 @@
-// A gift's analytics and its sent sound (features/gifting/giftTracking): the picker says what the gift is as it hands
-// the token to the host, and each word from the host on that token's transfer is one event.
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import type { GiftableItem, GiftingPageMessage, UiSound } from '@explorer-core/engine/protocol'
@@ -52,7 +50,6 @@ function Tracker({ playSound }: { playSound: (sound: UiSound) => void }): null {
   return null
 }
 
-/** The app with the picker open on `catalog`'s items; returns the sounds played. */
 function open(catalog: 'wearables' | 'emotes', items: GiftableItem[]): ReturnType<typeof vi.fn> {
   const session = fakeSession()
   session.queryGifting = vi.fn(async (q: { catalog: string }) => page(catalog, q.catalog === catalog ? items : []))
@@ -80,7 +77,6 @@ describe('a gift’s analytics', () => {
     const from = pending().length
     fireEvent.click(await screen.findByRole('button', { name: 'Cool Hat' }))
     fireEvent.click(screen.getByRole('button', { name: 'SEND GIFT' }))
-    // handed to the host, which has not confirmed it yet: nothing is reported
     expect(gifts(from)).toEqual([])
     const row = (event: string): unknown[] => [event, HAT, ME, RECIPIENT.address, 'wearable']
     act(() => tell(`${HAT}:7`, 'started'))

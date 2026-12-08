@@ -166,8 +166,7 @@
   padding-bottom: 8px;
 }
 
-/* Two uppercase buttons are wider than the 240 px menu; each takes its own full-width row
-   instead of spilling out of the menu. */
+/* Two uppercase buttons are wider than the 240 px menu, so each takes a full-width row. */
 .menuConfirmActions {
   display: flex;
   flex-wrap: wrap;

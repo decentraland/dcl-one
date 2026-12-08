@@ -99,7 +99,7 @@ describe('BevyRenderer editor camera', () => {
   it('should ignore a no-op set to the current mode', () => {
     const posted: string[] = [];
     renderer.setCameraModePoster(mode => posted.push(mode));
-    renderer.editorCamera.setMode('free'); // already free
+    renderer.editorCamera.setMode('free');
     expect(posted).toEqual([]);
   });
 
@@ -140,7 +140,7 @@ describe('BevyRenderer scene run/freeze', () => {
   it('should ignore a no-op set to the current state', () => {
     const posted: boolean[] = [];
     renderer.setSceneRunPoster(running => posted.push(running));
-    renderer.sceneRun.setRunning(false); // already frozen
+    renderer.sceneRun.setRunning(false);
     expect(posted).toEqual([]);
   });
 
@@ -160,13 +160,13 @@ describe('BevyRenderer scene run/freeze', () => {
     const seen: boolean[] = [];
     renderer.sceneRun.onRunChange(running => seen.push(running));
 
-    renderer.sceneRun.setRunning(true); // running before reset
+    renderer.sceneRun.setRunning(true);
     seen.length = 0;
 
     await renderer.sceneRun.reset();
     expect(resets).toBe(1);
-    expect(renderer.sceneRun.isRunning()).toBe(false); // reset lands on frozen
-    expect(seen).toEqual([false]); // subscribers told it's frozen again
+    expect(renderer.sceneRun.isRunning()).toBe(false);
+    expect(seen).toEqual([false]);
   });
 
   describe('when a Play waits on a hot reload', () => {
@@ -177,7 +177,6 @@ describe('BevyRenderer scene run/freeze', () => {
       changes = [];
       renderer.onPendingRunChange(() => changes.push(renderer.hasPendingRun()));
       renderer.sceneRun.setRunning(true);
-      // A code save while playing: reload, then ask to play again.
       void renderer.sceneRun.reset();
       renderer.sceneRun.setRunning(true);
     });
@@ -238,7 +237,7 @@ describe('BevyRenderer audio mute (#1569)', () => {
   it('should ignore a no-op set to the current state', () => {
     const posted: boolean[] = [];
     renderer.setMutedPoster(muted => posted.push(muted));
-    renderer.audio.setMuted(true); // already muted
+    renderer.audio.setMuted(true);
     expect(posted).toEqual([]);
   });
 
@@ -278,7 +277,7 @@ describe('BevyRenderer gizmo world alignment', () => {
   it('should ignore a no-op set to the current alignment', () => {
     let changes = 0;
     renderer.gizmos.onChange(() => changes++);
-    renderer.gizmos.setWorldAligned(true); // already world-aligned
+    renderer.gizmos.setWorldAligned(true);
     expect(changes).toBe(0);
   });
 
@@ -351,7 +350,6 @@ describe('BevyRenderer getEntityAnimations', () => {
 
   afterEach(() => renderer.dispose());
 
-  // A text glTF is enough for the parser; it reads the file's `animations` list.
   const gltfWith = (names: string[]) =>
     new TextEncoder().encode(JSON.stringify({ animations: names.map(name => ({ name })) }));
 

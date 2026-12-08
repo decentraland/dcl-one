@@ -41,9 +41,7 @@ import {
 } from '@/data/lib/creators/sales'
 import { createTrade, fetchSignatureIndexes, fetchTrade, tradeSigner } from '@/data/lib/creators/trades'
 
-// Collections whose sales this tab enabled: the builder reports minters from its chain copy, which
-// lags the transaction by a while, so a refetch in between must not bring the Enable Sales step back.
-// Never evicted: this app cannot remove the minter, so only a full reload picks up an external removal.
+// Collections whose sales this tab enabled. Never evicted: the builder's minters lag the transaction, and this app cannot remove one.
 const enabledInSession = new Set<string>()
 
 export function useSalesEnabled(collection: Collection): boolean {
@@ -52,11 +50,9 @@ export function useSalesEnabled(collection: Collection): boolean {
 
 export type EnableSalesVariables = {
   collection: Collection
-  /** The wallet prompt is over; the transaction is mining. */
   onSigned?: () => void
 }
 
-/** Makes the off-chain marketplace a minter of the collection and waits until the change is mined. */
 export function useEnableSales(session: Session | null) {
   const queryClient = useQueryClient()
   const chainId = getMaticChainId()
@@ -85,11 +81,9 @@ export type SellItemVariables = {
   price: SalePrice
   beneficiary: string
   expiresAt: number
-  /** The wallet prompt is over; the order is being stored. */
   onSigned?: () => void
 }
 
-// The wallet-facing half of signing and storing an order, shared by selling and re-pricing.
 function orderDeps(session: Session, chainId: number) {
   return {
     fetchTrade,
@@ -105,7 +99,6 @@ function orderDeps(session: Session, chainId: number) {
   }
 }
 
-/** Signs the item's primary order and stores it; the collection's listings pick it up right away. */
 export function useSellItem(session: Session | null) {
   const queryClient = useQueryClient()
   const chainId = getMaticChainId()
@@ -127,8 +120,6 @@ export function useSellItem(session: Session | null) {
   })
 }
 
-// The legacy builder's put-on-sale event, reused so old and new UI are comparable; the mechanism differs
-// (off-chain trades here, an on-chain price + beneficiary there), so the props are ours.
 const LISTING_EVENT = 'bd_item_listing_set'
 const LISTING_FAILURE_EVENT = 'bd_item_listing_set_failed'
 
@@ -163,14 +154,9 @@ export type RemoveListingVariables = {
   collection: Collection
   item: Item
   listing: ItemListing
-  /** The wallet prompt is over; the cancellation is mining. */
   onSigned?: () => void
 }
 
-/**
- * Takes the item off sale and waits until it is mined; the row drops its price right away. An off-chain
- * order gets its signature cancelled; a legacy CollectionStore price gets cleared on the collection.
- */
 export function useRemoveListing(session: Session | null) {
   const queryClient = useQueryClient()
   const chainId = getMaticChainId()
@@ -207,7 +193,6 @@ export type UpdatePriceVariables = {
   onCancelled?: (terms: ListingTerms) => void
 }
 
-/** Cancels the current order and signs a new one at the given price, keeping beneficiary and expiration. */
 export function useUpdatePrice(session: Session | null) {
   const queryClient = useQueryClient()
   const chainId = getMaticChainId()
@@ -220,7 +205,6 @@ export function useUpdatePrice(session: Session | null) {
           ...orderDeps(session, chainId),
           onSigned,
           onCancelled: terms => {
-            // The old order is gone even if the new one never lands.
             removeListingFromCache(queryClient, variables.collection, variables.item.tokenId!)
             onCancelled?.(terms)
           }
@@ -244,14 +228,11 @@ export type SendItemsVariables = {
   collection: Collection
   items: Item[]
   transfers: Transfer[]
-  /** The wallet prompt is over; the transaction is mining. */
   onSigned?: () => void
 }
 
 /**
- * Mints the transfers straight to their recipients and waits until mined. The builder reads
- * `total_supply` from its chain copy, which lags the transaction, so the items are patched in the cache
- * rather than refetched.
+ * Mints straight to the recipients and waits until mined. The builder's `total_supply` lags, so items are patched in the cache.
  */
 export function useSendItems(session: Session | null) {
   const queryClient = useQueryClient()
@@ -281,15 +262,12 @@ export function useSendItems(session: Session | null) {
       const size = sendBatchSize(transfers)
       const code = errorCode(error)
       track('bd_items_send_failed', { collection_id: collection.id, error: code, ...size })
-      // A wallet cancel or a wallet on the wrong account is the creator's; anything else (revert, relayer refusal,
-      // RPC) is ours to see.
       if (!isExpectedWalletError(error))
         captureError(error, { flow: 'send_items', collectionId: collection.id, ...size })
     }
   })
 }
 
-/** The MANA/USD rate behind the estimate next to a MANA price; `undefined` while loading or when the oracle can't be read. */
 export function useManaUsdRate(enabled: boolean) {
   const chainId = getMaticChainId()
   return useQuery({
@@ -301,7 +279,6 @@ export function useManaUsdRate(enabled: boolean) {
   })
 }
 
-/** The creator's friends, loaded once the beneficiary picker needs them. */
 export function useFriends(session: Session | null, enabled: boolean) {
   return useQuery({
     queryKey: privateKey(session?.address, 'friends'),

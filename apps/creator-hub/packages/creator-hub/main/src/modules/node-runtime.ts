@@ -55,11 +55,6 @@ function getBundledNodePath(): string | null {
   return fs.existsSync(bundled) ? bundled : null;
 }
 
-/**
- * Picks the Node runtime every child process (sdk-commands, npm, npx, ...) runs on: the
- * bundled `node-bin`, else a real Node on PATH, else Electron itself with `ELECTRON_RUN_AS_NODE`.
- * In development the bundle does not exist, so the developer's own Node is used.
- */
 export function resolveNodeRuntime(): NodeRuntime {
   if (import.meta.env.DEV || import.meta.env.TEST) {
     const devNode = findNodeOnPath();
@@ -89,10 +84,6 @@ function getElectronRuntime(): NodeRuntime {
   };
 }
 
-/**
- * Env for a child running on `runtime`: the runtime's bin dir leads PATH so `node`, `npm` and
- * `npx` resolve to it, followed by the app's node shim dir and the OS PATH.
- */
 export function getChildEnv(
   runtime: NodeRuntime,
   extra: Record<string, string> = {},
@@ -110,7 +101,6 @@ export function getChildEnv(
   return env;
 }
 
-/** Script a child should run for `pkg`'s `bin`: npm and npx come from the runtime, anything else from the workspace. */
 export function resolveBin(
   runtime: NodeRuntime,
   pkg: string,

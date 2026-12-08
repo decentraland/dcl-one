@@ -1,7 +1,4 @@
-// Connector between the Blender add-on's local bridge and the avatar preview. The add-on serves
-// `GET /state` (metadata with a `version` that bumps per export, long-polled with `?since=`) and
-// `GET /model.glb`; whenever the version moves the fresh GLB is wrapped as a blob definition and the
-// preview hot-swaps it. Nothing here touches builder-server.
+// Connects the Blender add-on's local bridge to the avatar preview: `GET /state` (long-polled with `?since=`) and `GET /model.glb`; a new version is wrapped as a blob definition and hot-swapped. Nothing here touches builder-server.
 import {
   BodyPartCategory,
   BodyShape,
@@ -30,7 +27,6 @@ export type BridgeState = {
   name?: string
   /** Wearable or emote category, e.g. "hat", "upper_body", "dance". Empty for emotes. */
   category?: string
-  /** Defaults to both when omitted. */
   bodyShapes?: BodyShape[]
 }
 
@@ -50,10 +46,7 @@ export function isLocalHostname(hostname: string): boolean {
   return LOCAL_HOSTNAMES.includes(hostname)
 }
 
-/**
- * The `?bridge=` param: a bare port (`8081`) or a full URL. Only local origins are trusted, so a
- * crafted link cannot point the page at an external server.
- */
+/** The `?bridge=` param: a bare port or a full URL. Only local origins are trusted, so a crafted link cannot point the page at an external server. */
 export function resolveBridgeUrl(param: string | null): string {
   if (!param) return DEFAULT_BRIDGE_URL
   if (/^\d+$/.test(param)) {
@@ -102,11 +95,7 @@ export async function fetchModelBlob(bridgeUrl: string, signal?: AbortSignal): P
   return response.blob()
 }
 
-/**
- * Chromium gates requests from a public page to localhost behind a "Local Network Access" prompt, and a
- * blocked request fails like any network error. Null when no prompt can apply: browsers without the
- * permission, or a page itself served from localhost.
- */
+/** Chromium gates a public page's requests to localhost behind a "Local Network Access" prompt; a blocked request fails like any network error. Null when no prompt can apply. */
 export async function queryLocalNetworkPermission(
   pageHostname: string = window.location.hostname
 ): Promise<PermissionStatus | null> {
@@ -144,11 +133,7 @@ export type DefinitionOverrides = {
   loop?: boolean
 }
 
-/**
- * A minimal definition-with-blobs the preview renders straight from the GLB. Every push and a loop
- * toggle change the id: the iframe deep-equals successive updates (two Blobs compare equal) and the
- * Unity renderer caches models and emote clips by id, so a constant id would keep the first GLB forever.
- */
+/** A minimal definition-with-blobs rendered straight from the GLB. Every push and loop toggle changes the id: the Unity renderer caches models and clips by id, so a constant one would keep the first GLB forever. */
 export function buildDefinition(
   state: BridgeState,
   glb: Blob,

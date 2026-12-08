@@ -17,8 +17,6 @@ async fn every_community_http_database_failure_uses_the_source_message_boundary(
     rig.member(id, &target, "member").await;
     let post = rig.post(id, &actor).await;
     let request = rig.request(id, &target, "request_to_join").await;
-    // A raw-empty member-request page correctly skips community SQL. Seed a
-    // pending actor row so this fixture reaches the denied community lookup.
     rig.request(id, &actor, "request_to_join").await;
     let role = format!("community_errors_{}", Uuid::new_v4().simple());
     sqlx::query(sqlx::AssertSqlSafe(format!("CREATE ROLE {role}")))
@@ -67,9 +65,6 @@ async fn every_community_http_database_failure_uses_the_source_message_boundary(
     let legacy = router(state.clone());
     let api = Router::new().nest("/social-api", crate::social_api_gateway(router(state)));
     let fixture:Value=serde_json::from_str(include_str!(concat!(env!("DCL_ONE_ROOT"),"/services/catalyst/tests/fixtures/conformance/social/source-contracts/community-errors.json"))).unwrap();
-    // The source ADR-44 boundary precedes any domain dependency failure.
-    // These requests reach a real role denied the community table, so a 400
-    // proves the gateway does not perform mirror SQL before authentication.
     for (method, path) in [
         ("patch", format!("/social-api/v1/communities/{id}")),
         ("post", format!("/social-api/v1/communities/{id}/requests")),
@@ -158,8 +153,6 @@ async fn every_community_http_database_failure_uses_the_source_message_boundary(
         json!({"error":"database error","message":"database error"}),
         "the historical mirror guard is outside the gateway catch"
     );
-    // The existence read succeeds; the moderation witness's paired membership
-    // read now fails. Keep its database message through the typed authority.
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!("GRANT ALL ON social.communities TO {role}; REVOKE SELECT ON social.community_members FROM {role}"))).execute(&rig.pool).await.unwrap();
     for method in ["post", "delete"] {
         let (status, body) = hit(

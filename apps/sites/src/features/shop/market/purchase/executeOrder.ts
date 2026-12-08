@@ -20,9 +20,8 @@ import { bounded, READ_TIMEOUT_MS, sendCall, waitForReceipt, walletAccount, Wall
 export type OrderPhase = "approving" | "confirming" | "pending";
 
 /**
- * How much MANA the marketplace may take for a trade: the MANA leg exactly, or for a USD-pegged order the
- * server's current MANA quote with the upstream cap headroom (the contract converts at the oracle rate at
- * settlement, so the allowance must not fall short of a small move).
+ * How much MANA the marketplace may take: the MANA leg exactly, or for a USD-pegged order the current MANA quote plus the
+ * upstream cap headroom. The contract settles at the oracle rate, so the allowance must cover a small move.
  */
 export function manaAllowanceFor(trade: Trade, quote: ManaWei | null, headroomPct = 105): bigint {
   const leg = trade.received.find((a) => a.assetType === TRADE_ASSET.ERC20 || a.assetType === TRADE_ASSET.USD_PEGGED_MANA);
@@ -34,10 +33,7 @@ export function manaAllowanceFor(trade: Trade, quote: ManaWei | null, headroomPc
   return capped;
 }
 
-/**
- * The account a purchase starts on, read within the read bound. The approval and the sale are both bound to it: a
- * wallet that moves to another account between them sends no sale.
- */
+/** The account a purchase starts on: the approval and the sale are both bound to it, so a wallet that moves between them sends no sale. */
 function buyerOf(provider: Eip1193Provider, wait: WaitOptions | undefined): Promise<string> {
   return bounded(walletAccount(provider), wait?.readTimeoutMs ?? READ_TIMEOUT_MS);
 }
@@ -52,13 +48,10 @@ function stoppedAfterApproval(e: unknown, approval: string | null): unknown {
   return e;
 }
 
-/** EXECUTE_ORDER for a signed trade listing: MANA allowance, then `accept([trade])`. */
 export async function buyTradeWithMana(opts: {
   provider: Eip1193Provider;
-  /** The confirmation this is for (`@shop/model/review`): read right before each wallet or relay action. */
   review: ReviewToken;
   trade: Trade;
-  /** The server's current MANA quote for a USD-pegged listing (a PurchaseOffer's MANA quote). */
   manaQuote?: ManaWei | null;
   onPhase?: (phase: OrderPhase) => void;
   onSubmitted?: (hash: string) => void;
@@ -97,16 +90,13 @@ export async function buyTradeWithMana(opts: {
 
 /**
  * EXECUTE_ORDER for a legacy on-chain order: MANA allowance to the legacy marketplace, then `executeOrder`,
- * or, for an Estate, `safeExecuteOrder` bound to the composition fingerprint the buyer reviewed (upstream
- * OrderService.execute): the registry rejects the sale if the Estate changed since. The venue must be the
+ * or `safeExecuteOrder` for an Estate, bound to the composition fingerprint the buyer reviewed. The venue must be the
  * chain's legacy marketplace: an order naming any other contract is refused before an allowance is asked.
  */
 export async function executeLegacyOrder(opts: {
   provider: Eip1193Provider;
-  /** The confirmation this is for (`@shop/model/review`): read right before each wallet or relay action. */
   review: ReviewToken;
   order: Pick<Order, "contractAddress" | "tokenId" | "price" | "chainId" | "marketplaceAddress">;
-  /** An Estate's registry fingerprint, read when the buyer reviewed it. */
   fingerprint?: `0x${string}`;
   onPhase?: (phase: OrderPhase) => void;
   onSubmitted?: (hash: string) => void;
@@ -123,8 +113,7 @@ export async function executeLegacyOrder(opts: {
   const approval = await ensureManaAllowance({ provider: opts.provider, review: opts.review, chainId, spender: venue, amount: price, wait: opts.wait, owner: buyer });
   opts.onPhase?.("confirming");
   const assetId = BigInt(opts.order.tokenId);
-  // The sale goes from the buyer the approval was made for, or not at all.
-  // Read again by the send itself, after its network and account reads: the approval may have waited on the wallet.
+  // The sale goes from the buyer the approval was made for, or not at all: the approval may have waited on the wallet.
   const bound = { account: buyer, readTimeoutMs: opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS, review: opts.review };
   let hash: string;
   try {
@@ -142,10 +131,8 @@ export async function executeLegacyOrder(opts: {
   return waitForReceipt(chainId, hash, "The purchase", opts.wait);
 }
 
-/** marketplace CANCEL_ORDER for a legacy on-chain order (its seller only). */
 export async function cancelLegacyOrder(opts: {
   provider: Eip1193Provider;
-  /** The confirmation this is for (`@shop/model/review`): read right before each wallet or relay action. */
   review: ReviewToken;
   order: Pick<Order, "contractAddress" | "tokenId" | "chainId" | "marketplaceAddress">;
   wait?: WaitOptions;

@@ -141,9 +141,7 @@ export function ShopNamesFilters({
 }
 
 /**
- * price-range (product=web): Min and Max over the range slider and its two ends, in MANA. The boxes hold a draft;
- * it is applied as a whole when Enter is pressed, the focus leaves the range or a handle is let go. The form stays
- * mounted while the bounds change, so the box or handle in use keeps the focus.
+ * Min and Max of the price range, in MANA. Edits are a draft applied as a whole on Enter, on focus leaving the range, or on a handle released. The form stays mounted so the focused box keeps focus.
  */
 function PriceRange({
   minPrice,
@@ -159,7 +157,7 @@ function PriceRange({
   if (applied.minPrice !== minPrice || applied.maxPrice !== maxPrice) {
     // The bounds moved from outside (Back, a cleared chip): the boxes follow them.
     setApplied({ minPrice, maxPrice })
-    // Any move of the bounds settles the range sent, so a later Back to that same range still reaches the boxes.
+    // Any bounds move settles the sent range, so a Back to that range still reaches the boxes.
     setSent(null)
     if (sent?.minPrice !== minPrice || sent?.maxPrice !== maxPrice) setDraft({ minPrice, maxPrice })
   }

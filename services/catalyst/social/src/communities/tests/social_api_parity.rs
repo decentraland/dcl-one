@@ -100,7 +100,6 @@ async fn the_preflight_and_an_origin_get_answer_as_production() {
     let Some(rig) = Rig::new(Settings::for_tests()).await else {
         return;
     };
-    // every route of the router, the local extensions too, and any requested headers
     let (status, headers, body) = send(
         &rig.app,
         Method::OPTIONS,
@@ -143,7 +142,6 @@ async fn the_preflight_and_an_origin_get_answer_as_production() {
         assert_eq!(headers[name], value, "{name}");
     }
 
-    // the Origin GET: the capture's CORS headers, no credentials or exposed headers
     let fx = fixture("communities-list-origin");
     let (status, headers, _) = send(
         &rig.app,
@@ -171,7 +169,6 @@ async fn the_preflight_and_an_origin_get_answer_as_production() {
     assert!(headers.get("access-control-allow-credentials").is_none());
     assert!(headers.get("access-control-expose-headers").is_none());
 
-    // without an Origin, as the captures without one: no CORS headers
     let (_, headers, _) = send(&rig.app, Method::GET, "/v1/communities?limit=1", &[]).await;
     assert!(headers.get("access-control-allow-origin").is_none());
     assert!(headers.get("vary").is_none());
@@ -290,7 +287,6 @@ async fn the_probes_answer_under_the_gateway_prefix_only() {
     let (_, _, body) = send(&probes, Method::GET, "/social-api/health/live", &[]).await;
     assert_eq!(body, b"alive");
 
-    // the communities router, merged at the node's root, has none
     let Some(rig) = Rig::new(Settings::for_tests()).await else {
         return;
     };
@@ -343,8 +339,6 @@ async fn the_error_bodies_are_productions() {
         (StatusCode::BAD_REQUEST, invalid_identifier)
     );
 
-    // upstream's bearerTokenMiddleware on both bearer routes: an empty header
-    // reads as missing, any other that is not `Bearer <token>` is invalid
     let address = format!("0x{}", "8d".repeat(20));
     let managed = format!("/v1/communities/{address}/managed");
     let by_ids = format!("/v1/members/{address}/communities");
@@ -376,7 +370,6 @@ async fn the_error_bodies_are_productions() {
         }
     }
 
-    // the moderation refusal: `{ message }` alone
     let (status, body) = hit(
         &rig.app,
         Case::new("get", "/v1/moderation/communities")
@@ -440,7 +433,6 @@ async fn a_wallets_communities_come_by_role_then_name() {
     let me = wallet();
     let other = wallet();
     let tag = Uuid::new_v4().simple().to_string();
-    // joined in an order neither the role nor the name follows
     let mut ids = Vec::new();
     for (name, role) in [
         ("Aardvark", "member"),
@@ -677,7 +669,6 @@ async fn a_community_place_is_its_destination_when_the_id_names_one_exactly() {
     let places = Places::seed(&rig).await;
     let rows = places.rows(&rig).await;
 
-    // the seeded place: production's destination row, `addedBy`/`addedAt` kept
     let seeded = &rows[0];
     assert_eq!(seeded["title"], "seeded place");
     assert_eq!(seeded["world"], false);
@@ -702,9 +693,6 @@ async fn a_community_place_is_its_destination_when_the_id_names_one_exactly() {
     expected.sort();
     assert_eq!(keys(seeded), expected);
 
-    // the world name: the catalogue world keyed by that name
-    // (`World/model.ts:132-135,466-469`), with upstream's world-row constants
-    // (`Destination/model.ts:39-49`)
     let world = &rows[3];
     assert_eq!(world["id"], places.world_name, "{world}");
     assert_eq!(world["title"], "a world");
@@ -714,18 +702,12 @@ async fn a_community_place_is_its_destination_when_the_id_names_one_exactly() {
     assert_eq!(world["base_position"], "0,0");
     assert_eq!(keys(world), expected);
 
-    // the place sent in uppercase is stored lowercased, so it is its destination
     assert_eq!(rows[5]["title"], "upper place", "{}", rows[5]);
 
-    // no destination, a disabled place, a world scene's UUID, neither: bare
     for row in rows[1..3].iter().chain([&rows[4], &rows[6]]) {
         assert_eq!(keys(row), BARE, "{row}");
     }
 
-    // the world scene and the uppercase place exist: the destinations union
-    // reads `world is false` places and catalogue worlds (`Place/model.ts:149`,
-    // `Destination/model.ts:282-304`), so the scene's UUID is no destination;
-    // a lookup lowercases an uppercase id
     let explore = &rig.state.explore;
     let scene = crate::explore::places::destinations::destinations_by_ids(
         explore,
@@ -751,8 +733,6 @@ async fn a_community_place_is_its_destination_when_the_id_names_one_exactly() {
     .unwrap();
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].id, places.upper.to_string());
-    // as `POST /api/destinations` answers an array body: no ids, no rows;
-    // more than the batch cap, 400
     let none = crate::explore::places::destinations::destinations_by_ids(explore, Vec::new())
         .await
         .unwrap();
@@ -799,7 +779,6 @@ async fn a_failed_destinations_lookup_answers_the_bare_rows() {
     }
     places.clear(&rig).await;
 
-    // an empty page asks nothing
     let owner = wallet();
     let empty = rig.community(&owner, false).await;
     let (status, v) = hit(

@@ -4,7 +4,6 @@ import styles from './RecordingConsentModal.module.css';
 
 type Props = {
   open: boolean;
-  // The speech-to-text download still to come, in MB (0 when already installed).
   downloadMb: number;
   onAccept: () => void;
   onCancel: () => void;
@@ -12,8 +11,6 @@ type Props = {
 
 const bold = (chunks: string) => <b>{chunks}</b>;
 
-// Shown the first time the creator presses Record: what gets captured, where it goes, and that
-// the system's default microphone is used.
 export function RecordingConsentModal({ open, downloadMb, onAccept, onCancel }: Props) {
   return (
     <DefaultModal

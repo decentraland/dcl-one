@@ -7,28 +7,21 @@ import { eventAccessQuery, eventAdminKeys } from "@/data/lib/catalyst/places/eve
 
 export type EventAdminAccess = {
   identity: AuthIdentity | null;
-  /** The signed-in account's permissions are still being read. */
   loading: boolean;
-  /** The read failed for a reason other than a refusal; the page offers a retry. */
   error: Error | null;
   retry: () => void;
   permissions: readonly string[];
-  /** Any grant at all: decentraland.org shows the admin bar to such an account. */
   isAdmin: boolean;
   /** Approving any event: another creator's only together with `canEditAny`, as the API requires. */
   canApproveAny: boolean;
-  /** Approving the account's own events only; the API scopes its list and its approvals to them. */
   canApproveOwn: boolean;
   canEditAny: boolean;
-  /** Pending Events, as decentraland.org's: approving any or own events, or editing any event. */
   canSeePending: boolean;
-  /** Users: the account holds the profile grant; the Users page's own read of every grant decides the rest. */
   canManageUsers: boolean;
 };
 
 const NONE: readonly string[] = [];
 
-/** The signed-in account's event administration rights, shared by the admin bar and the admin pages. */
 export function useEventAdmin(): EventAdminAccess {
   const auth = useAuth();
   const identity = auth.isConnected ? auth.identity : null;

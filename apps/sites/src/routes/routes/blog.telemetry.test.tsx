@@ -26,8 +26,6 @@ import { BlogPostView } from "@/pages/blog/BlogPostView";
 import { installFakeCms } from "@/data/lib/blog/cms.test-utils";
 import { loadBlogAuthor, loadBlogCategory, loadBlogHome, loadBlogPost, loadBlogSearch, type BlogOutcome } from "@/data/lib/blog/pages";
 
-// The framework's Vite plugin wraps the route modules' components and drops their loaders from this
-// client-side environment, so render the views the routes render with the data the loaders send.
 function withLoaderData<P extends object>(View: ComponentType<P>) {
   return function Routed() {
     return <View {...(useLoaderData() as P)} />;
@@ -40,7 +38,6 @@ async function payload<T>(load: Promise<BlogOutcome<T>>) {
   return { sid: "s", ...outcome.payload };
 }
 
-// Under a root route with a session, as in the app, so the views' Segment page calls go out.
 const Stub = createRoutesStub([{ id: "root", path: "/", loader: () => ({ sid: "s" }), HydrateFallback: () => null, children: [
   { path: "/blog", Component: withLoaderData(BlogIndexView), loader: ({ request }) => payload(loadBlogHome(request)), HydrateFallback: () => null },
   { path: "/blog/search", Component: withLoaderData(BlogIndexView), loader: ({ request }) => payload(loadBlogSearch(request)), HydrateFallback: () => null },
@@ -123,7 +120,6 @@ describe("blog telemetry", () => {
         await user.type(box, "news{Enter}");
         await screen.findByText("9 articles for “news”");
         expect(calls("lp_blog_viewed")).toEqual([{ post_count: 11 }]);
-        // Load more keeps the home's view; the search results are a page view of their own.
         await waitFor(() => expect(pageNames()).toEqual(["Blog", "Blog Search Results"]));
       });
     });

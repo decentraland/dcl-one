@@ -223,7 +223,6 @@ export function isStepValid(step: string, draft: HangoutDraft): boolean {
 const SubmitResultSchema = z.object({
   id: z.string(),
   approved: z.boolean(),
-  /** Still true after an edit when the event did not go back to review. */
   rejected: z.boolean().optional(),
 });
 export type SubmitResult = z.infer<typeof SubmitResultSchema>;

@@ -301,8 +301,6 @@ impl<'a> PassNotices<'a> {
             .into_iter()
             .partition(|e| e.problem == Problem::Unreadable);
         if unreadable.len() > PASS_BUDGET {
-            // Many unreadable scenes at once are a storage fault: one notice
-            // per hour while it lasts.
             enqueue_once(
                 tx,
                 Channel::PlacesIngestion,
@@ -316,8 +314,6 @@ impl<'a> PassNotices<'a> {
         } else {
             queue_each(tx, self.cfg, &unreadable, hour).await?;
         }
-        // Invalid and rejected scenes stay so until redeployed: each is named
-        // once, at most the budget per pass; the rest wait for the next pass.
         queue_each(tx, self.cfg, &permanent, hour).await?;
         Ok(())
     }
@@ -790,7 +786,6 @@ mod tests {
             message["blocks"][0]["text"],
             json!({ "type": "mrkdwn", "text": ":x: 1 place overwritten in: &lt;!here&gt;&amp;1,0" })
         );
-        // Slack renders plain_text literally: no mention, no link.
         assert_eq!(
             message["blocks"][1]["text"],
             json!({ "type": "plain_text",
@@ -884,7 +879,6 @@ mod tests {
         };
         let at = chrono::Utc::now().naive_utc();
         let mut queued = Vec::new();
-        // Two runs of failures with a success between them.
         for (run, failures) in [(0, 4_u32), (1, 3)] {
             for n in 1..=failures {
                 let instant = at + chrono::Duration::minutes(i64::from(run * 10 + n));

@@ -222,8 +222,6 @@ impl Adapter {
                 continue;
             }
             let bytes = response.bytes().await.map_err(|_| {
-                // Node fetch terminates a response stream after inactivity or
-                // a broken socket. Parsing happens after SDK transport retries.
                 let message = if status.is_success() {
                     "terminated".to_owned()
                 } else {
@@ -485,7 +483,6 @@ impl super::State {
         } else {
             &self.settings.compliance.model
         };
-        // As upstream, cache read failure is outside the provider's AI-error wrapper.
         let cached:Option<Value>=sqlx::query_scalar("SELECT result FROM social.community_compliance_cache WHERE model=$1 AND input_hash=$2 AND expires_at>timezone('UTC',now())").bind(model).bind(hash.as_slice()).fetch_optional(&self.pool).await.map_err(|error|{tracing::error!(%error,"community compliance cache read failed");CommError::Internal})?;
         let result = if let Some(value) = cached {
             let result = ResultValue::from_value(value).map_err(unavailable)?;

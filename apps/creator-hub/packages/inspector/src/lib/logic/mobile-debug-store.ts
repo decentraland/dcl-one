@@ -3,8 +3,6 @@
  * Follows the same pattern as debug-log-store.ts — useSyncExternalStore compatible.
  */
 
-// ── Types ─────────────────────────────────────────────────────────
-
 export interface CrdtEntry {
   type: 'crdt';
   sid: number; // scene id
@@ -17,7 +15,7 @@ export interface CrdtEntry {
   ct: number; // crdt timestamp
   payload?: unknown;
   bin?: string;
-  l: number; // raw size bytes
+  l: number;
 }
 
 export interface ConsoleEntry {
@@ -86,8 +84,6 @@ interface EntityState {
   parent: number;
 }
 
-// ── State ─────────────────────────────────────────────────────────
-
 const GOS_LIMIT = 100;
 const MAX_CONSOLE = 1000;
 const MAX_CHANGES_PER_ENTITY = 200;
@@ -109,28 +105,22 @@ let totalConsole = 0;
 let isPaused = false;
 let remoteStatus: RemoteStatus | null = null;
 
-// Scene tracking
 let knownScenes: Map<number, SceneInfo> = new Map();
 
-// Per-scene tick tracking
 interface PerSceneTicks {
   maxTick: number;
   tickSet: Set<number>;
 }
 let perSceneTicks: Map<number, PerSceneTicks> = new Map();
 
-// Update highlighting: entity_id → timestamp of last update
 let entityUpdateTimes: Record<number, number> = {};
-// Component-level: `${entity_id}:${component_name}` → timestamp
 let componentUpdateTimes: Record<string, number> = {};
 // Latest wall-clock tick observed for any entity, so the tree-view RAF can
 // poll a single scalar instead of scanning all entity keys every frame.
 let lastAnyUpdateTime = 0;
 
-// Full CRDT log for reconstruction
 let allCrdtEntries: CrdtEntry[] = [];
 
-// One-shot diagnostics
 const seenUnknownOps: Set<string> = new Set();
 const seenUnknownTypes: Set<string> = new Set();
 
@@ -140,8 +130,6 @@ function notify() {
   updateSnapshot();
   for (const listener of listeners) listener();
 }
-
-// ── Public API ────────────────────────────────────────────────────
 
 export function pushEntries(raw: unknown[]) {
   let changed = false;
@@ -167,7 +155,6 @@ export function pushEntries(raw: unknown[]) {
       const crdt = e as unknown as CrdtEntry;
       applyCrdtEntry(crdt);
 
-      // Track tick per scene
       let sceneTicks = perSceneTicks.get(crdt.sid);
       if (!sceneTicks) {
         sceneTicks = { maxTick: 0, tickSet: new Set() };
@@ -297,8 +284,6 @@ export function clear() {
 
 export const reset = clear;
 
-// ── Selectors ─────────────────────────────────────────────────────
-
 export function getEntities(): Record<number, EntityState> {
   return entities;
 }
@@ -359,9 +344,6 @@ export function getStats(sceneId?: number) {
   return { totalCrdt, totalOps, totalConsole, sessions: sessions.length, tickCount };
 }
 
-/**
- * Get CRDT entries at a specific tick for a given scene.
- */
 export function getEntriesAtTick(tick: number, sceneId: number): CrdtEntry[] {
   return allCrdtEntries.filter(e => e.tk === tick && e.sid === sceneId);
 }
@@ -388,9 +370,6 @@ export function reconstructStateAtTick(targetTick: number, sceneId: number): Rec
   return { state, truncated, oldestAvailableTick };
 }
 
-// ── Snapshot ─────────────────────────────────────────────────────
-
-// useSyncExternalStore compatible — cached to maintain referential equality
 interface MobileDebugSnapshot {
   entities: Record<number, EntityState>;
   consoleEntries: ConsoleEntry[];
@@ -447,8 +426,6 @@ export function subscribe(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
-// ── CRDT State Machine ───────────────────────────────────────────
-
 function applyToState(state: Record<number, EntityState>, entry: CrdtEntry) {
   const eid = entry.e;
   const op = entry.op;
@@ -482,7 +459,6 @@ function applyToState(state: Record<number, EntityState>, entry: CrdtEntry) {
         ? [...prev.slice(prev.length - GOS_LIMIT + 1), item]
         : [...prev, item];
   } else {
-    // put (LWW)
     ent.components[comp] = entry.payload ?? true;
     if (comp === 'Transform' && entry.payload && typeof entry.payload === 'object') {
       const p = (entry.payload as Record<string, unknown>).parent;

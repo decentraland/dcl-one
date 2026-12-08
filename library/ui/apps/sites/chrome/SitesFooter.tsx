@@ -108,7 +108,6 @@ const SOCIALS: Social[] = [
   }
 ]
 
-/** The footer's ChevronDown in its DropdownChevron box. */
 function FootChevron() {
   return (
     <span className={styles.chev} aria-hidden="true">

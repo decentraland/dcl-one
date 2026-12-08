@@ -8,24 +8,15 @@ import { itemIdFromTokenId } from "@shop/detail/lib/token-id";
 export type RailRow = { chainId?: number | null; network?: string | null; itemId?: string | null } | null | undefined;
 
 export type RailSources = {
-  /** The route's item ID, on an item route: the catalogue's own. */
   routeItemId: string | null;
-  /** The route's token ID, on a token route. */
   routeTokenId: string | null;
-  /** The rows that name what the page shows: the token and its resale on a token route, the listing on an item route. */
   shown: RailRow[];
-  /** A card's item handed over by the navigation, when it is this same item or token. */
   passed: RailRow;
-  /** The item's metadata. Read by contract and item ID, so a fallback only; a token route has none it can trust. */
   meta: RailRow;
 };
 
 export type RailIdentity = { network: CatalogNetwork | undefined; itemId: string | null };
 
-/**
- * The anchor's network and item ID, each `undefined` or null until a row names it. Every source reads its chain first,
- * then its network's name, and the first source that names one decides.
- */
 export function railIdentity({ routeItemId, routeTokenId, shown, passed, meta }: RailSources): RailIdentity {
   let network: CatalogNetwork | undefined;
   for (const row of [...shown, passed, meta]) {

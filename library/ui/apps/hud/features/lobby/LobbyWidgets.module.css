@@ -93,7 +93,6 @@
   height: 159px;
 }
 .liveRail {
-  /* as far as the live cards' shadow */
   --rail-bleed-x: 6px;
   --rail-bleed-bottom: 10px;
   width: 326px;
@@ -109,7 +108,6 @@
   width: 790px;
   height: 188px;
 }
-/* the photos' hover ring hangs 6px out on every side */
 .galleryRail {
   --rail-bleed-x: 6px;
   --rail-bleed-top: 6px;
@@ -133,7 +131,6 @@
 .skeleton_photo {
   gap: 11px;
 }
-/* The shared Skeleton paints the bone; these rules place and size it. */
 .bone {
   flex: none;
 }
@@ -266,7 +263,6 @@
   color: var(--lobby-snow);
   white-space: nowrap;
 }
-/* the four-column widgets: two cards' room */
 .bannerNarrow {
   width: 441px;
   padding: 10px 20px;

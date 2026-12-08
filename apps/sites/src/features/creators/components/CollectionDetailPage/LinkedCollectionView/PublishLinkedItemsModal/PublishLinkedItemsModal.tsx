@@ -52,11 +52,6 @@ type Props = {
 
 const NOTHING: Item[] = []
 
-/**
- * The linked publish wizard (legacy PublishWizardCollectionModal for third parties): confirm name and email →
- * confirm items and sign the slots cheque → pick the third party's kind on its first publish → pay the slots in
- * MANA and submit for review.
- */
 export function PublishLinkedItemsModal({
   collection,
   thirdParty,
@@ -80,7 +75,6 @@ export function PublishLinkedItemsModal({
   const [termsAccepted, setTermsAccepted] = useState(false)
   const [runningStep, setRunningStep] = useState<LinkedPublishStep | null>(null)
   const [outcome, setOutcome] = useState<'success' | LinkedPublishError | null>(null)
-  // A payment an earlier attempt sent, which a retry must resume from (kept across reopenings of the wizard).
   const pendingScope = useMemo(
     () => ({ chainId: getMaticChainId(), address, collectionId: collection.id }),
     [address, collection.id]
@@ -123,7 +117,6 @@ export function PublishLinkedItemsModal({
     [publishDone, liveCurations.data, selectedToPublish]
   )
   const isRunning = publish.isPending || runningStep !== null
-  // Whether this run buys slots or resumes a payment, known once the fee is re-read on Submit.
   const [runPays, setRunPays] = useState(false)
   const phases = useMemo(
     () => (runningStep ? getLinkedPublishPhases(runPays, runningStep) : []),
@@ -177,7 +170,6 @@ export function PublishLinkedItemsModal({
     setSlotsError(false)
     setFeeChanged(false)
     setRunningStep('check')
-    // A failed read hands back the stale value, so it counts as no read at all.
     const fresh = await readFreshLinkedQuote(
       itemsToPublish.length,
       { isProgrammatic, published: thirdParty.published },
@@ -232,7 +224,6 @@ export function PublishLinkedItemsModal({
         onError: error => {
           const failure =
             error instanceof LinkedPublishError ? error : new LinkedPublishError('publish', 'generic', String(error))
-          // Failing at the push means the items were published: the list refreshes, and a retry only pushes.
           if (failure.reason === 'push_failed') {
             setPublishDone(true)
             onPublished()
@@ -254,7 +245,6 @@ export function PublishLinkedItemsModal({
         onClose={onClose}
         onRetry={() => {
           setOutcome(null)
-          // The server refusing the ToS most likely means the email: back to the first step.
           goTo(outcome !== 'success' && outcome.reason === 'tos_failed' ? 'name' : 'payment')
         }}
         onForgetPayment={() => {

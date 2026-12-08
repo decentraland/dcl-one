@@ -107,7 +107,6 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
   const [txHash, setTxHash] = useState<string | null>(null);
   const [closedCredits, setClosedCredits] = useState(false);
   const started = useRef(false);
-  // The buyer's confirmation (`@shop/model/review`), begun on Buy and ended when the dialog goes.
   const attempts = useReviewAttempts();
   const busy = phase === "completing";
 
@@ -503,8 +502,7 @@ function TopUp({ shortBy, iapMode, name, client, navigate, account }: { shortBy:
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const active = (packs.data ?? []).find((p) => p.id === picked) ?? recommended;
-  // The order is for the pack and buyer it was pressed on: another pack or account, a dismissal or an unmount ends it,
-  // and a request signed or answered after that opens no checkout.
+  // The order is for the pack and buyer it was pressed on: another pack or account, a dismissal or an unmount ends it.
   const orderKey = active && account ? `${active.id}|${account.toLowerCase()}` : null;
   const [orderedFor, setOrderedFor] = useState<string | null>(null);
   const attempts = useReviewAttempts(orderedFor !== null && orderedFor !== orderKey);
@@ -520,10 +518,8 @@ function TopUp({ shortBy, iapMode, name, client, navigate, account }: { shortBy:
     setBusy(true);
     setError(null);
     try {
-      // The Shop client reads the review before the order is signed and right before it is sent.
       const order = await client.packs.order({ packId: active.id, source: "website" }, { review });
-      // A late answer for an order the buyer left opens nothing, and leaves the NAME to resume alone: it may be a
-      // newer dialog's. The NAME is saved only for the checkout this answer opens.
+      // A late answer for an order the buyer left opens nothing and leaves the NAME to resume alone.
       assertReviewLive(review);
       const { url, orderId } = order;
       const open = url ? () => window.location.assign(url) : orderId ? () => navigate(`/shop/credits?order=${encodeURIComponent(orderId)}`) : null;
@@ -532,8 +528,7 @@ function TopUp({ shortBy, iapMode, name, client, navigate, account }: { shortBy:
       try {
         open();
       } catch (e) {
-        // A navigation that throws opens no checkout: the NAME this attempt just saved would reopen on a later visit.
-        // A write that failed saved nothing, and the NAME still there is another checkout's.
+        // A throwing navigation opens no checkout, and a failed write saved nothing: a NAME still there is another checkout's.
         if (saved) clearNameResume();
         throw e;
       }

@@ -11,10 +11,7 @@ function authApiDeadline(): AbortSignal | undefined {
     : undefined;
 }
 
-/**
- * The auth API's deadline, and `signal` too when one is given: whichever aborts first. Both hold where
- * `AbortSignal.any` is missing too.
- */
+/** The auth API's deadline, also cut short by `signal` when given (whichever aborts first). */
 function deadlineOr(signal?: AbortSignal): AbortSignal | undefined {
   const deadline = authApiDeadline();
   if (!signal) return deadline;
@@ -56,19 +53,16 @@ export async function handoffWithDeadline<T>(
 
 type OutcomeBody = { sender: string; result?: unknown; error?: OutcomeError };
 
-/** Whether the auth API's refusal says the request already has an answer (posted, or read by the app). */
 export function isAlreadyAnswered(error: unknown): boolean {
   return typeof error === "string" && /already been fulfilled|already has a response/.test(error);
 }
 
-/** `timeoutMs` is how long each call to the auth API is waited for (AUTH_API_TIMEOUT_MS). */
 export function authApiClient(authApiUrl: string, { timeoutMs = AUTH_API_TIMEOUT_MS }: { timeoutMs?: number } = {}) {
   const correlationId = authCorrelationId();
   const headers = (values?: HeadersInit): Headers => authClientHeaders(values, correlationId);
   const requestUrl = (id: string, suffix = "") =>
     `${authApiUrl.replace(/\/+$/, "")}/v2/requests/${encodeURIComponent(id)}${suffix}`;
 
-  /** `signal` stops the lookup early (the page left, or its caller ran out of time): it then reads as an error. */
   async function loadRequest(id: string, signal?: AbortSignal): Promise<LoadResult> {
     let res: Response;
     try {
@@ -120,7 +114,6 @@ export function authApiClient(authApiUrl: string, { timeoutMs = AUTH_API_TIMEOUT
     return (await validationRequirement(id)) !== false;
   }
 
-  /** Lets go of a response whose body isn't read, so its connection isn't held open. */
   function discardBody(res: Response): void {
     if (res.body && !res.bodyUsed) void res.body.cancel().catch(() => {});
   }
@@ -135,8 +128,8 @@ export function authApiClient(authApiUrl: string, { timeoutMs = AUTH_API_TIMEOUT
   }
 
   /**
-   * Reports an outcome nothing will retry: the page waits for it no longer than the auth API's deadline, but the post
-   * itself goes on past it, so a slow report can still land.
+   * Reports an outcome nothing will retry. The page waits no longer than the auth API's deadline; the post itself goes
+   * on, so a slow report can still land.
    */
   async function reportOutcome(id: string, body: OutcomeBody): Promise<null> {
     return withDeadline(
@@ -153,8 +146,8 @@ export function authApiClient(authApiUrl: string, { timeoutMs = AUTH_API_TIMEOUT
   }
 
   /**
-   * Posts an outcome and says whether the request now has one: true when the server took it, or already held an answer
-   * for the request; false on any other status, a network failure or the deadline, when it may still be pending.
+   * Posts an outcome; true when the request now has one (the server took it, or held an answer already). False on any
+   * other status, a network failure or the deadline, when it may still be pending.
    */
   async function deliverOutcome(id: string, body: OutcomeBody): Promise<boolean> {
     // A delivery is retried (by the reader, or by the submission's owner): once the deadline gives up on this post, it

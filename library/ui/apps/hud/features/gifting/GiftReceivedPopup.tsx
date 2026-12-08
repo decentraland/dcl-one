@@ -1,8 +1,3 @@
-// The gift-received popup: the toast of a `transfer_received` notification (./GiftToast) and its row in the
-// notifications panel open it; a gift that arrives opens nothing on its own. It takes its turn with the reward
-// popups (../notifications/arrivalPopups), and a gift on screen or waiting is not opened twice. It shows who sent
-// the gift and the item (read from the notification's `tokenUri`) on its rarity tile, with rays behind. GO TO
-// BACKPACK opens the Backpack on the item's tab, Emotes for an emote; CLOSE, or a click outside, only closes it.
 
 import { useEffect, useState } from 'react'
 import type { AppNotification } from '@explorer-core/engine/protocol'
@@ -23,13 +18,11 @@ export const GIFT_ON_ITS_WAY = "It's on its way to your Backpack."
 const UNKNOWN_ITEM_NAME = 'Unknown Item'
 
 export interface GiftNotice {
-  /** The notification's id, by which a gift on screen or waiting is told from a new one. */
   id?: string
   senderAddress: string
   tokenUri?: string
 }
 
-/** The gift a notification announces; null for any other type, or one without a sender. */
 export function giftOf(n: AppNotification): GiftNotice | null {
   if (n.type !== GIFT_TYPE) return null
   const m = n.metadata ?? {}
@@ -38,8 +31,6 @@ export function giftOf(n: AppNotification): GiftNotice | null {
   return { id: n.id, senderAddress: sender, ...(typeof m.tokenUri === 'string' && m.tokenUri ? { tokenUri: m.tokenUri } : {}) }
 }
 
-/** Opens the popup for a gift notification, after the popups already on screen or waiting; a gift among those is
- *  not opened again. */
 export function openGiftReceived(gift: GiftNotice): void {
   queueArrivalPopup({
     kind: 'gift',
@@ -58,7 +49,6 @@ export function openGiftReceived(gift: GiftNotice): void {
   })
 }
 
-/** Close the gift on screen and drop the ones waiting (logout). */
 export function clearGiftPopups(): void {
   clearArrivalPopups('gift')
 }

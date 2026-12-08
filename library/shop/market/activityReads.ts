@@ -36,7 +36,6 @@ function toSaleRecord(s: RawSale): SaleRecord {
   };
 }
 
-/** The account's completed sales, by side (seller: what it sold; buyer: what it bought with MANA). MANA wei. */
 export async function fetchUserSales(
   address: string,
   { role = "seller", first = 24, skip = 0 }: { role?: "seller" | "buyer"; first?: number; skip?: number } = {},
@@ -52,13 +51,11 @@ export async function fetchUserSales(
   return { items, total: body?.total ?? items.length };
 }
 
-/** Does `owner` hold a token of this item? (the success page's ownership check). */
 export async function fetchOwnsItem(owner: string, contractAddress: string, itemId: string, client: ShopClient, signal?: AbortSignal): Promise<boolean> {
   const body = await client.market.nfts<{ total?: number; data?: unknown[] }>({ owner: owner.toLowerCase(), contractAddress, itemId, first: 1 }, { signal }).catch(() => null);
   return (body?.total ?? body?.data?.length ?? 0) > 0;
 }
 
-/** One entry of the signed wallet activity feed (`GET /shop-api/v1/activity`, marketplace FETCH_USER_ACTIVITY_REQUEST). */
 export type WalletActivity = {
   id?: string;
   type?: string;
@@ -69,7 +66,6 @@ export type WalletActivity = {
   [key: string]: unknown;
 };
 
-/** The connected wallet's activity. Signed with the marketplace signer metadata. */
 export async function fetchUserActivity(query: Record<string, string | number | undefined>, client: ShopClient): Promise<{ items: WalletActivity[]; total: number }> {
   const body = await client.market.activity<{ data?: WalletActivity[]; total?: number } | WalletActivity[]>(query);
   const items = Array.isArray(body) ? body : (body?.data ?? []);

@@ -174,7 +174,6 @@ async fn publish_video(room: &Room, width: u32, height: u32) -> anyhow::Result<V
     let source = NativeVideoSource::new(VideoResolution { width, height }, true);
     let track =
         LocalVideoTrack::create_video_track("presentation", RtcVideoSource::Native(source.clone()));
-    // As upstream's rtc-node publisher (livekit-publisher/component.ts:119-137).
     let options = TrackPublishOptions {
         source: TrackSource::Screenshare,
         video_codec: VideoCodec::VP8,
@@ -382,7 +381,6 @@ async fn run(out: Out) -> anyhow::Result<()> {
     loop {
         let read = tokio::select! {
             read = read_line(&mut stdin) => read,
-            // The connection is gone: `disconnected` is on its way out.
             _ = &mut lost => break,
         };
         let line = match read {

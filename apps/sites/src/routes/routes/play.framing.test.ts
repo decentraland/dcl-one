@@ -3,8 +3,7 @@ import { describe, expect, it } from "vitest";
 import { headers as appHeaders } from "./play_.app[.]html";
 import { headers as shellHeaders } from "./play";
 
-// /play keeps the sign-in key and draws the buttons an in-app wallet signs with no window of its own; a page of
-// another site must not frame it, nor the app document it frames itself.
+// /play keeps the sign-in key and draws the in-app wallet's buttons, so no other site may frame it, nor the app it frames.
 describe("the web Explorer's documents", () => {
   it.each([
     ["/play", shellHeaders],

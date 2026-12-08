@@ -31,11 +31,8 @@ function pathToPosix(v) {
   return v.replace(/\\/g, '/')
 }
 
-// The file system the editor's data layer works on: every path it names is
-// resolved against the scene folder and must stay inside it, symlinks
-// followed, whatever the client sends. A call gets the path that was checked,
-// not the name it was checked under. A removal (`entry`) gets the entry in its
-// real folder, since `rm` removes a link and not what the link points to.
+// The editor data layer's file system: every path stays inside the scene folder, symlinks followed, whatever the client sends.
+// A call gets the path that was checked; a removal gets the entry in its real folder, since rm removes a link, not its target.
 function makeFsInterface(workdir) {
   const root = fs.realpathSync(workdir)
   const resolve = (p, entry = false) => {
@@ -126,10 +123,7 @@ async function dumpCrdtFallback() {
     }
   }
   const engine = Engine()
-  // NOTE: the crdt this produces carries every component the composites
-  // define, but not the editor's own composite::root marker — the
-  // @dcl/sdk-commands path sets that when its data layer opens a composite.
-  // Scene content is identical; only that bookkeeping entry is absent.
+  // NOTE: the crdt carries every component the composites define, but not the editor's composite::root marker, which @dcl/sdk-commands sets when its data layer opens a composite. Scene content is identical.
   for (const src of Object.keys(composites)) {
     Composite.instance(engine, provider.getCompositeOrNull(src), provider, {
       entityMapping: {
@@ -200,8 +194,6 @@ async function serve() {
     rpcServer.attachTransport(transport, { fs: fsInterface, engine: host.engine })
     ws.on('error', () => ws.close())
   })
-  // An error before the server listens fails the start; one after it ends
-  // the host with exit code 1.
   const port = await new Promise((resolve, reject) => {
     wss.once('error', reject)
     wss.once('listening', () => {
@@ -218,11 +210,8 @@ async function serve() {
   exitWithParent()
 }
 
-// The one client of this port is the CLI, which relays its own /data-layer
-// socket here: it sends the secret of this launch in a header and no Origin.
-// A browser always sends an Origin, and a program of another user does not
-// have the secret, so an upgrade from either gets a 403. The secret comes in
-// the environment, and leaves it before any other code is loaded.
+// The CLI relays its own /data-layer socket here, with this launch's secret in a header and no Origin. Browsers always send an Origin and other users lack the secret, so either gets a 403.
+// The secret leaves the environment before other code loads.
 const SECRET_ENV = 'DCL_SCENE_CLI_DATA_LAYER_SECRET'
 const SECRET_HEADER = 'x-dcl-data-layer-secret'
 
@@ -238,10 +227,7 @@ function admission() {
   }
 }
 
-// The rule is applied by a package this script only calls (the `ws` beside
-// the editor, or the scene's), and one that does not ask `verifyClient` admits
-// every upgrade. So the host asks for an upgrade without the secret before it
-// reports its port: any answer but the 403 stops it.
+// The rule is applied by a package this script calls; one that does not ask verifyClient admits every upgrade. So the host probes an upgrade without the secret before reporting its port: any answer but 403 stops it.
 function refusesWithoutSecret(port) {
   const open = new Error('the data-layer server does not refuse an upgrade without the launch secret')
   const headers = {

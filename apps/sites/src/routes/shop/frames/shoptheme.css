@@ -4,10 +4,6 @@
          app/src/styles/cta.styles.ts (creditsCtaCss), app/src/components/TopNav/TopNav.styles.ts (the site nav's
          wash and outlined SIGN IN), app/src/styles/index.css (--nav-h) */
 
-/* The Inter faces are global: the Sites Inter sheet (library/ui/apps/sites/inter.css). */
-
-/* The Shop's legacy tokens are scoped to its chrome and portaled dialogs. Both the Sites document and
-   the native Explorer provide the foundation tokens. */
 .shop-chrome,
 [data-site-layout]:has(.shop-chrome),
 [data-shop-tokens] {
@@ -77,19 +73,15 @@
   --focus-ring-width: 2px;
   --focus-ring-offset: 2px;
 }
-/* The chrome's control and card radii: ShopChrome's SiteLayout and ChromeBody carry `ui2`. */
 .ui2 {
   --r-control: var(--dcl-radius-xs);
   --r-card: var(--dcl-radius-md);
   --modal-radius: var(--dcl-radius-md);
 }
-/* The page-wide radii, for a Shop surface portaled outside the chrome. */
 [data-shop-tokens]:not(.ui2 *) {
   --r-control: 10px;
   --r-card: 14px;
 }
-/* Global classes the Shop's markup still names. u-sr-only: SellerSignIn, CartPage, SettingsPage, ItemCard, kit,
-   FavoriteList, RankingsTable, ImportListings and AcceptBid. u-truncate: NameCard and AssetTile. */
 .u-sr-only {
   position: absolute;
   width: 1px;
@@ -107,7 +99,6 @@
   text-overflow: ellipsis;
 }
 
-/* `[data-shop-tokens]`: a Shop surface portaled outside the chrome (Buy now's dialog) keeps the same tokens. */
 .shop-chrome,
 [data-site-layout]:has(.shop-chrome),
 [data-shop-tokens] {
@@ -136,7 +127,6 @@
   --shop-glass-faint: rgba(255, 255, 255, 0.1);
   --shop-flare-amber: #ffbc5b;
   --shop-flare: linear-gradient(157.44deg, #ffbc5b 0%, #ff2d55 50.52%, #c640cd 100%);
-  /* The warm wash behind a warning or a notice in the checkout dialogs. */
   --shop-warning-wash: rgba(255, 162, 90, 0.3);
   --shop-card-line: rgba(160, 155, 168, 0.25);
   --shop-buy-btn: linear-gradient(180.93deg, #ff7439 2.82%, #ff2d55 97.47%);
@@ -146,7 +136,6 @@
   --shop-radius-btn: 8px;
   --shop-radius-pill: 50px;
   --shop-radius-tile: 16px;
-  /* darkSurface.ts and theme.ts tokens the dark popovers draw from. */
   --shop-hairline: rgba(255, 255, 255, 0.12);
   --shop-raised: rgba(255, 255, 255, 0.06);
   --shop-glass-text: rgba(255, 255, 255, 0.7);

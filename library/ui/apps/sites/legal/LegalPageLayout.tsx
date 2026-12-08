@@ -25,20 +25,14 @@ type LegalTocEntry = { id: string; label: string; depth?: number }
 type LegalSidebarEntry = { href: string; label: string; icon: LegalIconName; active: boolean }
 
 type LegalPageLayoutProps = {
-  /** The document's h1. */
   title: string
   toc: readonly LegalTocEntry[]
   intro: readonly LegalBlock[]
   sections: readonly LegalSection[]
-  /** A call to action after the body, rendered as a link styled as a button. */
   cta?: { href: string; target?: string; rel?: string; label: string }
-  /** The documents, in order; the active one is marked as the current page. */
   sidebar: readonly LegalSidebarEntry[]
-  /** The sidebar navigation's accessible name. */
   sidebarLabel: string
-  /** The language of the document text, when it differs from the page's. */
   lang?: string
-  /** Follows a sidebar link without a document load; plain clicks only. */
   onNavigate?: (href: string) => void
 }
 
@@ -46,7 +40,6 @@ function Inline({ node }: { node: LegalInline }): ReactNode {
   if (typeof node === 'string') return node
   const children = node.children.map((child, i) => <Inline key={i} node={child} />)
   if (node.type === 'link') {
-    // Only #anchors, site paths, http(s) and mailto are links; anything else renders as its text.
     const href = blogHref(node.href)?.href
     if (!href) return <>{children}</>
     return (
@@ -99,11 +92,9 @@ function Block({ block }: { block: LegalBlock }) {
   }
 }
 
-/** A plain primary click that the page can follow itself, as source's sidebar does. */
 const isPlainClick = (event: MouseEvent<HTMLAnchorElement>) =>
   event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey
 
-/** The Sites legal document page: the documents sidebar, then the title, contents and text. */
 function LegalPageLayout({
   title,
   toc,

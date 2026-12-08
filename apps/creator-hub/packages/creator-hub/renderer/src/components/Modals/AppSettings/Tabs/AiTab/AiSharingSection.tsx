@@ -36,13 +36,6 @@ const translated = (key: string, fallback: string) =>
 const when = (iso: string) =>
   new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
-/**
- * Settings → AI: the sharing switch, what is waiting to upload, what has been shared, and
- * deleting it. Owns its state through the store (not the tab's settings props), because turning
- * sharing off must also empty the local queue and tell the service, which a plain settings write
- * can't do. Shown wherever sharing is offered, and wherever the signed-in wallet has a decision
- * stored, so withdrawing and erasing stay possible after the feature is turned off.
- */
 export function AiSharingSection() {
   const dispatch = useDispatch();
   const { wallet, signIn } = useAuth();
@@ -61,7 +54,6 @@ export function AiSharingSection() {
 
   useEffect(() => {
     if (!visible) return;
-    // Uploads read the queue again only while a view shows it.
     dispatch(aiSharingActions.showQueue());
     void dispatch(aiSharingActions.refreshQueue());
     return () => {
@@ -336,7 +328,6 @@ export function AiSharingSection() {
   );
 }
 
-/** "SHOW WHAT I'VE SHARED" and its kin: a chevron and a caps label that open a list below. */
 function ListToggle({
   open,
   controls,

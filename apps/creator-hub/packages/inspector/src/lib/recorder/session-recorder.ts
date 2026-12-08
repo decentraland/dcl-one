@@ -27,7 +27,6 @@ export type SessionRecorderDeps = {
 };
 
 export type SessionRecorder = {
-  /** Turning it off flushes everything captured so far to the host before resolving. */
   setEnabled(enabled: boolean): Promise<void>;
   isRecording(): boolean;
 };
@@ -45,10 +44,7 @@ function inspectedEntity(engine: IEngine): DescribeContext['getInspectedEntity']
   };
 }
 
-/**
- * Captures what the user does in the inspector — UI, scene edits, viewport, play mode — and
- * streams it to the host in batches, only between the host's `set_recording` on and off.
- */
+/** Captures UI, scene edits, viewport and play mode, streamed to the host in batches while recording. */
 export function createSessionRecorder(deps: SessionRecorderDeps): SessionRecorder {
   const { engine, events, renderer, store, doc, getClient, now = Date.now } = deps;
   let stopSession: (() => Promise<void>) | null = null;

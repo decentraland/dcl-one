@@ -27,9 +27,7 @@ enum Step {
 
 const TOTAL_STEPS = 3
 
-/** Where a creator back from buying credits picks the wizard up: the payment step, with the order to settle. */
 export type PublishResume = Pick<TopUpResume, 'paymentMethod' | 'termsAccepted' | 'email'> & {
-  /** Null when the checkout was cancelled: nothing to wait for. */
   orderId: string | null
 }
 
@@ -37,19 +35,12 @@ type Props = {
   collection: Collection
   session: Session
   resume?: PublishResume
-  /** The collection's item checks, run by the page; items still loading count as validating. */
   validation: { isValidating: boolean; results: ItemCheck[] }
-  /** Errors block publishing (`block-publish-on-validation-errors`): no way past the issues view while any remain. */
   blockOnErrors: boolean
   onClose: () => void
   onPublished: (result: PublishResult) => void
 }
 
-/**
- * The three-step publish wizard: confirm name → review items → confirm & pay, after a pre-step that waits for
- * the item checks and shows anything they found. A failed publish swaps in the error dialog; TRY AGAIN comes
- * back here on the payment step with everything kept.
- */
 export function PublishCollectionModal({
   collection,
   session,
@@ -62,10 +53,8 @@ export function PublishCollectionModal({
   const { t } = useTranslation()
   const { address } = session
 
-  // Before the wizard: wait for the item checks and show what they found. Resuming skips them.
   const [gated, setGated] = useState(!resume)
 
-  // A record from before step 1 asked for the email can't publish: send the creator back for it.
   const [step, setStep] = useState<Step>(resume?.email ? Step.Payment : Step.Name)
   const [creditsUnavailable, setCreditsUnavailable] = useState(false)
   const [email, setEmail] = useState(resume?.email ?? '')
@@ -85,7 +74,6 @@ export function PublishCollectionModal({
   function confirmDetails(details: { name: string; email: string }) {
     const { name } = details
     setEmail(details.email)
-    // Tracked once the step is actually left, so a failed rename retried N times counts once.
     const advance = () => {
       track('bd_publish_collection_started', {
         collection_id: collection.id,
@@ -122,7 +110,6 @@ export function PublishCollectionModal({
         onRetry={() => {
           setError(null)
           if (error.reason === 'credits_unavailable') setCreditsUnavailable(true)
-          // The server refusing the ToS record most likely means the email: send the creator back to it.
           setStep(error.reason === 'tos_failed' ? Step.Name : Step.Payment)
         }}
       />

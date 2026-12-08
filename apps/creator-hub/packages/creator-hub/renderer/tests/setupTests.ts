@@ -1,7 +1,6 @@
 import { cleanup } from '@testing-library/react';
 import { afterEach, vi } from 'vitest';
 
-// Mock preload modules
 vi.mock('#preload', async () => {
   const actual = await import('../../preload/src/index.ts');
 
@@ -11,11 +10,11 @@ vi.mock('#preload', async () => {
     for (const key in obj) {
       const value = obj[key];
       if (typeof value === 'function') {
-        result[key] = vi.fn(); // mock functions
+        result[key] = vi.fn();
       } else if (value && typeof value === 'object') {
-        result[key] = deepMockObject(value); // recurse for nested modules
+        result[key] = deepMockObject(value);
       } else {
-        result[key] = value; // passthrough for constants if needed
+        result[key] = value;
       }
     }
 
@@ -26,10 +25,7 @@ vi.mock('#preload', async () => {
 });
 
 afterEach(() => {
-  // Vitest runs without globals, so testing-library never registers its own
-  // auto-cleanup and rendered trees would pile up across tests. Unmount BEFORE
-  // clearing mocks: unmount effects call mocks (e.g. usePreviewCleanup kills the
-  // preview), and clearing first would leak those calls into the next test.
+  // Vitest runs without globals, so testing-library does not auto-clean up; cleanup is explicit.
   cleanup();
   vi.clearAllMocks();
 });

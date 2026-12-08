@@ -5,7 +5,6 @@ import { ErrorBoundary } from './component';
 import { ErrorFallback, fallbackText } from './ErrorFallback';
 
 type Props = {
-  /** Names the window in the Sentry `boundary` tag, e.g. `app` or `console-window`. */
   name: string;
   children: ReactNode;
 };

@@ -125,8 +125,6 @@ async fn every_console_route_is_403_without_a_session_and_502_without_its_module
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "cross-origin");
-    // A session over a node that runs none of the modules: the old
-    // unconfigured-service answer, or the input check that comes first.
     let full = json!({
         "address": random_address(), "wallet": random_address(), "id": "x", "badge_id": "b", "world_name": "w.dcl.eth",
         "scene": "s", "name": "s", "image_id": "i", "collection_id": "c", "item_id": "i", "entity_id": "e", "network": "n",
@@ -172,7 +170,6 @@ async fn credits_calls_record_the_wallet_in_the_ledgers_own_audit_row() {
     };
     let user = random_address();
 
-    // no credits operator credential: the old console's 403, whatever the switches say
     let tokenless = Arc::new(crate::shop::credits::State::new(
         pool.clone(),
         Outbound::for_tests(),
@@ -518,8 +515,6 @@ async fn social_calls_follow_the_social_gate_and_name_the_wallet_as_moderator() 
     };
     let user = random_address();
 
-    // SOCIAL_WRITES_ENABLED off: every durable write refused, the two
-    // socket-level RPC controls and the reads still answer.
     let (app, actor, cookie) =
         console(&pool, true, social_domains(&pool, false, Some(TOKEN)).await).await;
     for (path, body) in [
@@ -601,7 +596,6 @@ async fn social_calls_follow_the_social_gate_and_name_the_wallet_as_moderator() 
     );
     cleanup(&pool, &actor).await;
 
-    // No bearer configured for the module: the old 403, nothing called.
     let (app, _, cookie) = console(&pool, true, social_domains(&pool, true, None).await).await;
     for (path, key) in [
         (
@@ -842,8 +836,6 @@ async fn worlds_and_scene_host_calls_follow_the_worlds_gate() {
         assert_refused(status, &body, "WORLDS_WRITES_ENABLED");
     }
     assert!(console_rows(&pool, &actor).await.is_empty());
-    // The scene host is not user authority: its controls answer while
-    // worlds writes are off (nothing is loaded, so the host says so).
     let (status, body) = post(
         &app,
         &cookie,
@@ -1452,7 +1444,6 @@ async fn abgen_calls_go_to_the_loopback_runtime_behind_the_registry_gate() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
-    // The runtime is down: the old transport-failure envelope, audited.
     let closed = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .unwrap()
@@ -1550,8 +1541,6 @@ async fn the_console_pages_show_a_visitor_the_sign_in_card_and_an_operator_the_c
     assert_eq!(status, StatusCode::NOT_FOUND);
 
     let cookie = session_cookie(&app, &admin).await;
-    // The status reads the backlog over the pool; the lazy pool answers
-    // "unavailable" there, the page still renders.
     let (status, _, body) = get(Some(cookie.clone()), "/admin").await;
     assert_eq!(status, StatusCode::OK);
     assert!(
@@ -1789,7 +1778,6 @@ async fn place_world_and_event_moderation_record_the_operator_and_survive_the_mi
     ));
     let tag = uuid::Uuid::new_v4().simple().to_string();
     let world_name = format!("console{}.dcl.eth", &tag[..10]);
-    // A world catalogue row is keyed by its name (`World/model.ts:333`).
     let (place, world, event) = (
         format!("console-place-{tag}"),
         world_name.clone(),
@@ -1912,8 +1900,6 @@ async fn place_world_and_event_moderation_record_the_operator_and_survive_the_mi
         (StatusCode::OK, Some(true)),
         "a world by its name: {body}"
     );
-    // What the console form sends: every select as a string, a blank image
-    // left out of the body.
     let image = "https://images.example.org/world.jpg";
     for (form, expected, why) in [
         (
@@ -2033,7 +2019,6 @@ async fn place_world_and_event_moderation_record_the_operator_and_survive_the_mi
         "unknown fields are refused before the module is asked"
     );
 
-    // A mirror pass with upstream's values: the operator's decisions stay.
     crate::explore::places::mirror::upsert_rows(&pool, &rows)
         .await
         .unwrap();

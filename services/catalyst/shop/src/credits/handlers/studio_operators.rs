@@ -185,7 +185,6 @@ async fn get_operator_studio(
 
 /// credits-server's answer past the rate limit.
 fn too_many_grants(wait: Duration) -> Response {
-    // Whole seconds, rounded up: a client that waits them finds a grant.
     let wait = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
     let wait = wait.clamp(1, GRANT_WINDOW.as_secs());
     (
@@ -238,9 +237,7 @@ async fn grant_studio_credits(
         max_cents: state.settings.studio_grant_max_cents,
     };
 
-    // Who may act comes first: nothing about a studio, not even a past grant,
-    // is told to a wallet that does not act for it. The write checks it again
-    // under the studio's lock before it answers the key.
+    // Who may act is checked first: nothing about a studio, not even a past grant, is shown to a wallet that does not act for it. The write checks again under the studio's lock.
     if !state
         .credits
         .is_studio_operator(&studio_id, &operator)
@@ -248,7 +245,6 @@ async fn grant_studio_credits(
     {
         return Err(StudioError::NotFound);
     }
-    // The receipt is dropped: an admitted grant keeps its charge.
     match GRANTS.reserve(&state.credits.pool, &operator, 1).await {
         Ok(_) => {}
         Err(RateLimitDenial::RetryAfter(wait)) => return Ok(too_many_grants(wait)),

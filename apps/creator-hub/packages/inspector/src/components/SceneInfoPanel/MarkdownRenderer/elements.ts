@@ -67,7 +67,6 @@ const TAGS = new Set([
   'video',
 ]);
 
-// Keys are lowercased attribute names; values are the React prop names.
 const ATTRIBUTES: Record<string, string> = {
   key: 'key',
   title: 'title',
@@ -137,7 +136,6 @@ export function sanitizeProps(
   return result;
 }
 
-/** `createElement` for markdown-to-jsx: renders allowed tags only, with allowed props only. */
 export function createSafeElement(
   type: unknown,
   props: object | null,
@@ -152,7 +150,6 @@ export function createSafeElement(
   return React.createElement(element, sanitizeProps(tag, attributes), ...children);
 }
 
-/** `sanitizer` for markdown-to-jsx: applies the URL rule to link and media attributes. */
 export function sanitizeAttribute(value: string, _tag: string, attribute: string): string {
   const name = attribute.toLowerCase();
   return name === 'href' || name === 'src' ? sanitizeUrl(value) : value;

@@ -2,9 +2,8 @@ import { ipcRenderer } from 'electron';
 import { Env } from '/shared/types/env';
 
 /**
- * Gets the environment setting synchronously.
- * Checks main process for CLI argument override (--env=dev, --env=dcl-one or --env=prod),
- * otherwise falls back to build-time environment.
+ * Synchronous environment setting. A main-process `--env=` argument (dev, dcl-one or prod) wins over the
+ * build-time environment.
  * @returns 'dev', 'dcl-one' or 'prod'
  */
 export function getEnv(): Env {

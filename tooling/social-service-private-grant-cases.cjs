@@ -1,7 +1,5 @@
 #!/usr/bin/env node
-// Output fixture: services/catalyst/tests/fixtures/conformance/social/private-grant-source-cases.json
-// Executes the pinned voice database/domain and RPC/HTTP handlers with incomplete
-// media credential maps. The database is owned by this capture and always removed.
+// Output fixture: services/catalyst/tests/fixtures/conformance/social/private-grant-source-cases.json. Runs the pinned voice DB/domain and RPC/HTTP handlers with incomplete media credential maps; the capture owns and removes its database.
 const { requireNode26, sourceCapture, requireDatabaseUrl } = require('./social-capture-common.cjs')
 requireNode26()
 if (!process.argv[2] || !process.argv[3]) throw Error('Usage: node tooling/social-service-private-grant-cases.cjs <upstream-checkout> <output.json>')

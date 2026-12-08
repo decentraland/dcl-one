@@ -26,7 +26,6 @@ export function ShopFittingRoom({
 }: {
   items: readonly FittingItem[]
   onToggle: (id: string) => void
-  /** Draws the preview with what covers it while it loads and what stands in when the browser can't draw it. */
   renderStage?: (cover: ReactNode, unavailable: ReactNode) => ReactNode
   onClose: () => void
 }) {

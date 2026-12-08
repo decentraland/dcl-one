@@ -207,8 +207,6 @@ fn backpressure_uses_source_raw_queue_capacity_and_native_wrapped_writer_limit()
         assert_eq!(native as u64, case["native_u32"].as_u64().unwrap(), "{raw}");
         let mut queue = Queue::new(config, number);
         assert_eq!(queue.capacity, case["capacity"].as_f64().unwrap(), "{raw}");
-        // Retain the raw capacity through the production queue, then compare
-        // actual admission/overflow and send count with the source execution.
         let mut completions = Vec::new();
         let mut sends = 0;
         let mut overflow_at = None;
@@ -251,7 +249,6 @@ async fn writer_budget_admits_crossing_frame_drains_promptly_and_does_not_duplic
         close.clone(),
         1024.0,
     );
-    // Bytes exactly at the threshold still admit the next frame.
     let at_limit = budget.reserve(1024).await;
     lane.send(vec![1; 2048]).await.unwrap().unwrap();
     assert_eq!(budget.used(), 3072);
@@ -298,7 +295,6 @@ async fn contended_admission_waits_without_spending_retry_attempts() {
     let mut guarded = Box::pin(budget.reserve(32 * 1024));
     assert!(futures::poll!(&mut guarded).is_pending());
     let small = [lane.send(vec![1]), lane.send(vec![2])];
-    // Far past the five attempts' backoff (1 + 2 + 4 + 8 + 16 s).
     tokio::time::sleep(std::time::Duration::from_secs(120)).await;
     assert!(!close.is_ended(), "contended admission is not a drop");
     assert!(receiver.try_recv().is_err());

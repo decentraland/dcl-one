@@ -13,7 +13,6 @@ const MAX_RESULTS = 1000;
  */
 const LANDS_ACCESS_TIMEOUT_MS = 30_000;
 
-/** A large estate can hold hundreds of parcels; the content server takes them in batches. */
 const MAX_POINTERS_PER_REQUEST = 100;
 
 /**
@@ -61,9 +60,7 @@ export const idToCoords = (id: string): [string | number, string | number] => {
  */
 type DeployAccess = {
   address: string;
-  /** Owners whose latest LAND registry authorization to `address` is approved. */
   landGrantors: Set<string>;
-  /** Owners whose latest Estate registry authorization to `address` is approved. */
   estateGrantors: Set<string>;
 };
 
@@ -80,7 +77,6 @@ const canDeployTo = (
   isAddress(token.updateOperator, access.address) ||
   grantors.has(token.owner.address.toLowerCase());
 
-/** Every parcel the lands cover, estates expanded into their parcels. */
 export function ownedCoords(lands: Land[]): Coords[] {
   return lands.flatMap(land =>
     land.parcels?.length
@@ -151,12 +147,10 @@ const fromEstate = (estate: EstateFields, role: RoleType, access: DeployAccess) 
   return result;
 };
 
-/** Whether any list of a page came back full, so another page may follow. */
 function isMax(result: Record<string, unknown[]>) {
   return Object.values(result).some(value => value.length >= MAX_RESULTS);
 }
 
-/** Concatenates every list of `page` onto the matching list of `all`. */
 function appendPage<T extends Record<string, unknown[]>>(all: T, page: T): T {
   for (const key of Object.keys(page) as (keyof T)[]) {
     all[key] = [...(all[key] ?? []), ...page[key]] as T[keyof T];
@@ -311,9 +305,7 @@ export type Land = {
   description: string | null;
   owner: string;
   operators: string[];
-  /** The token's own update operator (a collaborator), apart from managers; null when unset. */
   updateOperator: string | null;
-  /** Whether the Catalyst accepts a deployment here from the wallet it was fetched for. */
   deployable: boolean;
 };
 
@@ -324,7 +316,6 @@ export type ParcelFields = {
   owner: {
     address: string;
   };
-  /** The address approved for this one token (`approve`), if any. */
   operator: string | null;
   updateOperator: string | null;
   data: {
@@ -338,7 +329,6 @@ export type EstateFields = {
   owner: {
     address: string;
   };
-  /** The address approved for this one token (`approve`), if any. */
   operator: string | null;
   updateOperator: string | null;
   size: number;
@@ -372,9 +362,7 @@ export type Rental = {
   lessor: string;
   tenant: string;
   operator: string;
-  /** Epoch milliseconds. */
   startedAt: number;
-  /** Epoch milliseconds. */
   endsAt: number;
 };
 
@@ -499,7 +487,6 @@ async function readJsonWithin<T>(response: Response, ms: number): Promise<T> {
   return JSON.parse(new TextDecoder().decode(bytes)) as T;
 }
 
-/** The index's answer, refused when a list the LAND page relies on is missing. */
 function checkedLandsAccess(data: LandsAccessResult): LandsAccessResult {
   for (const list of ['grantorParcels', 'grantorEstates'] as const) {
     if (!Array.isArray(data?.[list])) throw new Error(`The LAND list answered without ${list}`);
@@ -535,7 +522,6 @@ export class Lands {
     return data;
   }
 
-  /** Every page of `pageQuery`, merged list by list. */
   private async queryAllPages<T extends Record<string, unknown[]>>(
     pageQuery: (skip: number) => string,
     variables: Record<string, unknown>,
@@ -623,9 +609,6 @@ export class Lands {
       landGrantors: grantorsOn(this.LAND_REGISTRY_ADDRESS),
       estateGrantors: grantorsOn(this.ESTATE_REGISTRY_ADDRESS),
     };
-    // The index answers the grantors' land itself; the subgraph needs a second query.
-    // The environment's source answers it: the index in its own list, the subgraph
-    // through a second query.
     const grantorLand = this.subgraph
       ? await this.fetchGrantorLand([...access.landGrantors], [...access.estateGrantors])
       : {
@@ -633,7 +616,6 @@ export class Lands {
           estates: (data as LandsAccessResult).grantorEstates,
         };
 
-    // parcels and estates that I own
     for (const parcel of data.ownerParcels) {
       lands.push(fromParcel(parcel, RoleType.OWNER, access));
     }
@@ -641,7 +623,6 @@ export class Lands {
       lands.push(fromEstate(estate, RoleType.OWNER, access));
     }
 
-    // parcels and estates that I operate, or that were approved to me one by one
     for (const parcel of [...data.updateOperatorParcels, ...data.approvedParcels]) {
       lands.push(fromParcel(parcel, RoleType.OPERATOR, access));
     }
@@ -649,7 +630,6 @@ export class Lands {
       lands.push(fromEstate(estate, RoleType.OPERATOR, access));
     }
 
-    // parcels and estates that I've rented
     for (const parcel of data.tenantParcels) {
       lands.push(fromParcel(parcel, RoleType.TENANT, access));
     }
@@ -657,7 +637,6 @@ export class Lands {
       lands.push(fromEstate(estate, RoleType.TENANT, access));
     }
 
-    // parcels and estates that I've put for rent
     for (const parcel of data.lessorParcels) {
       lands.push(fromParcel(parcel, RoleType.LESSOR, access));
     }
@@ -691,7 +670,6 @@ export class Lands {
       }
     }
 
-    // add operators for all my lands
     const authorizations: Authorization[] = [];
     for (const operator of landUpdateManagers.values()) {
       authorizations.push({ address: operator, type: LandType.PARCEL });
@@ -715,23 +693,19 @@ export class Lands {
     const landsMap: Record<string, Land> = {};
 
     for (const land of lands) {
-      // Remove empty estates
       if (land.type === LandType.ESTATE && land.parcels!.length <= 0) {
         continue;
       }
 
-      // Remove duplicated and zero address operators
       land.operators = Array.from(new Set(land.operators)).filter(address => !isZero(address));
 
       const savedLand = landsMap[land.id];
 
       if (savedLand) {
-        // Update existing land roles
         savedLand.roles = [...savedLand.roles, land.role].sort();
         savedLand.role = savedLand.roles[0];
         savedLand.deployable ||= land.deployable;
       } else {
-        // Add to the total map
         landsMap[land.id] = land;
       }
     }
@@ -778,10 +752,6 @@ export class Lands {
     return [...byEntityId.values()];
   }
 
-  /**
-   * Who deployed each scene entity, as a lowercased address keyed by entity id.
-   * Best effort: a chunk that fails leaves its ids out instead of failing the rest.
-   */
   public async fetchDeployers(entityIds: string[]): Promise<Record<string, string>> {
     const asked = new Set(entityIds);
     const chunks = await Promise.allSettled(

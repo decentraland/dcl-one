@@ -13,7 +13,6 @@ import { useReelList } from './useReelList'
 import { useOwnReelActions, type ReelWrites } from './useOwnReelActions'
 import styles from './PassportPhotos.module.css'
 
-// The passport panel is narrow, so four tiles share its width and keep a 272:201 shape.
 const PASSPORT_LAYOUT: ReelGridLayout = {
   columns: 4,
   tileWidth: 272,
@@ -32,7 +31,6 @@ export interface PassportPhotoActions {
   metas: Record<string, GalleryPhotoMeta | null | undefined>
   loadPhoto: (id: string) => void
   loadWearables: (urns: string[]) => Promise<Wearable[] | null>
-  /** False when the travel is refused: the photo stays open. */
   onJumpIn: (place: PhotoPlace) => boolean
   onViewPerson?: (user: ChatUser) => void
 }
@@ -46,7 +44,6 @@ export function PassportPhotos({
   address: string
   isSelf: boolean
   actions?: PassportPhotoActions
-  /** Shown for a reel with no public photos. */
   empty: React.ReactNode
 }): React.JSX.Element {
   const key = address.toLowerCase()
@@ -117,5 +114,4 @@ export function PassportPhotos({
 
 const noop = (): void => {}
 const noWearables = async (): Promise<null> => null
-// Never called: without `actions` there is no menu.
 const NO_WRITES: ReelWrites = { setPublic: async () => ({ ok: false }), remove: async () => ({ ok: false }) }

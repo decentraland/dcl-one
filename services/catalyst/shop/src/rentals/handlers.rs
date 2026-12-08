@@ -275,14 +275,12 @@ pub async fn create_rentals_listing(
         ));
     }
 
-    // One chain is served: a listing signed for another is not fillable here.
     let served_chain = body.chain_id;
     if Some(served_chain) != state.served_chain() || body.network != "ETHEREUM" {
         return Err(ApiError::bad_request(
             "The chain id and network of the listing are not the ones supported by the server",
         ));
     }
-    // The stored address drives the status sync, so it is the served contract's, never the caller's.
     let Some(rentals) = u64::try_from(served_chain).ok().and_then(rentals_contract) else {
         return Err(ApiError::bad_request(format!(
             "There is no rentals contract for chain id {served_chain}"
@@ -491,7 +489,6 @@ pub async fn refresh_rentals_listing(
             {
                 return Ok(Ok2(StatusCode::OK, refreshed).into_response());
             }
-            // No row: the reader's is older than the stored one, which stays.
         }
         Ok(None) => {
             tracing::debug!(rental_id = %id, "NFT not found by the listing asset reader during refresh; metadata unchanged");

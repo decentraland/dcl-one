@@ -16,13 +16,9 @@ import { ruleFor } from "../payment/rule";
 import type { CatalogItem } from "./lib/catalogItem";
 
 export type CardPrice =
-  /** Eligible primary: credits are the price; a web3 wallet also sees the exact MANA when the row has one. */
   | { kind: "credits"; credits: number; compareAt: number | null; mana: ManaWei | null }
-  /** Eligible primary whose credit price the feed did not give: an outage, stated as such. */
   | { kind: "creditsUnavailable"; mana: ManaWei | null }
-  /** MANA only, exact. */
   | { kind: "mana"; mana: ManaWei; reasons: Reason[] }
-  /** MANA only, priced in USD and settled in MANA at a current quote: the exact amount is the checkout's. */
   | { kind: "manaAtCheckout"; reasons: Reason[] }
   | { kind: "soldOut" }
   | { kind: "notForSale" };
@@ -45,7 +41,6 @@ export function assetKindOf(category: string): AssetKind {
   }
 }
 
-/** The presentation mirror for one row, read restrictively; null when the row does not identify an asset. */
 export function cardEligibility(item: CatalogItem, session: Session) {
   const contract = parseEvmAddress(item.contractAddress);
   if (!contract || !Number.isSafeInteger(item.chainId) || item.chainId <= 0) return null;
@@ -64,7 +59,6 @@ export function cardEligibility(item: CatalogItem, session: Session) {
   return ruleFor({ asset, kind: assetKindOf(item.category), sale: resale ? "secondary" : "primaryMint", bundle: false, settlement: [] }, session);
 }
 
-/** A primary row whose mint has no copies left: sold out, with no price and no Buy, whatever its sale flags say. */
 export function isSoldOutPrimary(item: Pick<CatalogItem, "tokenId" | "listingType"> & { available?: number | null }): boolean {
   return !item.tokenId && item.listingType !== "secondary" && item.available === 0;
 }

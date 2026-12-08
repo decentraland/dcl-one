@@ -13,14 +13,11 @@
   flex: 1;
   min-height: 0;
 
-  /* While a handle is dragged the iframe must not eat the pointer, or the drag ends when crossing it. */
   &:has([data-resize-handle-state="drag"]) iframe {
     pointer-events: none;
   }
 }
 
-/* A hairline marks where a panel ends; it thickens slightly in accent while resizing.
-   The collection picker reuses the sidebar's shell at its expanded width. */
 .pickerColumn {
   flex: none;
   width: 314px;
@@ -117,7 +114,6 @@
   border-radius: 6px;
   background: var(--editor-surface);
 
-  /* Icon-only, the header sits in its tooltip's inline-flex wrapper: a column stretches that wrapper to full width. */
   [data-collapsed] & {
     display: flex;
     flex-direction: column;
@@ -356,7 +352,6 @@
   }
 }
 
-/* Lets the last fields scroll clear of the Intercom launcher, which sits above the footer. */
 .intercomClearance {
   flex: 0 0 72px;
 }

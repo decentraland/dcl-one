@@ -171,7 +171,6 @@ impl MessageRouterAuthority {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|_| refusal(StatusCode::SERVICE_UNAVAILABLE, "clock unavailable"))?;
-        // Reject ancient captures cheaply; SQL remains the acceptance authority.
         if !signed_request::fresh_timestamp(timestamp, now.as_secs(), MAX_SKEW_SECS + 60) {
             return Err(unauthorized());
         }
@@ -364,7 +363,6 @@ mod tests {
             call(&app, signed(body, &padded, 5, &KEY)).await.0,
             StatusCode::UNAUTHORIZED
         );
-        // a signature over another body
         let mut tampered = signed(body, &now(), 6, &KEY);
         *tampered.body_mut() = Body::from(r#"{"replica":1}"#);
         assert_eq!(call(&app, tampered).await.0, StatusCode::UNAUTHORIZED);

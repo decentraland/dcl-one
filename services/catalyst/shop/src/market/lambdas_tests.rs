@@ -471,7 +471,6 @@ async fn seed_mirrors(pool: &PgPool) {
     for (item, kind, name, cat, rarity, price) in [
         ("1", "wearable_v2", "Hat", "hat", "epic", 5),
         ("2", "emote_v1", "Dance", "dance", "rare", 5),
-        // An item no deployed entity describes.
         ("9", "wearable_v2", "Orphan", "hat", "common", 1),
     ] {
         sqlx::query(
@@ -594,8 +593,6 @@ async fn seed_indexes(pool: &PgPool) {
     .execute(pool)
     .await
     .unwrap();
-    // The owner's copies: two of the hat (token 11 the newest transfer),
-    // one of the orphan item.
     for (token, item, block, at) in [(10, 1, 20, 200), (11, 1, 30, 300), (12, 9, 10, 100)] {
         sqlx::query(
             "INSERT INTO shop.nft (network, contract_address, token_id, owner, item_id, issued_id, minted_block, minted_at, transferred_block, transferred_log, transferred_at) \
@@ -653,10 +650,6 @@ async fn the_g1_lambdas_answer_from_the_mirrors_indexes_and_readers() {
         .test_allow_loopback
         .store(true, std::sync::atomic::Ordering::Relaxed);
 
-    // Before the sources exist: a route with no reader answers the envelope;
-    // lands, the name owner and the catalogue read their subgraphs (the
-    // fakes hold nothing for them), and answer the envelope on a node with
-    // no subgraph configured either.
     for (uri, source) in [
         (
             format!("/lambdas/users/{OWNER}/genesis-parcels"),
@@ -676,8 +669,6 @@ async fn the_g1_lambdas_answer_from_the_mirrors_indexes_and_readers() {
             json!({ "elements": [], "totalAmount": 0, "pageNum": 1, "pageSize": 100 })
         )
     );
-    // This node walks the nft index, so its NAMEs read the index alone:
-    // unpublished, the name owner is its envelope, never the subgraph's.
     let (status, body) = get(&state, "/lambdas/names/alice/owner").await;
     assert_eq!(
         (status, body["source"].as_str()),
@@ -711,8 +702,6 @@ async fn the_g1_lambdas_answer_from_the_mirrors_indexes_and_readers() {
     seed(&db.pool).await;
     seed_indexes(&db.pool).await;
 
-    // Comms consumes Shop's same name owner result, including the ready local
-    // index when no subgraph exists and case-insensitive optional suffixes.
     for name in ["Alice", "ALICE.dcl.eth", "ALICE.DCL.ETH"] {
         let owner = bare.name_owner(name).await.unwrap().unwrap();
         assert_eq!(owner.as_str(), OWNER);
@@ -798,8 +787,6 @@ async fn the_g1_lambdas_answer_from_the_mirrors_indexes_and_readers() {
         json!({ "limit": 500, "lastId": "urn:decentraland:a" }),
         "the request's lastId, lowercased"
     );
-    // `textSearch` matches the mirrored subgraph `searchText`, case-sensitively,
-    // and the lowercased name only where the mirror has not filled it.
     sqlx::query(
         "UPDATE shop.items SET search_text = 'coffee dance moves' WHERE item_type = 'emote_v1'",
     )
@@ -835,20 +822,17 @@ async fn the_g1_lambdas_answer_from_the_mirrors_indexes_and_readers() {
 
     let (status, body) = get(&state, &format!("/lambdas/outfits/{OWNER}")).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    // The NAME as minted (the index's `Alice`), as the subgraph listed it.
     assert_eq!(body["metadata"]["namesForExtraSlots"], json!(["Alice"]));
     let hat = format!("urn:decentraland:matic:collections-v2:{COFFEE}:1");
     assert_eq!(
         body["metadata"]["outfits"],
         json!([
-            // The newest copy's token when none is named; lowercased.
             { "slot": 0, "outfit": { "wearables": ["urn:decentraland:off-chain:base-avatars:eyes_00", format!("{hat}:11")] } },
             { "slot": 1, "outfit": { "wearables": [format!("{hat}:10")] } },
             // Slot 2 names a token the owner does not hold. Slot 3 keeps the
             // upstream quirk: the walk stops at the item not owned and the
             // owned third-party item decides. Slot 4's NFT is not held.
             { "slot": 3, "outfit": { "wearables": [format!("{TP_URN}:matic:{TP_CONTRACT}:2")] } },
-            // A name owner keeps the extra slots.
             { "slot": 6, "outfit": { "wearables": [] } },
         ]),
         "{body}"
@@ -907,8 +891,6 @@ async fn the_g1_lambdas_answer_from_the_mirrors_indexes_and_readers() {
         body["elements"][0].get("amount").is_none(),
         "amount only with includeAmount: {body}"
     );
-    // The item-type filters keep the on-chain leg's matching types and drop
-    // the base and third-party legs.
     for (filter, total) in [
         ("isSmartWearable=true", 0),
         ("network=MATIC", 1),
@@ -965,7 +947,6 @@ async fn the_g1_lambdas_answer_from_the_mirrors_indexes_and_readers() {
     )
     .await;
     assert_eq!((status, &body), (StatusCode::BAD_GATEWAY, &not_found));
-    // No count limit; values that name no provider are dropped.
     let many = "thirdPartyCollectionId=urn:a&".repeat(101);
     let (status, body) = get(
         &state,
@@ -982,8 +963,6 @@ async fn the_g1_lambdas_answer_from_the_mirrors_indexes_and_readers() {
         body["totalAmount"], 0,
         "the owner holds no emote copy: {body}"
     );
-    // Any `:address`: one that is not an Ethereum address owns nothing, the
-    // base wearables still answer.
     let (status, body) = get(&state, "/explorer/not-an-address/wearables").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let types: Vec<&str> = body["elements"]
@@ -1000,7 +979,6 @@ async fn the_g1_lambdas_answer_from_the_mirrors_indexes_and_readers() {
     .await;
     assert_eq!(body["totalAmount"], 0, "{body}");
 
-    // `/users/{address}/wearables`: lamb2's filters, order and include keys.
     let hat = format!("urn:decentraland:matic:collections-v2:{COFFEE}:1");
     let orphan = format!("urn:decentraland:matic:collections-v2:{COFFEE}:9");
     let urns_of = |body: &Value| -> Vec<String> {
@@ -1097,8 +1075,6 @@ async fn the_g1_lambdas_answer_from_the_mirrors_indexes_and_readers() {
         json!({ "data": [{ "name": "TP", "description": "A provider", "urn": "urn:decentraland:matic:collections-thirdparty:tp" }] })
     );
 
-    // Profiles keep the v1 third-party items unchecked and the linked items
-    // whose NFT the mapping includes and the owner holds, after the others.
     let hat = format!("urn:decentraland:matic:collections-v2:{COFFEE}:1");
     let linked = |token: u32| format!("{TP_URN}:matic:{TP_CONTRACT}:{token}");
     deploy(
@@ -1130,9 +1106,6 @@ async fn the_g1_lambdas_answer_from_the_mirrors_indexes_and_readers() {
         "the newest held token is appended (ENSURE_ERC_721); token 3 is mapped but not held, token 9 is not mapped: {body}"
     );
 
-    // An entity a remote list (`DENYLIST_URLS`) names is left out of the
-    // lambdas and explorer reads, as lamb2 reading the content server's
-    // filtered `/entities/active` leaves it out.
     let denylist = Arc::new(crate::content::Denylist::default());
     let listed = Arc::new(
         MarketplaceState::new(
@@ -1171,7 +1144,6 @@ async fn the_g1_lambdas_answer_from_the_mirrors_indexes_and_readers() {
     );
     let (_, body) = get(&listed, &format!("/explorer/{OWNER}/emotes")).await;
     assert_eq!(body["totalAmount"], 0, "{body}");
-    // The owned item stays (it comes from the index); its definition goes.
     let (_, body) = get(
         &listed,
         &format!("/lambdas/users/{OWNER}/wearables?includeDefinitions"),
@@ -1191,15 +1163,11 @@ async fn the_g1_lambdas_answer_from_the_mirrors_indexes_and_readers() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     let (status, _) = get(&listed, &format!("/lambdas/outfits/{OWNER}")).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    // Lifted on the next good fetch.
     denylist.set_remote("https://registry.example/denylist", Vec::<String>::new());
     listed.profile_cache.clear();
     let (status, _) = get(&listed, &format!("/lambdas/profiles/{OWNER}")).await;
     assert_eq!(status, StatusCode::OK);
 
-    // The chain endpoint down: the explorer and the profiles leave the
-    // third-party items they could not check out, the dedicated route and
-    // the outfits answer the old lambdas' FetcherError.
     let down = {
         use axum::routing::post;
         serve(Router::new().route("/", post(|| async { StatusCode::BAD_GATEWAY }))).await
@@ -1235,8 +1203,6 @@ async fn the_g1_lambdas_answer_from_the_mirrors_indexes_and_readers() {
         (StatusCode::BAD_GATEWAY, fetcher_error.clone()),
         "{uri}"
     );
-    // lamb2's outfits let the third-party checker's error through to its
-    // bare 500.
     let uri = format!("/lambdas/outfits/{OWNER}");
     let (status, body) = get(&down_state, &uri).await;
     assert_eq!(
@@ -1247,8 +1213,6 @@ async fn the_g1_lambdas_answer_from_the_mirrors_indexes_and_readers() {
         ),
         "{uri}"
     );
-    // A row left in `shop.usage_grants` never joins the explorer's on-chain
-    // copies: the backpack lists chain-owned tokens only, as lamb2 does.
     sqlx::query("INSERT INTO shop.usage_grants (grantee_address, urn, token_id, category, unlock_at) VALUES ($1, $2, '99', 'wearable', timezone('UTC', now()) + interval '2 days')")
         .bind(OWNER)
         .bind(format!("urn:decentraland:matic:collections-v2:{COFFEE}:1"))
@@ -1544,7 +1508,6 @@ async fn the_lambdas_read_the_subgraphs_before_their_indexes_and_mirrors() {
                 "description": "desc", "price": "1000", "image": "https://maps.example/v1/parcels/1/2/map.png" }),
         "the subgraph's own image, as lamb2 answers it"
     );
-    // `/lands` has no pageSize maximum (lamb2's `Number.MAX_VALUE`).
     let (status, body) = get(
         &state,
         &format!("/lambdas/users/{OWNER}/lands?pageSize=5000"),
@@ -1569,8 +1532,6 @@ async fn the_lambdas_read_the_subgraphs_before_their_indexes_and_mirrors() {
         json!({ "elements": [], "totalAmount": 0, "pageNum": 99999999999i64, "pageSize": 100 })
     );
 
-    // The LAND rights routes read the land-authz index alone: a fresh fold
-    // answers, an expired one answers the envelope (no subgraph stands in).
     let land = crate::land_authz::router(Arc::new(crate::land_authz::LandAuthzState::new(
         db.pool.clone(),
         crate::http::Outbound::for_tests(),
@@ -1749,8 +1710,6 @@ async fn cold_wearables_answer_the_base_leg_on_a_one_connection_pool() {
 
 #[tokio::test]
 async fn a_burst_of_cold_identical_pages_answers_on_a_small_pool() {
-    // Requests that wait on another's memo fetch hold no connection: the
-    // leader reads the definitions through the pool while they wait.
     let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
         return;
     };
@@ -1790,8 +1749,6 @@ async fn a_burst_of_cold_identical_pages_answers_on_a_small_pool() {
 
 #[tokio::test]
 async fn catalogue_and_user_pages_fail_when_the_content_read_fails() {
-    // A node that walks the nft index: the user pages read their owner's
-    // copies from the same closed pool first, and answer the same 500.
     let state = crate::market::tests::support::state_without_db_settings(
         super::owned_items::test_support::walking(Settings {
             eth_collections_subgraph_url: Some(serve_graph(eth_collections).await),
@@ -1841,14 +1798,10 @@ async fn user_item_entities_and_definitions_look_up_missing_pointers_on_peers() 
     let eth = serve_graph(eth_collections).await;
     let matic = serve_graph(matic_collections).await;
     let mut requests = requests;
-    // The owner's copies come from the nft index (hat tokens 10 and 11, the
-    // orphan 12) and their items from the mirror; no entity is deployed here.
     seed_mirrors(&pool).await;
     seed_indexes(&pool).await;
 
     for flag in ["includeDefinitions", "includeEntities"] {
-        // A separate read-through allows both flags to be tested before a
-        // negative result from the other request can enter the cache.
         let read_through = Arc::new(crate::content::read_through::ReadThrough::new(
             pool.clone(),
             storage.clone(),
@@ -1931,7 +1884,6 @@ async fn a_failing_subgraph_answers_lamb2s_status() {
             "{uri}"
         );
     }
-    // A names pageSize over 1000 is lamb2's 400, before any source is read.
     let (status, body) = get(
         &state,
         &format!("/lambdas/users/{OWNER}/names?pageSize=1001"),
@@ -1970,8 +1922,6 @@ async fn a_failing_subgraph_answers_lamb2s_status() {
                 .contains_key(header::ACCESS_CONTROL_ALLOW_CREDENTIALS)
         );
     }
-    // The LAND rights routes have no subgraph leg: with no index they
-    // answer its envelope, whatever subgraph is configured.
     for uri in [
         "/lambdas/parcels/0/0/operators".to_string(),
         format!("/lambdas/users/{OWNER}/parcels/0/0/permissions"),
@@ -2011,13 +1961,10 @@ async fn estate_parcels_read_on_the_land_snapshot_never_join_a_rebound_registry(
                 .unwrap_or_default()
         };
 
-    // The read checks the seeded index (estate 5 holds LAND 2) and stalls.
     let mut held = super::nft_reads::land_snapshot(&db.pool, crate::land_authz::LAND_MAINNET)
         .await
         .expect("the seeded land index is published");
 
-    // Another node rebinds the mainnet cursor to other registries, and their
-    // fold links LAND 9 into their own estate 5.
     let other = crate::land_authz::Settings {
         land_registry: "0x00000000000000000000000000000000000000aa".into(),
         estate_registry: "0x00000000000000000000000000000000000000bb".into(),
@@ -2041,8 +1988,6 @@ async fn estate_parcels_read_on_the_land_snapshot_never_join_a_rebound_registry(
         .await
         .unwrap();
 
-    // Control: outside a snapshot, the shop's estate 5 now lists the other
-    // registry's LAND 9.
     let mut conn = db.pool.acquire().await.unwrap();
     let outside = super::nft_reads::estate_parcels(&mut conn, &estate_5())
         .await
@@ -2050,7 +1995,6 @@ async fn estate_parcels_read_on_the_land_snapshot_never_join_a_rebound_registry(
     assert_eq!(coordinates(outside), vec![(0, 9)]);
     drop(conn);
 
-    // The stalled read resumes on its snapshot: estate 5 still holds LAND 2.
     let resumed = super::nft_reads::estate_parcels(&mut held.tx, &estate_5())
         .await
         .unwrap();
@@ -2186,8 +2130,6 @@ async fn user_lands_read_the_registries_of_the_configured_network() {
         "no mainnet cursor: {body}"
     );
 
-    // The marketplace LAND search (the index path of `/v1/nfts`) reads the
-    // same registries.
     let (status, body) = get_via(
         super::market_router(sepolia.clone()),
         "/v1/nfts?category=parcel&search=10,-3",
@@ -2265,7 +2207,6 @@ async fn names_and_lands_serve_stale_on_outage_and_ownership_does_not() {
     assert_eq!(status, StatusCode::OK, "{lands}");
     assert_eq!(lands["totalAmount"], 2, "{lands}");
 
-    // The subgraph goes down and the 30 s entries expire.
     down.store(true, Ordering::Relaxed);
     state
         .index
@@ -2283,7 +2224,6 @@ async fn names_and_lands_serve_stale_on_outage_and_ownership_does_not() {
         "the ownership read fails on the outage, never stale"
     );
 
-    // Past lamb2's 120 s the names answer the 502; the lands still answer.
     state
         .index
         .graph
@@ -2351,7 +2291,6 @@ async fn nft_prices_answer_the_land_index_envelope_when_it_stops_being_ready_aft
     let read = super::nft_reads::nft_prices(&state, &parcels).await;
     assert!(read.is_ok(), "{read:?}");
 
-    // The mainnet cursor is rebound to other registries.
     sqlx::query(
         "UPDATE land_authz.index_cursor SET land_registry = '0x00000000000000000000000000000000000000aa' \
          WHERE network = 'ethereum-mainnet'",
@@ -2434,7 +2373,6 @@ async fn nft_prices_follow_the_catalogue_copy_on_an_owned_network() {
         [("5000".to_string(), 1)]
     );
 
-    // The catalogue alone republishes: the hat is no longer epic.
     sqlx::query(
         "UPDATE shop.items SET rarity = 'common' WHERE contract_address = $1 AND item_id = 1",
     )
@@ -2445,7 +2383,6 @@ async fn nft_prices_follow_the_catalogue_copy_on_an_owned_network() {
     owning::own(&db.pool, "matic", 137, 100, 60).await;
     assert_eq!(priced(state.clone(), epic.clone()).await, []);
 
-    // Withdrawn after the gate: the fill's own check names the index.
     owning::rewind(&db.pool, "matic").await;
     let wearables = super::nfts::NftFilters {
         category: Some(super::wire::NftCategory::Wearable),
@@ -2496,7 +2433,6 @@ async fn nft_prices_keep_the_index_envelope_and_the_read_bound() {
         (status, serde_json::from_slice::<Value>(&bytes).unwrap())
     };
 
-    // A rewind withdraws the Polygon publication after the gate passed.
     set_nft_cursor(&db.pool, "matic", None).await;
     let refused = super::nft_reads::nft_prices(&state, &wearables)
         .await
@@ -2647,7 +2583,6 @@ async fn a_claimed_name_follows_the_ethereum_publication() {
     let Some(OwnershipFixture { db, walking, .. }) = ownership_fixture().await else {
         return;
     };
-    // The deployed avatar's name, as minted.
     sqlx::query(
         "INSERT INTO shop.nft (network, contract_address, token_id, owner, ens_subdomain, minted_block, minted_at, transferred_block, transferred_log, transferred_at) \
          VALUES ('ethereum', $1, 77, $2, 'alice', 1, 1, 1, 0, 1)",
@@ -2707,10 +2642,6 @@ async fn each_ownership_route_follows_the_nft_index_state() {
         return;
     };
     let dance = format!("urn:decentraland:matic:collections-v2:{COFFEE}:2");
-    // The order route's other readiness: the trades mirror, the land-authz
-    // index (a read of both networks could answer an open LAND order), and
-    // the order book folded at the nft cursor's block (100) on its recovery
-    // point, whose checkpoint needs the cursor row.
     super::trade_events::tests::publish_cursors(&db.pool).await;
     sqlx::query(
         "INSERT INTO land_authz.index_cursor (network, land_registry, estate_registry, last_block, folded_block, folded_at, full_replay_started) \
@@ -2740,8 +2671,6 @@ async fn each_ownership_route_follows_the_nft_index_state() {
         .await
         .unwrap();
     }
-    // The order book also reads the trades mirror, which needs a source:
-    // this node's own trades.
     let orders_state = {
         let mut settings = walking.settings.clone();
         settings.data_writes_enabled = true;
@@ -2876,8 +2805,6 @@ async fn each_ownership_route_follows_the_nft_index_state() {
                 );
             }
             None => {
-                // A failed lookup answers lamb2's 404, never the profile
-                // stripped of the items the index cannot vouch for.
                 assert_eq!(
                     (status, body["message"].as_str()),
                     (StatusCode::NOT_FOUND, Some("Profile not found")),
@@ -2928,9 +2855,6 @@ async fn each_ownership_route_follows_the_nft_index_state() {
                 assert_eq!(body["source"], "nft-index", "{label}: {uri}: {body}");
             }
         }
-        // `/v1/orders` follows the same rule on a walking node: the
-        // envelope until the networks it reads are published and recent,
-        // never unguarded.
         for (network, published) in [
             (None, expect.nfts),
             (Some(super::wire::Network::Matic), expect.nfts_matic),
@@ -2995,7 +2919,6 @@ async fn ownership_memos_follow_the_index_publication() {
     ];
     let holds_hat = |body: &Value| body.to_string().contains(&hat);
 
-    // Warm: every answer names the hat, and a second read is a memo hit.
     for _ in 0..2 {
         let (status, body) = get(state, &profile).await;
         assert_eq!(status, ok, "{body}");
@@ -3013,7 +2936,6 @@ async fn ownership_memos_follow_the_index_publication() {
         }
     }
 
-    // A rewind withdraws the Polygon publication: no warm answer is served.
     set_nft_cursor(&db.pool, "matic", None).await;
     let (status, body) = get(state, &profile).await;
     assert_eq!(
@@ -3030,8 +2952,6 @@ async fn ownership_memos_follow_the_index_publication() {
         );
     }
 
-    // The refill folds the hat's transfer to another address and publishes
-    // again, right away: the old branch's answers stay out of every memo.
     sqlx::query(
         "UPDATE shop.nft SET owner = '0xbbbb000000000000000000000000000000000002' \
          WHERE network = 'matic' AND contract_address = $1 AND token_id = 10",
@@ -3180,7 +3100,6 @@ async fn a_joined_outfits_read_is_not_served_past_its_freshness() {
         let (state, uri) = (state.clone(), outfits.clone());
         async move { get(&state, &uri).await }
     });
-    // The follower joins the read in flight before it answers.
     state.lambdas.outfit_flights.until(|c| c.joins() >= 1).await;
     assert_eq!(state.lambdas.outfit_flights.reads_started(), 1);
     state.test_release();
@@ -3370,8 +3289,6 @@ async fn a_profile_page_shows_one_holder_of_a_name() {
         async move { post_profiles(&state, &[OWNER]).await }
     });
     walking.test_held.notified().await;
-    // The pair's own read of B waits on its entities until the transfer
-    // and its fold are published together.
     let mut change = db.pool.begin().await.unwrap();
     sqlx::query("LOCK TABLE content.deployments IN ACCESS EXCLUSIVE MODE")
         .execute(&mut *change)

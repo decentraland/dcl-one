@@ -60,11 +60,9 @@ export function createTriggersSystem(
   const { Tween: TweenComponent, PointerEvents } = components;
   const { Actions, States, Counter, Triggers } = getComponents(engine);
 
-  // save reference to the init function
   internalInitTriggers = initEntityTriggers;
 
   return function triggersSystem(_dt: number) {
-    // process action queue
     while (actionQueue.length > 0) {
       const { entity, action } = actionQueue.shift()!;
       const actionEvents = getActionEvents(entity);
@@ -83,10 +81,8 @@ export function createTriggersSystem(
       return;
     }
 
-    // get triggers data
     const triggers = Triggers.get(entity);
 
-    // initialize triggers for given entity
     const types = triggers.value.reduce(
       (types: Set<TriggerType>, trigger: { type: TriggerType }) => types.add(trigger.type),
       new Set<TriggerType>(),
@@ -134,7 +130,6 @@ export function createTriggersSystem(
       }
     }
 
-    // bind triggers
     const triggerEvents = getTriggerEvents(entity);
     for (const trigger of triggers.value) {
       triggerEvents.on(trigger.type, () => {
@@ -182,7 +177,6 @@ export function createTriggersSystem(
         }
       }
     }
-    // if there are no conditions, the trigger can continue
     return true;
   }
 
@@ -333,7 +327,7 @@ export function createTriggersSystem(
       );
       if (existingIndex !== -1) {
         const eventInfo = pointerEvent.pointerEvents[existingIndex].eventInfo;
-        opts = { ...opts, ...eventInfo }; // Merge default opts with the existing pointerEvent.
+        opts = { ...opts, ...eventInfo };
         pointerEvent.pointerEvents.splice(existingIndex, 1);
       }
     }
@@ -350,7 +344,6 @@ export function createTriggersSystem(
     );
   }
 
-  // ON_INPUT_ACTION
   function initOnInputActionTrigger(entity: Entity) {
     const pointerEvent = PointerEvents.getMutableOrNull(entity);
     let opts = { button: InputAction.IA_PRIMARY, hoverText: 'Press' };
@@ -364,7 +357,7 @@ export function createTriggersSystem(
       );
       if (existingIndex !== -1) {
         const eventInfo = pointerEvent.pointerEvents[existingIndex].eventInfo;
-        opts = { ...opts, ...eventInfo }; // Merge default opts with the existing pointerEvent.
+        opts = { ...opts, ...eventInfo };
         pointerEvent.pointerEvents.splice(existingIndex, 1);
       }
     }
@@ -381,7 +374,6 @@ export function createTriggersSystem(
     );
   }
 
-  // ON_PLAYER_ENTERS_AREA / ON_PLAYER_LEAVES_AREA
   function initOnPlayerTriggerArea(entity: Entity) {
     TriggerArea.setBox(entity);
 
@@ -431,7 +423,6 @@ export function createTriggersSystem(
     tickSet.add(entity);
   }
 
-  // ON_TWEEN_END
   function handleOnTweenEnd(entity: Entity) {
     if (
       TweenComponent.getOrNull(entity) &&

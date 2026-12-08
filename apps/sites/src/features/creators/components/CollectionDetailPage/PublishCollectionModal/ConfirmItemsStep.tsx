@@ -22,14 +22,12 @@ type Props = {
   address: string
   collection: Collection
   items: Item[]
-  /** Items can't be edited or removed: the collection is locked by a publish. */
   readOnly?: boolean
   onBusyChange: (busy: boolean) => void
   onBack: () => void
   onConfirm: () => void
 }
 
-/** Step 2: review every item; names and rarities are editable in place, items can be removed. */
 export function ConfirmItemsStep({
   address,
   collection,
@@ -44,19 +42,16 @@ export function ConfirmItemsStep({
   const [accepted, setAccepted] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [deleting, setDeleting] = useState<Item | null>(null)
-  // Thumbnail edits stay local until the row is saved, so cancelling the row discards them too.
   const [thumbnailPatch, setThumbnailPatch] = useState<ThumbnailPatch | null>(null)
 
   const updateItem = useSaveItem(address)
   const deleteItem = useDeleteItem(address)
   const thumbnailEditor = useThumbnailEditor((patch, subject) => {
-    // A pick that finishes after the user moved to another row belongs to the row it started on.
     if (subject.kind === 'item' && subject.item.id === editingId) setThumbnailPatch(patch)
   })
 
   const withActions = !readOnly
   const canContinue = accepted && items.length > 0 && editingId === null
-  // A new thumbnail or rarity changes the item's files: the save refuses one that leaves it over its size limit.
   const saveErrorMessage = isItemTooBigError(updateItem.error)
     ? t('add_items_modal.file_error.size_exceeded', updateItem.error.messageParams)
     : undefined

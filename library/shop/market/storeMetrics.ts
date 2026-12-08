@@ -4,60 +4,22 @@ import type { StoreCollection } from './storeStats'
 
 const DAY_MS = 86_400_000
 
-/**
- * A figure against the same figure one window earlier.
- *
- * `pct` is null when the earlier window held nothing: a rise from zero has no percentage, and rendering
- * one would either divide by zero or invent a baseline that was never there. The UI says "new" for that
- * case rather than a number.
- */
 export type Delta = { current: number; previous: number; pct: number | null }
 
 export function deltaOf(current: number, previous: number): Delta {
   return { current, previous, pct: previous === 0 ? null : ((current - previous) / previous) * 100 }
 }
 
-/**
- * The same, for MANA wei.
- *
- * The percentage is worked out in bigint and only then narrowed, so a large store's earnings do not lose
- * their last digits to a float on the way. The two raw figures are narrowed too and are past what a number
- * holds exactly, which is why nothing downstream divides them: {@link Delta.pct} already carries the
- * comparison, and a multiple can be read back off it.
- */
 export function deltaOfWei(current: bigint, previous: bigint): Delta {
   const pct = previous === 0n ? null : Number(((current - previous) * 10_000n) / previous) / 100
   return { current: Number(current), previous: Number(previous), pct }
 }
 
-/**
- * Who bought from the STORE, and how many came back.
- *
- * First sales only. A creator is also the seller on any token they resell themselves, and those rows are a
- * different thing wearing the same shape: read against a real store, the top of this list was four LAND
- * sales from 2021 at up to 20,000 MANA, which swamped every person who had actually bought a wearable and
- * dated the table five years ago.
- *
- * A store with 200 sales across 190 buyers is a different business from one with 200 across 60, and
- * nothing on the page said which one you had. That question is about customers, so it is asked of the
- * sales that made them customers.
- */
 export type Collectors = {
-  /** Distinct buyers in the window. */
   total: number
-  /** How many of them bought more than once. */
   repeat: number
-  /** `repeat` as a percentage of `total`, 0 when nobody has bought yet. */
   repeatPct: number
-  /** The most frequent buyers, best first. */
   top: { address: string; bought: number }[]
-  /**
-   * What share of the sales the single biggest buyer accounts for.
-   *
-   * The figure that reframes the rest of the page when it is high. A store reading "2,206 sold" where one
-   * address took 2,202 of them does not have the business its headline suggests, and no other number here
-   * would have said so.
-   */
   topSharePct: number
 }
 
@@ -79,30 +41,15 @@ export function collectorsOf(allRows: SaleRow[], topN = 3): Collectors {
   }
 }
 
-/**
- * The people behind the sales, best customer first. First sales only, for the reason {@link collectorsOf}
- * gives, and this table showed the cost of getting it wrong most plainly: a resale carries no item, so
- * every row read "0 items" while claiming five figures of spend.
- *
- * Counts of DISTINCT items and collections rather than of sales, because those are the two questions the
- * total cannot answer: someone who bought nine copies of one item is a fan of that item, and someone who
- * bought one thing from each of five collections is a fan of the creator. A store's figures read very
- * differently depending on which of the two it has.
- */
 export type Buyer = {
   address: string
-  /** Sales to them in the window. */
   bought: number
-  /** How many different items, and from how many different collections. */
   items: number
   collections: number
-  /** What they paid in total, in MANA wei. */
   spentWei: bigint
-  /** When they last bought, in milliseconds. */
   lastAt: number
 }
 
-/** A copy bought from the creator's own stock, as opposed to one they resold from their own holdings. */
 function isFirstSale(row: SaleRow): boolean {
   return row.type === 'mint' && row.itemId != null
 }
@@ -143,19 +90,12 @@ export function topBuyers(allRows: SaleRow[], limit?: number): Buyer[] {
     .slice(0, limit)
 }
 
-/**
- * How long since anything sold, in whole days.
- *
- * Null when the rows hold no sale, which does NOT mean the store has never sold: the rows only cover the
- * window that was asked for. The caller has that window and is the one that can phrase the difference.
- */
 export function daysSinceLastSale(rows: SaleRow[], now: number): number | null {
   if (rows.length === 0) return null
   const last = rows.reduce((max, row) => (row.timestamp > max ? row.timestamp : max), 0)
   return Math.max(0, Math.floor((now - last) / DAY_MS))
 }
 
-/** One item of the store's top sellers, carrying the collection it came out of. */
 export type BestSeller = {
   key: string
   contractAddress: string
@@ -168,17 +108,6 @@ export type BestSeller = {
   earnedWei: bigint
 }
 
-/**
- * The store's best sellers across every collection, best first.
- *
- * The collections table already orders each collection's own items, but nothing answered "what is selling
- * HERE" across the store: a creator with twenty collections would have to expand all of them and compare
- * by eye. Items that sold nothing in the window are left out rather than padding the list to five — a
- * table of zeroes is not a ranking.
- *
- * Ties break on earnings and then on name, so the order is stable: a store where six items each sold one
- * copy would otherwise reshuffle its top five on every render.
- */
 export function bestSellers(collections: StoreCollection[], limit = 5): BestSeller[] {
   return collections
     .flatMap(collection =>

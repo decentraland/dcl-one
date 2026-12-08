@@ -13,19 +13,6 @@ import {
 import { MAIN_WINDOW_ID } from '../mainWindow';
 import { getWindow } from './window';
 
-/**
- * Watches a project's `assets/` tree for files added, changed, or removed on disk from
- * OUTSIDE the editor — e.g. the user drops a `.glb` into the folder from Finder — and
- * nudges the renderer to re-fetch the inspector's asset catalog (#512). In-app imports
- * already go through the storage RPC, so this only closes the filesystem gap the manual
- * "Refresh assets" button used to cover.
- *
- * One watcher per open project path, started when the editor opens a project and stopped
- * when it closes (or on app quit via {@link stopAllProjectWatchers}). The signal names the
- * changed files but carries no content — the inspector re-lists the catalog itself — so a
- * lost event just means the next change reports again.
- */
-
 // Mirrors the inspector's asset-catalog extension filter
 // (packages/inspector/src/lib/data-layer/host/fs-utils.ts `EXTENSIONS`). The catalog only
 // lists files under `assets/` whose extension is one of these, so only a change to one of
@@ -54,13 +41,11 @@ const ASSET_EXTENSIONS = [
 // that itself lives under a folder named e.g. `dist` is not self-ignored.
 const IGNORED_DIRS = ['node_modules', '.git', 'dist', 'bin', 'coverage', '.editor'];
 
-// Collapse a burst of changes (a multi-file drop, or a folder copy) into one refresh.
 const DEBOUNCE_MS = 400;
 
 type Watch = {
   watcher: FSWatcher;
   timer?: ReturnType<typeof setTimeout>;
-  /** Project-relative paths changed since the last event. */
   changed: Set<string>;
 };
 
@@ -68,15 +53,6 @@ const watches: Map<string, Watch> = new Map();
 
 const normalize = (p: string) => p.replace(/\\/g, '/');
 
-/**
- * Would the asset catalog actually list this changed path? It must live under `assets/`,
- * carry a catalog extension, and NOT be state the editor writes itself — the scene graph
- * autosave (`assets/scene/**`, `*.crdt`) and `entity-names.ts`. Without that exclusion the
- * inspector's ~100ms `main.composite` autosave (a `.composite`, which IS a catalog
- * extension) would retrigger the catalog fetch on every edit.
- *
- * Exported for unit testing.
- */
 export function isCatalogAsset(root: string, changed: string): boolean {
   const rel = normalize(path.relative(root, changed)).toLowerCase();
   if (rel === '' || rel.startsWith('../') || path.isAbsolute(rel)) return false;
@@ -88,12 +64,6 @@ export function isCatalogAsset(root: string, changed: string): boolean {
   return ASSET_EXTENSIONS.some(ext => rel.endsWith(ext));
 }
 
-/**
- * Is this a file the editor's scene save writes: the composite the data layer dumps on
- * every edit, or `scene.json` (scene settings)?
- *
- * Exported for unit testing.
- */
 export function isSceneSaveFile(root: string, changed: string): boolean {
   const rel = normalize(path.relative(root, changed)).toLowerCase();
   return rel === 'scene.json' || (rel.startsWith('assets/scene/') && rel.endsWith('.composite'));
@@ -106,8 +76,6 @@ function sendToMainWindow(channel: string, payload: unknown): void {
 }
 
 export function startProjectWatcher(projectPath: string): void {
-  // Idempotent: a StrictMode remount (or a duplicate start) reuses the running watcher
-  // instead of stacking a second one on the same tree.
   if (watches.has(projectPath)) return;
 
   const ignored = (candidate: string) => {
@@ -118,7 +86,6 @@ export function startProjectWatcher(projectPath: string): void {
 
   const watcher = watch(projectPath, {
     ignored,
-    // React only to changes after we start, not the initial tree walk.
     ignoreInitial: true,
     // A large model copy lands in chunks; wait for the size to settle so we fire once the
     // file is fully written, not mid-copy.
@@ -130,14 +97,11 @@ export function startProjectWatcher(projectPath: string): void {
 
   const onChange = (changed: string) => {
     if (isSceneSaveFile(projectPath, changed)) {
-      // Not debounced: `awaitWriteFinish` already holds the event until the writes stop.
       const payload: ProjectSceneSavedEvent = { path: projectPath };
       sendToMainWindow(PROJECT_SCENE_SAVED_EVENT, payload);
       return;
     }
     if (!isCatalogAsset(projectPath, changed)) return;
-    // Named so the inspector can drop what it read from these files before (the catalog
-    // itself is re-listed whole).
     entry.changed.add(normalize(path.relative(projectPath, changed)));
     if (entry.timer) clearTimeout(entry.timer);
     entry.timer = setTimeout(() => {

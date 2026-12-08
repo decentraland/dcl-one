@@ -73,7 +73,6 @@ pub fn parse_range_header(
                 Some(range_number(parts[1])?)
             };
 
-            // `start >= total` also covers an empty file.
             if start >= total || end.is_some_and(|end| start > end) {
                 return Some(ParsedRange::Unsatisfiable);
             }
@@ -274,8 +273,6 @@ mod tests {
 
     #[test]
     fn masked_keys_follow_upstream_mask_entity_order() {
-        // decentraland/catalyst:src/controllers/handlers/get-entities-handler.ts:94; captured
-        // in conformance/content-lambdas/captures/content-reads/CR-16-trailing-slash-entities.json.
         let entity = serde_json::json!({
             "content": [], "id": "bafy", "metadata": {"k": 1}, "pointers": ["0,0"],
             "timestamp": 1, "type": "scene", "version": "v3"

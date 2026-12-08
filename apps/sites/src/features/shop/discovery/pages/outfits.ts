@@ -162,16 +162,10 @@ export function classifyOutfitItem(item: CatalogItem, options: { address?: strin
   return "purchasable";
 }
 
-/**
- * The outfit's references after picking an item. Picked again, it leaves. Otherwise it goes in, named with its network, in
- * place of the item in its slot and of a reference saved without a network for its contract and item ID. `resolved` maps
- * each reference's identity (`outfitRefKey`) to the item it names.
- */
 export function toggleOutfitItem(refs: OutfitItemRef[], picked: CatalogItem, resolved: ReadonlyMap<string, CatalogItem>): OutfitItemRef[] {
   const pickedRef = outfitRefOf(picked);
   if (!pickedRef) return refs;
   const pickedKey = outfitRefKey(pickedRef);
-  // A reference names the picked item when it is its identity, or, saved without a network, when it resolves to it.
   const names = (ref: OutfitItemRef): boolean => {
     if (outfitRefKey(ref) === pickedKey) return true;
     if (ref.network) return false;
@@ -197,7 +191,6 @@ export type OutfitImport = {
   colors?: { skin?: string; hair?: string; eyes?: string };
 };
 
-// A collections-v2 URN on Polygon (matic) or its testnet (amoy): the item is a Polygon item, and the reference says so.
 const IMPORT_ITEM_URN = /^urn:decentraland:(?:matic|amoy):collections-v2:(0x[0-9a-f]{40}):(\d+)$/i;
 
 export function parseOutfitImport(raw: string): OutfitImport | null {

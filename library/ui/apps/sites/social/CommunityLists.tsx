@@ -10,12 +10,9 @@ import styles from './CommunityLists.module.css'
 
 export type CommunityListStatus = 'pending' | 'error' | 'ready'
 
-/** The page after the last one shown: none, more to read, on its way, or failed. */
 export type CommunityListMore = {
   state: 'none' | 'idle' | 'loading' | 'error'
-  /** No IntersectionObserver: a Load more button replaces the automatic read. */
   manual: boolean
-  /** The element whose arrival in view reads the next page. */
   sentinelRef: Ref<HTMLDivElement>
   onLoadMore: () => void
 }
@@ -60,7 +57,6 @@ export type CommunityMemberRow = {
   address: string
   name: string
   face?: string | undefined
-  /** "Owner", "Moderator", "Member". */
   role: string
   claimedName: boolean
 }
@@ -71,11 +67,9 @@ export type CommunityMembersListProps = {
   members: CommunityMemberRow[]
   onRetry: () => void
   more: CommunityListMore
-  /** The list's own scroller, which the next page's read watches. */
   scrollerRef?: Ref<HTMLDivElement>
 }
 
-/** The community's members, scrolling inside a fixed height as source. */
 export function CommunityMembersList({
   total,
   status,
@@ -103,7 +97,6 @@ export function CommunityMembersList({
       ) : members.length === 0 ? (
         <p className={styles.empty}>No members found</p>
       ) : (
-        // Focusable so a keyboard can scroll it: its rows hold no control.
         <div
           ref={scrollerRef}
           className={styles.membersScroller}
@@ -164,13 +157,11 @@ function MemberRow({ member }: { member: CommunityMemberRow }) {
 export type CommunityEventsListProps = {
   status: CommunityListStatus
   cards: UpcomingEventCardProps[]
-  /** A failed Remind me. */
   notice?: string
   onRetry: () => void
   more: CommunityListMore
 }
 
-/** The community's upcoming events, as the events page's Upcoming cards. */
 export function CommunityEventsList({
   status,
   cards,

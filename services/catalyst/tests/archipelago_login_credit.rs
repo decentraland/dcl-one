@@ -164,20 +164,17 @@ async fn a_chain_that_did_not_sign_this_challenge_credits_nothing() {
     let port = serve(recorded.clone()).await;
     let wallet = PrivateKeySigner::random();
 
-    // A chain that signed an earlier socket's challenge.
     let (mut ws, old) = challenged(port, &wallet).await;
     let replayed = chain(&wallet, &old, tomorrow());
     drop(ws.close(None).await);
     let (mut ws, _) = challenged(port, &wallet).await;
     assert!(!answer(&mut ws, &replayed).await, "replayed chain");
 
-    // The bare login delegation a signed fetch carries, without the challenge.
     let (mut ws, challenge) = challenged(port, &wallet).await;
     let mut links = chain(&wallet, &challenge, tomorrow());
     links.as_array_mut().unwrap().pop();
     assert!(!answer(&mut ws, &links).await, "bare delegation");
 
-    // An expired delegation over this very challenge.
     let (mut ws, challenge) = challenged(port, &wallet).await;
     let expired = chain(
         &wallet,
@@ -264,7 +261,6 @@ async fn handshakes_on_one_day_count_one_login_day() {
     };
     let referral = referral(&scratch.pool, 3.0).await;
     let port = serve(referral.clone()).await;
-    // A run that crosses UTC midnight counts two days; run it again with a fresh wallet.
     for _ in 0..2 {
         let day = utc_date(&scratch.pool).await;
         let wallet = PrivateKeySigner::random();
@@ -272,7 +268,6 @@ async fn handshakes_on_one_day_count_one_login_day() {
 
         log_in(port, &wallet).await;
         eventually_progress(&scratch.pool, &wallet, 1).await;
-        // Reconnects on a counted date add no day and take no quota slot.
         for _ in 0..3 {
             log_in(port, &wallet).await;
         }
@@ -314,7 +309,6 @@ async fn a_handshake_finalizes_the_referral_and_notifies_once() {
     eventually_progress(&scratch.pool, &wallet, 1).await;
     assert_eq!(progress(&scratch.pool, &wallet).await.0, "tier_granted");
     log_in(port, &wallet).await;
-    // The same handshake recorded again is a duplicate receipt.
     referral
         .record_login(&address(&wallet), LoginCredits::login_id(&challenge))
         .await

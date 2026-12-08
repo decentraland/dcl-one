@@ -5,9 +5,7 @@ import type { ParentCustomAssets } from './custom-assets-proxy';
 import { withCustomAssetsFromParent } from './custom-assets-proxy';
 
 /**
- * The proxy must route the custom-asset RPCs (and `custom/`-prefixed getFile) to the
- * parent host — where the shared Custom Items dir lives (#1554) — while everything
- * else (incl. `assets/custom/…` writes and non-custom getFile) stays on the WS realm.
+ * The proxy routes custom-asset RPCs and `custom/`-prefixed getFile to the parent host, where the shared Custom Items dir lives.
  */
 describe('withCustomAssetsFromParent', () => {
   const method = (label: string) => vi.fn(async () => label);

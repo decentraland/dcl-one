@@ -25,7 +25,6 @@ function sameQuote(a: Quote, b: Quote): boolean {
   return false;
 }
 
-/** What changed for one line between the offer the buyer saw and the server's answer now. */
 export function diffLine(line: CartLine, next: PurchaseOffer | null, session: Session): LineChange[] {
   if (!next) return [{ lineId: line.id, kind: "unavailable" }];
   const changes: LineChange[] = [];
@@ -58,7 +57,6 @@ export type OfferFetcher = (lines: CartLine[], signal: AbortSignal) => Promise<R
 
 export type RevalidationResult = { offers: Record<string, PurchaseOffer | null>; changes: LineChange[] };
 
-/** Each line's changes from the offer it holds as seen to `offers` (a line with no offer there is unavailable). */
 export function diffOffers(lines: readonly CartLine[], offers: Record<string, PurchaseOffer | null>, session: Session): LineChange[] {
   return lines.flatMap((line) => diffLine(line, offers[line.id] ?? null, session));
 }
@@ -82,12 +80,10 @@ export type RevalidationStatus = "idle" | "checking" | "current" | "changed" | "
 /** How old an offer the buyer was shown can be and still stand on screen while the server prices the line again. */
 export const SEEN_RECENT_MS = 20_000;
 
-/** The line holds an offer the buyer was shown moments ago (the page's), so its payment options can show before the check ends. */
 export function seenRecently(line: CartLine, now: number = Date.now()): boolean {
   return !!line.seen && Math.abs(now - line.seen.quotedAt) <= SEEN_RECENT_MS;
 }
 
-/** What a price check is for: each line, its quantity and its method. A check answers only the lines it was asked. */
 export function revalidationIdentity(lines: readonly CartLine[]): string {
   return lines.map((l) => `${l.id}x${l.quantity}:${l.method ?? "-"}`).join(",");
 }

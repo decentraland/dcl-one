@@ -88,7 +88,6 @@ describe("handing the mobile sign-in to the app", () => {
         vi.unstubAllGlobals();
       }
     }
-    // Production carries no environment; zone names its own, so the app picks the session up there.
     expect(opened).toEqual({
       "decentraland.org": `decentraland://open?signin=${IDENTITY_ID}&authRequestId=${REQUEST}`,
       "decentraland.zone": `decentraland://open?signin=${IDENTITY_ID}&dclenv=zone&authRequestId=${REQUEST}`,
@@ -103,7 +102,6 @@ describe("handing the mobile sign-in to the app", () => {
     });
     const first = screen.getByRole("heading", { level: 1 });
     expect(first.textContent).toBe("Sign in to the Decentraland Mobile App");
-    // The page doesn't move focus on load.
     expect(document.activeElement).not.toBe(first);
     await confirm();
     expect(screen.getByRole("status").textContent).toBe("Getting your session ready for the Decentraland Mobile App.");
@@ -145,7 +143,6 @@ describe("handing the mobile sign-in to the app", () => {
     });
     expect(launch).toHaveBeenCalledTimes(1);
     expect(launch).toHaveBeenCalledWith(`decentraland://open?signin=${IDENTITY_ID}&authRequestId=${REQUEST}`);
-    // The countdown sits at zero and the page keeps rendering: the app is not opened again on its own.
     await act(async () => {
       await vi.advanceTimersByTimeAsync(5000);
     });
@@ -219,7 +216,6 @@ describe("handing the mobile sign-in to the app", () => {
       fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     });
     expect(onHandedOff).toHaveBeenCalledTimes(1);
-    // Opening the app again, or its countdown, counts nothing more.
     await act(async () => {
       vi.advanceTimersByTime(10_000);
     });

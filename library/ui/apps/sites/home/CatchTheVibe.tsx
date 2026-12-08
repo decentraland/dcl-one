@@ -20,11 +20,8 @@ type VibeLabels = { play: string; pause: string; mute: string; unmute: string }
 type CatchTheVibeProps = {
   title: string
   items: readonly VibeItem[]
-  /** Accessible names; play and pause name the clip, e.g. "Play: AlanHowick". */
   labels: VibeLabels
-  /** The phone and tablet carousel's controls. */
   carouselLabels: CarouselLabels
-  /** The "Hang out now" call under the clips: a link into the world. */
   hangOut?: { label: string; href: string; onClick?: () => void }
 }
 
@@ -32,7 +29,6 @@ type CatchTheVibeProps = {
 const HOVER_PREVIEW = '(hover: hover) and (prefers-reduced-motion: no-preference)'
 const REDUCED_MOTION = '(prefers-reduced-motion: reduce)'
 
-/** "m:ss", as source's duration chip. */
 function formatDuration(seconds: number): string {
   const whole = Math.floor(seconds)
   return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`
@@ -56,7 +52,6 @@ function VibeCard({
   const [muted, setMuted] = useState(true)
   const [duration, setDuration] = useState<string | null>(null)
 
-  // The chip shows the clip's length once its metadata is in, "0:00" until then, as source.
   useEffect(() => {
     const element = video.current
     if (!element) return
@@ -144,8 +139,7 @@ function VibeCard({
     return () => observer.disconnect()
   }, [stop])
 
-  // A preview the pointer started stops as soon as the visitor turns reduced motion on; a clip
-  // played with the button keeps playing, since the visitor asked for it.
+  // Reduced motion stops a hover preview, not a clip the visitor started.
   const hoverStarted = useRef(false)
   useEffect(() => {
     const reduced = window.matchMedia(REDUCED_MOTION)
@@ -177,8 +171,8 @@ function VibeCard({
       }}
     >
       <div className={styles.media}>
-        {/* Source's poster, an image of its own above the clip until it plays. The page-parity tool
-            (tooling/shop-parity) finds it by the class catch-vibe-image. */}
+        {/* Poster above the clip until it plays; found by the catch-vibe-image
+            class in tooling/shop-parity. */}
         <img
           className={`catch-vibe-image ${styles.image}`}
           src={item.image}
@@ -258,10 +252,7 @@ function VibeCard({
   )
 }
 
-/**
- * "Catch the Vibe": creator clips that play on demand, previewing on hover where motion is welcome.
- * Desktop shows them in a row; narrower screens in a carousel, as source.
- */
+/** Creator clips that play on demand, previewing on hover where motion is welcome. */
 function CatchTheVibe({ title, items, labels, carouselLabels, hangOut }: CatchTheVibeProps) {
   const titleId = useId()
   const [layout, setLayout] = useState<'wide' | 'narrow' | null>(null)
@@ -283,7 +274,7 @@ function CatchTheVibe({ title, items, labels, carouselLabels, hangOut }: CatchTh
           <VibeCard key={item.id} item={item} labels={labels} enabled={layout === 'wide'} />
         ))}
       </ul>
-      {/* Below 991px (source's useDesktopMediaQuery) the clips are source's carousel instead of a row. */}
+      {/* Below 991px the clips form a carousel instead of a row. */}
       <Carousel
         className={styles.carousel}
         items={items}

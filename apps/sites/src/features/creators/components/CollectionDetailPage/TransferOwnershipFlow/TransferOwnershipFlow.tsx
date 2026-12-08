@@ -19,19 +19,10 @@ type Phase = 'confirm' | 'pending'
 type Props = {
   collection: Collection
   session: Session
-  /** The transfer is done and acknowledged: the collection is no longer the signer's. */
   onDone: () => void
   onClose: () => void
 }
 
-/**
- * Hand the collection to another wallet. The form asks for the new owner and the collection's name as
- * confirmation, then a second step shows the chosen wallet once more before anything is sent.
- * TRANSFER OWNERSHIP sends `transferCreatorship` in one transaction: web3 wallets get the
- * whole-dialog "confirm in your wallet" status, custodial ones just see the button spin. There is no
- * backing out once sent: the wallet prompt can still sign an irreversible transfer, so the dialog stays
- * locked until it settles. Closing never asks: two fields are nothing to lose.
- */
 export function TransferOwnershipFlow({ collection, session, onDone, onClose }: Props) {
   const { t } = useTranslation()
   const social = isSocialLogin(session)
@@ -47,7 +38,6 @@ export function TransferOwnershipFlow({ collection, session, onDone, onClose }: 
   const transfer = useTransferCollectionOwnership(session)
   const ready = newOwner !== '' && matchesCollectionName(collection, confirmation)
   const busy = transfer.isPending
-  // Only for the busy lock and browser back; nothing to discard, so the close is never questioned.
   const { requestClose } = useDiscardGuard({
     state: view === 'saving' || busy ? 'busy' : 'done',
     dirty: false,
@@ -64,7 +54,6 @@ export function TransferOwnershipFlow({ collection, session, onDone, onClose }: 
         onSuccess: () => setView('success'),
         onError: cause => {
           const failure = toSellItemError(cause).reason
-          // Dismissing the wallet prompt is the creator changing their mind, not a failure to report.
           if (failure === 'rejected') return setView('form')
           setReason(failure)
           setView('error')

@@ -134,13 +134,11 @@ pub fn classify(urn: &str) -> (ItemRef, bool) {
 }
 
 fn item_ref_of(urn: &str, resolved: Option<&[(String, String)]>) -> ItemRef {
-    // Classify the decoded segments the content step resolved, not the raw spelling.
     let segments: Vec<String> = match resolved {
         Some(segments) => segments.iter().map(|(_, d)| d.to_lowercase()).collect(),
         None => urn.split(':').map(str::to_lowercase).collect(),
     };
     let parts: Vec<&str> = segments.iter().map(String::as_str).collect();
-    // The resolver picks the collections-v1 route on the raw collection segment.
     let v1_by_contract = |collection: &str| match resolved {
         Some(segments) => segments
             .get(4)

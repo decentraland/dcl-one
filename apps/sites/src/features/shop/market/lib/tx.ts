@@ -35,18 +35,15 @@ export function isTxPending(e: unknown): e is TxPendingError {
   return (e as { name?: string } | null)?.name === "TxPendingError";
 }
 
-/** A buy dialog's answer when the sale went out and its wait ran out: it may still complete, and is never sent again. */
 export const SALE_STILL_PENDING = "The purchase was sent and is still confirming. It was not sent twice; check your activity in a moment.";
 
-/** A buy dialog's answer when the wait that ran out was the MANA approval's: the sale itself was never sent. */
 export const APPROVAL_STILL_PENDING = "Your MANA approval is still confirming, so nothing was bought yet. Close this and buy again once it confirms.";
 
-/** A buy dialog's answer when the MANA approval reverted: the sale was never sent. */
 export const APPROVAL_REVERTED = "Your MANA approval failed on-chain, so nothing was bought. Buy again to send a new one.";
 
 /**
- * The wallet is no longer on the account a write was decided for: that write was not signed or sent. `approvalSent`
- * says a MANA approval had already gone out for the purchase it stopped.
+ * The wallet is no longer on the account a write was decided for, so nothing was signed or sent.
+ * `approvalSent`: a MANA approval had already gone out for the purchase.
  */
 export class WalletAccountChangedError extends Error {
   override name = "WalletAccountChangedError";
@@ -61,7 +58,6 @@ export class WalletAccountChangedError extends Error {
   }
 }
 
-/** An earlier MANA approval decision for the same account and spender has not ended (a wallet prompt, or its receipt). */
 export class ApprovalBusyError extends Error {
   override name = "ApprovalBusyError";
   constructor() {
@@ -69,10 +65,8 @@ export class ApprovalBusyError extends Error {
   }
 }
 
-/** How long one chain read may take before it counts as a failed read. */
 export const READ_TIMEOUT_MS = 15_000;
 
-/** A wallet or chain read that did not answer in time: the step waiting on it went no further. */
 export class ReadTimeoutError extends Error {
   override name = "ReadTimeoutError";
   constructor() {
@@ -80,7 +74,6 @@ export class ReadTimeoutError extends Error {
   }
 }
 
-/** `read`, or a ReadTimeoutError once `ms` have passed without an answer (the read itself is left to finish). */
 export function bounded<T>(read: Promise<T>, ms: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<never>((_, reject) => {
@@ -100,10 +93,8 @@ export function declined(e: unknown): boolean {
 }
 
 /**
- * How a MANA buy (approve, then the sale) that threw ended, for its dialog. `sent` is the sale's hash once its
- * `onSubmitted` had it: only that says the sale went out. A wait that ran out or a revert before it was the MANA
- * approval's. An approval still confirming carries its hash, and a second Buy then would send a second approval,
- * so that answer offers none.
+ * How a MANA buy (approve, then the sale) that threw ended, for its dialog. `sent` is the sale's hash only once `onSubmitted` had it.
+ * A wait that ran out or a revert before it was the approval's; an approval still confirming offers no second Buy.
  */
 export type PurchaseFailure = { kind: "pending"; txHash: string } | { kind: "approval-pending"; txHash: string } | { kind: "error"; message: string };
 
@@ -130,18 +121,14 @@ export type WriteCall = {
   functionName: string;
   args: readonly unknown[];
   value?: bigint;
-  /** The account this call was decided for: another one on the wallet throws WalletAccountChangedError, unprompted. */
   account?: string;
-  /** Bound on the wallet's network and account reads before the prompt: a late answer ends the call unprompted. */
   readTimeoutMs?: number;
   /**
-   * The buyer's confirmation this call is for (`@shop/model/review`): read after the network and account reads, right
-   * before the wallet is asked. Ended, nothing is asked of it (`ReviewEndedError`).
+   * The buyer's confirmation this call is for (`@shop/model/review`): read before the wallet is asked. Ended, nothing is asked (`ReviewEndedError`).
    */
   review: ReviewToken;
 };
 
-/** Sends one contract call from the wallet. Throws WrongNetworkError without prompting on another chain. */
 export async function sendCall(provider: Eip1193Provider, call: WriteCall): Promise<string> {
   const read = <T>(r: Promise<T>) => (call.readTimeoutMs !== undefined ? bounded(r, call.readTimeoutMs) : r);
   await read(requireChain(provider, call.chainId));
@@ -163,13 +150,11 @@ export type WaitOptions = {
   pollMs?: number;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
-  /** Bound on each read (READ_TIMEOUT_MS by default): a read that takes longer counts as a failed one. */
   readTimeoutMs?: number;
 };
 
 const realSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-/** Polls the target chain for the receipt. Resolves on success; TxRevertedError on a revert; TxPendingError on timeout. */
 export async function waitForReceipt(chainId: ChainId, txHash: string, what = "The transaction", opts: WaitOptions = {}): Promise<string> {
   const timeoutMs = opts.timeoutMs ?? 180_000;
   const pollMs = opts.pollMs ?? 3_000;
@@ -205,8 +190,8 @@ function jsonSafe(value: unknown): unknown {
 }
 
 /**
- * `eth_signTypedData_v4`, with the EIP712Domain type derived from the domain's fields. `review` is read right before the
- * wallet is asked; whatever posts the signature reads it again once it is back.
+ * `eth_signTypedData_v4`, with the EIP712Domain type derived from the domain's fields. `review` is read before the wallet is asked;
+ * whatever posts the signature reads it again.
  */
 export async function signTypedData(provider: Eip1193Provider, account: string, data: TypedData, review: ReviewToken): Promise<`0x${string}`> {
   assertReviewLive(review);

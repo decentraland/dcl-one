@@ -307,8 +307,6 @@ async fn the_structure_signature_and_size_steps_answer_the_old_sentences() {
         ])
     );
 
-    // The per-pointer limit is not truncated: one byte over twice the limit
-    // across two pointers is refused, exactly twice the limit is accepted.
     let limit = 15 * 1024 * 1024;
     let over = vec![0u8; 2 * limit + 1];
     let (entity, files, chain, _) =
@@ -1066,7 +1064,6 @@ async fn collection_access_follows_the_checker_at_the_deploy_block() {
             .into_result(),
         unavailable(&["Error checking collection access."])
     );
-    // The deploy block denies and the node cannot answer for the earlier one.
     let pruned = fake_chain::serve(|q, block| {
         if block == fake_chain::at_deployment(TS) {
             collection_rule(q, block)

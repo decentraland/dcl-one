@@ -8,12 +8,9 @@ import { useTranslation } from '@/data/lib/creators/intl'
 import { breakpoints } from '@/data/lib/creators/theme'
 import styles from './RangePicker.module.css'
 
-// The calendar's weekday and month names in the viewer's language.
-
 // One px past `sm`, so the two-month calendar and the phone's stacked presets never both apply.
 const WIDE = `(min-width: ${breakpoints.sm + 1}px)`
 
-/** Before the first sale any store can have, so a stray click decades back cannot ask the chart for thousands of points. */
 const EARLIEST = new Date(2020, 0, 1)
 
 function useWide(): boolean {
@@ -28,21 +25,13 @@ function useWide(): boolean {
   return !!wide
 }
 
-/** With two months shown, the one holding the range goes on the right, so the month before it is the left one. */
 function openOn(date: Date, twoMonths: boolean): Date {
   if (!twoMonths) return date
   return new Date(date.getFullYear(), date.getMonth() - 1, 1)
 }
 
-/** Lets the trigger fold the picker away through the same animation as every other way out. */
 export type RangePickerHandle = { close: () => void }
 
-/**
- * A two-click range picker in the Shop's calendar, opened from a trigger it sits under.
- *
- * Nothing changes until Apply: picking the first day of a range is half a choice, and re-reading the whole
- * dashboard on it would redraw every figure for a range nobody asked for.
- */
 export function RangePicker({
   from,
   to,
@@ -60,21 +49,16 @@ export function RangePicker({
 }: {
   from: number | undefined
   to: number | undefined
-  /** The first and last days that can be picked; with no `max` the calendar runs into the future. */
   min?: number
-  /** Spans its anchor's width with a single month, for a trigger too narrow for two months beside the presets. */
   stretch?: boolean
   label?: string
-  /** The one element that opens this picker, which it grows out of and hands focus back to. */
   triggerSelector?: string
   testId?: string
   presetTestId?: string
-  /** Ready-made ranges listed beside the calendar; picking one applies it straight away. */
   presets?: { key: string; label: string; active: boolean; onPick: () => void }[]
   handle?: Ref<RangePickerHandle>
   onApply: (from: number, to: number) => void
   onClose: () => void
-  /** The last day that can be picked; without it the calendar runs into the future. */
   max?: number
 }) {
   const { t } = useTranslation()
@@ -100,7 +84,6 @@ export function RangePicker({
     function onKey(event: KeyboardEvent) {
       if (event.key === 'Escape') close()
       if (event.key !== 'Tab' || !ref.current) return
-      // Keeps Tab inside the dialog while it is open, wrapping at either end.
       const focusable = [
         ...ref.current.querySelectorAll<HTMLElement>('button:not([disabled]), select:not([disabled]), [tabindex="0"]')
       ]
@@ -123,16 +106,13 @@ export function RangePicker({
     }
   }, [close, triggerSelector])
 
-  // Focus goes in on open and back to the trigger on the way out, so a keyboard user is never left behind.
   useEffect(() => {
     const panel = ref.current
     const trigger = document.activeElement as HTMLElement | null
-    // The presets come first and are the usual pick, so focus starts on the one in force.
     const preset = panel?.querySelector<HTMLElement>('[data-preset][aria-pressed="true"]')
     const day = panel?.querySelector<HTMLElement>('.react-datepicker__day[tabindex="0"]')
     ;(preset ?? day ?? panel)?.focus()
     return () => {
-      // The panel unmounts after its fold, by when a press elsewhere may have focused what it pressed.
       const active = document.activeElement
       if (active && active !== document.body && !panel?.contains(active)) return
       // Safari does not focus a button on click, so the element focused at open may not be the trigger.

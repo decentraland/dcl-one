@@ -53,7 +53,6 @@ const throwingFetcher: Fetcher = {
   }) as unknown as Fetcher['fetch'],
 };
 
-/** An empty SDK7 scene entity over one parcel at `timestamp`, marked `source.isEmpty`. */
 export function buildEmptyScene(parcel: string, timestamp: number) {
   return DeploymentBuilder.buildEntity({
     type: EntityType.SCENE,
@@ -70,7 +69,6 @@ export function buildEmptyScene(parcel: string, timestamp: number) {
   });
 }
 
-/** Builds the empty scene for `parcel` now and returns the id the renderer must sign. */
 export async function prepareEmptyScene(parcel: string): Promise<EmptySceneDraft> {
   assertParcel(parcel);
   const timestamp = Date.now();
@@ -78,7 +76,6 @@ export async function prepareEmptyScene(parcel: string): Promise<EmptySceneDraft
   return { entityId, timestamp };
 }
 
-/** Rebuilds the empty scene from `parcel` and `timestamp` and deploys it with `authChain`. */
 export async function deployEmptyScene({
   parcel,
   timestamp,

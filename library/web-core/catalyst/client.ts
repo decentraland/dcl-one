@@ -4,9 +4,7 @@ export class CatalystError extends Error {
   override name = "CatalystError";
   status: number;
   url: string;
-  /** Seconds the server asked to wait before retrying (`Retry-After` or a JSON `retryAfter`). */
   retryAfterSecs?: number;
-  /** The JSON body's `code`, when the server names the refusal. */
   code?: string;
 
   constructor(message: string, url: string, status = 0) {
@@ -39,8 +37,6 @@ function errMessage(err: unknown, fallback: string): string {
   return (err as { message?: string } | null)?.message ?? fallback;
 }
 
-/** The server's message in a parsed error envelope: `message` where a host still
- * sends it, else `error` (the places and events routes answer `{ok, error, code}`). */
 export function envelopeMessage(parsed: unknown): string {
   const body = parsed as { message?: unknown; error?: unknown } | null;
   if (typeof body?.message === "string") return body.message;
@@ -164,7 +160,6 @@ function buildQuery(query?: QueryParams): string {
   return qs ? `?${qs}` : "";
 }
 
-/** The URL a request goes to: its base (`opts.base`, its service's, or the node's), the path and the query. */
 export function requestUrl(path: string, opts: RequestOpts = {}): string {
   const cleanPath = path.startsWith("/") ? path : `/${path}`;
   return `${resolveBase(opts)}${cleanPath}${buildQuery(opts.query)}`;
@@ -266,10 +261,6 @@ export async function sendJSON<T = unknown>(path: string, opts: SendOpts = {}): 
   }
 }
 
-/**
- * The error for a failed answer: its status, the message of its JSON envelope (or its text), the `retryAfter` it
- * repeats in the body (a bridge passes no headers) and its body `code`.
- */
 export function forwardFailure(url: string, status: number, body: string): CatalystError {
   let serverMsg = "";
   let retryAfter: unknown;

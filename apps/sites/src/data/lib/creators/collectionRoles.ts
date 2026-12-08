@@ -3,7 +3,6 @@ import type { ContractCall } from './auth'
 import type { Collection } from './collections'
 import { SellItemError } from './sales'
 
-/** The two on-chain roles an owner hands out: senders are the contract's minters, collaborators its managers. */
 export type RoleKind = 'senders' | 'collaborators'
 
 const FIELD: Record<RoleKind, 'minters' | 'managers'> = { senders: 'minters', collaborators: 'managers' }
@@ -37,7 +36,6 @@ export function getSystemMinters(chainId: number): Set<string> {
 // Static per chain, and asked for on every keystroke of the address picker.
 const systemMinters = new Map<number, Set<string>>()
 
-/** The addresses currently holding the role, lowercased and de-duplicated, without the system minters. */
 export function getRoleAddresses(collection: Collection, kind: RoleKind, chainId: number): string[] {
   const hidden = kind === 'senders' ? getSystemMinters(chainId) : new Set<string>()
   const seen = new Set<string>()
@@ -53,10 +51,6 @@ export function getRoleAddresses(collection: Collection, kind: RoleKind, chainId
 
 export type RoleAddressError = 'duplicate' | 'system'
 
-/**
- * Why an address can't be added to the list, if it can't. The owner may list themselves, so the role survives a
- * transfer of ownership.
- */
 export function getRoleAddressError(
   kind: RoleKind,
   current: string[],
@@ -71,7 +65,6 @@ export function getRoleAddressError(
 
 export type RoleDiff = { addresses: string[]; values: boolean[] }
 
-/** Only what changed goes on-chain: removed addresses with `false`, added ones with `true`. */
 export function diffRoles(current: string[], next: string[]): RoleDiff {
   const before = new Set(current)
   const after = new Set(next)
@@ -92,7 +85,6 @@ export function diffRoles(current: string[], next: string[]): RoleDiff {
   return { addresses, values }
 }
 
-/** `setMinters` / `setManagers(address[], bool[])` on the collection contract itself; owner-only on-chain. */
 export function buildSetRolesCall(
   collection: Collection,
   kind: RoleKind,

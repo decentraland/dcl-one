@@ -66,7 +66,6 @@ function hasMalformedValue(param: ScriptParamUnion, value: unknown): boolean {
   return false;
 }
 
-/** True when an object or list param holds a value of the wrong shape, e.g. a string. */
 export function isMalformedParam(param: ScriptParamUnion): boolean {
   return isPlainObject(param) && hasMalformedValue(param, param.value);
 }

@@ -5,7 +5,6 @@
 import type { CatalogItem } from "../../discovery/lib/catalogItem";
 import { t } from "../../discovery/intl";
 
-/** @dcl/schemas BodyShape.MALE / FEMALE. */
 export const BASE_MALE = "urn:decentraland:off-chain:base-avatars:BaseMale";
 export const BASE_FEMALE = "urn:decentraland:off-chain:base-avatars:BaseFemale";
 export type BodyShapeUrn = typeof BASE_MALE | typeof BASE_FEMALE;
@@ -24,7 +23,6 @@ export function itemShapes(item: ItemLike): BodyShapeUrn[] {
   }
 }
 
-/** The avatar's body shape from its profile (`avatar.bodyShape`), or null when unknown. */
 export function avatarShape(profile?: { avatar?: { bodyShape?: string | null } | null } | null): BodyShapeUrn | null {
   const urn = profile?.avatar?.bodyShape;
   if (!urn) return null;
@@ -39,13 +37,11 @@ export function shapeLabel(shape: BodyShapeUrn): string {
   return shape === BASE_FEMALE ? t("bodyShape.female") : t("bodyShape.male");
 }
 
-/** The one shape a whole set must be worn on, or null when the set leaves the choice open (or conflicts). */
 export function requiredShape(items: ItemLike[]): BodyShapeUrn | null {
   const shapes = items.reduce<BodyShapeUrn[]>((acc, item) => acc.filter((shape) => itemShapes(item).includes(shape)), [BASE_MALE, BASE_FEMALE]);
   return shapes.length === 1 ? shapes[0]! : null;
 }
 
-/** The majority shape among the gendered items (ties male); null when none are gendered. */
 export function dominantShape(items: ItemLike[]): BodyShapeUrn | null {
   let male = 0;
   let female = 0;

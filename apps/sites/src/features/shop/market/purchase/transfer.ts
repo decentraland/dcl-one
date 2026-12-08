@@ -26,7 +26,6 @@ export function transferProblem(to: string, from: string | null): TransferProble
 
 export async function transferItem(opts: {
   provider: Eip1193Provider;
-  /** The confirmation this is for (`@shop/model/review`): read right before each wallet or relay action. */
   review: ReviewToken;
   contractAddress: string;
   chainId: ChainId;

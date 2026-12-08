@@ -1,7 +1,5 @@
 #!/usr/bin/env node
-// Output fixture: services/catalyst/tests/fixtures/conformance/social/source-contracts/voice-membership.json
-// Actual source update handler and membership generator; their database page
-// provider is injected to fail on the second read. No network calls.
+// Output fixture: services/catalyst/tests/fixtures/conformance/social/source-contracts/voice-membership.json. Runs the source update handler and membership generator; the database page provider fails on the second read. No network.
 const { requireNode26, sourceCapture, sha256 } = require('./social-capture-common.cjs')
 requireNode26()
 if (!process.argv[2] || !process.argv[3]) throw Error('Usage: node tooling/social-service-voice-membership-cases.cjs <upstream-checkout> <output.json>')

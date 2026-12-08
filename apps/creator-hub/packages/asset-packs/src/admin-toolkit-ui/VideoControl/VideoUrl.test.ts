@@ -71,8 +71,6 @@ function createPanel(screens: { src: string; component?: string }[]) {
     },
   } as never);
 
-  // Pointer clicks reach the UI through the pointer events system; keep the callbacks so tests can
-  // press a button the way the renderer would.
   const pointerDown = new Map<Entity, () => void>();
   const pointerEvents = {
     onPointerDown: ({ entity }: { entity: Entity }, cb: () => void) => pointerDown.set(entity, cb),
@@ -131,7 +129,6 @@ function createPanel(screens: { src: string; component?: string }[]) {
   function type(value: string) {
     const input = readInput();
     if (!input) throw new Error('URL input is not rendered');
-    // The renderer reports typed text as a UiInputResult change on the input entity.
     (
       UiInputResult as unknown as { __onChangeCallbacks: (e: Entity, v: unknown) => void }
     ).__onChangeCallbacks(input.entity, { value, isSubmit: false });
@@ -157,7 +154,6 @@ function resetPanelState() {
   state.panelOpen = false;
   state.activeTab = TabType.NONE;
 }
-// The admin has the video section of the panel in front.
 function openVideoSection() {
   state.panelOpen = true;
   state.activeTab = TabType.VIDEO_CONTROL;
@@ -198,7 +194,6 @@ describe('when an admin returns to the URL source of a screen', () => {
         expect(settled.input).toBe(RUNNING_URL);
         expect(settled.primary).toMatchObject({ label: 'Deactivate', enabled: true });
       }
-      // Moving between sources changes nothing on the screen.
       expect(mocks.emitSetVideo).not.toHaveBeenCalled();
 
       const { primary } = await panel.settle();
@@ -265,7 +260,6 @@ describe('when an admin returns to the URL source of a screen', () => {
     it('should keep what the admin is typing across unrelated renders', async () => {
       panel.type(OTHER_URL);
       await panel.settle();
-      // The screen keeps changing (volume, playback) while the admin types.
       for (let i = 0; i < 5; i++) {
         panel.setSource(0, RUNNING_URL);
         const { primary } = await panel.frame();

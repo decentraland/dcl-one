@@ -19,7 +19,6 @@ import {
 
 import { creatorBatches, type CreatorProfiles } from "./cards";
 
-/** The Explore all grid, page by page. */
 export function useBrowsePlaces(filters: BrowseFilters, enabled: boolean) {
   const query = useInfiniteQuery({ ...browsePlacesQuery(filters), enabled });
   const pageRows = useMemo(() => browsePageRows(query.data?.pages ?? [], filters), [query.data, filters.category, filters.search]);
@@ -27,14 +26,12 @@ export function useBrowsePlaces(filters: BrowseFilters, enabled: boolean) {
   return { ...query, rows, pageRows };
 }
 
-/** Live Now: the busiest four with at least `minUsers` people. Not read while a search collapses the section. */
 export function useLiveRail(enabled: boolean, minUsers: number) {
   const query = useQuery({ ...liveFeedQuery(), enabled });
   const rail = useMemo(() => selectLiveRail(query.data?.data ?? [], minUsers), [query.data, minUsers]);
   return { ...query, rail };
 }
 
-/** Favourites or My places for the signed-in member; nothing is read without an identity or on Explore all. */
 export function useMemberPlaces(section: ExploreSection, identity: AuthIdentity | null) {
   const options =
     identity && section === "favourites" ? favouritePlacesQuery(identity) : identity && section === "my" ? myPlacesQuery(identity) : null;
@@ -47,11 +44,6 @@ export function useMemberPlaces(section: ExploreSection, identity: AuthIdentity 
   return { ...query, rows };
 }
 
-/**
- * The faces of the creators on screen, one read per group (Live Now, each browse page, a member list) for the
- * addresses in that group, so Live Now changes never alter an existing page's cache key. Cards
- * render without faces while a read runs or if it fails.
- */
 export function usePlaceCreators(groups: readonly (readonly Destination[])[]): CreatorProfiles {
   const batches = useMemo(() => creatorBatches(groups), [groups]);
   return useQueries({

@@ -24,7 +24,6 @@ export type RendererTrackerOptions = {
   /** Player positions closer together than this (time or metres) are not reported again. */
   playerMinIntervalMs?: number;
   playerMinDistance?: number;
-  /** How long to wait for the running scene to say what a code-created entity looks like. */
   describeTimeoutMs?: number;
 };
 
@@ -54,7 +53,6 @@ function capitalize(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-/** What to call an entity the renderer reported, including ones only the scene's code knows. */
 export function describeRendererEntity(
   engine: IEngine,
   entity: Entity,
@@ -74,7 +72,6 @@ export function describeRendererEntity(
   };
 }
 
-/** Records viewport pointing, clicks into the running scene, player movement and play modes. */
 export function trackRenderer({
   engine,
   renderer,
@@ -102,8 +99,7 @@ export function trackRenderer({
   let playerPosition: Vec3 | null = null;
   let stopped = false;
 
-  // Interact mode on a paused scene isn't "playing": after a Stop/reset the scene is frozen
-  // but viewport clicks still bypass editing, and the timeline should say so.
+  // Interact mode on a paused scene isn't 'playing': the scene is frozen, but clicks still bypass editing.
   const prefix = () => {
     if (renderer.sceneRun?.isRunning() === true) return 'While playing: ';
     if (renderer.interaction?.isEditingEnabled() === false)
@@ -115,8 +111,7 @@ export function trackRenderer({
   const needsLookup = (entity: Entity) =>
     renderer.activity?.describeEntity !== undefined && isCodeCreated(engine, entity);
 
-  // An entity the scene's code created is described by what it looks like, asked of the running
-  // scene ("a red box created by the scene's code (#1043)"); the id alone means nothing.
+  // Code-created entities are described by the running scene; the id alone means nothing.
   async function describeTarget(
     entity: Entity,
     meshName?: string,

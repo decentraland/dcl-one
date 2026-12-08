@@ -7,22 +7,18 @@ import type { Collection } from './collections'
 import type { CollectionCuration } from './curation'
 import { ItemType, VIDEO_PATH, type Item, type ItemData, type ItemMetrics, type ItemRepresentation } from './items'
 
-/** Edited after approval (submitted for review or not): the Shop and the world still serve the approved version. */
 export function hasPendingChanges(status: ItemSyncStatus | undefined): boolean {
   return status === ItemSyncStatus.UNSYNCED || status === ItemSyncStatus.UNDER_REVIEW
 }
 
 export enum ItemSyncStatus {
   UNPUBLISHED = 'unpublished',
-  /** On-chain, waiting for the committee — either the first review or a pushed change. */
   UNDER_REVIEW = 'under_review',
   SYNCED = 'synced',
-  /** Approved, but the builder copy differs from the deployed entity (or none is deployed). */
   UNSYNCED = 'unsynced',
   LOADING = 'loading'
 }
 
-// Both the wearable and the ADR-74 emote schemas carry the item fields the builder edits.
 type CatalystItemMetadata = {
   id: string
   name: string
@@ -35,13 +31,11 @@ type CatalystItemMetadata = {
 // Hash of an empty file: directory entries and 0-byte files are never deployed.
 const EMPTY_CONTENT_HASH = 'bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku'
 
-/** The item fields as deployed: `data` for wearables, `emoteDataADR74` for emotes. */
 function getEntityItemData(entity: Entity): ItemData | undefined {
   const metadata = entity.metadata as CatalystItemMetadata
   return metadata.emoteDataADR74 ?? metadata.data
 }
 
-/** The entity deployed for each item, keyed by item id, matched through the item URN. */
 export function mapEntitiesByItemId(items: Item[], entities: Entity[]): Map<string, Entity> {
   const itemIdByUrn = new Map<string, string>()
   for (const item of items) {
@@ -55,7 +49,6 @@ export function mapEntitiesByItemId(items: Item[], entities: Entity[]): Map<stri
   return byItemId
 }
 
-/** The paths an item deploys: directory entries and empty files never reach the Catalyst. */
 export function getDeployableFiles(contents: Record<string, string>): Set<string> {
   return new Set(Object.keys(contents).filter(path => !path.endsWith('/') && contents[path] !== EMPTY_CONTENT_HASH))
 }
@@ -131,7 +124,6 @@ export type SyncOptions = {
   ignoreMetrics?: boolean
 }
 
-/** Whether the builder item and its deployed entity carry the same metadata, representations and files. */
 export function isItemSynced(item: Item, entity: Entity, options: SyncOptions = {}): boolean {
   const metadata = entity.metadata as CatalystItemMetadata
   const deployed = getEntityItemData(entity)
@@ -158,11 +150,8 @@ export function isItemSynced(item: Item, entity: Entity, options: SyncOptions = 
 }
 
 type SyncContext = SyncOptions & {
-  /** The collection has a curation request the committee has not answered yet. */
   isCurationPending: boolean
-  /** The curation request has settled; until then an edited item can't tell "unsynced" from "under review". */
   curationLoaded: boolean
-  /** The entities request has settled, so a missing entity is really missing rather than still loading. */
   entitiesLoaded: boolean
 }
 
@@ -179,13 +168,10 @@ export function getItemSyncStatus(item: Item, entity: Entity | undefined, contex
 
 export type ItemSync = {
   status: ItemSyncStatus
-  /** The deployed entity, when there is one: what "Reset item" restores. */
   entity?: Entity
-  /** Set on a still-loading item once the Catalyst lookup has failed: whether it changed can't be known. */
   lookupFailed?: true
 }
 
-/** What the item row's Status pill says on a collection approved at least once. */
 export enum ItemRowStatus {
   PUBLISHED = 'published',
   MODIFIED = 'modified',
@@ -194,10 +180,8 @@ export enum ItemRowStatus {
   MISSING = 'missing'
 }
 
-/** What the row status needs from the collection's latest review request. */
 export type RowStatusCuration = Pick<CollectionCuration, 'status' | 'updatedAt'>
 
-/** An edit the committee never saw: the item was saved or added after its request was sent back. */
 export function wasEditedAfterRejection(
   item: Pick<Item, 'updatedAt'>,
   curation: RowStatusCuration | null | undefined
@@ -205,7 +189,6 @@ export function wasEditedAfterRejection(
   return curation?.status === 'rejected' && item.updatedAt > curation.updatedAt
 }
 
-/** Whether the creator has something new to show since the request was sent back. */
 export function hasUpdatesSinceRejection(
   curation: RowStatusCuration | null | undefined,
   items: Pick<Item, 'updatedAt'>[]
@@ -213,13 +196,6 @@ export function hasUpdatesSinceRejection(
   return items.some(item => wasEditedAfterRejection(item, curation))
 }
 
-/**
- * Null while the sync is unknown, and for an unapproved item outside a review: the collection pill tells that
- * story. An edited item reads "rejected" when the committee turned the changes down, which only covers edits
- * made before the rejection: a later edit is something the committee never saw. An approved item with no entity
- * is "missing" (its files never reached the Catalyst, so it may not work in-world) unless its collection is under
- * review, which is the way it gets redeployed.
- */
 export function getItemRowStatus(
   item: Pick<Item, 'updatedAt'>,
   sync: ItemSync | undefined,
@@ -251,10 +227,6 @@ export function showsItemStatusColumn(collection: Collection, statuses: Iterable
   return false
 }
 
-/**
- * The item as deployed: name, description, item data and file hashes taken from the entity, so saving it
- * (with the entity's files re-uploaded) puts the builder copy back in sync.
- */
 export function buildResetItem(item: Item, entity: Entity): Item {
   const metadata = entity.metadata as CatalystItemMetadata
   const deployed = getEntityItemData(entity)

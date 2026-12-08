@@ -19,22 +19,16 @@ import styles from './MyStore.module.css'
 
 export type StoreDiscountStatus = 'scheduled' | 'active' | 'ended' | 'cancelled' | 'exhausted' | 'revoked'
 
-/** A discount as its row shows it. */
 export type StoreDiscountRow = {
   id: string
   status: StoreDiscountStatus
-  /** Percent off, 1–100. */
   pct: number
   collections: string[]
-  /** The collection's name, when the discount covers exactly one the store knows. */
   name: string | null
-  /** Its collection's pictures, for the mosaic. */
   mosaic: { id: string; thumbnail: string; rarity: string }[] | null
-  /** Milliseconds. */
   effective: number
   expiration: number
   used: number
-  /** The cap on copies sold at the discount; null when it has none. */
   total: number | null
 }
 
@@ -71,7 +65,6 @@ export function StoreEndConfirm({
   onEnded,
   onTrack
 }: {
-  /** Ends the discount; resolves once it is signed. */
   onConfirm: () => Promise<void>
   onKeep: () => void
   onEnded: () => void
@@ -135,10 +128,8 @@ export function StoreDiscountsPanel({
   rows: StoreDiscountRow[]
   loading: boolean
   failed: boolean
-  /** Whether any collection can take a discount, which decides what the empty list says. */
   hasSaleable: boolean
   onCreate?: () => void
-  /** Ends a running discount early; resolves once it is signed. */
   onEnd?: (id: string) => Promise<void>
   /**
    * The host's own confirmation for a row, in place of the plain {@link StoreEndConfirm} over `onEnd`. It is mounted
@@ -266,7 +257,6 @@ export function StoreDiscountsPanel({
   )
 }
 
-/** The standing nudge for a store with listings still priced in MANA: a discount cannot re-price them. */
 export function StorePricingBanner({
   count,
   href,

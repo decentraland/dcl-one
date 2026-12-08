@@ -43,7 +43,6 @@ async function load(origin: string): Promise<string | null> {
 
 const readVariant = ttlMemo({ ttlMs: 60_000, keyOf: (origin: string) => origin, load });
 
-/** The sign-in layout variant, or null for the full layout. */
 export function signInLayoutVariant(): Promise<string | null> {
   return readVariant(site());
 }

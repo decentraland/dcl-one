@@ -50,7 +50,6 @@ export interface BrokenAssetsBridgeOptions {
     isValidSrc(src: string): boolean;
     onChange(cb: () => void): () => void;
   };
-  /** Test seam: the channel to post on. Defaults to a real BroadcastChannel. */
   channel?: Channel;
 }
 
@@ -77,7 +76,7 @@ export function createBrokenAssetsBridge(options: BrokenAssetsBridgeOptions): ()
     const result: BrokenAsset[] = [];
     for (const entity of broken) {
       const wp = worldPositions.get(entity) ?? null;
-      if (wp === null) continue; // no transform tracked → nowhere to place a marker
+      if (wp === null) continue;
       result.push({ entity: entity as number, position: { x: wp.x, y: wp.y, z: wp.z } });
     }
     return result;
@@ -102,7 +101,6 @@ export function createBrokenAssetsBridge(options: BrokenAssetsBridgeOptions): ()
   const transformId = context.Transform.componentId;
   const off = context.onChange((_entity, _op, component) => {
     if (!component) {
-      // An entity delete carries no component but can remove a broken entity.
       post();
       return;
     }

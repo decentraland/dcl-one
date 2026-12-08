@@ -1,12 +1,6 @@
 import { createSpawnPointController } from './spawn-point-controller';
 import type { BevySpawnPointController } from './spawn-point-controller';
 
-/**
- * The Bevy spawn-point controller owns selection/visibility state (drives the
- * tree) and brokers a position-only move-handle: attach records the callback,
- * setPosition shows the handle for the attached index, and an agent-reported
- * commit routes back to the callback.
- */
 describe('createSpawnPointController', () => {
   let shown: Array<{ x: number; y: number; z: number } | null>;
   let resolved: { x: number; y: number; z: number } | null;
@@ -14,7 +8,6 @@ describe('createSpawnPointController', () => {
 
   beforeEach(() => {
     shown = [];
-    // The controller reads the attached spawn point's position via this resolver.
     resolved = { x: 2, y: 0, z: 2 };
     controller = createSpawnPointController({ show: p => shown.push(p) }, () => resolved);
   });
@@ -48,7 +41,7 @@ describe('createSpawnPointController', () => {
       const events: Array<{ index: number | null; target: string | null }> = [];
       controller.selectCameraTarget(1);
       controller.onSelectionChange(e => events.push(e));
-      resolved = null; // an undo removed spawn point 1
+      resolved = null;
       controller.dropMissingSelection();
       expect(controller.getSelectedIndex()).toBeNull();
       expect(events).toEqual([{ index: null, target: null }]);
@@ -86,7 +79,7 @@ describe('createSpawnPointController', () => {
     });
 
     it('should re-show the handle for the attached index on setPosition', () => {
-      controller.attachGizmo(1, 'position', () => {}); // shows resolved (2,0,2)
+      controller.attachGizmo(1, 'position', () => {});
       controller.setPosition(1, 'position', { x: 5, y: 0, z: 7 } as never);
       expect(shown).toEqual([
         { x: 2, y: 0, z: 2 },
@@ -95,7 +88,7 @@ describe('createSpawnPointController', () => {
     });
 
     it('should NOT re-show the handle for a different index on setPosition', () => {
-      controller.attachGizmo(1, 'position', () => {}); // shows resolved
+      controller.attachGizmo(1, 'position', () => {});
       shown.length = 0;
       controller.setPosition(3, 'position', { x: 1, y: 0, z: 1 } as never);
       expect(shown).toEqual([]);
@@ -111,8 +104,8 @@ describe('createSpawnPointController', () => {
     });
 
     it('should re-resolve and re-show the attached handle on refreshHandle', () => {
-      controller.attachGizmo(1, 'position', () => {}); // shows resolved (2,0,2)
-      resolved = { x: 8, y: 0, z: 9 }; // Scene metadata changed (e.g. a form edit)
+      controller.attachGizmo(1, 'position', () => {});
+      resolved = { x: 8, y: 0, z: 9 };
       controller.refreshHandle();
       expect(shown).toEqual([
         { x: 2, y: 0, z: 2 },

@@ -452,7 +452,6 @@ impl<Context: Send + Sync + 'static, T: Transport + ?Sized + 'static> RpcServer<
                             request.client_stream,
                         );
                         let msg_handler = self.messages_handler.clone();
-                        // The open acknowledgement is a send, so it leaves the server loop.
                         crate::task::spawn(async move {
                             let unregister = msg_handler.clone();
                             match stream_protocol

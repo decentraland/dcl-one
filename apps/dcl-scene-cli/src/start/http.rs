@@ -50,12 +50,8 @@ pub(super) async fn root(State(st): State<Arc<AppState>>, req: Request) -> Respo
     .await
     {
         Ok(upgrade) => {
-            // Subscribed before the 101 goes out, so a client whose handshake
-            // has completed gets every reload sent from then on, including one
-            // sent before the socket's task first runs.
+            // Subscribed before the 101 goes out, so every reload from the handshake on reaches the client, even one sent before the socket task runs.
             let rx = st.reload_tx.subscribe();
-            // the texture import's last status, so a client that connects
-            // mid-run or after a run it missed can still offer the reload
             let first = super::texture_status_frames(&st);
             upgrade.on_upgrade(move |socket| handle_ws(socket, rx, first))
         }
@@ -102,10 +98,7 @@ async fn handle_ws(
             },
             incoming = stream.next() => match incoming {
                 Some(Ok(Message::Close(_))) => {
-                    // The Close reply is queued, not sent: closing the sink
-                    // flushes it and draining the stream finishes the
-                    // handshake. Dropping the socket here instead would reset
-                    // the TCP connection under the client.
+                    // The Close reply is queued, not sent: closing the sink flushes it and draining the stream finishes the handshake. Dropping the socket would reset the TCP connection.
                     let _ = sink.close().await;
                     let _ = tokio::time::timeout(std::time::Duration::from_secs(5), async {
                         while let Some(Ok(_)) = stream.next().await {}
@@ -553,9 +546,7 @@ pub(super) async fn contents(
             Err(e) => Some((Err(e), file)),
         }
     });
-    // fused: the gzip layer's body adapter polls once more after the stream
-    // ends (tower-http BodyIntoStream, "you never know"), and an unfused
-    // `unfold` panics on that poll, closing the connection mid-response
+    // fused: the gzip body adapter polls once after the stream ends (tower-http), and an unfused unfold panics on that poll.
     (
         response_headers,
         axum::body::Body::from_stream(futures::StreamExt::fuse(stream)),

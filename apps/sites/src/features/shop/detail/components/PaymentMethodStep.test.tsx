@@ -1,7 +1,5 @@
 // @vitest-environment jsdom
 import "../../test-setup";
-// The method step on its own: which rows are ticked as the rails resolve and change, what a tick that cannot pay says,
-// and what a disabled row reads out.
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
@@ -74,7 +72,6 @@ describe("the payment method step", () => {
     expect(credits()).toHaveAttribute("aria-disabled", "true");
     expect(credits()).not.toBeDisabled();
     expect(credits()).toHaveAccessibleDescription("Not enough Credits");
-    // Its description, not also part of its name.
     expect(credits()).not.toHaveAccessibleName(/Not enough Credits/);
     fireEvent.click(credits());
     expect(credits()).toHaveAttribute("aria-checked", "false");

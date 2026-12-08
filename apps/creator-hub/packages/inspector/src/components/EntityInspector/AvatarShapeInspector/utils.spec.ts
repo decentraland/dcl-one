@@ -86,8 +86,7 @@ describe('addWearable', () => {
 });
 
 describe('addWearable with a typed URN', () => {
-  // A URN typed into the picker of one slot used to take that slot, and replace the shirt with a
-  // hat. Its own slot comes from the catalog; until it does, it replaces nothing.
+  // A typed URN used to take the picker's slot and replace the shirt with a hat.
   describe('when the URN resolves to another slot than the one the picker is on', () => {
     it('should replace only what is in its own slot', () => {
       const SHIRT = 'urn:decentraland:off-chain:base-avatars:f_simple_yellow_tshirt';

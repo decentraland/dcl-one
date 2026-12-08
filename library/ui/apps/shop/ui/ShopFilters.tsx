@@ -1,6 +1,4 @@
-// The Shop's FILTERS popover: a credits price range (typed, or dragged on the web Shop's price scale),
-// rarities, the sale status and the "show only" switches. Each change applies at once; an outside click
-// closes it. Escape is the host's (the HUD's cancel stack, as its other popovers take it).
+// The Shop's FILTERS popover: a credits price range (typed, or dragged on the price scale), rarities, the sale status and the 'show only' switches. Each change applies at once; an outside click closes it. Escape is the host's (its cancel stack).
 
 import { useEffect, useRef, useState } from 'react'
 import { PRICE_SLIDER_MAX, PRICE_SLIDER_STEPS, priceToSliderPos, sliderPosToPrice } from '@shop/discovery/lib/price-slider'
@@ -8,10 +6,8 @@ import { formatCreditsFull } from '@shop/checkout/lib/currency'
 import { CreditMark } from '@shop-host'
 import styles from './ShopFilters.module.css'
 
-/** In the order the design lists them. */
 const RARITIES = ['common', 'uncommon', 'rare', 'epic', 'legendary', 'exotic', 'mythic', 'unique'] as const
 export type ShopFilterStatus = 'all' | 'on_sale' | 'not_for_sale'
-/** What the popover sets: a price range in credits (null is no bound), rarities, status and switches. */
 export interface ShopFilterValues {
   rarities: readonly string[]
   minCredits: number | null
@@ -40,9 +36,7 @@ export function ShopFilters({
   filters: ShopFilterValues
   onChange: (patch: ShopFilterPatch) => void
   onClose: () => void
-  /** Deals exist only while creator sales are on. */
   showDeals: boolean
-  /** Smart wearables only: emotes have none. */
   showSmart: boolean
   className?: string
 }): React.JSX.Element {
@@ -109,7 +103,6 @@ export function ShopFilters({
   )
 }
 
-/** Min and Max, typed or dragged; an empty or zero bound is "no bound". A drag applies on release. */
 function PriceRange({ min, max, onChange }: { min: number | null; max: number | null; onChange: (min: number | null, max: number | null) => void }): React.JSX.Element {
   const [lo, setLo] = useState(min == null ? '' : String(min))
   const [hi, setHi] = useState(max == null ? '' : String(max))

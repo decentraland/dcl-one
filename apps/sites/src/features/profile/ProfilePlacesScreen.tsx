@@ -14,7 +14,6 @@ import {
   type PlaceCardLinkProps,
 } from "@dcl/one-ui";
 
-
 import { track } from "@/core/lib/telemetry/track";
 import { useAuth } from "@/data/lib/auth/index";
 import { shortAddress } from "@/data/lib/catalyst/format/address";
@@ -28,14 +27,12 @@ import { useMyFavoritePlaces, usePlaceOwners, useProfilePlaces } from "./hooks";
 import { GET_A_NAME_HREF, MANAGE_WORLD_HREF, ProfileShell, type ProfileShellTab } from "./ProfileShell";
 import { profileHref } from "./tabs";
 
-/** Where "Explore places" sends a member with no saved place: the Places browse. */
 export const EXPLORE_PLACES_HREF = "/places";
 
 type PlacesView = "places" | "favorites";
 
 export type ProfilePlacesScreenProps = {
   profile: ProfileVM;
-  /** Whether the profile read has settled; until then the owner's NAME is unknown. */
   profileReady: boolean;
   own: boolean;
   tabs: ProfileShellTab[];
@@ -51,23 +48,19 @@ function jumpHref(place: ProfilePlace, location: string): string {
   return place.world ? worldJumpUrl(location) : sceneJumpUrl(location);
 }
 
-/** A ready Jump In link is a completed handoff on the same click, as the place page records it. */
 function trackJumpIn(sid: string, placeId: string, launchUrl: string) {
   const context = { sid, story: "jump-in" as const };
   track("jump_in_started", { place_id: placeId }, context);
   track("jump_in_completed", { place_id: placeId, launch_url: launchUrl }, context);
 }
 
-/** The count, saying so when the catalogue holds more than the page shows. */
 function countLabel(shown: number, total: number): string {
   const noun = (n: number) => (n === 1 ? "1 place" : `${n} places`);
   return total > shown ? `Showing ${shown} of ${noun(total)}` : noun(shown);
 }
 
-/** The profile's Places tab: owned places and worlds, and for the owner also their saved ones. */
 export function ProfilePlacesScreen({ profile, profileReady, own, tabs, onTab, sid }: ProfilePlacesScreenProps) {
   const [view, setView] = useState<PlacesView>("places");
-  // Saved places belong to the signed caller, so only the owner gets the switch.
   const showFavorites = own && view === "favorites";
   const { identity } = useAuth();
 
@@ -85,7 +78,6 @@ export function ProfilePlacesScreen({ profile, profileReady, own, tabs, onTab, s
     avatarBackground: profile.nameColor,
   };
 
-  /** A saved place's owner, once their profile is read; no "by" row until then or without an owner. */
   function ownerOf(place: ProfilePlace): PlaceCardCreator | undefined {
     if (!place.owner) return undefined;
     if (place.owner === normalizeAddress(profile.address)) return self;
@@ -122,7 +114,6 @@ export function ProfilePlacesScreen({ profile, profileReady, own, tabs, onTab, s
       ),
     };
   } else if (!list.data || (own && !showFavorites && list.data.places.length === 0 && !profileReady)) {
-    // The owner's empty state depends on the NAME, so it waits for the profile.
     state = { kind: "loading" };
   } else if (list.data.places.length === 0) {
     state = showFavorites

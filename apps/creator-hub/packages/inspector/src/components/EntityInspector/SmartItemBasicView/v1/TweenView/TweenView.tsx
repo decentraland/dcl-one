@@ -116,7 +116,6 @@ export default React.memo(
 
       let distance = 10;
 
-      // Calculate distance if start and end points exist
       if (tweenComponent.mode.move.start && tweenComponent.mode.move.end) {
         distance = isHorizontal
           ? tweenComponent.mode.move.end.x - tweenComponent.mode.move.start.x

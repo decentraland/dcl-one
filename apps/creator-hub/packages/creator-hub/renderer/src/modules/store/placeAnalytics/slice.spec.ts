@@ -76,7 +76,6 @@ vi.mock('../management/utils', async importOriginal => ({
 vi.mock('/@/modules/store/land', async () => {
   const actual = await import('../land');
 
-  /** What `dispatch(thunk())` resolves to: a promise that also carries `unwrap`. */
   const asDispatchedThunk = <T>(value: T) =>
     Object.assign(Promise.resolve(value), { unwrap: () => Promise.resolve(value) });
 
@@ -351,7 +350,6 @@ describe('placeAnalytics slice', () => {
     it('should leave a scalar empty when the other window is the one that has it', () => {
       store.dispatch(actions.setWindow(MetricsWindow.LAST_30_DAYS));
 
-      // The fixture only carries the 60-day metric, so the 30-day read is null.
       expect(selectors.getVisiblePlaces(store.getState())[0].totalVisits).toBeNull();
     });
   });
@@ -405,7 +403,6 @@ describe('placeAnalytics watchlist', () => {
   const WALLET_KEY = WALLET.toLowerCase();
   const OTHER_WALLET = '0x0000000000000000000000000000000000000001';
 
-  /** The stored `AppSettings.analyticsWatchlist`, read and written as the preload bridge does. */
   let stored: unknown;
   let store: ReturnType<typeof createTestStore>;
 

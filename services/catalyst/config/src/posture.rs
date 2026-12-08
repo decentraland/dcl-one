@@ -309,11 +309,8 @@ const ROWS: &[Row] = &[
         Is("true"),
     ),
     upstream("sync", "SYNC_SOURCE", DCL_PEERS),
-    // The DAO catalyst list over ETH_RPC_URL; SYNC_SOURCE is its fallback.
     mirrored("sync", "SYNC_FROM_DAO"),
     mirrored("sync", "READ_THROUGH_ENABLED"),
-    // Decentraland's moderation list, hidden from the content reads as the
-    // upstream catalyst hides it (its DENYLIST_URLS default).
     upstream(
         "sync",
         "DENYLIST_URLS",
@@ -411,8 +408,6 @@ const ROWS: &[Row] = &[
         "SHOP_FEATURE_FLAGS_ORIGIN",
         "https://decentraland.org",
     ),
-    // The voting power a place or world like weighs with; without it every
-    // vote scores 0 and no local vote moves `like_rate` or `like_score`.
     upstream(
         "place likes",
         "SNAPSHOT_SCORE_URL",
@@ -444,7 +439,6 @@ const ROWS: &[Row] = &[
         "TRADES_SYNC_UPSTREAM_URL",
         "https://marketplace-api.decentraland.org/v1/trades",
     ),
-    // Development only: no posture serves an order book before its first complete pass.
     same("mirrors", "TRADES_SERVE_PARTIAL", "false"),
     row(
         "mirrors",
@@ -494,7 +488,6 @@ const ROWS: &[Row] = &[
         Is(""),
         Is(""),
     ),
-    // After the ownership and the sources it follows.
     row(
         "mirrors",
         "MARKETPLACE_MIRRORS_ENABLED",
@@ -538,9 +531,7 @@ const ROWS: &[Row] = &[
     mirrored("indexes", "MARKETPLACE_SALES_INDEX_ENABLED"),
     mirrored("indexes", "MARKETPLACE_COMMITTEE_INDEX_ENABLED"),
     mirrored("indexes", "MARKETPLACE_THIRD_PARTY_REGISTRY_INDEX_ENABLED"),
-    // Account inventory and lifetime creator rankings require the factory walk.
     mirrored("indexes", "MARKETPLACE_COLLECTIONS_INDEX_ENABLED"),
-    // The MANA transfer walk stays an operator's opt-in under every posture.
     same(
         "indexes",
         "MARKETPLACE_MANA_TRANSFERS_INDEX_ENABLED",
@@ -549,9 +540,8 @@ const ROWS: &[Row] = &[
     mirrored("indexes", "LAND_AUTHZ_INDEX_ENABLED"),
     mirrored("indexes", "CREDITS_USAGE_INDEX_ENABLED"),
     mirrored("indexes", "SHOP_RENTALS_INDEX_ENABLED"),
-    // A pass of these walks makes its eth_getLogs calls (seven for Polygon's
-    // collections alone) whether or not a block held an event. A mirror pauses
-    // 30 s between the end of one pass and the start of the next, not 5 s.
+    // A pass of these walks makes its eth_getLogs calls (seven for Polygon's collections alone) whether or not
+    // a block held an event. A mirror pauses 30 s between passes, not 5 s.
     row(
         "indexes",
         "MARKETPLACE_INDEX_INTERVAL_SECS",
@@ -576,8 +566,6 @@ const ROWS: &[Row] = &[
         "PRICE_FALLBACK_SOURCES",
         "coinbase=https://api.coinbase.com,binance=https://api.binance.com,kraken=https://api.kraken.com",
     ),
-    // The binary's default for every node outside island and journey
-    // (`Config::default_rpc_urls`).
     row(
         "upstreams",
         "ETH_RPC_URL",
@@ -592,8 +580,6 @@ const ROWS: &[Row] = &[
         Is(""),
         Is(""),
     ),
-    // Derived once the secret files are read (RPC_ENDPOINT_POLYGON_FILE):
-    // `Config::derive_trade_rpc_urls`.
     row(
         "upstreams",
         "TRADE_RPC_URLS",
@@ -644,16 +630,13 @@ const ROWS: &[Row] = &[
         "BVIMPOSTERS_UPSTREAM_URL",
         "https://bevy-imposters.dclregenesislabs.xyz",
     ),
-    // Avatar faces of profiles whose snapshot files this node does not hold
-    // (current clients deploy none) when no renderer runs here.
     upstream(
         "upstreams",
         "PROFILE_IMAGES_ORIGIN_URL",
         "https://profile-images.decentraland.org",
     ),
-    // lamb2's default snapshot base: a mirror's profiles name Decentraland's
-    // profile images, as the Catalyst it replaces does; island and journey
-    // name their own `/profile-images`.
+    // lamb2's default snapshot base: a mirror's profiles name Decentraland's profile images, as the Catalyst it
+    // replaces does; island and journey name their own `/profile-images`.
     row(
         "upstreams",
         "PROFILE_CDN_BASE_URL",
@@ -686,11 +669,9 @@ const ROWS: &[Row] = &[
         "LEASE_AUTHORIZATIONS_URL",
         "https://decentraland.github.io/linker-server-authorizations/authorizations.json",
     ),
-    // `/convert` fetches a client-named URL only on a mirror.
     mirrored("upstreams", "MEDIA_CONVERT_REMOTE_SOURCES"),
-    // Only the scratch journey stack runs on the LiveKit dev pair, which
-    // never calls a LiveKit API (`configured = false`); an island holds real
-    // data and its own SFU, so it names its credentials as a mirror does.
+    // Only the scratch journey stack runs on the LiveKit dev pair, which never calls a LiveKit API
+    // (`configured = false`); an island holds real data and its own SFU, so it names its credentials as a mirror does.
     row(
         "upstreams",
         "LIVEKIT_ALLOW_DEV_CREDS",
@@ -698,21 +679,17 @@ const ROWS: &[Row] = &[
         Is("false"),
         Is("true"),
     ),
-    // Forwarding local deploys upstream is the operator's call under every posture.
     same("upstreams", "CONTENT_FORWARD_UPSTREAM_URL", ""),
     same("upstreams", "WORLDS_FORWARD_UPSTREAM_URL", ""),
-    // The asset-bundle function is the operator's call under every posture.
     same("upstreams", "ABGEN_LAMBDA_FUNCTION", ""),
     same("upstreams", "ABGEN_RESULT_CDN", ""),
-    // The ADR-250 scheme (`{base}/{zoom}/{x},{y}.jpg`) is genesis.city's; this
-    // node's `/satellite/{z}/{x}/{y}` pyramid is another, so an island or
-    // journey /about advertises no satellite view.
+    // The ADR-250 scheme (`{base}/{zoom}/{x},{y}.jpg`) is genesis.city's; this node's `/satellite/{z}/{x}/{y}`
+    // pyramid differs, so an island or journey /about advertises no satellite view.
     upstream(
         "map",
         "MAP_SATELLITE_BASE_URL",
         "https://genesis.city/map/latest",
     ),
-    // lamb2's /about parcel view; island and journey draw their own minimap.
     row(
         "map",
         "MAP_PARCEL_VIEW_URL",
@@ -741,7 +718,6 @@ const ROWS: &[Row] = &[
         "PROFILE_IMAGES_CACHE_MAX_BYTES",
         PROFILE_IMAGES_CACHE_BYTES,
     ),
-    // A translation backend is a third party or a local service the operator names.
     same("caches", "TRANSLATE_BACKEND", ""),
     write("CONTENT_WRITES_ENABLED"),
     write("CREATE_WRITES_ENABLED"),
@@ -749,7 +725,6 @@ const ROWS: &[Row] = &[
     write("SOCIAL_WRITES_ENABLED"),
     write("WORLDS_WRITES_ENABLED"),
     write("OPS_WRITES_ENABLED"),
-    // The journey stack reads no chain, so its local deploys skip the chain checks.
     row(
         "writes",
         "IGNORE_BLOCKCHAIN_ACCESS_CHECKS",
@@ -757,8 +732,6 @@ const ROWS: &[Row] = &[
         Is("false"),
         Is("true"),
     ),
-    // PRESENCE_COLLECTOR_ENABLED stays unset: the headcount archive writes
-    // to the database, so it follows DATA_WRITES_ENABLED.
 ];
 
 /// The keys a posture sets, in table order.
@@ -916,7 +889,6 @@ pub fn subgraph_fallbacks_line(config: &Config) -> Option<String> {
                 || market.marketplace_index_stop_block_matic.is_some()
         }
     };
-    // As the posture's defaults count it: a bounded network keeps its mirror.
     let owned = |network: CollectionsNetwork| {
         projects
             && !bounded(network)
@@ -1195,9 +1167,6 @@ fn refuse_unfiltered_profiles(config: &Config, env: &Lookup) -> anyhow::Result<(
             );
         }
     }
-    // The list a mirror derives from its own endpoints, or the explicit
-    // one; a `_FILE` is read after this check, and
-    // [`refuse_unwalkable_polygon`] checks what it held.
     let from_file = env("TRADE_RPC_URLS_FILE").is_some_and(|v| !v.trim().is_empty());
     if let Some(raw) = config.marketplace.trade_rpc_urls.as_deref()
         && !from_file

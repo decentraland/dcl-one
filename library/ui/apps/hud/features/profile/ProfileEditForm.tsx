@@ -1,6 +1,3 @@
-// Own-profile edit mode: the form that replaces the passport's About card when you press EDIT on
-// your own passport. Drafts locally and saves once — the engine deploys a new profile version per
-// save, so a field-by-field save would deploy eleven times for one visit.
 
 import { DateField } from '@dcl/one-ui'
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -32,8 +29,6 @@ const draftOf = (profile: Profile): Draft => ({
   links: (profile.links ?? []).map((l) => ({ ...l }))
 })
 
-/** Links as they would be saved: empties dropped, values trimmed, keys in a fixed order — so the
- *  comparison below can't see a difference that is really just the shape the profile came in. */
 const trimmedLinks = (links: LinkDraft[]): LinkDraft[] =>
   links.filter((l) => l.url.trim() !== '').map((l) => ({ title: (l.title ?? '').trim(), url: l.url.trim() }))
 
@@ -71,10 +66,7 @@ export function ProfileEditForm({
   error: string | null
   onSave: (edit: ProfileEdit) => void
   onDismissError: () => void
-  /** Report editability upward: SAVE lives in the passport header (always in view — the form is
-   *  taller than the panel), and the passport guards its close paths on `dirty`. */
   onStatusChange?: (status: { dirty: boolean; canSave: boolean }) => void
-  /** Filled with the save trigger, so the header's button can fire this form's save. */
   saveRef?: React.MutableRefObject<(() => void) | null>
 }): React.JSX.Element {
   const [base] = useState(() => draftOf(profile))
@@ -217,7 +209,6 @@ export function ProfileEditForm({
   )
 }
 
-/** The list for a field, plus whatever the profile already holds if that isn't in it. */
 function optionsFor(key: keyof ProfileInfo, current: string | undefined): string[] {
   const options = FIELD_OPTIONS[key] ?? []
   return current != null && current !== '' && !options.includes(current) ? [current, ...options] : options

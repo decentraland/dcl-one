@@ -44,7 +44,6 @@ function apply(): void {
   listeners.forEach((l) => l())
 }
 
-/** Install the scale at boot (see main.tsx) and keep it in sync with the viewport. */
 export function installHudScale(): void {
   apply()
   let frame: number | null = null
@@ -69,7 +68,6 @@ export function notifyHudScaleSubscribers(): void {
   listeners.forEach((l) => l())
 }
 
-/** Wake `onChange` after `--ui-scale` has been written, so it can measure the scaled layout. */
 export function subscribeHudScale(onChange: () => void): () => void {
   listeners.add(onChange)
   return () => { listeners.delete(onChange) }

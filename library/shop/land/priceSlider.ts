@@ -7,10 +7,7 @@ export const LAND_PRICE_SLIDER_MAX = 4_000_000;
 
 const MANTISSAS = [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 7, 8, 9];
 
-/**
- * 0, the whole amounts 1 to 9, then 10, 12, 15, 20, 25, 30, 40 … 90 for every power of ten, up to
- * `LAND_PRICE_SLIDER_MAX` (below 10 the fractional steps round onto whole MANA and drop out).
- */
+// 0, whole amounts 1 to 9, then 10, 12, 15, 20 ... 90 per power of ten, up to LAND_PRICE_SLIDER_MAX.
 export const LAND_PRICE_LADDER: readonly number[] = (() => {
   const ladder = [0];
   for (let unit = 1; unit <= LAND_PRICE_SLIDER_MAX; unit *= 10) {
@@ -23,10 +20,8 @@ export const LAND_PRICE_LADDER: readonly number[] = (() => {
   return ladder;
 })();
 
-/** The slider's last position. */
 export const LAND_PRICE_SLIDER_STEPS = LAND_PRICE_LADDER.length - 1;
 
-/** The MANA amount at a handle position, from 0 to `LAND_PRICE_SLIDER_STEPS`. */
 export function landSliderPosToPrice(pos: number): number {
   const i = Math.max(0, Math.min(LAND_PRICE_SLIDER_STEPS, Math.round(pos)));
   return LAND_PRICE_LADDER[i]!;

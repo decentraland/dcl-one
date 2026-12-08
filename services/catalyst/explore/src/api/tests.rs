@@ -157,7 +157,6 @@ async fn serve_mock(mock: Arc<Mock>) -> SocketAddr {
         if !status.is_success() {
             return status.into_response();
         }
-        // As the live service: only the decentraland.org Referer sees the variant.
         if headers.get(header::REFERER).and_then(|v| v.to_str().ok())
             != Some("https://decentraland.org")
         {
@@ -587,7 +586,6 @@ async fn a_denylist_read_before_the_lease_was_taken_replaces_nothing() {
         .await
         .unwrap();
 
-    // Another acquisition claims the lease and stores a newer list.
     sqlx::query(
         "UPDATE ops.job_lease_fence SET generation = generation + 1 \
          WHERE namespace = $1 AND name = 'explorer-denylist-mirror'",
@@ -633,8 +631,7 @@ async fn denylist_reload_timeout_retains_last_snapshot_and_recovers_after_sql_un
     let previous = replica.state.denylist.list();
     let app = router(replica.state.clone());
 
-    // Commit the next snapshot first. The refresh must preserve the old one
-    // when PostgreSQL cannot answer, then load this committed replacement.
+    // Commit the next snapshot first: the refresh must keep the old one when PostgreSQL cannot answer, then load this committed replacement.
     denylist::replace(
         &db.pool,
         &[denylist::UserEntry {
@@ -784,7 +781,6 @@ fn sources_must_be_public_and_not_this_node() {
     assert!(err.contains("own host gateway.example.org"), "{err}");
     assert!(s.guarded_url("https://api.decentraland.org").is_ok());
 
-    // CONTENT_URL / LAMBDAS_URL hosts count as this node too.
     let mut s = settings.clone();
     s.own_hosts = vec!["content.example.org".into()];
     s.sources.denylist = "https://content.example.org/denylist.json".into();
@@ -1239,7 +1235,6 @@ fn registry_backend_is_native_only_on_loopback() {
             "{native}"
         );
     }
-    // Same-network hosts are not the local runtime: they take the source guard.
     for upstream in [
         "https://asset-bundle-registry.decentraland.org",
         "http://10.0.0.5:5147",
@@ -1609,7 +1604,6 @@ async fn denylist_refresh_reaches_every_replica_without_mirrors_or_fleet_jobs() 
     let second = node_with_db(settings, db.pool.clone()).await;
     let snapshots = [&first.state.denylist, &second.state.denylist];
     assert!(!Arc::ptr_eq(snapshots[0], snapshots[1]));
-    // Each replica's social referral readers retain this same Arc.
     let referral_readers = [snapshots[0].clone(), snapshots[1].clone()];
     let first_jobs = Jobs::new().with_fleet_jobs(false);
     let second_jobs = Jobs::new().with_fleet_jobs(false);
@@ -1625,8 +1619,7 @@ async fn denylist_refresh_reaches_every_replica_without_mirrors_or_fleet_jobs() 
     }
 
     async fn refresh(jobs: [&Jobs; 2], expected_passes: u64) {
-        // Advance only the between-pass sleep, then allow real PostgreSQL IO
-        // with normal time so no query budget can auto-expire in paused time.
+        // Advance only the between-pass sleep, with normal time for real PostgreSQL IO, so no query budget expires in paused time.
         tokio::task::yield_now().await;
         tokio::time::pause();
         tokio::time::advance(projection_reload::RELOAD_INTERVAL + Duration::from_millis(1)).await;
@@ -1649,8 +1642,6 @@ async fn denylist_refresh_reaches_every_replica_without_mirrors_or_fleet_jobs() 
         .expect("every replica must refresh without a fleet lease");
     }
 
-    // A mirror's transaction and an admin's overlay write are shared facts;
-    // neither writer refreshes either process's snapshot in this test.
     denylist::replace(
         &db.pool,
         &[denylist::UserEntry {
@@ -2735,7 +2726,6 @@ async fn map_grid_is_built_from_the_land_index_and_shop_and_waits_for_unpublishe
     // route answers the envelope naming the grid itself, never an empty map.
     assert_no_map(&app, &db.pool, "map-grid", None).await;
 
-    // Nothing attached, then an index that has not published: no grid.
     assert!(map::run_pass(&node.state, &ctx).await.is_err());
     let settings = crate::land_authz::Settings::for_tests();
     node.state.attach_land_authz(land_authz_on(&db.pool));
@@ -2757,9 +2747,6 @@ async fn map_grid_is_built_from_the_land_index_and_shop_and_waits_for_unpublishe
     )
     .await;
 
-    // The LAND index published, Shop's order or trade tables not yet: still
-    // no grid (not one without prices), and the envelope names what the pass
-    // waits for.
     publish_land(&db.pool, &settings).await;
     *market.0.lock() = Err(crate::chain_index::source::Source::TradesMirror);
     let err = map::run_pass(&node.state, &ctx).await.unwrap_err();
@@ -2781,8 +2768,6 @@ async fn map_grid_is_built_from_the_land_index_and_shop_and_waits_for_unpublishe
         Some("MARKETPLACE_NFT_INDEX_ENABLED"),
     )
     .await;
-    // A process that does not run the build names the source the build
-    // recorded once it follows the pass marker.
     let follower = node_with_db(Settings::for_tests(Sources::defaults()), db.pool.clone()).await;
     let follower_app = router(follower.state.clone());
     assert_no_map(&follower_app, &db.pool, "map-grid", None).await;
@@ -2805,7 +2790,6 @@ async fn map_grid_is_built_from_the_land_index_and_shop_and_waits_for_unpublishe
     assert_eq!(row["complete"], false);
     assert!(row["lastError"].as_str().unwrap().contains("nft-index"));
 
-    // Every source published: the grid is built, stored and served.
     *market.0.lock() = Ok(map::LandMarketSnapshot {
         orders: vec![estate_order(&settings, 1500)],
         ..Default::default()
@@ -2912,7 +2896,6 @@ async fn map_grid_is_built_from_the_land_index_and_shop_and_waits_for_unpublishe
         "the follower serves it"
     );
 
-    // Unchanged sources: nothing is written and the stamp stays.
     map::run_pass(&node.state, &ctx).await.unwrap();
     assert_eq!(node.state.map.last_updated_at(), stamp);
     assert_eq!(
@@ -2934,8 +2917,6 @@ async fn map_grid_is_built_from_the_land_index_and_shop_and_waits_for_unpublishe
     assert_eq!(restarted.state.map.last_updated_at(), stamp);
     assert_eq!(stored_grid(&db.pool).await.unwrap().2, built_at);
 
-    // A changed listing moves the stamp at least a second forward, and a
-    // process that did not build it reloads it.
     *market.0.lock() = Ok(map::LandMarketSnapshot::default());
     map::run_pass(&node.state, &ctx).await.unwrap();
     let moved = node.state.map.last_updated_at();
@@ -2952,8 +2933,6 @@ async fn map_grid_is_built_from_the_land_index_and_shop_and_waits_for_unpublishe
     assert!(tiles["data"]["11,13"].get("price").is_none());
     assert_eq!(stored_grid(&db.pool).await.unwrap().0, moved);
 
-    // A source that stops publishing keeps the held grid served; the pass
-    // fails naming it.
     *market.0.lock() = Err(crate::chain_index::source::Source::TradesMirror);
     let err = map::run_pass(&node.state, &ctx).await.unwrap_err();
     assert!(err.to_string().contains("trades-mirror not ready"), "{err}");
@@ -3002,7 +2981,6 @@ async fn map_grid_revisions_follow_the_stored_row_not_the_process() {
         .unwrap()
     };
 
-    // A builds X; C starts holding X; B then builds Y.
     let (a, _) = node(priced.clone()).await;
     map::run_pass(&a.state, &ctx).await.unwrap();
     let x = a.state.map.snapshot().unwrap();
@@ -3034,8 +3012,6 @@ async fn map_grid_revisions_follow_the_stored_row_not_the_process() {
     );
     assert_eq!(a.state.map.last_updated_at(), y.last_updated_at);
 
-    // C, still holding X, builds X again: the row holds Y, so X is stored
-    // as a new revision rather than reported unchanged.
     map::run_pass(&c.state, &ctx).await.unwrap();
     let x_again = c.state.map.snapshot().unwrap();
     assert!(x_again.last_updated_at >= y.last_updated_at + 1000);
@@ -3046,8 +3022,6 @@ async fn map_grid_revisions_follow_the_stored_row_not_the_process() {
     );
     assert_eq!(stored_etag().await, Some(digest(&x)));
 
-    // B, holding Y, builds X too: unchanged against the row, nothing is
-    // written, and B serves the stored revision.
     *b_market.0.lock() = Ok(priced.clone());
     let written_at = stored_grid(&db.pool).await.unwrap().2;
     map::run_pass(&b.state, &ctx).await.unwrap();
@@ -3058,7 +3032,6 @@ async fn map_grid_revisions_follow_the_stored_row_not_the_process() {
         "no rewrite"
     );
 
-    // A write guarded on a revision another publisher replaced stores nothing.
     let stored = map::stored_revision(&db.pool).await.unwrap().unwrap();
     let stale_rev = map::Revision {
         stamp: y.last_updated_at,
@@ -3142,11 +3115,9 @@ async fn an_older_build_never_replaces_a_newer_publication() {
         .unwrap()
     };
 
-    // R0: the estate at 1000.
     map::run_pass(&a.state, &ctx).await.unwrap();
     let r0 = row().await;
 
-    // A reads R0 and the estate at 1500 in its snapshot, then pauses.
     *a_market.answer.lock() = priced(1500);
     let (pinned, release) = (
         Arc::new(tokio::sync::Notify::new()),
@@ -3159,14 +3130,12 @@ async fn an_older_build_never_replaces_a_newer_publication() {
     };
     pinned.notified().await;
 
-    // B sees the sale (no order) and publishes Y.
     map::run_pass(&b.state, &ctx).await.unwrap();
     let y = row().await;
     assert!(y.0 > r0.0 && y.1 != r0.1);
     let y_grid = b.state.map.snapshot().unwrap();
     assert_eq!(y_grid.tiles["11,13"].price, None);
 
-    // A resumes: its build from the older snapshot is discarded.
     release.notify_one();
     paused.await.unwrap().unwrap();
     assert_eq!(row().await, y, "Y's stamp and digest survive");
@@ -3194,7 +3163,6 @@ async fn an_older_build_never_replaces_a_newer_publication() {
         "the pass reports the revision it serves"
     );
 
-    // A fresh build whose inputs really are 1500 publishes them past Y.
     map::run_pass(&a.state, &ctx).await.unwrap();
     let x = row().await;
     assert!(x.0 >= y.0 + 1000, "{} after {}", x.0, y.0);
@@ -3234,11 +3202,9 @@ async fn a_cancelled_or_too_early_build_stores_nothing() {
     a.state.attach_land_market(market.clone());
     let row = || async { stored_grid(&db.pool).await.unwrap() };
 
-    // The first grid has no revision to wait for.
     map::run_pass(&a.state, &ctx).await.unwrap();
     let first = row().await;
 
-    // A changed grid inside the floor is held back; the stored one stays.
     *market.answer.lock() = priced(1500);
     map::run_pass(&a.state, &ctx).await.unwrap();
     assert_eq!(row().await, first, "held back by the floor");
@@ -3248,8 +3214,6 @@ async fn a_cancelled_or_too_early_build_stores_nothing() {
         Some(1000.0)
     );
 
-    // Without the floor, a builder that loses its lease mid-read stores
-    // nothing; the next one publishes.
     let b = node_with_db(Settings::for_tests(Sources::defaults()), db.pool.clone()).await;
     b.state.attach_land_authz(land_authz_on(&db.pool));
     b.state.attach_land_market(market.clone());
@@ -3314,7 +3278,6 @@ async fn a_lease_taken_again_while_the_write_waits_leaves_the_row_unchanged() {
     };
     let r0 = revision().await;
 
-    // Another session holds the row, so the next guarded write waits.
     *market.0.lock() = Ok(priced(1500));
     let mut locker = db.pool.begin().await.unwrap();
     sqlx::query("SELECT 1 FROM explore_api.map_grid WHERE id = 1 FOR UPDATE")
@@ -3322,7 +3285,6 @@ async fn a_lease_taken_again_while_the_write_waits_leaves_the_row_unchanged() {
         .await
         .unwrap();
 
-    // One leased build.
     let namespace = format!("map-grid-lease-{}", std::process::id());
     let leased = Jobs::with_leases(
         db.pool.clone(),
@@ -3376,8 +3338,6 @@ async fn a_lease_taken_again_while_the_write_waits_leaves_the_row_unchanged() {
         "the write stays off the session that keeps the leases"
     );
 
-    // Another acquisition claims the lease while the statement waits; no
-    // other revision is stored in between. Then the row is released.
     let claimed = sqlx::query(
         "UPDATE ops.job_lease_fence SET generation = generation + 1 \
          WHERE namespace = $1 AND name = 'map-grid-lease-test'",
@@ -3522,7 +3482,6 @@ async fn the_map_grid_builds_when_its_inputs_move_and_records_checks() {
     let (_, info) = call_json(&app, "GET", "/api/v2/tiles/info", None).await;
     assert!(info["checkedAt"].as_i64().unwrap() >= checked_ms);
 
-    // A listing changes: a pass and a new revision.
     *market.0.lock() = Ok(priced(1500));
     assert_eq!(
         w.tick(&node.state, &ctx, t0 + secs(70)).await,
@@ -3531,8 +3490,7 @@ async fn the_map_grid_builds_when_its_inputs_move_and_records_checks() {
     let second = node.state.map.last_updated_at();
     assert!(second > first);
 
-    // A LAND transfer the index walks, folds and publishes past the block
-    // the last pass read at (100): a pass, which reads that token again.
+    // A LAND transfer the index walks, folds and publishes past the block the last pass read at (100): a pass, which reads that token again.
     let new_owner = format!("0x{}", "c".repeat(40));
     let token = map::meta::encode_land_token_id(10, 14);
     sqlx::query(
@@ -3586,8 +3544,7 @@ async fn the_map_grid_builds_when_its_inputs_move_and_records_checks() {
     );
     assert_eq!(map_marker(&db.pool).await.0, before, "no pass");
 
-    // A source stops publishing: the marks move, but no pass runs while it
-    // cannot build, so none fails.
+    // A source stops publishing: the marks move, but no pass runs while it cannot build, so none fails.
     *market.0.lock() = Err(crate::chain_index::source::Source::NftIndex);
     assert_eq!(
         w.tick(&node.state, &ctx, t0 + secs(85)).await,
@@ -3664,8 +3621,7 @@ async fn a_land_rewrite_to_the_same_positions_moves_the_marks() {
     let before = map::watch_marks(&node.state).await.unwrap().unwrap();
     assert!(before.ready);
 
-    // The chain replaced blocks 90 and 91: the same positions hold a transfer
-    // of 10,14 to another account and the same estate name.
+    // The chain replaced blocks 90 and 91: the same positions hold a transfer of 10,14 to another account and the same estate name.
     assert!(
         crate::land_authz::indexer::rewind_reorg(&db.pool, &settings, 100, 89, None)
             .await
@@ -3825,8 +3781,6 @@ async fn a_continued_map_land_read_is_a_whole_read() {
     for step in 0..120 {
         let rewind = step % 40 == 39;
         if rewind {
-            // A reorg: the log past `to` goes and the rights are folded again
-            // from what remains, the rewrite counted.
             let to = (published - 3).max(0);
             for sql in [
                 "DELETE FROM land_authz.authz_event WHERE block_number > $1",
@@ -3941,9 +3895,7 @@ async fn a_continued_map_land_read_is_a_whole_read() {
                     }
                 }
             }
-            // The fold applies every event past the published block; the
-            // publication of the walk's block sometimes waits for the next
-            // pass (the head moved), leaving the rights ahead of it.
+            // The fold applies every event past the published block; the walk's block publication sometimes waits for the next pass, leaving the rights ahead of it.
             crate::land_authz::indexer::fold(&db.pool, &settings, Some(published))
                 .await
                 .unwrap();
@@ -4142,7 +4094,6 @@ async fn a_check_vouches_only_for_the_revision_it_compared() {
     let mut w = map::Watcher::default();
     assert_eq!(w.tick(&node.state, &ctx, t0).await, map::Tick::Built);
 
-    // Another publisher stores a revision: same body, another etag.
     sqlx::query(
         "UPDATE explore_api.map_grid SET last_updated_at = last_updated_at + 1000, etag = 'another', \
              checked_at = timezone('UTC', now()) - interval '1 hour' WHERE id = 1",
@@ -4193,8 +4144,7 @@ async fn a_failing_marks_read_or_pass_waits_for_its_retry() {
     let t0 = Instant::now();
     let mut w = map::Watcher::default();
 
-    // The marks cannot be read: the first pass is due, then none until the
-    // safety interval.
+    // The marks cannot be read: the first pass is due, then none until the safety interval.
     assert_eq!(w.tick(&node.state, &ctx, t0).await, map::Tick::Built);
     let passes = map_marker(&db.pool).await.0;
     for s in [5, 10, 15, 20] {
@@ -4206,9 +4156,6 @@ async fn a_failing_marks_read_or_pass_waits_for_its_retry() {
     }
     assert_eq!(map_marker(&db.pool).await.0, passes);
 
-    // Readable again and moving on every read, while the build fails on a
-    // source the marks still see ready (it went unready between the two
-    // reads): one failed pass, then the retry wait.
     market.marks_fail.store(false, SeqCst);
     market.churning.store(true, SeqCst);
     *market.build_unready.lock() = Some(crate::chain_index::source::Source::NftIndex);
@@ -4234,8 +4181,7 @@ async fn a_failing_marks_read_or_pass_waits_for_its_retry() {
         "the next retry waits twice as long"
     );
 
-    // The marks see the source unready (a move that runs no pass), then
-    // ready again: a pass at once, before the retry.
+    // The marks see the source unready (a move that runs no pass), then ready again: a pass at once, before the retry.
     *market.answer.lock() = Some(crate::chain_index::source::Source::NftIndex);
     assert_eq!(
         w.tick(&node.state, &ctx, t0 + secs(155)).await,
@@ -4298,16 +4244,14 @@ async fn a_change_reverted_after_a_pass_rebuilds_the_grid_it_listed() {
     assert_eq!(w.tick(&node.state, &ctx, t0).await, map::Tick::Built);
     let unlisted = grid_etag(&db.pool).await;
 
-    // The safety pass cannot read the marks, before or in its snapshot, and
-    // lists the rental.
+    // The safety pass cannot read the marks, before or in its snapshot, and lists the rental.
     market.marks_fail.store(true, SeqCst);
     *market.rental.lock() = Some(rental_of_10_14(&settings));
     let t1 = t0 + map::SAFETY_INTERVAL;
     assert_eq!(w.tick(&node.state, &ctx, t1).await, map::Tick::Built);
     let listed = grid_etag(&db.pool).await;
     assert_ne!(listed, unlisted, "the grid lists the rental");
-    // The rental closes before the marks read again: they read as they did
-    // before that pass, and the grid is rebuilt without it.
+    // The rental closes before the marks read again: they read as before that pass, and the grid is rebuilt without it.
     market.marks_fail.store(false, SeqCst);
     *market.rental.lock() = None;
     assert_eq!(
@@ -4331,7 +4275,6 @@ async fn a_change_reverted_after_a_pass_rebuilds_the_grid_it_listed() {
     );
     assert_eq!(grid_etag(&db.pool).await, unlisted);
 
-    // Nothing moves: the revision is recorded checked current again.
     assert_eq!(
         w.tick(&node.state, &ctx, t2 + secs(10)).await,
         map::Tick::Idle
@@ -4375,7 +4318,6 @@ async fn a_pass_without_its_own_marks_runs_again_and_backs_off() {
         map::Tick::Built,
         "readable marks run a pass before any check"
     );
-    // Two passes in a row without their marks: the retry wait, then twice it.
     for s in [10, 15, 30, 60] {
         assert_eq!(
             w.tick(&node.state, &ctx, t0 + secs(s)).await,
@@ -4394,8 +4336,6 @@ async fn a_pass_without_its_own_marks_runs_again_and_backs_off() {
         );
     }
 
-    // The snapshot reads its marks again: the next pass vouches for its
-    // revision, and the checks resume.
     market.snapshot_marks_fail.store(false, SeqCst);
     assert_eq!(
         w.tick(&node.state, &ctx, t0 + secs(185)).await,
@@ -4440,8 +4380,7 @@ async fn a_check_never_confirms_land_at_a_clock_after_it_stopped_publishing() {
     let mut w = map::Watcher::default();
     assert_eq!(w.tick(&node.state, &ctx, t0).await, map::Tick::Built);
 
-    // Block 101 is indexed with a transfer but not folded, committed between
-    // the observation's cursor read and its clock.
+    // Block 101 is indexed with a transfer but not folded, committed between the observation's cursor read and its clock.
     let advanced_at = Arc::new(Mutex::new(None::<chrono::NaiveDateTime>));
     let (pool, settings_at, at) = (db.pool.clone(), settings.clone(), advanced_at.clone());
     *node.state.map.observation_hook.lock() = Some(Box::pin(async move {
@@ -4479,8 +4418,7 @@ async fn a_check_never_confirms_land_at_a_clock_after_it_stopped_publishing() {
         "checked at {checked}, not before the cursor advanced at {advanced_at}"
     );
 
-    // The next observation sees block 101 unfolded: nothing is checked, and
-    // no pass runs while the index cannot build.
+    // The next observation sees block 101 unfolded: nothing is checked, and no pass runs while the index cannot build.
     assert_eq!(
         w.tick(&node.state, &ctx, t0 + secs(130)).await,
         map::Tick::Idle
@@ -4618,7 +4556,6 @@ async fn a_check_that_cannot_be_recorded_backs_off() {
     );
     assert_eq!(grid_checked(&db.pool).await.2, checked);
 
-    // The write works again: the retry records the check.
     sqlx::raw_sql("DROP TRIGGER refuse_check ON explore_api.map_grid")
         .execute(&db.pool)
         .await
@@ -4664,8 +4601,7 @@ async fn a_second_pass_without_its_marks_backs_off_even_when_overtaken() {
     market.snapshot_marks_fail.store(true, SeqCst);
     let t1 = t0 + map::SAFETY_INTERVAL;
     assert_eq!(w.tick(&node.state, &ctx, t1).await, map::Tick::Built);
-    // The next readable marks run a pass at once; it cannot read its marks
-    // either, and another publisher stores a revision meanwhile.
+    // The next readable marks run a pass at once; it cannot read its marks either, and another publisher stores a revision meanwhile.
     *market.overtake_in_build.lock() = Some(db.pool.clone());
     assert_eq!(
         w.tick(&node.state, &ctx, t1 + secs(5)).await,
@@ -4714,8 +4650,7 @@ async fn a_pass_overtaken_by_another_publisher_compares_again_at_once() {
     let mut w = map::Watcher::default();
     assert_eq!(w.tick(&node.state, &ctx, t0).await, map::Tick::Built);
 
-    // The safety pass is held in its snapshot while another publisher stores
-    // a revision; its body equals the one its snapshot saw.
+    // The safety pass is held in its snapshot while another publisher stores a revision; its body equals the one its snapshot saw.
     let (pinned, release) = (
         Arc::new(tokio::sync::Notify::new()),
         Arc::new(tokio::sync::Notify::new()),
@@ -4804,8 +4739,7 @@ async fn a_held_back_change_publishes_when_the_floor_passes() {
         map::Tick::Idle,
         "another change waits for the floor too, without a build"
     );
-    // The watcher compares a monotonic deadline, while the builder checks the
-    // stored revision against PostgreSQL time. Move both past the same floor.
+    // The watcher compares a monotonic deadline; the builder checks the stored revision against PostgreSQL time. Move both past the same floor.
     sqlx::query(
         "UPDATE explore_api.map_grid SET fetched_at = fetched_at - interval '2 days' WHERE id = 1",
     )
@@ -4936,8 +4870,7 @@ async fn live_upstream_passes_complete_and_the_boot_routes_answer() {
 
 #[tokio::test]
 async fn spawn_jobs_registers_every_explorer_job_and_stops_with_the_registry() {
-    // The satellite mirror is optional (no upstream, no job); this node configures it so the
-    // registry lists every job the explorer API can run.
+    // The satellite mirror is optional (no upstream, no job); this node configures it so the registry lists every job the explorer API can run.
     let mut settings = Settings::for_tests(sources_at("127.0.0.1:1".parse().unwrap()));
     settings.satellite_upstream = Some("http://127.0.0.1:1".to_string());
     settings.world_manifest_upstream = "http://127.0.0.1:1/WorldManifest.json".to_string();
@@ -5135,7 +5068,6 @@ async fn registry_native_routes_preserve_wire_contract_and_replace_untrusted_ori
     }
     let (status, _, _) = call(&app, "POST", "/asset-bundle-registry/not-a-route", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    // Registry writes stay behind the ops console.
     for (method, path) in [
         ("POST", "/denylist/bafytest"),
         ("DELETE", "/denylist/bafytest"),
@@ -5216,8 +5148,7 @@ async fn registry_upstream_gets_no_identity_or_path_assertion() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(axum::serve(listener, Router::new().fallback(echo)).into_future());
-    // An IPv4-mapped address is not loopback to the classifier, so this is
-    // the upstream path (tests allow private sources).
+    // An IPv4-mapped address is not loopback to the classifier, so this is the upstream path (tests allow private sources).
     let sources = Sources {
         registry: format!("http://[::ffff:127.0.0.1]:{}", addr.port()),
         ..sources_at(addr)
@@ -5271,8 +5202,7 @@ async fn registry_native_failures_are_preserved_without_following_redirects() {
     let server =
         tokio::spawn(axum::serve(listener, Router::new().fallback(response)).into_future());
     let mut node = node_without_db(Settings::for_tests(sources_at(addr))).await;
-    // The production pool normally follows redirects; the Registry adapter
-    // must explicitly suppress them for this request only.
+    // The production pool normally follows redirects; the Registry adapter must suppress them for this request only.
     Arc::get_mut(&mut node.state).unwrap().http =
         crate::http::Outbound::new(crate::http::HttpClientCfg::serve(4)).unwrap();
     let recorder = dcl_metrics::Registry::new(&[registry::FAMILIES])
@@ -5383,7 +5313,6 @@ async fn registry_boot_reads_take_the_registry_pointer_rule() {
                     .unwrap();
                 let parsed: Value = serde_json::from_slice(&bytes).unwrap();
                 assert_eq!(parsed, capture["response"]["body"], "{path} {body}");
-                // The Registry's key order and the captured length.
                 assert_eq!(
                     bytes.as_ref(),
                     br#"{"ok":false,"message":"No pointers provided"}"#
@@ -5395,7 +5324,6 @@ async fn registry_boot_reads_take_the_registry_pointer_rule() {
                         .unwrap()
                 );
             }
-            // `null.pointers` throws in the Registry's handler.
             for body in ["", "{", "null"] {
                 let response = app
                     .clone()
@@ -5422,7 +5350,6 @@ async fn registry_boot_reads_take_the_registry_pointer_rule() {
             assert_eq!(response.status(), StatusCode::OK, "{path}");
         }
     }
-    // Only the two admitted reads (one per path, with a source) reached it.
     assert_eq!(mock.hits("entities/active"), 1);
     assert_eq!(mock.hits("entities/versions"), 1);
 }
@@ -5594,7 +5521,6 @@ async fn registry_boot_reads_cap_the_request_body() {
             }
         }
     }
-    // Only the in-limit reads with a source reached the backend.
     assert_eq!(mock.hits("entities/active"), 1);
     assert_eq!(mock.hits("entities/versions"), 1);
 }
@@ -5647,7 +5573,6 @@ async fn registry_denylist_handler_answers_source_failures_and_local_read_errors
         StatusCode::CONFLICT,
         "HEAD reaches the source as GET"
     );
-    // The source's array is good; the local read has no database.
     let (status, _, body) = call(&app, "GET", path, None).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(

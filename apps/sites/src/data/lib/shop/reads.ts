@@ -9,10 +9,7 @@ export function shopReads(signal?: AbortSignal): Opts {
   return { client: sitesShopClient(), creatorSales: () => shopFlags().creatorSales, signal };
 }
 
-/**
- * shopReads for reads sent before this page's flags are known (a client navigation's loader): each request leaves at
- * once, and its answer is mapped once `flags` has settled, so with the creator-sales switch the page holds.
- */
+/** shopReads for reads sent before the page's flags are known: each request leaves at once, and its answer maps once `flags` settles. */
 export function shopReadsAfter(flags: Promise<unknown>): (signal: AbortSignal) => Opts {
   const api = sitesShopClient().api;
   const settled = flags.catch(() => {});

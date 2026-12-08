@@ -38,7 +38,6 @@ import Blockie from "./settings/Blockie";
 import { EnsureQueryClient, useShopServices } from "./services";
 import "./settingspage.css";
 
-/** `revokeOnly`: never granted from this page, listed only while the chain holds it, so it can be revoked. */
 type Grant = ShopAuthorizationDescriptor & { spenderName: string; tokenName: string; revokeOnly?: boolean };
 
 const BIDS: Partial<Record<number, string>> = {
@@ -65,8 +64,6 @@ function mana(chainId: ChainId, spender: string, spenderName: string, section: s
   };
 }
 
-/** The MANA approvals for buying. The marketplaces (resales, LAND orders) are listed only with the Marketplace on;
- * the collection store always. The credits managers are not here (`managerGrants`). */
 function buyingGrants(eth: ChainId, pol: ChainId, marketplace: boolean): Grant[] {
   const e = chainContracts(eth);
   const p = chainContracts(pol);
@@ -82,9 +79,7 @@ function buyingGrants(eth: ChainId, pol: ChainId, marketplace: boolean): Grant[]
 }
 
 /**
- * The CreditsManager, and the registry manager a build replaced: never granted from here. A purchase paying Credits and
- * MANA approves it exactly the MANA that purchase needs, and no standing allowance is left to it while its admin key is
- * a hot key. Each is listed only while the chain holds an allowance to it, so that allowance can be revoked.
+ * The CreditsManager and the registry manager are never granted from here. A purchase approves exactly the MANA it needs; each listed approval is one the chain still holds, so it can be revoked.
  */
 function managerGrants(pol: ChainId): Grant[] {
   const p = chainContracts(pol);
@@ -105,7 +100,6 @@ function Authorization({ grant, account, canChange }: { grant: Grant; account: s
   const qc = useQueryClient();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ text: string; switchTo?: number } | null>(null);
-  // Each change is the buyer's confirmation (`@shop/model/review`), ended when the page goes.
   const attempts = useReviewAttempts();
   const status = useQuery({
     queryKey: statusKey(grant, account),
@@ -227,7 +221,6 @@ function SettingsScreen() {
   const eth = ethereumChainId();
   const pol = settlementChainId();
   const [copied, markCopied] = useCopied(1200);
-  // Bidding, renting, selling and the marketplaces' buying approvals are the Marketplace's (market/access.tsx).
   const marketplace = useMarketplace();
 
   const buying = useMemo(() => buyingGrants(eth, pol, marketplace), [eth, pol, marketplace]);
@@ -235,8 +228,7 @@ function SettingsScreen() {
   const allRenting = useMemo(() => (RENTALS[eth] ? [mana(eth, RENTALS[eth]!, "Rentals", "renting")] : []), [eth]);
   const bidding = marketplace ? allBidding : NO_GRANTS;
   const renting = marketplace ? allRenting : NO_GRANTS;
-  // Without the Marketplace its approvals are not offered, but one already granted is listed so it can be revoked (as
-  // the credits managers are): only those whose allowance the chain still holds.
+  // Not offered without the Marketplace, but a granted one stays listed so it can be revoked: only those the chain still holds.
   const dormant = useMemo(() => {
     if (marketplace) return NO_GRANTS;
     const shops = new Set(buyingGrants(eth, pol, false).map((g) => g.id));
@@ -264,8 +256,7 @@ function SettingsScreen() {
 
   const held = useQuery({
     queryKey: ["shop-held-collections", account],
-    // Read with or without the Marketplace: a selling approval granted before is the broadest this page lists, and
-    // it must stay revocable (below, under the Marketplace's own group while it is off).
+    // Read with or without the Marketplace: a selling approval granted before stays revocable.
     enabled: !!account,
     queryFn: async (): Promise<Grant[]> => {
       const body = await services.client.market.nfts<{ data?: { nft?: { contractAddress?: string; chainId?: number } }[] }>({

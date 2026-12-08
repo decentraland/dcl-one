@@ -1,7 +1,4 @@
-// A card or panel price, as the Shop's card rule (library/shop discovery/cardPrice) decided it: credits with
-// their mark (or, `coin="full"`, the design's full-colour Credits coin) and, on a sale, the price before it struck
-// through after them; MANA with the MANA mark of its network (Polygon unless `network` says Ethereum, as a NAME's
-// resale does); or the reason there is no price.
+// A card or panel price, as the Shop's card rule decides it (library/shop discovery/cardPrice): Credits with their mark (or the full-colour coin for 'full'), and on a sale the price before it struck through; MANA with its network's mark (Polygon unless `network` says Ethereum); or the reason there is no price.
 
 import { ShopManaMark } from '@dcl/one-ui'
 import { formatCredits, formatCreditsFull } from '@shop/checkout/lib/currency'
@@ -60,5 +57,4 @@ export function PriceTag({
   }
 }
 
-/** Whether the buyer can buy this primary sale here, with credits (the in-world Shop's rail). */
 export const buyableInWorld = (price: CardPrice): boolean => price.kind === 'credits'

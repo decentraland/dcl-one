@@ -1,12 +1,9 @@
 import type { Project } from '/shared/types/projects';
 
 /**
- * The world a project publishes to.
- *
- * scene.json's `worldConfiguration` names it, but the data layer bundled in an older
- * sdk-commands (the Bevy editor's) writes back the copy it loaded over the whole file, which
- * drops the world a publish just added. The latest recorded publish keeps it: a world when the
- * scene last went to a world, none when it last went to LAND.
+ * The world a project publishes to. `scene.json`'s `worldConfiguration` can be stale, since an older
+ * sdk-commands writes back the copy it loaded: the latest recorded publish decides (a world when the
+ * scene last went to a world, none when it last went to LAND).
  */
 export function getProjectWorldName(project: Pick<Project, 'worldConfiguration' | 'info'>) {
   if (project.worldConfiguration?.name) return project.worldConfiguration.name;

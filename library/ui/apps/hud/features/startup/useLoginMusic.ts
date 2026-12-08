@@ -1,7 +1,4 @@
-// The sign-in music: it plays from the first screen through the lobby and the loading
-// screen, and stops once the player is in the world. The sign-in screens' footer mutes it, and the
-// choice is kept. A browser plays sound only after the player has interacted with the page, so it
-// starts on the first click or key press.
+// Sign-in music: plays from the first screen until the player is in the world. The footer mutes it, and the choice is kept. Browsers allow sound only after an interaction, so it starts on the first click or key press.
 import { useCallback, useEffect, useState } from 'react'
 import { getPref, PREF, setPref } from '@explorer-core/lib/prefs'
 import music from '../../assets/startup/login-music.mp3'

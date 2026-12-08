@@ -14,10 +14,6 @@ type Props = {
   collection: Collection
 }
 
-/**
- * A collection in the grid: 2x2 item mosaic over a translucent footer with name, status, item count
- * and last update. Below the mobile breakpoint it reshapes into the design's horizontal row card.
- */
 export function CollectionCard({ collection }: Props) {
   const { t } = useTranslation()
   const { locale } = useIntl()

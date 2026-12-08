@@ -363,9 +363,7 @@ impl Credits {
     ) -> Result<StudioGrant, StudioError> {
         let hash = req.hash();
         let mut tx = self.pool.begin().await?;
-        // Each statement after the lock must see what the previous holder
-        // committed: under REPEATABLE READ a waiter's snapshot could predate it
-        // and overdraw the budget.
+        // Each statement after the lock must see the previous holder's commit: under REPEATABLE READ a waiter's snapshot could predate it and overdraw the budget.
         sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
             .execute(&mut *tx)
             .await?;
@@ -394,7 +392,6 @@ impl Credits {
             return Err(StudioError::NotFound);
         }
 
-        // A repeat is answered before the studio's current state is judged.
         let existing = sqlx::query(
             "SELECT request_hash, created_by, ledger_id::text AS credit_id FROM credits.studio_budget_entries \
              WHERE studio_id = $1::uuid AND idempotency_key = $2",
@@ -568,7 +565,6 @@ mod tests {
     #[test]
     fn a_grant_body_is_checked_as_credits_server_checks_it() {
         assert_eq!(parse_grant_credits(Some(&json!(5))).unwrap(), 5);
-        // The last whole Credit whose cents are a safe integer, and the next.
         assert_eq!(
             parse_grant_credits(Some(&json!(900_719_925_474_099_i64))).unwrap(),
             900_719_925_474_099

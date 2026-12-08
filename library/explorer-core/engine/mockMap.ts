@@ -1,5 +1,3 @@
-// What ?mock=1 answers the full-screen map with: a small city of places, events, photos, points of
-// interest and connected players, and writes that stick for the session.
 
 import { serviceUrl } from '@hud-host'
 import type { Peer } from '../features/map/mapApi'
@@ -121,7 +119,6 @@ export const MOCK_MAP_PINS: MapPinInfo[] = [
   { id: 'bafymockpx:513', x: -4, y: 5, title: 'Tile Tally' }
 ]
 
-/** Players the mock engine holds near the player, in world metres. */
 export const MOCK_NEARBY_PLAYERS: MapPlayer[] = [
   { address: '0x5854cce95d5e25817b41f4c41f06b695a83bc495', x: 24, z: -30 },
   { address: '0x6723dcb07f3ca735223cd1c0acfa62dd994a1bb4', x: 80, z: 64 }
@@ -151,8 +148,6 @@ function eventsAt(positions: string[], live: boolean): EventData[] {
 
 const placeById = (id: string): DiscoverPlace | undefined => PLACES.find((x) => x.id === id)
 
-/** The mock's answer to one of the map's requests: the places ones, the events held at parcels and
- *  a reminder on one of the map's events. Null for anything else, which the mock bridge answers. */
 export function mockMapReply(msg: PageToScene): SceneToPage | null {
   switch (msg.kind) {
     case 'getPlacesAt':

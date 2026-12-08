@@ -564,9 +564,7 @@ async fn check_inner(
             chain_id.0
         )));
     };
-    // Eligibility authorizes a listing: the catalogue's authorize read, whose
-    // snapshot the facts are read in. It opens after the listing's own read
-    // and closes before the rate's, so no pool work waits on its connection.
+    // Eligibility authorizes a listing: the catalogue's authorize read, whose snapshot the facts come from. It opens after the listing's read and closes before the rate's, so no pool work waits on its connection.
     let facts = {
         let mut read = catalogue::begin(
             state,
@@ -776,7 +774,6 @@ mod tests {
             (Some("5000000000000000000"), Some(125), Some(13), "0.25")
         );
         assert_eq!(q.settles_now_wei, None);
-        // 4.01 MANA at 0.25 = 100.25 cents -> 101 cents -> 11 credits: never rounded down.
         let odd = StoredListing {
             received: Some((
                 TradeAssetType::Erc20,
@@ -786,7 +783,6 @@ mod tests {
         };
         let q = quote_for(Some(&odd), rate, 0);
         assert_eq!((q.usd_cents, q.credits), (Some(101), Some(11)));
-        // A USD-pegged resale order: 2.5 USD settles for 10 MANA today.
         let pegged = StoredListing {
             received: Some((
                 TradeAssetType::UsdPeggedMana,

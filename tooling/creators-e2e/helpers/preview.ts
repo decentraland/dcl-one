@@ -4,30 +4,21 @@ import { type App } from './app'
 import { waitForEnabled } from './dom'
 import { FIXTURE } from './files'
 
-/** Metrics the fake renderer reports for any model, with values no fixture row uses so they can be traced. */
 export const PREVIEW_METRICS = { triangles: 1234, materials: 2, textures: 2, meshes: 1, bodies: 1, entities: 1 }
 
-/** What the renderer measures for its model-less boot scene: Babylon keeps one empty mesh, with no geometry. */
 export const BOOT_SCENE_METRICS = { triangles: 0, materials: 0, textures: 0, meshes: 1, bodies: 1, entities: 1 }
 
 export type PreviewOptions = {
-  /**
-   * Holds every model's LOAD until the page posts `{ type: 'e2e_release' }` to the iframe. Each held load is
-   * reported as a `load: held` answer (see app.previewAnswers): release only after one, or the message can reach
-   * the iframe before this page has loaded and be lost.
-   */
+  /** Holds each LOAD until the page posts e2e_release; release only after a `load: held` answer, or the message is lost. */
   holdLoads?: boolean
 }
 
 const pages = new Map<boolean, string>()
 
 /**
- * Stands in for the wearable-preview app, which can't render headless. It speaks the same postMessage protocol
- * (`@dcl/schemas` PreviewMessageType): READY on boot, LOAD after boot and after every UPDATE (plus a play event for
- * emotes), and an answer to every controller request, with the fixture thumbnail as the screenshot and sound
- * reported when the item ships an audio file. Metrics read the boot scene until a model sent in an UPDATE has loaded.
- * Each frame also reports its numbered steps (`frame` answers: `<kind>-<id>:<n>:<step>`, steps `booted`, `ready`, `update`,
- * `model-loaded`, and `gone` when it unloads) so a spec that times out can tell where a preview stopped (see `waitForProcessedAction`).
+ * Stands in for the wearable-preview app, which cannot render headless. Speaks PreviewMessageType:
+ * READY on boot, LOAD after boot and after each UPDATE, and an answer to each controller request.
+ * Each frame reports numbered steps (booted, ready, update, model-loaded, gone) for waitForProcessedAction.
  */
 export function previewPageHtml({ holdLoads = false }: PreviewOptions = {}): string {
   const cached = pages.get(holdLoads)
@@ -116,20 +107,16 @@ export function previewPageHtml({ holdLoads = false }: PreviewOptions = {}): str
 
 const BOOT_STEPS = ['booted', 'ready', 'update']
 
-/** Where a frame stopped: a boot step it never reached, or a model it got in its last UPDATE and never loaded. */
 function stalledBefore(steps: Array<string | undefined>): string | undefined {
   if (steps.includes('gone')) return undefined
   const lastUpdate = steps.lastIndexOf('update')
   if (lastUpdate < 0) {
-    // A later step proves the earlier ones, even when their reports were lost.
     const reached = Math.max(...Array.from(steps, step => BOOT_STEPS.indexOf(step ?? '')))
     return BOOT_STEPS[reached + 1]
   }
-  // One iframe processes a batch one draft after another, so only what followed the latest UPDATE counts.
   return steps.slice(lastUpdate).includes('model-loaded') ? undefined : 'model-loaded'
 }
 
-/** Each preview frame's steps, in the order it took them, naming where it stopped. */
 export function describePreviewFrames(answers: App['previewAnswers']): string {
   const frames = new Map<string, string[]>()
   for (const { method, result } of answers) {
@@ -150,10 +137,6 @@ export function describePreviewFrames(answers: App['previewAnswers']): string {
     .join('\n')
 }
 
-/**
- * Waits for an action the draft processing gates (Save, Finish). When it stays disabled, the error lists what every
- * preview frame on the page got through, so a timeout says whether the processing stalled and where.
- */
 export async function waitForProcessedAction(
   app: Pick<App, 'page' | 'previewAnswers'> & Partial<Pick<App, 'events' | 'consoleErrors'>>,
   id: string,
@@ -172,7 +155,6 @@ export async function waitForProcessedAction(
           attempts: props.attempts
         })
       )
-    // The form fields a draft needs before it can be saved, as the page shows them now.
     const form = await app.page
       .$$eval('[data-testid="add-items-modal"] [data-testid]', els =>
         els
@@ -202,10 +184,7 @@ export async function waitForProcessedAction(
   }
 }
 
-/**
- * From now on, while a draft-processing preview is loading its page, another preview on the page keeps announcing
- * READY: the worst moment for it, since the processor's own page is not listening yet.
- */
+/** While a draft-processing preview loads its page, other previews keep announcing READY: the processor is not listening yet. */
 export async function announceReadyFromAnotherPreview(page: Page): Promise<void> {
   await page.evaluate(() => {
     new MutationObserver(() => {
@@ -214,7 +193,6 @@ export async function announceReadyFromAnotherPreview(page: Page): Promise<void>
       frame.dataset.announced = 'true'
       const origin = new URL(frame.src).origin
       const announce = () => window.dispatchEvent(new MessageEvent('message', { data: { type: 'ready' }, origin }))
-      // Repeated until the page is in, so one lands after the app starts listening whenever that is.
       const repeating = window.setInterval(announce, 20)
       frame.addEventListener('load', () => window.clearInterval(repeating), { once: true })
       announce()

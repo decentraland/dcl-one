@@ -15,7 +15,6 @@ import { withDeadline } from "../../request-deadline";
 import { VIBE_CREATORS } from "./vibe-creators";
 import { parseHomeContent, type HomeContent } from "./home";
 
-
 const HOME_CONTENT: HomeContent = {
   hero: {
     kicker: "Decentraland now on mobile.",
@@ -77,14 +76,8 @@ const HOME_EVENTS_FAILURE_TTL_MS = 5_000;
 
 type HomeData = { content: HomeContent; live: boolean; unreadable: string[] };
 
-// The reference home page's "Jump Into What's Happening": the live
-// events, the realm's hot scenes, their places and the creators' profiles, read as /whats-on's Live
-// Now reads them.
-
-// The home section has three card places: the list is cut to three.
 const LIVE_CARDS = 3;
 
-/** The Catch the Vibe creators, after the cards' creators in the one profile request. */
 const VIBE_ADDRESSES = Object.values(VIBE_CREATORS);
 
 export type HomeLiveData = HomeData & {
@@ -92,7 +85,6 @@ export type HomeLiveData = HomeData & {
   profiles: Record<string, Profile>;
 };
 
-/** Hot scenes with at least five people, those with a live event first, then Genesis Plaza when fewer than three. */
 export function buildHomeLiveCards(
   liveEvents: LiveEvent[],
   hotScenes: HotScene[],
@@ -105,7 +97,6 @@ export function buildHomeLiveCards(
   return cards.slice(0, LIVE_CARDS);
 }
 
-/** The cards as the agent markdown's event rail (heroEventCards). */
 function withLiveCards(content: HomeContent, cards: LiveNowCard[]): HomeContent {
   const items = cards.map((card) => ({
     id: card.id,
@@ -179,13 +170,10 @@ const homeLiveMemo = ttlMemo({
   ttlMsForValue: (data: HomeLiveData) =>
     data.unreadable.length === 0 ? HOME_TTL_MS : HOME_EVENTS_FAILURE_TTL_MS,
   keyOf: (opts: GetOptions) => (opts.fetchImpl || opts.base ? null : ""),
-  // An expired value serves for one more period while one reload runs behind it, so a visitor waits
-  // for the node only when the memo is cold.
   staleMs: HOME_TTL_MS,
   load: (opts: GetOptions) => loadHomeLiveNow(opts),
 });
 
-/** Visitor-independent: one read serves a minute of requests, five seconds after an unreadable one. */
 export function loadHomeLive(opts: GetOptions = {}): Promise<HomeLiveData> {
   return homeLiveMemo(opts);
 }

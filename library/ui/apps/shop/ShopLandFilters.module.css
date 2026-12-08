@@ -23,7 +23,6 @@
     gap: var(--dcl-space-12);
   }
 
-  /* The switch first and its body/md label after it, 12px apart. */
   .switch {
     flex-direction: row-reverse;
     justify-content: flex-end;

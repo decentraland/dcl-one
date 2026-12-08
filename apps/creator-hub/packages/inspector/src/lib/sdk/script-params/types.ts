@@ -4,8 +4,7 @@ import type { ActionRef } from '@dcl/asset-packs';
 export type ScriptLayout = {
   params: Record<string, ScriptParamUnion>;
   actions?: ScriptAction[];
-  // Event names the script's reactions can hook (from `@event` JSDoc tags). Drives the
-  // Reactions section; baked into a smart item's composite so it shows on placement.
+  // Event names reactions can hook, from `@event` JSDoc tags.
   events?: string[];
   error?: string;
 };
@@ -31,8 +30,7 @@ export type ScriptParamUnion =
 export type ScriptParam = {
   optional?: boolean;
   tooltip?: string;
-  // `@enabledIf <key>` / `@enabledIf !<key>`: the field is greyed out and locked unless the
-  // sibling field `<key>` is on (or off, with `!`). The script still receives its value.
+  // `@enabledIf <key>` (or `!<key>`): the field is locked unless the sibling `<key>` is on (or off with `!`).
   enabledIf?: string;
 };
 
@@ -57,19 +55,16 @@ export type ScriptParamBoolean = ScriptParam & {
 export type ScriptParamString = ScriptParam & {
   type: 'string';
   value: string;
-  // `@actionsOf <key>`: the value names one of the actions on the entity held by the sibling
-  // field `<key>` of the same object, so the editor offers that entity's actions.
+  // `@actionsOf <key>`: the value is an action of the entity held by sibling field `<key>`.
   actionsOf?: string;
-  // `@format wallet`: the value is an Ethereum address. `@format image` (or audio, video, model):
-  // the value is the path of a scene file of that kind, picked with the file field.
+  // `@format wallet`: an Ethereum address. `@format image|audio|video|model`: a scene file path.
   format?: ScriptStringFormat;
 };
 
 export type ScriptFileFormat = 'image' | 'audio' | 'video' | 'model';
 export type ScriptStringFormat = 'wallet' | ScriptFileFormat;
 
-// A string-literal union in the constructor (e.g. `shape: 'box' | 'sphere'`) becomes a
-// dropdown. `options` come from the parsed type; `value` is the current choice.
+// String-literal unions become a dropdown; `value` is the current choice.
 export type ScriptParamEnum = ScriptParam & {
   type: 'enum';
   value: string;
@@ -78,9 +73,8 @@ export type ScriptParamEnum = ScriptParam & {
 
 export type ScriptColor = { r: number; g: number; b: number; a?: number };
 
-// A `Color3` or `Color4` param, edited with the same picker as the Material colours. `value` is
-// the plain `{ r, g, b }` (plus `a` for a Color4) the constructor receives, so it already is a
-// Color3/Color4 at runtime. The picker is RGB-only: a Color4 keeps the alpha it was declared with.
+// Color3/Color4 params use the Material colour picker (RGB only; a Color4 keeps its declared alpha).
+// `value` is the plain `{ r, g, b }` (plus `a` for Color4).
 export type ScriptParamColor = ScriptParam & {
   type: 'color';
   value: ScriptColor;
@@ -89,8 +83,7 @@ export type ScriptParamColor = ScriptParam & {
 export type ScriptParamEntity = ScriptParam & {
   type: 'entity';
   value: Entity;
-  // `@components <name> …`: only entities carrying one of these components (full ECS names,
-  // e.g. `asset-packs::Actions`) can be picked.
+  // `@components <name>`: only entities with one of these full ECS names can be picked.
   components?: string[];
 };
 
@@ -99,21 +92,15 @@ export type ScriptParamAction = ScriptParam & {
   value: ActionRef;
 };
 
-// A nested object param, declared with an inline type literal in the constructor
-// (e.g. `coords: { x: number; y: number; z: number }`). `value` holds the PLAIN JSON
-// object handed to the constructor at runtime; `fields` is editor-only metadata (the
-// per-key type/shape + default) that the runtime ignores. Keeping data and schema
-// apart is what preserves the "runtime spreads `value` verbatim" contract — see
-// `resolveScriptParams` in @dcl/sdk-commands.
+// A nested object param from an inline type literal. `value` is the plain JSON object the constructor gets;
+// `fields` is editor-only schema. The runtime spreads `value` verbatim (see `resolveScriptParams`).
 export type ScriptParamObject = ScriptParam & {
   type: 'object';
   value: Record<string, unknown>;
   fields: Record<string, ScriptParamUnion>;
 };
 
-// A list param, declared with `T[]` or `Array<T>` in the constructor. `value` is the
-// PLAIN JSON array handed to the constructor; `item` is editor-only metadata describing
-// one element's type/shape + default (used to render each row and to seed new rows).
+// A list param from `T[]` or `Array<T>`. `value` is the plain JSON array; `item` is editor-only metadata for one element.
 export type ScriptParamArray = ScriptParam & {
   type: 'array';
   value: unknown[];

@@ -1,11 +1,5 @@
 import { createWheelZoomBridge, wheelDeltaToSteps } from './wheel-zoom-bridge';
 
-/**
- * The wheel-zoom bridge turns wheel events on the (same-origin) engine window
- * into fly-camera zoom steps while the editor camera is free, and leaves the
- * wheel to the engine's own avatar camera otherwise. Driven with a fake window
- * that records listeners.
- */
 describe('createWheelZoomBridge', () => {
   type Listener = (e: any) => void;
 

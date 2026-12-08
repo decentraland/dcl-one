@@ -350,7 +350,6 @@ mod tests {
             pending_rows > 0 && window_rows > 0,
             "both sets contribute: {pending_rows} pending, {window_rows} in a window"
         );
-        // The 32-row cap applies: more than 32 earlier mints are pending at block 80.
         let due: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM shop.sale_execution WHERE network = 'matic' AND kind = 'store' AND NOT creator_checked \
              AND block_number <= 80 AND (creator_attempted_at IS NULL \

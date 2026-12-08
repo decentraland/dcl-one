@@ -1,5 +1,3 @@
-// /docs/*: the docs.decentraland.org mirror from content/docs. Files, Markdown alternates and
-// redirects answer in middleware before any render; page URLs render DocsPage.
 import { data, redirect } from "react-router";
 
 import {
@@ -15,7 +13,6 @@ import type { Route } from "./+types/docs.$";
 
 export const middleware: Route.MiddlewareFunction[] = [
   async ({ request, context }, next) => {
-    // Every docs response is publicly cacheable, so none carries a visitor's session.
     markPublicResponse(context);
     const url = new URL(request.url);
     if (url.pathname.endsWith(".data")) return next();

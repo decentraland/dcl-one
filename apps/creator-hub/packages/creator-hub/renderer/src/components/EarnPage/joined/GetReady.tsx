@@ -114,16 +114,11 @@ const STEPS: Step[] = [
   },
 ];
 
-/**
- * Whether the first listed cycle has begun. The date stays the program's November 15th, but this
- * tab shows until a cycle closes, so its tense follows the backend's status.
- */
 function useFirstCycleStarted() {
   const firstCycle = useSelector(selectors.getFirstCycle);
   return !!firstCycle && firstCycle.status !== 'upcoming';
 }
 
-/** The Leaderboard tab before any cycle has closed: what to do while the first one runs. */
 export function GetReady() {
   const firstCycleStarted = useFirstCycleStarted();
   return (

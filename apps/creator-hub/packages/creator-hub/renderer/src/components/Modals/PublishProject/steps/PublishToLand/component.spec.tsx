@@ -26,12 +26,10 @@ vi.mock('#store', async () => {
   return { useDispatch, useSelector };
 });
 
-/** The flow under test lives in the step, not in the modal shell. */
 vi.mock('../../PublishModal', () => ({
   PublishModal: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
 }));
 
-// The real atlas draws on a canvas; this one lets the test hover and pick a parcel.
 vi.mock('/@/components/WorldAtlas/Atlas', () => ({
   Atlas: ({
     onHover,
@@ -175,7 +173,6 @@ describe('PublishToLand', () => {
       order.push('write');
       sceneJson = JSON.parse(JSON.stringify(written));
     });
-    // Nothing deployed on the picked parcels yet, so the Place continuity check never warns.
     vi.spyOn(Lands.prototype, 'fetchLandPublishedScenes').mockResolvedValue([]);
     vi.mocked(editor.publishScene).mockImplementation(async () => {
       order.push('publish');

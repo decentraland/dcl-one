@@ -790,8 +790,6 @@ mod tests {
             return;
         };
         assert!(l.allow(&prefix, "target", PairScope::Symmetric).await);
-        // New limiter objects are installed by the canonical bootstrap pass,
-        // including on an existing stamped database, without a DDL step.
         let canonical = include_str!(concat!(env!("DCL_ONE_ROOT"), "/schemas/40_social.sql"));
         let start = canonical
             .find("CREATE TABLE social.friendship_mutation_limits")

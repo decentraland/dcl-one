@@ -43,7 +43,6 @@ export interface Callbacks {
 export const getPath = (filePath: string, project: Project) =>
   resolveInRoot(filePath, project, fs.resolveWithin);
 
-/** `getPath` for a path the Inspector creates, changes or deletes. */
 export const getWritablePath = (filePath: string, project: Project) =>
   resolveInRoot(filePath, project, fs.resolveWritableWithin);
 

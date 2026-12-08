@@ -12,7 +12,6 @@ use std::{collections::HashMap, str::FromStr, sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-// Small pages under test exercise paging and cancellation.
 const PAGE: i64 = if cfg!(test) { 2 } else { 500 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -168,7 +167,6 @@ async fn weekly(
                     let incomplete: i64 = row.get("incomplete");
                     let started =
                         completed > 0 || row.get::<Option<bool>, _>("started") == Some(true);
-                    // One goal per week here, so "some goals done" also counts steps made.
                     match kind {
                         Kind::DoNotMissOut if !started => json!({"link":play}),
                         Kind::CompleteGoals if started && incomplete > 0 => {

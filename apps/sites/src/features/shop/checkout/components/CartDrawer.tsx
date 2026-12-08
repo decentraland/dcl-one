@@ -17,14 +17,12 @@ import { offerQuote, type CartLine } from "@shop/model/purchase";
 import { SHOP_BASE } from "@shop/route-aliases";
 import cartEmptyIllustration from "../assets/cart-empty.svg?url";
 
-/** The line's price in credits per unit: what the catalog showed, else the offer the buyer saw. */
 export function drawerUnitCredits(line: CartLine): number | null {
   if (typeof line.display.priceCredits === "number") return line.display.priceCredits;
   const quote = line.seen ? offerQuote(line.seen, "credits") : null;
   return quote?.method === "credits" ? creditsCeil(quote.quoted) : null;
 }
 
-/** A mint's stock: the offer the buyer saw, else what the card or the page showed when it was added. */
 function lineStock(line: CartLine): number | null {
   return line.seen?.available ?? line.available ?? null;
 }
@@ -33,7 +31,6 @@ export default function CartDrawer({ cart = shopCart, drawer = shopCartDrawer }:
   const lines = useCart((s) => s.lines, cart);
   const { open, justAdded } = useSyncExternalStore(drawer.subscribe, drawer.getSnapshot, drawer.getServerSnapshot);
   const { pathname } = useLocation();
-  // Navigating away (a link in it, the browser's back) closes it: it belongs to the page it opened over.
   const openedOn = useRef(pathname);
   useEffect(() => {
     if (!open) {

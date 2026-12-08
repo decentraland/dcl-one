@@ -13,13 +13,11 @@ from pathlib import Path
 POSTGRES = 'postgres:18.6-bookworm@sha256:afc7e2d441324c0388fa80c3d24f733b4194a4eb7f47dd8ee2b08eb1a24a647c'
 ROOT = Path(__file__).resolve().parents[1]
 
-
 def docker(*args, check=True):
     result = subprocess.run(['docker', *args], capture_output=True, text=True)
     if check and result.returncode:
         raise RuntimeError(f'Docker {args[0]} failed: {result.stderr or result.stdout}')
     return result
-
 
 def wait_until(check, description, timeout=90):
     deadline = time.monotonic() + timeout
@@ -34,7 +32,6 @@ def wait_until(check, description, timeout=90):
         delay = min(delay * 2, 2)
     raise RuntimeError(f'Timed out: {description}')
 
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--apis', default='foundation-apis:nix')
@@ -48,12 +45,10 @@ def main():
         if args.revision:
             assert config['Labels']['org.opencontainers.image.revision'] == args.revision
             assert f'COMMIT_HASH={args.revision}' in config['Env'], 'Images must report their build revision'
-    # The Cast presenter's process (CAST_BOT_BIN) loads in the APIs image: on an empty stdin it exits 0.
     apis_env = dict(item.split('=', 1) for item in
                     json.loads(docker('image', 'inspect', args.apis).stdout)[0]['Config']['Env'])
     assert 'CAST_BOT_BIN' in apis_env, 'The APIs image must name its cast-bot'
     docker('run', '--rm', '--read-only', '--network', 'none', '--entrypoint', apis_env['CAST_BOT_BIN'], args.apis)
-    # The message router, run as its own container from the APIs image, loads: its help exits 0.
     docker('run', '--rm', '--read-only', '--network', 'none', '--entrypoint', '/bin/catalyst-message-router',
            args.apis, '--help')
 
@@ -66,7 +61,6 @@ def main():
     logs.mkdir(parents=True, exist_ok=True)
     docker('pull', POSTGRES)
     try:
-        # No upstream data or network access is available to these services.
         docker('network', 'create', '--internal', name)
         for volume in volumes:
             docker('volume', 'create', volume)
@@ -100,8 +94,7 @@ def main():
                '-v', f'{volumes[2]}:/data', '-e', 'CATALYST_URL=http://api:5210',
                '-e', f'CATALYST_DATABASE_URL={database}', '-e', f'SESSION_SECRET={secrets.token_hex(32)}',
                args.sites)
-        # Internal networks need no host port forwarding. Use the shipped Node
-        # runtime as the HTTP client, exercising DNS and container listeners.
+        # Internal networks need no host port forwarding; the shipped Node runtime is the HTTP client, exercising DNS and listeners.
         def get(url, body=False):
             result = docker('exec', sites, 'node', '-e', '''
                 fetch(process.argv[1], {signal: AbortSignal.timeout(30000)}).then(async r => {
@@ -152,21 +145,18 @@ def main():
         delivered = get(sites_url + '/play/sites-play.json')
         assert delivered and delivered['sha256'] == hashlib.sha256(manifest).hexdigest(), 'Wrong Explorer build manifest'
         play = json.loads(manifest)
-        # Compare actual HTTP bytes to the verified producer, including both WASM
-        # modules and the worker/bridge that must share their protocol.
+        # Compare served bytes with the verified producer, including both WASM modules and the worker/bridge protocol.
         for path in ('engine/pkg/webgpu_build_bg.wasm', 'engine/pkg/webgpu_build.js',
                      'engine/pkg-scene/dcl_scene_wasm_bg.wasm', 'bridge-scene/static/BevyExplorerUI/about',
                      'service_worker.js', 'preview_realm.js'):
             delivered = get(sites_url + '/play/' + path)
             assert delivered and delivered['sha256'] == play['files'][path], f'Sites serves different Explorer bytes: {path}'
-            # Revalidated files of a fixed length (the JS glue) change between builds: the validator
-            # names the bytes, never the size and the image's one modification time.
+            # Revalidated fixed-length files (the JS glue) change between builds: the validator names the bytes, never the size or the modification time.
             assert delivered['etag'] == f'W/"{play["files"][path][:32]}"', f"Sites must validate {path} by its bytes: {delivered['etag']}"
             # The image's one modification time is a validator too, for a cache that revalidates by date.
             assert delivered['lastModified'] is None, f"Sites must send {path} without a date: {delivered['lastModified']}"
         print(f"Sites serves verified Bevy producer {play['build_revision']}")
-        # The avatar preview from the same build: its page revalidates, the files it loads are
-        # content-hashed and immutable (the Sites server's /assets/).
+        # The avatar preview from the same build: its page revalidates; its content-hashed files are immutable.
         page = get(sites_url + '/avatar-preview/', body='text')
         assert page and page['sha256'] == play['files']['avatar-preview/index.html'], 'Sites serves a different avatar preview page'
         assert 'max-age=0' in (page['cacheControl'] or ''), f"The avatar preview page must revalidate: {page['cacheControl']}"
@@ -177,7 +167,7 @@ def main():
         delivered = get(sites_url + '/assets/avatar-preview/' + module.removeprefix('avatar-preview/assets/'))
         assert delivered and delivered['sha256'] == play['files'][module], f'Sites serves different avatar preview bytes: {module}'
         assert 'immutable' in (delivered['cacheControl'] or ''), f"Avatar preview modules must be immutable: {delivered['cacheControl']}"
-        # The component gallery (infra/packages/ui-gallery.nix): static files ahead of the Sites routes.
+        # The component gallery: static files ahead of the Sites routes.
         gallery = get(sites_url + '/ui-gallery/', body='text')
         assert gallery and 'name="robots" content="noindex"' in gallery['body'], 'Sites must serve the UI gallery at /ui-gallery/'
         script = re.search(r'src="\./(assets/[^"]+\.js)"', gallery['body'])
@@ -190,9 +180,7 @@ def main():
         assert base == sites_url + '/play/bridge-scene/static/', 'Bridge content must resolve under this Sites origin'
         delivered = get(base + entity)
         assert delivered and delivered['sha256'] == play['files']['bridge-scene/static/' + entity], 'Bridge entity is not the compiled bundle'
-        # The engine's default portable on /play (MOVEMENT_SCENE,
-        # apps/bevy-explorer/src/play/lib/engineLaunch.ts):
-        # the realm as built, whose relative content url resolves beside it under /play/.
+        # The engine's default portable on /play (MOVEMENT_SCENE): the realm as built, its relative content url resolved under /play/.
         movement = 'movement-scene/static/'
         realm = get(sites_url + '/play/' + movement + 'MovementScene/about', body=True)
         assert realm and realm['sha256'] == play['files'][movement + 'MovementScene/about'], 'Sites must serve the bundled movement scene'
@@ -217,7 +205,6 @@ def main():
         docker('network', 'rm', name, check=False)
         for volume in volumes:
             docker('volume', 'rm', volume, check=False)
-
 
 if __name__ == '__main__':
     main()

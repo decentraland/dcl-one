@@ -18,8 +18,7 @@ describe('getPointerCoords', () => {
     scene.getEngine().dispose();
   });
 
-  // A drop ends an HTML5 drag, which sends Babylon no pointer events: the point has to come
-  // back without waiting for the next one, or the item only appears once the mouse moves.
+  // A drop sends Babylon no pointer events, so the point is returned at once, not on the next move.
   it('answers right away, without a pointer event', () => {
     const point = getPointerCoords(scene, { x: 0, y: 0 });
     expect(point).not.toBeNull();

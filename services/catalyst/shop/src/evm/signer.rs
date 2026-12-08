@@ -405,7 +405,6 @@ impl DirectSigner {
                 }
             }
             wallet.release_nonce(lock).await;
-            // Logged here, so a send whose caller went away still leaves its outcome.
             match &sent {
                 Ok(hash) => {
                     tracing::info!(tx_hash = %hash, relayer = %wallet.relayer_address, nonce = allocation.nonce, "{log_msg}");
@@ -492,7 +491,6 @@ impl DirectSigner {
                      same key to re-send it"
                 )));
             }
-            // Logged here, so a send whose caller went away still leaves its outcome.
             tracing::info!(tx_hash = %tx_hash, relayer = %wallet.relayer_address, nonce = allocation.nonce, "broadcast recorded contract call via JSON-RPC");
             Ok(())
         })

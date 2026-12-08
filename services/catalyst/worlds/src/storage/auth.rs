@@ -385,7 +385,6 @@ pub async fn verify_request(
         )));
     }
 
-    // The payload joins the raw headers: an absent one is the empty string.
     let ts = timestamp_raw.unwrap_or("").to_lowercase();
     let signed_metadata = metadata_raw.unwrap_or("");
     let v6: Vec<String> = paths
@@ -409,7 +408,6 @@ pub async fn verify_request(
             if legacy == v6 {
                 return Err(err);
             }
-            // A chain failure answers the legacy attempt the same way.
             match_payloads(&authority?, &legacy)?;
         }
         Err(err) => return Err(err),
@@ -461,7 +459,6 @@ mod tests {
                 "Signature timestamp is too far in the future: signature timestamp: 1700000060001, local timestamp: 1700000000000".into()
             )
         );
-        // Not truncated to seconds: 999 ms past the window is already expired.
         assert!(check_freshness(Some(&at(-60_999)), NOW_MS).is_err());
     }
 
@@ -491,7 +488,6 @@ mod tests {
                 "{raw:?}"
             );
         }
-        // Absent, empty and blank read as 0, which is long expired.
         for raw in [None, Some(""), Some("   ")] {
             assert!(matches!(
                 check_freshness(raw, NOW_MS).unwrap_err(),
@@ -620,7 +616,6 @@ mod tests {
                 r#"{"sceneId":"a","sceneid":"b"}"#,
                 r#"Invalid chain metadata: "sceneId" delivered under 2 spellings"#,
             ),
-            // Upstream's order: parcel is checked before sceneId.
             (
                 r#"{"SceneId":"a","Parcel":"0,0"}"#,
                 r#"Invalid chain metadata: expected "parcel", got "Parcel""#,
@@ -718,7 +713,6 @@ mod tests {
     }
 
     const CONTRACT: &str = "0x00000000000000000000000000000000000c0de1";
-    // Mixed case, so the legacy (all-lowercase) payload differs from the 6.x one.
     const METADATA: &str = r#"{"sceneId":"bafkreiABC"}"#;
 
     fn paths() -> Vec<String> {
@@ -831,7 +825,6 @@ mod tests {
             3_600_000,
         );
         let (result, calls) = verify_counting(&headers, false).await;
-        // One verify_eip1654: the raw hash, then the EIP-191 hash.
         assert_eq!(calls, 2);
         let Err(err) = result else {
             panic!("a rejected contract link verified")
@@ -877,7 +870,6 @@ mod tests {
             let (result, calls) = verify_counting(&headers, true).await;
             assert_eq!(calls, 1, "{accepted}");
             if accepted == "/elsewhere" {
-                // Upstream's refusal names the last candidate it tried.
                 let Err(err) = result else {
                     panic!("a payload no candidate signs verified")
                 };

@@ -1,6 +1,4 @@
-/* The page the HUD draws on. Each host's global stylesheet imports it after the tokens (react-web's
-   src/styles/global.css, Sites' apps/bevy-explorer/src/play/styles/global.css) and adds what is its
-   own; the UI gallery's HUD canvas imports it too. */
+/* Shared page styles, imported after the tokens by each host and the UI gallery. */
 
 * {
   box-sizing: border-box;

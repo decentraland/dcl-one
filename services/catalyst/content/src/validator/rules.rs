@@ -352,9 +352,7 @@ impl<E: ExternalCalls, B: BlockchainChecker> ContentValidator<'_, E, B> {
             .await
         {
             Ok(()) => ValidationResponse::Ok,
-            // A contract-wallet link this node could not ask about (no
-            // ETH_RPC_URL, the RPC failed, or the client source spent its
-            // contract-wallet checks) is undecided, not invalid.
+            // A contract-wallet link this node cannot ask about (no ETH_RPC_URL, RPC failure, or spent checks) is undecided, not invalid.
             Err(
                 e @ (AuthError::Eip1654ValidationFailed(_)
                 | AuthError::Eip1654NotImplemented
@@ -412,7 +410,6 @@ impl<E: ExternalCalls, B: BlockchainChecker> ContentValidator<'_, E, B> {
             deployment.files.values().map(UploadedFile::len).sum()
         };
 
-        // Compares total / pointers > max without truncating the quotient.
         let allowed_bytes = (entity.pointers.len().max(1) as u64).saturating_mul(max_size_bytes);
         if total_size > allowed_bytes {
             return ValidationResponse::fail(format!(
@@ -1528,7 +1525,6 @@ mod tests {
                 id: "bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenosa7776".into(),
                 entity_type: EntityType::Profile,
                 pointers: vec![OWNER.to_string()],
-                // No face thumbnail is required in this window.
                 timestamp: adr_timestamps::ADR_290_OPTIONAL + 1000,
                 content: vec![],
                 version: "v3".into(),
@@ -1576,7 +1572,6 @@ mod tests {
         #[tokio::test(start_paused = true)]
         async fn the_checks_of_one_entity_share_one_deadline() {
             assert!(access_with(Duration::from_secs(10)).await.is_ok());
-            // Names and items each within the deadline, together past it.
             let late = access_with(ACCESS_DEADLINE * 2 / 3).await;
             assert!(timed_out(&late), "{late:?}");
         }
@@ -1711,12 +1706,9 @@ mod tests {
                     );
                 }
             }
-            // Fractional slots are refused on a new deploy; a peer's entity keeps the old reading.
             assert!(!slots_pass(&profile_with_emote_slots("1.5"), false));
             assert!(slots_pass(&profile_with_emote_slots("1.5"), true));
-            // `-0.0` and `0` are one slot.
             assert!(!slots_pass(&profile_with_emote_slots("0,-0.0"), false));
-            // Slots are unique across every avatar of the profile.
             let two_avatars = |first: &str, second: &str| {
                 let mut d = profile_with_emote_slots(first);
                 let metadata = d.entity.metadata.as_mut().unwrap();
@@ -1842,13 +1834,11 @@ mod tests {
                     errors(profile_content(&with_extra(ts, ("other.png", "QmO")))),
                     vec![not_expected("other.png", "QmO")]
                 );
-                // Only the last extension is dropped, and the hash must match the snapshot.
                 assert!(profile_content(&with_extra(ts, ("body", "QmB"))).is_ok());
                 assert!(profile_content(&with_extra(ts, ("body.jpg", "QmB"))).is_ok());
                 assert!(!profile_content(&with_extra(ts, ("body.png.bak", "QmB"))).is_ok());
                 assert!(!profile_content(&with_extra(ts, ("face256.png", "QmB"))).is_ok());
             }
-            // From ADR-45, before the mandatory files of ADR-158.
             let stray = [("other.png", "QmO"), ("face256.png", "QmX")];
             assert_eq!(
                 errors(profile_content(&profile_with_files(
@@ -1896,15 +1886,12 @@ mod tests {
                 );
             }
             assert!(profile_content(&bare(adr_timestamps::ADR_158 - 1)).is_ok());
-            // In the optional window only a profile still carrying snapshots,
-            // content or uploads is held to it.
             let optional = adr_timestamps::ADR_290_OPTIONAL + 1000;
             assert!(profile_content(&bare(optional)).is_ok());
             assert_eq!(
                 errors(profile_content(&profile_with_files(optional, &[]))),
                 both_missing
             );
-            // File names are matched case-insensitively.
             let mut upper = profile_with_files(
                 adr_timestamps::ADR_158,
                 &[("Body.PNG", "QmB"), ("FACE256.png", "QmF")],
@@ -1962,7 +1949,6 @@ mod tests {
                     profile_images(ts, &[]).is_ok(),
                     "no avatars, nothing checked"
                 );
-                // Read with JS truthiness: "", 0, false and null are missing.
                 for bad in [
                     json!({ "face256": "QmF" }),
                     json!({ "body": "QmB" }),
@@ -1986,8 +1972,6 @@ mod tests {
             assert!(
                 profile_images(adr_timestamps::ADR_290_REJECTED, &[json!({ "body": "" })]).is_ok()
             );
-            // In the optional window a profile without snapshots, content or
-            // uploads is not held to it; one avatar with snapshots opts all in.
             let optional = adr_timestamps::ADR_290_OPTIONAL + 1000;
             assert!(profile_images(optional, &[json!(null)]).is_ok());
             assert_eq!(
@@ -2118,7 +2102,6 @@ mod tests {
                 hash: hash.into(),
             })
             .collect();
-            // `extra` would fail the later cross-check; the profile step answers first.
             assert_eq!(
                 errors(validator.validate(&d.view()).await),
                 vec![format!(
@@ -2194,11 +2177,9 @@ mod tests {
                     );
                 }
             }
-            // Fractional slots are refused on a new deploy; a peer's entity keeps the old reading.
             assert!(!slots_pass(&outfits_with_slots("1.5", ""), false));
             assert!(slots_pass(&outfits_with_slots("1.5", ""), true));
             assert!(!slots_pass(&outfits_with_slots("4.5", ""), true));
-            // `-0.0` and `0` are one slot.
             assert!(!slots_pass(&outfits_with_slots("0,-0.0", ""), false));
         }
 

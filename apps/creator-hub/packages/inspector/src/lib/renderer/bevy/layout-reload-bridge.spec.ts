@@ -3,13 +3,6 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { BevySceneContext } from './BevySceneContext';
 import { createLayoutReloadBridge } from './layout-reload-bridge';
 
-/**
- * The layout-reload bridge reboots the Bevy engine when the parcel layout changes
- * (#1369) — a parcel edit rewrites scene.json but the already-booted engine keeps
- * its old dimensions until it re-fetches the realm at a fresh boot. It watches the
- * Scene editor component's parcels and reboots, debounced, but ONLY when the
- * parcels actually change (not on a name/description edit).
- */
 describe('createLayoutReloadBridge', () => {
   let ctx: BevySceneContext;
   let reboots: number;
@@ -34,7 +27,7 @@ describe('createLayoutReloadBridge', () => {
     ctx = new BevySceneContext();
     reboots = 0;
     reloaded = 0;
-    armed = false; // starts "loading" — the first scene set is the baseline
+    armed = false;
     disconnect = createLayoutReloadBridge({
       context: ctx,
       debounceMs: DEBOUNCE,
@@ -48,8 +41,6 @@ describe('createLayoutReloadBridge', () => {
     });
   });
 
-  // Set the loaded scene (baseline), let the debounce settle, then arm — mirrors
-  // the real boot: the initial CRDT load writes the Scene, then forwarding arms.
   const loadBaseline = async (parcels: Array<{ x: number; y: number }>) => {
     await setScene(baseScene(parcels));
     await vi.advanceTimersByTimeAsync(DEBOUNCE + 1);
@@ -71,7 +62,7 @@ describe('createLayoutReloadBridge', () => {
           { x: 1, y: 0 },
         ]),
       );
-      expect(reboots).toBe(0); // debounced — nothing yet
+      expect(reboots).toBe(0);
       await vi.advanceTimersByTimeAsync(DEBOUNCE + 1);
       expect(reboots).toBe(1);
     });
@@ -140,7 +131,6 @@ describe('createLayoutReloadBridge', () => {
 
   describe('during the initial load (before arming)', () => {
     it('should NOT reload even though parcels change', async () => {
-      // Two Scene writes arrive in the load burst; neither should reload.
       await setScene(baseScene([{ x: 0, y: 0 }]));
       await setScene(
         baseScene([

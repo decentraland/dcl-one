@@ -47,9 +47,6 @@ import './ScriptInspector.css';
 
 type ScriptModuleMode = 'create' | 'import' | undefined;
 
-// Human phrasing for each reaction event a smart item can declare (via `@event`), used for the
-// Reactions button labels and the prompt sentences. Unknown events fall back to a generic
-// phrasing so a new `@event` still works without touching this map.
 const EVENT_LABEL: Record<string, string> = {
   enter: 'When a player enters…',
   exit: 'When a player leaves…',
@@ -117,7 +114,6 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
     [scripts, setComponentValue],
   );
 
-  // memoize parsed layouts to avoid re-parsing on every render
   const parsedLayouts = useMemo(() => {
     return scripts.map(script => parseLayout(script.layout));
   }, [scripts]);
@@ -259,7 +255,7 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
                 const msg = `Failed to reload script '${script.path}'`;
                 console.error(`${msg}:`, error);
                 if (!firstError) firstError = msg;
-                return script; // keep existing if read fails
+                return script;
               }
             }),
           );
@@ -330,7 +326,6 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
 
         if (currentScript?.path === path) return;
 
-        // check for duplicates (excluding current script when updating)
         const scriptsToCheck = isNewScript ? scripts : scripts.filter((_, i) => i !== index);
         const isDuplicate = isScriptAlreadyAdded(scriptsToCheck, path);
 
@@ -451,8 +446,6 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
     [handleUpdateDynamicField, getMissingFileError, scripts],
   );
 
-  // The union of reaction events declared by this entity's scripts (via `@event`). Non-empty =>
-  // show the Reactions section, with one prompt button per event.
   const reactionEvents = useMemo(() => {
     const all: string[] = [];
     for (const layout of parsedLayouts) {
@@ -461,8 +454,6 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
     return all;
   }, [parsedLayouts]);
 
-  // Hand a natural-language reaction prompt to the host's AI assistant (opens the panel and
-  // seeds the composer, without sending). The item's name binds the sentence to this instance.
   const promptReaction = useCallback(
     (build: (label: string) => string) => {
       const name = sdk.components.Name.getOrNull(entityId)?.value?.trim();

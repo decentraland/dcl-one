@@ -13,14 +13,11 @@ import {
 import { getMaticChainId } from '@/data/lib/creators/publishCollection'
 import { SellItemError } from '@/data/lib/creators/sales'
 
-// Role lists this tab saved: the builder reports minters and managers from its chain copy, which lags the
-// transaction by a while, so a refetch in between must not bring the old list back. Keyed by wallet too,
-// so switching accounts in the tab never shows the previous one's save.
+// Role lists saved in this tab: the builder's chain copy lags the transaction, so a refetch must not restore the old list. Keyed by wallet too.
 const savedInSession = new Map<string, string[]>()
 const sessionKey = (address: string, collection: Collection, kind: RoleKind) =>
   `${address.toLowerCase()}:${collection.id}:${kind}`
 
-/** The senders or collaborators to show: what this tab last saved, else what builder-server reports. */
 export function useRoleAddresses(session: Session, collection: Collection, kind: RoleKind): string[] {
   return (
     savedInSession.get(sessionKey(session.address, collection, kind)) ??
@@ -28,17 +25,14 @@ export function useRoleAddresses(session: Session, collection: Collection, kind:
   )
 }
 
-// The legacy builder's event names: senders are the contract's minters, collaborators its managers.
 export type SetRolesVariables = {
   collection: Collection
   kind: RoleKind
   current: string[]
   next: string[]
-  /** The wallet prompt is over; the transaction is mining. */
   onSigned?: () => void
 }
 
-/** Grants and revokes a role in one transaction and waits until it is mined. */
 export function useSetCollectionRoles(session: Session | null) {
   const queryClient = useQueryClient()
   const chainId = getMaticChainId()

@@ -1,43 +1,27 @@
 import type { Hex } from "viem";
 
-/**
- * A sale paid with Credits as kept before it was signed: what an execution must carry to count as this purchase. A split's
- * (Credits and MANA together), or a Credits part's whose credits pay it all (`CreditSale`, with `creditValueWei`).
- */
 export interface SplitSale {
   buyer: string
   chainId: number
   manager: string
-  /** The credit the node issued for it (its id, whose salt the call spends). */
   creditId: string
-  /** The credit's exact value C and the MANA gap G, in wei. */
   creditWei: string
   gapWei: string
   /**
-   * The credit's own value, in wei, where it isn't the signed cap `creditWei`: a Credits group paid by its credits (one
-   * credit, the node's value with its headroom, under the cap the node signed). A split's credit is exactly its cap.
+   * The credit's value in wei where it isn't the signed cap `creditWei`. A split's credit is exactly its cap.
    */
   creditValueWei?: string
-  /** The external call as reviewed: its venue (`target`), its function (`selector`) and its data (price, coupon, buyer). */
   target: string
   selector: Hex
   callData: Hex
   /**
-   * The identity of what was dispatched (`splitEnvelope` of its exact bytes), kept before they left: the relayed execution
-   * as signed (the `data` the relay sends to the manager, `transactionData.params[1]`), or the useCredits call the
-   * buyer's wallet was handed. Only a revert of these very bytes is this sale's; none kept, no revert is.
+   * The identity of what was dispatched (`splitEnvelope` of its exact bytes): only a revert of these very bytes is this sale's.
    */
   envelope?: Hex
-  /** Its line in the hold the web Shop and /play share (shop/checkout/purchase/splitHold), and the attempt it wrote there. */
   hold?: { line: string; attempt: string }
-  /**
-   * When the issued credit stops being spendable (unix seconds), kept with its terms before anything was sent, so finding
-   * the sale out never depends on another record. None on a sale kept before it was: no expiry of its own to prove.
-   */
   creditExpiresAt?: number
 }
 
-/** Whether a structurally valid shape for a split sale (a ledger record read back, say). */
 export function isSplitSale(v: unknown): v is SplitSale {
   if (!v || typeof v !== 'object') return false
   const s = v as Record<string, unknown>

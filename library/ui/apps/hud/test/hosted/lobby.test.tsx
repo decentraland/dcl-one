@@ -26,7 +26,6 @@ import cardStyles from '../../features/lobby/LobbyCards.module.css'
 import { openPassport } from '../../features/profile/Passport'
 import { openWebShop, shopInWorld } from '../../features/shop/whereShopOpens'
 
-// Where the Shop pill goes is whereShopOpens' to decide (its own test covers the host and `?mock=1`): here it answers as told.
 vi.mock('../../features/shop/whereShopOpens', () => ({ shopInWorld: vi.fn(() => false), openWebShop: vi.fn() }))
 
 // The passport is its own page: here only where the profile menu opens it is looked at.
@@ -48,7 +47,6 @@ vi.mock('@explorer-core/features/lobby/lobbyApi', async (importOriginal) => ({
   fetchHighlighted: vi.fn(async () => []),
   fetchWhereabouts: vi.fn(async () => new Map()),
   fetchCrowd: vi.fn(async () => ({ x: 5, y: 6 })),
-  // a friend's location title would otherwise read the live places service
   whereTitle: vi.fn(async (where: FriendWhere) => (where.kind === 'genesis' ? `${where.parcel.x},${where.parcel.y}` : where.kind === 'world' ? where.world : 'Lobby'))
 }))
 
@@ -79,7 +77,6 @@ afterEach(() => {
   vi.restoreAllMocks()
   vi.clearAllMocks()
 })
-
 
 function lobbyRead(session: ReturnType<typeof fakeSession>, events: EventData[], status: QueryStatus = 'loaded'): void {
   const store = session.events.data.store
@@ -165,7 +162,6 @@ describe('lobby controls', () => {
     rerender(lobby(session))
     await waitFor(() => expect(fetchLandingPlace).toHaveBeenCalledWith({ world: 'my-home.dcl.eth', parcel: { x: 12, y: -7 } }))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Jump In' })).toBeEnabled())
-    // the place couldn't be read: the card stands in with the world's name
     expect(screen.getByText('my-home.dcl.eth')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Jump In' }))
     expect(session.pickDestination).toHaveBeenCalledWith(null)
@@ -295,7 +291,6 @@ describe('lobby controls', () => {
       const frame = screen.getByRole('dialog', { name: 'Backpack' })
       const dim = frame.previousElementSibling as HTMLElement
       const page = screen.getByRole('button', { name: 'Customize' }).parentElement!
-      // shut until the engine has drawn the avatar: until then the lobby's stage or the world is under it
       expect(dim.style.clipPath).toBe('')
       expect(page.style.clipPath).toBe('')
       session.avatarPreviewReady = true
@@ -947,7 +942,6 @@ describe('lobby layout editor', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Customize lobby layout' }))
     const modal = screen.getByRole('dialog', { name: 'Customize Lobby' })
     expect(within(modal).queryByRole('button', { name: 'Add Friends' })).not.toBeInTheDocument()
-    // jsdom lays nothing out: the modal's box is the point (0, 0), where the drop lands
     const friends = screen.getByRole('group', { name: 'Friends widget' })
     fireEvent.pointerDown(friends, { pointerId: 1, button: 0, clientX: 0, clientY: 0 })
     act(() => {

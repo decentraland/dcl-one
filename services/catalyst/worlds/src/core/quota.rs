@@ -319,7 +319,6 @@ impl CoreState {
             .map_err(CapError::Authority)?
             .ok_or(CapError::OwnerNotFound)?,
         };
-        // No allowance source: nothing to re-check, so no wallet lock.
         if !self.allowance.is_limited() {
             return Ok(SceneCap {
                 max: limits.max_size_bytes,
@@ -335,7 +334,6 @@ impl CoreState {
             .held_world_keys_using(conn.as_deref_mut(), &owner)
             .await
             .map_err(CapError::Authority)?;
-        // `owner` was resolved as this world's holder.
         if let Some(held) = held.as_mut()
             && !held.iter().any(|h| h == world.key())
         {
@@ -351,7 +349,6 @@ impl CoreState {
         };
         let usage = wallet_usage(&mut *conn, &owner, held.as_deref()).await?;
         let charged_world = usage.dcl_names.iter().find(|w| w.name == world.key());
-        // Only scenes the owner's usage counts are credited.
         let credited: i64 = match (parcels, charged_world) {
             (_, None) => 0,
             (Some(parcels), Some(_)) => {
@@ -539,7 +536,6 @@ impl CoreState {
             .iter()
             .filter_map(|(_, owner)| Address::parse(owner.as_deref()?).ok())
             .collect();
-        // The live holders too, so a NAME's new holder is evaluated before the owner reconcile.
         let worlds: Vec<WorldName> = rows.into_iter().map(|(w, _)| w).collect();
         for (world, holder) in self.policy.reconcile_owners(&worlds).await {
             match holder {
@@ -555,7 +551,6 @@ impl CoreState {
         let mut failed = Vec::new();
         let mut consecutive = 0;
         for owner in owners {
-            // A source that keeps failing is not asked about every owner.
             if consecutive >= QUOTA_PASS_MAX_CONSECUTIVE_FAILURES {
                 failed.push(owner);
                 continue;

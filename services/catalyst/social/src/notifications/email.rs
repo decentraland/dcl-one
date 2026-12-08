@@ -270,7 +270,6 @@ impl EmailSender {
         }
         let sender = self.clone();
         let min = self.cfg.disposable_min_domains;
-        // Warn on the first failure, debug while it lasts, info on recovery.
         let failing = Arc::new(std::sync::atomic::AtomicBool::new(false));
         jobs.spawn_periodic(
             "notification-disposable-domains",
@@ -382,7 +381,6 @@ impl EmailSender {
         let mut data = validate_email_data(source, &link, user_name);
         let (template, own) = self.confirmation_template(source);
         if own {
-            // The dedicated templates' own fields.
             data["confirmUrl"] = json!(link);
             data["code"] = json!(code);
             data["source"] = json!(source.as_str());
@@ -541,7 +539,6 @@ impl EmailSender {
         else {
             return Ok(None);
         };
-        // `new URL(path, base)`: the absolute path replaces any base path.
         let sign = |path: String| {
             url::Url::parse(&unsubscribe.base_url)
                 .and_then(|base| base.join(&path))
@@ -556,7 +553,6 @@ impl EmailSender {
         );
         data.insert("address".into(), json!(to));
         data.insert("content".into(), json!(rendered.content));
-        // Absent fields stay absent, as `JSON.stringify` dropped them.
         for key in [
             "actionButtonLink",
             "actionButtonText",
@@ -1193,7 +1189,6 @@ mod tests {
             Some("some-super-secret-key"),
             "https://notifications.decentraland.org/base-path-is-replaced/",
         );
-        // notifications-workers processor/test/unit/adapters/__snapshots__/email-renderer.spec.ts.snap
         const OLD: &str = "0x1234567890ABCDEF1234567890ABCDEF12345678";
         let data = s
             .notification_data(

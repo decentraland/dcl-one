@@ -1,7 +1,5 @@
-// A Web Lock held until the returned release, or until the page goes (the browser lets a closed or crashed page's locks
-// go): the way to make one tab of this browser the only one running something, such as a credits + MANA sale of one item.
+// A Web Lock held until the returned release, or until the page goes. Makes one tab the only one running something, such as a sale.
 
-/** Takes `name` only if no page holds it: null when one does, and null too without Web Locks, where nothing proves it. */
 export function webLock(locks: LockManager | null | undefined, name: string): Promise<(() => void) | null> {
   return new Promise((resolve) => {
     if (!locks) return resolve(null);
@@ -19,7 +17,6 @@ export function webLock(locks: LockManager | null | undefined, name: string): Pr
   });
 }
 
-/** This page's Web Locks, or null where the browser has none. */
 export function pageLocks(): LockManager | null {
   try {
     return typeof navigator !== "undefined" && navigator.locks ? navigator.locks : null;
@@ -28,7 +25,6 @@ export function pageLocks(): LockManager | null {
   }
 }
 
-/** A new id for one run of something held under a lock (a sale's or an approval's attempt): what its records are kept by. */
 export function newAttemptId(): string {
   const bytes = new Uint8Array(16);
   crypto.getRandomValues(bytes);

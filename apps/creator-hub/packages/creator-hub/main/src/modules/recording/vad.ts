@@ -6,14 +6,12 @@
 export type SpeechRegion = { start: number; end: number };
 
 const FRAME_MS = 30;
-// Pauses shorter than this stay inside one region (breaths, commas).
 const MERGE_GAP_MS = 500;
 const PAD_MS = 200;
 const MIN_SPEECH_MS = 200;
 // Absolute floor on the speech threshold (16-bit RMS), so a near-silent room can't make its
 // own hiss count as speech.
 const MIN_THRESHOLD = 300;
-// Speech must stand this far above the room's noise floor.
 const NOISE_FACTOR = 4;
 
 function frameRms(samples: Int16Array, from: number, to: number): number {

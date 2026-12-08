@@ -189,7 +189,6 @@ async fn batches_report_what_is_missing_and_the_last_one_publishes() {
     assert_eq!(body, json!({ "missing": hashes(&u, &[0, 1, 2]) }));
     let body = expect_batch(&f.app, &u, Batch::of(&owner, true, &[0]), 202).await;
     assert_eq!(body, json!({ "missing": hashes(&u, &[1, 2]) }));
-    // The original signer resumes without the manifest.
     let body = expect_batch(&f.app, &u, Batch::of(&owner, false, &[1]), 202).await;
     assert_eq!(body, json!({ "missing": hashes(&u, &[2]) }));
     assert_eq!(
@@ -216,7 +215,6 @@ async fn batches_report_what_is_missing_and_the_last_one_publishes() {
         assert!(f.storage.exist(hash).await.unwrap());
     }
 
-    // A lost completion answer is replayed; any signer's batch of a live entity gets it too.
     let retry = expect_batch(&f.app, &u, Batch::of(&owner, false, &[2]), 200).await;
     assert_eq!(retry, done);
     let stranger = Wallet::random();
@@ -263,7 +261,6 @@ async fn every_batch_is_authenticated_and_only_the_starter_resumes_without_the_m
             u.entity_id
         )
     );
-    // With the manifest a stranger is checked for the permission like a publish.
     let body = expect_batch(&f.app, &u, Batch::of(&stranger, true, &[0]), 400).await;
     assert!(
         body["message"]
@@ -272,14 +269,12 @@ async fn every_batch_is_authenticated_and_only_the_starter_resumes_without_the_m
             .contains("has no permission to publish"),
         "{body}"
     );
-    // A chain over another id does not authenticate a batch of this entity.
     let other_id = hash_bytes_v1(b"another entity");
     let forged = Batch {
         chain_over: Some(other_id.clone()),
         ..Batch::of(&owner, false, &[0])
     };
     let body = expect_batch(&f.app, &u, forged, 400).await;
-    // Upstream `authenticateRequest` with `@dcl/crypto`'s final-authority text.
     assert_eq!(
         body["message"],
         format!(
@@ -295,7 +290,6 @@ async fn every_batch_is_authenticated_and_only_the_starter_resumes_without_the_m
             .unwrap();
     assert_eq!(staged, 1, "only the manifest is staged");
 
-    // An authorized grantee with the manifest still cannot add to another account's upload.
     let grantee = Wallet::random();
     grant_parcels(&f.pool, &world, &grantee.address, &["0,0"]).await;
     let body = expect_batch(&f.app, &u, Batch::of(&grantee, true, &[0]), 400).await;
@@ -503,7 +497,6 @@ async fn a_first_batch_is_dated_when_it_arrives() {
         bytes::Bytes::copy_from_slice(head),
         bytes::Bytes::copy_from_slice(tail),
     );
-    // Half the body, a stall, then the rest.
     let stream = futures::stream::iter([Ok::<_, std::io::Error>(head)]).chain(
         futures::stream::once(async move {
             tokio::time::sleep(std::time::Duration::from_millis(STALL_MS as u64)).await;
@@ -624,7 +617,6 @@ async fn an_expired_upload_is_refused_and_reclaimed_by_the_cleanup() {
     let _cleanup = CLEANUP.lock().await;
     age_upload(&f, &u, std::time::Duration::from_secs(2 * 3600)).await;
 
-    // Without a live upload a resume must restart, and the expired one cannot be resumed.
     let body = expect_batch(&f.app, &u, Batch::of(&owner, false, &[1]), 400).await;
     assert!(
         body["message"]
@@ -720,7 +712,6 @@ async fn the_cleanup_keeps_files_something_else_names() {
     let (world, owner) = owned(&f).await;
     let u = upload(&world, 2);
     expect_batch(&f.app, &u, Batch::of(&owner, true, &[0]), 202).await;
-    // Another scene, published from the stored file alone, names the same file.
     let (other_world, other_owner) = owned(&f).await;
     let entity = publish_entity(
         &other_world,
@@ -860,7 +851,6 @@ async fn an_account_holds_at_most_its_uploads() {
     );
     assert!(retry_after(&headers) >= 1);
     assert_eq!(pending_count(&f.pool, &b.entity_id).await, 0);
-    // Completing the first upload frees the slot.
     expect_batch(&f.app, &a, Batch::of(&owner, false, &[0]), 200).await;
     expect_batch(&f.app, &b, Batch::of(&owner, true, &[]), 202).await;
 }
@@ -919,7 +909,6 @@ async fn batch_bytes_are_rate_limited_per_minute() {
 
 #[tokio::test]
 async fn staging_budgets_refuse_what_can_never_fit_and_throttle_what_others_fill() {
-    // The node budget is shared with every other test; the account budget is this wallet's.
     let Some(f) = fixture_with_limits(limits(|l| l.max_pending_bytes_per_deployer = 3_000)).await
     else {
         return;
@@ -968,7 +957,6 @@ async fn staging_is_held_to_the_owners_storage_allowance() {
     let Some(f) = fixture().await else { return };
     let (world, owner) = owned(&f).await;
     let u = upload_of(&world, &["0,0"], 2, 64);
-    // An allowance that cannot be read refuses the batch, as a publish.
     f.allowance.set(&owner.address, None);
     let body = expect_batch(&f.app, &u, Batch::of(&owner, true, &[0]), 503).await;
     assert!(
@@ -980,7 +968,6 @@ async fn staging_is_held_to_the_owners_storage_allowance() {
     );
     f.allowance.set(&owner.address, Some(100));
     expect_batch(&f.app, &u, Batch::of(&owner, true, &[0]), 202).await;
-    // The resume skips the permission, not the allowance.
     let body = expect_batch(&f.app, &u, Batch::of(&owner, false, &[1]), 400).await;
     assert_eq!(
         body["message"],
@@ -989,7 +976,6 @@ async fn staging_is_held_to_the_owners_storage_allowance() {
     f.allowance.set(&owner.address, Some(128));
     expect_batch(&f.app, &u, Batch::of(&owner, false, &[1]), 200).await;
 
-    // An owner without allowance left is refused at the first batch carrying content.
     let (world, owner) = owned(&f).await;
     f.allowance.set(&owner.address, Some(0));
     let v = upload_of(&world, &["0,0"], 1, 64);
@@ -1258,7 +1244,6 @@ async fn a_personal_world_stages_only_once_published() {
         "{body}"
     );
     assert_eq!(pending_count(&f.pool, &u.entity_id).await, 0);
-    // Its world row, as a first publish leaves it; no scene, so the realm count stays as other tests expect.
     sqlx::query("INSERT INTO worlds.worlds (name) VALUES ($1)")
         .bind(world.key())
         .execute(&f.pool)
@@ -1289,7 +1274,6 @@ async fn uploads_from_one_source_share_its_staging_budget() {
     };
     expect_batch(&f.app, &ua, from(&a, true, &[0]), 202).await;
     expect_batch(&f.app, &ub, from(&b, true, &[0]), 202).await;
-    // Each wallet stays under its own budget; together they fill the source's.
     let (status, headers, body) = send(&f.app, &ub, from(&b, false, &[1])).await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
     assert!(
@@ -1327,7 +1311,6 @@ async fn a_partial_upload_of_a_mirrored_scene_publishes_it_here() {
     .await
     .unwrap();
 
-    // Mirrored only, the entity is not answered as deployed: the upload stages and completes.
     let body = expect_batch(&f.app, &u, Batch::of(&owner, true, &[]), 202).await;
     assert_eq!(body, json!({ "missing": hashes(&u, &[0]) }));
     expect_batch(&f.app, &u, Batch::of(&owner, false, &[0]), 200).await;
@@ -1365,7 +1348,6 @@ async fn a_refused_batch_keeps_an_upload_another_replica_created() {
     let Some(f) = fixture().await else { return };
     let (world, owner) = owned(&f).await;
     let u = upload(&world, 1);
-    // The account's per-minute rate is spent, so this batch is refused after its upsert.
     sqlx::query(
         "INSERT INTO worlds.partial_upload_rates (deployer, window_started, bytes) \
          VALUES ($1, timezone('UTC', now()), $2) \
@@ -1376,7 +1358,6 @@ async fn a_refused_batch_keeps_an_upload_another_replica_created() {
     .execute(&f.pool)
     .await
     .unwrap();
-    // Held so this batch reaches its upsert having seen no upload.
     let mut held = f.pool.begin().await.unwrap();
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
         .bind(format!(
@@ -1391,7 +1372,6 @@ async fn a_refused_batch_keeps_an_upload_another_replica_created() {
         send(&f.app, &u, Batch::of(&owner, true, &[])),
         async {
             blocked_by(&f.pool, holder, "pg_advisory_xact_lock(hashtextextended", 1).await;
-            // Another replica creates the upload meanwhile.
             let entity: Value = serde_json::from_slice(&u.entity_bytes).unwrap();
             sqlx::query(
                 "INSERT INTO worlds.pending_scenes (entity_id, world_name, parcels, entity, deployer, created_at) \
@@ -1428,7 +1408,6 @@ async fn an_upload_expiring_during_its_completing_publish_is_refused_as_expired(
         .unwrap();
     expect_batch(&f.app, &u, Batch::of(&owner, true, &[]), 202).await;
 
-    // The completing batch waits on the world row inside its publish.
     let mut held = f.pool.begin().await.unwrap();
     sqlx::query("SELECT 1 FROM worlds.worlds WHERE name = $1 FOR UPDATE")
         .bind(world.key())
@@ -1439,7 +1418,6 @@ async fn an_upload_expiring_during_its_completing_publish_is_refused_as_expired(
     let ((status, _, body), ()) =
         tokio::join!(send(&f.app, &u, Batch::of(&owner, false, &[1])), async {
             blocked_by(&f.pool, holder, "SELECT owner FROM worlds.worlds", 1).await;
-            // Meanwhile the upload expires and a file it found stored is collected.
             sqlx::query(
                 "UPDATE worlds.pending_scenes SET created_at = created_at - interval '2 hours' \
                  WHERE entity_id = $1",
@@ -1644,10 +1622,8 @@ async fn two_replicas_completing_one_entity_publish_it_once() {
             b_upsert.notified().now_or_never().is_none(),
             "the other replica cannot stage while A holds the entity"
         );
-        // Upsert committed even though the batch's session lock remains held.
         assert_eq!(pending_count(&f.pool, &u.entity_id).await, 1);
         resume.notify_one();
-        // Prevent a broken implementation from hanging the test after recording a failure.
         b_resume.notify_one();
     });
     assert_eq!((a.0.as_u16(), b.0.as_u16()), (200, 200), "{} {}", a.2, b.2);
@@ -1681,10 +1657,7 @@ async fn a_completion_consumed_after_upsert_replays_before_reservation() {
             ),
             async {
                 reached_stage(&reached).await;
-                // Cleanup and ordinary publishes can still consume a pending row independently.
                 completed_elsewhere(&f.pool, &u, &owner, &world).await;
-                // Completion injection does not alter rate state. Anchor this assertion to
-                // the seeded manifest's charge and keep the resumed batch in the same window.
                 let received_bytes: i64 = sqlx::query_scalar(
                     "UPDATE worlds.partial_upload_rates SET window_started = timezone('UTC', now()) \
                      WHERE deployer = $1 RETURNING bytes",
@@ -1737,7 +1710,6 @@ async fn partial_batches_complete_and_replay_with_one_pool_connection() {
     )
     .await;
     let (world, owner) = owned(&f).await;
-    // The allowance path performs wallet usage and overlap-credit SQL as well as policy reads.
     f.allowance.set(&owner.address, Some(1024 * 1024));
     let u = upload(&world, 2);
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
@@ -1754,7 +1726,6 @@ async fn partial_batches_complete_and_replay_with_one_pool_connection() {
         entity["timestamp"] = json!(previous["timestamp"].as_i64().unwrap() + 1);
         replacement.entity_bytes = serde_json::to_vec(&entity).unwrap();
         replacement.entity_id = hash_bytes_v1(&replacement.entity_bytes);
-        // Scoped authorization and the existing scene's overlap credit use the same session.
         expect_batch(&f.app, &replacement, Batch::of(&grantee, true, &[0]), 200).await;
 
         let recorded = Arc::new(RecordedRevocations::default());
@@ -1961,14 +1932,12 @@ async fn partial_batches_read_indexed_names_on_the_upload_session() {
         world.label().to_string(),
         owner.address.as_str().to_string(),
     );
-    // A limited allowance makes the publish count the owner's held NAMEs.
     f.allowance.set(&owner.address, Some(1024 * 1024));
     let u = upload(&world, 2);
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         expect_batch(&f.app, &u, Batch::of(&owner, true, &[0]), 202).await;
         expect_batch(&f.app, &u, Batch::of(&owner, false, &[1]), 200).await;
         assert_one_completion(&f, &u, &world).await;
-        // A scoped grantee's publish reads the world's owner on the session.
         let grantee = Wallet::random();
         grant_parcels(&f.pool, &world, &grantee.address, &["0,0"]).await;
         let mut replacement = upload(&world, 1);
@@ -2143,7 +2112,6 @@ async fn an_upload_expiring_while_it_completes_is_reclaimed_by_a_concurrent_clea
     expect_batch(&f.app, &u, Batch::of(&owner, true, &[0]), 202).await;
     let _cleanup = CLEANUP.lock().await;
 
-    // The completing batch holds the shared store lock while it waits on the world row.
     let mut held = f.pool.begin().await.unwrap();
     sqlx::query("SELECT 1 FROM worlds.worlds WHERE name = $1 FOR UPDATE")
         .bind(world.key())
@@ -2231,7 +2199,6 @@ async fn cancelling_a_batch_keeps_committed_staging_resumable() {
         _ = reached.notified() => {},
         response = &mut request => panic!("batch escaped pause: {}", response.2),
     }
-    // A separate session sees the committed row while the request still owns its entity session.
     assert_eq!(pending_count(&f.pool, &u.entity_id).await, 1);
     drop(request);
     tokio::time::timeout(std::time::Duration::from_secs(10), async {

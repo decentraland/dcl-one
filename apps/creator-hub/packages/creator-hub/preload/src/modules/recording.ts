@@ -22,12 +22,10 @@ export async function abort(sessionId: string) {
   return invoke('recording.abort', sessionId);
 }
 
-// Discard the running recording: end it and delete what was captured.
 export async function cancel(sessionId: string) {
   return invoke('recording.cancel', sessionId);
 }
 
-// Delete a finished session's folder: the user discarded it before sending.
 export async function discard(dir: string) {
   return invoke('recording.discard', dir);
 }
@@ -48,7 +46,6 @@ export async function installTools(language: string) {
   return invoke('recording.installTools', language);
 }
 
-// Fire-and-forget: many small messages a second, kept out of the logged invoke path.
 export function sendAudio(sessionId: string, pcm: Uint8Array, firstSampleAt?: number): void {
   ipcRenderer.send(RECORDING_AUDIO_CHANNEL, sessionId, pcm, firstSampleAt);
 }

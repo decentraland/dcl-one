@@ -2,9 +2,6 @@ import { describe, it, expect, vi } from 'vitest'
 import { act } from '@testing-library/react'
 import { renderSession, enterAsGuest } from '../harness'
 
-// DOMAIN: avatarPreview — the engine renders the player's avatar (a TextureCamera)
-// into a screen rect the React Backpack carves out. The page's only API is reporting
-// that rect via engineViewport(region:'avatarPreview', rect|null).
 describe('avatarPreview domain', () => {
   it('reports the avatar-preview rect to the scene', async () => {
     const h = renderSession()
@@ -56,7 +53,6 @@ describe('avatarPreview domain', () => {
     expect(h.session().avatarPreviewReady).toBe(false)
     act(() => h.driver.emit({ kind: 'avatarPreviewReady' }))
     expect(h.session().avatarPreviewReady).toBe(true)
-    // a re-report of the open preview (a resize) keeps it shown
     act(() => h.session().setEngineViewport('avatarPreview', { ...rect, width: 320 }))
     expect(h.session().avatarPreviewReady).toBe(true)
     act(() => h.session().setEngineViewport('avatarPreview', null))
@@ -82,7 +78,6 @@ describe('avatarPreview domain', () => {
       expect(h.session().avatarPreviewReady).toBe(false)
       act(() => vi.advanceTimersByTime(1))
       expect(h.session().avatarPreviewReady).toBe(true)
-      // closed before the wait ran out: nothing turns it on later
       act(() => h.session().setEngineViewport('avatarPreview', null))
       act(() => h.session().setEngineViewport('avatarPreview', { x: 100, y: 50, width: 300, height: 500 }))
       act(() => h.session().setEngineViewport('avatarPreview', null))
@@ -114,7 +109,6 @@ describe('avatarPreview domain', () => {
     const rect = { x: 0, y: -70, width: 1920, height: 1080 }
     act(() => h.session().backpack.stage(rect, 'names'))
     expect(h.driver.last('previewStage')).toEqual({ kind: 'previewStage', rect, framing: 'names' })
-    // no framing named: none on the wire, which the scene reads as the catalogue's
     act(() => h.session().backpack.stage(null))
     expect(h.driver.last('previewStage')).toEqual({ kind: 'previewStage', rect: null })
 

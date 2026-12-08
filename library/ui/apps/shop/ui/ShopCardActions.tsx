@@ -12,12 +12,9 @@ export function ShopCardActions({
   onBuy,
   onView
 }: {
-  /** Absent when the item can't be tried on. */
   tryOn?: { label: string; disabled?: boolean; title?: string; onClick: () => void }
   buyInWorld: boolean
-  /** BUY, with how it was pressed. */
   onBuy: (input: PressedWith) => void
-  /** Absent when the item has no page on the web Shop to view it on. */
   onView?: () => void
 }): React.JSX.Element {
   return (

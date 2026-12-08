@@ -1,8 +1,6 @@
 /**
- * The Creator Fund FAQ: one copy for every page that shows it (the Creator Fund tab of /help today, the
- * /creator-fund page once it migrates). Copy from decentraland/sites `page.creator_fund.faq.*` (en.json), in the
- * order of `faqEntries` (src/components/CreatorFund/data.ts). `trackingName` is the stable English name a click
- * on the question is tracked under.
+ * The Creator Fund FAQ, shared by every page that shows it. `trackingName` is the stable English name a click on a
+ * question is tracked under.
  */
 
 export type CreatorFundFaqEntry = {
@@ -73,5 +71,4 @@ export const CREATOR_FUND_FAQ: readonly CreatorFundFaqEntry[] = [
 
 export const CREATOR_FUND_CONTACT_EMAIL = "creatorfund@decentraland.org";
 export const CREATOR_FUND_CONTACT_PROMPT = "Questions or need support? Email us at";
-/** The tracking name of a click on the contact address. */
 export const CREATOR_FUND_CONTACT_TRACKING_NAME = "Email Creator Fund";

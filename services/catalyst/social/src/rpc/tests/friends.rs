@@ -394,7 +394,6 @@ async fn cancel_reject_and_delete_reach_the_other_party() {
     };
     let (a, b) = (addr("tr1"), addr("tr2"));
 
-    // a requests, then cancels: b hears both
     let mut to_b = rig.events(&b);
     assert!(matches!(
         rig.upsert(&a, request(&b)).await,
@@ -413,7 +412,6 @@ async fn cancel_reject_and_delete_reach_the_other_party() {
     assert!(matches!(updates[1], friendship_update::Update::Cancel(_)));
     assert_eq!(updated_by(&updates[1]), Some(a.as_str()));
 
-    // a requests again, b rejects: a hears it
     let mut to_a = rig.events(&a);
     assert!(matches!(
         rig.upsert(&a, request(&b)).await,
@@ -433,7 +431,6 @@ async fn cancel_reject_and_delete_reach_the_other_party() {
     assert_eq!(updated_by(&updates[0]), Some(b.as_str()));
     assert!(rig.friends_of(&a).await.is_empty());
 
-    // a requests, b accepts, then a deletes: b hears the delete, neither lists the other
     assert!(matches!(
         rig.upsert(&a, request(&b)).await,
         upsert_friendship_response::Response::Accepted(_)
@@ -485,7 +482,6 @@ async fn an_illegal_transition_writes_nothing() {
         rig.upsert(&a, request(&b)).await,
         upsert_friendship_response::Response::Accepted(_)
     ));
-    // the requested party cannot cancel a request it received
     assert!(matches!(
         rig.upsert(&b, cancel(&a)).await,
         upsert_friendship_response::Response::InvalidFriendshipAction(_)
@@ -544,7 +540,6 @@ async fn blocking_a_friend_ends_the_friendship_and_tells_them() {
         }]
     );
 
-    // unblocking records a delete and tells b in that order
     match rig.unblock(&a, &b).await {
         unblock_user_response::Response::Ok(ok) => {
             let profile = ok.profile.unwrap();
@@ -939,7 +934,6 @@ async fn a_block_whose_friendship_write_fails_is_rolled_back() {
     };
     let (a, b) = (addr("br1"), addr("br2"));
     rig.befriend(&a, &b).await;
-    // A trigger refusing this blocker's friendship actions, and only theirs.
     let tag = Uuid::new_v4().simple().to_string();
     let function = format!("social.refuse_{tag}");
     sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -1032,7 +1026,6 @@ async fn a_wallet_without_a_profile_is_left_out_with_a_profile_source() {
     );
     assert_eq!(pending.pagination_data.unwrap().total, 2);
 
-    // an upsert naming the wallet without a profile is written, then fails
     let answer = SocialServiceImpl
         .upsert_friendship(
             UpsertFriendshipPayload {
@@ -1059,8 +1052,6 @@ async fn a_wallet_without_a_profile_is_left_out_with_a_profile_source() {
             .action,
         "accept"
     );
-    // Raw events retain the address for JSON stream delivery; RPC subscribers
-    // resolve profiles and filter their own output at the delivery boundary.
     let answer = SocialServiceImpl
         .upsert_friendship(
             UpsertFriendshipPayload {
@@ -1080,7 +1071,6 @@ async fn a_wallet_without_a_profile_is_left_out_with_a_profile_source() {
     assert_eq!(raw.len(), 1);
     assert!(matches!(&raw[0], friendship_update::Update::Delete(_)));
     assert_eq!(updated_by(&raw[0]), Some(unknown.as_str()));
-    // the known wallet's cancel does reach me
     assert!(matches!(
         upsert_with(&ctx, &known, cancel(&me)).await,
         upsert_friendship_response::Response::Accepted(_)
@@ -1093,7 +1083,6 @@ async fn a_wallet_without_a_profile_is_left_out_with_a_profile_source() {
         })
     ));
 
-    // friends: the profile-less friend is left out, the total keeps it
     db.apply_friendship_action(&me, &known, "accept", true, None, None)
         .await
         .unwrap();

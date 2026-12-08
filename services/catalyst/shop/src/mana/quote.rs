@@ -765,7 +765,6 @@ mod tests {
             other => panic!("the listing carries no coupon: {other:?}"),
         }
         let line = Authoritative::derive(resolved.facts.clone()).unwrap();
-        // $1 less 25% is $0.75, then converted at $0.50 a MANA: 1.5 MANA.
         let rate = crate::types::ManaUsdRate::parse_usd_per_mana("0.5").unwrap();
         let discounted = ManaWei::new(U256::from(1_500_000_000_000_000_000u128));
         assert_eq!(

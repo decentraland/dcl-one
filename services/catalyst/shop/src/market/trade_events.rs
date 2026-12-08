@@ -795,7 +795,6 @@ pub async fn fold(
     sqlx::query("SET LOCAL statement_timeout = '1800s'")
         .execute(&mut *tx)
         .await?;
-    // The step left no candidate: its queue rows that need no step go.
     sqlx::query(DIGEST_QUEUE_DRAIN_SQL)
         .bind(net.db_name())
         .bind(v3_contracts(chain_id))
@@ -886,8 +885,6 @@ impl ChainIndex for TradeEventsIndex {
 
     async fn clear(&self, conn: &mut PgConnection, to: i64) -> anyhow::Result<()> {
         self.rewind(conn, to).await?;
-        // A rebuild trusts nothing derived: the digests are recomputed from
-        // the stored trades and every verdict refolded.
         sqlx::query("DELETE FROM shop.trade_chain_state WHERE network = $1")
             .bind(self.net.db_name())
             .execute(&mut *conn)
@@ -900,8 +897,6 @@ impl ChainIndex for TradeEventsIndex {
             .bind(to)
             .execute(&mut *conn)
             .await?;
-        // Every verdict is refolded from the remaining log at the next
-        // publish (the cursor's folded_block is cleared: since = rebuild).
         sqlx::query("UPDATE shop.trade_chain_state SET folded_block = -1 WHERE network = $1")
             .bind(self.net.db_name())
             .execute(&mut *conn)
@@ -1795,7 +1790,6 @@ pub(crate) mod tests {
                     m.address,
                 );
                 assert!(domain_of(chain_id, m.address).is_some());
-                // V3 is the deployment that cancels by digest, on every chain.
                 let (_, _, v3) = walked.iter().find(|(a, _, _)| *a == m.address).unwrap();
                 assert_eq!(*v3, m.cancels_by_digest, "{} on {chain_id}", m.address);
             }
@@ -1819,7 +1813,6 @@ pub(crate) mod tests {
             chain_id: 11_155_111,
         };
         assert_eq!(sepolia.start_block(), 6_770_056);
-        // No mainnet address is walked on a testnet, and an unknown chain walks nothing.
         for (a, _, _) in deployments(80_002) {
             assert!(!deployments(137).iter().any(|(m, _, _)| m == a), "{a}");
         }
@@ -2091,7 +2084,7 @@ pub(crate) mod tests {
             return;
         };
         let pool = &db.pool;
-        publish_cursors(pool).await; // both networks folded at block 10
+        publish_cursors(pool).await;
         let now = Utc::now().naive_utc();
         const A: &str = "0x00000000000000000000000000000000000000a1";
         const B: &str = "0x00000000000000000000000000000000000000b1";
@@ -2145,8 +2138,6 @@ pub(crate) mod tests {
             out.sort();
             out
         };
-        // The executions of the three checks for `net`'s trades, from the read's own plan: the
-        // scans of `trade_event` that read past the fold (the guard's own lookup does not).
         let checks_run = async |net: ChainNet| -> f64 {
             let plan: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 "EXPLAIN (ANALYZE, FORMAT JSON) SELECT t.id FROM shop.trades t WHERE lower(t.network) = $2 AND {}",
@@ -2212,12 +2203,10 @@ pub(crate) mod tests {
         let (matic_a, ethereum_a) = (trades[0].3.as_str(), trades[2].3.as_str());
         let (m, e) = (ChainNet::Matic, ChainNet::Ethereum);
 
-        // No events: nothing is checked, everything is listed.
         log(&[]).await;
         assert_eq!(listed().await, expect(&[]));
         assert_eq!((checks_run(m).await, checks_run(e).await), (0.0, 0.0));
 
-        // A cancellation at the fold is not past it.
         log(&[(m, 10, "signature_cancelled", A, Some(matic_a))]).await;
         assert_eq!(listed().await, expect(&[]));
         assert_eq!(
@@ -2226,8 +2215,6 @@ pub(crate) mod tests {
             "an event at the fold is not past it"
         );
 
-        // An unrelated event past Ethereum's fold: Ethereum's trades are checked and kept;
-        // Polygon's are not checked.
         log(&[(e, 11, "signature_cancelled", A, Some("0xother"))]).await;
         assert_eq!(listed().await, expect(&[]));
         assert!(checks_run(e).await > 0.0, "Ethereum's tail runs its checks");
@@ -2237,7 +2224,6 @@ pub(crate) mod tests {
             "the other network's tail does not"
         );
 
-        // Each withdrawal past Polygon's fold, with Ethereum quiet, drops its trades.
         for (events, dropped) in [
             (
                 vec![(m, 11, "signature_cancelled", A, Some(matic_a))],
@@ -2256,7 +2242,6 @@ pub(crate) mod tests {
             assert_eq!(checks_run(e).await, 0.0, "{events:?}");
         }
 
-        // A quiet Polygon never hides a withdrawal past Ethereum's fold.
         log(&[(e, 11, "signature_cancelled", A, Some(ethereum_a))]).await;
         assert_eq!(listed().await, expect(&[2]));
         db.drop().await;
@@ -2416,8 +2401,6 @@ ON CONFLICT (trade_id) DO UPDATE SET
         const DIGEST: &str = "0x00000000000000000000000000000000000000000000000000000000000000d6";
         let (m, e) = (ChainNet::Matic, ChainNet::Ethereum);
         let hash = |n: u32| format!("0x{n:064x}");
-        // A trade signed by `signer` on `contract`, as `network` stores it, its
-        // signature hash `hash(n)`, both signature indexes 0.
         let trade = async |n: u32, network: &str, contract: &str, signer: &str, uses: i32| {
             sqlx::query_scalar::<_, String>(
                 "INSERT INTO shop.trades (network, chain_id, signature, hashed_signature, checks, signer, type, \
@@ -2505,8 +2488,6 @@ ON CONFLICT (trade_id) DO UPDATE SET
             "every inserted trade is queued"
         );
 
-        // A first pass that is not a rebuild: t6, t7 and e2 are named by no
-        // event past `since`, only by the queue.
         assert_eq!(fold_both(pool, m, 0, 100).await, 7);
         assert_eq!(fold_both(pool, e, 0, 100).await, 2);
         assert_eq!(status(&t1).await, ("sold".into(), 1, None));
@@ -2519,11 +2500,9 @@ ON CONFLICT (trade_id) DO UPDATE SET
         }
         assert_eq!(status(&e1).await, ("sold".into(), 1, None));
 
-        // An idle pass writes nothing.
         assert_eq!(fold_both(pool, m, 100, 100).await, 0);
         assert_eq!(fold_both(pool, e, 100, 100).await, 0);
 
-        // New trades and new events.
         let t8 = trade(8, "matic", M1, B, 1).await;
         let e3 = trade(14, "ethereum", M1, A, 1).await;
         event(m, 105, "traded", M1, TAKER, Some(A), Some(hash(7))).await;
@@ -2534,8 +2513,6 @@ ON CONFLICT (trade_id) DO UPDATE SET
         assert_eq!(status(&t8).await, ("sold".into(), 1, None));
         assert_eq!(status(&e3).await, open());
 
-        // A new digest, as the digest step writes it: the trade is refolded
-        // though its digest's execution is older than `since`.
         sqlx::query(
             "UPDATE shop.trade_chain_state SET digest = $2, folded_block = -1 WHERE trade_id = $1::uuid",
         )
@@ -2547,8 +2524,6 @@ ON CONFLICT (trade_id) DO UPDATE SET
         assert_eq!(fold_both(pool, m, 110, 110).await, 1);
         assert_eq!(status(&t6).await, ("sold".into(), 1, Some(DIGEST.into())));
 
-        // A rewind below the signer index, the contract index and the
-        // executions past 45 marks every verdict of the network for a refold.
         let mut conn = pool.acquire().await.unwrap();
         TradeEventsIndex::mainnet(m)
             .rewind(&mut conn, 45)
@@ -2567,8 +2542,6 @@ ON CONFLICT (trade_id) DO UPDATE SET
         }
         assert_eq!(status(&t6).await, ("open".into(), 0, Some(DIGEST.into())));
 
-        // A rebuild deletes the network's verdicts and refolds every trade
-        // (`since` -1); one over standing verdicts refolds every trade too.
         let mut conn = pool.acquire().await.unwrap();
         TradeEventsIndex::mainnet(m)
             .clear(&mut conn, 0)
@@ -2581,7 +2554,6 @@ ON CONFLICT (trade_id) DO UPDATE SET
             assert_eq!(status(id).await, open());
         }
 
-        // A deleted trade takes its queue row and its verdict with it.
         let t9 = trade(9, "matic", M1, A, 1).await;
         for id in [&t9, &t8] {
             sqlx::query("DELETE FROM shop.trades WHERE id = $1::uuid")
@@ -2646,7 +2618,6 @@ ON CONFLICT (trade_id) DO UPDATE SET
         let z = trade(3, "matic").await;
         assert_eq!(fold_both(pool, e, 0, 10).await, 2);
         assert_eq!(fold_both(pool, m, 0, 20).await, 1);
-        // x was folded on Ethereum before; start it over with no verdict.
         run(
             "DELETE FROM shop.trade_chain_state WHERE trade_id = $1::uuid",
             &x,
@@ -2687,7 +2658,6 @@ ON CONFLICT (trade_id) DO UPDATE SET
         want.sort();
         assert_eq!(before, want, "each corrected trade queued where it now is");
 
-        // The old network passes first: neither statement touches them.
         assert_eq!(fold_both(pool, e, 10, 11).await, 0, "z's verdict is folded");
         assert_eq!(held(&y).await, ("ethereum".into(), -1));
         assert_eq!(fold_both(pool, m, 20, 21).await, 2);
@@ -2698,9 +2668,6 @@ ON CONFLICT (trade_id) DO UPDATE SET
             "folded at Matic's block; the upsert keeps the network the row was written with, as main's"
         );
 
-        // A rewind of Matic sets the verdicts stored under it to -1, z's
-        // included: z is refolded by Ethereum's fold, where it now is, at
-        // Ethereum's block.
         let mut conn = pool.acquire().await.unwrap();
         TradeEventsIndex::mainnet(m)
             .rewind(&mut conn, 15)
@@ -2917,8 +2884,6 @@ ON CONFLICT (id) DO UPDATE
             .await
             .unwrap()
         };
-        // What the digest step writes: a digest (refolded), or a failure. A
-        // row the fold wrote keeps its network.
         let settle = async |id: &str, digest: Option<&str>, failed_ago: Option<&str>| {
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 "INSERT INTO shop.trade_chain_state (trade_id, network, digest, digest_failed_at, status, folded_block) \
@@ -2935,7 +2900,6 @@ ON CONFLICT (id) DO UPDATE
             .await
             .unwrap();
         };
-        // Both networks agree with main; the Matic candidates.
         let same = async |step: &str| {
             let mut out = Vec::new();
             for net in [m, e] {
@@ -2967,8 +2931,6 @@ ON CONFLICT (id) DO UPDATE
             sorted(vec![v1.clone(), v2.clone(), v3t.clone()])
         );
 
-        // The step settles them; a V3 trade arrives before the drain, which
-        // keeps its row, and the fold, which folds it first.
         settle(&v1, Some(&digest(1)), None).await;
         settle(&v2, None, Some("1 minute")).await;
         settle(&v3t, None, Some("1 minute")).await;
@@ -2997,7 +2959,6 @@ ON CONFLICT (id) DO UPDATE
             "v4 refolded with its digest"
         );
 
-        // v2's failure is due again; v3's is not.
         sqlx::query("UPDATE shop.trade_chain_state SET digest_failed_at = timezone('UTC', now()) - interval '11 minutes' WHERE trade_id = $1::uuid")
             .bind(&v2)
             .execute(pool)
@@ -3005,7 +2966,6 @@ ON CONFLICT (id) DO UPDATE
             .unwrap();
         assert_eq!(same("a failure due").await, vec![v2.clone()]);
 
-        // A rebuild deletes the network's verdicts: their trades are queued.
         let mut conn = pool.acquire().await.unwrap();
         TradeEventsIndex::mainnet(m)
             .clear(&mut conn, 0)
@@ -3015,7 +2975,6 @@ ON CONFLICT (id) DO UPDATE
         let mut all = sorted(vec![v1.clone(), v2.clone(), v3t.clone(), v4.clone()]);
         assert_eq!(same("rebuilt").await, all);
 
-        // A deleted trade leaves both.
         sqlx::query("DELETE FROM shop.trades WHERE id = $1::uuid")
             .bind(&v1)
             .execute(pool)
@@ -3033,10 +2992,6 @@ ON CONFLICT (id) DO UPDATE
             Vec::<String>::new()
         );
 
-        // An earlier binary's pass: its step (the full scan) finds nothing, a
-        // V3 trade arrives, and its fold, which is this statement, folds it
-        // first and drops its fold queue row. Its step never drains the
-        // digest queue, so this binary's next step names the trade.
         assert_eq!(
             candidates(pool, m, MAIN_DIGEST_CANDIDATES_SQL).await,
             Vec::<String>::new()
@@ -3055,8 +3010,6 @@ ON CONFLICT (id) DO UPDATE
         drain(pool, m).await;
         assert_eq!(same("settled").await, Vec::<String>::new());
 
-        // A same-network contract correction through the import's upsert:
-        // a folded trade of another contract becomes a V3 one.
         let v8 = trade(8, "matic", OTHER).await;
         fold_both(pool, m, 12, 13).await;
         drain(pool, m).await;
@@ -3083,10 +3036,6 @@ ON CONFLICT (id) DO UPDATE
         settle(&v8, Some(&digest(8)), None).await;
         drain(pool, m).await;
 
-        // Two Ethereum trades folded there, then moved to Polygon's V3
-        // contract and settled there (a digest, a recent failure): their
-        // verdicts keep the network they were folded on. A rebuild of
-        // Ethereum deletes them, and Polygon's step names both trades again.
         let e1 = trade(21, "ethereum", OTHER).await;
         let e2 = trade(22, "ethereum", OTHER).await;
         assert_eq!(fold_both(pool, e, 0, 10).await, 2);
@@ -3118,9 +3067,6 @@ ON CONFLICT (id) DO UPDATE
         drain(pool, m).await;
         assert_eq!(same("settled on Polygon").await, Vec::<String>::new());
 
-        // A correction committed while the drain runs: the drain deletes the
-        // row it sees (the trade was on another contract in its snapshot),
-        // and the correction's own row stays.
         let v9 = trade(9, "matic", OTHER).await;
         fold_both(pool, m, 13, 14).await;
         let mut correction = pool.begin().await.unwrap();
@@ -3134,7 +3080,6 @@ ON CONFLICT (id) DO UPDATE
         correction.commit().await.unwrap();
         assert_eq!(same("corrected during the drain").await, vec![v9.clone()]);
 
-        // The queue truncated: the object pass's seed is queued again.
         sqlx::query("TRUNCATE shop.trade_digest_queue")
             .execute(pool)
             .await
@@ -3144,9 +3089,6 @@ ON CONFLICT (id) DO UPDATE
         drain(pool, m).await;
         assert_eq!(same("settled").await, Vec::<String>::new());
 
-        // An offline reset of the verdicts, with the queue drained: a
-        // TRUNCATE fires no DELETE trigger. The trades are owed again, a
-        // full fold leaves them owed, and the next digest pass settles them.
         let mut reset = pool.begin().await.unwrap();
         sqlx::raw_sql(
                 "SET LOCAL shop.trade_listing_offline_reset = 'on'; SET LOCAL shop.account_listing_offline_reset = 'on'",

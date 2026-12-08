@@ -42,7 +42,6 @@ export async function readRate(reader: ChainReader, chainId: number, aggregator:
   return rate;
 }
 
-/** The reference rate from a marketplace's aggregator (upstream `readManaUsdRate`). */
 export async function readManaUsdRate(marketplaceAddress: string, opts: { reader?: ChainReader; chainId?: number } = {}): Promise<ManaRate> {
   const reader = opts.reader ?? shopChainReader();
   const chainId = opts.chainId ?? settlementChainId();
@@ -50,7 +49,6 @@ export async function readManaUsdRate(marketplaceAddress: string, opts: { reader
   return readRate(reader, chainId, aggregator);
 }
 
-/** One react-query definition for the reference rate, keyed by chain (upstream `manaRateQueryOptions`). */
 export function manaRateQueryOptions(opts: { reader?: ChainReader; chainId?: number } = {}) {
   const chainId = opts.chainId ?? settlementChainId();
   return {

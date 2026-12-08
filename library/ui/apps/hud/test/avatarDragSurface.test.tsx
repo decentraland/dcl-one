@@ -1,6 +1,3 @@
-// The page's hold on the preview avatar: a drag turns it and it coasts after, and unmounting gives the turn back.
-// The wheel either goes to the scene as it is, with the right button's drag (the Backpack), or zooms a camera of
-// the page's own within its bounds toward the pointer's height, given back on unmount (the Shop).
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { useLayoutEffect } from 'react'
 import { fireEvent, render, waitFor } from '@testing-library/react'
@@ -52,14 +49,12 @@ describe('AvatarDragSurface', () => {
         fireEvent.pointerDown(el, { pointerId: 1, button: 0, clientX: 100 })
         fireEvent.pointerMove(el, { pointerId: 1, clientX: 300 })
         fireEvent.pointerUp(el, { pointerId: 1, clientX: 300 })
-        // past the drag window (0.1s), where only coasting turns it
         run(128)
         const held = onRotate.mock.calls.length
         run(1000)
         const coasting = onRotate.mock.calls.slice(held).map(([d]) => Math.abs(d as number))
         expect(coasting.length).toBeGreaterThan(3)
         coasting.slice(1).forEach((d, i) => expect(d).toBeLessThan(coasting[i]!))
-        // a move after the drag ended turns nothing
         const stopped = onRotate.mock.calls.length
         fireEvent.pointerMove(el, { pointerId: 1, clientX: 500 })
         run(100)
@@ -82,7 +77,6 @@ describe('AvatarDragSurface', () => {
     const { el, onZoom, view } = surface()
     fireEvent.wheel(el, { deltaY: 100 })
     await frame()
-    // Already at the framing as it is: nothing further out.
     expect(onZoom).not.toHaveBeenCalled()
     fireEvent.wheel(el, { deltaY: -200 })
     await waitFor(() => expect(onZoom).toHaveBeenCalled())
@@ -96,13 +90,11 @@ describe('AvatarDragSurface', () => {
   })
 
   it('zooms toward the height the pointer is at, measured on its own box', async () => {
-    // The layer runs from 100px to 500px down the screen: a wheel at 200px is a quarter of the way down it.
     const { el, onZoom } = surface()
     el.getBoundingClientRect = () => ({ top: 100, height: 400 }) as DOMRect
     fireEvent.wheel(el, { deltaY: -200, clientY: 200 })
     await waitFor(() => expect(onZoom).toHaveBeenCalled())
     expect(onZoom.mock.calls.at(-1)![1]).toBe(0.25)
-    // Past either end of the view, the anchor stays on its edge.
     fireEvent.wheel(el, { deltaY: -200, clientY: 900 })
     await waitFor(() => expect(onZoom.mock.calls.at(-1)![1]).toBe(1))
   })
@@ -116,7 +108,6 @@ describe('AvatarDragSurface', () => {
     await waitFor(() => expect(onRotate.mock.calls.length).toBeGreaterThan(1))
     const turned = sum(onRotate.mock.calls)
     view.unmount()
-    // All it turned, back the other way, and nothing after.
     expect(onRotate.mock.calls.at(-1)![0]).toBeCloseTo(-turned)
     const given = onRotate.mock.calls.length
     await frame()
@@ -128,7 +119,6 @@ describe('AvatarDragSurface', () => {
     fireEvent.wheel(el, { deltaY: -200 })
     await waitFor(() => expect(onZoom).toHaveBeenCalled())
     expect(onZoom.mock.calls.at(-1)![0]).toBeGreaterThan(1)
-    // Back out to 1, then gone before that change is sent: the scene still has the zoom sent last.
     fireEvent.wheel(el, { deltaY: 2000 })
     view.unmount()
     expect(onZoom).toHaveBeenLastCalledWith(1, 0.5)
@@ -136,7 +126,6 @@ describe('AvatarDragSurface', () => {
 
   it('gives its changes back before the next page reports its own preview (the lobby after the Backpack)', async () => {
     const log: string[] = []
-    // As EngineViewport does: the page that takes over reports its region from its layout effect.
     function NextPage(): null {
       useLayoutEffect(() => {
         log.push('lobby:open')
@@ -158,7 +147,6 @@ describe('AvatarDragSurface', () => {
     fireEvent.wheel(el, { deltaY: -200 })
     await waitFor(() => expect(log).toContain('rotate'))
     view.rerender(<Host open={false} />)
-    // The Backpack's avatar is turned back and its zoom given back while it is still the one on show.
     expect(log.slice(-3)).toEqual(['rotate', 'zoom:1', 'lobby:open'])
     expect(turned).toBeCloseTo(0)
   })
@@ -203,7 +191,6 @@ describe('AvatarDragSurface', () => {
 
   it('counts a drag in the pixels the page is laid out in, whatever scale it is drawn at', async () => {
     const { el, onPan } = sceneCamera()
-    // laid out 942px tall, drawn at half that
     Object.defineProperty(el, 'offsetHeight', { value: 942 })
     el.getBoundingClientRect = () => ({ top: 0, height: 471 }) as DOMRect
     fireEvent.pointerDown(el, { button: 2, pointerId: 1, clientX: 0, clientY: 100 })

@@ -1,8 +1,5 @@
 import type { Entity, PBMaterial, TextureUnion } from '@dcl/ecs';
 
-/**
- * Replaces entity ID with '{self}' in videoTexture if it matches the provided entityId
- */
 export const replaceVideoTextureEntity = (
   texture: TextureUnion | undefined,
   entityId: Entity,
@@ -27,10 +24,6 @@ export const replaceVideoTextureEntity = (
   return texture;
 };
 
-/**
- * Processes material textures to replace entity references with '{self}'
- * This is the inverse operation of parseMaterial in add-asset/utils.ts
- */
 export const processMaterialTextures = (material: PBMaterial, entityId: Entity): PBMaterial => {
   if (!material.material) return material;
 

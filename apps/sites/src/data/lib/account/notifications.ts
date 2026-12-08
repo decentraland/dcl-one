@@ -15,13 +15,11 @@ const SubscriptionDetailsSchema = z.object({
   message_type: z.record(z.string(), ChannelSchema),
 });
 
-/** The generated reply leaves `details` open; the settings page needs its shape. */
 const SubscriptionResponseSchema = SubscriptionSchema.extend({ details: SubscriptionDetailsSchema });
 
 export type SubscriptionDetails = z.infer<typeof SubscriptionDetailsSchema>;
 export type SubscriptionResponse = z.infer<typeof SubscriptionResponseSchema>;
 
-/** The caller's own subscription: the signed request names the account, not the path. */
 export async function fetchSubscription(
   identity: AuthIdentity,
   opts: { signal?: AbortSignal } = {},
@@ -42,12 +40,10 @@ export async function putSubscription(
   });
 }
 
-/** A loose shape check before the server's own: one `@`, no spaces, a dot in the domain. */
 export function isEmailAddress(value: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
 }
 
-/** Starts an address change; the server mails a confirmation link to `email`. */
 export async function putEmail(
   identity: AuthIdentity,
   email: string,
@@ -71,7 +67,6 @@ export type SubscriptionGroupKey =
   | "tips"
   | "referral";
 
-/** Group to notification types, as the account settings list them (source `account-notifications.helpers.ts`). */
 export const SUBSCRIPTION_GROUPS: Record<SubscriptionGroupKey, readonly string[]> = {
   marketplace: [
     "item_sold",
@@ -116,7 +111,6 @@ export const SUBSCRIPTION_GROUPS: Record<SubscriptionGroupKey, readonly string[]
   referral: ["referral_invited_users_accepted", "referral_new_tier_reached"],
 };
 
-/** Two independent columns on desktop; mobile reads them in this order as one. */
 export const SUBSCRIPTION_GROUP_COLUMNS: readonly (readonly SubscriptionGroupKey[])[] = [
   ["marketplace", "credits", "events", "rewards", "dao"],
   ["worlds", "streaming", "tips", "referral"],
@@ -126,11 +120,7 @@ export function isTypeEmailEnabled(details: SubscriptionDetails, type: string): 
   return details.message_type[type]?.email === true;
 }
 
-/**
- * Sets one type's email channel, leaving in-app as it was (on for a type not yet listed).
- * A type change never unmutes: muted email stays muted, and unmuted email becomes muted only when
- * no type keeps email on. Only the master switch (`setAllEmail`) unmutes.
- */
+/** Sets one type's email channel and leaves in-app as it was; a type change never unmutes muted email. */
 export function setTypeEmail(
   details: SubscriptionDetails,
   type: string,
@@ -147,7 +137,6 @@ export function isAllEmailEnabled(details: SubscriptionDetails): boolean {
   return !details.ignore_all_email;
 }
 
-/** The master switch only mutes or unmutes email; each type keeps its own setting. */
 export function setAllEmail(details: SubscriptionDetails, enabled: boolean): SubscriptionDetails {
   return { ...details, ignore_all_email: !enabled };
 }
@@ -165,7 +154,6 @@ export type EmailConfirmation = {
   turnstileToken?: string;
 };
 
-/** Confirms a pending address with the emailed code. Unsigned: the link may open in any browser. */
 export async function confirmEmail(
   confirmation: EmailConfirmation,
   opts: { signal?: AbortSignal; base?: string } = {},
@@ -187,7 +175,6 @@ export async function confirmEmail(
   await res.body?.cancel().catch(() => {});
 }
 
-/** The confirmation got no answer within its time budget. */
 export class EmailConfirmationTimeout extends CatalystError {
   constructor(url: string) {
     super("Email confirmation timed out", url);
@@ -199,10 +186,7 @@ export type EmailConfirmationFailure = { message: string; retry: boolean };
 
 const INVALID_LINK = "This confirmation link is invalid or was replaced by a newer one. Request a new link from your account settings.";
 
-/**
- * The node's refusals, worded for the page; only a failed challenge, a timeout or an outage can be
- * retried. A refused captcha with no challenge shown means the node checks one this site cannot show.
- */
+/** The node's refusals, worded for the page; only a failed challenge, a timeout or an outage can be retried. */
 export function emailConfirmationFailure(
   error: unknown,
   { challengeShown }: { challengeShown: boolean },

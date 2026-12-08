@@ -4,20 +4,17 @@ import type { ValidationIssue } from '@/data/lib/creators/validation'
 import { ItemValidationCard, type ValidationSubject } from './ItemValidationCard'
 import styles from './ValidationResultsModal.module.css'
 
-/** One item's results in a list of several. */
 export type ItemResult = { id: string; subject: ValidationSubject; issues: ValidationIssue[]; onSelect?: () => void }
 
 type Props = {
   subject?: ValidationSubject
   issues: ValidationIssue[]
-  /** Several items' results instead of one: replaces `subject` and `issues`. */
   results?: ItemResult[]
   onRerun?: () => Promise<unknown>
   onClose: () => void
   testId?: string
 }
 
-/** One item's validation results in a dialog, or several items' as a list. */
 export function ValidationResultsModal({
   subject,
   issues,

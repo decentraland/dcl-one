@@ -1,7 +1,5 @@
 // @vitest-environment jsdom
 import "../../test-setup";
-// The item preview on the web: the wearable-preview iframe decentraland.org's Shop embeds, mounted once with its final
-// avatar and renderer, told later changes in place, and trusted only for messages its own frame sends.
 
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -22,7 +20,6 @@ const env = vi.hoisted(() => ({
   account: null as string | null,
   device: "full" as "full" | "lite",
   profile: null as null | ((profile: unknown) => void),
-  // Only the link left to decide: the device reads optimistic until the probe answers, which it never does here.
   linkUndecided: false,
   probes: 0,
 }));
@@ -98,7 +95,6 @@ describe("what the iframe mounts with", () => {
 
     fromPreview({ type: "load", payload: { renderer: "unity" } });
     expect(thumb()).toBeNull();
-    // Unity draws its own view and emote controls.
     expect(screen.queryByTestId("preview-toggle")).toBeNull();
   });
 
@@ -206,14 +202,12 @@ describe("talking to the iframe", () => {
     const updates = () => posted.mock.calls.filter(([message]) => (message as { type?: string }).type === "update");
     expect(updates()).toHaveLength(1);
 
-    // The frame reloads itself: it boots from its mount URL, the avatar view.
     fromPreview({ type: "ready" });
     expect(updates()).toHaveLength(2);
     expect(updates().at(-1)![0]).toMatchObject({ type: "update", payload: { options: { type: "wearable" } } });
   });
 
   test("a frame that boots again with nothing changed since its mount is not sent an update", () => {
-    // Babylon: a Unity frame that boots again is replaced instead (PreviewFrame).
     flag(false);
     render(<ItemPreview item={item()} renderer="full" />);
     const posted = vi.spyOn(frame()!.contentWindow!, "postMessage");
@@ -333,7 +327,6 @@ describe("talking to the iframe", () => {
     expect(origin).toBe(PREVIEW);
     expect(message).toMatchObject({ type: "update", payload: { options: { type: "wearable", urns: [URN] } } });
     expect((message as { payload: { options: { profile?: string } } }).payload.options.profile).toBeUndefined();
-    // The thumbnail covers the reload until the preview says it has drawn again.
     expect(thumb()).not.toBeNull();
     fromPreview({ type: "load", payload: { renderer: "babylon" } });
     expect(thumb()).toBeNull();
@@ -367,7 +360,6 @@ describe("talking to the iframe", () => {
       expect(params().has("unity")).toBe(false);
       expect(thumb()).not.toBeNull();
 
-      // Babylon is given no timeout: it says when it fails.
       act(() => vi.advanceTimersByTime(10 * 60_000));
       expect(frame()).not.toBeNull();
     } finally {

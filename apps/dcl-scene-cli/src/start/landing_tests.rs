@@ -604,8 +604,7 @@ fn the_knob_copy_clears_aa_in_both_schemes() {
         let (a, b) = (lum(fg), lum(bg));
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
     }
-    // Dark inks and the brand come from the base sheet; the light inks are the
-    // CLI's own `prefers-color-scheme` block.
+    // Dark inks and the brand come from the base sheet; the light inks come from the CLI's prefers-color-scheme block.
     let alpha = |ink: &str| {
         let sheet = match ink.contains("rgba(255") {
             true => UI,
@@ -677,8 +676,7 @@ fn the_knob_copy_clears_aa_in_both_schemes() {
         label >= 4.5,
         "white on --brand-cta is {label:.2}:1, under AA"
     );
-    // The base primary button hovers to `--brand-hover`, too light for white
-    // text, so the CLI sheet points that token at its own darker red.
+    // The base hover colour is too light for white text, so the CLI sheet points --brand-hover at a darker red.
     assert!(STYLE.contains(".btn--primary { --brand-hover: var(--brand-cta-hover); }"));
     let hover = contrast(white, hex("--brand-cta-hover: #"));
     assert!(

@@ -1,9 +1,3 @@
-// Editing your NAME, in its own popup — reached by the pencil beside the name on your passport.
-//
-// It is separate from the rest of profile editing because the choice is structural rather than a
-// field: a wallet holding claimed NAMEs picks one from a list, and anyone can instead set a
-// free-text name, which the protocol makes unique by appending four hex digits of the address.
-// (Mirrors unity-explorer's Edit Username dialog.)
 
 import { useEffect, useRef, useState } from 'react'
 import { ModalShell, Select, Tabs, TextInput, openPopup, type TabItem } from '../../design'
@@ -16,7 +10,6 @@ import styles from './NameEditModal.module.css'
 import { siteUrl } from '@hud-host'
 import { Button } from '@dcl/one-ui'
 
-/** Where a NAME is bought. Same destination as the communities modal's "Get a NAME". */
 const NAMES_URL = siteUrl('/marketplace/names/claim')
 
 type Tab = 'unique' | 'custom'
@@ -41,9 +34,6 @@ export function NameEditModal({ onClose }: { onClose: () => void }): React.JSX.E
   const hasNames = ownedNames.length > 0
   const [tab, setTab] = useState<Tab>(() => (claimed && hasNames ? 'unique' : 'custom'))
   const [picked, setPicked] = useState(() => (claimed ? currentName : (ownedNames[0] ?? '')))
-  // The passport asks for the list when it opens, but that is a catalyst round trip and this popup
-  // can open first. When the list lands, a claimed NAME's owner belongs on the picker — once; a
-  // tab they chose themselves afterwards is theirs to keep.
   const hadNames = useRef(hasNames)
   useEffect(() => {
     if (hadNames.current || !hasNames) return
@@ -54,16 +44,12 @@ export function NameEditModal({ onClose }: { onClose: () => void }): React.JSX.E
   // Only the part before the '#': the suffix is the protocol's, not something you type.
   const [typed, setTyped] = useState(base)
 
-  // Close once a save has actually landed — a rejected deploy comes back as an error to show here.
   const wasSaving = useRef(false)
   useEffect(() => {
     if (accountChanged || (wasSaving.current && !saving && saveError == null)) onClose()
     wasSaving.current = saving
   }, [accountChanged, saving, saveError, onClose])
 
-  // A claimed NAME can only be picked once the list has arrived; a typed one must be deployable.
-  // The typed field holds only the part before the '#', so it is compared against that part of the
-  // current name — comparing it against the whole thing would make an untouched name look edited.
   const chosen = tab === 'unique' ? picked : typed.trim()
   const valid = tab === 'unique' ? chosen !== '' : isValidName(chosen)
   const unchanged = chosen === (tab === 'unique' ? currentName : base)
@@ -117,8 +103,8 @@ export function NameEditModal({ onClose }: { onClose: () => void }): React.JSX.E
                 setTyped(v)
               }}
             />
-            {/* The protocol appends this to any non-claimed name; showing it inside the field is
-                how unity-explorer explains where it comes from. */}
+            {
+}
             <span className={styles.suffix}>{suffix}</span>
           </div>
           <div className={styles.count}>
@@ -132,8 +118,8 @@ export function NameEditModal({ onClose }: { onClose: () => void }): React.JSX.E
 
       {saveError != null && <div className={styles.error}>{saveError}</div>}
 
-      {/* The actions live in the body rather than the shell's footer: the claim panel sits BELOW
-          them, filling the bottom of the dialog, and a footer would land under it. */}
+      {/* Actions sit in the body: the claim panel fills the
+          bottom under them, so a footer would land under it. */}
       <div className={styles.actions}>
         <Button appearance="hud" variant="secondary" onClick={onClose} disabled={saving}>
           CANCEL
@@ -163,7 +149,6 @@ export function NameEditModal({ onClose }: { onClose: () => void }): React.JSX.E
   )
 }
 
-/** Open the name editor over the passport. */
 export function openNameEdit(): () => void {
   return openPopup((close) => <NameEditModal onClose={close} />)
 }

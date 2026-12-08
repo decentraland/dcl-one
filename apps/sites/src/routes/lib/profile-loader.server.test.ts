@@ -49,7 +49,6 @@ const avatar = (name: string) => ({
   avatar: { snapshots: { face256: "" } },
 });
 
-/** `wallet` sets the wallet cookie every sign-in method sets (`dcl_wallet`), as a browser wallet leaves it. */
 function request(path: string, wallet?: string, init: RequestInit = {}) {
   return new Request(`http://localhost${path}`, {
     ...init,
@@ -57,7 +56,6 @@ function request(path: string, wallet?: string, init: RequestInit = {}) {
   });
 }
 
-/** Runs the real loader, returning its loader data, or the response it threw. */
 async function run(path: string, params: { address?: string; tab?: string }, wallet?: string) {
   try {
     const result = (await profileLoader(request(path, wallet), new RouterContextProvider(), params)) as unknown as { data: ProfileLoaderData };
@@ -178,7 +176,6 @@ describe("profile loader, dehydrated state", () => {
       out = await run(`/profile/${A}/creations`, { address: A, tab: "creations" });
     });
 
-    // Creations opens on wearables: only that list's first page is read.
     it("should dehydrate the profile and the active tab's data only", () => {
       expect(out.ok && keysOf(out.data)).toEqual([profileKeys.profile(A), profileKeys.creations(A, "wearable")]);
     });

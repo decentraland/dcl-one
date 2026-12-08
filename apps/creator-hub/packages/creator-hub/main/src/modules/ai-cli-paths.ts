@@ -14,15 +14,11 @@ import type { AiCliState } from '/shared/types/ipc';
 import { getUserDataPath } from './electron';
 
 export type CliSpec = {
-  /** npm package that ships the CLI. */
   pkg: string;
-  /** binary name npm links into node_modules/.bin. */
   bin: string;
   /** args that drive an interactive subscription login (browser OAuth), storing creds in
    *  the CLI's standard location so a later `-p` turn reads them via the inherited HOME. */
   loginArgs: string[];
-  /** Whether the app installs this CLI on demand and drives its login (#1531). When false,
-   *  the UI shows terminal install and sign-in steps instead, and a managed binary is ignored. */
   managedSignIn: boolean;
   /** args that make the CLI report its own sign-in state, exiting non-zero when signed out.
    *  When set, this — not the app's marker — decides whether the agent is signed in, so missing
@@ -39,8 +35,6 @@ export type CliSpec = {
   /** What a login prints when the sign-in failed; the match is shown to the user. Checked anywhere
    *  in a line, since it can follow a prompt that ends without a newline. */
   loginFailedPattern?: RegExp;
-  /** Whether the login also accepts a code pasted at its prompt, for when the browser can't
-   *  hand the sign-in back to the CLI on its own. */
   acceptsPastedCode?: boolean;
   /** The package's own postinstall, run after every npm run (which skips install scripts), when
    *  the binary npm links is a placeholder until that script puts the native one in its place. */
@@ -98,7 +92,6 @@ export function managedBinPath(provider: AiProvider): string {
   return path.join(getManagedBinDir(), name);
 }
 
-/** Is this provider's CLI installed in the managed dir? (existsSync follows the .bin symlink). */
 export function isInstalled(provider: AiProvider): boolean {
   return fs.existsSync(managedBinPath(provider));
 }

@@ -1076,8 +1076,6 @@ async fn an_echoed_recipient_reaches_no_log_row_or_response() {
     let state = receipts_state(&pool, Some(refusing_stripe().await), mailer.clone());
     let app = app(state.clone());
     let buyer = scratch_wallet().address;
-    // Bound, not inlined: sqlx logs statements, and the check below is about
-    // the node's own lines.
     sqlx::query("INSERT INTO social.subscriptions (address, email) VALUES ($1, $2)")
         .bind(&buyer)
         .bind("account@example.org")
@@ -1121,10 +1119,6 @@ async fn an_echoed_recipient_reaches_no_log_row_or_response() {
         assert!(v.to_string().contains("<address>"), "{v}");
     }
 
-    // A thread-scoped capture can miss a callsite another test thread hits at
-    // the same time (the worker's failure line logs the stored error checked
-    // above), so the presence check is on the Stripe read only this test
-    // reaches; nothing captured may hold an address.
     let text = logs.text();
     assert!(
         text.contains("type=invalid_request_error code=resource_missing param=id"),

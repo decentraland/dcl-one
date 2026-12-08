@@ -124,7 +124,6 @@ pub(super) async fn join(
         return Ok(true);
     }
 
-    // A leave can arrive before its join, including on a different replica.
     if let Some(left_at) = observed_leave(conn, fact).await? {
         let visit = Visit {
             address: fact.address.clone(),

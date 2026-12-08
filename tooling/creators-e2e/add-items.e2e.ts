@@ -29,10 +29,8 @@ async function openWithFiles(paths: string[], opts: Partial<LaunchOptions> = {})
   return launched
 }
 
-/** The file name of the draft whose form is showing, once it finished processing. */
 async function readyDraft(a: App): Promise<string> {
   await waitForTestId(a.page, 'draft-form', 30_000)
-  // A single file has no draft list.
   return a.page.evaluate(
     () => document.querySelector('[data-testid^="draft-"][data-selected]')?.getAttribute('data-file-name') ?? ''
   )
@@ -45,7 +43,6 @@ async function savedItems(a: App) {
   return [...a.builder.items.values()].filter(item => item.collection_id === draft.id)
 }
 
-/** Every file a saved item points at was uploaded, so it previews and validates from storage. */
 const uploaded = (a: App, contents: Record<string, string>) =>
   Object.values(contents).every(hash => (a.storage[hash]?.length ?? 0) > 0)
 
@@ -57,14 +54,11 @@ describe('add items to a collection', () => {
     while (seen.length < 3) {
       const file = await readyDraft(app)
       seen.push(file)
-      // A zip without emote.json carries no category.
       if (file.startsWith('downloaded-emote')) await selectOption(app.page, 'item-category', 'greetings')
       if (file.startsWith('eyes')) {
-        // A texture can only be a facial feature, and it carries no category of its own.
         expect((await selectOptions(app.page, 'item-category')).sort()).toEqual(['eyebrows', 'eyes', 'mouth'])
         await selectOption(app.page, 'item-category', 'eyes')
       }
-      // Save & Next on every draft but the last one, which shows Finish.
       const action = seen.length < 3 ? 'add-items-save-next' : 'add-items-finish'
       await waitForProcessedAction(app, action)
       await clickTestId(app.page, action)
@@ -89,7 +83,6 @@ describe('add items to a collection', () => {
     expect(byName['Yellow T-Shirt'].data.representations).toHaveLength(2)
     const emote = items.find(item => item.type === 'emote')
     expect(emote?.data).toMatchObject({ category: 'greetings' })
-    // The downloaded emote ships its model once, at the root, and comes back serving both body shapes.
     expect(emote?.data.representations).toHaveLength(2)
     const eyes = items.find(item => item.data.category === 'eyes')
     expect(Object.keys(eyes?.contents ?? {}).some(path => path.endsWith('eyes_mask.png'))).toBe(true)
@@ -130,7 +123,6 @@ describe('add items to a collection', () => {
 
     const [item] = await savedItems(app)
     expect(item).toMatchObject({ name: 'hat', rarity: 'rare', data: { category: 'hat' } })
-    // The metrics and the thumbnail come from the preview the draft was rendered in.
     expect(item.metrics).toEqual(PREVIEW_METRICS)
     expect(uploaded(app, item.contents)).toBe(true)
     await app.page.waitForFunction(() => document.querySelectorAll('[data-testid="item-row"]').length === 1)

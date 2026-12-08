@@ -10,7 +10,6 @@ export function lock(engine: IEngine) {
     const removeComponent = createRemoveComponent(engine);
     const Lock = engine.getComponent(EditorComponentNames.Lock) as EditorComponents['Lock'];
 
-    // Apply the lock only to the selected entity, not to its children
     if (value) {
       // Guard against a double-add: addComponent uses component.create, which
       // throws if Lock already exists on the entity.

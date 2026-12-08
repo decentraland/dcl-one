@@ -69,7 +69,6 @@ async function openMenu(user: User) {
   if (more.getAttribute("aria-expanded") !== "true") await user.click(more);
   return screen.getAllByRole("menuitem").map((entry) => entry.textContent);
 }
-/** Opens the menu and waits for the block lists: Block, or Unblock, takes a press only then. */
 async function findBlockItem(user: User, name = "Block") {
   await openMenu(user);
   await waitFor(() => expect(item(name)).toHaveProperty("disabled", false));
@@ -217,7 +216,6 @@ describe("a member's header actions, friendship", () => {
     await user.click(add);
 
     expect((await screen.findByRole("alert")).textContent).toBe("The friendship could not be updated. Try again.");
-    // The other member had sent a request first: the page shows it now.
     expect(await findButton("Accept friend request")).toBeTruthy();
   });
 
@@ -307,7 +305,6 @@ describe("a member's header actions, block", () => {
 
     expect(await screen.findByText("Block unavailable")).toBeTruthy();
     expect(await openMenu(user)).toEqual(["Share"]);
-    // The friendship was read: its action stays.
     expect(await findButton("Add friend")).toBeTruthy();
     await user.click(button("Try again"));
 
@@ -415,7 +412,6 @@ describe("mutual friends dialog", () => {
     showMember();
 
     const trigger = await findButton("21 Mutual friends");
-    // A pointer activation can open the dialog without focusing the trigger.
     expect(document.activeElement).not.toBe(trigger);
     fireEvent.click(trigger);
     expect(await screen.findByRole("link", { name: /Friend 2222/ })).toBeTruthy();

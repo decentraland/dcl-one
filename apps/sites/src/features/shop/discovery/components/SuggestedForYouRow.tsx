@@ -24,7 +24,6 @@ import Rail from "./Rail";
 import { isResale } from "@shop/market/access-rule";
 import { shopReads } from "@/data/lib/shop/reads";
 
-/** The one read size: the item page reads this many and shows fewer, so the cart page reuses its answer. */
 export const RAIL_SIZE = 12;
 const STALE_MS = 60_000;
 
@@ -39,11 +38,6 @@ function onIdle(run: () => void): () => void {
   return () => clearTimeout(handle);
 }
 
-/**
- * `show` keeps the answer's first rows, as a read of that size returns them. `nextCartItem` is what this page's Add
- * to cart puts in the cart: once this read settles, the answer with it in the cart is read on idle, so the rail does
- * not reload behind the cart drawer.
- */
 export function useSuggestedForYou(first: number, { exclude, show, nextCartItem }: { exclude?: string[]; show?: number; nextCartItem?: SeedItem | null } = {}) {
   const enabled = useRemoteFlag(REMOTE_FLAG.suggestedForYou);
   const { account } = useShopWallet();
@@ -69,8 +63,6 @@ export function useSuggestedForYou(first: number, { exclude, show, nextCartItem 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nextId]);
 
-  // A resale is the Marketplace's (market/access.tsx): without it the rail keeps creators' primary sales only. The
-  // suggestions route reads no listing type, so the rows are narrowed here.
   const marketplace = useMarketplace();
   const result = useMemo(() => {
     if (!query.data) return undefined;

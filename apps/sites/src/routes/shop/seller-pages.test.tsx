@@ -114,7 +114,6 @@ const storeRoutes = (over: FakeRoute[] = []): FakeRoute[] => [
 ];
 
 describe("My store", () => {
-  // As upstream, the dashboard opens only while decentraland.org's `dapps-shop-my-store` rollout is on.
   beforeEach(() => primeRemoteFlags({ [MY_STORE_FLAG]: true }));
 
   it("starts another wallet's store on its first page of Recent sales, not on the page the previous one was left on", async () => {
@@ -129,7 +128,6 @@ describe("My store", () => {
         {
           method: "GET",
           path: /^\/v1\/sales$/,
-          // Six sales for the first seller, one for the second; each read pages on first/skip as the server does.
           reply: ({ url }) => {
             const isSecond = url.searchParams.get("seller") === second.address.toLowerCase();
             const count = isSecond ? 1 : 6;
@@ -167,7 +165,6 @@ describe("My store", () => {
         {
           method: "GET",
           path: /^\/v1\/sales$/,
-          // Only the five-row page of Recent sales fails; the period's own read, which the figures come from, answers.
           reply: ({ url }) =>
             url.searchParams.get("first") === "5" && failing
               ? { status: 503, body: { error: "Service Unavailable", message: "sales" } }
@@ -194,19 +191,15 @@ describe("My store", () => {
         { method: "POST", path: /^\/v1\/trades$/, reply: ({ body }) => (posted.push(body), { status: 201, body: { ok: true, data: { ...(body as object), id: "p-1", contract: MARKET } } }) },
       ]),
     });
-    // The overview: the tiles and the period's latest sales.
     expect(await screen.findByTestId("store-tile-sold")).toHaveTextContent("3");
     expect(screen.getByTestId("store-tile-earnings")).toHaveTextContent("10");
-    // The previous period's summary is the same, so the tile reads the movement rather than its standing line.
     expect(screen.getByTestId("store-tile-earnings")).toHaveTextContent("no change");
     expect(builderCalls[0]).toBe(`/builder-api/v1/${wallet.address}/collections`);
     expect(await screen.findAllByTestId("store-sale")).toHaveLength(2);
 
-    // The audience: what resales of the creator's items paid them.
     fireEvent.click(screen.getByTestId("store-tab-audience"));
     expect(await screen.findByTestId("store-tile-royalties")).toHaveTextContent(/3(?:[.]00)?\s*MANA/);
 
-    // The collections: each item's Shop state, and an unlisted one put on sale for credits.
     fireEvent.click(screen.getByTestId("store-tab-collections"));
     fireEvent.click(await screen.findByRole("button", { name: "Show the items in Neon Nights" }));
     const items = await screen.findAllByTestId("store-item");
@@ -718,7 +711,6 @@ describe("Discounts, issuance and the listing import", () => {
   it("the import tool lists creations for credits and shows owned resales staying in MANA, never importable", async () => {
     const creation: ImportItem = { oldTradeId: "o1", listingType: "primary", contractAddress: BOOK.collection, itemId: "7", tokenId: null, name: "Neon Jacket", thumbnail: "", rarity: "rare", category: "wearable", wearableCategory: null, manaWei: MANA(3), available: 25, network: "MATIC", chainId: 137, suggestedCredits: 15 };
     const owned: ImportItem = { ...creation, oldTradeId: "o2", listingType: "secondary", itemId: null, tokenId: "42", name: "Resold Visor", suggestedCredits: null };
-    // Without the Marketplace the resales are not shown at all; the creations are.
     const without = await renderAlone(<ImportListingsView creations={[creation]} owned={[owned]} />);
     expect(screen.getAllByTestId("shop-import-row")).toHaveLength(1);
     expect(screen.queryByTestId("shop-import-owned")).toBeNull();

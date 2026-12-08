@@ -213,8 +213,6 @@ pub async fn published(
     }
     let deadline = nets.iter().map(|(_, p)| p.fresh_until).min().unwrap_or(now);
     let published = Published { nets, deadline };
-    // The clock was read before the publication's statements, which may
-    // have waited.
     published.ensure_fresh()?;
     Ok(published)
 }
@@ -492,7 +490,6 @@ mod tests {
             s.kind = kind;
             s
         };
-        // The second line of a store purchase.
         let mut store_line = sale(ChainNet::Matic, 17, 0, now - 60, "store", "24");
         store_line.ordinal = 1;
         let counted = [
@@ -507,8 +504,6 @@ mod tests {
             sale(ChainNet::Matic, 17, 0, now - 60, "store", "23"),
             store_line,
         ];
-        // The fold writes these trades with no price: a zero-price primary,
-        // a bundle of two items, and a resale paid in an unconverted USD leg.
         let mut bundled = trade(14, now, "mint", "18");
         bundled.ordinal = 1;
         let unpriced = [
@@ -517,8 +512,6 @@ mod tests {
             bundled,
             trade(15, now, "order", "20"),
         ];
-        // A bundle with one leg priced anyway: its second leg is unpriced
-        // below.
         let mut priced_bundle = trade(16, now, "mint", "22");
         priced_bundle.ordinal = 1;
         let priced_bundle = [trade(16, now, "mint", "21"), priced_bundle];
@@ -610,9 +603,6 @@ mod tests {
             .await
             .unwrap();
         }
-        // Token 1 was issued as the hat; token 2 as the cap, and again as
-        // the hat after the sale; token 3 as a wearable the catalogue lacks;
-        // token 4 never.
         for (block, token, wearable) in
             [(1, 1, "hat"), (1, 2, "cap"), (9, 2, "hat"), (1, 3, "gone")]
         {
@@ -652,8 +642,6 @@ mod tests {
             [("8", Some(SELLER)), ("7", Some(BUYER))],
             "latest log first"
         );
-        // A direct sale without a catalogue creator still consumes one of
-        // this network's slots. An unresolved legacy token does not.
         let mut missing = sale(ChainNet::Ethereum, 5, 5, now, "order", "999");
         missing.contract = contract.into();
         insert(&pool, &missing).await;
@@ -681,8 +669,6 @@ mod tests {
             rows[0].0.clone()
         }
         assert_eq!(owner_of_second_slot(&pool, from).await, SELLER);
-        // The block matches the sale; only the earlier log can change token
-        // 4's sale into an eligible one and displace token 2 at the cap.
         sqlx::query("INSERT INTO shop.nft_event(network,block_number,log_index,block_time,kind,emitter,contract_address,token_id,detail)
             VALUES ('ethereum',5,9,1,'issue_v1',$1,$1,4,'hat')").bind(contract).execute(&pool).await.unwrap();
         assert_eq!(owner_of_second_slot(&pool, from).await, SELLER);
@@ -713,8 +699,6 @@ mod tests {
                 &i.to_string(),
             ));
         }
-        // Three sales at the newest time: two logs of one block, the later
-        // with two assets.
         rows.push(sale(ChainNet::Ethereum, 7, 1, now, "order", "9001"));
         let mut second = sale(ChainNet::Ethereum, 7, 2, now, "order", "9002");
         rows.push(second.clone());

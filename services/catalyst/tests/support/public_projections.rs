@@ -27,7 +27,6 @@ impl Projection {
         let db = db::scratch_database()
             .await
             .expect("mandatory disposable PostgreSQL");
-        // Existing RoomService HTTP adapter seam, with a complete stable roster.
         let app = axum::Router::new()
             .route("/twirp/livekit.RoomService/ListRooms", axum::routing::post(|| async {
                 axum::Json(json!({"rooms":[{"name":"world-foo.dcl.eth","sid":"RM_lobby"},
@@ -287,8 +286,6 @@ async fn baseline_pulse_startup_fallback_preserves_room_flow() {
     let mut fixture = Projection::new().await;
     let wallet = PrivateKeySigner::random();
     let address = format!("{:#x}", wallet.address());
-    // No native Pulse transport/registration exists. Only the legacy signed socket
-    // supplies positions; the Pulse backend continues to run for fallback clients.
     let (mut socket, session) = assigned_socket(fixture.port, &wallet).await;
     fixture.bridge(&mut socket, &address).await;
     let island = fixture.island(&mut socket).await;
@@ -306,8 +303,6 @@ async fn baseline_pulse_startup_fallback_preserves_room_flow() {
         .await
         .unwrap();
     assert_eq!(fixture.get("/live-data").await["data"]["totalUsers"], 1);
-    // The established hot-scenes endpoint counts positional connector peers,
-    // independently of LiveKit world/scene occupancy and Pulse transport choice.
     sqlx::query("INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, entity_metadata, entity_timestamp, entity_pointers, local_timestamp, auth_chain) VALUES ('0x0000000000000000000000000000000000000001', 'v3', 'scene', 'projection-genesis', $1, timezone('UTC', now()), ARRAY['0,0'], timezone('UTC', now()), '[]'::json)")
         .bind(json!({"v":{"scene":{"base":"0,0","parcels":["0,0"]},"display":{"title":"Genesis"}}}))
         .execute(&fixture.db.pool).await.unwrap();
@@ -338,7 +333,6 @@ async fn baseline_pulse_startup_fallback_preserves_room_flow() {
     );
     assert_eq!(fixture.get("/core-status").await["healthy"], true);
     fixture.advertised(true, 0, 1).await;
-    // Close drains the configured owner/session rather than manufacturing a board removal.
     socket.close(None).await.unwrap();
     tokio::time::timeout(Duration::from_secs(12), async {
         while fixture.social.ctx.is_online(&address) {
@@ -351,9 +345,9 @@ async fn baseline_pulse_startup_fallback_preserves_room_flow() {
     let (mut reconnected, next_session) = assigned_socket(fixture.port, &wallet).await;
     assert_ne!(session, next_session);
     fixture.bridge(&mut reconnected, &address).await;
-    // No successor credential may be delivered under unsafe configured removal;
-    // heartbeat membership itself is independent of LiveKit takeover policy.
-    // Stop sending heartbeats while keeping the authenticated socket open.
+    // No successor credential may be delivered under unsafe configured removal.
+    // Heartbeat membership is independent of LiveKit takeover policy: stop sending
+    // heartbeats while keeping the authenticated socket open.
     tokio::time::timeout(Duration::from_secs(15), async {
         while fixture.social.ctx.is_online(&address) {
             fixture.world.pass();
@@ -485,11 +479,7 @@ async fn baseline_empty_topology_differs_from_feed_loss() {
     assert!(
         catalyst::shared::test_wait::until(async || fixture.social.ctx.is_online(wallet)).await
     );
-    // Hold the real feed alive but stop tracker passes: its independent discovery
-    // timer stays healthy while no replacement topology reaches the subscriber.
     let received = fixture.state.feed.topology.snapshot().received_at;
-    // Subscribe after passes stop and flush before choosing a source-time floor:
-    // neither the HTTP cache nor queued older discovery can satisfy this proof.
     let observer = async_nats::connect(fixture._broker.url()).await.unwrap();
     let mut discovery = observer
         .subscribe(catalyst::comms::protocol::bus::topology::DISCOVERY_SUBJECT)
@@ -556,7 +546,6 @@ async fn baseline_empty_topology_differs_from_feed_loss() {
 async fn advertised_counts_follow_produced_native_discovery() {
     use catalyst::content::about_comms::CommsCore;
     let mut fixture = Projection::new().await;
-    // Constructor asserted complete unavailable responses before spawning discovery.
     fixture.world.place(
         0,
         "0x00000000000000000000000000000000000000cc",

@@ -1,5 +1,4 @@
-// A mined tip's forward to the catalyst (features/donate/tip): retried while it may still succeed, never sooner
-// than the server’s Retry-After, never after a refusal or a 503 coded as having no tip index.
+// Tip forwards retry while they may still succeed, never before Retry-After, never after a refusal.
 import { describe, expect, it, vi } from 'vitest'
 import { forwardUntil, TIP_INDEX_UNAVAILABLE } from '../features/donate/tip'
 
@@ -33,7 +32,6 @@ describe('forwarding a mined tip', () => {
     expect(refused).toHaveBeenCalledOnce()
     const down = vi.fn().mockRejectedValue(failed(502))
     expect(await forwardUntil(HASH, down, { ...clock(), deadline: 20_000 })).toBe('gave-up')
-    // At 0, 5 s and 15 s; the next wait (20 s) would end past the deadline.
     expect(down).toHaveBeenCalledTimes(3)
   })
 

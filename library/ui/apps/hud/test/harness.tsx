@@ -1,10 +1,3 @@
-// Shared test harness for the deterministic domain suite (tier 1).
-//
-// `FakeDriver` implements the real LoginDriver interface but talks to nothing — it
-// records every page→scene API call (`sent`) and lets a test inject scene→page
-// messages (`emit`). Driving the real `useEngineSession` hook through it lets each
-// domain test assert: (a) every action posts the exact wire message, and (b) every
-// inbound message kind updates the session state. No engine, no BroadcastChannel.
 
 import { render, renderHook, act, waitFor, type RenderHookResult } from '@testing-library/react'
 import { expect, vi } from 'vitest'
@@ -22,22 +15,13 @@ export async function renderSettled(...args: Parameters<typeof render>): Promise
 }
 
 export class FakeDriver implements LoginDriver {
-  /** Every page→scene message posted via `send` (the API calls under test). */
   readonly sent: PageToScene[] = []
-  /** Login-method invocations, in order (getPreviousLogin/loginGuest/jumpIn/logout/…). */
   readonly calls: string[] = []
-  /** What getPreviousLogin resolves to (set before render to drive the login branch). */
   previousLogin: { userId: string | null } = { userId: null }
-  /** Every engine console command line run via `command`, in order. */
   readonly commands: string[] = []
-  /** What `command` resolves to for a line (defaults to the engine's `/time` reply at 10:00, 12×). */
   commandReply: (line: string) => string = () => 'time 10:0 -> 10:0, speed 12 (elapsed: 36000)'
-  /** The engine's answer to `getWelcome` (default: no page); null leaves it to the test to emit. */
   welcome: { terms: boolean; newProfile: boolean } | null = { terms: false, newProfile: false }
-  /** What the autopilot reported when its sign-in failed. */
   readonly autopilotFailures: string[] = []
-  /** Whether the bridge scene has answered the page (`LoginDriver.bridgeReady`); unset, a driver
-   *  with no bridge to wait for. */
   bridgeReady?: () => boolean
 
   private readonly listeners = new Set<(msg: SceneToPage) => void>()
@@ -59,13 +43,11 @@ export class FakeDriver implements LoginDriver {
   async autopilotFailed(reason: string): Promise<void> {
     this.autopilotFailures.push(reason)
   }
-  /** Each `logout`: whether it dropped the stored sign-in (a Sign Out) or not (a Cancel). */
   readonly logouts: boolean[] = []
   async logout(forget?: boolean): Promise<void> {
     this.calls.push('logout')
     this.logouts.push(forget === true)
   }
-  /** What `loginWithIdentity` was handed, in order (a `/hud_login`'s identity and pick). */
   readonly identityLogins: { identity: AuthIdentity; defaultOnError?: boolean; guest?: boolean; pick?: NewAccountPick }[] = []
   async loginWithIdentity(identity: AuthIdentity, defaultOnError?: boolean, guest?: boolean, pick?: NewAccountPick): Promise<void> {
     this.calls.push('loginWithIdentity')
@@ -97,21 +79,16 @@ export class FakeDriver implements LoginDriver {
     this.listeners.clear()
   }
 
-  // ---- test helpers --------------------------------------------------------
-
-  /** Push a scene→page message to the hook (wrapped in act so state settles). */
   emit(msg: SceneToPage): void {
     act(() => {
       this.listeners.forEach((fn) => fn(msg))
     })
   }
 
-  /** All sent messages of a given kind. */
   sentOf<K extends PageToScene['kind']>(kind: K): Extract<PageToScene, { kind: K }>[] {
     return this.sent.filter((m) => m.kind === kind) as Extract<PageToScene, { kind: K }>[]
   }
 
-  /** The most recent sent message of a given kind (or undefined). */
   last<K extends PageToScene['kind']>(kind: K): Extract<PageToScene, { kind: K }> | undefined {
     for (let i = this.sent.length - 1; i >= 0; i--) {
       if (this.sent[i].kind === kind) return this.sent[i] as Extract<PageToScene, { kind: K }>
@@ -119,7 +96,6 @@ export class FakeDriver implements LoginDriver {
     return undefined
   }
 
-  /** Forget everything sent so far (e.g. after world-entry's auto getProfile/getNotifications). */
   clearSent(): void {
     this.sent.length = 0
   }
@@ -128,13 +104,10 @@ export class FakeDriver implements LoginDriver {
 export interface Harness {
   driver: FakeDriver
   result: RenderHookResult<EngineSession, unknown>['result']
-  /** The current session value (re-read after acts). */
   session: () => EngineSession
-  /** Take the session down, as leaving the page does. */
   unmount: () => void
 }
 
-/** Render the real session hook wired to a FakeDriver (pass a subclass to simulate boot panics). */
 export function renderSession(
   previousLogin?: { userId: string | null },
   driver: FakeDriver = new FakeDriver(),
@@ -145,27 +118,17 @@ export function renderSession(
   return { driver, result, session: () => result.current, unmount }
 }
 
-/**
- * Drive the session from login → world (the e2e "enter as guest" step):
- * waits for the login screen, clicks guest, then emits playerReady. Leaves the
- * driver's `sent` cleared of the world-entry auto-fetches unless `keepSent`.
- */
 export async function enterAsGuest(h: Pick<Harness, 'driver' | 'session'>, opts: { keepSent?: boolean } = {}): Promise<void> {
   await waitFor(() => expect(h.session().login.status).not.toBe('loading'))
   act(() => h.session().login.exploreAsGuest())
-  // Jump in signs in and shows the lobby; getPreviousLogin is the first call, the login the second.
   await waitFor(() => expect(h.session().phase).toBe('lobby'))
   await waitFor(() => expect(h.driver.calls.length).toBeGreaterThan(1))
-  // the lobby takes picks once sign-in has finished
   await waitFor(() => expect(h.session().login.busy).toBe(false))
-  // Jump in from the lobby (null = home): a realm change, which releases the held world.
   act(() => h.session().pickDestination(null))
   await waitFor(() => expect(h.session().phase).toBe('entering'))
   const go = h.driver.last('teleport')!
   h.driver.emit({ kind: 'travelResult', travelId: go.travelId!, realm: go.realm!, ok: true })
   h.driver.emit({ kind: 'event', name: 'playerReady' })
-  // No loading state received counts as still-loading, so report "done" like the real
-  // bridge-scene's stream does.
   h.driver.emit({
     kind: 'sceneLoading',
     state: { visible: false, realmConnected: true, title: '', pendingAssets: null }
@@ -174,14 +137,6 @@ export async function enterAsGuest(h: Pick<Harness, 'driver' | 'session'>, opts:
   if (!opts.keepSent) h.driver.clearSent()
 }
 
-/**
- * A complete EngineSession with vi.fn() spies for every action — for COMPONENT
- * CLICK tests: render a real feature with this, click a control, and assert the
- * matching session method fired. Tier 1 separately proves each method posts the
- * right wire message, so click → method → API call is covered end to end.
- */
-/** A ProfileState fixture — the profile slice grew edit commands, and every panel that takes it
- *  needs the whole shape. */
 export const fakeProfileState = (over: Partial<ProfileState> = {}): ProfileState => ({
   data: null,
   open: false,
@@ -259,7 +214,6 @@ export function fakeSession(): EngineSession {
     mic: { enabled: false, available: true, sceneBlocked: false, refusals: 0, keyHeld: false, toggle: vi.fn() },
     nearbyMutes: { muted: new Set(), set: vi.fn() },
     voiceChat: {
-      // the engine's first snapshot: idle (null would mean a build without voice chat)
       state: { status: 'disconnected', kind: 'none', callId: null, communityId: null, peer: null, connection: 'none', participants: [], micEnabled: false, localSpeaker: false, localRole: 'none', localRequestingToSpeak: false, error: null, errorIsNotice: false, errorSeq: 0 },
       active: [],
       activeLoaded: false,

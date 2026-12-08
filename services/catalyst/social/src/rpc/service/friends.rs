@@ -97,7 +97,6 @@ pub(crate) async fn apply_friendship_action(
         .await;
     if action == Action::Accept {
         announce_accepted_connectivity(ctx, me, other).await;
-        // Subscribers on other replicas hear the accept through their own topology.
         ctx.pubsub()
             .forward_mutation(crate::rpc::fanout::Event::FriendshipAccepted {
                 actor: me.to_lowercase(),
@@ -462,8 +461,6 @@ impl SocialServiceImpl {
                     id: id.to_string(),
                     created_at: created_ms,
                     friend: Some(other_profile),
-                    // upstream `parseFriendshipRequestToFriendshipRequestResponse`:
-                    // `metadata?.message || ''`
                     message: Some(message.unwrap_or_default()),
                 },
             )),

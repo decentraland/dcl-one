@@ -22,27 +22,20 @@ const TEXT = {
   completing: "Completing your purchase…",
 } as const;
 
-/** A cart line as the dialog lists it: what it shows, its whole-credit price per unit and how many units. */
 export type CheckoutLine = { id: string; display: CartLineDisplay; priceCredits: number; quantity: number };
 
 export type CartCheckoutPhase =
-  /** The Credits fall short by `shortfall` whole credits. */
   | { kind: "nofunds"; shortfall: number }
-  /** Preparing (the Credits reserved, the purchase signed) or completing (sent, being confirmed). */
   | { kind: "processing"; stage: "preparing" | "completing" }
   | { kind: "error"; message: string | null };
 
 export default function CartCheckoutModal(props: {
   phase: CartCheckoutPhase;
   lines: CheckoutLine[];
-  /** The Credits balance as the head shows it. */
   balance: string;
   onClose(): void;
-  /** Runs again what did not complete; absent when nothing can run now (the cart's banner says why). */
   onRetry?: () => void;
-  /** The cart's top-up hand-off (useCheckout's stashForTopUp), left before the pack checkout opens. */
   onLeave(): void;
-  /** The pack checkout did not open: the hand-off it left is dropped. */
   onLeaveFailed(): void;
   onCheckout(session: { orderId: string; url?: string }): void;
 }) {
@@ -72,7 +65,6 @@ export default function CartCheckoutModal(props: {
               ))}
             </DialogAssetList>
           }
-          // The cart's pack checkout is its own confirmation, ended when this dialog goes.
           review={() => packs.begin()}
           onLeave={() => {
             props.onLeave();

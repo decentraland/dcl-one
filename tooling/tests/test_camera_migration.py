@@ -27,14 +27,12 @@ META = dict(userName='Camera', userAddress=OWNER, dateTime='opaque source time',
             placeId='place',
             opaque={'KeepCase': True})
 
-
 def row(**changes):
     values = dict(id=PHOTO, owner=OWNER, url=f'{API}/api/images/{PHOTO}-photo.png',
                   thumbnail=f'{API}/api/images/{PHOTO}-thumbnail-photo.png', public='f',
                   metadata=json.dumps(META), created='2023-07-03 17:42:28.123456+00')
     values.update(changes)
     return list(values.values())
-
 
 def reference_reduce(nodes, cid_of):
     while len(nodes) > 1:
@@ -47,7 +45,6 @@ def reference_reduce(nodes, cid_of):
                                  len(block) + sum(c.tsize for c in batch)))
         nodes = parents
     return nodes[0]
-
 
 class CameraFiles(unittest.TestCase):
     def setUp(self):
@@ -160,7 +157,6 @@ class CameraFiles(unittest.TestCase):
         self.assertEqual([keys[0] for _, keys in accepted], [PHOTO + '-' + name for name in names])
         self.assertNotEqual(accepted[0][1], accepted[1][1])
         self.assertFalse((snapshot / (PHOTO + '-photo')).exists())
-        # Literal path separators and a differing raw thumbnail suffix remain unsupported.
         for filename in ('photo/child.png', 'photo\\child.png', 'photo\0.png'):
             with self.assertRaises(migrate.MigrationError):
                 list(migrate.camera_rows(self.write([row(url=f'{API}/api/images/{PHOTO}-{filename}',
@@ -295,7 +291,6 @@ class CameraFiles(unittest.TestCase):
             self.assertEqual(blobs.copy_one(blobs.FolderSource(source), store, key).status, 'invalid')
         self.assertEqual(blobs.copy_filename(blobs.FolderSource(source), store, '../escape').status, 'invalid')
 
-
 class CameraDatabase(CameraFiles):
     @classmethod
     def setUpClass(cls):
@@ -305,8 +300,7 @@ class CameraDatabase(CameraFiles):
             parsed = urllib.parse.urlsplit(cls.admin_url)
             cls.admin_url = urllib.parse.urlunsplit(parsed._replace(path=parsed.path or '/postgres'))
         else:
-            # Discovery in CI has no database URL. This cluster belongs only
-            # to Camera, independent of the migration harness's fixed DB names.
+            # Discovery in CI has no database URL; this cluster belongs only to Camera, independent of the migration harness's fixed DB names.
             cls.admin_url = cls.enterClassContext(private_postgres_cluster()) + '/postgres'
 
     def setUp(self):
@@ -637,8 +631,7 @@ FROM images CROSS JOIN (SELECT '00000000-0000-0000-0000-' || lpad(g::text, 12, '
         self.assertEqual(self.sql("SELECT hash FROM dcl_migration.blob_inventory WHERE object_key=" + migrate.literal(PHOTO + '-photo.png') + ';').strip(), blobs.hash_bytes_v1(b'original'))
 
     def test_shared_gc_lock_held_during_client_verification(self):
-        # The client helper attempts the collector's exclusive lock through a
-        # second connection, then executes the real local-file validation.
+        # The client helper takes the collector's exclusive lock through a second connection, then runs the real local-file validation.
         helper = self.root / 'probe.py'
         helper.write_text('''import os, subprocess, sys
 from pathlib import Path
@@ -671,7 +664,6 @@ CREATE TRIGGER checkpoint_lock BEFORE INSERT ON dcl_migration.checkpoint FOR EAC
         with patch.object(migrate, 'camera_publication', publication):
             self.run_import()
         self.assertEqual(self.sql(f'SELECT pg_try_advisory_xact_lock({migrate.STORE_LOCK_KEY});').strip(), 't')
-
 
 if __name__ == '__main__':
     unittest.main()

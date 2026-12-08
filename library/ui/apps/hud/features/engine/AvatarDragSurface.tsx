@@ -1,12 +1,3 @@
-// AvatarDragSurface — the page's own hold on the engine's preview avatar: a transparent layer over it that
-// turns the avatar while it is dragged, coasting after it (avatarTurner), and passes the wheel on to its
-// camera. The scene's drag-lock (the bridge scene's onMouseDragLocked) doesn't reach the preview in every host,
-// so the page drives these and the scene applies them. It sends at most once a frame.
-//
-// The scene owns the Backpack's camera (onScroll / onPan) and gives it back itself. The Shop's zoom is the
-// page's own (onZoom): unmounting gives back the zoom last sent, even with a change still waiting for its frame.
-// Either way the turn is given back on unmount, coasting stopped, so the next page starts at its own facing
-// and framing.
 
 import { useLayoutEffect, useRef } from 'react'
 import { PREVIEW_MAX_ZOOM, PREVIEW_SCROLL_PER_NOTCH } from '@explorer-core/engine/protocol'
@@ -33,28 +24,18 @@ export function AvatarDragSurface({
   onPan,
   className
 }: {
-  /** Turns the avatar by these degrees about its vertical axis. */
   onRotate: (degrees: number) => void
-  /** Zooms the camera to this many times the framing in use, 1 to PREVIEW_MAX_ZOOM, keeping the height
-   *  `anchor` of the camera's view (0 its top, 1 its bottom) where it is. */
   onZoom?: (zoom: number, anchor: number) => void
-  /** The wheel turned by `delta`: PREVIEW_SCROLL_PER_NOTCH a notch, positive to zoom in. Given, the wheel goes
-   *  here and not to `onZoom`. */
   onScroll?: (delta: number) => void
-  /** The right button dragged `dy` pixels down, measured as the page lays this layer out (before any scale
-   *  the page is drawn at). Without it the right button does nothing here. */
   onPan?: (dy: number) => void
   className?: string
 }): React.JSX.Element {
   const handlers = useRef({ onRotate, onZoom, onScroll, onPan })
   handlers.current = { onRotate, onZoom, onScroll, onPan }
   const self = useRef<HTMLDivElement>(null)
-  // The pointer dragging, and where it was when the last move was counted: the left button turns, the right pans.
   const drag = useRef<{ pointer: number; x: number; y: number; pan: boolean } | null>(null)
-  // The zoom the wheel asks for, and the last one sent: unmounting resets what the scene has, the latter.
   const zoom = useRef(1)
   const sent = useRef(1)
-  // The turn, which counts the degrees it sent: given back on unmount.
   const turner = useRef<AvatarTurner | null>(null)
   turner.current ??= createAvatarTurner((degrees) => handlers.current.onRotate(degrees))
   const pending = useRef({ dy: 0, wheel: 0, zoom: null as number | null, anchor: 0.5, frame: 0 })
@@ -107,7 +88,6 @@ export function AvatarDragSurface({
         if (e.button !== 0 && !pan) return
         if (drag.current != null) return
         drag.current = { pointer: e.pointerId, x: e.clientX, y: e.clientY, pan }
-        // Kept while the pointer leaves the avatar mid-drag, as a turntable is.
         e.currentTarget.setPointerCapture?.(e.pointerId)
       }}
       onPointerMove={(e) => {
@@ -133,7 +113,6 @@ export function AvatarDragSurface({
         if (handlers.current.onScroll != null) {
           const notches = e.deltaMode === 1 ? e.deltaY / WHEEL_LINES_PER_NOTCH : e.deltaY / WHEEL_PX_PER_NOTCH
           if (notches === 0) return
-          // Wheel up (a negative deltaY) zooms in.
           pending.current.wheel -= notches * PREVIEW_SCROLL_PER_NOTCH
           schedule()
           return

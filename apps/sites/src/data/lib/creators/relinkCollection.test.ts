@@ -116,7 +116,6 @@ describe('relinkCollection', () => {
     expect(steps).toEqual(['items'])
     expect(d.saveItem).toHaveBeenCalledTimes(1)
     expect(vi.mocked(d.saveItem).mock.calls[0][0].id).toBe('left')
-    // Both items point to NEW now, the one an earlier run moved included.
     expect(result).toEqual({ linked: 2 })
   })
 
@@ -138,7 +137,6 @@ describe('relinkCollection', () => {
   it('drops the contract the collection held after a run that never reached the registry', async () => {
     const THIRD = { network: 'mainnet' as ContractNetwork, address: '0x' + 'd'.repeat(40) }
     const { d } = deps({ fetchRegisteredContracts: vi.fn(async () => [SIBLING, OLD]) })
-    // The collection already names NEW from the earlier run, and the user now targets THIRD.
     const saved = { ...collection, linkedContractAddress: NEW.address, linkedContractNetwork: NEW.network }
     await relinkCollection(d, { ...params, collection: saved, from: OLD, to: THIRD })
     const call = vi.mocked(d.sendTransaction).mock.calls[0][0]

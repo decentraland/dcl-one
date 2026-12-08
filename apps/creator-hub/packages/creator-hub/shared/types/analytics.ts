@@ -139,7 +139,6 @@ export type Events = {
     project_id: string;
     provider: string;
     model: string;
-    // What the CLI reported running, when it reports it ('default' above says nothing).
     actual_model: string | null;
     ok: boolean;
     cancelled: boolean;
@@ -237,7 +236,6 @@ export type Events = {
   'Execute Scene Deployment Failed': {
     project_id: string | null;
     is_world: boolean | null;
-    /** The `DeploymentError` name, such as `DEPLOYMENT_FAILED` or `INVALID_IDENTITY`. */
     error_name: string;
     error: string;
   };
@@ -354,7 +352,6 @@ export type Events = {
     action: 'shown' | 'install' | 'dismiss';
     version: string;
   };
-  // Setting names only: never their values, which can hold a folder path.
   'App Settings Changed': {
     changed: string[];
   };

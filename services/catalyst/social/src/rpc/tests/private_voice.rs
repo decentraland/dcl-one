@@ -467,7 +467,6 @@ async fn either_party_already_in_a_voice_room_is_a_conflict_naming_it() {
 
     let voice_db = VoiceDb::new(pool.clone(), Default::default());
     for who in [&callee, &caller] {
-        // An older call of `who`, past the busy window, whose room they are in.
         let id = voice_db
             .seed_pending_private_call(who, &third)
             .await
@@ -653,8 +652,6 @@ async fn private_identifier_wire_and_pending_side_effects_match_executed_upstrea
     let b = fixture["target"].as_str().unwrap();
     let call: Uuid = fixture["call"].as_str().unwrap().parse().unwrap();
     assert_eq!(fixture["cases"].as_array().unwrap().len(), 48);
-    // Query-only warm samples separate the extra UUID-boundary round trip from
-    // the domain/media operation; this is an observation, not a timing gate.
     let mut cast_micros = Vec::with_capacity(128);
     for _ in 0..128 {
         let at = std::time::Instant::now();
@@ -706,8 +703,6 @@ async fn private_identifier_wire_and_pending_side_effects_match_executed_upstrea
             case["expected_hex"].as_str().unwrap(),
             "{label}"
         );
-        // Accepted rows also own media facts in the destination. Compare the
-        // source's pending-intent relation, excluding accepted media membership.
         let remaining: i64 = sqlx::query_scalar("SELECT count(*) FROM social.private_voice_chats c WHERE id=$1 AND NOT EXISTS(SELECT 1 FROM social.private_voice_chat_participants p WHERE p.call_id=c.id)")
             .bind(call).fetch_one(rig.db.pool()).await.unwrap();
         assert_eq!(

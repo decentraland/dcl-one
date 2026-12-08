@@ -154,7 +154,6 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
   const hasGltf = useHasComponent(entityId, GltfContainer);
   const [gltfValue] = useComponentValue(entityId, GltfContainer);
 
-  // gather all script actions from all entities with Script components
   const scriptActions = useMemo(() => {
     const result: Array<{
       actionType: string;
@@ -267,7 +266,6 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
           if (payload.mode === 'to_world') {
             return !!payload.realm && payload.realm.trim().length > 0;
           } else {
-            // to_coordinates mode
             return (
               typeof payload.x === 'number' &&
               typeof payload.y === 'number' &&
@@ -344,7 +342,6 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
           return !!payload;
         }
         case ActionType.CHANGE_CAMERA: {
-          // CHANGE_CAMERA is always valid - it will use the entity's camera if no payload
           return true;
         }
         case ActionType.CHANGE_TEXT: {
@@ -408,7 +405,6 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
     return animations.length > 0;
   }, [animations]);
 
-  // actions that may only be available under certain circumstances
   const conditionalActions: Partial<Record<string, () => boolean>> = useMemo(
     () => ({
       [ActionType.PLAY_ANIMATION]: () => hasAnimations,
@@ -845,8 +841,7 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
     [actions, handleModifyAction],
   );
 
-  // Builds the new action from the queued previous one, not the render closure, so two param edits
-  // that land before a re-render (e.g. sibling fields of an object param) both survive.
+  // Builds from the queued previous action, not the render closure, so edits landing before a re-render all survive.
   const handleChangeScriptParam = useCallback(
     (idx: number, name: string, update: ParamUpdate, defaultValue: unknown) => {
       modifyAction(
@@ -1317,7 +1312,6 @@ export default withSdk<Props>(({ sdk, entity: entityId, initialOpen = true }) =>
         if (!scriptAction) return null;
 
         const paramTypes = scriptAction.action.params;
-        // The method's other params, for `@enabledIf` and `@actionsOf`.
         const siblings = Object.fromEntries(
           Object.entries(paramTypes).map(([name, param]) => [
             name,

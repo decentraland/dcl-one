@@ -10,33 +10,11 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const envFile = join(__dirname, '.env.e2e');
 if (existsSync(envFile)) process.loadEnvFile(envFile);
 
-/**
- * The suite drives the **packaged** app (`pnpm run compile` → `electron-builder --dir`),
- * not `electron .`. That is what lets every `process.env.E2E` branch stay out of
- * production source: `APP_UNPACKED_PATH` resolves correctly only when
- * `Contents/Resources/app.asar.unpacked` actually exists, which packaging provides.
- *
- * Two projects, split by tag:
- *
- *   electron-offline  no secrets at all — the auth-server boundary is intercepted and
- *                     the browser handoff stubbed, so this runs on every PR.
- *   electron-live     drives a real signed identity against real Decentraland services.
- *                     Runs only post-merge / on manual dispatch.
- *
- * `workers: 1` + `fullyParallel: false` keep exactly one Electron instance alive at a
- * time. This replaces vitest's `pool: 'forks'` + `fileParallelism: false`, which existed
- * because accumulated Chromium/Babylon native memory killed the runner at a moving
- * spec-file boundary. Playwright reuses one worker across files, so the per-file
- * reclamation is gone — but the native memory lives in the Electron *child* process,
- * which `electronApp.close()` reaps. See docs/testing-standards.md.
- */
 export default defineConfig<{ appArgs: string[]; signedIn: boolean }>({
   testDir: './e2e',
   forbidOnly: !!process.env.CI,
   workers: 1,
   fullyParallel: false,
-  // Cold-launching a packaged Electron app plus a full scene flow is slow and
-  // run-to-run variable on a contended runner.
   timeout: 120_000,
   expect: { timeout: 15_000 },
   reporter: [['list'], ['html', { outputFolder: 'playwright-report', open: 'never' }]],
@@ -58,7 +36,6 @@ export default defineConfig<{ appArgs: string[]; signedIn: boolean }>({
       name: 'electron-scene',
       grep: /@scene/,
       retries: process.env.CI ? 1 : 0,
-      // Scene creation plus an inspector iframe load is the slowest thing the suite does.
       timeout: 300_000,
       use: {
         trace: 'retain-on-failure',

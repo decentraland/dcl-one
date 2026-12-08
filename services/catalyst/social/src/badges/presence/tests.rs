@@ -226,8 +226,6 @@ fn proven(intervals: &[(i64, i64)]) -> Value {
     )
 }
 
-// ── stays ───────────────────────────────────────────────────────────────
-
 #[tokio::test]
 async fn a_stay_below_the_threshold_keeps_the_proven_time_and_grants_nothing() {
     let Some(t) = T::new().await else { return };
@@ -252,7 +250,6 @@ async fn a_stay_is_granted_when_the_union_of_visits_crosses_the_threshold_at_the
     t.badge("stay", At::Scene(PARCEL), 300).await;
     t.join(ALICE, "s1", T0, At::Scene(SCENE)).await;
     t.leave(ALICE, "s1", T0 + 200 * SEC, At::Scene(SCENE)).await;
-    // a redeploy changes the entity id, not the scene the badge counts
     t.join(ALICE, "s2", T0 + 400 * SEC, At::Scene(SCENE_REDEPLOYED))
         .await;
     t.leave(ALICE, "s2", T0 + 600 * SEC, At::Scene(SCENE_REDEPLOYED))
@@ -266,7 +263,6 @@ async fn a_stay_is_granted_when_the_union_of_visits_crosses_the_threshold_at_the
         ))
     );
     assert_eq!(t.notifications(ALICE).await, ["stay"]);
-    // a wallet is granted once, however often it comes back
     t.join(ALICE, "s3", T0 + 700 * SEC, At::Scene(SCENE)).await;
     t.leave(ALICE, "s3", T0 + 1500 * SEC, At::Scene(SCENE))
         .await;
@@ -275,7 +271,6 @@ async fn a_stay_is_granted_when_the_union_of_visits_crosses_the_threshold_at_the
         Some(T0 + 500 * SEC)
     );
     assert_eq!(t.notifications(ALICE).await, ["stay"]);
-    // and every wallet's time is its own
     assert_eq!(t.progress("stay", BOB).await, None);
 }
 
@@ -326,8 +321,6 @@ async fn a_late_leave_of_an_earlier_session_does_not_close_the_new_one() {
     assert_eq!(completed, Some(T0 + 310 * SEC));
 }
 
-// ── out of order and redelivery ─────────────────────────────────────────
-
 #[tokio::test]
 async fn a_leave_that_arrives_before_its_join_pairs_with_it_for_every_badge_of_the_place() {
     let Some(t) = T::new().await else { return };
@@ -339,7 +332,6 @@ async fn a_leave_that_arrives_before_its_join_pairs_with_it_for_every_badge_of_t
         .await
         .unwrap();
     assert_eq!(pending, 1, "the leave is kept as its session's fact");
-    // a join of another session does not pair with it
     t.join(ALICE, "s0", T0 + 10 * SEC, At::Scene(SCENE)).await;
     assert_eq!(t.progress("stay", ALICE).await, None);
     let join = t.join(ALICE, "s1", T0, At::Scene(SCENE)).await;
@@ -359,7 +351,6 @@ async fn a_leave_that_arrives_before_its_join_pairs_with_it_for_every_badge_of_t
             .collect::<Vec<_>>(),
         [vec!["s0".to_string()], vec!["s0".into()]]
     );
-    // a redelivery of the join, and a distinct delivery of it, change nothing
     let before = t.progress("stay", ALICE).await;
     t.deliver(std::slice::from_ref(&join)).await;
     t.deliver(&[PresenceEvent {
@@ -429,7 +420,6 @@ async fn a_long_drain_reads_the_clock_per_event() {
     .map(|(join, session, at)| t.event(join, ALICE, session, T0 + at, At::Scene(SCENE)))
     .collect();
     sink::insert(&t.pool, &events).await.unwrap();
-    // a slow backlog: the clock moves two minutes per event, past the skew bound
     let ticks = AtomicI64::new(0);
     let clock = || T0 + ticks.fetch_add(1, Ordering::Relaxed) * 2 * min;
     drain(&t.pool, &t.settings, CDN, &clock, &mut Retries::default())
@@ -491,13 +481,13 @@ fn only_deterministic_failures_count_toward_dropping_a_fresh_event() {
         sqlx::Error::PoolTimedOut,
         sqlx::Error::PoolClosed,
         sqlx::Error::Io(std::io::Error::from(std::io::ErrorKind::ConnectionReset)),
-        db_error("57014"), // statement timeout
-        db_error("57P01"), // admin shutdown
-        db_error("08006"), // connection failure
-        db_error("40001"), // serialization
-        db_error("40P01"), // deadlock
-        db_error("55P03"), // lock not available
-        db_error("25006"), // read-only after a failover
+        db_error("57014"),
+        db_error("57P01"),
+        db_error("08006"),
+        db_error("40001"),
+        db_error("40P01"),
+        db_error("55P03"),
+        db_error("25006"),
     ];
     for error in &transient {
         for _ in 0..5 {
@@ -529,7 +519,6 @@ async fn an_event_failing_transiently_past_the_grace_is_dropped_and_the_queue_mo
     t.window_around_now("stay", -1, 1).await;
     t.badge("visit", At::Scene("-5,7"), 0).await;
     t.window_around_now("visit", -1, 1).await;
-    // every visit Alice opens fails as a statement timeout would
     sqlx::raw_sql(
         "CREATE FUNCTION public.time_out_alice() RETURNS trigger LANGUAGE plpgsql AS $$ \
          BEGIN IF NEW.wallet = '0x00000000000000000000000000000000000a11ce' THEN \
@@ -580,8 +569,6 @@ async fn an_event_failing_transiently_past_the_grace_is_dropped_and_the_queue_mo
     assert!(t.progress("visit", BOB).await.is_some());
 }
 
-// ── windows ─────────────────────────────────────────────────────────────
-
 #[tokio::test]
 async fn only_the_part_of_a_stay_inside_the_window_counts() {
     let Some(t) = T::new().await else { return };
@@ -619,8 +606,6 @@ async fn joins_at_the_window_end_or_before_the_lookahead_open_nothing_and_a_stay
     assert_eq!(t.progress("stay", BOB).await, None);
 }
 
-// ── visits ──────────────────────────────────────────────────────────────
-
 #[tokio::test]
 async fn a_visit_is_granted_at_the_join_inside_the_window_once() {
     let Some(t) = T::new().await else { return };
@@ -648,7 +633,6 @@ async fn a_visit_joined_before_the_window_is_granted_at_its_start_by_the_leave_i
         .await;
     let (steps, _, completed) = t.progress("visit", ALICE).await.unwrap();
     assert_eq!((steps, completed), (1, Some(T0)));
-    // a leave inside the window proves a visit even with no open connection
     t.leave(BOB, "unknown", T0 + 90 * SEC, At::Scene(OTHER_SCENE))
         .await;
     assert_eq!(
@@ -656,8 +640,6 @@ async fn a_visit_joined_before_the_window_is_granted_at_its_start_by_the_leave_i
         Some(T0 + 90 * SEC)
     );
 }
-
-// ── places ──────────────────────────────────────────────────────────────
 
 #[tokio::test]
 async fn a_wallet_with_nothing_left_to_earn_keeps_no_pending_leave() {
@@ -680,7 +662,6 @@ async fn scenes_match_by_their_deployed_parcels_and_worlds_by_name() {
     let Some(t) = T::new().await else { return };
     t.badge("scene_visit", At::Scene(PARCEL), 0).await;
     t.badge("world_visit", At::World(None), 0).await;
-    // a world room never counts for a Genesis parcel
     t.join(ALICE, "s1", T0, At::World(Some(SCENE))).await;
     t.join(BOB, "s3", T0, At::Scene(OTHER_SCENE)).await;
     assert!(t.progress("scene_visit", ALICE).await.is_none());
@@ -721,7 +702,6 @@ async fn an_unsynced_scene_waits_for_its_sync_and_holds_only_its_wallet() {
         "the wallet's leave and world join keep their order"
     );
 
-    // synced on the badge parcel: the join is a visit
     sqlx::query(
         "INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, \
            entity_metadata, entity_timestamp, entity_pointers, local_timestamp, auth_chain) \
@@ -764,7 +744,6 @@ async fn a_waiting_event_is_tried_again_with_backoff() {
     .execute(&t.pool)
     .await
     .unwrap();
-    // synced, but not tried again before its backoff
     drain(&t.pool, &t.settings, CDN, &clock, &mut retries)
         .await
         .unwrap();
@@ -832,7 +811,6 @@ async fn the_oldest_age_skips_waiting_wallets_across_the_whole_queue() {
         t.event(true, ALICE, "a", T0, At::Scene(SCENE)),
     ];
     sink::insert(&t.pool, &events).await.unwrap();
-    // the waiting wallets' rows come first and are newer than Alice's
     sqlx::query(
         "UPDATE social.presence_events SET received_at = timezone('UTC', now()) - \
          CASE WHEN wallet = $1 THEN interval '10 minutes' ELSE interval '1 minute' END",
@@ -913,7 +891,6 @@ async fn a_wait_held_behind_its_wallet_is_kept_across_drains() {
         .await
         .unwrap();
     assert!(retries.waits.contains_key(&seqs[0]));
-    // the later event already waited (a lower seq committed after it started)
     let wait = Wait {
         wallet: BOB.into(),
         next_ms: now + 60_000,
@@ -961,7 +938,6 @@ async fn a_world_stay_unions_its_scene_rooms_and_a_world_leave_ends_its_own_sess
     t.join(ALICE, "b", T0 + 100 * SEC, At::World(Some("scene-b")))
         .await;
     assert_eq!(t.visits().await.len(), 2, "a visit per world room");
-    // the leave of `a` omits its scene: matched by session, `b` stays open
     t.leave(ALICE, "a", T0 + 150 * SEC, At::World(None)).await;
     assert_eq!(
         t.visits()
@@ -977,8 +953,6 @@ async fn a_world_stay_unions_its_scene_rooms_and_a_world_leave_ends_its_own_sess
     assert_eq!(doc["intervals"], proven(&[(0, 350)]));
     assert_eq!(completed, Some(T0 + 300 * SEC));
 }
-
-// ── the catalog ─────────────────────────────────────────────────────────
 
 #[tokio::test]
 async fn an_archived_badge_is_not_granted_and_its_open_visit_is_dropped() {
@@ -1048,7 +1022,6 @@ async fn a_presence_row_on_an_evaluated_badge_leaves_its_progress_alone() {
 async fn an_imported_intervals_document_is_resumed() {
     let Some(t) = T::new().await else { return };
     t.badge("stay", At::Scene(PARCEL), 300).await;
-    // upstream's document as the TS import writes it
     sqlx::query(
         "INSERT INTO social.user_badge_progress (address, badge_id, steps_done, progress) \
          VALUES ($1, 'stay', 250, $2)",
@@ -1070,8 +1043,6 @@ async fn an_imported_intervals_document_is_resumed() {
         ))
     );
 }
-
-// ── the sweeper ─────────────────────────────────────────────────────────
 
 #[tokio::test]
 async fn an_absence_caps_a_late_leave_and_a_reconnect_after_it_is_counted_in_full() {
@@ -1095,7 +1066,6 @@ async fn an_absence_caps_a_late_leave_and_a_reconnect_after_it_is_counted_in_ful
         .await;
     let (_, doc, _) = t.progress("stay", ALICE).await.unwrap();
     assert_eq!(doc["intervals"], proven(&[(0, 1000), (1100, 1600)]));
-    // the absence outlives the visit row for a join older than it
     let facts: Vec<i64> =
         sqlx::query_scalar("SELECT absence_at FROM social.presence_absence_facts")
             .fetch_all(&t.pool)
@@ -1115,7 +1085,6 @@ async fn an_unconfirmed_visit_is_closed_without_time_once_no_leave_came_within_t
     let s = t.sweep(later, Some(&seen(later, &[BOB]))).await;
     assert_eq!(s.closed_without_time, 1);
     assert!(t.visits().await.is_empty());
-    // its leave arriving now proves nothing, and the session never reopens
     t.leave(ALICE, "s1", later, At::Scene(SCENE)).await;
     t.join(ALICE, "s1", T0 + 10 * SEC, At::Scene(SCENE)).await;
     assert_eq!(t.progress("stay", ALICE).await, None);
@@ -1206,8 +1175,6 @@ async fn the_prune_continues_until_a_short_batch_up_to_its_bound() {
     assert_eq!(t.sweep(at, None).await.pruned as i64, passes);
     assert_eq!(t.sweep(at, None).await.pruned, 5);
 }
-
-// ── the sink ────────────────────────────────────────────────────────────
 
 impl T {
     /// Moves a badge's window to `[now + from_h, now + to_h)` of the real
@@ -1330,7 +1297,6 @@ async fn the_sink_stores_only_events_in_places_a_badge_could_count() {
     let Some(t) = T::new().await else { return };
     t.badge("scene", At::Scene(PARCEL), 0).await;
     t.window_around_now("scene", -1, 1).await;
-    // a world badge whose window closed days ago counts nothing now
     t.badge("world", At::World(None), 0).await;
     t.window_around_now("world", -240, -216).await;
     let sink = super::EventSink::new(t.pool.clone(), Settings::default());
@@ -1363,7 +1329,6 @@ async fn the_sink_stores_only_events_in_places_a_badge_could_count() {
 async fn a_reconnect_credits_the_old_session_when_its_leave_follows_the_new_join() {
     let Some(mut t) = T::new().await else { return };
     t.badge("stay", At::World(None), 1000).await;
-    // the sink's snapshot reads the real clock
     t.window_around_now("stay", -2, 1).await;
     t.now = chrono::Utc::now().timestamp_millis();
     let b = t.now - HOUR;
@@ -1382,7 +1347,6 @@ async fn a_reconnect_credits_the_old_session_when_its_leave_follows_the_new_join
         event("EV_old_join", true, "PA_old", b),
         event("EV_new_join", true, "PA_new", b + 10 * SEC),
         event("EV_old_leave", false, "PA_old", b + 400 * SEC),
-        // the leave of a third session arrives before its join and still pairs
         event("EV_late_leave", false, "PA_late", b + 700 * SEC),
         event("EV_late_join", true, "PA_late", b + 600 * SEC),
     ] {
@@ -1445,7 +1409,6 @@ async fn the_sink_keeps_events_of_a_scene_redeployed_after_its_snapshot() {
     for event in [
         scene("EV_redeployed", "bafkreiredeployafterdddddddddddddddd"),
         scene("EV_unrelated", "bafkreiunrelatedafterdeeeeeeeeeeeeee"),
-        // a scene this node has not synced yet: the engine decides
         scene("EV_unsynced", "bafkreinotsyncedyetfffffffffffffffff"),
     ] {
         sink.store_room_event(

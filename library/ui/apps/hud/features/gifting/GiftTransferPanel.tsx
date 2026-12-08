@@ -1,8 +1,3 @@
-// The gift's transfer, drawn over the app by the host that signs it (the Sites /play web shell): first "Send Gift to"
-// the recipient with the item, for the player to confirm with SEND GIFT where the wallet is; then "Preparing Gift for"
-// the recipient with the item while the wallet signs (after ten seconds, a hint that it is taking longer, linking to
-// the activity page), then "Gift Sent to <name>!" with rays and OK, or "Something went wrong" with TRY AGAIN and
-// Contact Support. The host resolves the recipient and the item itself.
 
 import { Button, Spinner } from '@dcl/one-ui'
 import { ArmedButton, Avatar, Modal, ModalActions, ModalTitle, VerifiedBadge } from '../../design'
@@ -12,11 +7,8 @@ import styles from './GiftTransferPanel.module.css'
 export interface GiftTransferRecipient {
   address: string
   name?: string
-  /** A claimed NAME: drawn with the verified mark; any other name shows its `#tag`. */
   claimed?: boolean
-  /** `#rgb` or `#rrggbb`; drawn only as a colour. */
   nameColor?: string
-  /** An https face snapshot. */
   face?: string
 }
 
@@ -36,22 +28,18 @@ export type GiftTransferView =
 
 export interface GiftTransferHandlers {
   onClose: () => void
-  /** The confirm step's SEND GIFT: only this press lets the host sign. */
   onConfirm: () => void
   onRetry: () => void
-  /** The slow hint's link: where the gift's delivery shows. */
   onActivity: () => void
   onSupport: () => void
 }
 
 export const GIFT_STATUS_WEB3 = 'A browser window should open for you to confirm the transaction.'
-/** An email or social account's wallet signs with no window of its own. */
 export const GIFT_STATUS_MANAGED = 'Processing...'
 
 const shortAddress = (a: string): string => `${a.slice(0, 6)}…${a.slice(-4)}`
 const nameOf = (r: GiftTransferRecipient): string => r.name || shortAddress(r.address)
 
-/** A claimed NAME is verified; any other name is the account's to set, so its #tag says whose it is. */
 function Mark({ recipient }: { recipient: GiftTransferRecipient }): React.JSX.Element | null {
   if (recipient.claimed) return <VerifiedBadge size={14} />
   return recipient.name ? <span className={styles.tag}>#{recipient.address.slice(-4)}</span> : null

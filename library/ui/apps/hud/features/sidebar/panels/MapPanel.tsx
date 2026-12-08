@@ -1,6 +1,4 @@
-// MapPanel — what the navigation bar's Map button shows: the HUD's minimap, in a region named
-// "Map". The minimap places itself beside the bar and keeps its own controls (collapse, zoom,
-// settings, tip, Night/Day, the way back from a world), so this file draws no box of its own.
+// The Map panel: the HUD's minimap, which places itself beside the bar and keeps its own controls, so this file draws no box.
 
 import type { ComponentProps } from 'react'
 import { Minimap } from '../../minimap/Minimap'
@@ -10,11 +8,8 @@ import styles from './MapPanel.module.css'
 interface MapPanelProps {
   minimap: MinimapState
   map: MapState
-  /** The player's address, the minimap's copied link's referrer. */
   referrer?: string
-  /** The Night/Day footer's state. */
   skybox?: SkyboxState
-  /** Other players around, counted beside the parcel. */
   online?: number
   setEngineViewport: ComponentProps<typeof Minimap>['setEngineViewport']
 }

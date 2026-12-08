@@ -148,7 +148,6 @@ async fn deployment_storage_drains_writes_and_preserves_atomic_files_on_failure(
     for (hash, bytes) in expected {
         assert_eq!(deployer.storage.retrieve(&hash).await.unwrap(), Some(bytes));
     }
-    // Every write ran to completion, so the failed one's staging file is already gone.
     let shard = failed_path.parent().unwrap();
     let mut entries = tokio::fs::read_dir(shard).await.unwrap();
     let mut staged = Vec::new();
@@ -382,8 +381,6 @@ async fn signed_entity_of(entity: Value) -> (Bytes, String, Value) {
 async fn a_copy_answered_from_the_in_process_memo_proves_the_replay() {
     let (deployer, tmp) = deployer_over_temp_storage("memo-replay").await;
     let (files, id, chain, _) = signed_scene_at(chrono::Utc::now().timestamp_millis()).await;
-    // A deploy of `id` that stored 42, its lock kept alive as a waiting copy
-    // keeps it.
     let mut first = deployer.deploying.lock(&id).await;
     *first = Some(42);
     let held = deployer
@@ -1709,8 +1706,6 @@ async fn deploy_entity_persists_a_signed_local_scene_end_to_end() {
 #[tokio::test]
 async fn a_local_scene_deploy_without_a_land_rights_source_is_undecidable_never_accepted() {
     let (storage, tmp) = temp_storage("land-source").await;
-    // The index cannot be read (no cluster), and nothing stands in for it:
-    // `can_deploy_batch` answers `Unavailable::NotReady`.
     let land = Arc::new(LandAuthzState::new(
         lazy_pool(),
         crate::http::Outbound::new(crate::http::HttpClientCfg::default()).unwrap(),
@@ -1829,7 +1824,6 @@ async fn binding_sql_supersession_has_a_typed_rejection() {
     entity.id = id;
     let chain = serde_json::from_value(chain).unwrap();
     let uploads = hash_uploads(vec![bytes.clone().into()]).await.unwrap();
-    // Call publication directly to exercise the binding SQL decision after preflight.
     let failure = deployer
         .persist(&entity, &bytes, &uploads, &chain, "LOCAL")
         .await
@@ -1927,7 +1921,6 @@ async fn a_scene_published_past_the_request_ttl_needs_current_access() {
     let (storage, tmp) = temp_storage("current-access").await;
     let signer = deployer_address();
     let timestamp = chrono::Utc::now().timestamp_millis() - 15 * 60_000;
-    // The parcel changed hands eight minutes ago, after the upload started.
     let sold = chain_sold_at(block_minutes_ago(8)).await;
     let kept = fake_chain::serve(move |q, _| match q {
         Query::Land { sender, .. } => Reply::Yes(*sender == signer),
@@ -2051,7 +2044,6 @@ async fn a_plain_deploy_crossing_the_ttl_during_validation_skips_the_current_che
     })
     .await;
     let deployer = deployer_over_chain(&pool, &storage, &slow, false);
-    // Four seconds inside the TTL; the access step at its timestamp takes six.
     let timestamp = chrono::Utc::now().timestamp_millis() - 10 * 60_000 + 4_000;
     let (files, id, chain, _) = signed_scene_at(timestamp).await;
     let published = deployer.deploy_entity(files, &id, chain, "LOCAL").await;
@@ -2109,7 +2101,6 @@ async fn the_signature_check_asks_a_contract_wallet_at_the_entity_time_block() {
     let auth =
         crate::sync_test_support::signed_chain_behind_contract(id, "2099-01-01T00:00:00.000Z")
             .await;
-    // A block is mined at this exact second: the one before it is asked.
     let entity_s = GENESIS + 2_000 * INTERVAL;
 
     deployer

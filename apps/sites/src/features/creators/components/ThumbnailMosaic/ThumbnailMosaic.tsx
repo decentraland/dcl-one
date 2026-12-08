@@ -12,18 +12,14 @@ export type MosaicThumbnail = {
 }
 
 type Props = {
-  /** Up to four thumbnails; extra entries are ignored. */
   thumbnails: MosaicThumbnail[]
   loading?: boolean
-  /** Nothing to show yet (an empty collection): a neutral wash with a "No items" label instead of the bare media field. */
   empty?: boolean
-  /** False for covers too small to fit the "No items" label next to the glyph. */
   showEmptyLabel?: boolean
   className?: string
   testId?: string
 }
 
-/** 2x2 thumbnail grid: fewer than 4 images stretch to fill; `empty` shows a "No items" state, otherwise zero images leave the bare media field. */
 export function ThumbnailMosaic({
   thumbnails,
   loading = false,

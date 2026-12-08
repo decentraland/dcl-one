@@ -24,14 +24,11 @@ import styles from './ItemDraftModal.module.css'
 
 type Props = {
   draft: PreviewDraft
-  /** Shows the thumbnail as a plain preview, not an edit control (a variant's target keeps its own). */
   thumbnailLocked?: boolean
   onOpenThumbnail: () => void
-  /** Extra controls under the metrics, before the warnings. */
   children?: ReactNode
 }
 
-/** The left pane of the item details modals: thumbnail, badges, metrics, permissions and validation warnings. */
 export function DraftPreviewPane({ draft, thumbnailLocked = false, onOpenThumbnail, children }: Props) {
   const { t } = useTranslation()
   const isEmote = draft.type === ItemType.EMOTE

@@ -7,12 +7,6 @@ import { Vector3 as DclVector3 } from '@dcl/ecs-math';
 import type { IRenderer, RendererEvents } from './types';
 import { createRendererConformanceSuite } from './conformance';
 
-/**
- * Self-test: a minimal, fully-conformant in-memory IRenderer run through the
- * conformance kit. This proves the kit passes a correct implementation (and
- * would fail a broken one), and doubles as the smallest possible reference for
- * what "satisfying the contract" looks like — no WebGL required.
- */
 function buildConformantRenderer() {
   const engine = Engine();
   const events: Emitter<RendererEvents> = createEmitter<RendererEvents>();
@@ -96,8 +90,6 @@ function buildConformantRenderer() {
 }
 
 createRendererConformanceSuite({
-  // The kit takes the test harness by injection; here we hand it vitest's
-  // globals (proving the kit is framework-agnostic, not vitest-coupled).
   harness: { describe, it, beforeEach, afterEach, expect },
   setup: buildConformantRenderer,
 });

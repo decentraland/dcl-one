@@ -10,7 +10,6 @@ export function hiddenBy(rule: WearableRule): Set<string> {
   return out;
 }
 
-/** The equipped URNs to keep while trying on `tryOnCategories`: a same-slot item or one that would hide it goes. */
 export function keepEquipped(equipped: WearableRule[], tryOnCategories: string[]): string[] {
   const wanted = new Set(tryOnCategories.filter(Boolean));
   if (wanted.size === 0) return equipped.map((r) => r.urn);
@@ -26,7 +25,6 @@ export function keepEquipped(equipped: WearableRule[], tryOnCategories: string[]
 
 const FACE_CATEGORIES = new Set(["eyes", "eyebrows", "mouth"]);
 
-/** The equipped URNs an outfit preview keeps: the shopper's face and nothing else. */
 export function faceOnly(equipped: WearableRule[]): string[] {
   return equipped.filter((rule) => FACE_CATEGORIES.has(rule.category)).map((r) => r.urn);
 }

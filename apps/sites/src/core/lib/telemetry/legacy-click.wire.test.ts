@@ -3,9 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { LegacyClick, LegacySectionViewed, LegacySession } from "./legacy-click";
 
-// The serialized Segment bodies a legacy Click or Section Viewed leaves the browser with, through the real
-// transport and gates. Each test loads a fresh document, whose readiness is its first page view.
-
 const BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const BOT_UA = "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)";
 
@@ -21,7 +18,6 @@ async function loadDocument(path = "/") {
   vi.resetModules();
   const telemetry = await import("./track");
   const legacy = await import("./legacy-click");
-  // A scope standing for the mounted control, as a component's `useLegacyTrackScope` would give it.
   const scope = legacy.createLegacyTrackScope();
   type Session = Omit<LegacySession, "scope">;
   return {

@@ -291,8 +291,7 @@ async fn the_write_routes_answer_their_gates_in_order() {
         "an attached but disabled write path is still off"
     );
 
-    // Read-only answers as upstream's `READ_ONLY` node, which has no write
-    // route: the router's not-found, ahead of the switch.
+    // Read-only answers as upstream's `READ_ONLY` node: the router's not-found, ahead of the switch.
     disabled.state.set_read_only(true);
     let (status, _, body) = call(
         &disabled.router(),
@@ -443,7 +442,6 @@ async fn read_only_refuses_writes_whatever_the_switch_and_toggle_say() {
         assert_eq!((status, body), not_found);
     }
 
-    // Without it the same node takes the deploy as far as the deployer.
     let open = deploying_node("read-only-off", Settings::for_tests()).await;
     assert!(!open.state.is_read_only());
     let (status, _, _) = call(&open.router(), form_request("203.0.113.40", &entity_form())).await;
@@ -627,7 +625,6 @@ async fn pointers_differing_only_by_case_are_repeated() {
     node.state.sync.set_state(SyncState::Syncing);
     let pointer =
         "urn:decentraland:matic:collections-v2:0xAbC0000000000000000000000000000000000001:0";
-    // Signed: the signature is checked before the validator's rules.
     let (file, id, chain) = signed_entity(
         &PrivateKeySigner::random(),
         json!({"version": "v3", "type": "wearable", "pointers": [pointer, pointer.to_lowercase()],
@@ -885,16 +882,12 @@ async fn signed_scene_roundtrip(positional: bool) {
     let audit = json_of(&audit);
     assert_eq!(audit["localProvenance"]["status"], "active");
     assert_eq!(audit["localProvenance"]["signer"], address(&owner));
-    // The audit sends the stored double with its sub-ms fraction; the
-    // creationTimestamp is it truncated, as the history routes report it.
     assert_eq!(
         audit["localTimestamp"].as_f64().map(|ms| ms.floor() as i64),
         Some(created),
         "creationTimestamp is the stored localTimestamp"
     );
 
-    // A replay is answered before the pointer's rate-limit window
-    // (`a_replay_proves_what_a_fresh_deploy_proves_first`).
     let deployer = state.deployer().unwrap().clone();
     assert!(deployer.is_rate_limited("scene", &parcel));
     let (status, _, body) = call(
@@ -911,8 +904,6 @@ async fn signed_scene_roundtrip(positional: bool) {
         (status, json_of(&body)),
         (StatusCode::OK, json!({"creationTimestamp": created}))
     );
-    // An otherwise valid ordinary scene string reaches the database expression index.
-    // Failure leaves immutable bytes available but commits no deployment state.
     state.deployer().unwrap().clear_rate_limits();
     let nul_raw = String::from_utf8(entity_bytes.to_vec())
         .unwrap()
@@ -972,8 +963,6 @@ async fn signed_scene_roundtrip(positional: bool) {
         "a rejected deploy does not hold the pointer"
     );
 
-    // The denylist: a listed hash is not served and cannot be deployed
-    // again; a listed entity drops out of the reads.
     state.denylist.operator_insert(&code_hash);
     let (status, _, _) = call(
         &router,
@@ -1012,7 +1001,6 @@ async fn signed_scene_roundtrip(positional: bool) {
         1
     );
 
-    // Unpublish: the stranger holds no LAND there; the owner does, once.
     let path = format!("/content/scenes/{parcel}");
     let (status, _, body) = call(&router, signed_delete(&stranger, &path).await).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{}", json_of(&body));
@@ -1060,7 +1048,6 @@ async fn signed_scene_roundtrip(positional: bool) {
         )
     );
 
-    // The owner publishes again over the tombstone.
     deployer.clear_rate_limits();
     let (bytes4, id4, chain4) = signed_entity(&owner, scene(&[&parcel], &[])).await;
     let (status, _, body) = call(
@@ -1086,7 +1073,6 @@ async fn unpublishing_a_scene_needs_rights_on_every_parcel_and_empties_them() {
     let (owner, neighbour) = (key(ENTITY_KEY), key(STRANGER_KEY));
     let (x, y) = (41, -13);
     let (a, b) = (format!("{x},{y}"), format!("{},{y}", x + 1));
-    // The owner holds (x, y) and operates (x + 1, y), which the neighbour owns.
     index_land_events(
         &db.pool,
         &[
@@ -1122,7 +1108,6 @@ async fn unpublishing_a_scene_needs_rights_on_every_parcel_and_empties_them() {
         Outbound::for_tests(),
         crate::land_authz::Settings::for_tests(),
     ));
-    // Deploys ask the chain; the unpublish route reads the LAND index.
     let fake = fake_chain::serve(fake_chain::land_owners(vec![
         (address(&neighbour), (x + 1).into(), y.into()),
         (address(&owner), x.into(), y.into()),
@@ -1133,7 +1118,6 @@ async fn unpublishing_a_scene_needs_rights_on_every_parcel_and_empties_them() {
     let router = build_router(state.clone());
     let deployer = state.deployer().unwrap().clone();
 
-    // The neighbour's older scene on (x + 1, y), then the owner's over both.
     let timestamp = chrono::Utc::now().timestamp_millis();
     let mut previous = scene(&[&b], &[]);
     previous["timestamp"] = json!(timestamp - 1);
@@ -1158,7 +1142,6 @@ async fn unpublishing_a_scene_needs_rights_on_every_parcel_and_empties_them() {
     assert_eq!(active.as_array().unwrap().len(), 1, "{active}");
     assert_eq!(active[0]["id"], entity_id);
 
-    // The neighbour holds (x + 1, y) only: refused on either coordinate.
     for coord in [&a, &b] {
         let path = format!("/content/scenes/{coord}");
         let (status, _, body) = call(&router, signed_delete(&neighbour, &path).await).await;
@@ -1172,7 +1155,6 @@ async fn unpublishing_a_scene_needs_rights_on_every_parcel_and_empties_them() {
     assert_eq!(active.as_array().unwrap().len(), 1, "{active}");
     assert_eq!(active[0]["id"], entity_id, "the scene is still active");
 
-    // The owner holds both: the scene goes and neither parcel has a scene.
     let path = format!("/content/scenes/{b}");
     let (status, _, body) = call(&router, signed_delete(&owner, &path).await).await;
     assert_eq!(status, StatusCode::OK, "{}", json_of(&body));
@@ -1282,9 +1264,7 @@ async fn send_racing_the_rights_read(
     });
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
-        // A backend of this database waiting on this table behind the lock
-        // holder: scratch clones share relation OIDs, so neither the name nor
-        // the OID alone tells this test's route from another clone's.
+        // A backend waiting on this table behind the lock holder: scratch clones share relation OIDs, so neither name nor OID alone identifies this test's route.
         let waiting: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM pg_locks l \
              JOIN pg_stat_activity a ON a.pid = l.pid \
@@ -1479,8 +1459,6 @@ async fn a_profile_with_nul_metadata_preserves_the_write_error_and_active_profil
     .fetch_one(&node.state.pool)
     .await
     .unwrap();
-    // The accepted profile reserves this pointer's rate window. Clear that independent
-    // gate so the schema-valid successor reaches persistence rather than an early 400.
     let deployer = node.state.deployer().unwrap();
     deployer.clear_rate_limits();
     assert!(!deployer.is_rate_limited("profile", &pointer));
@@ -1506,7 +1484,6 @@ async fn a_profile_with_nul_metadata_preserves_the_write_error_and_active_profil
         ),
     )
     .await;
-    // The request's own text, so a 400 the client does not retry.
     assert_eq!(
         (status, json_of(&body)),
         (
@@ -1905,7 +1882,6 @@ async fn the_burst_limit_counts_a_direct_socket_not_its_header() {
             ));
             request
         };
-    // A direct client rotating its header: one budget, its socket's.
     for ip in ["203.0.113.30", "203.0.113.31"] {
         let (status, _, _) = call(&router, from([198, 51, 100, 7], ip)).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -1914,7 +1890,6 @@ async fn the_burst_limit_counts_a_direct_socket_not_its_header() {
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(node.state.deploy_quota.counted_for("198.51.100.7"), 2);
     assert_eq!(node.state.deploy_quota.counted_for("203.0.113.30"), 0);
-    // Behind a trusted proxy, its X-Real-IP is the client.
     for _ in 0..2 {
         let (status, _, _) = call(&router, from([10, 0, 0, 5], "203.0.113.33")).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -2103,13 +2078,10 @@ async fn the_upload_limits_follow_their_configuration() {
         let mut req = form_request("203.0.113.16", &entity_form());
         req.headers_mut()
             .insert(header::CONTENT_LENGTH, HeaderValue::from(declared));
-        // Only the declaration is checked: the short body ends the form early.
         let (status, _, _) = call(&router, req).await;
         assert_eq!(status, expected, "declared {declared}");
     }
 
-    // The spool budget never sits below one maximal form, files charged;
-    // the memory budget never below one request's share.
     let mib = 1024 * 1024;
     let floored = deploying_node(
         "configured-upload-budget",
@@ -2678,7 +2650,6 @@ async fn a_chunked_body_grows_its_spool_reservation_as_it_arrives() {
         req.headers_mut().remove(header::CONTENT_LENGTH);
         req
     };
-    // A declared body past the room left is refused unread.
     let mut declared = form_request("203.0.113.42", &entity_form());
     declared
         .headers_mut()
@@ -2794,7 +2765,6 @@ async fn a_slow_sender_holds_only_what_it_sent() {
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    // The fields count towards the spooled total too.
     let most = sent as u64 + 4096 + 2 * super::create_entity::SPOOL_FILE_OVERHEAD_BYTES;
     assert!(
         (super::create_entity::SPOOL_FILE_OVERHEAD_BYTES..=most).contains(&spool.reserved()),
@@ -3084,7 +3054,6 @@ async fn a_partial_batch_past_its_processing_deadline_is_a_staging_error() {
         deployment_processing_timeout: std::time::Duration::from_millis(300),
         ..Settings::for_tests()
     };
-    // A form without files skips the byte-rate probe; staging stalls.
     let (node, server) = stalled_deploying_node("partial-deadline", 0, settings).await;
     let mut form = entity_form();
     form.push(("partial".to_string(), "true".to_string()));
@@ -3119,7 +3088,6 @@ async fn a_deploy_stalled_before_validation_holds_no_pointer_and_releases_its_bu
         deployment_processing_timeout: std::time::Duration::from_secs(2),
         ..Settings::for_tests()
     };
-    // The replay lookup's connection fails at once; the next one stalls.
     let (pool, server, accepted) = counted_stalling_pool(1).await;
     let node = TestNode::with_pool_settings("processing-stall", pool, settings).await;
     attach(&node.state, true, None, None);
@@ -3138,7 +3106,6 @@ async fn a_deploy_stalled_before_validation_holds_no_pointer_and_releases_its_bu
     let deployer = node.state.deployer().unwrap().clone();
     let (budget, sources) = (&node.state.upload_budget, &node.state.source_uploads);
     let mut waited = 0;
-    // The second connection is the newer-entity lookup, which stalls.
     while accepted.load(std::sync::atomic::Ordering::SeqCst) < 2 {
         assert!(
             waited < 150,
@@ -3279,7 +3246,6 @@ async fn a_replay_proves_what_a_fresh_deploy_proves_first() {
             ],
             (StatusCode::OK, ok.clone()),
         ),
-        // Access is not checked again: any wallet signing the id replays.
         (
             "another wallet signing the id",
             stranger_signed,
@@ -3337,8 +3303,6 @@ async fn a_replay_proves_what_a_fresh_deploy_proves_first() {
         assert_eq!(written().await, before, "{case}: a replay writes nothing");
     }
 
-    // An id, content hash or pointer denylisted since the deploy gets a
-    // fresh deploy's refusal.
     for (listed, error) in [
         (
             &entity_id,
@@ -3377,8 +3341,6 @@ async fn a_replay_proves_what_a_fresh_deploy_proves_first() {
         );
     }
 
-    // A deploy whose text the database cannot store is the request's fault:
-    // 400 without `Retry-After`, nothing written.
     deployer.clear_rate_limits();
     let mut nul = scene(&[&parcel], &[]);
     nul["metadata"]["display"]["title"] = json!("write\u{0}path");
@@ -3456,8 +3418,6 @@ async fn a_replay_whose_contract_wallet_cannot_be_checked_is_503_and_counted() {
     );
     assert!(headers.contains_key(header::RETRY_AFTER));
     assert_eq!(node.state.deploy_quota.counted_for("203.0.113.17"), 1);
-    // The charge is kept: that source's next re-post, even with the owner's
-    // chain, gets the quota answer; from another source it is answered.
     let owner_replay = || {
         deploy_request(
             "/content/entities",
@@ -3556,7 +3516,6 @@ async fn many_small_parts_outweighing_the_memory_budget_deploy_through_the_spool
         "the files outweigh the memory budget"
     );
 
-    // Were the parts read onto the heap, the deploy would be refused.
     let copies = crate::storage::store_file_copy_fallbacks();
     let (status, _, body) = call(
         &router,

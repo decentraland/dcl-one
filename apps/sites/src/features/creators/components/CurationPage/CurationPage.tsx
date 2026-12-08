@@ -41,7 +41,6 @@ import { cx } from '@/data/lib/creators/cx'
 import shared from '../../styles/shared.module.css'
 import styles from './CurationPage.module.css'
 
-// The chip that clears the review type, and what a cleared status or assignee picker reports to analytics.
 const ALL = 'all'
 const REVIEW_TYPE_FILTERS = [ALL, ReviewType.NEW, ReviewType.UPDATES] as const
 const SEARCH_DEBOUNCE_MS = 500
@@ -58,7 +57,6 @@ const CurationPage = () => {
 
   const [searchParams, setSearchParams] = useSearchParams()
   const autoCuration = useFeatureFlag(FeatureFlag.AUTO_CURATION_REVIEW_FLOW).enabled
-  // Only a server with the automated review knows the auto-reviewing status; a shared link may still carry it.
   const filters = useMemo(() => {
     const parsed = parseCurationFilters(searchParams, address)
     return autoCuration
@@ -72,7 +70,6 @@ const CurationPage = () => {
 
   const [searchInput, setSearchInput] = useState(filters.search)
   const searchTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
-  // The URL holds the trimmed query; writing it back verbatim would eat the space the user is typing.
   useEffect(
     () => setSearchInput(current => (current.trim() === filters.search ? current : filters.search)),
     [filters.search]
@@ -82,8 +79,6 @@ const CurationPage = () => {
 
   const unassigned = useMemo(() => ({ value: UNASSIGNED, label: t('curation_page.filter.unassigned') }), [t])
   const curatorOptions = useCuratorOptions(address, unassigned)
-  // A shared link may name a curator who left the committee, or the committee may still be loading: the picked
-  // address stays listed so the trigger counts it and it can be unticked.
   const assigneeOptions = useMemo(() => {
     const known = new Set(curatorOptions.map(option => option.value))
     const extra = filters.assignees.filter(value => !known.has(value))
@@ -108,7 +103,6 @@ const CurationPage = () => {
     [t]
   )
 
-  // Filters live in the URL so a review link can be shared and Back restores the list.
   function changeParams(changes: Record<string, string | string[] | null>) {
     setSearchParams(
       prev => {
@@ -130,14 +124,11 @@ const CurationPage = () => {
     changeParams({ [filter]: value })
   }
 
-  // The defaults are left out of the URL, so a plain /curation link always opens the standard view.
   function changeMultiFilter(filter: 'status' | 'assignee', values: string[], defaults: string[]) {
     track('bd_curation_filter_changed', { filter, value: values.join(',') || ALL })
     changeParams({ [filter]: toMultiParam(values, defaults) })
   }
 
-  // The router's setter applies its updater to the params of the render it came from: the debounced search must use
-  // the newest one, or it brings back a filter clicked while it waited.
   const latestChangeParams = useRef(changeParams)
   useEffect(() => {
     latestChangeParams.current = changeParams
@@ -183,7 +174,6 @@ const CurationPage = () => {
   const data = collections.data
   const total = data?.total ?? 0
   const shown = data?.results.length ?? 0
-  // The default pickers are the curator's queue, not a filter: an empty queue reads as empty, not as no match.
   const hasActiveFilters =
     !!filters.search ||
     toMultiParam(filters.statuses, DEFAULT_STATUS_FILTERS) !== null ||
@@ -193,7 +183,6 @@ const CurationPage = () => {
     !!filters.tag
   // Rows can't tell "never requested" from "not loaded yet": without the curations their actions would open new requests.
   const isLoading = collections.isLoading || (collections.isFetching && !data) || curations.isLoading
-  // A failed background refetch keeps its cached data: only a failure with nothing to show blanks the list.
   const isError = (collections.isError && !data) || (curations.isError && !curations.data)
   const isSearching = searchInput.trim() !== filters.search || (!!filters.search && collections.isFetching)
 

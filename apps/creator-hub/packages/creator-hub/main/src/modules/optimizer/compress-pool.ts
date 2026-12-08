@@ -5,11 +5,9 @@ import type { TextureCategory, TextureOptions } from '/shared/types/optimizer';
 
 import { compressImage, type CompressResult } from './textures';
 
-// A lossless PNG re-encode costs roughly 1.5 s per 1024² texture (sharp at compressionLevel 9
-// with adaptive filtering). Run serially that was the whole optimizer run — Genesis Plaza took
-// 12.7 min, 69% of it in 50 texture-heavy models — so compression fans out over worker threads.
-// The threads run this same bundle with `workerData.role` set; the entry (optimizer-worker.ts)
-// dispatches on it.
+// A lossless PNG re-encode costs ~1.5 s per 1024² texture; run serially it was the whole optimizer run (Genesis Plaza:
+// 12.7 min, 69% in 50 texture-heavy models). So compression fans out over worker threads running this bundle with
+// `workerData.role` set; optimizer-worker.ts dispatches on it.
 
 export const COMPRESS_POOL_ROLE = 'compress-pool-worker';
 
@@ -25,7 +23,6 @@ export type CompressReply =
   | { id: number; data: ArrayBuffer; ext: string; mime: string; transformed: boolean }
   | { id: number; error: string };
 
-// The subset of worker_threads.Worker the pool uses, so tests can hand it an in-process stand-in.
 export type PoolWorker = {
   postMessage(message: CompressRequest, transfer: ArrayBuffer[]): void;
   on(event: 'message', listener: (reply: CompressReply) => void): unknown;
@@ -76,7 +73,6 @@ export async function handleCompressRequest(request: CompressRequest): Promise<C
   }
 }
 
-// Body of a pool thread.
 export function runCompressPoolWorker(): void {
   if (!parentPort) throw new Error('runCompressPoolWorker must run inside a worker thread');
   const port = parentPort;
@@ -86,7 +82,6 @@ export function runCompressPoolWorker(): void {
   });
 }
 
-// Everything runs on the calling thread — for tests and single-core machines.
 export function createInlinePool(): CompressPool {
   return {
     size: 1,
@@ -163,12 +158,8 @@ export function createCompressPool(config: {
     const worker = spawn();
     worker.on('message', reply => settle(worker, reply));
     worker.on('error', error => {
-      // A crashed thread fails only the texture it was holding; the rest of the run continues
-      // on the remaining threads. Dropping it is what makes that true: a thread that died before
-      // it was ever dispatched anything — a module-load failure (a half-installed sharp), or a
-      // failed spawn — holds no task to reject, and left in `idle` it would swallow every task
-      // pump() hands it afterwards, with nothing left to settle those promises. There is no
-      // timeout anywhere below this, so that hangs the whole run.
+      // A crashed thread fails only its texture. A thread that died before any dispatch (a half-installed sharp, a failed
+      // spawn) must leave `idle`, or it would swallow every task with nothing left to settle it; nothing here has a timeout.
       const task = inflight.get(worker);
       inflight.delete(worker);
       drop(worker);

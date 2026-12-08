@@ -1310,7 +1310,6 @@ pub fn block_at_or_before(net: ChainNet, anchor: (u64, i64), t: i64) -> u64 {
     if t >= time {
         return block;
     }
-    // `t < time`, so the gap is positive.
     let gap = u128::try_from(time - t).unwrap_or(0);
     let blocks =
         u64::try_from((gap * 1000).div_ceil(u128::from(net.min_block_ms()))).unwrap_or(u64::MAX);
@@ -1770,7 +1769,6 @@ async fn rebuild(
             }
         };
     }
-    // The request, the owner and the checkpoint the pass read, as they stand.
     let expected = Some((
         owner.generation,
         true,
@@ -2389,7 +2387,6 @@ pub(crate) async fn commit_window(
     }
     let cursor_first = locks_cursor_before_projection_write(owner.indexer);
     if cursor_first {
-        // The fold also updates contract discoveries and the refold queue.
         owner.check(&mut tx).await?;
     }
     let written = ix.write(&mut tx, &usable, times).await?;
@@ -2473,14 +2470,12 @@ async fn walk(
         Ok(spent) => spent,
         Err(e) if e.downcast_ref::<Diverged>().is_some() => {
             out.requests += e.downcast_ref::<Diverged>().map_or(0, |d| d.requests);
-            // Lanes bracket only a cursor with a hash (`durable`).
             let (block, hash) = durable.expect("a lane divergence is about the cursor's hash");
             let at = (casts::to_i64(block)?, hash.to_string());
             return diverged(pool, source, ix, owner, at, out, started).await;
         }
         Err(e) => return Err(e),
     };
-    // The budget pays what the lanes charged; the pass reports what they sent.
     let mut log_requests = spent.charge;
     out.requests += spent.requests;
     let mut next = casts::to_u64(cur.last_block + 1)?;
@@ -2548,7 +2543,6 @@ async fn walk(
         }
         let header = reached.unwrap_or(after.value);
         let reached_at = casts::to_i64(window.reached)?;
-        // Accepted, not yet committed (the commit may still fail).
         source.accepted(&crate::chain_index::portal::compare::AcceptedView {
             chain_id: casts::to_u64(ix.chain_id())?,
             from: next,
@@ -2584,7 +2578,6 @@ async fn walk(
             out.requests
         ));
     }
-    // A negative `indexed_to` counts as past `target`.
     if out.paused || u64::try_from(out.indexed_to).is_ok_and(|b| b < target) {
         out.elapsed_ms = casts::millis(started.elapsed());
         return Ok(out);
@@ -2650,7 +2643,6 @@ async fn walk(
                         .handle([name, net.db_name()])
                         .increment(1);
                     tracing::error!(indexer=name, network=net.db_name(), error=%format!("{e:#}"), "sales history repair will retry");
-                    // Leave the independent estate repair its reserved budget.
                     remaining = reserved;
                 }
             }
@@ -3122,7 +3114,6 @@ mod tests {
             0,
             "never below genesis"
         );
-        // 1,000 blocks after the anchor are at most 6,000 s later on Polygon.
         assert_eq!(
             time_at_most(ChainNet::Matic, anchor, 1_001_000),
             1_700_000_000 + 6_000

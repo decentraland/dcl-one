@@ -11,15 +11,10 @@ export interface ReelWrites {
 }
 
 interface OwnReelActions {
-  /** Resolves whether the service took the change. */
   setPublic: (photo: GalleryPhoto, isPublic: boolean) => Promise<boolean>
-  /** Asks first; resolves whether the photo was deleted. */
   remove: (photo: GalleryPhoto) => Promise<boolean>
 }
 
-/** `publicOnly`: the list holds only public photos (a passport). A photo made private leaves it at
- *  once and comes back if the write fails, and a delete's storage counts, which include private
- *  photos, are not the list's total. */
 export function useOwnReelActions(
   writes: ReelWrites,
   list: Pick<ReelList, 'remove' | 'restore' | 'setPublic' | 'setStorage'>,

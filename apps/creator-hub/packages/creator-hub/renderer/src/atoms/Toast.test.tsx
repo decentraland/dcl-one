@@ -11,8 +11,7 @@ import {
   type ToastProps,
 } from './Toast';
 
-// The time to close is the subject: the clock is fake, and it still follows real time so the waits of
-// Testing Library end. The margins in the cases are wider than a test takes.
+// The clock is fake but still follows real time so Testing Library's waits end; the case margins exceed a test's duration.
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
 });

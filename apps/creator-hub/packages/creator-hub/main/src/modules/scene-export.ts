@@ -266,12 +266,6 @@ async function request(url: string, signal: AbortSignal): Promise<Response> {
   return response;
 }
 
-/**
- * Downloads a deployed scene entity from a catalyst and writes it to `outputPath` as a zip
- * that Creator Hub can import: one root folder holding the deployed files, the deployed build
- * under `original-build/`, the empty-scene template's project files, and any TypeScript
- * recovered from the build's source map.
- */
 export async function exportScene(
   options: SceneExportOptions,
   onProgress: (progress: SceneExportProgress) => void = () => {},
@@ -374,11 +368,6 @@ export async function exportScene(
   }
 }
 
-/**
- * Asks the user where to save the export of `entityId`, suggesting a file named after `title`,
- * then exports it from the app environment's catalyst (`land`) or Worlds content server
- * (`world`). Resolves null when the dialog is cancelled.
- */
 export async function saveScene(
   entityId: string,
   title: unknown,
@@ -396,7 +385,6 @@ export async function saveScene(
   return exportScene({ entityId, outputPath, ...server }, onProgress);
 }
 
-/** Aborts the running export of `entityId`, if any; its `exportScene` call rejects. */
 export function cancelSceneExport(entityId: string): void {
   running.get(entityId)?.abort();
 }

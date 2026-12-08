@@ -198,7 +198,6 @@ describe('payment methods', () => {
 })
 
 describe('getManaApprovalNeeded', () => {
-  // What the contract pulls: 3% above a 1000 MANA quote, still within the verification tolerance.
   const onChainTotal = 1030n * ETHER
   const padded = 1081n * ETHER + ETHER / 2n
 

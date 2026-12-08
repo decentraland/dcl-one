@@ -7,13 +7,10 @@ import styles from './PlaceGrid.module.css'
 type PlaceGridProps = {
   cards: readonly PlaceCardData[]
   labels: PlaceCardLabels
-  /** Placeholder cards appended while a page loads. */
   skeletons?: number
-  /** Accessible name of the list. */
   label: string
 } & PlaceCardHandlers
 
-/** The Explore grid: 1 column on phones, 2 on tablets, 3 on desktops and 4 on wide screens. */
 function PlaceGrid({
   cards,
   labels,
@@ -44,12 +41,10 @@ function PlaceGrid({
 
 type PlacesMessageProps = {
   message: string
-  /** `alert` for a failure, so it is announced; plain text otherwise. */
   tone?: 'info' | 'alert'
   action?: { label: string; onClick: () => void }
 }
 
-/** The empty, error and sign-in states: the reason, and the way out when there is one. */
 function PlacesMessage({ message, tone = 'info', action }: PlacesMessageProps) {
   return (
     <div className={styles.message}>
@@ -69,15 +64,12 @@ type LoadMoreProps = {
   hasMore: boolean
   loading: boolean
   onLoadMore: () => void
-  /** Read to assistive technology while the next page loads. */
   loadingLabel: string
-  /** The button shown where the browser cannot watch the sentinel. */
   loadMoreLabel: string
 }
 
 const subscribeCapability = () => () => {}
 
-/** Infinite scroll, as source: the next page loads when this sentinel nears the viewport. */
 function LoadMore({ hasMore, loading, onLoadMore, loadingLabel, loadMoreLabel }: LoadMoreProps) {
   const sentinel = useRef<HTMLDivElement>(null)
   const latest = useRef(onLoadMore)

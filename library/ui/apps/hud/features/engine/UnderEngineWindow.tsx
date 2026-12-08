@@ -1,7 +1,3 @@
-// Everything the HUD draws under its popups. While a popup shows something the engine draws under the page
-// (lib/engineWindow: the passport's avatar), that spot is cut out of all of it, so the engine's picture is
-// not behind the chat, a full-screen page or the lobby. The wrapper has no box of its own otherwise
-// (`display: contents`), so it changes nothing about where its children are laid out.
 
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useEngineWindow, windowClip } from '../../lib/engineWindow'

@@ -6,11 +6,6 @@ import { openSignIn } from "../../components/auth/signin-store";
 import { useSignInRequired } from "../../components/auth/useSignInRequired";
 import type { EventAdminAccess } from "./useEventAdmin";
 
-/**
- * The admin pages' entry: a signed-out visitor is sent to sign in, an account without the page's right
- * goes back to /events (as decentraland.org's `<Navigate to="/events" replace />`), and a failed
- * permission read offers a retry instead of a redirect.
- */
 export function AdminAccessGate({ access, allowed, children }: { access: EventAdminAccess; allowed: boolean; children: ReactNode }) {
   useSignInRequired(true, Boolean(access.identity));
   if (!access.identity) {

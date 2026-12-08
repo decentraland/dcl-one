@@ -1,7 +1,5 @@
 #!/usr/bin/env node
-// Output fixture: services/catalyst/tests/fixtures/conformance/social/ws-frames-source-cases.json
-// Executes the authenticated handler -> transport -> actual dRPC server path.
-// Authentication and the native socket are controlled component boundaries.
+// Output fixture: services/catalyst/tests/fixtures/conformance/social/ws-frames-source-cases.json. Runs the authenticated handler, transport and the dRPC server path; authentication and the native socket are controlled boundaries.
 const { requireNode26, sourceCapture } = require('./social-capture-common.cjs')
 requireNode26()
 if (!process.argv[2] || !process.argv[3]) throw Error('Usage: node tooling/social-service-ws-frame-cases.cjs <upstream-checkout> <output.json>')

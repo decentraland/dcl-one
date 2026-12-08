@@ -36,10 +36,7 @@ function emailDescription(email: string, unconfirmed: string, confirmationSent: 
   return COPY.email.confirmedDescription;
 }
 
-/**
- * The address and the master switch. The field is a draft seeded from the server's address: an edit
- * survives a re-read, a failed save keeps it, and a saved one gives way to what the server now holds.
- */
+/** The address and master switch. The address field is a draft seeded from the server: edits survive a re-read; a saved one gives way to the server's value. */
 function EmailCard({ identity, email, unconfirmedEmail, details, loading, setEmail, savedBeforeReadError, onToggleAll }: EmailCardProps) {
   const titleId = useId();
   const upstream = unconfirmedEmail || email;
@@ -127,7 +124,6 @@ function EmailCard({ identity, email, unconfirmedEmail, details, loading, setEma
   );
 }
 
-/** `/account/notifications`: the email card, then each notification category to open and switch per type. */
 export function NotificationsSettings({ identity }: { identity: AuthIdentity }) {
   const titleId = useId();
   const subscription = useSubscription(identity);

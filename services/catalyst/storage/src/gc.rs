@@ -1078,7 +1078,6 @@ async fn unlink_collected(
         let mut lock = lock_store_exclusive(pool).await?;
         let referenced_now = referenced_since(&mut lock, pins, &survivors, fence).await?;
         for id in survivors.iter().filter(|id| !referenced_now.contains(*id)) {
-            // A blob stored again since the walk is young again: keep it.
             let meta = match super::resolve_file_path(storage.root(), id) {
                 Ok(path) => tokio::fs::metadata(path).await.ok(),
                 Err(_) => None,
@@ -1410,7 +1409,6 @@ mod tests {
     /// answers [`GcError::LockTimeout`].
     #[tokio::test]
     async fn a_row_writer_waits_for_an_unlink_batch_and_stores_what_it_removed() {
-        // A database of its own: the long hold would delay other tests' writers.
         let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
             return;
         };
@@ -1691,7 +1689,6 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        // A replaced scene's content stays referenced until it is evicted.
         sqlx::query(
             "INSERT INTO worlds.retired_world_scenes (world_name, entity_id, entity, parcels) \
              VALUES ('gc.dcl.eth', 'bafkreiretired', $1, '{\"0,0\"}')",

@@ -318,8 +318,6 @@ const uiComponent = (
   //   - Bottom-right 25% × 55%  → Interaction buttons
   //   GREEN (safe) zone = CENTER of screen
 
-  // Desktop: row layout, anchored top-right (unchanged from original).
-  // Mobile: row layout, anchored top-left inside the safe zone.
   const outerPosition = isMobile ? { top: 16, left: 300 } : { top: 120, right: 14 };
   const innerPosition = isMobile ? { left: 8, top: 2 } : { right: 8 };
   const toggleBtnSize = isMobile ? 54 : 42;
@@ -406,9 +404,6 @@ const uiComponent = (
               uiTransform={{
                 width: '100%',
                 flexDirection: 'column',
-                // Mobile: cap the tab content to the viewport and scroll the
-                // overflow, so tall tabs (e.g. permissions) stay fully reachable.
-                // The header above stays fixed; desktop is left untouched.
                 maxHeight: isMobile ? '85vh' : undefined,
                 overflow: isMobile ? 'scroll' : 'visible',
               }}

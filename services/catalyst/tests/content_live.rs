@@ -369,7 +369,6 @@ async fn phase_open(
         about.body
     );
 
-    // The owner deploys; the node serves it back.
     let code = format!(
         "export function onUpdate() {{ /* {} */ }}",
         uuid::Uuid::new_v4()
@@ -406,7 +405,6 @@ async fn phase_open(
     );
     println!("deployed {id} at {parcel}");
 
-    // A stranger holds no LAND at the owner's other parcel.
     let (a, _) = node.deploy(&stranger, &scene(neighbour, &[]), &[]).await;
     assert_eq!(a.status, 400, "{}", a.body);
     assert!(
@@ -417,7 +415,6 @@ async fn phase_open(
         a.body
     );
 
-    // The console: the durable denylist, the toggles, the challenge.
     let cookie = admin_cookie(node, admin).await;
     let code_hash = hash_bytes_v1(&code);
     let a = node
@@ -556,7 +553,6 @@ async fn phase_open(
         );
     }
 
-    // Unpublish: the stranger cannot, the owner can, once.
     let a = node.unpublish(&stranger, parcel).await;
     assert_eq!(a.status, 403, "{}", a.body);
     let a = node.unpublish(owner, parcel).await;
@@ -572,7 +568,6 @@ async fn phase_open(
     );
     assert_eq!(node.unpublish(owner, parcel).await.status, 404);
 
-    // Left for the next phase: a denylisted file of a deployed scene.
     let kept = format!("kept {}", uuid::Uuid::new_v4()).into_bytes();
     let (a, kept_id) = node
         .deploy(owner, &scene(third, &[("kept.txt", &kept)]), &[&kept])
@@ -631,7 +626,6 @@ async fn phase_gated(
     );
     assert_eq!(a.header("retry-after"), "3600");
 
-    // The reads serve, and the denylist survived the restart.
     let active = node.active(left["parcel"].as_str().unwrap()).await;
     assert_eq!(active[0]["id"], left["entity"], "{active}");
     let hash = left["hash"].as_str().unwrap();

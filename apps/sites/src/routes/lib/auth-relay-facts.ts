@@ -16,7 +16,6 @@ function text(value: unknown): string {
   return typeof value === "string" ? value.toLowerCase() : typeof value === "bigint" ? value.toString() : String(value);
 }
 
-/** The rows of a relayed call: the function, the contract, who receives what, the chain, and who pays the fee. */
 export function relayedFacts(route: Extract<TransactionRoute, { kind: "relayed" }>): RelayedFact[] {
   const { contract, call } = route;
   const rows: RelayedFact[] = [{ label: "Function", value: call.functionName }];

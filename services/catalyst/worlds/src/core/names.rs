@@ -339,8 +339,6 @@ mod tests {
         assert!(!held.allows("blocked.dcl.eth") && held.allows("banned.dcl.eth"));
         checker.fallback().failed_at = Some(std::time::Instant::now() - FAILED_READ_TTL);
         assert!(checker.fresh().is_none(), "then the list is read again");
-        // The next read that succeeds applies the list at once (upstream would
-        // serve its cached `[]` until the hour ends).
         let snapshot = checker.read(Ok::<_, String>(vec!["Banned".to_string()]));
         assert!(!snapshot.allows("banned.dcl.eth"));
         assert!(checker.cache.get_fresh(&()).is_some());
@@ -362,7 +360,6 @@ mod tests {
         assert!(replaced.allows("banned.dcl.eth") && !replaced.allows("other.dcl.eth"));
         let held = checker.read(Err::<Vec<String>, _>("offline again"));
         assert!(held.allows("banned.dcl.eth") && !held.allows("other.dcl.eth"));
-        // A seeded list is a list that read, as in production.
         let seeded = NameDenyList::default();
         seeded.seed(vec!["seeded".to_string()]);
         assert!(
@@ -439,7 +436,6 @@ mod session_refresh_tests {
         let mut conn = pool.acquire().await.unwrap();
         let ordinary = checker.snapshot(&pool);
         tokio::pin!(ordinary);
-        // This reader is forced to wait for the only connection, before any cache exists.
         assert!(futures::poll!(&mut ordinary).is_pending());
         let guarded = tokio::time::timeout(Duration::from_secs(5), checker.snapshot_on(&mut conn))
             .await

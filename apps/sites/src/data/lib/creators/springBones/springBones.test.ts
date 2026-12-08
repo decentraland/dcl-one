@@ -42,7 +42,6 @@ function glb(json: unknown): ArrayBuffer {
   return buffer
 }
 
-// Hips → [Tail_springbone_1 → Tail_springbone_2, Hair_springbone → Hair_end]
 const nodes = [
   { name: 'Avatar_Hips', children: [1, 3] },
   { name: 'Tail_springbone_1', children: [2] },
@@ -60,7 +59,6 @@ describe('spring bones', () => {
   })
 
   it('builds a bone tree from the model\u2019s skin joints', () => {
-    // Armature and the mesh node are not joints: the tree lifts Hips to the top and drops the mesh.
     const bones = parseSpringBones(
       glb({
         nodes: [
@@ -200,9 +198,7 @@ describe('carrySpringBoneParams', () => {
     return { item, params: item.data.springBones?.models ?? {} }
   }
 
-  // The tail is tuned and the hair chain was removed by the creator.
   const oldBones = parseSpringBones(glb({ nodes }))
-  // Re-exported with a new ear chain.
   const newBones = parseSpringBones(glb({ nodes: [...nodes, { name: 'Ear_springbone' }] }))
 
   it('keeps a re-exported model\u2019s chains by bone name, defaulting only the new roots', () => {
@@ -265,7 +261,6 @@ describe('carrySpringBoneParams', () => {
 
   it('defaults a bone that only became a chain root in the new model', () => {
     const saved = wearable({ [MALE]: 'bafyOld' }, { bafyOld: { Tail_springbone_1: tuned } })
-    // The tail's first bone is gone, so its second bone now starts the chain.
     const promoted = parseSpringBones(
       glb({ nodes: [{ name: 'Avatar_Hips', children: [1] }, { name: 'Tail_springbone_2' }] })
     )

@@ -40,7 +40,6 @@ ANSI = re.compile(r'\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))')
 # (https://host) goes to the engine's default (bevy-explorer crates/comms/src/pulse/plugin.rs DEFAULT_PULSE_PORT).
 WEB_PULSE_PORT = 7743
 
-
 def public_origin(value):
     """`FOUNDATION_DEV_PUBLIC_ORIGIN` checked: an http(s) origin and nothing more, or None for the loopback stack."""
     if value is None or value.strip() == '' or value.strip() == 'local':
@@ -52,7 +51,6 @@ def public_origin(value):
                          f'got {value!r}')
     return f'{url.scheme}://{url.netloc}'
 
-
 def public(config):
     """The origin the stack is served at, split: (scheme, host, netloc, explicit port or None); None when loopback."""
     origin = config.get('public_origin')
@@ -61,14 +59,12 @@ def public(config):
     url = urllib.parse.urlsplit(origin)
     return url.scheme, url.hostname, url.netloc, url.port
 
-
 def ip_literal(host):
     try:
         socket.inet_pton(socket.AF_INET6 if ':' in host else socket.AF_INET, host)
         return True
     except OSError:
         return False
-
 
 def tls_files(config):
     """The developer's certificate and key for the public host (`FOUNDATION_DEV_TLS_CERT`/`_KEY`), or None."""
@@ -80,23 +76,19 @@ def tls_files(config):
             raise RuntimeError(f'TLS file {path} is missing; run foundation-dev origin again with --cert and --key.')
     return certificate, key
 
-
 def backoff_delays(deadline, first=.1, maximum=2):
     delay = first
     while (remaining := deadline - time.monotonic()) > 0:
         yield min(delay, remaining)
         delay = min(delay * 2, maximum)
 
-
 def run(argv, **kwargs):
     return subprocess.run([str(a) for a in argv], check=True, **kwargs)
-
 
 def save_json(path, value):
     temporary = path.with_suffix('.tmp')
     temporary.write_text(json.dumps(value, indent=2) + '\n')
     temporary.replace(path)
-
 
 def bindable(endpoints):
     """Whether every (kind, port, address) can be bound now."""
@@ -116,7 +108,6 @@ def bindable(endpoints):
         for sock in sockets:
             sock.close()
 
-
 def ports_free(base, public_udp=()):
     # TCP (the API's metrics on base+1, NATS on base+8 and +9), then the UDP ports: Pulse's WebTransport
     # (the Sites port) and ENet ports, LiveKit's media; behind a public origin Pulse's two, on every interface.
@@ -125,17 +116,12 @@ def ports_free(base, public_udp=()):
                      *((socket.SOCK_DGRAM, port, '127.0.0.1') for port in (base + 2, base + 6, base + 7)),
                      *((socket.SOCK_DGRAM, port, '0.0.0.0') for port in public_udp)])
 
-
 def livekit_credentials():
-    # The stack's own LiveKit server holds no data, so a stack created before it gets a pair on its next start.
     return {'LIVEKIT_API_KEY': 'API' + secrets.token_hex(6), 'LIVEKIT_API_SECRET': secrets.token_hex(32)}
 
-
-# The message router's metrics port, in the ingress block after the ingress's four.
 MESSAGE_ROUTER_METRICS_OFFSET = 4
 # The profile-images worker's metrics port, the next one of that block.
 PROFILE_IMAGES_METRICS_OFFSET = 5
-
 
 def ingress_ports_free(base, router=True):
     # Valkey, the ingress HTTP relay and its health check on loopback; RTMP on every interface, where
@@ -148,7 +134,6 @@ def ingress_ports_free(base, router=True):
         ports.append((socket.SOCK_STREAM, base + PROFILE_IMAGES_METRICS_OFFSET, '127.0.0.1'))
     return bindable(ports)
 
-
 def ingress_block(base):
     # The stack's ten ports are all taken, so the ingress gets a block of its own 10000 above them
     # (wrapping to 10000 near the top of the range), the first free one in steps of 10.
@@ -158,11 +143,9 @@ def ingress_block(base):
             return candidate
     raise RuntimeError('No free ports for LiveKit Ingress; set ingress_port in .cache/dev/settings.json.')
 
-
 def message_router_key():
     # 32 bytes, base64url without padding: the format both the API and the router parse.
     return base64.urlsafe_b64encode(secrets.token_bytes(32)).rstrip(b'=').decode()
-
 
 def missing_settings(config):
     """The generated settings `config` lacks: the LiveKit pair, the moderator token the API checks and Pulse
@@ -181,7 +164,6 @@ def missing_settings(config):
     if 'MESSAGE_ROUTER_KEY' not in config:
         added['MESSAGE_ROUTER_KEY'] = message_router_key()
     return added
-
 
 def settings(create=False):
     if SETTINGS.exists():
@@ -229,7 +211,6 @@ def settings(create=False):
     save_json(SETTINGS, config)
     return config
 
-
 def origin_settings(env, origin=None, certificate=None, key=None):
     """The public-origin keys of settings.json from `FOUNDATION_DEV_PUBLIC_ORIGIN`, `_TLS_CERT` and `_TLS_KEY`
     (or the `origin` command's arguments): the origin the stack is served at behind a developer's TLS front, and
@@ -248,10 +229,8 @@ def origin_settings(env, origin=None, certificate=None, key=None):
         tls_files(settings)
     return settings
 
-
 def database_url(config, database='catalyst'):
     return f"postgresql://foundation:{config['password']}@127.0.0.1:{config['port'] + 3}/{database}"
-
 
 # Third-party services the scenes on this realm call from their workers: Genesis Plaza's fishing game's Colyseus
 # room and the marketing files bucket. The browser explorer's scene workers reach them through the node's
@@ -260,13 +239,11 @@ def database_url(config, database='catalyst'):
 # to no host).
 SCENE_PROXY_HOSTS = ('us-mia-43272b05.colyseus.cloud', 'marketing-files.decentraland.org')
 
-
 def scene_proxy_hosts(config):
     hosts = config.get('scene_proxy_hosts', SCENE_PROXY_HOSTS)
     if isinstance(hosts, str) or not all(isinstance(host, str) and host for host in hosts):
         raise SystemExit('settings.json: scene_proxy_hosts is a list of host names')
     return tuple(hosts)
-
 
 # Cast on this stack, from settings.json. `"cast_bot_bin"`: the built `cast-bot` (`nix build .#cast-bot`) the API
 # starts per presentation; unset, or a path that is not executable (a warning, never a stop: every command
@@ -279,7 +256,6 @@ def cast_settings(config):
         print(f"settings.json: cast_bot_bin {env.pop('CAST_BOT_BIN')} is not executable; Cast presentations answer 503",
               file=sys.stderr)
     return env
-
 
 # Community chat on this stack, from settings.json. `"message_router_bin"`: the built `catalyst-message-router`
 # (`cargo build -p catalyst-message-router --features livekit` in services/catalyst), run as the `message-router`
@@ -294,7 +270,6 @@ def message_router_bin(config):
         return None
     return str(path)
 
-
 def message_router_identity_prefix(config):
     # The Explorer trusts `message-router-prd-0` when its base domain is decentraland.org, else `-dev-0`
     # (bevy-explorer crates/comms/src/community_chat.rs). /play passes the engine a base domain only when the
@@ -306,7 +281,6 @@ def message_router_identity_prefix(config):
     scheme, host, _, port = origin
     if port not in (None, {'http': 80, 'https': 443}[scheme]):
         return 'message-router-prd'
-    # The browser and the engine see an IDN host in its punycode form.
     try:
         host = host.encode('idna').decode().lower()
     except UnicodeError:
@@ -317,43 +291,35 @@ def message_router_identity_prefix(config):
     bare = re.fullmatch(r'[a-z0-9-]+(\.[a-z0-9-]+)+', host)
     return 'message-router-dev' if bare and host != 'decentraland.org' else 'message-router-prd'
 
-
 def message_router_metrics_port(config):
     return config['ingress_port'] + MESSAGE_ROUTER_METRICS_OFFSET
 
 
 
 def message_router_env(config):
-    # The router holds no LiveKit secret: the API mints its token at the internal route.
     env = {key: os.environ[key] for key in ('PATH', 'HOME', 'TMPDIR', 'SSL_CERT_FILE', 'NIX_SSL_CERT_FILE')
            if key in os.environ}
     env.update({
         'DATABASE_URL': database_url(config),
         'MESSAGE_ROUTER_TOKEN_URL': f"http://127.0.0.1:{config['port']}/internal/message-router/token/v1",
-        # Loopback signaling, not the public front the token names behind a public origin.
         'MESSAGE_ROUTER_LIVEKIT_URL': f'ws://127.0.0.1:{livekit_ports(config)[0]}',
         'MESSAGE_ROUTER_KEY': config['MESSAGE_ROUTER_KEY'], 'MESSAGE_ROUTER_REPLICA': '0',
         'MESSAGE_ROUTER_METRICS_BIND': f'127.0.0.1:{message_router_metrics_port(config)}',
     })
     return env
 
-
 # The engine's headless avatar renderer, as `make bevy-avatar-render` leaves it (apps/bevy-explorer/build-avatar-render.py
 # writes the wrapper that carries its library path). Once it is built the stack runs `catalyst profile-images`, which
 # draws profile face and body images with it; FOUNDATION_DEV_AVATAR_RENDER_BIN names one built elsewhere.
 AVATAR_RENDER_BIN = ROOT / 'apps/bevy-explorer/dist/avatar_render'
-
 
 def avatar_render_bin():
     given = os.environ.get('FOUNDATION_DEV_AVATAR_RENDER_BIN')
     path = Path(given).expanduser() if given else AVATAR_RENDER_BIN
     return path if path.is_file() and os.access(path, os.X_OK) else None
 
-
 def livekit_ports(config):
-    # LiveKit's signaling (HTTP and WebSocket), then its WebRTC TCP and UDP ports, in the stack's block.
     return config['port'] + 4, config['port'] + 5, config['port'] + 6
-
 
 def livekit_yaml(config):
     signaling, tcp, udp = livekit_ports(config)
@@ -389,7 +355,6 @@ def livekit_yaml(config):
           level: info
         ''')
 
-
 def rtmp_base_url(config):
     # What /scene-stream-access hands a streamer: loopback, or behind a public origin its host, where the
     # RTMP port must be reachable directly (a TLS front or an HTTP tunnel does not carry RTMP).
@@ -398,13 +363,11 @@ def rtmp_base_url(config):
     host = f'[{host}]' if ':' in host else host
     return f'rtmp://{host}:{ingress_ports(config)[1]}/x'
 
-
 def ingress_ports(config):
     # Valkey (LiveKit and its ingress meet there), the RTMP listener, the ingress HTTP relay and its
     # health check, in the ingress block.
     base = config['ingress_port']
     return base, base + 1, base + 2, base + 3
-
 
 def ingress_yaml(config):
     # RTMP only: /scene-stream-access creates RTMP ingresses, so WHIP stays off and needs no media ports.
@@ -431,7 +394,6 @@ def ingress_yaml(config):
           level: info
         ''')
 
-
 def valkey_conf(config):
     # A file, so the password never shows in ps; nothing is saved to disk.
     return textwrap.dedent(f'''\
@@ -441,7 +403,6 @@ def valkey_conf(config):
         save ""
         appendonly no
         ''')
-
 
 def valkey_ready(config):
     try:
@@ -457,7 +418,6 @@ def valkey_ready(config):
     except OSError:
         return False
 
-
 def pulse_ports(config):
     # WebTransport (UDP) on the Sites port, the host:port the /play HUD hands the engine as its Pulse
     # server (apps/bevy-explorer/src/play/lib/baseDomain.ts); ENet (UDP) and /metrics (TCP) share base+7.
@@ -469,32 +429,24 @@ def pulse_ports(config):
     enet = config['port'] + 7 if origin is None else config.get('pulse_enet_port', 7777)
     return webtransport, enet, config['port'] + 7
 
-
 def nats_ports(config):
-    # The broker's client port, then its HTTP monitor (/healthz is the readiness probe).
     return config['port'] + 8, config['port'] + 9
-
 
 def nats_url(config):
     return f'nats://127.0.0.1:{nats_ports(config)[0]}'
 
-
 def nats_argv(config):
     client, monitor = nats_ports(config)
-    # Core NATS only: Pulse and archipelago use no JetStream, so the broker keeps nothing on disk.
     return ['nats-server', '--name', 'foundation-dev', '--addr', '127.0.0.1', '--port', str(client),
             '--http_port', str(monitor)]
 
-
 def openssl(*args, **kwargs):
     return run(['openssl', *args], capture_output=True, **kwargs).stdout
-
 
 def pulse_spki():
     """The base64 SHA-256 of the stack's Pulse key, the value Chrome's --ignore-certificate-errors-spki-list takes."""
     der = openssl('pkey', '-in', STATE / 'pulse/key.pem', '-pubout', '-outform', 'DER')
     return base64.b64encode(hashlib.sha256(der).digest()).decode()
-
 
 def pulse_certificate(config=None):
     """Pulse's WebTransport certificate: the developer's pair for the public host when given, else a key kept
@@ -519,14 +471,12 @@ def pulse_certificate(config=None):
             '-subj', '/CN=localhost', '-addext', f'subjectAltName={names}')
     return certificate, key
 
-
 def pulse_about_env(config):
     """The /about comms block that tells the /play HUD Pulse's WebTransport endpoint. The realm's adapter
     stays the archipelago one `runtime_env` sets."""
     origin = public(config)
     host, audience = ('127.0.0.1', f'http://127.0.0.1:{config["port"] + 2}') if origin is None else (origin[1], origin[2])
     return {'COMMS_V4_PULSE_WEBTRANSPORT_URL': f'https://{host}:{pulse_ports(config)[0]}', 'COMMS_V4_PULSE_AUDIENCE': audience}
-
 
 def pulse_env(config, certificate, key):
     webtransport, enet, metrics = pulse_ports(config)
@@ -538,23 +488,17 @@ def pulse_env(config, certificate, key):
             'PULSE_WT_ENABLED': 'true', 'PULSE_WT_BIND': f'{bind}:{webtransport}',
             'PULSE_WT_CERT_PATH': str(certificate), 'PULSE_WT_KEY_PATH': str(key),
             'PULSE_REPLAY_STATE_PATH': str(STATE / 'pulse/replay.tsv'), 'NO_COLOR': '1',
-            # Root generation ownership uses the stack database after API schema readiness.
             'DATABASE_URL': database_url(config),
             'PULSE_V4_AUDIENCE': pulse_about_env(config)['COMMS_V4_PULSE_AUDIENCE'],
-            # The cluster feed to the API's archipelago, and its engine.discovery heartbeat.
             'PULSE_NATS_URL': nats_url(config),
-            # Pulse polls the API's moderator ban snapshot with the token the API checks.
             'COMMS_MODERATOR_TOKEN': config['MODERATOR_TOKEN'],
             'PULSE_BANS_URL': f'http://127.0.0.1:{config["port"]}/comms-gatekeeper/bans',
-            # The stack's authoritative server, when it has one, listens and signs scene-listener grants.
             **({'AUTHORITATIVE_SERVER_ADDRESS': config['AUTHORITATIVE_SERVER_ADDRESS']}
                if config.get('AUTHORITATIVE_SERVER_ADDRESS') else {})}
-
 
 # Sign-in identifiers the browser receives (public by design, the ones decentraland.org ships): taken from the shell
 # when set, so email codes, social sign-in and WalletConnect work locally. Nothing secret belongs in this list.
 PUBLIC_SIGN_IN_IDS = ('THIRDWEB_CLIENT_ID', 'MAGIC_API_KEY', 'WALLETCONNECT_PROJECT_ID')
-
 
 def runtime_env(config, refuse_exposed_relayer=True):
     """The stack's environment. `refuse_exposed_relayer=False` is for callers that only read it and start nothing
@@ -583,7 +527,6 @@ def runtime_env(config, refuse_exposed_relayer=True):
         **({'PROFILE_IMAGES_METRICS_BIND': f"127.0.0.1:{config['ingress_port'] + PROFILE_IMAGES_METRICS_OFFSET}"}
            if 'ingress_port' in config else {}),
         'PG_POOL_SIZE': '12', 'SERVE_UNSYNCED': 'true',
-        # The stack's own livekit-server (the `livekit` task) and its generated pair.
         'LIVEKIT_HOST': f'ws://127.0.0.1:{livekit_ports(config)[0]}',
         'LIVEKIT_LIVE_PARTICIPANTS_API_URL': f'http://127.0.0.1:{livekit_ports(config)[0]}',
         'LIVEKIT_API_KEY': config['LIVEKIT_API_KEY'], 'LIVEKIT_API_SECRET': config['LIVEKIT_API_SECRET'],
@@ -645,7 +588,6 @@ def runtime_env(config, refuse_exposed_relayer=True):
         # front sends to the API's /cast-presenter-service. The API takes only an https URL of a named host.
         if scheme == 'https' and not ip_literal(host):
             env['CAST_PRESENTER_PUBLIC_URL'] = f'https://cast-presenter-service.{netloc}'
-    # The stream links of /cast/generate-stream-link name this stack's Cast pages, not decentraland.org's.
     env['CAST2_URL'] = env['PUBLIC_URL'] + '/cast'
     env.update(cast_settings(config))
     if message_router_bin(config):
@@ -681,7 +623,6 @@ def runtime_env(config, refuse_exposed_relayer=True):
             # Temporary: imposter tiles read through from the community CDN until the node bakes
             # its own (decentraland/dcl-one#1711).
             'BVIMPOSTERS_UPSTREAM_URL': 'https://bevy-imposters.dclregenesislabs.xyz',
-            # Mirrored place and event images come from the upstream peers' content URLs.
             'MEDIA_CONVERT_REMOTE_SOURCES': 'true',
             # Avatar faces of profiles this node holds no snapshot files of come from the upstream
             # service into the blob store: the only source until `make bevy-avatar-render` builds the
@@ -709,14 +650,11 @@ def runtime_env(config, refuse_exposed_relayer=True):
             'MARKETPLACE_TRADE_EVENTS_INDEX_ENABLED': 'true',
             'TRADE_RPC_URLS': '1=https://rpc.decentraland.org/mainnet?project=dcl-one-dev,'
                               '137=https://rpc.decentraland.org/polygon?project=dcl-one-dev',
-            # Builder's curation committee: the Polygon Committee contracts over RPC_ENDPOINT_POLYGON.
             'MARKETPLACE_COMMITTEE_INDEX_ENABLED': 'true',
             # The mirror posture's pause between index passes: a pass makes its eth_getLogs calls whether or not a
             # block held an event.
             'MARKETPLACE_INDEX_INTERVAL_SECS': '30',
-            # The tag names development stacks in rpc.decentraland.org's request logs.
             'ETH_RPC_URL': 'https://rpc.decentraland.org/mainnet?project=dcl-one-dev',
-            # Credit prices need a MANA spot.
             'PRICE_POLL_ENABLED': 'true', 'COINGECKO_URL': 'https://api.coingecko.com/api/v3',
             'PRICE_FALLBACK_SOURCES': 'coinbase=https://api.coinbase.com,binance=https://api.binance.com,'
                                       'kraken=https://api.kraken.com',
@@ -727,7 +665,6 @@ def runtime_env(config, refuse_exposed_relayer=True):
     if config['profile'] == 'testnet':
         env.update(testnet_env(config, refuse_exposed_relayer))
     return env
-
 
 def testnet_env(config, refuse_exposed_relayer=True):
     """The mirror profile's upstreams on Decentraland's testnet: .zone services, Amoy and Sepolia.
@@ -761,14 +698,12 @@ def testnet_env(config, refuse_exposed_relayer=True):
         # Cancels and executions on chain close local trades: the trade-events index on the testnets,
         # through TRADE_RPC_URLS' 80002 and 11155111 entries (it checks each endpoint's eth_chainId).
         'MARKETPLACE_TRADE_EVENTS_INDEX_ENABLED': 'true',
-        # A trade signed into this stack closes within seconds of its cancel or execution on the testnet.
         'MARKETPLACE_INDEX_INTERVAL_SECS': '5',
         'MARKETPLACE_INDEX_CHAIN_ID_MATIC': '80002',
         'MARKETPLACE_INDEX_CHAIN_ID_ETHEREUM': '11155111',
         # The local dev profile serves the catalogue immediately through its configured
         # graph readers. A testnet mirror with the NFT walk enabled waits for the local folds.
         'MARKETPLACE_NFT_INDEX_ENABLED': 'false',
-        # This non-walking dev profile uses the graph for rental assets.
         'SHOP_RENTALS_INDEX_ENABLED': 'false',
         'VITE_SHOP_CHAIN_ID': '80002',
         # The catalogue's chainId for MATIC items, and the chain the Shop's coupons pair with: the pages ask the
@@ -791,7 +726,6 @@ def testnet_env(config, refuse_exposed_relayer=True):
         # with Credits through its own transaction, paying its own gas, and an in-app (managed) wallet, which can
         # only relay, can't. With one (relayer_env) the relay admits it and the stack signs and pays the purchase.
         'CREDITS_MANAGER_CONTRACT': '0xb65fd692d15c30c3adcacdd5ccf80e1facecfc7c',
-        # The same manager, for the Sites build: the in-world Shop's shell refuses a credit signed for any other.
         'VITE_SHOP_CREDITS_MANAGER': '0xb65fd692d15c30c3adcacdd5ccf80e1facecfc7c',
         'CREDITS_USAGE_INDEX_ENABLED': 'true',
         # The index replays from the block that deployed the manager. Unset, it starts where the shared one was
@@ -805,21 +739,16 @@ def testnet_env(config, refuse_exposed_relayer=True):
         **name_simulation_env(),
     }
 
-
 # The highest fee per gas the stack's own relayer signs on Amoy: 200 gwei (Amoy's gas price read 30 gwei on
 # 2026-11-18). With the relay's 1.5M gas cap (MAX_GAS_LIMIT) one transaction costs it at most 0.3 test POL.
 TESTNET_RELAYER_MAX_FEE_PER_GAS_WEI = '200000000000'
-
 
 # The free calls (approvals, cancels: no sale, no credits spend) the stack's own relayer pays for per day, across
 # every address (MAX_RELAYED_TRANSACTIONS_PER_DAY; the server's default is 20,000). Sales and credits purchases never
 # count against it: the per-address quota (MAX_TRANSACTIONS_PER_DAY, 10) is their only daily bound.
 TESTNET_RELAYER_FREE_CALLS_PER_DAY = '100'
 
-
-# The dApps' published contract map, whose `amoy` entry never carries dcl-one's own CreditsManager.
 PUBLISHED_CONTRACT_ADDRESSES_URL = 'https://contracts.decentraland.org/addresses.json'
-
 
 def relayer_env(config, refuse_exposed_relayer=True):
     """Who pays the testnet relay's gas, and the contract list that goes with it (testnet only).
@@ -857,12 +786,10 @@ def relayer_env(config, refuse_exposed_relayer=True):
         'NAMES_SIGNER_ENABLED': 'false',
     }
 
-
 def relayer_key():
     """The testnet relay's own key file, or None. An empty file reads as no key on the server, so it is none here."""
     key = STATE / 'relayer.key'
     return key if key.is_file() and key.read_text().strip() else None
-
 
 def refuse_an_exposed_relayer(config, read_key=None):
     """A testnet stack behind a public origin never starts with a relayer key.
@@ -882,7 +809,6 @@ def refuse_an_exposed_relayer(config, read_key=None):
             'return the stack to loopback (foundation-dev origin local) or remove the key, and the relay forwards '
             'to the .zone transactions API.')
 
-
 def name_simulation_env():
     """The in-world Shop's NAME purchase rehearsal, off unless FOUNDATION_DEV_NAME_SIMULATION=1 asks for it.
 
@@ -890,7 +816,6 @@ def name_simulation_env():
     Amoy with the real price, balance and availability, and buys nothing
     (apps/bevy-explorer/src/play/shell/shop/namePurchase.ts). Only this profile sets it, with VITE_SHOP_CHAIN_ID=80002, which the shell needs too."""
     return {'VITE_SHOP_NAME_SIMULATION': 'true'} if os.environ.get('FOUNDATION_DEV_NAME_SIMULATION') == '1' else {}
-
 
 def credits_signer_env():
     """On-chain credit authorization, when the stack's state holds a signer key.
@@ -906,10 +831,8 @@ def credits_signer_env():
         print(f'Warning: {key} is readable by other users; chmod 600 it.', file=sys.stderr)
     return {'CREDITS_ONCHAIN_AUTHORIZE_ENABLED': 'true', 'CREDITS_SIGNER_KEY_FILE': str(key)}
 
-
 def socket_path():
     current = STATE / 'pc.sock'
-    # Allow an already running supervisor to be stopped after updating tooling.
     digest = hashlib.sha256(str(ROOT).encode()).hexdigest()[:16]
     legacy = Path('/tmp') / f'foundation-dev-{os.getuid()}-{digest}' / 'pc.sock'
     if not current.exists() and legacy.exists():
@@ -917,7 +840,6 @@ def socket_path():
             raise RuntimeError('Development socket directory is not owned by this user')
         return legacy
     return current
-
 
 def pc_argv(*args):
     path = STATE / 'pc.sock' if args and args[0] == 'up' else socket_path()
@@ -927,24 +849,19 @@ def pc_argv(*args):
     logfile = 'supervisor.log' if args and args[0] == 'up' else 'supervisor-client.log'
     return ['process-compose', '--use-uds', '--unix-socket', address, '--log-file', str(STATE / logfile), *args]
 
-
 def pc_env(env=None):
     xdg = STATE / 'xdg'
-    # This fallback directory quiets missing-config noise without shadowing host settings.
     (xdg / 'process-compose').mkdir(parents=True, exist_ok=True)
     env = dict(os.environ if env is None else env)
     env['XDG_CONFIG_DIRS'] = f"{env.get('XDG_CONFIG_DIRS') or '/etc/xdg'}:{xdg}"
     return env
 
-
 def pc(*args, **kwargs):
     STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
     return subprocess.run(pc_argv(*args), cwd=STATE, env=pc_env(kwargs.pop('env', None)), **kwargs)
 
-
 def supervisor_running():
     return pc('process', 'list', stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
-
 
 def project(config, postgres_only=False):
     def command(task):
@@ -1006,7 +923,6 @@ def project(config, postgres_only=False):
         'ingress': ingress, 'pulse': pulse, 'nats': nats,
     }
     if message_router_bin(config):
-        # The router exits when it cannot stay in the room (LiveKit or the API restarting); restart it as Pulse.
         router = process('message-router', {'livekit': 'process_healthy', 'api': 'process_healthy'})
         router['availability'] = dict(pulse['availability'])
         router['readiness_probe'] = {'http_get': {'host': '127.0.0.1', 'port': message_router_metrics_port(config),
@@ -1029,14 +945,12 @@ def project(config, postgres_only=False):
         processes['profile-images'] = worker
     return {'version': '0.5', 'processes': processes}
 
-
 def sql(config, query, database='catalyst'):
     env = runtime_env(config, refuse_exposed_relayer=False)
     env.update(PGHOST='127.0.0.1', PGPORT=str(config['port'] + 3), PGUSER='foundation',
                PGPASSWORD=config['password'], PGDATABASE=database)
     return run(['psql', '-X', '-v', 'ON_ERROR_STOP=1', '-Atq'], input=query, text=True,
                capture_output=True, env=env).stdout.strip()
-
 
 # A CI test cluster holds only scratch databases, so it skips durability: every DROP DATABASE forces a
 # checkpoint, and with fsync on its sync phase stalls the cluster for seconds on a shared runner disk.
@@ -1046,7 +960,6 @@ DISPOSABLE_POSTGRES_SETTINGS = ('fsync=off', 'synchronous_commit=off', 'full_pag
 # Written into a data directory initialized with FOUNDATION_DEV_DISPOSABLE_POSTGRES=1; only such a cluster runs
 # without durability, so the flag never weakens a cluster that already holds data.
 DISPOSABLE_MARKER = 'foundation-dev-disposable'
-
 
 def postgres(config):
     env = runtime_env(config, refuse_exposed_relayer=False)
@@ -1080,7 +993,6 @@ def postgres(config):
                            # Concurrent test binaries apply the schema at once; an apply holds thousands of locks.
                            '-c', 'max_locks_per_transaction=256', *durability], env)
 
-
 def ensure_collation(config, database='catalyst'):
     # Linux imports this name from glibc at initdb. Darwin calls its native
     # UTF-8 locale en_US.UTF-8; expose the name used by the existing queries in
@@ -1092,7 +1004,6 @@ def ensure_collation(config, database='catalyst'):
     if exists != 't':
         sql(config, 'CREATE COLLATION pg_catalog."en_US.utf8" (provider=libc, locale=\'en_US.UTF-8\')', database)
 
-
 def apply_schema(config, binary):
     # Source saves can change schema, so every API start checks it. Serialize
     # the entire bootstrap/migrate sequence against an explicit api-build retry.
@@ -1101,17 +1012,14 @@ def apply_schema(config, binary):
         if sql(config, "SELECT 1 FROM pg_database WHERE datname='catalyst'", 'postgres') != '1':
             sql(config, 'CREATE DATABASE catalyst', 'postgres')
         ensure_collation(config)
-        # Test scratch databases are created from template1 and need it too.
         ensure_collation(config, 'template1')
         stamped = sql(config, "SELECT to_regclass('meta.schema') IS NOT NULL") == 't'
         run([binary, 'schema', 'migrate' if stamped else 'apply'], env=runtime_env(config))
-
 
 # The trades mirror's tables, in foreign-key order. A snapshot of them lets a fresh stack skip most
 # of the first trades pass (77,580 detail fetches): the mirror then only fetches what is newer.
 TRADES_TABLES = ('shop.trades', 'shop.trade_assets', 'shop.trade_assets_erc20',
                  'shop.trade_assets_erc721', 'shop.trade_assets_item')
-
 
 def psql_env(config):
     env = runtime_env(config, refuse_exposed_relayer=False)
@@ -1119,9 +1027,7 @@ def psql_env(config):
                PGPASSWORD=config['password'], PGDATABASE='catalyst')
     return env
 
-
 def export_trades_snapshot(config, out):
-    # Mirrored rows only; a trade signed into this stack stays local.
     tables = [arg for table in TRADES_TABLES for arg in ('--table', table)]
     dump = subprocess.run(['pg_dump', '--data-only', '--no-owner', '--no-privileges', *tables],
                           env=psql_env(config), check=True, capture_output=True).stdout
@@ -1129,12 +1035,9 @@ def export_trades_snapshot(config, out):
         file.write(dump)
     print(f'Wrote {out} ({Path(out).stat().st_size} bytes); its sha256 is {hashlib.sha256(Path(out).read_bytes()).hexdigest()}')
 
-
 def trades_snapshot_file():
-    # FOUNDATION_DEV_TRADES_SNAPSHOT names a local file (`foundation-dev trades-snapshot` writes one).
     local = os.environ.get('FOUNDATION_DEV_TRADES_SNAPSHOT')
     return Path(local) if local else None
-
 
 def seed_trades(config):
     if config['profile'] != 'mirror' or sql(config, 'SELECT count(*) FROM shop.trades') != '0':
@@ -1147,7 +1050,6 @@ def seed_trades(config):
                        input=file.read(), env=psql_env(config), check=True, stdout=subprocess.DEVNULL)
     print(f"Seeded {sql(config, 'SELECT count(*) FROM shop.trades')} trades from {snapshot.name}.")
 
-
 def seed_dev_flags(config):
     # The node refuses the Shop's Marketplace writes (resales, bids, lists, rental listings) while the
     # dapps-shop-marketplace-features rollout is off, and a development stack reads no flags service: it
@@ -1156,20 +1058,15 @@ def seed_dev_flags(config):
     sql(config, "INSERT INTO explore_api.feature_flags_local (app, name, value) "
                 "VALUES ('dapps', 'dapps-shop-marketplace-features', true) ON CONFLICT (app, name) DO NOTHING")
 
-
-# Long-running tasks and the signal that stops each one cleanly.
 SERVICES = {'postgres': signal.SIGINT, 'api': signal.SIGTERM, 'sites': signal.SIGTERM, 'index': signal.SIGTERM,
             'profile-images': signal.SIGTERM,
             'valkey': signal.SIGTERM, 'livekit': signal.SIGTERM, 'ingress': signal.SIGTERM,
             'pulse': signal.SIGTERM, 'nats': signal.SIGTERM, 'message-router': signal.SIGTERM}
 
-
 def started(pid):
-    # A process's start time, or '' once it has exited (zombies included).
     state, _, start = subprocess.run(['ps', '-o', 'stat=,lstart=', '-p', str(pid)],
                                      capture_output=True, text=True).stdout.strip().partition(' ')
     return '' if state.startswith('Z') else start.strip()
-
 
 def reap_orphans():
     # process-compose starts tasks in their own process groups, so a supervisor
@@ -1195,10 +1092,8 @@ def reap_orphans():
                     break
         path.unlink()
 
-
 def watch(*paths):
     return [arg for path in paths for arg in ('--watch', path)]
-
 
 def task(name):
     if name in ("api-build", "api-run"):
@@ -1207,7 +1102,6 @@ def task(name):
     if name in ("api-build", "api-run"):
         print(f"foundation-dev task: {name} settings complete", file=sys.stderr, flush=True)
     if name in SERVICES:
-        # The PID survives the exec into the service itself.
         (STATE / 'tasks').mkdir(exist_ok=True, mode=0o700)
         save_json(STATE / 'tasks' / f'{name}.json', {'pid': os.getpid(), 'started': started(os.getpid())})
     if name == 'postgres':
@@ -1217,7 +1111,6 @@ def task(name):
     elif name == 'web-install':
         for package in ('apps/bevy-explorer/src/play', 'apps/sites'):
             run(['pnpm', '--dir', ROOT / package, 'install', '--frozen-lockfile'])
-        # Our built Explorer, verified against the source/toolchain/packaging inputs.
         run([sys.executable, ROOT / 'tooling/fetch-play.py'])
     elif name == 'sites':
         os.chdir(ROOT / 'apps/sites')
@@ -1288,7 +1181,6 @@ def task(name):
         print(f"foundation-dev task: {name} serve exec", file=sys.stderr, flush=True)
         os.execve(binary, [str(binary), 'serve'], {**runtime_env(config), **pulse_about_env(config)})
 
-
 def status():
     config = settings()
     print(f"Sites: http://127.0.0.1:{config['port'] + 2}   API: http://127.0.0.1:{config['port']}   "
@@ -1305,7 +1197,6 @@ def status():
     print(f"Data: {STATE}   Profile: {config['profile']}", flush=True)
     return pc('process', 'list', '--output', 'wide').returncode
 
-
 def stale_graph(config):
     """Processes the running supervisor's graph lacks: a stack started before they were added, whose
     restarted tasks would already expect them (LiveKit reads Valkey)."""
@@ -1314,11 +1205,9 @@ def stale_graph(config):
         return set()
     return set(project(config)['processes']) - running
 
-
 # LiveKit Ingress binds `<TMPDIR>/<resource id>/service_ipc.sock`; macOS caps a socket path at 103 bytes.
 INGRESS_SOCKET_SUFFIX = len('/RT_000000000000/service_ipc.sock')
 SOCKET_PATH_MAX = 103
-
 
 def supervisor_temporary():
     """The stack's TMPDIR: `.cache/dev/tmp`, or a private folder under /tmp when a deep checkout would make
@@ -1333,11 +1222,9 @@ def supervisor_temporary():
         raise RuntimeError(f'{temporary} must be a folder only you can use; remove it and run foundation-dev up again.')
     return temporary
 
-
 def prepare_supervisor(postgres_only=False):
     """Write the process graph; returns the supervisor's `up` arguments and environment, or None if it runs."""
     config = settings(create=True)
-    # Also here, for the installed service's supervisor, whose `up` already refused (see up).
     if not postgres_only:
         refuse_an_exposed_relayer(config)
     if supervisor_running():
@@ -1348,7 +1235,6 @@ def prepare_supervisor(postgres_only=False):
             raise RuntimeError(f"The running stack predates {', '.join(sorted(missing))}. "
                                'Run foundation-dev down, then foundation-dev up.')
         return None
-    # Behind a public origin Pulse's UDP ports sit outside the block; they must be free too.
     if not ports_free(config['port'], pulse_ports(config)[:2] if public(config) else ()) \
             or not ingress_ports_free(config['ingress_port'], router=bool(message_router_bin(config))):
         raise RuntimeError('Configured ports are occupied. Stop the conflicting service or edit .cache/dev/settings.json.')
@@ -1356,7 +1242,6 @@ def prepare_supervisor(postgres_only=False):
     save_json(STATE / 'process-compose.json', project(config, postgres_only))
     return (['up', '--config', str(STATE / 'process-compose.json'), '--disable-dotenv', '--ordered-shutdown', '--tui=false'],
             {**os.environ, 'TMPDIR': str(temporary), 'TMP': str(temporary), 'TEMP': str(temporary)})
-
 
 def supervise():
     # The service manager's main process: the supervisor in the foreground, so
@@ -1369,20 +1254,16 @@ def supervise():
         reap_orphans()
         args, env = prepare_supervisor()
     os.chdir(STATE)
-    # Task output is already in each task's log; keep it out of service.log and the journal.
     os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
     os.execvpe('process-compose', pc_argv(*args), pc_env(env))
 
-
 def service_name():
     return 'one.dcl.foundation-dev.' + hashlib.sha256(str(ROOT).encode()).hexdigest()[:8]
-
 
 def service_file():
     if DARWIN:
         return Path.home() / 'Library/LaunchAgents' / f'{service_name()}.plist'
     return Path.home() / '.config/systemd/user' / f'{service_name()}.service'
-
 
 def systemctl(*args, **kwargs):
     if not Path('/run/systemd/system').is_dir():
@@ -1390,10 +1271,8 @@ def systemctl(*args, **kwargs):
                            'then run wsl.exe --shutdown from Windows.')
     return run(['systemctl', '--user', *args], **kwargs)
 
-
 def launchctl(*args, **kwargs):
     return subprocess.run(['launchctl', *args], **kwargs)
-
 
 def service_start():
     if not DARWIN:
@@ -1403,17 +1282,13 @@ def service_start():
     else:
         launchctl('kickstart', f'gui/{os.getuid()}/{service_name()}', check=True)
 
-
 def service_stop():
     if DARWIN:
-        # bootout waits for ExitTimeOut; the next login loads the agent again.
         launchctl('bootout', f'gui/{os.getuid()}/{service_name()}', capture_output=True)
     else:
         systemctl('stop', service_name())
 
-
 def service_install():
-    # The service environment has no FOUNDATION_DEV_PORT or _PROFILE; apply them now.
     STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
     # Before the unit is written and the running stack stopped: the service would only restart on the refusal.
     refuse_an_exposed_relayer(settings(create=True))
@@ -1422,13 +1297,11 @@ def service_install():
     nix = shutil.which('nix')
     if nix is None:
         raise RuntimeError('nix is not on PATH.')
-    # Re-entering the flake on every start picks up toolchain changes.
     command = [nix, 'develop', str(ROOT), '--command', 'foundation-dev', '_supervise']
     if DARWIN:
         path.write_bytes(plistlib.dumps({
             'Label': service_name(), 'ProgramArguments': command, 'WorkingDirectory': str(ROOT),
             'EnvironmentVariables': {'PATH': '/usr/bin:/bin:/usr/sbin:/sbin', 'FOUNDATION_DEV_AUTOSTART': '0'},
-            # Restart after a crash, not after foundation-dev down.
             'RunAtLoad': True, 'KeepAlive': {'SuccessfulExit': False}, 'ThrottleInterval': 10,
             'ExitTimeOut': 150, 'ProcessType': 'Interactive',
             'StandardOutPath': str(STATE / 'service.log'), 'StandardErrorPath': str(STATE / 'service.log'),
@@ -1458,7 +1331,6 @@ def service_install():
         print(f'To start it at boot without a login session: loginctl enable-linger {os.environ.get("USER", "")}'.rstrip())
     print('Startup output: foundation-dev logs service. Remove with foundation-dev service uninstall.')
 
-
 def service_uninstall():
     path = service_file()
     if not path.exists():
@@ -1473,7 +1345,6 @@ def service_uninstall():
         systemctl('daemon-reload')
     print(f'Removed {path}. PostgreSQL data and settings are preserved; foundation-dev up starts a detached stack.')
 
-
 def desktop():
     # Rust edits rebuild and relaunch the shell; the /play page it loads is the
     # Sites dev server, so HUD edits arrive through Vite HMR without a relaunch.
@@ -1485,7 +1356,6 @@ def desktop():
     os.execvpe('watchexec', ['watchexec', '--restart', '--debounce', '500ms',
                              *watch('src', 'capabilities', 'build.rs', 'Cargo.toml', 'tauri.conf.json'),
                              '--exts', 'rs,toml,json', '--', 'cargo', 'run'], env)
-
 
 def up(postgres_only=False):
     STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -1521,14 +1391,12 @@ def up(postgres_only=False):
     print('Services remain running after this shell exits. Stop them with foundation-dev down.')
     return status()
 
-
 def log_position(path):
     try:
         stat = path.stat()
         return stat.st_dev, stat.st_ino, stat.st_size
     except OSError:
         return None
-
 
 def last_line(path, limit=4096, after=None):
     try:
@@ -1542,7 +1410,6 @@ def last_line(path, limit=4096, after=None):
     except OSError:
         return ''
 
-
 def progress(processes, elapsed, log_positions=None):
     running = [p['name'] for p in processes if p.get('is_running')]
     pending = [p['name'] for p in processes if not p.get('is_running') and p.get('status') == 'Pending']
@@ -1554,7 +1421,6 @@ def progress(processes, elapsed, log_positions=None):
         if name in running and (last := last_line(STATE / f'{name}.log', after=after)):
             line += f'; {name}: {last[:160]}'
     return line
-
 
 def wait_ready(timeout, postgres_only=False):
     config = settings()
@@ -1576,7 +1442,6 @@ def wait_ready(timeout, postgres_only=False):
             raise RuntimeError('The development supervisor is not running. Run foundation-dev up.')
         listing = json.loads(processes.stdout)
         for process in listing:
-            # A process waiting for its restart has failed only once its restart budget runs out.
             if process.get('exit_code', 0) != 0 and not process.get('is_running') \
                     and process.get('status') != 'Restarting':
                 name = process['name']
@@ -1602,7 +1467,6 @@ def wait_ready(timeout, postgres_only=False):
                     if response.status != 200:
                         raise RuntimeError('Service not ready')
                     if url == api_url and api_probe == '/health':
-                        # A usable local stack needs the database and Pulse as well as an API replica.
                         checks = json.load(response)['details']
                         if any(checks[name]['status'] != 'pass' for name in ('postgres', 'comms')):
                             raise RuntimeError('Waiting for the database and Pulse')
@@ -1618,7 +1482,6 @@ def wait_ready(timeout, postgres_only=False):
         names = ', '.join(restarting)
         raise RuntimeError(f'Startup timed out while {names} kept restarting. Inspect foundation-dev logs {restarting[0]}.')
     raise RuntimeError('Startup timed out. Check foundation-dev status and foundation-dev logs api/sites.')
-
 
 def first_pass_pending(status):
     """The configured mirrors with no complete pass yet, and the errors of those that failed."""
@@ -1689,7 +1552,6 @@ def wait_first_mirror_pass(config, deadline):
             announced = pending
         time.sleep(min(next(delays, 0), max(0, deadline - time.monotonic())))
 
-
 def live_postgres_pid():
     try:
         with (STATE / 'postgres/postmaster.pid').open() as pidfile:
@@ -1704,12 +1566,10 @@ def live_postgres_pid():
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
-        # PostgreSQL checks stale PID files itself on the next startup.
         return None
     except PermissionError:
-        pass  # The process exists even though this user cannot signal it.
+        pass
     return pid
-
 
 def down():
     if service_file().exists():
@@ -1742,7 +1602,6 @@ def down():
                 raise RuntimeError('Shutdown timed out. Inspect .cache/dev/supervisor.log before restarting.')
             time.sleep(min(delay, max(0, deadline - time.monotonic())))
         return 0
-
 
 def main():
     os.umask(0o077)
@@ -1819,7 +1678,6 @@ def main():
         save_json(SETTINGS, config)
         print(f"Public origin set to {config['public_origin'] or 'loopback'}; run foundation-dev up.")
     elif args.command == 'env':
-        # eval "$(foundation-dev env)" names the running stack for scripts and test suites.
         config = settings()
         for key, value in (('FOUNDATION_DEV_API_URL', f"http://127.0.0.1:{config['port']}"),
                            ('FOUNDATION_DEV_SITES_URL', f"http://127.0.0.1:{config['port'] + 2}"),
@@ -1833,11 +1691,9 @@ def main():
     elif args.command == 'trades-snapshot':
         config = settings()
         if config['profile'] == 'testnet':
-            # seed_trades loads a snapshot into a mirror stack; testnet trades must not reach one.
             raise RuntimeError('This stack runs the testnet profile; its trades are not a snapshot for mainnet stacks.')
         export_trades_snapshot(config, args.out)
     return 0
-
 
 if __name__ == '__main__':
     try:

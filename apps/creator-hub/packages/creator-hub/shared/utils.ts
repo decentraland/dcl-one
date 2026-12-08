@@ -9,7 +9,6 @@ export function isUrl(url: string) {
   }
 }
 
-// Windows reserved device names (case-insensitive), with or without an extension.
 const RESERVED_WINDOWS_NAMES = /^(CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(\..*)?$/i;
 
 // Characters that are illegal in file/folder names on at least one of the major OSes
@@ -95,7 +94,6 @@ export const throttle = <T, K extends any[]>(
 
 export const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
-/** Splits into consecutive groups of at most `size`. An empty input yields no groups. */
 export const chunk = <T>(items: T[], size: number): T[][] =>
   Array.from({ length: Math.ceil(items.length / size) }, (_, index) =>
     items.slice(index * size, index * size + size),
@@ -118,7 +116,6 @@ export async function retry<T>(attempt: () => Promise<T>, attempts = 2, pauseMs 
   }
 }
 
-/** Runs `check` until it returns true or the attempts run out, pausing `intervalMs` between tries. */
 export async function pollUntil(
   check: () => Promise<boolean>,
   { intervalMs, attempts }: { intervalMs: number; attempts: number },

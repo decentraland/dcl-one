@@ -11,7 +11,6 @@ export type NameCardProps = {
   onClick?: () => void;
 };
 
-/** A NAME on resale in the web grid: the design system's shop-card with the NAME's art, priced in MANA on Ethereum. */
 export default function NameCard({ name, priceWei, price, href, onClick }: NameCardProps) {
   const shown = priceWei != null ? manaText(priceWei) : price != null ? String(price) : null;
   return (

@@ -14,7 +14,6 @@ type JumpInModalPlace = {
   creator?: PlaceCardCreator
   coords?: string
   jumpHref?: string
-  /** The canonical place page, absolute: the address bar still reads /places while the modal is open. */
   shareUrl: string
 }
 
@@ -31,20 +30,17 @@ type JumpInModalProps = {
   place: JumpInModalPlace
   labels: JumpInModalLabels
   onClose: () => void
-  /** Call `preventDefault()` to launch another way than following the link. */
   onJumpIn?: (event: MouseEvent<HTMLAnchorElement>) => void
 }
 
 const COPIED_MS = 2000
 
-/** Source's JUMP IN modal for an empty scene: cover, creator, location, Jump In, copy link and the description. */
 function JumpInModal({ place, labels, onClose, onJumpIn }: JumpInModalProps) {
   const [copied, setCopied] = useState(false)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   useEffect(() => () => clearTimeout(timer.current), [])
 
   const copy = () => {
-    // An insecure context or a denied permission shows nothing rather than claiming a copy.
     navigator.clipboard
       ?.writeText(place.shareUrl)
       .then(() => {

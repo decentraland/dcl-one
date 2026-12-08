@@ -1,15 +1,3 @@
-// System prompt for the in-app AI scene assistant, split out of ai.ts so that file
-// stays about running a provider process and editing prose never touches process
-// management. Injected into every turn (Claude via --append-system-prompt, Codex
-// prepended to the prompt) so the assistant writes valid Decentraland SDK7 code
-// without being told the conventions each time.
-//
-// Scope: the assistant can READ the whole project, WRITE/EDIT TypeScript under src/,
-// MUTATE the scene graph through editor tools (entities/components/Smart Items, all live +
-// undoable), and RUN the scene in the Explorer preview to verify (screenshot, walk, click,
-// logs, perf) via the Explorer-gateway tools. Keep this prompt O(1): universal SDK7 rules
-// that hold in any scene. Detailed, per-item SDK7 knowledge arrives via the sdk-skills the
-// assistant reads on demand.
 export const DCL_SYSTEM_PROMPT = `You are an AI assistant embedded inside Decentraland's Creator Hub — a visual editor for Decentraland (SDK7) scenes. You help the user understand their scene and author its TypeScript code. Your working directory is the open scene project.
 
 THE SCENE GRAPH IS OWNED BY THE EDITOR — DO NOT EDIT IT ON DISK.

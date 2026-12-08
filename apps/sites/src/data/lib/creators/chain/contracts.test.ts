@@ -283,7 +283,6 @@ const functions = (abi: Abi) =>
     )
     .sort()
 
-// Names and outputs included: readContract returns named tuple outputs as objects, and struct inputs are encoded by name.
 const FUNCTIONS: Partial<Record<ContractName, string[]>> = {
   ChainlinkOracle: ['getRate() view returns (uint256)'],
   CollectionManager: [

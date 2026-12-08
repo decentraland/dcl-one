@@ -30,7 +30,6 @@ const credits = (state: OptionState = ready): PaymentOptionView => ({ method: "c
 const mana = (amount: bigint, state: OptionState = ready): PaymentOptionView => ({ method: "mana", quote: { method: "mana", amount: amount as ManaWei }, charge: null, state, mixed: null });
 const view = (options: PaymentOptionView[], manaOnly = false): PaymentPresentation => ({ primary: manaOnly ? "mana" : "credits", options, guidance: null, reasons: [], manaOnly, inconsistencies: [] });
 
-// A credit is 10 cents: the default balance (1,000 credits) covers anything below unless a test says otherwise.
 const rails = (lines: CartLine[], views: Record<string, PaymentPresentation | null>, opts: { creditsCents?: number | null; manaBalance?: bigint | null; chain?: (l: CartLine) => number } = {}) =>
   cartRails({
     lines,
@@ -53,7 +52,6 @@ describe("the cart's payment rails, as upstream's summaryRails", () => {
 
   it("credits are priced from the offers, never from the method a line is on: lines left on MANA do not hide a short balance", () => {
     const views = { a: view([credits(), mana(MANA)]), b: view([credits(), mana(MANA)]) };
-    // 3 units at 120 cents is 360: 359 cents is short, 360 is enough, whatever the lines are set to.
     expect(rails([line("a", 2, false, "mana"), line("b", 1, false, "mana")], views, { creditsCents: 359 }).rails).toEqual([]);
     expect(rails([line("a", 2, false, "mana"), line("b", 1, false, "mana")], views, { creditsCents: 360 }).rails).toEqual([{ method: "credits" }]);
     expect(rails([line("a")], { a: view([credits()]) }, { creditsCents: null }).rails).toEqual([]);

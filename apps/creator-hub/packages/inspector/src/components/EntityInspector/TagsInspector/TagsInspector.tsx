@@ -29,7 +29,6 @@ const TagsInspector = withSdk<Props>(({ entities, sdk }) => {
   const [tagToDelete, setTagToDelete] = useState<string | null>(null);
   const [sceneTagsComponent] = useComponentValue(sdk.engine.RootEntity, Tags);
 
-  // Memoize sceneTags - use content as key to detect changes even if array reference is the same
   const sceneTagsKey = sceneTagsComponent?.tags?.join(',') ?? '';
   const sceneTags = useMemo(
     () => [...(sceneTagsComponent?.tags ?? [])],
@@ -38,10 +37,8 @@ const TagsInspector = withSdk<Props>(({ entities, sdk }) => {
 
   const entitiesSet = useMemo(() => new Set(entities), [entities]);
 
-  // Counter to trigger re-computation when SDK changes
   const [updateKey, setUpdateKey] = useState(0);
 
-  // Listen for SDK tag changes and trigger re-computation
   useChange(
     event => {
       if (event.component?.componentId !== Tags.componentId) return;
@@ -52,8 +49,6 @@ const TagsInspector = withSdk<Props>(({ entities, sdk }) => {
     [Tags.componentId, entitiesSet],
   );
 
-  // Compute common and partial tags directly from SDK
-  // Re-runs when entities change or when SDK triggers updateKey change
   const { commonTags, partialTags, entityTagsMap } = useMemo(() => {
     const map = new Map<Entity, string[]>();
     entities.forEach(ent => {
@@ -65,7 +60,6 @@ const TagsInspector = withSdk<Props>(({ entities, sdk }) => {
     return { commonTags: common, partialTags: partial, entityTagsMap: map };
   }, [entities, Tags, entitiesSet, updateKey]);
 
-  // Modal handlers
   const handleOpenCreateModal = useCallback((e: React.ChangeEvent<HTMLSelectElement>) => {
     e.preventDefault();
     setCreateEditModal({ isOpen: true, tag: null });
@@ -81,7 +75,6 @@ const TagsInspector = withSdk<Props>(({ entities, sdk }) => {
     setCreateEditModal({ isOpen: false, tag: null });
   }, []);
 
-  // Delete handlers (for scene-level tag deletion)
   const handleOpenDeleteModal = useCallback((e: React.MouseEvent<SVGElement>, tag: string) => {
     e.preventDefault();
     e.stopPropagation();
@@ -105,7 +98,6 @@ const TagsInspector = withSdk<Props>(({ entities, sdk }) => {
     setTagToDelete(null);
   }, [tagToDelete, sdk.engine, sdk.operations, Tags]);
 
-  // Remove tag from entities that have it (preserves other entity tags)
   const handleRemoveTag = useCallback(
     (tagToRemove: string) => {
       entities.forEach(ent => {
@@ -117,7 +109,6 @@ const TagsInspector = withSdk<Props>(({ entities, sdk }) => {
       });
       void sdk.operations.dispatch();
 
-      // Track analytics
       const gltfContainer = getComponentValue(entity, sdk.components.GltfContainer);
       if (gltfContainer?.src) {
         const asset = getAssetByModel(gltfContainer.src);
@@ -140,7 +131,6 @@ const TagsInspector = withSdk<Props>(({ entities, sdk }) => {
     ],
   );
 
-  // Add tag to all selected entities
   const handleAddTag = useCallback(
     (tagToAdd: string) => {
       entities.forEach(ent => {
@@ -155,7 +145,6 @@ const TagsInspector = withSdk<Props>(({ entities, sdk }) => {
       });
       void sdk.operations.dispatch();
 
-      // Track analytics
       const gltfContainer = getComponentValue(entity, sdk.components.GltfContainer);
       if (gltfContainer?.src) {
         const asset = getAssetByModel(gltfContainer.src);
@@ -178,25 +167,20 @@ const TagsInspector = withSdk<Props>(({ entities, sdk }) => {
     ],
   );
 
-  // Handle dropdown selection (for adding and removing tags)
   const handleDropdownChange = useCallback(
     (e: DropdownChangeEvent) => {
       const value = e.target.value;
       const selectedTags: string[] = Array.isArray(value) ? value : [];
       const allCurrentTags: string[] = [...commonTags, ...partialTags];
 
-      // Find newly added tags (tags in selection but not in current)
       const newTags = selectedTags.filter(tag => !allCurrentTags.includes(tag));
 
-      // Find removed tags (tags in current but not in selection)
       const removedTags = allCurrentTags.filter(tag => !selectedTags.includes(tag));
 
-      // Add each new tag
       newTags.forEach(tag => {
         handleAddTag(tag);
       });
 
-      // Remove each removed tag
       removedTags.forEach(tag => {
         handleRemoveTag(tag);
       });
@@ -211,10 +195,8 @@ const TagsInspector = withSdk<Props>(({ entities, sdk }) => {
     [handleAddTag],
   );
 
-  // Create Set for O(1) lookup of partial tags
   const partialTagsSet = useMemo(() => new Set(partialTags), [partialTags]);
 
-  // Memoized options for dropdown - partial tags get 'partial' className for gray styling
   const tagOptions = useMemo((): OptionProp[] => {
     const options: OptionProp[] = sceneTags.map(tag => {
       const isPartial = partialTagsSet.has(tag);
@@ -249,7 +231,6 @@ const TagsInspector = withSdk<Props>(({ entities, sdk }) => {
     handleOpenCreateModal,
   ]);
 
-  // All visible tag values for dropdown (common tags first, then partial)
   const allVisibleTags = useMemo(() => [...commonTags, ...partialTags], [commonTags, partialTags]);
 
   return (

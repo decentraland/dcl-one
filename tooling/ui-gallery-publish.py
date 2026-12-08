@@ -41,7 +41,6 @@ import urllib.request
 import zipfile
 import zlib
 
-
 def _receipt():
     """tooling/ui-gallery-receipt.py, the Sites image's receipt check: its digest of a hosted gallery, over files and
     over an artifact's ui-gallery/, is the one this publisher binds to."""
@@ -50,7 +49,6 @@ def _receipt():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
-
 
 receipt = _receipt()
 
@@ -62,9 +60,7 @@ FORMATS = {
     'UI_GALLERY_ROLE_ARN': re.compile(r'arn:aws(?:-[a-z]+)*:iam::\d{12}:role/[\w+=,.@/-]{1,512}'),
     'UI_GALLERY_BUCKET': re.compile(r'(?!.*\.\.)[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]'),
     'UI_GALLERY_AWS_REGION': re.compile(r'[a-z]{2}(?:-[a-z]+)+-\d{1,2}'),
-    # The distribution's own CloudFront domain, never a host under a site of ours: previews run pull request scripts,
-    # which must share no cookie with dcl.dev. An origin without a trailing slash: the preview is
-    # <origin>/ui-gallery/pr/<n>/<sha>/index.html.
+    # The distribution's own CloudFront origin, no trailing slash: previews run PR scripts and must share no cookie with dcl.dev.
     'UI_GALLERY_BASE_URL': re.compile(r'https://[a-z0-9]+\.cloudfront\.net'),
 }
 # The bucket's lifecycle rule expires ui-gallery/pr/ objects this many days after their upload.
@@ -75,13 +71,11 @@ SHA = re.compile(r'[0-9a-f]{40}')
 DIGEST = re.compile(r'sha256:[0-9a-f]{64}')
 GALLERY_DIGEST = re.compile(r'[0-9a-f]{64}')
 CONTROL = re.compile(r'[\x00-\x1f\x7f]')
-# Only a pull request that changes a file under this tree gets a preview. The library job also runs for the other trees
-# the gallery compiles (library/explorer-core) and for its build inputs, which alone get no link.
+# Only PRs changing a file under this tree get a preview; the library job also runs for build inputs, which get no link.
 LIBRARY = 'library/ui/'
 # GitHub lists at most this many files of a pull request.
 LISTED_FILES = 3000
 GALLERY = receipt.PREFIX
-# Every file type the hosted gallery may hold and the type it is served with; any other file fails the fetch.
 TYPES = {
     'html': 'text/html; charset=utf-8',
     'js': 'text/javascript; charset=utf-8',
@@ -102,17 +96,14 @@ TYPES = {
     'mp4': 'video/mp4',
     'webm': 'video/webm',
 }
-# Files Vite names by their content hash under assets/ never change, so they are cached for a day. Every other file
-# keeps its name across builds and a later build of the same head replaces it, so it is re-read soon.
+# Hashed assets/ files are cached a day; other files keep their names, so a rebuild replaces them soon.
 PAGE_CACHE = 'public, max-age=300'
 ASSET_CACHE = 'public, max-age=86400, immutable'
 # Its characters are also literal in an aws s3 cp filter.
 HASHED = re.compile(r'assets/[\w.-]+-[\w-]{8}\.[a-z0-9]+')
-# The key guard's limits for an unpacked artifact, applied to ui-gallery/; the download itself is capped too.
 LIMITS = {'files': 5000, 'total_bytes': 256 * 1024 * 1024, 'file_bytes': 16 * 1024 * 1024, 'depth': 32}
 ARCHIVE_BYTES = 512 * 1024 * 1024
-# The Content-Security-Policy dcl-one-infra's distribution adds to every preview response. ui-library.yml opens the pull
-# request's build under it, and the probe links no preview served with other directives.
+# The CSP dcl-one-infra's distribution adds to every preview; ui-library.yml opens PR builds under it.
 PREVIEW_CSP = (
     "default-src 'none'", "script-src 'self'", "style-src 'self'", "style-src-attr 'unsafe-inline'",
     "img-src 'self' data:", "font-src 'self'", "media-src 'self'", "connect-src 'self'", "frame-src 'self'",
@@ -121,24 +112,19 @@ PREVIEW_CSP = (
 PROBE_DELAYS = (5, 10, 15, 20, 20, 20, 20)
 USER_AGENT = 'dcl-one-ui-gallery-publish'
 
-
 class Skip(Exception):
     """The run is not eligible: publish nothing, report a notice, succeed."""
 
-
 class Reject(Exception):
     """The evidence does not match: publish nothing, fail."""
-
 
 class ApiError(Exception):
     def __init__(self, path, status, message):
         super().__init__(f'GitHub API {path}: {message}')
         self.status = status
 
-
 def query_fields(query):
     return [argument for key, value in query.items() for argument in ('-f', f'{key}={value}')]
-
 
 class GitHub:
     """The REST API through the gh CLI, which authenticates with GH_TOKEN and follows download redirects."""
@@ -202,7 +188,6 @@ class GitHub:
             if status:
                 raise ApiError(path, None, error or 'download failed')
 
-
 def configuration(env, names=VARIABLES, required=False):
     """The repository variables, used exactly as the workflow passes them on: a blank one is missing, and one with
     surrounding spaces is invalid."""
@@ -216,13 +201,11 @@ def configuration(env, names=VARIABLES, required=False):
             raise Reject(f'{name} is not a valid value: {value!r}')
     return values
 
-
 def number(env, name):
     value = env.get(name) or ''
     if not re.fullmatch(r'[1-9]\d{0,19}', value):
         raise Reject(f'{name} is not a positive integer: {value!r}')
     return int(value)
-
 
 def head_sha(env, name='HEAD_SHA'):
     value = env.get(name) or ''
@@ -230,16 +213,11 @@ def head_sha(env, name='HEAD_SHA'):
         raise Reject(f'{name} is not a commit SHA: {value!r}')
     return value
 
-
 def preview_prefix(pull, head):
     return f'ui-gallery/pr/{pull}/{head}'
 
-
 def preview_url(base, pull, head):
     return f'{base}/{preview_prefix(pull, head)}/index.html'
-
-
-# --- verify ---------------------------------------------------------------------------------------------------------
 
 def environment_ready(github, repository, default_branch):
     """The environment the writer role trusts exists and deploys from the default branch only, administrators
@@ -261,10 +239,8 @@ def environment_ready(github, repository, default_branch):
     if allowed != [(default_branch, 'branch')]:
         raise Skip(f'the {ENVIRONMENT} environment must allow {default_branch} only, not {allowed}')
 
-
 def workflow_id(github, repository, path):
     return github.get(f'repos/{repository}/actions/workflows/{PurePosixPath(path).name}').get('id')
-
 
 def check_scan_run(github, run, repository, default_branch, attempt):
     """The triggering run is main's key scan workflow, by path and by the id GitHub gave that file, never by name."""
@@ -278,7 +254,6 @@ def check_scan_run(github, run, repository, default_branch, attempt):
                    'own completion')
     if run.get('conclusion') != 'success':
         raise Skip(f'the key scan concluded {run.get("conclusion")}')
-
 
 def scan_job(jobs):
     """The scan's key-scan job, which ran every step: its one conditional step downloads the Review artifact, and it
@@ -297,14 +272,12 @@ def scan_job(jobs):
         raise Skip('the key scan read no Review artifact (steps not run: ' + ', '.join(map(str, idle)) + ')')
     return job
 
-
 TIMESTAMP = re.compile(r'^\ufeff?\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z ')
 COLOR = re.compile(r'\x1b\[[0-9;]*m')
 STEP = '##[group]Run '
 ACTION_STEP = re.compile(r'##\[group\]Run (actions/(?:checkout|setup-node|download-artifact))@[0-9a-f]{40}')
 LISTED = re.compile(r'- (\S+) \(ID: (\d+), Size: (\d+), Expected Digest: (sha256:[0-9a-f]{64})\)')
 DOWNLOADED = re.compile(r'SHA256 digest of downloaded artifact is ([0-9a-f]{64})')
-
 
 def scanned_artifact(log, repository):
     """The Review artifact the key-scan job downloaded: the runner's echo of the download step's inputs and the
@@ -325,8 +298,7 @@ def scanned_artifact(log, repository):
             break
         if action.group(1) != 'actions/download-artifact':
             continue
-        # The runner echoes the step's inputs under `with:` and its environment under `env:`, in the same shape: only
-        # the lines under `with:` are inputs.
+        # Only the lines under `with:` are inputs; the runner echoes `env:` in the same shape.
         inputs, block = {}, None
         for line in section[1:]:
             if line.startswith('##[endgroup]'):
@@ -358,7 +330,6 @@ def scanned_artifact(log, repository):
     return {'head': head, 'run': int(inputs['run-id']), 'artifact': int(listed[0].group(2)),
             'digest': listed[0].group(4)}
 
-
 def check_scanned_run(github, run, repository, head):
     if run.get('path') != SCANNED_WORKFLOW or run.get('workflow_id') != workflow_id(github, repository,
                                                                                      SCANNED_WORKFLOW):
@@ -372,13 +343,11 @@ def check_scanned_run(github, run, repository, head):
     if run.get('status') != 'completed' or run.get('conclusion') != 'success':
         raise Skip(f'the scanned run is {run.get("status")} with conclusion {run.get("conclusion")}')
 
-
 def library_built(jobs):
     """The library job runs only when the ui_changed gate of ui-library.yml is true."""
     library = [job for job in jobs if job.get('name') == 'library']
     if len(library) != 1 or library[0].get('conclusion') != 'success':
         raise Skip('the scanned run did not build the UI library: no UI change')
-
 
 def open_pull_request(github, repository, run, head):
     """The one open pull request from the scanned branch of this repository, whose head is still the scanned SHA."""
@@ -399,7 +368,6 @@ def open_pull_request(github, repository, run, head):
         raise Skip(f'pull request #{pull["number"]} moved on to {pull["head"]["sha"]}; its own scan publishes it')
     return pull['number']
 
-
 def changes_library(github, repository, pull):
     """The pull request adds, changes, removes or renames a file under library/ui."""
     files = github.pages(f'repos/{repository}/pulls/{pull}/files', per_page=100)
@@ -408,7 +376,6 @@ def changes_library(github, repository, pull):
     if len(files) >= LISTED_FILES:
         raise Skip(f'pull request #{pull} lists {len(files)} files, the most GitHub returns, none under {LIBRARY}')
     raise Skip(f'pull request #{pull} changes no file under {LIBRARY}: only a library/ui change gets a preview')
-
 
 def artifact_record(github, repository, artifact_id):
     """The artifact API's answer for an artifact. A re-run of the Shared UI library run replaces its artifact, and
@@ -419,7 +386,6 @@ def artifact_record(github, repository, artifact_id):
         if error.status == 404:
             raise Skip(f'artifact {artifact_id} no longer exists; a newer run replaced it') from None
         raise
-
 
 def check_artifact(github, repository, repository_id, scanned):
     name = f'ui-review-{scanned["head"]}'
@@ -440,11 +406,9 @@ def check_artifact(github, repository, repository_id, scanned):
         raise Reject(f'artifact ID mismatch: the key scan downloaded {scanned["artifact"]}, run {scanned["run"]} '
                      f'holds {held}')
 
-
 def verify(env, github=None):
     github = github or GitHub()
-    # The later jobs use these values from this job's outputs: the publish job names the ui-gallery environment, where
-    # vars.* would read environment variables first, so it must not read them again.
+    # Later jobs use these outputs; vars.* here would read environment variables first.
     values = configuration(env)
     repository, default_branch = env['REPOSITORY'], env['DEFAULT_BRANCH']
     repository_id, scan_id, attempt = (number(env, name) for name in ('REPOSITORY_ID', 'SCAN_RUN_ID',
@@ -467,9 +431,6 @@ def verify(env, github=None):
             'bucket': values['UI_GALLERY_BUCKET'], 'region': values['UI_GALLERY_AWS_REGION'],
             'base': values['UI_GALLERY_BASE_URL']}
 
-
-# --- fetch ----------------------------------------------------------------------------------------------------------
-
 def sha256(path):
     digest = hashlib.sha256()
     with open(path, 'rb') as source:
@@ -477,11 +438,9 @@ def sha256(path):
             digest.update(chunk)
     return f'sha256:{digest.hexdigest()}'
 
-
-LOCAL_HEADER = struct.Struct('<IHHHHHIIIHH')  # signature, version, flags, method, time, date, crc, sizes, lengths
+LOCAL_HEADER = struct.Struct('<IHHHHHIIIHH')
 LOCAL_SIGNATURE = 0x04034b50
 DESCRIPTOR_SIGNATURE = b'PK\x07\x08'
-
 
 def check_layout(data, bundle):
     """The entries lie back to back from the archive's first byte to its central directory, in the directory's order,
@@ -525,7 +484,6 @@ def check_layout(data, bundle):
             raise Reject(f'the local header of {info.filename!r} differs from the central directory')
     if position != bundle.start_dir:
         raise Reject('the artifact holds bytes between its last entry and its central directory')
-
 
 def unpack_gallery(archive, site):
     """Writes the regular files under ui-gallery/ into the empty directory site and returns their paths and their
@@ -580,7 +538,6 @@ def unpack_gallery(archive, site):
         raise Reject(f'digest mismatch: the unpacked gallery is {unpacked}, the artifact holds {scanned}')
     return files, scanned
 
-
 def fetch(env, github=None):
     github = github or GitHub()
     repository, head = env['REPOSITORY'], head_sha(env)
@@ -609,12 +566,8 @@ def fetch(env, github=None):
     print(f'{GALLERY} of artifact {artifact_id} ({expected}): {len(files)} files, gallery digest {gallery}')
     return {'gallery': gallery}
 
-
-# --- upload and probe -----------------------------------------------------------------------------------------------
-
 def site_files(site):
     return sorted(path.relative_to(site).as_posix() for path in site.rglob('*') if path.is_file())
-
 
 def check_site(site):
     """The files of a hosted gallery directory and its gallery digest. Every file has a served type, and the directory
@@ -633,7 +586,6 @@ def check_site(site):
     except receipt.ReceiptError as error:
         raise Reject(f'{site} is not a hosted gallery: {error}') from None
 
-
 def check(env):
     """Run by ui-library.yml on the pull request's own build, so a file the publisher would refuse fails there and not
     on main."""
@@ -641,15 +593,12 @@ def check(env):
     print(f'{len(files)} files a preview can serve, gallery digest {digest}')
     return {}
 
-
 def csp(env):
     print('; '.join(PREVIEW_CSP))
     return {}
 
-
 def utc_today():
     return datetime.datetime.now(datetime.timezone.utc).date()
-
 
 def upload(env, run=subprocess.run, today=utc_today):
     values = configuration(env, ('UI_GALLERY_BUCKET', 'UI_GALLERY_AWS_REGION'), required=True)
@@ -663,11 +612,9 @@ def upload(env, run=subprocess.run, today=utc_today):
     if actual != expected:
         raise Reject(f'digest mismatch: {site} is {actual}, the fetch unpacked {expected}')
     destination = f's3://{values["UI_GALLERY_BUCKET"]}/{prefix}/'
-    # The lifecycle rule counts from each object's creation, and every object is created on or after this date, even
-    # when the upload crosses midnight UTC.
+    # The lifecycle counts from creation; every object is created on or after this date, even across midnight UTC.
     expires = today() + datetime.timedelta(RETENTION_DAYS)
-    # One copy per type and cache header, so each object gets both. cp never lists or deletes in the bucket and sets no
-    # ACL: the writer role may only put objects, and the bucket blocks public access.
+    # One copy per type and cache header. cp only puts objects: the writer role has no list, delete or ACL rights.
     hashed = {path for path in files if HASHED.fullmatch(path)}
     for extension in extensions:
         typed = [path for path in files if PurePosixPath(path).suffix[1:] == extension]
@@ -687,15 +634,12 @@ def upload(env, run=subprocess.run, today=utc_today):
     print(f'Uploaded {len(files)} files to {destination}; the bucket keeps them until at least {expires.isoformat()}')
     return {'expires': expires.isoformat()}
 
-
-# The headers dcl-one-infra's distribution adds to every response; a missing one means the distribution drifted.
+# Headers dcl-one-infra's distribution adds to every response; a missing one means drift.
 EXPECTED_HEADERS = {'X-Robots-Tag': 'noindex', 'Content-Security-Policy': '; '.join(PREVIEW_CSP),
                     'X-Content-Type-Options': 'nosniff'}
 
-
 def directives(policy):
     return sorted(' '.join(directive.split()) for directive in policy.split(';') if directive.strip())
-
 
 def carries(name, expected, value):
     """Whether a response header holds what the distribution must add: the policy's exact directives, in any order,
@@ -703,7 +647,6 @@ def carries(name, expected, value):
     if name == 'Content-Security-Policy':
         return directives(value) == directives(expected)
     return expected.lower() in value.lower()
-
 
 def answer(url):
     """The status and the expected headers of a GET."""
@@ -718,12 +661,10 @@ def answer(url):
         return 0, {}
     return status, {name: (headers.get(name, '') if headers else '') for name in EXPECTED_HEADERS}
 
-
 def probe(env, request=answer, sleep=time.sleep):
     base = configuration(env, ('UI_GALLERY_BASE_URL',), required=True)['UI_GALLERY_BASE_URL']
     pull, head = number(env, 'PR_NUMBER'), head_sha(env)
     files = site_files(Path(env['WORK_DIR']) / 'site')
-    # A built asset as well as the page: both come through the gallery host from the bucket.
     assets = [path for path in files if path.endswith('.js')] or [path for path in files if path != 'index.html']
     page = preview_url(base, pull, head)
     targets = [page] + [f'{base}/{preview_prefix(pull, head)}/{urllib.parse.quote(path)}' for path in assets[:1]]
@@ -744,20 +685,15 @@ def probe(env, request=answer, sleep=time.sleep):
     statuses = ', '.join(f'{url} answered {status}' for url, (status, _) in zip(targets, answers))
     raise Reject(f'the preview did not answer 200 within {sum(PROBE_DELAYS)} seconds: {statuses}')
 
-
-# --- comment --------------------------------------------------------------------------------------------------------
-
 # No response header keeps a page from a wallet extension, so the comment itself warns the reviewer.
 WALLET_WARNING = ("Preview only: it runs this pull request's code on a host outside Decentraland's sites, so never "
                   'connect a wallet or sign anything there.')
 BUTTON = 'https://img.shields.io/badge/UI_gallery-Open_preview-ff2d55?style=for-the-badge'
 
-
 def render(url, head, expires):
     return (f'<p align="center">\n<a href="{html.escape(url)}"><img alt="Open the UI gallery" src="{BUTTON}"></a>\n'
             f'<br><sub>Built from <code>{head[:7]}</code> · available until {expires} (UTC)</sub>\n'
             f'<br>⚠️ {WALLET_WARNING}\n</p>\n\n{MARKER}\n')
-
 
 def comment(env, github=None):
     github = github or GitHub()
@@ -782,13 +718,9 @@ def comment(env, github=None):
         print(f'Updated the preview link on pull request #{pull}')
     return {}
 
-
-# --- entry point ----------------------------------------------------------------------------------------------------
-
 def annotate(level, message):
     escaped = message.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
     print(f'::{level} title=UI gallery::{escaped}', flush=True)
-
 
 def write_outputs(env, outputs):
     if not outputs:
@@ -802,10 +734,8 @@ def write_outputs(env, outputs):
     with open(env['GITHUB_OUTPUT'], 'a', encoding='utf-8') as sink:
         sink.writelines(lines)
 
-
 COMMANDS = {'verify': verify, 'fetch': fetch, 'upload': upload, 'probe': probe, 'comment': comment, 'check': check,
             'csp': csp}
-
 
 def main(argv=None, env=None):
     argv = sys.argv[1:] if argv is None else argv
@@ -823,12 +753,10 @@ def main(argv=None, env=None):
         annotate('error', f'UI gallery preview refused: {problem}')
         return 1
     except (KeyError, TypeError, AttributeError, ValueError) as problem:
-        # An answer or input of an unexpected shape: still the error annotation, with what was missing.
         annotate('error', f'UI gallery preview failed on an unexpected value: {type(problem).__name__}: {problem}')
         return 1
     write_outputs(env, outputs)
     return 0
-
 
 if __name__ == '__main__':
     sys.exit(main())

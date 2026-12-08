@@ -82,8 +82,7 @@ pub(super) fn validate_request_message(
         ));
     }
 
-    // The method is stored as text, and in the challenge text: PostgreSQL
-    // refuses a NUL there. (params are stored serialized, a NUL escaped.)
+    // The method is stored as text and in the challenge text, where PostgreSQL refuses a NUL; params are stored serialized, a NUL escaped.
     if body.method.contains('\0') {
         return Err("method must not contain NUL characters".into());
     }
@@ -185,7 +184,6 @@ pub(super) fn refusal(err: AuthError) -> ChainRefusal {
             }
             ChainRefusal::Unavailable
         }
-        // A spent budget, not the RPC: the handler answers it as a 429.
         AuthError::Eip1654ValidationFailed(detail) if detail == BUDGET_SPENT => {
             ChainRefusal::Unavailable
         }
@@ -203,8 +201,7 @@ pub(super) fn refusal(err: AuthError) -> ChainRefusal {
             }
             ChainRefusal::Unavailable
         }
-        // The node-wide budget of the client source (`eip1654_budget`), below
-        // this route's own: refused before the RPC, the same 429.
+        // The client source's node-wide budget (`eip1654_budget`) is below this route's own: refused before the RPC, with the same 429.
         AuthError::Eip1654RateLimited => ChainRefusal::Throttled(Spent::Network),
         e => ChainRefusal::Invalid(e.to_string()),
     }

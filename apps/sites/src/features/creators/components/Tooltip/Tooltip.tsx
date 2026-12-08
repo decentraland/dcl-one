@@ -5,14 +5,10 @@ import styles from './Tooltip.module.css'
 const MAX_WIDTH = 320
 
 type Props = {
-  /** Nothing to say (null) renders the children alone. */
   content: ReactNode
-  /** The icon or glyph that opens the tooltip on hover, focus or tap; with `asChild`, the trigger element itself. */
   children: ReactNode
-  /** Use the child as the trigger instead of wrapping it in a button. */
   asChild?: boolean
   placement?: 'top' | 'bottom' | 'left' | 'right'
-  /** The tooltip describes the trigger instead of naming it, so its visible label stays its accessible name. */
   describeChild?: boolean
   testId?: string
 }

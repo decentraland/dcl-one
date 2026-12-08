@@ -1,7 +1,3 @@
-/*
- * Shared look of the SVG charts. Every colour and text size is a custom property with a default, so a host
- * sets `--chart-*` on the class it passes to the chart (and on `tooltipClassName` for the tooltip).
- */
 .root {
   position: relative;
   display: flex;
@@ -93,7 +89,6 @@
   position: fixed;
   z-index: var(--chart-tooltip-z, var(--z-overlay, 1500));
   pointer-events: none;
-  /* Its own layer: its shadow and gradients paint the same wherever it sits. */
   will-change: transform;
 }
 

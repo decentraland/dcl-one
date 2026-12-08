@@ -1,11 +1,8 @@
-/* Colours, spacing, radii and font sizes are @dcl/one-ui tokens where decentraland.org's value equals one;
-   the others keep the reference value and say so. */
 .root {
   --sti-bg: var(--dcl-bg-page);
   --sti-soft-black2: #242129;
   --sti-text: rgba(240, 240, 240, 1);
   --sti-text-2: rgba(240, 240, 240, 0.7);
-  /* reference #ffbc5b, no token; the stops and angle are the reference's, not --dcl-gradient-flare */
   --sti-flare: linear-gradient(261.51deg, var(--dcl-primary-primary) 6.92%, #ffbc5b 83.3%);
   --sti-overlay: linear-gradient(180deg, #410461 0%, #5d0089 100%);
   --sti-faq-hover: linear-gradient(
@@ -18,8 +15,6 @@
   color: var(--sti-text);
 }
 
-/* The invite hero as decentraland.org draws it. Breakpoints are decentraland-ui2's
-   down(): lg 1280, md 1024, sm 991, xs 768, and 390, each 0.05px under. */
 .hero {
   position: relative;
   z-index: 1099;
@@ -158,14 +153,10 @@
 .actions {
   display: flex;
 }
-/* The hero CTA is @dcl/one-ui Button lg (primary, button/lg 15px uppercase). decentraland.org renders a ui2
-   BannerButton: its padding, radius, weight, line height, tracking and white label are set here, it draws no
-   border (the shared Button's 1px transparent border would add 2px to each side), and its hover keeps the
-   primary fill. */
 .cta {
   height: auto;
   padding: 18.5px 61px;
-  border: 0; /* reference: the contained MUI button draws none */
+  border: 0;
   border-radius: var(--dcl-radius-sm);
   color: var(--dcl-neutrals-white);
   font-weight: 600;
@@ -221,7 +212,7 @@
 .faqsTitle {
   margin: 0;
   text-align: center;
-  font-size: clamp(2.25rem, 15.789vw - 6.632rem, 6rem); /* reference 36px to 96px, no token */
+  font-size: clamp(2.25rem, 15.789vw - 6.632rem, 6rem);
   line-height: clamp(2.7rem, 21.474vw - 9.379rem, 7.8rem);
   font-weight: 700;
   letter-spacing: -0.01em;
@@ -373,14 +364,12 @@
 
   .primary .heroInner {
     display: grid;
-    /* The artwork gives up space to the copy when the viewport is short. */
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: minmax(min(25svh, 12rem), 1fr) auto;
     align-items: stretch;
     padding: 0;
   }
 
-  /* The background spans both rows, behind the copy as on decentraland.org; the artwork keeps the first row. */
   .primary .media {
     position: relative;
     grid-row: 1 / -1;
@@ -389,8 +378,6 @@
     grid-template-rows: subgrid;
   }
 
-  /* Size containment: the row gives the avatar its height, and nothing it draws (a 3D canvas sized from its box)
-     can grow the row back. */
   .primary .avatar {
     position: relative;
     grid-row: 1;

@@ -101,7 +101,6 @@ async fn spawn_tunnel_service() -> SocketAddr {
         ..Config::default()
     };
     let app = router(Arc::new(AppState::new(cfg)));
-    // Bound and listening already: a connect waits in the backlog until served.
     tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
     });
@@ -155,9 +154,7 @@ async fn full_flow_through_the_tunnel_origin() {
     assert_eq!(&bytes[..], BLOB);
 
     let ws_url = public_url.replacen("http://", "ws://", 1);
-    // The handshake is the subscription: the preview subscribes before it
-    // answers the agent's upgrade, and the agent sends OpenOk, which the
-    // service waits on before answering ours, only after that answer.
+    // The handshake is the subscription: the preview subscribes before it answers the agent's upgrade, and the service answers ours only after the agent's OpenOk.
     let (mut reload_ws, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
     reload_tx
         .send(ReloadFrame::Text(scene_update_json("scene-1")))

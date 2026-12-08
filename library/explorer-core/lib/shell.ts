@@ -1,10 +1,5 @@
-// On the web the app runs inside the shell page (index.html), in an iframe the browser keeps in a
-// process of its own. Whatever only the top-level page can do (the address bar, top-level
-// navigation, the service worker) goes through the shell's message handler, and so does anything
-// that needs the signed-in identity's key, which only the shell holds (src/shell/main.ts).
-// Except in a credentialless frame (the places pages' scene embed): its storage is a throwaway
-// copy with no sign-in key, and its parent isolates it, so the app runs there on its own. The
-// guard in app.html makes the same check.
+// On the web the app runs in the shell page's iframe. What only the top-level page can do (address bar, navigation, service worker), and anything needing the sign-in key only the shell holds, goes through the shell's message handler (src/shell/main.ts).
+// A credentialless frame (the places scene embed) has no sign-in key and its parent isolates it, so the app runs there alone; app.html's guard makes the same check.
 
 import { responseError } from './shellReply'
 
@@ -14,8 +9,6 @@ export function postToShell(message: { type: string; [key: string]: unknown }): 
   window.parent.postMessage(message, location.origin)
 }
 
-/** A message the shell posts on its own rather than as an answer to a request, by type. Returns the
- *  unsubscribe. */
 export function onShellMessage(type: string, handler: (message: Record<string, unknown>) => void): () => void {
   const listener = (e: MessageEvent): void => {
     if (e.source !== window.parent || e.origin !== location.origin) return

@@ -192,7 +192,6 @@ pub async fn community_voice_chat_status(
     Path(community_id): Path<String>,
 ) -> Result<Json<CommunityVoiceChatStatusResponse>, ApiError> {
     let community_id = parse_community_id(&community_id)?;
-    // Upstream answers inactive when the store fails.
     let (active, participant_count, moderator_count) =
         match community_status(&state, community_id).await {
             Ok(status) => status,
@@ -411,10 +410,8 @@ pub(in crate::gatekeeper) async fn set_speaker(
         .await;
     if let Err(error) = result {
         if !speaker {
-            // A failed metadata read must not prevent revoking publishing. Omit
-            // metadata so an unread value is never replaced. Permission is a full
-            // replacement, so retain the authorized listener permissions. Only
-            // demotion may fall back; a failed promotion never grants publishing.
+            // A failed metadata read must not prevent revoking publishing: omit metadata so an unread value is never
+            // replaced. Permission is a full replacement, so keep the authorized listener permissions; only demotion may fall back.
             service
                 .update_participant(
                     &room,

@@ -1,6 +1,3 @@
-// What a MANA buy dialog shows while its purchase, or the MANA approval before it, is still confirming: one copy
-// for the LAND trade and the legacy order dialogs, with the transaction to watch and only Close (a second Buy
-// could send a second approval).
 
 import { Button } from "@dcl/one-ui";
 import type { ChainId } from "@shop/model/chain";

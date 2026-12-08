@@ -1,12 +1,7 @@
 import type { EngineWindow } from './console';
 import { consoleCommand, engineReady } from './console';
 
-/**
- * The same-origin console seam to the bevy engine. Exercised with a fake engine
- * window (no wasm) — the transport is pure function dispatch, so this fully
- * covers ready-detection and the command-shape dispatch that the CRDT/gizmo
- * slices will build on.
- */
+/** Tests the same-origin console seam with a fake engine window: ready-detection and command-shape dispatch, without wasm. */
 describe('bevy console transport', () => {
   describe('engineReady', () => {
     it('should be false for null/undefined windows', () => {

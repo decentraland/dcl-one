@@ -17,13 +17,11 @@ const ORIGIN = 'https://wearable-preview.decentraland.zone'
 
 const frame = () => document.getElementById('preview') as HTMLIFrameElement
 
-/** What the page posted to the preview iframe, in order. */
 function watchFrame() {
   const posted = vi.spyOn(frame().contentWindow!, 'postMessage').mockImplementation(() => undefined)
   return () => posted.mock.calls.map(([message]) => message as { type: string; payload: Record<string, unknown> })
 }
 
-/** A message arriving from the preview iframe. */
 function fromFrame(type: string, payload: unknown = {}, source: MessageEventSource | null = frame().contentWindow) {
   act(() => {
     window.dispatchEvent(new MessageEvent('message', { data: { type, payload }, origin: ORIGIN, source }))
@@ -177,7 +175,6 @@ describe('createWearablePreviewController', () => {
 })
 
 describe('preview controls', () => {
-  /** Answers every request of the controls the way a loaded preview playing a two-second emote with sound would. */
   function answering(posted: ReturnType<typeof watchFrame>) {
     const results: Record<string, unknown> = { getLength: 2, hasSound: true }
     let answered = 0

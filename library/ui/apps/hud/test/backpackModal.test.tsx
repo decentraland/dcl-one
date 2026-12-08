@@ -10,8 +10,6 @@ afterEach(cleanup)
 
 const session = fakeSession()
 
-/** The lobby behind (its Shop pill, Notifications) and, open or not, the Shop's modal: a roving tab list whose
- *  unselected tab is out of the Tab sequence, the selected one, a control, and the modal's own Close. */
 function view(open: boolean, popup = false): React.JSX.Element {
   return (
     <SessionProvider value={session}>
@@ -37,7 +35,6 @@ function view(open: boolean, popup = false): React.JSX.Element {
 
 const focused = (): string | null => (document.activeElement as HTMLElement | null)?.getAttribute('aria-label') ?? document.activeElement?.textContent ?? null
 
-/** The window changed by `change`, its resize event, then the animation frame the wide frame reads it in. */
 async function resized(change: () => void): Promise<void> {
   await act(async () => {
     change()
@@ -46,7 +43,6 @@ async function resized(change: () => void): Promise<void> {
   })
 }
 
-// A menu page over the lobby (the Backpack, the Shop) takes the keyboard while it is open.
 describe('the lobby modal', () => {
   it('is the Shop’s wider frame when asked for, and the Backpack’s otherwise', () => {
     const frame = (size?: 'wide') => (
@@ -70,7 +66,6 @@ describe('the lobby modal', () => {
       Object.defineProperty(window, 'innerHeight', { configurable: true, value: height })
     }
     try {
-      // No HUD scale installed here: 1, so a window under 1740×1000 shrinks the frame by the smaller ratio.
       window_(870, 2000)
       render(
         <SessionProvider value={session}>
@@ -81,12 +76,10 @@ describe('the lobby modal', () => {
       )
       const frame = screen.getByRole('dialog', { name: 'Shop' })
       expect(frame.style.getPropertyValue('--frame-scale')).toBe('0.5')
-      // The height alone bounds it: 500 of the frame's 1000.
       await resized(() => window_(1740, 500))
       expect(frame.style.getPropertyValue('--frame-scale')).toBe('0.5')
       await resized(() => window_(435, 2000))
       expect(frame.style.getPropertyValue('--frame-scale')).toBe('0.25')
-      // Room for it at the HUD's scale: the HUD's own, no frame scale.
       await resized(() => window_(4000, 4000))
       expect(frame.style.getPropertyValue('--frame-scale')).toBe('')
     } finally {
@@ -124,7 +117,6 @@ describe('the lobby modal', () => {
       Object.defineProperty(window, 'innerHeight', { configurable: true, value: height })
       window.dispatchEvent(new Event('resize'))
     }
-    // Each wake records the frame's scale as a measurer would find it then.
     const seen: string[] = []
     const stop = subscribeHudScale(() => seen.push(screen.queryByRole('dialog', { name: 'Shop' })?.style.getPropertyValue('--frame-scale') ?? 'none'))
     try {
@@ -138,10 +130,8 @@ describe('the lobby modal', () => {
         </SessionProvider>
       )
       expect(seen.at(-1)).toBe('0.5')
-      // Across to a smaller scale: woken with the new one in place.
       await resized(() => window_(435, 2000))
       expect(seen.at(-1)).toBe('0.25')
-      // The same scale, the frame moved (a shorter window): woken again.
       const before = seen.length
       await resized(() => window_(435, 1500))
       expect(seen.length).toBeGreaterThan(before)
@@ -164,13 +154,11 @@ describe('the lobby modal', () => {
 
   it('cycles Tab and Shift+Tab over the tab stops only, from where it starts too, never reaching the lobby', async () => {
     render(view(true))
-    // Shift+Tab from the dialog itself: the last stop, its Close
     await userEvent.tab({ shift: true })
     expect(focused()).toBe('Close')
     // Tab from Close: the first stop, the selected tab, never the unselected one
     await userEvent.tab()
     expect(focused()).toBe('Wearables')
-    // Shift+Tab from the first stop: back to Close
     await userEvent.tab({ shift: true })
     expect(focused()).toBe('Close')
   })
@@ -179,7 +167,6 @@ describe('the lobby modal', () => {
     render(view(true, true))
     const confirm = screen.getByRole('button', { name: 'Confirm purchase' })
     confirm.focus()
-    // the modal's trap neither takes the key nor moves the focus: the upper dialog's own trap handles it
     expect(fireEvent.keyDown(confirm, { key: 'Tab', shiftKey: true })).toBe(true)
     expect(fireEvent.keyDown(confirm, { key: 'Tab' })).toBe(true)
     expect(confirm).toHaveFocus()

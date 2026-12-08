@@ -26,7 +26,6 @@ import styles from './LobbyWidgets.module.css'
 const cx = (...names: Array<string | false | null | undefined>): string => names.filter(Boolean).join(' ')
 
 export interface LobbyWidgetContext {
-  /** The layout is being edited: the sections show, but VIEW ALL steps aside for the frames. */
   editing?: boolean
   welcomeName: string | null
   landing: LandingState & { title: string }
@@ -36,13 +35,11 @@ export interface LobbyWidgetContext {
   upcoming: EventData[]
   eventsLoaded: boolean
   online: Friend[]
-  /** No friend list yet, or the social service is still starting. */
   friendsLoading: boolean
   totalFriends: number
   locations: Map<string, FriendLocation>
   communities: Community[] | null
   photos: GalleryPhoto[] | null
-  /** Picks wait while sign-in is finishing. */
   busy: boolean
   friendsAt: (addresses: string[] | null | undefined) => ConnectedFriend[]
   onFriendHover: (friend: ConnectedFriend | null, e?: React.MouseEvent) => void
@@ -59,7 +56,6 @@ export interface LobbyWidgetContext {
   joinFriend: (f: Friend) => void
   viewCommunity: (c: Community) => void
   openPhoto: (index: number) => void
-  /** True once travel started, false for nowhere to go, null to keep the text as it is. */
   goTo: (text: string) => Promise<boolean | null>
   viewAll: (target: 'recent' | 'recommended' | 'live' | 'upcoming' | 'communities' | 'gallery') => void
 }
@@ -418,7 +414,6 @@ export function LobbyWidget({ widget, ctx }: { widget: LobbyWidgetId; ctx: Lobby
   }
 }
 
-/** Events and places hide while they have nothing to list. */
 export function widgetShown(widget: LobbyWidgetId, ctx: LobbyWidgetContext): boolean {
   if (widget === 'LiveEvents3By3') return ctx.live.length > 0
   if (widget === 'UpcomingEvents3By2') return ctx.upcoming.length > 0

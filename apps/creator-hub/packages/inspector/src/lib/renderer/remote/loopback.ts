@@ -58,7 +58,6 @@ export function createLoopback(
   let disposed = false;
 
   const host = new RendererHost(target, message => {
-    // Renderer → inspector, across the "wire".
     if (!disposed) outboundHandler?.(wire(message));
   });
 
@@ -106,7 +105,6 @@ export function createLoopback(
 
   const remote = new RemoteRenderer(transport, assets);
 
-  // Prime the mirror with the current state so sync reads work immediately.
   host.pushState();
 
   return {

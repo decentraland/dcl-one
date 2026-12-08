@@ -247,7 +247,6 @@ async fn snapshots_are_served_from_the_profile_entity_content_files() {
         "an entity this node does not hold"
     );
 
-    // A blob the store holds under another entity type is not a profile image.
     let scene = fake_cid();
     let scene_id: i32 = sqlx::query_scalar(
         "INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, entity_timestamp, \
@@ -592,7 +591,6 @@ fn the_bevy_renderer_is_the_default_and_needs_its_binary() {
     );
     let r = RenderSettings::parse(&RawSettings {
         avatar_render_bin: "/opt/batch-tools/bin/avatar_render".into(),
-        // the godot-only switch has no bearing on the bevy renderer
         godot_headless: true,
         cache_dir: "/tmp/pi".into(),
         ..Default::default()
@@ -852,10 +850,6 @@ async fn concurrent_first_requests_share_one_fetch() {
     let counters = &state.producer.counters;
     let readers = futures::future::join_all((0..10).map(|_| get_image(&app, &path)));
     let mut readers = std::pin::pin!(readers);
-    // The origin answers once all ten readers are in the production: one
-    // that came after the image was stored would read it from the store and
-    // share nothing. The readers run only inside this poll, so the check
-    // after it sees each of them arrive.
     let answers = std::future::poll_fn(|cx| {
         let polled = readers.as_mut().poll(cx);
         if count(&counters.produced) + count(&counters.joined) == 10 {

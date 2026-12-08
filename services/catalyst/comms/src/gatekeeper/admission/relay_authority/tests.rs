@@ -1014,7 +1014,6 @@ async fn failed_generation_check_clears_only_the_matching_renewal_without_extend
                 .matches(retained)
         );
     }
-    // Restore this explicit fixture's original policy to model a recovered dependency.
     Arc::get_mut(&mut authority).unwrap().generation = None;
     let retried = lease(execute(&authority, Operation::Renew(context), 100).await);
     assert_eq!(retried.lease_id, original.lease_id);

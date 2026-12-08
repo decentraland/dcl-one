@@ -125,7 +125,6 @@ fn a_visit_plan_comes_from_the_texts_of_its_variables() {
     assert_eq!(made.expect, vec![wallet.to_lowercase(), other]);
     assert_eq!(made.label, "crowd-2");
 
-    // each part that is there must be right, and a realm and a parcel come together
     for (realm, parcel, seconds, expect, label) in [
         (Some("r"), None, None, None, None),
         (None, Some("0,0"), None, None, None),
@@ -186,7 +185,6 @@ async fn without_a_plan_the_visit_is_skipped() {
 async fn a_run_that_does_not_name_the_visit_leaves_it_out() {
     let pulse = support::in_process_pulse().await;
     let stand_in = content::start(None).await;
-    // as `--all` or `--tag` select it, or a run that names another scenario
     for named in [None, Some("pulse-smoke".to_owned())] {
         let mut unnamed = options(Some(plan("unnamed", Vec::new())));
         unnamed.named = named.clone();
@@ -198,7 +196,6 @@ async fn a_run_that_does_not_name_the_visit_leaves_it_out() {
         assert!(reason.contains("comms-e2e run crowd-visit"), "{reason}");
         assert!(reason.contains("--all"), "{reason}");
         assert!(reason.contains("--tag"), "{reason}");
-        // the run's output says so the way it says any skip
         report.results.push(result);
         let rendered = report.render(0);
         assert!(
@@ -228,7 +225,6 @@ fn the_stay_ends_the_leave_margin_before_the_deadline() {
         visit::stay_within(planned, now, Some(now + leave / 2)),
         Duration::ZERO
     );
-    // the README states the leave margin as the code has it
     assert!(
         include_str!("../README.md").contains(&format!(
             "the crowd leaves {} s before the deadline",
@@ -244,8 +240,6 @@ async fn a_setup_that_eats_the_margin_shortens_the_stay_and_the_crowd_still_leav
     let pulse = support::in_process_pulse().await;
     let stand_in = content::start(None).await;
     let (client_ctx, client, _) = client_there(pulse).await;
-    // one wave of four players: every profile read takes 29 s (under the 30 s the crowd waits
-    // for its profiles to be served), and the first deployment is told to come back in 37 s
     stand_in.delay_reads(Duration::from_secs(29));
     stand_in.answer_next(503, Some("37"));
     let mut slow = options(Some(VisitPlan {
@@ -253,7 +247,6 @@ async fn a_setup_that_eats_the_margin_shortens_the_stay_and_the_crowd_still_leav
         ..plan("slow-setup", Vec::new())
     }));
     slow.crowd.players = Some(4);
-    // the least deadline the plan is admitted with
     slow.scenario_deadline = Duration::from_secs(20) + visit::DEADLINE_MARGIN;
     let mut report = run_scenarios(stack(pulse, &stand_in), &[&CROWD_VISIT], &slow).await;
     let result = report.results.remove(0);
@@ -262,7 +255,6 @@ async fn a_setup_that_eats_the_margin_shortens_the_stay_and_the_crowd_still_leav
     }
     let cut = note(&result, "stay_cut_short_by_ms").as_u64().unwrap();
     assert!(cut > 0, "the stay was not cut");
-    // the crowd left the way clients do: the client holds none of it
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(
         client.view().subjects.is_empty(),
@@ -288,7 +280,6 @@ async fn a_stay_that_cannot_fit_in_the_deadline_is_refused_before_anyone_enters(
         panic!("a 20 s stay ran in a 15 s deadline: {:?}", result.outcome);
     };
     assert!(expectation.contains("--deadline"), "{expectation}");
-    // the README states the margin as the code has it
     assert!(
         include_str!("../README.md").contains(&format!(
             "{} s for profiles, entering and leaving",
@@ -303,7 +294,6 @@ async fn a_stay_that_cannot_fit_in_the_deadline_is_refused_before_anyone_enters(
         )),
         "{expectation}"
     );
-    // nothing was written and nobody entered
     assert_eq!(stand_in.posts(), 0);
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(client.view().joins, 0, "{:?}", client.view().wallets());
@@ -316,7 +306,6 @@ async fn a_failed_deployment_still_counts_what_was_deployed_and_already_served()
     let stand_in = content::start(None).await;
     let client = profile::client().unwrap();
     let endpoints = profile::endpoints(&client, &stand_in.api).await.unwrap();
-    // players 0 and 1 have their profiles from an earlier visit
     for index in 0..2 {
         let identity = Identity::visitor("counted", index);
         profile::deploy(
@@ -327,7 +316,6 @@ async fn a_failed_deployment_still_counts_what_was_deployed_and_already_served()
         .await
         .unwrap();
     }
-    // of players 2 and 3, deployed together in the first wave, one is refused
     stand_in.answer_next(400, None);
     let mut report = run_scenarios(
         stack(pulse, &stand_in),
@@ -391,7 +379,6 @@ async fn the_crowd_deploys_its_profiles_meets_a_client_already_there_and_the_cli
     let result = report.results.remove(0);
     passed(&result);
 
-    // every player's profile was deployed, once, before anyone entered
     assert_eq!(
         note(&result, "profiles_deployed").as_u64(),
         Some(PLAYERS as u64)
@@ -417,7 +404,6 @@ async fn the_crowd_deploys_its_profiles_meets_a_client_already_there_and_the_cli
             Some(format!("ce2e-visit-{index:02}"))
         );
     }
-    // every player of the crowd caught the client's join, in the plan's realm
     let caught = note(&result, "expected_caught_by");
     assert_eq!(
         caught[&client_wallet].as_u64(),
@@ -432,7 +418,6 @@ async fn the_crowd_deploys_its_profiles_meets_a_client_already_there_and_the_cli
         assert_eq!(joins[0]["wallet"], client_wallet.as_str());
         assert_eq!(joins[0]["realm"], REALM);
     }
-    // and each other's, each announcing the profile
     let crowd = note(&result, "crowd_join_events_caught_by_player")
         .as_array()
         .unwrap();
@@ -446,13 +431,9 @@ async fn the_crowd_deploys_its_profiles_meets_a_client_already_there_and_the_cli
         note(&result, "crowd_joins_without_the_profile_version").as_u64(),
         Some(0)
     );
-    // the crowd kept moving while it stayed
     assert!(note(&result, "walk_inputs_sent").as_u64().unwrap() > PLAYERS as u64 * 5);
     assert!(!note(&result, "held_samples").as_array().unwrap().is_empty());
 
-    // the client, from its own connection: one join and one leave for every player of the
-    // crowd, each join announcing the profile the crowd deployed. The crowd's leaves can still
-    // be on their way to the client when the scenario returns.
     expect_or(
         &client_ctx,
         "the client saw every player of the crowd leave",
@@ -484,7 +465,6 @@ async fn the_crowd_deploys_its_profiles_meets_a_client_already_there_and_the_cli
     assert!(seen.deltas > 0, "the client saw no movement");
     leave(&client_ctx, client).await.unwrap();
 
-    // a second visit under the same label deploys nothing
     let mut report = run_scenarios(
         stack(pulse, &stand_in),
         &[&CROWD_VISIT],
@@ -521,7 +501,6 @@ async fn a_refused_deployment_fails_the_visit_before_anyone_enters() {
     };
     assert!(expectation.contains("HTTP 400"), "{expectation}");
     assert!(expectation.contains("player-0"), "{expectation}");
-    // nobody entered: the client heard of no one
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(client.view().joins, 0, "{:?}", client.view().wallets());
     leave(&client_ctx, client).await.unwrap();
@@ -567,7 +546,6 @@ async fn a_wallet_the_crowd_never_meets_fails_the_visit_by_name() {
         note(&result, "expected_caught_by")[&absent].as_u64(),
         Some(0)
     );
-    // the crowd left all the same
     let probe_ctx = support::ctx(pulse, "late");
     let late_identity = probe_ctx.identity(0);
     let centre = Grid::default().parcel_centre(PARCEL.0, PARCEL.1);

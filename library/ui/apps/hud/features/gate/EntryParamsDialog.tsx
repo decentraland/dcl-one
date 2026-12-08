@@ -1,13 +1,9 @@
-// "This link carries parameters the Explorer doesn't recognise" — an ordinary dialog on the popup
-// layer (nothing is broken, the params were just ignored), listing what was dropped and, so the
-// author can fix the link, everything the entry url does accept (lib/entryParams.ts).
 
 import { openPopup, ModalShell } from '../../design'
 import { acceptedEntryParams } from '@hud-host'
 import styles from './EntryParamsDialog.module.css'
 import { Button } from '@dcl/one-ui'
 
-/** Open the dialog; the returned handle closes it (App's effect cleanup). */
 export function openEntryParamsDialog(unrecognised: string[]): () => void {
   return openPopup((close) => (
     <ModalShell

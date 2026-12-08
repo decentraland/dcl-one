@@ -22,10 +22,7 @@ export function useSaleActive(sale: SaleInfo): boolean {
 
 const noSubscription = () => () => {};
 
-/**
- * False on the server and during hydration, true after: the profile cache lives in localStorage, which the server
- * cannot read, so reading it any earlier would render different markup on each side.
- */
+/** False until hydration: the profile cache lives in localStorage, which the server cannot read. */
 export function useAfterHydration(): boolean {
   return useSyncExternalStore(noSubscription, () => true, () => false);
 }
@@ -43,7 +40,6 @@ export function useProfiles(addresses: Array<string | null | undefined>): Record
     },
     { staleMs: 5 * 60_000 },
   );
-  // Until this request answers, what this browser already knows: a known name paints at once on a reload.
   const hydrated = useAfterHydration();
   return useMemo(() => {
     if (data) return data;
@@ -93,8 +89,6 @@ const creatorAddress = (address: string | null | undefined) => (address && /^0x[
 export function useCreatorProfile(address: string | null | undefined): { profile: CreatorProfile | null; loading: boolean } {
   const addr = creatorAddress(address);
   const { data, isLoading } = useShopQuery(addr ? ["creator-name", addr] : null, () => batchedProfile(addr!), { staleMs: 5 * 60_000 });
-  // A profile this browser already resolved stands in while the request revalidates it: no skeleton, no
-  // address flipping to a name.
   const hydrated = useAfterHydration();
   const known = data === undefined && hydrated ? cachedProfile(addr) : null;
   return { profile: data ?? known, loading: !!addr && isLoading && data === undefined && !known };

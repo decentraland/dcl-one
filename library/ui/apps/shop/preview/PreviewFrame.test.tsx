@@ -1,5 +1,3 @@
-// The wearable-preview iframe on its own: what reaches the preview as an update, what needs a new mount, and how long a
-// mount may stay silent.
 
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { useEffect } from "react";
@@ -34,7 +32,6 @@ function mount(options: PreviewFrameOptions, loadTimeoutMs?: number) {
   return { onLoad, onError, change };
 }
 
-/** The preview boots and, given a renderer, draws its first scene: Unity takes no update before that. */
 function booted(drew?: "unity" | "babylon") {
   const win = frame().contentWindow!;
   const posted = vi.spyOn(win, "postMessage");
@@ -44,12 +41,10 @@ function booted(drew?: "unity" | "babylon") {
   return { win, updates };
 }
 
-/** What wearable-preview runs on: the mount URL's options with the update laid over them (its useOptions). */
 function applied(update: Record<string, unknown>): Record<string, unknown> {
   return { ...Object.fromEntries(params()), ...update };
 }
 
-/** document.hidden under the test's control, with the event a real tab sends when it changes. */
 function hiddenPage(hidden: boolean) {
   let state = hidden;
   Object.defineProperty(document, "hidden", { configurable: true, get: () => state });
@@ -59,7 +54,6 @@ function hiddenPage(hidden: boolean) {
       document.dispatchEvent(new Event("visibilitychange"));
     });
   };
-  // Without act: for a change queued on the fake clock, which runs inside the test's own act.
   const now = (next: boolean) => {
     state = next;
     document.dispatchEvent(new Event("visibilitychange"));
@@ -97,7 +91,6 @@ describe("updates", () => {
     expect(updates()[0]!.payload.options).toMatchObject({ urns: [HAT], profile: "default" });
     expect(Object.keys(updates()[0]!.payload.options)).not.toContain("disableFadeEffect");
 
-    // A change to such an option cannot go as an update: it mounts again.
     change({ urns: [HAT], profile: "default", ...UNITY });
     expect(updates()).toHaveLength(1);
     expect(frame().contentWindow).not.toBe(win);
@@ -113,7 +106,6 @@ describe("updates", () => {
     change({ urns: [HOODIE, HAT], profile: "default", ...UNITY });
     expect(updates()).toHaveLength(1);
 
-    // The answer for the scene before: not the page's, and the next scene goes now.
     fromPreview({ type: "load", payload: { renderer: "unity" } });
     expect(onLoad).toHaveBeenCalledTimes(1);
     expect(updates()).toHaveLength(2);
@@ -122,7 +114,6 @@ describe("updates", () => {
     fromPreview({ type: "load", payload: { renderer: "unity" } });
     expect(onLoad).toHaveBeenCalledTimes(2);
 
-    // An error for a scene the page has left takes nothing down either.
     change({ urns: [HAT], profile: "default", ...UNITY });
     change({ urns: [HOODIE], profile: "default", ...UNITY });
     fromPreview({ type: "error", payload: { message: "not found" } });
@@ -147,7 +138,6 @@ describe("updates", () => {
     expect(frame().contentWindow).not.toBe(win);
     expect(params().getAll("urn")).toEqual([HOODIE, HAT]);
 
-    // The retired iframe's late answers, for the scene before, count for nothing.
     for (const data of [{ type: "load", payload: { renderer: "unity" } }, { type: "error", payload: { message: "late" } }]) {
       act(() => {
         window.dispatchEvent(new MessageEvent("message", { data, source: win, origin: MAINNET }));
@@ -168,7 +158,6 @@ describe("updates", () => {
     fromPreview({ type: "load", payload: { renderer: "unity" } });
     expect(onLoad).toHaveBeenCalledTimes(2);
 
-    // The same iframe boots again: it has lost its scene, and the next one is drawn in a fresh iframe.
     fromPreview({ type: "ready" });
     expect(frame().contentWindow).not.toBe(win);
     expect(params().getAll("urn")).toEqual([HAT]);
@@ -230,7 +219,6 @@ describe("updates", () => {
       expect(applied(first)[key]).toBeUndefined();
     }
 
-    // Every later update clears them again: each one replaces the last whole.
     change({ urns: [HOODIE] });
     const second = updates()[1]!.payload.options;
     expect(second.urns).toEqual([HOODIE]);
@@ -244,7 +232,6 @@ describe("a new mount", () => {
     const { change } = mount({ urns: [DANCE], profile: "default", wheelZoom: 1.5, wheelStart: 100, ...UNITY });
     const { win, updates } = booted();
 
-    // Unity skips an unset key in an update, so the closer zoom would stay on the next item.
     change({ urns: [HAT], profile: "default", emote: "fashion", ...UNITY });
     expect(updates()).toHaveLength(0);
     expect(frame().contentWindow).not.toBe(win);
@@ -267,7 +254,6 @@ describe("a new mount", () => {
     expect(frame().contentWindow).not.toBe(first.win);
     expect(params().has("emote")).toBe(false);
 
-    // The new mount holds only its URL's options: a later change it can carry goes as an update again.
     const second = booted("unity");
     change({ urns: [HOODIE], profile: "default", ...UNITY });
     expect(second.updates()).toHaveLength(1);
@@ -292,8 +278,7 @@ describe("a new mount", () => {
     const onLoad = vi.fn();
     const onError = vi.fn();
     const retiring: { win: Window | null } = { win: null };
-    // Its effect runs after PreviewFrame's in the same commit: the frame has chosen a new mount, and React has not
-    // replaced the iframe yet.
+// Runs after PreviewFrame's effect in the same commit: the frame chose a new mount, React has not yet replaced the iframe.
     function Page({ options }: { options: PreviewFrameOptions }) {
       useEffect(() => {
         if (!retiring.win) return;
@@ -340,7 +325,6 @@ describe("a new mount", () => {
     const posted = vi.spyOn(frame().contentWindow!, "postMessage");
     change({ urns: [HAT], profile: "default", ...UNITY });
     fromPreview({ type: "ready" });
-    // Unity applies no update before its first scene has loaded.
     expect(posted).not.toHaveBeenCalled();
 
     fromPreview({ type: "load", payload: { renderer: "unity" } });
@@ -405,7 +389,6 @@ describe("a mount that stays silent", () => {
       act(() => vi.advanceTimersByTime(1));
       expect(onError).toHaveBeenCalledTimes(1);
 
-      // Spent: hiding and showing the page again does not time it once more.
       page.hide();
       page.show();
       act(() => vi.advanceTimersByTime(60_000));
@@ -419,7 +402,6 @@ describe("a mount that stays silent", () => {
     vi.useFakeTimers();
     const page = hiddenPage(false);
     try {
-      // Queued before the mount, so at 45 s it runs ahead of the frame's own timeout.
       setTimeout(() => page.now(true), 45_000);
       const { onError } = mount({ urns: [HOODIE], ...UNITY }, 45_000);
       act(() => vi.advanceTimersByTime(45_000));
@@ -530,7 +512,6 @@ describe("the Bevy avatar preview", () => {
     const updates = () => posted.mock.calls.filter(([message]) => (message as { type?: string }).type === "update").map(([message]) => (message as { payload: { options: Record<string, unknown> } }).payload.options);
     fromBevy({ type: "ready" });
     change({ urns: [HAT], disableFadeEffect: true, bevy: true });
-    // Before the first scene answers, nothing is sent: its answer could not be told from the change's.
     expect(updates()).toEqual([]);
     fromBevy({ type: "load", payload: { renderer: "bevy" } });
     expect(onLoad).not.toHaveBeenCalled();
@@ -583,7 +564,6 @@ describe("the Bevy avatar preview", () => {
     change({ urns: [HOODIE], skin: "ff0000", bevy: true });
     fromBevy({ type: "load", payload: { renderer: "bevy" } });
     change({ urns: [HOODIE], bevy: true });
-    // What Bevy runs on: the mount URL's options with every update laid over them in turn (preview.js state.overrides).
     const merged = updates().reduce<Record<string, unknown>>((all, update) => ({ ...all, ...update }), Object.fromEntries(params()));
     expect(updates()).toHaveLength(2);
     expect(Object.keys(updates()[1]!)).toContain("skin");

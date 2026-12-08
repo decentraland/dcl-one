@@ -33,11 +33,6 @@ function useEscape(onEscape: () => void) {
 
 const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [href], [tabindex]:not([tabindex="-1"])';
 
-/**
- * The dimmed backdrop: a press outside the dialog, or Escape, dismisses it. The child is the dialog itself. Focus moves
- * into the dialog when it opens (unless something inside already took it), Tab cycles within it, and focus returns to
- * where it was when the dialog closes.
- */
 function Overlay({ className, onDismiss, children }: { className?: string; onDismiss: () => void; children: ReactNode }) {
   useEscape(onDismiss);
   const root = useRef<HTMLDivElement>(null);
@@ -164,10 +159,7 @@ export function ConnectionModal({
   );
 }
 
-/**
- * The device's clock is off from the sign-in relay's (upstream's ClockSyncModal): the session is made, but its signed
- * requests may be refused until the clock is fixed. Continue goes on anyway; closing stays on the page.
- */
+/** The device clock is off from the sign-in relay's: the session is made, but signed requests may be refused until the clock is fixed. */
 export function ClockSyncModal({
   continueLabel,
   onContinue,
@@ -201,7 +193,6 @@ function countdown(seconds: number): string {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
-/** Upstream's wording for a failed call: the network notice, a known reason, or the service's own text. */
 function apiError(err: unknown, fallback: CopyKey, known: [string, CopyKey][] = []): string {
   const raw = err instanceof Error ? err.message : "";
   if (raw === "Failed to fetch" || raw.toLowerCase().includes("network")) return t("email_login_modal.network_error");
@@ -270,7 +261,6 @@ export function EmailLoginModal({
     [verify],
   );
 
-  /** Puts digits into the boxes from `start` on, and submits once all six are there. */
   const fill = (start: number, digits: string) => {
     const next = start === 0 && digits.length >= OTP_LENGTH ? Array<string>(OTP_LENGTH).fill("") : [...otp];
     for (let i = 0; i < digits.length && start + i < OTP_LENGTH; i++) next[start + i] = digits[i]!;

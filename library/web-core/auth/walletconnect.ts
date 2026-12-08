@@ -34,10 +34,8 @@ async function signingClient(projectId: string) {
   return clientPromise;
 }
 
-/** One request over a paired session, to the wallet itself: `client.request` on the session's topic. */
 type WalletConnectRequest = (method: string, params: unknown[]) => Promise<unknown>;
 
-/** How long a pairing, and the requests over it, may wait for the wallet. */
 const SESSION_TIMEOUT_MS = 5 * 60_000;
 
 // Plain errors, with no `code`: a caller reporting a wallet's own error code must not mistake these for one.

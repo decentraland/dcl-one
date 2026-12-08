@@ -12,7 +12,6 @@ function isRootRelative(path: string): boolean {
   return /^\/(?![/\\])/.test(path);
 }
 
-/** `raw` as a path on the site at `origin` (query and fragment kept), or null when it leads anywhere else. */
 export function sitePath(raw: string | null, origin: string): string | null {
   if (!raw) return null;
   let target: URL;

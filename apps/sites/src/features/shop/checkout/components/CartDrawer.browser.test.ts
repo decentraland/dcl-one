@@ -25,7 +25,6 @@ const DRAWER = 'dialog[aria-label="Shopping cart"]';
 const open = `document.querySelector('${DRAWER}')?.matches(":modal")&&!document.querySelector('${DRAWER}').getAnimations({subtree:true}).length`;
 const closed = `!document.querySelector('${DRAWER}')&&!window.cartDrawer.getSnapshot().open`;
 
-/** Loads the page with its opener in the middle of the screen, far down the page, and opens the drawer from it. */
 async function openFromOpener(): Promise<number> {
   await page.load();
   await until(`document.getElementById("opener")`);
@@ -45,7 +44,6 @@ describe("the cart drawer in a browser", () => {
     await evaluate("new Promise((r) => setTimeout(r, 500))");
     expect(await evaluate("scrollY")).toBe(top);
 
-    // The page moves under the drawer: the opener is off the screen when focus goes back to it.
     await evaluate("scrollTo(0, 0)");
     await escape();
     await until(closed);

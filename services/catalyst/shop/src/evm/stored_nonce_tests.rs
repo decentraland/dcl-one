@@ -569,7 +569,6 @@ async fn a_recorded_send_waiting_behind_a_free_nonce_keeps_its_nonce_from_a_fill
     let Some((pool, node, a, b)) = twins().await else {
         return;
     };
-    // A plain send at 0 and a recorded send at 1 both reach no node.
     node.lose.store(true, SeqCst);
     send(&a).await.unwrap();
     let recorded = recorded_send(&a).await;
@@ -619,7 +618,6 @@ async fn a_re_send_past_the_pending_count_sends_nothing() {
     let recorded = recorded_send(&signer).await;
     node.lose.store(false, SeqCst);
     assert_eq!(node.signed(), vec![0]);
-    // Another transaction holds nonce 0: `pending` is 1.
     node.accepted.lock().unwrap().insert(0);
 
     for lookups in [Lookups::Null, Lookups::HashError, Lookups::HashBlank] {
@@ -656,14 +654,12 @@ async fn waits_behind_a_lagging_count_do_not_keep_a_nonce_another_process_reads_
     let key = hex::encode(PrivateKeySigner::random().to_bytes());
     let a = signer(&url_a, &key, Some(pool_a.clone()));
     let b = signer(&url_b, &key, Some(pool_b));
-    // b's node takes the send at 0 and loses the recorded send at 1.
     send(&b).await.unwrap();
     node.lose.store(true, SeqCst);
     let recorded = recorded_send(&b).await;
     node.lose.store(false, SeqCst);
     assert_eq!(node.signed(), vec![0, 1]);
     assert_eq!(stored_hash(&pool_a, &a, 1).await, recorded.hash);
-    // a's node has seen neither.
     lagging.stale(Some(0));
     age_past_the_window(&pool_a, &a).await;
 

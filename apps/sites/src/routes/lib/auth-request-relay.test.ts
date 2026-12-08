@@ -64,7 +64,6 @@ describe("relayReviewedCall", () => {
 
     expect(await relayReviewedCall(await tipRoute(), SENDER, { provider, rpc, beforeSign })).toBe(TX_HASH);
 
-    // The nonce and the account's code are read on Polygon through Decentraland's RPC, not the wallet's.
     expect(rpc).toHaveBeenCalledWith(POLYGON, "eth_getCode", [SENDER, "latest"]);
     expect(rpc).toHaveBeenCalledWith(POLYGON, "eth_call", [
       { to: POLYGON_MANA, data: `0x2d0335ab${SENDER.slice(2).padStart(64, "0")}` },
@@ -217,7 +216,6 @@ describe("relayReviewedCall", () => {
     relayer({ ok: true, txHash: "0xfeed" }, 200);
     expect((await outcome()).indeterminate, "an answer whose hash isn't 32 bytes").toBe(true);
 
-    // A failure before anything was posted is certain.
     const posted = relayer();
     const denied = {
       request: vi.fn(async () => Promise.reject(Object.assign(new Error("User denied message signature"), { code: 4001 }))),
@@ -242,7 +240,6 @@ describe("relayReviewedCall", () => {
           }),
       ),
     );
-    // A slow signature doesn't eat into the relayer's time.
     const provider = { request: vi.fn(async () => new Promise<string>((resolve) => setTimeout(() => resolve(SIGNATURE), 40))) };
     const error = (await relayReviewedCall(await tipRoute(), SENDER, {
       provider,
@@ -260,7 +257,6 @@ describe("relayReviewedCall", () => {
   });
 
   it("reads a hash the relayer starts answering just before its deadline, though the body arrives after it", async () => {
-    // Real `fetch` ties the body to the request's signal: aborting it errors the body that is still arriving.
     vi.stubGlobal(
       "fetch",
       vi.fn(async (_url: string, init?: RequestInit) => {
@@ -278,7 +274,6 @@ describe("relayReviewedCall", () => {
       }),
     );
     const provider = { request: vi.fn(async () => SIGNATURE) };
-    // The headers come at 15 ms, inside the 30 ms deadline; the body finishes at 60 ms, past it.
     expect(await relayReviewedCall(await tipRoute(), SENDER, { provider, rpc: chain(), beforeSign: () => {}, postTimeoutMs: 30 })).toBe(
       TX_HASH,
     );
@@ -325,11 +320,10 @@ describe("relayReviewedCall", () => {
   });
 });
 
-// The node's answers to a second post for an approval request it already relays (catalyst/shop's `POST /transactions` with
-// `X-Auth-Request-Id`, shared::auth_relays), read by this page as it is, before it names its request: the pages already
-// deployed must never sign or post again on them. In flight and unknown carry no `not_sent`, so they are indeterminate (the
-// "unknown" ending, which never resubmits); an answered request carries `not_sent`, an ordinary failure; a call already sent
-// is answered with its hash.
+// The node's answers to a second post for an approval request it already relays (`POST /transactions` with
+// `X-Auth-Request-Id`), read as they are, so deployed pages never sign or post again on them. In flight and unknown carry
+// no `not_sent` (indeterminate, never resubmitted); an answered request carries `not_sent`, an ordinary failure; a call
+// already sent is answered with its hash.
 describe("an unchanged page reading the node's answers for a request another device relays", () => {
   it("never takes them for a call to sign or send again", async () => {
     const provider = { request: vi.fn(async () => SIGNATURE) };
@@ -379,7 +373,6 @@ describe("an unchanged page reading the node's answers for a request another dev
 });
 
 describe("each kind of account produces a meta-transaction the relayer accepts", () => {
-  // A throwaway key standing in for the account, whatever signs for it.
   const key = privateKeyToAccount(`0x${"7e".repeat(32)}`);
   const ACCOUNT = key.address.toLowerCase();
   const NONCE = 5n;
@@ -394,10 +387,6 @@ describe("each kind of account produces a meta-transaction the relayer accepts",
     return key.signTypedData({ domain: parsed.domain, types, primaryType: parsed.primaryType, message: parsed.message } as never);
   };
 
-  /**
-   * A relayer that accepts only what MANA's `executeMetaTransaction` would: the signature, checked against the
-   * MetaTransaction the contract hashes itself (its own domain, the nonce it holds), recovers to the user it names.
-   */
   function verifyingRelayer() {
     const accepted: string[] = [];
     vi.stubGlobal(
@@ -523,7 +512,6 @@ describe("awaitRelaySettled", () => {
       request: { expiration: "2999-01-01T00:00:00Z", code: 1, method: "eth_sendTransaction", ...(relay ? { relay } : {}) },
     }) as LoadResult;
   const fulfilled = (relay?: unknown): LoadResult => ({ kind: "fulfilled", ...(relay ? { relay } : {}) }) as LoadResult;
-  /** A node that answers `answers` in turn, the last one from then on; with no time spent waiting. */
   function node(...answers: LoadResult[]) {
     let clock = 0;
     const load = vi.fn(async (_id: string, _signal?: AbortSignal) => answers[Math.min(load.mock.calls.length - 1, answers.length - 1)]);
@@ -569,7 +557,6 @@ describe("awaitRelaySettled", () => {
   it("asks again after a failed lookup, and gives up as pending at its deadline", async () => {
     const { load, options } = node({ kind: "error", message: "down" }, ok({ state: "in_flight" }));
     expect(await awaitRelaySettled(ID, load, options)).toEqual({ kind: "pending" });
-    // Asked at 0, 2, 4, 6 and 8 seconds: the wait after the last one reaches the deadline.
     expect(load).toHaveBeenCalledTimes(5);
   });
 
@@ -577,7 +564,6 @@ describe("awaitRelaySettled", () => {
     const { load, options, advance } = node(ok({ state: "in_flight" }));
     const late = {
       ...options,
-      // A throttled timer: the wait comes back long after it was due.
       sleep: async () => {
         advance(60_000);
         return true;
@@ -602,7 +588,6 @@ describe("awaitRelaySettled", () => {
     const signals: AbortSignal[] = [];
     const load = vi.fn((_id: string, signal?: AbortSignal) => {
       if (signal) signals.push(signal);
-      // The first lookup stalls; the next one finds the hash.
       return load.mock.calls.length === 1
         ? new Promise<LoadResult>(() => {})
         : Promise.resolve(ok({ state: "sent", txHash: TX_HASH }));
@@ -617,7 +602,6 @@ describe("awaitRelaySettled", () => {
 
   it("reads nothing a lookup brings back past the deadline", async () => {
     const { load: answer, options, advance } = node(ok());
-    // The lookup answers that the call let go of the request, but only once the follow's time is up.
     const load = vi.fn(async (id: string, signal?: AbortSignal) => {
       advance(10_001);
       return answer(id, signal);

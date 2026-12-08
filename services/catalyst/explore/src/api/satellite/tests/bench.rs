@@ -173,8 +173,7 @@ fn requests_of_a_satellite_tile() {
         );
     }
 
-    // One timed call is 100 requests of one tile; before each request the
-    // map changes between two grids that differ in their prices only.
+    // One timed call is 100 requests of one tile; each request sees the map change between two grids differing only in prices.
     let (z, (x, y)) = (4, centre(4));
     let state = SatelliteState::new(1 << 20, 64);
     report(
@@ -211,7 +210,6 @@ fn region_png(seed: u32) -> Vec<u8> {
         let mixed = (px.wrapping_mul(73_856_093) ^ py.wrapping_mul(19_349_663) ^ seed)
             .wrapping_mul(40_503)
             .to_le_bytes();
-        // A slow gradient with noise in the low bits; each pixel opaque.
         pixel.copy_from_slice(&[
             (px / 5).to_le_bytes()[0] ^ (mixed[0] & 7),
             (py / 5).to_le_bytes()[0] ^ (mixed[1] & 7),
@@ -250,9 +248,7 @@ fn requests_of_a_tile_over_stored_regions() {
         state
     };
 
-    // Zoom 5: a tile of 16 parcels a side, the region sampled down. Zoom 9:
-    // one parcel, the region sampled up. Each call reads and decodes the
-    // region blob, paints and encodes.
+    // Zoom 5: a 16-parcel tile, the region sampled down. Zoom 9: one parcel, sampled up. Each call reads and decodes the region blob, paints and encodes.
     for (z, (x, y)) in [(5, (16, 15)), (9, (264, 247))] {
         report(
             &format!("tile over one stored region, first request, zoom {z}"),

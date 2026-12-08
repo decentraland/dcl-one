@@ -159,7 +159,6 @@ impl enet::Socket for ReadySocket {
                     return Ok(Some((address, enet::PacketReceived::Complete(len))));
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(None),
-                // Interrupted before it read anything: nothing is lost, so read again.
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(error) if reports_one_datagram(&error) => self.lost("receive", &error),
                 Err(error) => {
@@ -168,7 +167,6 @@ impl enet::Socket for ReadySocket {
                 }
             }
         }
-        // What is still queued waits for the next service call.
         Ok(None)
     }
 }
@@ -459,7 +457,6 @@ impl Host {
 
     pub(super) fn disconnect_connected(&mut self, reason: u32) {
         for peer in self.inner.connected_peers_mut() {
-            // ENet sends this notice immediately, so closing the socket doesn't strand it.
             peer.disconnect_now(reason);
         }
     }

@@ -1,7 +1,3 @@
-// usePlaces — owns the Places browser state (section / search / category / sort) and drives the
-// fetches, the way decentraland.org/places does: the grid is a read of the places API's
-// /destinations feed. A `cancelled` flag drops stale responses
-// (we don't abort: placesApi shares cached promises across consumers).
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { getLogin } from '@explorer-core/features/auth/sso'
@@ -28,7 +24,6 @@ export interface UsePlaces {
   loadMore: () => void
   retry: () => void
   error: string | null
-  /** A personal section (Favorites, My Places) is open without a signed-in account, so there is nothing to read. */
   signedOut: boolean
   search: string
   setSearch: (s: string) => void
@@ -54,7 +49,6 @@ export function usePlaces(account?: string | null, report = false): UsePlaces {
   const [error, setError] = useState<string | null>(null)
   const [signedOut, setSignedOut] = useState(false)
   const [search, updateSearch] = useState('')
-  // 'all' = no category filter; 'featured' = the curated set (only_highlighted).
   const [category, updateCategory] = useState('all')
   const [sort, updateSort] = useState<PlacesSort>('most_active')
   const [section, updateSection] = useState<PlacesSection>('all')
@@ -63,8 +57,6 @@ export function usePlaces(account?: string | null, report = false): UsePlaces {
   const key = JSON.stringify([search.trim(), category, effectiveSort, section, personalAccount])
   const [page, setPage] = useState({ key, offset: 0 })
   const offset = page.key === key ? page.offset : 0
-  // The query the shown rows answer: until it is the current one the rows are loading, from the
-  // render that changes the query (the fetch starts in an effect after it).
   const [resultKey, setResultKey] = useState<string | null>(null)
   const rowsKey = useRef(key)
   const reported = useRef({ search, category, sort: effectiveSort, section })
@@ -90,8 +82,7 @@ export function usePlaces(account?: string | null, report = false): UsePlaces {
     const legacySort = async (): Promise<Page> => {
       const args = { limit: BROWSE_ARGS.limit, offset, order_by: effectiveSort as PlacesOrderBy, order: 'desc' as const, search: q || undefined }
       if (q) {
-        // Each source on its own: one that is down leaves the other's results, as an empty page. Both
-        // down is an error, so the player gets Retry rather than an empty list.
+        // Each source alone: one down leaves the other's results. Both down is an error, so the player gets Retry.
         const [ps, ws] = await Promise.allSettled([fetchPlaces(args), fetchWorlds(args)])
         if (ps.status === 'rejected' && ws.status === 'rejected') throw ps.reason
         const orEmpty = (r: PromiseSettledResult<PlacesResponse>): PlacesResponse => (r.status === 'fulfilled' ? r.value : { ok: false, data: [], total: 0 })
@@ -104,7 +95,6 @@ export function usePlaces(account?: string | null, report = false): UsePlaces {
 
     const destinations = async (): Promise<Page> => {
       const login = section === 'all' ? null : await getLogin()
-      // A guest has no favourites or places to read: an empty section that asks to sign in, not an error to retry.
       if (section !== 'all' && (!login || login.guest || (personalAccount != null && login.address.toLowerCase() !== personalAccount))) {
         return { data: [], total: 0, more: false, signedOut: true }
       }

@@ -43,10 +43,8 @@ import { inWorldCart } from './cartStore'
 import type { CheckoutSnapshot, ReconcileEdit, ReconcileStart } from '@shop/cart/inWorld'
 import type { PressedWith } from './ui/pressedWith'
 
-/** Keep terminal evidence if an older status snapshot arrives after an event. */
 export class ObservedNamePurchases {
   private buyers = new Map<string, Map<string, ShopNameOperation>>()
-  /** Per buyer and NAME, the ended checkout the latest fresh journal read showed allowed on the web. */
   private retries = new Map<string, string>()
 
   noteRetries(buyer: string, ops: ShopNameOperation[]): void {
@@ -108,10 +106,8 @@ export async function nameFallbackStatus(buyer: string | null, label: string, kn
   }
 }
 
-/** The shell loads its purchase code on the first shop request; give BUY that long too. */
 const BUY_TIMEOUT_MS = 30_000
 
-/** A shell answer in this protocol's version; another version's is no answer this HUD can read. */
 function versioned<T extends { v: number } | null>(answer: T): T {
   if (answer != null && answer.v !== SHOP_PROTOCOL) throw new Error(`the shell answered shop protocol ${String(answer.v)}`)
   return answer
@@ -125,7 +121,6 @@ export const purchaseQueries = {
       staleTime: 30_000,
       enabled: inShell
     }),
-  /** The Credits alone, so the header's Credits never wait on the chain. */
   balance: (buyer: string | null) =>
     queryOptions({
       queryKey: ['shop', 'credits', buyer] as const,
@@ -145,7 +140,6 @@ export const purchaseQueries = {
       staleTime: 30_000,
       enabled: inShell && buyer != null
     }),
-  /** Whether the shell opens its own Buy Credits dialog for this login. Under the purchase key: asked again with the login. */
   buyCredits: () =>
     queryOptions({
       queryKey: ['shop', 'purchase', 'buyCredits'] as const,
@@ -155,7 +149,6 @@ export const purchaseQueries = {
     })
 }
 
-/** Opens the shell's Buy Credits dialog, where this login can buy there; undefined where it can't. */
 export function useBuyCredits(): ((input?: PressedWith) => void) | undefined {
   const available = useQuery(purchaseQueries.buyCredits()).data === true
   const open = useCallback((input?: PressedWith) => {
@@ -164,12 +157,10 @@ export function useBuyCredits(): ((input?: PressedWith) => void) | undefined {
   return available ? open : undefined
 }
 
-/** The buyer's whole Credits, or undefined until known (signed out: never). */
 export function useCreditsBalance(buyer: string | null): number | undefined {
   return useQuery(purchaseQueries.balance(buyer)).data?.credits
 }
 
-/** The least MANA the Shop's header shows: a balance under a hundredth of a MANA reads as none. */
 export const MIN_SHOWN_MANA_WEI = 10n ** 16n
 
 /**
@@ -181,15 +172,12 @@ export function useManaBalance(buyer: string | null): ManaWei | undefined {
   return shownMana(useQuery(purchaseQueries.mana(buyer)).data?.mana)
 }
 
-/** The buyer's Ethereum MANA as the header takes it: whether it was read at all, and what of it is shown. */
 export interface EthereumManaBalance {
-  /** The shell named a balance (a self-custody wallet's, read in time): none for a managed wallet or a failed read. */
   read: boolean
   /** That balance in wei, as the header shows it: undefined under MIN_SHOWN_MANA_WEI (zero included) or unread. */
   mana: ManaWei | undefined
 }
 
-/** The MANA the buyer holds on Ethereum, read for a self-custody wallet (purchaseQueries' `mana`, EthereumManaBalance). */
 export function useEthereumManaBalance(buyer: string | null): EthereumManaBalance {
   const sent = useQuery(purchaseQueries.mana(buyer)).data?.ethereumMana
   return { read: typeof sent === 'string' && UINT.test(sent), mana: shownMana(sent) }
@@ -203,9 +191,7 @@ function shownMana(mana: unknown): ManaWei | undefined {
 }
 
 export interface ShopPurchase {
-  /** Whether purchases run here (in the web shell). */
   available: boolean
-  /** Opens the shell's purchase dialog for `item`; `input` is how BUY was pressed. */
   buy(item: CatalogItem, input?: PressedWith): Promise<ShopOpening>
   /**
    * Opens the shell's purchase dialog for the cart as CHECKOUT read it (InWorldCart.checkoutSnapshot): its lines, at its stamp.
@@ -213,7 +199,6 @@ export interface ShopPurchase {
    * one, so their CHECKOUT after signing in reads their own cart again.
    */
   checkout(cart: CheckoutSnapshot | { lines: ShopLine[] }, input?: PressedWith): Promise<ShopOpening>
-  /** Opens it for several items bought together, not from the cart (an outfit's BUY). */
   buyAll(lines: ShopLine[], input?: PressedWith): Promise<ShopOpening>
   /** Opens the shell's BUY NAME dialog for `name`, in the mode the shell's capabilities said (`unavailable` from a shell that predates NAMEs). */
   /**
@@ -248,12 +233,9 @@ export interface ShopLiveNameOptions {
   onAnswer?: (answer: ShopOperation) => void
 }
 
-/** What the page does as a NAME's purchase ends. */
 export interface ShopNameActions {
   observed?: ObservedNamePurchases
-  /** A simulated NAME's PREVIEW ON AVATAR, by `buyer`: show it over the avatar here, saving nothing. */
   onPreviewName?(name: string, buyer: string | null): void
-  /** A mainnet NAME's review `buyer` ended for Credits, for the page's CLAIM NAME `claim`: buy that NAME with Credits. */
   onCreditsName?(name: string, buyer: string | null, claim: string | undefined): void
 }
 
@@ -266,7 +248,6 @@ function leaveCart(op: ShopItemOperation): void {
   if (op.state === 'succeeded' && op.cart && op.buyer) void inWorldCart.applyPurchase(op.buyer, op.operation, op.items)
 }
 
-/** The parts the buyer settles by hand from the cart (`reconcile`), by operation, while this page is up. */
 const toReconcile = new Map<string, ShopCartReceipt>()
 const reconcileListeners = new Set<() => void>()
 let reconcileSnapshot: readonly ShopCartReceipt[] = []
@@ -277,9 +258,7 @@ const publishReconcile = (): void => {
 const reconciled = (operation: string): void => {
   if (toReconcile.delete(operation)) publishReconcile()
 }
-/** Parts being taken now: a second delivery of one meanwhile waits for the next. */
 const receiving = new Set<string>()
-/** Parts the shell said it acknowledged (`acked`): final for this page, whatever an earlier delivery still being taken says. */
 const acknowledged = new Set<string>()
 
 const acknowledge = (method: typeof SHOP_METHODS.cartApplied | typeof SHOP_METHODS.cartResolved, operation: string): Promise<void> =>
@@ -317,7 +296,6 @@ function receive(receipt: ShopCartReceipt): void {
     .finally(() => receiving.delete(receipt.operation))
 }
 
-/** The parts of `buyer`'s mixed checkouts to settle by hand from the cart: bought, and not taken out of it on their own. */
 export function useCartReconciliations(buyer: string | null): readonly ShopCartReceipt[] {
   const all = useSyncExternalStore(
     (listener) => {
@@ -339,7 +317,6 @@ export async function beginCartReconcile(receipt: ShopCartReceipt): Promise<Reco
   return start
 }
 
-/** Asked again holding the cart's lock: the shell's acknowledgement of the part, heard meanwhile, ends any action on it. */
 const wanted = (receipt: ShopCartReceipt) => ({ stillWanted: () => !acknowledged.has(receipt.operation) })
 
 /**
@@ -374,7 +351,6 @@ export async function confirmCartReconcile(receipt: ShopCartReceipt, confirmed: 
   return outcome === 'resolved' || outcome === 'already' || outcome === 'superseded'
 }
 
-/** What an operation has come to that the page acts on, each once per operation: it succeeded, and the choice from its success dialog. */
 function outcomes(op: ShopOperation): string[] {
   return [...(op.state === 'succeeded' ? [`${op.operation}:succeeded`] : []), ...(op.next ? [`${op.operation}:${op.next}`] : [])]
 }
@@ -391,7 +367,6 @@ export function useShopPurchase(onBackpack: () => void, names: ShopNameActions =
   nameActions.current = names
   useEffect(() => {
     if (!inShell) return
-    /** Each operation's outcomes already acted on (or already past when the app came up). */
     const done = new Set<string>()
     const once = (key: string): boolean => {
       if (done.has(key)) return false

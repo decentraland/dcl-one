@@ -32,7 +32,6 @@ type Snapshot = { at: number; primed: boolean; flags: Readonly<Record<string, bo
 let snapshot: Snapshot | null = null;
 let inflight: Promise<void> | null = null;
 let failedAt: number | null = null;
-/** Bumped by a prime, so a read started before it cannot publish over it. */
 let generation = 0;
 const listeners = new Set<() => void>();
 
@@ -66,7 +65,6 @@ const fetchFlags: FlagsTransport = async (url, { signal }) => {
   return { status: res.status, body: await res.text() };
 };
 
-/** Reads the flags file of `app` (the Shop's own unless named) from this page's flags service. */
 export async function readRemoteFlags(signal?: AbortSignal, app?: string): Promise<RemoteFlagsAnswer> {
   return readFlagsFile(service(), fetchFlags, signal, app);
 }
@@ -112,7 +110,6 @@ export function refreshRemoteFlags(now = Date.now()): Promise<void> {
   return read;
 }
 
-/** Whether the browser snapshot was seeded by a loader answer, host or test. */
 export function remoteFlagsPrimed(): boolean {
   return snapshot?.primed === true;
 }
@@ -131,12 +128,10 @@ export function primeRemoteFlags(flags: Record<string, boolean> | null, variants
   publish(flags ? { at: Date.now(), primed: true, flags: { ...flags }, variants: { ...variants } } : null);
 }
 
-/** A rollout flag's variant payload as last answered (upstream's getAddressListVariant reads it), or null without one. */
 export function remoteFlagVariant(flag: RemoteFlag): string | null {
   return remoteFlagVariantIn(snapshot, flag);
 }
 
-/** One rollout flag from the browser's snapshot, for imperative client reads. */
 export function remoteFlag(flag: RemoteFlag): boolean {
   return remoteFlagOn(snapshot, flag);
 }
@@ -146,7 +141,6 @@ const unavailable: RemoteFlagsAnswer = { flags: {}, variants: {} };
 const getAnswer = (): RemoteFlagsAnswer | null => snapshot ?? (failedAt !== null ? unavailable : null);
 const getServerAnswer = () => null;
 
-/** The loader answer is scoped during render and seeds the browser before its consumers' passive effects run. */
 export function RemoteFlagsProvider({ answer, children }: { answer: RemoteFlagsAnswer | null; children: ReactNode }) {
   useLayoutEffect(() => {
     if (answer) primeRemoteFlags(answer.flags, answer.variants);
@@ -169,7 +163,6 @@ export function useRemoteFlagsAnswer(enabled = true, refresh = refreshRemoteFlag
   return enabled ? requestAnswer ?? browserAnswer : null;
 }
 
-/** One rollout flag; false until the service answers yes. */
 export function useRemoteFlag(flag: RemoteFlag): boolean {
   return remoteFlagOn(useRemoteFlagsAnswer(), flag);
 }

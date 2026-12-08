@@ -27,9 +27,7 @@ const base = (over: Partial<Setting>): Setting => ({
 const TOGGLE = base({ name: 'fullscreen', category: 'general', namedVariants: [{ name: 'Off', description: '' }, { name: 'On', description: '' }], value: 0, default: 1, maxValue: 1 })
 const SLIDER = base({ name: 'fov', category: 'general', value: 70, default: 60, minValue: 60, maxValue: 100, stepSize: 5 })
 const SELECT = base({ name: 'quality', category: 'graphics', description: 'Overall quality.\n\nLow: fastest.', namedVariants: [{ name: 'Low', description: 'Overall quality.\n\nLow: fastest.' }, { name: 'Med', description: 'Overall quality.\n\nMed: balanced.' }, { name: 'High', description: 'Overall quality.\n\nHigh: prettiest.' }], value: 0, default: 1 })
-// The engine's own panel has no label, so its descriptions often lead with the name.
 const DESCRIBED = base({ name: 'Camera Sensitivity', category: 'controls', description: 'Camera Sensitivity\n\nControls the sensitivity of camera inputs.\n\nNOTE: not pointer inputs.' })
-// f32 values widened to f64 by the bridge
 const FLOAT = base({ name: 'Jump Height', category: 'controls', value: 19.950000762939453, minValue: 0.05000000074505806, maxValue: 20, stepSize: 0.05000000074505806 })
 
 function renderPanel(): SettingsState {
@@ -48,7 +46,6 @@ function renderPanel(): SettingsState {
 
 describe('settings panel controls', () => {
   let settings: SettingsState
-  // the panel opens on Graphics; the toggle and the slider are in the engine's General category
   beforeEach(async () => {
     resetSettingsTab()
     settings = renderPanel()
@@ -109,8 +106,6 @@ describe('settings panel controls', () => {
   })
 })
 
-// An engine value below zero means the setting is not known yet (server-owned, e.g. DM
-// privacy before the social service answers): rendered, but not editable.
 describe('settings panel unset controls', () => {
   it('a select with a negative value is disabled and does not set', async () => {
     const UNSET = base({ name: 'dm_privacy', category: 'chat', namedVariants: [{ name: 'Everyone', description: '' }, { name: 'Only friends', description: '' }], value: -1, default: 0, maxValue: 2 })
@@ -125,7 +120,6 @@ describe('settings panel unset controls', () => {
   })
 })
 
-// The engine's Microphone lists only System Default until the browser reveals the inputs.
 describe('settings panel microphone', () => {
   const DEFAULT_ONLY = base({ name: 'Microphone', category: 'Audio', namedVariants: [{ name: 'System Default', description: '' }], maxValue: 1 })
   const panel = (settings: SettingsState): React.JSX.Element => (
@@ -164,7 +158,6 @@ describe('settings panel microphone', () => {
   })
 })
 
-// A disabled setting keeps its value visible; its control does not change it.
 describe('settings panel disabled controls', () => {
   it('a disabled select keeps its value and does not set', async () => {
     const FPS = base({ name: 'Target Frame Rate', category: 'graphics', namedVariants: [{ name: '30 fps', description: 'Overridden by another setting.' }, { name: '60 fps', description: 'Overridden by another setting.' }], value: 1, default: 1, maxValue: 2, disabled: true })
@@ -221,12 +214,10 @@ describe('performance tab sections', () => {
     await userEvent.click(screen.getByRole('tab', { name: 'Performance' }))
     const card = screen.getByRole('group', { name: 'Performance settings' })
     expect(within(card).getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual(['General', 'Avatars', 'Scene Loading'])
-    // each row sits in the section under its heading, and only there
     const section = (title: string): HTMLElement => screen.getByRole('heading', { level: 2, name: title }).closest('section') as HTMLElement
     for (const [title, name] of [['General', 'Scene Threads'], ['Avatars', 'Max Avatars'], ['Scene Loading', 'Far LOD Ring']]) {
       expect(within(section(title)).getAllByRole('slider')).toEqual([screen.getByRole('slider', { name })])
     }
-    // the switch that turns the far rings off sits with them
     expect(within(section('Scene Loading')).getByRole('button', { name: 'Distant Scene Rendering' })).toBeTruthy()
   })
 

@@ -21,7 +21,6 @@ function merge(
   return out;
 }
 
-/** The layers to apply, in precedence order, for a preview; `base` is implicit and duplicates collapse. */
 export function previewLayers(opts: {
   layer?: InteractionStateKey;
   hovered?: boolean;
@@ -34,7 +33,6 @@ export function previewLayers(opts: {
   return (['active', 'hover', 'press'] as const).filter(k => wanted.has(k));
 }
 
-/** A copy of `node` whose style bags are resolved for `layers`; returns the node unchanged when there's nothing to apply. */
 export function resolveInteractionPreview(
   node: CodeUINode,
   layers: InteractionStateKey[],

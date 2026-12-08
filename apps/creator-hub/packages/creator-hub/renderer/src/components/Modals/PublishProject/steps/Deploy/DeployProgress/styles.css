@@ -33,8 +33,7 @@
   font-size: 14px;
 }
 
-/* The upload bar keeps the motion it had before the ui3 atom: a known value moves in 0.4 s, and with no known
-   value two bars cross the track. The second bar is the ::after box. */
+/* The upload bar keeps its old motion: a known value moves in 0.4 s; with none, two bars cross the track (the second is ::after). */
 .DeployProgress .upload [role='progressbar'] > span {
   transition: width 0.4s linear;
 }

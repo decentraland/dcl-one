@@ -27,13 +27,11 @@ export const HISTORY_PAGE = 5;
 
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 
-/** The marketplace's "When": relative within a week, the date after. */
 export function saleWhen(timestamp: number, now: number = Date.now()): string {
   const ms = epochMs(timestamp);
   return now - ms > WEEK_MS ? dateText(ms) : relativeText(ms, now);
 }
 
-/** The MANA a sale settled in: Ethereum's (mainnet, Sepolia) or Polygon's. */
 function saleNetwork(chainId: number): "polygon" | "ethereum" {
   return chainId === 1 || chainId === 11_155_111 ? "ethereum" : "polygon";
 }
@@ -45,7 +43,6 @@ function saleType(type: string): string {
   return type;
 }
 
-/** An account as the Shop's resellers table shows one: its face (or initial) in a ringed circle, then its name. */
 function Person({ address, profiles }: { address: string; profiles: Record<string, CreatorProfile> }) {
   const profile = profiles[address.toLowerCase()];
   const name = profile?.name || shortAddress(address);
@@ -64,7 +61,6 @@ function Person({ address, profiles }: { address: string; profiles: Record<strin
   );
 }
 
-/** A later page that failed: says so, with a retry, instead of an empty table that reads as "no more". */
 function PageError({ onRetry }: { onRetry: () => void }) {
   return (
     <p className={styles.empty} role="alert" data-testid="history-error">
@@ -76,7 +72,6 @@ function PageError({ onRetry }: { onRetry: () => void }) {
   );
 }
 
-/** Latest sales of one token (`tokenId`) or of every token of an item (`itemId`). */
 export function LatestSales({ contractAddress, tokenId, itemId }: { contractAddress: string; tokenId?: string; itemId?: string }) {
   const [page, setPage] = useState(0);
   const target = tokenId ? { tokenId } : itemId ? { itemId } : null;
@@ -87,7 +82,6 @@ export function LatestSales({ contractAddress, tokenId, itemId }: { contractAddr
   );
   const rows = q.data?.items ?? [];
   const profiles = useProfiles(rows.flatMap((s) => [s.seller, s.buyer]));
-  // Hidden only while the first page is empty: a later page that fails or comes back empty keeps the pager.
   if (rows.length === 0 && page === 0) return null;
   const pages = Math.max(page + 1, Math.ceil((q.data?.total ?? 0) / HISTORY_PAGE));
   return (
@@ -133,7 +127,6 @@ export function LatestSales({ contractAddress, tokenId, itemId }: { contractAddr
   );
 }
 
-/** Who holds each token of an item, by issue number. `total` counts tokens, not distinct holders. */
 export function ItemOwners({ contractAddress, itemId }: { contractAddress: string; itemId: string }) {
   const [page, setPage] = useState(0);
   const q = useShopQuery(

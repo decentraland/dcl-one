@@ -15,8 +15,6 @@ import { pending } from '@explorer-core/lib/analytics'
 const BAN: PlatformBanNotice = { banned: true, reason: 'spam', customMessage: 'go away', expiresAt: null }
 const NOW = Date.parse('2026-11-13T00:00:00.000Z')
 
-// DOMAIN: the platform ban — the engine's notice is kept, and a travel refused for it is told
-// apart from any other refused travel.
 describe('platform ban domain', () => {
   it('keeps a ban and drops a not-banned notice', async () => {
     const h = renderSession()
@@ -40,7 +38,6 @@ describe('platform ban domain', () => {
       })
       const asked = h.driver.sentOf('checkPlatformBan')
       expect(asked).toHaveLength(1)
-      // a second click while the check is out asks nothing more
       act(() => void h.session().platformBan.recheck())
       expect(h.driver.sentOf('checkPlatformBan')).toHaveLength(1)
       h.driver.emit({ kind: 'platformBanChecked', requestId: asked[0].requestId, ban })
@@ -51,23 +48,19 @@ describe('platform ban domain', () => {
     expect(h.session().platformBan.notice).toEqual(BAN)
     expect(h.session().platformBan.confirmed).toBe(true)
 
-    // the ban was lifted since the notification
     await answer(NOT_BANNED)
     expect(h.session().platformBan.notice).toBeNull()
     expect(h.session().platformBan.confirmed).toBe(false)
 
-    // no answer and no known ban: nothing to confirm
     await answer(null)
     expect(h.session().platformBan.confirmed).toBe(false)
 
-    // no answer over a known ban: the ban stands
     h.driver.emit({ kind: 'platformBan', ban: BAN })
     await waitFor(() => expect(h.session().platformBan.notice).toEqual(BAN))
     expect(h.session().platformBan.confirmed).toBe(false)
     await answer(null)
     expect(h.session().platformBan.confirmed).toBe(true)
 
-    // a not-banned notice ends it
     h.driver.emit({ kind: 'platformBan', ban: NOT_BANNED })
     await waitFor(() => expect(h.session().platformBan.confirmed).toBe(false))
   })
@@ -84,7 +77,6 @@ describe('platform ban domain', () => {
     act(() => h.session().logout())
     await waitFor(() => expect(h.session().phase).toBe('login'))
 
-    // the next session's click asks, with the old check still out
     act(() => void h.session().platformBan.recheck())
     expect(h.driver.sentOf('checkPlatformBan')).toHaveLength(2)
 
@@ -93,7 +85,6 @@ describe('platform ban domain', () => {
     expect(h.session().platformBan.notice).toBeNull()
     expect(h.session().platformBan.confirmed).toBe(false)
 
-    // the old answer left the new check out
     act(() => void h.session().platformBan.recheck())
     expect(h.driver.sentOf('checkPlatformBan')).toHaveLength(2)
   })
@@ -234,7 +225,6 @@ describe('the ban notice', () => {
   })
 })
 
-// The notices the HUD opens for the ban, by phase.
 describe('the ban notices', () => {
   type Input = { phase: SessionPhase; notice: PlatformBanNotice | null; travelRefused: boolean; confirmed?: boolean }
 
@@ -278,7 +268,6 @@ describe('the ban notices', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Sign Out' }))
     expect(h.signOut).toHaveBeenCalledOnce()
     await waitFor(() => expect(dialog()).toBeNull())
-    // sign-in before the session has cleared the ban and the refusal
     h.rerender({ phase: 'login', notice: BAN, travelRefused: true })
     expect(dialog()).toBeNull()
   })

@@ -12,9 +12,7 @@ const FILLER_COUNT = 10;
 test.describe('Hierarchy auto-scroll to selection', () => {
   test.beforeAll(async () => {
     await installMouseHelper(page);
-    // Page is already navigated in setup
     await App.waitUntilReady();
-    // a short viewport so the tree overflows and scrolling is meaningful
     await page.setViewportSize({ width: 1280, height: 500 });
     for (let i = 1; i <= FILLER_COUNT; i++) {
       await Hierarchy.addChild(ROOT, `Filler ${i}`);
@@ -32,7 +30,6 @@ test.describe('Hierarchy auto-scroll to selection', () => {
       timeout: 5_000,
     });
 
-    // scroll the tree away from the selection
     await Hierarchy.scrollTreeToTop();
     await expect(Hierarchy.isRowInTreeViewport(child)).resolves.toBe(false);
 

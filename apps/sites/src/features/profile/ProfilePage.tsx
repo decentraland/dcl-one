@@ -29,14 +29,11 @@ const STORY: StoryId = "landings/profile";
 
 export type ProfilePageProps = {
   address: string;
-  /** The URL's tab segment, unchecked; an unknown or hidden one goes back to Overview. */
   tabSegment: string | undefined;
-  /** What the server decided from the wallet cookie, so the first render matches it. */
   ownOnServer: boolean | undefined;
   sid: string;
 };
 
-/** The signed-in wallet once the page has mounted; until then the server's reading of the cookie. */
 function useOwnProfile(address: string, ownOnServer: boolean | undefined): boolean {
   const { isConnected, address: wallet } = useAuth();
   const [mounted, setMounted] = useState(false);
@@ -50,9 +47,7 @@ export function ProfilePage({ address: rawAddress, tabSegment, ownOnServer, sid 
   if (!canReadProfile(address)) throw new ProfileRouteError("not-found", rawAddress);
 
   const own = useOwnProfile(address, ownOnServer);
-  // Referral Rewards follows its rollout flag. Until the flags have been read, a client navigation
-  // straight to that tab keeps it, also while a failed read is made again or after every try failed:
-  // only a flag read as off sends the page to Overview.
+  // Referral Rewards follows its rollout flag. Until flags are read, a direct visit keeps the tab; only a flag read as off sends the page to Overview.
   const flags = useProfileFlags(own);
   const flagsUnread =
     own && !flags.isSuccess && readProfileTab(tabSegment, own, { referral: true }) === "referral-rewards";
@@ -62,7 +57,6 @@ export function ProfilePage({ address: rawAddress, tabSegment, ownOnServer, sid 
   const legacySegment = isLegacyTabSegment(tabSegment);
   useEffect(() => {
     if (tab === null) navigate(profileHref(address), { replace: true });
-    // An old tab id in the URL moves to the current one, as the server does on a document request.
     else if (legacySegment) navigate(profileHref(address, tab), { replace: true });
   }, [tab, legacySegment, address, navigate]);
 
@@ -76,8 +70,6 @@ export function ProfilePage({ address: rawAddress, tabSegment, ownOnServer, sid 
 
   const navigation = { tabs: tabs.map((entry) => ({ ...entry, href: profileHref(address, entry.id) })) };
 
-  // Every tab has the profile site's layout: its own tab bar (scrollable on narrow screens) and no
-  // section side panel.
   if (activeTab === "overview") {
     return (
       <ProfileOverviewScreen
@@ -91,7 +83,6 @@ export function ProfilePage({ address: rawAddress, tabSegment, ownOnServer, sid 
   }
 
   if (activeTab === "creations") {
-    // Keyed by address: another profile starts on its default category with no pending focus.
     return <ProfileCreationsScreen key={profile.address} profile={profile} own={own} tabs={navigation.tabs} onTab={onTab} />;
   }
 
@@ -121,7 +112,6 @@ export function ProfilePage({ address: rawAddress, tabSegment, ownOnServer, sid 
     return <ProfileReferralsScreen profile={profile} own={own} tabs={navigation.tabs} onTab={onTab} />;
   }
 
-  // Keyed by address: another profile reports its own failed read.
   return <ProfileCommunitiesScreen key={profile.address} profile={profile} own={own} tabs={navigation.tabs} onTab={onTab} sid={sid} />;
 }
 

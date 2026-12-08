@@ -14,12 +14,10 @@ import { shopClient } from "@shop-host";
 
 export type CheckoutSession = {
   orderId: string;
-  /** Stripe's hosted page to send the browser to; absent when the server settles without leaving (mock). */
   url?: string;
   mock: boolean;
 };
 
-/** `pending` follows confirmed payment, `poll_timeout` has no such confirmation, and `missing` means the node has no order for this signer. */
 export type OrderStatus = { status: PackOrderStatus["status"] | "initiated" | "crediting" | "abandoned" | "pending" | "poll_timeout" | "missing"; creditsGranted?: number; newBalance?: number; error?: string };
 
 export interface CreditGrantPollOptions {
@@ -28,7 +26,6 @@ export interface CreditGrantPollOptions {
   missingGraceMs?: number;
   signal?: AbortSignal;
   now?: () => number;
-  /** Called on the first confirmed payment, even if a later read fails before the poll returns. */
   onPaymentConfirmed?: () => void;
 }
 
@@ -44,7 +41,6 @@ export function isMockPayments(): boolean {
   return typeof window !== "undefined" && (window as PaymentsWindow).__SHOP_PAYMENTS__ === "mock";
 }
 
-/** Where a pack order is placed from, as the node records it: the web Shop, or the Explorer's own Buy Credits. */
 export type PackOrderSource = "website" | "client";
 
 /** Start a pack purchase: a Stripe hosted Checkout (real) or a local order that grants after a moment (mock). */

@@ -1,10 +1,7 @@
-// The preview avatar's attributes: legacy palettes (modules/editor/avatar.ts Color4 lists as hex) and
-// the base-avatars catalog picks that dress the mannequin under the item being edited.
 import { BodyShape, WearableCategory } from '@dcl/schemas'
 
 type Rgb = [number, number, number]
 
-/** Hex without '#', the form the preview's `skin` / `eyes` / `hair` options take. */
 export function rgbToHex([r, g, b]: Rgb): string {
   return [r, g, b]
     .map(channel =>
@@ -58,7 +55,6 @@ export const EYE_COLORS: string[] = EYE_RGB.map(rgbToHex)
 
 export const BODY_SHAPES = [BodyShape.MALE, BodyShape.FEMALE] as const
 
-/** Base-avatar slots the customizer exposes, in display order. */
 export const BASE_WEARABLE_CATEGORIES = [
   WearableCategory.HAIR,
   WearableCategory.FACIAL_HAIR,
@@ -68,7 +64,6 @@ export const BASE_WEARABLE_CATEGORIES = [
 
 export type BaseWearableCategory = (typeof BASE_WEARABLE_CATEGORIES)[number]
 
-/** One entry of the Catalyst `base-avatars` collection, trimmed to what the customizer needs. */
 export type BaseWearable = {
   urn: string
   category: WearableCategory
@@ -76,16 +71,13 @@ export type BaseWearable = {
   name: string
 }
 
-/** The URN picked per slot; `null` leaves the slot empty. */
 export type BaseWearableSelection = Record<BaseWearableCategory, string | null>
 
 export type AvatarColors = { skin: string; eyes: string; hair: string }
 
-/** Everything the preview needs to dress the mannequin, besides the items themselves. */
 export type AvatarAttributes = AvatarColors & {
   bodyShape: BodyShape
   baseWearableUrns: string[]
-  /** False until an outfit is picked, so the preview can dress the mannequin in its defaults meanwhile. */
   hasOutfit: boolean
 }
 
@@ -106,7 +98,6 @@ export function getRandomColors(random: () => number = Math.random): AvatarColor
   }
 }
 
-/** Catalog entries of one slot that exist for the given body shape. */
 export function filterBaseWearables(
   catalog: BaseWearable[],
   category: WearableCategory,
@@ -181,7 +172,6 @@ const BASE_WEARABLE_STYLES: Record<BodyShape, string[]> = {
   ]
 }
 
-/** Catalog entries of one slot the random outfit may draw for the given body shape. */
 function filterRandomBaseWearables(
   catalog: BaseWearable[],
   category: WearableCategory,
@@ -193,7 +183,6 @@ function filterRandomBaseWearables(
   )
 }
 
-/** A random outfit per slot that matches the body shape; the female shape gets no facial hair. */
 export function getRandomBaseWearables(
   catalog: BaseWearable[],
   bodyShape: BodyShape,
@@ -209,16 +198,11 @@ export function getRandomBaseWearables(
   }
 }
 
-/**
- * Slots the customizer does not expose but the mannequin still needs dressed, per body shape: the
- * default shoes the legacy editor always added (the preview leaves the avatar barefoot otherwise).
- */
 export const FIXED_BASE_WEARABLES: Record<BodyShape, string[]> = {
   [BodyShape.MALE]: ['urn:decentraland:off-chain:base-avatars:sneakers'],
   [BodyShape.FEMALE]: ['urn:decentraland:off-chain:base-avatars:bun_shoes']
 }
 
-/** The urns the preview dresses the mannequin with: the picked slots plus the fixed ones for the shape. */
 export function toBaseWearableUrns(
   selection: BaseWearableSelection | null | undefined,
   bodyShape: BodyShape
@@ -229,7 +213,6 @@ export function toBaseWearableUrns(
   return [...picked, ...FIXED_BASE_WEARABLES[bodyShape]]
 }
 
-/** "urn:…:f_jeans_00" → "Jeans", "hair_02" → "Hair 3" (legacy getName). */
 export function getBaseWearableName(urn: string): string {
   let name = urn.split(':').pop() ?? urn
   if (name.startsWith('f_') || name.startsWith('m_')) name = name.slice(2)

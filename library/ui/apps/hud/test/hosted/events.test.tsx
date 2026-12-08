@@ -1,5 +1,3 @@
-// DOMAIN: the Events page — the calendar, a day's grid, the cards' buttons and the detail, driven
-// through the session and the bridge messages it sends.
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
@@ -18,7 +16,6 @@ import { BASE_DOMAIN } from '@hud-host'
 import { eventAt } from './eventFixtures'
 import { FakeDriver, fakeSession } from '../harness'
 
-// a Tuesday noon, local time: the calendar's "today"
 const NOW = new Date(2026, 8, 8, 12, 0, 0)
 const today = startOfDay(NOW)
 const at = (dayOffset: number, hour: number, minute = 0): Date => new Date(today.getFullYear(), today.getMonth(), today.getDate() + dayOffset, hour, minute)
@@ -38,7 +35,6 @@ function renderHud(options: { compact?: { onTravel: () => void }; refused?: bool
   let showModal: () => void = () => undefined
   function Tree(): React.JSX.Element {
     const engine = useEngineSession(() => driver)
-    // mounted after the session is up: the modal reads on mount
     const [inModal, setInModal] = useState(false)
     showModal = () => setInModal(true)
     const picked = (): 'lobby' => {
@@ -85,7 +81,6 @@ function openWith(range: EventData[], extra: { live?: EventData[]; highlighted?:
 }
 
 const card = (name: string): HTMLElement => screen.getByRole('article', { name })
-// the analytics queue outlives a test: each reads what was queued since it began
 let queuedBefore = 0
 const queued = (): ReturnType<typeof pending> => pending().slice(queuedBefore)
 const sentEvents = (names: string[]): string[] => queued().map((e) => e.event).filter((e) => names.includes(e))
@@ -498,7 +493,6 @@ describe('events: sharing', () => {
   it('says so when the link cannot be copied', async () => {
     vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText: vi.fn(() => Promise.reject(new Error('not focused'))) } })
     openWith([eventAt('a', at(1, 18), { name: 'Evening set' })])
-    // toasts outlive a test
     const copied = (): number => screen.queryAllByText('Link copied to clipboard!').length
     const before = copied()
     await userEvent.click(within(card('Evening set')).getByRole('button', { name: 'Share' }))

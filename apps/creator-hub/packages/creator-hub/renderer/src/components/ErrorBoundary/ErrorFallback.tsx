@@ -21,7 +21,6 @@ export function fallbackText(id: TranslationPath): string {
 type Props = {
   description: string;
   testId: string;
-  /** The recovery buttons, in display order. */
   children: ReactNode;
 };
 

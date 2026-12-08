@@ -22,11 +22,6 @@ import { sliceActions as actions } from './slice';
 // once would upload a batch twice. Per wallet, so a switch doesn't drop the new wallet's first.
 const flushing = new Set<string>();
 
-/**
- * Settles consent with the service and uploads what main queued for the signed-in wallet, a
- * batch at a time. Records for another wallet stay queued until it signs in again (main drops
- * them after 7 days).
- */
 export const flush = createAsyncThunk(
   'aiSharing/flush',
   async (_: void, { getState, dispatch }) => {
@@ -41,7 +36,6 @@ export const flush = createAsyncThunk(
   },
 );
 
-/** Records per upload, kept under the service's body cap whatever the records weigh. */
 function nextBatch(records: AiTurnRecord[], maxRecords: number): AiTurnRecord[] {
   const batch: AiTurnRecord[] = [];
   let bytes = UPLOAD_ENVELOPE_BYTES;
@@ -56,10 +50,8 @@ function nextBatch(records: AiTurnRecord[], maxRecords: number): AiTurnRecord[] 
 
 const UPLOAD_ENVELOPE_BYTES = '{"records":[]}'.length;
 
-// Rejections that say nothing about the record itself: keep it and try again later.
 const RETRYABLE_REJECTIONS = new Set(['address_mismatch']);
 
-/** Whether uploading for `wallet` may continue: still signed in as it, still sharing. */
 function mayUpload(state: AppState, wallet: string): boolean {
   return (
     currentWallet() === wallet &&
@@ -83,7 +75,6 @@ async function flushQueue(
   const consent = selectSharingConsent(getState(), wallet);
   if (consent === undefined) return;
   if (Date.now() < selectBackoff(getState(), wallet).nextUploadAt) return;
-  // Like withdrawals, erasures go out whatever the consent and the flag say.
   const erasureFailure = await deliverErasures(getState, dispatch, wallet);
   if (erasureFailure !== null) {
     backOff(dispatch, wallet, erasureFailure);
@@ -105,9 +96,7 @@ async function flushQueue(
   // Lowered when the service still finds a batch too large (a proxy in front of it with a
   // smaller cap, say), so the next try sends fewer records.
   let maxRecords: number = api.MAX_RECORDS_PER_UPLOAD;
-  // Ratings go after the uploads, so the records they rate are on the service.
   let uploaded = false;
-  // Checked before every batch: consent, the account or the flag can change mid-upload.
   while (mayUpload(getState(), wallet)) {
     const queued = await aiSharing.peek(wallet, api.MAX_RECORDS_PER_UPLOAD);
     if (queued.length === 0) {
@@ -118,18 +107,15 @@ async function flushQueue(
     const response = await api.uploadTurns(wallet, batch);
 
     if (response.ok) {
-      // An empty 2xx body comes back as null: treat it as "all accepted".
       const rejected = Array.isArray(response.data?.rejected) ? response.data.rejected : [];
       const kept = new Set(
         rejected.filter(r => RETRYABLE_REJECTIONS.has(r.reason)).map(r => r.recordId),
       );
       if (rejected.length > 0) {
-        // Ids and reason codes only, never content.
         console.warn('[AI sharing] the service rejected records', rejected);
       }
       await aiSharing.ack(batch.map(r => r.recordId).filter(id => !kept.has(id)));
       if (kept.size > 0) {
-        // Kept to retry later, with the usual backoff, not every minute.
         backOff(dispatch, wallet);
         break;
       }
@@ -138,8 +124,6 @@ async function flushQueue(
     }
     if (response.status === 0 && currentWallet() !== wallet) break;
     if (response.status === 403) {
-      // No current consent for this wallet on the service: the consent text moved, or a
-      // decision was made elsewhere. Stop, and let the next sync settle which decision stands.
       if (!checkVersionMismatch(dispatch, response)) dispatch(actions.setSyncedWallet(null));
       backOff(dispatch, wallet, response);
       break;
@@ -166,7 +150,6 @@ async function flushQueue(
   await refreshShownQueue(getState, dispatch);
 }
 
-/** Sends the wallet's waiting conversation erasures, oldest first; the failed reply, if any. */
 async function deliverErasures(
   getState: () => AppState,
   dispatch: AppDispatch,
@@ -189,11 +172,6 @@ const sameErasure = (
   b: { conversationId: string; decidedAt: string },
 ) => a.conversationId === b.conversationId && a.decidedAt === b.decidedAt;
 
-/**
- * Sends the wallet's waiting ratings. A rating the service has no record for (404: rejected or
- * erased) or finds malformed (400) can never land and is dropped; any other failure keeps the
- * rest for the next try.
- */
 async function deliverRatings(
   getState: () => AppState,
   dispatch: AppDispatch,
@@ -210,7 +188,6 @@ async function deliverRatings(
       backOff(dispatch, wallet, response);
       return;
     }
-    // Only if unchanged: a newer click meanwhile is still to be sent.
     await updatePending(getState, dispatch, wallet, p =>
       p.ratings?.[recordId] === rating ? withoutRatings(p, [recordId]) : p,
     );

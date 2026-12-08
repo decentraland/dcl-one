@@ -292,7 +292,6 @@ async fn store_snapshot_writes_every_table_and_memo_serves_latest() {
     .unwrap();
     assert_eq!(snap, (3, 3, 2, 2, 1, Some(4)));
 
-    // Still the pre-commit memo until the collector refreshes it.
     assert_eq!(
         state
             .queries
@@ -497,7 +496,6 @@ async fn routes_answer_the_envelope_while_the_archive_is_empty_and_the_archive_a
     let pool = state.pool.clone();
     let app = Router::new().nest("/presence", router(state.clone()));
 
-    // This module is the only writer of presence.*: an empty archive is a whole-table fact.
     let parked: Vec<(i64, chrono::NaiveDateTime)> =
         sqlx::query_as("SELECT id, taken_at FROM presence.snapshots")
             .fetch_all(&pool)
@@ -627,7 +625,6 @@ async fn routes_answer_the_envelope_while_the_archive_is_empty_and_the_archive_a
 
     delete_snapshots(&pool, &[first_id, summary.snapshot_id]).await;
     if !parked.is_empty() {
-        // Whatever another presence test left behind is gone; the lock made that impossible, but say so.
         panic!(
             "presence.snapshots held {} rows from outside this test: {:?}",
             parked.len(),
@@ -736,7 +733,6 @@ async fn a_pass_that_lost_its_lease_records_no_snapshot() {
         return;
     };
     let pool = &state.pool;
-    // The lease as a pass holds it once another process has claimed past it.
     let namespace = format!("test-{}", Uuid::new_v4().simple());
     let leases = Arc::new(crate::jobs::Leases::new(
         pool.clone(),
@@ -782,8 +778,6 @@ async fn maintenance_failures_reach_the_job_report_while_snapshots_continue() {
     };
     let old = now() - Duration::days(7);
     let old_id = store_snapshot(&pool, &sample(old)).await.unwrap();
-    // Fail aggregation first. Once repaired, let the new rollup commit but
-    // fail the retention watermark update, rolling its deletion back.
     sqlx::query("ALTER TABLE presence.daily_stats RENAME TO unavailable_stats")
         .execute(&pool)
         .await
@@ -1045,7 +1039,6 @@ async fn rollup_recovers_missing_days_in_batches_and_keeps_completed_summaries()
         let at = (first + Duration::days(n)).and_hms_opt(12, 0, 0).unwrap();
         ids.push(store_snapshot(pool, &sample(at.and_utc())).await.unwrap());
     }
-    // The later summary survives input retention while the earlier gap is filled.
     collector::aggregate_day(pool, first + Duration::days(5))
         .await
         .unwrap();
@@ -1110,8 +1103,6 @@ mod module_sources {
         let code = bytes::Bytes::from_static(b"export function onUpdate() {}");
         let hash = dcl_auth::hash_bytes_v1(&code);
         storage.store(&hash, code).await.unwrap();
-        // Historical sync legitimately skips the modern primitive-type metadata schema.
-        // Access is explicitly controlled; all other content validation runs.
         let metadata = r#"{"main":"bin/index.js","scene":{"base":"23,24","parcels":["23,24"]},"display":{"title":{"z":9007199254740993,"a":2},"description":"archive text"},"contact":{"name":"creator"},"source":{"origin":"builder","projectId":"project"}}"#;
         let raw = format!(
             r#"{{"version":"v3","type":"scene","pointers":["23,24"],"timestamp":1650000000000,"content":[{{"file":"bin/index.js","hash":"{hash}"}}],"metadata":{metadata}}}"#
@@ -1269,7 +1260,6 @@ mod module_sources {
         let tag = uuid::Uuid::new_v4();
         let coordinate = 1_600_000 + (tag.as_u128() % 100_000) as i32;
         let ids = [format!("allowed-{tag}"), format!("denied-{tag}")];
-        // Synthetic persisted rows test the read policy, not deployment admission.
         for (i, id) in ids.iter().enumerate() {
             let pointer = format!("{},0", coordinate + i32::try_from(i).unwrap());
             let metadata = serde_json::json!({"v":{"scene":{"base":pointer,"parcels":[pointer]},"display":{"title":"allowed title","description":"text"},"contact":{"name":"creator"}}});
@@ -1531,7 +1521,6 @@ mod module_sources {
                 "userParcels":[[-1,0],[0,0]],
             }])
         );
-        // Advertised population and representable parcel population are independent.
         assert_eq!(reader.snapshot().peers.len(), 5);
         drop(app);
         drop(content);
@@ -1808,7 +1797,6 @@ mod module_sources {
         {
             let mut next = snapshot.clone();
             if index == 2 {
-                // This exceeds the current producer's maxPeers=0; it tests checked storage only.
                 let mut islands = IslandStatusMessage::decode(next.islands.as_slice()).unwrap();
                 islands.data[0].max_peers = u32::MAX;
                 next.islands = islands.encode_to_vec();
@@ -1954,7 +1942,6 @@ async fn current_bundle_retains_children_when_retention_commits_between_reads() 
         let state = state.clone();
         async move { state.queries.current_bundle().await.unwrap() }
     });
-    // The header has been read when the child SELECT blocks on this lock.
     assert!(
         crate::shared::test_wait::until(async || {
             sqlx::query_scalar(

@@ -1,5 +1,4 @@
-// Widgets and corners are stored by name, so a renamed or resized widget is dropped on load instead of
-// landing on a wrong one. The shape is versioned so a later layout can migrate it.
+// Widgets and corners are stored by name, so a renamed or resized one is dropped on load. The shape is versioned for migrations.
 import { getPref, PREF, setPref } from '../../lib/prefs'
 import { LOBBY_CORNERS, LOBBY_WIDGETS, widgetFamily, type LobbyCorner, type LobbyLayout, type LobbyWidgetId } from './layout'
 
@@ -19,9 +18,6 @@ export function serializeLayout(layout: LobbyLayout): string {
   })
 }
 
-/** Unknown, out-of-grid or overlapping entries, and a second widget of one family, are skipped; a
- *  missing, malformed or other-version value, or one none of whose entries can be placed any more,
- *  gives the default layout. A layout saved empty stays empty. */
 export function deserializeLayout(layout: LobbyLayout, stored: string | null): void {
   layout.clear()
   if (stored == null) return layout.resetToDefault()

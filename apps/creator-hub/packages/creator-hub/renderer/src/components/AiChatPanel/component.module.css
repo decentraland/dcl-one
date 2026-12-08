@@ -43,9 +43,7 @@
   gap: 8px;
 }
 
-/* min-height: 0 lets this flex child shrink below its content so it scrolls internally instead of
-   stretching the panel; overscroll-behavior: contain stops a scroll that hits the top or bottom
-   from chaining out to the editor behind it (#1501). */
+/* min-height: 0 lets this flex child shrink so it scrolls internally; overscroll-behavior: contain stops chaining to the editor (#1501). */
 .transcript {
   flex: 1 1 auto;
   min-height: 0;
@@ -67,8 +65,6 @@
   line-height: 1.6;
 }
 
-/* The greeting that opens every chat: top-left, and it stays as the first entry of the transcript
-   once the conversation starts (it is not a centered empty-state placeholder). */
 .introMessage {
   align-self: flex-start;
   max-width: 100%;
@@ -79,8 +75,6 @@
   word-break: break-word;
 }
 
-/* A dark neutral surface (not the brand red): user messages read as quiet cards, and the
-   assistant's content and the red send button carry the accent. */
 .userBubble {
   align-self: flex-end;
   max-width: 88%;
@@ -194,7 +188,6 @@
   color: var(--text-tone-secondary);
 }
 
-/* Interactive `ask_user` prompt block, rendered inline in the transcript. */
 .promptBox {
   align-self: stretch;
   display: flex;
@@ -259,7 +252,6 @@
   gap: 8px;
 }
 
-/* The answer field: 205px of text at least, a dark outline at rest. */
 .promptField textarea {
   width: 205px;
 }
@@ -347,7 +339,6 @@
   background-color: var(--fill-3);
 }
 
-/* A drop hint shown over the composer while a file is dragged over it. */
 .dropHint {
   position: absolute;
   inset: 0;
@@ -363,8 +354,6 @@
   z-index: 1;
 }
 
-/* The row of attachment pills above the input (both the pending composer chips and the ones shown
-   under a sent user bubble). Wraps when several files are attached. */
 .attachmentBar {
   display: flex;
   flex-wrap: wrap;
@@ -417,7 +406,6 @@
   color: var(--text-tone-primary);
 }
 
-/* The paperclip that opens the file picker, sitting inside the input at its left edge. */
 .attachButton.attachButton {
   flex-shrink: 0;
   width: 28px;
@@ -433,7 +421,6 @@
   color: var(--ctl-disabled-ink);
 }
 
-/* The Record button beside Send (or the turn's Stop). */
 .composerActions {
   display: inline-flex;
   flex-shrink: 0;
@@ -502,8 +489,6 @@
   text-decoration: underline;
 }
 
-/* The row of pill controls under the header: the chat picker on the left, the agent picker on the
-   right. */
 .toolbar {
   display: flex;
   align-items: center;
@@ -512,9 +497,6 @@
   border-bottom: 1px solid var(--fill-5);
 }
 
-/* A dark rounded pill used for the toolbar controls (New Chat menu and agent select), matching the
-   CODE/PREVIEW pills in the editor top bar but on the panel's darker surface. The outline is
-   transparent at rest and only shows on hover or while the menu is open (#1619). */
 .toolbarPill {
   display: flex;
   align-items: center;
@@ -544,8 +526,6 @@
   cursor: default;
 }
 
-/* The send and stop buttons are the same ruby circle, so the composer control keeps a constant
-   size and style whether idle or busy (#1618, #1620). */
 .sendButton.sendButton {
   flex-shrink: 0;
   width: 26px;
@@ -607,7 +587,6 @@
   line-height: 1.4;
 }
 
-/* The label stays white and in its own case ("Got It"). */
 .billingCard .billingButton[data-tone="neutral"] {
   min-width: 64px;
   padding: 4px 20px;
@@ -674,7 +653,6 @@
   background-color: var(--chip-fill);
 }
 
-/* A text button of the small size: the label is as wide as its text with 5px at each side. */
 .textButton.textButton {
   min-width: 64px;
   padding: 4px 5px;
@@ -684,7 +662,6 @@
   color: var(--light-gray);
 }
 
-/* Two classes: over the disabled rule of the text button. */
 .textButton.textButton[data-tone="neutral"]:disabled {
   color: var(--ctl-disabled-ink);
 }
@@ -697,9 +674,6 @@
   font-size: 18px;
 }
 
-/* The composer field: rounded, with the attach and send controls inside it and no gap between
-   them and the text. The outline is dark at rest, grey on hover and white while the text area
-   has the focus (#1576); a focused control inside the field does not light it. */
 .composerField > div {
   align-items: center;
   gap: 0;
@@ -729,10 +703,7 @@
   box-shadow: inset 0 0 0 2px var(--white);
 }
 
-/* Both toolbar dropdowns (the chat menu and the agent select) open 10px below their trigger and
-   share the same dark rounded surface and 12px labels (#1619). */
 .menu {
-  /* The 12% white layer is the lift that a raised dark surface had on the menu colour. */
   --overlay-surface:
     linear-gradient(rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0.12)), var(--ai-menu-bg);
   --overlay-radius: 12px;
@@ -765,7 +736,6 @@
   border-radius: 6px;
 }
 
-/* Rows keep one 4px gap between them, and the line sits 8px under the first row. */
 .sessionRow + .sessionRow {
   margin-top: 0;
 }
@@ -807,8 +777,6 @@
   font-size: 0.75rem;
 }
 
-/* The left inset is where the content of a menu item starts (8px margin and 16px padding), so
-   the label is in line with the row icons above and below it (#1619). */
 .menuSectionLabel {
   padding: 6px 16px 2px 24px;
   color: var(--text-tone-secondary);
@@ -825,7 +793,6 @@
   line-height: 1.4;
 }
 
-/* The agent select: the same pill as the chat picker. */
 .providerSelect.providerSelect {
   flex: 1;
   min-width: 0;
@@ -842,7 +809,6 @@
   border-color: var(--text-tone-secondary);
 }
 
-/* The open or focused outline is 2px and starts half a pixel above the box. */
 .providerSelect.providerSelect[data-open],
 .providerSelect.providerSelect:focus-within {
   border-color: transparent;
@@ -910,7 +876,6 @@
   background-color: var(--ai-selected-hover);
 }
 
-/* Icon sizes and places. Two classes outweigh the size rule of the icon. */
 .clearMentionIcon.clearMentionIcon {
   font-size: 13px;
 }
@@ -923,7 +888,6 @@
   margin-left: auto;
 }
 
-/* The mark keeps its place in the row while the row is not the current one. */
 .hiddenMark {
   visibility: hidden;
 }

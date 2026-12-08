@@ -48,7 +48,6 @@ const V3_MANAGER = getCouponManager(ContractName.OffChainMarketplaceV3, CHAIN_ID
 const V2_MANAGER = getCouponManager(ContractName.OffChainMarketplaceV2, CHAIN_ID).address
 const wallet = testAccount
 const SALT = '0x' + '22'.repeat(32)
-// The chain id as a 32-byte domain salt, Decentraland's EIP-712 convention.
 const CHAIN_SALT = '0x' + CHAIN_ID.toString(16).padStart(64, '0')
 
 type CancelledCoupon = {
@@ -94,7 +93,6 @@ function makeDeps(overrides: Partial<CreateDiscountDeps> = {}): CreateDiscountDe
 const terms = { collections: [COLLECTION], discountPct: 30, endsAtMs: NOW + 7 * DAY }
 
 describe('when picking the coupon contracts a new discount is signed against', () => {
-  // Each marketplace version trusts its own manager; the chain-wide name points at an older one on mainnet.
   it('should use the manager of the marketplace this app lists on', () => {
     expect(getCouponContracts(CHAIN_ID)?.couponManager.address).toBe(V3_MANAGER)
     expect(getCouponContracts(CHAIN_ID)?.coupon).toBe(
@@ -178,7 +176,6 @@ describe('when creating a discount', () => {
     })
     const [domain, , , value] = vi.mocked(deps.signTypedData).mock.calls[0]
     expect(domain.verifyingContract).toBe(V3_MANAGER)
-    // The contract reads the window in seconds.
     expect(value).toMatchObject({ checks: { effective: NOW / 1000, expiration: (NOW + 7 * DAY) / 1000 } })
     expect(await recoverTypedDataSigner(domain, COUPON_TYPES, value, payload.signature)).toBe(wallet.address)
     expect(deps.onSigned).toHaveBeenCalledTimes(1)
@@ -324,7 +321,6 @@ describe('when storing a signed discount', () => {
     )
   })
 
-  // These are about the request, not the coupon: an earlier POST of it may still have been stored.
   it.each([401, 403, 408, 409, 429, 500])('should leave a %s unconfirmed', async status => {
     vi.mocked(signedFetch).mockResolvedValue(new Response(JSON.stringify({ ok: false }), { status }))
     await expect(postCoupon('0xaa', payload)).rejects.toMatchObject({ reason: 'unconfirmed' })
@@ -345,7 +341,6 @@ describe('when listing a creator discounts', () => {
     expect(new URL(fetchMock.mock.calls[0][0] as string).searchParams.get('signer')).toBe('0xab')
   })
 
-  // The server orders a creator's discounts across all collections, so a running one can sit on a later page.
   it('should read every page, so an older running discount is not lost behind newer ones', async () => {
     const page = (ids: string[]) => new Response(JSON.stringify({ ok: true, data: ids.map(id => ({ id })) }))
     const full = Array.from({ length: 100 }, (_, i) => `newer-${i}`)
@@ -417,7 +412,6 @@ describe("when picking a collection's open discounts", () => {
     expect(open.map(d => d.id)).toEqual(['scheduled', 'later'])
   })
 
-  // A flat-amount coupon signed elsewhere has no percentage to show or rebuild here.
   it('should leave out discounts that are not a percentage', () => {
     const flat = discount('flat', [COLLECTION.toLowerCase()], NOW - DAY, NOW + DAY, 'active', 2)
     expect(openDiscountsFor([flat], COLLECTION, NOW)).toEqual([])
@@ -430,7 +424,6 @@ describe('when ending a discount', () => {
     return createDiscount({ ...terms, signer: wallet.address, chainId: CHAIN_ID }, deps)
   }
 
-  // Cancelling on any other manager succeeds on chain and leaves the coupon redeemable.
   it('should cancel it on the manager it was signed against', async () => {
     expect((await buildEndDiscountCall(await signedDiscount())).contract.address).toBe(V3_MANAGER)
     const v3 = await signedDiscount()
@@ -519,7 +512,6 @@ describe('when ending a discount', () => {
     })
   })
 
-  // The manager records any digest it is handed, so a payload that is not the signed coupon ends nothing.
   it('should refuse to send a cancellation that does not rebuild to the signed coupon', async () => {
     const tampered = { ...(await signedDiscount()), discount: 500_000 }
     await expect(buildEndDiscountCall(tampered)).rejects.toThrow('does not rebuild')
@@ -543,7 +535,6 @@ describe('when ending a discount', () => {
     expect(onSigned).toHaveBeenCalledTimes(1)
   })
 
-  // It may still mine, so it must not read as a failure the creator retries (and pays for) again.
   it('should report a cancellation that is taking too long as still pending', async () => {
     const discount = await signedDiscount()
     await expect(

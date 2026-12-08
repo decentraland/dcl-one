@@ -862,7 +862,6 @@ mod tests {
 
     #[tokio::test]
     async fn verification_selector_preserves_order_shortcuts_equality_and_fractional_time() {
-        // Literal request traces captured independently at the JSON-RPC boundary.
         for (target, clock, head, heights, tags, selected) in [
             (
                 115.0,
@@ -1038,7 +1037,6 @@ mod tests {
                 } else {
                     alloy_primitives::eip191_hash_message(message)
                 };
-                // ABI layout asserted independently of encode_is_valid_signature.
                 let data = format!(
                     "0x1626ba7e{}{:064x}{:064x}1234{}",
                     hex::encode(hash),
@@ -1115,7 +1113,6 @@ mod tests {
     async fn every_contract_link_uses_same_start_time_and_its_own_fresh_lookup() {
         use crate::verify::verify_login_chain_at_verification_time;
         for links in 1..=9 {
-            // Interior lookup, then raw historical refusal and prefixed historical success.
             let per_link = vec![
                 refusal(),
                 rpc_error(),
@@ -1322,7 +1319,6 @@ mod tests {
                     },
                 );
             }
-            // NaN has a distinct cache key even though its fetched block is zero.
             selector.saved.insert(
                 block_cache_key(f64::NAN),
                 TimedBlock {
@@ -1340,8 +1336,6 @@ mod tests {
             {"type":"ECDSA_SIGNED_ENTITY","payload":"challenge","signature":wallet.sign_message_sync(b"challenge").unwrap().to_string()}
         ])).unwrap();
         let mut observed_refinement = false;
-        // Search suspension checkpoints rather than assuming an exact poll count.
-        // This bounds the fixture search, not the selector's work or acceptance.
         for poll_budget in 1..=64 {
             let mut selector = prefilled();
             let mut future = Box::pin(selector.select_at(110.0, 200.0));
@@ -1404,7 +1398,6 @@ mod tests {
         let mut future = Box::pin(selector.select_at(55.0, 200.0));
         tokio::select! {result=&mut future=>panic!("refinement must hold: {result:?}"),permit=entered.acquire()=>permit.unwrap().forget()};
         let started = std::time::Instant::now();
-        // Shared walker work for an unrelated EOA chain remains runnable.
         use alloy::signers::{SignerSync, local::PrivateKeySigner};
         let wallet = PrivateKeySigner::random();
         let chain:crate::AuthChain=serde_json::from_value(serde_json::json!([

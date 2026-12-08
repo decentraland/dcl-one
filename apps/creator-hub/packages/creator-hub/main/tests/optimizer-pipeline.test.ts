@@ -35,12 +35,6 @@ import {
   writeExternalGlb,
 } from './helpers/optimizer-fixtures';
 
-// End-to-end over the real toolchain (devDependencies), on a synthetic scene that carries every
-// case the Genesis Plaza run taught us: embedded textures, a texture already external and shared
-// by two models, a flat normal map, an empty marker node, a texture the scene code names, an
-// external texture that is already optimal, and a second run over the first run's output.
-// Slow-ish (WASM init + a lossless re-encode per texture), so generous timeouts.
-
 const GLBS = ['embedded', 'shared-a', 'shared-b', 'flat', 'marker', 'logo', 'kept'].map(
   n => `models/${n}.glb`,
 );
@@ -127,7 +121,6 @@ function defaults(): OptimizeOptions {
   return structuredClone(DEFAULT_OPTIMIZE_OPTIONS);
 }
 
-// Every fixture texture is 16px tall, so this is the smallest change that forces a real resize.
 function sizedTo(pixels: number): OptimizeOptions {
   const options = defaults();
   for (const category of Object.keys(options.textures.sizes) as TextureCategory[]) {
@@ -178,8 +171,6 @@ describe('optimizer pipeline', () => {
         }
       }
 
-      // An already-optimal external texture stays where it is, still referenced, and the run
-      // remembers that it cannot shrink so the next run does not try again.
       expect((await imageRefs(path.join(scene, 'models/kept.glb'))).resolved).toEqual([
         path.join(scene, 'models/kept.png'),
       ]);
@@ -195,17 +186,14 @@ describe('optimizer pipeline', () => {
         originals.get('models/kept.png')!.length,
       ]);
 
-      // The marker node survives prune; the flat normal map does not (replaced by its factor).
       expect(await nodeNames(path.join(scene, 'models/marker.glb'))).toContain(MARKER_NODE);
       const flat = await glbJson(path.join(scene, 'models/flat.glb'));
       expect(flat.materials[0].normalTexture).toBeUndefined();
 
-      // One sidecar per distinct texture: the two shared models collapse onto one file.
       expect(result.texturesDeduped).toBe(1);
       expect(await listFiles(path.join(scene, TEXTURES_DIR))).toHaveLength(5);
       expect(result.texturesExtracted).toBe(5);
 
-      // Superseded originals leave, unless the scene's code names them.
       const manifest = (await readManifest(scene)) as OptimizeManifest;
       expect([...manifest.removedFiles].sort()).toEqual([
         'models/flat_base.png',
@@ -224,9 +212,6 @@ describe('optimizer pipeline', () => {
         ).toBe(0);
       }
 
-      // Accounting follows the scan's definition: GLBs plus every texture they reference. The
-      // protected ui_logo.png stays on disk but no model points at it any more, so it leaves
-      // the footprint; the removed originals were referenced before, so they were in it.
       const removedBytes = manifest.removedFiles.reduce(
         (sum, rel) => sum + originals.get(rel)!.length,
         0,
@@ -266,8 +251,6 @@ describe('optimizer pipeline', () => {
       const second = await runPipeline(scene, defaults(), () => {});
       const merged = (await readManifest(scene)) as OptimizeManifest;
 
-      // Re-serializing an already-optimized GLB shifts its size by a fraction of a percent and
-      // costs a full pass; a model that is still this optimizer's output is recognized instead.
       expect(second.files.map(f => f.status)).toEqual(Array(7).fill('up_to_date'));
       expect(second.glbsChanged).toBe(0);
       for (const [rel, bytes] of outputsAfterFirst) {
@@ -280,7 +263,6 @@ describe('optimizer pipeline', () => {
       expect([...merged.removedFiles].sort()).toEqual([...first.removedFiles].sort());
       expect(await listFiles(path.join(scene, TEXTURES_DIR))).toEqual(sidecarsAfterFirst);
 
-      // The backup still holds the pristine originals, not the first run's output.
       for (const rel of GLBS) {
         expect(
           Buffer.compare(
@@ -293,7 +275,6 @@ describe('optimizer pipeline', () => {
 
     it('should re-process a model the creator re-exported, and everything when options change', async () => {
       await runPipeline(scene, defaults(), () => {});
-      // "Re-export": the pristine file comes back, with a new mtime.
       await fs.writeFile(
         path.join(scene, 'models/embedded.glb'),
         originals.get('models/embedded.glb')!,
@@ -315,10 +296,6 @@ describe('optimizer pipeline', () => {
       const firstSidecars = await listFiles(path.join(scene, TEXTURES_DIR));
       expect(firstSidecars.length).toBeGreaterThan(0);
 
-      // Reading a GLB resolves its sidecar back into the texture, so the pixels hash to exactly
-      // what the previous run wrote. Seeding the dedup index from those files would short-circuit
-      // every texture to the file already on disk: the run reports each model as `optimized`
-      // while leaving every pixel at the OLD size.
       const changed = await runPipeline(scene, sizedTo(8), () => {});
       expect(changed.files.map(f => f.status)).toEqual(Array(7).fill('optimized'));
 
@@ -328,8 +305,6 @@ describe('optimizer pipeline', () => {
         }
       }
 
-      // The first run's sidecars are superseded and nothing points at them any more. Leaving
-      // them behind would grow the deployed scene on every re-run.
       const after = await listFiles(path.join(scene, TEXTURES_DIR));
       expect(after.filter(name => firstSidecars.includes(name))).toEqual([]);
       const manifest = (await readManifest(scene)) as OptimizeManifest;
@@ -351,8 +326,6 @@ describe('optimizer pipeline', () => {
         const json = await glbJson(path.join(scene, rel));
         for (const image of json.images ?? []) {
           if (typeof image.uri !== 'string') continue;
-          // The writer emits images[].mimeType verbatim; a loader that trusts it over the
-          // extension would decode a .webp sidecar as the PNG the source claimed to be.
           const expected = image.uri.endsWith('.webp') ? 'image/webp' : 'image/png';
           expect(image.mimeType).toBe(expected);
         }
@@ -362,8 +335,6 @@ describe('optimizer pipeline', () => {
 
   describe('when a sidecar name matches a .dclignore pattern', () => {
     it('should report the files the deploy would drop', async () => {
-      // A creator ignoring a work-in-progress folder with a loose glob: the deploy applies it to
-      // the sidecar named after the model's texture too, and the model loads without it.
       await fs.writeFile(path.join(scene, '.dclignore'), 'node_modules\n**/Embedded*\n');
 
       const result = await runPipeline(scene, defaults(), () => {});
@@ -379,9 +350,6 @@ describe('optimizer pipeline', () => {
 
   describe('when a texture is shared with a .gltf model', () => {
     it('should leave that texture in place', async () => {
-      // walkGlbs collects only `.glb`, so nothing else in the run knows this model exists — its
-      // texture looks superseded the moment shared-a/shared-b get their sidecars, and stashing
-      // it leaves the .gltf rendering untextured until the creator reverts.
       await fs.writeFile(
         path.join(scene, 'models/legacy.gltf'),
         JSON.stringify({ asset: { version: '2.0' }, images: [{ uri: 'shared.png' }] }),
@@ -409,13 +377,10 @@ describe('optimizer pipeline', () => {
 
       const result = await runPipeline(scene, defaults(), () => {}, { pool });
 
-      // Every model fails and the run still RESOLVES. With no record per file this is
-      // indistinguishable from a scene where nothing needed doing: the modal would show
-      // "0 B saved · 0 models changed" and no error at all.
+      // Every model fails yet the run resolves: without a record per file the modal would show '0 B saved' with no error.
       expect(result.files.map(f => f.status)).toEqual(Array(7).fill('failed'));
       expect(result.files.every(f => f.error === 'compressor died')).toBe(true);
       expect(result.glbsChanged).toBe(0);
-      // The size column still shows the real file, not 0 B.
       for (const f of result.files) {
         expect(f.bytesBefore).toBe(originals.get(f.file)!.length);
       }
@@ -424,9 +389,8 @@ describe('optimizer pipeline', () => {
 
   describe('when the run is interrupted', () => {
     it('should have already written a manifest that maps every backup made so far', async () => {
-      // The pool pauses on the second model, so the run is observed with the first model backed
-      // up and overwritten and nothing else touched. It is then released to finish: a run left
-      // hanging kept writing into .optimize while afterEach removed the scene (ENOTEMPTY).
+      // The pool pauses on the second model so the run is observed with the first one backed up. It is then released: a run
+      // left hanging kept writing while afterEach removed the scene (ENOTEMPTY).
       let release!: () => void;
       const gate = new Promise<void>(resolve => (release = resolve));
       let pause!: () => void;
@@ -447,7 +411,6 @@ describe('optimizer pipeline', () => {
       const run = runPipeline(scene, defaults(), () => {}, { pool });
       await paused;
 
-      // The pipeline walks the models in sorted order; GLBS is in authoring order.
       const [first] = [...GLBS].sort();
       const midRun = (await readManifest(scene)) as OptimizeManifest;
       expect(midRun.modifiedGlbs).toEqual([first]);
@@ -469,7 +432,6 @@ describe('optimizer pipeline', () => {
 
   describe('when the scene was optimized before the sidecar folder moved under assets/', () => {
     it('should keep writing to the folder the manifest names', async () => {
-      // A manifest from before `texturesDir` existed: those runs wrote to the project root.
       await fs.mkdir(path.join(scene, OPTIMIZE_DIR), { recursive: true });
       await fs.writeFile(
         path.join(scene, OPTIMIZE_DIR, 'manifest.json'),

@@ -61,7 +61,6 @@ const E = {
   mustConfirm: "You must confirm this information is accurate",
 } as const;
 
-/** The field error of a wallet address input: empty when the value is an address. */
 export function validateAddress(address: string): string {
   return isEthAddress(address) ? "" : E.invalidAddress;
 }
@@ -120,7 +119,6 @@ const CreatedReportSchema = z.object({
   }),
 });
 
-/** Where a submission stopped. Telemetry sends this code, never the message: the message can name a file. */
 export type ReportFailureStep = "not_connected" | "invalid_draft" | "missing_bytes" | "upload_plan" | "upload" | "response";
 
 export class ReportSubmitError extends Error {

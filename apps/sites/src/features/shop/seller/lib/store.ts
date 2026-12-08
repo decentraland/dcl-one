@@ -11,7 +11,6 @@ import { catalystBase } from "@web-core/catalyst/client";
 import type { AuthIdentity } from "@web-core/auth/identity";
 import { buildEntity, deployEntity, hashV1, signEntityId } from "./entity";
 
-/** Upstream `fetchStore` (marketplace FETCH_STORE): the active store entity; an empty store when there is none or on error. */
 export async function fetchStore(address: string, opts: { base?: string; fetchImpl?: typeof fetch } = {}): Promise<CreatorStore> {
   const peer = catalystBase(opts.base);
   try {
@@ -30,7 +29,6 @@ export async function fetchStore(address: string, opts: { base?: string; fetchIm
 
 const templateHashCache = new Map<string, Promise<string>>();
 
-/** Upstream `templateHash`: a bundled cover template's content hash, to re-select it after a reload. */
 export function templateHash(url: string, fetchImpl: typeof fetch = fetch): Promise<string> {
   let cached = templateHashCache.get(url);
   if (!cached) {

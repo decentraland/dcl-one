@@ -1,5 +1,4 @@
-// The route the player is following on the map: one destination parcel, shown until they
-// arrive, stop it, or jump in to it.
+// The route the player follows on the map: one destination parcel, shown until they arrive, stop, or jump in.
 
 import type { DiscoverPlace } from '../places/placesApi'
 import { isWorldPlace } from './mapApi'
@@ -8,7 +7,6 @@ import { parcelCenter, parseParcel, type Vec2 } from './mapCoords'
 export interface Destination {
   parcel: Vec2
   position: Vec2
-  /** What the banner names it. */
   title: string
 }
 
@@ -18,14 +16,11 @@ const ARRIVAL_TOLERANCE_SQUARED = 50
 export interface NavigationStore {
   subscribe: (listener: () => void) => () => void
   getSnapshot: () => Destination | null
-  /** Route to a place: its only parcel, or its base parcel. */
   start: (place: DiscoverPlace | null) => void
   stop: () => void
-  /** The player's marker moved; true when that brought them to the destination. */
   playerMoved: (position: Vec2) => boolean
 }
 
-/** Where a route to the place ends: its only parcel, or its base parcel; null when neither reads. */
 export function placeParcel(place: DiscoverPlace): Vec2 | null {
   return place.positions.length === 1 ? parseParcel(place.positions[0]) : parseParcel(place.base_position)
 }
@@ -61,8 +56,7 @@ export function createNavigationStore(): NavigationStore {
       if (destination != null) commit(null)
     },
     playerMoved: (position) => {
-      // Checked on every report: a throttle on the change of the distance from the map's origin
-      // can skip the arrival spot, as when the player stops there or comes at it sideways.
+      // Checked on every report: a distance throttle could skip the arrival spot.
       if (destination == null) return false
       const dx = position.x - destination.position.x
       const dy = position.y - destination.position.y

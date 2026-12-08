@@ -146,7 +146,6 @@ pub async fn get_about(
             .await
             .map_err(read)?;
     }
-    // The live NAME holder's quota block, not the stored owner's.
     if let (Some(policy), Some(world)) = (state.policy(), about.world.as_mut())
         && let Ok(name) = crate::comms::world_identity::WorldName::parse(&world.name)
     {
@@ -155,10 +154,9 @@ pub async fn get_about(
             .await
             .map_err(|e| ApiError::internal(format!("quota block: {e}")))?;
     }
-    // An override that names another world held here is not handed out: the
-    // client would sign it and the gatekeeper would seat this world's
-    // visitors in that world's room. The world falls back to its own name,
-    // also for an override saved before that world was deployed here.
+    // Never hand out an override naming another world held here: the gatekeeper
+    // would seat this world's visitors in that room. Falls back to its own
+    // name, also for an override saved before deploy.
     if let Some(world) = about.world.as_mut()
         && let Some(name) = world.realm_name_override.clone()
         && queries::override_names_another_world(
@@ -280,8 +278,6 @@ pub fn build_about(
             },
             skybox: SkyboxConfig {
                 fixed_hour: rt.skybox_fixed_time,
-                // An unresolved texture links as upstream's
-                // `urlForFile(undefined)`: `""`.
                 textures: rt
                     .skybox_textures
                     .iter()
@@ -505,7 +501,6 @@ mod tests {
 
     #[test]
     fn stripping_respects_non_ascii_names() {
-        // The suffix-length cut lands inside the three-byte euro sign.
         assert_eq!(strip_ens_suffix("€abcdefg"), "€abcdefg");
         assert_eq!(strip_ens_suffix("café.dcl.eth"), "café");
         assert_eq!(strip_ens_suffix("名前.DCL.ETH"), "名前");
@@ -654,7 +649,6 @@ mod tests {
             json!(43200),
             "the world row overrides the scene, as an integer"
         );
-        // The unresolved `missing.png` links as `""`, in its place; the rest below.
         let textures = v["configurations"]["skybox"]["textures"]
             .as_array_mut()
             .unwrap();
@@ -840,7 +834,6 @@ mod tests {
             "{err}"
         );
 
-        // A quota block refuses only after its two-day grace.
         let quota = |age: chrono::TimeDelta| {
             let mut about = blocked.clone();
             let world = about.world.as_mut().unwrap();
@@ -886,7 +879,6 @@ mod tests {
             .await
             .unwrap();
         let body: Value = serde_json::from_slice(&body).unwrap();
-        // http-commons' `NotFoundError` (`world-about-handler.spec.ts:30-37`).
         assert_eq!(
             body,
             json!({"error": "Not Found", "message": "World \"Banned.dcl.eth\" has no scene deployed."})
@@ -966,7 +958,6 @@ mod tests {
             .unwrap()
         };
 
-        // Legacy SDK6 keys: dclName, minimapVisible (drops miniMapConfig), skybox.
         let v = about_of(json!({
             "dclName": "Old Name",
             "name": "ignored",
@@ -984,7 +975,6 @@ mod tests {
         );
         assert_eq!(c["skybox"], json!({"fixedHour": 7200, "textures": []}));
 
-        // No fixed time: the key is absent; unresolved textures link as "".
         let v = about_of(json!({
             "name": "",
             "skyboxConfig": {"textures": ["sky/1.png", "missing.png", 3]}
@@ -1003,7 +993,6 @@ mod tests {
         assert_eq!(textures[1..], [json!(""), json!("")]);
         assert_eq!(c["minimap"], json!({"enabled": false}));
 
-        // A falsy legacy key is skipped: the current configs answer.
         let v = about_of(json!({
             "dclName": "",
             "name": "Current Name",

@@ -49,7 +49,6 @@ export default function Collection() {
   const min = priceMin && !Number.isNaN(Number(priceMin)) ? Number(priceMin) : undefined;
   const max = priceMax && !Number.isNaN(Number(priceMax)) ? Number(priceMax) : undefined;
   const emoteFilters = emoteFilterBindings(category, filterState, setFilters);
-  // Nothing not for sale has a price: the range applies to the other statuses only.
   const priced = status !== "not_for_sale";
   const filters = {
     contractAddress,

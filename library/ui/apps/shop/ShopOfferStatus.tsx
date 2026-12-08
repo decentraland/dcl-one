@@ -6,7 +6,6 @@ import { GeneralTime } from '../../foundations/icons/general'
 import { ProgressBar } from '../../components/ProgressBar/ProgressBar'
 import styles from './ShopOfferStatus.module.css'
 
-/** Shows the remaining sale window until it expires. */
 export function ShopSaleTimer({ until, testId }: { until?: number; testId?: string }) {
   const [left, setLeft] = useState(() => saleTimeLeft(until))
   useEffect(() => {
@@ -15,7 +14,6 @@ export function ShopSaleTimer({ until, testId }: { until?: number; testId?: stri
       const remaining = saleTimeLeft(until)
       setLeft(remaining)
       const delay = countdownTickMs(remaining)
-      // The label rounds down; its value changes just after the remaining unit boundary.
       if (delay > 0) timer = setTimeout(tick, Math.min((remaining % delay) + 1, remaining))
     }
     tick()
@@ -32,7 +30,6 @@ export function ShopSaleTimer({ until, testId }: { until?: number; testId?: stri
   )
 }
 
-/** A coupon's scale: how many of its uses are claimed. */
 export function ShopOfferStock({
   claimed,
   total,

@@ -11,11 +11,8 @@ import { useCatalogSearch } from './useCatalogSearch';
 type Props = {
   open: boolean;
   anchor: HTMLElement | null;
-  /** The current `expressionTriggerId`. */
   value?: string;
-  /** The scene's `_emote.glb` files. */
   sceneAnimations: readonly AnimationItem[];
-  /** Sets the animation and plays it; undefined plays none. */
   onSelect: (id: string | undefined) => void;
   onClose: () => void;
 };
@@ -25,10 +22,6 @@ function matches(item: AnimationItem, search: string) {
   return !term || item.name.toLowerCase().includes(term) || item.id.toLowerCase().includes(term);
 }
 
-/**
- * The animation picker: the scene's animation files and the built-in animations; searching also
- * lists published emotes. A pasted emote URN or `.glb` path is offered as is.
- */
 export function AnimationFlyout({
   open,
   anchor,

@@ -109,7 +109,6 @@
   color: var(--pearl);
 }
 
-/* The design's NAME Input: the 400px field and its message, 8px, then CLAIM NAME 3px lower. */
 .claim {
   display: flex;
   align-items: flex-start;
@@ -198,7 +197,6 @@
 .error img {
   flex: none;
 }
-/* The taken NAME's two lines (Inter Medium, 1.5), the warning centred on them. */
 .taken {
   font-weight: var(--fw-medium);
   line-height: 1.5;

@@ -17,7 +17,6 @@ export interface LandingDestination {
   parcel: { x: number; y: number }
 }
 
-/** A realm with a dot is a world. */
 export function landingDestination(home: { realm: string | null; parcel: string; pinned: boolean } | null): LandingDestination | null {
   if (home == null) return null
   const parcel = parseParcel(home.parcel) ?? { x: 0, y: 0 }
@@ -29,8 +28,6 @@ export function offlineTitle(dest: LandingDestination): string {
   return dest.parcel.x === 0 && dest.parcel.y === 0 ? 'Genesis Plaza' : `${dest.parcel.x},${dest.parcel.y}`
 }
 
-/** A read that keeps its last good value through failures; `loaded` once a read has finished.
- *  Another key starts empty, so a value never shows under a key it was not read for. */
 function useKept<T>(load: (() => Promise<T>) | null, key: string | null): { value: T | null; loaded: boolean } {
   const [state, setState] = useState<{ key: string | null; value: T | null; loaded: boolean }>({ key, value: null, loaded: false })
   useEffect(() => {
@@ -50,7 +47,6 @@ function useKept<T>(load: (() => Promise<T>) | null, key: string | null): { valu
 export interface LandingState {
   dest: LandingDestination | null
   place: LobbyPlace | null
-  /** The place couldn't be read: the card is a stand-in that only jumps in. */
   offline: boolean
   loading: boolean
   online: number | null
@@ -88,7 +84,6 @@ export interface FriendLocation {
 const LOCATION_TTL_MS = 60_000
 const LOCATION_CHECK_MS = 15_000
 
-/** Read when a friend comes online, and again once a location is over a minute old. */
 export function useFriendLocations(online: Friend[]): Map<string, FriendLocation> {
   const ids = useMemo(() => online.map((f) => f.address.toLowerCase()).sort(), [online])
   const key = ids.join(',')
@@ -100,7 +95,6 @@ export function useFriendLocations(online: Friend[]): Map<string, FriendLocation
   }, [])
   const known = useRef(locations)
   known.current = locations
-  // set when an answer is applied: a failed read marks nothing fresh
   const readAt = useRef(new Map<string, number>())
   // one read at a time, never dropped by a tick: a read slower than the tick still lands
   const reading = useRef(false)
@@ -137,7 +131,6 @@ export function useFriendLocations(online: Friend[]): Map<string, FriendLocation
   return locations
 }
 
-/** JOIN re-checks before going. */
 export async function refreshWhere(address: string): Promise<FriendWhere> {
   return (await fetchWhereabouts([address])).get(address.toLowerCase()) ?? { kind: 'unknown' }
 }

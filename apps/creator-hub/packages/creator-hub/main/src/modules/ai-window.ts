@@ -23,8 +23,6 @@ function isOpen(): boolean {
   return win !== undefined && !win.isDestroyed();
 }
 
-// Tell the main window whether the detached window is open, so it can show the inline
-// panel or a "opened in a separate window" placeholder.
 function broadcastWindowState(): void {
   const main = getWindow(MAIN_WINDOW_ID);
   if (main !== undefined && !main.isDestroyed()) {
@@ -55,7 +53,6 @@ export async function openAiWindow(locale?: string): Promise<void> {
       window.webContents.openDevTools();
     }
   });
-  // When the OS window closes, let the main window fall back to the inline panel.
   window.on('closed', () => broadcastWindowState());
 
   const search = `view=ai-chat${locale !== undefined ? `&locale=${encodeURIComponent(locale)}` : ''}`;
@@ -80,13 +77,11 @@ export function isAiWindowOpen(): boolean {
   return isOpen();
 }
 
-// main window → detached: push the mirrored chat state.
 export function pushMirrorState(state: AiMirrorState): void {
   const win = getWindow(AI_WINDOW_ID);
   if (win !== undefined && !win.isDestroyed()) win.webContents.send(AI_MIRROR_STATE, state);
 }
 
-// detached → main window: forward a user action to run against the single store.
 export function forwardRemoteCommand(command: AiRemoteCommand): void {
   const main = getWindow(MAIN_WINDOW_ID);
   if (main !== undefined && !main.isDestroyed()) main.webContents.send(AI_REMOTE_COMMAND, command);

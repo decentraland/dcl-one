@@ -1,8 +1,5 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-// The search box: recent and popular searches while empty, the suggestion sections and a facet while
-// typing, keyboard navigation over one flat list, Enter running the search on the grid, and the clear
-// button clearing the query and resetting pagination.
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useLocation } from "react-router";
@@ -95,7 +92,6 @@ describe("the search box", () => {
     expect(texts.some((t) => t.includes("Nacho Hat"))).toBe(true);
     expect(texts.some((t) => t.includes("Nacho Collection"))).toBe(true);
     expect(texts.at(-1)).toBe("See all 1 results");
-    // One suggest request answers the three sections (the collection row's mosaic then reads its own items).
     const suggests = client.calls.map((c) => new URL(c.url)).filter((u) => u.pathname === "/shop-api/v3/catalog/suggest");
     expect(suggests).toHaveLength(1);
     expect(suggests[0]!.searchParams.get("search")).toBe("hat");

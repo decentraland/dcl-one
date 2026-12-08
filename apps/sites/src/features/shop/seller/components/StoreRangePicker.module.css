@@ -13,7 +13,6 @@
   overflow: hidden;
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: var(--dcl-radius-md);
-  /* The Shop's washed field purple, which no token carries. */
   background: #3c1556;
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
   color: var(--dcl-neutrals-snow);
@@ -97,7 +96,6 @@
   border-color: var(--dcl-neutrals-snow);
 }
 
-/* The month is the shared WebSelect, clear of the previous-month arrow at the column's left. */
 .select {
   flex: none;
 }
@@ -177,7 +175,6 @@
   display: flex;
   gap: var(--dcl-space-8);
 }
-
 
 @media (max-width: 720px) {
   .root {

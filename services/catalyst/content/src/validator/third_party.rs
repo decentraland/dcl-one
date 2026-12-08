@@ -434,7 +434,6 @@ mod tests {
     }
 
     const EXTRA_FIELD: (&str, &str) = (r#""metadata":{"#, r#""metadata":{"extraField":"x","#);
-    // Appended so the first occurrence keeps its position and the hash still matches.
     const REPEATED_KEY: (&str, &str) = (r#""mappings"]"#, r#""mappings","name"]"#);
     const PROOF_AS_KEY: (&str, &str) = (r#""hashingKeys":["#, r#""hashingKeys":["merkleProof","#);
 
@@ -468,7 +467,6 @@ mod tests {
     }
 
     #[test]
-    // Regression guard: the rule must stay ungated.
     fn full_commit_applies_regardless_of_timestamp() {
         for timestamp in [0, 1_600_000_000_000, Timestamp::MAX] {
             let mut deployment = edited_woodie(EXTRA_FIELD);
@@ -486,7 +484,6 @@ mod tests {
 
     #[test]
     fn uncommitted_metadata_field_is_rejected_for_emotes() {
-        // Same rule and message shape through the emote entry point.
         let edit = format!(r#"{}"emoteDataADR74":{{}},"#, EXTRA_FIELD.1);
         let raw = std::str::from_utf8(WOODIE_0)
             .unwrap()
@@ -508,7 +505,6 @@ mod tests {
 
     #[test]
     fn first_uncommitted_field_follows_javascript_property_order() {
-        // Insertion order, not sorted order; integer-like keys come first.
         for (fields, expected) in [
             (r#""zField":"x","aField":"y","#, "zField"),
             (r#""zField":"x","7":"y","#, "7"),

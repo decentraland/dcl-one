@@ -41,8 +41,8 @@ type PairBody = {
   signature?: string;
 };
 
-// POST only: an explicit GET answer keeps React Router's "no loader" error, and the
-// stack it adds in development, out of the response, so dev and prod answer alike.
+// POST only: a GET answer keeps React Router's "no loader" error and its development stack out of the response, so dev
+// and prod answer alike.
 export function loader() {
   return Response.json({ ok: false, error: "method not allowed" }, { status: 405, headers: { allow: "POST" } });
 }
@@ -58,8 +58,6 @@ export async function action({ request }: { request: Request }) {
   try {
     return await answer(body, request);
   } catch (err) {
-    // The session store is unreachable (the database is down, a checkout timed out): the client
-    // retries; the detail stays in the log, never in the answer.
     console.error(`[pair] ${body.kind ?? "request"} failed: ${err instanceof Error ? err.message : String(err)}`);
     return json(503, { error: "pairing is unavailable, try again shortly" });
   }

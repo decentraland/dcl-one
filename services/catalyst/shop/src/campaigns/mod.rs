@@ -1010,8 +1010,6 @@ mod tests {
             }
         };
 
-        // By hand: the first writes A and holds it uncommitted while the
-        // second replaces the set with B whole; the first cannot commit.
         let mut first = catalogue::begin(
             &state,
             Purpose::Describe,
@@ -1034,7 +1032,6 @@ mod tests {
         assert!(serialization_failure(&err), "{err}");
         assert_eq!(stored("fresh").await, std::slice::from_ref(&b));
 
-        // Through the retrying writer, at once: each round keeps one set.
         for tag in ["r0", "r1", "r2", "r3", "r4", "r5"] {
             let (x, y) = tokio::join!(
                 replace_tag_collections(&state, tag, std::slice::from_ref(&a), "x"),
@@ -1090,8 +1087,6 @@ mod tests {
             .await
             .ok()
             .unwrap();
-        // A first write holds the tag's rows; the second blocks on them with
-        // its snapshot taken, then conflicts when the first commits.
         let mut first = catalogue::begin(
             &state,
             Purpose::Describe,

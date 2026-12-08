@@ -17,7 +17,6 @@ import { flush } from './upload';
 
 export * from './selectors';
 
-/** Backoff between failed uploads: 1, 2, 4… minutes, capped at an hour before the jitter below. */
 const MIN_BACKOFF_MS = 60_000;
 const MAX_BACKOFF_MS = 60 * 60_000;
 // Each wait is stretched by a random 0–20%, so clients that failed together (an outage, the
@@ -30,7 +29,6 @@ export type DeleteStatus = 'idle' | 'confirming' | 'deleting' | 'deleted' | 'fai
 
 export interface SharedTurnsState {
   status: 'idle' | 'loading' | 'loaded' | 'failed';
-  // Bumped by every reset load and delete; a page from an older one is stale.
   generation: number;
   turns: api.AiSharingStoredTurn[];
   next: string | null;
@@ -39,11 +37,9 @@ export interface SharedTurnsState {
 
 export interface DigestsState {
   status: 'idle' | 'loading' | 'loaded' | 'failed';
-  // Bumped by every reset load and erasure; a page from an older one is stale.
   generation: number;
   digests: api.AiSharingDigest[];
   next: string | null;
-  // Pages on screen, so a reload after an erasure brings back as many.
   pages: number;
 }
 
@@ -53,25 +49,15 @@ export interface WalletBackoff {
 }
 
 export interface AiSharingState {
-  /** The consent card's "Not now", for this app run only. */
   notNow: boolean;
   queued: AiSharingQueuedItem[];
   deleteStatus: DeleteStatus;
   deletedCount: number | null;
-  /** The wallet whose consent this run has settled with the service, so uploads may start. */
   syncedWallet: string | null;
-  /** Upload backoff per wallet (lowercase): another wallet's failures don't hold this one back. */
   backoff: Record<string, WalletBackoff>;
-  /** How many views show the upload queue; it is read again after an upload only while one does. */
   queueShown: number;
-  /**
-   * The service's consent version differs from the text this app shows (newer, or not yet
-   * rolled out). No grant from this app can be accepted, so it stops offering sharing.
-   */
   versionMismatch: boolean;
-  /** What the signed-in wallet has shared, as the service holds it (Settings). */
   shared: SharedTurnsState;
-  /** The summaries made of the signed-in wallet's conversations (Settings). */
   digests: DigestsState;
 }
 
@@ -88,7 +74,6 @@ const initialState: AiSharingState = {
   digests: { status: 'idle', generation: 0, digests: [], next: null, pages: 0 },
 };
 
-/** A rejection from a load that a newer reset or erasure already replaced. */
 const isStale = (payload: unknown, generation: number) =>
   typeof payload === 'object' &&
   payload !== null &&
@@ -133,7 +118,6 @@ const slice = createSlice({
           nextUploadAt: Date.now() + Math.round(wait * (1 + BACKOFF_JITTER * payload.jitter)),
         };
       },
-      // The random draw happens here, so the reducer stays a pure function of its action.
       prepare: (payload: { wallet: string; retryAfterSeconds?: number }) => ({
         payload: { ...payload, jitter: Math.random() },
       }),
@@ -215,7 +199,6 @@ const slice = createSlice({
   },
 });
 
-/** The plain reducers' action creators; the thunks in this folder dispatch them. */
 export const sliceActions = slice.actions;
 
 export const actions = {

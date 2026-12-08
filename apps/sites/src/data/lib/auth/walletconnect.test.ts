@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 type Run = (address: string, send: (method: string, params: unknown[]) => Promise<unknown>, signal: AbortSignal) => Promise<unknown>;
 
-// The web-core session, driven by hand: the test pairs it (runs `run`), or ends it without an account.
 const web = vi.hoisted(() => ({
   startWalletConnectApproval: vi.fn(),
   startWalletConnectSignIn: vi.fn(),
@@ -21,13 +20,11 @@ function session() {
     return { uri: "wc:example", qrDataUrl: "data:image/svg+xml,", connected, cancel: vi.fn(), ended: ended.signal };
   });
   return {
-    /** The wallet pairs `address`: the approval's `run` starts, and the session lasts until it settles. */
     pair: (address: string, send = vi.fn(async () => "0xsig")) => {
       const running = run(address, send, ended.signal);
       void running.then((value) => finish(value));
       return running;
     },
-    /** The session ends without an account, for `reason`. */
     end: (reason: Error) => {
       ended.abort(reason);
       finish(null);
@@ -54,7 +51,6 @@ describe("pairWalletConnectForApproval", () => {
     const account = await pairing.account;
     expect(account?.address).toBe("0xabc");
     expect(await account?.send("personal_sign", ["0x68"])).toBe("0xsig");
-    // The session lasts until the approval closes it.
     let settled = false;
     void running.then(() => (settled = true));
     await Promise.resolve();

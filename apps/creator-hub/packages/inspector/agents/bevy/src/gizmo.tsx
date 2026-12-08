@@ -64,19 +64,17 @@ const AXES: Axis[] = ['x', 'y', 'z'];
 // visual radii — so thinning the meshes never makes a handle harder to click.
 const SHAFT_LEN = 1.1;
 const SHAFT_R = 0.02;
-const HANDLE_R = 0.12; // legacy collider radius (grab is analytic; kept for the mesh)
-// Translate arrow-head cone at the tip of each arm (a cylinder with zero top
-// radius — the SDK has no dedicated cone mesh).
+const HANDLE_R = 0.12;
 const CONE_LEN = 0.26;
 const CONE_R = 0.075;
-const SCALE_FACTOR = 0.12; // fraction of camera distance
+const SCALE_FACTOR = 0.12;
 const MIN_SCALE = 0.2;
 const MAX_SCALE = 50;
 
 const AXIS_ROTATION: Record<Axis, Quaternion> = {
-  x: Quaternion.fromEulerDegrees(0, 0, -90), // +Y arrow → +X
+  x: Quaternion.fromEulerDegrees(0, 0, -90),
   y: Quaternion.fromEulerDegrees(0, 0, 0),
-  z: Quaternion.fromEulerDegrees(90, 0, 0), // +Y arrow → +Z
+  z: Quaternion.fromEulerDegrees(90, 0, 0),
 };
 const AXIS_COLOR: Record<Axis, Color4> = {
   x: Color4.create(0.9, 0.2, 0.2, 1),
@@ -115,7 +113,6 @@ function paintVisual(mesh: Entity, key: DragAxis, color: Color4, translucent = f
   (hoverVisuals[key] ??= []).push({ mesh, base: color, translucent });
 }
 
-/** The actual material write shared by paintVisual (base) and the hover resolver. */
 function applyVisualMaterial(
   mesh: Entity,
   color: Color4,
@@ -156,7 +153,6 @@ const SIDE_RING_LEVEL = 0.7;
 // (avoids ~190 material writes every frame + shimmer). Enough steps for a smooth
 // gradient across the ring.
 const RING_CUE_BUCKETS = 10;
-// The last brightness bucket written per segment mesh, so we skip no-op writes.
 const ringSegBucket = new Map<Entity, number>();
 
 /** Write a ring segment's material at brightness `b` (0..1): the base axis colour,
@@ -184,12 +180,8 @@ function updateRingDepthCue(): void {
   if (camT === null) return;
   const rootRot = Transform.get(gizmoRoot).rotation as Quaternion;
   const activeAxis = drag !== null ? drag.axis : hoverKey;
-  // View dir from the ring centre (≈ selectedPos) to the camera — constant per
-  // frame, so compute once and reuse for both the front-ring pick and the arc fade.
   const toCam = Vector3.normalize(Vector3.subtract(camT.position, selectedPos));
 
-  // The single ring whose plane most faces the camera (|dot(worldNormal, toCam)|,
-  // 0 edge-on → 1 face-on) — brightened as the "front" ring.
   let frontAxis: Axis = 'x';
   let frontFace = -1;
   for (const axis of AXES) {
@@ -205,8 +197,6 @@ function updateRingDepthCue(): void {
   for (const axis of AXES) {
     const segs = ringSegmentsOf[axis];
     if (!segs) continue;
-    // Whole-ring level: the front ring full, the others dimmed. This is the
-    // "which ring is closer" cue independent of the per-segment arc fade.
     const ringLevel = axis === frontAxis ? FRONT_RING_LEVEL : SIDE_RING_LEVEL;
     if (axis === activeAxis) {
       // setHover owns the hovered/dragged ring — clear our buckets so when it
@@ -223,7 +213,7 @@ function updateRingDepthCue(): void {
       const facing = (Vector3.dot(dir, toCam) + 1) * 0.5;
       const b = facing * ringLevel;
       const bucket = Math.round(b * RING_CUE_BUCKETS);
-      if (ringSegBucket.get(s.mesh) === bucket) continue; // unchanged → skip write
+      if (ringSegBucket.get(s.mesh) === bucket) continue;
       ringSegBucket.set(s.mesh, bucket);
       paintRingSegment(s.mesh, AXIS_COLOR[axis], bucket / RING_CUE_BUCKETS);
     }
@@ -239,8 +229,8 @@ function setHover(key: DragAxis | null): void {
     for (const v of hoverVisuals[k] ?? [])
       applyVisualMaterial(v.mesh, v.base, hovered, v.translucent);
   };
-  repaint(hoverKey, false); // restore the previously-hovered handle
-  repaint(key, true); // highlight the newly-hovered one
+  repaint(hoverKey, false);
+  repaint(key, true);
   hoverKey = key;
 }
 
@@ -255,8 +245,8 @@ const PLANE_AXES: Record<PlaneKey, [Axis, Axis]> = {
   yz: ['y', 'z'],
 };
 const PLANE_NORMAL_AXIS: Record<PlaneKey, Axis> = { xy: 'z', xz: 'y', yz: 'x' };
-const PLANE_SIZE = 0.24; // quad side length at scale 1 (small, Blender-style patch)
-const PLANE_OFFSET = 0.42; // quad center's offset from the gizmo center, per axis
+const PLANE_SIZE = 0.24;
+const PLANE_OFFSET = 0.42;
 const planeGroupOf: Partial<Record<PlaneKey, Entity>> = {};
 
 type DragAxis = Axis | 'xyz' | PlaneKey | 'free';
@@ -316,15 +306,9 @@ const RING_R = 0.95;
 const RING_SEGMENTS = 64;
 const RING_SEG_R = 0.024;
 
-// Scale handle geometry: a short axis shaft capped with a cube (vs translate's
-// arrow), grabbed like the translate arm; drag distance → per-axis multiplier.
 const SCALE_BOX = 0.14;
-// The white cube at the scale gizmo's center: dragging it scales all three axes
-// proportionally (matching the Babylon ScaleGizmo's uniform-scale center cube).
 const SCALE_CENTER_BOX = 0.18;
 let scaleCenterGroup: Entity | null = null;
-// The free gizmo's indicator: a small box at the entity center. Dragging it moves
-// the entity on the world XZ plane (Y=0), matching the Babylon free gizmo.
 const FREE_BOX = 0.22;
 let freeGroup: Entity | null = null;
 
@@ -343,8 +327,6 @@ let selectedEntities: SelectionEntry[] = [];
 // A representative selected entity id (the first) — drives the grab/overlay/
 // anchor guards below, which only care THAT something is selected. Null = empty.
 let selected: Entity | null = null;
-// The gizmo's world anchor: the CENTROID of the selected entities' positions
-// (the single entity's position when N=1). Null when nothing is selected.
 let selectedPos: Vector3 | null = null;
 // The rotation the gizmo's handles align to when locally aligned: the single
 // entity's world rotation, or IDENTITY for a multi-selection (per-axis handles
@@ -352,7 +334,6 @@ let selectedPos: Vector3 | null = null;
 // reset to identity for multi). The SCALE gizmo aligns to this always (scale is
 // only meaningful on local axes); TRANSLATE/ROTATE when `alignToWorld` is off.
 let selectedRot: Quaternion = Quaternion.Identity();
-// The toolbar's "align to world" checkbox (inspector-supplied via set-selection).
 let alignToWorld = true;
 // The editor's snap increments (position: world units, rotation: radians,
 // scale: factor) when snapping is on, else null. Inspector-supplied via
@@ -360,11 +341,9 @@ let alignToWorld = true;
 // inspector re-snaps the merged Transform authoritatively on commit.
 let snap: { position: number; rotation: number; scale: number } | null = null;
 
-/** Quantize `value` to multiples of `step` (no-op for step ≤ 0). */
 function snapStep(value: number, step: number): number {
   return step > 0 ? Math.round(value / step) * step : value;
 }
-// Which gizmo the inspector wants shown (translate/rotate/scale/free).
 let gizmoMode: GizmoMode = 'translate';
 // Scene-local → engine-world offset (base parcel × 16m). The inspector renders
 // every scene at the ORIGIN (SceneContext.rootNode at 0,0,0), so the positions
@@ -407,14 +386,10 @@ interface DragState {
   // in-plane delta is taken whole). Frozen for the whole drag so a mid-drag
   // selection repost can't change the math under the pointer.
   axisDir: Vector3;
-  center: Vector3; // entity world position at drag start
+  center: Vector3;
   planeNormal: Vector3;
   startHit: Vector3;
-  // Rotate only: the signed angle (radians) swept so far, about `axis`.
   angle?: number;
-  // Scale only: the along-axis offset of the start hit from center (per-axis) or
-  // the normalizing arm length (uniform), and the current scale factor
-  // (committed on release).
   startAlong?: number;
   factor?: number;
   // The selection snapshot at drag start: each entity's start world pose + its
@@ -446,7 +421,6 @@ export function setEditingEnabled(enabled: boolean): void {
   }
 }
 
-/** Whether the gizmo is anchored, drawn and hover-highlighted this frame. */
 function gizmoActive(): boolean {
   return isGizmoActive({
     editingEnabled,
@@ -454,7 +428,6 @@ function gizmoActive(): boolean {
     modeDrawsHandles: isSupportedMode(gizmoMode),
   });
 }
-// The entity's live position during a drag (committed on release).
 let dragPos: Vector3 | null = null;
 
 // One raycast serves both gizmo grab (handles on CL_POINTER=1) and entity pick
@@ -467,8 +440,6 @@ const PICK_OR_HANDLE_MASK = 1 | 2;
 // the gizmo is always visible regardless of world geometry (never occluded).
 const GIZMO_LAYER = 4;
 let gizmoCamera: Entity | null = null;
-// The canvas size the gizmo render target is currently sized for (device px +
-// dpr), so gizmoSystemInner re-syncs the target only when the viewport changes.
 let lastCanvasW = 0;
 let lastCanvasH = 0;
 let lastCanvasDpr = 0;
@@ -556,7 +527,6 @@ export function getGroundPointAtPointer(ndc?: {
   // host overlay captures it). Fall back to the engine pointer when no NDC given.
   const ray = ndc ? rayFromNdc(ndc.x, ndc.y) : pointerRay();
   if (ray === null) return null;
-  // Ground plane at engine-world y=0 (the scene's base plane), normal up.
   const hit = rayPlaneIntersect(ray.origin, ray.dir, sceneOffset, Vector3.Up());
   if (hit === null) return null;
   const local = Vector3.subtract(hit, sceneOffset);
@@ -576,7 +546,6 @@ function rayFromNdc(ndcX: number, ndcY: number): { origin: Vector3; dir: Vector3
   const canvas = UiCanvasInformation.getOrNull(engine.RootEntity);
   const aspect = canvas && canvas.height > 0 ? canvas.width / canvas.height : 16 / 9;
   const tanHalfFovY = Math.tan(engineFovY / 2);
-  // Camera-space direction: +x right, +y up, forward is +z (SDK convention).
   const camDir = Vector3.create(ndcX * tanHalfFovY * aspect, ndcY * tanHalfFovY, 1);
   const dir = Vector3.normalize(Vector3.rotate(camDir, camT.rotation as Quaternion));
   return { origin: { ...camT.position }, dir };
@@ -603,7 +572,6 @@ export function setSelectedEntity(
   // clear while the sentinel is active — UNLESS setSpawnGizmo itself is driving
   // this (drivingSpawn), which is the one path allowed to attach/clear the spawn.
   if (entities.length === 0 && isSpawnSentinel() && !drivingSpawn) return;
-  // Drop the ROOT/null entity (0) — it's never a real transform target.
   selectedEntities = entities
     .filter(e => e.entity !== 0)
     .map(e => ({
@@ -613,14 +581,11 @@ export function setSelectedEntity(
     }));
   selected = selectedEntities.length > 0 ? selectedEntities[0].entity : null;
   selectedPos = selectedEntities.length > 0 ? centroidOf(selectedEntities) : null;
-  // Local-align handle orientation: the single entity's rotation, else identity
-  // for a group (no shared local frame — matches the Babylon multi gizmos).
   selectedRot =
     selectedEntities.length === 1 ? { ...selectedEntities[0].rot } : Quaternion.Identity();
   alignToWorld = worldAligned;
   snap = snapValues;
   gizmoMode = mode;
-  // Show handles for translate / rotate / scale; `free` shows none.
   if (selected === null || selectedPos === null || !isSupportedMode(mode)) {
     hideGizmo();
   } else {
@@ -628,7 +593,6 @@ export function setSelectedEntity(
   }
 }
 
-/** The average of the selected entities' world positions — the gizmo's pivot. */
 function centroidOf(entries: SelectionEntry[]): Vector3 {
   let sum = Vector3.Zero();
   for (const e of entries) sum = Vector3.add(sum, e.pos);
@@ -662,7 +626,6 @@ export function setSpawnGizmo(position: { x: number; y: number; z: number } | nu
   drivingSpawn = true;
   try {
     if (position === null) {
-      // Clear only if the sentinel is what's selected (don't stomp a real entity).
       if (isSpawnSentinel()) setSelectedEntity([]);
       return;
     }
@@ -683,7 +646,6 @@ export function setSpawnGizmo(position: { x: number; y: number; z: number } | nu
   }
 }
 
-/** Modes that draw handles. `free` draws a center indicator (world-XZ move). */
 function isSupportedMode(mode: GizmoMode): boolean {
   return mode === 'translate' || mode === 'rotate' || mode === 'scale' || mode === 'free';
 }
@@ -703,13 +665,11 @@ export function setupGizmo(): void {
   setupGizmoCamera();
   hideGizmo();
   engine.addSystem(gizmoSystem);
-  // Composite the gizmo camera's render ON TOP of the viewport.
   ReactEcsRenderer.setUiRenderer(gizmoOverlay);
-  // Keep the gizmo camera's FOV matched to the engine's (for grab accuracy).
   void refreshEngineFov();
   let fovTick = 0;
   engine.addSystem(() => {
-    if (fovTick++ % 120 === 0) void refreshEngineFov(); // ~every couple seconds
+    if (fovTick++ % 120 === 0) void refreshEngineFov();
   });
 }
 
@@ -744,7 +704,7 @@ function setupGizmoCamera(): void {
     width: size.width,
     height: size.height,
     layer: GIZMO_LAYER,
-    clearColor: Color4.create(0, 0, 0, 0), // transparent → only the gizmo shows
+    clearColor: Color4.create(0, 0, 0, 0),
     mode: { $case: 'perspective', perspective: { fieldOfView: engineFovY } },
   });
   CameraLayer.create(cam, {
@@ -814,7 +774,6 @@ function buildGizmo(): void {
     MeshRenderer.setCylinder(shaft, SHAFT_R, SHAFT_R);
     paintVisual(shaft, axis, AXIS_COLOR[axis]);
 
-    // Arrow head: a cone (zero-top-radius cylinder) pointing outward at the tip.
     const cone = engine.addEntity();
     Transform.create(cone, {
       position: Vector3.create(0, SHAFT_LEN + CONE_LEN / 2, 0),
@@ -824,7 +783,6 @@ function buildGizmo(): void {
     MeshRenderer.setCylinder(cone, CONE_R, 0);
     paintVisual(cone, axis, AXIS_COLOR[axis]);
 
-    // A fat collider along the axis so the handle is easy to grab.
     const handle = engine.addEntity();
     Transform.create(handle, {
       position: Vector3.create(0, SHAFT_LEN / 2, 0),
@@ -991,7 +949,6 @@ function buildRotateRing(root: Entity, axis: Axis): void {
   ringSegmentsOf[axis] = segments;
 }
 
-/** Show the handle group for the active mode, hide the others. */
 function setModeVisibility(): void {
   const shown = Vector3.One();
   const hidden = Vector3.Zero();
@@ -1053,7 +1010,6 @@ function pointerRay(): PointerRay | null {
   return { origin: camT.position, dir: dir as Vector3 };
 }
 
-/** Intersect a ray with a plane through `p0` with normal `n`. */
 function rayPlaneIntersect(origin: Vector3, dir: Vector3, p0: Vector3, n: Vector3): Vector3 | null {
   const denom = Vector3.dot(dir, n);
   if (Math.abs(denom) < 1e-6) return null;
@@ -1062,7 +1018,6 @@ function rayPlaneIntersect(origin: Vector3, dir: Vector3, p0: Vector3, n: Vector
   return Vector3.add(origin, Vector3.scale(dir, t));
 }
 
-/** Drag plane containing the axis and most facing the camera. */
 function axisDragPlaneNormal(axisDir: Vector3, camForward: Vector3): Vector3 {
   const c = Vector3.cross(axisDir, camForward);
   const n = Vector3.cross(c, axisDir);
@@ -1081,18 +1036,18 @@ function raySegmentDistance(
   b: Vector3,
 ): { dist: number; t: number } {
   const RAY_LEN = 100000;
-  const d1 = Vector3.scale(dir, RAY_LEN); // ray as a long segment from origin
-  const d2 = Vector3.subtract(b, a); // the axis segment
+  const d1 = Vector3.scale(dir, RAY_LEN);
+  const d2 = Vector3.subtract(b, a);
   const r = Vector3.subtract(origin, a);
-  const A = Vector3.dot(d1, d1); // squared length of ray segment
-  const e = Vector3.dot(d2, d2); // squared length of axis segment
+  const A = Vector3.dot(d1, d1);
+  const e = Vector3.dot(d2, d2);
   const f = Vector3.dot(d2, r);
   const c = Vector3.dot(d1, r);
   const bb = Vector3.dot(d1, d2);
   const denom = A * e - bb * bb;
   let s = 0;
-  if (denom > 1e-9) s = Math.min(Math.max((bb * f - c * e) / denom, 0), 1); // ray param [0,1]
-  let tSeg = (bb * s + f) / (e < 1e-9 ? 1 : e); // axis param
+  if (denom > 1e-9) s = Math.min(Math.max((bb * f - c * e) / denom, 0), 1);
+  let tSeg = (bb * s + f) / (e < 1e-9 ? 1 : e);
   if (tSeg < 0) {
     tSeg = 0;
     s = Math.min(Math.max(-c / (A < 1e-9 ? 1 : A), 0), 1);
@@ -1129,11 +1084,10 @@ function pickAxisAnalytic(ray: { origin: Vector3; dir: Vector3 }): Axis | null {
   return best;
 }
 
-/** Closest distance between a ray (origin, unit dir, t≥0) and a point. */
 function rayPointDistance(origin: Vector3, dir: Vector3, p: Vector3): number {
   const toP = Vector3.subtract(p, origin);
   const t = Vector3.dot(toP, dir);
-  if (t < 0) return Vector3.length(toP); // point is behind the ray
+  if (t < 0) return Vector3.length(toP);
   return Vector3.distance(Vector3.add(origin, Vector3.scale(dir, t)), p);
 }
 
@@ -1147,7 +1101,6 @@ function pickTranslateHandleAnalytic(ray: {
 }): Axis | PlaneKey | null {
   if (selectedPos === null) return null;
   const scale = cameraDistanceScale(selectedPos);
-  // Forgiving band around each quad (same hand-aimed-click reasoning as arms).
   const margin = PLANE_SIZE * 0.35 * scale;
   const lo = (PLANE_OFFSET - PLANE_SIZE / 2) * scale - margin;
   const hi = (PLANE_OFFSET + PLANE_SIZE / 2) * scale + margin;
@@ -1203,7 +1156,7 @@ function pickRotateAxisAnalytic(ray: { origin: Vector3; dir: Vector3 }): Axis | 
   if (selectedPos === null) return null;
   const scale = cameraDistanceScale(selectedPos);
   const ringR = RING_R * scale;
-  const tol = ringR * 0.25; // forgiving band around the ring
+  const tol = ringR * 0.25;
   let best: Axis | null = null;
   let bestErr = Infinity;
   for (const axis of AXES) {
@@ -1241,8 +1194,6 @@ function pickHandleAtRay(ray: { origin: Vector3; dir: Vector3 }): DragAxis | nul
  * world normal), measured in a stable basis so successive frames compare
  * consistently. */
 function angleOnRing(hit: Vector3, center: Vector3, n: Vector3): number {
-  // Two orthonormal in-plane basis vectors (u, v) with u×v = n; the reference
-  // just needs to not be parallel to n.
   const ref = Math.abs(n.y) > 0.99 ? Vector3.Forward() : Vector3.Up();
   const u = Vector3.normalize(Vector3.cross(ref, n));
   const v = Vector3.cross(n, u);
@@ -1322,8 +1273,6 @@ function gizmoSystemInner(): void {
   if (selectedPos !== null && drag === null && gizmoActive()) {
     const t = Transform.getMutable(gizmoRoot);
     t.position = { ...selectedPos };
-    // Orient the handles to the entity's rotation when locally aligned (scale
-    // always; translate when align-to-world is off — see the selectedRot note).
     t.rotation = isGizmoLocallyAligned() ? { ...selectedRot } : Quaternion.Identity();
     const s = cameraDistanceScale(selectedPos);
     t.scale = Vector3.create(s, s, s);
@@ -1386,7 +1335,6 @@ function gizmoSystemInner(): void {
     }
   }
 
-  // Resolve a pick raycast (only set when the analytic grab missed).
   if (grabPending && picker !== null) {
     const result = RaycastResult.getOrNull(picker);
     if (result !== null && result.timestamp === rayTs) {
@@ -1421,7 +1369,6 @@ function gizmoSystemInner(): void {
     }
   }
   if (editingEnabled && lastHoverEntity !== 0) {
-    // Editing re-enabled → clear any hint the host is still showing.
     lastHoverEntity = 0;
     bus.postToPage({ kind: 'hover', entity: 0 });
   }
@@ -1451,7 +1398,6 @@ function gizmoSystemInner(): void {
     }
   }
 
-  // Drive / finish an active drag.
   if (drag !== null) {
     if (up) endDrag();
     else updateDrag();
@@ -1542,7 +1488,6 @@ function emitHover(result: { hits: readonly SceneHit[] }): void {
   }
 }
 
-/** Emit a pick from a raycast result (nearest authored hit, id ≥ 512). */
 function emitPick(
   result: { hits: readonly SceneHit[] },
   mods: { shift: boolean; ctrl: boolean },
@@ -1785,7 +1730,6 @@ function updateDrag(): void {
   // onto the arm's direction, snapping the along-axis distance.
   let newPos: Vector3;
   if (drag.axis === 'free') {
-    // Free move lives on the world XZ plane — snap world X and Z independently.
     let delta = worldDelta;
     if (snap !== null) {
       delta = Vector3.create(
@@ -1829,7 +1773,6 @@ function updateDrag(): void {
   emitLiveDragCommit();
 }
 
-/** A commit transform on the wire (entity id + the field(s) the mode changed). */
 type CommitTransform = {
   entity: number;
   position?: { x: number; y: number; z: number };
@@ -1883,7 +1826,6 @@ function buildDragTransforms(d: DragState, finalPos: Vector3 | null): CommitTran
     });
   }
 
-  // Translate: the whole selection moves by the centroid's world delta.
   if (finalPos === null) return [];
   const delta = Vector3.subtract(finalPos, d.center);
   return d.entities.map(e => {
@@ -1942,8 +1884,6 @@ function endDrag(): void {
   dragPos = null;
   if (d === null || selected === null) return;
 
-  // Reset the drag's visual feedback on the gizmo; the entity's real transform
-  // updates via the commit → CRDT, and the inspector re-anchors + re-aligns.
   if (d.mode === 'rotate' && gizmoRoot !== null) {
     Transform.getMutable(gizmoRoot).rotation = isGizmoLocallyAligned()
       ? { ...selectedRot }

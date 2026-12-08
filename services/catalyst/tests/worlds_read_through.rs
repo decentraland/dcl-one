@@ -104,7 +104,6 @@ async fn fake_about(
     let Some(scenes) = st.worlds.get(&name).filter(|s| !s.is_empty()) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    // The newest scene only, as upstream's /about answers.
     let urns: Vec<String> = scenes
         .last()
         .map(|id| format!("urn:decentraland:entity:{id}?=&baseUrl={base}/contents/"))
@@ -168,7 +167,6 @@ async fn fake_subgraph(
 ) -> Json<Value> {
     let mut st = s.lock();
     st.requests += 1;
-    // The NAME's holder by label (worlds asks who holds a world's NAME).
     if let Some(label) = body["variables"]["name"].as_str() {
         let nfts: Vec<Value> = st
             .names
@@ -390,7 +388,6 @@ impl Node {
         tag: &str,
         downloads: Option<Downloads>,
     ) -> Self {
-        // The read-through alone, as a node without WORLDS_CONTENT_MIRROR_ENABLED runs it.
         let settings = MirrorSettings::for_tests(source).read_through_only();
         Self::with_settings(pool, settings, source, tag, downloads).await
     }
@@ -521,7 +518,6 @@ async fn a_world_not_held_is_mirrored_on_first_read_then_served_locally() {
     );
     assert!(node.storage.exist(&id).await.unwrap());
     assert!(node.storage.exist(&file_hash).await.unwrap());
-    // Only the scene host's files are stored; an asset is read through when first asked for.
     let asset_hash = hash_bytes_v1(&asset_of("rt.dcl.eth"));
     assert!(!node.storage.exist(&asset_hash).await.unwrap());
     assert_eq!(content_calls(&fake, &asset_hash), 0);
@@ -540,14 +536,12 @@ async fn a_world_not_held_is_mirrored_on_first_read_then_served_locally() {
     assert_eq!(scenes["scenes"][0]["size"], LISTED_SIZE);
     assert_eq!(about_calls(&fake, "rt.dcl.eth"), 1);
 
-    // A personal world is its own address's to publish, NAME or none.
     let personal = format!("{}.dcl.eth", address(INTRUDER_KEY));
     add_world(&fake, &personal).await;
     let (status, about) = node.get(&format!("/world/{personal}/about")).await;
     assert_eq!(status, StatusCode::OK, "{about}");
     assert_eq!(node.signatures(&personal).await[0].1, address(INTRUDER_KEY));
 
-    // A world the upstream does not have: asked once, then the cached miss answers.
     for _ in 0..2 {
         let (status, _) = node.get("/world/nope.dcl.eth/about").await;
         assert_eq!(status, StatusCode::NOT_FOUND);
@@ -749,8 +743,6 @@ async fn a_world_scene_whose_chain_does_not_sign_it_stores_nothing() {
     let (fake, base) = start_fake().await;
     let node = Node::new(scratch.pool.clone(), &base, "unsigned", true).await;
     let (id, file_hash) = add_world(&fake, "unsigned.dcl.eth").await;
-    // The owner's signature, but over another entity: the chain names this scene and does not
-    // sign it.
     let forged = chain(OWNER_KEY, &id, &file_hash).await;
     fake.lock().chains.insert(id.clone(), forged);
 
@@ -775,7 +767,6 @@ async fn a_world_scene_signed_by_one_who_may_not_publish_the_world_stores_nothin
     let (fake, base) = start_fake().await;
     let node = Node::new(scratch.pool.clone(), &base, "intruder", true).await;
     let (id, file_hash) = add_world(&fake, "taken.dcl.eth").await;
-    // A valid signature by an address that holds no NAME.
     let intruder = chain(INTRUDER_KEY, &id, &id).await;
     fake.lock().chains.insert(id.clone(), intruder);
 
@@ -788,11 +779,9 @@ async fn a_world_scene_signed_by_one_who_may_not_publish_the_world_stores_nothin
     );
     assert!(node.scene_rows("taken.dcl.eth").await.is_empty());
     assert!(!node.storage.exist(&id).await.unwrap());
-    // Refused before the entity is fetched.
     assert_eq!(content_calls(&fake, &id), 0);
     assert_eq!(content_calls(&fake, &file_hash), 0);
     assert_eq!(world_rows(&scratch.pool).await, (0, 0));
-    // Upstream grants are not trusted unless asked to be.
     assert_eq!(fake.lock().permissions_calls, 0);
 
     drop(node);
@@ -810,7 +799,6 @@ async fn a_grantee_signed_world_is_taken_on_the_upstream_grant_only_when_its_own
     let node = Node::trusting_grants(scratch.pool.clone(), &base, "grants").await;
     let (owner, grantee) = (address(OWNER_KEY), address(INTRUDER_KEY));
     let stranger = "0x00000000000000000000000000000000000000dd";
-    // Each world's one scene signed by the grantee, who holds no NAME; OWNER holds every label.
     let grantee_world = |world: &'static str, perms: Option<Value>| {
         let fake = fake.clone();
         async move {
@@ -824,7 +812,6 @@ async fn a_grantee_signed_world_is_taken_on_the_upstream_grant_only_when_its_own
         }
     };
 
-    // The owner the upstream names holds the NAME here and lists the signer: accepted.
     let (id, _) = grantee_world(
         "granted.dcl.eth",
         Some(permissions(
@@ -842,15 +829,12 @@ async fn a_grantee_signed_world_is_taken_on_the_upstream_grant_only_when_its_own
         vec![(published, grantee.clone())]
     );
 
-    // The upstream names an owner this node's NAME authority does not.
     let (id, _) = grantee_world(
         "otherowner.dcl.eth",
         Some(permissions(stranger, &[&grantee])),
     )
     .await;
-    // The signer is not on the list.
     let (id2, _) = grantee_world("unlisted.dcl.eth", Some(permissions(&owner, &[stranger]))).await;
-    // The permissions cannot be read.
     let (id3, _) = grantee_world("unreadable.dcl.eth", None).await;
     for (world, id) in [
         ("otherowner.dcl.eth", id),
@@ -863,8 +847,6 @@ async fn a_grantee_signed_world_is_taken_on_the_upstream_grant_only_when_its_own
         assert!(!node.storage.exist(&id).await.unwrap(), "{world}");
         assert_eq!(content_calls(&fake, &id), 0, "{world}");
     }
-    // Asked once per fill for the grant, once more by the accepted fill for its access setting,
-    // and a refused world is not asked again while its miss is remembered.
     let calls = fake.lock().permissions_calls;
     assert_eq!(calls, 5);
     let (status, _) = node.get("/world/unreadable.dcl.eth/about").await;
@@ -882,7 +864,6 @@ async fn a_world_fill_downloads_under_the_bound_content_fills_share() {
         return;
     };
     let (fake, base) = start_fake().await;
-    // One file in flight across every fill; the test holds it.
     let downloads = Downloads::new(1, Arc::new(ByteBudget::new(1024 * 1024 * 1024)));
     let node = Arc::new(
         Node::with_downloads(
@@ -907,7 +888,6 @@ async fn a_world_fill_downloads_under_the_bound_content_fills_share() {
     drop(held);
     let (status, about) = read.await.unwrap();
     assert_eq!(status, StatusCode::OK, "{about}");
-    // Fetched once: the bytes checked are the bytes stored.
     assert_eq!(content_calls(&fake, &id), 1);
     assert!(node.storage.exist(&file_hash).await.unwrap());
 
@@ -925,7 +905,6 @@ async fn a_local_or_blocked_world_with_no_scene_is_never_filled() {
     let node = Node::new(scratch.pool.clone(), &base, "kept", true).await;
     add_world(&fake, "local.dcl.eth").await;
     add_world(&fake, "blocked.dcl.eth").await;
-    // A local world with settings and no scene yet, and a mirrored world an admin blocked.
     sqlx::query(
         "INSERT INTO worlds.worlds (name, owner, title) VALUES ('local.dcl.eth', $1, 'mine')",
     )
@@ -976,7 +955,6 @@ async fn a_world_scene_signed_through_a_contract_wallet_link_stores_nothing() {
     let (fake, base) = start_fake().await;
     let node = Node::new(scratch.pool.clone(), &base, "eip1654", true).await;
     let (id, file_hash) = add_world(&fake, "wallet.dcl.eth").await;
-    // The NAME holder as signer and an EIP-1654 link no contract was asked about.
     fake.lock().chains.insert(
         id.clone(),
         json!([
@@ -1031,7 +1009,6 @@ async fn an_oversized_scene_chain_is_refused_before_anything_of_the_scene_is_fet
     let (fake, base) = start_fake().await;
     let node = Node::new(scratch.pool.clone(), &base, "oversized", true).await;
     let (id, file_hash) = add_world(&fake, "heavy.dcl.eth").await;
-    // The owner's valid chain, padded past any real one by a link the verifier never reaches.
     let mut padded = chain(OWNER_KEY, &id, &id).await;
     padded.as_array_mut().unwrap().push(json!({
         "type": "ECDSA_SIGNED_ENTITY", "payload": "x".repeat(64 * 1024), "signature": "0x00"
@@ -1040,7 +1017,6 @@ async fn an_oversized_scene_chain_is_refused_before_anything_of_the_scene_is_fet
 
     let (status, _) = node.get("/world/heavy.dcl.eth/about").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    // The chain is read from the world's listing, and the entity never fetched.
     assert_eq!(fake.lock().scenes_queries, vec!["limit=20&offset=0"]);
     assert_eq!(content_calls(&fake, &id), 0);
     assert_eq!(content_calls(&fake, &file_hash), 0);
@@ -1059,13 +1035,10 @@ async fn a_world_of_many_scenes_is_filled_whole_on_a_miss_from_its_listing_chain
     };
     let (fake, base) = start_fake().await;
     let node = Node::new(scratch.pool.clone(), &base, "many", true).await;
-    // Past one page of the listing.
     let ids = add_scenes(&fake, "many.dcl.eth", 23).await;
 
     let (status, about) = node.get("/world/many.dcl.eth/about").await;
     assert_eq!(status, StatusCode::OK, "{about}");
-    // Every scene, not only the newest that `/about` lists, each with the chain it was published
-    // with and its signer.
     let mut sorted = ids.clone();
     sorted.sort();
     let rows: Vec<String> = node
@@ -1089,7 +1062,6 @@ async fn a_world_of_many_scenes_is_filled_whole_on_a_miss_from_its_listing_chain
     for id in &ids {
         assert!(node.storage.exist(id).await.unwrap(), "{id}");
     }
-    // The chains come with the listing's two pages: no scene is asked for again by its id.
     assert_eq!(
         fake.lock().scenes_queries,
         vec!["limit=20&offset=0", "limit=20&offset=20"]
@@ -1113,8 +1085,6 @@ async fn an_older_scene_signed_by_one_who_may_not_publish_is_left_out_of_the_fil
     let (fake, base) = start_fake().await;
     let node = Node::new(scratch.pool.clone(), &base, "older", true).await;
     let ids = add_scenes(&fake, "older.dcl.eth", 3).await;
-    // The source pages oldest first, so `ids[0]` is the oldest scene. It carries a valid
-    // signature by an address that holds no NAME, as a former owner's or a collaborator's would.
     let (newest, older) = (&ids[2], &ids[0]);
     let intruder = chain(INTRUDER_KEY, older, older).await;
     fake.lock().chains.insert(older.clone(), intruder);
@@ -1130,12 +1100,10 @@ async fn an_older_scene_signed_by_one_who_may_not_publish_is_left_out_of_the_fil
         .map(|(id, _)| id)
         .collect();
     assert_eq!(rows, kept);
-    // Nothing of the scene left out is fetched or stored.
     assert_eq!(content_calls(&fake, older), 0);
     assert!(!node.storage.exist(older).await.unwrap());
     assert!(node.storage.exist(newest).await.unwrap());
 
-    // The newest scene still decides: signed by the same address, the world is not filled.
     let (fake, base) = start_fake().await;
     let node = Node::new(scratch.pool.clone(), &base, "newest", true).await;
     let ids = add_scenes(&fake, "newest.dcl.eth", 3).await;
@@ -1157,7 +1125,6 @@ async fn older_scenes_with_an_over_size_malformed_or_empty_chain_are_left_out_of
     };
     let (fake, base) = start_fake().await;
     let node = Node::new(scratch.pool.clone(), &base, "badchains", true).await;
-    // Oldest first: three older scenes with chains this node refuses, then the newest, signed.
     let ids = add_scenes(&fake, "badchains.dcl.eth", 4).await;
     let mut padded = chain(OWNER_KEY, &ids[0], &ids[0]).await;
     padded.as_array_mut().unwrap().push(json!({
@@ -1199,9 +1166,6 @@ async fn an_older_scene_whose_grant_cannot_be_read_fails_the_whole_fill() {
     };
     let (fake, base) = start_fake().await;
     let node = Node::trusting_grants(scratch.pool.clone(), &base, "grantfault").await;
-    // The newest scene is the NAME holder's. The oldest is signed by an address that holds no
-    // NAME, so only an upstream grant could take it, and the world's `/permissions` answers 500:
-    // a fault, not a refusal, so no scene of the world is stored.
     let ids = add_scenes(&fake, "grantfault.dcl.eth", 3).await;
     let intruder = chain(INTRUDER_KEY, &ids[0], &ids[0]).await;
     {
@@ -1234,8 +1198,6 @@ async fn an_older_scene_whose_chain_does_not_sign_it_fails_the_whole_fill() {
     };
     let (fake, base) = start_fake().await;
     let node = Node::new(scratch.pool.clone(), &base, "forgedolder", true).await;
-    // The oldest scene's chain names the NAME holder as signer but signs another entity: the
-    // signer may publish, the signature is wrong, and that fails the fill instead of a skip.
     let ids = add_scenes(&fake, "forgedolder.dcl.eth", 3).await;
     let forged = chain(OWNER_KEY, &ids[0], &ids[1]).await;
     fake.lock().chains.insert(ids[0].clone(), forged);
@@ -1268,7 +1230,6 @@ async fn a_world_that_becomes_local_or_blocked_mid_fill_is_left_alone() {
                    VALUES ($1, 'elsewhere', timezone('UTC', now()))"
         .to_string();
 
-    // Both upstream before the first fill: the names reader memoizes what the owner holds.
     add_world(&fake, "race.dcl.eth").await;
     add_world(&fake, "raced.dcl.eth").await;
 
@@ -1279,8 +1240,6 @@ async fn a_world_that_becomes_local_or_blocked_mid_fill_is_left_alone() {
             let node = node.clone();
             tokio::spawn(async move { node.get(&format!("/world/{world}/about")).await })
         };
-        // The fill has passed its up-front check and waits on the scene listing: the row lands
-        // now.
         tokio::time::timeout(WAIT, gate.entered.notified())
             .await
             .expect("hang guard: the fill never asked for its scene");
@@ -1305,7 +1264,6 @@ async fn a_world_that_becomes_local_or_blocked_mid_fill_is_left_alone() {
 
         assert_eq!(snapshot().await, before, "{world}");
         assert!(node.scene_rows(world).await.is_empty(), "{world}");
-        // The fill got as far as storing the files: only the row guard stopped it.
         let id = fake.lock().worlds[world][0].clone();
         assert!(node.storage.exist(&id).await.unwrap(), "{world}");
     }

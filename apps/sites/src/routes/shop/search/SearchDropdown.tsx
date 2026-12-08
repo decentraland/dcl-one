@@ -37,7 +37,6 @@ function Highlighted({ text, query }: { text: string; query: string }) {
   return <>{highlightMatches(text, query).map((seg, i) => (seg.match ? <mark key={i}>{seg.text}</mark> : <span key={i}>{seg.text}</span>))}</>;
 }
 
-/** "By {creator}": the name the suggestion carries, else the short address (no profile fetched per row). */
 function byCreator(address: string | null | undefined, name: string | null | undefined): string | undefined {
   if (!address && !name) return undefined;
   return t("search.byCreator", { name: name || shortAddress(address ?? "") });
@@ -48,7 +47,6 @@ function facetLabel(f: Facet): string {
   return subCategoryLabel(f.key) === f.key ? t(f.labelKey) : subCategoryLabel(f.key);
 }
 
-/** Where a facet sits: "Wearables · Accessories" for a category, "Rarity" for a rarity. */
 function facetPath(f: Facet): string {
   return f.kind === "category" ? f.parents.map((key) => t(key)).join(" · ") : t("assets.rarity");
 }

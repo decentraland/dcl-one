@@ -1,4 +1,3 @@
-// Files at the project root that package managers and build tools read as configuration.
 const PROTECTED_ROOT_FILES = new Set([
   'package.json',
   'package-lock.json',
@@ -11,7 +10,6 @@ const PROTECTED_ROOT_FILES = new Set([
   'tsconfig.json',
 ]);
 
-// Instructions that the AI assistants read from any folder of the project.
 const AGENT_INSTRUCTION_FILES = new Set([
   'agents.md',
   'agents.override.md',

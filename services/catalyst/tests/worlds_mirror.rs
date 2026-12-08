@@ -37,8 +37,6 @@ use catalyst::worlds::{Settings, WorldsState, ZERO_ADDRESS};
 
 use crate::db;
 
-// ── the fake upstream ──────────────────────────────────────────────────────
-
 struct Scene {
     id: String,
     entity: Value,
@@ -227,7 +225,6 @@ async fn fake_about(
             .get(&name)
             .cloned()
             .unwrap_or_else(|| format!("{base}/contents/"));
-        // The newest scene only, as upstream's /about answers (the last listed on a tie).
         let urns: Vec<String> = scenes
             .iter()
             .max_by_key(|sc| sc.created_at.clone())
@@ -446,7 +443,6 @@ impl Node {
             Some(self.settings.clone()),
             self.client.clone(),
         ));
-        // `/worlds` and `/world/{name}/settings` are the core's routes.
         let policy = Policy::new(self.pool.clone(), PersonalWorldsPolicy::disabled(), None);
         let core = Arc::new(CoreState::new(
             self.pool.clone(),
@@ -540,7 +536,6 @@ async fn mirror_passes_are_complete_resumable_and_never_touch_local_publishes() 
         (a[0].clone(), b, c[0].clone())
     };
 
-    // 1. A complete first pass: catalogue, scenes, files, markers.
     let ctx = node.ctx().await;
     let summary = node.pass(&ctx).await;
     assert_eq!(
@@ -599,7 +594,6 @@ async fn mirror_passes_are_complete_resumable_and_never_touch_local_publishes() 
             .all(|(_, d, m)| d == ZERO_ADDRESS && m.as_deref() == Some(fake.base.as_str()))
     );
 
-    // 2. The read routes over the mirrored rows.
     let (status, about) = node.get("/world/B.DCL.ETH/about").await;
     assert_eq!(status, StatusCode::OK, "{about}");
     let urns = about["configurations"]["scenesUrn"].as_array().unwrap();
@@ -667,7 +661,6 @@ async fn mirror_passes_are_complete_resumable_and_never_touch_local_publishes() 
     let (status, _) = node.get("/world/nothing.dcl.eth/about").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
-    // 3. An unchanged catalogue costs no /about call.
     let calls_before: BTreeMap<String, usize> = fake.state.lock().about_calls.clone();
     let summary = node.pass(&ctx).await;
     assert_eq!(
@@ -685,9 +678,6 @@ async fn mirror_passes_are_complete_resumable_and_never_touch_local_publishes() 
     );
     assert_eq!(node.pass_row("scenes").await.2, 2);
 
-    // 4. A local publish is refused, never overwritten, and stays served; the
-    //    mirrored scene written before it is retired, since the mirror never
-    //    refreshes the world again.
     sqlx::query(
         r#"INSERT INTO worlds.world_scenes (world_name, entity_id, deployment_auth_chain, entity, deployer, parcels, size, mirror_source)
            VALUES ('a.dcl.eth', 'bafkreilocal', '[]', '{"pointers":["9,9"],"metadata":{"scene":{"base":"9,9"}}}', '0xabc', '{9,9}', 1, NULL)"#,
@@ -729,7 +719,6 @@ async fn mirror_passes_are_complete_resumable_and_never_touch_local_publishes() 
         "the refusal is visible as the world's last error"
     );
 
-    // 5. A world the catalogue no longer lists is retired; its blobs stay.
     fake.state.lock().worlds.remove("c-ens");
     let summary = node.pass(&ctx).await;
     assert_eq!(
@@ -758,7 +747,6 @@ async fn mirror_passes_are_complete_resumable_and_never_touch_local_publishes() 
         "the index memo is short; a fresh page after the sweep"
     );
 
-    // 6. An interrupted pass resumes from its cursor: d is not re-fetched, e and f are.
     {
         let mut st = fake.state.lock();
         set_scenes(&mut st, "d.dcl.eth", &[("D", "0,0", &[("d.txt", b"d")])]);
@@ -815,8 +803,6 @@ async fn mirror_passes_are_complete_resumable_and_never_touch_local_publishes() 
             .unwrap();
     assert_eq!(listed, 5);
 
-    // 7. The guards: a scene base URL that names this node is a loop, and
-    //    bytes that do not hash to their CID are never stored.
     {
         let mut st = fake.state.lock();
         set_scenes(&mut st, "g.dcl.eth", &[("G", "0,0", &[("g.txt", b"g")])]);
@@ -887,8 +873,6 @@ async fn a_local_publish_landing_mid_download_is_never_overwritten() {
     }
     let publish = async {
         about_reached.cancelled().await;
-        // What a local publish leaves (core::store::deploy_scene), then an
-        // operator's block, all while the mirror waits on /about.
         sqlx::query(
             "UPDATE worlds.worlds SET mirror_source = NULL, blocked_since = timezone('UTC', now()) WHERE name = $1",
         )
@@ -956,7 +940,6 @@ async fn a_mirror_pass_keeps_an_operator_disable() {
     let ctx = node.ctx().await;
     assert_eq!(node.pass(&ctx).await.scenes.synced, 1);
 
-    // Operator block, so `/about` refuses it below.
     sqlx::query("UPDATE worlds.worlds SET blocked_since = timezone('UTC', now()) - interval '3 days' WHERE name = $1")
         .bind(world)
         .execute(&node.pool)
@@ -1089,7 +1072,6 @@ async fn a_mirror_pass_keeps_a_storage_identity_per_scene() {
         .unwrap()
         .0;
 
-    // M1 republished over 0,0 (a new entity), M2 dropped upstream.
     set_scenes(
         &mut fake.state.lock(),
         "m.dcl.eth",
@@ -1109,7 +1091,6 @@ async fn a_mirror_pass_keeps_a_storage_identity_per_scene() {
         "the dropped scene's identity retired"
     );
 
-    // Unlisted: every identity of the world retires.
     fake.state.lock().worlds.remove("m.dcl.eth");
     node.pass(&ctx).await;
     assert!(node.scene_rows("m.dcl.eth").await.is_empty());
@@ -1200,8 +1181,6 @@ async fn a_mirror_pass_that_lost_its_lease_changes_no_world() {
     };
     let recorded = pass_records().await;
 
-    // The index the stale pass reads no longer lists W and has a new M: the
-    // pass would unlist W, replace M1 and retire it.
     fake.state.lock().worlds.remove("w.dcl.eth");
     set_scenes(
         &mut fake.state.lock(),
@@ -1233,7 +1212,6 @@ async fn a_mirror_pass_that_lost_its_lease_changes_no_world() {
     assert_eq!(identities(&node.pool, "m.dcl.eth").await, identity);
     assert_eq!(pass_records().await, recorded, "no pass record written");
 
-    // The holder's pass takes the new index.
     node.pass(&ctx).await;
     let catalogue: Vec<String> =
         sqlx::query_scalar("SELECT world_name FROM worlds.remote_worlds ORDER BY world_name")
@@ -1299,8 +1277,6 @@ async fn a_lease_taken_mid_walk_stops_the_pass_before_its_next_commit() {
         );
         async move { run_pass(&client, &pool, &storage, &settings, None, &stale).await }
     });
-    // The catalogue and the walk's start committed under the lease; the
-    // world's fetch is in flight when another process takes it.
     tokio::time::timeout(
         std::time::Duration::from_secs(30),
         about_reached.cancelled(),
@@ -1441,7 +1417,6 @@ async fn a_catalogue_that_would_unlist_most_of_the_mirror_is_refused() {
         "{st}"
     );
 
-    // A small removal still goes through.
     {
         let mut st = fake.state.lock();
         for i in 0..60 {
@@ -1481,7 +1456,6 @@ async fn a_world_of_many_scenes_is_mirrored_whole_from_the_paged_listing() {
     let fake = start_fake().await;
     let node = Node::new(scratch.pool.clone(), &fake.base, "paged").await;
     let world = "many.dcl.eth";
-    // More scenes than one page of the listing, while /about names the newest only.
     let specs: Vec<(String, String, Vec<u8>)> = (0..25)
         .map(|i| {
             (
@@ -1517,10 +1491,11 @@ async fn a_world_of_many_scenes_is_mirrored_whole_from_the_paged_listing() {
     expected.sort();
     assert_eq!(held, expected, "every scene, not only the one /about names");
 
-    // A new scene upstream, and a listing that cannot be trusted: nothing is retired and the
-    // world waits for the next pass. A refusal (503, or 404 from a source without the route), a
-    // proxy that drops `offset`, a page without its rows, or a listing that moved while it was
-    // read (a held scene left out of the pages that the source still lists by id).
+    // A new scene upstream, or a listing that cannot be trusted: nothing is
+    // retired and the world waits for the next pass. A refusal (503, or 404 from
+    // a source without the route), a proxy that drops `offset`, a page without
+    // rows, or a listing that moved while read (a held scene missing from the
+    // pages) all count.
     add_scene(
         &mut fake.state.lock(),
         world,
@@ -1588,7 +1563,6 @@ async fn a_mirrored_world_keeps_the_upstream_deploy_times() {
         ],
     );
     ids.sort();
-    // The smallest id is the newest, so neither the id order nor a tie names it.
     let times = [
         (
             ids[1].clone(),
@@ -1700,9 +1674,7 @@ async fn a_mirror_pass_keeps_the_upstream_deployer_and_chain() {
         )
     };
     let signed_chain = chain(DEPLOYER_KEY, &signed_id, &signed_id).await;
-    // Names its scene but signs another id.
     let forged_chain = chain(DEPLOYER_KEY, &forged_id, &signed_id).await;
-    // Signs its scene, while the listing names someone else as the deployer.
     let other_chain = chain(DEPLOYER_KEY, &other_id, &other_id).await;
     let someone_else = "0x1111111111111111111111111111111111111111".to_string();
     {
@@ -1804,7 +1776,6 @@ async fn a_mirror_pass_copies_the_upstream_world_settings() {
     assert_eq!(about["configurations"]["skybox"]["fixedHour"], 43200.0);
     assert_eq!(about["comms"]["adapter"], "fixed-adapter:offline:offline");
 
-    // A new scene and no settings answer: the copied settings stay.
     {
         let mut st = fake.state.lock();
         st.settings.remove(world);
@@ -1875,7 +1846,6 @@ async fn a_mirror_pass_copies_the_upstream_access_setting() {
         permissions["permissions"]["access"],
         json!({"type": "allow-list", "wallets": [c], "communities": [community]})
     );
-    // Grants are this node's: none is taken from the source.
     assert_eq!(
         permissions["permissions"]["deployment"]["wallets"],
         json!([])
@@ -1906,7 +1876,6 @@ async fn a_mirror_pass_copies_the_upstream_access_setting() {
     .unwrap();
     assert_eq!(rechecks, 1, "the change queues the access recheck");
 
-    // The scenes are unchanged; the setting changes upstream and the next pass copies it.
     fake.state.lock().permissions.insert(
         world.to_string(),
         json!({"permissions": {"access": {"type": "shared-secret"}}, "summary": {}}),
@@ -1940,8 +1909,6 @@ async fn a_mirror_pass_copies_the_upstream_access_setting() {
             .unwrap();
     assert_eq!(listed, 0, "the allow-list goes with its type");
 
-    // An unreadable or unknown setting keeps what is stored; a world whose scenes are all held
-    // still syncs the rest.
     for (status, body) in [
         (Some(StatusCode::INTERNAL_SERVER_ERROR), json!({})),
         (
@@ -1964,7 +1931,6 @@ async fn a_mirror_pass_copies_the_upstream_access_setting() {
     }
     fake.state.lock().permissions_status = None;
 
-    // A world published here keeps its own setting.
     sqlx::query("UPDATE worlds.world_scenes SET mirror_source = NULL WHERE world_name = $1")
         .bind(world)
         .execute(&scratch.pool)
@@ -2029,7 +1995,6 @@ async fn an_access_setting_the_owner_made_here_is_kept_by_the_mirror() {
             json!({"permissions": {"access": {"type": "allow-list", "wallets": [c]}}, "summary": {}}),
         );
     }
-    // Set here before the mirror holds anything of the world: the source reports it open.
     store_access_for_owner(
         &scratch.pool,
         &WorldName::parse(early).unwrap(),
@@ -2068,7 +2033,6 @@ async fn an_access_setting_the_owner_made_here_is_kept_by_the_mirror() {
         json!({"type": "allow-list", "wallets": [c], "communities": []})
     );
 
-    // The owner edits the mirrored allow-list here; the source then opens the world.
     let added = modify_allow_list_access(
         &scratch.pool,
         &WorldName::parse(edited).unwrap(),
@@ -2183,7 +2147,6 @@ async fn an_owner_edit_here_is_kept_while_that_owner_holds_the_name() {
     );
     holds(seller).await;
 
-    // The seller retitles the world here; the source keeps its own title.
     update_world_settings(
         &node.pool,
         &WorldName::parse(world).unwrap(),
@@ -2252,8 +2215,6 @@ async fn an_owner_edit_here_is_kept_while_that_owner_holds_the_name() {
         .unwrap()
     );
 
-    // The source restricts the world: the copied access bumps the version even though the
-    // source's settings counter is not ahead.
     fake.state.lock().permissions.insert(
         world.to_string(),
         permissions(seller, json!({"type": "allow-list", "wallets": [seller]})),
@@ -2262,7 +2223,6 @@ async fn an_owner_edit_here_is_kept_while_that_owner_holds_the_name() {
     assert_eq!(access_type(&node, world).await, "allow-list");
     assert_eq!(world_row(&node.pool, world).await.2, edited.2 + 1);
 
-    // A marked row from before the setter was recorded takes this node's holder as it.
     sqlx::query(
         "UPDATE worlds.worlds SET access_set_here = true, access_set_by = NULL WHERE name = $1",
     )
@@ -2276,7 +2236,6 @@ async fn an_owner_edit_here_is_kept_while_that_owner_holds_the_name() {
         (true, Some(seller.into()), true, Some(seller.into()))
     );
 
-    // A disabled row takes no copy.
     sqlx::query("UPDATE worlds.worlds SET blocked_since = timezone('UTC', now()) WHERE name = $1")
         .bind(world)
         .execute(&node.pool)
@@ -2303,9 +2262,6 @@ async fn an_owner_edit_here_is_kept_while_that_owner_holds_the_name() {
         .await
         .unwrap();
 
-    // The name sold to the buyer, who restricts it here, while the source still names the
-    // seller and reports the world open: the buyer's restriction stays, and the seller's
-    // settings give way to the source's.
     store_access_for_owner(
         &node.pool,
         &WorldName::parse(world).unwrap(),
@@ -2333,7 +2289,6 @@ async fn an_owner_edit_here_is_kept_while_that_owner_holds_the_name() {
         world_row(&node.pool, world).await.0.as_deref(),
         Some("Sold")
     );
-    // The source catching up changes nothing.
     fake.state.lock().permissions.insert(
         world.to_string(),
         permissions(buyer, json!({"type": "unrestricted"})),
@@ -2341,7 +2296,6 @@ async fn an_owner_edit_here_is_kept_while_that_owner_holds_the_name() {
     node.pass(&ctx).await;
     assert_eq!(access_type(&node, world).await, "allow-list");
 
-    // Sold again: the buyer's mark gives way to the source's access.
     holds(third).await;
     node.pass(&ctx).await;
     assert_eq!(
@@ -2350,7 +2304,6 @@ async fn an_owner_edit_here_is_kept_while_that_owner_holds_the_name() {
     );
     assert_eq!(access_type(&node, world).await, "unrestricted");
 
-    // Without an owner lookup (no policy), a mark is kept.
     store_access_for_owner(
         &node.pool,
         &WorldName::parse(world).unwrap(),
@@ -2404,7 +2357,6 @@ async fn an_unchanged_mirrored_world_takes_settings_and_listing_updates() {
     );
     let ctx = node.ctx().await;
 
-    // 1. No settings answer and a listing without times or chain: the `/about` fallback.
     let summary = node.pass(&ctx).await;
     assert_eq!(summary.scenes.synced, 1, "{summary:?}");
     assert_eq!(
@@ -2414,8 +2366,6 @@ async fn an_unchanged_mirrored_world_takes_settings_and_listing_updates() {
     );
     assert_eq!(node.scene_rows(world).await[0].1, ZERO_ADDRESS);
 
-    // 2. Nothing redeployed; the source now answers settings and lists the deployment's
-    // times, chain and deployer.
     let chain = chain(DEPLOYER_KEY, &id, &id).await;
     {
         let mut st = fake.state.lock();
@@ -2448,7 +2398,6 @@ async fn an_unchanged_mirrored_world_takes_settings_and_listing_updates() {
     assert_eq!(row["createdAt"], "2026-01-02T03:04:05.000Z");
     assert_eq!(row["size"], "77");
 
-    // 3. A settings edit upstream, no deployment.
     fake.state.lock().settings.insert(
         world.to_string(),
         json!({"title": "Edited", "skybox_time": 600, "settings_version": 4}),
@@ -2459,8 +2408,6 @@ async fn an_unchanged_mirrored_world_takes_settings_and_listing_updates() {
         (Some("Edited".into()), Some(600), 4)
     );
 
-    // 4. A row ahead of its source (bumped by earlier ingests) never goes back: an unchanged
-    // answer leaves it, a change moves it one past.
     sqlx::query("UPDATE worlds.worlds SET settings_version = 9 WHERE name = $1")
         .bind(world)
         .execute(&node.pool)
@@ -2574,8 +2521,6 @@ async fn a_mirrored_world_holds_the_thumbnail_its_settings_name() {
         );
     }
 
-    // A world imported before alias tracking gets the mapping from its held CID
-    // even when the source no longer serves the hex URL.
     sqlx::query("DELETE FROM worlds.thumbnail_aliases WHERE legacy_sha256 = $1")
         .bind(&sha)
         .execute(&node.pool)
@@ -2587,7 +2532,6 @@ async fn a_mirrored_world_holds_the_thumbnail_its_settings_name() {
     assert_eq!(settings["thumbnail_hash"], json!(cid), "{settings}");
     assert_eq!(get_legacy(&sha).await.unwrap().status(), StatusCode::OK);
 
-    // A row that stored the source's hex key itself takes the held copy on the next pass.
     sqlx::query("UPDATE worlds.worlds SET thumbnail_hash = $2 WHERE name = $1")
         .bind("upload.dcl.eth")
         .bind(&sha)
@@ -2599,7 +2543,6 @@ async fn a_mirrored_world_holds_the_thumbnail_its_settings_name() {
     let (_, settings) = node.get("/world/upload.dcl.eth/settings").await;
     assert_eq!(settings["thumbnail_hash"], json!(cid), "{settings}");
 
-    // A thumbnail the source names but fails to serve keeps the stored one and its version.
     let version = world_row(&node.pool, "upload.dcl.eth").await.2;
     fake.state.lock().settings.insert(
         "upload.dcl.eth".to_string(),
@@ -2610,7 +2553,6 @@ async fn a_mirrored_world_holds_the_thumbnail_its_settings_name() {
     assert_eq!(settings["thumbnail_hash"], json!(cid), "{settings}");
     assert_eq!(world_row(&node.pool, "upload.dcl.eth").await.2, version);
 
-    // A saved hex key keeps its bytes even after the source clears the thumbnail.
     fake.state.lock().settings.insert(
         "upload.dcl.eth".to_string(),
         json!({"title": "Thumb", "settings_version": version + 1}),

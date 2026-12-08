@@ -305,7 +305,6 @@ pub(super) async fn delete_account(
         }
     }
 
-    // Persist the one-use claim before dispatching the external deletion request.
     match claim_attempt(
         magic.limits,
         &state.pool,

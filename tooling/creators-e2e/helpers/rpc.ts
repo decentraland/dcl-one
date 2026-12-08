@@ -19,12 +19,10 @@ import { privateKeyToAccount } from 'viem/accounts'
 import { RARITIES } from '../fixtures'
 import { TEST_PRIVATE_KEY } from './session'
 
-// One fake chain per run, behind both the app's read node and the mock wallet: a transaction the wallet sends
-// is the one the read node returns a receipt for.
+// One fake chain behind both the app's read node and the mock wallet.
 
 const encode = (types: string, values: readonly unknown[]) => encodeAbiParameters(parseAbiParameters(types), values)
 
-/** Functions the app sends, decoded in `app.transactions` and by the fake builder-server. */
 export const CONTRACT_FUNCTIONS = parseAbi([
   'function approve(address spender, uint256 amount)',
   'function createCollection(address forwarder, address factory, bytes32 salt, string name, string symbol, string baseURI, address creator, (string rarity, uint256 price, address beneficiary, string metadata)[] items)',
@@ -40,10 +38,8 @@ export const CONTRACT_FUNCTIONS = parseAbi([
   'function reviewThirdPartyWithRoot(string thirdPartyId, bytes32 root, (uint256 qty, bytes32 salt, bytes32 sigR, bytes32 sigS, uint8 sigV)[] slots)'
 ])
 
-/** Positional arguments that also answer by parameter name; integers are bigints, structs plain objects. */
 export type DecodedArgs = readonly unknown[] & Record<string, unknown>
 
-/** Selectors the app sends whose arguments no spec reads yet: named only. */
 const NAMED_SELECTORS: Record<string, string> = {
   '0x6f773280': 'cancelSignature',
   '0xd41feedf': 'cancelSignature',
@@ -56,31 +52,23 @@ export type SentTransaction = {
   from: string
   to: string
   data: string
-  /** The function name, when the selector is known. */
   fn?: string
-  /** Decoded arguments, when the function is in CONTRACT_FUNCTIONS. */
   args?: DecodedArgs
-  /** Sent through the transactions relayer as a meta-transaction rather than from the wallet. */
   relayed?: boolean
 }
 
-// The two executeMetaTransaction layouts lib/chain/metaTransaction encodes: r/s/v apart, or one signature blob.
 const META_TRANSACTION = parseAbi([
   'function executeMetaTransaction(address userAddress, bytes functionSignature, bytes32 sigR, bytes32 sigS, uint8 sigV)',
   'function executeMetaTransaction(address userAddress, bytes functionData, bytes signature)'
 ])
 
 export type ChainOptions = {
-  /** MANA balance (wei) of every account. Default 0. */
   manaBalanceWei?: string
-  /** MANA allowance (wei) every spender has. Default unlimited, so no approve is needed. */
   manaAllowanceWei?: string
-  /** Functions whose first transaction reverts (receipt status 0, never applied); later ones succeed. */
   revertOnce?: string[]
 }
 
 export const MANA_USD_AGGREGATOR = '0x' + 'ae'.repeat(20)
-// ~0.27 USD per MANA at 8 decimals.
 const MANA_USD_RATE = 26960836
 
 type RpcCall = { id?: number | string; method: string; params?: unknown[] }
@@ -120,15 +108,12 @@ export function createChain(opts: ChainOptions = {}, signer = privateKeyToAccoun
       return encode('(string, uint256, uint256)', [[rarity.name, BigInt(rarity.maxSupply), BigInt(rarity.prices.MANA)]])
     },
     [toFunctionSelector('contractSignatureIndex()')]: () => encode('uint256', [0n]),
-    // ThirdPartyRegistry: an approved third party already on chain, and its slot price in USD.
     [toFunctionSelector('thirdParties(string)')]: () =>
       encode('bool, bytes32, uint256, uint256, uint256, string, string', [true, zeroHash, 100n, 0n, 1n, '', '']),
     [toFunctionSelector('itemSlotPrice()')]: () => encode('uint256', [parseEther('100')]),
     [toFunctionSelector('programmaticBasePurchasedSlots()')]: () => encode('uint256', [0n]),
-    // ChainlinkOracle: USD per MANA at 18 decimals.
     [toFunctionSelector('getRate()')]: () => encode('uint256', [parseEther('0.27')]),
     [toFunctionSelector('signerSignatureIndex(address)')]: () => encode('uint256', [0n]),
-    // Every contract's meta-transaction nonce for the signer.
     [toFunctionSelector('getNonce(address)')]: () => encode('uint256', [0n])
   }
 
@@ -154,7 +139,6 @@ export function createChain(opts: ChainOptions = {}, signer = privateKeyToAccoun
     }
   }
 
-  // Every hash settles: a block at height 1 with the current head at 1 is one confirmation.
   const receipt = (hash: string) => {
     const tx = transactions.find(t => t.hash === hash)
     return {
@@ -208,14 +192,12 @@ export function createChain(opts: ChainOptions = {}, signer = privateKeyToAccoun
     }
   }
 
-  /** The read node's JSON-RPC endpoint, batched or single. */
   function handleRpc(body: string): unknown {
     const parsed = JSON.parse(body) as RpcCall | RpcCall[]
     const one = (call: RpcCall) => ({ jsonrpc: '2.0', id: call.id, result: answer(call) })
     return Array.isArray(parsed) ? parsed.map(one) : one(parsed)
   }
 
-  /** The mock wallet's EIP-1193 `request`, run in node so signatures are real and transactions are logged. */
   async function walletRequest(method: string, params: unknown[] = []): Promise<unknown> {
     switch (method) {
       case 'eth_requestAccounts':
@@ -239,8 +221,7 @@ export function createChain(opts: ChainOptions = {}, signer = privateKeyToAccoun
           primaryType: string
           message: Record<string, unknown>
         }
-        // Signed over the fields the domain sets, ignoring any EIP712Domain in `types`: viem's own derivation
-        // would drop a chainId sent as a string.
+        // Signed over the domain's own fields: viem would drop a chainId sent as a string.
         const types: Record<string, readonly TypedDataParameter[]> = {
           ...typed.types,
           EIP712Domain: domainType(typed.domain)
@@ -269,10 +250,7 @@ export function createChain(opts: ChainOptions = {}, signer = privateKeyToAccoun
     return hash
   }
 
-  /**
-   * The transactions relayer: unwraps the meta-transaction and runs its inner call as the signer. It doesn't verify
-   * the signature (signer, domain or nonce), so a relayed spec covers the routing, not the signing.
-   */
+  /** Unwraps the meta-transaction and runs its inner call as the signer; does not verify signer, domain or nonce. */
   function relay(body: string): { ok: true; txHash: string } {
     const { transactionData } = JSON.parse(body) as { transactionData: { from: string; params: [string, string] } }
     const [contract, metaData] = transactionData.params

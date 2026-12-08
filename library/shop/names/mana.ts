@@ -40,7 +40,6 @@ export class InsufficientManaError extends Error {
   }
 }
 
-/** The two direct wallet calls a registrar purchase can make, with zero native value. */
 export function nameManaCalls(chainId: ChainId, name: string, account: string) {
   if (name !== name.trim() || !validateName(name).ok) throw new Error("Choose 2-15 letters or numbers for your NAME.");
   const buyer = evmAddress(account);
@@ -57,7 +56,6 @@ export function nameManaCalls(chainId: ChainId, name: string, account: string) {
   };
 }
 
-/** Check the contract identities and the fixed token price, including when restoring a web purchase. */
 export async function checkNameController(chainId: ChainId, reader: ChainReader): Promise<void> {
   const network = landNetwork(chainId);
   if (reader.chainId !== chainId) throw new NameControllerChangedError();
@@ -89,7 +87,6 @@ export async function readNameManaTerms({ chainId, buyer, name, reader }: NameMa
   return { balance, allowance };
 }
 
-/** Resume a known registration or submit the purchase. The host checks the wallet at handoff and observes its approval. */
 export async function submitNameWithMana(
   purchase: NameManaPurchase,
   review: ReviewToken,

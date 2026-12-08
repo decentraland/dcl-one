@@ -362,7 +362,6 @@ async fn occupied_rooms(
                 return None;
             }
             let target = Target::of(&realm, &id, &w.node_realm)?;
-            // LiveKit counts the hosting pod's server participant too.
             let count = joined + usize::from(w.pods.contains_key(&target.pod_name()));
             Some(json!({"room": target.room, "realm": realm, "sceneId": id, "numParticipants": count}))
         })
@@ -651,12 +650,10 @@ async fn a_join_starts_one_pod_with_the_contract_metadata() {
         SUPERVISOR
     );
 
-    // The other replica (or a second join) creating it again is success, and makes no second pod.
     let again = Target::of("main", SCENE_A, &GenesisRoomRealm::default()).unwrap();
     assert_eq!(h.controller.ensure(&again, false).await, Start::Exists);
     assert_eq!(h.world.lock().pods.len(), 1);
 
-    // A scene that is not multiplayer gets no pod, and the verdict is cached.
     let plain = Target::of("main", "bafkreiplain", &GenesisRoomRealm::default()).unwrap();
     assert!(matches!(
         h.controller.ensure(&plain, false).await,
@@ -710,7 +707,6 @@ async fn a_pod_mints_only_for_its_own_scene() {
         "Decentraland scene listener grant\nVersion: 1\nRealm: main\nSceneId: bafkreiscenea\nSession: {SESSION}\nRects: 1,2,1,2;9,9,9,9\nExpiration: "
     )));
 
-    // Pod B's token yields B's scene, never A's: the request names no scene.
     let (status, body) = h
         .mint(
             &token_b,
@@ -721,7 +717,6 @@ async fn a_pod_mints_only_for_its_own_scene() {
     assert_eq!(body["sceneId"], SCENE_B);
     assert!(body.get("roomAdapter").is_none());
 
-    // A token whose pod has another UID now (a pod recreated under the same name) is refused.
     let name_a = h.pod(SCENE_A).unwrap()["metadata"]["name"]
         .as_str()
         .unwrap()
@@ -789,8 +784,6 @@ async fn unpinned_terminating_and_superseded_pods_are_refused() {
             .unwrap()
             .remove("deletionTimestamp");
     });
-    // Nothing active at the base is a content fault, never a supersession: the supervisor
-    // would end the scene on a 409.
     h.world.lock().active.remove("1,2");
     let (status, body) = h.mint(&token, want.clone()).await;
     assert_eq!(
@@ -846,7 +839,6 @@ async fn an_emptied_room_s_pod_stops_after_the_grace_period() {
         h.pod(SCENE_A).unwrap()["metadata"]["annotations"][ANNOTATION_ROOM_EMPTY_SINCE].clone();
     assert!(stamped.is_string(), "the empty room is stamped");
 
-    // A join clears the stamp; the room empties again, and past the grace period the pod goes.
     h.controller.handle_event(&join(SCENE_A)).await;
     assert!(
         h.pod(SCENE_A).unwrap()["metadata"]["annotations"]
@@ -859,7 +851,6 @@ async fn an_emptied_room_s_pod_stops_after_the_grace_period() {
     h.controller.reconcile().await.unwrap();
     assert!(h.pod(SCENE_A).is_none(), "stopped after the grace period");
 
-    // Restarts never fail a pod; a failed one is stopped and its scene cools down.
     h.controller.handle_event(&join(SCENE_B)).await;
     h.edit_pod(SCENE_B, |pod| {
         pod["status"]["containerStatuses"][0]["restartCount"] = json!(500);
@@ -871,7 +862,6 @@ async fn an_emptied_room_s_pod_stops_after_the_grace_period() {
         pod["status"]["phase"] = json!("Failed");
     });
     h.controller.reconcile().await.unwrap();
-    // Kept, stamped, for the cooldown: its name holds any start off.
     assert!(failed_at(&h, SCENE_B).is_string());
     let target = Target::of("main", SCENE_B, &GenesisRoomRealm::default()).unwrap();
     assert_eq!(h.controller.ensure(&target, false).await, Start::Exists);
@@ -888,7 +878,6 @@ async fn a_world_scene_starts_only_for_its_own_world() {
             "bafkreiworld".into(),
             ("Boedo.dcl.eth".into(), "0,0".into()),
         );
-        // Declares another world than the room's.
         w.world_entities.insert(
             "bafkreiforged".into(),
             ("other.dcl.eth".into(), "0,0".into()),
@@ -916,7 +905,6 @@ async fn a_world_scene_starts_only_for_its_own_world() {
     assert_eq!(pods.len(), 1);
     let pod = pods.values().next().unwrap();
     let annotations = &pod["metadata"]["annotations"];
-    // The realm exactly as the world's /about names it.
     assert_eq!(
         annotations["multiplayer.decentraland.org/realm"],
         "Boedo.dcl.eth"
@@ -932,11 +920,9 @@ async fn a_world_scene_starts_only_for_its_own_world() {
             .starts_with("w1:")
     );
 
-    // A scene hash paired with a world it does not declare gets no pod.
     h.controller.handle_event(&event("bafkreiforged")).await;
     assert_eq!(h.world.lock().pods.len(), 1);
 
-    // The world pod mints for its world.
     let name = pod["metadata"]["name"].as_str().unwrap().to_owned();
     let uid = pod["metadata"]["uid"].as_str().unwrap().to_owned();
     h.world.lock().tokens.insert("world".into(), (name, uid));
@@ -956,7 +942,6 @@ async fn a_world_scene_starts_only_for_its_own_world() {
 #[tokio::test]
 async fn a_scene_over_the_parcel_cap_gets_no_pod() {
     let mut h = harness().await;
-    // Each fake Genesis scene has two parcels.
     h.controller.guards = Guards::new(
         "main",
         "",
@@ -1053,7 +1038,6 @@ async fn a_roster_that_cannot_be_read_never_stops_a_pod() {
     h.world.lock().roster_down = true;
     h.controller.reconcile().await.unwrap();
     assert!(h.pod(SCENE_A).is_some());
-    // A gatekeeper without the strict routes (404) is an error too, never an empty room.
     {
         let mut w = h.world.lock();
         w.roster_down = false;
@@ -1061,7 +1045,6 @@ async fn a_roster_that_cannot_be_read_never_stops_a_pod() {
     }
     h.controller.reconcile().await.unwrap();
     assert!(h.pod(SCENE_A).is_some());
-    // Nor is an unstamped pod stamped on a leave it cannot confirm.
     h.edit_pod(SCENE_A, |pod| {
         pod["metadata"]["annotations"]
             .as_object_mut()
@@ -1087,7 +1070,6 @@ async fn a_join_racing_the_stop_of_its_pod_never_loses_the_room() {
     h.edit_pod(SCENE_A, |pod| {
         pod["metadata"]["annotations"][ANNOTATION_ROOM_EMPTY_SINCE] = json!("2026-01-01T00:00:00Z");
     });
-    // The stop wins: the pod is deleted after the join read it and before the join's clear.
     h.world.lock().after_get = Some(Box::new(|w: &mut World| {
         w.pods.remove(&name_of(SCENE_A));
     }));
@@ -1101,7 +1083,6 @@ async fn a_join_racing_the_stop_of_its_pod_never_loses_the_room() {
         h.pod(SCENE_A).expect("the queued room was started again")["metadata"]["uid"].clone();
     assert_ne!(first, second);
 
-    // The clear wins: the join lands after the pass decided to stop and before its delete.
     {
         let mut w = h.world.lock();
         w.rooms.insert("1,2".into(), vec![]);
@@ -1129,7 +1110,6 @@ async fn a_join_racing_the_stop_of_its_pod_never_loses_the_room() {
         second
     );
     assert!(empty_since(&h, SCENE_A).is_null());
-    // The next pass reads players and keeps it.
     h.second.reconcile().await.unwrap();
     assert_eq!(h.pod(SCENE_A).unwrap()["metadata"]["uid"], second);
 }
@@ -1143,7 +1123,6 @@ async fn a_join_while_the_pod_terminates_is_retried_once_it_is_gone() {
     });
     let old_uid = h.pod(SCENE_A).unwrap()["metadata"]["uid"].clone();
     h.controller.handle_event(&join(SCENE_A)).await;
-    // A pass while it still terminates keeps the room pending.
     h.controller.reconcile().await.unwrap();
     assert_eq!(h.pod(SCENE_A).unwrap()["metadata"]["uid"], old_uid);
     h.world.lock().pods.remove(&name_of(SCENE_A));
@@ -1162,7 +1141,6 @@ async fn a_failed_or_vanished_pod_with_players_is_restarted_after_its_cooldown()
         Duration::from_secs(60),
         Duration::from_secs(0),
     );
-    // Scene B stays empty, so the starts here are A's alone.
     h.world.lock().rooms.insert("5,5".into(), vec![]);
     h.controller.handle_event(&join(SCENE_A)).await;
     let first = h.pod(SCENE_A).unwrap()["metadata"]["uid"].clone();
@@ -1177,7 +1155,6 @@ async fn a_failed_or_vanished_pod_with_players_is_restarted_after_its_cooldown()
         .clone();
     assert_ne!(first, second);
 
-    // Evicted: gone between passes without this controller's delete.
     h.world.lock().pods.remove(&name_of(SCENE_A));
     h.controller.reconcile().await.unwrap();
     let third =
@@ -1198,7 +1175,6 @@ async fn a_failed_pod_waits_out_its_cooldown() {
     h.controller.reconcile().await.unwrap();
     let stamped = failed_at(&h, SCENE_A);
     assert!(stamped.is_string());
-    // The kubelet restarts the supervisor and its last exit changes: the stamp still decides.
     h.edit_pod(SCENE_A, |pod| {
         pod["status"]["initContainerStatuses"][0]["lastState"] =
             json!({"terminated": {"exitCode": 1}});
@@ -1207,7 +1183,6 @@ async fn a_failed_pod_waits_out_its_cooldown() {
     let pod = h.pod(SCENE_A).unwrap();
     assert_eq!(pod["metadata"]["uid"], uid, "kept for the cooldown");
     assert_eq!(failed_at(&h, SCENE_A), stamped, "stamped once");
-    // It mints nothing while it cools down.
     let want = json!({"v": 1, "want": ["room-adapter"], "engineStart": 0});
     assert_eq!(h.mint(&token, want).await.1["error"], "terminating");
 }
@@ -1227,7 +1202,6 @@ async fn a_crash_looping_pod_with_players_is_left_to_the_kubelet() {
     }
     assert_eq!(h.pod(SCENE_A).unwrap()["metadata"]["uid"], uid);
 
-    // Emptied, it still stops after the grace period.
     h.world.lock().rooms.insert("1,2".into(), vec![]);
     h.edit_pod(SCENE_A, |pod| {
         pod["metadata"]["annotations"][ANNOTATION_ROOM_EMPTY_SINCE] = json!("2026-01-01T00:00:00Z");
@@ -1275,7 +1249,6 @@ fn fail(h: &Harness, scene: &str, kind: &str) {
             pod["status"]["initContainerStatuses"][0]["lastState"] =
                 json!({"terminated": {"exitCode": 78}});
         }),
-        // The supervisor exited 78 and the kubelet has not restarted it yet.
         "fatal-now" => h.edit_pod(scene, |pod| {
             pod["status"]["initContainerStatuses"][0]["state"] =
                 json!({"terminated": {"exitCode": 78}});
@@ -1302,7 +1275,6 @@ async fn an_occupied_scene_is_replaced_after_every_cooldown_without_a_join() {
     h.controller.handle_event(&join(SCENE_A)).await;
     h.controller.reconcile().await.unwrap();
     let mut uid = h.pod(SCENE_A).unwrap()["metadata"]["uid"].clone();
-    // Eight failures of every kind: there is no lifetime count.
     for kind in ["failed", "evicted", "fatal", "fatal-now", "stuck"].repeat(2) {
         fail(&h, SCENE_A, kind);
         h.controller.reconcile().await.unwrap();
@@ -1321,12 +1293,10 @@ async fn an_occupied_scene_is_replaced_after_every_cooldown_without_a_join() {
         uid = pod["metadata"]["uid"].clone();
     }
 
-    // Deleted from outside (drained): no failure, started again at once.
     fail(&h, SCENE_A, "deleted");
     h.controller.reconcile().await.unwrap();
     assert_ne!(h.pod(SCENE_A).unwrap()["metadata"]["uid"], uid);
 
-    // A failed pod whose room emptied is not replaced.
     fail(&h, SCENE_A, "failed");
     h.world.lock().rooms.insert("1,2".into(), vec![]);
     h.controller.reconcile().await.unwrap();
@@ -1334,7 +1304,6 @@ async fn an_occupied_scene_is_replaced_after_every_cooldown_without_a_join() {
     h.controller.reconcile().await.unwrap();
     assert!(h.pod(SCENE_A).is_none());
 
-    // Nor one that emptied during its cooldown.
     h.world.lock().rooms.insert("1,2".into(), wallet());
     h.controller.handle_event(&join(SCENE_A)).await;
     fail(&h, SCENE_A, "fatal");
@@ -1351,19 +1320,16 @@ async fn the_other_replica_and_a_restart_wait_out_the_cooldown_too() {
     let mut h = harness().await;
     h.controller.guards = guards(6, Duration::from_millis(1), cooldown);
     h.second.guards = guards(6, Duration::from_millis(1), cooldown);
-    // The second replica only ever saw the join, and got `Exists`.
     h.controller.handle_event(&join(SCENE_A)).await;
     h.second.handle_event(&join(SCENE_A)).await;
     let uid = h.pod(SCENE_A).unwrap()["metadata"]["uid"].clone();
     fail(&h, SCENE_A, "fatal");
     h.controller.reconcile().await.unwrap();
-    // A join during the cooldown, the other replica's pass: the stamped pod holds both off.
     let target = Target::of("main", SCENE_A, &GenesisRoomRealm::default()).unwrap();
     assert_eq!(h.second.ensure(&target, false).await, Start::Exists);
     h.second.handle_event(&join(SCENE_A)).await;
     h.second.reconcile().await.unwrap();
     assert_eq!(h.pod(SCENE_A).unwrap()["metadata"]["uid"], uid);
-    // Both replicas restarted: a fresh controller reads the stamp from the pod.
     let mut restarted = harness_controller(&h);
     restarted.guards = guards(6, Duration::from_millis(1), cooldown);
     restarted.reconcile().await.unwrap();
@@ -1379,8 +1345,6 @@ async fn the_other_replica_and_a_restart_wait_out_the_cooldown_too() {
         uid,
         "replaced after it"
     );
-    // The replica that did not replace it saw the failure; once it sees the new pod, fresh
-    // joins get its whole start cap again.
     assert!(h.second.guards.recovering(SCENE_A));
     h.second.reconcile().await.unwrap();
     let t0 = std::time::Instant::now();
@@ -1403,10 +1367,8 @@ async fn a_cooldown_of_zero_replaces_in_the_same_pass() {
 #[tokio::test]
 async fn after_a_restart_the_occupied_list_starts_rooms_without_a_join() {
     let h = harness().await;
-    // No event reached any replica; both rooms have players.
     h.controller.reconcile().await.unwrap();
     assert!(h.pod(SCENE_A).is_some() && h.pod(SCENE_B).is_some());
-    // While LiveKit cannot be read, nothing is started from the list.
     let h = harness().await;
     h.world.lock().roster_down = true;
     h.controller.reconcile().await.unwrap();
@@ -1433,7 +1395,6 @@ async fn failing_scenes_never_take_the_starts_fresh_joins_need() {
     for (i, id) in broken.iter().chain(&fresh).enumerate() {
         add_scene(&h, id, &format!("{i},20"));
     }
-    // The harness's own scenes stay out of the way; fresh rooms fill on their joins.
     for base in ["1,2", "5,5", "4,20", "5,20", "6,20", "7,20"] {
         h.world.lock().rooms.insert(base.into(), vec![]);
     }
@@ -1443,7 +1404,6 @@ async fn failing_scenes_never_take_the_starts_fresh_joins_need() {
     h.controller.reconcile().await.unwrap();
     tokio::time::sleep(window + Duration::from_millis(100)).await;
 
-    // All four fail with players: retries take half the window and no more.
     for id in broken {
         fail(&h, id, "failed");
     }
@@ -1451,7 +1411,6 @@ async fn failing_scenes_never_take_the_starts_fresh_joins_need() {
     let replaced = broken.iter().filter(|id| h.pod(id).is_some()).count();
     assert_eq!(replaced, 3);
 
-    // Fresh joins still get the other half.
     for (i, id) in fresh.iter().enumerate() {
         h.world
             .lock()
@@ -1462,7 +1421,6 @@ async fn failing_scenes_never_take_the_starts_fresh_joins_need() {
     let started = fresh.iter().filter(|id| h.pod(id).is_some()).count();
     assert_eq!(started, 3);
 
-    // The refused ones are retried once the window has room.
     tokio::time::sleep(window + Duration::from_millis(100)).await;
     h.controller.reconcile().await.unwrap();
     assert!(broken.iter().chain(&fresh).all(|id| h.pod(id).is_some()));
@@ -1494,7 +1452,6 @@ async fn a_pod_keeps_minting_on_its_own_images_through_any_rotation() {
     let want = json!({"v": 1, "want": ["room-adapter"], "engineStart": 0});
     h.world.lock().rooms.insert("5,5".into(), vec![]);
 
-    // Two rotations later the first pod still mints; a new pod gets the current pair.
     for (engine, supervisor) in [(OLD_ENGINE, OLD_SUPERVISOR), (ENGINE_3, SUPERVISOR_3)] {
         h.controller.template.engine_image = engine.into();
         h.controller.template.supervisor_image = supervisor.into();
@@ -1514,7 +1471,6 @@ async fn a_pod_keeps_minting_on_its_own_images_through_any_rotation() {
         SUPERVISOR_3
     );
 
-    // An image changed after creation, or a pod without the record, is refused.
     h.edit_pod(SCENE_A, |pod| {
         pod["spec"]["initContainers"][0]["image"] = json!(OLD_SUPERVISOR);
     });
@@ -1533,7 +1489,6 @@ async fn a_pod_keeps_minting_on_its_own_images_through_any_rotation() {
         h.mint(&token, want.clone()).await.1["error"],
         "image-not-pinned"
     );
-    // A record that is not pinned by digest is refused even when the spec matches it.
     h.edit_pod(SCENE_A, |pod| {
         pod["metadata"]["annotations"]["multiplayer.decentraland.org/engine-image"] =
             json!("registry.example.org/engine:latest");
@@ -1756,7 +1711,6 @@ async fn a_scene_whose_grant_would_not_fit_gets_no_pod() {
     use catalyst_comms::rooms::worlds_service_scene_room;
     use catalyst_comms::world_identity::{SceneId, WorldName};
     let h = harness().await;
-    // A checkerboard merges into no rect: one rect per parcel, past Pulse's 1536 bytes.
     let board: Vec<String> = (0..20)
         .flat_map(|x| {
             (0..20)
@@ -1803,11 +1757,9 @@ async fn a_scene_whose_grant_would_not_fit_gets_no_pod() {
 async fn nothing_active_at_the_base_never_drains_an_occupied_pod() {
     let h = harness().await;
     h.controller.handle_event(&join(SCENE_A)).await;
-    // The content server lost its view of the pointer: a 404 or an empty answer.
     h.world.lock().active.remove("1,2");
     h.controller.reconcile().await.unwrap();
     assert!(empty_since(&h, SCENE_A).is_null(), "players keep it");
-    // The roster alone decides: once empty, it is stamped and stopped as any empty room.
     h.world.lock().rooms.insert("1,2".into(), vec![]);
     h.controller.reconcile().await.unwrap();
     assert!(empty_since(&h, SCENE_A).is_string());
@@ -1876,7 +1828,6 @@ async fn one_address_s_junk_tokens_cannot_hold_the_token_reviews() {
 #[tokio::test]
 async fn a_scene_lives_on_the_parcels_the_server_holds_it_at() {
     let h = harness().await;
-    // The metadata lists 5,5 and 9,9; the server holds the scene at 5,5 and 5,6.
     h.world
         .lock()
         .footprints
@@ -1892,7 +1843,6 @@ async fn a_scene_lives_on_the_parcels_the_server_holds_it_at() {
     let token = h.token_for(SCENE_A);
     let want = json!({"v": 1, "want": ["storage-delegation"], "engineStart": 0});
     assert_eq!(h.mint(&token, want.clone()).await.0, StatusCode::OK);
-    // The server no longer holds it at the parcels the pod was given: no mint.
     h.world
         .lock()
         .footprints
@@ -1902,7 +1852,6 @@ async fn a_scene_lives_on_the_parcels_the_server_holds_it_at() {
         (status, &body["error"]),
         (StatusCode::FORBIDDEN, &json!("not-assigned"))
     );
-    // Nor at its base: no mint, the pod stops and no join starts another.
     h.world
         .lock()
         .footprints
@@ -1966,7 +1915,6 @@ async fn a_node_named_otherwise_hosts_its_own_genesis_rooms_only() {
     let storage = String::from_utf8_lossy(&storage);
     assert!(storage.contains("World: main"), "{storage}");
 
-    // The occupied list names B's room as `main`; the pass starts `scene:other:<B>` only.
     h.controller.reconcile().await.unwrap();
     let b = assignment::pod_name(&format!("scene:other:{SCENE_B}"), SCENE_B);
     let main_b = assignment::pod_name(&format!("scene:main:{SCENE_B}"), SCENE_B);
@@ -2004,7 +1952,6 @@ async fn a_pod_named_for_another_node_realm_is_stopped() {
     let response = Arc::new(minter).router().oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
 
-    // The gatekeeper names the room as the renamed node does: the pod is stale.
     h.world.lock().node_realm = renamed.clone();
     let controller = harness_controller(&h).with_genesis_room_realm(renamed);
     controller.reconcile().await.unwrap();
@@ -2043,13 +1990,11 @@ async fn a_realm_name_the_gatekeeper_does_not_share_stops_no_occupied_pod() {
         "nothing started under the misread name"
     );
 
-    // A gatekeeper that cannot answer confirms nothing.
     h.world.lock().roster_down = true;
     misread.reconcile().await.unwrap();
     assert!(h.pod(SCENE_A).is_some() && h.pod(SCENE_B).is_some());
     h.world.lock().roster_down = false;
 
-    // An emptied room still goes the usual way: stamped, then stopped after the grace period.
     h.world.lock().rooms.insert("1,2".into(), vec![]);
     misread.reconcile().await.unwrap();
     assert!(empty_since(&h, SCENE_A).is_string());
@@ -2088,7 +2033,6 @@ async fn a_node_realm_that_cannot_name_a_room_is_refused_at_startup() {
             .unwrap_err();
         assert!(error.to_string().contains("cannot name"), "{bad}: {error}");
     }
-    // An about naming no realm is never read as `main`.
     let app = axum::Router::new().route("/about", get(|| async { Json(json!({})) }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/about", listener.local_addr().unwrap());
@@ -2172,7 +2116,6 @@ async fn the_listed_count_never_stands_in_for_the_roster_and_a_refused_roster_re
     h.edit_pod(SCENE_A, |pod| {
         pod["metadata"]["annotations"][ANNOTATION_ROOM_EMPTY_SINCE] = json!("2026-01-01T00:00:00Z");
     });
-    // The list counts the wallet and the host; the roster alone cannot be read.
     h.world.lock().roster_status = Some(503);
     h.controller.reconcile().await.unwrap();
     assert!(h.pod(SCENE_A).is_some());
@@ -2211,11 +2154,9 @@ async fn a_stream_without_players_neither_keeps_nor_restarts_a_pod() {
     });
     h.controller.reconcile().await.unwrap();
     assert!(h.pod(SCENE_A).is_none(), "stopped after the grace period");
-    // The list still names the room, for the ingress alone: nothing starts for it.
     h.controller.reconcile().await.unwrap();
     assert!(h.pod(SCENE_A).is_none());
 
-    // A failed pod in that room is deleted after its cooldown and not replaced.
     h.controller.handle_event(&join(SCENE_A)).await;
     assert!(h.pod(SCENE_A).is_some());
     fail(&h, SCENE_A, "failed");

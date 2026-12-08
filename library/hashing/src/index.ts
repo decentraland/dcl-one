@@ -18,8 +18,7 @@ export interface CalculateMultipleHashesResult {
 
 const textEncoder = new TextEncoder()
 
-// hashV0 copies a stream up to this size and hashes it in one call, which can use the platform's
-// digest. A longer stream is hashed as it arrives, so memory stays bounded.
+// hashV0 collects streams up to this size for one platform-digest call; longer ones hash as they arrive.
 const V0_COLLECT_LIMIT_BYTES = 16 * 1024 * 1024
 
 /**

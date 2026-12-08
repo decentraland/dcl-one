@@ -11,7 +11,6 @@ const ROOT = 0;
 test.describe('Hierarchy search', () => {
   test.beforeAll(async () => {
     await installMouseHelper(page);
-    // Page is already navigated in setup
     await App.waitUntilReady();
     await Hierarchy.addChild(ROOT, 'Pine Tree');
     await Hierarchy.addChild(ROOT, 'House');
@@ -42,7 +41,6 @@ test.describe('Hierarchy search', () => {
     const ball = await Hierarchy.getId('Bouncy Ball');
     const pine = await Hierarchy.getId('Pine Tree');
 
-    // collapse "Group" so the nested match must be revealed by the filter
     await Hierarchy.toggleOpen(group);
     await page
       .locator(Hierarchy.getItemSelectorById(ball))
@@ -58,7 +56,6 @@ test.describe('Hierarchy search', () => {
   });
 
   test('keep the selection visible and scrolled into view after clearing the search', async () => {
-    // continues from the previous test: filter "bouncy" is active, "Group" is collapsed
     const ball = await Hierarchy.getId('Bouncy Ball');
 
     await page.locator(Hierarchy.getItemSelectorById(ball)).click();

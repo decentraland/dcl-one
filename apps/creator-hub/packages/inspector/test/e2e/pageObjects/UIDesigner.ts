@@ -21,7 +21,6 @@ class UIDesignerPageObject {
   readonly hudGuideSelector = HUD_GUIDE;
   readonly emptyStateSelector = '.ui-designer-canvas-empty .ui-designer-empty-state';
 
-  /** Open 2D mode and wait for the rail to mount. */
   async open() {
     const tab = page.locator('[role="tab"]', { hasText: '2D' }).first();
     await actUntil(
@@ -30,7 +29,6 @@ class UIDesignerPageObject {
     );
   }
 
-  /** Return to 3D mode and wait for the rail to unmount. */
   async close() {
     const tab = page.locator('[role="tab"]', { hasText: '3D' }).first();
     await actUntil(
@@ -53,14 +51,12 @@ class UIDesignerPageObject {
     return page.locator('.ui-designer-widget-picker-row').filter({ hasText: exactly(widget) });
   }
 
-  /** Displayed node labels, in tree order. */
   async nodeLabels() {
     return page
       .locator(`${TREE} .Tree[data-test-label]`)
       .evaluateAll(els => els.map(el => el.getAttribute('data-test-label') ?? ''));
   }
 
-  /** Displayed GUI names, in list order. */
   async rootNames() {
     return page
       .locator(`${RAIL} .ui-designer-code-root-name`)
@@ -92,7 +88,6 @@ class UIDesignerPageObject {
     await page.locator(`${RAIL} [aria-label="New GUI"]`).click();
   }
 
-  /** The empty state's own call to action. */
   async createRootFromEmptyState() {
     const button = page.locator(`${this.emptyStateSelector} button`);
     await actUntil(
@@ -101,7 +96,6 @@ class UIDesignerPageObject {
     );
   }
 
-  /** Deletes via the row's trash, which is only visible while the row is hovered. */
   async removeRoot(name: string) {
     const row = this.rootRow(name);
     await revealThenClick(row, row.locator(`[aria-label="Delete ${name}"]`), () =>
@@ -109,7 +103,6 @@ class UIDesignerPageObject {
     );
   }
 
-  /** Add a widget under the current selection via the Nodes "+" picker. */
   async addWidget(widget: 'Container' | 'Image' | 'Label' | 'Button' | 'Input' | 'Dropdown') {
     const before = (await this.nodeLabels()).length;
     const trigger = page.locator(`${RAIL} [aria-label="Add widget"]`);
@@ -156,7 +149,6 @@ class UIDesignerPageObject {
     );
   }
 
-  /** The row context menu's entries, e.g. to assert Rename is not offered. */
   async contextMenuItems(label: string) {
     const trigger = page.locator(`${this.nodeRowSelector(label)} .selectable-area`);
     await actUntil(
@@ -176,7 +168,6 @@ class UIDesignerPageObject {
     return (await page.locator(`${RAIL} ${MOBILE_HUD_ROW}`).count()) > 0;
   }
 
-  /** Click a GUI row by name to select it. */
   async selectRoot(name: string) {
     await this.rootRow(name).click();
   }
@@ -194,12 +185,10 @@ class UIDesignerPageObject {
     return (await page.locator(MOBILE_HUD_PANEL).count()) > 0;
   }
 
-  /** How many GUI rows show as selected (should be 0 while MobileHUD is selected). */
   async activeRootCount() {
     return page.locator(`${RAIL} ${ROOT_ROW}.is-active`).count();
   }
 
-  /** How many bottom-bar palette cards are draggable (0 while MobileHUD is selected). */
   async enabledPaletteCount() {
     return page.locator('.ui-designer-palette-card:not(.disabled)').count();
   }
@@ -223,7 +212,6 @@ class UIDesignerPageObject {
     return (await rows.count()) > 0 ? rows.first().getAttribute('data-action') : null;
   }
 
-  /** Toggle a button's visibility via its eye control. */
   async toggleActionHidden(action: string) {
     await page
       .locator(`${MOBILE_HUD_PANEL} .ui-designer-mobile-hud-action[data-action="${action}"]`)
@@ -231,13 +219,11 @@ class UIDesignerPageObject {
       .click();
   }
 
-  /** The action drawn as the big Main button in the canvas preview (`data-main`). */
   async canvasMainAction() {
     const main = page.locator('.ui-designer-mobile-hud-guide[data-main="true"][data-action]');
     return (await main.count()) > 0 ? main.first().getAttribute('data-action') : null;
   }
 
-  /** The `data-kind`s of the buttons/crosshair currently drawn in the read-only preview. */
   async hudGuideKinds() {
     return page
       .locator(`${HUD_GUIDE}[data-kind]`)

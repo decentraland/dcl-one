@@ -40,7 +40,6 @@ pub(crate) async fn send_recorded_buy(
                 .await
                 .map(|()| mined)
         }
-        // a released buy that reverted spent nothing: buy again
         Ok(_) => {
             signer
                 .send_direct_call_recorded(call.to, call.data, |signed| {
@@ -51,7 +50,6 @@ pub(crate) async fn send_recorded_buy(
         Err(e) => Err(e),
     };
     if sent.is_err() {
-        // Fenced on `pending` and the claim's clock: a no-op once recorded.
         mark_error(state, key, claimed_at).await;
     }
     sent
@@ -73,7 +71,6 @@ pub(crate) async fn mined_released_tx(
     .fetch_optional(&state.pool)
     .await?
     .flatten();
-    // a confirmed receipt anywhere in the list wins over an earlier revert
     super::recorded::first_mined(
         signer,
         released.unwrap_or_default(),
@@ -205,10 +202,7 @@ pub(crate) async fn release_dead_buy(
 /// for a leg recorded before that column) more than
 /// [`DEAD_RELEASE_MAX_AGE_DAYS`] ago, which needs reconciliation.
 async fn dead_look(state: &SharedState, key: &str, tx_hash: &str) -> Result<(), ApiError> {
-    // The database clock times both looks, so replicas' clock skew cannot
-    // shorten the gap between them. The age is that of the leg's record, not
-    // of the claim: a key re-armed long after its first claim still releases
-    // its newest transaction.
+    // The database clock times both looks, so replica clock skew cannot shorten the gap. The age is the leg's record age, not the claim's: a re-armed key still releases its newest transaction.
     let looked: Option<(bool, bool)> = sqlx::query_as(
         "UPDATE shop.broker_purchases SET dead_seen_at = COALESCE(dead_seen_at, timezone('UTC', now())) \
          WHERE idempotency_key = $1 \

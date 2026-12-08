@@ -77,8 +77,6 @@ export function AppSettings({
   const { loading } = useSelector(state => state.defaultEditor);
   const editors = useSelector(getEditors);
 
-  // Each opening starts on the tab the caller asked for, so "Settings" lands on
-  // Scenes while "Check for Updates" lands on About.
   useEffect(() => {
     if (open) setActiveTab(initialTab);
   }, [open, initialTab]);

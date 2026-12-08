@@ -9,10 +9,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-/**
- * The auth API answers the outcome with `status` and `body`. The body stays open, as a connection still streaming it
- * would, unless `ended`: its stream says whether it was cancelled.
- */
 function answer(status: number, body: string, ended = false) {
   const cancelled = vi.fn();
   const stream = new ReadableStream<Uint8Array>({
@@ -65,7 +61,6 @@ describe("an outcome the auth API doesn't answer in time", () => {
     const client = authApiClient("/auth-api", { timeoutMs: 20 });
     expect(await client.deliverOutcome(REQUEST, OUTCOME)).toBe(false);
     expect(signal?.aborted).toBe(true);
-    // A report nothing retries is waited for no longer, but its post goes on, so a slow one can still land.
     expect(await client.reportOutcome(REQUEST, OUTCOME)).toBeNull();
     expect(signal).toBeUndefined();
   });
@@ -125,7 +120,6 @@ describe("a request the app already read", () => {
   it("keeps both its own deadline and its caller's signal where AbortSignal.any is missing", async () => {
     for (const fire of ["deadline", "caller"] as const) {
       const deadline = new AbortController();
-      // A browser with AbortSignal.timeout and no AbortSignal.any.
       vi.stubGlobal("AbortSignal", { timeout: () => deadline.signal });
       const seen: AbortSignal[] = [];
       vi.stubGlobal(

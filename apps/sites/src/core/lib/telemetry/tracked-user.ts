@@ -1,9 +1,4 @@
-/**
- * Whether page views leave out the root's `userId` for now: set the moment a sign-out starts, before
- * the server has cleared the verified-wallet cookie and root's data has reloaded without it, so no
- * page view sent in between names the account the visitor is leaving. Browser state for this
- * document only.
- */
+/** Leaves the root's userId out of page views while a sign-out runs, until the verified-wallet cookie is cleared. Browser state for this document only. */
 let dropped = false;
 
 export function dropTrackedUser(): void {

@@ -4,10 +4,8 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { breakpoints } from '@/data/lib/creators/theme'
 
-// Widths a module's media query may use besides the canonical breakpoints, keyed by file, each with its reason.
 const ALLOWED: Record<string, number[]> = {}
 
-// The creators code: its components, and the logic layer that holds the theme.
 const ROOTS = ['src/features/creators', 'src/data/lib/creators']
 
 const CANONICAL = new Set<number>(Object.values(breakpoints))

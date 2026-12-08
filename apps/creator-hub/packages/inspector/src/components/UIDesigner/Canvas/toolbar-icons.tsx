@@ -1,6 +1,5 @@
 import React from 'react';
 
-/** Toolbar toggle for the mobile HUD guides overlay: a gamepad. */
 export const HudGuidesIcon: React.FC = () => (
   <svg
     width="1em"
@@ -23,7 +22,6 @@ export const HudGuidesIcon: React.FC = () => (
   </svg>
 );
 
-/** Toolbar toggle for the safe-area overlay: a framed viewport with corner brackets. */
 export const SafeAreaFrameIcon: React.FC = () => (
   <svg
     width="1em"
@@ -56,7 +54,6 @@ export const SafeAreaFrameIcon: React.FC = () => (
   </svg>
 );
 
-/** Toolbar toggle for the mobile preview mode: a phone frame. */
 export const MobileIcon: React.FC = () => (
   <svg
     width="1em"

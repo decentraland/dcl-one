@@ -43,8 +43,7 @@ pub struct StorageOptions {
     pub sign_key: Option<PathBuf>,
     #[arg(long, global = true, help = "Print results as JSON")]
     pub json: bool,
-    // upstream's `sdk-commands storage` takes these for its linker dApp;
-    // accepted so scripts written for it run unchanged
+    // Accepted for upstream's `sdk-commands storage` linker dApp, so scripts written for it run unchanged.
     #[arg(short = 'p', long, global = true, hide = true)]
     pub port: Option<u16>,
     #[arg(short = 'b', long, global = true, hide = true)]
@@ -203,8 +202,6 @@ fn resolve_mode(opts: &StorageOptions) -> Result<Mode> {
         return Ok(Mode::File(root));
     };
     let metadata = SceneMetadata::from_scene_json(&project.scene_json);
-    // load_signer validates the key (and says so when it comes from the
-    // environment); the signer keeps the hex itself, as the proxy does
     let signer = crate::deploy::load_signer(opts.sign_key.as_deref())?.map(|_| {
         Signer::Key(match &opts.sign_key {
             Some(path) => std::fs::read_to_string(path)
@@ -900,7 +897,6 @@ mod tests {
     #[tokio::test]
     async fn http_mode_reads_the_services_answers() {
         use axum::http::{HeaderMap, StatusCode, header};
-        // (method, uri, confirm header present, body) per request the mock saw
         type Seen = std::sync::Arc<std::sync::Mutex<Vec<(String, String, bool, String)>>>;
         let seen: Seen = Default::default();
         let log = seen.clone();

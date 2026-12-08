@@ -227,11 +227,7 @@ impl Credits {
         let Some(current) = current else {
             return Err(ApiError::payment_required("insufficient credits balance"));
         };
-        // The operator's block refuses every new spend (a checkout); a usage
-        // settlement debits a credit the wallet already used on chain, so it
-        // passes (`settle_in_tx`). A multi-accounting flag
-        // (`credits.wallet_flags`, `WalletRow::is_blocked_for_claiming`)
-        // blocks the claim only, never credits the wallet holds.
+        // The operator's block refuses every new spend (a checkout), but a usage settlement debits a credit already used on chain, so it passes (`settle_in_tx`). A multi-accounting flag (`WalletRow::is_blocked_for_claiming`) blocks only the claim, never held credits.
         if check_block && current.get::<bool, _>("blocked") {
             return Err(ApiError::forbidden(
                 "wallet is blocked from the credits program",
@@ -539,7 +535,6 @@ impl Credits {
         .bind(UsdCents::CENTS_PER_CREDIT)
         .fetch_one(&mut **tx)
         .await?;
-        // This reversal's own condition, not a block an operator set earlier.
         let blocked: bool = row.get("uncovered");
         if blocked {
             tracing::error!(address = %address, tx_ref = %tx_ref, "fiat reversal exceeds the unpledged balance: wallet blocked from spending credits");

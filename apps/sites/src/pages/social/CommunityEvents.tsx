@@ -19,12 +19,11 @@ import { ACTION_PARAM, NONCE_PARAM } from "@/features/social/community/view";
 
 import { listMore, listStatus } from "./list-state";
 
-/** The search parameter naming the event whose detail is open over the page. */
 const EVENT_PARAM = "event";
 
 /**
- * Marks the history entry a plain click pushed, so closing that detail goes back to the entry before.
- * The mark names this document: a reload keeps history state, but the entry before is then another document's.
+ * Marks the history entry a plain click pushed, so closing the detail returns to the entry before. The mark names this
+ * document, since a reload keeps history state.
  */
 const OPENED_HERE = "communityEventOpened";
 const THIS_DOCUMENT = Math.random().toString(36).slice(2);
@@ -33,8 +32,8 @@ const openedHere = (state: unknown) =>
   typeof state === "object" && state !== null && (state as Record<string, unknown>)[OPENED_HERE] === THIS_DOCUMENT;
 
 /**
- * The server renders times in UTC with no calendar link (it has no origin); once hydrated the
- * browser re-renders them in the visitor's zone, from the visitor's clock, so both renders match.
+ * The server renders times in UTC (it has no origin); once hydrated the browser re-renders them in the visitor's
+ * zone, so both renders match.
  */
 function useViewer(initialNow: number) {
   const [viewer, setViewer] = useState<{ zone: Zone; origin: string; now: number }>({
@@ -45,22 +44,12 @@ function useViewer(initialNow: number) {
   useEffect(() => {
     const read = () => setViewer({ zone: undefined, origin: window.location.origin, now: Date.now() });
     read();
-    // "Starts in N mins" keeps counting down, as on the events page.
     const tick = setInterval(read, 60_000);
     return () => clearInterval(tick);
   }, []);
   return viewer;
 }
 
-/**
- * The community's upcoming events and the one whose detail is open (`?event=`), shared by the list
- * and the dialog the page renders outside its own stacking context. Disabled while the visitor may
- * not see the community's content: nothing is read and no detail opens.
- *
- * The open event is the listed one with that id. One the list has not loaded (a later page, or a
- * shared link) is read by id, as `/events?id=` does, and shown only if this community hosts it. An
- * id the catalogue does not know, or another community's event, drops the parameter; an outage keeps it.
- */
 export function useCommunityEvents(
   communityId: string,
   { enabled, now: initialNow }: { enabled: boolean; now: number },
@@ -127,10 +116,6 @@ export function useCommunityEvents(
 
 export type CommunityEventsState = ReturnType<typeof useCommunityEvents>;
 
-/**
- * The community's upcoming events. A plain click on a card opens its detail over this page, as
- * decentraland.org does; the card still links to the event on the events page for a new tab.
- */
 export function CommunityEvents({ state }: { state: CommunityEventsState }) {
   const { query, events, reminders, viewer, profiles, show } = state;
   const loadMore = () => void query.fetchNextPage();
@@ -159,7 +144,6 @@ export function CommunityEvents({ state }: { state: CommunityEventsState }) {
   );
 }
 
-/** The open event's detail, recording its view and Jump In under the events page's story. */
 export function CommunityEventDialog({ state, sid }: { state: CommunityEventsState; sid: string }) {
   const { open, viewer, reminders, profiles, close } = state;
   // Opened once hydrated (the viewer's origin is the browser's): Jump In depends on the device.

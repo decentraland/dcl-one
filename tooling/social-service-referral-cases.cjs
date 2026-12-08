@@ -1,7 +1,5 @@
 #!/usr/bin/env node
-// Output fixture: services/catalyst/tests/fixtures/conformance/social/referral-cases.json
-// Optional development capture: exact upstream TS domain + DB adapter on real
-// PostgreSQL TEMP relations, injected Redis/day cache and external providers.
+// Output fixture: services/catalyst/tests/fixtures/conformance/social/referral-cases.json. Optional capture: the upstream TS domain and DB adapter on PostgreSQL TEMP relations, with injected Redis, day cache and providers.
 const { requireNode26, sourceCapture, sha256, requireDatabaseUrl } = require('./social-capture-common.cjs')
 requireNode26()
 const databaseUrl = requireDatabaseUrl(process.env.CATALYST_TEST_DATABASE_URL)
@@ -15,7 +13,6 @@ const referrer = address(1)
 const originalNow = Date.now
 let clock = Date.parse('2026-01-01T12:00:00Z')
 const RealDate = Date
-// Source uses both Date.now and new Date().toISOString for login-day storage.
 global.Date = class extends RealDate { constructor(...args) { super(...(args.length ? args : [clock])) } static now() { return clock } }
 const configValues = { REFERRAL_MAX_IP_MATCHES: 2, REFERRAL_MIN_LOGIN_DAYS: 3, REFERRAL_FIVE_MINUTES_IN_MS: 300000, PROFILE_URL: 'https://profile.example.org', ENV: 'dev', REFERRAL_METABASE_DASHBOARD: 'https://dashboard.example.org' }
 const config = { requireNumber: async name => configValues[name], requireString: async name => configValues[name] ?? `campaign-${name.split('_').at(-1)}` }
@@ -25,8 +22,7 @@ async function main() {
  const client = new (from('pg').Client)({ connectionString: databaseUrl })
  await client.connect()
  try {
-  // These TEMP relations follow the pinned source migrations; nothing is
-  // installed in or removed from the supplied database's persistent schema.
+  // TEMP relations follow the pinned source migrations; the supplied database's persistent schema is untouched.
   await client.query(`CREATE TEMP TABLE referral_progress(id uuid PRIMARY KEY,referrer text NOT NULL,invited_user text NOT NULL UNIQUE,status text NOT NULL,signed_up_at bigint,tier_granted boolean NOT NULL DEFAULT false,tier_granted_at bigint,created_at bigint NOT NULL,updated_at bigint NOT NULL,invited_user_ip text);
    CREATE TEMP TABLE referral_progress_viewed(referrer text PRIMARY KEY,invites_accepted_viewed bigint,created_at bigint DEFAULT 0,updated_at bigint);
    CREATE TEMP TABLE referral_emails(id uuid PRIMARY KEY,referrer text,email text,created_at bigint,updated_at bigint);

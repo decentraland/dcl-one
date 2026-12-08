@@ -1,8 +1,3 @@
-// The conversation options menu on a chat title bar: the
-// "Notification Ping" submenu every conversation has (Default / All Messages / Mentions Only /
-// None), which only decides whether a line landing there sounds; the auto-translate switch; and
-// the caller's entries under a rule. The menu opens over the title bar, from the kebab's left,
-// in a layer of its own: the chat panel clips what it paints.
 
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -21,7 +16,6 @@ import styles from './Chat.module.css'
 
 export const PING_LABEL = 'Notification Ping'
 
-/** The menu's own entries: label, optional danger, and what a click does (the menu closes first). */
 export interface ConversationMenuEntry {
   label: string
   danger?: boolean
@@ -30,24 +24,12 @@ export interface ConversationMenuEntry {
 
 export const AUTO_TRANSLATE_LABEL = 'Auto-Translate'
 
-/** The width of the chat's menus, as the design draws the conversation menu. */
 export const CHAT_MENU_WIDTH = 260
 
-/** Marks the menu's layer, so the chat knows that focus moving into it has not left the chat. */
 export const MENU_LAYER = 'data-chat-menu'
 
-/** Told whether one of the chat's menus is open: an open menu keeps the chat active, though one the
- *  pointer opened holds no focus. */
 export const ChatMenuOpen = createContext<(open: boolean) => void>(() => {})
 
-/** A menu anchored to the button that opens it, painted in its own layer (the chat panel clips
- *  what it paints). `anchor` places the menu from the button's rectangle and the HUD's scale; the
- *  open menu follows the button when the window or the HUD's scale changes. A press outside or
- *  Cancel closes it. Opened from the keyboard or a screen reader (`pressedWith`), the focus moves
- *  into the menu and closing from inside gives it back to the button, and Tab closes it and moves
- *  on from the button (the menu's layer is at the end of the page); opened with the pointer,
- *  neither the button nor the menu keeps the focus, so a later key press (the game's) rings
- *  nothing. */
 export function useAnchoredMenu(anchor: (button: DOMRect, scale: number) => { left: number; top: number }, onDismiss?: () => void): {
   open: boolean
   at: { left: number; top: number } | null
@@ -55,7 +37,6 @@ export function useAnchoredMenu(anchor: (button: DOMRect, scale: number) => { le
   menu: React.RefObject<HTMLDivElement | null>
   toggle: (event: React.MouseEvent<HTMLElement>) => void
   close: () => void
-  /** Whether the keyboard opened the menu. */
   byKeyboard: React.RefObject<boolean>
 } {
   const [open, setOpen] = useState(false)
@@ -101,7 +82,6 @@ export function useAnchoredMenu(anchor: (button: DOMRect, scale: number) => { le
     reportOpen(true)
     return () => reportOpen(false)
   }, [open, reportOpen])
-  // keyboard focus moves into the menu when it opens
   useEffect(() => {
     if (!open || !byKeyboard.current) return
     menu.current?.querySelector<HTMLElement>('[role^="menuitem"]')?.focus()
@@ -123,7 +103,6 @@ export function useAnchoredMenu(anchor: (button: DOMRect, scale: number) => { le
     const onDown = (e: PointerEvent): void => {
       const t = e.target as Node
       if (button.current?.contains(t) || menu.current?.contains(t)) return
-      // a press elsewhere takes the focus with it
       dismiss()
     }
     document.addEventListener('pointerdown', onDown, true)
@@ -136,7 +115,6 @@ export function useAnchoredMenu(anchor: (button: DOMRect, scale: number) => { le
   return { open, at, button, menu, toggle, close, byKeyboard }
 }
 
-// 46px left of the kebab and 13px above it, in the HUD's scaled pixels
 const besideKebab = (r: DOMRect, scale: number): { left: number; top: number } => ({ left: r.left - 45 * scale, top: r.top - 14 * scale })
 
 export function ConversationMenu({ channel, entries = [] }: { channel: string; entries?: ConversationMenuEntry[] }): React.JSX.Element {
@@ -144,12 +122,10 @@ export function ConversationMenu({ channel, entries = [] }: { channel: string; e
   const prefs = usePingPrefs()
   const translating = autoTranslates(useTranslationPrefs(), channel)
   const { open, at, button, menu, toggle, close, byKeyboard } = useAnchoredMenu(besideKebab, () => setPage('root'))
-  // keyboard focus moves into the menu when its page changes
   useEffect(() => {
     if (!open || !byKeyboard.current) return
     menu.current?.querySelector<HTMLElement>('[role^="menuitem"]')?.focus()
   }, [open, page, menu, byKeyboard])
-  // the conversation's own setting; none means the default from the Chat settings tab applies
   const override = prefs.channels[channel]
   const items: ContextMenuItem[] =
     page === 'root'
@@ -171,7 +147,6 @@ export function ConversationMenu({ channel, entries = [] }: { channel: string; e
           { kind: 'option', label: 'Default', checked: override == null, onClick: () => { clearPingMode(channel); close() } },
           ...PING_MODES.map((m): ContextMenuItem => ({ kind: 'option', label: m.label, checked: override === m.mode, onClick: () => { setPingMode(channel, m.mode); close() } })),
           { kind: 'separator' },
-          // an icon, as every row of the design has, keeps its label in line with the options'
           { label: 'Back', icon: <GeneralLeftArrow size={20} />, onClick: () => setPage('root') }
         ]
   return (

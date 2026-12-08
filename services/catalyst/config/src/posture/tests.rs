@@ -86,7 +86,6 @@ fn a_cli_hand_back_without_its_mirror_is_refused() {
             ],
         );
         check(&config, &lookup(&env(&env_pairs))).unwrap();
-        // The mirror switch alone is enough: the effective sources are set.
         let config = parsed_with_flags(&env_pairs, &[flag, "--marketplace-mirrors-enabled=true"]);
         check(&config, &lookup(&env(&env_pairs))).unwrap();
     }
@@ -141,8 +140,6 @@ fn a_bounded_mainnet_walk_retains_its_mirror() {
                 "the owned one keeps its own for the catalogue's fallback ({key})"
             );
             check(&parsed(&values), &lookup(&env(&values))).unwrap();
-            // Both networks listed explicitly: the bounded one still keeps its
-            // mirror and source, so the posture's own defaults start.
             let explicit = [
                 (ENV, "mirror"),
                 ("DATABASE_URL", "postgres:///catalyst"),
@@ -225,7 +222,6 @@ fn the_mirror_sources_follow_the_catalogue_chain_pair() {
     assert_eq!(disabled["ETH_COLLECTIONS_SUBGRAPH_URL"], ETH_MAIN);
     assert_eq!(disabled["MATIC_COLLECTIONS_SUBGRAPH_URL"], MATIC_MAIN);
 
-    // An explicit value wins: the fallback turned back on.
     let fallback = expanded(
         Posture::Mirror,
         &[
@@ -325,7 +321,6 @@ fn the_startup_line_names_each_subgraph_fallback_and_why() {
     ] {
         assert!(inherited.contains(named), "{inherited}");
     }
-    // A read-only node: Ethereum handed back, its mirror off here.
     let reader = line(&[
         ("MARKETPLACE_COLLECTIONS_INDEX_OWNS", "matic"),
         ("MARKETPLACE_MIRRORS_ENABLED", "false"),
@@ -350,7 +345,6 @@ fn the_startup_line_names_each_subgraph_fallback_and_why() {
         ),
         "{registry}"
     );
-    // An explicitly owned network with a replay bound keeps its mirror.
     let bounded = line(&[
         ("MARKETPLACE_COLLECTIONS_INDEX_OWNS", "matic,ethereum"),
         ("MARKETPLACE_INDEX_START_BLOCK_ETHEREUM", "26000000"),
@@ -362,8 +356,6 @@ fn the_startup_line_names_each_subgraph_fallback_and_why() {
         ),
         "{bounded}"
     );
-    // A mainnet node that projects no catalogue doesn't claim it reads its
-    // own indexes.
     let island = subgraph_fallbacks_line(&parsed(&[
         (ENV, "island"),
         ("DATABASE_URL", "postgres:///catalyst"),
@@ -461,9 +453,6 @@ fn a_mirror_reads_the_subgraphs_lamb2_defaults_to() {
         "https://subgraph.decentraland.org/marketplace"
     );
     assert!(!expanded(Posture::Mirror, &[]).contains_key("MARKETPLACE_SUBGRAPH_URL"));
-    // LAND rights read the land-authz index alone: no posture names the
-    // land-manager subgraph (a value left in an environment is no Config
-    // variable, so the process never reads it).
     for posture in [Posture::Mirror, Posture::Island, Posture::Journey] {
         assert!(
             !expanded(posture, &[]).contains_key("LAND_SUBGRAPH_URL"),
@@ -514,10 +503,7 @@ fn a_mirror_refuses_blank_profile_ownership_readers() {
         check(&c, &lookup(&map))
     };
     check_of(&[db, (ENV, "mirror")]).unwrap();
-    // On mainnet the names read the nft index the mirror walks: the
-    // marketplace subgraph is no profile ownership source there.
     check_of(&[db, (ENV, "mirror"), ("MARKETPLACE_SUBGRAPH_URL", "")]).unwrap();
-    // A Sepolia mirror also reads its local index. A non-walker needs the graph.
     let sepolia = ("ETH_NETWORK", "sepolia");
     check_of(&[db, (ENV, "mirror"), sepolia]).unwrap();
     check_of(&[
@@ -540,8 +526,6 @@ fn a_mirror_refuses_blank_profile_ownership_readers() {
         err.contains("MARKETPLACE_SUBGRAPH_URL is empty: unset it"),
         "{err}"
     );
-    // A mirrored network needs a source URL. The native catalogue and a
-    // catalogue another process fills can both serve without one.
     check_of(&[
         db,
         (ENV, "mirror"),
@@ -626,7 +610,6 @@ fn a_mirror_refuses_blank_profile_ownership_readers() {
         ("1=https://eth.example,137=https://polygon.example", false),
     ] {
         let mut c = parsed_with_files(&with_file);
-        // What `resolve_secret_files` reads from the file, then the defaults.
         c.marketplace.trade_rpc_urls = Some(held.into());
         c.default_rpc_urls();
         c.derive_trade_rpc_urls();
@@ -636,9 +619,6 @@ fn a_mirror_refuses_blank_profile_ownership_readers() {
             assert!(e.to_string().contains("names no 137= endpoint"), "{e}");
         }
     }
-    // ETH_NETWORK and NODE_POSTURE are read trimmed everywhere: padded
-    // values still derive the node's own 1= and 137= list, which passes; a
-    // list that never derived is refused, as an empty one is.
     for padded in [("ETH_NETWORK", "mainnet "), (ENV, "mirror ")] {
         let mut c = parsed(&[db, (ENV, "mirror"), padded]);
         c.default_rpc_urls();
@@ -659,7 +639,6 @@ fn a_mirror_refuses_blank_profile_ownership_readers() {
     c.marketplace.trade_rpc_urls = None;
     let err = refuse_remote_secrets(&mut c).unwrap_err().to_string();
     assert!(err.contains("names no 137= endpoint"), "{err}");
-    // A testnet mirror serves the items as deployed until its chains are walked.
     check_of(&[
         db,
         (ENV, "mirror"),
@@ -838,8 +817,6 @@ fn a_mirror_indexes_the_third_party_registry_without_a_subgraph() {
     ];
     let mut c = parsed_with_files(&pairs);
     assert_eq!(c.validator.third_party_registry_l2_subgraph_url, None);
-    // `resolve_secret_files`'s steps before its last one: a mirror's
-    // effective TRADE_RPC_URLS must name chain 137 (`refuse_unwalkable_polygon`).
     c.default_rpc_urls();
     c.derive_trade_rpc_urls();
     refuse_remote_secrets(&mut c).unwrap();
@@ -1009,8 +986,6 @@ fn a_mirror_reads_decentralands_moderation_denylist() {
             .to_string();
         assert!(err.contains("DENYLIST_URLS names"), "{err}");
     }
-    // A value that is not an http(s) URL fails the startup check, posture or
-    // not, before serve spawns anything.
     for posture in [None, Some("mirror")] {
         let mut pairs = vec![
             ("DATABASE_URL", "postgres:///catalyst"),
@@ -1030,7 +1005,6 @@ fn island_sets_every_upstream_empty_and_every_follower_switch_off() {
     for (key, value) in &got {
         let switch = value == "true" || value == "false";
         if switch {
-            // Local switches that dial no host.
             let allowed = [
                 "SERVE_UNSYNCED",
                 "PHASED_SYNC",
@@ -1143,7 +1117,6 @@ fn only_the_mirror_row_names_decentraland() {
             .contains("coinbase=https://")
     );
     let journey = parsed(&[("DATABASE_URL", "postgres:///catalyst"), (ENV, "journey")]);
-    // Only the scratch journey stack runs on the LiveKit dev pair.
     assert!(journey.social.livekit_allow_dev_creds);
     assert!(!island.social.livekit_allow_dev_creds && !mirror.social.livekit_allow_dev_creds);
 }
@@ -1249,8 +1222,6 @@ fn mirror_follows_decentraland_and_derives_the_trade_rpcs() {
         "the base of the marketplace subgraph's LAND images"
     );
 
-    // The site's own endpoints feed the trade list; a satellite mirror
-    // still advertises genesis.city (its pyramid is another scheme).
     let mut c = parsed(&[
         ("DATABASE_URL", "postgres:///catalyst"),
         (ENV, "mirror"),
@@ -1276,8 +1247,6 @@ fn mirror_follows_decentraland_and_derives_the_trade_rpcs() {
         "content writes leave the prune default alone"
     );
 
-    // The preset leaves the chain endpoints to the binary's default; off
-    // mainnet it knows no contract.
     let got = expanded(Posture::Mirror, &[("ETH_NETWORK", "sepolia")]);
     assert_eq!(got["MARKETPLACE_INDEX_CHAIN_ID_ETHEREUM"], "11155111");
     assert_eq!(got["MARKETPLACE_INDEX_CHAIN_ID_MATIC"], "80002");
@@ -1389,7 +1358,6 @@ fn startup_refuses_the_contradictions() {
     ]);
     assert!(err.contains("WORLDS_FORWARD_UPSTREAM_URL"), "{err}");
 
-    // A write switch alone opens its plane; a forward URL is a mirror's choice.
     let ok = |pairs: &[(&str, &str)]| {
         let c = parsed(pairs);
         let map = env(pairs);
@@ -1507,7 +1475,6 @@ fn a_polygon_endpoint_from_its_file_still_makes_the_trade_list() {
         ("RPC_ENDPOINT_POLYGON_FILE", "/run/credentials/polygon"),
     ]);
     assert_eq!(c.economy.rpc_endpoint_polygon, None);
-    // What `resolve_secret_files` reads from the file, then the defaults.
     c.economy.rpc_endpoint_polygon = Some("https://polygon.example.org/key".into());
     c.default_rpc_urls();
     c.derive_trade_rpc_urls();
@@ -1519,7 +1486,6 @@ fn a_polygon_endpoint_from_its_file_still_makes_the_trade_list() {
         )
     );
 
-    // An explicit list, even empty, wins; island derives nothing.
     let mut c = parsed(&[
         ("DATABASE_URL", "postgres:///catalyst"),
         (ENV, "mirror"),
@@ -1699,7 +1665,6 @@ fn island_and_journey_refuse_any_variable_naming_an_outside_host() {
         let map = env(&[(key, "livekit.example.org:7880")]);
         assert!(refuse_remote_hosts(Posture::Island, &island, &lookup(&map)).is_err());
     }
-    // Loopback, the node's own host and a never-resolving name pass.
     for (key, value) in [
         ("NATS_URL", "nats://127.0.0.1:4222"),
         ("NATS_URL", "127.0.0.1:4222"),
@@ -1724,8 +1689,6 @@ fn island_and_journey_refuse_any_variable_naming_an_outside_host() {
             "{key}={value}"
         );
     }
-    // The purchase receipt's images are a link mail clients follow, like
-    // SHOP_BASE_URL: a CDN never stops an island or a journey from starting.
     for posture in ["island", "journey"] {
         let images = ("SHOP_EMAIL_ASSETS_URL", "https://cdn.example.org/email");
         assert_eq!(refusal(&[db, (ENV, posture), images]), None, "{posture}");
@@ -1811,7 +1774,6 @@ fn island_refuses_the_secrets_that_call_a_third_party() {
         ]);
         let p = Posture::parse(posture).unwrap();
         assert!(refuse_third_party_secrets(p, &lookup(&map)).is_err());
-        // A captcha verifier named on loopback is the journey's own fake.
         assert_eq!(
             refusal(&[
                 db,
@@ -1878,8 +1840,6 @@ fn the_chain_rpcs_default_by_network_outside_island_and_journey() {
     };
     assert_eq!(rpcs(&[]), pair("mainnet", "polygon"));
     assert_eq!(rpcs(&[(ENV, "mirror")]), pair("mainnet", "polygon"));
-    // Guard: the tag is never derived from PUBLIC_URL. It would tie the node's
-    // address, public or internal, to its RPC activity.
     for public_url in [
         "https://node.example.org",
         "http://192.0.2.7:5000",
@@ -1896,12 +1856,10 @@ fn the_chain_rpcs_default_by_network_outside_island_and_journey() {
         rpcs(&[(ENV, "mirror"), ("ETH_NETWORK", "sepolia")]),
         pair("sepolia", "amoy")
     );
-    // Empty is unset.
     assert_eq!(
         rpcs(&[("ETH_RPC_URL", ""), ("RPC_ENDPOINT_POLYGON", " ")]),
         pair("mainnet", "polygon")
     );
-    // An operator's endpoint wins.
     assert_eq!(
         rpcs(&[
             ("ETH_RPC_URL", "https://eth.example.org/key"),
@@ -1924,7 +1882,6 @@ fn the_chain_rpcs_default_by_network_outside_island_and_journey() {
             "{posture}"
         );
     }
-    // The journey stack's defaults pass its own refusals.
     let mut c = parsed(&[("DATABASE_URL", "postgres:///catalyst"), (ENV, "journey")]);
     c.default_rpc_urls();
     refuse_remote_secrets(&mut c).unwrap();

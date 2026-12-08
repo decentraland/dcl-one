@@ -20,7 +20,6 @@ import styles from './SellItemModal.module.css'
 
 export type PriceFormValues = {
   currency: PriceCurrency
-  /** As typed: whole credits, or MANA with up to two decimals. */
   amount: string
 }
 
@@ -28,27 +27,19 @@ type Props = {
   label: string
   values: PriceFormValues
   onChange: (values: PriceFormValues) => void
-  /** A giveaway: the amount is frozen at 0 and the currency can't be picked. */
   free?: boolean
   disabled?: boolean
-  /** Prefix of the field's test ids: `-input`, `-usd`, `-rate`, `-currency` (`-currency-glyph` when
-   * there is only one currency to price in), `-error`. */
   testId: string
 }
 
 const ONE_MANA = 10n ** 18n
 
-/**
- * Amount input whose leading currency glyph is the picker (credits or MANA), with a USD equivalent:
- * fixed for credits, estimated from the marketplace's MANA/USD oracle for MANA. Rendered inside the caller's field.
- */
 export function PriceField({ label, values, onChange, free = false, disabled = false, testId }: Props) {
   const { t } = useTranslation()
   const { currency, amount } = values
   const rate = useManaUsdRate(currency === 'mana' && !free)
   const creditsFlag = useFeatureFlag(FeatureFlag.CREDITS_PRIMARY_LISTINGS)
-  // Credits stay offered until the flag actually says otherwise: a form that flipped to MANA while the
-  // flag was still being read would clear the amount the creator had already typed.
+  // Credits stay offered until the flag says otherwise: a form flipping to MANA mid-read would clear the typed amount.
   const creditsEnabled = creditsFlag.isLoading || creditsFlag.enabled
 
   const options = useMemo<SelectOption<PriceCurrency>[]>(
@@ -71,12 +62,10 @@ export function PriceField({ label, values, onChange, free = false, disabled = f
     [t, creditsEnabled]
   )
 
-  // The default currency is credits: with them off, a form that opened on credits moves to MANA.
   useEffect(() => {
     if (!creditsEnabled && currency === 'credits') onChange({ currency: 'mana', amount: '' })
   }, [creditsEnabled, currency, onChange])
 
-  // Set when an input past the ceiling was dropped, so the creator learns why the field didn't take it.
   const [hitCeiling, setHitCeiling] = useState(false)
 
   const credits = Number(amount) || 0
@@ -99,8 +88,6 @@ export function PriceField({ label, values, onChange, free = false, disabled = f
 
   function changeAmount(value: string) {
     const next = currency === 'credits' ? value.replace(/\D/g, '') : sanitizeManaInput(value)
-    // Input past the ceiling is dropped whole (never truncated into a different price), so the field and
-    // its USD equivalent never outgrow the box.
     const tooHigh =
       currency === 'credits'
         ? Number(next) > Number(MAX_SALE_CREDITS)
@@ -110,7 +97,6 @@ export function PriceField({ label, values, onChange, free = false, disabled = f
   }
 
   function changeCurrency(next: PriceCurrency) {
-    // A typed amount means a different number in the other unit: never carry it over.
     if (next === currency) return
     setHitCeiling(false)
     onChange({ currency: next, amount: '' })

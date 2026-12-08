@@ -7,13 +7,10 @@ import styles from './DiscountFlow.module.css'
 
 type Props = {
   discounts: CollectionDiscount[]
-  /** The same clock the list was filtered with, so a discount's status and its presence agree. */
   now: number
-  /** Omitted when the creator can't end a discount early (a social login can't pay the Polygon gas). */
   onEnd?: (discount: CollectionDiscount) => void
 }
 
-/** The collection's running and scheduled discounts, each with a way to end it early when the creator can. */
 export function CollectionDiscounts({ discounts, now, onEnd }: Props) {
   const { t } = useTranslation()
   const intl = useIntl()

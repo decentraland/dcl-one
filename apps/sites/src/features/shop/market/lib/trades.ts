@@ -247,7 +247,6 @@ async function draft(
 
 async function sign(provider: Eip1193Provider, signer: string, built: Awaited<ReturnType<typeof draft>>, review: ReviewToken): Promise<TradeCreation> {
   const signature = await signTypedData(provider, signer, tradeTypedData(built.trade, built.marketplace), review);
-  // The wallet's wait: a confirmation ended while it asked posts nothing.
   assertReviewLive(review);
   return { ...built.trade, signature };
 }
@@ -406,7 +405,6 @@ export async function fetchTrade(tradeId: string): Promise<Trade> {
   }
 }
 
-/** `review`, when given, is read after the request is signed and right before it is sent (the Shop client). */
 export async function postTrade(trade: TradeCreation, opts: { review?: ReviewToken } = {}): Promise<Trade> {
   const created = unwrap<Trade>(await shopClient().market.createTrade(trade, "dcl:marketplace", opts.review ? { review: opts.review } : undefined));
   if (!created?.id) throw new Error("The Shop returned a listing without an id");
@@ -501,12 +499,10 @@ export const cancelListing = cancelTrade;
 
 export async function acceptTrade(opts: {
   provider: Eip1193Provider;
-  /** The buyer's confirmation (`@shop/model/review`): read right before the wallet is asked. */
   review: ReviewToken;
   trade: Trade;
   wait?: WaitOptions;
   onSubmitted?: (hash: string) => void;
-  /** The buyer the purchase is bound to: the trade names it, and a wallet on another account sends nothing. */
   buyer?: string;
 }): Promise<string> {
   const caller = opts.buyer?.toLowerCase() ?? (await walletAccount(opts.provider));

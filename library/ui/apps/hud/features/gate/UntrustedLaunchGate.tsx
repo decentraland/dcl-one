@@ -1,16 +1,4 @@
-// Interstitial for a link that carries an infrastructure-pointing parameter (lib/launchGate.ts
-// decides which, and supplies the per-param copy): its own super-user scene (`?systemScene=` — see
-// lib/systemScene.ts for why that is worth stopping on) and/or its own backend deployment
-// (`?baseDomain=` — see lib/baseDomain.ts).
-//
-// Not dismissible: ModalShell is scrimless (its host owns the overlay, Escape and focus — see
-// design/Modal.tsx), so this gate draws its own inert full-screen layer and `closeButton={false}`
-// drops the X — no dismiss affordance exists. It renders INSTEAD of the app (App.tsx returns it
-// before EngineHost mounts, so no engine boots and no scene loads while it is up), so there is
-// nothing behind it to dismiss to.
-//
-// Continuing is behind ADVANCED because the safe choice has to be the easy one — the user arrives
-// here having already clicked something the attacker gave them.
+// Interstitial for a link with an infrastructure-pointing parameter (`?systemScene=`, `?baseDomain=`). Not dismissible: it renders instead of the app, so no engine boots. Continuing sits behind ADVANCED, since the safe choice must be the easy one.
 
 import { useState } from 'react'
 import { ModalShell } from '../../design'

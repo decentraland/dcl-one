@@ -1,8 +1,4 @@
-// ShopItemCard — the item as the design system's item-card draws it in the Shop's dialogs: Brand/Purple under two
-// radial glows of the item's rarity (its Light from the top left, the rarity itself from the bottom right; exotic uses
-// its Light for both), a 2.5px rim of the Light, the rarity's corner flap with the category glyph, the item's own image
-// over the whole frame, the SMART badge for a smart wearable, the amount bought (x2) and the NEW tag once bought. Any size: the caller sets it (and --flap-scale, for the flap), and the
-// tag keeps its size in its corner. Static: nothing on it is interactive. A NAME has its own art (ShopNameTile).
+// ShopItemCard: an item as the design system's item-card draws it in the Shop's dialogs: Brand/Purple under two rarity glows (exotic uses its Light for both), a 2.5px Light rim, the rarity's corner flap with the category glyph, the item's image over the frame, the SMART badge, the amount bought (x2) and the NEW tag. Any size: the caller sets it (and --flap-scale); the tag keeps its size in its corner. Static: nothing on it is interactive. A NAME has its own art (ShopNameTile).
 
 import { useState } from 'react'
 import smartBolt from '../assets/modal/smart-bolt.svg'
@@ -11,12 +7,9 @@ import styles from './ShopItemCard.module.css'
 export interface ShopItemCardProps {
   thumbnail?: string
   rarity?: string
-  /** The category glyph in the top-left flap. */
   categoryIcon?: React.ReactNode
   isNew?: boolean
-  /** A smart wearable: the SMART badge in the top-right corner. */
   smart?: boolean
-  /** How many of it, past one: "x2" in the bottom-right corner. */
   amount?: number
   className?: string
 }

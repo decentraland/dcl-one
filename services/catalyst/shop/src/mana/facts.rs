@@ -545,7 +545,6 @@ mod store_tests {
                 );
             }
             let rate = ManaUsdRate::parse_usd_per_mana("0.5").unwrap();
-            // shop@94584a5c mana-convert.ts floors USD wei before rounding cents up.
             assert!(
                 matches!(quote(&line, PaymentMethod::Credits, Some(&rate)).unwrap(), Quote::Credits { quoted } if quoted.get() == 115)
             );
@@ -689,8 +688,6 @@ mod payment_path_facts_tests {
 
     #[tokio::test]
     async fn credits_and_mana_read_the_same_contract_role_and_item_record() {
-        // Its own database, so the mirror_state, collection and item rows it
-        // writes never reach another test, even when an assertion fails.
         let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
             eprintln!("skipping: CATALYST_TEST_DATABASE_URL not set");
             return;
@@ -706,7 +703,6 @@ mod payment_path_facts_tests {
             })
         };
 
-        // No mirror has a complete pass: neither source can say.
         assert_eq!(
             both(&pool, &book, 1).await,
             (Lookup::Unknown, Lookup::Unknown, None)
@@ -719,7 +715,6 @@ mod payment_path_facts_tests {
             (Lookup::Unknown, Lookup::Unknown, None)
         );
 
-        // Both passed, the contract is no collection: absent, not unknown.
         set_ready(&pool, "collections", true).await;
         set_ready(&pool, "items", true).await;
         assert_eq!(
@@ -744,7 +739,6 @@ mod payment_path_facts_tests {
             both(&pool, &book, 3).await,
             (found.clone(), record(3, ItemKind::Emote), Some(4))
         );
-        // An unparseable creator is a record the rule cannot judge.
         assert_eq!(
             both(&pool, &book, 4).await,
             (found.clone(), Lookup::Unknown, None)
@@ -754,7 +748,6 @@ mod payment_path_facts_tests {
             (found.clone(), Lookup::Absent, None)
         );
 
-        // Collections passed, items still catching up.
         set_ready(&pool, "items", false).await;
         assert_eq!(both(&pool, &book, 1).await, (found, Lookup::Unknown, None));
     }
@@ -839,7 +832,6 @@ mod payment_path_facts_tests {
             );
         };
 
-        // Published a minute ago: both paths answer from the projection.
         owning::own(&pool, "matic", 137, 100, 60).await;
         assert_eq!(
             both(&pool, &book, 1).await,
@@ -860,16 +852,12 @@ mod payment_path_facts_tests {
         );
         assert_eq!(mana(pool.clone()).await, (record.clone(), Some(4)));
 
-        // Published past the window a price may be read from: neither, though
-        // the mirrors' recorded passes are fresh.
         owning::own(&pool, "matic", 137, 101, 31 * 60).await;
         refused_by_both(pool.clone()).await;
 
-        // Walked on another chain than the one asked for: neither.
         owning::own(&pool, "matic", 80002, 101, 60).await;
         refused_by_both(pool.clone()).await;
 
-        // Rewound: neither, and the store quote names the index.
         owning::own(&pool, "matic", 137, 101, 60).await;
         assert_eq!(credits(pool.clone()).await.item, record);
         owning::rewind(&pool, "matic").await;
@@ -1268,7 +1256,6 @@ pub(crate) async fn resolve_trade(
         None => (None, false),
     };
     let (role, item, token, available) = match asset.token {
-        // The role and the item from one snapshot.
         TokenRef::Item { item_id } => {
             let (role, facts) =
                 item_and_role(pool, &chain, asset.contract.address(), item_id).await?;
@@ -1293,9 +1280,7 @@ pub(crate) async fn resolve_trade(
             (role, item, token, None)
         }
     };
-    // A primary sale carries the creator's best live coupon, as the catalogue
-    // shows it: priced and settled through acceptWithCoupon, never at the list
-    // price while the page shows the sale.
+    // A primary sale carries the creator's best live coupon, as the catalogue shows it: priced and settled through acceptWithCoupon, never at the list price while the page shows the sale.
     let coupon = trade_coupon(pool, &signed, &trade.trade_type).await?;
     let offer = Offer::Trade {
         trade: signed,
@@ -1427,9 +1412,7 @@ async fn resolve_name(
             label.as_str()
         )));
     }
-    // The price and the registration state are chain reads the verifier
-    // makes; the offer carries the controller's fixed price once read, so
-    // the resolver leaves it to `verify::name` and starts from zero here.
+    // The price and registration state are chain reads the verifier makes; the resolver starts from zero and leaves the controller's fixed price to `verify::name`.
     let offer = Offer::NameRegistration {
         label: label.clone(),
         registrar: chain.contract(registrar),

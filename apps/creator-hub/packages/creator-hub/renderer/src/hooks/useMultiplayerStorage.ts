@@ -3,8 +3,8 @@ import { useEffect, useState } from 'react';
 import { scene } from '#preload';
 
 /**
- * True when the scene.json of the project turns `authoritativeMultiplayer` on. Such a scene can keep
- * data in Multiplayer Server storage, which a deployment as a new place may erase.
+ * True when scene.json enables `authoritativeMultiplayer`: such a scene keeps data in
+ * Multiplayer Server storage, which a new-place deployment may erase.
  */
 export function useMultiplayerStorage(projectPath: string | undefined): boolean {
   const [storage, setStorage] = useState(false);

@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 mod play_embed_select;
 
 fn main() -> Result<()> {
-    // The one proto source, library/protocol/proto, through DCL_ONE_ROOT (root .cargo/config.toml).
     println!("cargo:rerun-if-env-changed=DCL_ONE_ROOT");
     let include = PathBuf::from(std::env::var("DCL_ONE_ROOT").expect("DCL_ONE_ROOT"))
         .join("library/protocol/proto");
@@ -121,9 +120,7 @@ fn generate_play_embed() -> Result<()> {
     code.push_str(&table);
     let provenance = std::fs::read_to_string(root.join("provenance.json")).unwrap_or_default();
     code.push_str(&format!("pub const PROVENANCE: &str = {provenance:?};\n"));
-    // The page's inline scripts, as CSP hash sources: the enforced policy
-    // play_embed.rs sends names each one, so the page runs without
-    // 'unsafe-inline' (play_embed::csp_for).
+    // Hashes of the page's inline scripts for the CSP that play_embed::csp_for sends, so the page runs without 'unsafe-inline'.
     code.push_str("pub static INLINE_SCRIPT_HASHES: &[&str] = &[\n");
     for body in play_embed_select::inline_script_bodies(&index_html) {
         code.push_str(&format!("    {:?},\n", play_embed_select::csp_sha256(body)));

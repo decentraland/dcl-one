@@ -51,8 +51,7 @@ const parseCoords = (coords: string) => {
   return { x: parseInt(x), y: parseInt(y) };
 };
 
-// A scene without parcels is invalid and breaks deployment: fall back to the base parcel,
-// and only to 0,0 when there is no other known set of coordinates
+// A scene needs a valid parcel: fall back to the base parcel, then 0,0.
 const DEFAULT_PARCEL = '0,0';
 const PARCEL_REGEX = /^\s*-?\d+\s*,\s*-?\d+\s*$/;
 

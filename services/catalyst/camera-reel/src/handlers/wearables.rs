@@ -56,9 +56,6 @@ pub async fn get_wearable_images(
         Ok(found) => found,
         Err(error) => {
             tracing::error!("failed to fetch the images of item {item}: {error}");
-            // The successful path obtains rows and count together. On failure,
-            // distinguish an unavailable count from a row/pagination failure so
-            // clients receive the same endpoint-specific error in either case.
             let message = if state.db.get_wearable_images_count(&item).await.is_err() {
                 "failed to count the images of the item"
             } else {

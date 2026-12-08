@@ -1,5 +1,4 @@
-/* decentraland.org's AdminTabsBar: a translucent purple bar held under the site header while the page
-   scrolls, 64px tall from 992px and 56px under it. */
+/* decentraland.org's AdminTabsBar: translucent purple bar under the header while the page scrolls; 64px tall from 992px, 56px below. */
 .root {
   position: sticky;
   top: var(--site-header-h, 0px);

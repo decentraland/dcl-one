@@ -254,7 +254,6 @@ fn state_with(
     let settings = Settings::parse(RawSettings {
         writes_enabled: cfg.writes_enabled,
         mock_card: cfg.mock_card,
-        // The mock card runs only on Amoy (Settings::parse); the HTTP routes under test do not read the chain.
         usage_chain_id: if cfg.mock_card {
             super::usage::CHAIN_AMOY
         } else {
@@ -1767,8 +1766,6 @@ async fn mana_topup_route_verifies_through_the_economy_and_grants_once() {
     let shallow = format!("0x{}", uuid::Uuid::new_v4().simple().to_string().repeat(2));
     let cheaper_then = format!("0x{}", uuid::Uuid::new_v4().simple().to_string().repeat(2));
     let unpriced = format!("0x{}", uuid::Uuid::new_v4().simple().to_string().repeat(2));
-    // Rates recorded at fixed past instants no other test writes near; each
-    // test transfer is mined 10 s after one of them.
     let snapshot_at = |ts: i64| chrono::DateTime::from_timestamp(ts, 0).unwrap().naive_utc();
     let (at_quarter, at_fifth, at_nothing) = (978_307_200_i64, 978_393_600_i64, 1_009_843_200_i64);
     for (ts, rate) in [(at_quarter, "0.25"), (at_fifth, "0.20")] {
@@ -2098,8 +2095,6 @@ async fn concurrent_full_balance_reservations_admit_exactly_one() {
 
 #[tokio::test]
 async fn replay_cancel_and_expiry_of_reservations() {
-    // Its own database: the expiry sweep walks every wallet, and a neighbour's stale
-    // authorization on the shared one would be counted in this test's sweep.
     let Some(db) = OwnDatabase::create("expiry").await else {
         return;
     };
@@ -2123,8 +2118,6 @@ async fn replay_cancel_and_expiry_of_reservations() {
     assert_eq!(second.id, id_first, "replay returns the ORIGINAL id");
     assert_eq!(authorized_count(&pool, &addr).await, 1);
 
-    // a cancel retires the pledge but frees no budget: the signed credit
-    // stays spendable on chain until it expires
     credits
         .reserve_authorization(
             &na(&format!("{addr}-full"), &addr, 500, future()),
@@ -2169,15 +2162,12 @@ async fn replay_cancel_and_expiry_of_reservations() {
     );
     assert_eq!(credits.spendable(&addr).await.unwrap().spendable_cents(), 0);
 
-    // a live reservation blocks a spend of the pledged balance
     let blocked = credits
         .spend(&addr, "1", "checkout:blocked", None)
         .await
         .expect_err("balance pledged to a live authorization is unspendable");
     assert!(matches!(blocked, ApiError::PaymentRequired(_)));
 
-    // the expiry sweep frees stale ones once the CreditUsed index has read
-    // past them: the retired one to 'released', the live one to 'expired'
     sqlx::query("UPDATE credits.authorizations SET expires_at = $2 WHERE address = $1")
         .bind(&addr)
         .bind(super::store::now() - chrono::Duration::minutes(1))
@@ -2320,7 +2310,6 @@ fn the_default_settings_sign_the_buffered_quote_and_an_explicit_headroom_is_kept
     .unwrap();
     assert_eq!(explicit.credit_cap_headroom_pct, 150);
 
-    // 4 MANA quoted at 0.5 USD/MANA ($2): what each configuration signs.
     let rate = crate::types::ManaUsdRate::parse_usd_per_mana("0.5").unwrap();
     let signed = |buffer_bps, headroom_pct| {
         crate::types::CreditSizing::new(rate, buffer_bps, headroom_pct)
@@ -2363,7 +2352,6 @@ async fn a_five_dollar_pack_signs_the_mana_of_five_hundred_cents_on_the_authoriz
     let mut settings = Settings::parse(RawSettings {
         writes_enabled: true,
         mock_card: true,
-        // Parsed as Amoy, where the mock card may run; the lane below is then pointed at 137 by hand.
         usage_chain_id: super::usage::CHAIN_AMOY,
         credits_onchain_authorize_enabled: true,
         credits_signer_key: Some(signer_key.into()),
@@ -2384,7 +2372,6 @@ async fn a_five_dollar_pack_signs_the_mana_of_five_hundred_cents_on_the_authoriz
         .execute(&pool)
         .await
         .unwrap();
-    // The rounding-vectors.json oracle case: 30000000 at 8 decimals is 0.30 USD/MANA.
     let vectors: Value = serde_json::from_str(
         &std::fs::read_to_string(format!(
             "{}/../tests/fixtures/shop/rounding-vectors.json",
@@ -2448,9 +2435,6 @@ async fn a_five_dollar_pack_signs_the_mana_of_five_hundred_cents_on_the_authoriz
     assert_eq!(v["creditsGranted"], "50", "the $5 pack is 50 credits");
     assert_eq!(available(&pool, &wallet.address).await, "50");
 
-    // The rule derives every line from the catalogue: store items priced
-    // in MANA at 0.5 USD/MANA (200, 95, 201 and 1 cents); the client's
-    // usdPriceCents must be the server's quote.
     let authorize = |cents: i64, item: &'static str| {
         let lane = &lane;
         let wallet = &wallet;
@@ -2562,7 +2546,6 @@ async fn a_five_dollar_pack_signs_the_mana_of_five_hundred_cents_on_the_authoriz
         .expect_err("the pledged pack is held at ten cents a credit");
     assert!(matches!(spend, ApiError::PaymentRequired(_)), "{spend:?}");
 
-    // The balance route: the pledges are on hold, the spendable balance is what is left.
     let (status, v) = call(
         &lane,
         &wallet,
@@ -2692,15 +2675,11 @@ async fn a_usd_pegged_credit_is_sized_at_its_listed_marketplaces_feed_within_the
         contract: Some(manager.clone()),
         ..super::usage::Settings::default()
     };
-    // The index has folded no block time yet: no expiry can be confirmed.
     sqlx::query("INSERT INTO credits.usage_index_cursor (chain_id, contract, last_block, folded_block, folded_at) VALUES (137, $1, 100, 100, timezone('UTC', now()))")
         .bind(&manager)
         .execute(&pool)
         .await
         .unwrap();
-    // Polygon's V3 marketplace and its first off-chain marketplace (both
-    // allowed by the CreditsManager), a contract it does not allow, and
-    // Amoy's V3 deployment named on a Polygon trade.
     const LISTED: &str = "0xe38ef22abe871513555cba89adfe45ab4f548ada";
     const FIRST_OFFCHAIN: &str = "0x540fb08edb56aae562864b390542c97f562825ba";
     const UNLISTED: &str = "0x00000000000000000000000000000000000000e1";
@@ -2712,7 +2691,6 @@ async fn a_usd_pegged_credit_is_sized_at_its_listed_marketplaces_feed_within_the
                 "checks": { "uses": 1, "expiration": 4102444800000i64, "effective": 0, "salt": "0x", "contractSignatureIndex": 0, "signerSignatureIndex": 0 },
                 "sent": [{ "assetType": 4, "contractAddress": COLLECTION, "itemId": "4" }], "received": [received] })
     };
-    // $2.00 pegged (USD wei), and 4 MANA.
     let usd_two = json!({ "assetType": 2, "contractAddress": MANA_POLYGON, "amount": "2000000000000000000", "beneficiary": CREATOR });
     let mana_four = json!({ "assetType": 1, "contractAddress": MANA_POLYGON, "amount": "4000000000000000000", "beneficiary": CREATOR });
     let market = FakeMarket::default()
@@ -2786,9 +2764,6 @@ async fn a_usd_pegged_credit_is_sized_at_its_listed_marketplaces_feed_within_the
     };
     feed.answer(marketplace, Ok("0.5"));
 
-    // A trade on a marketplace this node does not list, or on a listed one
-    // of another chain, is refused by the rule: no feed read, nothing signed
-    // or reserved, whether it is USD-pegged or priced in MANA.
     for (trade_id, what) in [
         ("0bad", "an unknown contract"),
         ("0bad-1", "an unknown contract, MANA-priced"),
@@ -2801,7 +2776,6 @@ async fn a_usd_pegged_credit_is_sized_at_its_listed_marketplaces_feed_within_the
     assert!(feed.asked().is_empty(), "no feed was read");
     assert!(rows(wallet.address.clone()).await.is_empty());
 
-    // No feed answer: refused before anything is signed or reserved.
     feed.answer(marketplace, Err("the round is stale"));
     let (status, v) = authorize(pegged.clone()).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{v}");
@@ -2817,9 +2791,6 @@ async fn a_usd_pegged_credit_is_sized_at_its_listed_marketplaces_feed_within_the
         "the listed marketplace is read"
     );
 
-    // The feed answers 0.495 while the snapshot says 0.50: the $2 trade needs
-    // 4.0404 MANA, under the 4.08 its quote allows; the credit is held to
-    // that reference rather than the 4.12 the buffered need would be.
     feed.answer(marketplace, Ok("0.495"));
     let (status, v) = authorize(pegged.clone()).await;
     assert_eq!(status, StatusCode::OK, "{v}");
@@ -2850,8 +2821,6 @@ async fn a_usd_pegged_credit_is_sized_at_its_listed_marketplaces_feed_within_the
         "1.01 MANA at 0.495 is 50 cents, 5 credits (at the 0.50 snapshot it would be 6)"
     );
 
-    // At 0.45 the trade needs 4.44 MANA, above the 4.08 the quote allows:
-    // refused, not signed short and not signed larger.
     feed.answer(marketplace, Ok("0.45"));
     let (status, v) = authorize(pegged.clone()).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{v}");
@@ -2869,8 +2838,6 @@ async fn a_usd_pegged_credit_is_sized_at_its_listed_marketplaces_feed_within_the
         "nothing more reserved"
     );
 
-    // The buyer cancels the first credit (say its purchase reverted). Its
-    // signature can still be used until it expires, so its reservation stays.
     let (status, v) = call(
         &lane,
         &wallet,
@@ -2887,8 +2854,6 @@ async fn a_usd_pegged_credit_is_sized_at_its_listed_marketplaces_feed_within_the
         "a retired credit is still held"
     );
 
-    // A new authorization needs balance of its own: 400 of the 500 cents
-    // are held after it, so a third is refused.
     feed.answer(marketplace, Ok("0.5"));
     let (status, v) = authorize(pegged.clone()).await;
     assert_eq!(status, StatusCode::OK, "{v}");
@@ -2907,8 +2872,6 @@ async fn a_usd_pegged_credit_is_sized_at_its_listed_marketplaces_feed_within_the
         "a wallet without the balance is refused before the feed is read"
     );
 
-    // Past the retired credit's expiry by the clock, but the index has not
-    // read the chain that far: the reservation is kept.
     sqlx::query("UPDATE credits.authorizations SET expires_at = timezone('UTC', now()) - interval '1 minute' WHERE id = $1")
         .bind(&first[0].0)
         .execute(&pool)
@@ -2921,7 +2884,6 @@ async fn a_usd_pegged_credit_is_sized_at_its_listed_marketplaces_feed_within_the
         400,
         "the clock alone never releases a credit"
     );
-    // Once the index has folded a block past the expiry, it is released.
     sqlx::query("UPDATE credits.usage_index_cursor SET folded_block_time = timezone('UTC', now()) WHERE chain_id = 137")
         .execute(&pool)
         .await
@@ -2930,8 +2892,6 @@ async fn a_usd_pegged_credit_is_sized_at_its_listed_marketplaces_feed_within_the
     assert_eq!(rows(wallet.address.clone()).await[0].1, "released");
     assert_eq!(held(wallet.address.clone()).await, 200);
 
-    // A retry of the same signed request while the feed is down answers the
-    // credit already reserved: same salt, value and signature, one reservation.
     let other = funded().await;
     let headers = signed_headers(&other, "post", "/credits/credits/authorize").await;
     let send_as = |headers: HeaderMap| {
@@ -2964,15 +2924,12 @@ async fn a_usd_pegged_credit_is_sized_at_its_listed_marketplaces_feed_within_the
         1,
         "one reservation"
     );
-    // Another wallet sending the same lines cannot reach that row.
     let third = funded().await;
     let (status, _, v) =
         send_as(signed_headers(&third, "post", "/credits/credits/authorize").await).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{v}");
     assert!(rows(third.address.clone()).await.is_empty());
 
-    // A group with no USD-pegged line never reads the feed and records the
-    // quote rate.
     feed.answer(marketplace, Ok("0.5"));
     let asked = feed.asked().len();
     let (status, v) = call(
@@ -2988,9 +2945,6 @@ async fn a_usd_pegged_credit_is_sized_at_its_listed_marketplaces_feed_within_the
     assert_eq!(feed.asked().len(), asked);
     assert_eq!(v["oracleRate"], "500000000000000000");
 
-    // A mirrored trade on the first off-chain marketplace is one the
-    // CreditsManager accepts: not refused as unlisted, and sized at that
-    // marketplace's own feed (here unreadable, so a 503 with nothing held).
     let (status, v) = call(
         &lane,
         &third,
@@ -3028,7 +2982,6 @@ async fn the_authorize_lane_refuses_every_resale_spelling_and_pledges_primaries_
     let mut settings = Settings::parse(RawSettings {
         writes_enabled: true,
         mock_card: true,
-        // Parsed as Amoy, where the mock card may run; the lane below is then pointed at 137 by hand.
         usage_chain_id: super::usage::CHAIN_AMOY,
         credits_onchain_authorize_enabled: true,
         credits_signer_key: Some(signer_key.into()),
@@ -3279,7 +3232,6 @@ fn usd_cents_conversions_follow_the_shop_peg() {
 
 impl<'a> NewAuthorization<'a> {
     fn with_id_and_address(self, _id: String, _addr: &'a str) -> Self {
-        // leaked so the borrowed struct outlives the closure; test-only
         let id: &'a str = Box::leak(_id.into_boxed_str());
         NewAuthorization {
             id,
@@ -3524,8 +3476,6 @@ async fn signer_mismatch_is_a_403_and_a_signed_wallet_reads_its_credits() {
     assert!(v["usd"].get("held").is_none(), "nothing pledged");
     assert!(v["credits"].as_array().unwrap().is_empty());
 
-    // A signature over the route-local path verifies only when the proxy says
-    // the client asked for it (a prefix-stripping host).
     let local = format!("/users/{}/progress", wallet.address);
     let route_signed = signed_headers(&wallet, "get", &local).await;
     let (status, _, v) = send(
@@ -3548,7 +3498,6 @@ async fn signer_mismatch_is_a_403_and_a_signed_wallet_reads_its_credits() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{v}");
-    // Progress reports seasonal MANA; paid USD remains in /users/:address/credits.usd.
     assert_eq!(v["credits"]["available"], 0.0);
     assert!(v["credits"].get("earned").is_none());
     assert!(v["credits"].get("paid").is_none());
@@ -3802,7 +3751,6 @@ async fn webhook_purchase_and_refund_each_run_in_one_transaction() {
         .unwrap();
     let app = app(state.clone());
 
-    // An unsigned or badly signed delivery touches no row.
     let (status, _, v) = send(
         &app,
         "POST",
@@ -3912,7 +3860,6 @@ async fn webhook_purchase_and_refund_each_run_in_one_transaction() {
     assert_eq!(status, "disputed");
     assert_reconciles(&pool, &addr, "after the webhook sequence").await;
 
-    // The order flow: a checkout session completes.
     let order_wallet = scratch_wallet();
     let order_id = unique("ord");
     let session = unique("cs");
@@ -3973,9 +3920,6 @@ async fn webhook_purchase_and_refund_each_run_in_one_transaction() {
         "an order is only visible to its own signer"
     );
 
-    // Three of the pack in one checkout: the row holds the totals, so the
-    // webhook checks 3 x 500 cents and grants 3 x 50 credits; a charge of one
-    // pack's price is a mismatch that grants nothing.
     let multi_wallet = scratch_wallet();
     let multi_order = unique("ord");
     let multi_session = unique("cs");
@@ -4249,8 +4193,6 @@ async fn an_unpaid_checkout_completion_grants_nothing_until_the_payment_settles(
     let completed = "checkout.session.completed";
     let succeeded = "checkout.session.async_payment_succeeded";
 
-    // A delayed method completes the session before any money arrives;
-    // a missing status or one that needs no payment is no payment either.
     for (payment_status, amount_total) in [
         (Some("unpaid"), 500),
         (None, 500),
@@ -4299,7 +4241,6 @@ async fn an_unpaid_checkout_completion_grants_nothing_until_the_payment_settles(
         json!({ "status": "processing", "creditsGranted": 0, "newBalance": 0, "error": "" })
     );
 
-    // A forged settlement is refused before any row moves.
     let forged_body = session_event(
         &unique("evt_unpaid"),
         succeeded,
@@ -4330,7 +4271,6 @@ async fn an_unpaid_checkout_completion_grants_nothing_until_the_payment_settles(
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(available(&pool, &addr).await, "0");
 
-    // Settled in another currency: 500 minor units of it are not $5.00.
     let (_, out) = deliver(
         &app,
         &session_event(
@@ -4347,7 +4287,6 @@ async fn an_unpaid_checkout_completion_grants_nothing_until_the_payment_settles(
     assert_eq!(available(&pool, &addr).await, "0");
     assert_eq!(session_order_row(&pool, &session).await.0, "pending");
 
-    // The delayed payment settles: credited once, from the order row.
     let settled_id = unique("evt_unpaid");
     let settled = session_event(&settled_id, succeeded, &session, Some("paid"), 500, "usd");
     let (status, out) = deliver(&app, &settled).await;
@@ -4371,7 +4310,6 @@ async fn an_unpaid_checkout_completion_grants_nothing_until_the_payment_settles(
     .unwrap();
     assert_eq!(paid_by.as_deref(), Some(settled_id.as_str()));
 
-    // Replays and a second settled event for the same session add nothing.
     let (_, out) = deliver(&app, &settled).await;
     assert_eq!(out["detail"], "already processed");
     let (_, out) = deliver(
@@ -4449,8 +4387,6 @@ async fn a_failed_delayed_payment_leaves_no_credits() {
     assert_eq!(available(&pool, &addr).await, "0");
     assert_eq!(purchase_grants(&pool, &addr).await, 0);
 
-    // A completion delivered late, or a contradicting settlement, cannot
-    // resurrect a failed order.
     for (kind, payment_status) in [
         ("checkout.session.completed", "unpaid"),
         ("checkout.session.async_payment_succeeded", "paid"),
@@ -4495,7 +4431,6 @@ async fn a_settlement_delivered_before_the_completion_credits_once() {
     let addr = scratch_wallet().address;
     let (_, session) = session_order_fixture(&state, &addr).await;
 
-    // Stripe does not order deliveries: the settlement can land first.
     let succeeded = session_event(
         &unique("evt_order"),
         "checkout.session.async_payment_succeeded",
@@ -4521,8 +4456,6 @@ async fn a_settlement_delivered_before_the_completion_credits_once() {
     assert_eq!(session_order_row(&pool, &session).await.0, "paid");
     assert_eq!(available(&pool, &addr).await, "50");
 
-    // A failure delivered late conflicts with the settled payment: it is
-    // logged for verification, never acted on by revoking the credits.
     let (_, out) = deliver(&app, &async_payment_failed(&unique("evt_order"), &session)).await;
     assert_eq!(out["detail"], "processed");
     assert_eq!(session_order_row(&pool, &session).await.0, "paid");
@@ -4592,7 +4525,6 @@ async fn an_old_checkout_stays_pending_and_a_late_settlement_still_credits() {
         assert_eq!(session_order_row(&pool, session).await.0, "pending");
     }
 
-    // The buyer's cancel cannot retire it either: the money is on its way.
     let (status, v) = call(
         &app,
         &wallet,
@@ -4771,8 +4703,6 @@ async fn a_reversal_delivered_before_the_settlement_is_applied_with_the_grant() 
 
     let mut reversed = Vec::new();
 
-    // Full refund, then the delayed settlement: the grant and the refund land
-    // in one transaction, so nothing is ever spendable.
     let full = scratch_wallet().address;
     let session = processing_order(&app, &state, &full, "evt_early").await;
     let pi = format!("pi_{session}");
@@ -4798,7 +4728,6 @@ async fn a_reversal_delivered_before_the_settlement_is_applied_with_the_grant() 
         (status.as_str(), refunded, revoked_all),
         ("refunded", 500, true)
     );
-    // Replays, in any order, change nothing.
     let (_, out) = deliver(&app, &settled).await;
     assert_eq!(out["detail"], "already processed");
     deliver(&app, &refund_event(&unique("evt_early"), &pi, 500)).await;
@@ -4806,8 +4735,6 @@ async fn a_reversal_delivered_before_the_settlement_is_applied_with_the_grant() 
     assert!(balance_is(&pool, &full, "0").await);
     assert_eq!(purchase_grants(&pool, &full).await, 1);
 
-    // Partial refund first: only the net is credited, and a later refund
-    // takes only the increment.
     let partial = scratch_wallet().address;
     let session = processing_order(&app, &state, &partial, "evt_early").await;
     let pi = format!("pi_{session}");
@@ -4829,7 +4756,6 @@ async fn a_reversal_delivered_before_the_settlement_is_applied_with_the_grant() 
     deliver(&app, &refund_event(&unique("evt_early"), &pi, 500)).await;
     assert!(balance_is(&pool, &partial, "0").await);
 
-    // A dispute first: the whole purchase is reversed with the grant.
     let disputed = scratch_wallet().address;
     let session = processing_order(&app, &state, &disputed, "evt_early").await;
     let pi = format!("pi_{session}");
@@ -4839,7 +4765,6 @@ async fn a_reversal_delivered_before_the_settlement_is_applied_with_the_grant() 
     assert!(balance_is(&pool, &disputed, "0").await);
     assert_eq!(session_order_row(&pool, &session).await.0, "disputed");
 
-    // The PaymentIntent flow takes the same path.
     let intent = scratch_wallet().address;
     let pack = PackRow {
         sku: "settle-pack".into(),
@@ -4864,7 +4789,6 @@ async fn a_reversal_delivered_before_the_settlement_is_applied_with_the_grant() 
     .await;
     assert!(balance_is(&pool, &intent, "0").await);
 
-    // A wallet whose payment was never reversed keeps its credits.
     let untouched = scratch_wallet().address;
     let session = processing_order(&app, &state, &untouched, "evt_early").await;
     deliver(&app, &succeeded(&session)).await;
@@ -4897,8 +4821,6 @@ async fn a_settlement_and_a_reversal_delivered_together_converge() {
         (7, 250, "25"),
     ] {
         let addr = scratch_wallet().address;
-        // Half the orders have their PaymentIntent linked by an unpaid
-        // completion; the other half meet it first in the settlement.
         let session = if round % 4 < 2 {
             processing_order(&app, &state, &addr, "evt_race").await
         } else {
@@ -4960,7 +4882,6 @@ async fn an_event_in_flight_holds_the_other_until_it_commits() {
         )
     };
 
-    // A refund still in flight when the settlement arrives.
     let refunded = scratch_wallet().address;
     let (_, session) = session_order_fixture(&state, &refunded).await;
     let refunded_pi = format!("pi_{session}");
@@ -4988,7 +4909,6 @@ async fn an_event_in_flight_holds_the_other_until_it_commits() {
         available(&pool, &refunded).await
     );
 
-    // A grant still in flight when the refund arrives.
     let granted = scratch_wallet().address;
     let (_, session) = session_order_fixture(&state, &granted).await;
     let granted_pi = format!("pi_{session}");
@@ -5090,11 +5010,6 @@ async fn a_delayed_payment_settled_by_its_payment_intent_credits_once() {
     let app = app(state.clone());
     let addr = scratch_wallet().address;
 
-    // When a bank debit clears, Stripe sends both `payment_intent.succeeded`
-    // and `checkout.session.async_payment_succeeded`, in either order. The
-    // unpaid completion recorded the payment intent on the order, so either
-    // one finds it; whichever lands first credits it, and the other adds
-    // nothing.
     for intent_first in [true, false] {
         let (_, session) = session_order_fixture(&state, &addr).await;
         let (status, out) = deliver(
@@ -5155,8 +5070,6 @@ async fn a_charge_must_name_its_currency_and_match_it() {
     let addr = scratch_wallet().address;
     let (_, session) = session_order_fixture(&state, &addr).await;
 
-    // Without a currency the amount means nothing: refused, and the claim
-    // rolls back so Stripe's retry is processed in full.
     let no_currency_pi = unique("evt_noccy");
     let no_currency_session = unique("evt_noccy");
     for (event_id, body) in [
@@ -5181,7 +5094,6 @@ async fn a_charge_must_name_its_currency_and_match_it() {
     }
     assert_eq!(session_order_row(&pool, &session).await.0, "pending");
 
-    // The flip reports why it refused, and changes nothing.
     let mut tx = pool.begin().await.unwrap();
     let outcome = state
         .credits
@@ -5384,7 +5296,6 @@ async fn quotes_price_store_mints_only_and_memoise_the_misses() {
     let again = quote(&mint, body.clone()).await;
     assert_eq!(again, v, "cached items and repriced amounts are stable");
 
-    // The legacy modes priced the cheapest resale listing; a listing is never a credit price now.
     for legacy_mode in ["secondary", "auto"] {
         let listed_only = FakeMarket::default()
             .with_item(COLLECTION, "4", "2500000000000000000", false)
@@ -6103,8 +6014,6 @@ async fn a_discounted_purchase_offer_authorizes_its_discounted_credits_price() {
         .await
         .unwrap();
 
-    // A $2 USD-pegged item order of CREATOR's, and CREATOR's live 25% coupon
-    // on its collection against the manager paired with the venue.
     let chain = Book::production(|_| None)
         .chain(ChainId::POLYGON)
         .unwrap()
@@ -6144,8 +6053,6 @@ async fn a_discounted_purchase_offer_authorizes_its_discounted_credits_price() {
     .await
     .unwrap();
 
-    // What purchase-offers quotes for credits: the server-resolved coupon,
-    // the USD price less it.
     let wallet = scratch_wallet();
     let buyer = EvmAddress::parse(&wallet.address).unwrap();
     let session = Session::Web3 { wallet: buyer };
@@ -6180,9 +6087,6 @@ async fn a_discounted_purchase_offer_authorizes_its_discounted_credits_price() {
     };
     assert_eq!(key(&offer_line).call, SettlementCall::AcceptWithCoupon);
 
-    // The venue's feed answers the snapshot's rate. The credit is sized at
-    // it after the coupon: without the coupon the need would be 4 MANA,
-    // above the 3.06 reference, and the authorization a 503.
     let feed = Arc::new(FakeFeed::default());
     feed.answer(venue, Ok("0.5"));
     let state: SharedState = Arc::new(
@@ -6208,8 +6112,6 @@ async fn a_discounted_purchase_offer_authorizes_its_discounted_credits_price() {
         .with_feed(feed.clone()),
     );
 
-    // The authorize lane derives the same line: the coupon's call, and the
-    // offer's settlement key.
     let line = |cents: i64| super::batch::ValidatedLine {
         quoted_cents: cents,
         charged_cents: cents,
@@ -6302,7 +6204,6 @@ async fn a_discounted_purchase_offer_authorizes_its_discounted_credits_price() {
         "the reservation is the discounted price"
     );
 
-    // A coupon cancelled since the offer is a changed price.
     sqlx::query("INSERT INTO shop.coupon_state (coupon_id, cancelled) VALUES ($1::uuid, true) ON CONFLICT (coupon_id) DO UPDATE SET cancelled = true")
         .bind(&coupon_id).execute(&pool).await.unwrap();
     let (status, v) = authorize(offered).await;
@@ -6312,8 +6213,6 @@ async fn a_discounted_purchase_offer_authorizes_its_discounted_credits_price() {
 
 #[tokio::test]
 async fn pricing_memoizes_the_spot_but_never_the_marketplace_feed() {
-    // The feed is one slot the refresher keeps current; a second memo here would
-    // answer a rate the quote and the catalog have since dropped.
     let market = Arc::new(FakeMarket::default().with_mana_usd("0.5"));
     let pricing = super::pricing::Pricing::new(market.clone(), 0);
     crate::mana::feed_rate::tests::wired(Some(crate::mana::feed_rate::tests::reading(
@@ -6592,7 +6491,6 @@ async fn a_flag_notified_on_the_wallet_flags_channel_is_applied_and_its_unflag_r
     let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
         return;
     };
-    // Sequence increments survive rollback, so only the first flag write aborts.
     sqlx::raw_sql(
         "CREATE SEQUENCE credits.flag_test_attempt;
          CREATE FUNCTION credits.abort_first_flag() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -6730,7 +6628,6 @@ async fn a_wallet_flags_listener_returns_to_standby_and_resumes_after_a_refused_
     };
     let settings = LeaseSettings {
         poll: Duration::from_millis(100),
-        // The notification must reach the listener before the keeper detects the lost session.
         keepalive: Duration::from_secs(300),
         ..Default::default()
     };
@@ -6919,7 +6816,6 @@ async fn opid_setup(name: &str) -> Option<(OwnDatabase, Router, Wallet)> {
         .with_mana_usd("0.5");
     let lane = opid_lane(&db.pool, OPID_MANAGER, market).await;
     let wallet = scratch_wallet();
-    // Enough for every pledge the tests make (each is 200 cents at most).
     seed_paid_credits(&db.pool, &wallet.address, "200").await;
     Some((db, lane, wallet))
 }
@@ -6970,7 +6866,6 @@ async fn an_operation_id_replays_its_credit_across_signatures_and_refuses_other_
     let (status, first) = authorize(opid_item(200, "200", Some(op))).await;
     assert_eq!(status, StatusCode::OK, "{first}");
     assert_eq!(authorized_count(&pool, &wallet.address).await, 1);
-    // Signed again (a later timestamp, as after a restart): the same credit.
     tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     let (status, again) = authorize(opid_item(200, "200", Some(&op.to_ascii_uppercase()))).await;
     assert_eq!(status, StatusCode::OK, "{again}");
@@ -6984,13 +6879,11 @@ async fn an_operation_id_replays_its_credit_across_signatures_and_refuses_other_
         "and pledges nothing more"
     );
 
-    // The same operation asking for other lines is refused, and pledges nothing.
     let (status, other) = authorize(opid_item(95, "95", Some(op))).await;
     assert_eq!(status, StatusCode::CONFLICT, "{other}");
     assert_eq!(other["code"], "operation_reused", "{other}");
     assert_eq!(authorized_count(&pool, &wallet.address).await, 1);
 
-    // Two requests of one operation at once pledge once.
     let op2 = "1b9e5c3a-7f1d-4c2b-9a8e-1d2c3b4a5f60";
     let (a, b) = tokio::join!(
         authorize(opid_item(200, "200", Some(op2))),
@@ -7010,12 +6903,10 @@ async fn an_operation_id_replays_its_credit_across_signatures_and_refuses_other_
     );
     assert_eq!(authorized_count(&pool, &wallet.address).await, 2);
 
-    // A malformed id is refused before anything is read or pledged.
     let (status, bad) = authorize(opid_item(200, "200", Some("op-1"))).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
     assert_eq!(authorized_count(&pool, &wallet.address).await, 2);
 
-    // Without an id, each signed request is its own, as before.
     let (status, _) = authorize(opid_item(200, "200", None)).await;
     assert_eq!(status, StatusCode::OK);
     tokio::time::sleep(std::time::Duration::from_millis(5)).await;
@@ -7049,8 +6940,6 @@ async fn a_credits_part_of_one_line_reserves_the_part_and_signs_its_share() {
         body["creditsCents"] = leg;
         body
     };
-    // Item 200 is 4 MANA at 0.5 USD/MANA, a 200-cent quote: a part's credit is
-    // its share of those 4 MANA, with no buffer and no headroom.
     let share = |leg: u64| {
         (alloy_primitives::U256::from(4_000_000_000_000_000_000u64)
             * alloy_primitives::U256::from(leg)
@@ -7121,7 +7010,6 @@ async fn a_credits_part_of_one_line_reserves_the_part_and_signs_its_share() {
         "no refused request reserved anything"
     );
 
-    // The single route: the part is reserved and echoed, the credit is its share.
     let (status, v) = post(SINGLE, part(200, "200", json!(120))).await;
     assert_eq!(status, StatusCode::OK, "{v}");
     assert_eq!(v["usdCents"], 120);
@@ -7157,9 +7045,6 @@ async fn a_credits_part_of_one_line_reserves_the_part_and_signs_its_share() {
         "the line is its Credits part, quoted and charged"
     );
 
-    // The batch route with one line, as the in-world Shop authorizes: the
-    // operation binds the part; a retry replays one credit, another part is
-    // refused without a reservation.
     let op = "2b9e5c3a-7f1d-4c2b-9a8e-1d2c3b4a5f60";
     let body = json!({ "operationId": op, "items": [part(200, "200", json!(80))] });
     let (status, first) = post(BATCH, body.clone()).await;
@@ -7310,7 +7195,6 @@ async fn a_credits_part_follows_its_rollout_on_both_routes_and_a_whole_price_nev
         );
     };
 
-    // Off from the start (absent reads off): no Credits part on either route, nothing reserved.
     let (status, v) = call_signed(&lane, &wallet, SINGLE, WEB3, part(OP_A)).await;
     refused(status, &v, "single, off");
     let (status, v) = call_signed(
@@ -7325,7 +7209,6 @@ async fn a_credits_part_follows_its_rollout_on_both_routes_and_a_whole_price_nev
     assert_eq!(v["index"], 0);
     assert_eq!(rows_of(&pool, &wallet.address).await, 0);
 
-    // On: both routes authorize the part.
     flags.set_for_tests(split, true);
     let (status, v) = call_signed(&lane, &wallet, SINGLE, WEB3, part(OP_A)).await;
     assert_eq!(status, StatusCode::OK, "single, on: {v}");
@@ -7342,8 +7225,6 @@ async fn a_credits_part_follows_its_rollout_on_both_routes_and_a_whole_price_nev
     assert_eq!(status, StatusCode::OK, "batch, on: {v}");
     assert_eq!(rows_of(&pool, &wallet.address).await, 2);
 
-    // Off again: a replay of the operation it authorized is refused before it is recovered, and nothing new is
-    // reserved; a whole price authorizes on both routes.
     flags.set_for_tests(split, false);
     let (status, v) = call_signed(&lane, &wallet, SINGLE, WEB3, part(OP_A)).await;
     refused(status, &v, "a replay, off");
@@ -7374,7 +7255,6 @@ async fn a_credits_part_follows_its_rollout_on_both_routes_and_a_whole_price_nev
     );
     assert_eq!(rows_of(&pool, &wallet.address).await, 4);
 
-    // A credit issued while it was on is still cancelled.
     let (status, v) = call(
         &lane,
         &wallet,
@@ -7407,7 +7287,6 @@ async fn a_credits_part_of_a_usd_pegged_trade_is_refused_before_the_feed_or_a_re
         .unwrap();
     const LISTED: &str = "0xe38ef22abe871513555cba89adfe45ab4f548ada";
     const MANA_POLYGON: &str = "0xa1c57f48f0deb89f569dfbe6e2b7f46d33606fd4";
-    // $2.00 pegged (USD wei) on Polygon's V3 marketplace.
     let trade = json!({ "id": "x", "signer": CREATOR, "signature": "0x00", "type": "public_item_order", "network": "MATIC", "chainId": 137, "contract": LISTED,
         "checks": { "uses": 1, "expiration": 4102444800000i64, "effective": 0, "salt": "0x", "contractSignatureIndex": 0, "signerSignatureIndex": 0 },
         "sent": [{ "assetType": 4, "contractAddress": COLLECTION, "itemId": "4" }],
@@ -7503,7 +7382,6 @@ async fn the_split_vector_reserves_its_part_and_signs_the_same_credit_at_any_siz
             "received": [{ "assetType": 1, "contractAddress": token, "amount": "101", "beneficiary": CREATOR }] })
     };
     let lane = |buffer_bps: u32, headroom_pct: u32| {
-        // 3.2e15 USD a MANA: 101 wei is 33 cents rounded up, 30 after the coupon.
         let market = FakeMarket::default()
             .with_item(COLLECTION, "4", "4000000000000000000", true)
             .with_trade("5b1a", trade(MANA_POLYGON))
@@ -7622,7 +7500,6 @@ async fn an_operation_is_recovered_whatever_the_catalogue_the_feed_or_its_expiry
     let (status, first) = authorize(&lane, opid_item(200, "200", Some(op))).await;
     assert_eq!(status, StatusCode::OK, "{first}");
 
-    // The catalogue and the feed are gone: nothing new can be issued here...
     let bare = opid_lane(&pool, OPID_MANAGER, FakeMarket::default()).await;
     let fresh = "3b9e5c3a-7f1d-4c2b-9a8e-1d2c3b4a5f60";
     let (status, refused) = authorize(&bare, opid_item(200, "200", Some(fresh))).await;
@@ -7631,7 +7508,6 @@ async fn an_operation_is_recovered_whatever_the_catalogue_the_feed_or_its_expiry
         StatusCode::OK,
         "a new operation needs the catalogue and the feed: {refused}"
     );
-    // ...but the operation already reserved is handed back, and other lines are still a reused operation.
     let (status, again) = authorize(&bare, opid_item(200, "200", Some(op))).await;
     assert_eq!(status, StatusCode::OK, "{again}");
     assert_eq!(again["credit"], first["credit"]);
@@ -7640,7 +7516,6 @@ async fn an_operation_is_recovered_whatever_the_catalogue_the_feed_or_its_expiry
     assert_eq!(other["code"], "operation_reused", "{other}");
     assert_eq!(rows_of(&pool, &wallet.address).await, 1);
 
-    // Expired, swept and then released: still the same credit, as it was stored, never renewed.
     sqlx::query("UPDATE credits.authorizations SET expires_at = $2 WHERE address = $1")
         .bind(&wallet.address)
         .bind(super::store::now() - chrono::Duration::minutes(1))
@@ -7796,7 +7671,6 @@ async fn a_reservation_under_one_operation_key_takes_one_set_of_lines() {
         "{outcomes:?}"
     );
     assert_eq!(rows_of(&pool, &addr).await, 1);
-    // Whichever won, its own lines replay it and the other lines are refused.
     let won_a = outcomes[0].is_ok();
     let (won, won_digest, lost, lost_digest) = if won_a {
         (&ga, &digest_a, &gb, &digest_b)
@@ -7899,7 +7773,6 @@ async fn a_refund_before_an_uncredited_order_is_credited_is_applied_with_its_gra
         };
         assert_eq!(session_order_row(&pool, &session).await, before, "{ctx}");
 
-        // The refund is kept against its payment intent, with nothing to revoke yet.
         let refund = refund_event(&unique("evt_early_refund"), &payment_intent, 500);
         let (status, out) = deliver(&app, &refund).await;
         assert_eq!(status, StatusCode::OK, "{ctx}: {out}");
@@ -7914,10 +7787,6 @@ async fn a_refund_before_an_uncredited_order_is_credited_is_applied_with_its_gra
         assert_eq!(kept, (500, false), "{ctx}");
         assert_stripe_ledger(&pool, &addr, "0", "0", &ctx).await;
 
-        // The intent's success credits only an order that already holds the
-        // intent; the paid completion credits the others. Either way the
-        // recorded refund is applied in the grant's transaction, so the
-        // Credits are never spendable.
         let intent_succeeded = json!({
             "id": unique("evt_early_refund"),
             "type": "payment_intent.succeeded",
@@ -7953,7 +7822,6 @@ async fn a_refund_before_an_uncredited_order_is_credited_is_applied_with_its_gra
             "{ctx}"
         );
 
-        // Replays, and the session's other success events, change nothing.
         let async_succeeded = session_event(
             &unique("evt_early_refund"),
             "checkout.session.async_payment_succeeded",
@@ -8000,8 +7868,6 @@ async fn a_delayed_payment_failure_closes_an_abandoned_order_for_good() {
     assert_eq!(status, StatusCode::OK, "{out}");
     assert_eq!(session_order_row(&pool, &session).await.0, "failed");
 
-    // The retried completion cannot mark it processing again: no outcome is
-    // left that could ever settle it.
     let retried = session_event(
         &unique("evt_closed"),
         "checkout.session.completed",
@@ -8016,7 +7882,6 @@ async fn a_delayed_payment_failure_closes_an_abandoned_order_for_good() {
     assert_eq!((status.as_str(), payment_intent), ("failed", None));
     assert_eq!(purchase_grants(&pool, &addr).await, 0);
 
-    // A failure never degrades a credited order.
     let (_, paid) = session_order_fixture(&state, &addr).await;
     let (status, out) = deliver(
         &app,
@@ -8092,8 +7957,6 @@ async fn a_delayed_payment_credited_by_its_payment_intent_records_the_checkout_p
         currency: "usd",
     };
 
-    // The debit clears, and `payment_intent.succeeded` lands before the
-    // session's own settled event.
     let session = processing_order(&app, &state, &addr, "evt_pi_first").await;
     let order_id = order_of_session(&pool, &session).await;
     let pi = format!("pi_{session}");
@@ -8113,7 +7976,6 @@ async fn a_delayed_payment_credited_by_its_payment_intent_records_the_checkout_p
     assert_eq!(detail["paymentIntent"], pi.as_str(), "{detail}");
     assert_eq!(detail["sku"], "settle-pack", "{detail}");
 
-    // The session's settled event then finds the order credited.
     let (status, out) = deliver(
         &app,
         &session_event(
@@ -8130,8 +7992,6 @@ async fn a_delayed_payment_credited_by_its_payment_intent_records_the_checkout_p
     assert!(balance_is(&pool, &addr, "50").await);
     assert_eq!(purchase_grants(&pool, &addr).await, 1);
 
-    // The flip tells a purchase an earlier event credited from a key no
-    // purchase has.
     let mut tx = pool.begin().await.unwrap();
     let outcome = state
         .credits
@@ -8153,7 +8013,6 @@ async fn a_delayed_payment_credited_by_its_payment_intent_records_the_checkout_p
     );
     tx.rollback().await.unwrap();
 
-    // A payment-intent purchase keeps its own reason, with no session or order.
     let pack = PackRow {
         sku: "settle-pack".into(),
         title: "Settle".into(),
@@ -8218,8 +8077,6 @@ async fn a_settled_session_naming_no_payment_intent_applies_the_reversals_of_the
     let app = app(state.clone());
     let mut reversed = Vec::new();
 
-    // A full refund lands while the order is processing; the session's
-    // settled event then names no payment intent.
     let refunded = scratch_wallet().address;
     let session = processing_order(&app, &state, &refunded, "evt_stored_pi").await;
     let pi = format!("pi_{session}");
@@ -8253,8 +8110,6 @@ async fn a_settled_session_naming_no_payment_intent_applies_the_reversals_of_the
     )
     .await;
 
-    // A refund arriving while such a grant holds the order row: its own
-    // apply waits on that row, and finds the purchase paid once it commits.
     let in_flight = scratch_wallet().address;
     let session = processing_order(&app, &state, &in_flight, "evt_stored_pi").await;
     let pi = format!("pi_{session}");
@@ -8339,7 +8194,6 @@ async fn a_settled_session_naming_no_payment_intent_applies_the_reversals_of_the
 
 #[tokio::test]
 async fn a_processing_order_nothing_moves_is_reported_daily_and_left_as_it_is() {
-    // The report counts every order, so this runs on a database of its own.
     let Some(own) = OwnDatabase::create("stale_processing").await else {
         return;
     };
@@ -8358,16 +8212,12 @@ async fn a_processing_order_nothing_moves_is_reported_daily_and_left_as_it_is() 
         )
     };
 
-    // Processing, and its settled payment did not match its amount.
     let mismatched = processing_order(&app, &state, &addr, "evt_stale").await;
     let (_, out) = deliver(&app, &settled(&mismatched, 400)).await;
     assert_eq!(out["detail"], "processed");
     assert_eq!(session_order_row(&pool, &mismatched).await.0, "pending");
-    // Processing, its outcome never delivered.
     let lost = processing_order(&app, &state, &addr, "evt_stale").await;
-    // Processing, but recent: its debit may still be on its way.
     let recent = processing_order(&app, &state, &addr, "evt_stale").await;
-    // Not processing: no payment intent yet, and credited.
     let (_, unseen) = session_order_fixture(&state, &addr).await;
     let credited = processing_order(&app, &state, &addr, "evt_stale").await;
     deliver(&app, &settled(&credited, 500)).await;
@@ -8399,7 +8249,6 @@ async fn a_processing_order_nothing_moves_is_reported_daily_and_left_as_it_is() 
         }
     );
 
-    // The job reports once, then not again within a day.
     let report = super::settlement::StaleProcessingReport::default();
     let every = super::settlement::REPORT_STALE_PROCESSING_EVERY;
     assert_eq!(report.run(&state.credits, every).await, Some(stale.clone()));
@@ -8444,7 +8293,6 @@ async fn the_stale_processing_report_runs_once_and_waits_for_the_switch() {
     let gate = PassGate::new("credits-settlement");
     let every = REPORT_STALE_PROCESSING_EVERY;
 
-    // The switch off: no pass, and no report yet.
     let report = StaleProcessingReport::default();
     let ran = settlement_job_pass(&credits, None, &gate, false, None, &report)
         .await
@@ -8564,7 +8412,6 @@ async fn a_trial_authorizes_new_credits_only_for_its_buyers_and_keeps_their_reco
     let path = "/credits/credits/authorize";
     let op = "2b9e5c3a-7f1d-4c2b-9a8e-1d2c3b4a5f60";
 
-    // On the list, through a fresh ephemeral key: the root signer is the buyer.
     let headers = signed_through_ephemeral(&wallet, "post", path).await;
     let (status, _, first) = send(
         &on_list,
@@ -8577,7 +8424,6 @@ async fn a_trial_authorizes_new_credits_only_for_its_buyers_and_keeps_their_reco
     assert_eq!(status, StatusCode::OK, "{first}");
     assert_eq!(authorized_count(&pool, &wallet.address).await, 1);
 
-    // Taken off the list: the operation it has is recovered, the same credit, nothing new.
     let (status, again) = call(
         &off_list,
         &wallet,
@@ -8593,7 +8439,6 @@ async fn a_trial_authorizes_new_credits_only_for_its_buyers_and_keeps_their_reco
         "the operation's own credit"
     );
     assert_eq!(authorized_count(&pool, &wallet.address).await, 1);
-    // The same id with other lines is still a reused operation, not a trial refusal.
     let (status, other) = call(
         &off_list,
         &wallet,
@@ -8606,7 +8451,6 @@ async fn a_trial_authorizes_new_credits_only_for_its_buyers_and_keeps_their_reco
     assert_eq!(status, StatusCode::CONFLICT, "{other}");
     assert_eq!(other["code"], "operation_reused", "{other}");
 
-    // Anything new is refused before a pledge or a signature.
     let fresh = "3b9e5c3a-7f1d-4c2b-9a8e-1d2c3b4a5f60";
     for (lane, body, at) in [
         (&off_list, opid_item(200, "200", Some(fresh)), path),
@@ -9293,7 +9137,6 @@ async fn the_charge_lookup_answers_what_the_signers_credit_debits() {
         v,
         json!({ "salt": single, "usdCents": 700, "lines": 1, "status": "settled" })
     );
-    // A buyer's cancel keeps a signed credit spendable until it expires: it still debits.
     let cancelled = format!("0x{}", super::handlers::random_32_hex());
     authorization_fixture(&pool, &cancelled, &buyer.address, 500, "retired", 0, 0).await;
     let (status, v) = call(
@@ -9683,7 +9526,6 @@ async fn a_balance_change_is_announced_on_its_channel() {
                 .await
                 .ok()?
                 .unwrap();
-            // Other tests write wallets too: only this wallet's counts.
             if n.payload() == wallet {
                 return Some(what.to_string());
             }
@@ -9735,7 +9577,6 @@ async fn a_balance_change_is_announced_on_its_channel() {
         .await
         .unwrap();
     assert_eq!(heard("flag").await.as_deref(), Some("flag"), "a flag");
-    // A re-flag is the admin's upsert: an UPDATE, not an INSERT.
     sqlx::query(
         "INSERT INTO credits.wallet_flags (address, source) VALUES ($1, 'other') \
          ON CONFLICT (address) DO UPDATE SET source = EXCLUDED.source",
@@ -9799,7 +9640,6 @@ async fn a_balance_change_is_announced_on_its_channel() {
         .execute(&pool)
         .await
         .unwrap();
-    // The listener holds one of the pool's connections, which closing the pool waits for.
     drop(heard);
     drop(listener);
     db.drop().await;
@@ -9860,7 +9700,6 @@ async fn goal_credit_fixture(pool: &PgPool, wallet: &str) -> (String, String, St
         format!("0x{}", super::handlers::random_32_hex()),
         scratch_wallet().address,
     );
-    // Expires in a few seconds: long enough for the claim and the use below.
     sqlx::query(
         "INSERT INTO credits.goal_grants (address, season_id, week_id, goal_id, salt, chain_id, contract, credit_hash, amount_wei, signature, created_at, expires_at) \
          VALUES ($1, 1, 1, 'take-photo', $2, 137, $3, $4, 10000000000000000000, 'sig', timezone('UTC', now()), timezone('UTC', now()) + interval '8 seconds')",
@@ -9964,7 +9803,6 @@ async fn the_balance_streams_listener_leaves_the_request_pool_alone() {
     next_sse_event(&mut body, &mut buffer, std::time::Duration::from_secs(10))
         .await
         .expect("the first balance");
-    // Long enough for the listener to have connected.
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     let (status, v) = call(&app, &wallet, "get", &read, &[], None).await;
     assert_eq!(status, StatusCode::OK, "a read with the stream open: {v}");
@@ -9993,7 +9831,6 @@ async fn a_balance_stream_retries_a_failed_read() {
     let first = next_sse_event(&mut body, &mut buffer, std::time::Duration::from_secs(10))
         .await
         .unwrap();
-    // Every read fails while the pledges' table is away.
     sqlx::raw_sql("ALTER TABLE credits.authorizations RENAME TO authorizations_away")
         .execute(&pool)
         .await
@@ -10451,7 +10288,6 @@ async fn a_studio_budget_stays_within_its_balance_and_the_days_ceiling() {
         return;
     };
     clear_of_utc_midnight(&db.pool).await;
-    // $12.00 of new budget a day.
     let unset = app(studio_state(db.pool.clone(), None));
     let app = app(studio_state(db.pool.clone(), Some(1200)));
     let id = create_test_studio(&app, "Acme").await;
@@ -10500,7 +10336,6 @@ async fn a_studio_budget_stays_within_its_balance_and_the_days_ceiling() {
         "{v}"
     );
 
-    // The ceiling counts every studio's new budget.
     let (status, _, v) = send(
         &app,
         "POST",
@@ -10581,7 +10416,6 @@ async fn a_studio_budget_stays_within_its_balance_and_the_days_ceiling() {
         (StatusCode::CONFLICT, Some("STUDIO_BUDGET_EXCEEDED")),
         "{v}"
     );
-    // An upward adjustment is new budget: exactly up to the ceiling.
     let (status, _, v) = send(
         &app,
         "POST",
@@ -10647,7 +10481,6 @@ async fn a_studio_budget_stays_within_its_balance_and_the_days_ceiling() {
         (Some(700), Some(1000), Some(0), Some(0))
     );
 
-    // Without a ceiling new budget is refused; a replay and a reduction are not.
     let (status, _, v) = send(
         &unset,
         "POST",
@@ -10750,7 +10583,6 @@ async fn concurrent_studio_deposits_never_pass_the_days_ceiling_together() {
     let a = create_test_studio(&setup, "A").await;
     let b = create_test_studio(&setup, "B").await;
     for round in 0..5_i64 {
-        // Room for one more 600-cent deposit this round, not two.
         let app = app(studio_state(pool.clone(), Some(600 * round + 1000)));
         let deposit = |studio: &str, key: String| {
             let app = app.clone();
@@ -11395,7 +11227,6 @@ async fn a_studio_write_keeps_its_body_binding_in_every_spelling() {
     let signed_for = json!({ "name": unique("Signed") });
     let hash = sha(signed_for.to_string().as_bytes());
 
-    // Legacy, the key recased in the header: another body is refused.
     let swapped = unique("Swapped");
     let signed = json!({ "bodySha256": hash }).to_string();
     let sent = leak(json!({ "BODYSHA256": hash }).to_string());
@@ -11414,7 +11245,6 @@ async fn a_studio_write_keeps_its_body_binding_in_every_spelling() {
         "a recased key still binds: {v}"
     );
     assert_eq!(written(&swapped).await, 0);
-    // Legacy, the key as signed: another body is refused, the signed one written.
     let sent = leak(signed.clone());
     let headers = legacy_signed_headers(&writer, "post", path, &signed, sent).await;
     let (status, _, v) = send(
@@ -11434,7 +11264,6 @@ async fn a_studio_write_keeps_its_body_binding_in_every_spelling() {
         "the signed body, legacy format: {v}"
     );
     let id = v["studio"]["id"].as_str().unwrap().to_string();
-    // Two spellings of the key: refused, whatever they hold.
     let both = leak(json!({ "bodySha256": hash, "BodySha256": hash }).to_string());
     let headers = signed_headers_with(&writer, "post", path, both).await;
     let (status, _, v) = send(
@@ -11448,7 +11277,6 @@ async fn a_studio_write_keeps_its_body_binding_in_every_spelling() {
     assert_eq!(status, StatusCode::UNAUTHORIZED, "an ambiguous key: {v}");
     assert_eq!(written(&swapped).await, 0);
 
-    // A DELETE signed for an empty body but sending one keeps its operator.
     let operator = scratch_wallet().address;
     let operators = format!("/credits/admin/studios/{id}/operators");
     let (status, _, v) = send(
@@ -11862,12 +11690,10 @@ impl StallProxy {
                                 }
                             }
                             () = stall_now => {
-                                // Open and silent: a half-open connection.
                                 tokio::select! {
                                     _ = released.changed() => return,
                                     _ = resumed.changed() => {}
                                 }
-                                // Stalls sent while it was stalled are over.
                                 seen = *stalled.borrow_and_update();
                             }
                         }
@@ -11962,15 +11788,12 @@ async fn the_balance_listener_recovers_from_a_stalled_connection() {
         .await
         .unwrap();
     };
-    // Once listening, a change arrives by notification.
     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     add("1").await;
     let heard = next_sse_event(&mut body, &mut buffer, wait)
         .await
         .expect("heard while connected");
     proxy.stall();
-    // The ping times out after the idle wait; the listener reconnects on a new
-    // connection (about a second of backoff).
     tokio::time::sleep(std::time::Duration::from_secs(4)).await;
     add("2").await;
     let again = next_sse_event(&mut body, &mut buffer, wait)
@@ -12265,7 +12088,6 @@ async fn overlapping_folds_settle_one_purchase_per_credit() {
             .await
             .unwrap();
         }
-        // The window of one block of this round.
         let pass = |block: i64| {
             let credits = credits.clone();
             let manager = manager.clone();
@@ -12346,7 +12168,6 @@ async fn a_later_use_never_settles_as_the_purchase() {
     let manager = scratch_wallet().address;
     let salt = format!("0x{}", super::handlers::random_32_hex());
     authorization_fixture(&pool, &salt, &buyer, 700, "authorized", 0, 0).await;
-    // 0.30 USD per MANA.
     sqlx::query("UPDATE credits.authorizations SET oracle_rate = 300000000000000000, oracle_decimals = 18 WHERE id = $1")
         .bind(&salt)
         .execute(&pool)
@@ -12432,7 +12253,6 @@ async fn a_purchase_the_ledger_already_holds_is_not_reported_again() {
     seed_paid_credits(&pool, &buyer, "100").await;
     let manager = scratch_wallet().address;
     let salt = format!("0x{}", super::handlers::random_32_hex());
-    // Debited under the settlement's own key before the credit's settlement row.
     let key = format!("credit-used:{salt}");
     credits.spend(&buyer, "70", &key, Some(&key)).await.unwrap();
     authorization_fixture(&pool, &salt, &buyer, 700, "authorized", 0, 0).await;
@@ -12715,8 +12535,6 @@ async fn pack_authority_lock_timeout_releases_backend_and_restores_pool_limits()
     let error = credits.get_pack("locked-offer").await.unwrap_err();
     assert_eq!(error.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert!(started.elapsed() < std::time::Duration::from_secs(4));
-    // The table remains locked. Reusing this exact backend proves the cancelled
-    // SELECT ended server-side and its transaction was rolled back.
     let after: (i32, String, String) = tokio::time::timeout(
         std::time::Duration::from_secs(1),
         sqlx::query_as(settings_sql).fetch_one(&reader),

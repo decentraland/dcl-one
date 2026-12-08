@@ -242,7 +242,7 @@ def main():
             {"collection": name, "wearables": wearables(checkout / DATA_DIR / f"{name}.ts", name)}
             for name in order
         ]
-        output.write_text(json.dumps(catalogue, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        output.write_text(json.dumps(catalogue, separators=(",", ":"), ensure_ascii=False) + "\n", encoding="utf-8")
         count = sum(len(c["wearables"]) for c in catalogue)
         print(f"collections-graph {revision}: {len(catalogue)} arrays, {count} wearables -> {output}")
     elif len(sys.argv) == 4 and sys.argv[1] == "symbols":

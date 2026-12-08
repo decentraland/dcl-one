@@ -245,7 +245,6 @@ async fn ensure_profiles(ctx: &Ctx, identities: &[Identity]) -> Result<ProfileCo
         .as_ref()
         .map(|explorer| explorer.api_front);
     if let Some(past) = front.and_then(|front| endpoints.past_front(front, &api)) {
-        // as crowd-discovery's adapter: the realm names the explorer's front for the API
         ctx.note(
             "profiles_reached_through",
             "the realm names the explorer front; dialed at the API",
@@ -294,7 +293,6 @@ async fn ensure_profiles(ctx: &Ctx, identities: &[Identity]) -> Result<ProfileCo
             break;
         }
     }
-    // what was deployed stays on the server whatever comes next: counted before any failure
     ctx.note("profiles_deployed", counts.deployed);
     ctx.note("profiles_replaced", counts.replaced);
     ctx.note("profiles_already_served", counts.already_served);
@@ -596,12 +594,10 @@ async fn visit(ctx: Ctx) -> Result<()> {
     ctx.note("visit_place", here);
     ctx.note("visit_seconds", plan.seconds);
     ctx.note("expected_wallets", &plan.expect);
-    // index i is player-i: the names a viewer sees in a client map back to these
     ctx.note("crowd_wallets", &wallets);
     ctx.note("crowd_label", &plan.label);
     ctx.note("profile_version", PROFILE_VERSION);
 
-    // a profile for every player before anyone enters: nobody has entered if this fails
     ensure_profiles(&ctx, &identities).await?;
     let identities: Vec<Identity> = identities
         .into_iter()
@@ -612,7 +608,6 @@ async fn visit(ctx: Ctx) -> Result<()> {
     let bots = enter_crowd(&ctx, &identities, &plan.realm, &spots).await?;
     ctx.note("all_entered_ms", crate::casts::millis(started.elapsed()));
 
-    // the stay ends in time for the crowd to leave, whatever the setup took
     let planned = Duration::from_secs(plan.seconds);
     let staying = stay_within(planned, Instant::now(), ctx.ends_at());
     ctx.note(
@@ -621,7 +616,6 @@ async fn visit(ctx: Ctx) -> Result<()> {
     );
     let stayed = stay(&ctx, &bots, &spots, &wallets, staying).await;
 
-    // what each player caught, from its own connection's timeline, before anyone leaves
     let names: Vec<String> = (0..players).map(player_name).collect();
     let entries = ctx.timeline().snapshot();
     let visitors = visitor_joins(&entries, &names, &wallets);
@@ -647,7 +641,6 @@ async fn visit(ctx: Ctx) -> Result<()> {
         seen.1 = seen.1.min(join.at_ms);
         seen.2 = seen.2.max(join.at_ms);
     }
-    // per wallet outside the crowd: join events caught, the first and the last, in ms
     ctx.note("visitors", &met);
     let missed = missed(&plan.expect, &visitors, &plan.realm);
     ctx.note(
@@ -661,7 +654,6 @@ async fn visit(ctx: Ctx) -> Result<()> {
     let unannounced = other_versions(&entries, &names, &wallets);
     ctx.note("crowd_joins_without_the_profile_version", unannounced.len());
     if let Some(first) = bots.first() {
-        // where player-0 last held each visitor: whether they stood where the crowd did
         let view = first.view();
         let positions: BTreeMap<String, [f32; 3]> = view
             .subjects
@@ -700,7 +692,6 @@ async fn visit(ctx: Ctx) -> Result<()> {
         Ok(())
     })();
 
-    // every player leaves the way a client does, whatever the outcome
     let left = leave_all(&ctx, bots).await;
     settle(&ctx, verdict, left)
 }

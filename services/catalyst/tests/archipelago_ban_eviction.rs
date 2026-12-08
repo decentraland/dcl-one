@@ -83,8 +83,6 @@ async fn scratch_database() -> Option<db::ScratchDb> {
 fn gatekeeper(bans: &Bans, livekit: LiveKit) -> SharedState {
     let mut settings = catalyst::comms::gatekeeper::Settings::for_tests();
     settings.livekit = livekit;
-    // This SFU fixture confirms the supplied token cutoff on a successful RPC.
-    // Self-hosted quarantine/restart is covered separately by the real-Pg library suite.
     Arc::new(
         CommsState::new(
             bans.pool.clone(),
@@ -367,8 +365,6 @@ async fn room_service(
                 assert_eq!(*names, json!([mock.room]));
                 mock.seen.lock().unwrap().room_reads += 1;
             } else {
-                // Other real primary jobs also read the complete room inventory.
-                // Count only filtered reads toward discovery/SID preflight below.
                 assert_eq!(body, json!({}));
             }
             Json(json!({"rooms":[{"name":mock.room,"sid":"RM_I7"}]}))
@@ -391,8 +387,6 @@ async fn room_service(
                 .expect("durable cutoff on actual RPC")
                 .parse::<i64>()
                 .unwrap();
-            // The actual HTTP boundary observes an already committed exact attempt,
-            // linked to a real captured intent, before it performs its remote effect.
             let dispatch: uuid::Uuid = sqlx::query_scalar(
                 "SELECT d.dispatch_id FROM social.island_cleanup_dispatches d JOIN social.island_admission_fences f ON f.wallet=d.wallet JOIN social.livekit_removal_intents i ON i.root_key=d.intent_root_key AND i.target_key=d.intent_target_key AND i.generation=d.intent_generation WHERE d.wallet=$1 AND d.room_name=$2 AND d.participant_identity=$1 AND d.cutoff=$3 AND d.state='dispatched' AND d.purpose='island_enforcement' AND d.enforcement_cause='connection' AND d.pulse_source IS NULL AND d.pulse_takeover_id IS NULL AND d.settled_at IS NULL AND f.generation>=d.fence_generation AND i.cause_kind='connection' AND i.actor=$1 AND i.room_sid='RM_I7'"
             ).bind(&mock.wallet).bind(&mock.room).bind(cutoff).fetch_one(&mock.pool).await
@@ -408,7 +402,6 @@ async fn room_service(
                 seen.dispatch = Some(dispatch);
                 seen.calls += 1;
             }
-            // An accepted remote action outlives the caller's HTTP timeout.
             let remote = tokio::spawn(async move {
                 mock.entered.notify_one();
                 if let Some(release) = &mock.release {
@@ -590,8 +583,6 @@ async fn remove_participant_calls_livekit_room_service() {
     );
     jobs.shutdown(Duration::from_secs(2)).await;
 
-    // Restart through the real constructor/runner: a confirmed operation is not resent,
-    // even once policy is lifted; the durable floor remains available to admission.
     sqlx::query("DELETE FROM worlds.blocked_wallets WHERE wallet=$1")
         .bind(&wallet)
         .execute(&scratch.pool)
@@ -768,7 +759,6 @@ async fn unknown_island_removal_survives_primary_restart_and_policy_lift_without
         .execute(&scratch.pool)
         .await
         .unwrap();
-    // Make scheduling due without changing the immutable unknown attempt.
     sqlx::query("UPDATE social.livekit_removal_intents SET next_attempt_at=timezone('UTC',clock_timestamp()) WHERE wallet=$1 AND target_key<>''")
         .bind(&wallet).execute(&scratch.pool).await.unwrap();
     let restarted = gatekeeper(&bans, archipelago::configured_livekit(&mock.api_url));

@@ -23,16 +23,13 @@ vi.mock('../../redux/data-layer', () => ({
   getDataLayerInterface: () => ({ getAssetData: mocks.getAssetData }),
 }));
 
-// `matchesSchemaShape` guards clipboard paste: a payload's field types must be
-// runtime-compatible with a fresh component schema default before it is written
-// into the CRDT, so a crafted clipboard value can't crash the PB serializer
-// per-tick (the "Cannot convert … to a BigInt" class — see the hook comment).
+// matchesSchemaShape guards paste: a payload must match the schema default's field types
+// before it reaches the CRDT, or a crafted value crashes the PB serializer each tick.
 describe('matchesSchemaShape', () => {
-  // Mirrors the shape of a core::UiTransform default (numbers + nested map).
   const defaults = {
     width: 0,
     height: 0,
-    display: 0, // enum-int, defaults to a number
+    display: 0,
     positionType: 0,
     position: { top: 0, right: 0, bottom: 0, left: 0 },
     flexGrow: 0,
@@ -48,14 +45,12 @@ describe('matchesSchemaShape', () => {
     });
 
     it('ignores keys absent from the schema default', () => {
-      // Unknown keys are dropped by the serializer anyway — they must not fail.
       expect(matchesSchemaShape({ width: 1, __unknown: 'x' }, defaults)).toBe(true);
     });
   });
 
   describe('when the payload has a mistyped field', () => {
     it('rejects a string where a number is expected', () => {
-      // The finding's exact example.
       expect(matchesSchemaShape({ width: 'notanumber' }, defaults)).toBe(false);
     });
 

@@ -481,7 +481,6 @@ fn authorized_locally(
     };
     let world = target.realm.storage_realm();
     if !target.parcel_is_string {
-        // `claim.parcel !== parcel` for a parcel that is not a string.
         tracing::warn!(
             world,
             reason = "claim parcel does not match target parcel",
@@ -657,7 +656,6 @@ async fn has_scene_permission(
                 }),
             PermissionDecision::Refused(undetermined) => Err(undetermined.into()),
         },
-        // Upstream splits the parcel string for the lambdas; a non-string throws.
         RealmId::Shared(_) if !target.parcel_is_string => {
             Err(ApiError::not_authorized(FAILED_TO_VERIFY_MSG))
         }
@@ -817,7 +815,6 @@ async fn authorize(
         match has_scene_permission(state, target, deployment, signer).await {
             Ok(true) => return Ok(()),
             Ok(false) => {}
-            // The land-authz index not being published is no failed lookup.
             Err(e @ ApiError::Unavailable(_)) => return Err(e),
             Err(e) => {
                 tracing::warn!(world = target.realm.storage_realm(), error = %e, "world storage: unable to verify world permissions");
@@ -973,7 +970,6 @@ pub fn router(state: SharedState) -> Router {
         )
         .layer(axum::extract::DefaultBodyLimit::max(body_limit))
         .with_state(state)
-        // The old service's status checks; its component map names the server `server`.
         .merge(crate::shared::health::status_checks_router_with(
             crate::shared::health::SERVER_PASS,
         ))
@@ -1032,7 +1028,6 @@ mod scene_context_tests {
             .unwrap();
             assert_eq!(t.realm.storage_realm(), "x.dcl.eth", "{server_name}");
         }
-        // A realm that is not an object has no serverName.
         let t = target(r#"{"realm":"y.dcl.eth","realmName":"x.dcl.eth"}"#).unwrap();
         assert_eq!(t.realm.storage_realm(), "x.dcl.eth");
     }
@@ -1156,7 +1151,6 @@ mod scene_context_tests {
                 "{bad}"
             );
         }
-        // Ten digits pass the pattern but name no scene here.
         assert_eq!(
             message(target(r#"{"parcel":"9999999999,1"}"#).err().unwrap()),
             (
@@ -1183,7 +1177,6 @@ mod scene_context_tests {
         }
         let t = target(r#"{"parcel":["1","2"]}"#).unwrap();
         assert_eq!((t.parcel_raw.as_str(), t.parcel_is_string), ("1,2", false));
-        // A falsy parcel is absent.
         let t = target(r#"{"realmName":"x.dcl.eth","parcel":0}"#).unwrap();
         assert_eq!((t.parcel_raw.as_str(), t.parcel_is_string), ("0,0", true));
     }
@@ -1332,10 +1325,8 @@ mod scene_context_tests {
             signed_paths(&headers, &route, Some(&original)),
             vec!["/storage/values/k", "/world-storage/values/k", "/values/k"]
         );
-        // A forwarded path that does not end with the route is never tried.
         headers.insert(ORIGINAL_PATH_HEADER, HeaderValue::from_static("/elsewhere"));
         assert_eq!(signed_paths(&headers, &route, None), vec!["/values/k"]);
-        // Nor is another route's path once its query is stripped.
         let env: Uri = "/env".parse().unwrap();
         headers.insert(
             ORIGINAL_PATH_HEADER,

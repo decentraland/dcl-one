@@ -25,16 +25,11 @@ export type PreviewSource = {
   kind: PreviewKind;
   name: string;
   extension: string;
-  /** Object URL or remote URL the viewers can load. */
   url?: string;
-  /** Raw file: local assets, and built-in animations fetched as base emotes (both feed the emote viewer). */
   file?: File;
-  /** Image shown when there is nothing live to render (custom items, failed models). */
   thumbnail?: string;
   size?: number;
-  /** A built-in animation the avatar preview can play by name. */
   builtInEmote?: string;
-  /** How to fetch the textures and buffers a model refers to. */
   resolveDependency?: DependencyResolver;
 };
 
@@ -145,7 +140,6 @@ export function useAssetPreviewSource(selection?: AssetSelection): PreviewSource
         source: {
           kind: modelKey ? 'model' : 'image',
           name: selection.name,
-          // File-less animations (built-ins) only ship an animated preview.
           extension: modelKey ? extractFileExtension(modelKey)[1] : 'webp',
           url: getContentsUrl(
             modelKey ? contents[modelKey] : (contents['preview.webp'] ?? contents['thumbnail.png']),
@@ -159,7 +153,6 @@ export function useAssetPreviewSource(selection?: AssetSelection): PreviewSource
       return;
     }
 
-    // A custom item can hold several entities and models, so only its thumbnail is shown.
     if (selection.source === 'custom') {
       setState({
         status: 'ready',

@@ -66,17 +66,15 @@ export class StorageRPC extends RPC<Method, Params, Result> {
   constructor(transport: Transport, cbs: Partial<Callbacks> = {}, params: RPCInfo) {
     super('IframeStorage', transport);
 
-    // Common write function
     const writeFile = async ({ path, content }: Params[Method.WRITE_FILE]) => {
       await fs.writeFile(await getWritablePath(path, params.project), content as any);
       await cbs.writeFile?.(params, { path, content });
     };
 
-    // Create a debounced version of the write operation for crdt/composite files, separate for each file path
+    // Debounced write per crdt/composite file path.
     const debouncedWrite = debounceByKey(writeFile, 1000, ({ path }) => path);
 
     this.handle('write_file', async writeParams => {
-      // Check if the file is a .crdt or .composite file
       const isCrdtOrComposite =
         writeParams.path.endsWith('.crdt') || writeParams.path.endsWith('.composite');
 

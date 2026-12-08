@@ -14,27 +14,16 @@ import type { Session } from "@shop/model/settlement";
 
 export type CartRevalidation = {
   status: RevalidationStatus;
-  /**
-   * While `checking`: every line shows an offer the buyer saw moments ago, under the session and revision the hook
-   * started with. It can stand on screen until the check ends; confirmation still waits for the check.
-   */
   seenRecently: boolean;
   offers: Record<string, PurchaseOffer | null>;
   changes: LineChange[];
   error: unknown;
-  /** The lines (and their quantities and methods) the last finished check priced, as `revalidationIdentity`. */
   pricedFor: string | null;
-  /** Re-quote every line now (after an account or network switch, or on the buyer's request). */
   revalidate(): void;
-  /** The buyer saw the changes: record the new offers as seen, so the review turns current. */
   accept(): void;
   canConfirm: boolean;
 };
 
-/**
- * Re-quotes the cart while `enabled` (the review step is open) and whenever the lines, the session or
- * `revision` change: pass the wallet's account and chain as `revision` so a switch revalidates.
- */
 export function useCartRevalidation(
   lines: CartLine[],
   session: Session,
@@ -42,8 +31,6 @@ export function useCartRevalidation(
   opts: { enabled?: boolean; revision?: string | number; onSeen?: (lineId: string, offer: PurchaseOffer | null) => void } = {},
 ): CartRevalidation {
   const enabled = opts.enabled ?? true;
-  // `firstCheck`: the running check is the first under the session and revision the seen offers were quoted under, so
-  // the offers the lines hold may stand on screen until it ends (`seenRecently` below).
   const [state, setState] = useState<{ status: RevalidationStatus; firstCheck: boolean; result: RevalidationResult; error: unknown; pricedFor: string | null }>({
     status: "idle",
     firstCheck: false,
@@ -57,7 +44,6 @@ export function useCartRevalidation(
 
   const identity = useMemo(() => revalidationIdentity(lines), [lines]);
   const sessionKey = session.kind === "signedOut" ? "out" : `${session.kind}:${session.kind === "web2" ? session.account : session.wallet}`;
-  // The session and revision the seen offers were quoted under: a switch, or a re-check the buyer asked for, waits for the server.
   const firstAsked = useRef(`${sessionKey}|${opts.revision ?? ""}`);
 
   useEffect(() => {
@@ -99,8 +85,6 @@ export function useCartRevalidation(
     setState({ ...s, status: blocking.length === 0 ? "current" : "changed", result: { ...s.result, changes: blocking } });
   }, []);
 
-  // Read from the lines as they are now, not as the check found them: a line the page hands its fresh offer after the
-  // check started (Buy now holds its line in its own effect, which runs after this hook's) still counts.
   const recent = state.status === "checking" && state.firstCheck && lines.length > 0 && lines.every((l) => seenRecently(l));
   return {
     status: state.status,

@@ -119,9 +119,8 @@ pub(in crate::gatekeeper) async fn recipients(
             .fetch_all(&state.pool)
             .await?
         }
-        // The grants of the active scenes, and those this removal ended on
-        // any scene of the world or on a scene place it froze: a scene that
-        // left since still has them.
+        // Grants of the active scenes, plus those this removal ended on the world's scenes or on a frozen
+        // scene place; a scene that left since still has them.
         Scope::Removal {
             revoked_at,
             admin_keys,
@@ -141,15 +140,12 @@ pub(in crate::gatekeeper) async fn recipients(
             .await?
         }
     };
-    // Saved pairs keep their original granter, checked like every live one.
     if let Scope::KeyScene { grants, .. } | Scope::Removal { grants, .. } = scope {
         admins.extend(grants.iter().cloned());
     }
     let authority = super::KeyTarget::world_wide(state, &context.place_id, &world);
-    // Most grants share a granter (the owner): one decision for each.
     let mut decided: std::collections::HashMap<Address, bool> = Default::default();
     for (admin, granter) in admins {
-        // Historical rows may carry a padded or upper-case address.
         let parse = |a: &str| Address::parse(&a.trim().to_ascii_lowercase());
         let (Ok(admin), Ok(granter)) = (parse(&admin), parse(&granter)) else {
             continue;
@@ -392,7 +388,6 @@ pub(in crate::gatekeeper) mod test_support {
             _: &WorldName,
             parcels: &ParcelSet,
         ) -> Result<BTreeSet<Address>, AuthorityNotEstablished> {
-            // The world-wide question carries no parcel.
             assert!(parcels.canonical().is_empty());
             Ok(self.wide.clone())
         }
@@ -474,7 +469,6 @@ mod tests {
         };
         let state = state(pool.clone(), policy);
         let context = context(false, "-120,6");
-        // Grants are on the base parcel; the catalogue id holds none.
         grant(&pool, "-120,6", &admin, true).await;
         grant(&pool, "-120,6", &owner, true).await;
         grant(&pool, "-120,6", &removed, false).await;
@@ -574,7 +568,6 @@ mod tests {
         // its own authority to the key.
         grant_by(&w.pool, &w.place, &by_parcel_grantee, &address('c')).await;
         grant_by(&w.pool, &w.place, &by_admin, &by_owner).await;
-        // An admin of another scene of the world does not hold this key.
         let elsewhere = uuid::Uuid::new_v4().to_string();
         grant_by(&w.pool, &elsewhere, &other_scene, &address('a')).await;
         grant_by(&w.pool, &w.context.place_id, &other_scene, &address('a')).await;
@@ -589,7 +582,6 @@ mod tests {
             told,
             BTreeSet::from([address('a'), address('b'), address('c'), by_owner, by_wide])
         );
-        // Without the key's room no scene admin is told.
         let told = recipients(
             &w.state,
             &w.context,
@@ -623,7 +615,6 @@ mod tests {
         .execute(&w.pool)
         .await
         .unwrap();
-        // Removed before, by its granter: not this removal's grant.
         sqlx::query("UPDATE social.scene_admins SET removed_at = $3 WHERE place_id = $1 AND admin_address = $2")
             .bind(&w.place).bind(earlier.as_str()).bind(removed_at - chrono::Duration::seconds(5))
             .execute(&w.pool).await.unwrap();

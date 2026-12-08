@@ -758,8 +758,6 @@ impl UsageIndex {
     ) -> anyhow::Result<PassOutcome> {
         let allowed = gate.allows(writes_enabled);
         let outcome = self.run_pass(ctx, allowed).await;
-        // After every pass, a failed one included: the lane's state is what
-        // the gauges report, not the pass's success.
         self.record_readiness(Utc::now()).await;
         let outcome = outcome?;
         if let (false, Some(ctx)) = (allowed, ctx) {
@@ -807,9 +805,7 @@ impl UsageIndex {
         let replay = settings
             .replay_from_block
             .filter(|_| !self.replay_requested.load(Ordering::SeqCst));
-        // A full replay rebinds the cursor to this manager, so it runs before the
-        // check that refuses a cursor indexed from another one; a partial replay
-        // never rewinds another manager's cursor.
+        // A full replay rebinds the cursor to this manager, so it runs before the foreign-manager check; a partial replay never rewinds another manager's cursor.
         let full = replay.filter(|&from| from <= settings.start_block);
         if let Some(from) = full {
             begin_replay(&self.pool, settings, contract, from)

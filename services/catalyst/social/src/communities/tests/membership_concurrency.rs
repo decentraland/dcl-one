@@ -2,8 +2,6 @@
 use super::super::write_support::{acquire_membership, membership_lock};
 use super::*;
 
-// Both barrier fixtures create/drop triggers on community_bans. PostgreSQL's
-// table-level DDL locks would otherwise mix their unrelated blocking chains.
 static BAN_TRIGGERS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 async fn blocked_by(pool: &PgPool, blocker: i32) -> i32 {
@@ -40,8 +38,6 @@ async fn role_and_kick_writes_recheck_a_concurrent_owner_promotion() {
             .fetch_one(&mut *promotion)
             .await
             .unwrap();
-        // The actual ownership transaction locks the community then updates
-        // both membership rows. Authorization still sees the committed owner.
         sqlx::query("UPDATE social.communities SET owner_address=$2 WHERE id=$1")
             .bind(id)
             .bind(&target.address)
@@ -90,8 +86,6 @@ async fn role_and_kick_writes_recheck_a_concurrent_owner_promotion() {
     rig.finish();
 }
 
-// The trigger pauses only this community's INSERT, after the independent kick
-// and unlike statements have already committed. It does not alter application SQL.
 async fn ban_barrier(pool: &PgPool, id: CommunityId, key: i64, fail: bool) -> (String, String) {
     let suffix = Uuid::new_v4().simple().to_string();
     let function = format!("social.ban_barrier_{suffix}");
@@ -699,7 +693,6 @@ async fn cancelled_membership_acquisition_frees_the_pool_and_ends_the_server_wai
     })
     .await
     .expect("SET LOCAL lock_timeout must end the disconnected backend with holder still locked");
-    // No acquisition transaction or its timeout can reach a replacement backend.
     let (timeout, in_transaction): (String, bool) = sqlx::query_as(
         "SELECT current_setting('lock_timeout'), txid_current_if_assigned() IS NOT NULL",
     )
@@ -875,8 +868,6 @@ async fn interrupted_acquisition_commit_closes_its_backend_before_any_membership
                 };
                 tokio::try_join!(frontend, backend)
             });
-            // The failed acquisition must close its first session. Permit the
-            // maxpool1 pool to connect a replacement through this same relay.
             let (mut client, _) = listener.accept().await?;
             let mut server = tokio::net::TcpStream::connect(endpoint).await?;
             tokio::io::copy_bidirectional(&mut client, &mut server).await?;
@@ -954,8 +945,6 @@ async fn interrupted_acquisition_commit_closes_its_backend_before_any_membership
                 "{outcome}: {body}"
             );
         }
-        // For cancellation and timeout, COMMIT's completion remains withheld
-        // while the armed owner closes. Releasing the relay cannot mask a leak.
         tokio::time::timeout(std::time::Duration::from_secs(2), async {
             loop {
                 let exists: bool = sqlx::query_scalar(

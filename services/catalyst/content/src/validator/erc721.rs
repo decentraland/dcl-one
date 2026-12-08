@@ -278,7 +278,6 @@ pub async fn get_erc721_entity(
     Path(params): Path<Erc721Params>,
 ) -> Result<Json<Erc721Metadata>, AppError> {
     let invalid_chain = || AppError::invalid(format!("Invalid chainId '{}'", params.chain_id));
-    // Upstream's `/^\d+$/`: no sign, no blank.
     if params.chain_id.is_empty() || !params.chain_id.bytes().all(|b| b.is_ascii_digit()) {
         return Err(invalid_chain());
     }

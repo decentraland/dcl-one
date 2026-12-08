@@ -13,11 +13,9 @@ const electronRelease = process.versions;
 const node = electronRelease.node.split('.')[0];
 const chrome = electronRelease.v8.split('.').splice(0, 2).join('');
 
-// Determine the creator-hub directory
 function getCreatorHubDir() {
   const currentDir = process.cwd();
 
-  // If we're in the root directory (has packages/creator-hub)
   if (
     path.basename(currentDir) !== 'creator-hub' &&
     path.basename(path.dirname(currentDir)) !== 'creator-hub'
@@ -25,7 +23,6 @@ function getCreatorHubDir() {
     return path.join(currentDir, 'packages', 'creator-hub');
   }
 
-  // If we're already in the creator-hub directory
   return currentDir;
 }
 

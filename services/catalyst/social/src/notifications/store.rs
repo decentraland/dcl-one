@@ -86,7 +86,6 @@ fn list_sql(with_from: bool, only_unread: bool, touch: bool, with_horizon: bool)
     } else {
         String::new()
     };
-    // Each branch keeps its own index plan; broadcasts carry a null address.
     format!(
         "{touch_cte}SELECT id, type, address,
                    (EXTRACT(EPOCH FROM occurred_at) * 1000)::bigint AS timestamp,
@@ -382,7 +381,6 @@ impl NotificationsStore {
     }
 
     pub async fn mark_read(&self, address: &Address, ids: &[Uuid]) -> Result<u64, ApiError> {
-        // A broadcast id records this wallet's read; the count covers both kinds.
         let updated: i64 = sqlx::query_scalar(
             r#"
             WITH own AS (
@@ -1121,10 +1119,6 @@ mod pg_tests {
             ("skipped", Some("no confirmed email"))
         );
 
-        // The all-subscribers re-run is asserted on this test's own recipients:
-        // the lib tests share one scratch database, so a sibling test can add
-        // a subscription between the two calls and the re-run legitimately
-        // inserts one row for that new subscriber.
         let refreshed = serde_json::json!({"title": "again"});
         c.broadcast(&key_all, "bid_received", &refreshed, None)
             .await
@@ -1182,7 +1176,6 @@ mod pg_tests {
         let listed = c.list(&a, 50, None, false).await.unwrap();
         assert_eq!(listed.len(), 2);
 
-        // A repeat refreshes the payload, keeps the read state, adds no delivery row.
         let first: Uuid = sqlx::query_scalar(
             "SELECT id FROM social.notifications WHERE broadcast_key = $1 AND address = $2",
         )
@@ -1360,7 +1353,6 @@ mod pg_tests {
         again.occurred_at = ms_to_naive(1_700_000_500_000).unwrap();
         let mut stale = again.clone();
         stale.metadata = serde_json::json!({ "v": 0 });
-        // A repeated id inside one batch keeps the last.
         assert_eq!(
             insert_notifications(&pool, &[stale, again]).await.unwrap(),
             0

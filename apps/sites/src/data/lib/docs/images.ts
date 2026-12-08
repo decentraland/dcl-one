@@ -1,5 +1,3 @@
-// Docs images are one WebP each (content/docs/_media.json, scripts/docs-images.mts): <img>
-// tags whose source is listed get their intrinsic width/height so the layout does not shift.
 export interface DocsMediaEntry { source: string; width: number; height: number; bytes: number; animated?: true }
 
 const IMAGE_TAG = /<img\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi;

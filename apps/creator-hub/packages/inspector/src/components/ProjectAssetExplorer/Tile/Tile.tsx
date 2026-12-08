@@ -36,7 +36,6 @@ import './Tile.css';
 
 const stopPropagation = (e: React.SyntheticEvent) => e.stopPropagation();
 
-/** Whether `element` has entered the viewport at least once. */
 function useHasBeenVisible(element: Element | null) {
   const [visible, setVisible] = useState(false);
 
@@ -56,7 +55,6 @@ function useHasBeenVisible(element: Element | null) {
   return visible;
 }
 
-/** Loads the real file of an image asset so the card can show it as its thumbnail. */
 function useImageUrl(path: string, enabled: boolean) {
   const [url, setUrl] = useState<string | null>(null);
 

@@ -11,10 +11,8 @@ import {
   type WalletNetwork,
 } from "./wallet";
 
-/** The Sites root default, declared here so a loader's dehydrated data and the page agree on freshness. */
 export const ACCOUNT_STALE_MS = 30_000;
 
-/** Every account read is the signed-in member's own, so all keys sit under `["private", account, "account", ...]`. */
 export const accountKeys = {
   all: (account: string) => ["private", account.toLowerCase(), "account"] as const,
   subscription: (account: string) =>
@@ -27,7 +25,6 @@ export const accountKeys = {
     ["private", account.toLowerCase(), "account", "mana-transfers", network] as const,
 };
 
-/** The identity signs the request and is never cached; the key names only its account. */
 export const subscriptionQuery = (identity: AuthIdentity) =>
   queryOptions({
     queryKey: accountKeys.subscription(identity.signer),
@@ -42,7 +39,6 @@ export const creditsStatusQuery = (identity: AuthIdentity) =>
     queryFn: ({ signal }) => fetchCreditsStatus(identity, { signal }),
   });
 
-/** The member's wallet is looked up at read time and never cached: only the amount enters the cache. */
 export const manaBalanceQuery = (identity: AuthIdentity, network: WalletNetwork) =>
   queryOptions({
     queryKey: accountKeys.manaBalance(identity.signer, network),
@@ -51,7 +47,6 @@ export const manaBalanceQuery = (identity: AuthIdentity, network: WalletNetwork)
       fetchManaBalance(identity.signer, network, { signal, ownWallet: () => ownWalletOf(identity) }),
   });
 
-/** One entry holds every page read so far; the cursor is the page parameter, not part of the key. */
 export const manaTransfersQuery = (account: string, network: WalletNetwork) =>
   infiniteQueryOptions({
     queryKey: accountKeys.manaTransfers(account, network),

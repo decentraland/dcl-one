@@ -338,8 +338,6 @@ describe('send.rejected', () => {
   });
 });
 
-// A turn's content must render in the order it streamed — text, tool chips and later text
-// interleaved, never grouped by kind (#1573).
 describe('applyEvent chronological parts', () => {
   const apply = (payload: unknown) => ({ type: 'ai/applyEvent', payload });
 
@@ -362,7 +360,6 @@ describe('applyEvent chronological parts', () => {
   });
 });
 
-// main gave up waiting on an `ask_user` prompt: the block must stop accepting answers.
 describe('expirePrompt', () => {
   const prompt = {
     id: 'q1',

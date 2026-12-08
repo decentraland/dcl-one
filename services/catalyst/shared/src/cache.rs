@@ -746,8 +746,7 @@ where
                 continue;
             }
             match self.flights.entry(key.clone()) {
-                // A read that published is over, though its caller has not
-                // released its keys yet: this caller reads anew.
+                // A read that published is over, though its caller has not released its keys: this caller reads anew.
                 MapEntry::Occupied(mut done) if done.get().1.borrow().is_some() => {
                     done.insert((id, receiver.clone()));
                     led.push(key.clone());
@@ -1515,7 +1514,6 @@ mod tests {
         release.notify_one();
         assert_eq!(leader.await.unwrap(), (Ok(Some(7)), true));
         assert_eq!(waiter.await.unwrap(), (Ok(Some(7)), false));
-        // A hit leaves what the caller holds with it.
         let mut held = Some(connection.clone());
         let hit = map
             .get_or_fetch_holding_shared("page", &mut held, async |_: &mut Arc<()>| {

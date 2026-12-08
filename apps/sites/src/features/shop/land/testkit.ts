@@ -124,12 +124,10 @@ export function fakeWallet(opts: {
 }
 
 type Answered = { status?: number; body: unknown };
-/** A route's answer: never ("pending"), a fixed one, or one computed (and possibly awaited) from the request. */
 export type Answer = "pending" | Answered | ((req: TransportRequest, url: URL) => Answered | Promise<Answered>);
 
 export function stubClient(
   routes: Record<string, Answer>,
-  /** `sign` replaces the stub signer's (one that waits, to hold a request while it is signed). */
   opts: { signed?: boolean; sign?: ShopSigner["sign"] } = {},
 ): ShopClient & { requests: TransportRequest[] } {
   const requests: TransportRequest[] = [];

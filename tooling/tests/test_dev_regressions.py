@@ -17,7 +17,6 @@ spec = importlib.util.spec_from_file_location("regressions", ROOT / "tooling/dev
 guard = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(guard)
 
-
 def cut_shard(rows, shard=None, table="", locale="C"):
     """Runs the shard cut of tooling/catalyst-test.sh over (source, kind, executable) rows and a table."""
     script = (ROOT / "tooling/catalyst-test.sh").read_text()
@@ -33,7 +32,6 @@ def cut_shard(rows, shard=None, table="", locale="C"):
         result = subprocess.run(["bash", "-euo", "pipefail", "-c", select], env=env, capture_output=True, text=True)
         listed = Path(logs, "shard").read_text().split() if result.returncode == 0 else []
         return result.returncode, listed, result.stderr
-
 
 class AuthStressTests(unittest.TestCase):
     def test_external_timeout_preserves_partial_diagnostics_and_failure(self):
@@ -98,7 +96,6 @@ class AuthStressTests(unittest.TestCase):
             guard.check_auth_stress()
         execute.assert_not_called()
 
-
 class CatalystV8Tests(unittest.TestCase):
     def test_cargo_in_catalyst_links_the_nix_v8_and_nowhere_else(self):
         archive = "/nix/store/example-librusty_v8.a"
@@ -117,7 +114,6 @@ class CatalystV8Tests(unittest.TestCase):
             self.assertEqual(out.strip(), "/nix/store/example-librusty_v8.a")
             os.environ.pop("RUSTY_V8_ARCHIVE", None)
             self.assertEqual(guard.run(["bash", "-c", 'echo "${RUSTY_V8_ARCHIVE-unset}"'], ROOT).strip(), "unset")
-
 
 class InventoryTests(unittest.TestCase):
     def test_assignment_fifo_bodies_cannot_disappear_or_be_ignored(self):
@@ -424,14 +420,12 @@ class InventoryTests(unittest.TestCase):
         setting = guard.EXTERNAL_SHARD
         self.assertEqual(guard.external_shard({}), (True, "1/1"))
         self.assertEqual(guard.external_shard({"CATALYST_TEST_SHARD": "", setting: ""}), (True, "1/1"))
-        # A run that sets neither variable executes them.
         for total in range(1, 6):
             for chosen in range(1, total + 1):
                 owners = [guard.external_shard({"CATALYST_TEST_SHARD": f"{index}/{total}", setting: str(chosen)})
                           for index in range(1, total + 1)]
                 self.assertEqual([index for index, (execute, _) in enumerate(owners, 1) if execute], [chosen])
                 self.assertEqual({owner for _, owner in owners}, {f"{chosen}/{total}"})
-            # Without the setting the first shard executes them.
             self.assertEqual([guard.external_shard({"CATALYST_TEST_SHARD": f"{index}/{total}"})[0]
                               for index in range(1, total + 1)], [True] + [False] * (total - 1))
         for environment in [{"CATALYST_TEST_SHARD": "1/3", setting: "4"}, {"CATALYST_TEST_SHARD": "3/3", setting: "0"},
@@ -464,7 +458,6 @@ class InventoryTests(unittest.TestCase):
         for shard in ("1/3", "3/3"):
             called, mandatory, execute, process = check({"CATALYST_TEST_SHARD": shard, guard.EXTERNAL_SHARD: "2"}, listed)
             execute.assert_not_called()
-            # Only the version probe of the broker starts a process; no test body runs.
             self.assertEqual([call.args[0] for call in process.call_args_list], [["nats", "--version"]])
             self.assertEqual(mandatory.call_count, 1)
             self.assertEqual([call.args[0] for call in called.call_args_list[1:]],
@@ -473,7 +466,6 @@ class InventoryTests(unittest.TestCase):
         called, mandatory, execute, _ = check({"CATALYST_TEST_SHARD": "2/3", guard.EXTERNAL_SHARD: "2"}, listed)
         self.assertEqual([call.args for call in execute.call_args_list], list(zip(("unit", "socket", "socket"), names)))
         self.assertEqual(mandatory.call_count, 1)
-        # A shard that does not run the tests still fails when one is renamed or no longer ignored.
         with self.assertRaisesRegex(ValueError, "absent/renamed or annotation changed"):
             check({"CATALYST_TEST_SHARD": "1/3", guard.EXTERNAL_SHARD: "2"}, listed.replace(names[1], "renamed"))
         with self.assertRaisesRegex(ValueError, guard.EXTERNAL_SHARD):
@@ -492,7 +484,6 @@ class InventoryTests(unittest.TestCase):
                     guard.validate_runtime_script(script.replace(command, changed))
 
     def test_database_generator_tracks_root_across_shared_cargo_target(self):
-        # Exercise Cargo's cached build-script dependency contract, not its source text.
         with tempfile.TemporaryDirectory(prefix="db-build-context-") as temporary:
             probe = Path(temporary)
             fixture = probe / "crate"
@@ -538,7 +529,6 @@ class InventoryTests(unittest.TestCase):
                     shutil.copyfile(ROOT / relative, destination)
                     with destination.open("ab") as body:
                         body.write(f"\n-- NESTED_CONTEXT_{marker}_{relative.stem}\n".encode())
-                # build.rs also renders the release `schema migrate --release` embeds.
                 release = Path("schemas/releases/v3-private-voice-pending.sql")
                 shutil.copyfile(ROOT / release, source / release)
                 roots.append((marker, source))
@@ -680,7 +670,6 @@ class InventoryTests(unittest.TestCase):
             with self.subTest(bad=bad[-100:]), self.assertRaises(ValueError):
                 guard.validate_runtime_script(bad)
 
-
     FAILING_FIXTURE = ("printf '%s\\n' 'test a::passes ... ok' 'test a::breaks ... FAILED' "
                        "'test result: FAILED. 1 passed; 1 failed'\nexit 101\n")
     KILLED_FIXTURE = "printf '%s\\n' 'test b::slow has been running for over 60 seconds'\nkill -9 $$\n"
@@ -724,7 +713,6 @@ class InventoryTests(unittest.TestCase):
             self.assertIn("test b::slow has been running for over 60 seconds", result.stdout)
             self.assertIn("passing-fixture: ok. 1 passed; 0 failed", result.stdout)
             self.assertIn(f"catalyst-test: failed with status {result.returncode} while running the test binaries", result.stdout)
-            # The summary follows the dumped logs on their stream, then the annotations.
             summary = result.stdout.split(f"catalyst-test: failed with status {result.returncode}", 1)[1].splitlines()[1:]
             self.assertEqual(sorted(summary[:2]), [failing, killed])
             self.assertEqual(sorted(summary[2:]), ["::error title=Rust test binary failed::" + line for line in (failing, killed)])
@@ -865,16 +853,13 @@ class InventoryTests(unittest.TestCase):
         keys = [(f"tests/{name}.rs", "test") for name in "gfeDcBa"] + [("src/lib.rs", "lib"), ("src/main.rs", "bin")]
 
         def run(value, hashes, keys=keys, locale="C", table=""):
-            # One line per test binary, as the build step writes it: source file, kind, executable.
             rows = [(source, kind, f"/target/debug/deps/{hashed}") for (source, kind), hashed in zip(keys, hashes)]
             return cut_shard(rows, value, table, locale)
 
-        # Two machines give one binary two hashes; the lib and the bin of one crate share a name.
         here = [f"catalyst-{index:02x}" if source.startswith("src/") else f"{source[6]}-{index:02x}"
                 for index, (source, _) in enumerate(keys)]
         there = [name[:-2] + f"{255 - index:02x}" for index, name in enumerate(here)]
         in_byte_order = [hashed for _, hashed in sorted(zip(keys, here))]
-        # Without recorded times the cut is every n-th binary of the byte order from the i-th.
         self.assertEqual(run(None, here)[:2], (0, [f"/target/debug/deps/{name}" for name in in_byte_order]))
         for total in (2, 3):
             for index in range(1, total + 1):
@@ -886,7 +871,6 @@ class InventoryTests(unittest.TestCase):
         sorted_there = subprocess.run(["sort"], input=lines, env={**os.environ, "LC_ALL": language},
                                       capture_output=True, text=True).stdout
         other_order = sorted_there != lines
-        # Recorded times for some binaries, ties among them, and one without a time.
         recorded = "# comment\n" + "".join(f"{source}\t{kind}\t{seconds}\n" for (source, kind), seconds in
                                            zip(keys, [30, 5, 30, 0, 12, 12, 7, 90]))
         for table in ("", recorded):
@@ -895,7 +879,6 @@ class InventoryTests(unittest.TestCase):
                 self.assertEqual([code for code, _, _ in shards], [0] * total)
                 self.assertEqual(sorted(name for _, shard, _ in shards for name in shard),
                                  sorted(f"/target/debug/deps/{name}" for name in here))
-                # A shard on another machine, with other hashes and another locale, takes the same targets.
                 for index, (_, shard, _) in enumerate(shards if other_order else [], 1):
                     other = run(f"{index}/{total}", there, locale=language, table=table)[1]
                     self.assertEqual([here[there.index(name.rsplit("/", 1)[1])] for name in other],
@@ -903,7 +886,6 @@ class InventoryTests(unittest.TestCase):
         code, _, error = run("1/3", here + ["catalyst-ff"], keys=keys + [("src/lib.rs", "lib")])
         self.assertEqual(code, 1)
         self.assertIn("one source file and kind: src/lib.rs\tlib", error)
-        # A tab inside the path of a binary stays in the list.
         self.assertEqual(run(None, ["a\tb"], keys=[("tests/a.rs", "test")])[1], ["/target/debug/deps/a", "b"])
         for bad in ("3", "0/3", "4/3", "1/0", "a/b", "1/3/3", "/3", "2/3x", " 2/3", "02/03", "-1/3"):
             with self.subTest(bad=bad):
@@ -923,8 +905,6 @@ class InventoryTests(unittest.TestCase):
                         for source, kind, path in rows if path.rsplit("/", 1)[1] in seconds)
         shards = [cut_shard(rows, f"{index}/2", table)[1] for index in (1, 2)]
         names = [[path.rsplit("/", 1)[1] for path in shard] for shard in shards]
-        # Greedy longest first: 4 at once, then the socket binaries; one of each group per shard.
-        # The binary without a time keeps its byte-order place (7th of 11: shard 1 of 2) and runs first.
         self.assertEqual(names, [["new", "node_1", "b", "c", "d", "sockets_1", "e", "f"],
                                  ["a", "node_2", "sockets_2"]])
         self.assertEqual(sorted(sum(names, [])), sorted(path.rsplit("/", 1)[1] for _, _, path in rows))
@@ -1034,14 +1014,12 @@ class InventoryTests(unittest.TestCase):
                 guard.verify_resolution(root)
 
     def test_missing_or_renamed_target(self):
-        # The executable map, not source attribute scanning, defines available targets.
         with unittest.mock.patch.object(guard, "run", return_value='{"reason":"build-finished","success":true}\n'):
             targets = guard.compiled_targets([], ROOT)
             with self.assertRaisesRegex(ValueError, "missing required target"):
                 guard.verify_targets({"removed": ["required"]}, targets)
         with self.assertRaisesRegex(ValueError, "missing required target"):
             guard.verify_targets({"renamed": ["required"]}, {"old": "unused"})
-
 
 class IntegrationTargetTests(unittest.TestCase):
     """The node's integration tests link as a few grouped binaries (autotests = false)."""
@@ -1067,7 +1045,6 @@ class IntegrationTargetTests(unittest.TestCase):
         self.assertLessEqual(mains, set(self.targets.values()), "every tests/<dir>/main.rs is a [[test]] target")
 
     def test_each_shard_of_three_takes_one_group_of_each_kind(self):
-        # The recorded times cut the shards; the node_* and sockets_* groups still fall in three shards.
         table = (ROOT / "tooling/catalyst-test-durations.tsv").read_text()
         recorded = [line.split("\t")[:2] for line in table.splitlines() if line.strip() and not line.startswith("#")]
         rows = {(source, kind) for source, kind in recorded} | {(path, "test") for path in self.targets.values()}
@@ -1079,7 +1056,6 @@ class IntegrationTargetTests(unittest.TestCase):
             self.assertEqual(sorted(places), [0, 1, 2], f"{kind}* groups must fall in three shards")
 
     def test_every_recorded_time_names_a_test_target(self):
-        # A stale line would only be ignored, so every line names a real target once.
         recorded = [line.split("\t") for line in (ROOT / "tooling/catalyst-test-durations.tsv").read_text().splitlines()
                     if line.strip() and not line.startswith("#")]
         self.assertEqual(len(recorded), len({(source, kind) for source, kind, _ in recorded}))
@@ -1088,7 +1064,6 @@ class IntegrationTargetTests(unittest.TestCase):
                 self.assertTrue((self.node / source).is_file())
                 self.assertIn(kind, ("lib", "bin", "test"))
                 self.assertRegex(seconds, r"^(0|[1-9][0-9]*)$")
-
 
 class DevScriptTests(unittest.TestCase):
     def run_fixture(self, scenario="good", ci="true", platform="Darwin", kernel="65536"):
@@ -1114,8 +1089,6 @@ if [ "$1" = env ]; then
   fi
 fi''')
             executable("nats-server", 'echo "nats:$*" >> "$CALLS"; [ "$SCENARIO" != bad-nats ]; echo "nats-server fixture"')
-            # Exercise the macOS resource branch on every host without depending
-            # on /usr/sbin or changing the machine's actual resource limits.
             executable("uname", '[ "$*" = -s ]; echo "$FIXTURE_PLATFORM"')
             executable("sysctl", '''[ "$*" = '-n kern.maxfilesperproc' ]
 echo "resource:sysctl $*" >> "$CALLS"
@@ -1237,7 +1210,6 @@ export -f ulimit
                 self.assertNotIn("make:", calls)
                 self.assertNotIn("cargo:", calls)
                 self.assertEqual(calls.count("foundation:down"), 1, calls)
-
 
 if __name__ == "__main__":
     unittest.main()

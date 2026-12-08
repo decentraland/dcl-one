@@ -78,7 +78,6 @@ async fn every_query_runs_on_the_store_and_stays_in_its_scene() {
     let now_ms = chrono::Utc::now().timestamp_millis();
     let t0 = (now_ms - 120_000) * 1_000_000;
 
-    // Three lines of the scene (two in the same nanosecond, told apart by Seq) and one of another.
     exec(
         &env,
         format!(
@@ -142,7 +141,6 @@ EntityId, ExecutionId, EventId, Seq, InstanceId, Source) VALUES {}, {}, {}, {}",
         to_ms: now_ms,
     };
 
-    // Newest first, two per page, then the rest after the cursor.
     let page: Vec<LogRow> = store
         .rows(&queries::search_logs(
             Scope::all(&key),
@@ -208,7 +206,6 @@ EntityId, ExecutionId, EventId, Seq, InstanceId, Source) VALUES {}, {}, {}, {}",
     ids.sort_unstable();
     assert_eq!(ids, [("exec-1", 2), ("exec-2", 1)]);
 
-    // The tail: from a minute back, every line of the scene and none of the other.
     let start: Vec<queries::StartRow> = store
         .rows(&queries::tail_start(Scope::all(&key), 0))
         .await
@@ -306,7 +303,6 @@ EntityId, ExecutionId, EventId, Seq, InstanceId, Source) VALUES {}, {}, {}, {}",
         .unwrap();
     assert_eq!(sum.iter().filter_map(|b| b.a).sum::<f64>(), 20.0);
 
-    // A grant limited to the deployment never reads an earlier entity's rows.
     let redeployed = format!("world:test-{run}.dcl.eth:5,5");
     exec(
         &env,
@@ -362,7 +358,6 @@ EntityId, ExecutionId, EventId, Seq, InstanceId, Source) VALUES {}, {}",
     assert_eq!(executions.len(), 1);
     assert_eq!(executions[0].execution_id, "exec-1");
 
-    // Typed text arrives as written: a backslash, a tab, a quote and LIKE's own wildcards.
     let esc = format!("world:test-{run}.dcl.eth:3,3");
     exec(
         &env,
@@ -398,8 +393,6 @@ EntityId, ExecutionId, EventId, Seq, InstanceId, Source) VALUES {}, {}",
         );
     }
 
-    // A page over the result cap: 600 lines of 8192 four-byte characters (about 19 MiB) fail
-    // as too large at 1000 rows, and are read again as a shorter page.
     let big = format!("world:test-{run}.dcl.eth:4,4");
     exec(
         &env,
@@ -447,7 +440,6 @@ async fn a_batch_stored_twice_is_read_once_by_pages_and_the_replay() {
 EntityId, ExecutionId, EventId, Seq, InstanceId, Source) VALUES {}, {}, {}, {}",
         log_values(&key, t0, 1, 9, "first", "exec-1", 1),
         log_values(&key, t0 + 1, 2, 9, "second", "exec-1", 2),
-        // Two lines without an event id, told apart by Seq.
         log_values(&key, t0 + 2, 3, 9, "third", "exec-1", 0),
         log_values(&key, t0 + 2, 4, 9, "fourth", "exec-1", 0),
     );
@@ -486,7 +478,6 @@ EntityId, ExecutionId, EventId, Seq, InstanceId, Source) VALUES {}, {}, {}, {}",
     let all: Vec<LogRow> = store.rows(&page(Order::Asc, None, 10)).await.unwrap();
     assert_eq!(all.iter().map(|r| r.seq).collect::<Vec<_>>(), [1, 2, 3, 4]);
 
-    // One line a page, each way: every line once, none skipped.
     for (order, expected) in [(Order::Asc, [1, 2, 3, 4]), (Order::Desc, [4, 3, 2, 1])] {
         let mut seen = Vec::new();
         let mut cursor = None;
@@ -518,7 +509,6 @@ EntityId, ExecutionId, EventId, Seq, InstanceId, Source) VALUES {}, {}, {}, {}",
         [4, 3, 2, 1]
     );
 
-    // The tail follows insertions: both stored copies are delivered.
     let polled: Vec<LogRow> = store
         .rows(&queries::tail_poll(
             Scope::all(&key),

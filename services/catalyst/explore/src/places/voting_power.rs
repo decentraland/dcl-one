@@ -159,9 +159,7 @@ impl Client {
     /// `fetchScore(address)`: the signer's voting power, 0 when it cannot be
     /// had (`Snapshot/utils.ts:72-105`).
     pub async fn fetch_score(&self, address: &str) -> f64 {
-        // validator.js `isEthereumAddress` (`/^(0x)[0-9a-f]{40}$/i`) also
-        // takes a `0X` prefix, which no signer address the callers pass is
-        // spelled with.
+        // validator.js `isEthereumAddress` (`/^(0x)[0-9a-f]{40}$/i`) also takes a `0X` prefix, which no caller's signer address uses.
         if !is_eth_address(address) {
             return 0.0;
         }
@@ -186,8 +184,6 @@ impl Client {
                 return 0.0;
             }
         };
-        // `res.json()` regardless of the status; a body that is not JSON is
-        // the catch branch (0).
         match crate::http::read_body_capped(response, 1 << 20).await {
             Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
                 Ok(body) => f64::from(score_from_response(&body)),

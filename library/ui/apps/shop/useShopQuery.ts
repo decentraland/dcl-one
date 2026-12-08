@@ -46,8 +46,6 @@ export function useShopQuery<T>(
   const gen = useSyncExternalStore(subscribeShopQueries, shopQueryGeneration, shopQueryGeneration)
   const fetcherRef = useRef(fetcher)
   fetcherRef.current = fetcher
-  // Fetching from the first render when the effect below will read again: a cached answer it is about to replace is
-  // never this mount's own settled one.
   const [state, setState] = useState<{ id: string | null; error: unknown; fetching: boolean }>(
     () => {
       const cached = id ? shopQueryEntry(id) : undefined
@@ -134,9 +132,6 @@ export function useInfiniteShopQuery<T, M = undefined>(
     keepPrevious: true
   })
   const id = key && enabled ? keyOf(key) : null
-  // The later pages belong to the first page they extend: a new first page (another key, or a fresh read of this one)
-  // drops them. Derived during render rather than reset by an effect, so a page asked for between the first page's
-  // commit and that effect is not cancelled.
   const base = first.isPlaceholder ? undefined : first.data
   const [more, setMore] = useState<{
     id: string | null
@@ -155,9 +150,6 @@ export function useInfiniteShopQuery<T, M = undefined>(
   fetchRef.current = fetchPage
   const pending = useRef<{ controller: AbortController; id: string; base: unknown } | null>(null)
 
-  // On a new key or first page: abort a read made for an older one, and drop state that is not the current page's, so
-  // coming back to a key starts from its first page again, never with old pages or an aborted read's loading flag.
-  // State made for the current page (a page asked for before this effect ran) is kept.
   useEffect(() => {
     const p = pending.current
     if (p && (p.id !== id || p.base !== base)) {

@@ -788,7 +788,6 @@ pub async fn answer(state: &Shared, req: &NftRequest, now: NaiveDateTime) -> Res
         let resolved = resolve(state, req).await;
         if let Ok(Some(r)) = &resolved {
             if !r.cacheable {
-                // A stored answer, even stale, was built from every fact.
                 let doc = cached.as_ref().map_or(&r.document, |c| &c.document);
                 return json_response(StatusCode::OK, doc.clone());
             }
@@ -931,7 +930,6 @@ mod tests {
         assert_eq!(to_http(Some(&s("")), g), Value::Null);
         assert_eq!(to_http(Some(&json!(5)), g), Value::Null);
         assert_eq!(to_http(None, g), Value::Null);
-        // No gateway configured (island): an ipfs:// URI stays unresolved.
         assert_eq!(to_http(Some(&s("ipfs://bafy/1.json")), ""), Value::Null);
     }
 

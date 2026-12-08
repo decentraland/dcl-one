@@ -23,9 +23,7 @@ export type RailProps = {
   source?: CardSource;
   viewAllTo?: string;
   testId?: string;
-  /** "collection": the item page's collection carousel, with its larger title and arrows. */
   variant?: "collection";
-  /** The caller's own spacing around the rail. */
   className?: string;
   renderItem?: (item: CatalogItem, index: number) => ReactNode;
   headerExtra?: ReactNode;

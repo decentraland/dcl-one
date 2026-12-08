@@ -671,7 +671,6 @@ async fn claim_from_stock(
                 return Err(error.into());
             }
         };
-        // A block either way answers as an empty stock.
         let row = sqlx::query_as(
             "UPDATE social.mls_key_packages SET consumed_at = $2 \
              WHERE id = ( \
@@ -713,8 +712,6 @@ async fn claim_from_stock(
                 pause.wait().await;
                 Ok(())
             }
-            // The package really committed. Simulate losing only the
-            // acknowledgement before the worker classifies the outcome.
             (Ok(()), Some(ClaimProbe::LoseCommitReply)) => {
                 Err(sqlx::Error::Io(std::io::ErrorKind::ConnectionReset.into()))
             }
@@ -916,7 +913,6 @@ pub async fn create_group(
         spend.refund_unwritten(&state.pool);
         return Err(ApiError::http(409, "group already exists"));
     }
-    // An initial commit moves the group from epoch 0 to 1.
     Ok(Json(json!({
         "group_id": group_id,
         "group_kind": b.group_kind,
@@ -1929,7 +1925,6 @@ mod tests {
         assert_eq!(refused.code, 503);
         drop(tx);
         collector.rollback().await.unwrap();
-        // The shared part of the refund runs in a task of its own.
         tokio::time::timeout(Duration::from_secs(5), async {
             while blob_bucket(&pool, &signer).await >= charged {
                 tokio::time::sleep(Duration::from_millis(5)).await;
@@ -2117,7 +2112,6 @@ mod tests {
             .unwrap();
         let dir = std::env::temp_dir().join(format!("mls-route-auth-{}", uuid::Uuid::new_v4()));
         let app = app_with("fixture", pool.clone(), &dir, true).await;
-        // These malformed owners previously hit an incidental substring token gate.
         for owner in ["voice-chat", "private-messages-privacy", "not-an-address"] {
             let response = app
                 .clone()
@@ -2139,7 +2133,6 @@ mod tests {
                 .oneshot(Request::get(path).body(Body::empty()).unwrap())
                 .await
                 .unwrap();
-            // An unsigned request has no chain: the verifier's 400.
             assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         }
         let response = app
@@ -2240,7 +2233,6 @@ mod tests {
                 );
             }
         }
-        // Mixed-case metadata: the legacy payload lowercases it, so only the current one verifies.
         let metadata = r#"{"signer":"dcl:explorer","Intent":"Join"}"#;
         let legacy = signed_as(KEY, Shape::Legacy, "post", PATH, metadata, metadata).await;
         let err = auth(&state, &legacy, "post", &path).await.unwrap_err();
@@ -2336,7 +2328,6 @@ mod tests {
         let count_path = format!("{claim_path}/count");
         let (_, count) = call(&here, &blocked.key, "GET", &count_path, None, None).await;
         assert_eq!(count["available"], 0, "a blocked wallet sees no stock");
-        // Refused claims never spend the owner's budget (60 an hour) or the pair's (10).
         for _ in 0..61 {
             let (status, _) = call(&here, &blocked.key, "GET", &claim_path, None, None).await;
             assert_eq!(status, StatusCode::NOT_FOUND, "a blocked claimer");
@@ -2365,7 +2356,6 @@ mod tests {
         drop(held);
         let (status, _) = call(&here, &friend.key, "GET", &claim_path, None, None).await;
         assert_eq!(status, StatusCode::OK);
-        // An empty stock answers 404 and spends nothing either.
         for _ in 0..10 {
             let (status, _) = call(&here, &friend.key, "GET", &claim_path, None, None).await;
             assert_eq!(status, StatusCode::NOT_FOUND, "the stock is empty");
@@ -2502,7 +2492,6 @@ mod tests {
             "a banned wallet loses access"
         );
 
-        // The service reads only the routing of the bytes it relays.
         let commit = b64(&group
             .create_message(&owner.provider, &owner.signer, b"routing only")
             .unwrap()
@@ -2606,7 +2595,6 @@ mod tests {
             "{created}"
         );
         group.merge_pending_commit(&alice.provider).unwrap();
-        // The service reads only the routing of the bytes it relays.
         let next = group
             .create_message(&alice.provider, &alice.signer, b"routing only")
             .unwrap()
@@ -2862,7 +2850,6 @@ mod tests {
             StatusCode::BAD_REQUEST,
             "a commit routed from another epoch"
         );
-        // The service reads only the routing of the bytes it relays.
         let replayed = b64(&group
             .create_message(&alice.provider, &alice.signer, b"routing only")
             .unwrap()

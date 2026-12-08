@@ -1,5 +1,4 @@
 @layer foundations {
-  /* Fills whatever box the caller sizes; the rarity wash comes in as an inline background-image. */
   .frame {
     position: relative;
     display: flex;
@@ -11,7 +10,6 @@
     overflow: hidden;
   }
 
-  /* A box in both axes with the artwork contained and centered inside it, whatever the frame's aspect. */
   .img {
     width: 90%;
     height: 90%;

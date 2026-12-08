@@ -90,7 +90,6 @@ async fn every_signed_route_family_signs_the_same_path() {
     let local_behind_vhost = headers("post", "/vhost/v1/route", Some("/vhost/v1/route?x=1")).await;
     let p = path();
 
-    // explore, notifications, the content unpublish, the auth-api: the shared verifier itself
     for policy in [PayloadPolicy::V6ThenLegacy, PayloadPolicy::V6Only] {
         assert!(
             require_signer_at(&prefixed, "post", &p, policy, None)
@@ -144,7 +143,6 @@ async fn every_signed_route_family_signs_the_same_path() {
             .is_none()
     );
 
-    // communities (6.x only)
     assert!(
         crate::social::communities::auth::require_signer(&prefixed, "post", &p, None)
             .await
@@ -166,7 +164,6 @@ async fn every_signed_route_family_signs_the_same_path() {
             .is_none()
     );
 
-    // comms: the gatekeeper's 60 s window, its metadata gates, the same paths
     use crate::comms::gatekeeper::auth as comms;
     assert!(
         comms::verify_signed_fetch(&prefixed, "post", &p, &[], None)
@@ -212,7 +209,6 @@ async fn every_signed_route_family_signs_the_same_path() {
             .is_ok()
     );
 
-    // worlds: root-mounted `path` is both, the proxy header still counts
     let worlds_prefixed = headers(
         "put",
         "/worlds-content-server/world/w.dcl.eth/settings",

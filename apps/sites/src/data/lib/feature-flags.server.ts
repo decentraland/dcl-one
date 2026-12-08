@@ -65,33 +65,27 @@ const read = ttlMemo({
   load,
 });
 
-/** Whether an answer is the "all off" stand-in for a service that has not answered yet, rather than a read. */
 export function isUnread(answer: DappsFlagsAnswer): boolean {
   return answer === NONE;
 }
 
-/** decentraland.org's flags of one application and their variants' payloads, as last read. */
 export function flagsAnswer(application: FlagApplication): Promise<DappsFlagsAnswer> {
   return read(site(), application);
 }
 
-/** decentraland.org's `dapps` flags and their variants' payloads, as last read. */
 export function dappsFlagsAnswer(): Promise<DappsFlagsAnswer> {
   return flagsAnswer("dapps");
 }
 
-/** Whether starting a dapps read can use a memoized snapshot without waiting for the upstream service. */
 export function hasCachedDappsFlags(): boolean {
   return read.peek(site(), "dapps") !== undefined;
 }
 
-/** For routes that must distinguish an unread flag from an explicitly disabled one. */
 export async function knownDappsFlags(): Promise<DappsFlags | null> {
   const answer = await flagsAnswer("dapps");
   return isUnread(answer) ? null : answer.flags;
 }
 
-/** decentraland.org's `dapps` flags, each true only where the service says so. */
 export async function dappsFlags(): Promise<DappsFlags> {
   return (await flagsAnswer("dapps")).flags;
 }

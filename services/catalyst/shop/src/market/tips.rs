@@ -1592,11 +1592,9 @@ mod tests {
         );
         assert_eq!(stored(pool).await, vec![hash(1), hash(2), hash(3)]);
 
-        // hash(1) is the oldest but its transfer is indexed (not yet published).
         age_claim(pool, 1, 30).await;
         age_claim(pool, 2, 10).await;
         transfer(pool, 500, 0, &hash(1), &other(1), RECEIVER, one, t).await;
-        // An index whose history is set apart evicts nobody's claim.
         sqlx::query("UPDATE shop.chain_cursor SET quarantined_at = timezone('UTC', now()), quarantine_reason = 'test' WHERE indexer = 'mana_transfers'")
             .execute(pool)
             .await

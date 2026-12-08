@@ -15,10 +15,8 @@ export function pageWindow(page: number, pages: number, slots: number = PAGE_SLO
   if (pages <= slots) return Array.from({ length: pages }, (_, i) => i)
   const last = pages - 1
   const current = Math.min(Math.max(0, page), last)
-  // The pages drawn before the ellipsis near the start, or after it near the end.
   const edge = slots - 2
   const run = (from: number, length: number) => Array.from({ length }, (_, i) => from + i)
-  // The neighbours drawn on each side of the current page in the middle.
   const side = (slots - 5) / 2
   // A page whose neighbours fit in the run of either end is drawn there, so no ellipsis stands for one page.
   if (current < edge - side) return [...run(0, edge), 'gap', last]

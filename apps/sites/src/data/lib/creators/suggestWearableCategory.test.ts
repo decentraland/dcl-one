@@ -5,8 +5,6 @@ import type { Scene, ThreeModules } from './three'
 import { WearableCategory } from '@dcl/schemas'
 import { suggestWearableCategory } from './suggestWearableCategory'
 
-
-// Mock Three.js classes that support instanceof checks, mirroring wearableValidators.spec.ts.
 function createMockThree() {
   class MockMesh {
     material: any
@@ -45,8 +43,6 @@ function createScene(nodes: unknown[]): Scene {
   } as unknown as Scene
 }
 
-// Builds a buffer attribute backed by a flat array of `itemSize` components per vertex,
-// exposing the getX/getY/getZ/getW accessors the helper reads.
 function createAttribute(values: number[][], itemSize: number) {
   return {
     count: values.length,
@@ -58,11 +54,6 @@ function createAttribute(values: number[][], itemSize: number) {
   }
 }
 
-/**
- * Creates a skinned mesh whose vertices are bound to the given bones.
- * Each `vertexBindings` entry is the list of bone indices that vertex is fully bound to,
- * distributing weight equally across those bones.
- */
 function createSkinnedMesh(Three: MockThree, boneNames: string[], vertexBindings: number[][]) {
   const bones = boneNames.map(name => {
     const bone = new Three.Bone()
@@ -187,8 +178,6 @@ describe('suggestWearableCategory', () => {
     let result: WearableCategory | null
 
     beforeEach(() => {
-      // Documents the intended classification: forearm bones belong to the upper body, so
-      // sleeved garments (shirts, jackets) suggest `upper_body` (see the `forearm` spine token).
       const mesh = createSkinnedMesh(Three, ['Avatar_LeftForeArm', 'Avatar_RightForeArm'], [[0], [1], [0], [1]])
       result = suggestWearableCategory(asThree(Three), createScene([mesh]))
     })
@@ -202,10 +191,6 @@ describe('suggestWearableCategory', () => {
     let result: WearableCategory | null
 
     beforeEach(() => {
-      // Two separate skinned meshes both contribute spine/arm weight. The suggestion must
-      // aggregate weights across every skinned mesh in the scene, not look at one in isolation:
-      // the second mesh also carries some feet weight, and only the summed spine weight
-      // (5 of 6 total) crosses the dominant-region threshold.
       const spineMesh = createSkinnedMesh(Three, ['Avatar_Spine', 'Avatar_LeftArm'], [[0], [1], [0]])
       const armMesh = createSkinnedMesh(Three, ['Avatar_RightArm', 'Avatar_LeftFoot'], [[0], [0], [1]])
       result = suggestWearableCategory(asThree(Three), createScene([spineMesh, armMesh]))
@@ -220,7 +205,6 @@ describe('suggestWearableCategory', () => {
     let result: WearableCategory | null
 
     beforeEach(() => {
-      // A full-body skin: weight split across head, spine, legs and feet, no dominant region.
       const mesh = createSkinnedMesh(
         Three,
         ['Avatar_Head', 'Avatar_Spine', 'Avatar_LeftUpLeg', 'Avatar_LeftFoot'],

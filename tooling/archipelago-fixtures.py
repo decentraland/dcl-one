@@ -14,7 +14,6 @@ STATS = "services/catalyst/comms/src/stats/"
 WIRE = "services/catalyst/comms/src/archipelago/ws/"
 RECOVERY = "services/catalyst/tests/fixtures/"
 UPSTREAM = "64dc515987175c679e4009fe557ea60fdf50bc6c"
-# Updates require reviewing source identity and the complete behavioral corpus.
 PINS = {
     STATS + "source-runtime-lock.json": "4b2f09f741e020cb1d50a03f974f023c209d749a3212aeb76bd17ab2b8ecc1e5",
     STATS + "source-fixtures.json": "26e1ab30bb4576f5092b33130bb641820de9835edac2dad81657a773d5820311",
@@ -26,21 +25,17 @@ PINS = {
 }
 NODE_WINDOWS_X64_SHA256 = "3331e1ffe19874215472217c5e94f5a0c6d8e18c4ac7111d3937aa0ad5e9b4a5"
 
-
 def require(condition, message):
     if not condition:
         raise ValueError(message)
 
-
 def lf_bytes(path):
     return path.read_bytes().replace(b"\r\n", b"\n")
-
 
 def verify_digest(path, expected, *, normalize=False):
     data = lf_bytes(path) if normalize else path.read_bytes()
     require(hashlib.sha256(data).hexdigest() == expected, f"fixture integrity mismatch: {path}")
     return data
-
 
 def member_path(root, member):
     relative = PurePosixPath(member)
@@ -49,7 +44,6 @@ def member_path(root, member):
     result = root.joinpath(*relative.parts).resolve()
     require(result.is_relative_to(root.resolve()), f"fixture member escapes root: {member}")
     return result
-
 
 def check_selected_recovery(document):
     for group, count in [("intent_vectors", 19), ("reply_vectors", 12),
@@ -69,7 +63,6 @@ def check_selected_recovery(document):
         require(case["length_bytes"] == case["expected_size_bytes"] == size
                 and case["construction"]["pending_count"] == 1,
                 "selected recovery cap must retain the complete pending reply")
-
 
 def check(root=ROOT):
     data = {name: verify_digest(root / name, digest, normalize=True) for name, digest in PINS.items()}
@@ -105,7 +98,6 @@ def check(root=ROOT):
     print("Pulse selected recovery integrity: 19 intents, 12 replies, 15 exact identities, complete 65536/65537-byte pending replies", flush=True)
     return lock
 
-
 # Both generators run through the same pre-execution dependency guard, including
 # the decoder's transitive dependencies. Unknown package members fail closed.
 PRELOAD = r"""
@@ -140,7 +132,6 @@ for (const extension of ['.js', '.json', '.node', '.cjs']) {
 }
 """
 
-
 def regenerate(root, upstream, node, node_path, output_dir):
     lock = check(root)
     require(sys.platform == "win32", "authenticated regeneration currently supports official Node24.15.0 Windows x64 only")
@@ -171,7 +162,6 @@ def regenerate(root, upstream, node, node_path, output_dir):
             require(lf_bytes(generated) == lf_bytes(root / corpus), f"regenerated corpus differs: {corpus}")
             print(f"authenticated regeneration matches: {corpus}", flush=True)
 
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="mode", required=True)
@@ -186,7 +176,6 @@ def main():
         check()
     else:
         regenerate(ROOT, args.upstream.resolve(), args.node.resolve(), args.node_path, args.output_dir.resolve())
-
 
 if __name__ == "__main__":
     try:

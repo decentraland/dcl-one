@@ -212,8 +212,6 @@ async fn announce_started(
         worlds,
     };
     let current_generation = ctx.db().voice_generation_is(raw, Some(generation)).await?;
-    // upstream `broadcastVoiceChatStarted` (`logic/community/broadcaster.ts`):
-    // the online members but the opener
     let online = ctx.topology().snapshot().wallets;
     let event = CommunityEvent {
         kind: "community_voice_chat_started",
@@ -229,8 +227,6 @@ async fn announce_started(
         online: &online,
         except: me,
     };
-    // Source Promise.all starts pub/sub and the broadcast before analytics,
-    // without waiting for either notification transport to finish first.
     let publish = async {
         if current_generation {
             ctx.pubsub()

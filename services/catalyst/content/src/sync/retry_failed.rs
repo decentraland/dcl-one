@@ -354,8 +354,6 @@ impl RetryFailedDeployments {
                             },
                         )
                         .await;
-                        // A failed discard is re-reported below like any failed attempt, so the
-                        // record backs off instead of being checked again next cycle.
                         let outcome = match outcome {
                             Err(SyncError::Overtaken { .. }) => self
                                 .failed_store
@@ -373,9 +371,7 @@ impl RetryFailedDeployments {
                                 );
                                 discarded_ref.fetch_add(1, Ordering::Relaxed);
                             }
-                            // Buffered, not yet written: the flush transaction that writes
-                            // it deletes the failure record, so a crash or a failed flush
-                            // before then leaves the record for the next cycle.
+                            // Buffered, not yet written: the flush transaction that writes it deletes the failure record, so a crash before then leaves the record for the next cycle.
                             Ok(Retried::Buffered) => {
                                 info!(entity_id = %failure.entity_id, "Retried failed deployment");
                                 succeeded_ref.fetch_add(1, Ordering::Relaxed);

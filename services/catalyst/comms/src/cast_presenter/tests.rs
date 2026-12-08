@@ -24,8 +24,6 @@ use super::{files, ssrf};
 use crate::protocol::pulse::decentraland::kernel::comms::rfc4::{Packet, Scene, packet};
 use crate::shared::livekit::RoomServiceClient;
 
-// ── fake bot ──
-
 #[derive(Debug, Clone, PartialEq)]
 enum Sent {
     PublishVideo(u32, u32),
@@ -286,8 +284,6 @@ fn guest_token() -> String {
     )
 }
 
-// ── a PDF to present ──
-
 /// A PDF of `pages` 400x300 pages; the first carries a link to a video at
 /// [40 30 240 150] and one to a web page.
 fn test_pdf(pages: usize) -> Vec<u8> {
@@ -394,11 +390,8 @@ async fn settle_until(done: impl Fn() -> bool) {
     settle().await;
 }
 
-// ── wire contract ──
-
 #[test]
 fn the_packet_is_an_rfc4_scene_message_on_the_presentation_topic() {
-    // comms.ts:8-18, 54-60: [3][len LE16][topic][json] in Packet.scene, version 100.
     let packet = encode_packet(r#"{"type":"presentation:get-state"}"#, "scene-1");
     let decoded = Packet::decode(packet.as_slice()).unwrap();
     assert_eq!(decoded.protocol_version, 100);
@@ -409,7 +402,6 @@ fn the_packet_is_an_rfc4_scene_message_on_the_presentation_topic() {
     let mut expected = vec![3u8, 12, 0];
     expected.extend_from_slice(b"presentation{\"type\":\"presentation:get-state\"}");
     assert_eq!(scene.data, expected);
-    // Byte for byte: field 6 (scene) then field 11 (protocol_version = 100).
     assert_eq!(
         &packet[..2],
         &[0x32, u8::try_from(2 + 7 + 2 + expected.len()).unwrap()]
@@ -423,14 +415,11 @@ fn incoming_packets_decode_like_upstream() {
         decode_packet(&command_packet(json!({"type": "presentation:stop"}), "s")).unwrap();
     assert_eq!(incoming.message["type"], "presentation:stop");
     assert_eq!(incoming.scene_id.as_deref(), Some("s"));
-    // An empty scene id is none.
     let incoming = decode_packet(&command_packet(json!({"type": "x"}), "")).unwrap();
     assert_eq!(incoming.scene_id, None);
-    // Raw JSON when the bytes are not a Packet.
     let raw = decode_packet(br#"{"type":"presentation:get-state"}"#).unwrap();
     assert_eq!(raw.message["type"], "presentation:get-state");
     assert_eq!(raw.scene_id, None);
-    // Another topic, another packet kind, or garbage: dropped.
     let mut other = Packet::decode(command_packet(json!({}), "s").as_slice()).unwrap();
     if let Some(packet::Message::Scene(scene)) = &mut other.message {
         scene.data = vec![3, 4, 0, b'c', b'h', b'a', b't', b'{', b'}'];
@@ -478,7 +467,6 @@ fn sample_state() -> PresentationState {
 
 #[test]
 fn the_state_broadcast_and_bot_metadata_match_upstream_byte_for_byte() {
-    // component.ts:320-335, 1432-1448; livekit-publisher/component.ts:62, 208-211.
     let state = sample_state();
     assert_eq!(
         state_message(&state),
@@ -535,7 +523,6 @@ fn commands_parse_as_upstream_reads_them() {
         parse(json!({"type": "presentation:navigate", "action": "goto", "slideIndex": 3})),
         Some(Command::Navigate(Navigate::Goto(Some(3.0))))
     );
-    // Number.isInteger and >= 0; anything else is no index.
     for bad in [json!(1.5), json!(-1), json!("2"), json!(null)] {
         assert_eq!(
             parse(json!({"type": "presentation:navigate", "action": "goto", "slideIndex": bad})),
@@ -562,7 +549,6 @@ fn commands_parse_as_upstream_reads_them() {
             size: Some(OverlaySize::Small)
         }))
     );
-    // One invalid field drops the whole update; an empty one is nothing.
     assert_eq!(
         parse(json!({"type": "presentation:overlay:update", "x": 0.2, "size": "huge"})),
         None
@@ -592,8 +578,6 @@ fn commands_parse_as_upstream_reads_them() {
     assert_eq!(parse(json!({"type": "presentation:unknown"})), None);
 }
 
-// ── request checks ──
-
 #[test]
 fn file_names_are_sanitized_and_typed_like_node() {
     assert_eq!(
@@ -601,7 +585,6 @@ fn file_names_are_sanitized_and_typed_like_node() {
         "My_Deck__1_.pdf"
     );
     assert_eq!(files::sanitize_filename("dir/"), "dir");
-    // One `_` per UTF-16 code unit.
     assert_eq!(files::sanitize_filename("é😀.pdf"), "___.pdf");
     assert_eq!(files::file_type_from_name("a.PDF"), Some(FileType::Pdf));
     assert_eq!(files::file_type_from_name("a.pptx"), Some(FileType::Pptx));
@@ -627,7 +610,6 @@ fn livekit_urls_and_presenter_identities() {
     let check = |url: &str| files::check_livekit_url(url, &own);
     assert_eq!(check("wss://lk.example.org"), Ok(()));
     assert_eq!(check("wss://lk.example.org/"), Ok(()));
-    // Only the node's own LiveKit: a caller's server is refused.
     assert_eq!(
         check("wss://attacker.example"),
         Err("livekitUrl is not this node's LiveKit server")
@@ -636,7 +618,6 @@ fn livekit_urls_and_presenter_identities() {
         check("wss://lk.example.org:8443"),
         Err("livekitUrl is not this node's LiveKit server")
     );
-    // ws:// on loopback only when it is the node's own (the local stack).
     assert_eq!(
         check("ws://127.0.0.1:7880"),
         Err("livekitUrl must use wss:// protocol")
@@ -663,7 +644,6 @@ fn livekit_urls_and_presenter_identities() {
         Err("livekitUrl must use wss:// protocol")
     );
     assert_eq!(check("nope"), Err("livekitUrl is not a valid URL"));
-    // The bot dials the node's route: LIVEKIT_API_HOST (or LIVEKIT_HOST) as a ws URL.
     let mut livekit = crate::shared::livekit::LiveKit {
         api_key: API_KEY.into(),
         api_secret: API_SECRET.into(),
@@ -744,10 +724,8 @@ fn private_addresses_are_refused() {
         "::7f00:1",
         "2002:a00:1::",
         "64:ff9b::a00:1",
-        // IPv4-translated.
         "::ffff:0:a00:1",
         "::ffff:0:7f00:1",
-        // Local-use NAT64, 10.0.0.1 in its /96, /64 and /48 layouts.
         "64:ff9b:1::a00:1",
         "64:ff9b:1:0:a:0:100::",
         "64:ff9b:1:a00:0:100::",
@@ -808,8 +786,6 @@ async fn urls_must_be_https_to_public_hosts() {
     ));
 }
 
-// ── rendering ──
-
 #[test]
 fn pages_fit_full_hd_with_even_sides() {
     assert_eq!(fit_render_size(400.0, 300.0).unwrap(), (3.6, 1440, 1080));
@@ -845,7 +821,6 @@ fn a_pdf_renders_with_its_video_links() {
         let i = ((y * frame.width + x) * 4) as usize;
         frame.rgba[i..i + 4].to_vec()
     };
-    // White page, the blue square bottom-left, the video box black.
     assert_eq!(pixel(1400, 20), vec![255, 255, 255, 255]);
     assert_eq!(pixel(20, 1060), vec![0, 0, 255, 255]);
     assert_eq!(pixel(150, 550), vec![0, 0, 0, 255]);
@@ -854,8 +829,6 @@ fn a_pdf_renders_with_its_video_links() {
     assert!(doc.render(2).is_err());
     assert!(PdfDocument::load(b"%PDF-garbage".to_vec()).is_err());
 }
-
-// ── sessions ──
 
 const PRESENTER: &str = "0xPresenter";
 /// The presenter's public URL in the tests that compose.
@@ -950,12 +923,9 @@ async fn a_composing_session_serves_each_slide_it_names() {
         settle_until(|| states(&bot).iter().any(|s| s["currentSlide"] == slide)).await;
         let all = states(&bot);
         let shown: Vec<&Value> = all.iter().filter(|s| s["currentSlide"] == slide).collect();
-        // The broadcast and the metadata carry the same fields.
         assert_eq!(shown.len(), 2, "{all:?}");
         assert_eq!(shown[0]["slide"], shown[1]["slide"]);
         assert_eq!(shown[0]["presenterIdentity"], STREAMER);
-        // The address a composing client fetches: the public URL, the
-        // session's UUID, 16 hex characters.
         let url = shown[0]["slide"]["url"].as_str().unwrap();
         let path = url.strip_prefix(SLIDES_AT).expect(url).to_string();
         let (code, headers, png) = fetch(presenter.clone(), &path).await;
@@ -969,10 +939,8 @@ async fn a_composing_session_serves_each_slide_it_names() {
         let next = json!({"type": "presentation:navigate", "action": "next"});
         send(&room, PRESENTER, next).await;
     }
-    // Only the connect metadata, before the first slide, names none.
     let unnamed = |s: &&Value| s.get("slide").is_none();
     assert_eq!(states(&bot).iter().filter(unnamed).count(), 1);
-    // Ten slides shown: the last eight are kept.
     for (slide, path) in paths.iter().enumerate() {
         assert_eq!(status(path).await == StatusCode::OK, slide >= 2, "{slide}");
     }
@@ -980,7 +948,6 @@ async fn a_composing_session_serves_each_slide_it_names() {
         let path = format!("{slides}{unknown}");
         assert_eq!(status(&path).await, StatusCode::NOT_FOUND);
     }
-    // A presenter claims the camera place; anyone else does not.
     let claim = json!({"type": "presentation:presenter:claim"});
     send(&room, "0xSomeoneElse", claim.clone()).await;
     send(&room, PRESENTER, claim).await;
@@ -989,13 +956,11 @@ async fn a_composing_session_serves_each_slide_it_names() {
     let intruder = |s: &Value| s["presenterIdentity"] == "0xSomeoneElse";
     assert!(!states(&bot).iter().any(intruder));
     let sent = bot.sent.lock().clone();
-    // On the wire the fields follow `overlay` (component.ts:1450-1476).
     let Some(Sent::Metadata(last)) = sent.last() else {
         panic!("{sent:?}")
     };
     assert!(last.contains(r#","overlay":{"x":0,"y":1,"size":"small"},"slide":{"url":""#));
     assert!(last.ends_with(r#"","width":1440,"height":1080},"presenterIdentity":"0xPresenter","playingVideoIndex":null,"videoPositionMs":null,"videoPositionAt":null}"#));
-    // A stopped session serves nothing.
     presenter.stop(&info.id).await;
     assert_eq!(status(&paths[9]).await, StatusCode::NOT_FOUND);
 }
@@ -1056,16 +1021,13 @@ async fn presenters_navigate_and_others_are_ignored() {
     let messages = data_messages(&bot);
     assert_eq!(messages.len(), 2);
     assert_eq!(messages[1].0["currentSlide"], 1);
-    // The answer carries the presenter's scene id.
     assert_eq!(messages[1].1, "scene-7");
-    // goto out of range, and to the current slide: no broadcast.
     for slide in [9, 1] {
         let goto = json!({"type": "presentation:navigate", "action": "goto", "slideIndex": slide});
         events
             .data(PRESENTER, command_packet(goto, "scene-7"))
             .await;
     }
-    // get-state answers with the current state; raw JSON works too.
     events
         .data(PRESENTER, br#"{"type":"presentation:get-state"}"#.to_vec())
         .await;
@@ -1073,7 +1035,6 @@ async fn presenters_navigate_and_others_are_ignored() {
     let messages = data_messages(&bot);
     assert_eq!(messages.len(), 3);
     assert_eq!(messages[2].0["currentSlide"], 1);
-    // A later SQL promotion is obeyed after the bot forwards the packet.
     *authority.presenters.lock() = vec!["0xnew".to_owned()];
     events.metadata(r#"{"presenters":["0xnew"]}"#);
     events
@@ -1092,7 +1053,6 @@ async fn presenters_navigate_and_others_are_ignored() {
 
 #[tokio::test]
 async fn a_presenter_added_during_creation_is_obeyed() {
-    // A grant published after session creation is read for the next command.
     let launcher = Arc::new(FakeLauncher {
         metadata_on_first_data: Some(r#"{"presenters":["0xlate"]}"#.into()),
         ..Arc::try_unwrap(FakeLauncher::new(json!({"presenters": []})))
@@ -1306,7 +1266,6 @@ async fn sessions_without_participants_stop_after_five_minutes() {
     let (presenter, launcher, _) = presenting(1).await;
     let (bot, events) = launcher.last();
     let start = Instant::now();
-    // With a participant the session stays active.
     presenter.reap_idle(start + IDLE_TIMEOUT * 2).await;
     assert_eq!(presenter.active_sessions(), 1);
     events.participants(0);
@@ -1377,7 +1336,6 @@ async fn a_new_presentation_replaces_its_rooms_running_one() {
     let third = room_token("third", "access:1");
     let refused = presenter.create(test_pdf(1), &third, "t.pdf", None).await;
     assert_eq!(refused.unwrap_err().to_string(), full);
-    // An upload is refused before it is read: its room is not known yet.
     let token = bot_token("access:2");
     let fields = [
         ("livekitToken", token.as_str()),
@@ -1411,7 +1369,6 @@ async fn a_new_presentation_replaces_its_rooms_running_one() {
     );
     assert!(!shut(1) && !shut(2));
 
-    // The second presentation runs when a new one that LiveKit refuses comes.
     assert_eq!(presenter.active_sessions(), 2);
     let failed = presenter
         .create(test_pdf(1), &bot_token("access:refused"), "c.pdf", None)
@@ -1424,7 +1381,6 @@ async fn a_new_presentation_replaces_its_rooms_running_one() {
     );
     assert_eq!(presenter.active_sessions(), 1);
     assert!(!shut(1));
-    // The replaced token is free again.
     assert!(presenter.reserve(&GOOD).await.is_ok());
 }
 
@@ -1513,7 +1469,6 @@ async fn a_new_presentation_waits_for_every_earlier_stop_of_its_room() {
     settle_until(|| launcher.bots.lock().len() == 3 && a_bot.sent.lock().contains(&Sent::Shutdown))
         .await;
     let (b_bot, _) = launcher.last();
-    // P's stop still stalls: B has published nothing.
     assert!(b_bot.stamps.lock().is_empty());
     gate.notify_one();
     let a = creating_a.await.unwrap().unwrap();
@@ -1525,7 +1480,6 @@ async fn a_new_presentation_waits_for_every_earlier_stop_of_its_room() {
         a_messages,
         [json!({"type": "presentation:stopped", "id": a.id})]
     );
-    // Every message of the room, in the order the bots sent them.
     let mut room: Vec<(u64, String)> = [("P", &p_bot), ("A", &a_bot), ("B", &b_bot)]
         .iter()
         .flat_map(|(name, bot)| {
@@ -1644,8 +1598,6 @@ async fn a_revoked_credential_replaces_nothing() {
     assert!(launcher.last().0.sent.lock().contains(&Sent::Shutdown));
     assert_eq!(roomy.active_sessions(), 1);
 
-    // Revoked in flight: both start in an empty room, the revoked one
-    // replaces nothing when it is admitted.
     let empty = room_token("empty", "access:new");
     let stale = room_token("empty", "access:stale");
     rooms.revoke("empty", "access:stale");
@@ -1735,7 +1687,6 @@ async fn the_concurrency_limit_answers_before_connecting() {
         "Maximum concurrent presentations reached (1)"
     );
     assert_eq!(launcher.bots.lock().len(), 1);
-    // 0 is unlimited.
     let unlimited = Presenter::new(launcher.clone(), target(), 0, None);
     for room in ["a", "b", "c"] {
         let token = room_token(room, "access:1");
@@ -1745,8 +1696,6 @@ async fn the_concurrency_limit_answers_before_connecting() {
             .unwrap();
     }
 }
-
-// ── the route ──
 
 /// The Cast page posts the form cross-origin: the preflight is answered for
 /// any origin, without credentials.
@@ -1903,7 +1852,6 @@ async fn the_route_answers_upstreams_errors() {
         .await,
         (StatusCode::UNAUTHORIZED, err("Invalid LiveKit credentials"))
     );
-    // A presentation-bot token LiveKit refuses (revoked, say) answers the same.
     assert_eq!(
         post(
             app(),
@@ -1913,7 +1861,6 @@ async fn the_route_answers_upstreams_errors() {
         .await,
         (StatusCode::UNAUTHORIZED, err("Invalid LiveKit credentials"))
     );
-    // Another LiveKit: refused before any bot starts.
     let dialed = launcher.dialed.lock().len();
     assert_eq!(
         post(
@@ -1928,7 +1875,6 @@ async fn the_route_answers_upstreams_errors() {
         )
     );
     assert_eq!(launcher.dialed.lock().len(), dialed);
-    // The bot or LiveKit unavailable is not a refused token.
     assert_eq!(
         post(
             app(),
@@ -1941,7 +1887,6 @@ async fn the_route_answers_upstreams_errors() {
             err("Presentation service unavailable")
         )
     );
-    // The bot dials the node's route, never the request's URL.
     assert!(
         launcher
             .dialed
@@ -2022,7 +1967,6 @@ async fn the_route_answers_upstreams_errors() {
             err("Unable to render the presentation")
         )
     );
-    // A token LiveKit refuses on the multipart path is upstream's generic 500.
     let refused = bot_token("access:refused");
     let (ct, mp) = multipart(
         Some(("a.pdf", &test_pdf(1))),
@@ -2032,7 +1976,6 @@ async fn the_route_answers_upstreams_errors() {
         post(app(), &ct, mp).await,
         (StatusCode::INTERNAL_SERVER_ERROR, err("Internal error"))
     );
-    // A body over 100 MiB: 413 by its declared length, or as it streams in.
     let (ct, mut mp) = multipart(Some(("a.pdf", b"%PDF")), &creds());
     mp.resize(super::files::MAX_FILE_SIZE + 1, b' ');
     let declared = app()
@@ -2053,7 +1996,6 @@ async fn the_route_answers_upstreams_errors() {
             err("Request exceeds maximum size of 100MB")
         )
     );
-    // An unreadable PDF too.
     let (ct, mp) = multipart(Some(("a.pdf", b"%PDF-not really")), &creds());
     assert_eq!(
         post(app(), &ct, mp).await,
@@ -2096,7 +2038,6 @@ async fn a_dropped_request_still_finishes_its_presentation() {
             .await
             .is_err()
     );
-    // The session runs: its commands are handled and it stops.
     settle_until(|| presenter.active_sessions() == 1 && !launcher.bots.lock().is_empty()).await;
     assert_eq!(presenter.active_sessions(), 1);
     let (bot, events) = launcher.last();
@@ -2112,7 +2053,6 @@ async fn a_dropped_request_still_finishes_its_presentation() {
     .await;
     assert_eq!(presenter.active_sessions(), 0);
     assert_eq!(bot.sent.lock().last(), Some(&Sent::Shutdown));
-    // Its slot is free again.
     presenter
         .create(test_pdf(1), &GOOD, "b.pdf", None)
         .await
@@ -2139,7 +2079,6 @@ async fn the_json_path_holds_one_slot_from_the_check_to_the_session() {
             .await,
         Err(super::session::CreateError::InvalidCredentials(_))
     ));
-    // Refused here, before a bot starts.
     let dialed = launcher.dialed.lock().len();
     assert!(matches!(
         presenter.validate_credentials(&slot, &guest_token()).await,
@@ -2160,7 +2099,6 @@ fn only_presentation_bot_tokens_of_this_livekit_pass() {
     let now = unix_now();
     let check = |token: &str| own.check_bot_token(token, now).map(drop);
     assert_eq!(check(&GOOD), Ok(()));
-    // The gatekeeper's untagged form, and LiveKit's defaults for absent flags.
     let untagged = token_with(
         API_SECRET,
         json!({"sub": "presentation-bot:scene:room:x", "video": {"roomJoin": true, "room": "scene:room"}}),
@@ -2190,7 +2128,6 @@ fn only_presentation_bot_tokens_of_this_livekit_pass() {
                "nbf": now + 120}),
     );
     assert_eq!(check(&not_yet), Err(refused));
-    // A player's scene token, and bot identities of another room.
     let identity = "not a presentation-bot identity of the granted room";
     assert_eq!(check(&guest_token()), Err(identity));
     for sub in [
@@ -2265,7 +2202,6 @@ async fn a_token_that_is_not_a_bot_token_starts_nothing() {
         );
         assert_eq!(post(app(), &ct, mp).await, invalid);
     }
-    // No bot started and no slot held.
     assert!(launcher.dialed.lock().is_empty());
     let (ct, mp) = multipart(Some(("a.pdf", &test_pdf(1))), &creds());
     assert_eq!(post(app(), &ct, mp).await.0, StatusCode::CREATED);
@@ -2276,8 +2212,6 @@ async fn a_token_that_is_not_a_bot_token_starts_nothing() {
 async fn uploads_are_read_under_a_permit() {
     let launcher = FakeLauncher::new(json!({}));
     let presenter = Presenter::new(launcher.clone(), target(), 1, None);
-    // An upload being read takes the only permit: the next is answered 429
-    // before its body is read.
     let reading = presenter.upload_permit().unwrap();
     let (ct, mp) = multipart(Some(("a.pdf", &test_pdf(1))), &creds());
     assert_eq!(
@@ -2289,7 +2223,6 @@ async fn uploads_are_read_under_a_permit() {
     );
     assert!(launcher.dialed.lock().is_empty());
     drop(reading);
-    // Every answer gives the permit back, an error included.
     let (bad_ct, bad) = multipart(Some(("a.pdf", b"PK\x03\x04")), &creds());
     assert_eq!(
         post(super::router(Some(presenter.clone())), &bad_ct, bad)
@@ -2304,7 +2237,6 @@ async fn uploads_are_read_under_a_permit() {
         StatusCode::CREATED
     );
     assert!(presenter.upload_permit().is_ok());
-    // Unlimited slots, unlimited uploads.
     let unlimited = Presenter::new(launcher, target(), 0, None);
     assert!(unlimited.upload_permit().unwrap().is_none());
 }
@@ -2340,8 +2272,6 @@ async fn timed_out_renders_keep_their_thread_and_no_more_start() {
             finished.fetch_add(1, Ordering::SeqCst);
         }
     };
-    // Six renders that never end on their own, three rounds of two: the
-    // first two time out and keep their threads, the rest find none free.
     for round in 0..3 {
         let runs: Vec<_> = (0..2)
             .map(|_| {
@@ -2362,10 +2292,8 @@ async fn timed_out_renders_keep_their_thread_and_no_more_start() {
             }
         }
     }
-    // Only the first two ever ran: the rest were busy waiting for a thread.
     assert_eq!(started.load(Ordering::SeqCst), 2);
     assert_eq!(running.load(Ordering::SeqCst), 2);
-    // Once they return, their threads serve again.
     release.store(true, Ordering::SeqCst);
     while finished.load(Ordering::SeqCst) < 2 {
         tokio::time::sleep(Duration::from_millis(5)).await;
@@ -2378,8 +2306,6 @@ async fn a_full_render_pool_drops_slide_changes_and_creations_but_stops_nothing(
     let (presenter, launcher, _) = presenting(3).await;
     let (bot, events) = launcher.last();
     let next = json!({"type": "presentation:navigate", "action": "next"});
-    // Stuck renders elsewhere hold every thread; the waits below run on
-    // paused time.
     let threads = presenter.hold_render_threads().await;
     tokio::time::pause();
     let frames = |bot: &FakeBot| {
@@ -2394,15 +2320,12 @@ async fn a_full_render_pool_drops_slide_changes_and_creations_but_stops_nothing(
         .await;
     tokio::time::sleep(super::session::RENDER_WAIT * 2).await;
     settle_until(|| frames(&bot) >= 2 && data_messages(&bot).len() >= 2).await;
-    // The slide change is dropped: the session runs on slide 0, re-pushes
-    // its frame and broadcasts that state.
     assert_eq!(presenter.active_sessions(), 1);
     assert!(!bot.sent.lock().contains(&Sent::Shutdown));
     assert_eq!(frames(&bot), 2);
     let messages = data_messages(&bot);
     assert_eq!(messages.len(), 2);
     assert_eq!(messages[1].0["currentSlide"], 0);
-    // A creation answers busy, not a load failure, and gives back its slot.
     let other = room_token("other", "access:1");
     assert!(matches!(
         presenter
@@ -2413,7 +2336,6 @@ async fn a_full_render_pool_drops_slide_changes_and_creations_but_stops_nothing(
     assert_eq!(presenter.active_sessions(), 1);
     let (other, _) = launcher.last();
     assert_eq!(other.sent.lock().last(), Some(&Sent::Shutdown));
-    // With threads free again, the next slide change renders.
     drop(threads);
     tokio::time::resume();
     events
@@ -2424,8 +2346,6 @@ async fn a_full_render_pool_drops_slide_changes_and_creations_but_stops_nothing(
     assert_eq!(frames(&bot), 3);
     assert_eq!(presenter.active_sessions(), 1);
 }
-
-// ── downloads ──
 
 /// A local server: `/redirect` to a private host, `/big` one byte over 64,
 /// `/a.pdf` a file.
@@ -2452,7 +2372,6 @@ async fn file_server() -> std::net::SocketAddr {
 #[tokio::test]
 async fn downloads_stop_at_private_redirects_and_the_size_limit() {
     let addr = file_server().await;
-    // The test server's address only; every other private address stays refused.
     let guard = ssrf::Guard {
         https_only: false,
         allowed: Some(addr.ip()),
@@ -2478,8 +2397,6 @@ async fn downloads_stop_at_private_redirects_and_the_size_limit() {
         ssrf::DownloadError::TooLarge
     );
 }
-
-// ── against a real LiveKit ──
 
 /// A token the way the gatekeeper's presentation-bot token is shaped.
 fn signed_token(key: &str, secret: &str, identity: &str, room: &str) -> String {
@@ -2564,7 +2481,6 @@ async fn a_presentation_goes_live_on_a_real_livekit() {
         10,
         None,
     );
-    // A refused token: 401 on the JSON path, before any download.
     let app = super::router(Some(presenter.clone()));
     let refused =
         json!({"url": "https://example.org/a.pdf", "livekitToken": "nope", "livekitUrl": url});
@@ -2587,11 +2503,6 @@ async fn a_presentation_goes_live_on_a_real_livekit() {
     presenter.stop(&info.id).await;
     assert_eq!(presenter.active_sessions(), 0);
 
-    // A new presentation of the room replaces the running one: its bot
-    // leaves and the new one is the room's only bot. A token whose bot is
-    // there is refused. Then that bot is killed: the node removes it from the
-    // room at once (LiveKit alone keeps it, and its last slide, for about
-    // 20 s), and a presentation of another room goes on.
     let own = presenter.livekit().clone();
     let rooms = TestRooms::new(own);
     presenter.set_room_service(rooms.clone());
@@ -2661,7 +2572,6 @@ async fn a_presentation_goes_live_on_a_real_livekit() {
     assert_eq!(presenter.active_sessions(), 1);
     presenter.stop(&kept.id).await;
 
-    // LiveKit goes away: the bot reports it and exits, and the session ends.
     let info = presenter
         .create(test_pdf(1), &token, "Again.pdf", None)
         .await
@@ -2695,7 +2605,6 @@ async fn stale_metadata_and_unknown_sql_cannot_authorize_cast_commands() {
         )
     };
     authority.presenters.lock().clear();
-    // The bot still forwards this identity from its stale room metadata.
     events.data(PRESENTER, next()).await;
     settle().await;
     assert_eq!(data_messages(&bot).last().unwrap().0["currentSlide"], 0);
@@ -2716,7 +2625,6 @@ async fn stale_metadata_and_unknown_sql_cannot_authorize_cast_commands() {
             .is_some_and(|m| m.0["currentSlide"] == 1)
     })
     .await;
-    // A changed room incarnation cannot continue the old command session.
     events
         .state
         .send_modify(|room| room.sid = "RM_other".to_owned());

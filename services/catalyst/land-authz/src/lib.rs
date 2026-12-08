@@ -55,7 +55,6 @@
 //! readers answer from a fold another process publishes into the same
 //! database, and are unavailable without one.
 
-// The crates this one builds on, under their module names (AGENTS.md).
 pub(crate) use catalyst_chain_index as chain_index;
 #[cfg(test)]
 pub(crate) use catalyst_db as db;
@@ -83,9 +82,7 @@ use crate::shared::casts::ApproxF64;
 use crate::jobs::{Jobs, PeriodicCfg};
 pub use indexer::{Cursor, HEAD_LAG_BLOCKS, READY_WINDOW, index_ready};
 
-// Public reads allow ten minutes. At the maximum configured interval,
-// 240 seconds to the first pass and two retries capped at 150 seconds
-// leave one minute for pass execution. Sustained failures age out the fold.
+// Public reads allow ten minutes: at the maximum interval, 240 s to the first pass and two retries capped at 150 s leave one minute for execution.
 const LAMBDAS_FOLD_WINDOW: chrono::Duration = chrono::Duration::minutes(10);
 
 /// Maximum pause between healthy indexing passes.
@@ -270,7 +267,6 @@ pub struct LandAuthzState {
     pub(crate) replay_requested: AtomicBool,
     // Retry range hint only; losing it on restart cannot advance durable progress.
     pub(crate) retry_upper: AtomicU64,
-    // Fetches remaining until the next batch probe; durable progress stays in PostgreSQL.
     pub(crate) single_timestamp_headers: AtomicUsize,
 }
 
@@ -624,7 +620,6 @@ pub async fn can_deploy_batch(
     let Some(mut snapshot) = state.ready_snapshot().await else {
         return Err(Unavailable::NotReady);
     };
-    // An empty set reads no row, and still waits for the index.
     if parcels.is_empty() {
         return Ok(Vec::new());
     }

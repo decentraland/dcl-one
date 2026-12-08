@@ -55,7 +55,6 @@ export interface BevyInternals {
   takeScreenshot: () => Promise<string>;
 }
 
-/** The keyboard/mouse label shown in the hover hint for a PointerEvents InputAction (#1476). */
 function inputActionKeyLabel(action: InputAction): string {
   switch (action) {
     case InputAction.IA_POINTER:
@@ -73,12 +72,10 @@ function inputActionKeyLabel(action: InputAction): string {
     case InputAction.IA_ACTION_6:
       return '4';
     default:
-      // IA_PRIMARY (the common "Press E" case) + any unmapped action.
       return 'E';
   }
 }
 
-/** Type guard for narrowing `MountedRenderer.internals` back to Bevy's. */
 export function asBevyInternals(internals: unknown): BevyInternals | null {
   if (internals && typeof internals === 'object' && 'takeScreenshot' in internals) {
     return internals as BevyInternals;
@@ -133,16 +130,11 @@ export function registerBevyRenderer(): void {
 
       const bevy = new BevyRenderer();
 
-      // The Animator panel's clip names are parsed from the model file (no engine
-
-      // read works on a frozen scene without ticking it; see gltf-animations.ts).
-
       bevy.setAssetLoader(loadAsset);
       // Clicking a code-created entity (present only while the scene runs, not in
       // the authored tree) can't select/edit it — tell the user why, throttled so
       // repeated clicks don't stack toasts (#1418).
       let lastUnauthoredToast = 0;
-      // Throttle runtime-error toasts (#1448): a per-tick throw shouldn't spam.
       let lastSceneErrorToast = 0;
       const disconnect = connectReverseChannel(
         {
@@ -240,7 +232,7 @@ export function registerBevyRenderer(): void {
         try {
           reply = await consoleCommand(liveEngineWindow, 'scene_entities', []);
         } catch {
-          return; // no scene pinned yet / query failed — keep the current floor
+          return;
         }
         const max = parseMaxLiveEntityId(reply);
         if (max > 0) setEntityIdFloor(max + 1);
@@ -276,7 +268,6 @@ export function registerBevyRenderer(): void {
         forwardBridge = createForwardEditBridge({
           context: bevy.context,
           engineWindow,
-          // On arm, pause loaded Animator clips if the scene is frozen (#1382).
           isFrozen: () => !sceneRunBridge.isRunning(),
           isStopped: () => sceneRunBridge.isStopped(),
           hideCameraAttachments: isEditingWithFreeCamera,
@@ -298,7 +289,6 @@ export function registerBevyRenderer(): void {
         disconnectInputFocus = createInputFocusBridge({
           engineWindow: engineWindow as unknown as Window,
           iframe: engine.iframe,
-          // In Interact mode, let bare editor-shortcut keys reach the scene (#1458).
           isEditingEnabled: () => bevy.interaction.isEditingEnabled(),
           // Axis letters and digits are ordinary scene input until numeric
           // transform entry is armed (#1087).
@@ -313,7 +303,6 @@ export function registerBevyRenderer(): void {
           engineWindow: engineWindow as unknown as Window,
           onChange: input => cameraBridge.setFlyInput(input),
           isFreeCamera: () => bevy.editorCamera.getMode() === 'free',
-          // In Interact mode, don't capture E/Q — the scene reads them (#1458).
           isEditingEnabled: () => bevy.interaction.isEditingEnabled(),
         });
 
@@ -449,7 +438,6 @@ export function registerBevyRenderer(): void {
           // A rebooted agent starts with editing on; restate the Interact toggle so
           // it neither draws the gizmo nor intercepts clicks while Interact is on.
           cameraBridge.setEditingEnabled(bevy.interaction.isEditingEnabled());
-          // Its boot also pinned the day clock at noon, which a running scene must not keep.
           forwardBridge?.syncSceneClock();
           // The scene is pinned now: re-read what its code made, in case the read when
           // forwarding armed came too early (a reboot while stopped, during agent login).
@@ -519,7 +507,6 @@ export function registerBevyRenderer(): void {
               duration: 0,
             });
           }
-          // Land in the stopped/frozen state (button reads Play), without a reload.
           if (bevy.sceneRun.isRunning()) bevy.sceneRun.setRunning(false);
         },
       });
@@ -580,13 +567,11 @@ export function registerBevyRenderer(): void {
           postRunning: running => sceneRunBridge.setRunning(running),
           setSceneFrozen: frozen => {
             forwardBridge?.setSceneFrozen(frozen);
-            // NPC hitboxes exist only while the scene is frozen
             avatarHitboxes?.refresh();
           },
         }),
       );
 
-      // Wire the engine-window bindings for the initial boot. Re-run on reboot.
       rewireEngineBindings(engine.engineWindow);
 
       // Keep the entity-id floor fresh while the editor is open: a RUNNING scene can
@@ -615,7 +600,6 @@ export function registerBevyRenderer(): void {
         context: bevy.context,
         reboot: rebootEngine,
         onReloaded: () => {
-          // The reboot restarted the scene from its initial state.
           sceneRunBridge.markRestarted();
           sceneRunBridge.setRunning(sceneRunBridge.isRunning());
         },
@@ -628,7 +612,6 @@ export function registerBevyRenderer(): void {
       // reboot to re-read dimensions); a freshly reloaded scene starts running, so
       // re-assert freeze right after.
       bevy.setSceneResetter(async () => {
-        // Stop reloads regardless, so a reload that was waiting for Play is covered.
         buildReload.takeDeferredReload();
         // Ask the agent to reload+re-pin+re-freeze the scene. BevyRenderer.reset
         // already flipped the local run-state to frozen (so the button reads Play
@@ -654,7 +637,6 @@ export function registerBevyRenderer(): void {
         sceneRunBridge.setRunning(false);
         sceneRunBridge.reset();
         avatarHitboxes?.refresh();
-        // Edits from here until reset-complete are not in the bundle it reloads.
         forwardBridge?.noteReloadStarted();
         // Stopped now, also from a Pause (which kept the avatar shown): hide it in the
         // free camera. The camera attachments are re-hidden on the reloaded scene by

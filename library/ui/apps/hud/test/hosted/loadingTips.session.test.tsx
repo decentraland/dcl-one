@@ -35,7 +35,6 @@ describe('the loading tips flag', () => {
     expect(flaggedTips(tipsFlag('tips', true, 'json', ''))).toBeNull()
     expect(flaggedTips(tipsFlag('tips', true, 'json', '{'))).toBeNull()
     expect(flaggedTips(tipsFlag('tips', true, 'json', '[]'))).toBeNull()
-    // read whole, as unity-explorer does: one malformed audience drops both
     const bad = JSON.stringify({ newUsers: { displayed: [1] }, returningUsers: { displayed: ['hang_out'] } })
     expect(flaggedTips(tipsFlag('tips', true, 'json', bad))).toBeNull()
     const noPayload: FeatureFlag = { name: LOADING_TIPS_FLAG, on: true, variant: { name: 'tips', enabled: true, payload: null } }
@@ -60,12 +59,10 @@ describe('loading tips from the feature flags', () => {
     await waitFor(() => expect(h.session().loadingTips?.newUsers).toEqual(['say_hi', 'live_now', 'add_friends', 'make_move']))
   })
 
-  // The overlay's built-in tips for no list are in loadingScreen.test.tsx.
   it('takes a flag listing none as the answer: it does not ask again, and keeps no tips', async () => {
     const h = renderSession()
     const ask = await asked(h)
     act(() => h.driver.emit({ kind: 'featureFlags', requestId: ask.requestId, flags: [{ name: LOADING_TIPS_FLAG, on: false, variant: null }] }))
-    // a late answer to the same request changes nothing: the request is settled
     act(() => h.driver.emit({ kind: 'featureFlags', requestId: ask.requestId, flags: [tipsFlag('tips', true, 'json', LIVE)] }))
     expect(h.session().loadingTips).toBeNull()
     expect(h.driver.sent.filter((m) => m.kind === 'getFeatureFlags')).toHaveLength(1)

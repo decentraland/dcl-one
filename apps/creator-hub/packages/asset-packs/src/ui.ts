@@ -125,7 +125,6 @@ export function mapAlignToScreenAlign(
 ): ScreenAlignMode {
   const isColumn = flexDirection === YGFlexDirection.YGFD_COLUMN;
 
-  // Check if align is valid and map using getAlignMode
   if (validAlignModes.has(align)) {
     return getAlignMode(align, isColumn) as ScreenAlignMode;
   }
@@ -217,7 +216,7 @@ function breakLines(text: string, linelength: number) {
       }
     } else {
       returnText += line;
-      break; // We're breaking out of the the while(), not the for()
+      break;
     }
   }
 
@@ -253,7 +252,6 @@ export function removeUiTransformEntities(
 
   for (const [uiEntity, uiTransform] of entitiesWithUiTransform) {
     if (uiTransform.parent === parentEntity) {
-      // Recursively remove children
       removeUiTransformEntities(engine, UiTransform, uiEntity);
       engine.removeEntity(uiEntity);
     }
@@ -275,14 +273,12 @@ export function showCaptchaPrompt(
   onSubmit: (inputText: string) => void,
 ) {
   console.log('showCaptchaPrompt');
-  // Create UI stack for centering
   const uiStack = engine.addEntity();
   const uiStackTransform = getUITransform(UiTransform, uiStack);
   uiStackTransform.display = YGDisplay.YGD_FLEX;
   uiStackTransform.alignItems = YGAlign.YGA_CENTER;
   uiStackTransform.justifyContent = YGJustify.YGJ_CENTER;
 
-  // Create container
   const containerEntity = engine.addEntity();
   const containerTransform = getUITransform(
     UiTransform,
@@ -313,7 +309,6 @@ export function showCaptchaPrompt(
     uvs: [],
   });
 
-  // Create close button entity
   const closeButtonEntity = engine.addEntity();
   const closeButtonTransform = getUITransform(
     UiTransform,
@@ -337,7 +332,6 @@ export function showCaptchaPrompt(
     BackgroundTextureMode.STRETCH,
   );
 
-  // Close button click handler
   pointerEventsSystem.onPointerDown(
     {
       entity: closeButtonEntity,
@@ -351,7 +345,6 @@ export function showCaptchaPrompt(
     },
   );
 
-  // Add title text
   const titleEntity = engine.addEntity();
   const titleTransform = getUITransform(UiTransform, titleEntity, 20, 200, YGUnit.YGU_POINT);
   titleTransform.parent = containerEntity;
@@ -371,7 +364,6 @@ export function showCaptchaPrompt(
     Color4.White(),
   );
 
-  // Add captcha image
   const imageEntity = engine.addEntity();
   const imageTransform = getUITransform(UiTransform, imageEntity, 80, 200, YGUnit.YGU_POINT);
   imageTransform.parent = containerEntity;
@@ -383,7 +375,6 @@ export function showCaptchaPrompt(
 
   getUIBackground(UiBackground, imageEntity, data.captcha.image, BackgroundTextureMode.STRETCH);
 
-  // Add input field
   const inputEntity = engine.addEntity();
   const inputTransform = getUITransform(UiTransform, inputEntity, 50, 200, YGUnit.YGU_POINT);
   inputTransform.parent = containerEntity;
@@ -408,7 +399,6 @@ export function showCaptchaPrompt(
     isSubmit: false,
   });
 
-  // Add submit button
   const buttonEntity = engine.addEntity();
   const buttonTransform = getUITransform(UiTransform, buttonEntity, 30, 100, YGUnit.YGU_POINT);
   buttonTransform.parent = containerEntity;
@@ -435,7 +425,6 @@ export function showCaptchaPrompt(
     uvs: [],
   });
 
-  // Add click handler for submit button
   pointerEventsSystem.onPointerDown(
     {
       entity: buttonEntity,
@@ -444,11 +433,9 @@ export function showCaptchaPrompt(
       },
     },
     () => {
-      // Get input text value and call onSubmit callback
       const inputText = UiInputResult.get(inputEntity)?.value || '';
       onSubmit(inputText);
 
-      // Remove UI
       removeUiTransformEntities(engine, UiTransform, uiStack);
       engine.removeEntity(uiStack);
     },

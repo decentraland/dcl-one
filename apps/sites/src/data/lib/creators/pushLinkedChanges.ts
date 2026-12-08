@@ -1,5 +1,3 @@
-// Sends already-reviewed linked items' changes for review again, one item curation per item, the way the legacy
-// builder's pushChangesToThirdPartyItems did: a few requests at a time, and one failure never stops the rest.
 import { CurationStatus } from './collections'
 import type { Item } from './items'
 import type { ItemCuration } from './linkedItemStatus'
@@ -32,10 +30,6 @@ async function runPool(tasks: Array<() => Promise<void>>, concurrency: number): 
   await Promise.all(Array.from({ length: workers }, worker))
 }
 
-/**
- * Pushes every item's changes. `curations` holds each item's latest item curation: a pending one is refreshed
- * with the item's current hash (PATCH), any other opens a new request (POST). Results keep the input order.
- */
 export async function pushLinkedChanges(
   items: Item[],
   curations: Map<string, ItemCuration>,

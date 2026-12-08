@@ -100,7 +100,6 @@ type RouteState = { item?: CatalogItem } | null;
 const PERSONAL_RAIL_SIZE = 8;
 
 const NOT_FOR_SALE_HINT = "This item isn't listed for sale right now. Get notified when it becomes available.";
-/** A listing whose own rows don't agree on what it sells. */
 const PURCHASE_REFUSED = "This listing can't be bought right now. Try again later.";
 function rarityTip(rarity: string): string {
   const max = MAX_SUPPLY[rarity.toLowerCase()];
@@ -301,27 +300,22 @@ export default function ItemDetail() {
     return isTokenRoute ? { ...base, tokenId: routeTokenId!, itemId: base.itemId ?? pageItemId } : { ...base, tokenId: undefined, itemId: routeItemId ?? base.itemId };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  // The navigation's card for this very item or token (a card for another item at the same contract isn't).
   const passedItem = useMemo(() => {
     const passed = (location.state as RouteState)?.item;
     if (!passed || !sameAddress(passed.contractAddress, contractAddress)) return null;
     return (isTokenRoute ? passed.tokenId === routeTokenId : passed.itemId === routeItemId) ? passed : null;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  // The page's placeholder alone, for when a row names the item and the card isn't that row's asset.
   const stubSeed = useMemo<CatalogItem>(() => {
     const base = stub(contractAddress, pageItemId, routeTokenId, 137);
     return isTokenRoute ? { ...base, tokenId: routeTokenId!, itemId: pageItemId } : { ...base, tokenId: undefined, itemId: routeItemId };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Without the Marketplace the item's price is its creator's primary sale only: never a resale in its place.
   const listingScope = marketplace ? "all" : "primary";
   const listingQ = useShopQuery(
     !isTokenRoute && validContract && pageItemId ? itemListingKey(contractAddress, pageItemId, listingScope) : null,
     (signal) => (marketplace ? fetchUnifiedListingForItem : fetchPrimaryListingForItem)(contractAddress, pageItemId!, shopReads(signal)),
-    // Pending to on (every web3 visitor with the rollout on): the primary answer stays on screen until the wider one
-    // lands. Never the other way: a resale read under the Marketplace is dropped the moment it is off.
     { staleMs: 0, keepPrevious: marketplace },
   );
   const tokenQ = useShopQuery(isTokenRoute && validContract ? ["token", contractAddress, routeTokenId] : null, (signal) => fetchTokenById(contractAddress, routeTokenId!, shopReads(signal)), { staleMs: 0 });
@@ -352,8 +346,6 @@ export default function ItemDetail() {
   const classicQ = useShopQuery(marketplace && validContract && saleItemId ? ["classic-orders", contractAddress, saleItemId] : null, (signal) => fetchClassicItemOrders(contractAddress, saleItemId!, shopReads(signal)), { staleMs: 0 });
   const tokenResale: UnifiedListing | null =
     isTokenRoute && (token || tokenSettledEmpty) ? ((resalesQ.data ?? []).find((r) => r.tokenId === routeTokenId && (token ? r.chainId === token.chainId : isPolygon(r.chainId))) ?? null) : null;
-  // The row that names what the page shows. The card and the item's metadata fill in around it only when they are that
-  // asset on its chain: both are passed or read by contract and ID alone.
   const shownRow = token ?? tokenResale ?? listing;
   // The catalogue item the page's details describe (metadata, URN, traits). A token's comes from its own row; only a
   // Polygon (collections-v2) token ID carries its item, and an Ethereum collections-v1 one doesn't, so until a row names
@@ -373,7 +365,6 @@ export default function ItemDetail() {
         id: token.id,
         name: token.name || item.name,
         contractAddress: token.contractAddress,
-        // The placeholder's item is the token ID's decoding, which only a Polygon token carries.
         itemId: token.itemId ?? (isPolygon(token.chainId) ? item.itemId : null),
         tokenId: token.tokenId,
         issuedId: token.issuedId ?? item.issuedId,
@@ -427,7 +418,6 @@ export default function ItemDetail() {
         creator: item.creator || shownMeta.creator || "",
         rarity: item.rarity !== "common" ? item.rarity : (shownMeta.rarity ?? item.rarity),
         category: shownMeta.category && item.category === "wearable" && !item.name ? shownMeta.category : item.category,
-        // The chain is the shown listing's or token's own; the metadata's only fills in for a page with neither.
         chainId: shownRow ? item.chainId : (shownMeta.chainId ?? item.chainId),
         network: shownRow ? item.network : (shownMeta.network ?? item.network),
         available: isTokenRoute ? undefined : (item.available ?? shownMeta.available ?? undefined),
@@ -437,21 +427,15 @@ export default function ItemDetail() {
     return item;
   }, [seed, stubSeed, passedItem, shownRow, listing, token, tokenResale, shownMeta, collectionQ.data, routeItemId, routeTokenId, isTokenRoute]);
 
-  // What a purchase here buys: the shown listing's or token's own asset (lib/purchaseIdentity). The offer, the cart line,
-  // the cart's re-check and the purchase it settles all use it; rows that disagree refuse the sale.
   const purchase = useMemo(
     () => purchaseIdentity({ contractAddress, itemId: isTokenRoute ? null : routeItemId, tokenId: routeTokenId }, { listing, token, tokenResale }),
     [contractAddress, isTokenRoute, routeItemId, routeTokenId, listing, token, tokenResale],
   );
   const asset: AssetId | null = purchase.kind === "ready" ? purchase.asset : null;
-  // While no row names the purchase, the reads that would: still out (the panel waits), settled with no row (nothing to
-  // sell), or failed (the panel's failed state, whose retry reads them again).
   const identityReads = isTokenRoute ? [tokenQ, ...(marketplace ? [resalesQ] : [])] : [listingQ];
-  // A token read out again over a cached empty answer is still reading.
   const identityReading = identityReads.some((q) => q.isLoading) || (isTokenRoute && !token && tokenQ.isFetching);
   const identityFailed = !identityReading && identityReads.some((q) => !!q.error);
   const unidentified = purchase.kind === "pending" && !identityReading && !identityFailed;
-  // Meanwhile the panel shows those reads' state whatever the sale flag says (a direct link has no card to say it).
   const awaitingIdentity = purchase.kind === "pending" && (identityReading || identityFailed) && (!isTokenRoute || marketplace);
 
   const legacyOrder = isTokenRoute && !tokenResale?.tradeId ? (token?.legacyOrder ?? null) : null;
@@ -463,7 +447,6 @@ export default function ItemDetail() {
     }),
     [current.tradeId, current.acquisition, legacyOrder],
   );
-  // A token's sale is always a resale (or a LAND order): the Marketplace's, so without it the token is not for sale here.
   const forSale = (isTokenRoute ? marketplace && !!current.onSale : isListingForSale(current)) && !unidentified;
   const queries: OfferQuery[] = useMemo(
     () => (asset && forSale ? [{ key: offerQueryKey(asset, listingRef), asset, listing: listingRef }] : []),
@@ -476,7 +459,6 @@ export default function ItemDetail() {
   const creditsQ = useShopQuery(account && session.kind !== "signedOut" ? ["credits-balance", account] : null, (signal) => shopClient().credits.balance(account!, { signal }), { staleMs: 30_000 });
   const creditsBalance = creditsQ.data ? balanceCents(creditsQ.data) : null;
   const manaChain = (offer ? offerSettlementKey(offer, "mana")?.chainId : null) ?? current.chainId;
-  // The checkout's own read (one key, one cache): Buy now's dialog and the cart then show it without asking again.
   const manaQ = useManaBalance(session.kind === "web3" ? account : null, manaChain);
   const manaBalance = manaQ.data != null ? (manaQ.data as ManaWei) : null;
 
@@ -485,8 +467,6 @@ export default function ItemDetail() {
   const videoQ = useShopQuery(current.isSmart && detailItemId ? ["item-video", contractAddress, detailItemId] : null, (signal) => fetchItemVideoUrl(contractAddress, detailItemId!, signal), { staleMs: 30 * 60_000 });
   const permissionsQ = useShopQuery(current.isSmart && urnForTraits ? ["item-permissions", urnForTraits] : null, (signal) => fetchSmartWearableRequiredPermissions(urnForTraits!, signal), { staleMs: 30 * 60_000 });
 
-  // The anchor: the network and catalogue item ID of what the page shows, from the row that names it (lib/railIdentity).
-  // Ethereum and Polygon contracts can share an address, so the rail reads and leaves out this network's item only.
   const { network: railNetwork, itemId: railItemId } = useMemo(
     () =>
       railIdentity({
@@ -494,7 +474,6 @@ export default function ItemDetail() {
         routeTokenId,
         shown: isTokenRoute ? [token, tokenResale] : [listing],
         passed: passedItem,
-        // Read by the item ID a token ID shifts to, which an Ethereum token's isn't.
         meta: isTokenRoute ? null : meta,
       }),
     [routeItemId, routeTokenId, isTokenRoute, token, tokenResale, listing, passedItem, meta],
@@ -515,11 +494,9 @@ export default function ItemDetail() {
     [collectionItemsQ.data, creatorItemsQ.data, railAnchor],
   );
   const relatedQ = useShopQuery(
-    // It waits for a row that names the network and the item: the page's placeholder names neither.
     needsPadding && creatorSettled && withCreatorCount < SUGGESTIONS_TARGET && validContract && railItemId && railNetwork
       ? ["rail-related", contractAddress, railItemId, railNetwork, SUGGESTIONS_TARGET, listingScope]
       : null,
-    // A resale card is the Marketplace's: without it the rail suggests primary sales only.
     (signal) => fetchRelatedItems(contractAddress, railItemId!, { first: SUGGESTIONS_TARGET, listingType: listingTypeFor(marketplace), network: railNetwork }, shopReads(signal)),
     { staleMs: 60_000 },
   );
@@ -545,11 +522,7 @@ export default function ItemDetail() {
 
   const cartLines = useCart((s) => s.lines);
   const cartInput = cardInput && asset ? { ...cardInput, asset, listing: listingRef } : null;
-  // What a purchase dialog opens on, and is held to: the asset and the listing the buyer reviewed. Once the page moves
-  // to another asset or listing, an open dialog asks for review again instead of buying (a payment it already sent
-  // keeps being tracked).
   const reviewKey = purchaseReviewKey(asset, { ...listingRef, manaWei: current.manaWei ?? null, orderPrice: legacyOrder?.price ?? null });
-  // Buy now's line as the page has it now, with the offer the buyer sees.
   const liveBuyLine = cartInput ? { ...cartInput, seen: offer ?? null } : null;
   const cartLine = cartInput ? cartLines.find((l) => sameAsset(l.asset, cartInput.asset) && (l.listing.tradeId ?? "") === (cartInput.listing.tradeId ?? "")) : undefined;
   const stockCap = isTokenRoute ? 1 : typeof current.available === "number" ? current.available : Infinity;
@@ -559,21 +532,13 @@ export default function ItemDetail() {
   const [rarityAnchor, setRarityAnchor] = useState<HTMLElement | null>(null);
   const [availabilityAnchor, setAvailabilityAnchor] = useState<HTMLSpanElement | null>(null);
   const [resaleListOpen, setResaleListOpen] = useState(false);
-  // Each purchase dialog keeps what it opened on (`reviewed`, the page's `reviewKey` then): see `reviewKey`.
   const [buyingOrder, setBuyingOrder] = useState<{ order: LegacyOrderRef; quoted: ManaWei | null; reviewed: string | null } | null>(null);
-  // An order that went out (confirmed, or still confirming) has the page read again once its dialog closes, or the page
-  // unmounts, not while it shows: the read drops the token until it answers, and would take the dialog with it.
   const { arm: readOrderAgainOnClose, fire: readIfOrdered } = useReadOnClose(invalidateShopQueries);
   const closeOrderBuy = () => {
     setBuyingOrder(null);
     readIfOrdered();
   };
   const [buyingMixed, setBuyingMixed] = useState<{ line: CartAddInput; offer: PurchaseOffer; mixed: MixedPayment; reviewed: string | null } | null>(null);
-  // Buy now's dialog (upstream's BuyModal); `resume` when the page is back from the credits top-up it started. The query
-  // alone opens nothing: only this tab's record of the purchase this account confirmed does (credits/returns.ts).
-  // Its line and offer are kept from when it opened (`line`), or, back from a top-up, from when the page first has them.
-  // Back from a top-up it opens on the line the buyer confirmed before leaving (`reviewedLineId`), kept after the resume
-  // itself is used.
   const [buyNow, setBuyNow] = useState<{ resume: Pick<BuyNowReturn, "account" | "lineId" | "credits"> | null; line?: CartAddInput; reviewed?: string | null; reviewedLineId?: string } | null>(null);
   useEffect(() => {
     const search = new URLSearchParams(location.search);
@@ -581,14 +546,11 @@ export default function ItemDetail() {
     search.delete("buy");
     const rest = search.toString();
     navigate({ pathname: location.pathname, search: rest ? `?${rest}` : "" }, { replace: true, state: location.state });
-    // The credits page names the order it credited: only that order's top-up may finish the purchase.
     const order = (location.state as { topUpOrder?: unknown } | null)?.topUpOrder;
     const handoff = takeBuyNowReturn(location.pathname, account, typeof order === "string" ? order : null);
     if (handoff) setBuyNow({ resume: { account: handoff.account, lineId: handoff.lineId, credits: handoff.credits }, reviewedLineId: handoff.lineId });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [location.search, session.kind, account]);
-  // A LAND token's page is LandBranch: fetch it with the token. Signed in, a buy click opens a dialog over the page:
-  // fetch the dialogs once the browser is idle, so the click does not wait for their code.
   const landToken = isTokenRoute && !!landCategoryOf(contractAddress);
   useEffect(() => {
     if (landToken) void LandBranch.preload();
@@ -616,8 +578,6 @@ export default function ItemDetail() {
     recordViewed(current);
   }, [current]);
 
-  // The identifying read's failure comes first until it succeeds: metadata that answered (even empty) can't establish the
-  // item is gone while the listing couldn't be read.
   const identityError = isTokenRoute ? tokenQ.error : (listingQ.error ?? null);
   const unavailable = indexUnavailable(identityError) ?? indexUnavailable(listingQ.error);
   const stillResolving = (isTokenRoute ? tokenQ.isLoading : listingQ.isLoading || metaQ.isLoading) && !current.name;
@@ -670,9 +630,6 @@ export default function ItemDetail() {
       }
     : null;
   const showCompareAt = saleActive && !!eligibility?.allowed.includes("credits") && current.compareAtCredits != null;
-  // Signed in, an item Credits can pay for is bought over the page, as upstream's, in every host today (the Explorer's
-  // native shop included, as upstream's web view). A MANA-only resale keeps the payment choice on the page, and so would
-  // a host that installs its own purchase flow (ShopPurchaseProvider, none does yet).
   const inPlace = buysInPlace && session.kind !== "signedOut" && !!cartInput && !!eligibility?.allowed.includes("credits");
   const supply = isTokenRoute ? null : (current.available ?? null);
   const maxSupply = MAX_SUPPLY[rarity.toLowerCase()];
@@ -704,7 +661,6 @@ export default function ItemDetail() {
     launch({ line: cartInput, method, offer, intent: "add" }, (to) => navigate(to));
   };
 
-  // The item a favorite names: the page's own item (a token's from its row, never an Ethereum v1 ID's decoding).
   const favItemId = detailItemId && current.name && !["parcel", "estate"].includes(current.category) ? detailItemId : null;
   const hasResales = resales.length > 0 || (classicQ.data?.length ?? 0) > 0;
   const isLand = current.category === "parcel" || current.category === "estate";
@@ -720,8 +676,6 @@ export default function ItemDetail() {
     emoteHasSound: traitRows.find((r) => r.emoteHasSound !== undefined)?.emoteHasSound,
     emoteHasProps: traitRows.find((r) => r.emoteHasProps !== undefined)?.emoteHasProps,
   };
-  // Upstream's collectionPending: the collection badge holds its place while the name is on its way; a settled
-  // empty answer shows nothing rather than a hanging shimmer.
   const collectionPending = validContract && !collectionQ.data?.name && collectionQ.isLoading;
   const showCreator = !!current.creator && network !== "ethereum" && (!isTokenRoute || isLand);
   const showOwner = isTokenRoute && isLand && !!current.seller;
@@ -1035,8 +989,8 @@ export default function ItemDetail() {
         <ResaleOffers contractAddress={contractAddress} resales={resales} classic={classicQ.data ?? []} network={network} currentTokenId={routeTokenId ?? undefined} viewer={account} />
       ) : null}
 
-      {/* A token route waits for its token: until then the category is the placeholder's, and LAND has its
-          own sales table. */}
+      {
+}
       {marketplace && validContract && !isTokenRoute && !isLand && pageItemId ? <ItemOwners contractAddress={contractAddress} itemId={pageItemId} /> : null}
       {marketplace && validContract && !isLand && (isTokenRoute ? routeTokenId && token : pageItemId) ? (
         <LatestSales contractAddress={contractAddress} tokenId={isTokenRoute ? routeTokenId! : undefined} itemId={isTokenRoute ? undefined : pageItemId!} />
@@ -1061,7 +1015,6 @@ export default function ItemDetail() {
         onClose={() => {
           setBuyNow(null);
           setBuyingMixed(null);
-          // Through the order dialog's own close: an order that went out before the error still has the page read again.
           closeOrderBuy();
         }}
       >

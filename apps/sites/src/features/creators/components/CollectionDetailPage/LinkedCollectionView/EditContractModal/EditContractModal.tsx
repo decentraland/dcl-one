@@ -8,9 +8,7 @@ import nameModal from '../../../CollectionNameModal/CollectionNameModal.module.c
 import shared from '../../../../styles/shared.module.css'
 
 type Props = {
-  /** The contract a previous attempt submitted, so a retry starts from it. */
   initial?: LinkedContract
-  /** While the change runs for a social login, whose wallet never prompts: the submit button spins instead. */
   isPending: boolean
   onSubmit: (contract: LinkedContract) => void
   onClose: () => void

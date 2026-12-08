@@ -391,7 +391,6 @@ pub async fn adopt_legacy_rows(pool: &PgPool) -> anyhow::Result<u64> {
     .await?
     .rows_affected();
     if moved > 0 {
-        // Adopted rows stay deliverable: an activation no later than them.
         sqlx::query("INSERT INTO explore.moderation_hook_activation (activated_at) SELECT min(created_at) FROM explore.moderation_hooks HAVING min(created_at) IS NOT NULL \
                      ON CONFLICT (singleton) DO UPDATE SET activated_at = LEAST(explore.moderation_hook_activation.activated_at, EXCLUDED.activated_at)")
             .execute(&mut *tx).await?;
@@ -775,8 +774,6 @@ mod tests {
             .unwrap()
         );
         tx.commit().await.unwrap();
-        // The node captured its first notice three days ago; the webhook was
-        // unset for the last two.
         sqlx::query("UPDATE explore.moderation_hook_activation SET activated_at = timezone('UTC', now()) - interval '3 days'")
             .execute(&pool)
             .await

@@ -35,7 +35,6 @@ import { createGltfAnimationsLookup } from './gltf-animations';
 import { createSpawnPointController } from './spawn-point-controller';
 import type { BevySpawnPointController } from './spawn-point-controller';
 
-/** A spawn-point coordinate resolves to a single value, or a range's midpoint. */
 function spawnCoordValue(coord: DeepReadonlyObject<SceneSpawnPointCoord>): number {
   if (coord.$case === 'range') {
     const [a, b] = coord.value;
@@ -82,8 +81,6 @@ export class BevyRenderer implements IRenderer {
   readonly audio: RendererAudio;
   readonly activity: RendererActivityTracking;
 
-  // In-memory camera pose. No wasm camera yet; this exists so the pose getters
-  // are coherent (setPose → getPose) as the contract requires.
   #cameraPosition: Vector3 = DclVector3.create(8, 12, 24);
   #cameraTarget: Vector3 = DclVector3.create(8, 0, 8);
   #speed = 4;
@@ -146,8 +143,6 @@ export class BevyRenderer implements IRenderer {
   #muted = true;
   #postMuted: ((muted: boolean) => void) | null = null;
   #muteHandlers = new Set<(muted: boolean) => void>();
-  // Session-recorder activity, reported by the agent over the bus. Injected by
-  // `register`; null in the conformance path (tracking then reports nothing).
   #activitySource: RendererActivityTracking | null = null;
   // True from a Stop/reset until the agent signals `reset-complete` (the reloaded
   // scene is re-pinned + re-frozen). While resetting, Play is deferred: unfreezing
@@ -157,17 +152,9 @@ export class BevyRenderer implements IRenderer {
   #resetting = false;
   #pendingRun = false;
   #pendingRunHandlers = new Set<() => void>();
-  // Resets the scene to its initial state (reboot the engine + re-freeze).
-  // Injected by `register`; null in the conformance path (reset is then a no-op).
   #sceneResetter: (() => Promise<void>) | null = null;
-  // Posts a focus-on-entity to the agent (framing a world position). Injected by
-  // `register`; null in the conformance path (focusOnEntity is then a no-op).
   #postFocus: ((position: Vector3) => void) | null = null;
-  // Posts a camera reset to the agent (default scene framing). Injected by
-  // `register`; null in the conformance path (reset falls back to the in-memory pose).
   #postReset: ((position: Vector3) => void) | null = null;
-  // Posts a camera dolly (zoom in/out) to the agent. Injected by `register`; null
-  // in the conformance path (zoom is then a no-op).
   #postZoom: ((delta: number) => void) | null = null;
   // Gizmo world-alignment (the toolbar's "align to world" checkbox). The gizmo
   // itself is drawn/dragged by the editor-agent scene; this renderer owns the
@@ -179,10 +166,8 @@ export class BevyRenderer implements IRenderer {
   // planes, which are derived from the Scene layout — so we notify these whenever
   // the Scene component changes (see the onChange wiring in the constructor).
   #metricsChangeHandlers = new Set<() => void>();
-  // Spawn-point controller + its handle poster (injected by `register` → bus).
   #spawnPointController: BevySpawnPointController;
   #spawnGizmoPoster: ((position: { x: number; y: number; z: number } | null) => void) | null = null;
-  // Unsubscribe for the Scene-metadata watcher that re-syncs the spawn handle.
   #offSceneChange: (() => void) | null = null;
 
   constructor() {
@@ -289,7 +274,6 @@ export class BevyRenderer implements IRenderer {
           this.#cameraPosition.z,
         ),
         target: DclVector3.create(this.#cameraTarget.x, this.#cameraTarget.y, this.#cameraTarget.z),
-        // A sensible fixed fov until the wasm camera reports one.
         fov: Math.PI / 3,
       }),
       setPose: (position, target) => {
@@ -318,8 +302,6 @@ export class BevyRenderer implements IRenderer {
     return {
       getSceneMetrics: () => ({ triangles: 0, bodies: 0, materials: 0, textures: 0 }),
       getEntitiesOutsideLayout: () => [],
-      // Fires when the Scene layout changes (wired in the constructor). The
-      // minimap uses this to re-read ground planes once the scene has loaded.
       onChange: (cb: () => void) => {
         this.#metricsChangeHandlers.add(cb);
         return () => {
@@ -342,7 +324,6 @@ export class BevyRenderer implements IRenderer {
       setWorldAligned: (aligned: boolean) => {
         if (this.#gizmosWorldAligned === aligned) return;
         this.#gizmosWorldAligned = aligned;
-        // Iterate a copy: a handler may unsubscribe mid-iteration.
         for (const h of [...this.#gizmoChangeHandlers]) h();
       },
       isWorldAlignmentDisabled: () => false,
@@ -378,22 +359,18 @@ export class BevyRenderer implements IRenderer {
     this.#postCameraMode = post;
   }
 
-  /** Wire the scene run/freeze poster (forwards run/freeze intent to the agent). */
   setSceneRunPoster(post: (running: boolean) => void): void {
     this.#postSceneRunning = post;
   }
 
-  /** Wire the editing-enabled poster (forwards the Interact toggle to the agent). */
   setEditingEnabledPoster(post: (enabled: boolean) => void): void {
     this.#postEditingEnabled = post;
   }
 
-  /** Wire the mute poster (silences/restores the engine page's audio; #1569). */
   setMutedPoster(post: (muted: boolean) => void): void {
     this.#postMuted = post;
   }
 
-  /** Wire the session-recorder activity source (the agent's reports over the bus). */
   setActivitySource(source: RendererActivityTracking): void {
     this.#activitySource = source;
   }
@@ -404,27 +381,22 @@ export class BevyRenderer implements IRenderer {
     this.#sceneResetter = reset;
   }
 
-  /** Wire focus-on-entity to the agent (frames a world position over the bus). */
   setFocusPoster(post: (position: Vector3) => void): void {
     this.#postFocus = post;
   }
 
-  /** Wire camera reset to the agent (default scene framing over the bus). */
   setResetPoster(post: (position: Vector3) => void): void {
     this.#postReset = post;
   }
 
-  /** Wire camera zoom (dolly in/out) to the agent over the bus. */
   setZoomPoster(post: (delta: number) => void): void {
     this.#postZoom = post;
   }
 
-  /** Wire the spawn-point handle poster (shows/hides the handle over the bus). */
   setSpawnGizmoPoster(post: (position: { x: number; y: number; z: number } | null) => void): void {
     this.#spawnGizmoPoster = post;
   }
 
-  /** Route an agent-reported spawn-handle drag to the active spawn point. */
   handleSpawnGizmoCommit(position: { x: number; y: number; z: number }): void {
     this.#spawnPointController.handleGizmoCommit(position);
   }
@@ -545,12 +517,10 @@ export class BevyRenderer implements IRenderer {
     };
   }
 
-  /** Whether a Play is waiting for the reset in flight to complete. */
   hasPendingRun(): boolean {
     return this.#resetting && this.#pendingRun;
   }
 
-  /** Called after `hasPendingRun()` changes. */
   onPendingRunChange(cb: () => void): Unsubscribe {
     this.#pendingRunHandlers.add(cb);
     return () => this.#pendingRunHandlers.delete(cb);
@@ -573,7 +543,6 @@ export class BevyRenderer implements IRenderer {
       this.#resetting = false;
       this.#pendingRun = false;
     });
-    // Apply the deferred Play now that the scene is pinned.
     if (run) this.sceneRun.setRunning(true);
   }
 
@@ -602,7 +571,6 @@ export class BevyRenderer implements IRenderer {
     this.#gridVisible = visible;
   }
 
-  /** Spike-only: whether the editor grid would be shown (no renderer to toggle yet). */
   isGridVisible(): boolean {
     return this.#gridVisible;
   }

@@ -22,7 +22,6 @@ import { endDiscount } from '@/data/lib/creators/coupons'
 import { useDiscountInFlight, useEndDiscount } from './useCollectionDiscounts'
 
 describe('when ending a discount', () => {
-  // Cancellations are keyed by the caller: anyone else's cancellation leaves the coupon redeemable.
   it('should refuse a discount another account signed, sending nothing', async () => {
     const { result } = renderHook(() => useEndDiscount(makeSession()), { wrapper: Providers })
     const discount = { id: 'c1', signer: '0x00000000000000000000000000000000000000bb' } as CollectionDiscount
@@ -33,7 +32,6 @@ describe('when ending a discount', () => {
 })
 
 describe('when a cancellation is still in flight', () => {
-  // Closing and reopening the dialog mounts a new mutation; the guard must still see the first one.
   it('should say so to any other dialog for that discount, until it settles', async () => {
     const queryClient = new QueryClient({ defaultOptions: { mutations: { retry: false } } })
     const wrapper = ({ children }: { children: ReactNode }) => (

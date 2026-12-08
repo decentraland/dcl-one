@@ -327,8 +327,6 @@ async fn import(
     max: i64,
 ) -> anyhow::Result<FileImport> {
     let mut tx = pool.begin().await?;
-    // Every other writer (a console add, a second import) waits for the
-    // commit, so the count still holds when the rows land.
     sqlx::query("LOCK TABLE content.denylist IN SHARE ROW EXCLUSIVE MODE")
         .execute(&mut *tx)
         .await?;
@@ -509,7 +507,6 @@ impl<'de> Visitor<'de> for Lenient {
         let mut id = None;
         while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
             if self.entry && key == "entity_id" {
-                // A repeated key: the last one wins, as in JavaScript.
                 id = map.next_value::<EntityId>()?.0;
             } else {
                 map.next_value::<IgnoredAny>()?;
@@ -941,8 +938,7 @@ mod tests {
                 "bafkreigprhrerqgdwrgckblk5ebxhrglusanoch7yybddgvlmlilzj2lmu".to_string(),
             ]
         );
-        // Upstream's line rules: trimmed, blank and `#` ids dropped, entries
-        // without a string `entity_id` skipped.
+        // Upstream's line rules: blank and `#` ids dropped, entries without a string `entity_id` skipped.
         let quirks = br##"[{"entity_id":" bafyspaced "},{"entity_id":""},{"entity_id":"#note"},
             {"entity_id":7},{"reason":"no id"},"bafybare",{"entity_id":"bafyok"}]"##;
         assert_eq!(
@@ -956,8 +952,6 @@ mod tests {
         assert!(parse_remote(b"[null]").is_err(), "a null entry");
         assert!(parse_remote(b"<html>").is_err(), "not JSON");
         assert!(parse_remote(b"[]").unwrap().is_empty(), "an emptied list");
-        // A repeated key keeps the last value, as `JSON.parse` does; nested
-        // values and a non-string id are skipped unread.
         assert_eq!(
             parse_remote(
                 br#"[{"entity_id":"bafyfirst","x":{"a":[1,{"b":null}]},"entity_id":"bafylast"},
@@ -1019,8 +1013,7 @@ mod tests {
             denylist.contains("bafyother"),
             "each URL keeps its own list"
         );
-        // The remote ids are not this node's: not in the console's lists, and
-        // never a pointer refusal.
+        // Remote ids are not this node's: never a pointer refusal.
         denylist.set_remote("https://a.example/denylist", ["0,0".to_string()]);
         assert_eq!(denylist.list(), vec!["bafyoperator".to_string()]);
         assert_eq!(denylist.operator_ids(), vec!["bafyoperator".to_string()]);
@@ -1072,8 +1065,6 @@ mod tests {
             assert!(denylist.contains("bafyoperator"), "{status} {body}");
         }
 
-        // A list without the first entry lifts it on the next good pass, and
-        // an emptied list lifts the rest.
         *answer.lock() = (200, r#"[{"entity_id":"bafyonly"}]"#.to_string());
         assert_eq!(reload_remote(&denylist, &client, &url).await.unwrap(), 1);
         assert!(!denylist.contains(ABR_FIRST) && denylist.contains("bafyonly"));
@@ -1083,8 +1074,6 @@ mod tests {
         *answer.lock() = (200, r#"[{"entity_id":"bafyonly"}]"#.to_string());
         assert_eq!(reload_remote(&denylist, &client, &url).await.unwrap(), 1);
 
-        // An unreachable URL fails the same way, and the guarded production
-        // client never dials the loopback at all.
         let closed = {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             format!("http://{}/denylist", listener.local_addr().unwrap())
@@ -1117,7 +1106,6 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        // A query, as a list that needs a credential carries one.
         (format!("http://{addr}/denylist?key=example"), requests)
     }
 
@@ -1129,7 +1117,6 @@ mod tests {
         let pool = crate::db::scratch::isolated_pool(8).await?;
         let node = |n: u8| {
             TestNode::with_pool_settings(
-                // Each its own storage directory.
                 Box::leak(format!("{tag}-{n}").into_boxed_str()),
                 pool.clone(),
                 crate::Settings::for_tests(),
@@ -1151,7 +1138,6 @@ mod tests {
         let urls = [url.clone()];
         let client = Outbound::for_tests();
 
-        // Nothing stored yet: the reader is told which URLs it must fetch.
         let (held, unstored) = reader.state.load_remote_denylist(&urls).await.unwrap();
         assert_eq!((held, unstored), (0, urls.to_vec()));
 
@@ -1177,7 +1163,6 @@ mod tests {
         assert_eq!(stored, [remote_source(&url)]);
         assert!(stored[0].len() == 64 && !stored[0].contains("key"));
 
-        // An unchanged list rewrites no id row.
         let versions = || async {
             sqlx::query_scalar::<_, String>(
                 "SELECT string_agg(xmin::text, ',' ORDER BY id) FROM content.denylist_remote",
@@ -1193,7 +1178,6 @@ mod tests {
             .await;
         assert_eq!(versions().await, before);
 
-        // A failing URL keeps the stored list; an empty answer lifts it.
         *answer.lock() = (500, "no".to_string());
         let (_, errors) = fetcher
             .state
@@ -1210,7 +1194,6 @@ mod tests {
         assert_eq!((held, unstored), (0, Vec::<String>::new()));
         assert!(!reader.state.denylist.contains(ABR_FIRST));
 
-        // A URL the node no longer names loses its stored list.
         fetcher
             .state
             .refresh_remote_denylist(&client, &[], None)
@@ -1237,7 +1220,6 @@ mod tests {
         let leases = LeaseSettings {
             namespace: format!("test-{}", uuid::Uuid::new_v4().simple()),
             poll: Duration::from_millis(100),
-            // Beyond the test: no lease statement times out on a loaded runner.
             keepalive: Duration::from_secs(300),
         };
         const FETCH_EVERY: Duration = Duration::from_millis(400);
@@ -1372,17 +1354,14 @@ mod tests {
         assert_eq!(parse_file(b""), FileList::default());
         assert_eq!(parse_file(b"\n").blank, 1);
         assert_eq!(parse_file(b"bafy # note").malformed, 1);
-        // JS `trim` strips every Unicode space and a byte-order mark at
-        // either end; one inside an id makes it malformed.
+        // JS `trim` strips Unicode spaces and a BOM at both ends; one left inside an id makes it malformed.
         let padded = parse_file(format!("\u{a0}\u{2003}{v1}\u{feff}\u{3000}\n").as_bytes());
         assert_eq!((padded.ids, padded.malformed), (vec![v1.clone()], 0));
         let inner = parse_file(format!("{}\u{a0}{}\n", &v1[..30], &v1[30..]).as_bytes());
         assert_eq!(inner.malformed, 1);
-        // JS `trim` keeps NEL (U+0085), so the id keeps it and is refused,
-        // where the old server listed it and never matched it.
+        // JS `trim` keeps NEL (U+0085), so such an id is refused.
         let nel = parse_file(format!("{v1}\u{85}\n\u{85}{v1}\n").as_bytes());
         assert_eq!((nel.ids.len(), nel.malformed), (0, 2));
-        // Exactly what `(c + "x").trim() === "x"` holds for in Node.
         let stripped: Vec<u32> = (0..=0x10ffff)
             .filter_map(char::from_u32)
             .filter(|c| js_trimmed(*c))

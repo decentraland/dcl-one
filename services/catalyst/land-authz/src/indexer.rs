@@ -215,13 +215,10 @@ pub fn decode_logs(logs: &[RpcLog]) -> Result<Vec<AuthzEvent>, IndexError> {
             .ok_or_else(|| {
                 IndexError::Rpc(format!("missing or invalid block timestamp at {block}"))
             })?;
-        // data documents are read by [`decode_estate_data_logs`]
         if log.topics.first().is_some_and(|t| is_data_topic(t)) {
             continue;
         }
         match decode_log(&log.address, &log.topics, &log.data, block, index, time) {
-            // A transfer keeps its transaction; a log served without one
-            // is left to the repair ([`repair_transfer_parties`]).
             Ok(ev) if ev.kind == KIND_TRANSFER => events.push(AuthzEvent {
                 tx_hash: tx_hash_of(log),
                 ..ev
@@ -518,7 +515,6 @@ async fn repair_transfer_parties(
         let Some(first) = first else {
             return Ok(());
         };
-        // Two reads of the checkpoint block around at least one getLogs.
         let left = budget.saturating_sub(*requests - start);
         if left < 3 {
             return Ok(());
@@ -823,8 +819,6 @@ pub(crate) async fn ready_snapshot_within(
 /// a new one is refused beside another network's cursor.
 pub async fn ensure_cursor(pool: &PgPool, settings: &Settings) -> Result<Cursor, anyhow::Error> {
     if cursor(pool, &settings.network).await?.is_none() {
-        // A new network's cursor is admitted only to a database holding no
-        // other network's ([`admit_network`]).
         let mut tx = pool.begin().await?;
         if let Some(other) = admit_network(&mut tx, &settings.network, settings.rebind_lock_timeout)
             .await
@@ -1528,7 +1522,6 @@ async fn fold_in_tx_before(
         .execute(&mut **tx)
         .await?
         .rows_affected();
-    // A membership removal deletes rows the statement does not count.
     let membership_events: bool = since >= 0
         && sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM land_authz.authz_event \
@@ -1703,7 +1696,6 @@ pub async fn sync_range(
     outcome: &mut PassOutcome,
 ) -> Result<(), IndexError> {
     let network = &state.settings.network;
-    // Two calls are the smallest useful range: getLogs plus omitted timestamps.
     let request_budget = request_budget.max(2);
     // The hash the block before `from` was committed with: each range
     // checks that it still builds on it.
@@ -1907,7 +1899,6 @@ async fn check_cursor_block(
     if last_block < row_block(settings.start_block) {
         return Ok(None);
     }
-    // At or past the start block, so non-negative.
     let last_height = last_block.unsigned_abs();
     let Some((stored, checkpoint_block, checkpoint_hash)): Option<(
         Option<String>,
@@ -1924,7 +1915,6 @@ async fn check_cursor_block(
     .fetch_optional(&state.pool)
     .await?
     else {
-        // Moved or rebound since it was read: the next pass checks it.
         return Ok(None);
     };
     let header = rpc.block_header(last_height).await?;
@@ -1949,7 +1939,6 @@ async fn check_cursor_block(
             let candidate = last_block - depth;
             let stale = checkpoint_block.is_none_or(|block| last_block - block >= 2 * depth);
             if stale && candidate >= row_block(settings.start_block) {
-                // At or past the start block, so non-negative.
                 let checkpoint = rpc.block_header(candidate.unsigned_abs()).await?;
                 let again = rpc.block_header(last_height).await?;
                 if again.hash.eq_ignore_ascii_case(&stored) {
@@ -2100,8 +2089,6 @@ fn replay_begun(state: &LandAuthzState, started: ReplayStart) -> anyhow::Result<
             Ok(true)
         }
         ReplayStart::Deferred => {
-            // Warned, not just noted: a fold left open (a connection idle in
-            // its transaction) defers the switch on every pass until it ends.
             tracing::warn!(network = %settings.network, "land-authz: the replay was deferred: a lock was not granted in time (another pass admitting a cursor, a fold of the old registries holding theirs, or another writer of the cursor row), or the cursor was switched under the rewind; retrying next pass");
             Ok(false)
         }
@@ -2126,8 +2113,6 @@ async fn run_pass_to_publication(
         bail!("ETH_RPC_URL is unset: the land-authz indexer has no log source");
     };
     let pool = &state.pool;
-    // The replay counts as done only once its rewind is durable: a failed
-    // write leaves it requested, and the next pass tries again.
     let replay = settings
         .replay_from_block
         .filter(|_| !state.replay_requested.load(Ordering::SeqCst));
@@ -2186,7 +2171,6 @@ async fn run_pass_to_publication(
         ));
     }
     let head = rpc.head_block().await.context("eth_blockNumber")?;
-    // Every height the pass handles is at most the head ([`row_block`]).
     if i64::try_from(head).is_err() {
         bail!("eth_blockNumber {head} is past the bigint range");
     }
@@ -2252,8 +2236,6 @@ async fn run_pass_to_publication(
         ));
         return Ok((outcome, false));
     }
-    // The publication commits under the fence too: a pass that lost its
-    // lease does not publish LAND rights on its own reading.
     outcome.published = async {
         let mut tx = pool.begin().await?;
         let published = mark_folded_unrewritten(&mut *tx, settings, target, rewrites).await?;

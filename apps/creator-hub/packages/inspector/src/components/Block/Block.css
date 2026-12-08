@@ -47,13 +47,8 @@
   row-gap: 12px;
 }
 
-/* These rules size fields in the entity panel only, the surface they were checked against; the
-   UI Designer's property panel lays out its own rows.
-
-   In a row with a dropdown, each control keeps room for its value (a dropdown for labels such as
-   "Sans Serif"), and the row wraps when they don't fit side by side. The room is a minimum width,
-   not a flex basis: in a section that stacks its fields (Triggers, NFT Shape), the basis would set
-   their height. A section with longer options raises --dropdown-min-inline-size. */
+/* Sizes fields in the entity panel only. A dropdown keeps room for its value; the row wraps when
+   they don't fit. The room is a min-width, not a flex basis, so stacked sections keep their height. */
 .EntityInspector .Block .content:has(> .Dropdown.Field) > .Dropdown.Field {
   flex: 1 1 0;
   min-inline-size: min(var(--dropdown-min-inline-size, 120px), 100%);
@@ -68,10 +63,8 @@
   flex: 0 0 auto;
 }
 
-/* A row made only of number fields wraps before a field gets too narrow to show its value
-   (80px). The row is a container, so its width picks the layout: three or four fields never
-   wrap into a lone last field. The rules below repeat the row selector to outrank the flex
-   shorthand above. */
+/* A row of number fields wraps before a field gets narrower than 80px. The rules below repeat the
+   selector to outrank the flex shorthand above. */
 .EntityInspector .Block .content:has(> .Text.Field.number):not(:has(> :not(.Text.Field.number))) {
   container: number-row / inline-size;
   flex-wrap: wrap;
@@ -86,7 +79,6 @@
   min-inline-size: min(80px, 100%);
 }
 
-/* Three fields: three across, else one per row (3 × 80px + 2 gaps = 256px). */
 @container number-row (width < 256px) {
   .EntityInspector
     .Block
@@ -96,7 +88,6 @@
   }
 }
 
-/* Four fields: four across, else two per row (4 × 80px + 3 gaps = 344px), else one per row. */
 @container number-row (width < 344px) {
   .EntityInspector
     .Block

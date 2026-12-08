@@ -266,7 +266,6 @@ impl Controller {
             metrics::event("ignored");
             return;
         };
-        // No cluster read for a scene this controller would not host.
         if self.cheap_refusal(&target).is_some() {
             metrics::event("refused");
             return;
@@ -369,13 +368,11 @@ impl Controller {
             Start::Error => tracing::warn!(pod = name, "scene pod not started"),
             _ => {}
         }
-        // Nothing left to recover: the room emptied or the scene is not hosted.
         if !outcome.retry() && !matches!(outcome, Start::Created | Start::Exists | Start::InFlight)
         {
             self.guards.settled(&target.entity_hash);
         }
         if matches!(outcome, Start::Created | Start::Exists) {
-            // Watched from now, so a pod gone before the next pass is still noticed.
             self.previous.lock().insert(name.clone(), target.clone());
             self.fresh.lock().insert(name.clone(), target.clone());
         }
@@ -430,7 +427,6 @@ impl Controller {
             self.guards.remember_not_multiplayer(&target.entity_hash);
             return Start::Refused(Refusal::NotMultiplayer);
         }
-        // The largest scene this controller hosts (`MULTIPLAYER_MAX_SCENE_PARCELS`).
         if let Err(first) = self
             .guards
             .parcels(&target.entity_hash, entity.parcels.len())
@@ -475,7 +471,6 @@ impl Controller {
                 return Start::Error;
             }
         }
-        // Genesis City's realm name is the node's, read once at startup.
         let realm = if target.realm == GENESIS_REALM {
             self.genesis.as_str().to_owned()
         } else {
@@ -780,7 +775,6 @@ impl Controller {
         let Some(name) = pod.metadata.name.as_deref() else {
             return Decision::Nothing;
         };
-        // Another version's pod: its own controller reconciles it.
         if !pod
             .metadata
             .labels
@@ -806,13 +800,11 @@ impl Controller {
             realm: assignment.location(),
             entity_hash: assignment.entity_hash.clone(),
         };
-        // A realm dropped from the allow list or added to the deny list stops its pods.
         if let Err(refusal) = self.guards.realm(&target.realm) {
             return Decision::Stop {
                 reason: refusal.label(),
             };
         }
-        // A room this controller would name otherwise: the gatekeeper says which name is stale.
         let canonical =
             Target::of(&target.realm, &target.entity_hash, &self.genesis).map(|t| t.room);
         if canonical.as_deref() != Some(target.room.as_str()) {
@@ -864,7 +856,6 @@ impl Controller {
                 tracing::warn!(%error, pod = name, "checking the scene is active");
                 Decision::Nothing
             }
-            // Its base is not one the server holds the scene at: its key names another scene.
             Ok(Activity::Misplaced) => Decision::Stop {
                 reason: "misplaced",
             },
@@ -916,7 +907,6 @@ impl Controller {
         canonical: Option<String>,
         now: DateTime<Utc>,
     ) -> Decision {
-        // No room can carry this realm and scene: nothing to confirm.
         let Some(canonical) = canonical else {
             return Decision::Stop {
                 reason: "stale_room",
@@ -1006,7 +996,6 @@ impl Controller {
             };
             let Ok(permit) = slots.clone().try_acquire_owned() else {
                 metrics::event("dropped");
-                // A dropped join is retried by the next pass while its room has players.
                 if let Some((RoomEventKind::Joined, target)) = target_of(&event, &self.genesis) {
                     self.remember(target);
                 }
@@ -1123,7 +1112,6 @@ mod tests {
             "any-realm-a-player-signs",
         );
         assert_eq!(target_of(&invented, &node), None);
-        // The pod name follows the room: unchanged for `main`, stable per node realm.
         assert_ne!(
             Target::of("main", "bafkreiscene", &node)
                 .unwrap()

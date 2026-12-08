@@ -250,8 +250,6 @@ pub(crate) async fn cors(
     let path = request.uri().path();
     let health = path == "/health" || path.starts_with("/health/");
     let api = path == "/api" || path.starts_with("/api/");
-    // Only the registered GET documentation resources bypass the API scope.
-    // Unknown documentation paths and other methods still use the scope's CORS policy.
     let documentation = request.method() == Method::GET
         && (path == "/api/docs/openapi.json" || path.starts_with("/api/docs/ui/"));
     if (!health && !api) || documentation {
@@ -393,7 +391,6 @@ pub(crate) fn routing_request(mut request: axum::extract::Request) -> axum::extr
     let decoded: Vec<Vec<u8>> = raw.iter().map(|part| decoded_path_bytes(part)).collect();
     let mut segments: Vec<std::borrow::Cow<'_, str>> =
         raw.iter().map(|part| (*part).into()).collect();
-    // The two scopes must also recognize encoded prefixes for their fallbacks.
     if let Some(prefix) = decoded.first() {
         if prefix == b"api" {
             segments[0] = "api".into();

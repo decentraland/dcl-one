@@ -17,16 +17,13 @@ import { snapManager, snapPosition, snapRotation, snapScale } from './snap-manag
 import { getLayoutManager } from './layout-manager';
 
 export function createGizmoManager(context: SceneContext) {
-  // events
   const events = createEmitter<{ change: void }>();
 
-  // Initialize state
   let selectedEntities: EcsEntity[] = [];
   let isEnabled = true;
   let currentTransformer: IGizmoTransformer | null = null;
   let isUpdatingFromGizmo = false;
 
-  // Spawn point gizmo state
   let attachedSpawnPointIndex: number | null = null;
   let attachedSpawnPointTarget: 'position' | 'cameraTarget' = 'position';
   let onSpawnPointPositionChange: ((index: number, position: Vector3) => void) | null = null;
@@ -39,27 +36,22 @@ export function createGizmoManager(context: SceneContext) {
     spawnPointSubGizmoObservers.length = 0;
   }
 
-  // Create and initialize Babylon.js gizmo manager
   const gizmoManager = new BabylonGizmoManager(context.scene);
   gizmoManager.usePointerToAttachGizmos = false;
 
-  // Create transformers
   const positionTransformer = new PositionGizmo(gizmoManager, snapPosition);
   const rotationTransformer = new RotationGizmo(gizmoManager, snapRotation);
   const scaleTransformer = new ScaleGizmo(gizmoManager, snapScale, () => {
     if (selectedEntities.length === 0) return false;
-    // If any selected entity has proportional scaling locked, force uniform scale for all
     return selectedEntities.some(
       e => !!context.editorComponents.TransformConfig.getOrNull(e.entityId)?.porportionalScaling,
     );
   });
   const freeTransformer = new FreeGizmo(context.scene);
 
-  // Add alignment state
   let isGizmoWorldAligned = true;
   const isGizmoWorldAlignmentDisabled = false;
 
-  // Helper function to get world rotation of an entity
   function getWorldRotation(entity: EcsEntity): Quaternion {
     if (!entity.rotationQuaternion) return Quaternion.Identity();
 
@@ -75,7 +67,6 @@ export function createGizmoManager(context: SceneContext) {
     return parentWorldRotation.multiply(entityLocalRotation);
   }
 
-  // Helper function to sync gizmo rotation
   function syncGizmoRotation(
     gizmoNode: TransformNode,
     entities: EcsEntity[],
@@ -90,11 +81,9 @@ export function createGizmoManager(context: SceneContext) {
       gizmoNode.rotationQuaternion;
 
     if (useLocalRotation) {
-      // Local aligned: sync with the first entity's rotation (if single entity)
       const worldRotation = getWorldRotation(entities[0]);
       gizmoNode.rotationQuaternion!.copyFrom(worldRotation);
     } else if (gizmoNode.rotationQuaternion) {
-      // World aligned or multiple entities: reset to identity rotation
       gizmoNode.rotationQuaternion.set(0, 0, 0, 1);
     }
 
@@ -153,7 +142,6 @@ export function createGizmoManager(context: SceneContext) {
     ]);
   }
 
-  // Calculate centroid of selected entities
   function calculateCentroid(): Vector3 {
     if (selectedEntities.length === 0) return Vector3.Zero();
 
@@ -165,7 +153,6 @@ export function createGizmoManager(context: SceneContext) {
     return sum.scale(1 / selectedEntities.length);
   }
 
-  // Helper function to get or create gizmo node
   function getGizmoNode(): TransformNode {
     let node = context.scene.getTransformNodeByName('GIZMO_NODE');
     if (!node) {
@@ -177,7 +164,6 @@ export function createGizmoManager(context: SceneContext) {
     return node;
   }
 
-  // Update gizmo position to centroid
   function updateGizmoPosition() {
     if (selectedEntities.length === 0) {
       gizmoManager.attachToNode(null);
@@ -188,17 +174,14 @@ export function createGizmoManager(context: SceneContext) {
     const centroid = calculateCentroid();
     node.position = centroid;
 
-    // Preserve rotation when switching between gizmos
     if (!node.rotationQuaternion) {
       node.rotationQuaternion = Quaternion.Identity();
     }
-    // Don't reset rotation if it already exists - let the gizmo transformers handle rotation
 
     node.computeWorldMatrix(true);
     gizmoManager.attachToNode(node);
   }
 
-  // Update gizmo position and rotation based on current transformer type
   function updateGizmoTransform() {
     if (selectedEntities.length === 0) {
       gizmoManager.attachToNode(null);
@@ -209,28 +192,22 @@ export function createGizmoManager(context: SceneContext) {
     const centroid = calculateCentroid();
     node.position = centroid;
 
-    // Preserve rotation when switching between gizmos
     if (!node.rotationQuaternion) {
       node.rotationQuaternion = Quaternion.Identity();
     }
 
     if (currentTransformer) {
       if (currentTransformer.type === TransformerType.ROTATION) {
-        // Update rotation based on current transformer type
         syncGizmoRotation(node, selectedEntities, isGizmoWorldAligned);
       } else if (currentTransformer.type === TransformerType.FREE) {
-        // Update free gizmo indicator with ECS updates
         (currentTransformer as FreeGizmo).updateGizmoIndicator();
       }
-      // For non-rotation gizmos, let the transformers handle rotation
-      // Don't reset rotation if it already exists
     }
 
     node.computeWorldMatrix(true);
     gizmoManager.attachToNode(node);
   }
 
-  // Parent-child relationship handling
   function restoreParents() {
     selectedEntities.forEach(entity => {
       const currentTransform = context.Transform.getOrNull(entity.entityId);
@@ -253,7 +230,6 @@ export function createGizmoManager(context: SceneContext) {
     });
   }
 
-  /** Common setup shared across all gizmo type activations */
   function activateTransformer(transformer: IGizmoTransformer, snapValue: number): void {
     currentTransformer = transformer;
     transformer.setup();
@@ -321,7 +297,6 @@ export function createGizmoManager(context: SceneContext) {
       selectedEntities.push(entity);
       updateGizmoPosition();
       setupTransformListeners();
-      // Update current transformer with new entities
       if (currentTransformer) {
         currentTransformer.setEntities(selectedEntities);
       }
@@ -342,7 +317,6 @@ export function createGizmoManager(context: SceneContext) {
         updateGizmoPosition();
       }
 
-      // Update current transformer with remaining entities
       if (currentTransformer) {
         currentTransformer.setEntities(selectedEntities);
       }
@@ -351,23 +325,19 @@ export function createGizmoManager(context: SceneContext) {
       return [GizmoType.FREE, GizmoType.POSITION, GizmoType.ROTATION, GizmoType.SCALE] as const;
     },
     setGizmoType(type: GizmoType) {
-      // Then disable all Babylon gizmos
       gizmoManager.positionGizmoEnabled = false;
       gizmoManager.rotationGizmoEnabled = false;
       gizmoManager.scaleGizmoEnabled = false;
 
-      // Clean up current transformer if any
       if (currentTransformer) {
         currentTransformer.cleanup();
         currentTransformer = null;
       }
 
-      // Setup the new transformer based on type
       switch (type) {
         case GizmoType.POSITION: {
           gizmoManager.positionGizmoEnabled = true;
           activateTransformer(positionTransformer, snapManager.getPositionSnap());
-          // Set up callbacks for ECS updates
           if ('setUpdateCallbacks' in positionTransformer) {
             positionTransformer.setUpdateCallbacks(
               updateEntityPosition,
@@ -380,7 +350,6 @@ export function createGizmoManager(context: SceneContext) {
         case GizmoType.ROTATION: {
           gizmoManager.rotationGizmoEnabled = true;
           activateTransformer(rotationTransformer, snapManager.getRotationSnap());
-          // Set up callbacks for ECS updates
           if ('setUpdateCallbacks' in rotationTransformer) {
             rotationTransformer.setUpdateCallbacks(
               updateEntityRotation,
@@ -394,7 +363,6 @@ export function createGizmoManager(context: SceneContext) {
         case GizmoType.SCALE: {
           gizmoManager.scaleGizmoEnabled = true;
           activateTransformer(scaleTransformer, snapManager.getScaleSnap());
-          // Set up callbacks for ECS updates
           if ('setUpdateCallbacks' in scaleTransformer) {
             scaleTransformer.setUpdateCallbacks(updateEntityScale, dispatchAndClearFlag);
           }
@@ -403,15 +371,12 @@ export function createGizmoManager(context: SceneContext) {
         case GizmoType.FREE: {
           activateTransformer(freeTransformer, snapManager.getPositionSnap());
 
-          // Pass GizmoManager reference to FreeGizmo for centroid calculation
           if ('setGizmoManager' in freeTransformer) {
             (freeTransformer as any).setGizmoManager(calculateCentroid);
           }
-          // Set up callbacks for ECS updates
           if ('setUpdateCallbacks' in freeTransformer) {
             freeTransformer.setUpdateCallbacks(updateEntityPosition, dispatchAndClearFlag);
           }
-          // Set up callback to update gizmo position after drag ends
           if ('setOnDragEndCallback' in freeTransformer) {
             freeTransformer.setOnDragEndCallback?.(() => updateGizmoPosition());
           }
@@ -444,29 +409,23 @@ export function createGizmoManager(context: SceneContext) {
         updateGizmoTransform();
       }
     },
-    /**
-     * Attaches the position gizmo to a spawn point transform node
-     */
     attachToSpawnPoint(
       spawnPointNode: TransformNode,
       spawnPointIndex: number,
       onPositionChange: (index: number, position: Vector3) => void,
       target: 'position' | 'cameraTarget' = 'position',
     ) {
-      // Detach from any entities first, restoring parent relationships
       if (selectedEntities.length > 0) {
         restoreParents();
         selectedEntities = [];
       }
 
-      // Store spawn point state
       attachedSpawnPointIndex = spawnPointIndex;
       attachedSpawnPointTarget = target;
       onSpawnPointPositionChange = onPositionChange;
       spawnPointDragStartPosition = null;
       spawnPointAllowedAxes = null;
 
-      // Clean up previous sub-gizmo observers
       cleanupSubGizmoObservers();
 
       gizmoManager.positionGizmoEnabled = false;
@@ -490,12 +449,10 @@ export function createGizmoManager(context: SceneContext) {
           if (attachedSpawnPointIndex !== null && onSpawnPointPositionChange) {
             if (spawnPointNode.isDisposed()) return;
             const rawPosition = spawnPointNode.position.clone();
-            // Filter position: keep only the axes that should change, restore the rest
             if (spawnPointDragStartPosition && spawnPointAllowedAxes) {
               if (!spawnPointAllowedAxes.has('x')) rawPosition.x = spawnPointDragStartPosition.x;
               if (!spawnPointAllowedAxes.has('y')) rawPosition.y = spawnPointDragStartPosition.y;
               if (!spawnPointAllowedAxes.has('z')) rawPosition.z = spawnPointDragStartPosition.z;
-              // Also fix the node position to match the filtered result
               spawnPointNode.position.copyFrom(rawPosition);
             }
             onSpawnPointPositionChange(attachedSpawnPointIndex, rawPosition);
@@ -504,7 +461,6 @@ export function createGizmoManager(context: SceneContext) {
         currentTransformer.setUpdateCallbacks(emitPositionChange, emitPositionChange);
       }
 
-      // Force world aligned for spawn points
       if ('setWorldAligned' in currentTransformer) {
         currentTransformer.setWorldAligned(true);
       }
@@ -539,7 +495,6 @@ export function createGizmoManager(context: SceneContext) {
         ];
 
         for (const { gizmo, axes } of subGizmoAxes) {
-          // The onDragStartObservable lives on the dragBehavior, not the gizmo itself
           const observable = gizmo?.dragBehavior?.onDragStartObservable;
           if (!observable) continue;
           const observer = observable.add(() => {
@@ -551,7 +506,6 @@ export function createGizmoManager(context: SceneContext) {
           });
         }
 
-        // Show orange boundary indicator during drag when any part of the node exits bounds
         const layoutMgr = getLayoutManager(context.scene);
         const dragObserver = positionGizmo.onDragObservable.add(() => {
           if (spawnPointNode.isDisposed()) return;

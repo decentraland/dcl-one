@@ -1,5 +1,3 @@
-/* The Catch the Vibe section and its hang-out button as decentraland.org draws them. position and isolation keep
-   the decorative glow behind the content. */
 .root {
   position: relative;
   isolation: isolate;
@@ -15,7 +13,6 @@
   color: var(--dcl-text-primary);
 }
 
-/* Decorative, desktop only, as source. */
 .glow {
   position: absolute;
   top: 0;
@@ -40,7 +37,6 @@
   text-align: center;
 }
 
-/* Desktop: the clips side by side; below 991px the carousel instead. */
 .cards {
   display: none;
   gap: var(--dcl-space-24);
@@ -56,7 +52,6 @@
   width: 100%;
 }
 
-/* Source: one rounded card per clip, the media on top and the creator bar at the bottom. */
 .card {
   position: relative;
   display: flex;
@@ -110,7 +105,6 @@
   opacity: 0;
 }
 
-/* Phones: source's play overlay fills the clip; desktop keeps its duration chip bottom left. */
 .controls {
   position: absolute;
   inset: 0;
@@ -119,7 +113,6 @@
   gap: var(--dcl-space-8);
 }
 
-/* The play mark and the clip length; a phone shows the mark alone, in the middle of the clip. */
 .playLabel {
   display: flex;
   align-items: center;
@@ -144,13 +137,10 @@
   margin: 0 13px 13px 0;
 }
 
-/* The pause and sound marks are a chip's only content: as blocks they sit in its middle. */
 .chipIcon {
   display: block;
 }
 
-/* Below source's desktop width the play control covers the clip. Its fill stays at rest in every state:
-   the dark Button's black hover would hide the clip while a touch screen keeps the tapped control hovered. */
 @media (max-width: 990.98px) {
   .playChip {
     flex: 1;
@@ -192,8 +182,6 @@ a.creator:focus-visible {
   outline-offset: 2px;
 }
 
-/* HANG OUT NOW is JumpInCTA xl (primary fill, radius-lg, uppercase); the page sets the reference's
-   size, label and 32px icon. */
 .hangOut {
   gap: var(--dcl-space-24);
   width: 240px;
@@ -211,8 +199,6 @@ a.creator:focus-visible {
   margin-right: -4px;
 }
 
-/* The reference's hover: the fill stays and a white ring grows out of the button (MUI's 200 ms
-   easeInOut). */
 .hangOut:hover:not([data-disabled], [data-loading]) {
   background-color: var(--dcl-primary-primary);
 }
@@ -237,7 +223,6 @@ a.creator:focus-visible {
   }
 }
 
-/* Source's useDesktopMediaQuery. */
 @media (min-width: 991px) {
   .root {
     gap: var(--dcl-space-48);
@@ -287,7 +272,6 @@ a.creator:focus-visible {
   }
 }
 
-/* Source's card heights by its lg and md breakpoints. */
 @media (min-width: 1024px) {
   .card {
     height: 380px;

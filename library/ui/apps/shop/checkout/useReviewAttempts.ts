@@ -3,15 +3,12 @@ import { useLayoutEffect, useMemo, useRef } from "react";
 import { reviewAttempt, type ReviewAttempt } from "@shop/model/review";
 
 export type ReviewAttempts = {
-  /** A new token for the confirmation just given, revoking the one before. Already revoked while the review has ended. */
   begin(): ReviewAttempt;
-  /** Revokes the current token (a cancel): what it started goes no further. */
   end(): void;
 };
 
 /**
- * A screen's review tokens (`@shop/model/review`). Each confirmation begins one, and it is revoked on the first change of the
- * review it was for (`ended`), on `end()`, and when the screen goes. A change undone later doesn't bring it back.
+ * A screen's review tokens (`@shop/model/review`), revoked on the first change of their review, on `end()`, and when the screen goes.
  */
 export function useReviewAttempts(ended = false): ReviewAttempts {
   const current = useRef<ReviewAttempt | null>(null);

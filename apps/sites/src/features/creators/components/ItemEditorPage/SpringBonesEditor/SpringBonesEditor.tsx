@@ -26,7 +26,6 @@ export type SpringBonesModel = {
 }
 
 type Props = {
-  /** Models with spring bones; two entries give a body-shape tab pair. */
   models: SpringBonesModel[]
   activeHash: string
   onActiveHashChange: (hash: string) => void
@@ -56,7 +55,6 @@ function shapeLabel(bodyShapes: string[]): 'male' | 'female' | 'both' {
   return male && female ? 'both' : female ? 'female' : 'male'
 }
 
-/** Per-chain physics params for a wearable's spring bones (legacy SpringBonesSection). */
 export function SpringBonesEditor({
   models,
   activeHash,
@@ -88,7 +86,6 @@ export function SpringBonesEditor({
     [bones, params, configured, subtreeSizes, t]
   )
 
-  // A chain's center is an ordinary avatar bone: the pivot its physics swing around.
   const boneTree = useMemo(() => buildBoneTree(bones), [bones])
 
   if (!model) return null

@@ -11,7 +11,6 @@ type HelpTabsProps<Id extends string = string> = {
   tabs: readonly HelpTab<Id>[]
   active: Id
   onChange: (id: Id) => void
-  /** Names the tab list for assistive technology. */
   label: string
   tabId: (id: Id) => string
   panelId: string
@@ -23,10 +22,6 @@ const ICONS = {
   supportUpdates: GeneralSupport
 } as const
 
-/**
- * The help center's section switcher: the shared pill tabs in a vertical tab list, a column on desktop and wrapping
- * rows on narrower screens. The arrow keys of either axis, Home and End move focus and select (TabsBar).
- */
 function HelpTabs<Id extends string>({
   tabs,
   active,

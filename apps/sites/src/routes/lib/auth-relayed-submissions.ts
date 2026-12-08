@@ -43,7 +43,6 @@ export type RelayedSubmission = {
   sender: string;
   /** Null while the call is being submitted, or when its page went away before the relayer answered. */
   outcome: SubmissionOutcome | null;
-  /** How it ended, once there is an outcome. */
   ending: Ending | null;
   /**
    * Whether the app has been told. A record told without an outcome is one whose outcome this browser couldn't store:

@@ -225,7 +225,6 @@ pub async fn user_lands(
         },
         None => false,
     };
-    // A snapshot that will not be read is released before any fallback.
     let (Some(mut land), Some(net)) = (land.filter(|_| nft_ready), net) else {
         if state.settings.marketplace_subgraph_url.is_some() {
             return user_lands_from_reader(&state, &addr, &owner, page).await;
@@ -238,7 +237,6 @@ pub async fn user_lands(
             "LAND names, descriptions and orders read the ethereum nft index, which is not published yet",
         );
     };
-    // A negative bound counts from the end of the list: its length first.
     let (offset, limit, counted) = match page.sql_window() {
         Some((offset, limit)) => (offset, limit, None),
         None => match user_lands_count(&mut land.tx, net, &owner).await {

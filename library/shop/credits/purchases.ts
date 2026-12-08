@@ -8,7 +8,6 @@
 import type { PurchaseRecord } from "./credits";
 
 export type PurchaseOrder = {
-  /** The shared settlement hash when present, else the earliest line's id. */
   id: string;
   createdAt: number;
   status: "PENDING" | "SETTLED" | "EXPIRED";
@@ -30,7 +29,6 @@ function orderStatus(lines: PurchaseRecord[]): PurchaseOrder["status"] {
   return "EXPIRED";
 }
 
-/** Orders, newest first (and newest line first within one). */
 export function groupPurchases(records: PurchaseRecord[]): PurchaseOrder[] {
   const sorted = [...records].sort((a, b) => b.createdAt - a.createdAt);
   const groups: PurchaseRecord[][] = [];
@@ -49,7 +47,6 @@ export function groupPurchases(records: PurchaseRecord[]): PurchaseOrder[] {
   }));
 }
 
-/** An order's status in the Activity pill's vocabulary. */
 export function purchaseOrderPill(status: PurchaseOrder["status"]): "SETTLED" | "PENDING" | "FAILED" {
   if (status === "SETTLED") return "SETTLED";
   if (status === "EXPIRED") return "FAILED";
@@ -72,7 +69,6 @@ function foldKey(line: PurchaseRecord): string | null {
   return null;
 }
 
-/** One rendered row per thing bought: the same item bought N times is one line with a quantity. */
 export function foldOrderLines(lines: PurchaseRecord[]): OrderLineItem[] {
   const out: OrderLineItem[] = [];
   const byKey = new Map<string, OrderLineItem>();

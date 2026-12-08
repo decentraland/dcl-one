@@ -1,11 +1,3 @@
-// Glyphs — inline-SVG icon set ported from eordano/dcl-react-ui (atoms/icons,
-// SocialIcons, StarWalletIcon, DclLogomark, ManaMark). These are additive and
-// separate from the mask-based nav set in icons.tsx (Icon / IconName).
-//
-// Most glyphs take `{ size?, className? }` and paint with `currentColor` so they
-// inherit the surrounding text color. A few keep extra knobs from the source
-// (ring, stroke, open, network, …), all typed. Token vars (--gold, --font-sans)
-// come from tokens.css.
 
 import { useId } from 'react'
 
@@ -87,9 +79,6 @@ export function CameraIcon({ size = 16, className }: GlyphProps): React.JSX.Elem
   )
 }
 
-// Walking-person glyph — the "too far, get closer" hover state in bevy-ui-scene used a walking-
-// figure sprite (avatar/hover-actions' unreachable icon); this is that concept re-drawn as a vector.
-/** A mouse with its left button marked: click and drag. */
 export function MouseIcon({ size = 20, className }: GlyphProps): React.JSX.Element {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
@@ -101,7 +90,6 @@ export function MouseIcon({ size = 20, className }: GlyphProps): React.JSX.Eleme
   )
 }
 
-/** A mouse wheel with arrows: scroll. */
 export function ScrollIcon({ size = 20, className }: GlyphProps): React.JSX.Element {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
@@ -304,7 +292,6 @@ export function Message({ size = 20, className, strokeWidth = 1.8, lines = false
   )
 }
 
-/** A person with a mark at the shoulder: a plus, a heart, a cross, a clock or a no-entry sign. */
 export function FriendshipIcon({ kind, size = 20, className }: GlyphProps & { kind: 'add' | 'friend' | 'remove' | 'pending' | 'blocked' }): React.JSX.Element {
   const stroke = { stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const }
   return (
@@ -379,7 +366,6 @@ export function TriangleDown({ size = 16, className }: GlyphProps): React.JSX.El
   )
 }
 
-/** The seal on a claimed name: a scalloped badge with a tick. */
 export function NameSeal({ size = 16, className }: GlyphProps): React.JSX.Element {
   return (
     <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true" style={{ flex: 'none' }}>
@@ -414,7 +400,6 @@ export function BlockedUser({ size = 72, className }: GlyphProps): React.JSX.Ele
   )
 }
 
-/** Block a user: a person with a no-entry sign (menu rows, 20px). */
 export function BlockUserIcon({ size = 20, className }: GlyphProps): React.JSX.Element {
   return (
     <svg viewBox="0 0 24 24" width={size} height={size} fill="none" aria-hidden="true" className={className}>
@@ -426,7 +411,6 @@ export function BlockUserIcon({ size = 20, className }: GlyphProps): React.JSX.E
   )
 }
 
-/** Promote to moderator: a shield with an arrow up (community member menu, 20px). */
 export function PromoteModeratorIcon({ size = 20, className }: GlyphProps): React.JSX.Element {
   return (
     <svg viewBox="0 0 24 24" width={size} height={size} fill="none" aria-hidden="true" className={className}>
@@ -436,7 +420,6 @@ export function PromoteModeratorIcon({ size = 20, className }: GlyphProps): Reac
   )
 }
 
-/** Demote a moderator: a shield with a cross (community member menu, 20px). */
 export function DemoteModeratorIcon({ size = 20, className }: GlyphProps): React.JSX.Element {
   return (
     <svg viewBox="0 0 24 24" width={size} height={size} fill="none" aria-hidden="true" className={className}>
@@ -446,7 +429,6 @@ export function DemoteModeratorIcon({ size = 20, className }: GlyphProps): React
   )
 }
 
-/** Hand something over: two opposite arrows (community member menu, 20px). */
 export function TransferIcon({ size = 20, className }: GlyphProps): React.JSX.Element {
   return (
     <svg viewBox="0 0 24 24" width={size} height={size} fill="none" aria-hidden="true" className={className}>
@@ -455,7 +437,6 @@ export function TransferIcon({ size = 20, className }: GlyphProps): React.JSX.El
   )
 }
 
-/** Remove a member: a person with a cross (community member menu, 20px). */
 export function RemoveMemberIcon({ size = 20, className }: GlyphProps): React.JSX.Element {
   return (
     <svg viewBox="0 0 24 24" width={size} height={size} fill="none" aria-hidden="true" className={className}>
@@ -466,7 +447,6 @@ export function RemoveMemberIcon({ size = 20, className }: GlyphProps): React.JS
   )
 }
 
-/** Ban: a circle with a slash (community member menu, 20px). */
 export function BanIcon({ size = 20, className }: GlyphProps): React.JSX.Element {
   return (
     <svg viewBox="0 0 24 24" width={size} height={size} fill="none" aria-hidden="true" className={className}>
@@ -476,7 +456,6 @@ export function BanIcon({ size = 20, className }: GlyphProps): React.JSX.Element
   )
 }
 
-/** Report a user: a flag (menu rows, 20px). */
 export function ReportFlag({ size = 20, className }: GlyphProps): React.JSX.Element {
   return (
     <svg viewBox="0 0 24 24" width={size} height={size} fill="none" aria-hidden="true" className={className}>
@@ -513,8 +492,6 @@ export function ListView({ size = 16, className, strokeWidth = 2 }: StrokeGlyphP
   )
 }
 
-// --- Social icons (ported from SocialIcons.jsx) ---
-
 export type SocialIconName = 'discord' | 'reddit' | 'github' | 'twitter'
 
 const SOCIAL_ICONS: Record<SocialIconName, string> = {
@@ -544,8 +521,6 @@ export function SocialIcon({
 
 export { StarWalletIcon } from '@dcl/one-ui'
 
-// --- DclLogomark (ported from DclLogomark.jsx) ---
-
 export function DclLogomark({ size = 40, className = '' }: GlyphProps): React.JSX.Element {
   return (
     <svg viewBox="0 0 54 54" width={size} height={size} fill="currentColor" aria-hidden="true" className={className}>
@@ -558,8 +533,6 @@ export function DclLogomark({ size = 40, className = '' }: GlyphProps): React.JS
     </svg>
   )
 }
-
-// --- ManaMark (ported from ManaMark.jsx) ---
 
 export type ManaNetwork = 'ethereum' | 'polygon' | 'matic'
 
@@ -602,7 +575,6 @@ export function ManaMark({
   )
 }
 
-/** Claimed-name check: a ruby→purple rosette with a white tick. */
 export function VerifiedBadge({ size = 14, className }: GlyphProps): React.JSX.Element {
   const id = useId()
   return (
@@ -622,10 +594,6 @@ export function VerifiedBadge({ size = 14, className }: GlyphProps): React.JSX.E
   )
 }
 
-// Marks: the signs Inter's bundled ranges lack (↺ ● ⋮ ✕ ✓ ▾ ▴ ▸), which a browser would otherwise
-// take from whatever system font has them, a different one on each OS. Each is drawn on the text's
-// own em box (16 units high, the middle of a lowercase line at y = 8), so it takes the place, size
-// and colour its character had: `size` is in em.
 const MARKS = {
   close: { w: 12, d: 'M2.2 4.2l7.6 7.6M9.8 4.2l-7.6 7.6', stroke: 1.5 },
   check: { w: 12, d: 'M1.6 8.6l3 3 5.8-7', stroke: 1.5 },

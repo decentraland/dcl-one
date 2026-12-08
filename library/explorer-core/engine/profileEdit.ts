@@ -1,16 +1,9 @@
-// What a profile edit looks like once it lands — shared by the session (optimistic update while
-// the deploy is in flight) and the mock bridge (its stand-in for the catalyst). Lives beside the
-// protocol rather than in features/: it describes the wire's semantics, not a screen.
 
 import type { Profile, ProfileInfo, SaveProfileRequest } from './protocol'
 
-/** What the protocol appends to a non-claimed name: `#` and the last four characters of the address (the
- *  engine builds nametags the same way, `crates/avatar`); empty without an address. */
+/** What the protocol appends to a non-claimed name: `#` and the last four characters of the address (the engine builds nametags the same way, `crates/avatar`); empty without an address. */
 export const addressSuffix = (address: string): string => (address === '' ? '' : `#${address.slice(-4)}`)
 
-/** A name that isn't one of the wallet's claimed NAMEs is shown with four hex digits of the
- *  address appended — the engine builds nametags the same way (`crates/avatar`) and the bridge
- *  answers with the same, so the passport must not flash a bare name in between. */
 export function applyProfileEdit(profile: Profile, edit: Omit<SaveProfileRequest, 'kind'>, ownedNames: readonly string[]): Profile {
   const next = { ...profile }
   if (edit.name) {

@@ -16,22 +16,15 @@ import './styles.css';
 export type StackedSeries = {
   key: string;
   label: string;
-  /** One value per week, aligned with `dates`. */
   values: Array<number | null>;
 };
 
 type Props = {
-  /** Epoch milliseconds, one per bar. */
   dates: number[];
   series: StackedSeries[];
   formatValue: (value: number) => string;
 };
 
-/**
- * Weekly composition. Segments are separated by a 2px surface-colored gap
- * rather than an outline, and the whole bar carries one tooltip listing every
- * series, so the reader never has to hit a single segment.
- */
 export function StackedBarChart({ dates, series, formatValue }: Props) {
   if (dates.length === 0) {
     return (
@@ -56,7 +49,6 @@ export function StackedBarChart({ dates, series, formatValue }: Props) {
       // Leftover band space is air: holds bars at the 24px cap instead of filling the slot.
       gapRatio={0.56}
       radius={4}
-      // A label per weekly bar crowds the axis; label every other one.
       xTickFilter={(_date, index) => index % 2 === 0}
       formatX={date => tickDateFormat.format(date)}
       formatDate={date => tooltipDateFormat.format(date)}

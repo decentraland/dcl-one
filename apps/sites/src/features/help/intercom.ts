@@ -1,13 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
-/**
- * The Intercom chat widget, ported from decentraland/sites src/components/Intercom (IntercomWidget, Intercom). The
- * script loads only in the browser, from an effect, so after hydration; the server render never touches it.
- */
-
 export type IntercomSettings = {
   readonly alignment?: "left" | "right";
-  /** The launcher's distance from the bottom of the window, in pixels. */
   readonly vertical_padding?: number;
 };
 
@@ -30,10 +24,6 @@ function client(): IntercomFn | null {
 
 type IntercomStub = IntercomFn & { q: unknown[][]; c: (args: unknown[]) => void };
 
-/**
- * Intercom's own install snippet: a queue that stands in for `window.Intercom` until the messenger frame, which the
- * widget script starts asynchronously, defines the real one and replays the queue.
- */
 function installStub(win: IntercomWindow): IntercomStub {
   const stub = ((...args: unknown[]) => stub.c(args)) as IntercomStub;
   stub.q = [];
@@ -44,10 +34,6 @@ function installStub(win: IntercomWindow): IntercomStub {
   return stub;
 }
 
-/**
- * Injects the widget script once per page. Calls made before the messenger is ready are queued, as Intercom's
- * snippet does. Rejects, and removes the queue, when the script fails to load.
- */
 export function loadIntercom(appId: string, settings: IntercomSettings, doc: Document = document): Promise<void> {
   const win = intercomWindow();
   if (!win) return Promise.reject(new Error("Intercom loads only in the browser"));
@@ -82,7 +68,6 @@ export function loadIntercom(appId: string, settings: IntercomSettings, doc: Doc
   });
 }
 
-/** Opens the chat, or queues the request while the messenger starts. False when no widget was ever requested. */
 export function showIntercom(): boolean {
   const fn = client();
   if (!fn) return false;
@@ -99,13 +84,11 @@ type LiveSession = {
 };
 
 /**
- * How long a session no page holds waits for the next page to claim it: a next page whose content suspends mounts
- * only after its chunk arrives.
+ * How long a session no page holds waits for the next page to claim it, since a suspending next page mounts late.
  */
 export const INTERCOM_HANDOFF_MS = 1000;
 
-// One messenger session for the page load: a page that leaves hands it to the next page that asks for the same
-// workspace and visitor, so a client navigation keeps an open conversation instead of shutting it down.
+// One messenger session per page load: a leaving page hands it to the next page asking for the same workspace and visitor.
 let live: LiveSession | null = null;
 
 /** Whether a messenger session is running, being handed between pages, or its widget script is still downloading. */
@@ -121,8 +104,7 @@ export function useIntercom(appId: string, settings: IntercomSettings, wallet?: 
   const placement = useRef<IntercomSettings>({});
   const [readyKey, setReadyKey] = useState<string | null>(null);
 
-  // Declared first, so a page taking over a running session moves its launcher before the session is claimed.
-  // Intercom merges updates, so an unset padding sends its 20px default instead of keeping the previous page's.
+  // Declared first, so a page taking over a session moves its launcher first. Intercom merges updates, so an unset padding would send its 20px default.
   useEffect(() => {
     placement.current = { alignment, vertical_padding: vertical_padding ?? 20 };
     if (live && live.key === key) client()?.("update", placement.current);

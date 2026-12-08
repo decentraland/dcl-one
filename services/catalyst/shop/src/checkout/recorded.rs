@@ -94,7 +94,6 @@ pub(crate) async fn send_recorded(
         Err(e) => Err(e),
     };
     if sent.is_err() {
-        // Fenced like the record: a no-op once the transaction is recorded.
         mark_error(pool, ledger, id, claimed_at).await;
     }
     sent
@@ -282,10 +281,7 @@ pub(crate) async fn recheck(
         clear_dead_look(pool, ledger, id, tx_hash).await?;
         return Ok(Recheck::Alive);
     }
-    // The database clock times both looks, so replicas' clock skew cannot
-    // shorten the gap between them. The age is that of the transaction's
-    // record, not of the row: a key re-armed long after its first claim still
-    // releases its newest transaction.
+    // The database clock times both looks, so replica clock skew cannot shorten the gap. The age is the transaction's record age, not the row's: a re-armed key still releases its newest transaction.
     let looked: Option<(bool, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "UPDATE {} SET dead_seen_at = COALESCE(dead_seen_at, timezone('UTC', now())) \
          WHERE id = $1 AND status = 'sent' AND tx_hash = $2 AND signed_tx IS NOT NULL \

@@ -18,7 +18,6 @@ const ENV_BY_NAME: Record<string, Env> = {
   org: Env.PRODUCTION
 }
 
-/** The environment a Decentraland host serves: `.org` production, `.today` staging, `.zone` development. */
 function envOfHost(host: string): Env | undefined {
   // A fully qualified host (decentraland.org.) is the same site.
   const labels = host.split(':')[0].toLowerCase().replace(/\.$/, '').split('.')
@@ -26,7 +25,6 @@ function envOfHost(host: string): Env | undefined {
   return labels[labels.length - 2] === DOMAIN ? ENV_BY_NAME[tld] : undefined
 }
 
-/** Whether `host` is one of Decentraland's own domains (`.org`, `.today`, `.zone`). */
 export function isDecentralandHost(host: string): boolean {
   return envOfHost(host) !== undefined
 }
@@ -46,13 +44,7 @@ export function isLocalName(name: string): boolean {
   return !name.includes('.') || PRIVATE_IPV4.test(name)
 }
 
-/**
- * Whether the page served at `host` takes its environment from the network its node answers.
- * @returns false for Decentraland's own hosts, which carry their environment in the domain, for a local, private
- *   or link-local address, an mDNS name and a single-label name, where the services are picked by hand, and for
- *   no host at all; true for every other host, which reaches the builder, the relay and the marketplace of the
- *   node that served it
- */
+/** Whether the page's node supplies its environment: false on Decentraland's own hosts (their domain carries it), on local, private, link-local, mDNS or single-label names, and with no host; true elsewhere, where the node serves the builder, relay and marketplace. */
 export function followsNodeNetwork(host: string): boolean {
   const name = host.replace(/:\d+$/, '').toLowerCase().replace(/\.$/, '')
   if (isLocalName(name)) return false
@@ -61,18 +53,10 @@ export function followsNodeNetwork(host: string): boolean {
 
 const ENV_BY_NETWORK_ID: Record<number, Env> = { 1: Env.PRODUCTION, 11155111: Env.DEVELOPMENT }
 
-/** Whether the page follows its node's network and the node has not told which one it works on. */
 export function isNodeEnvUnknown(location: Pick<Location, 'host'> | undefined, nodeNetworkId?: number): boolean {
   return !!location && followsNodeNetwork(location.host) && !ENV_BY_NETWORK_ID[nodeNetworkId ?? 0]
 }
 
-/**
- * The environment for this page load.
- * @param nodeNetworkId the node's Ethereum network: 1 production, 11155111 development
- * @returns on a host that follows its node, that network's environment, or `fallback` while it is unknown,
- *   `?env=` ignored either way; elsewhere the Decentraland host's, which `?env=` may switch outside production;
- *   else `?env=`, then `fallback`
- */
 export function resolveEnv(
   location: Pick<Location, 'host' | 'search'> | undefined,
   fallback: Env,
@@ -92,7 +76,6 @@ export type EnvConfig = {
   getEnv: () => Env
 }
 
-/** The values of one environment, read by name. */
 export function createEnvConfig(configByEnv: Partial<Record<Env, Record<string, string>>>, env: Env): EnvConfig {
   const values = configByEnv[env]
   return {

@@ -17,7 +17,6 @@ interface Comment {
 const MARKER = '@ui-component';
 const MARKER_RE = /\/\*[\s\S]*?@ui-component[\s\S]*?\*\//;
 
-/** Cheap whole-source test for the @ui-component marker, to classify a root without a full parse. */
 export function hasComponentMarker(source: string): boolean {
   return MARKER_RE.test(source);
 }
@@ -51,7 +50,6 @@ function markerCommentFor(
   return undefined;
 }
 
-/** Edits to make the `@ui-component` marker present or absent on `componentName`; idempotent. */
 export function componentMarkerEdit(
   program: AstNode,
   comments: Comment[],

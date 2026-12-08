@@ -17,13 +17,11 @@ import {
 
 const BOX = { width: 80, height: 40 };
 
-// The anchor patches one axis at a time; a fully pinned node is the merge of both.
 const pinned = (h: Parameters<typeof anchorPatch>[0], v: Parameters<typeof anchorPatch>[0]) => ({
   ...anchorPatch(h, BOX),
   ...anchorPatch(v, BOX),
 });
 
-// A hand-authored absolute node with leading margins on both axes.
 const WITH_MARGINS = {
   positionType: YGPT_ABSOLUTE,
   marginTop: 10,
@@ -56,8 +54,6 @@ describe('the Anchor control', () => {
       });
     });
 
-    // The point of the live pin: the far edge is what gets written, so the node
-    // stays glued to it while the parent resizes.
     it('should pin the trailing edge flush at 0px and clear the leading one', () => {
       expect(anchorPatch('bottom', BOX)).toEqual({
         positionType: YGPT_ABSOLUTE,
@@ -99,8 +95,6 @@ describe('the Anchor control', () => {
       });
     });
 
-    // Each dropdown owns one axis: picking Center horizontally must not disturb a
-    // vertical pin that is already there.
     it('should touch only its own axis', () => {
       const keys = Object.keys(anchorPatch('center', BOX));
       expect(keys.filter(k => /Top|Bottom/.test(k))).toEqual([]);
@@ -128,8 +122,6 @@ describe('the Anchor control', () => {
       expect(readAnchor(anchorPatch('right', BOX))).toEqual({ h: 'right', v: null });
     });
 
-    // Deliberate: a dragged absolute node genuinely IS pinned to its top-left, so
-    // the dropdowns read Left/Top for it instead of showing nothing.
     it('should read a freehand-dragged node as top-left', () => {
       expect(readAnchor(dragPinPatch(123, 456, null))).toEqual({ h: 'left', v: 'top' });
     });
@@ -146,8 +138,6 @@ describe('the Anchor control', () => {
       ).toMatchObject({ h: 'left' });
     });
 
-    // A percent edge alone is not the centering idiom — without the counter-margin
-    // it is the node's LEFT edge at 50%, which no pin represents.
     it('should not read a percent edge without a counter-margin as centered', () => {
       expect(
         readAnchor({
@@ -178,8 +168,6 @@ describe('the Anchor control', () => {
       const patch = dragPinPatch(30, 40, pinned('center', 'top'));
       expect(patch).toMatchObject({ marginLeft: 0, marginLeftUnit: YGU_UNDEFINED });
       expect(Object.keys(patch).filter(k => k.startsWith('marginTop'))).toEqual([]);
-      // The counter-margin is going, so it must NOT also be compensated for: the
-      // dropped offset is the whole inset once nothing is left to re-add.
       expect(patch.positionLeft).toBe(40);
     });
 
@@ -189,8 +177,6 @@ describe('the Anchor control', () => {
       expect(Object.keys(patch).filter(k => k.startsWith('margin'))).toEqual([]);
     });
 
-    // The invariant the drag exists for: after the splice round-trips, the node
-    // renders exactly where it was released.
     it('should land the reparsed node on the pixel it was dropped at', () => {
       const patch = dragPinPatch(30, 40, WITH_MARGINS);
       expect(renderedOffset({ ...WITH_MARGINS, ...patch })).toEqual({ top: 30, left: 40 });
@@ -203,9 +189,6 @@ describe('the Anchor control', () => {
       expect(dragPinPatch(30, 40, percent)).toMatchObject({ positionLeft: 40 });
     });
 
-    // Every patch key reaches source, and an emptied margin group deletes the
-    // authored `margin` outright — so a blanket clear here would make any 1px drag
-    // silently drop a hand-set margin.
     it('should leave a hand-authored margin alone', () => {
       const authored = {
         ...pinned('left', 'top'),
@@ -229,8 +212,6 @@ describe('the Anchor control', () => {
   });
 
   describe('when holding the dropped frame until the splice lands', () => {
-    // The held frame and the reparsed frame have to be the same pixel, or releasing
-    // the hold shows a one-frame jump — the only reason the hold exists.
     it('should hold the committed inset and let a surviving margin keep rendering', () => {
       const hold = dragPinHold(30, 40, WITH_MARGINS);
       expect(hold).toEqual({ top: 20, left: 32, marginTop: undefined, marginLeft: undefined });

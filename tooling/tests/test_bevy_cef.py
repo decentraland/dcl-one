@@ -20,7 +20,6 @@ SPEC.loader.exec_module(cef)
 
 WORKFLOWS = ('bevy-explorer-ci.yml', 'bevy-explorer-scenes.yml', 'bevy-explorer-desktop.yml')
 
-
 def archive(target, files):
     """The bytes of a distribution archive with these files under its one top folder."""
     top = f'cef_binary_{cef.BUILD}_{target}_minimal'
@@ -33,13 +32,11 @@ def archive(target, files):
             bundle.addfile(entry, io.BytesIO(content))
     return data.getvalue()
 
-
 BUILD_FILES = {'CMakeLists.txt': b'cmake', 'cmake/cef_variables.cmake': b'variables', 'include/cef_app.h': b'header',
                'libcef_dll/wrapper.cc': b'wrapper', 'CREDITS.html': b'credits', 'README.txt': b'left behind'}
 LINUX = {'Release/libcef.so': b'library', 'Release/v8_context_snapshot.bin': b'snapshot',
          'Resources/icudtl.dat': b'icu', 'Resources/locales/en-US.pak': b'locale', **BUILD_FILES}
 MACOS = {'Release/Chromium Embedded Framework.framework/Resources/icudtl.dat': b'icu', **BUILD_FILES}
-
 
 class Body(io.BytesIO):
     """A response body; `length` is the Content-Length the server states."""
@@ -47,7 +44,6 @@ class Body(io.BytesIO):
     def __init__(self, data, length=None):
         super().__init__(data)
         self.headers = {} if length is None else {'Content-Length': str(length)}
-
 
 class CefDownloadTest(unittest.TestCase):
     URL = 'https://example.invalid/cef.tar.bz2'
@@ -68,7 +64,6 @@ class CefDownloadTest(unittest.TestCase):
     def test_a_body_cut_short_is_downloaded_again_from_its_start(self):
         self.download(Body(b'archi', 7), Body(b'archive', 7))
         self.assertEqual(self.target.read_bytes(), b'archive')
-        # One line names each failed try.
         self.assertEqual(self.calls, (2, 1, 1))
 
     def test_a_body_with_no_stated_length_is_kept(self):
@@ -114,7 +109,6 @@ class CefDownloadTest(unittest.TestCase):
             self.download(Body(b'archive', 7))
         self.assertEqual(self.calls, (0, 0, 0))
 
-
 class CefTest(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -141,12 +135,10 @@ class CefTest(unittest.TestCase):
 
     def test_the_export_holds_the_release_files_with_the_resources_beside_them(self):
         data = archive('linux64', LINUX)
-        # A directory from an earlier install is replaced.
         self.destination.mkdir(parents=True)
         (self.destination / 'stale.pak').write_text('old')
         requested = self.install('Linux', 'x86_64', data)
         name = f'cef_binary_{cef.BUILD}_linux64_minimal.tar.bz2'
-        # The archive is asked for by name: no index of builds is read.
         self.assertEqual(requested, [f'{cef.HOST}/{name.replace("+", "%2B")}'])
         self.assertEqual(self.files(), {
             'libcef.so', 'v8_context_snapshot.bin', 'icudtl.dat', 'locales/en-US.pak', 'CMakeLists.txt',
@@ -164,7 +156,6 @@ class CefTest(unittest.TestCase):
                 files = MACOS if system == 'Darwin' else LINUX
                 requested = self.install(system, machine, archive(target, files))
                 self.assertTrue(requested[0].endswith(f'_{target}_minimal.tar.bz2'))
-                # The macOS framework keeps its resources; the other hosts get them at the root.
                 self.assertEqual((self.destination / 'icudtl.dat').is_file(), system != 'Darwin')
         with self.assertRaises(KeyError):
             cef.install('Linux', 'riscv64', self.destination)
@@ -194,7 +185,6 @@ class CefTest(unittest.TestCase):
         lock = (ROOT / 'rendering/bevy-explorer/source/Cargo.lock').read_text()
         versions = set(re.findall(r'name = "cef(?:-dll-sys)?"\nversion = "([^"]+)"', lock))
         self.assertEqual(len(versions), 1)
-        # The crate version carries the CEF build after its plus sign.
         self.assertTrue(cef.BUILD.startswith(versions.pop().split('+', 1)[1] + '+'))
 
     def test_every_workflow_installs_cef_with_the_script(self):
@@ -202,12 +192,9 @@ class CefTest(unittest.TestCase):
             with self.subTest(workflow=name):
                 workflow = (ROOT / '.github/workflows' / name).read_text()
                 self.assertEqual(workflow.count('/apps/bevy-explorer/install-cef.py" "$HOME/.local/share/cef"\n'), 1)
-                # The tool that reads the build index is not installed.
                 self.assertNotIn('export-cef-dir', workflow)
         ci = (ROOT / '.github/workflows/bevy-explorer-ci.yml').read_text()
-        # A changed pin or layout gets a new cache entry.
         self.assertIn("key: bevy-cef-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/bevy-explorer/install-cef.py') }}\n", ci)
-
 
 if __name__ == '__main__':
     unittest.main()

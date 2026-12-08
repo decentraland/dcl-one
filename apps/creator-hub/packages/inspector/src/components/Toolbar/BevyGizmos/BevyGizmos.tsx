@@ -25,10 +25,6 @@ import { Snap } from '../Gizmos/Snap';
 import '../Gizmos/Gizmos.css';
 import styles from './BevyGizmos.module.css';
 
-/**
- * The gizmo tools and Snap of the Bevy viewport toolbar. A tool can be picked with
- * nothing selected; the Babylon toolbar keeps `Gizmos`.
- */
 export const BevyGizmos = withSdk(({ sdk }) => {
   const [showPanel, setShowPanel] = useState(false);
   const { isEnabled, toggle } = useSnapToggle();
@@ -81,8 +77,7 @@ export const BevyGizmos = withSdk(({ sdk }) => {
 
   const { isGizmoWorldAligned, setGizmoWorldAligned } = useGizmoAlignment();
 
-  // While the preview runs, viewport clicks go to the scene and the gizmos are off
-  // (`Renderer/PreviewStatus`), so the tools can't be picked until Pause or Stop.
+  // Gizmos are off while the preview runs (`Renderer/PreviewStatus`); tools unlock at Pause or Stop.
   const previewRunning = useScenePreview() === 'running';
   const disableGizmos = isSpawnAreaSelected || previewRunning;
 

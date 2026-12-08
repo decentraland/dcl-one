@@ -12,7 +12,6 @@ let nextItem = ITEM;
 
 type Terms = { cents: number | null; mana?: number | null; splittable?: boolean; available?: number | null };
 
-/** A store mint (Polygon, one Credits group for all of them) with the given quotes; null means that method is out. */
 function mint({ cents, mana = 1, splittable = true, available = null }: Terms): PurchaseOffer {
   const base = storeMint(s, "wearable", nextItem++);
   const quotes: Quote[] = [];
@@ -121,7 +120,6 @@ describe("planCartSplit: a cart's Credits and MANA parts", () => {
       line("d", mint({ cents: 20, mana: null })),
       line("e", mint({ cents: 5 })),
     ];
-    // d (Credits only) is covered first: 257 - 20 leaves 237. a costs 120 (117 left); b's 210 does not fit, so it takes 110.
     expect(planned(plan(cart, 257))).toEqual({
       credits: ["a", "d"],
       split: { lineId: "b", legCents: 110, priceCents: 201 },
@@ -159,7 +157,6 @@ describe("planCartSplit: a cart's Credits and MANA parts", () => {
 
   it("only a session with a web3 wallet has a split, a Credits-and-MANA-lines one included", () => {
     for (const session of [web2(), SIGNED_OUT]) {
-      // A web2 session's MANA quote is still served, with a wallet required: a cart could otherwise put the parcel in MANA.
       const cart = [line("mint", storeMint(session)), line("parcel", parcelResale(session))];
       expect(planCartSplit(cart, session, { creditsBalance: usdCents(120) }), session.kind).toEqual({
         ok: false,
@@ -255,9 +252,7 @@ describe("planCartSplit: a cart's Credits and MANA parts", () => {
       expect(creditsCents).toBe(charged + (split?.legCents ?? 0));
       expect(creditsCents).toBeLessThanOrEqual(balance);
     }
-    // A planner that refused every cart would check nothing above. So at least 50 of these carts must get a plan with a split
-    // line and 50 one without, and the rest must be refused for reasons these carts can give (no line lacks both methods, none
-    // sits in a group over the cap, no MANA balance is passed).
+    // A planner that refused every cart would check nothing above: at least 50 carts must get a split line and 50 none, and the rest must be refused for reasons these carts can give.
     expect([...outcomes.keys()].filter((o) => !["split", "whole", "creditsShort", "noCreditsPart", "noManaPart"].includes(o))).toEqual([]);
     expect(outcomes.get("split") ?? 0, "plans with a split line").toBeGreaterThanOrEqual(50);
     expect(outcomes.get("whole") ?? 0, "plans of whole lines only").toBeGreaterThanOrEqual(50);

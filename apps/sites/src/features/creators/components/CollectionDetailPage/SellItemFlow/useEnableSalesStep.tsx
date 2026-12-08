@@ -7,7 +7,6 @@ import { toSellItemError, type SellFailureReason } from '@/data/lib/creators/sal
 import { PendingModal } from '../../PendingModal'
 import { EnableSalesModal, type EnableSalesReason } from './EnableSalesModal'
 
-// A wallet transaction/signature is first prompted, then (once signed) confirmed or stored.
 export type Phase = 'confirm' | 'pending'
 
 type Step = 'enable' | 'enabling' | 'done'
@@ -17,25 +16,17 @@ type Options = {
   session: Session
   reason: EnableSalesReason
   onClose: () => void
-  /** The transaction failed for a reason other than the creator dismissing the wallet prompt. */
   onFailed: (reason: SellFailureReason) => void
 }
 
 type EnableSalesStep = {
-  /**
-   * The Enable Sales dialog or its wallet status while sales still need enabling; null once they are. After a
-   * failure it is the dialog again, so the flow's error view retries by stepping aside.
-   */
   modal: ReactElement | null
   isPending: boolean
 }
 
 /**
- * The Enable Sales step a sale starts with while the current marketplace cannot mint the collection: one
- * transaction, with a whole-dialog "confirm in your wallet" status for web3 wallets that the creator can
- * back out of. A backed-out transaction can still be signed, so it is never sent twice: confirming again
- * picks the one in flight back up, or moves on if it already went through. Backing out of that resumed prompt
- * while it is still unsigned gives up on it, so a wallet that never settles cannot block sending a new one.
+ * The Enable Sales step a sale starts with while the current marketplace cannot mint the collection. A backed-out
+ * transaction is never sent twice: confirming again picks the one in flight back up, or moves on if it went through.
  */
 export function useEnableSalesStep({ collection, session, reason, onClose, onFailed }: Options): EnableSalesStep {
   const { t } = useTranslation()
@@ -45,13 +36,9 @@ export function useEnableSalesStep({ collection, session, reason, onClose, onFai
 
   const [step, setStep] = useState<Step>(salesEnabled ? 'done' : 'enable')
   const [phase, setPhase] = useState<Phase>('confirm')
-  // Bumped when the creator backs out of the wallet prompt, so that attempt's outcome is ignored.
   const attempt = useRef(0)
-  // The unsettled transaction, if any, and whether its wallet prompt was signed.
   const inFlight = useRef<{ id: number; signed: boolean } | null>(null)
-  // A transaction went through, even one the creator backed out of.
   const enabled = useRef(false)
-  // The status shown is a backed-out transaction picked back up.
   const resumed = useRef(false)
 
   function start() {
@@ -60,7 +47,6 @@ export function useEnableSalesStep({ collection, session, reason, onClose, onFai
       return
     }
     if (inFlight.current) {
-      // Resume the backed-out transaction instead of sending a second one.
       attempt.current = inFlight.current.id
       resumed.current = true
       setPhase(inFlight.current.signed ? 'pending' : 'confirm')
@@ -91,7 +77,6 @@ export function useEnableSalesStep({ collection, session, reason, onClose, onFai
           if (attempt.current !== sent.id) return
           setStep('enable')
           const failure = toSellItemError(cause).reason
-          // Dismissing the wallet prompt is the creator changing their mind, not a failure to report.
           if (failure !== 'rejected') onFailed(failure)
         }
       }

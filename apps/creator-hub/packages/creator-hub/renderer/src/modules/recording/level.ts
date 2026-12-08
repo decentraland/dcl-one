@@ -10,7 +10,6 @@ export function onMicLevel(listener: Listener): () => void {
   return () => void listeners.delete(listener);
 }
 
-// Publishes the peak of a chunk of 16-bit little-endian PCM, as 0..1.
 export function publishMicLevel(pcm: Uint8Array): void {
   if (listeners.size === 0) return;
   const view = new DataView(pcm.buffer, pcm.byteOffset, pcm.byteLength);

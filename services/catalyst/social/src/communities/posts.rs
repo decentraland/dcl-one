@@ -300,7 +300,6 @@ pub async fn create_post(
         .fetch_optional(&state.pool)
         .await
     ));
-    // A replayed key answers with the post it stored the first time.
     let (post_id, content, created_at) = match inserted {
         Some((post_id, created_at)) => (post_id, content, created_at),
         None => match try_resp!(map_db(
@@ -339,8 +338,6 @@ pub async fn create_post(
                 .into_response();
         }
     };
-    // upstream `createPost`: POST_ADDED to every member but the author (a
-    // replayed key is the same post, so the same notification rows)
     state
         .notify_community_event(
             "community_post_added",

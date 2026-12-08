@@ -71,7 +71,6 @@ export type GetOptions = {
   query?: Query;
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
-  /** Retain the server message for endpoints with a structured error contract. */
   readErrorBody?: boolean;
   cache?: RequestCache;
   headers?: Record<string, string>;
@@ -227,7 +226,6 @@ export async function signedGetJSON<T>(
   }
 }
 
-/** An unsigned JSON `POST` for the node's public batch reads (`/lambdas/profiles`, `/content/entities/active`). */
 export async function postPublicJSON(
   path: string,
   body: unknown,

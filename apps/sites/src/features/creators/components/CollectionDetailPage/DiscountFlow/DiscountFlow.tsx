@@ -27,34 +27,25 @@ type View = 'form' | 'settling' | 'success' | 'error' | 'unconfirmed'
 type Props = {
   collection: Collection
   session: Session
-  /** The collection as the discount modal reads it. */
   sale: SaleableCollection
   onClose: () => void
 }
 
-/**
- * Create a discount over the collection with the Shop's own modal: one wallet signature, no transaction and no fee.
- * Around it, what the Shop's modal doesn't do: settle a coupon signed earlier whose storing got no answer before
- * anything new is signed, and wait on a create still in flight from a dialog the creator closed.
- */
 export function DiscountFlow({ collection, session, sale, onClose }: Props) {
   const { t } = useTranslation()
   const intl = useIntl()
   const social = isSocialLogin(session)
   const create = useCreateDiscount(session)
   const { creating } = useDiscountInFlight({ collectionId: collection.id })
-  // A coupon signed earlier, here or before a reload, whose storing was never confirmed: settle it before the form.
   const [view, setView] = useState<View>(() =>
     unconfirmedCreateOf(session.address, collection.id) ? 'unconfirmed' : 'form'
   )
   const [failure, setFailure] = useState<DiscountFailureReason>('generic')
-  // A create from a dialog the creator closed counts too: while it posts, and once it went through.
   useBeforeUnloadGuard(creating)
   const createdAtOpen = useRef(lastCreatedDiscount(collection.id))
   const createdMeanwhile = lastCreatedDiscount(collection.id) !== createdAtOpen.current
 
   function sign(terms: SaleTerms, onSigned: () => void) {
-    // Another tab may have left a signed coupon unconfirmed since this opened: settle that one first.
     if (unconfirmedCreateOf(session.address, collection.id)) {
       setView('unconfirmed')
       return Promise.reject(new DiscountError('unconfirmed', 'An unconfirmed discount needs settling first'))
@@ -62,7 +53,6 @@ export function DiscountFlow({ collection, session, sale, onClose }: Props) {
     return create.mutateAsync({ collection, ...terms, discountedCount: sale.listedCount, onSigned })
   }
 
-  /** Stores the coupon already signed (or finds it stored); never asks for a new signature. */
   function retryUnconfirmed() {
     const pending = unconfirmedCreateOf(session.address, collection.id)
     if (!pending) {
@@ -96,7 +86,6 @@ export function DiscountFlow({ collection, session, sale, onClose }: Props) {
     )
   }
 
-  /** Lets the creator sign a new one on their word: the unconfirmed one stays recorded and may still be on sale. */
   function discardUnconfirmed() {
     const pending = unconfirmedCreateOf(session.address, collection.id)
     if (pending) acknowledgeUnconfirmedCreate(session.address, pending.payload.signature)
@@ -104,9 +93,7 @@ export function DiscountFlow({ collection, session, sale, onClose }: Props) {
   }
 
   const unconfirmed = unconfirmedCreateOf(session.address, collection.id)
-  // A create from a dialog the creator closed is still posting: wait on it, then show how it went. This dialog's
-  // own create is shown by the modal itself.
-  // And once a closed dialog's create ends with its storing unconfirmed, settle that coupon rather than show the form.
+  // A create from a closed dialog is waited on, then shown; a closed dialog's unconfirmed storing settles its coupon.
   const unconfirmedNow = view === 'form' && !creating && !!unconfirmedCreateOf(session.address, collection.id)
   const shown: View | 'in_flight' =
     (view === 'form' || view === 'unconfirmed') && createdMeanwhile && !create.isSuccess

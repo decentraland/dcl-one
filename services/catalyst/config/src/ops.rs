@@ -5,9 +5,6 @@ use clap::Args;
 /// The operator plane's write switch.
 #[derive(Args, Clone, Debug)]
 pub struct OpsConfig {
-    // ops: the operator plane (src/ops, src/credits, src/explore/imposters).
-    // The credits ledger and the console's mutating routes are local
-    // authority, so they sit behind the social switch's twin.
     #[arg(long, env = "OPS_WRITES_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub ops_writes_enabled: bool,
 }

@@ -25,7 +25,6 @@ type ToggleProps = {
   testId?: string
 }
 
-/** The overlay button that opens and closes the customizer drawer. */
 export function AvatarCustomizerToggle({ open, onToggle, testId = 'avatar-customizer' }: ToggleProps) {
   const { t } = useTranslation()
   return (
@@ -51,7 +50,6 @@ type SwatchRowProps = {
   testId: string
 }
 
-/** A palette that scrolls sideways when the field is too narrow, with fades marking the hidden ends. */
 function SwatchRow({ label, colors, value, onChange, testId }: SwatchRowProps) {
   const ref = useRef<HTMLDivElement>(null)
   useScrollFades(ref)
@@ -76,7 +74,6 @@ function SwatchRow({ label, colors, value, onChange, testId }: SwatchRowProps) {
 }
 
 type DrawerProps = {
-  /** The base-avatars catalog; the outfit selects wait for it. */
   catalog: BaseWearable[] | undefined
   onClose: () => void
   testId?: string
@@ -89,7 +86,6 @@ type Slot =
   | { kind: 'color'; slot: keyof AvatarColors; colors: string[] }
   | { kind: 'wearable'; category: BaseWearableCategory }
 
-// Two columns, read left to right then top to bottom.
 const SLOTS: Slot[] = [
   { kind: 'shape' },
   { kind: 'color', slot: 'skin', colors: SKIN_COLORS },
@@ -101,10 +97,6 @@ const SLOTS: Slot[] = [
   { kind: 'wearable', category: WearableCategory.LOWER_BODY }
 ]
 
-/**
- * Body shape, skin / hair / eyes colors and the base outfit of the preview mannequin. Sits under the
- * preview (a bottom drawer, like the legacy editor's attributes bar) so the avatar stays visible.
- */
 export function AvatarCustomizerDrawer({ catalog, onClose, testId = 'avatar-customizer' }: DrawerProps) {
   const { t } = useTranslation()
   const bodyShape = useAvatarPreview(state => state.bodyShape)
@@ -187,7 +179,6 @@ export function AvatarCustomizerDrawer({ catalog, onClose, testId = 'avatar-cust
       )
     }
     const options = optionsByCategory[slot.category]
-    // "Hair" alone would clash with the hair color swatches above it.
     const label =
       slot.category === WearableCategory.HAIR
         ? t('item_editor.customizer.hair_style')

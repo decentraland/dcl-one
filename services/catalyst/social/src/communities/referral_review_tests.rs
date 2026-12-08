@@ -26,8 +26,6 @@ async fn reward_database_with_legacy_receipts(legacy: bool) -> Option<RewardData
     };
     let pool = &database.pool;
     if legacy {
-        // Reproduce the earlier PR bootstrap in a new, owned database. No
-        // existing database is reset or altered to manufacture the old shape.
         let column = "    received_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', clock_timestamp()),\n";
         assert_eq!(crate::db::SCHEMA_SQL.matches(column).count(), 1);
         let schema = crate::db::SCHEMA_SQL.replace(column, "");
@@ -302,8 +300,6 @@ async fn imported_paid_rewards_with_incomplete_images_are_not_requested_again() 
         assert_eq!(receipt, (Some(reward), Some(paid)));
         referral.drain_pending_rewards().await.unwrap();
         assert_eq!(rewards.load(Ordering::SeqCst), 0);
-        // Only image metadata needs reconciliation; the confirmed payment
-        // and the already-sent notification must never be replayed.
         sqlx::query("UPDATE social.referral_progress SET reward_response=jsonb_set(reward_response,'{image}','\"https://reward.example.org/repaired.png\"'),reward_retry_at=NULL WHERE invited_user=$1")
             .bind(&invited).execute(&pool).await.unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
@@ -355,7 +351,6 @@ async fn ambiguous_reward_responses_are_not_reissued_after_restart_or_login() {
                 let calls = calls.clone();
                 async move {
                     calls.fetch_add(1, Ordering::SeqCst);
-                    // The provider can have granted before either failure reply.
                     match failure {
                         "http" => (StatusCode::INTERNAL_SERVER_ERROR, "unconfirmed response"),
                         "malformed" => (StatusCode::OK, "unconfirmed response"),
@@ -433,8 +428,6 @@ async fn a_reward_body_timeout_is_quarantined_without_reposting() {
     };
     sqlx::query("INSERT INTO social.referral_progress(referrer,invited_user,status,tier_granted,reward_tier) VALUES($1,$2,'tier_granted',true,5)")
         .bind(&referrer).bind(&invited).execute(&pool).await.unwrap();
-    // Remove the test client's own 30-second timeout, so this exercises the
-    // adapter's deadline, not a default that serve deliberately does not use.
     let http = Outbound::for_tests().provider_profile(None, None).unwrap();
     let before = Referral::new(pool.clone(), http.clone(), settings.clone());
     let user = invited.clone();
@@ -1013,7 +1006,6 @@ async fn native_backdated_logins_share_a_server_timed_concurrent_quota_and_termi
     );
     sqlx::query("UPDATE social.referral_progress SET status='pending',tier_granted=false,login_days='{}' WHERE invited_user=$1")
         .bind(&invited).execute(&pool).await.unwrap();
-    // A future-dated prior occurrence may outlive its server quota window.
     sqlx::query("UPDATE social.referral_login_receipts SET received_at=timezone('UTC',now())-interval '24 hours 1 second',expires_at=timezone('UTC',now())+interval '4 minutes' WHERE invited_user=$1")
         .bind(&invited).execute(&pool).await.unwrap();
     referral
@@ -1119,7 +1111,6 @@ async fn logins_on_a_counted_date_leave_the_next_days_first_login_its_quota() {
         .await
         .unwrap();
     let now = chrono::Utc::now().timestamp_millis();
-    // What each `/ws` handshake calls.
     use crate::comms::interfaces::LoginRecorder;
     for _ in 0..200 {
         referral
@@ -1135,7 +1126,6 @@ async fn logins_on_a_counted_date_leave_the_next_days_first_login_its_quota() {
     .await
     .unwrap();
     assert_eq!(receipts, 1, "reconnects on a counted date take no slot");
-    // The next UTC day, still inside the rolling quota window.
     sqlx::query("UPDATE social.referral_progress SET login_days=ARRAY[(timezone('UTC',now())::date - 1)] WHERE invited_user=$1")
         .bind(&invited).execute(&pool).await.unwrap();
     referral
@@ -1174,7 +1164,6 @@ async fn the_login_recorder_retries_only_server_errors() {
         "400: {invalid:?}"
     );
 
-    // A held progress row runs into the login's lock timeout.
     let mut holder = pool.begin().await.unwrap();
     sqlx::query("SELECT 1 FROM social.referral_progress WHERE invited_user=$1 FOR UPDATE")
         .bind(&invited)
@@ -1211,8 +1200,6 @@ async fn earlier_native_receipts_upgrade_preserves_retries_and_server_quota() {
     let (referrer, invited) = (wallet(), wallet());
     sqlx::query("INSERT INTO social.referral_progress(referrer,invited_user,login_days) VALUES($1,$2,ARRAY['2026-01-01'::date])")
         .bind(&referrer).bind(&invited).execute(&pool).await.unwrap();
-    // Old expiry came from the client's occurrence, so it may already be due
-    // when the migration gives the retained facts a server quota timestamp.
     sqlx::query("INSERT INTO social.referral_login_receipts(invited_user,login_id,expires_at) SELECT $1,gen_random_uuid(),timezone('UTC',now())-interval '1 second' FROM generate_series(1,120)")
         .bind(&invited).execute(&pool).await.unwrap();
     let original: Vec<(uuid::Uuid, chrono::NaiveDateTime)> = sqlx::query_as(
@@ -1329,8 +1316,6 @@ async fn earlier_native_receipts_upgrade_preserves_retries_and_server_quota() {
         ),
         "login cleanup cannot discard the quota backfill either"
     );
-    // Advance the fixture's server receipt window, leaving original expiry and
-    // identity intact. Both horizons must finish before cleanup frees the IDs.
     sqlx::query("UPDATE social.referral_login_receipts SET received_at=timezone('UTC',now())-interval '25 hours'")
         .execute(&pool).await.unwrap();
     referral.drain_pending_rewards().await.unwrap();
@@ -1409,8 +1394,6 @@ async fn an_empty_reward_supply_is_retried_after_its_delay() {
     assert_eq!(rewards.load(Ordering::SeqCst), 1);
     assert_eq!(state(invited.clone()).await, (Some(5), false, false, true));
 
-    // Five minutes later the one-minute claim delay would be due; the empty
-    // supply delay is not.
     sqlx::query("UPDATE social.referral_progress SET reward_retry_at = reward_retry_at - interval '5 minutes' WHERE invited_user = $1")
         .bind(&invited)
         .execute(&pool)
@@ -1616,7 +1599,6 @@ async fn an_empty_reward_supply_defers_its_whole_tier() {
     for tier in [5, 5, 5, 10] {
         invited.push(grant_reward(&pool, tier, None).await);
     }
-    // A stored response completes locally even when its tier is empty.
     let (stored_referrer, stored) = (wallet(), wallet());
     sqlx::query("INSERT INTO social.referral_progress(referrer,invited_user,status,tier_granted,reward_tier,reward_response,reward_retry_at) VALUES($1,$2,'tier_granted',true,5,$3,timezone('UTC', now()) - interval '1 minute')")
         .bind(&stored_referrer)
@@ -1762,7 +1744,6 @@ async fn an_empty_reward_supply_asks_once_an_hour_for_rows_due_apart() {
     grant_reward(&pool, 5, Some("30 minutes")).await;
     grant_reward(&pool, 5, None).await;
 
-    // Ten-minute steps over four hours.
     let mut asked_at = Vec::new();
     for step in 0..24 {
         let before = rewards.load(Ordering::SeqCst);
@@ -1790,12 +1771,10 @@ async fn an_empty_reward_supply_still_asks_older_rows_while_grants_arrive() {
     };
     let pool = database.pool.clone();
     let (referral, asked, server) = recording_stub(&pool).await;
-    // The provider is asked for the referrer, so record that wallet.
     let older_referrer = wallet();
     sqlx::query("INSERT INTO social.referral_progress(referrer,invited_user,status,tier_granted,reward_tier,reward_retry_at) VALUES($1,$2,'tier_granted',true,5,timezone('UTC', now()) + interval '30 minutes')")
         .bind(&older_referrer).bind(wallet()).execute(&pool).await.unwrap();
 
-    // A new grant every twenty minutes for three hours, in ten-minute steps.
     let mut grants = 0;
     for step in 0..18 {
         if step % 2 == 0 {

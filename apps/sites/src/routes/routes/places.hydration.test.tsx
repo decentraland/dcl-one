@@ -44,10 +44,6 @@ beforeEach(async () => {
 
 const FLAG = "dapps-places-live-min-user";
 
-/**
- * The feature-flags service (as the server reads it) and this server's /internal/feature-flags, both with `variant`.
- * `serviceDown` makes the service fail, as on a cold start before its first answer.
- */
 function serveFlags(variant: string, { serviceDown = false } = {}) {
   vi.stubGlobal(
     "fetch",
@@ -217,14 +213,12 @@ describe("when hydrating the real Places document", () => {
       serveFlags("5", { serviceDown: true });
       const { data, browser, rail, flagReads } = await hydrateLive("https://example.org/places");
       expect(data.places.liveMinUsers).toBeNull();
-      // Every scene while no head count is known.
       expect(within(rail()).getByRole("link", { name: "Quiet" })).toBeTruthy();
       await act(async () => browser.router.navigate("/places?category=music"));
       await waitFor(() => expect(browser.router.state.navigation.state).toBe("idle"));
       expect(flagReads()).toBe(1);
       await waitFor(() => expect(within(rail()).queryByRole("link", { name: "Quiet" })).toBeNull());
       expect(within(rail()).getByRole("link", { name: "Busy" })).toBeTruthy();
-      // Known now: a later navigation does not read the flags again.
       await act(async () => browser.router.navigate("/places?category=art"));
       await waitFor(() => expect(browser.router.state.navigation.state).toBe("idle"));
       expect(flagReads()).toBe(1);
@@ -256,7 +250,6 @@ describe("when hydrating the real Places document", () => {
     container.innerHTML = renderToString(tree(data).element);
     document.body.append(container);
     const rail = () => within(container).getByRole("group", { name: "Live Now" });
-    // The server markup already leaves the quieter scene out.
     expect(within(rail()).getByRole("link", { name: "Busy" })).toBeTruthy();
     expect(within(rail()).queryByRole("link", { name: "Quiet" })).toBeNull();
     const recover = vi.fn();
@@ -267,7 +260,6 @@ describe("when hydrating the real Places document", () => {
     expect(recover).not.toHaveBeenCalled();
     expect(within(rail()).getByRole("link", { name: "Busy" })).toBeTruthy();
     expect(within(rail()).queryByRole("link", { name: "Quiet" })).toBeNull();
-    // This server's flags would now answer 0; the document keeps the head count it was rendered with.
     serveFlags("0");
     await act(async () => browser.router.navigate("/places?category=music"));
     await waitFor(() => expect(browser.router.state.navigation.state).toBe("idle"));

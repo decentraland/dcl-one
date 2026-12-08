@@ -44,7 +44,7 @@
         "wearables-v1.json": {
           "from": "src/data/wearablesV1/<name>.ts, each exported Wearable[] array, in the order getWearableV1Representation searches them (src/modules/metadata/wearable/index.ts): {collection, wearables: [{id, name, description, category, rarity, bodyShapes}]}",
           "generator": "python3 tooling/collections-v1-data.py wearables <collections-graph checkout at the revision> services/catalyst/content/src/validator/onchain/contracts/wearables-v1.json",
-          "sha256": "3de8b8b46e6b0a5c0979eb3dcbe8fda45f8c463e077ec366d6766db11f799fe6"
+          "sha256": "16624319b2229670a3948e83b73cd387d6f6ff4b6400a137f742b04c8cc0e0ae"
         }
       }
     },

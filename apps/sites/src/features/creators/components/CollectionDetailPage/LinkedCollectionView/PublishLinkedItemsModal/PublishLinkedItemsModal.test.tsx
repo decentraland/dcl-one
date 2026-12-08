@@ -120,7 +120,6 @@ describe('PublishLinkedItemsModal', () => {
 
     finishRead({ data: { available: 5, registered: true }, isError: false })
     await waitFor(() => expect(publishMutate).toHaveBeenCalledTimes(1))
-    // Nothing to buy: no payment phase among the few the creator sees.
     expect(screen.getByTestId('publish-linked-running')).toHaveTextContent('Prepare')
     expect(screen.getByTestId('publish-linked-running')).not.toHaveTextContent('Pay')
     expect(publishMutate.mock.calls[0][0]).toMatchObject({ slots: { available: 5 } })
@@ -156,7 +155,6 @@ describe('PublishLinkedItemsModal', () => {
   it('resumes an unfinished payment remembered from an earlier attempt instead of paying again', async () => {
     const payment = { txHash: '0xabc123', registration: false }
     localStorage.setItem(`linked-publish.pending.80002.0xabc.${collection.id}`, JSON.stringify({ payment }))
-    // Still pending, so the fee reads as if it were never sent: the run confirms it before buying anything.
     slotsData = { available: 0, registered: true }
     slotsRefetch.mockResolvedValue({ data: slotsData, isError: false })
     await goToPayment()

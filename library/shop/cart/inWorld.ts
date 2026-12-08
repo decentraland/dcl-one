@@ -43,38 +43,29 @@ import { SIGNED_OUT } from "../model/settlement";
 import { ADDRESS, CART_STAMP, MAX_PURCHASE_UNITS, sameItem, UINT, unitsOf, type ShopLine } from "./lines";
 
 export interface InWorldCartLine {
-  /** Lowercase. */
   contract: string;
   itemId: string;
   quantity: number;
   name: string;
   thumbnail?: string;
   rarity: string;
-  /** 'emote', or the wearable's category. */
   category?: string;
-  /** The creator's address. */
   creator: string;
-  /** The card's whole credits per unit when it was added: shown, never charged. */
   credits: number;
-  /** What was left of its supply then (null: unknown). */
   available: number | null;
   addedAt: number;
 }
 
-/** What ADD TO CART takes of an item. */
 export type InWorldCartInput = Omit<InWorldCartLine, "quantity" | "addedAt">;
 
 export type { CartStorage } from "./storage";
 
 const KEY_PREFIX = "dcl-inworld-shop:cart:v2:";
 const RECORD_VERSION = 2;
-/** Operations remembered as taken out of the cart (newest kept). */
 const MAX_APPLIED = 100;
 const OPERATION_ID = /^[0-9a-f-]{8,64}$/;
-/** A record's stamp: a random id. */
 const GUEST = "guest";
 
-/** Where a buyer's receipts are kept: apart from the cart's record, which no older page writes over. */
 const RECEIPTS_PREFIX = "dcl-inworld-shop:cart-receipts:v1:";
 const RECEIPTS_VERSION = 1;
 /** How long after a part was bought its receipt may take its quantities out of the cart on its own (7 days). */
@@ -92,9 +83,7 @@ export type CartReceiptState = "started" | "applied" | "resolved";
 interface ReceiptMarker {
   state: CartReceiptState;
   items: ShopLine[];
-  /** When the shell recorded the part bought. */
   boughtAt: number;
-  /** When this marker was written. */
   at: number;
 }
 
@@ -107,13 +96,11 @@ interface ReceiptsRecord {
   markers: Readonly<Record<string, ReceiptMarker>>;
 }
 
-/** A part of a mixed checkout, as the shell delivers it once bought (its `cartReceipt`). */
 export interface CartReceipt {
   buyer: string;
   operation: string;
   items: readonly ShopLine[];
   boughtAt: number;
-  /** The shell still lets it take its quantities out on its own (within its window). */
   auto: boolean;
 }
 
@@ -129,10 +116,8 @@ export interface CartReceipt {
  */
 export type ReceiptOutcome = "applied" | "already" | "resolved" | "reconcile" | "unread" | "unkept" | "deferred" | "changed" | "superseded";
 
-/** What a quantity change made from a part's reconciliation came to (InWorldCart.reconcileEdit). */
 export type ReconcileEdit = "edited" | "applied" | "resolved" | "unread" | "unkept" | "deferred" | "superseded";
 
-/** What every receipt action may be asked again holding the lock: whether its caller still wants it (see `superseded`). */
 export interface ReceiptOptions {
   stillWanted?: () => boolean;
 }
@@ -145,9 +130,7 @@ export interface ReceiptOptions {
 export type ReconcileStart = "ready" | "applied" | "resolved" | "unread" | "unkept" | "deferred" | "superseded";
 
 const keyOf = (account: string | null): string => KEY_PREFIX + (account ?? GUEST);
-/** An address as this page keeps them: lowercase. */
 const isAddress = (s: string): boolean => ADDRESS.test(s) && s === s.toLowerCase();
-/** How many units the cart holds. */
 export const cartUnits = unitsOf;
 
 function isLine(v: unknown): v is InWorldCartLine {
@@ -174,7 +157,6 @@ function isLine(v: unknown): v is InWorldCartLine {
   );
 }
 
-/** Units of an item a signed-out cart's transfer moved into an account's. */
 interface Taken {
   contract: string;
   itemId: string;
@@ -192,13 +174,10 @@ interface CartRecord {
   applied: readonly string[];
   adopted: readonly { id: string; taken: readonly Taken[] }[];
   transfer?: { id: string; to: string };
-  /** On a signed-out cart: what an account's cap left over from taking it, already offered to that account. */
   held?: string;
-  /** The record's revision: fresh with every write of this page's (none: last written by an older page). */
   stamp?: string;
 }
 const EMPTY: CartRecord = { lines: [], applied: [], adopted: [] };
-/** Transfers remembered as taken (newest kept). */
 const MAX_ADOPTED = 20;
 const isTaken = (t: unknown): t is Taken =>
   t != null &&
@@ -256,17 +235,14 @@ function parseRecord(raw: string, strict = false): CartRecord | null {
   return { lines, applied, adopted, ...(transfer ? { transfer } : {}), ...(held ? { held } : {}), ...(stamp ? { stamp } : {}) };
 }
 
-/** The most of one line a cart may hold: what is left of it, within the purchase's cap. */
 function capFor(line: Pick<InWorldCartLine, "available">, others: number): number {
   return Math.max(0, Math.min(line.available ?? MAX_PURCHASE_UNITS, MAX_PURCHASE_UNITS - others));
 }
 
 export interface InWorldCart {
-  /** The active account's lines (lowercase account; null signed out). */
   getSnapshot(): readonly InWorldCartLine[];
   subscribe(listener: () => void): () => void;
   scopeTo(account: string | null): void;
-  /** One more of the item (a new line, or one more of its line). False when the cart can't take it. */
   add(input: InWorldCartInput): Promise<boolean>;
   setQuantity(item: { contract: string; itemId: string }, quantity: number): Promise<void>;
   remove(item: { contract: string; itemId: string }): Promise<boolean>;
@@ -275,7 +251,6 @@ export interface InWorldCart {
    * each item as it bought. Once per operation; a repeat changes nothing.
    */
   applyPurchase(buyer: string, operation: string, items: readonly ShopLine[]): Promise<void>;
-  /** Whether one more unit of the item fits, against `item.available` (the stock as the caller reads it now). */
   canAdd(item: Pick<InWorldCartLine, "contract" | "itemId" | "available">): boolean;
   /**
    * A mixed checkout's part leaves the buyer's cart once (see ReceiptOutcome), under the cart's lock, every read of storage
@@ -315,16 +290,13 @@ export interface InWorldCart {
   checkoutSnapshot(account: string): Promise<CheckoutSnapshot | "unsaved" | "unreadable" | "oneWindow">;
 }
 
-/** The cart CHECKOUT buys: its lines and the stamp of the record they were read from. */
 export interface CheckoutSnapshot {
   lines: ShopLine[];
   stamp: string;
 }
 
-/** Calls back with the storage key another tab wrote (null: it cleared storage); returns the unsubscribe. */
 export type StorageWatch = (onChange: (key: string | null) => void) => () => void;
 
-/** Runs `fn` holding the cart's lock, which every tab's cart writes take; resolves with what it returns. */
 export type CartLock = <T>(fn: () => T) => Promise<T>;
 
 /**
@@ -340,10 +312,8 @@ export function localCartLock(): CartLock {
   };
 }
 
-/** The Web Lock every tab's cart writes take. */
 export const CART_LOCK = "dcl-inworld-shop:cart";
 
-/** What the cart takes from its host: storage, another tab's writes, the lock, ids and the clock. */
 export interface InWorldCartHost {
   storage: () => CartStorage | null;
   watch: StorageWatch;
@@ -362,17 +332,12 @@ export function createInWorldCart(host: InWorldCartHost): InWorldCart {
   const crossTab = host.crossTab ?? (() => false);
   const listeners = new Set<() => void>();
   let account: string | null = null;
-  /** The active account's record; its lines are the snapshot. */
   let current: CartRecord = EMPTY;
   type Change = (record: CartRecord) => CartRecord | null;
-  /** What storage last gave for each record (its text and the record parsed from it). */
   const stored = new Map<string, { raw: string | null; record: CartRecord }>();
-  /** This page's changes to a record that storage didn't take yet, replayed on what storage holds. */
   const pending = new Map<string, Change[]>();
-  /** The last view of each record: what storage held, with the very list of pending changes put on it. */
   const views = new Map<string, { base: CartRecord; changes: readonly Change[]; record: CartRecord }>();
 
-  /** The record as storage holds it now; what it last gave when it can't be read. */
   const fromStorage = (key: string): CartRecord => {
     let raw: string | null;
     try {
@@ -402,14 +367,12 @@ export function createInWorldCart(host: InWorldCartHost): InWorldCart {
     const base = fromStorage(key);
     const changes = pending.get(key);
     if (!changes || changes.length === 0) return base;
-    // The same base and the same list (each change makes a new one), or it is put together again.
     const view = views.get(key);
     if (view && view.base === base && view.changes === changes) return view.record;
     const record = changes.reduce((r, change) => change(r) ?? r, base);
     views.set(key, { base, changes, record });
     return record;
   };
-  /** Writes the whole record in one go; false when storage didn't take it. */
   const persist = (key: string, next: CartRecord): boolean => {
     try {
       const s = storage();
@@ -477,7 +440,6 @@ export function createInWorldCart(host: InWorldCartHost): InWorldCart {
   const adopt = (who: string): void => {
     unfinished.delete(who);
     const refused = (): void => void unfinished.add(who);
-    /** The signed-out cart less what a transfer took, with no transfer under way; false when refused. */
     const letGo = (guest: CartRecord, taken: readonly Taken[], held?: string): boolean => {
       const lines = guest.lines.flatMap((l) => {
         const units = taken.find((t) => sameItem(t, l))?.units ?? 0;
@@ -555,7 +517,6 @@ export function createInWorldCart(host: InWorldCartHost): InWorldCart {
   };
 
   const notify = (): void => listeners.forEach((l) => l());
-  /** The active account's record as it stands now, shown. */
   const refresh = (): void => {
     const next = read(account);
     if (next === current) return;
@@ -578,14 +539,12 @@ export function createInWorldCart(host: InWorldCartHost): InWorldCart {
       return changed;
     });
 
-  /** A record as changed, free of what it held for an account (or null, unchanged). */
   const withoutHeld = (record: CartRecord | null): CartRecord | null => {
     if (!record?.held) return record;
     const { held: _held, ...rest } = record;
     return rest;
   };
 
-  /** Lines with a line's quantity set, within its cap, or null when that changes nothing. */
   const withQuantity = (
     record: CartRecord,
     item: { contract: string; itemId: string },

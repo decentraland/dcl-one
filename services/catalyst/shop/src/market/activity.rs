@@ -99,8 +99,7 @@ where
     F: Fn(i64) -> Fut,
     Fut: std::future::Future<Output = Result<(Vec<T>, i64), Response>>,
 {
-    // One page at a time: a leg read from the shop's indexes holds a pooled
-    // read snapshot per page, and a page that comes back short ends the leg.
+    // One page at a time: a leg reads the shop's indexes with a pooled snapshot per page, and a short page ends the leg.
     let mut out = Vec::new();
     for skip in (0..INTERNAL_FETCH_CAP).step_by(crate::market::casts::page(READER_MAX_FIRST)) {
         match fetch(skip).await {
@@ -777,7 +776,6 @@ mod tests {
         let stale_signed = insert_trade(&state.pool, &me, &other).await;
         let stale_received = insert_trade(&state.pool, &other, &me).await;
         let budget = crate::market::trades::max_age(settings.trades_sync_interval).as_secs() as i32;
-        // Distinct instants, so no two collapse under the activity's dedup key.
         sqlx::query(
             "UPDATE shop.trades SET \
                 created_at = timezone('UTC', now()) - make_interval(secs => array_position($1::uuid[], id)), \
@@ -891,7 +889,6 @@ mod tests {
             "{body}"
         );
 
-        // No address, as marketplace-server's clients ask: the signer's own.
         let (status, body) = call(
             state.clone(),
             "/v1/activity",

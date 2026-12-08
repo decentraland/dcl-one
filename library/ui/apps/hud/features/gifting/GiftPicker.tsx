@@ -1,11 +1,3 @@
-// The gift picker: "Send a Gift to <name>" with the recipient's face and
-// address, a search, WEARABLES and EMOTES tabs over the player's owned on-chain items (newest first, 16 a page, more
-// as the grid scrolls), and a footer that warns the gift can't be undone or names what is about to be sent. SEND GIFT
-// hands the chosen token to the host (`@hud-host`'s `gifting`), which checks it, signs it and shows its progress.
-//
-// Rules (explorer-core features/gifting/picker): pending gifts don't count as copies, an equipped item can be picked
-// only with a spare copy, and the token sent is the newest-transferred one neither equipped nor pending. An item that
-// isn't a Polygon collection item is refused: a gift is a gasless Polygon meta-transaction.
 
 import { Button, Spinner } from '@dcl/one-ui'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -22,7 +14,6 @@ import { usePendingGifts } from './useGifting'
 import styles from './GiftPicker.module.css'
 
 const SEARCH_DEBOUNCE_MS = 500
-/** Shown when the host refused or didn't answer: the picker is already closed. */
 const OPEN_FAILED = 'There was an error while trying to process your request. Please try again!'
 const TABS: TabItem<CatalogKind>[] = [
   { id: 'wearables', label: 'WEARABLES' },
@@ -34,7 +25,6 @@ interface GiftRecipient {
   name: string
 }
 
-/** Opens the picker for a recipient. */
 export function openGiftPicker(recipient: GiftRecipient): void {
   openPopup((close) => <GiftPicker recipient={recipient} onClose={close} />)
 }
@@ -57,8 +47,6 @@ export function GiftPicker({ recipient, onClose }: { recipient: GiftRecipient; o
   const name = profile?.name || recipient.name
   const color = knownUserColor(recipient.address, name)
 
-
-  // The search applies half a second after the last keystroke.
   useEffect(() => {
     const t = setTimeout(() => setQuery(search), SEARCH_DEBOUNCE_MS)
     return () => clearTimeout(t)

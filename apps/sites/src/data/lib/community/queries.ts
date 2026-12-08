@@ -12,15 +12,10 @@ import {
   type MembersPage,
 } from "../catalyst/social/community-detail";
 
-/** The Sites root default, declared here so a loader's dehydrated data and the page agree on freshness. */
 export const COMMUNITY_STALE_MS = 30_000;
 
 const account = (identity: AuthIdentity) => identity.signer.toLowerCase();
 
-/**
- * Public keys are `["community", part, id]`. What depends on who reads it (the member's role, a
- * private community's members, the member's requests) sits under `["private", account, "community", ...]`.
- */
 export const communityKeys = {
   detail: (id: string) => ["community", "detail", id] as const,
   members: (id: string) => ["community", "members", id] as const,
@@ -29,14 +24,9 @@ export const communityKeys = {
   viewerMembers: (signer: string, id: string) =>
     ["private", signer.toLowerCase(), "community", "members", id] as const,
   requests: (signer: string) => ["private", signer.toLowerCase(), "community", "requests"] as const,
-  /** Where a signed-out visitor's disabled reads sit: no account, so nothing under "private". */
   signedOut: (part: string, id: string) => ["community", "signed-out", part, id] as const,
 };
 
-/**
- * After a member joins, asks to join or withdraws: their standing, and for a join the community's
- * count and members, are read again.
- */
 export function invalidateAfterMembershipChange(
   client: QueryClient,
   signer: string,
@@ -62,10 +52,6 @@ export const communityQuery = (id: string) =>
     queryFn: ({ signal }) => fetchCommunity(id, { signal }),
   });
 
-/**
- * The community read as the signed-in member: the same record plus their role. Signed out it is
- * disabled, under a key that names no account.
- */
 export const viewerCommunityQuery = (identity: AuthIdentity | null, id: string) =>
   queryOptions({
     queryKey: identity ? communityKeys.viewer(account(identity), id) : communityKeys.signedOut("viewer", id),
@@ -76,10 +62,6 @@ export const viewerCommunityQuery = (identity: AuthIdentity | null, id: string) 
 const nextOffset = (size: number) => (last: { hasMore: boolean }, pages: unknown[]) =>
   last.hasMore ? pages.length * size : undefined;
 
-/**
- * One community's members, a page at a time. With an identity they are read signed, as that member
- * (a private community shows them to members only) and cached under the member's account.
- */
 export const membersQuery = (id: string, identity?: AuthIdentity | null) =>
   infiniteQueryOptions({
     queryKey: identity ? communityKeys.viewerMembers(account(identity), id) : communityKeys.members(id),
@@ -103,7 +85,6 @@ export const eventsQuery = (id: string) =>
     },
   });
 
-/** The member's pending requests to join; disabled (`identity` null) when not needed. */
 export const joinRequestsQuery = (identity: AuthIdentity | null) =>
   queryOptions({
     queryKey: identity ? communityKeys.requests(account(identity)) : communityKeys.signedOut("requests", ""),

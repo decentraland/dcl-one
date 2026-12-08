@@ -64,7 +64,6 @@ impl std::fmt::Debug for Identity {
 }
 
 fn derived_key(purpose: &str, material: &str, index: u32, counter: u32) -> Wallet {
-    // A digest that is not a valid key is astronomically unlikely; a salt keeps the loop honest.
     for salt in 0u32.. {
         let digest = Sha256::new()
             .chain_update(b"comms-e2e test key\0")
@@ -378,7 +377,6 @@ mod tests {
         assert_eq!(announced_version(&visitor), 1);
         assert_eq!(announced_version(&visitor.second_device()), 1);
         assert_eq!(announced_version(&visitor.same_device()), 1);
-        // the handshake still verifies
         let now = now_ms();
         let ClientMessage {
             message: Some(client_message::Message::Handshake(request)),
@@ -398,14 +396,12 @@ mod tests {
         assert_eq!(first.address(), Identity::visitor("crowd-a", 3).address());
         assert_ne!(first.address(), Identity::visitor("crowd-a", 4).address());
         assert_ne!(first.address(), Identity::visitor("crowd-b", 3).address());
-        // and never a wallet a run's own players have
         assert_ne!(first.address(), Identity::derive("crowd-a", 3).address());
     }
 
     #[test]
     fn a_seeded_guest_wallet_is_the_explorers_on_another_device() {
-        // the addresses the explorer's own tool prints for these seeds (`harness-util address
-        // --seed <n>`), which a headless explorer started with `--wallet-seed <n>` signs as
+        // Addresses `harness-util address --seed <n>` prints; a headless explorer started with `--wallet-seed <n>` signs as them.
         for (seed, address) in [
             (7, "0x16af891c5e59ba6e773680580ee412c0a176a48b"),
             (
@@ -415,7 +411,6 @@ mod tests {
         ] {
             let identity = Identity::seeded_guest_wallet(seed, "another device");
             assert_eq!(identity.address(), address, "seed {seed}");
-            // its own session key, not the wallet key the explorer signs with
             assert_ne!(identity.session(), identity.address());
             assert_ne!(
                 identity.session(),
@@ -477,7 +472,6 @@ mod tests {
         let first = Identity::from_wallet_key(&key, "run/listener").unwrap();
         let again = Identity::from_wallet_key(&key, "run/listener").unwrap();
         assert_eq!(first.address(), again.address());
-        // nothing anyone can recompute: the same inputs give another device key
         assert_ne!(first.session(), again.session());
         assert_ne!(first.second_device().session(), first.session());
         assert_eq!(first.same_device().session(), first.session());
@@ -494,7 +488,6 @@ mod tests {
                 <= now_ms() + crate::casts::millis_i64(WALLET_KEY_MANDATE)
         );
 
-        // the server still accepts the handshake it signs
         let ClientMessage {
             message: Some(client_message::Message::Handshake(request)),
         } = first.pulse_handshake(now, None)
@@ -537,7 +530,6 @@ mod tests {
         assert_eq!(chain[2].payload, "dcl-challenge");
         let verified = dcl_auth::verify_auth_chain(&chain, "dcl-challenge", None);
         assert!(verified.is_ok(), "{verified:?}");
-        // signed for one challenge, it does not pass for another
         assert!(dcl_auth::verify_auth_chain(&chain, "dcl-other", None).is_err());
     }
 }

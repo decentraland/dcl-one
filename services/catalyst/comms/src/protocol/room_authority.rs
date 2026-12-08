@@ -224,10 +224,8 @@ mod tests {
     }
 
     const WALLET: &str = "0x1111111111111111111111111111111111111111";
-    // One test per frame, pinning today's bytes. Before system-change-3 merged
-    // them, Pulse's client declaration and the gatekeeper's server declaration
-    // each encoded and decoded exactly these vectors (the renewal and release
-    // context was one Pulse type and two gatekeeper types, `Renew`, `Release`).
+    // One test per frame, pinning today's bytes. Before system-change-3 merged them, Pulse's client and the
+    // gatekeeper's server each encoded and decoded exactly these vectors (`Renew`, `Release`).
 
     fn vector(parts: &[&[u8]]) -> Vec<u8> {
         parts.concat()

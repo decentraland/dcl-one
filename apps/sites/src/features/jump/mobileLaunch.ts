@@ -2,7 +2,6 @@ import { STORES } from "../download/actions";
 import type { DetectedPlatform } from "../download/options";
 import { parsePosition } from "@/data/lib/catalyst/jump/jump";
 
-/** Play Store id of the mobile explorer (its `package/unique_name`). */
 const ANDROID_PACKAGE = "org.decentraland.godotexplorer";
 
 /** A phone has to switch apps before the page reports hidden; under about a second a real launch looks failed. */
@@ -14,8 +13,7 @@ const REALM = /^[a-zA-Z0-9._-]{1,64}$/;
 export type MobileLaunch = { href: string; storeUrl: string; android: boolean };
 
 /**
- * The app's `decentraland://open` route teleports with the position and realm it carries; a bare
- * `decentraland://` has no route. Both values are re-validated because they come from the page URL.
+ * `decentraland://open` teleports to the position and realm it carries, both re-validated since they come from the page URL. A bare `decentraland://` has no route.
  */
 export function mobileDeepLink(target: { coordinates: [number, number]; realm?: string }): string {
   const params = new URLSearchParams();
@@ -32,7 +30,6 @@ export function androidIntentUrl(deepLink: string, storeUrl: string): string {
   return `intent://${target}#Intent;scheme=decentraland;package=${ANDROID_PACKAGE};S.browser_fallback_url=${encodeURIComponent(storeUrl)};end`;
 }
 
-/** On a phone Jump In opens the installed app; null on desktop, where it opens the web explorer. */
 export function mobileLaunch(platform: DetectedPlatform, target: { coordinates: [number, number]; realm?: string }): MobileLaunch | null {
   if (platform.kind !== "mobile") return null;
   const deepLink = mobileDeepLink(target);
@@ -43,9 +40,8 @@ export function mobileLaunch(platform: DetectedPlatform, target: { coordinates: 
 }
 
 /**
- * iOS has no store fallback for an unknown scheme: fire the deep link and, when the page never loses
- * focus within the timeout, send the visitor to the App Store. Call it from the click itself, or the
- * navigation is blocked.
+ * iOS has no store fallback for an unknown scheme: fire the deep link and send the visitor to the App Store if the page never loses focus in time.
+ * Call it from the click itself, or the navigation is blocked.
  */
 export function openOnIos(launch: MobileLaunch, timeoutMs = LAUNCH_TIMEOUT_MS): Promise<boolean> {
   let left = false;
@@ -79,7 +75,6 @@ export function openOnIos(launch: MobileLaunch, timeoutMs = LAUNCH_TIMEOUT_MS): 
   });
 }
 
-/** Jump In's link and click for this visitor: the web explorer on desktop, the app on a phone. */
 export function jumpInFor(
   playHref: string | undefined,
   launch: MobileLaunch | null,

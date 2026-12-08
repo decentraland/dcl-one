@@ -1,5 +1,3 @@
-// What a card's and the detail's buttons do: the reminder, the calendar and share links, the
-// jump, and the analytics each sends.
 
 import { useMemo } from 'react'
 import { showToast } from '../../design'
@@ -13,8 +11,6 @@ export interface EventActions {
   remind: (event: EventData) => void
   reminding: (event: EventData) => boolean
   addToCalendar: (event: EventLinkSource, start?: Date) => void
-  /** Travel to the event and close the Events page. False when nothing happened: the event names
-   *  no world to travel to, or the startup lobby is not taking picks yet. */
   jumpIn: (event: EventData) => boolean
   shareOnX: (event: EventLinkSource) => void
   copyLink: (event: EventLinkSource) => void
@@ -50,7 +46,6 @@ export function useEventActions(): EventActions {
         const outcome = dest.kind === 'world' ? changeRealm(dest.realm) : teleportToPlace(dest.x, dest.y)
         if (outcome === 'refused') return false
         track('event_jumped_in', eventAnalytics(event))
-        // not a toggle: over the startup lobby the pick has closed the page already
         close()
         return true
       },

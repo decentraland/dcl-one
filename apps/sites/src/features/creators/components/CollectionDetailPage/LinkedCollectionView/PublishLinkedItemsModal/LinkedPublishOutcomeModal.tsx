@@ -10,11 +10,9 @@ type Props = {
   outcome: 'success' | LinkedPublishError
   onClose: () => void
   onRetry: () => void
-  /** Drops a payment that never confirms, for a creator who cancelled it in their wallet. */
   onForgetPayment?: () => void
 }
 
-// Reasons with their own copy; the rest share the generic one.
 const DESCRIBED: LinkedPublishFailureReason[] = [
   'rejected',
   'reverted',
@@ -25,10 +23,8 @@ const DESCRIBED: LinkedPublishFailureReason[] = [
   'tos_failed',
   'push_failed'
 ]
-// Once a review is pending there is nothing to retry; a reverted transaction charged nothing and can be sent again.
 const UNRETRIABLE: LinkedPublishFailureReason[] = ['pending_review']
 
-/** The end of the linked publish wizard: sent for review, or what failed and whether to try again. */
 export function LinkedPublishOutcomeModal({ outcome, onClose, onRetry, onForgetPayment }: Props) {
   const { t } = useTranslation()
   if (outcome === 'success') return <PublishSuccessModal onDone={onClose} />

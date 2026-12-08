@@ -25,7 +25,6 @@ import type { LocationMetrics, MetricRow } from './metricsApi';
  * some of the 26 — so every field falls back on its own.
  */
 
-/** Every metric the service exports. */
 export const METRIC_NAMES = [
   'avg_afk_seconds_per_user_30d',
   'avg_afk_seconds_per_user_60d',
@@ -57,7 +56,6 @@ export const METRIC_NAMES = [
 
 export type MetricName = (typeof METRIC_NAMES)[number];
 
-/** The metrics whose rows carry `series: null`. Every other one splits three ways. */
 export const SINGLE_SERIES_METRICS = [
   'concurrent_users_avg_30d',
   'concurrent_users_avg_60d',
@@ -78,12 +76,10 @@ const COHORT_SETTLING_DAYS = 14;
 
 const rowsOf = (bag: Bag, name: MetricName): MetricRow[] => bag[name] ?? [];
 
-/** A platform-split metric with no period: one value for the whole window. */
 function platformValue(bag: Bag, name: SplitMetric, series: Platform): number | null {
   return rowsOf(bag, name).find(row => row.series === series)?.value ?? null;
 }
 
-/** A metric that has no series: its single value for the whole window. */
 function singleValue(bag: Bag, name: SingleSeriesMetric): number | null {
   return rowsOf(bag, name)[0]?.value ?? null;
 }
@@ -161,12 +157,6 @@ function platforms(bag: Bag, name: SplitMetric, transform = (value: number | nul
   } satisfies PlatformBreakdown;
 }
 
-/**
- * Whether the API returned nothing for this location — either because the wallet
- * may not read it or because today's export holds no rows. The two are
- * deliberately indistinguishable, so both render as "no data yet", never as an
- * error.
- */
 export const hasNoData = (location: LocationMetrics): boolean =>
   Object.keys(location.metrics).length === 0;
 
@@ -197,7 +187,6 @@ export function toVisits({ metrics }: LocationMetrics, window: MetricsWindow): P
   };
 }
 
-/** `exportedAt` is the snapshot's export stamp, which decides which Day 7 cohorts are still settling. */
 export function toRetention(
   { metrics }: LocationMetrics,
   window: MetricsWindow,
@@ -236,7 +225,6 @@ export function toEngagement(
   };
 }
 
-/** The headline figures one row of the Places list shows. */
 export function toSummary(
   location: LocationMetrics,
   window: MetricsWindow,

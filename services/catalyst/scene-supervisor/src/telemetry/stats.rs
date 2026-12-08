@@ -524,7 +524,6 @@ mod tests {
         assert!(sanitize(&sample(2, "42"), NOW, &mut order).is_none());
         assert!(sanitize(&sample(3, "43"), NOW, &mut order).is_none());
         assert!(sanitize(&sample(3, "42"), NOW, &mut order).is_some());
-        // a new incarnation starts a fresh order
         let mut order = Ordering::default();
         assert!(sanitize(&sample(1, "43"), NOW, &mut order).is_some());
     }

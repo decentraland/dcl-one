@@ -21,7 +21,6 @@ import {
   JumpInCTA,
 } from "@dcl/one-ui";
 
-
 import { useAuth } from "@/data/lib/auth/index";
 import { playUrl } from "@/data/lib/catalyst/bases";
 import { isPhotoId, type ProfilePhoto } from "@/data/lib/catalyst/social/photos";
@@ -35,7 +34,6 @@ import { CollectibleLink, catalogueTotal, loadedRows, loadMore } from "./collect
 import { usePlaceOwners, useProfilePhoto, useProfilePhotos } from "./hooks";
 import { ProfileShell, type ProfileShellTab } from "./ProfileShell";
 
-/** The search parameter that holds the open photo, so the viewer can be linked to. */
 const PHOTO_PARAM = "photo";
 
 type Visibility = "all" | "public" | "private";
@@ -61,7 +59,6 @@ function countLabel(shown: number, total: number): string {
   return total > shown ? `Showing ${shown} of ${photoCount(total)}` : photoCount(shown);
 }
 
-/** The open photo with its neighbours in the grid, and the people in it with their faces. */
 function OpenPhoto({
   photos,
   index,
@@ -84,7 +81,6 @@ function OpenPhoto({
     <PhotoViewer
       imageUrl={photo.url}
       alt={photo.scene.name}
-      // Counted against the photos loaded, the ones Previous and Next can reach.
       label={`${photoLabel(photo)}, ${index + 1} of ${photos.length}`}
       details={photoDetails(photo, faces.data ?? {})}
       variant="dialog"
@@ -98,7 +94,6 @@ function OpenPhoto({
   );
 }
 
-/** The profile's Photos tab: a member's snapshots, a page at a time, and a viewer for each. */
 export function ProfilePhotosScreen({ profile, own, tabs, onTab }: ProfilePhotosScreenProps) {
   const { identity } = useAuth();
   const ownerIdentity = own ? identity : null;
@@ -113,7 +108,6 @@ export function ProfilePhotosScreen({ profile, own, tabs, onTab }: ProfilePhotos
   const data = query.data ?? fallback;
   // Only the owner's signed list carries private photos, so only it can be split by visibility.
   const signed = ownerSigned && !query.isPlaceholderData && !fallback;
-  // While the signed list replaces the public one, "nothing to show" is not known yet.
   const awaitingSigned = ownerSigned && query.isPlaceholderData;
   const [visibility, setVisibility] = useState<Visibility>("public");
   const [params, setParams] = useSearchParams();
@@ -124,15 +118,11 @@ export function ProfilePhotosScreen({ profile, own, tabs, onTab }: ProfilePhotos
   const shown = filtered ? rows.filter((photo) => photo.isPublic === (visibility === "public")) : rows;
   const focus = useFocusNewRows(shown.length, query.dataUpdatedAt + query.errorUpdatedAt);
 
-  // The open photo is looked up among the ones shown, so the arrows follow the grid.
   const openIndex = openId === null ? -1 : shown.findIndex((photo) => photo.id === openId);
-  // The public list kept after a failed signed read counts as settled too.
   const settled = data !== undefined && !query.isPlaceholderData;
   const lookupId = settled && openId !== null && openIndex === -1 && isPhotoId(openId) ? openId : null;
-  // A link to a loaded photo the filter hides (the owner's private one) shows every photo instead.
   const hiddenByFilter = openId !== null && openIndex === -1 && rows.some((photo) => photo.id === openId);
-  // A link to a photo past the pages loaded is read by id; it opens only if it is this member's and
-  // public, or the owner's own.
+  // A photo past the loaded pages is read by id; it opens only if it is this member's and public, or the owner's own.
   const lookup = useProfilePhoto(lookupId !== null && !hiddenByFilter ? lookupId : null);
   const linked =
     lookup.data && lookup.data.author.address === normalizeAddress(profile.address) && (lookup.data.isPublic || signed)
@@ -156,8 +146,6 @@ export function ProfilePhotosScreen({ profile, own, tabs, onTab }: ProfilePhotos
     if (hiddenByFilter) setVisibility("all");
   }, [hiddenByFilter]);
 
-  // A link to a photo that does not exist, is not a photo id, or that this member's gallery does not
-  // show opens nothing.
   const stale =
     settled &&
     openId !== null &&
@@ -218,7 +206,6 @@ export function ProfilePhotosScreen({ profile, own, tabs, onTab }: ProfilePhotos
     state = {
       kind: "list",
       layout: "photos",
-      // A filter counts the photos loaded so far; the gallery's total counts every visibility.
       count: filtered ? photoCount(shown.length) : countLabel(shown.length, catalogueTotal(data)),
       children: shown.map((photo) => (
         <CollectiblesItem key={photo.id}>
@@ -239,7 +226,6 @@ export function ProfilePhotosScreen({ profile, own, tabs, onTab }: ProfilePhotos
   return (
     <ProfileShell profile={profile} own={own} tabs={tabs} active="photos" onTab={onTab}>
       <CollectiblesPanel
-        // Only the owner's signed list carries private photos, so only it gets the visibility tabs.
         filters={signed ? visibilityTabs.filters : undefined}
         panel={signed ? visibilityTabs.panel : undefined}
         aside={signedFailed}

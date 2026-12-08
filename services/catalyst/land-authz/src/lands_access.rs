@@ -193,10 +193,7 @@ impl ParcelList<'_> {
         if matches!(self.pick, Pick::TokenIds(ids) if ids.is_empty()) {
             return Ok(Vec::new());
         }
-        // The owner and grantor lists hold parcels outside any estate, as the
-        // subgraph's `estate: null` did: a parcel inside one is the estate's
-        // (owned by the Estate registry, which is an address too). The
-        // operator, approved and rental lists admit estate members.
+        // Owner and grantor lists hold parcels outside any estate (the subgraph's `estate: null`); a parcel inside one belongs to the estate. Operator, approved and rental lists admit estate members.
         let outside_estates = if matches!(self.pick, Pick::Owner(_) | Pick::Grantors(_)) {
             " AND NOT EXISTS (SELECT 1 FROM land_authz.estate_land el WHERE el.land_token_id = pt.token_id)"
         } else {
@@ -259,8 +256,6 @@ impl EstateList<'_> {
         if matches!(self.pick, Pick::TokenIds(ids) if ids.is_empty()) {
             return Ok(Vec::new());
         }
-        // `$1` the estate registry and `$2` the pick, as for parcels; the
-        // LAND registry is `$3`.
         let sql = format!(
             "SELECT et.token_id::text, et.owner, et.operator, et.update_operator, \
                     d.name, d.description, d.estate_id IS NOT NULL, \

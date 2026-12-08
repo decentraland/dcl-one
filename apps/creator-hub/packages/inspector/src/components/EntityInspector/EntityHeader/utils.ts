@@ -13,7 +13,6 @@ export const isDisabled = (
   rules: ComponentRules,
   attachedComponents: Set<number>,
 ): boolean => {
-  // If component is already on entity, disable it
   if (attachedComponents.has(componentId)) {
     return true;
   }
@@ -30,7 +29,6 @@ export const isDisabled = (
     if (!allGroupsSatisfied) return true;
   }
 
-  // If conflictsWith is defined, check if ANY conflicting component is present
   if (rules.conflictsWith) {
     const hasConflict = rules.conflictsWith.some((id: number) => attachedComponents.has(id));
     if (hasConflict) return true;
@@ -97,14 +95,12 @@ export const getTooltip = (
   attachedComponents: Set<number>,
   availableComponents: Array<{ id: number; name: string }>,
 ): { text: string; link?: string } => {
-  // If already on entity
   if (attachedComponents.has(componentId)) {
     return {
       text: 'This component is already added. An entity can only have one copy of each component.',
     };
   }
 
-  // If disabled due to missing requirements
   if (rules.requires) {
     const allGroupsSatisfied = rules.requires.every((group: number | number[]) =>
       Array.isArray(group)
@@ -120,7 +116,6 @@ export const getTooltip = (
     }
   }
 
-  // If disabled due to conflicts
   if (rules.conflictsWith) {
     const hasConflict = rules.conflictsWith.some((id: number) => attachedComponents.has(id));
     if (hasConflict) {
@@ -132,7 +127,6 @@ export const getTooltip = (
     }
   }
 
-  // Component is enabled, show normal description
   return { text: config.description, ...(config.link && { link: config.link }) };
 };
 

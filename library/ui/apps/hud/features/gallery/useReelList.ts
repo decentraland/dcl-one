@@ -10,7 +10,6 @@ const REEL_LOAD_MORE_THRESHOLD = 12
 
 export interface ReelList {
   photos: GalleryPhoto[]
-  /** Photos in the reel in all, and the owner's storage limit, as the last page reported them. */
   total: number
   max: number
   loaded: boolean
@@ -20,9 +19,7 @@ export interface ReelList {
   error: boolean
   retry: () => void
   loadMore: (lastVisibleIndex: number) => void
-  /** Drop a photo (deleted, or made private on a public reel); returns where it was, or -1. */
   remove: (id: string) => number
-  /** Put a dropped photo back at `index` (a write that dropped it first failed). */
   restore: (photo: GalleryPhoto, index: number) => void
   /** Drop several photos at once, before the service has deleted them. With `unheld`, ids not held yet
    *  are kept out of later pages too: a list that opens while another one's batch is still deleting. */
@@ -99,7 +96,6 @@ export function useReelList(key: string | null, fetchPage: (offset: number, limi
     s.failed = false
     s.stale = false
     setError(false)
-    // A retried first page shows the spinner again, not the empty reel.
     if (s.count === 0) setLoaded(false)
     const generation = s.generation
     const settle = (page: ReelPage): void => {

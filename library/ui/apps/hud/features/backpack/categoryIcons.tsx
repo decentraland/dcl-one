@@ -1,9 +1,3 @@
-// Body-part category glyphs for the Backpack category column — the actual Unity
-// (unity-explorer) backpack icons in src/assets/category-icons, statically imported (hashed,
-// base-aware, a deleted/renamed file fails the BUILD). They're white-on-transparent PNGs
-// rendered as a CSS mask so they take the tile's `color` (currentColor): white by default,
-// accent on hover, white when selected. Unknown categories fall back to All — categories are
-// runtime data from the engine, so that fallback stays.
 import all from '../../assets/category-icons/all.png'
 import body_shape from '../../assets/category-icons/body_shape.png'
 import earring from '../../assets/category-icons/earring.png'

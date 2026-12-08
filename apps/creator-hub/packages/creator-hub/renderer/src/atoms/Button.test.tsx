@@ -9,7 +9,6 @@ import userEvent from '@testing-library/user-event';
 import Button from './Button';
 import styles from './Button.module.css';
 
-// A class of the module. A name the module does not have fails the test that asks for it.
 function cls(name: string): string {
   const value = styles[name];
   if (!value) throw new Error('Button.module.css has no class ' + name);
@@ -188,7 +187,6 @@ describe('Button', () => {
     expect(onClick).not.toHaveBeenCalled();
   });
 
-  // The other users of Button must not change: no rule of the module may match an element without a module class.
   test('every rule of the module names a class of the module', () => {
     const css = readFileSync(
       resolve(dirname(fileURLToPath(import.meta.url)), 'Button.module.css'),

@@ -41,7 +41,7 @@ function readerOf(wallet: ReturnType<typeof fakeWallet>) {
   return { chainId: 1, call: (to: string, data: Hex) => wallet.request({ method: "eth_call", params: [{ to, data }] }) as Promise<Hex> };
 }
 
-/** No Credits anywhere: LAND is paid in MANA only. The MANA notice's "credit or debit card" is a payment card, not the currency. */
+/** LAND is paid in MANA only: the notice's "credit or debit card" is a card, not the currency. */
 function noCredits() {
   expect((document.body.textContent ?? "").replaceAll(/credit or debit card/gi, "")).not.toMatch(/credit/i);
 }
@@ -63,7 +63,6 @@ function recordMapMarks() {
     },
   };
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation((() => ctx) as never);
-  // The map's colours are custom properties of the canvas; each resolves to its own name here.
   const real = window.getComputedStyle.bind(window);
   vi.spyOn(window, "getComputedStyle").mockImplementation((el, pseudo) => (el instanceof HTMLCanvasElement ? ({ getPropertyValue: (name: string) => name } as CSSStyleDeclaration) : real(el, pseudo)));
   return () => marks;
@@ -576,12 +575,10 @@ describe("/shop/lands", () => {
   });
 
   it("draws the map from the atlas tiles, and an unmirrored grid is an outage with a way to the list", async () => {
-    // The map paints only the marked parcels, each as one rectangle in the colour of the mark.
     const marks = recordMapMarks();
     renderLands("web3", "/shop/lands?isMap=true", {});
     const map = await screen.findByRole("region", { name: /LAND map: drag/ });
     await waitFor(() => expect(marks()).toBe(1));
-    // The atlas image stays the base of the map after the tiles load.
     expect(map.querySelectorAll("img").length).toBe(1);
     fireEvent.click(screen.getByRole("checkbox", { name: "Available to rent" }));
     await waitFor(() => expect(marks()).toBe(2));
@@ -608,7 +605,6 @@ describe("/shop/lands", () => {
       );
       const map = await screen.findByRole("region", { name: /LAND map: drag/ });
       await waitFor(() => expect(map.querySelector(".shop-landmap__status")).toHaveTextContent("Updated 12 min ago"));
-      // lands.css shows the bar's copy, and hides the corner's, at 768px and below.
       expect(document.querySelector(".shop-lb-maptop .shop-lb-maptop__age")).toHaveTextContent("Updated 12 min ago");
       expect(reads.filter((url) => url.endsWith("/v2/tiles/info"))).toHaveLength(1);
     } finally {

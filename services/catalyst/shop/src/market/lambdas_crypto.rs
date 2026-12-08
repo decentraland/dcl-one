@@ -223,7 +223,6 @@ fn unrecoverable_link(chain: &[AuthLink]) -> Option<&AuthLink> {
     chain.iter().skip(1).find(|link| {
         let signature = link.signature.as_deref().unwrap_or_default();
         match link.link_type {
-            // Refused by the schema before any signature is read.
             AuthLinkType::SIGNER
             | AuthLinkType::EcdsaScopedEphemeral
             | AuthLinkType::EcdsaEip1654ScopedEphemeral => false,
@@ -302,7 +301,6 @@ pub async fn validate_signature(
     let content_type = headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok());
-    // `LP-27-text-plain.json`, `LP-27-no-content-type.json`.
     if !crate::content::validation::is_json_content_type(content_type) {
         return validator_error(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
@@ -517,7 +515,6 @@ mod tests {
                 "{body}"
             );
         }
-        // A link error no capture pins: the envelope with no `data` entry.
         let (status, v) =
             post(json!({ "signedMessage": "m", "authChain": [{ "type": "SIGNER" }] })).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -525,7 +522,6 @@ mod tests {
             v,
             json!({ "ok": false, "message": "Invalid JSON body", "data": [] })
         );
-        // `LP-27-no-signed-message.json`: past the schema, the handler's own 400.
         let (status, v) = post(json!({ "authChain": chain })).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(

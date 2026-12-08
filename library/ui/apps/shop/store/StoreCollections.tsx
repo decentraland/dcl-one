@@ -32,24 +32,19 @@ import { StoreListFoot, StoreSortHeader } from './StorePanel'
 import { tRich } from './format'
 import styles from './MyStore.module.css'
 
-/** The router's link, passed in so in-app links navigate under any router. */
 export type StoreLinkProps = AnchorHTMLAttributes<HTMLAnchorElement> & { href: string }
 export type StoreLinkComponent = ComponentType<StoreLinkProps>
 
 const PlainLink: StoreLinkComponent = props => <a {...props} />
 
-/** A discount running on a collection, as its row shows it. */
 export type StoreCollectionDiscount = {
-  /** Percent off, 1–100. */
   pct: number
   /** When it ends, in milliseconds. */
   until: number
   used: number
-  /** The cap on copies sold at the discount; null when it has none. */
   total: number | null
 }
 
-/** Copies that exist without ever having been sold: issued straight to someone. */
 export function issuedDirectly(item: StoreItem): number | null {
   if (item.lifetimeSold == null) return null
   const gap = item.minted - item.lifetimeSold
@@ -91,10 +86,8 @@ type Sort = 'sold' | 'earned' | 'newest' | 'name'
 type CollectionColumn = 'name' | 'claimed' | 'earnings' | 'sold'
 const SORTS: Sort[] = ['sold', 'earned', 'newest', 'name']
 const SORT_KEY = 'shop.my-store.sort'
-/** A prolific creator has dozens of collections; the list opens on a page of them. */
 export const COLLECTIONS_SHOWN = 8
 
-/** The order the creator last chose, remembered per browser. A browser that will not store it opens on the default. */
 function storedSort(): Sort {
   try {
     const saved = localStorage.getItem(SORT_KEY)
@@ -112,7 +105,6 @@ function rememberSort(sort: Sort): void {
   }
 }
 
-/** How the collections list is ordered. `newest` only appears when the source dates the items. */
 function sortCollections(collections: StoreCollection[], by: Sort, currency: StoreCurrency): StoreCollection[] {
   const sorted = [...collections]
   if (by === 'name') return sorted.sort((a, b) => a.name.localeCompare(b.name))
@@ -155,7 +147,6 @@ function ItemRow({
   href: string
   saves: number
   onIssue?: () => void
-  /** Puts an item that is not listed on sale in the Shop, for credits. */
   onList?: () => void
   Link: StoreLinkComponent
 }) {
@@ -380,7 +371,6 @@ function CollectionRow({
 export type StoreCollectionHrefs = {
   collection: (collection: StoreCollection) => string
   item: (collection: StoreCollection, item: StoreItem) => string
-  /** The collection in the creators app, opened in a new tab. */
   manage: (collection: StoreCollection) => string
 }
 
@@ -406,16 +396,12 @@ export function StoreCollectionsPanel({
 }: {
   stats: StoreStats
   currency: StoreCurrency
-  /** How long the period is, for the trend column's name; null for all time. */
   windowDays: number | null
   discountFor: (collection: StoreCollection) => StoreCollectionDiscount | null
   savesByKey: ReadonlyMap<string, number>
   hrefs: StoreCollectionHrefs
-  /** Offered when the creator can run a discount on one of these collections. */
   onCreateDiscount?: () => void
-  /** Offered when someone is signed in to issue copies as. */
   onIssue?: (collection: StoreCollection, item: StoreItem) => void
-  /** Offered when someone is signed in to list as: puts an unlisted item on sale in the Shop. */
   onList?: (collection: StoreCollection, item: StoreItem) => void
   /**
    * Whether an item takes writes here (issue, list). An item known only from the public feeds is shown but has no

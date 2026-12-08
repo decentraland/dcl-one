@@ -14,7 +14,6 @@
   color: var(--dcl-neutrals-snow);
   font-family: var(--creators-font);
 
-  /* It takes focus as a dialog does; the ring belongs to the controls inside it. */
   &:focus {
     outline: none;
   }
@@ -195,7 +194,6 @@
   &[aria-invalid="true"] {
     border-color: var(--dcl-brand-ruby);
   }
-  /* The custom discount, open in its own pill: lit like a picked one. */
   &[data-selected] {
     height: 40px;
     padding: 0 16px;
@@ -271,7 +269,6 @@
   text-align: left;
   cursor: pointer;
 
-  /* It takes focus as a dialog does; the ring belongs to the controls inside it. */
   &:focus {
     outline: none;
   }
@@ -371,7 +368,6 @@
   display: flex;
   gap: 6px;
 
-  /* A phone swipes the row; the arrows are for a pointer. */
   @media (max-width: 768px) {
     display: none;
   }
@@ -498,7 +494,6 @@
   gap: 16px;
   overflow-x: hidden;
   overflow-y: auto;
-  /* Room for the focus rings the scroll box would otherwise clip. */
   margin: -4px;
   padding: 4px;
 }
@@ -546,7 +541,6 @@
   color: var(--dcl-neutrals-gray);
 }
 
-/* The default pill is purple on a purple tint, made for light surfaces; on this dark card the value goes white. */
 .successCountdown {
   padding: 0;
   background: none;
@@ -624,7 +618,6 @@
   margin: 0;
   padding: 0;
   list-style: none;
-  /* Long collections stay inside the modal instead of pushing the actions off-screen. */
   max-height: 232px;
   overflow-y: auto;
 }
@@ -702,7 +695,6 @@
 }
 
 .unaffectedInfo {
-  /* Drawn at 14px, hit at 26px: padding cancelled by an equal negative margin. */
   width: 14px;
   height: 14px;
   padding: 6px;

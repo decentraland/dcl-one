@@ -38,15 +38,11 @@ export class MetaTransactionError extends Error {
  */
 export class RelayRefusedError extends MetaTransactionError {}
 
-/** The wallet requests a meta-transaction makes; lib/auth answers them over the session's provider. */
 export type MetaTransactionWallet = {
-  /** `eth_getCode` at the latest block. */
   code: (address: string) => Promise<string>
-  /** `eth_signTypedData_v4` of the JSON-serialized typed data. */
   signTypedData: (address: string, typedData: string) => Promise<string>
 }
 
-/** An `eth_call` on the contract's own chain, which may not be the wallet's. */
 export type ContractCaller = (call: { data: string; to: string }) => Promise<string>
 
 const GET_NONCE_SELECTOR = '2d0335ab'
@@ -116,17 +112,8 @@ function functionDataCall(account: string, signature: string, calldata: string):
   ].join('')
 }
 
-/** How long the relayer's answer has to finish arriving once its headers have, past the post's own deadline. */
 export const RELAY_BODY_TIMEOUT_MS = 15_000
 
-/**
- * Has `account` sign `calldata` as a meta-transaction on `contract` and hands it to the relayer at `serverURL`,
- * which pays the gas. Resolves with the relayed transaction's hash; every failure is a `MetaTransactionError`.
- * `postTimeoutMs` bounds the relayer's answer, from the moment the signed call is posted: past it the outcome is
- * unknown (`indeterminate`), as for any other answer that never came. Once the answer has come, reading its body gets
- * `bodyTimeoutMs` of its own, so a hash that arrives just before the deadline isn't lost while it is read. `headers`
- * go with the post, besides its content type.
- */
 export async function sendMetaTransaction(
   wallet: MetaTransactionWallet,
   account: string,
@@ -228,7 +215,6 @@ export async function sendMetaTransaction(
     return body.txHash
   } catch (error) {
     if (error instanceof MetaTransactionError) throw error
-    // EIP-1193 wallets often reject with a plain `{ code, message }` object rather than an Error.
     const reason = (error as { message?: unknown } | null)?.message
     const message = typeof reason === 'string' ? reason : String(error)
     const denied = message.includes('User denied message signature')
@@ -237,8 +223,6 @@ export async function sendMetaTransaction(
       denied ? MetaTransactionErrorCode.USER_DENIED : MetaTransactionErrorCode.UNKNOWN,
       error
     )
-    // A coded answer was rethrown above with its own verdict: what reaches here after the post is an answer that never
-    // came, or one that doesn't say.
     failure.indeterminate = posted
     throw failure
   }

@@ -706,7 +706,6 @@ impl PulseServer {
             None => None,
         };
 
-        // before pricing: an AoI outside the grant is the grant's refusal, not a field's
         if scope.as_ref().is_some_and(|scope| !scope.admits(&req.aoi)) {
             crate::pulse::metrics::handshake("legacy", "grant_out_of_scope");
             return self.reject_gameplay(peer, DisconnectReason::SceneListenerGrantRejected);
@@ -805,7 +804,6 @@ impl PulseServer {
             None => req.aoi,
         };
         let updated = if aoi.is_empty() && scope.is_some() {
-            // clipped to nothing: observes nothing
             Some(SceneListenerState::new(
                 HashMap::new(),
                 std::collections::HashSet::new(),
@@ -1611,9 +1609,8 @@ impl PulseServer {
         now_ms: i64,
         now: u32,
     ) -> anyhow::Result<()> {
-        // The native driver bounds incoming allocation before reassembly. Match
-        // the baseline's 4096-byte
-        // receive buffer before decoding any message or mutating peer state.
+        // The native driver bounds incoming allocation before reassembly: match the baseline's 4096-byte receive
+        // buffer before decoding any message or mutating peer state.
         if !transports.owns_wt(peer) && data.len() > 4096 {
             if data.len() > 8192 {
                 self.disconnect_now(transports, peer, DisconnectReason::PacketCorrupted)
@@ -1772,9 +1769,8 @@ impl PulseServer {
         Ok(())
     }
     fn connect_pending(&mut self, peer: u32, ip: String, now: u32) -> Result<(), DisconnectReason> {
-        // A transport slot is already allocated, but no application admission work has run.
-        // Preserve a live reservation even if application state was cleaned up before its
-        // eventual transport Disconnect. Native slot reuse must follow that event.
+        // A transport slot is allocated but no application admission has run. Keep a live reservation even if
+        // application state was cleaned up before its transport Disconnect; native slot reuse follows that event.
         if self.peers.contains_key(&peer) || self.admitted_connections.contains(&peer) {
             return Err(DisconnectReason::IpConnectionLimitExceeded);
         }
@@ -1813,7 +1809,6 @@ impl PulseServer {
         addresses: Vec<String>,
     ) -> anyhow::Result<()> {
         self.ban_list.replace(addresses);
-        // Scan every connected identity, including duplicate/native listener bindings.
         let peers: Vec<u32> = self
             .peers
             .iter()
@@ -1897,7 +1892,6 @@ impl PulseServer {
         reason: DisconnectReason,
     ) -> anyhow::Result<()> {
         transports.disconnect_now(peer, reason.code()).await?;
-        // WebTransport returns the slot through its queued Disconnect event.
         if !transports.owns_wt(peer) {
             self.on_disconnect(transports, peer).await?;
         }

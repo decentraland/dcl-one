@@ -197,8 +197,7 @@ pub(in crate::market) async fn creator_rankings(
         cache_key,
         deadline,
         async {
-            // The weekly query can use the mint index while lifetime seller
-            // totals require every sale type.
+            // The weekly query can use the mint index; lifetime seller totals need every sale type.
             sqlx::query("SET LOCAL plan_cache_mode = force_custom_plan")
                 .execute(&mut *snap.transaction)
                 .await

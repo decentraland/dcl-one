@@ -280,7 +280,6 @@ fn trades_leg_sql(extra: &str, network: Option<&str>) -> String {
 /// trade's, and `tradeId` names it so a client cancels that trade.
 pub(super) fn trade_row_order(r: &sqlx::postgres::PgRow) -> Order {
     let (network, _) = network_and_chain(&r.get::<String, _>("network"));
-    // The trade's own chain, which the leg keeps to the served one.
     let chain_id = wire_chain(r.get("chain_id"), network);
     let created_at: i64 = r.get("created_at");
     Order {
@@ -1744,7 +1743,6 @@ mod tests {
             let f = parse_filters(&pairs(&q)).unwrap();
             let (extra, binds, param) = trades_filters(&f).unwrap();
             let read = rows(trades_leg_sql(&extra, param.as_deref()), &binds).await;
-            // The other shape: the same filter applied after verifying every listing.
             let whole = rows(trades_leg_sql(&format!("{extra} AND TRUE"), None), &binds).await;
             assert_eq!(read.len(), 1000, "{q:?}");
             assert_eq!(read, whole, "{q:?}");
@@ -1852,7 +1850,6 @@ mod tests {
             let f = parse_filters(&pairs(&q)).unwrap();
             let (extra, binds, param) = trades_filters(&f).unwrap();
             let read = ids(trades_leg_sql(&extra, param.as_deref()), &binds).await;
-            // The read over every verified listing: the same filter, applied after.
             let whole = ids(trades_leg_sql(&extra, None), &binds).await;
             assert_eq!(read, want, "{network:?}");
             assert_eq!(read, whole, "{network:?}");
@@ -2037,7 +2034,6 @@ mod tests {
         assert_eq!(book_order_by(open.sort_by), "o.price ASC, o.order_id ASC");
         let (polygon, _) = book_from(&registries, &open, 1_000, false).unwrap();
         assert!(!polygon.contains("land_authz"), "{polygon}");
-        // Another status is that status at any expiry; none is any unexpired.
         let sold = parse_filters(&pairs(&[("status", "sold")])).unwrap();
         let (sql, binds) = book_from(&registries, &sold, 1_000, false).unwrap();
         assert!(
@@ -2051,7 +2047,6 @@ mod tests {
         let moved = parse_filters(&pairs(&[("status", "transferred")])).unwrap();
         let (sql, _) = book_from(&registries, &moved, 1_000, false).unwrap();
         assert!(sql.contains("= 'transferred'"), "{sql}");
-        // The subgraph's composite item, or a bare id beside the contract.
         let item = parse_filters(&pairs(&[("itemId", "0xC-3")])).unwrap();
         let (sql, binds) = book_from(&registries, &item, 0, false).unwrap();
         assert!(sql.contains("div(o.token_id"), "{sql}");
@@ -2063,7 +2058,6 @@ mod tests {
         let bare = parse_filters(&pairs(&[("contractAddress", "0xD"), ("itemId", "4")])).unwrap();
         let (_, binds) = book_from(&registries, &bare, 0, false).unwrap();
         assert!(binds.ends_with(&["0xd".to_string(), "4".to_string()]));
-        // A token or item no index could hold matches no order.
         for bad in [("tokenId", "abc"), ("itemId", "0xc-x"), ("tokenId", "")] {
             let f = parse_filters(&pairs(&[bad])).unwrap();
             assert!(book_from(&registries, &f, 0, false).is_none(), "{bad:?}");

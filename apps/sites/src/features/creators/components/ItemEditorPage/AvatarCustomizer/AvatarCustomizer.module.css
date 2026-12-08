@@ -17,7 +17,6 @@
   }
 }
 
-/* Below the preview on desktop; a bottom sheet over it on phones, where there is no room to split. */
 .drawer {
   flex: none;
   display: flex;
@@ -145,7 +144,6 @@
   }
 }
 
-/* Scrolls sideways (no visible bar) when the field is too narrow; the ends fade where more is hidden. */
 .swatches {
   display: flex;
   flex: 1 1 auto;

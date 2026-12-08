@@ -15,8 +15,6 @@
   color: var(--dcl-neutrals-snow);
 }
 
-/* ---- Masthead ---- */
-
 .masthead {
   display: flex;
   align-items: flex-start;
@@ -121,8 +119,6 @@
   flex-wrap: wrap;
   gap: var(--dcl-space-12);
 }
-
-/* ---- Tabs and controls ---- */
 
 .perfHead {
   display: flex;
@@ -284,8 +280,6 @@
   transform: rotate(180deg);
 }
 
-/* ---- Tiles ---- */
-
 .tiles {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
@@ -443,8 +437,6 @@
   font-weight: 400;
   color: var(--dcl-neutrals-gray);
 }
-
-/* ---- Panels and tables ---- */
 
 .panel {
   display: flex;
@@ -773,7 +765,6 @@ a.saleItem:focus-visible .saleName {
   text-decoration: underline;
 }
 
-/* The 24px disc a buyer's face holds while the names load. */
 .face {
   flex: none;
   width: 24px;
@@ -797,8 +788,6 @@ a.saleItem:focus-visible .saleName {
 .viewAll:hover {
   color: var(--store-violet);
 }
-
-/* ---- Collections ---- */
 
 .list {
   display: flex;
@@ -1242,8 +1231,6 @@ a.saleItem:focus-visible .saleName {
   color: var(--store-violet);
 }
 
-/* ---- MANA pricing banner ---- */
-
 .banner {
   display: flex;
   align-items: center;
@@ -1293,9 +1280,6 @@ a.saleItem:focus-visible .saleName {
   text-transform: uppercase;
   text-decoration: underline;
 }
-
-
-/* ---- Discounts ---- */
 
 .discounts {
   display: flex;
@@ -1394,8 +1378,6 @@ a.saleItem:focus-visible .saleName {
   gap: var(--dcl-space-8);
   flex: none;
 }
-
-/* ---- Sales chart ---- */
 
 .chartControls {
   display: flex;
@@ -1581,8 +1563,6 @@ a.saleItem:focus-visible .saleName {
   white-space: nowrap;
 }
 
-/* ---- Skeleton ---- */
-
 .bar {
   display: block;
   height: 12px;
@@ -1706,7 +1686,6 @@ a.saleItem:focus-visible .saleName {
   }
 }
 
-/* A read that failed: its message, and the retry under it. */
 .failed {
   display: flex;
   flex-direction: column;

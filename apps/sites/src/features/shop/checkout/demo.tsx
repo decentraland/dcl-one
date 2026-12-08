@@ -39,13 +39,11 @@ export type DemoScenario = {
   walletChainId?: number;
   walletAccount?: string;
   noSigner?: boolean;
-  /** The host is still reading the session back (the Marketplace's access is pending meanwhile). */
   resolving?: boolean;
   checkout?: (lines: { id: string }[], cart: CartStore) => PurchaseState | null;
   path?: string;
   handlers?: FakeHandlers;
   resolvers?: Partial<SettlementResolvers>;
-  /** Where the cart keeps its lines: a store of its own unless a test reads them back. */
   storage?: CartStorage;
 };
 
@@ -118,8 +116,6 @@ export function createDemo(s: DemoScenario) {
     createPackOrder: ({ body }) => ({ orderId: `order-${(body as { packId: string }).packId}`, url: "https://checkout.stripe.com/c/pay/demo" }),
     ...s.handlers,
   });
-  // What the wallet sends lands on the fake chain as a transaction (its receipt stays the test's to give), so its sale
-  // can be read back as a direct useCredits from its sender.
   let sends = 0;
   const wallet = createFakeWallet({
     chainId: s.walletChainId ?? 137,
@@ -172,7 +168,6 @@ export function createDemo(s: DemoScenario) {
       },
     },
     openExternal: () => {},
-    // One browser's locks, shared by every dialog the demo renders, as tabs share them.
     locks: createFakeLocks(),
   };
 

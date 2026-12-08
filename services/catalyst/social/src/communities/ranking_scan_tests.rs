@@ -146,7 +146,6 @@ async fn the_pending_set_follows_every_writer_schedule() {
     let now = seconds(Utc::now().naive_utc());
     let community = community(&pool, now).await;
     let start = now - Duration::days(2);
-    // A community promoted to local while its first event is inserted, both orders.
     sqlx::query("UPDATE social.communities SET origin='upstream' WHERE id=$1")
         .bind(community)
         .execute(&pool)
@@ -177,7 +176,6 @@ async fn the_pending_set_follows_every_writer_schedule() {
         .unwrap();
     writer.commit().await.unwrap();
     assert_pending_matches(&pool, "promoted-2", "event held, promotion commits first").await;
-    // A drain held while the event is reapproved; a duration edit across a held drain.
     event(&pool, community, "reapproved", &[start], 1000).await;
     sqlx::query("UPDATE explore.event SET approved=false WHERE id='reapproved'")
         .execute(&pool)
@@ -210,13 +208,11 @@ async fn the_pending_set_follows_every_writer_schedule() {
         pending_and_expansion(&pool, "reapproved").await.0[0]
             .ends_with(&(start + Duration::seconds(5)).to_string())
     );
-    // A date appended to the series.
     sqlx::query("UPDATE explore.event SET raw=jsonb_set(raw,'{recurrent_dates}',(raw->'recurrent_dates') || to_jsonb($1::text)) WHERE id='reapproved'")
         .bind((start + Duration::hours(6)).and_utc().to_rfc3339())
         .execute(&pool).await.unwrap();
     assert_pending_matches(&pool, "reapproved", "a date appended").await;
     assert_eq!(pending_and_expansion(&pool, "reapproved").await.0.len(), 2);
-    // A writer in other date settings: the key is the job's.
     let mut styled = pool.begin().await.unwrap();
     sqlx::query("SET LOCAL DateStyle='SQL, DMY'")
         .execute(&mut *styled)
@@ -236,7 +232,6 @@ async fn the_pending_set_follows_every_writer_schedule() {
         pending_and_expansion(&pool, "styled").await.0,
         [format!("{styled_key}@{}", start + Duration::seconds(1))]
     );
-    // Resets of the derived tables and the journal rebuild them.
     for reset in [
         "TRUNCATE social.community_ranking_due",
         "TRUNCATE social.community_ranking_dirty",
@@ -250,7 +245,6 @@ async fn the_pending_set_follows_every_writer_schedule() {
             "{reset}"
         );
     }
-    // A receipt written or removed by another writer.
     sqlx::query("INSERT INTO social.community_ranking_events VALUES('event',$1,$2,$3)")
         .bind(&styled_key)
         .bind(community)
@@ -267,7 +261,6 @@ async fn the_pending_set_follows_every_writer_schedule() {
         .unwrap();
     assert_pending_matches(&pool, "styled", "receipt deleted by another writer").await;
     assert_eq!(pending_and_expansion(&pool, "styled").await.0.len(), 1);
-    // A clock-relative date is evaluated live, never stored.
     event_raw(
         &pool,
         community,
@@ -614,7 +607,6 @@ async fn under_a_held_horizon_a_pass_writes_each_community_once() {
         .connect_with((*pool.connect_options()).clone())
         .await
         .unwrap();
-    // The receipt index's entries read, as this session flushes them.
     const RECEIPTS_READ: &str = "SELECT idx_tup_read FROM pg_stat_user_indexes WHERE indexrelid = 'social.community_ranking_events_pkey'::regclass";
     let receipts_read_before: i64 = sqlx::query_scalar(RECEIPTS_READ)
         .fetch_one(&session)
@@ -774,7 +766,6 @@ async fn a_slow_head_is_shrunk_across_passes_and_the_journal_moves_on() {
         .bind(now - Duration::days(29))
         .execute(&pool).await.unwrap();
     event(&pool, community, "behind", &[now - Duration::days(1)], 1000).await;
-    // The head: 199,999 dates in one window; behind it, an ordinary event.
     sqlx::raw_sql(
         "DELETE FROM social.community_ranking_dirty; \
          INSERT INTO social.community_ranking_dirty (event_id, from_ordinal, max_ordinals) VALUES ('wide', 1, 200000); \
@@ -788,7 +779,6 @@ async fn a_slow_head_is_shrunk_across_passes_and_the_journal_moves_on() {
         .scope("600ms", async {
             for pass in 1..=8 {
                 scan_ended(&pool, now, &mut scan).await.unwrap();
-                // Drained: pending, or already credited by the same pass.
                 let behind = pending_and_expansion(&pool, "behind").await.0.len()
                     + receipts(&pool, "behind:%").await.len();
                 if behind == 1 {
@@ -798,8 +788,6 @@ async fn a_slow_head_is_shrunk_across_passes_and_the_journal_moves_on() {
             None
         })
         .await;
-    // Pass 1 cannot reach one entry (five halvings at most), so the head took
-    // longer than the timeout and the shrink path drained what was behind it.
     assert!(
         passes.is_some_and(|pass| pass >= 2),
         "the entry behind the slow head is drained from the second pass on: {passes:?} {:?}",
@@ -1067,7 +1055,6 @@ async fn stored_and_live_credits_share_the_cap_and_a_live_credit_clears_its_pend
         (80, 1000, 80),
         "attendance is capped at 1,000 per occurrence"
     );
-    // A key named by a stored and a live date, behind 400 stale pending rows.
     let dup = community(&pool, now).await;
     sqlx::query("UPDATE social.communities SET ranking_tracking_since='2020-01-01' WHERE id=$1")
         .bind(dup)
@@ -1162,9 +1149,6 @@ async fn a_large_live_set_is_paged_and_eventually_served() {
         1,
         "the independent event goes in the first batch"
     );
-    // The 100th live key of the first pass lost the cap to the stored event:
-    // the cursor has passed it, so it is credited on the next cycle (as the
-    // scan this replaced credited at most 100 a pass).
     let (mut credited, mut passes) = (100, 1);
     while credited < 20001 {
         passes += 1;
@@ -1254,7 +1238,6 @@ async fn a_held_community_costs_the_live_page_only_its_keys() {
         .await
         .unwrap();
     drained(&pool).await;
-    // 350 small held events: the event skip does not help, the page bound does.
     sqlx::query("INSERT INTO explore.event(id,name,start_at,finish_at,duration_ms,approved,community_id,raw,origin) SELECT 'held-'||lpad(i::text,3,'0'),'x',$1,$2,1000,true,$3,jsonb_build_object('start_at','yesterday'),'local' FROM generate_series(1,350) i")
         .bind(now - Duration::days(1)).bind(now + Duration::days(1)).bind(held.to_string()).execute(&pool).await.unwrap();
     event_raw(

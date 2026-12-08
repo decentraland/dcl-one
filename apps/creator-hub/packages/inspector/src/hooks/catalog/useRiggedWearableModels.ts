@@ -7,7 +7,6 @@ import { detectRiggedModel, onRiggedModelsForgotten } from '../../lib/logic/rigg
 
 const BATCH_MS = 100;
 
-/** A byte range of a scene file, read through the data layer. */
 async function readFromDataLayer(path: string, offset: number, length: number) {
   const dataLayer = getDataLayerInterface();
   // Thrown, not answered, so the file is asked again once the data layer connects.
@@ -17,10 +16,8 @@ async function readFromDataLayer(path: string, offset: number, length: number) {
 }
 
 /**
- * The models among `paths` that are rigged wearables without a `name_category.glb` name, keyed by
- * path. Only the header and JSON chunk of each file are read, once until the file changes, and at
- * most `MAX_INSPECTED_MODELS` files per list; the map fills in, a batch at a time, as the reads
- * finish.
+ * Rigged wearables among `paths` that lack a `name_category.glb` name, keyed by path.
+ * Reads only each file's header and JSON chunk, at most `MAX_INSPECTED_MODELS` per list.
  */
 export function useRiggedWearableModels(
   paths: readonly string[],
@@ -36,7 +33,6 @@ export function useRiggedWearableModels(
 
   useEffect(() => {
     let current = true;
-    // Answers are applied in batches, so the asset tree isn't rebuilt once per file.
     let batch = new Map<string, RiggedModel | undefined>();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const flush = () => {

@@ -722,7 +722,6 @@ mod tests {
             2,
             "a deployed entity is skipped by the database probe"
         );
-        // Processed: the recorded failure, the ignored type, the deployment and the skip.
         let origin = crate::sync::metrics::remote_server(&base);
         let rendered = handle.render();
         for (series, value) in [
@@ -1020,7 +1019,6 @@ mod tests {
             block: u64,
         ) -> Result<bool, crate::auth::AuthError> {
             use crate::validator::fake_chain::{GENESIS, INTERVAL};
-            // The last block strictly before the entity's exact second.
             assert_eq!(block, ((1_700_000_000 - 1 - GENESIS) / INTERVAL) as u64);
             if self.answers_at_block {
                 Ok(true)
@@ -1726,7 +1724,6 @@ mod tests {
         assert!(!outcome.deployed);
         let (retry_count, description) = outcome.failure.expect("queued for a retry");
         assert_eq!(retry_count, 0);
-        // The RPC's error is logged; the public record carries the fixed sentence.
         assert!(
             description.starts_with("Validation undecided:")
                 && description.ends_with(crate::validator::checker::PARCEL_ACCESS_UNDECIDED)

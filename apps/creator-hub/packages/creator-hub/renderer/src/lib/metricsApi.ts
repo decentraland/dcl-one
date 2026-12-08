@@ -16,17 +16,13 @@ export const MAX_LOCATIONS_PER_REQUEST = 100;
 
 const PATH = '/metrics';
 
-/** A world scene (`world` set) or a Genesis City scene. Coordinates are required for both. */
 export type MetricLocation = {
-  /** A valid ENS name — both `foo.dcl.eth` and plain `foo.eth` are real. */
   world?: string;
   x: number;
   y: number;
 };
 
-/** One row of the metrics bag: a value for a metric, optionally per series and period. */
 export type MetricRow = {
-  /** `null` for the five metrics that have a single series. */
   series: string | null;
   /** Week-start Monday (`2026-06-15`) for the `*_weekly` metrics; `null` for `_30d`/`_60d`. */
   period: string | null;
@@ -34,36 +30,26 @@ export type MetricRow = {
 };
 
 export type LocationMetrics = MetricLocation & {
-  /** The service's own key, for its logs. Never built or parsed here — see `readPositionally`. */
   location_key: string;
-  /** Enrichment, populated for roughly a third of locations. Not a key. */
   builder_project_id: string | null;
-  /**
-   * Empty means either "you may not read this" or "no rows in today's export",
-   * deliberately indistinguishable. Renders as "no data yet", never as an error.
-   */
   metrics: Record<string, MetricRow[]>;
 };
 
 export type MetricsBatch = {
-  /** The warehouse's export stamp, not our load time. Present even when every location is empty. */
   exported_at: string;
   source: string;
   locations: LocationMetrics[];
 };
 
 /**
- * ADR-44 signed-fetch headers for a request the main process will make.
+ * ADR-44 signed-fetch headers for a request main will make. The signed payload is
+ * `<method>:<pathname>:<timestamp>:<metadata>`, with method and pathname in lower case; the body is
+ * not signed.
  *
- * The signed payload is `<method>:<pathname>:<timestamp>:<metadata>`, with the method and the
- * pathname in lower case. The body is not part of it, and the pathname comes from the
- * same helper main uses to resolve the URL, so any query string on `path` is
- * left out.
+ * The account and identity are read before the first `await`, so a caller that checks the signed-in
+ * account right before the call gets that account's signature.
  *
- * The account and its identity are read before the first `await`, so a caller that checks the
- * signed-in account right before the call gets the signature of that account.
- *
- * @param metadata - signed with the payload and sent as `x-identity-metadata`, e.g. a body's `hashPayload`.
+ * @param metadata - signed and sent as `x-identity-metadata`, e.g. a body's `hashPayload`.
  * @throws when no account is connected or it has no stored identity.
  */
 export async function buildSignedHeaders(
@@ -84,12 +70,8 @@ export async function buildSignedHeaders(
 }
 
 /**
- * Pairs each answered entry with the location that position asked for.
- *
- * The response is parallel to the request, duplicates included, and
- * `location_key` is for the service's logs — matching on it would be ambiguous
- * the moment the same location is requested twice. So identity comes from what
- * we sent, and only the metrics come from what came back.
+ * Pairs each answered entry with the location asked for. Identity comes from what we sent; the
+ * response's `location_key` is for the service's logs and is ambiguous when a location repeats.
  */
 function readPositionally(
   requested: MetricLocation[],

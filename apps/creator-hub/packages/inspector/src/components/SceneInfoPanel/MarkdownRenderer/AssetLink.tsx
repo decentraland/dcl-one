@@ -5,15 +5,6 @@ import { isExternalUrl, normalizePath } from './utils';
 
 interface AssetLinkProps extends React.AnchorHTMLAttributes<HTMLAnchorElement> {}
 
-/**
- * Component that handles links in markdown, supporting both external URLs and local file paths.
- *
- * - For external URLs (http/https), opens in a new tab
- * - For local file paths, dispatches Redux action to open the file in the user's preferred editor
- *
- * @param href - The link URL or relative file path
- * @param props - Additional HTML anchor element attributes
- */
 export const AssetLink: React.FC<AssetLinkProps> = ({ href, children, ...props }) => {
   const dispatch = useAppDispatch();
 
@@ -36,10 +27,8 @@ export const AssetLink: React.FC<AssetLinkProps> = ({ href, children, ...props }
     (e: React.MouseEvent<HTMLAnchorElement>) => {
       if (!href) return;
 
-      // For external URLs, let the browser handle it normally
       if (isExternalUrl(href)) return;
 
-      // For local paths, open the file in the editor
       e.preventDefault();
       handleOpenFile(href);
     },

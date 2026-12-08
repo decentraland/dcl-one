@@ -12,13 +12,11 @@
  * it. `engineReady(win)` reports whether the console function is installed yet.
  */
 
-/** The subset of the engine window the console transport touches. */
 export interface EngineWindow extends Window {
   engine_console_command_args?: (cmd: string, args: string[]) => Promise<string>;
   engine_console_command?: (line: string) => Promise<string>;
 }
 
-/** True once the engine has installed its console command function. */
 export function engineReady(win: EngineWindow | null | undefined): boolean {
   if (!win) return false;
   try {
@@ -27,7 +25,6 @@ export function engineReady(win: EngineWindow | null | undefined): boolean {
       typeof win.engine_console_command === 'function'
     );
   } catch {
-    // Cross-origin access throws — treat as not-ready rather than crashing.
     return false;
   }
 }

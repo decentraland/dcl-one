@@ -188,7 +188,6 @@ impl Database {
             ORIGIN_ROWS,
             "869841157fcb18ddb32fd030f6920127c41142656f91046ae426be0dd1ab3925",
         );
-        // Overlapping imports exhaust a default cluster's shared lock table.
         static IMPORTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
         let _one_at_a_time = IMPORTING.lock().await;
         let db = Self::empty().await?;
@@ -240,8 +239,6 @@ async fn assert_release_indexes(pool: &PgPool) {
 }
 async fn preserved_facts(pool: &PgPool) -> Vec<(String, String)> {
     let mut facts = Vec::new();
-    // Every table populated by either genuine application-row capture, plus
-    // seeded private intent/media facts. JSONB retains each value exactly.
     for table in [
         "credits.purchases",
         "worlds.worlds",
@@ -274,10 +271,6 @@ async fn preserved_facts(pool: &PgPool) -> Vec<(String, String)> {
     facts
 }
 async fn seed_voice_facts(pool: &PgPool, source: Source) {
-    // Synthetic edge facts supplement captured rows; they do not alter the
-    // historical stamp or ledger and use the source layout's own constraints.
-    // The accepted call shares a wallet across roles with the pending call. Its
-    // participant rows exclude it from the pending-only normalization/overlap audit.
     sqlx::raw_sql("INSERT INTO social.communities(id,name,owner_address) VALUES ('a1111111-b111-4111-8111-e11111111111','Existing community','owner'); INSERT INTO social.community_members(community_id,member_address,role) VALUES ('a1111111-b111-4111-8111-e11111111111','owner','owner'); INSERT INTO social.private_voice_chats(id,caller_address,callee_address) VALUES ('11111111-1111-4111-8111-111111111111','pending-caller','pending-callee'),('22222222-2222-4222-8222-222222222222','media-caller','pending-caller'); INSERT INTO social.private_voice_chat_participants(call_id,address,status) VALUES ('22222222-2222-4222-8222-222222222222','media-caller','connection_interrupted'),('22222222-2222-4222-8222-222222222222','pending-caller','not_connected')").execute(pool).await.unwrap();
     if matches!(source, Source::Prepared) {
         sqlx::raw_sql("INSERT INTO social.communities(id,name,owner_address,voice_notification_scope,voice_notification_generation,voice_notification_expires_at) VALUES ('a2222222-b222-4222-8222-e22222222222','Live generation','owner','all','11111111-1111-4111-8111-111111111111','2100-01-02 03:04:05.123456'),('a3333333-b333-4333-8333-e33333333333','Expired generation','owner','members','22222222-2222-4222-8222-222222222222','2000-01-02 03:04:05.654321')").execute(pool).await.unwrap();
@@ -465,9 +458,6 @@ fn assert_server_message(result: Result<(), sqlx::Error>, expected: &str) {
 
 async fn v2_state(pool: &PgPool) -> Vec<(String, String)> {
     let mut facts = preserved_facts(pool).await;
-    // Include full legacy values, the complete stamp and receipts, and all
-    // affected constraints/index definitions. A disconnected psql transaction
-    // must restore the entire v2 state, including the former UNIQUEs.
     for (name, sql) in [
         (
             "full communities",
@@ -627,8 +617,6 @@ fn psql_release(db: &Database, directory: &Path, stdin: bool, ambient_off: bool)
     command
         .args(["-X", "--no-password", "--dbname", &db.url])
         .current_dir(directory);
-    // Default cases pass no ON_ERROR_STOP flag at all. Separate cases prove the
-    // script's own setting overrides an explicitly disabled client variable.
     if ambient_off {
         command.args(["-v", "ON_ERROR_STOP=off"]);
     }
@@ -668,8 +656,6 @@ async fn psql_missing_includes_and_stdin_wrong_directory_disconnect_without_chan
                 seed_voice_facts(&db.pool, source).await;
                 let before = v2_state(&db.pool).await;
                 let directory = ReleaseDirectory::new(missing);
-                // Stdin has no script filename: \ir resolves against this
-                // unrelated working directory, not against the release path.
                 let wrong_cwd = directory.0.join("unrelated");
                 fs::create_dir(&wrong_cwd).unwrap();
                 let stdin = missing.is_none();
@@ -707,8 +693,6 @@ async fn psql_runs_both_genuine_origins_and_excludes_accepted_calls_from_pending
             return;
         };
         seed_voice_facts(&db.pool, source).await;
-        // An unrelated ordinary access path is permitted alongside the PK and
-        // reviewed role UNIQUEs; only unexpected uniqueness is refused.
         sqlx::query("CREATE INDEX private_voice_extra_access ON social.private_voice_chats(callee_address,created_at)").execute(&db.pool).await.unwrap();
         let facts = preserved_facts(&db.pool).await;
         let notifications = notification_facts(&db.pool, source).await;

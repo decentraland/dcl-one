@@ -1,9 +1,3 @@
-// Types shared across main/preload/renderer for the session recorder: the Record button that
-// captures the creator's speech plus a timestamped log of what they do in the editor, so the AI
-// assistant can match "delete this one" to the entity they were pointing at. Preload cannot
-// import from main, so the channel names and payload shapes live here.
-
-/** Every {@link RecordedEvent} kind. The inspector mirrors this list in `lib/recorder/types.ts`. */
 export const RECORDED_EVENT_KINDS = [
   'click',
   'dblclick',
@@ -29,14 +23,10 @@ export const RECORDED_EVENT_KINDS = [
 
 export type RecordedEventKind = (typeof RECORDED_EVENT_KINDS)[number];
 
-/** One thing the user did, from the inspector or the Creator Hub window. */
 export type RecordedEvent = {
-  /** Epoch ms, on the wall clock every source shares. */
   t: number;
   kind: RecordedEventKind;
-  /** One line that reads on its own. */
   text: string;
-  /** What a `scene-appear` or `scene-remove` event is about, without the event's own wording. */
   label?: string;
   entity?: { id: number; name?: string };
   area?: string;
@@ -55,12 +45,10 @@ export const SCENE_EVENT_KINDS: ReadonlySet<RecordedEventKind> = new Set([
   'scene-remove',
 ]);
 
-/** Whether an event counts toward the "N actions" shown for a recording. */
 export function isRecordedAction(kind: RecordedEventKind): boolean {
   return !HOVER_EVENT_KINDS.has(kind) && !SCENE_EVENT_KINDS.has(kind);
 }
 
-/** `m:ss`, rounded down, for every recording length the app shows. */
 export function formatRecordingDuration(ms: number): string {
   const seconds = Math.floor(Math.max(0, ms) / 1000);
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
@@ -80,13 +68,10 @@ export type RecordingStartResult = { sessionId: string };
 
 export type RecordingResult = {
   sessionId: string;
-  // The session folder (audio.wav, events.jsonl, transcript.json, SESSION.md).
   dir: string;
   durationMs: number;
-  // What the user said, as plain text, to seed the composer.
   transcript: string;
   actionCount: number;
-  // The condensed timeline handed to the assistant as editor context with the next message.
   context: string;
   /** Set when the audio could not be transcribed; the timeline still has every action. */
   transcriptionError?: string;
@@ -101,32 +86,23 @@ export const RECORDING_AUDIO_CHANNEL = 'recording.audio';
 export const RECORDING_EVENTS_CHANNEL = 'recording.events';
 export const RECORDING_TOOLS_PROGRESS_EVENT = 'recording.toolsProgress';
 
-// The recorder captures 16 kHz mono 16-bit PCM: what Whisper consumes, and ~32 KB/s.
 export const RECORDING_SAMPLE_RATE = 16_000;
 
-// A recording stops itself at this length. Ten minutes is ~19 MB of WAV, a transcript of a
-// couple of thousand words at most and well under the event cap, so stop() stays quick and the
-// SESSION.md the assistant may read stays a few hundred lines. The renderer stops the session at
-// the limit; main drops audio past it as a backstop.
+// Recording stops itself at this length (~19 MB of WAV, a few thousand words at most), keeping stop() and SESSION.md small. Main drops audio past it as a backstop.
 export const MAX_RECORDING_MS = 10 * 60_000;
 
-/** Days a finished session folder stays on disk once nothing touches it. */
 export const RECORDING_RETENTION_DAYS = 30;
 
-/** Names the JSON file holding the worker's {@link TranscribeWorkerJob}. */
 export const TRANSCRIBE_JOB_FILE_ENV = 'TRANSCRIBE_JOB_FILE';
 
 export type TranscribeWorkerJob = {
   modelPath: string;
   wavPath: string;
-  /** Where the worker writes its {@link TranscribeWorkerResult}; main reads it and deletes it. */
   resultPath: string;
   language: string;
-  /** Whisper's initial prompt: vocabulary to bias toward (entity names, editor terms). */
   prompt?: string;
   /** Silero VAD model; without it the worker falls back to its own loudness detection. */
   vadModelPath?: string;
 };
 
-/** The worker's outcome, written to the job's `resultPath`, never to the logged stdout. */
 export type TranscribeWorkerResult = { words: TranscriptWord[] } | { error: string };

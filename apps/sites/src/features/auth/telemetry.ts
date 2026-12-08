@@ -14,10 +14,8 @@ import { createTelemetryClient } from "@/core/lib/telemetry/track";
 
 import type { ConnectionOption } from "./login/options";
 
-/** Upstream's `ConnectionType`: a browser or phone wallet is web3, an email or social account web2. */
 export type LoginType = "web3" | "web2";
 
-/** Where a sign-in failed: the page's own names for its steps. */
 export type LoginErrorContext = "Social sign-in" | "Social sign-in return" | "Browser wallet sign-in" | "WalletConnect sign-in";
 
 /**
@@ -37,7 +35,6 @@ export type AuthErrorCategory =
   | "not_configured"
   | "unknown";
 
-/** The category of a sign-in failure, read from its code, its name and its text, here in the page. */
 export function authErrorCategory(error: unknown): AuthErrorCategory {
   const failure = (error && typeof error === "object" ? error : {}) as { code?: unknown; name?: unknown; message?: unknown };
   if (failure.code === 4001 || failure.code === "ACTION_REJECTED") return "user_rejected";
@@ -57,16 +54,11 @@ export function authErrorCategory(error: unknown): AuthErrorCategory {
 }
 
 export type AuthTracker = {
-  /** `Click Login Button`: a sign-in method picked. */
   loginClick(method: ConnectionOption, type: LoginType): void;
-  /** `Login Success`: a session made. The account isn't sent until the decision on personal data. */
   loginSuccess(account: string, type: LoginType, method?: ConnectionOption): void;
-  /** `Login Error`: a sign-in that failed, as its category (authErrorCategory), and where. */
   loginError(error: unknown, context: LoginErrorContext): void;
-  /** `Onboarding Checkpoint` 2 reached, without its identifier until the decision on personal data. */
   checkpointReached(account: string, method: ConnectionOption | "social"): void;
   otpVerified(): void;
-  /** `OTP Verification Failure`, as the failure's category. */
   otpFailed(error: unknown): void;
   otpResent(): void;
 };
@@ -81,10 +73,8 @@ const NOTHING: AuthTracker = {
   otpResent() {},
 };
 
-/** The tracker for a visitor's session id (`sid`, also Sites' anonymous id), or one that sends nothing without one. */
 export function authTracker(sid: string): AuthTracker {
   if (!sid) return NOTHING;
-  // No userId: the auth source names no wallet (see the note at the top).
   const client = createTelemetryClient({ source: "auth", anonymousId: sid });
   return {
     loginClick: (method, type) => client.track("Click Login Button", { method, type }),
@@ -100,11 +90,6 @@ export function authTracker(sid: string): AuthTracker {
 
 type Deferred = AuthTracker & { start(): void };
 
-/**
- * A tracker that sends once the visitor's session is known (`/internal/session`, one lookup per document, shared): the
- * sign-in pages also render outside the site's router, where the root loader's data isn't there to read. Calls keep
- * their order, and none is lost while the lookup runs; with no session they send nothing.
- */
 function sessionTracker(): Deferred {
   let ready: Promise<AuthTracker> | null = null;
   const start = () =>
@@ -126,10 +111,6 @@ function sessionTracker(): Deferred {
   };
 }
 
-/**
- * The page's tracker: the same anonymous id Sites uses (the session id) and the verified wallet, if any. The lookup
- * starts on mount, so a sign-in that ends in a redirect finds it done and its success leaves before the page does.
- */
 export function useAuthTracker(): AuthTracker {
   const tracker = useMemo(sessionTracker, []);
   useEffect(() => tracker.start(), [tracker]);

@@ -12,7 +12,6 @@ const ROOT = path.resolve(__dirname, '../..')
 const catalog = JSON.parse(fs.readFileSync(path.join(ROOT, 'tooling/social-captures.json'), 'utf8'))
 const SOCIAL = 'services/catalyst/tests/fixtures/conformance/social'
 
-// Each case gets real frozen fixture formats and isolated files; no upstream imports or services.
 function sandbox(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'social-catalog-'))
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
@@ -33,7 +32,6 @@ function editFixture(root, entry, edit) {
   edit(fixture)
   const bytes = JSON.stringify(fixture)
   fs.writeFileSync(file, bytes)
-  // A matching hash must not hide broken provenance or runtime metadata.
   entry.sha256 = createHash('sha256').update(bytes).digest('hex')
 }
 

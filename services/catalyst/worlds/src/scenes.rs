@@ -238,7 +238,6 @@ fn schema_coordinates(body: &Value, bytes: &[u8]) -> Result<Vec<String>, Value> 
         }
         raw.push(c);
     }
-    // AJV walks from the end, keeping each item's last index.
     let mut seen: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
     for (i, c) in raw.iter().enumerate().rev() {
         if let Some(&j) = seen.get(c) {
@@ -358,12 +357,10 @@ mod tests {
             .unwrap(),
             Some((5.0, -1.0, 0.0, 2.0))
         );
-        // Empty and non-numeric values are dropped, as the old handler did.
         assert_eq!(
             bounding_box(&pairs(&[("x1", ""), ("y1", "abc")])).unwrap(),
             None
         );
-        // `Number` trims JavaScript whitespace only and overflows to Infinity.
         assert_eq!(
             bounding_box(&pairs(&[
                 ("x1", "1e400"),

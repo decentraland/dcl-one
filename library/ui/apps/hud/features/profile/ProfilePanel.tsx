@@ -1,5 +1,4 @@
-// React profile passport — the local player's card. Data comes from the bridge's
-// getProfile relay (getPlayer + cached profile). Built on the design system.
+// Local player's profile card, fed by the bridge's getProfile relay.
 
 import { Avatar, ControlButton } from '../../design'
 import { shortAddr, splitName, userColor } from '@explorer-core/lib/identity'

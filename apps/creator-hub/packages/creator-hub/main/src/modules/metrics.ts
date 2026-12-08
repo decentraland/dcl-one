@@ -3,21 +3,17 @@ import log from 'electron-log/main';
 import type { MetricsRequest, MetricsResponse } from '/shared/types/metrics';
 import { buildMetricsUrl } from '/shared/urls';
 
-/** Hosts the analytics API is allowed to live on. */
 const ALLOWED_HOSTS = [/\.decentraland\.org$/, /\.decentraland\.zone$/, /\.decentraland\.today$/];
 const LOCAL_HOSTS = ['localhost', '127.0.0.1'];
 
 const REQUEST_TIMEOUT_MS = 15_000;
 
 /**
- * The only headers the renderer gets to set: the full ADR-44 signed-fetch set
- * `signedHeaders` of the renderer produces. The server rebuilds the signed payload from
- * the timestamp and metadata headers, so dropping either fails verification
- * with "Expired signature: signature timestamp: 0".
+ * The only headers the renderer may set: the full ADR-44 signed-fetch set. The server rebuilds the signed payload from
+ * the timestamp and metadata headers, so dropping either fails verification.
  */
 const FORWARDED_HEADER = /^x-identity-(auth-chain-\d+|timestamp|metadata)$/i;
 
-/** `Retry-After` as seconds from now: either form the header allows, or null. */
 export function parseRetryAfter(value: string | null, now = Date.now()): number | null {
   if (value === null || value.trim() === '') return null;
   if (/^\d+$/.test(value.trim())) return Number(value.trim());
@@ -26,8 +22,7 @@ export function parseRetryAfter(value: string | null, now = Date.now()): number 
 }
 
 /**
- * Main is not a general-purpose fetch proxy for the renderer: it only reaches
- * Decentraland hosts, plus localhost so the service can be run locally.
+ * Not a general-purpose fetch proxy: it reaches only Decentraland hosts, plus localhost for local runs.
  */
 export function resolveUrl({ baseUrl, path }: MetricsRequest): URL {
   const url = buildMetricsUrl(baseUrl, path);
@@ -43,12 +38,9 @@ export function resolveUrl({ baseUrl, path }: MetricsRequest): URL {
 }
 
 /**
- * Performs an analytics API request from the main process, where CORS does not
- * apply. Never throws for HTTP or network failures — the caller renders them.
- *
- * A failure's `error` is the body's `message`, else its `error`, else the raw
- * body; a JSON error body is also returned whole as `body`. An empty success
- * body (204) resolves to `data: null`.
+ * Analytics API request from the main process, where CORS does not apply. Never throws for HTTP or network failures;
+ * the caller renders them. `error` is the body's `message`, else its `error`, else the raw body; a JSON error body is
+ * also returned as `body`. An empty 204 gives `data: null`.
  */
 export async function request(req: MetricsRequest): Promise<MetricsResponse> {
   let url: URL;

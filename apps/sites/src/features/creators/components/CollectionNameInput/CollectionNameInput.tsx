@@ -7,20 +7,15 @@ import styles from './CollectionNameInput.module.css'
 type Props = {
   value: string
   onChange: (value: string) => void
-  /** Friendly error copy; replaces the uniqueness hint while set. */
   error?: string | null
   disabled?: boolean
   autoFocus?: boolean
   placeholder?: string
-  /** Standard collections keep the 32-character cap; linked ones take builder-server's 42. */
   maxLength?: number
-  /** Drops the uniqueness hint, which only standard collection names are held to. */
   hideHint?: boolean
-  /** Prefix for the `-input`, `-count`, `-error` and `-hint` test ids. */
   testId: string
 }
 
-/** Labeled, length-capped collection name field with the uniqueness hint or an error below it. */
 export function CollectionNameInput({
   value,
   onChange,

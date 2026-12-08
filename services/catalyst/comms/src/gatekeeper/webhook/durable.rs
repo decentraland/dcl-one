@@ -9,10 +9,9 @@ use uuid::Uuid;
 const EVENT_CAPACITY: i64 = 1_000_000;
 const PAYLOAD_CAPACITY: i64 = 1_073_741_824;
 pub(in crate::gatekeeper) const MAX_PAYLOAD_BYTES: usize = 512 * 1024;
-// The deferred room fact is stored as [Vec<u8>, bool], not as event strings.
-// PostgreSQL JSON text uses at most three digits plus comma/space per byte.
-// The remaining 64 bytes cover both array envelopes, boolean and the seven
-// possible empty checkpoint payloads. All other payloads exist at intake.
+// The deferred room fact is stored as [Vec<u8>, bool]: PostgreSQL JSON text takes at most three digits
+// plus comma/space per byte. The remaining 64 bytes cover both array envelopes, the boolean and the seven
+// empty checkpoint payloads; all other payloads exist at intake.
 const DEFERRED_EFFECT_BYTES: usize = crate::protocol::bus::room_events::MAX_BYTES * 5 + 64;
 pub(in crate::gatekeeper) const PROCESS_DEADLINE: std::time::Duration =
     std::time::Duration::from_secs(40);
@@ -242,7 +241,6 @@ pub(in crate::gatekeeper) async fn admit(
     }
     .unwrap_or("");
     let mut tx = begin(&state.pool).await?;
-    // The event ID and room have a fixed lock order for duplicate delivery.
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('livekit-event:' || $1, 0))")
         .bind(&event.id)
         .execute(&mut *tx)
@@ -958,7 +956,6 @@ mod tests {
         )
         .await
         .unwrap();
-        // The fixture has no reachable DeleteRoom endpoint: a dispatched call fails.
         crate::gatekeeper::voice::apply_webhook_plan(&a, &receipt)
             .await
             .unwrap();
@@ -1001,7 +998,6 @@ mod tests {
         let receipt = claim(&pool, &leave.id).await.unwrap().unwrap();
         release(&pool, &receipt, true).await.unwrap();
         compact(&pool, None).await.unwrap();
-        // A newly authenticated same-SID join does not erase the retained leave.
         admit(&state, &pending, crate::casts::unix_secs() + 300)
             .await
             .unwrap();
@@ -1111,7 +1107,6 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        // Reserve the remainder for other retained work without allocating a GiB fixture.
         sqlx::query("UPDATE social.livekit_webhook_budget SET payload_bytes=$1 WHERE singleton")
             .bind(PAYLOAD_CAPACITY)
             .execute(&pool)
@@ -1267,7 +1262,6 @@ mod tests {
         tokio::time::timeout(std::time::Duration::from_secs(3), entered.notified())
             .await
             .unwrap();
-        // Same pool with one connection can serve SQL while DeleteRoom is blocked.
         assert!(
             tokio::time::timeout(
                 std::time::Duration::from_millis(500),
@@ -1838,7 +1832,6 @@ mod tests {
             release(&pool, &owned, false).await.unwrap();
             let bounded: bool=sqlx::query_scalar("SELECT retry_at BETWEEN $2+make_interval(secs=>$1) AND clock_timestamp()+make_interval(secs=>$1) FROM social.livekit_webhook_events WHERE event_id='retry'").bind(seconds).bind(before).fetch_one(&pool).await.unwrap();
             assert!(bounded);
-            // Admission of another authenticated delivery cannot reset the retry deadline.
             admit(&worker, &event, crate::casts::unix_secs() + 300)
                 .await
                 .unwrap();
@@ -1938,7 +1931,6 @@ mod tests {
         let inserted: String = sqlx::query_scalar(
             "INSERT INTO social.livekit_webhook_budget(singleton) VALUES(true) RETURNING ctid::text",
         ).fetch_one(&pool).await.unwrap();
-        // A stable cutoff lets an idle pass stop before the first unexpired row.
         let mut tx = pool.begin().await.unwrap();
         sqlx::query("SET LOCAL enable_seqscan=off")
             .execute(&mut *tx)
@@ -1995,7 +1987,6 @@ mod tests {
             .unwrap(),
             (78, 7800)
         );
-        // Another recovery replica can compact while a receipt's work is held.
         let mut held = pool.begin().await.unwrap();
         sqlx::query("SELECT event_id FROM social.livekit_webhook_events WHERE event_id='pending' FOR UPDATE").execute(&mut *held).await.unwrap();
         let other = replica(&pool).await;
@@ -2114,7 +2105,6 @@ mod tests {
             admit(&first, &event, crate::casts::unix_secs() + 300)
                 .await
                 .unwrap();
-            // Restart before the first effect; a changed configuration cannot replace the obligation.
             let none = lobby_state(replica(&pool).await);
             admit(&none, &event, crate::casts::unix_secs() + 300)
                 .await
@@ -3007,7 +2997,6 @@ mod tests {
         }
         let mut restarted = state(replica(&pool).await);
         restarted.social = social.clone();
-        // Its media endpoint is closed: another DeleteRoom would fail.
         make_due(&pool, &leave.id).await;
         super::super::process_event(&restarted, &leave.id)
             .await

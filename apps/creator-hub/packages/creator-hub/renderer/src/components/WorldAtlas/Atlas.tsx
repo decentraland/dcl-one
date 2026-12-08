@@ -10,7 +10,6 @@ export type AtlasLayer = MapLayer;
 export type AtlasViewport = MapViewport;
 
 export type AtlasProps = {
-  /** The Genesis City tiles. Absent or empty: the map shows the empty grid only. */
   tiles?: Record<string, AtlasTileProps>;
   layers?: AtlasLayer[];
   x?: number;
@@ -58,7 +57,6 @@ function toMapTiles(tiles: Record<string, AtlasTileProps>): Tiles {
   return out;
 }
 
-/** The parcel map of Creator Hub: the shared ui3 LAND map behind the props of the former Atlas. */
 export function Atlas({
   tiles,
   layers = NO_LAYERS,
@@ -82,10 +80,8 @@ export function Atlas({
     return [emptyLayer, ...layers];
   }, [mapTiles, layers]);
 
-  // Parcel 0,0 is the middle of the map when the caller gives no place, as in the former Atlas.
   const center = useMemo(() => ({ x: x ?? 0, y: y ?? 0 }), [x, y]);
 
-  // The map reads its first zoom once: it opens after the width of the frame is known.
   const frame = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState<number | null>(null);
   useLayoutEffect(() => {
@@ -98,12 +94,10 @@ export function Atlas({
     observer.observe(el);
     return () => observer.disconnect();
   }, []);
-  // A frame with no width yet (no layout) uses the height.
   const side = width ? Math.min(width, height) : height;
 
   const zoomOf = (parcelPx: number) => (parcelPx * GRID_PARCELS) / side;
 
-  // One press changes a parcel by a tenth of its start size, in each direction.
   const zoomStep = useCallback(
     (zoom: number, direction: 1 | -1) =>
       zoom + (direction * ((PARCEL_PX * GRID_PARCELS) / side)) / 10,

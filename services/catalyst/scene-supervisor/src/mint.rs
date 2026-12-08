@@ -200,8 +200,7 @@ impl MintClient {
                 {
                     metrics::mint_response(purpose, "stale_engine");
                     stale_retries += 1;
-                    // a count the controller is ahead of was missed (an engine run that never
-                    // said `starting`): adopt it and retry at once; otherwise the pod status lags
+                    // A count the controller is ahead of was missed (an engine run that never said `starting`): adopt it and retry at once, or the pod status lags.
                     if expected.is_some_and(|n| engine_start.adopt(n)) {
                         tracing::warn!(?expected, "adopted the controller's engine start count");
                     } else {
@@ -238,7 +237,6 @@ impl MintClient {
     ) -> Attempt {
         let token = match std::fs::read_to_string(&self.token_path) {
             Ok(token) if !token.trim().is_empty() => token.trim().to_owned(),
-            // the kubelet writes it before the container starts; a gap is a rotation in progress
             Ok(_) => return self.transient(backoff_attempt, "the mint token file is empty".into()),
             Err(e) => {
                 return self.transient(backoff_attempt, format!("reading the mint token: {e}"));
@@ -318,8 +316,7 @@ impl MintClient {
                 Attempt::StaleEngine(expected)
             }
             (409, "superseded") => Attempt::Fail(MintError::Superseded),
-            // `terminating` includes a pod held for the failure cooldown: exiting 78 again is
-            // what the contract asks, and the kubelet's back-off spaces the retries
+            // `terminating` includes a pod held for the failure cooldown: exiting 78 again is what the contract asks; the kubelet's back-off spaces retries.
             (403, "not-assigned" | "image-not-pinned") | (409, "terminating") => {
                 Attempt::Fail(MintError::Fatal(format!("{status} {code}")))
             }
@@ -539,7 +536,6 @@ mod tests {
     async fn a_503_with_retry_after_waits_as_asked() {
         let unavailable = "HTTP/1.1 503 Service Unavailable\r\nretry-after: 1\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
         let (url, served) = raw_server(vec![unavailable, OK]).await;
-        // the jittered backoff a 503 without the header gets is at most 20 ms here
         let started = std::time::Instant::now();
         client(url)
             .mint("test", &[Kind::RoomAdapter], None, &Fixed(0))

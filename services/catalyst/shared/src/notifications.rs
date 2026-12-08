@@ -214,8 +214,7 @@ pub async fn insert_event_notifications(
     let mut addresses: Vec<&str> = batch.iter().map(|n| n.address.as_str()).collect();
     addresses.sort_unstable();
     addresses.dedup();
-    // The import uses this same namespace and ordered set of 256 buckets.
-    // Whole-transaction imports retain a bounded lock set regardless of audience size.
+    // The import uses this same namespace and ordered set of 256 buckets; whole-transaction imports keep a bounded lock set.
     sqlx::query(
         "SELECT pg_advisory_xact_lock(1163284052, bucket)
          FROM (SELECT DISTINCT (hashtextextended(address, 0) & 255)::integer AS bucket
@@ -230,8 +229,7 @@ pub async fn insert_event_notifications(
         .iter()
         .map(|n| n.metadata.get("eventId").and_then(Json::as_str))
         .collect();
-    // Adopt history before inserting. Keeping its ID retains visibility, reads
-    // and delivery evidence even after the intent and outbox have been pruned.
+    // Adopt history before inserting: keeping its ID retains visibility, reads and delivery evidence after pruning.
     sqlx::query(
         "WITH notices AS (
              SELECT DISTINCT address,kind,event_id,'event-notice:' || kind || ':' || event_id AS key
@@ -359,8 +357,7 @@ where
     if batch.is_empty() {
         return Ok(0);
     }
-    // Each statement touches one identity once: the newest source event or
-    // the last ordinary producer entry. ID order keeps row locking consistent.
+    // Each statement touches one identity once (the newest source event or the last producer entry); ID order keeps row locking consistent.
     let mut seen = std::collections::HashSet::new();
     let mut unique: Vec<&NewNotification> = if event_preferences {
         let mut keyed = std::collections::BTreeMap::new();
@@ -471,7 +468,6 @@ fn to_fixed_2(x: f64) -> String {
     if x == 0.0 {
         return "0.00".into();
     }
-    // A two-decimal tie is an odd multiple of 1/8.
     let eighths = x * 8.0;
     if eighths.fract() == 0.0 && eighths % 2.0 != 0.0 {
         let r = (x.abs() * 100.0 + 0.5).floor() / 100.0;

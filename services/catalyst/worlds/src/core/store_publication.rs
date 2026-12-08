@@ -76,7 +76,6 @@ async fn missing_stored_file(
             }
         }
     }
-    // Only a canonical CID can be a stored (and so collectable) key.
     named.retain(|(_, hash)| crate::auth::is_canonical_cid(hash));
     let hashes: Vec<&str> = named.iter().map(|(_, h)| h.as_str()).collect();
     let present = storage
@@ -87,7 +86,6 @@ async fn missing_stored_file(
         .iter()
         .find(|(_, hash)| !present.get(hash).copied().unwrap_or(false))
         .map(|(file, hash)| {
-            // Validation saw every key, so a missing one was collected meanwhile: retryable.
             ApiError::service_unavailable(format!(
                 "The file {file} ({hash}) was removed from storage while the deployment was in progress, please retry"
             ))
@@ -162,17 +160,15 @@ pub async fn deploy_scene_with_on(
         .bind(publish_lock_key(world))
         .execute(&mut *tx)
         .await?;
-    // Locks an existing row so the owner read is the one this write replaces.
     let previous_owner: Option<String> =
         sqlx::query_scalar("SELECT owner FROM worlds.worlds WHERE name = $1 FOR UPDATE")
             .bind(world.key())
             .fetch_optional(&mut *tx)
             .await?
             .flatten();
-    // The NAME authorization, re-read under the publication it is granted
-    // on, which stays held (no fold withdraws or replaces it) until this
-    // transaction ends. Taken after the world's locks and inside this short
-    // transaction alone: the upload and its hashing are done by now.
+    // NAME authorization, re-read under the publication it is granted on; the
+    // publication stays held until this transaction ends. Taken after the
+    // world's locks, inside this short transaction: uploads are hashed by now.
     if let Some(check) = name_check {
         check.confirm_on(&mut tx).await?;
     }
@@ -212,14 +208,13 @@ pub async fn deploy_scene_with_on(
     .fetch_one(&mut *tx)
     .await?;
 
-    // Under the world row's lock, so a disable racing this publish wins.
     if disabled {
         return Err(world_disabled(world));
     }
 
-    // Under the world row's lock, so a concurrent publish cannot slip past.
-    // A stored timestamp counts no later than the row's write (a future-dated
-    // entity cannot lock the parcels); a non-numeric one never blocks.
+    // Under the world row lock, so a concurrent publish cannot slip past. A
+    // stored timestamp counts no later than the row's write; a non-numeric one
+    // never blocks.
     let newer_deployed = newer_scene_deployed(
         &mut tx,
         world,
@@ -279,8 +274,6 @@ pub async fn deploy_scene_with_on(
         }
     }
 
-    // The scene's own row is never part of the overlap: a redeploy of the same
-    // entity keeps its row (and its `created_at`) through the upsert below.
     match replacement {
         Deploy::Owner => {
             sqlx::query(retiring!(
@@ -351,13 +344,11 @@ pub async fn deploy_scene_with_on(
     .bind(size)
     .fetch_one(&mut *tx)
     .await?;
-    // Active again: a (world, entity) is active or retired, never both.
     sqlx::query("DELETE FROM worlds.retired_world_scenes WHERE world_name = $1 AND entity_id = $2")
         .bind(world.key())
         .bind(entity_id)
         .execute(&mut *tx)
         .await?;
-    // The scene's storage identity, and the retired ones' (replaced, mirrored).
     crate::explore::places::scene_identity::assign(&mut tx, world.key(), entity_id, &parcels)
         .await?;
     crate::explore::places::scene_identity::retire_orphans(&mut tx, &[world.key().to_string()])
@@ -373,9 +364,9 @@ pub async fn deploy_scene_with_on(
     }
 
     if let Some(target) = forward_to {
-        // A re-publish of the same entity replaces its record: the new id
-        // keeps a send still in flight for the old one from finishing it.
-        // The world row's lock above serializes publishes of one world.
+        // A re-publish replaces the entity's record; the new id stops a send
+        // still in flight for the old one from finishing it. The world row lock
+        // serializes publishes.
         sqlx::query("DELETE FROM worlds.forward_outbox WHERE entity_id = $1")
             .bind(entity_id)
             .execute(&mut *tx)
@@ -390,7 +381,6 @@ pub async fn deploy_scene_with_on(
         .await?;
     }
 
-    // Any publish of the entity supersedes its partial upload; only the completing one keeps a receipt.
     let pending_live: Option<bool> = sqlx::query_scalar(
         "DELETE FROM worlds.pending_scenes WHERE entity_id = $1 \
          RETURNING created_at > timezone('UTC', now()) - make_interval(secs => $2::float8 / 1000)",

@@ -1,14 +1,7 @@
-// The Explorer gateway: the bridge that lets the embedded AI assistant drive a running
-// Decentraland preview. It launches the Explorer preview with its `unity-explorer-mcp`
-// server enabled (via `sdk-commands start --mcp --mcp-port <n>`), opens an MCP *client*
-// connection to that server, and proxies its tools to the assistant through the Creator
-// Hub MCP server (scene-mcp.ts). So the one MCP entrypoint the assistant talks to gains
-// runtime verification — launch, look, walk, click, read logs/perf — without the agent
-// having to self-register or reconnect anything.
-//
-// The Explorer's MCP server speaks standard MCP over streamable HTTP with no auth
-// (localhost only) at http://127.0.0.1:<port>/unity-explorer-mcp, so a stock
-// `@modelcontextprotocol/sdk` client connects directly.
+// The Explorer gateway: lets the embedded AI assistant drive a running Decentraland preview. It launches the
+// Explorer preview with its `unity-explorer-mcp` server (`sdk-commands start --mcp --mcp-port <n>`), connects an MCP
+// client to it, and proxies its tools through the Creator Hub MCP server (scene-mcp.ts). The Explorer's server is
+// streamable HTTP, no auth, localhost only at http://127.0.0.1:<port>/unity-explorer-mcp.
 import fs from 'fs/promises';
 import path from 'path';
 import log from 'electron-log/main';
@@ -51,10 +44,8 @@ let gateway: Gateway | null = null;
 let launching: Promise<PreviewStatus> | null = null;
 let launchingProject: string | null = null;
 
-// Preview options the gateway launches with: the desktop (Unity) client, MCP on, and
-// auth-screen skipped (uses a cached identity when there is one — a first-ever launch may
-// still block on login, which readiness polling reports). The rest match the app defaults
-// and don't affect MCP.
+// Preview options: the desktop (Unity) client, MCP on, auth screen skipped (a cached identity when there is one; a
+// first launch may block on login, which readiness polling reports). The rest match the app defaults.
 const GATEWAY_PREVIEW_OPTIONS: PreviewOptions = {
   debugger: false,
   skipAuthScreen: true,
@@ -67,9 +58,8 @@ const GATEWAY_PREVIEW_OPTIONS: PreviewOptions = {
   client: PREVIEW_CLIENT.DESKTOP,
 };
 
-// The Explorer app takes a while to boot after sdk-commands captures the deeplink, so the
-// MCP HTTP server isn't listening immediately — retry the connect. Then the scene still
-// has to load (and possibly the user log in), so poll readiness separately, longer.
+// The Explorer takes a while to boot after sdk-commands captures the deeplink, so retry the MCP connect. Then poll
+// readiness separately: the scene may still load, or the user may log in.
 const CONNECT_TIMEOUT_MS = 45_000;
 const CONNECT_RETRY_MS = 1_500;
 const READY_TIMEOUT_MS = 90_000;
@@ -140,9 +130,8 @@ async function connectWithRetry(port: number): Promise<{
   }
 }
 
-// Poll get_scene_state until the scene is loaded, or the deadline passes. Returns whether
-// it became ready; a false here usually means the Explorer is still on the login/auth
-// screen or loading a heavy scene — not a hard failure.
+// Poll get_scene_state until the scene loads or the deadline passes. False usually means the Explorer is still on
+// the login screen or loading a heavy scene, not a hard failure.
 async function pollReady(client: Client): Promise<boolean> {
   const deadline = Date.now() + READY_TIMEOUT_MS;
   for (;;) {
@@ -196,9 +185,7 @@ async function doLaunch(projectDir: string): Promise<PreviewStatus> {
     gateway = null;
   }
 
-  // Force a fresh preview: an already-running preview for this path (e.g. the user pressed
-  // Preview) is reused by start() without restarting and would not have the MCP server on
-  // our port. Kill it so start() spawns a new one with --mcp --mcp-port.
+  // Force a fresh preview: start() would reuse a running one without the MCP server on our port, so kill it first.
   await killPreview(projectDir).catch(() => {});
 
   const port = await getAvailablePort();
@@ -245,7 +232,7 @@ async function doLaunch(projectDir: string): Promise<PreviewStatus> {
       notifyExplorerToolsChanged();
     }
   };
-  notifyExplorerToolsChanged(); // the explorer_* tools are now available to register
+  notifyExplorerToolsChanged();
   const ready = await pollReady(client);
   return status(ready);
 }
@@ -321,7 +308,7 @@ export async function stopPreview(): Promise<void> {
   if (gateway === null) return;
   const g = gateway;
   gateway = null;
-  notifyExplorerToolsChanged(); // the explorer_* tools are gone now
+  notifyExplorerToolsChanged();
   await teardown(g);
 }
 

@@ -169,7 +169,6 @@ export const updateSdkSkills = createAsyncThunk(
     }
   },
 );
-// What to offer for the scene's AI skills: installing them, updating them, or nothing.
 export type SdkSkillsOffer = 'install' | 'update' | null;
 // Follows the dependency update strategy: the skills are as much a part of keeping a scene
 // current as its packages. Under Notify, a scene without them is asked on every open, on
@@ -182,7 +181,6 @@ export const checkSdkSkillsUpdate = createAsyncThunk(
     if (strategy === DEPENDENCY_UPDATE_STRATEGY.DO_NOTHING) return nothing;
 
     const { installed, outdated } = await skills.getProjectStatus(project.path);
-    // The creator may have left or opened another scene meanwhile; this is for this one only.
     if (getState().editor.openingProjectPath !== project.path) return nothing;
     if (!outdated) return nothing;
     if (strategy === DEPENDENCY_UPDATE_STRATEGY.AUTO_UPDATE) {
@@ -199,7 +197,6 @@ export const runProject = createAsyncThunk(
     const strategy = _workspace.settings.dependencyUpdateStrategy;
 
     if (!(await fs.exists(project.path))) {
-      // if project is on the project's list but directory doesn't exist, then it was removed while app was running...
       dispatch(actions.moveProjectToMissing(project));
       return rejectWithValue(new WorkspaceError('PROJECT_NOT_FOUND'));
     }
@@ -248,7 +245,6 @@ export const runProject = createAsyncThunk(
       updateAvailableDependencyUpdates({ project, updates: dependencyAvailableUpdates }),
     ).unwrap();
 
-    // Only fetch SDK version when installProject was not called
     if (hasNodeModules) {
       await dispatch(fetchSdkCommandsVersion(project.path));
     }
@@ -273,11 +269,9 @@ export const updateProjectInfo = createAsyncThunk(
   workspace.updateProjectInfo,
 );
 
-/** The `ProjectInfo.deployments` key of a publish target. */
 export const deploymentKey = ({ parcel, worldName }: ProjectDeployment) =>
   worldName ? `world:${worldName}:${parcel}` : `land:${parcel}`;
 
-/** Records a successful publish in the scene's project info; resolves with its deployments. */
 export const recordDeployment = createAsyncThunk(
   'workspace/recordDeployment',
   async ({ path, info }: { path: string; info: Info }, { dispatch, getState }) => {

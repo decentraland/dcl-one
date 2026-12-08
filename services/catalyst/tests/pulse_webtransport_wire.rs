@@ -1,4 +1,3 @@
-// from: catalyrst/crates/catalyrst-pulse/tests/webtransport_wire.rs
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use prost::Message as _;
@@ -233,15 +232,14 @@ fn full_handshake_and_gameplay_over_the_wire() {
     drop(rt);
 }
 
-// A stream frame declares its length before its payload. Like an ENet packet against the 4096-byte
-// receive buffer, a frame over the message cap and up to twice it is charged to the corruption
-// budget, and a larger one ends the session at once with PacketCorrupted.
+// A frame declares its length before its payload. Like an ENet packet against the
+// 4096-byte receive buffer, a frame over the message cap, up to twice it, is charged
+// to the corruption budget; a larger one ends the session with PacketCorrupted.
 
 #[test]
 fn a_stream_frame_over_twice_the_message_cap_ends_the_session_at_once() {
     let (rt, mut client) = serve_and_connect();
 
-    // Zero bytes: a reader that lost the frame's boundary reads them as empty frames.
     assert!(client.send_stream(&stream_frame(&vec![0u8; 2 * MAX_MESSAGE_BYTES + 1])));
 
     assert_eq!(
@@ -255,7 +253,6 @@ fn a_stream_frame_over_twice_the_message_cap_ends_the_session_at_once() {
 fn a_stream_frame_up_to_twice_the_message_cap_is_skipped_and_the_next_frame_is_read() {
     let (rt, mut client) = serve_and_connect();
 
-    // One write, so the handshake arrives in the same chunks as the rejected payload.
     let (handshake, wallet) = rt.block_on(signed_handshake(now_ms()));
     let mut bytes = stream_frame(&vec![0xff; MAX_MESSAGE_BYTES + 1]);
     bytes.extend_from_slice(&stream_frame(&handshake));

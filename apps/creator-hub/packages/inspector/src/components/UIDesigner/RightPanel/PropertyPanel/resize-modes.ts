@@ -36,7 +36,6 @@ function axisSized(transform: Record<string, unknown>, axis: ResizeAxis): boolea
   return unit === YGU_POINT || unit === YGU_PERCENT || unit === YGU_AUTO;
 }
 
-/** Whether `axis` is currently filling. Requires the axis to have no size of its own and the node to be in flow. */
 export function fillsAxis(
   transform: Record<string, unknown> | null,
   axis: ResizeAxis,
@@ -48,7 +47,6 @@ export function fillsAxis(
   return axis === mainAxis ? t.flexGrow === FILL_GROW : t.alignSelf === YGA_STRETCH;
 }
 
-/** The mode an axis reads as. An axis with nothing authored reads as Fixed. */
 export function resizeMode(
   transform: Record<string, unknown> | null,
   axis: ResizeAxis,
@@ -62,7 +60,6 @@ export function resizeMode(
   return 'fixed';
 }
 
-/** Which modes to offer. Fill is offered only for an in-flow node (or one already reading Fill from Default while overriding). */
 export function resizeModesFor(
   transform: Record<string, unknown> | null,
   opts: { overriding?: boolean; current?: ResizeMode } = {},
@@ -77,7 +74,6 @@ const UNIT_FOR_MODE: Partial<Record<ResizeMode, number>> = {
   hug: YGU_AUTO,
 };
 
-/** The patch for typing a new number on an axis, keeping its current mode. */
 export function resizeValuePatch(
   axis: ResizeAxis,
   mode: ResizeMode,
@@ -86,7 +82,6 @@ export function resizeValuePatch(
   return { [axis]: value, [`${axis}Unit`]: UNIT_FOR_MODE[mode] ?? YGU_POINT };
 }
 
-/** The patch for picking `next` on `axis`; leaving Fill clears exactly the prop that axis borrowed and nothing else. */
 export function resizePatch(args: {
   next: ResizeMode;
   current: ResizeMode;
@@ -107,7 +102,6 @@ export function resizePatch(args: {
   return { ...patch, ...resizeValuePatch(axis, next, value) };
 }
 
-/** Whether the Resize control's Fill mode is currently speaking for a raw prop's row. */
 export function fillOwnsProp(
   path: string,
   transform: Record<string, unknown> | null,

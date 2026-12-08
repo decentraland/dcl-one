@@ -642,10 +642,7 @@ impl TransactionComponent {
             .inspect_err(|_| super::metrics::validation("selector"))?;
         check_nested_meta_tx(tx).inspect_err(|_| super::metrics::validation("nested"))?;
         let sender = MetaTxSender::from_meta_tx_calldata(&tx.from, &tx.params[1])?;
-        // A trial's relayer pays gas for the trial's buyers only (unless it relays for every
-        // wallet, CREDITS_TRIAL_RELAY_ALL_WALLETS), judged on the userAddress the meta-transaction
-        // is signed for (its signature is checked below): any other wallet is refused before the
-        // daily quota or a broadcast.
+        // A trial's relayer pays gas only for the trial's buyers (unless CREDITS_TRIAL_RELAY_ALL_WALLETS), judged on the signed userAddress; any other wallet is refused before the daily quota or a broadcast.
         if let Some(buyers) = settings.relay_only_for()
             && !buyers.admits(sender.as_str())
         {

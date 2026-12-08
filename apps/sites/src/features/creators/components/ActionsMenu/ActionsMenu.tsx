@@ -20,11 +20,8 @@ const MenuContext = createContext<MenuContextValue>({ close: () => {} })
 
 type Props = {
   label: string
-  /** Compact 32px trigger for table rows; the default is the page-header icon button. */
   variant?: 'header' | 'row'
-  /** `dark` sits the menu on the editor's dark surfaces instead of the violet ones. */
   tone?: 'default' | 'dark'
-  /** Trigger test id; the open menu gets `${testId}-menu`. */
   testId: string
   children: ReactNode
 }
@@ -32,10 +29,6 @@ type Props = {
 const VIEWPORT_MARGIN = 8
 const GAP = 8
 
-/**
- * The ⋯ dropdown: right-aligned under its trigger, closes on Escape, outside click, or any item click.
- * Portaled to <body> and fixed-positioned, like Select, so a scrolling table never clips or grows for it.
- */
 export function ActionsMenu({ label, variant = 'header', tone = 'default', testId, children }: Props) {
   const [isOpen, setOpen] = useState(false)
   const wrapRef = useRef<HTMLDivElement>(null)
@@ -59,7 +52,6 @@ export function ActionsMenu({ label, variant = 'header', tone = 'default', testI
     }
   }, [isOpen])
 
-  // Anchor the menu's right edge to the trigger; open upward when the viewport has no room below.
   useLayoutEffect(() => {
     if (!isOpen) return
     function position() {
@@ -123,10 +115,8 @@ export function ActionsMenu({ label, variant = 'header', tone = 'default', testI
 type ItemProps = {
   children: ReactNode
   onClick?: () => void
-  /** Inert placeholder for a flow that has not shipped yet; `title` carries the "coming soon" hint. */
   disabled?: boolean
   title?: string
-  /** `danger` for a destructive entry (delete, transfer ownership). */
   tone?: 'default' | 'danger'
   testId: string
 }

@@ -143,10 +143,7 @@ pub async fn connect_pool(url: &str, settings: &PoolSettings) -> Result<PgPool, 
     let mut options: Vec<(&str, &str)> = vec![
         ("statement_timeout", statement_timeout.as_str()),
         ("idle_in_transaction_session_timeout", "30000"),
-        // A backend whose client vanished (kill -9 under a long statement)
-        // notices within 10 s instead of holding its locks until the
-        // statement ends: the 2026-09-25 market live run saw the killed
-        // node's land_authz fold block the restarted node's fold for 60 s.
+        // A backend whose client vanished notices within 10 s, so a killed node's locks do not block its restart.
         ("client_connection_check_interval", "10000"),
     ];
     options.extend(SESSION_OPTIONS.iter().copied());
@@ -253,7 +250,6 @@ fn refuse_weakened_tls(
         return Err(PoolError::UnknownPgSslMode(env.to_owned()));
     }
     match sslmode {
-        // sqlx's verify-ca skips the hostname check and needs a process-wide rustls provider.
         PgSslMode::VerifyCa => Err(PoolError::VerifyCaUnsupported),
         PgSslMode::Prefer | PgSslMode::Require if root_cert => Err(PoolError::RootCertIgnored),
         _ => Ok(()),
@@ -330,9 +326,7 @@ pub async fn bootstrap(pool: &PgPool) -> Result<(), BootstrapError> {
             if !indexes.is_empty() {
                 tracing::warn!(missing = %indexes.join(", "), "indexes of this binary's schema are missing; `catalyst schema migrate` creates them");
             }
-            // content lists sort their files under upstream's collation
-            // (content queries.rs), a glibc locale the
-            // cluster must know whatever the database's own collation is
+            // Content lists sort files under upstream's collation (content queries.rs): a glibc locale the cluster must know, whatever the database's own collation.
             let collation: bool = sqlx::query_scalar(
                 "SELECT EXISTS (SELECT 1 FROM pg_collation WHERE collname = 'en_US.utf8')",
             )
@@ -395,10 +389,7 @@ pub enum ApplySchemaError {
 /// from birth. Retired steps gain no receipt; `schema migrate` never runs them.
 pub async fn apply_schema(pool: &PgPool) -> Result<(), ApplySchemaError> {
     require_utf8(pool).await?;
-    // One apply at a time per process: the DDL holds a lock per object it
-    // creates until commit, and parallel applies (the test suites create a
-    // database per module) exhaust the cluster's shared lock table
-    // (max_locks_per_transaction * max_connections: "out of shared memory").
+    // One apply at a time per process: DDL holds a lock per object until commit, and parallel applies exhaust the shared lock table ("out of shared memory").
     static APPLYING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _one_at_a_time = APPLYING.lock().await;
     let exists: bool = sqlx::query_scalar("SELECT to_regclass('meta.schema') IS NOT NULL")
@@ -647,7 +638,6 @@ pub mod scratch {
         let created = clone_template(admin, name, template).await;
         match created {
             Ok(()) => {}
-            // Another checkout's sweep dropped it: build it again, once.
             Err(sqlx::Error::Database(e)) if e.code().as_deref() == Some("3D000") => {
                 rebuilt = ensure_template(&opts).await;
                 template = &rebuilt;
@@ -670,7 +660,6 @@ pub mod scratch {
     }
 
     async fn initialize_clone(admin: &PgPool, name: &str, template: &Template) -> sqlx::Result<()> {
-        // A clone needs its own database settings and federation identity.
         for setting in &template.settings {
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 "ALTER DATABASE \"{name}\" SET {setting}"
@@ -691,8 +680,6 @@ pub mod scratch {
     }
 
     async fn clone_template(admin: &PgPool, name: &str, template: &Template) -> sqlx::Result<()> {
-        // Copying ~1,900 files does not scale past a couple of clones; more
-        // only load the host's file system.
         static CLONING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
         let _permit = CLONING.acquire().await.expect("never closed");
         sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -742,14 +729,12 @@ pub mod scratch {
                 panic!("connecting to the postgres database of the test cluster: {e}")
             });
         let key = template_lock_key(&name).expect("generated template name");
-        // Released with the connection if this process dies.
         sqlx::query("SELECT pg_advisory_lock($1)")
             .bind(key)
             .execute(&mut conn)
             .await
             .unwrap_or_else(|e| panic!("locking {name}: {e}"));
         if !template_ready(&mut conn, &name).await {
-            // Remove any leftover from an interrupted sweep.
             drop_database(&mut conn, &name)
                 .await
                 .unwrap_or_else(|e| panic!("dropping the unfinished {name}: {e}"));
@@ -787,7 +772,6 @@ pub mod scratch {
         Template {
             name,
             settings,
-            // PostgreSQL 15+: copying the files beats WAL-logging every page.
             strategy: if version >= 150_000 {
                 " STRATEGY FILE_COPY"
             } else {
@@ -883,7 +867,6 @@ pub mod scratch {
             if !locked {
                 continue;
             }
-            // The template may have been refreshed since the candidate scan.
             let still_stale: bool = sqlx::query_scalar(
                 "SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1 \
                    AND coalesce(substring(shobj_description(oid, 'pg_database') FROM '^[0-9]+$')::bigint, 0) \
@@ -950,8 +933,6 @@ pub mod scratch {
         }
         #[cfg(not(unix))]
         {
-            // Without a portable existence probe, retain a database rather than
-            // forcibly dropping another test process's active database.
             true
         }
     }
@@ -1445,8 +1426,7 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        // sqlx retries a failed after_connect until the acquire timeout, so
-        // the caller sees the timeout and the log the refusal.
+        // sqlx retries a failed after_connect until the acquire timeout, so the caller sees the timeout and the log the refusal.
         let quick = PoolSettings {
             acquire_timeout_secs: Some(2),
             ..settings
@@ -1605,9 +1585,7 @@ mod tests {
         let Ok(base) = std::env::var("CATALYST_TEST_DATABASE_URL") else {
             return;
         };
-        // This assertion covers the entire migration ledger. Other tests add
-        // synthetic steps to the shared scratch database, so UUID-scoped rows
-        // there cannot isolate a freshly applied schema.
+        // Covers the whole migration ledger: other tests add synthetic steps to the shared scratch database, so UUID-scoped rows cannot isolate a fresh schema.
         let opts: PgConnectOptions = base.parse().unwrap();
         let admin = PgPoolOptions::new()
             .max_connections(1)

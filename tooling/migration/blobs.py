@@ -35,24 +35,17 @@ READ_SIZE = 1 << 20
 CIDV0 = re.compile(r'Qm[1-9A-HJ-NP-Za-km-z]{44}')
 CIDV1 = re.compile(r'ba[a-z2-7]{56,98}')
 SHA256_HEX = re.compile(r'[0-9a-f]{64}')
-# Upstream reads retried per key; a key still failing is reported, not recorded, and retried next run.
 READ_ATTEMPTS = 3
 RETRY_DELAY = 0.5
-# Keys the preflight probe reads before a copy: new keys, plus keys an earlier run copied.
 PROBE_KEYS = 16
 PROBE_REFERENCE_KEYS = 4
-# S3 answers worth retrying per key (throttling, server errors).
 S3_RETRYABLE = {'SlowDown', 'InternalError', 'ServiceUnavailable', 'RequestTimeout', 'Throttling',
                 'ThrottlingException'}
 B58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'
 _seq = itertools.count()
 
-
-# ── CIDs (library/dcl-auth/src/{hash,cid,unixfs}.rs) ────────────────────────
-
 def is_canonical_cid(value):
     return bool(CIDV0.fullmatch(value) or CIDV1.fullmatch(value))
-
 
 def _varint(n):
     out = bytearray()
@@ -64,18 +57,14 @@ def _varint(n):
             out.append(byte)
             return bytes(out)
 
-
 def _multihash(digest):
     return b'\x12\x20' + digest
-
 
 def _cid_v1_bytes(codec, digest):
     return _varint(1) + _varint(codec) + _multihash(digest)
 
-
 def _base32(data):
     return 'b' + base64.b32encode(data).decode().rstrip('=').lower()
-
 
 def _base58(data):
     n = int.from_bytes(data, 'big')
@@ -85,31 +74,25 @@ def _base58(data):
         out = B58[r] + out
     return '1' * (len(data) - len(data.lstrip(b'\0'))) + out
 
-
 def _field(tag, payload):
     return bytes([tag]) + _varint(len(payload)) + payload
-
 
 def _pb_node(data, links):
     """dag-pb: links (hash, empty name, tsize) before data, as unixfs.rs::encode_pb_node."""
     out = b''.join(_field(0x12, _field(0x0A, h) + b'\x12\x00' + b'\x18' + _varint(t)) for h, t in links)
     return out + _field(0x0A, data)
 
-
 def _unixfs_leaf(chunk):
     return b'\x08\x02' + (_field(0x12, chunk) if chunk else b'') + b'\x18' + _varint(len(chunk))
 
-
 def _unixfs_file(filesize, blocksizes):
     return b'\x08\x02\x18' + _varint(filesize) + b''.join(b'\x20' + _varint(b) for b in blocksizes)
-
 
 @dataclasses.dataclass
 class _Node:
     cid: bytes
     file_size: int
     tsize: int
-
 
 class _Tree:
     """Balanced UnixFS reducer retaining fewer than MAX_CHILDREN nodes per level."""
@@ -139,7 +122,6 @@ class _Tree:
         while sum(map(len, tree.levels)) > 1:
             tree.promote(next(i for i, level in enumerate(tree.levels) if level))
         return next(level[0] for level in tree.levels if level)
-
 
 class Hasher:
     """Every hash a stored key may be, over bytes fed in pieces: `hash_bytes_v1` (CIDv1, raw leaf
@@ -200,40 +182,30 @@ class Hasher:
             return key if key in (self.v0(), self.v0_unixfs() if self.unixfs_v0 else None) else None
         return key if self.v1() == key else None
 
-
 def hash_bytes_v1(data):
     h = Hasher()
     h.update(data)
     return h.v1()
-
 
 def hash_bytes_v0_unixfs(data):
     h = Hasher(unixfs_v0=True)
     h.update(data)
     return h.v0_unixfs()
 
-
-# ── upstream storage (@dcl/catalyst-storage) ────────────────────────────────
-
 class Missing(Exception):
     """Upstream does not serve the object; `str()` is the reason recorded in blob_missing."""
-
 
 class SourceError(Exception):
     """An upstream failure that retrying one key does not fix (credentials, bucket, region)."""
 
-
 class Denied(SourceError):
     """S3 refused one key before the probe showed the bucket readable."""
-
 
 class ReadError(Exception):
     """Reading one object failed part-way (timeout, truncated stream); worth a retry."""
 
-
 def shard(name):
     return hashlib.sha1(name.encode()).hexdigest()[:4]
-
 
 class FolderSource:
     """A WCS `STORAGE_FOLDER` (or an `aws s3 sync` of its bucket): `<dir>/<shard>/<id>` by
@@ -292,7 +264,6 @@ class FolderSource:
     def describe(self):
         return str(self.root)
 
-
 class S3Source:
     """A WCS `BUCKET`: the object key is the id. Needs boto3 (optional; credentials from the
     usual AWS environment)."""
@@ -316,7 +287,7 @@ class S3Source:
         except Exception as e:
             response = getattr(e, 'response', None)
             if not isinstance(response, dict):
-                raise ReadError(f'{type(e).__name__}: {e}') from e  # connection or timeout
+                raise ReadError(f'{type(e).__name__}: {e}') from e
             code = str(response.get('Error', {}).get('Code', ''))
             status = response.get('ResponseMetadata', {}).get('HTTPStatusCode')
             if code in ('NoSuchKey', 'NotFound', '404') or status == 404:
@@ -339,9 +310,6 @@ class S3Source:
 
     def describe(self):
         return f's3://{self.bucket}/{self.prefix}'
-
-
-# ── the node's store ────────────────────────────────────────────────────────
 
 class Store:
     def __init__(self, storage_root):
@@ -391,19 +359,16 @@ class Store:
         finally:
             os.close(fd)
 
-
 @dataclasses.dataclass
 class Outcome:
     key: str
-    status: str  # copied | present | missing | corrupt | invalid | failed
+    status: str
     cid: str | None = None
     size: int = 0
     reason: str | None = None
     content_type: str | None = None
 
-
 REASONS = {'corrupt': 'bytes do not hash to the key', 'invalid': 'not a content id'}
-
 
 def _read_into(source, store, key):
     """One attempt: streams `key` into a staging file; returns (staged path, hasher)."""
@@ -433,7 +398,6 @@ def _read_into(source, store, key):
         staged.unlink(missing_ok=True)
         raise
 
-
 def copy_one(source, store, key, *, filename=False):
     """Copies upstream object `key` (a CID, or a sha256 hex thumbnail) and verifies its bytes."""
     if not (safe_filename(key) if filename else (is_canonical_cid(key) or SHA256_HEX.fullmatch(key))):
@@ -443,7 +407,7 @@ def copy_one(source, store, key, *, filename=False):
         size = store.intact(key)
         if size is not None:
             return Outcome(key, 'present', key, size)
-        replace = True  # a truncated or foreign file under this name
+        replace = True
     for attempt in range(READ_ATTEMPTS):
         try:
             staged, hasher = _read_into(source, store, key)
@@ -459,8 +423,7 @@ def copy_one(source, store, key, *, filename=False):
         if cid is None:
             staged.unlink()
             return Outcome(key, 'corrupt', reason=REASONS['corrupt'])
-        # SHA-256 thumbnail keys resolve to a CID only after hashing. Check
-        # that destination too, so a retry repairs an existing corrupt file.
+        # SHA-256 thumbnail keys resolve to a CID only after hashing; check that destination too so a retry repairs a corrupt file.
         if cid != key and store.has(cid):
             replace = store.intact(cid) is None
         store.commit(staged, cid, replace=replace)
@@ -469,17 +432,14 @@ def copy_one(source, store, key, *, filename=False):
         staged.unlink(missing_ok=True)
         raise
 
-
 @dataclasses.dataclass
 class Probe:
     readable: int
-    unreadable: dict  # key -> reason
-
+    unreadable: dict
 
 def _spread(keys, n):
     keys = [k for k in keys if is_canonical_cid(k) or SHA256_HEX.fullmatch(k)]
     return keys if len(keys) <= n else [keys[i * len(keys) // n] for i in range(n)]
-
 
 def probe(source, keys, n=PROBE_KEYS, reference=(), n_reference=PROBE_REFERENCE_KEYS):
     """Opens up to `n` keys spread over `keys`, and up to `n_reference` over `reference` (keys an
@@ -500,7 +460,6 @@ def probe(source, keys, n=PROBE_KEYS, reference=(), n_reference=PROBE_REFERENCE_
         source.readable = True
     return result
 
-
 def copy_all(source, store, keys, workers, window=None, copy=copy_one):
     """`copy` (`copy_one`) over `keys` in order, with at most `window` keys submitted at a time."""
     window = window or workers * 4
@@ -516,19 +475,12 @@ def copy_all(source, store, keys, workers, window=None, copy=copy_one):
     finally:
         pool.shutdown(wait=True, cancel_futures=True)
 
+# Badge art is addressed by path: `<badge>[/<tier slot>]/{2d,3d}/<texture>.png` under upstream's CDN_HOST, served from BADGES_ASSETS_DIR. Files are written through a staging file and a rename.
 
-# ── badge art (upstream CDN_HOST → BADGES_ASSETS_DIR) ──────────────────────
-#
-# Badge art is addressed by path, not by hash: the catalog's `assets` documents hold
-# `<badge>[/<tier slot>]/{2d,3d}/<texture>.png`, relative to upstream's CDN_HOST, and the node
-# serves `BADGES_ASSETS_DIR/<same path>`. Each file is written through a staging file and a rename.
-
-# Upstream's production CDN_HOST, the node's default asset base.
 BADGE_ART_BASE = 'https://assets-cdn.decentraland.org/'
 ART_PATH = re.compile(r'[a-z0-9_-]+(/[a-z0-9_-]+)*/(2d|3d)/[a-z0-9_-]+\.png')
 PNG_MAGIC = b'\x89PNG\r\n\x1a\n'
 HTTP_TIMEOUT = 30
-
 
 def art_path(value, base=BADGE_ART_BASE):
     """The badge texture path an `assets` value names: a relative path, or a URL under `base`; else
@@ -537,7 +489,6 @@ def art_path(value, base=BADGE_ART_BASE):
         return None
     path = value[len(base):] if value.startswith(base) else value
     return path if ART_PATH.fullmatch(path) else None
-
 
 class HttpArtSource:
     """Upstream's CDN: `GET <base><path>`."""
@@ -563,7 +514,6 @@ class HttpArtSource:
     def describe(self):
         return self.base
 
-
 class FolderArtSource:
     """A local copy of the CDN bucket's badge art, laid out by path."""
 
@@ -581,7 +531,6 @@ class FolderArtSource:
     def describe(self):
         return str(self.root)
 
-
 class ArtDir:
     """The node's `BADGES_ASSETS_DIR`."""
 
@@ -597,7 +546,6 @@ class ArtDir:
             return self.path(path).stat().st_size > 0
         except (FileNotFoundError, NotADirectoryError):
             return False
-
 
 def copy_art(source, art_dir, path):
     """Copies one badge texture into `art_dir` unless it is already there (or `art_dir.refresh`)."""
@@ -634,20 +582,14 @@ def copy_art(source, art_dir, path):
         raise
     return Outcome(path, 'copied', path, len(data))
 
-
-# ── community thumbnails (social-service-ea) ────────────────────────────────
-
-# Upstream keeps a community's picture outside its database, at this path on its CDN bucket (unity-explorer
-# reads `https://assets-cdn.<domain>/social/communities/<id>/raw-thumbnail.png`).
+# Upstream keeps a community's picture on its CDN bucket at social/communities/<id>/raw-thumbnail.png, outside its database.
 COMMUNITY_THUMBNAIL_BASE = 'https://assets-cdn.decentraland.org/'
 COMMUNITY_ID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
 # Upstream accepts at most 500 KiB; anything far over that is not one of its thumbnails.
 MAX_THUMBNAIL_BYTES = 4 << 20
 
-
 def community_thumbnail_path(community_id):
     return f'social/communities/{community_id}/raw-thumbnail.png'
-
 
 def image_type(data):
     """The image type the leading bytes announce, as the node's `detect_image_mime_type`; else None."""
@@ -661,11 +603,9 @@ def image_type(data):
         return 'webp'
     return None
 
-
 def hash_bytes_v0(data):
     """`hash.rs::hash_bytes`: the CIDv0 of the bytes' SHA-256, the key the node stores thumbnails under."""
     return _base58(_multihash(hashlib.sha256(data).digest()))
-
 
 def _read_capped(source, key, path, cap):
     """Reads at most `cap` + 1 bytes of `path`, retrying transient failures: (bytes, None), or (None, the
@@ -675,8 +615,7 @@ def _read_capped(source, key, path, cap):
             stream = source.open(path)
             with contextlib.closing(stream):
                 data = stream.read(cap + 1)
-                # a bounded read returns short, without raising, when the connection drops mid-body;
-                # the response still counts the bytes it was promised (a capped read leaves some too)
+                # A bounded read returns short, without raising, when the connection drops mid-body.
                 left = getattr(stream, 'length', None)
                 if isinstance(left, int) and left > 0 and len(data) <= cap:
                     raise ReadError(f'body cut short: {left} of its Content-Length bytes missing')
@@ -688,14 +627,13 @@ def _read_capped(source, key, path, cap):
                 return None, Outcome(key, 'failed', reason=f'read failed {READ_ATTEMPTS} times: {e}')
             time.sleep(RETRY_DELAY * 2 ** attempt)
 
-
 def _store_bytes(store, cid, data):
     """Stores `data` under `cid` through a staging file: 'present' when the store already holds those bytes."""
     final = store.path(cid)
     try:
         if final.read_bytes() == data:
             return 'present'
-        replace = True  # a truncated or foreign file under this name
+        replace = True
     except FileNotFoundError:
         replace = False
     staged, out = store.staging(cid)
@@ -710,7 +648,6 @@ def _store_bytes(store, cid, data):
         raise
     return 'copied'
 
-
 def copy_community_thumbnail(source, store, community_id):
     """Copies one community's upstream thumbnail into the store. `cid` is its key there; `missing` when
     upstream has none (most communities), which is not an error."""
@@ -724,19 +661,12 @@ def copy_community_thumbnail(source, store, community_id):
     cid = hash_bytes_v0(data)
     return Outcome(community_id, _store_bytes(store, cid, data), cid, len(data))
 
-
-# ── event posters (events) ──────────────────────────────────────────────────
-#
-# Imported events name upstream's poster bucket as `/poster[-vertical]/<file>`; the node serves those
-# from `explore.poster`, reading the bucket through only while `EVENTS_MIRROR_UPSTREAM` is on
-# (`explore/src/api/posters.rs`). This copy fills the same index ahead of turning the mirror off.
+# Imported events name upstream's poster bucket as /poster[-vertical]/<file>; the node serves them from explore.poster, read through only while EVENTS_MIRROR_UPSTREAM is on. This copy fills that index before the mirror is turned off.
 
 EVENT_POSTER_BASE = 'https://events-assets-099ac00.decentraland.org/'
 EVENT_POSTER_KEY = re.compile(r'(poster|poster-vertical)/([A-Za-z0-9][A-Za-z0-9._-]{0,199})')
-# The read-through's body cap.
 MAX_POSTER_BYTES = 16 << 20
 POSTER_TYPES = {'png': 'image/png', 'jpeg': 'image/jpeg', 'gif': 'image/gif', 'webp': 'image/webp'}
-
 
 def avif_file_type(data):
     """`posters.rs::avif_file_type`: a complete leading ISO-BMFF `ftyp` box naming `avif` or `avis`."""
@@ -755,14 +685,12 @@ def avif_file_type(data):
     brands = [payload[:4]] + [payload[i:i + 4] for i in range(8, len(payload), 4)]
     return any(b in (b'avif', b'avis') for b in brands)
 
-
 def poster_type(data):
     """The media type the read-through records for these bytes; else None."""
     kind = image_type(data)
     if kind:
         return POSTER_TYPES[kind]
     return 'image/avif' if avif_file_type(data) else None
-
 
 def copy_event_poster(source, store, key):
     """Copies one poster (`poster/<file>` or `poster-vertical/<file>`) into the store under its CIDv1, the key
@@ -778,18 +706,14 @@ def copy_event_poster(source, store, key):
     cid = hash_bytes_v1(data)
     return Outcome(key, _store_bytes(store, cid, data), cid, len(data), content_type=content_type)
 
-
-# Camera object keys are immutable UUID filenames, not content hashes. Only
-# explicit filename mode may compute a new CID without matching the source key.
+# Camera object keys are immutable UUID filenames, not content hashes: only explicit filename mode computes a CID without matching the source key.
 def safe_filename(key):
     return bool(key and len(key.encode()) <= 255 and key not in ('.', '..')
                 and not any(c in key for c in '/\\')
                 and all(ord(c) >= 32 and ord(c) != 127 for c in key))
 
-
 def copy_filename(source, store, key):
     return copy_one(source, store, key, filename=True)
-
 
 def verify_publication(inventory, storage_root):
     """Client-side psql backslash-copy helper. The parent psql holds the GC shared lock.
@@ -805,7 +729,6 @@ def verify_publication(inventory, storage_root):
                 raise RuntimeError('staged blob missing or corrupt; recopy blobs before resuming')
             checked.append((cid, size))
     csv.writer(sys.stdout).writerows(checked)
-
 
 if __name__ == '__main__':
     if len(sys.argv) != 4 or sys.argv[1] != 'verify-publication':

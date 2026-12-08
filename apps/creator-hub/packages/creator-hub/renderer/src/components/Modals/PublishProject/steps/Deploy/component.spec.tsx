@@ -57,8 +57,9 @@ vi.mock('/@/modules/store/translation/utils', async importOriginal => ({
   t: (id: string) => id,
 }));
 
-/** The modal shell and the scene header read breakpoints and store slices this environment
- * does not populate; the behavior under test lives in the step body. */
+/**
+ * The modal shell and scene header read breakpoints and stores this environment does not populate; the behaviour under test is in the step body.
+ */
 vi.mock('/@/components/Modals/PublishProject/PublishModal', () => ({
   PublishModal: ({ children }: { children: ReactNode }) => <div>{children}</div>,
 }));

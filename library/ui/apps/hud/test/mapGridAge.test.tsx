@@ -6,10 +6,6 @@ const MINUTE = 60_000
 const NOW = Date.UTC(2026, 10, 24, 12, 0, 0)
 const BASE = 'https://map.test'
 
-/**
- * What the map API answers: its grid's checkedAt, none, an error status (503: its own unavailable
- * envelope, which means it serves no grid) or no answer at all.
- */
 let answer: { checkedAt: number } | { status: number } | 'offline' | 'none'
 const answering = async (_url: string, _init?: RequestInit): Promise<Response> => {
   if (answer === 'offline') throw new TypeError('Failed to fetch')
@@ -77,7 +73,6 @@ describe('the parcel map age', () => {
     expect(fetch).toHaveBeenCalledTimes(5)
     expect(result.current).toBe('Updated 6 min ago')
 
-    // The server found its grid current again.
     answer = { checkedAt: NOW + 4 * MINUTE }
     await advance(MINUTE)
     expect(result.current).toBeNull()
@@ -144,9 +139,7 @@ describe('the parcel map age', () => {
   })
 
   it("measures the age on the server's clock, so a device clock ahead shows no stale label", async () => {
-    // This device runs six minutes ahead of the server, whose grid was checked a minute ago.
     vi.setSystemTime(NOW + 6 * MINUTE)
-    // As a cross-origin answer reaches it: the server's clock in the body, no readable Date.
     fetch.mockImplementation(async () => Response.json({ checkedAt: NOW - MINUTE, serverNow: NOW }))
     const { result } = renderHook(() => useMapGridAge(BASE, true))
     await advance(0)
@@ -154,7 +147,6 @@ describe('the parcel map age', () => {
   })
 
   it("measures the age on the server's clock, so a device clock behind still shows a stale grid", async () => {
-    // This device runs ten minutes behind the server, whose grid was checked twelve minutes ago.
     vi.setSystemTime(NOW - 10 * MINUTE)
     fetch.mockImplementation(async () => Response.json({ checkedAt: NOW - 12 * MINUTE, serverNow: NOW }))
     const { result } = renderHook(() => useMapGridAge(BASE, true))

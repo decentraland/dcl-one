@@ -31,7 +31,6 @@ export interface TransformInputState {
   negative: boolean;
 }
 
-/** What the caller should do with a key offered to the modal. */
 export type TransformInputKeyResult =
   /** Consumed: adopt `state` and swallow the key. */
   | { kind: 'state'; state: TransformInputState }

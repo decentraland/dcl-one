@@ -19,26 +19,19 @@ import type { TransactionRoute } from "./auth-request-route";
 
 type RelayedRoute = Extract<TransactionRoute, { kind: "relayed" }>;
 
-/**
- * Where a place is, as opposed to what it calls itself: the part of the block a scene can't make up. A Genesis City
- * parcel is held by whoever owns that LAND, and a world is addressed by a NAME that is an NFT.
- */
 export type PlaceLocation = { kind: "genesis"; position: string } | { kind: "world"; name: string };
 
 export type TipPlace = { name: string; imageUrl: string; location: PlaceLocation };
 
-/** Every screen states what is signed, read from the decoded call (auth-relay-facts.ts). */
 type SignedCall = { facts: RelayedFact[] };
 
 export type TransferReview = SignedCall &
   (
   | {
       kind: "tip";
-      /** The exact amount, in MANA (formatEther trims trailing zeros). */
       amount: string;
       recipient: `0x${string}`;
       chainId: number;
-      /** The one place the recipient deployed, when there is exactly one and something locates it. */
       place: TipPlace | null;
     }
   | {
@@ -59,7 +52,6 @@ function lower(address: string): `0x${string}` {
   return address.toLowerCase() as `0x${string}`;
 }
 
-/** The recipient and amount of a MANA `transfer`; null for any other call. */
 export function readTip(route: RelayedRoute): { recipient: `0x${string}`; amountWei: bigint } | null {
   if (route.contract.kind !== "mana" || route.call.functionName !== "transfer") return null;
   const [to, amount] = route.call.args;
@@ -69,8 +61,7 @@ export function readTip(route: RelayedRoute): { recipient: `0x${string}`; amount
 
 /**
  * The sender, recipient and token of a collection's `transferFrom`; null for any other call. `safeTransferFrom` stays on
- * the generic review: it calls its recipient (`onERC721Received`), so a contract there could make it do more than the
- * screen says. The Explorer's gift sends `transferFrom`.
+ * the generic review, since its recipient's `onERC721Received` could do more than the screen says.
  */
 export function readGift(route: RelayedRoute): { from: `0x${string}`; recipient: `0x${string}`; tokenId: bigint } | null {
   if (route.contract.kind !== "collection" || route.call.functionName !== "transferFrom") return null;
@@ -79,7 +70,6 @@ export function readGift(route: RelayedRoute): { from: `0x${string}`; recipient:
   return { from: lower(from), recipient: lower(to), tokenId };
 }
 
-/** An absolute https URL, or null: a URL a request's contract chose is never fetched or shown over anything else. */
 export function httpsUrl(value: unknown): string | null {
   if (typeof value !== "string") return null;
   try {
@@ -92,10 +82,6 @@ export function httpsUrl(value: unknown): string | null {
 
 const BASE_POSITION_RE = /^-?\d{1,4},-?\d{1,4}$/;
 
-/**
- * The place's location, or null when nothing locates it. A world is named by its NAME; a Genesis City place by one of
- * the parcels it is deployed on (`positions`, the deployment's own pointers), its declared base when that is one of them.
- */
 export function placeLocation(place: Record<string, unknown>): PlaceLocation | null {
   if (place.world === true) {
     const name = formatUntrustedLabel(place.world_name, 64);
@@ -113,11 +99,10 @@ export function placeLocation(place: Record<string, unknown>): PlaceLocation | n
 const LOOKUP_TIMEOUT_MS = 10_000;
 
 /**
- * The place whose served `creator_address` is `creator`, from the node's Places API: only when there is exactly one, and
- * something locates it. The API's `creator_address` filter alone also matches the creator a scene's `scene.json` names,
- * which any deployer can set to any wallet; `only_served_creator` has the node answer only the rows whose served
- * `creator_address` (where a tip goes) is this wallet. The same check runs here on what comes back, for a node that
- * does not read the flag. Never throws: a place is decoration on a tip, and a lookup that fails shows the tip without one.
+ * The place whose served `creator_address` is `creator`, from the node's Places API: only when there is exactly one and
+ * something locates it. `creator_address` alone also matches the creator a scene's `scene.json` names, which any deployer
+ * can set, so `only_served_creator` is requested and the same check runs here. Never throws: a failed lookup shows the
+ * tip without a place.
  */
 export async function fetchCreatorPlace(creator: string, fetchImpl: typeof fetch = fetch): Promise<TipPlace | null> {
   const wallet = creator.toLowerCase();
@@ -146,7 +131,6 @@ export async function fetchCreatorPlace(creator: string, fetchImpl: typeof fetch
 
 const TOKEN_URI_ABI = parseAbi(["function tokenURI(uint256 _tokenId) view returns (string)"]);
 const MAX_METADATA_BYTES = 256 * 1024;
-/** The rarities an item can have; anything else is read as common. */
 export const RARITIES: ReadonlySet<string> = new Set(ITEM_RARITIES);
 
 /** Reads at most `max` bytes of a body; throws past it, so a hostile host can't make the page buffer more. */
@@ -179,10 +163,6 @@ export async function readCapped(res: Response, max: number): Promise<string> {
   return new TextDecoder().decode(bytes);
 }
 
-/**
- * A collection token's name, picture and rarity: `tokenURI` read through Decentraland's RPC, then that metadata, from
- * an https URL only, bounded in time and size. Throws when it can't be had: a gift screen without its item is not shown.
- */
 export async function fetchTokenMetadata(
   collection: string,
   tokenId: bigint,
@@ -220,11 +200,6 @@ export type TransferReviewDeps = {
   metadata: (collection: string, tokenId: bigint, chainId: number) => Promise<{ name: string; imageUrl: string; rarity: string }>;
 };
 
-/**
- * The tip or gift screen a relayed call may be shown as, built before anything is shown; null keeps the generic review.
- * A gift is only the reviewing account's own token, to someone else: a transfer from any other account, or to the zero
- * address, is shown as the payload it is.
- */
 export async function transferReview(
   route: RelayedRoute,
   sender: string | null,

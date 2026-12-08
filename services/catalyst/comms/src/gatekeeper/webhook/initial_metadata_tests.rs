@@ -711,7 +711,6 @@ async fn initial_metadata_scratch_first_join_recreation_burst_and_scene_authorit
         state.livekit.api_key = "key".into();
         state.livekit.api_secret = "secret".into();
         state.settings.lease_authorizations_url = Some(format!("{url}/leases"));
-        // Admins are granted on the place: a Genesis scene's base parcel.
         let granted = if case == "genesis" {
             "5,6"
         } else {
@@ -883,7 +882,6 @@ async fn initial_metadata_scratch_first_join_recreation_burst_and_scene_authorit
         deliver(state.clone(), &retry, "secret").await.unwrap();
         assert_eq!(api.metadata(&room), last_good);
         if case == "genesis" {
-            // Model expiry of the previous successful document cache.
             Arc::get_mut(&mut state).unwrap().caches =
                 super::super::admission::scene::SceneCaches::default();
             state.webhooks.state.lock().metadata.values.clear();
@@ -1027,7 +1025,6 @@ async fn initial_metadata_unrelated_start_completes_without_provider_or_cache_an
             .unwrap()
     );
 
-    // Matching hints retain ordinary provider failure and do not install success.
     api.failure.store(1, Ordering::SeqCst);
     assert!(
         deliver(
@@ -1055,7 +1052,6 @@ async fn initial_metadata_unrelated_start_completes_without_provider_or_cache_an
         .fetch_one(&state.pool).await.unwrap();
     assert!(legacy_pending);
 
-    // Participant effects still need the exact ACTIVE participant proof.
     api.requests.lock().clear();
     let joined = event("other-participant", "participant_joined", room, "RM_other");
     assert!(deliver(state.clone(), &joined, "secret").await.is_err());
@@ -1079,7 +1075,6 @@ async fn initial_metadata_unrelated_start_completes_without_provider_or_cache_an
     );
     assert!(state.webhooks.state.lock().metadata.values.is_empty());
 
-    // An unreadable projection is unknown, never an inapplicable hint.
     api.requests.lock().clear();
     let mut held = state.pool.begin().await.unwrap();
     sqlx::query("LOCK TABLE social.room_metadata_projection IN ACCESS EXCLUSIVE MODE")

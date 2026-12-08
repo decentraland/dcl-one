@@ -43,19 +43,14 @@ const TEXT = {
 
 export type StepRail = 'credits' | 'mana' | 'combined'
 
-/** The rails this purchase can settle on now; null where one cannot pay. */
 export type StepRails = {
-  /** The whole price from the Credits, at its whole-credit charge. */
   credits: { credits: number } | null
-  /** The whole price in MANA. */
   mana: { manaWei: ManaWei } | null
-  /** The Credits balance first (whole credits), MANA for the rest. */
   combined: MixedPayment | null
 }
 
 type Ticked = 'credits' | 'mana'
 
-/** The rail a ticked set settles as, or null when that combination cannot pay. */
 function railFor(picked: ReadonlySet<Ticked>, rails: StepRails): StepRail | null {
   const c = picked.has('credits')
   const m = picked.has('mana')
@@ -65,7 +60,6 @@ function railFor(picked: ReadonlySet<Ticked>, rails: StepRails): StepRail | null
   return null
 }
 
-/** What is ticked first: the buyer's earlier pick while it still pays, else the Credits when they pay, both when only the split does, MANA last. */
 function seed(
   credits: boolean,
   combined: boolean,
@@ -85,24 +79,17 @@ export type ShopPaymentMethodStepProps = {
   display: { name: string; thumbnail?: string; rarity?: string }
   categoryFlap?: ReactNode
   creator?: ReactNode
-  /** The item's price in whole Credits. */
   priceCredits: number
   rails: StepRails
-  /** What the item costs in MANA now (0n when unknown): the MANA row's amount when that row cannot pay. */
   priceManaWei: ManaWei
-  /** The buyer's Credits balance, in whole credits; null when it could not be read. */
   balanceCredits: number | null
-  /** The buyer's MANA balance. */
   manaBalanceWei: ManaWei
-  /** The rail the ticks resolve to, each time they change: the dialog makes it the purchase's. */
   onPick(rail: StepRail | null): void
-  /** What the buyer picked before the step was drawn again (after a failure): ticked again while it still pays. */
   initial?: StepRail | null
   /** Whether Buy can settle the picked rail now (priced, a wallet to sign): Buy waits otherwise. */
   ready: boolean
   onBuy(rail: StepRail): void
   onClose(): void
-  /** Something to read before confirming, above Buy: a price that changed, what Buy waits for. */
   notice?: ReactNode
 }
 
@@ -115,27 +102,20 @@ export function ShopPaymentMethodStep(props: ShopPaymentMethodStepProps) {
   const [picked, setPicked] = useState<Set<Ticked>>(() =>
     seed(hasCredits, hasCombined, hasMana, props.initial)
   )
-  // The earlier pick also seeds a step that mounts before its rails are priced again; the buyer's own tick replaces it.
   const initial = useRef(props.initial ?? null)
   const creditsUsable = hasCredits || hasCombined
-  // "Not enough Credits" only when that is what it is: a known balance below the price, not one that could not be read
-  // or a Credits price that is out.
   const creditsShort =
     !creditsUsable && props.balanceCredits !== null && props.balanceCredits < props.priceCredits
   const manaUsable = hasMana || hasCombined
 
-  // The rails follow the balances and the price as they resolve, so the ticks do too: one that stopped paying is
-  // dropped, and an empty set is seeded again once a rail turns up (a set seeded before the balances landed is empty).
   useEffect(() => {
     setPicked((prev) => {
       const next = new Set(prev)
       if (next.has('credits') && !creditsUsable) next.delete('credits')
       if (next.has('mana') && !manaUsable) next.delete('mana')
-      // Two ticks that no longer pay together (the Credits now cover it alone): the Credits, as the first pick would be.
       if (next.size === 2 && !hasCombined) next.delete('mana')
       if (next.size === 0)
         for (const r of seed(hasCredits, hasCombined, hasMana, initial.current)) next.add(r)
-      // By content, not size: a swapped tick keeps the count.
       const same = next.size === prev.size && [...next].every((r) => prev.has(r))
       return same ? prev : next
     })
@@ -146,7 +126,6 @@ export function ShopPaymentMethodStep(props: ShopPaymentMethodStepProps) {
   onPick.current = props.onPick
   useEffect(() => onPick.current(rail), [rail])
 
-  // Each row states its own leg: on the split, the Credits the balance gives and the MANA for the rest.
   const creditsLeg =
     rail === 'combined' && rails.combined
       ? rails.combined.credits
@@ -170,7 +149,6 @@ export function ShopPaymentMethodStep(props: ShopPaymentMethodStepProps) {
     })
   }
 
-  // One tick that cannot pay on its own while both together would: said, rather than a disabled Buy with no reason.
   const alone =
     rail === null && picked.size === 1 && hasCombined
       ? picked.has('credits')
@@ -269,8 +247,6 @@ export function ShopPaymentMethodStep(props: ShopPaymentMethodStepProps) {
           </span>
         </button>
         {creditsShort ? (
-          // Upstream draws no reason on this row; a reader still gets one. Outside the row, so it is its description and
-          // not read again as part of its name.
           <span className={styles.srOnly} id={creditsShortId}>
             {TEXT.notEnoughCredits}
           </span>
@@ -283,7 +259,6 @@ export function ShopPaymentMethodStep(props: ShopPaymentMethodStepProps) {
           data-testid="pay-with-mana"
           data-selected={hasM}
           data-disabled={!manaUsable}
-          // Not natively disabled: a row that cannot pay stays reachable, and its name carries its reason ("Not enough MANA").
           aria-disabled={!manaUsable}
           aria-checked={hasM}
           onClick={() => toggle('mana')}
@@ -316,7 +291,6 @@ export function ShopPaymentMethodStep(props: ShopPaymentMethodStepProps) {
                   <span data-testid="pay-with-mana-amount">{formatManaPrice(manaLeg)}</span>
                 </span>
               ) : (
-                // The balance is short, said as the fact it is: the Shop quotes no MANA-to-Credits rate anywhere.
                 <span className={styles.detail} data-testid="mana-shortfall-note">
                   {TEXT.notEnoughMana}
                 </span>

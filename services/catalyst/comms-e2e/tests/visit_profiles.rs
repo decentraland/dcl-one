@@ -23,7 +23,6 @@ fn visitor(index: u32) -> Identity {
 
 #[tokio::test]
 async fn the_realm_description_names_where_profiles_go() {
-    // a relative content URL resolves against the description's own address
     let stand_in = content::start(None).await;
     let endpoints = profile::endpoints(&profile::client().unwrap(), &stand_in.api)
         .await
@@ -36,7 +35,6 @@ async fn the_realm_description_names_where_profiles_go() {
         endpoints.lambdas.as_str(),
         format!("{}lambdas", stand_in.api)
     );
-    // an absolute one, with its trailing slash, is taken as it is
     let elsewhere = content::start(Some("https://content.example/content/")).await;
     let endpoints = profile::endpoints(&profile::client().unwrap(), &elsewhere.api)
         .await
@@ -90,12 +88,10 @@ async fn the_content_server_receives_the_id_the_chain_and_the_file_named_by_the_
     assert_eq!(received.fields["authChain[0][type]"], "SIGNER");
     assert_eq!(received.fields["authChain[1][type]"], "ECDSA_EPHEMERAL");
     assert_eq!(received.fields["authChain[2][type]"], "ECDSA_SIGNED_ENTITY");
-    // the chain's last link signs the entity id
     assert_eq!(
         received.fields["authChain[2][payload]"],
         deployment.entity_id
     );
-    // one file: the entity, named by its CIDv1, the exact bytes the id names
     assert_eq!(received.files.len(), 1);
     let file = &received.files[0];
     assert_eq!(file.name, deployment.entity_id);
@@ -107,7 +103,6 @@ async fn the_content_server_receives_the_id_the_chain_and_the_file_named_by_the_
     assert_eq!(file.bytes, deployment.entity);
     assert_eq!(cid_v1_raw(&file.bytes), deployment.entity_id);
     assert_eq!(dcl_auth::hash_bytes_v1(&file.bytes), deployment.entity_id);
-    // and the lambdas serve it
     assert_eq!(
         profile::served_version(&client, &endpoints.lambdas, &identity.address())
             .await
@@ -125,8 +120,6 @@ async fn the_chain_verifies_with_the_servers_own_check_and_signs_the_entity_id()
     let identity = visitor(1);
     let timestamp = now_ms();
     let deployment = profile_deployment(&identity, 1, timestamp);
-    // what the content server runs on a deployment's chain: the entity id as the payload, the
-    // delegation checked at the entity's timestamp
     dcl_auth::verify_auth_chain_async(
         &deployment.auth_chain,
         &deployment.entity_id,
@@ -154,7 +147,6 @@ async fn a_profile_already_served_is_not_deployed_again() {
     let stand_in = content::start(None).await;
     let client = profile::client().unwrap();
     let endpoints = profile::endpoints(&client, &stand_in.api).await.unwrap();
-    // the profile this tool deployed before, served the way the lambdas serve it
     let identity = visitor(2);
     profile::deploy(
         &client,
@@ -171,7 +163,6 @@ async fn a_profile_already_served_is_not_deployed_again() {
     );
     assert_eq!(stand_in.posts(), 1);
 
-    // another version served is replaced, once
     let other = visitor(3);
     stand_in.serve(&other.address(), 0);
     assert_eq!(
@@ -188,7 +179,6 @@ async fn a_profile_already_served_is_not_deployed_again() {
     );
     assert_eq!(stand_in.posts(), 2);
 
-    // nothing served: deployed
     let new = visitor(6);
     assert_eq!(
         profile::ensure(&client, &endpoints, &new, 6).await.unwrap(),
@@ -225,7 +215,6 @@ async fn a_profile_that_writes_its_numbers_another_way_is_already_served() {
     let endpoints = profile::endpoints(&client, &stand_in.api).await.unwrap();
     let identity = visitor(20);
     let avatar = renumbered(&profile::visit_avatar(&identity.address(), 20));
-    // alpha 1.0 is served as 1, the version 1 as 1.0
     assert_eq!(
         avatar["avatar"]["skin"]["color"]["a"].to_string(),
         "1",
@@ -241,7 +230,6 @@ async fn a_profile_that_writes_its_numbers_another_way_is_already_served() {
     );
     assert_eq!(stand_in.posts(), 0);
 
-    // a number of another value is still another profile
     let other = visitor(21);
     let mut avatar = renumbered(&profile::visit_avatar(&other.address(), 21));
     avatar["avatar"]["skin"]["color"]["a"] = serde_json::json!(0.5);
@@ -356,7 +344,6 @@ async fn a_refusal_with_retry_after_is_sent_again_once() {
     let client = profile::client().unwrap();
     let endpoints = profile::endpoints(&client, &stand_in.api).await.unwrap();
 
-    // refused once for a second: sent again after it, and accepted
     stand_in.answer_next(429, Some("1"));
     let deployment = profile_deployment(&visitor(5), 5, now_ms());
     assert_eq!(
@@ -373,7 +360,6 @@ async fn a_refusal_with_retry_after_is_sent_again_once() {
         assert_eq!(recorded.posts[1].fields, recorded.posts[0].fields);
     }
 
-    // refused twice: the second refusal is the error, naming its status
     stand_in.answer_next(503, Some("1"));
     stand_in.answer_next(503, Some("1"));
     let error = profile::deploy(&client, &endpoints.entities, &deployment)
@@ -384,8 +370,6 @@ async fn a_refusal_with_retry_after_is_sent_again_once() {
     assert!(error.contains("sent again"), "{error}");
     assert_eq!(stand_in.posts(), 4);
 
-    // a refusal that does not say when to come back, or asks for longer than a minute, is not
-    // sent again
     for retry_after in [None, Some("120")] {
         stand_in.answer_next(429, retry_after);
         let before = stand_in.posts();
@@ -397,7 +381,6 @@ async fn a_refusal_with_retry_after_is_sent_again_once() {
         assert_eq!(stand_in.posts(), before + 1, "{retry_after:?}");
     }
 
-    // a refusal of the deployment itself is not sent again
     stand_in.answer_next(400, Some("1"));
     let before = stand_in.posts();
     let error = profile::deploy(&client, &endpoints.entities, &deployment)

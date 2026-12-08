@@ -6,7 +6,6 @@ export function isUuid(value: string | null | undefined): value is string {
   return typeof value === 'string' && UUID_PATTERN.test(value)
 }
 
-/** A route/query id as the queries take it: the UUID itself, or undefined for anything absent or malformed. */
 export function parseUuidParam(value: string | null | undefined): string | undefined {
   return isUuid(value) ? value : undefined
 }

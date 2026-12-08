@@ -232,9 +232,7 @@ async fn a_begin_cancelled_mid_round_trip_leaves_no_transaction_behind() {
     through.set_host(Some("127.0.0.1")).unwrap();
     through.set_port(Some(relay.port)).unwrap();
     through.set_path("/postgres");
-    // The relay speaks plain TCP on 127.0.0.1. `hostaddr` is pinned to it, so a
-    // PGHOSTADDR in the environment cannot send the pool past the relay. Every
-    // other connection parameter stays.
+    // The relay speaks plain TCP on 127.0.0.1; `hostaddr` is pinned to it so a PGHOSTADDR cannot send the pool past the relay.
     let kept: Vec<(String, String)> = through
         .query_pairs()
         .filter(|(key, _)| !matches!(&**key, "host" | "hostaddr" | "port" | "dbname" | "sslmode"))

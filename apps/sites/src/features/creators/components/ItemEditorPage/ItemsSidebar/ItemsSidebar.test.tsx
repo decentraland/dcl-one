@@ -45,7 +45,6 @@ const hat = make('hat', ItemType.WEARABLE)
 const femaleOnly = make('dress', ItemType.WEARABLE, [BodyShape.FEMALE])
 const dance = make('dance', ItemType.EMOTE)
 
-/** Shows where the router ended up, so a test can tell a blocked link from one that navigated. */
 function Location() {
   return <span data-testid="location">{useLocation().pathname}</span>
 }
@@ -157,7 +156,6 @@ describe('ItemsSidebar', () => {
   it('collapses to thumbnails and icons while keeping every action reachable', async () => {
     const props = renderSidebar({ collapsed: true })
     expect(screen.getByTestId('items-sidebar')).toHaveAttribute('data-collapsed')
-    // Name and status leave; the back link, the toggle, a square add button and the rows stay.
     expect(screen.getByTestId('items-sidebar-back')).toBeInTheDocument()
     expect(screen.getByTestId('items-sidebar-add-items')).toHaveAttribute('aria-label', 'Add items')
     expect(screen.getByTestId('items-sidebar-wearables-toggle')).toHaveAttribute('aria-label', 'Wearables')

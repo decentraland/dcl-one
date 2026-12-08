@@ -320,7 +320,6 @@ struct PolicyBan {
     banned: bool,
 }
 
-// Defer feed wiring until the fixture has installed its controlled policy dependencies.
 #[derive(Default)]
 struct PolicyBus {
     enabled: std::sync::atomic::AtomicBool,
@@ -508,7 +507,6 @@ async fn verified_policy_waits_cancel_on_close_restart_and_deadline() {
                 "restart" => state.restart.cancel(),
                 _ => {}
             }
-            // Cancellation must finish without completing the held policy operation.
             wait(|| {
                 state.handlers.available_permits() == state.settings.server.max_sockets as usize
             })
@@ -670,12 +668,10 @@ async fn raw_upgrade_with_prefix(port: u16, prefix: &[u8]) -> Socket {
 async fn initial_http_read_ahead_preserves_partial_frame_and_ordinary_challenge() {
     use tokio::io::AsyncWriteExt;
     let (port, state) = server(1).await;
-    // The request and first frame byte enter the same HTTP read-ahead buffer.
     let mut socket = raw_upgrade_with_prefix(port, &[0x89]).await;
     let tokio_tungstenite::MaybeTlsStream::Plain(tcp) = socket.get_mut() else {
         panic!("plaintext test transport expected")
     };
-    // Complete a masked Ping only after receiving the HTTP upgrade response.
     tcp.write_all(&[0x81, 1, 2, 3, 4, b'p' ^ 1]).await.unwrap();
     assert_eq!(
         socket.next().await.unwrap().unwrap(),
@@ -699,8 +695,6 @@ async fn initial_http_read_ahead_preserves_partial_frame_and_ordinary_challenge(
     wait(|| state.sockets.available_permits() == 1).await;
 }
 
-// Write the masked control frame directly and keep TCP open until the server ends it.
-// A WebSocket client's automatic close machinery would hide both bytes and EOF.
 async fn raw_peer_close(
     socket: &mut Socket,
     reason: &str,
@@ -1040,7 +1034,6 @@ async fn every_fallback_rpc_phase_cancels_without_admission_or_a_following_reque
                 .unwrap()
                 .unwrap()
                 .forget();
-            // Keep the pending crypto operation live while transport and unrelated EOA progress.
             socket.send(duplicate).await.unwrap();
             socket.send(Message::Ping(vec![9].into())).await.unwrap();
             loop {
@@ -1430,7 +1423,6 @@ async fn pending_contract_auth_is_cancelled_by_deadline_restart_close_and_invali
         .await;
         let (mut socket, address, _, _challenge, _) = pending_contract(port, true).await;
         validator.entered.acquire().await.unwrap().forget();
-        // A stalled contract does not block another socket's EOA verification.
         let (mut eoa, eoa_address) = authenticated(port).await;
         eoa.close(None).await.unwrap();
         wait(|| !state.registry.has_any_peer(&eoa_address)).await;
@@ -1519,9 +1511,6 @@ async fn orderly_shutdown_drains_authenticated_disconnect_to_live_pulse() {
     })
     .await
     .unwrap();
-    // The connector drops an observation when Pulse does not answer its producer Status request,
-    // and Pulse subscribes asynchronously after spawn. A Status reply proves the producer subject
-    // (installed after the observation subject) is live before the only heartbeat is sent.
     tokio::time::timeout(Duration::from_secs(15), async {
         let status = ProducerRequest::Status.encode().unwrap();
         while !matches!(
@@ -1587,7 +1576,6 @@ async fn repeated_and_unknown_wire_fields_reach_the_socket_statistics_boundary()
         ))
         .await
         .unwrap();
-    // A following Ping/Pong gives a transport processing boundary after the ignored heartbeat.
     socket.send(Message::Ping(vec![1].into())).await.unwrap();
     while !matches!(socket.next().await.unwrap().unwrap(), Message::Pong(_)) {}
     assert_eq!(*state.statistics.snapshot(), *first);
@@ -1691,13 +1679,10 @@ async fn a_full_pending_share_evicts_its_oldest_handshake_instead_of_refusing_ne
     let oldest = raw_upgrade(port).await;
     let mut held = raw_upgrade(port).await;
     wait(|| state.pending_handshakes.held() == 2).await;
-    // The share is full, yet a new client joins: the oldest pending handshake makes room.
     let (first, _) = authenticated(port).await;
     closed(oldest).await;
-    // Sockets that completed the handshake no longer hold a pending place.
     wait(|| state.pending_handshakes.held() == 1).await;
     wait(|| state.sockets.available_permits() == 3).await;
-    // The next-oldest handshake was not evicted and still completes.
     let wallet = PrivateKeySigner::random();
     held.send(packet(client_packet::Message::ChallengeRequest(
         ChallengeRequestMessage {
@@ -1742,7 +1727,6 @@ async fn a_socket_must_request_its_challenge_before_the_signing_deadline_starts(
     assert!(started.elapsed() >= Duration::from_millis(250));
     wait(|| state.sockets.available_permits() == 2).await;
 
-    // The signing stage keeps the full `HANDSHAKE_TIMEOUT`.
     let wallet = PrivateKeySigner::random();
     let mut socket = raw_upgrade(port).await;
     socket
@@ -1790,8 +1774,6 @@ async fn baseline_v4_authentication_is_not_exposed() {
         response.headers()["Sec-WebSocket-Protocol"],
         "archipelago-v4"
     );
-    // Echoing a protocol name does not enable extended offer or typed-auth fields.
-    // ChallengeRequest.address followed by the reserved ConnectionOffer tag.
     let mut challenge = vec![0x0a, 42];
     challenge.extend_from_slice(b"0x0000000000000000000000000000000000000101");
     challenge.extend_from_slice(&[0x12, 0]);
@@ -1895,7 +1877,6 @@ async fn sustained_excess_heartbeats_close_the_real_socket_with_1008() {
         };
         let mut bytes = bytes.to_vec();
         bytes.extend(suffix);
-        // Five per tick: the limiter keeps 21 arrivals, so a host stall under 900 ms stays in-window.
         let flood = async {
             loop {
                 for _ in 0..5 {
@@ -1917,7 +1898,6 @@ async fn sustained_excess_heartbeats_close_the_real_socket_with_1008() {
                 }
             }
         };
-        // Room for a second ten-second cycle when one longer stall resets the first.
         let frame = tokio::time::timeout(Duration::from_secs(25), async {
             tokio::select! { frame = close => frame, _ = flood => unreachable!() }
         })
@@ -2221,14 +2201,12 @@ async fn a_client_source_holds_at_most_its_share_of_pending_handshakes() {
     let busy = "203.0.113.7";
     let first = connect_from(port, busy).await.unwrap();
     let _second = connect_from(port, busy).await.unwrap();
-    // The source's pending share is full; other sources still join.
     assert_eq!(
         connect_from(port, busy).await.err(),
         Some((429, Some("5".into())))
     );
     let _other = connect_from(port, "203.0.113.8").await.unwrap();
     assert_eq!(state.pending_handshakes.held(), 3);
-    // A socket that completes its handshake gives its source's share back.
     let (_first, _) = authenticate(
         first,
         PrivateKeySigner::random(),
@@ -2260,9 +2238,7 @@ async fn a_client_source_holds_its_socket_cap_through_a_trusted_proxy() {
         Some(429),
         "an IPv6 /64 is one source"
     );
-    // A closed socket frees its slot.
     drop(first);
     let _silent = wait_admitted(port, "203.0.113.7").await;
-    // A handshake that never starts times out and frees its slot while the client keeps it open.
     let _again = wait_admitted(port, "203.0.113.7").await;
 }

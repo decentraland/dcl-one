@@ -590,7 +590,6 @@ async fn ranking_repair_continues_after_first_middle_and_last_row_faults() {
     let broken_hash = hash_bytes_v1(tag().as_bytes());
     let broken_path =
         crate::storage::resolve_file_path(s.state.storage.root(), &broken_hash).unwrap();
-    // A directory at a canonical blob path is a real stat fault, not a miss.
     tokio::fs::create_dir_all(&broken_path).await.unwrap();
     assert!(s.state.storage.exist(&broken_hash).await.is_err());
     for index in 1..=101 {
@@ -918,7 +917,6 @@ async fn ranking_repair_deadline_cancellation_and_restart_retain_unvisited_tail(
         .execute(&mut *lock)
         .await
         .unwrap();
-    // Dropping the same in-flight future models the leased job's cancellation select.
     {
         let repair = super::db::DISABLE_RANKING_STATEMENT_TIMEOUT.scope(
             (),
@@ -946,7 +944,6 @@ async fn ranking_repair_deadline_cancellation_and_restart_retain_unvisited_tail(
         markers,
         [vec![false; 100], vec![true], vec![false; 2]].concat()
     );
-    // A process restart discards scalar cursors, but never the durable marker.
     let restarted = State::new(
         s.db().pool().clone(),
         Arc::new(Storage::from_config(&s.dir).await.unwrap()),
@@ -981,7 +978,6 @@ async fn ranking_repair_pass_caps_pages_and_shares_progress_between_due_cohorts(
     let owners: Vec<String> = (0..7).map(|_| s.owner(&random_address())).collect();
     let start = u128::MAX - 40_000;
     let hash = hash_bytes_v1(tag().as_bytes());
-    // A real pending backlog spread across owners, each below the upload limit.
     let ids: Vec<Uuid> = (1..=3300)
         .map(|offset| Uuid::from_u128(start + offset))
         .collect();
@@ -1119,9 +1115,7 @@ async fn ranking_repair_bounds_keys_before_age_filter_and_retries_late_cold_blob
         schedule.sweeps[1].next_due <= Instant::now(),
         "a nonempty cold page has no hour delay"
     );
-    // Supply the previously missing thumbnail after the cold cohort passed it.
     s.state.storage.store(&late_hash, late_bytes).await.unwrap();
-    // Skip unrelated tests' key ranges to exercise the real empty-page completion.
     schedule.sweeps[1].after = Uuid::from_u128(u128::MAX);
     let before_end = Instant::now();
     s.state
@@ -1739,7 +1733,6 @@ async fn explorer_boot_corpus_shapes_answer_for_an_unknown_wallet_and_place() {
         return;
     };
     let address = random_address();
-    // row 34: GET /camera-reel-service/api/users/{address}
     let (status, _, body) = send(
         s.app(),
         "GET",
@@ -1753,7 +1746,6 @@ async fn explorer_boot_corpus_shapes_answer_for_an_unknown_wallet_and_place() {
         json_of(&body),
         json!({ "currentImages": 0, "maxImages": 1000 })
     );
-    // row 2: GET /camera-reel-service/api/places/{uuid}/images
     let (status, _, body) = send(
         s.app(),
         "GET",
@@ -1869,7 +1861,6 @@ async fn upload_over_signed_fetch_is_served_back_and_owned() {
     let bytes = png(1280, 720, 7);
     let upload_path = format!("{PREFIX}/api/images");
 
-    // unsigned: 401; signed for another wallet's metadata: 400; both before any row.
     let (body, ct) = multipart(
         &bytes,
         "image/png",
@@ -1910,7 +1901,6 @@ async fn upload_over_signed_fetch_is_served_back_and_owned() {
     );
     assert_eq!(s.count(&owner).await, 0);
 
-    // the upload, signed over the request path (the gateway shape)
     let headers = signed_headers(&w, "post", &upload_path, true).await;
     let (status, _, resp) = send(s.app(), "POST", &upload_path, headers, Some((body, &ct))).await;
     assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&resp));
@@ -1932,7 +1922,6 @@ async fn upload_over_signed_fetch_is_served_back_and_owned() {
     );
     let thumbnail_hash = s.db().get_image(&image_id).await.unwrap().thumbnail_hash;
 
-    // the blobs, from the ONE store, typed by their bytes
     let (status, headers, served) = send(
         s.app(),
         "GET",
@@ -1957,7 +1946,6 @@ async fn upload_over_signed_fetch_is_served_back_and_owned() {
     assert_eq!((decoded.width(), decoded.height()), (640, 360));
     assert!(s.state.storage.exist(&image_hash).await.unwrap());
 
-    // private: the owner sees it (signed over the request path, or the vhost's local path behind the proxy header), nobody else does
     let gallery = format!("{PREFIX}/api/users/{owner}/images");
     let (status, _, resp) = send(s.app(), "GET", &gallery, vec![], None).await;
     assert_eq!(status, StatusCode::OK);
@@ -2013,7 +2001,6 @@ async fn upload_over_signed_fetch_is_served_back_and_owned() {
         "a private photo is not in the place gallery"
     );
 
-    // visibility: the owner's only
     let vis = format!("{PREFIX}/api/images/{image_id}/visibility");
     let flip = json!({ "is_public": true }).to_string().into_bytes();
     let headers = signed_headers(&stranger, "patch", &vis, true).await;
@@ -2065,7 +2052,6 @@ async fn upload_over_signed_fetch_is_served_back_and_owned() {
     .await;
     assert_eq!(json_of(&resp)["images"][0]["placeId"], place);
 
-    // delete: the owner's only; the row goes, the blob stays but is no longer servable
     let del = format!("{PREFIX}/api/images/{image_id}");
     let headers = signed_headers(&stranger, "delete", &del, true).await;
     let (status, _, _) = send(s.app(), "DELETE", &del, headers, None).await;
@@ -2400,7 +2386,6 @@ async fn a_rejected_or_deleted_photo_is_withheld_on_every_contents_route() {
     let served = [(StatusCode::OK, true); 2];
     let withheld = [(StatusCode::NOT_FOUND, false); 2];
 
-    // private and not rejected: hash-as-capability on every route, as the old reel route
     assert_eq!(bytes_everywhere(&app, &image_hash).await, served);
     assert_eq!(bytes_everywhere(&app, &thumb_hash).await, served);
     let (_, _, root) = send(
@@ -2413,7 +2398,6 @@ async fn a_rejected_or_deleted_photo_is_withheld_on_every_contents_route() {
     .await;
     assert_eq!(root, bytes, "the content server serves the photo's bytes");
 
-    // rejected: 404 on all three, image and thumbnail, and the record is durable
     let review = format!("{PREFIX}/admin/images/{id}/review");
     let bearer = vec![(
         "authorization".to_string(),
@@ -2444,7 +2428,6 @@ async fn a_rejected_or_deleted_photo_is_withheld_on_every_contents_route() {
         s.withheld(&thumb_hash).await.as_deref(),
         Some(WITHHELD_REJECTED)
     );
-    // a restart is a new process: a fresh store over the same root, its projection empty until the load
     let restarted_store = Arc::new(
         Storage::from_config(&s.dir)
             .await
@@ -2458,14 +2441,12 @@ async fn a_rejected_or_deleted_photo_is_withheld_on_every_contents_route() {
     );
     assert!(restarted.denylist.contains(&image_hash) && restarted.denylist.contains(&thumb_hash));
 
-    // set back to ok: served again everywhere, the record released
     let (status, _, _) = send(app.clone(), "PATCH", &review, bearer.clone(), verdict("ok")).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(bytes_everywhere(&app, &image_hash).await, served);
     assert_eq!(bytes_everywhere(&app, &thumb_hash).await, served);
     assert_eq!(s.withheld(&image_hash).await, None);
 
-    // the same bytes accepted as a builder upload: a rejection still withholds both
     sqlx::query(
         "INSERT INTO builder.uploaded_contents (hash, size, uploaded_by) VALUES ($1, $2, $3)",
     )
@@ -2499,7 +2480,6 @@ async fn a_rejected_or_deleted_photo_is_withheld_on_every_contents_route() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(bytes_everywhere(&app, &image_hash).await, served);
 
-    // the owner's delete: the row is gone and the bytes are withheld everywhere
     let del_path = format!("{PREFIX}/api/images/{id}");
     let headers = signed_headers(&w, "delete", &del_path, true).await;
     let (status, _, _) = send(app.clone(), "DELETE", &del_path, headers, None).await;
@@ -2553,7 +2533,6 @@ async fn a_world_name_gallery_reads_the_places_catalogue() {
     let place = Uuid::new_v4().to_string();
     let hidden = Uuid::new_v4().to_string();
     let pool = s.db().pool().clone();
-    // The world's catalogue row (`id = lower(world_name)`) is not one of its places.
     let catalogue = world.clone();
     for (id, disabled) in [(&place, false), (&hidden, true), (&catalogue, false)] {
         sqlx::query("INSERT INTO explore.place (id, base_position, disabled, raw) VALUES ($1, '0,0', $2, $3)")
@@ -2650,8 +2629,6 @@ async fn a_world_name_gallery_reads_the_places_catalogue() {
     s.done().await;
 }
 
-// Match the catalogue writer: the local row names the world, while a scene's
-// photo place ID is its durable identity bound to the current deployment.
 async fn local_world_gallery_place(pool: &sqlx::PgPool, world: &str, listed: bool) -> String {
     let identity = Uuid::new_v4();
     sqlx::query("INSERT INTO worlds.worlds (name, show_in_places) VALUES ($1, $2)")
@@ -2773,7 +2750,6 @@ async fn world_galleries_include_public_photos_from_hidden_mirrored_and_local_sc
                 .insert_image(&image(&owner, &tag(), &tag(), true, &world))
                 .await
                 .unwrap();
-            // A disabled sibling must not hide the world's enabled scenes.
             let disabled = Uuid::new_v4();
             sqlx::query("INSERT INTO worlds.world_scenes (world_name, entity_id, deployment_auth_chain, entity, deployer, parcels, size) VALUES ($1, 'disabled-scene', '[]', '{}', '0xaa', ARRAY['2,0'], 1)")
                 .bind(&world).execute(&pool).await.unwrap();
@@ -2795,7 +2771,6 @@ async fn world_galleries_include_public_photos_from_hidden_mirrored_and_local_sc
                 ] {
                     sqlx::query(sql).bind(&world).execute(&pool).await.unwrap();
                 }
-                // Catalogue and photo metadata retain the original spelling.
                 for catalogue_id in [place.to_uppercase(), format!("urn:uuid:{place}")] {
                     sqlx::query(
                         "INSERT INTO explore.place (id, base_position, raw) VALUES ($1, '0,0', $2)",
@@ -2912,7 +2887,6 @@ async fn local_world_galleries_exclude_unavailable_scenes() {
                 .await
                 .unwrap();
         }
-        // Every spelling must obey the identity's lifecycle and moderation.
         for catalogue_id in [
             place.clone(),
             place.to_uppercase(),
@@ -3221,8 +3195,6 @@ async fn the_wearable_gallery_is_the_public_photos_of_an_item_whoever_asks() {
 
 #[path = "storage_parity_tests.rs"]
 mod storage_parity_tests;
-// ---- parity with camera-reel-service 3e8bd0b: screen rects, CORS, extractor
-// rejections, routing fallbacks, upload checks ----
 
 /// The router over a pool that never connects: every answer these tests
 /// read is decided before a query (or is the lookup failure itself).
@@ -3340,7 +3312,6 @@ async fn cors_wraps_api_writes_refusals_and_health_as_upstream() {
         ]
     };
 
-    // A signed upload's preflight: never 405, never the writes 503.
     let (status, h, body) = send(
         app.clone(),
         "OPTIONS",
@@ -3378,7 +3349,6 @@ async fn cors_wraps_api_writes_refusals_and_health_as_upstream() {
         )
     );
 
-    // The writes 503 carries the headers, so a browser can read it.
     let (status, h, _) = send(
         app.clone(),
         "DELETE",
@@ -3402,7 +3372,6 @@ async fn cors_wraps_api_writes_refusals_and_health_as_upstream() {
         "actix-cors lists the answer's headers after adding the allow-origin"
     );
 
-    // Without an Origin: Vary and the expose list, no allow-origin (the capture's GET).
     let (status, h, _) = send(
         app.clone(),
         "GET",
@@ -3416,7 +3385,6 @@ async fn cors_wraps_api_writes_refusals_and_health_as_upstream() {
     assert_eq!(h["access-control-expose-headers"], "content-type");
     assert!(h.get("access-control-allow-origin").is_none());
 
-    // /health: GET and OPTIONS, max-age 3600, nothing exposed.
     let (status, h, _) = send(
         app.clone(),
         "OPTIONS",
@@ -3445,7 +3413,6 @@ async fn cors_wraps_api_writes_refusals_and_health_as_upstream() {
     assert_eq!(h["access-control-allow-origin"], "https://decentraland.org");
     assert!(h.get("access-control-expose-headers").is_none());
 
-    // The docs carry none, as upstream registers them outside the /api scope.
     let (status, h, _) = send(
         app,
         "GET",
@@ -3595,7 +3562,6 @@ async fn query_and_body_rejections_are_upstreams_plain_text_400() {
         "actix's 2 MiB JSON cap"
     );
 
-    // Visibility: the signature decides before the body; then the body is a 400.
     let mut settings = Settings::new(API_URL);
     settings.writes_enabled = true;
     let (app, dir2) = offline_app(settings).await;
@@ -3841,8 +3807,6 @@ async fn upload_checks_form_types_then_cap_then_metadata_as_upstream() {
     assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&resp));
     assert_eq!(json_of(&resp)["image"]["isPublic"], false);
 
-    // MultipartForm<Upload> parses Text<bool> before the source handler runs,
-    // so a malformed boolean still fails before the quota check at the cap.
     let (body, ct) = multipart_raw(b"not an image", "a/b.png", &json!("not metadata"), "maybe");
     let headers = signed_headers(&w, "post", &path, true).await;
     let (status, headers, resp) = send(s.app(), "POST", &path, headers, Some((body, &ct))).await;
@@ -3858,7 +3822,6 @@ async fn upload_checks_form_types_then_cap_then_metadata_as_upstream() {
         "An error occurred processing field `is_public`: Plain text deserialize error: cannot parse boolean: provided string was not `true` or `false`"
     );
 
-    // Once form types parse, the cap precedes metadata, image and filename checks.
     let (body, ct) = multipart_raw(b"not an image", "a/b.png", &json!("not metadata"), "true");
     let headers = signed_headers(&w, "post", &path, true).await;
     let (status, _, resp) = send(s.app(), "POST", &path, headers, Some((body, &ct))).await;
@@ -3897,7 +3860,6 @@ async fn uploads_and_visibility_changes_record_the_upstream_photo_events() {
     let place = Uuid::new_v4().to_string();
     let path = format!("{PREFIX}/api/images");
 
-    // A refused upload records nothing.
     let (body, ct) = multipart(
         &png(8, 8, 5),
         "image/png",
@@ -3912,7 +3874,6 @@ async fn uploads_and_visibility_changes_record_the_upstream_photo_events() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(events_of(&s, &owner).await.is_empty());
 
-    // A private upload: photo-taken, as upstream publishes it for any photo.
     let mut metadata = metadata_with_rect(
         &owner,
         json!({ "x": 0.25, "y": 0.5, "width": 0.25, "height": 0.5 }),
@@ -3956,7 +3917,6 @@ async fn uploads_and_visibility_changes_record_the_upstream_photo_events() {
         })
     );
 
-    // Visibility: a change records photo-privacy-changed; a no-op and a stranger's request do not.
     let vis = format!("{PREFIX}/api/images/{id}/visibility");
     let flip = |public: bool| json!({ "is_public": public }).to_string().into_bytes();
     for (who, public, expected) in [
@@ -4276,7 +4236,6 @@ async fn retained_camera_overlay_probes_revision_and_reloads_only_after_change()
     assert!(!writer.state.denylist.contains(&hash));
     assert_eq!(writer.state.denylist.camera_len(), 99999);
     assert_eq!(writer.state.load_withheld().await.unwrap(), 99999);
-    // A delayed old callback re-reads current SQL instead of reinstalling its old verdict.
     writer
         .state
         .apply_verdict(&BlobVerdict {

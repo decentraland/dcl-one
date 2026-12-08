@@ -34,7 +34,6 @@ export class RendererHost {
     private readonly renderer: IRenderer,
     private readonly emitOutbound: (message: RendererOutbound) => void,
   ) {
-    // Forward every reverse-channel event over the wire verbatim.
     const forward =
       <K extends keyof typeof EVENT_NAMES>(event: K) =>
       (payload: unknown) =>
@@ -46,14 +45,11 @@ export class RendererHost {
       this.#disposers.push(() => this.renderer.events.off(name, handler as never));
     }
 
-    // Keep the per-frame spatial slice flowing while a frame subscription is live.
     this.#disposers.push(this.renderer.viewport.onFrame(() => this.pushFrame()));
-    // Re-push the cheap state whenever metrics/gizmos signal a change.
     this.#disposers.push(this.renderer.metrics.onChange(() => this.pushState()));
     this.#disposers.push(this.renderer.gizmos.onChange(() => this.pushState()));
   }
 
-  /** Apply a command from the inspector to the wrapped renderer. */
   handleCommand(command: RendererCommand): void {
     const r = this.renderer;
     switch (command.kind) {
@@ -106,7 +102,6 @@ export class RendererHost {
     }
   }
 
-  /** Answer an inspector request (the genuinely-async paths). */
   async handleRequest<K extends RendererRequest['kind']>(
     request: Extract<RendererRequest, { kind: K }>,
   ): Promise<RendererRequestResult[K]> {
@@ -141,7 +136,6 @@ export class RendererHost {
     this.#trackedEntities = entities;
   }
 
-  /** Push the full, cheap state slice (camera/gizmos/spawn/metrics/ground). */
   pushState(): void {
     const r = this.renderer;
     const pose = r.camera.getPose();

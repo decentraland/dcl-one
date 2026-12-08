@@ -242,15 +242,12 @@ pub(super) async fn inspector_index(
         )
             .into_response();
     };
-    // The upgrade wants the run's token; the page carries it in its ws URL
-    // only on the terms the landing page does (a same-origin navigation on a
-    // loopback host), since /inspector/ is as CORS-readable as /.
+    // The upgrade wants the run's token; the page carries it in its ws URL only on loopback navigations, since /inspector/ is as CORS-readable as /.
     let ws_url = match super::page_token(&st, &headers) {
         Some(token) => format!("{}/data-layer?token={token}", preview_ws_origin(&headers)),
         None => format!("{}/data-layer", preview_ws_origin(&headers)),
     };
     let designer = super::ui_designer::available(&st);
-    // The injected config rides the tag: a different origin is a different page.
     let etag = etag.and_then(|tag| {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         ws_url.hash(&mut h);

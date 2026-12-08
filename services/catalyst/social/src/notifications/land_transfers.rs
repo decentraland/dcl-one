@@ -149,8 +149,6 @@ pub async fn run_once(pool: &PgPool) -> anyhow::Result<u64> {
                 })
             })
             .collect();
-        // With their delivery rows, in the cursor's transaction; a replayed
-        // page's ids conflict and insert nothing.
         emitted += insert_notifications(&mut *txn, &batch).await?;
         sqlx::query("UPDATE social.land_transfer_cursor SET block_number = $1, log_index = $2, updated_at = timezone('UTC', now()) WHERE id = 1")
             .bind(last_block)

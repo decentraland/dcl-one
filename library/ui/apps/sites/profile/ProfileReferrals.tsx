@@ -39,7 +39,6 @@ type Journey = {
   fraction: number
 }
 
-/** Each tier's own picture, shown until the node sends the granted reward's. */
 const TIER_IMAGES: Readonly<Record<number, string>> = {
   5: tier1,
   10: tier2,
@@ -76,7 +75,6 @@ function friendsJoined(count: number): string {
   return count === 1 ? '1 Friend Joined' : `${count} Friends Joined`
 }
 
-/** The invite link with its copy and share actions, and the three steps of the program. */
 function ReferralHero({
   inviteUrl,
   shareHref,
@@ -194,7 +192,6 @@ function ReferralHero({
   )
 }
 
-/** One tier: the invites it needs, its rarity, whether it is unlocked, and the reward's picture. */
 function RewardCard({
   tier,
   image,
@@ -233,15 +230,9 @@ function RewardCard({
   )
 }
 
-/**
- * The tiers on a track that fills with the friends who joined. `onShown` runs once the tiers are on
- * screen, and again when the count of friends changes.
- */
 function ReferralJourney({ progress, onShown }: { progress: Journey; onShown: () => void }) {
   const titleId = useId()
-  // The node marks the count as seen on every read, so the tiers new at this visit are kept from its first answer.
   const [viewedAtOpen] = useState(progress.viewed)
-  // The cached answer still holds the count seen before this visit; now that the tiers are shown, it is the node's.
   useEffect(() => onShown(), [onShown, progress.accepted, progress.viewed])
   const joined = friendsJoined(progress.accepted)
   const toNext = progress.remaining

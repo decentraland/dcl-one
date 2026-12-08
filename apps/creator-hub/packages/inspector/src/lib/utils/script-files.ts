@@ -1,32 +1,18 @@
 import { EXTENSIONS, getParentPath } from '../data-layer/host/fs-utils';
 import { joinPath, normalizePath } from './path-utils';
 
-/**
- * The file a Script's string parameter names, relative to the script's folder.
- *
- * @returns undefined when `value` is empty, has a `:` (a url) or isn't a clean path.
- */
+/** The file a Script's string param names, relative to the script's folder; undefined for empty, url-like or unclean values. */
 export function resolveScriptFile(scriptPath: string, value: string): string | undefined {
   if (!value || value.includes(':') || normalizePath(value) !== value) return undefined;
   return normalizePath(joinPath(getParentPath(scriptPath), value));
 }
 
-/**
- * Whether a file parameter (`@format image` and the like) names a file that isn't in the scene.
- * The picker stores those paths from the scene root, not from the script's folder.
- *
- * @param files - the scene's file paths, lowercased.
- */
+/** Whether a file param names a file missing from the scene. Picker paths are scene-root relative, not script-relative. */
 export function isMissingSceneFile(value: string, files: ReadonlySet<string>): boolean {
   if (!value || value.includes(':') || normalizePath(value) !== value) return false;
   return !files.has(value.toLowerCase());
 }
 
-/**
- * Whether a Script's string parameter names an asset file that isn't in the scene.
- *
- * @param files - the scene's file paths, lowercased.
- */
 export function isMissingScriptFile(
   scriptPath: string,
   value: string,

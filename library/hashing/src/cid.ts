@@ -64,8 +64,7 @@ export function varint(value: number): number[] {
 
 const hasNativeDigest = typeof globalThis.crypto?.subtle?.digest === 'function'
 
-// From this size the platform's digest is faster than the JavaScript one, although each call
-// costs a thread hop. Measured on Node 24: equal near 4 KiB, six times faster at 256 KiB.
+// The platform digest wins from 4 KiB up, though each call costs a thread hop.
 const NATIVE_DIGEST_MIN_BYTES = 4096
 
 export function sha256Digest(bytes: Uint8Array): Uint8Array | Promise<Uint8Array> {

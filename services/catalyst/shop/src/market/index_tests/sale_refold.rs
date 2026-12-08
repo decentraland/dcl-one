@@ -68,8 +68,6 @@ fn order_receipt(chain: &FakeChain, block: u64, token: u64, seller: &str) {
     );
 }
 
-// A row-by-row economic comparison preserves duplicates. Retry timestamps
-// vary independently between the two databases.
 async fn economic_rows(pool: &PgPool, table: &str) -> Vec<String> {
     sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT (to_jsonb(r)-'receipt_attempted_at'-'creator_attempted_at')::text
@@ -168,7 +166,6 @@ async fn version_linked_refold_matches_a_full_replay_after_a_sale_moves_days() {
         )
         .await
         .unwrap();
-        // A rewind to an earlier common block supersedes the first boundary.
         crate::market::chain_walk::rewind(
             &mut tx,
             "nft",
@@ -183,7 +180,6 @@ async fn version_linked_refold_matches_a_full_replay_after_a_sale_moves_days() {
             "SELECT through_block,through_hash FROM shop.sale_input_change WHERE network='matic' AND indexer='nft'",
         ).fetch_one(&mut *tx).await.unwrap();
         assert_eq!(boundary, (tip as i64 - 2, chain.hash_of(tip - 2)));
-        // All three producers finish the replacement branch before accounting resumes.
         sqlx::query(
             "UPDATE shop.chain_cursor SET last_block=$1,last_block_hash=$2,folded_block=$1,
               folded_at=timezone('UTC',now()),sale_verified_through=$1 WHERE network='matic'",
@@ -270,7 +266,6 @@ async fn version_linked_refold_matches_a_full_replay_after_a_sale_moves_days() {
         replies.push(results);
     }
     assert_eq!(replies[0], replies[1]);
-    // A linked but noncanonical predecessor must force a full replay.
     let mut tx = candidate.pool.begin().await.unwrap();
     sqlx::query("UPDATE shop.chain_cursor SET sale_history_revision=sale_history_revision+1 WHERE network='matic' AND indexer='nft'").execute(&mut *tx).await.unwrap();
     sale_history::record_change(
@@ -418,8 +413,6 @@ async fn full_replay_reasons_count_each_committed_restart_once() {
         ),
     ] {
         if reason == "boundary_hash_mismatch" {
-            // The first sales answer contradicts the stored hash. A repeat
-            // would agree, but another input's null must not erase the first.
             chain.first_header_hash.lock().insert(first, format!("0x{:064x}",0xbad));
             chain.missing_headers.lock().push(first-1);
         }
@@ -519,8 +512,6 @@ async fn rewind_then_hashless_repair_keeps_the_prefix_with_a_legacy_writer() {
         .unwrap();
     }
     sale_fold::pass(&reference.pool, &rpc, net).await.unwrap();
-    // An older same-epoch writer still accumulates the dirty block and leaves
-    // this proof's end revision behind. The independently bounded prefix survives.
     sqlx::query(
         "UPDATE shop.chain_cursor SET sale_history_revision=sale_history_revision+1,
          sale_dirty_from=least(sale_dirty_from,$1) WHERE network='matic' AND indexer='nft'",
@@ -538,8 +529,6 @@ async fn rewind_then_hashless_repair_keeps_the_prefix_with_a_legacy_writer() {
             .is_some()
     );
     assert_same_accounting(&db.pool, &reference.pool).await;
-    // A linked witness can also be pruned while the same-epoch dirty block
-    // still independently proves the suffix.
     let mut tx = db.pool.begin().await.unwrap();
     sqlx::query(
         "UPDATE shop.chain_cursor SET sale_history_revision=sale_history_revision+1,
@@ -564,8 +553,6 @@ async fn rewind_then_hashless_repair_keeps_the_prefix_with_a_legacy_writer() {
     sale_fold::pass(&db.pool, &rpc, net).await.unwrap();
     assert_eq!(oldest().await.unwrap(), original);
     assert_same_accounting(&db.pool, &reference.pool).await;
-    // This window has spare budget but the predecessor is pruned. The
-    // ordinary tip brackets and versioned dirty block still cover the repair.
     chain.missing_headers.lock().push(through);
     sqlx::query("UPDATE shop.chain_cursor SET sale_verified_through=$1 WHERE network='matic' AND indexer='nft'")
         .bind(through as i64).execute(&db.pool).await.unwrap();
@@ -698,7 +685,6 @@ async fn a_disputed_blocks_sales_are_replaced_across_writer_handovers() {
                 .await
                 .unwrap();
         }
-        // A legacy consumer also sees a full replay boundary.
         assert_eq!(
             sqlx::query_scalar::<_, i64>(
                 "SELECT sale_dirty_from FROM shop.chain_cursor
@@ -709,8 +695,6 @@ async fn a_disputed_blocks_sales_are_replaced_across_writer_handovers() {
             .unwrap(),
             0
         );
-        // Model the narrower legacy state from before the disagreement was
-        // reflected in sale_dirty_from: it cannot erase the stored dispute.
         sqlx::query(
             "UPDATE shop.chain_cursor SET sale_history_revision=sale_history_revision+1,
              sale_dirty_from=$1 WHERE indexer='nft' AND network='matic'",
@@ -815,8 +799,6 @@ async fn a_pruned_input_keeps_the_other_epoch_proof_and_a_missing_marker_retries
             .unwrap();
             *chain.missing_headers.lock() = vec![through];
         } else {
-            // The new deployment lies ahead of the old accounting marker.
-            // A lagging provider can temporarily withhold the marker itself.
             sqlx::query("UPDATE shop.chain_cursor SET last_block=$1,last_block_hash=$2,folded_block=$1,sale_verified_through=$1
                 WHERE network='matic'").bind(tip as i64+2).bind(chain.hash_of(tip+2)).execute(&mut *tx).await.unwrap();
             *chain.missing_headers.lock() = vec![tip];
@@ -905,16 +887,10 @@ async fn conflicting_inputs_at_a_pruned_height_and_at_the_tip_match_full_replay(
         }
         tx.commit().await.unwrap();
         if changed == tip {
-            // The provider serves the old fork once at the output block.
-            // Also cover an output below every cursor tip, where only
-            // the mandatory window read can expose the contradiction.
             chain.first_header_hash.lock().insert(tip, old_hash);
         } else {
-            // Two stored predecessors already disagree before the RPC read.
             chain.missing_headers.lock().push(changed);
         }
-        // A full replay needs the changed sale's receipt header. Until it
-        // is available, both the proof and the closed read gate survive.
         assert!(sale_fold::pass(&candidate.pool, &rpc, net).await.is_err());
         assert!(
             sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT FROM shop.sale_input_change)")

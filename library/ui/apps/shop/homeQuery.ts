@@ -1,5 +1,3 @@
-// The Shop's All home: the published outfits, what is trending and what is new, read through the web
-// Shop's client and fetchers (shop/api, shop/discovery/api) behind TanStack key and options factories.
 
 import { queryOptions, useQuery } from '@tanstack/react-query'
 import { isShopApiError } from '@shop/api/client'
@@ -14,9 +12,7 @@ export const HOME_ROW_SIZE = 12
 export interface OutfitSummary {
   id: string
   name: string
-  /** The outfit's picture, or null without one. */
   image: string | null
-  /** Each item's contract and ID, and its network when the outfit names it: Ethereum and Polygon can share an address. */
   items: OutfitItemRef[]
   gradientFrom: string
   gradientTo: string
@@ -24,7 +20,6 @@ export interface OutfitSummary {
 
 const HEX = /^#[0-9a-f]{6}$/i
 
-/** The published outfits, as the web Shop's Overview reads them; none when the node serves none. */
 export async function fetchOutfits(signal?: AbortSignal): Promise<OutfitSummary[]> {
   let body: unknown
   try {
@@ -53,14 +48,10 @@ export async function fetchOutfits(signal?: AbortSignal): Promise<OutfitSummary[
 
 export const homeQueries = {
   outfits: () => queryOptions({ queryKey: ['shop', 'home', 'outfits'] as const, queryFn: ({ signal }) => fetchOutfits(signal), staleTime: 60_000 }),
-  /**
-   * An outfit's items, to dress the avatar in it and to price and buy it: each reference's own item, once
-   * (resolveOutfitItems). One that names no item, or a network's twin it can't tell apart, has none, so fewer items than
-   * references means the outfit isn't complete.
-   */
+  /** Outfit items, once per reference (resolveOutfitItems). Fewer items than references means the outfit is incomplete. */
   outfitItems: (outfit: OutfitSummary) =>
     queryOptions({
-      // The references are inputs too, networks included: an outfit republished under the same id names others.
+      // References are key inputs: a republished outfit keeps its id and names other items.
       queryKey: ['shop', 'home', 'outfit-items', outfit.id, outfit.items.map(outfitRefKey)] as const,
       queryFn: async ({ signal }) => {
         // Every network's row of each contract and ID: the reference picks its own.
@@ -69,11 +60,7 @@ export const homeQueries = {
       },
       staleTime: 60_000
     }),
-  /**
-   * `creatorSales` is the rollout the rows' mapping reads (discounted prices), so it is part of the key. Without
-   * `marketplace` (its rollout, for a player who is not a guest) the rows are creators' primary sales only: a resale is
-   * the Marketplace's.
-   */
+  /** Rows follow `creatorSales` (discounted prices). Without `marketplace` they are primary sales only; resales are the Marketplace's. */
   trending: ({ creatorSales, marketplace }: Rollouts) =>
     queryOptions({
       queryKey: ['shop', 'home', 'trending', { creatorSales, marketplace }] as const,

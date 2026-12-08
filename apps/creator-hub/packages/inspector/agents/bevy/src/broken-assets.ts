@@ -6,20 +6,10 @@ import type { BrokenAsset } from '@dcl/inspector-bevy-protocol';
 import { getSceneOffset } from './gizmo';
 
 /**
- * Draw a placeholder marker for each entity whose GltfContainer asset is
- * missing/invalid (#1465). The engine renders nothing for a broken GLTF, so a
- * deselected broken entity leaves no viewport indication — a builder browsing the
- * scene can't spot it. The inspector detects the broken entities (same "Invalid"
- * signal as the Path field) and sends their world positions here; we render a
- * small emissive-magenta box at each — the universal "missing asset" marker —
- * always visible, independent of selection.
- *
- * Rendered in the agent's own scene with plain SDK components (like the spawn
- * markers), so it sidesteps the inspected scene's content map entirely.
+ * Draw a placeholder marker for each entity whose GltfContainer asset is missing or invalid (#1465). The engine renders nothing for a broken GLTF, so the inspector sends their world positions and this renders an always-visible emissive magenta box at each. It uses plain SDK components, so it bypasses the inspected scene's content map.
  */
 
-// A distinct "missing asset" magenta — bright + emissive so it reads as a warning,
-// not scene geometry.
+// Bright, emissive magenta: reads as a warning, not scene geometry.
 const MARKER_COLOR = Color3.create(1, 0.15, 0.9);
 const MARKER_SIZE = 0.5;
 
@@ -30,15 +20,12 @@ function clear(): void {
   markers = [];
 }
 
-// The last set the inspector sent, redrawn when the scene offset changes.
 let lastAssets: BrokenAsset[] = [];
 
-/** Redraw the current broken-asset markers at the current scene offset. */
 export function redrawBrokenAssets(): void {
   setBrokenAssets(lastAssets);
 }
 
-/** Replace the drawn broken-asset markers with `assets` (empty clears them). */
 export function setBrokenAssets(assets: BrokenAsset[]): void {
   clear();
   lastAssets = assets;

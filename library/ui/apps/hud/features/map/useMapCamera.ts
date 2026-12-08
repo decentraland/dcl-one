@@ -1,6 +1,3 @@
-// The map's camera. Its position and zoom live outside React state: every change is written
-// straight onto the viewport element as custom properties, which the atlases and markers
-// position themselves from, so a drag or a zoom step repaints without re-rendering the page.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { growRect, levelFor, rectContains } from '@explorer-core/features/map/atlas'
@@ -26,27 +23,20 @@ import {
   type MapView
 } from '@explorer-core/features/map/mapZoom'
 
-/** Share of the view's own size the detail view reaches past it, so a short pan changes nothing. */
 const DETAIL_MARGIN = 0.25
 
-/** How far under its marker a title sits, in marker units. */
 const TITLE_BASE_Y = -1.2
 
 export interface MapCamera {
   viewportRef: (el: HTMLDivElement | null) => void
-  /** What the satellite detail layer must cover, as an external store: it changes when the view
-   *  leaves the rectangle last reported or crosses into another detail level, not on every frame. */
   detail: { subscribe: (listener: () => void) => () => void; getSnapshot: () => DetailView | null }
   level: number
-  /** The map-unit rectangle in view, refreshed when it moves by a meaningful amount. */
   visible: { xMin: number; yMin: number; xMax: number; yMax: number }
   setPosition: (coords: Vec2) => void
   translateTo: (coords: Vec2, seconds: number) => void
-  /** One zoom step; ignored while a step is running or zoom is blocked. */
   zoom: (zoomIn: boolean) => void
   resetZoom: () => void
   blockZoom: (blocked: boolean) => void
-  /** The parcel under a pointer event, or null outside the city or the viewport. */
   parcelAt: (clientX: number, clientY: number) => Vec2 | null
   beginDrag: (clientX: number, clientY: number) => void
   drag: (clientX: number, clientY: number) => void
@@ -80,9 +70,7 @@ export function useMapCamera(): MapCamera {
   const zoomStep = useRef(0)
   const inertia = useRef(0)
   const velocity = useRef({ x: 0, y: 0 })
-  // client px per layout px (the page sits in a scaled overlay), refreshed when the viewport resizes
   const pageScale = useRef(1)
-  // null until the camera first measures its view, so the layer asks for no tile before then
   const detailView = useRef<DetailView | null>(null)
   const detailListeners = useRef(new Set<() => void>())
   const detail = useMemo(
@@ -117,7 +105,6 @@ export function useMapCamera(): MapCamera {
     s.setProperty('--pin-unit', `${pinMarkerScale(v.ortho) * k}px`)
     s.setProperty('--path-dot', `${pathDotSize(v.ortho) * k}px`)
 
-    // the satellite detail layer: device px per parcel and the parcel rectangle in view
     const halfWUnits = v.ortho * (v.width / v.height)
     const exact = { xMin: (v.x - halfWUnits) / PARCEL_UNITS, xMax: (v.x + halfWUnits) / PARCEL_UNITS, yMin: (v.y - v.ortho) / PARCEL_UNITS, yMax: (v.y + v.ortho) / PARCEL_UNITS }
     const pxPerParcel = PARCEL_UNITS * k * pageScale.current * (typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1)
@@ -127,8 +114,6 @@ export function useMapCamera(): MapCamera {
       for (const listener of [...detailListeners.current]) listener()
     }
 
-    // tell React only once the view has moved a quarter of its height past the rectangle it last
-    // heard about, which carries half a height of margin on every side
     const halfH = v.ortho
     const halfW = v.ortho * (v.width / v.height)
     const seen = visibleRef.current
@@ -164,7 +149,6 @@ export function useMapCamera(): MapCamera {
     cancelAnimationFrame(inertia.current)
   }, [])
 
-  // The view's element comes and goes with the map, so its size is followed from the ref itself.
   const viewportRef = useCallback(
     (el: HTMLDivElement | null): void => {
       resizeObserver.current?.disconnect()
@@ -278,7 +262,6 @@ export function useMapCamera(): MapCamera {
       if (el == null) return
       stopMotion()
       const v = view.current
-      // map units per client px
       const ratio = (v.ortho * 2) / (v.height * layoutScale(el))
       dragState.current = { startX: clientX, startY: clientY, camX: v.x, camY: v.y, ratio }
       velocity.current = { x: 0, y: 0 }

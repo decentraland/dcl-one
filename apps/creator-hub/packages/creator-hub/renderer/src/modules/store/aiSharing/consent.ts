@@ -22,11 +22,6 @@ const toServerDecision = (consent: AiSharingConsent): api.AiSharingDecision => (
   decidedAt: consent.decidedAt,
 });
 
-/**
- * The service names a consent version other than this app's in a 403 or 409: newer than the text
- * this app can show, or one it hasn't rolled out yet. Either way no grant from here can be
- * accepted, so stop offering sharing. Returns whether that is the case.
- */
 export function checkVersionMismatch(dispatch: AppDispatch, response: { body?: unknown }): boolean {
   const version = (response.body as { currentVersion?: unknown } | undefined)?.currentVersion;
   if (typeof version !== 'number' || version === AI_SHARING_CONSENT_VERSION) return false;
@@ -34,10 +29,6 @@ export function checkVersionMismatch(dispatch: AppDispatch, response: { body?: u
   return true;
 }
 
-/**
- * Takes the service's latest decision as this wallet's, in place of `local`, emptying its queue
- * on a "no". Nothing changes if the creator decided again here meanwhile.
- */
 async function adoptRemote(
   getState: () => AppState,
   dispatch: AppDispatch,
@@ -88,7 +79,6 @@ async function deliverNow(
   const response = await api.putConsent(wallet, toServerDecision(consent));
   if (response.ok) {
     await replaceConsent(getState, dispatch, wallet, consent, { ...consent, delivered: true });
-    // A newer decision made meanwhile is still to be sent: the service doesn't hold it yet.
     return sameDecision(selectSharingConsent(getState(), wallet), consent);
   }
   if (response.status === 409) {
@@ -104,10 +94,8 @@ async function deliverNow(
   return false;
 }
 
-/** The answer on the card or the Settings switch, for the signed-in wallet. */
 export const decide = createAsyncThunk(
   'aiSharing/decide',
-  /** Resolves with whether a decision was saved: there is none to save while signed out. */
   async (granted: boolean, { getState, dispatch }): Promise<boolean> => {
     const wallet = currentWallet();
     if (wallet === null) return false;
@@ -117,14 +105,11 @@ export const decide = createAsyncThunk(
       decidedAt: new Date().toISOString(),
       delivered: false,
     };
-    // Saved before anything else: main reads it when a running turn ends.
     await saveConsent(getState, dispatch, wallet, consent);
     if (!granted) {
       await aiSharing.purge(wallet);
-      // The service takes ratings only while sharing is on.
       await updatePending(getState, dispatch, wallet, p => withoutRatings(p));
     }
-    // If this fails, the decision stays undelivered and the uploader's sync sends it.
     const delivered = await deliver(getState, dispatch, wallet, consent);
     dispatch(actions.setSyncedWallet(delivered ? wallet : null));
     await refreshShownQueue(getState, dispatch);
@@ -132,11 +117,6 @@ export const decide = createAsyncThunk(
   },
 );
 
-/**
- * "Delete everything I've shared": sharing stops first (main reads the saved "no" when a running
- * turn ends), then the local queue goes, then the service erases the records and records the
- * withdrawal in one request, dated by this machine's clock like every other decision.
- */
 export const deleteEverything = createAsyncThunk(
   'aiSharing/deleteEverything',
   async (_: void, { getState, dispatch, rejectWithValue }) => {
@@ -150,12 +130,10 @@ export const deleteEverything = createAsyncThunk(
     };
     await saveConsent(getState, dispatch, wallet, withdrawal);
     await aiSharing.purge(wallet);
-    // Erasing everything covers every conversation erasure and rating still waiting.
     await updatePending(getState, dispatch, wallet, () => ({}));
     await refreshShownQueue(getState, dispatch);
     const response = await api.eraseAll(wallet, withdrawal.decidedAt);
     if (!response.ok) {
-      // The "no" stays saved and undelivered, so the uploader keeps retrying it.
       dispatch(actions.setSyncedWallet(null));
       return rejectWithValue(response.error);
     }
@@ -170,12 +148,6 @@ export const deleteEverything = createAsyncThunk(
   },
 );
 
-/**
- * Makes this machine and the service agree on the wallet's decision, once per run and wallet. A
- * decision made here that never reached the service is sent, keeping its original time; so is
- * one the service has lost (a restore). Otherwise the service's latest decision is the creator's
- * latest anywhere (another machine's withdrawal, say) and is adopted. Returns whether they agree.
- */
 export async function syncConsent(
   getState: () => AppState,
   dispatch: AppDispatch,
@@ -200,7 +172,6 @@ export async function syncConsent(
   } else {
     await adoptRemote(getState, dispatch, wallet, local, remote.data);
   }
-  // A decision made while this ran is not settled yet: the next sync sends it.
   if (agreed && selectSharingConsent(getState(), wallet)?.delivered !== true) agreed = false;
   if (agreed) dispatch(actions.setSyncedWallet(wallet));
   return agreed;

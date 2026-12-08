@@ -20,7 +20,6 @@ export type ItemValidation = { status: ValidationStatus; issues: ValidationIssue
 
 export type CollectionValidation = {
   results: Map<string, ItemValidation>
-  /** Any check still running, a re-run included. */
   isValidating: boolean
 }
 
@@ -31,7 +30,6 @@ function sources(item: Item): { model: ValidationSource; thumbnail: ThumbnailSou
   }
 }
 
-/** The query keys of a saved item's model and thumbnail checks, for a re-run. */
 export function itemValidationKeys(item: Item): (readonly unknown[])[] {
   const { model, thumbnail } = sources(item)
   const keys: (readonly unknown[])[] = [modelValidationKey(model, itemValidationContext(item))]
@@ -39,11 +37,9 @@ export function itemValidationKeys(item: Item): (readonly unknown[])[] {
   return keys
 }
 
-/** Checks the model(s) and thumbnail of every item given, sharing the editor's cache. Nothing runs while disabled. */
 export function useCollectionValidation(items: Item[], enabled: boolean): CollectionValidation {
   const { t } = useTranslation()
   const checked = enabled ? items : EMPTY
-  // Items without a thumbnail get no thumbnail query at all: a shared disabled key would be a duplicate query.
   const plan = useMemo(() => {
     const queries = []
     const slots: { model: number; thumbnail: number | null }[] = []
@@ -78,7 +74,6 @@ export function useCollectionValidation(items: Item[], enabled: boolean): Collec
 
 const EMPTY: Item[] = []
 
-/** Re-runs a saved item's checks and reports the outcome; resolves with the fresh issues. */
 export function useRerunItemValidation() {
   const rerun = useRerunValidation()
   return useCallback(

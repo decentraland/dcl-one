@@ -8,16 +8,9 @@ const services = getServices();
 export const workspace = initializeWorkspace(services);
 
 /**
- * The filesystem functions the renderer can call.
- *
- * The `preloadExpose` plugin in `../expose-plugin.js` puts every export of this module on
- * `window.__electron_preload__*`, so re-exporting the whole service module would also expose
- * the ones only preload itself uses: `cp`, `isWritable`, `rename`, and `openPath`. The
- * `#preload` virtual module is generated from this list, so renderer imports are unaffected.
- *
- * Note this list is a surface, not a boundary — the entries below still take absolute paths.
- * `resolveWithin` (and `resolveWritableWithin` for writes) is the boundary, and the RPC layer
- * routes Inspector-supplied paths through it.
+ * Filesystem functions the renderer can call. `preloadExpose` (expose-plugin.js) puts every export on
+ * `window.__electron_preload__*`, so only this surface is listed: `cp`, `isWritable`, `rename` and `openPath` stay
+ * internal. `resolveWithin` (and `resolveWritableWithin` for writes) is the path boundary.
  */
 export const fs = {
   exists: fsService.exists,

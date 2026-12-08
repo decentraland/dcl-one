@@ -223,8 +223,6 @@ function RecentOrders({ address }: { address: string }) {
   async function resume(order: CreditOrder) {
     setResuming(order.id);
     setNotice(null);
-    // An older order finishes nothing a later purchase left behind, only what its own top-up left: Buy now's at the price
-    // the buyer confirmed, the cart's waiting for a press.
     keepHandoffsOf(order.id);
     const result = await resumeCreditOrder(order.id, client);
     setResuming(null);
@@ -284,7 +282,6 @@ function CreditsScreen() {
   const [canceledNote, setCanceledNote] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const handled = useRef(false);
-  // Each pack bought here is the buyer's confirmation (`@shop/model/review`), ended when the page goes.
   const packCheckouts = useReviewAttempts();
   const faqRef = useRef<HTMLDivElement>(null);
   const grantedArt = (granted != null ? packs.find((p) => p.credits === granted)?.artUrl : undefined) ?? creditCoin;
@@ -315,10 +312,8 @@ function CreditsScreen() {
         if (result.status === "credited") {
           const credits = result.creditsGranted ?? 0;
           setGranted(credits > 0 ? credits : null);
-          // Only a hand-off this order's top-up left: the page it returns to learns which order it was.
           const back = takeTopUpReturn(Date.now(), orderId);
           if (back) {
-            // A continued order comes back without paying: the buyer confirms again what is there now.
             navigate(back.path, { state: { ...(back.confirmAgain ? {} : { resumeCheckout: true }), topUpOrder: orderId, ...(credits > 0 ? { creditsAdded: credits } : {}) } });
             return;
           }
@@ -332,8 +327,7 @@ function CreditsScreen() {
           setError("We couldn't add your Credits. If you were charged, the payment is refunded.");
           setPhase("error");
         } else if (result.status === "missing") {
-          // Never a "your payment went through" for an order this account has no record of. The node answers so for an
-          // order another account paid for too, so the copy speaks for this account and points to the other.
+          // Never a payment-went-through message for an order this account has no record of; the copy speaks for this account and points to the other.
           clearTopUpHandoffs();
           setError("We couldn't find that Credits purchase for this account. If you paid with another account, sign in with it to see your Credits.");
           setPhase("error");
@@ -381,7 +375,6 @@ function CreditsScreen() {
     }
     setError(null);
     setCanceledNote(false);
-    // A top-up started here finishes nothing elsewhere: one an earlier purchase left behind is not this one's.
     clearTopUpHandoffs();
     setPhase("redirecting");
     try {

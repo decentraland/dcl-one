@@ -21,9 +21,6 @@
     opacity: 0;
   }
 }
-/* A margin the pointer can rest in: it belongs to the popover, so the chat that lies under it does
-   not answer the pointer and a click that just misses a control does not close the popover. It
-   reaches the navigation buttons on the left and stops there, so they stay free. */
 .panel::before {
   content: '';
   position: absolute;

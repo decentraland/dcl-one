@@ -23,7 +23,6 @@ export function useCollection(address: string | undefined, collectionId: string 
   })
 }
 
-/** The collection's status, undefined until everything it depends on has loaded so the pill never flips. */
 export function useCollectionStatus(
   address: string | undefined,
   collection: Collection | undefined
@@ -34,7 +33,6 @@ export function useCollectionStatus(
   )
   if (!collection) return undefined
   if (!collection.isPublished || isLinkedCollection(collection)) return getCollectionDisplayStatus(collection, null)
-  // Without its curation the status could be wrong, so a failed request keeps the pill hidden.
   if (!curation.isSuccess) return undefined
   return getCollectionDisplayStatus(collection, curation.data?.status ?? null)
 }
@@ -54,17 +52,11 @@ export function useAllCollectionItems(address: string | undefined, collectionId:
   })
 }
 
-/**
- * Create or rename a collection. Mirrors the legacy save-collection saga: for a collection that
- * already has items the initialize calldata is regenerated over all of them, so the server derives
- * the same contract address it would in the legacy builder.
- */
 export function useSaveCollection(address: string | undefined) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: async (collection: Collection) => {
       if (!address) throw new Error('Wallet disconnected')
-      // A linked collection never goes on chain as a contract: the server takes it without initialize data.
       if (isLinkedCollection(collection)) return saveCollection(address, collection, '')
       const items = collection.itemCount > 0 ? await fetchAllCollectionItems(address, collection.id) : []
       const data = buildCollectionInitializeData(collection, items, address)

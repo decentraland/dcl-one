@@ -42,7 +42,6 @@ function serve(request: { method: string; params: unknown[] }) {
       if (url.endsWith("/validation")) return json({ requiresValidation: false });
       if (url.endsWith("/outcome")) return json({});
       if (url.endsWith("/internal/thirdweb-sign")) return json({ signature: SIGNATURE });
-      // Decentraland's RPC: no address here is a collection a factory deployed.
       if (url === "/rpc/polygon") {
         const rpc = body as { id: number };
         return json({ jsonrpc: "2.0", id: rpc.id, result: `0x${"0".repeat(64)}` });
@@ -175,7 +174,6 @@ describe("the session that authorized a page-signed approval", () => {
           }
           if (url.endsWith("/validation")) {
             validations += 1;
-            // The second check, made at approval time, waits until the test lets it answer.
             if (validations > 1) await new Promise<void>((resolve) => (releaseValidation = resolve));
             return json({ requiresValidation: true });
           }

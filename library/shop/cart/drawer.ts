@@ -4,7 +4,6 @@
 
 export type CartDrawerState = {
   open: boolean;
-  /** Units added since the drawer opened on an add: the "N Item(s) successfully added" banner. */
   justAdded: number;
 };
 
@@ -12,12 +11,9 @@ export type CartDrawerStore = {
   getSnapshot(): CartDrawerState;
   getServerSnapshot(): CartDrawerState;
   subscribe(listener: () => void): () => void;
-  /** An add opens the drawer; while it stays open, further adds add to the banner's count. */
   added(units?: number): void;
-  /** The cart icon opens it with no banner: the banner belongs to an add-triggered open only. */
   open(): void;
   close(): void;
-  /** A removed line takes the banner that announced it with it. */
   clearBanner(): void;
 };
 

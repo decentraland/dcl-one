@@ -5,9 +5,6 @@ import { ProfilePassport } from '../features/profile/ProfilePassport'
 import { marketplaceUrl, type ShopItem } from '@explorer-core/features/shop/shopApi'
 import type { Profile } from '@explorer-core/engine/protocol'
 
-// The passport's Creations tab (unity-explorer's CreationsDetailsPassportModuleController): the
-// creator's wearables and emotes from the marketplace catalog, Buy with a Credits price on items on
-// primary sale and View on the rest, both opening the item's shop page.
 const CREATOR = '0xC0FFEE00000000000000000000000000000000AA'
 const profile: Profile = { address: CREATOR, name: 'maker', hasClaimedName: false, isGuest: false }
 
@@ -78,14 +75,12 @@ describe('passport creations', () => {
 
     const hat = screen.getByText('Neon Hat').parentElement as HTMLElement
     expect(within(hat).getByText('120 Credits')).toBeInTheDocument()
-    // The Shop page's own link: the deployment's /shop on dcl-one, the marketplace upstream.
     expect(within(hat).getByRole('link', { name: 'Buy' }).getAttribute('href')).toBe(marketplaceUrl(HAT as unknown as ShopItem))
 
     const shirt = screen.getByText('Old Shirt').parentElement as HTMLElement
     expect(within(shirt).queryByText(/Credits/)).toBeNull()
     expect(within(shirt).getByRole('link', { name: 'View' })).toBeInTheDocument()
 
-    // On sale without a Credits price: Buy, but no price line.
     const dance = screen.getByText('Robot Dance').parentElement as HTMLElement
     expect(within(dance).getByRole('link', { name: 'Buy' })).toBeInTheDocument()
     expect(within(dance).queryByText(/Credits/)).toBeNull()

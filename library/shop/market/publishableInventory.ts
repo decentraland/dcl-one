@@ -54,7 +54,6 @@ export type CreatorCollection = {
   minters: string[];
 };
 
-/** @dcl/schemas `Rarity.getMaxSupply`. */
 export const RARITY_MAX_SUPPLY: Record<string, number> = {
   common: 100_000,
   uncommon: 10_000,
@@ -94,7 +93,6 @@ function fromContents(name: string | undefined, contents: Record<string, string>
   return "";
 }
 
-/** Upstream `fetchCreatorCollections`: the creator's published collections, as the node filters them, that have a contract (the only ones that can be listed). */
 export async function fetchCreatorCollections(address: string, opts: BuilderInventoryReads): Promise<CreatorCollection[]> {
   const payload = await opts.get<Paginated<RawCollection>>(`/${address.toLowerCase()}/collections?is_published=true`);
   return unwrapList(payload)
@@ -135,17 +133,14 @@ function toPublishableItem(raw: RawItem, collection: CreatorCollection, base: st
   };
 }
 
-/** Upstream `isPublished`: published, approved and minted into an on-chain item index. */
 export function isPublished(item: PublishableItem): boolean {
   return item.isPublished && item.isApproved && item.blockchainItemId !== "" && item.blockchainItemId != null;
 }
 
-/** Upstream `isPublishable`: published with copies left to sell. */
 export function isPublishable(item: PublishableItem): boolean {
   return isPublished(item) && item.remainingSupply > 0;
 }
 
-/** Upstream `fetchCollectionItems`: the items of one collection. */
 export async function fetchCollectionItems(
   collection: CreatorCollection,
   opts: BuilderInventoryReads,
@@ -156,10 +151,6 @@ export async function fetchCollectionItems(
     .filter(opts.includeSoldOut ? isPublished : isPublishable);
 }
 
-/**
- * Upstream `fetchPublishableItems`: every listable creation, from one address-wide read with its
- * collections; falls back to one read per collection when the address-wide read fails.
- */
 export async function fetchPublishableItems(address: string, opts: BuilderInventoryReads): Promise<PublishableItem[]> {
   const [collections, rawItems] = await Promise.all([
     fetchCreatorCollections(address, opts),

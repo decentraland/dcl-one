@@ -82,8 +82,7 @@ describe('resolveWithin', () => {
       await expect(resolveWithin(base, 'link')).rejects.toThrow('outside');
     });
 
-    // The create case: the target has no realpath of its own yet, so only canonicalizing
-    // the target itself would let these through.
+    // Create case: the target has no realpath yet, so canonicalizing only the target would let these through.
     it('should reject a file that does not exist yet through the symlink', async () => {
       await expect(resolveWithin(base, 'link/new-file.txt')).rejects.toThrow('outside');
     });
@@ -98,8 +97,7 @@ describe('resolveWithin', () => {
   });
 
   describe('when the path is a symlink whose own target does not exist', () => {
-    // `realpath` reports ENOENT for this exactly as it does for an absent path, so a walk
-    // that climbs past it loses the redirect — while `writeFile` and `mkdir` follow it.
+    // realpath reports ENOENT here as for an absent path, so a walk climbing past it loses the redirect; writeFile and mkdir follow it.
     beforeEach(async () => {
       await fs.mkdir(path.join(outside, 'nested'), { recursive: true });
       await fs.symlink(path.join(outside, 'nested', 'target.txt'), path.join(base, 'link.txt'));

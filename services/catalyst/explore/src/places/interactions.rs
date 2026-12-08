@@ -124,8 +124,6 @@ fn now() -> chrono::NaiveDateTime {
     chrono::Utc::now().naive_utc()
 }
 
-// ── the rates ──────────────────────────────────────────────────────────────
-
 /// Upstream's `like_score` (`shared/entityInteractions.ts:97-105`,
 /// `calculateLikeScoreStatement`): the Wilson lower bound as that SQL
 /// computes it, `(likes * dislikes) / (likes + dislikes)` included, which
@@ -455,8 +453,6 @@ pub async fn import_upstream_likes(
     Ok(out)
 }
 
-// ── the facts ──────────────────────────────────────────────────────────────
-
 /// Sets `user`'s favorite of `entity_id` (the catalogue row id), scored
 /// `user_activity`. Idempotent.
 pub async fn set_favorite(
@@ -483,8 +479,6 @@ pub async fn set_favorite_in(
     let user = user.to_lowercase();
     lock_counts(&mut *tx, entity_id).await?;
     if favorite {
-        // `UserFavoriteModel.create({entity_id, user, user_activity, created_at})`
-        // (`UserFavorite/routes.ts:73-78`).
         sqlx::query(r#"INSERT INTO explore.user_favorites ("user", entity_id, user_activity, created_at) VALUES ($1, $2, $3, $4) ON CONFLICT ("user", entity_id) DO NOTHING"#)
             .bind(&user)
             .bind(entity_id)
@@ -528,9 +522,7 @@ pub async fn set_like_in(
     let user = user.to_lowercase();
     lock_counts(&mut *tx, entity_id).await?;
     match like {
-        // `UserLikesModel.like` (`UserLikes/model.ts:10-51`): a new row, or
-        // the flipped one with the fresh score; an unchanged row stays. The
-        // row's `source` records its origin and stays.
+        // `UserLikesModel.like` (`UserLikes/model.ts:10-51`): a new row, or the flipped one with the fresh score; `source` keeps the row's origin.
         Some(value) => {
             sqlx::query(
                 r#"INSERT INTO explore.user_likes ("user", entity_id, "like", user_activity, source, created_at, updated_at)
@@ -560,8 +552,6 @@ pub async fn set_like_in(
     recount(&mut *tx, entity_id).await
 }
 
-// ── the lookups ────────────────────────────────────────────────────────────
-
 /// `findEntityByIdWithAggregates` (`shared/entityInteractions.ts:43-52`): a
 /// UUID is a place, anything else a world; the worlds routes look up a
 /// world only.
@@ -572,8 +562,6 @@ pub async fn lookup_entity_for(
     viewer: Option<&str>,
 ) -> Result<Option<PlaceRow>, ApiError> {
     if is_world || !is_place_id(entity_id) {
-        // `World/model.ts:333` reads the worlds table: a world known only
-        // through its scenes is a miss.
         return Ok(state
             .places
             .find_world_by_id_for(entity_id, viewer)
@@ -591,7 +579,6 @@ async fn resolve_entity(
 ) -> Result<PlaceRow, ApiError> {
     match lookup_entity_for(state, entity_id, is_world, Some(viewer)).await? {
         Some(entity) => Ok(entity),
-        // `updateWorld*.ts:50-55` / `UserFavorite/routes.ts:48-53`.
         None if is_world => Err(ApiError::not_found(format!(
             "Not found world \"{entity_id}\""
         ))),
@@ -621,8 +608,6 @@ fn current_like(row: &PlaceRow) -> Option<bool> {
         None
     }
 }
-
-// ── the wkc routes ─────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Route {
@@ -654,7 +639,6 @@ fn like_body(body: &Value) -> LikeBody {
 
 fn refuse_place_uuid_as_world(world_id: &str, route: &str) -> Result<(), ApiError> {
     if is_place_id(world_id) {
-        // `updateWorldFavorites.ts:38-43` / `updateWorldLikes.ts:41-46`.
         return Err(ApiError::bad_request(format!(
             "Invalid world ID \"{world_id}\". Use /places/:entity_id/{route} for place entities."
         )));
@@ -733,8 +717,6 @@ async fn patch_likes(
     }
     let entity = resolve_entity(&state, &entity_id, is_world, &user).await?;
     let wanted = like_body(&body);
-    // `userLike && userLike.like === body.like` (`routes.ts:65-72`): only a
-    // boolean can equal the stored vote.
     if let LikeBody::Value(value) = wanted
         && current_like(&entity) == Some(value)
     {
@@ -992,8 +974,6 @@ pub async fn patch_world_likes(
     .into_response())
 }
 
-// ── the v1 routes (dcl-one only) ───────────────────────────────────────────
-
 async fn resolve_destination_entity(
     state: &SharedState,
     entity_id: &str,
@@ -1183,7 +1163,6 @@ mod tests {
         let expected = ((10.0 + 1.9208) / 20.0 - 1.96 * (5.0f64 + 0.9604).sqrt() / 20.0)
             / (1.0 + 3.8416 / 20.0);
         assert!((ten_ten - expected).abs() < 1e-12, "{ten_ten}");
-        // dislikes only: `1.96 * sqrt(0.9604)` is 1.9208, so the statement lands on zero
         assert!(
             like_score(0, 5).unwrap().abs() < 1e-12,
             "{:?}",
@@ -1225,7 +1204,6 @@ mod tests {
             like_score: Some(0.123),
         };
         assert_eq!(upstream_qualified_votes(&rounded), (4, 4));
-        // 1/1 and 2/2 share a rate; the score tells them apart.
         let two_two = MirroredVotes {
             likes: 9,
             dislikes: 9,
@@ -1259,7 +1237,6 @@ mod tests {
         );
         let fresh = combined_rates(&MirroredVotes::default(), &qualified);
         assert_eq!(fresh, (Some(1.0), like_score(1, 0)));
-        // Imported rows are the whole truth: the mirror's reconstruction is out.
         let imported = LocalVotes {
             favorites: 0,
             likes: 2,
@@ -1293,8 +1270,6 @@ mod tests {
         let other = uuid::Uuid::new_v4().to_string();
         let lone = uuid::Uuid::new_v4().to_string();
         let wallets: Vec<String> = (0..4).map(|i| format!("0x{i:0>40}")).collect();
-        // The mirrored rows already count the voters the export holds: entity's
-        // four (2 likes and 1 dislike qualified), lone's single like.
         seed_mirrored(&pool, &entity, (3, 1), (2, 1)).await;
         seed_mirrored(&pool, &lone, (1, 0), (1, 0)).await;
         let app = test_app(&pool);
@@ -1326,7 +1301,6 @@ mod tests {
             (0, 3, 1, like_rate(2, 1), like_score(2, 1), 4),
             "the rates come from the imported facts, the unqualified voter aside"
         );
-        // The mirrored total holds the same voters: the read answers the facts, not the sum.
         let (_, body) = call(&app, "GET", &format!("/api/places/{entity}"), None, false).await;
         assert_eq!(
             (
@@ -1376,7 +1350,6 @@ mod tests {
             approx(body["data"]["like_rate"].as_f64(), Some(0.0)),
             "{body}"
         );
-        // A second import of the same export changes nothing: the entity is settled.
         let again = import_upstream_likes(
             &pool,
             vec![export(&wallets[1], &entity, true, 400.0)]
@@ -1467,7 +1440,6 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(served_votes(&app, &entity).await, (json!(1), json!(0)));
-        // The same export plus a row for an entity the import never saw.
         let mut again = export.clone();
         again.push(export_line(&wallets[0], &fresh, false, 150.0));
         let out = import_upstream_likes(&pool, again.into_iter().map(Ok))
@@ -1910,7 +1882,6 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        // A mirrored world (its id is its name, as upstream's) nobody rated.
         sqlx::query("INSERT INTO explore.place (id, base_position, title, favorites, raw) VALUES ($1, '0,0', 'w', 3, $2)")
             .bind(&world)
             .bind(json!({ "world": true, "world_name": world }))
@@ -2009,7 +1980,6 @@ mod tests {
                 .starts_with("Error validating input:\n- like must be boolean"),
             "{body}"
         );
-        // no body is `{}` (body-parser): favorites refuses it, likes reads a like
         let (status, body) = call(&app, "PATCH", &fav_path, None, false).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 
@@ -2083,7 +2053,6 @@ mod tests {
             "no score asked for a missing entity"
         );
 
-        // favorites: set answers entity.favorites + 1 computed, stores the VP, the repeat is a no-op
         let (status, body) = call(
             &app,
             "PATCH",
@@ -2169,7 +2138,6 @@ mod tests {
         .await;
         assert_eq!(body["data"]["favorites"], json!(11));
 
-        // likes: `{}` likes (model.ts:16) and stores the VP; the qualified vote moves the rates
         stub.lock().unwrap().calls.clear();
         let (status, body) = call(&app, "PATCH", &likes_path, Some(json!({})), true).await;
         assert_eq!(status, StatusCode::OK, "{body}");
@@ -2197,7 +2165,6 @@ mod tests {
             "{}",
             body["data"]["like_rate"]
         );
-        // the same vote again: no write, no score call (routes.ts:65-72)
         let (_, body) = call(
             &app,
             "PATCH",
@@ -2215,12 +2182,10 @@ mod tests {
             1,
             "repeat_same_value skips fetchScore"
         );
-        // `{}` over a stored like: fetchScore runs, nothing changes
         let (_, body) = call(&app, "PATCH", &likes_path, Some(json!({})), true).await;
         assert_eq!(body["data"]["likes"], json!(5));
         assert_eq!(stub.lock().unwrap().calls.len(), 2);
 
-        // an unqualified voter counts in likes/dislikes, not in the rates (threshold)
         let (status, body) = call_as(
             &app,
             Some(&minnow),
@@ -2241,7 +2206,6 @@ mod tests {
         let (_, _, _, rate, score, _) = counts_row(&pool, &place).await;
         assert!(approx(rate, like_rate(4, 1)), "{rate:?}");
         assert!(approx(score, like_score(4, 1)), "{score:?}");
-        // the whale flips to a dislike: the row is updated in place, the rates follow
         let (_, body) = call(
             &app,
             "PATCH",
@@ -2257,7 +2221,6 @@ mod tests {
         let (_, _, _, rate, score, _) = counts_row(&pool, &place).await;
         assert!(approx(rate, like_rate(3, 2)), "{rate:?}");
         assert!(approx(score, like_score(3, 2)), "{score:?}");
-        // null withdraws without a score call; no qualified local vote: the mirrored rates serve again
         let before = stub.lock().unwrap().calls.len();
         let (_, body) = call(
             &app,
@@ -2284,7 +2247,6 @@ mod tests {
             "{}",
             body["data"]["like_score"]
         );
-        // a broken score API scores 0: the like lands, unqualified
         stub.lock().unwrap().broken = true;
         let (status, body) = call(
             &app,
@@ -2392,7 +2354,6 @@ mod tests {
             body["data"],
             json!({ "favorites": 4, "user_favorite": true })
         );
-        // the retro-compatible world id on the places route (entityInteractions.ts:43-52)
         let (status, body) = call(
             &app,
             "PATCH",
@@ -2423,7 +2384,6 @@ mod tests {
             json!({ "likes": 0, "dislikes": 0, "user_like": false, "user_dislike": false })
         );
 
-        // the v1 routes keep their summary over the same facts
         let (status, body) = call(
             &app,
             "PUT",
@@ -2492,8 +2452,6 @@ mod tests {
             (json!(3), json!(1))
         );
 
-        // the counters equal their rebuild from the facts (`imported` is the
-        // import's record, outside the rebuild)
         let expected_place = counts_row(&pool, &place).await;
         let expected_world = counts_row(&pool, &world).await;
         sqlx::query("UPDATE explore.place_interaction_counts SET favorites = 99, dislikes = 7, like_score = 0.5, like_rate = NULL WHERE entity_id = ANY($1)")

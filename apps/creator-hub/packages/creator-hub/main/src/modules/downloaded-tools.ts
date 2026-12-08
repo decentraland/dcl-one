@@ -19,7 +19,6 @@ type LockedInstall = {
   expected: string[];
   timeoutMs: number;
   timeoutMessage: string;
-  // What the error names, e.g. "The optimizer tools install".
   what: string;
   omitOptional?: boolean;
 };
@@ -97,7 +96,6 @@ export async function ensureWorkerPackage({
   toolsDir: string;
   pkg: string;
   bin: string;
-  // The bundle's file name under main/dist, e.g. "optimizer-worker.js".
   bundle: string;
 }): Promise<void> {
   const source = path.join(app.getAppPath(), 'main', 'dist', bundle);

@@ -1,5 +1,3 @@
-// The calendar: a bar of day names over one column of event cards a day, with the highlighted
-// events' carousel in place of the last day when there are any.
 
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import type { EventData, Friend } from '@explorer-core/engine/protocol'
@@ -114,7 +112,6 @@ function Carousel({ events, context }: { events: EventData[]; context: EventCard
   const [index, setIndex] = useState(0)
   const current = Math.min(index, events.length - 1)
   const count = events.length
-  // each event stays its time, counted again from a pick
   useEffect(() => {
     if (count < 2) return
     const timer = setTimeout(() => setIndex((current + 1) % count), CAROUSEL_DELAY_MS)
@@ -162,7 +159,6 @@ export function EventsCalendar({
   const days = columns.length
   const today = startOfDay(new Date())
   const atToday = startDay.getTime() <= today.getTime()
-  // the day count changes with the highlighted events, so a step back can pass today
   const previous = addDays(startDay, -days)
   return (
     <div className={styles.calendar}>

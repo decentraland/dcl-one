@@ -39,7 +39,6 @@ impl Rig {
             voice.clone(),
         );
         let state = Arc::new(State::with_context(Settings::default(), ctx.clone(), None));
-        // Mounted as `social::router` mounts it: at the root and under the gateway prefix.
         let app = Router::new()
             .merge(crate::rpc::http::router(state.clone()))
             .nest("/social-api", crate::rpc::http::router(state));
@@ -142,7 +141,6 @@ async fn every_route_requires_a_signed_fetch_over_its_own_path() {
         (StatusCode::BAD_REQUEST, &json!("Invalid Auth Chain")),
         "the gate answers before the body is read"
     );
-    // A chain signed for another route does not open this one.
     let headers = signed_headers(&me, "get", "/v2/blocks").await;
     let mut request = Request::builder().method("GET").uri("/v2/friends");
     for (name, value) in headers {
@@ -155,7 +153,6 @@ async fn every_route_requires_a_signed_fetch_over_its_own_path() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    // Under the gateway prefix the signature is over the prefixed path.
     let (status, body) = rig
         .call("GET", "/social-api/v2/friends", Some(&me), None)
         .await;
@@ -357,7 +354,6 @@ async fn friendship_routes_refuse_as_upstream_does() {
             "{method} {path}"
         );
     }
-    // The body schemas: a missing, extra, malformed or too long property.
     for body in [
         json!({}),
         json!({ "address": b, "extra": true }),
@@ -384,7 +380,6 @@ async fn friendship_routes_refuse_as_upstream_does() {
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
-    // No pending request to accept: the state machine's 409.
     let (status, body) = rig
         .call(
             "PATCH",
@@ -404,7 +399,6 @@ async fn friendship_routes_refuse_as_upstream_does() {
         )
     );
 
-    // Ten actions on a pair a minute (the refused accept above was one), then 429.
     for i in 0..9 {
         let (method, path, body) = if i % 2 == 0 {
             (
@@ -483,8 +477,6 @@ async fn blocks_run_through_the_http_routes() {
         SocialEvent::Block(BlockUpdate {
             stream_closed: None, address, is_blocked: true }) if *address == a
     ));
-    // A stranger has no friendship to end: no FriendshipUpdate::Block
-    // follows (upstream `applyBlock` publishes it only with a friendship).
     assert!(to_b.try_recv().is_err());
 
     let (_, body) = rig
@@ -510,7 +502,6 @@ async fn blocks_run_through_the_http_routes() {
         (&json!(1), &json!(10))
     );
 
-    // A blocked pair cannot befriend: the block's 403.
     let (status, body) = rig
         .call(
             "POST",
@@ -551,7 +542,6 @@ async fn blocks_run_through_the_http_routes() {
             _ => "other".into(),
         }
     );
-    // Idempotent: nothing left to lift, nothing told.
     let (status, _) = rig
         .call("DELETE", &format!("/v1/blocks/{b}"), Some(&a_key), None)
         .await;
@@ -700,7 +690,6 @@ async fn settings_run_through_the_http_routes() {
             "showSituationReactions": "hide"
         })
     );
-    // The procedure reads what the route wrote.
     let rpc = SocialServiceImpl
         .get_social_settings(procedure_ctx(&rig.ctx, &a, 502))
         .await
@@ -818,7 +807,6 @@ async fn a_private_call_runs_through_the_http_routes() {
         SocialEvent::PrivateVoice(u) if u.call_id == call_id
             && u.status == PrivateVoiceChatStatus::VoiceChatRequested as i32
     ));
-    // Calling again while ringing: the busy 409.
     let (status, body) = rig
         .call(
             "POST",
@@ -1080,8 +1068,6 @@ async fn a_community_room_runs_through_the_http_routes() {
         .await;
     assert_eq!(status, StatusCode::CREATED);
 
-    // A guest of a public community may raise a hand; the owner promotes,
-    // mutes and demotes them.
     let (status, _) = rig
         .call(
             "POST",
@@ -1119,8 +1105,6 @@ async fn a_community_room_runs_through_the_http_routes() {
         assert!(calls.contains(&expected), "{expected} not in {calls:?}");
     }
 
-    // The runtime's room has no such participant: 404, on both transports;
-    // lowering one's own hand stays idempotent.
     rig.voice.absent.lock().push(guest.clone());
     let not_found = error(
         "Not Found",
@@ -1206,7 +1190,6 @@ async fn a_community_room_runs_through_the_http_routes() {
         )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    // the room ended: a second end is not found
     let (status, body) = rig
         .call(
             "DELETE",

@@ -1,7 +1,4 @@
-// The engine's entry-url parameter table, generated from crates/system_api_types/src/web_params.rs
-// (scripts/gen-ts-bindings.sh → engine/generated/webParamTable.ts). Which params exist, how each
-// reaches the engine and which ones a link may not set silently are all decided THERE; this
-// module only derives the HUD's handling from it. Leaf module: imports nothing but the table.
+// The engine's entry-url parameter table, generated from crates/system_api_types/src/web_params.rs. Which params exist, how each reaches the engine and which a link may not set are decided there; this module derives the HUD's handling. Imports only the table.
 
 import { WEB_PARAMS, type WebParam } from '../engine/generated/index'
 
@@ -10,7 +7,6 @@ import { WEB_PARAMS, type WebParam } from '../engine/generated/index'
  *  them to the engine only where it honours the benchmark's switches. */
 export const AUTOPILOT_PARAMS: readonly string[] = WEB_PARAMS.filter((p) => p.name.startsWith('autopilot')).map((p) => p.name)
 
-/** A table row by name. Throws so a renamed/removed row fails at module load, not at launch. */
 export function webParam(name: string): WebParam {
   const p = WEB_PARAMS.find((p) => p.name === name)
   if (p == null) throw new Error(`webParam: '${name}' is not in the engine's web param table`)

@@ -25,7 +25,6 @@ import { signedFetch, type ContractCall, type TypedDataDomain, type TypedDataTyp
 import { OFFCHAIN_MARKETPLACE_TYPES, getOffchainMarketplaceContract, marketplaceUrl, toTypedChecks } from './trades'
 import { isWalletRejection, isWalletStateError } from './walletErrors'
 
-/** Percentage discount, in parts per million on-chain: 30% is 300_000. The only type this app signs. */
 export const DISCOUNT_TYPE_RATE = 1
 export const MIN_DISCOUNT_PCT = 5
 export const MAX_DISCOUNT_PCT = 70
@@ -37,7 +36,6 @@ const COUPON_AUTH_METADATA = { signer: 'dcl:builder', intent: 'dcl:create-coupon
 
 export type DiscountStatus = 'scheduled' | 'active' | 'ended' | 'cancelled' | 'exhausted' | 'revoked'
 
-/** A discount as marketplace-server reports it (`GET /v1/coupons`). `checks` timestamps are milliseconds. */
 export type CollectionDiscount = {
   id: string
   signer: string
@@ -54,11 +52,9 @@ export type CollectionDiscount = {
   createdAt: number
   state: { uses: number; cancelled: boolean; revoked: boolean; checkedAt: number } | null
   status: DiscountStatus
-  /** Set by this app while its cancellation is sent but not yet settled. */
   ending?: boolean
 }
 
-/** What `POST /v1/coupons` takes: the signed fields plus the collections the root was built from. */
 export type CouponCreation = {
   signer: string
   chainId: number
@@ -96,10 +92,6 @@ export function getCouponContracts(chainId: number): CouponContracts | null {
   }
 }
 
-/**
- * The manager whose coupons a listing on `marketplaceAddress` redeems, lower-cased, or null when that marketplace
- * pairs with none. A discount reaches a listing only when this is the manager it was signed against.
- */
 export function getCouponManagerForMarketplace(marketplaceAddress: string, chainId: number): string | null {
   const marketplace = getMarketplaceName(marketplaceAddress)
   if (!marketplace) return null
@@ -112,7 +104,6 @@ export function getCouponManagerForMarketplace(marketplaceAddress: string, chain
 
 const MARKETPLACES_WITH_COUPONS = [ContractName.OffChainMarketplaceV2, ContractName.OffChainMarketplaceV3] as const
 
-/** The registry's manager at `address` on `chainId`, so a cancellation is only ever sent to a contract it vouches for. */
 function findCouponManager(chainId: number, address: string): CouponContracts['couponManager'] | null {
   const wanted = address.toLowerCase()
   for (const marketplace of MARKETPLACES_WITH_COUPONS) {
@@ -126,7 +117,6 @@ function findCouponManager(chainId: number, address: string): CouponContracts['c
   return null
 }
 
-/** Lower-cased and de-duplicated, so the same set of collections always hashes to the same root. */
 export function normalizeCollections(collections: string[]): string[] {
   return [...new Set(collections.map(collection => collection.toLowerCase()))]
 }
@@ -148,7 +138,6 @@ export function collectionsRoot(collections: string[]): string {
   return tree[0]
 }
 
-/** `abi.encode(CollectionDiscountCouponData)`: what the creator signs and the contract decodes. */
 export function encodeCouponData(discount: number, root: string, discountType = DISCOUNT_TYPE_RATE): string {
   return encodeAbiParameters(parseAbiParameters('uint256, uint256, bytes32'), [
     BigInt(discountType),
@@ -176,14 +165,12 @@ export function couponDomain(chainId: number, contracts: CouponContracts): Typed
   }
 }
 
-/** The EIP-712 values for a coupon: `checks` in seconds, the way the contract reads them. */
 export function couponTypedValues(checks: TradeChecks, couponAddress: string, data: string) {
   return { checks: toTypedChecks(checks), couponAddress, data }
 }
 
 export type DiscountInputProblem = 'collections' | 'pct' | 'window' | 'duration' | 'uses'
 
-/** Terms the contract, the server or the product would refuse. The UI maps the code to copy. */
 export class DiscountInputError extends Error {
   constructor(public problem: DiscountInputProblem) {
     super(`Invalid discount: ${problem}`)
@@ -193,17 +180,12 @@ export class DiscountInputError extends Error {
 
 export type DiscountTerms = {
   collections: string[]
-  /** Whole percent, 5 to 70. */
   discountPct: number
-  /** Epoch ms. Omitted = starts now. */
   startsAtMs?: number
-  /** Epoch ms. */
   endsAtMs: number
-  /** How many discounted purchases it allows. Omitted = no limit. */
   uses?: number
 }
 
-/** Rejects terms the contract, the server or the product would refuse, before anything is signed. */
 export function validateDiscountTerms(terms: DiscountTerms, now = Date.now()): void {
   if (normalizeCollections(terms.collections).length === 0) throw new DiscountInputError('collections')
   if (
@@ -220,17 +202,10 @@ export function validateDiscountTerms(terms: DiscountTerms, now = Date.now()): v
     throw new DiscountInputError('uses')
 }
 
-/** `pending`: the cancellation was sent but not seen mined in time; it may still go through, so never resend it. */
-/** `wallet`: the wallet is on another account or chain, which the creator can fix themselves. */
-/**
- * `unconfirmed`: a signed coupon was posted with no readable answer, so it may be stored; only that same coupon may
- * be retried. `refused`: the server answered no to it, so it is not stored and can be dropped.
- */
 export type DiscountFailureReason = 'rejected' | 'pending' | 'wallet' | 'unconfirmed' | 'refused' | 'generic'
 
 export class DiscountError extends Error {
   reason: DiscountFailureReason
-  /** The underlying failure, when this one wraps it. */
   cause?: unknown
 
   constructor(reason: DiscountFailureReason, message: string = reason, cause?: unknown) {
@@ -250,7 +225,6 @@ export function toDiscountError(error: unknown): DiscountError {
 }
 
 export type CreateDiscountDeps = {
-  /** The manager's `contractSignatureIndex` and the signer's `signerSignatureIndex`. */
   readIndexes: (
     manager: ContractData,
     signer: string
@@ -262,17 +236,13 @@ export type CreateDiscountDeps = {
     value: Record<string, unknown>
   ) => Promise<string>
   postCoupon: (payload: CouponCreation) => Promise<CollectionDiscount>
-  /** The stored discount with this signature, if the server has it: what settles an unanswered POST. */
   findStored: (payload: CouponCreation) => Promise<CollectionDiscount | undefined>
-  /** The wallet prompt is over; the discount is being stored. */
   onSigned?: () => void
-  /** The coupon is signed: until it is confirmed stored, a retry must resend this one, never sign another. */
   onSignedPayload?: (payload: CouponCreation) => void
   now?: () => number
   randomSalt?: () => string
 }
 
-/** Signs the discount (one EIP-712 signature, no transaction) and stores it, so the Shop starts applying it. */
 export async function createDiscount(
   params: DiscountTerms & { signer: string; chainId: number },
   deps: CreateDiscountDeps
@@ -323,11 +293,6 @@ export async function createDiscount(
   }
 }
 
-/**
- * Stores an already signed coupon, settling an earlier POST that got no answer: a coupon the server already has is
- * the answer (a repost of it is a 409), a refusal means it was never stored, and anything else stays unconfirmed so
- * the creator retries this same coupon rather than signing a second one.
- */
 export async function storeSignedDiscount(
   payload: CouponCreation,
   deps: Pick<CreateDiscountDeps, 'postCoupon' | 'findStored'>
@@ -350,7 +315,6 @@ export async function storeSignedDiscount(
   }
 }
 
-/** Stores a signed discount. Signed request: the server checks the caller is the signer. */
 export async function postCoupon(address: string, payload: CouponCreation): Promise<CollectionDiscount> {
   const response = await signedFetch(
     address,
@@ -359,7 +323,6 @@ export async function postCoupon(address: string, payload: CouponCreation): Prom
     { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) },
     COUPON_AUTH_METADATA
   )
-  // Null when the answer is not JSON.
   const json = (await response.json().catch(() => null)) as {
     ok?: boolean
     data?: CollectionDiscount
@@ -375,14 +338,8 @@ export async function postCoupon(address: string, payload: CouponCreation): Prom
 }
 
 const DISCOUNTS_PAGE = 100
-// Bounds the walk for a creator with an implausible number of discounts.
 const MAX_DISCOUNT_PAGES = 50
 
-/**
- * A creator's discounts, newest first, with their last known state, read page by page up to
- * `MAX_DISCOUNT_PAGES`: the server orders them across every collection, so an older one still running can sit past
- * the first page. Public: coupons are public signatures.
- */
 export async function fetchCreatorDiscounts(address: string): Promise<CollectionDiscount[]> {
   const discounts: CollectionDiscount[] = []
   for (let page = 0; page < MAX_DISCOUNT_PAGES; page++) {
@@ -400,11 +357,9 @@ export async function fetchCreatorDiscounts(address: string): Promise<Collection
     discounts.push(...rows)
     if (rows.length < DISCOUNTS_PAGE) break
   }
-  // A discount created mid-walk shifts the offsets and can repeat a row across two pages.
   return [...new Map(discounts.map(discount => [discount.id, discount])).values()]
 }
 
-/** The account's stored discount with this payload's signature, if any. */
 export async function findStoredDiscount(
   address: string,
   payload: CouponCreation
@@ -413,7 +368,6 @@ export async function findStoredDiscount(
   return (await fetchCreatorDiscounts(address)).find(d => d.signature.toLowerCase() === signature)
 }
 
-/** The server's status, refreshed against the clock: a discount it called active may have ended since. */
 export function liveDiscountStatus(
   discount: Pick<CollectionDiscount, 'status' | 'checks'>,
   now = Date.now()
@@ -426,7 +380,6 @@ export function liveDiscountStatus(
   return 'active'
 }
 
-/** The collection's discounts that still matter (running or yet to start), soonest-ending first. */
 export function openDiscountsFor(
   discounts: CollectionDiscount[],
   contractAddress: string,
@@ -435,7 +388,6 @@ export function openDiscountsFor(
   const collection = contractAddress.toLowerCase()
   return (
     discounts
-      // Only percentage discounts, the kind this app signs and can describe.
       .filter(discount => discount.discountType === DISCOUNT_TYPE_RATE)
       .filter(discount => discount.collections.some(c => c.toLowerCase() === collection))
       .filter(discount => {
@@ -446,21 +398,14 @@ export function openDiscountsFor(
   )
 }
 
-/** Whether the creator limited how many discounted purchases it allows. */
 export function isDiscountCapped(discount: Pick<CollectionDiscount, 'checks'>): boolean {
   return discount.checks.uses < UNCAPPED_USES
 }
 
-/** Whole percent off, as the creator typed it. */
 export function discountPct(discount: Pick<CollectionDiscount, 'discount'>): number {
   return Math.round(discount.discount / 10_000)
 }
 
-/**
- * `CouponManager.cancelSignature([coupon])` on the manager the discount was SIGNED against: cancelling on another
- * manager succeeds and changes nothing where the coupon redeems. The CouponManager takes no meta-transactions, so
- * this has to be sent from the wallet on the coupon's chain.
- */
 export async function buildEndDiscountCall(discount: CollectionDiscount): Promise<ContractCall> {
   const manager = findCouponManager(discount.chainId, discount.couponManager)
   if (!manager) {
@@ -505,16 +450,12 @@ export async function buildEndDiscountCall(discount: CollectionDiscount): Promis
 }
 
 export type EndDiscountDeps = {
-  /** `onSent` gets the hash the moment the wallet returns it, before the send call itself resolves. */
   sendTransaction: (call: ContractCall, onSent: (txHash: string) => void) => Promise<{ hash: string; nonce?: number }>
   waitForTransaction: (txHash: string) => Promise<boolean>
-  /** The wallet prompt is over; the cancellation is mining. */
   onSigned?: () => void
-  /** The cancellation is on its way under this hash: record it before waiting, so no reload can offer a second. */
   onBroadcast?: (txHash: string, nonce?: number) => void
 }
 
-/** Ends a discount early and waits for the receipt; the Shop stops applying it on the server's next state read. */
 export async function endDiscount(discount: CollectionDiscount, deps: EndDiscountDeps): Promise<void> {
   // Once the cancellation is broadcast, only a confirmed revert is a failure: a timeout, an RPC error while
   // polling or a wallet that throws after broadcasting all leave it possibly mining, and a retry would pay twice.
@@ -532,7 +473,6 @@ export async function endDiscount(discount: CollectionDiscount, deps: EndDiscoun
     if (broadcast) throw new DiscountError('pending', `The end discount transaction ${broadcast} may still mine`)
     throw toDiscountError(error)
   }
-  // Recorded again with the nonce, which lets a later check tell a replaced cancellation from a pending one.
   deps.onBroadcast?.(txHash, nonce)
   if (!broadcast) deps.onSigned?.()
   let mined: boolean

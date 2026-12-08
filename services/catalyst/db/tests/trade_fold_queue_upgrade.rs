@@ -103,7 +103,6 @@ async fn the_object_pass_queues_every_trade_without_a_verdict_once() {
         return;
     };
     let pool = &db.pool;
-    // The layout before the queue.
     sqlx::raw_sql(
         "DROP TRIGGER trades_queue_fold ON shop.trades; \
          DROP TRIGGER trades_requeue_fold ON shop.trades; \
@@ -149,7 +148,6 @@ async fn the_object_pass_queues_every_trade_without_a_verdict_once() {
     ] {
         assert!(done.created.contains(&created), "{created:?}: {done:?}");
     }
-    // The trades with no verdict row; the refold index serves the other.
     let mut want = vec![(new, "matic".to_string()), (stray, "polygon".to_string())];
     want.sort();
     assert_eq!(queued(pool).await, want);
@@ -161,7 +159,6 @@ async fn the_object_pass_queues_every_trade_without_a_verdict_once() {
     .unwrap();
     assert_eq!(unfolded, vec![refold]);
 
-    // The trigger queues the next trade, and a second run queues nothing again.
     sqlx::query("DELETE FROM shop.trade_fold_queue")
         .execute(pool)
         .await
@@ -238,7 +235,6 @@ async fn the_object_pass_queues_the_trades_the_digest_step_owes_once() {
             return;
         };
         let pool = &db.pool;
-        // The layout before the digest queue.
         sqlx::raw_sql(
             "DROP TRIGGER trades_queue_digest ON shop.trades; \
              DROP TRIGGER trades_requeue_digest ON shop.trades; \

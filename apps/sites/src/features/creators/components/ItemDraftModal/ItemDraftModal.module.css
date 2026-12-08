@@ -1,7 +1,7 @@
 .layout {
   display: flex;
   width: 100%;
-  height: min(750px, 90vh); /* limit height to avoid overflowing the viewport on small screens */
+  height: min(750px, 90vh);
   overflow: hidden;
 
   &[data-uploading] {
@@ -140,7 +140,6 @@
   }
 }
 
-/* Same box as a MetricPill, so the row keeps its height when the metrics land. */
 .metricSkeleton {
   height: 40px;
   border-radius: var(--dcl-radius-sm);
@@ -248,7 +247,6 @@
   flex-wrap: wrap;
   gap: 12px;
 
-  /* Joined variant (Yes/No): one pill, shared inner borders. */
   &[data-joined] {
     gap: 0;
 
@@ -285,7 +283,6 @@
   line-height: 24px;
   cursor: pointer;
 
-  /* The 2px selected stroke is border + inset shadow so the box never grows. */
   &[data-selected] {
     z-index: 1;
     border-color: var(--dcl-neutrals-white);

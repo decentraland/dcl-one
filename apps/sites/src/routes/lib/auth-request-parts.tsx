@@ -1,10 +1,7 @@
-// What every approval screen shares: the verification code the app shows too, the acknowledgment that it matches, and
-// the page's footer. The generic review, the tip and gift screens and the credits purchase screen draw them alike.
 import { CheckboxLabel } from "@dcl/one-ui";
 
 import styles from "./auth-request.module.css";
 
-/** The request's code, to compare with the one the app shows: a mismatch means someone else opened this request. */
 export function VerificationCode({ code }: { code: number }) {
   return (
     <>
@@ -20,7 +17,6 @@ export function VerificationCode({ code }: { code: number }) {
   );
 }
 
-/** Asked when the app wants the code checked: approving waits on it. */
 export function CodeAcknowledgment({ checked, onChange }: { checked: boolean; onChange: (checked: boolean) => void }) {
   return (
     <Acknowledgment
@@ -31,7 +27,6 @@ export function CodeAcknowledgment({ checked, onChange }: { checked: boolean; on
   );
 }
 
-/** A checkbox the approval waits on, with its text as its name. */
 export function Acknowledgment({
   label,
   checked,

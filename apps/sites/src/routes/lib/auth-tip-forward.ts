@@ -12,7 +12,6 @@ export const TIP_FORWARD_PATH = "/events-notifier/forward-blockchain";
 const FORWARD_TIMEOUT_MS = 10_000;
 const FORWARD_WINDOW_MS = 5 * 60_000;
 
-/** One signed forward; a failure carries the status, the Retry-After and the body code forwardUntil reads. */
 async function forwardOnce(identity: AuthIdentity, transactionHash: string): Promise<void> {
   let res: Response;
   try {
@@ -34,10 +33,7 @@ async function forwardOnce(identity: AuthIdentity, transactionHash: string): Pro
   throw { status: res.status, retryAfterSecs: Number(res.headers.get("retry-after")) || 0, code: body?.code };
 }
 
-/**
- * Forwards the tip relayed as `transactionHash`, signed by `identity`. Only the tipper's own identity is accepted by the
- * node, so the caller passes the session's identity only when it is the account that tipped.
- */
+/** Forwards the relayed tip `transactionHash`, signed by `identity`: the node accepts only the tipper's own identity. */
 export function notifyTip(
   identity: AuthIdentity,
   transactionHash: string,

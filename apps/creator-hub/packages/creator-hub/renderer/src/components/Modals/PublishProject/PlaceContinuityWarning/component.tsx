@@ -12,12 +12,10 @@ type Props = (
   | { kind: 'land' }
   | {
       kind: 'world-merge';
-      /** Number of existing world scenes the new deployment overlaps (two or more). */
       overlap: number;
     }
   | { kind: 'world-replace' }
 ) & {
-  /** The scene turns `authoritativeMultiplayer` on, so it can keep data in Multiplayer Server storage. */
   storage?: boolean;
 };
 
@@ -40,10 +38,6 @@ const TIP = {
   'world-replace': `${KEY}.world_replace_tip`,
 } as const satisfies Record<Props['kind'], string>;
 
-/**
- * Warns that a deployment will be registered as a new place (its place_id changes), so the
- * scene's current listing in the Places directory and everything attached to it stay behind.
- */
 export function PlaceContinuityWarning(props: Props) {
   return (
     <div

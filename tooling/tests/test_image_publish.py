@@ -13,7 +13,6 @@ SPEC = importlib.util.spec_from_file_location('image_publish', Path(__file__).pa
 publish = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(publish)
 
-
 class PublicationTest(unittest.TestCase):
     def test_gateway_uses_its_own_artifacts_and_publishes_both_architectures(self):
         self.check_own_component('gateway')
@@ -129,14 +128,12 @@ class PublicationTest(unittest.TestCase):
         self.assertTrue(all(call[:3] == ('skopeo', 'inspect', '--config') for call in calls[:6]))
         copies = [call for call in calls if call[:2] == ('skopeo', 'copy')]
         self.assertEqual([call[-2] for call in copies], expected_archives)
-        # The Polygon credits variant goes to the Sites repository under its own tags only.
         self.assertEqual([call[-1] for call in copies], [
             f'docker://quay.io/example/dcl-one-{repo}:sha-{sha}{suffix}-{arch}'
             for repo, suffix in (('apis', ''), ('sites', ''), ('sites', '-polygon-credits'))
             for arch in ('amd64', 'arm64')])
         indexes = [call for call in calls if call[:4] == ('docker', 'buildx', 'imagetools', 'create')]
         self.assertEqual(len(indexes), 3)
-        # Every per-architecture copy lands before the first moving tag is created.
         last_copy = max(i for i, call in enumerate(calls) if call[:2] == ('skopeo', 'copy'))
         first_index = min(i for i, call in enumerate(calls) if call[:4] == ('docker', 'buildx', 'imagetools', 'create'))
         self.assertLess(last_copy, first_index)
@@ -175,7 +172,6 @@ class PublicationTest(unittest.TestCase):
         env = {'GITHUB_SHA': 'b' * 40, 'GITHUB_REF': 'refs/heads/dev',
                'QUAY_BEVY_EXPLORER_HEADLESS_REPOSITORY': 'quay.io/example/bevy-headless',
                'QUAY_USERNAME': 'example+test', 'QUAY_TOKEN': 'test-only'}
-        # ARM64 is optional for headless: published when its tested archive exists, never awaited
         for arches in (('amd64', 'arm64'), ('amd64',)):
             with self.subTest(arches=arches), tempfile.TemporaryDirectory() as root:
                 for arch in arches:
@@ -216,8 +212,7 @@ class PublicationTest(unittest.TestCase):
             self.assertEqual(publish.platforms(Path(root), 'bevy-explorer-headless', 'a' * 40), ('amd64',))
 
     def test_the_polygon_credits_variant_settles_through_the_manager_the_server_guards(self):
-        # One address in two languages: the Sites variant's build input (infra/containers/images.nix)
-        # must be the manager the server guards on Polygon (policy_entry.rs DCL_ONE_POLYGON_MANAGER).
+        # One address in two languages: the Sites variant's build input (infra/containers/images.nix) must match the manager the server guards on Polygon (policy_entry.rs).
         root = Path(__file__).parents[2]
         images = (root / 'infra/containers/images.nix').read_text()
         policy = (root / 'services/catalyst/shop/src/policy_entry.rs').read_text()
@@ -244,8 +239,7 @@ class PublicationTest(unittest.TestCase):
                 publish.release_tags(sha, ref)
         with self.assertRaises(ValueError):
             publish.release_tags('short', 'refs/heads/main')
-        # A release named like a variant tag would publish over another release's variant, and a
-        # suffixed tag must fit in 128 characters: both are refused before any registry write.
+        # A release named like a variant tag would publish over another release's variant, and a suffixed tag must fit 128 characters: both are refused before any registry write.
         with self.assertRaisesRegex(ValueError, 'variant suffix'):
             publish.release_tags(sha, 'refs/tags/v1.2-polygon-credits')
         longest = 'v' + '1' * 127

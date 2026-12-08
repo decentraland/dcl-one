@@ -47,8 +47,8 @@ export function normalizeReport(raw: unknown): ClientErrorReport | null {
   };
 }
 
-// POST only: an explicit GET answer keeps React Router's "no loader" error, and the
-// stack it adds in development, out of the response, so dev and prod answer alike.
+// POST only: a GET answer keeps React Router's "no loader" error and its development stack out of the response, so dev
+// and prod answer alike.
 export function loader() {
   return Response.json({ ok: false, error: "method not allowed" }, { status: 405, headers: { allow: "POST" } });
 }

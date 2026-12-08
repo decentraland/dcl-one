@@ -34,8 +34,6 @@ const PREFIX: &str = "/events-notifier";
 const WEB_PROJECT_ID: &str = "ncCetmghaPEGFVVa1n8hKY";
 const FIXTURE_FILES: [&str; 1] = ["forwarders.fixture.json"];
 
-// ── fixtures ───────────────────────────────────────────────────────────────
-
 #[derive(Deserialize)]
 struct Entry {
     id: String,
@@ -189,8 +187,6 @@ fn flag(name: &str) -> bool {
     std::env::var(name).ok().as_deref() == Some("1")
 }
 
-// ── the request ────────────────────────────────────────────────────────────
-
 struct Identity {
     address: String,
     chain: String,
@@ -314,8 +310,6 @@ async fn send(
         .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()));
     (status, body)
 }
-
-// ── comparison ─────────────────────────────────────────────────────────────
 
 /// Every member of `expected` present in `actual` with the same value;
 /// objects recurse, everything else compares whole.
@@ -527,8 +521,6 @@ fn compare_answer(expected: &Expected, status: u16, answer: &Value) -> Vec<Strin
     out
 }
 
-// ── the gate ───────────────────────────────────────────────────────────────
-
 #[tokio::test]
 async fn segment_webhooks_match_the_notifier_fixtures_except_the_known_gaps() {
     let Some(db) = db::scratch_database().await else {
@@ -550,8 +542,6 @@ async fn segment_webhooks_match_the_notifier_fixtures_except_the_known_gaps() {
             "known_gaps.json names {id}, which no fixture defines"
         );
     }
-    // An accepted entry is never a gap: listed, it is treated as unlisted (so
-    // the run still reports it), dropped by a write and an error otherwise.
     let misfiled: Vec<String> = known
         .keys()
         .filter(|id| ACCEPTED_ENTRIES.contains(&id.as_str()))
@@ -662,7 +652,6 @@ async fn segment_webhooks_match_the_notifier_fixtures_except_the_known_gaps() {
         invalid.is_empty(),
         "fixture defects (BAD above; never known gaps): {invalid:#?}"
     );
-    // An accepted entry is never written as a gap, with or without the flag.
     let unblessable: Vec<String> = unexpected_failures
         .iter()
         .filter(|(id, _)| !allow_new || ACCEPTED_ENTRIES.contains(&id.as_str()))

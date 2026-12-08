@@ -162,9 +162,7 @@ function MaterialProxy({
     getter?: (event: React.ChangeEvent<HTMLInputElement>) => any,
   ) => any;
 }) {
-  // Minimal wrapper that renders the material UI sections by passing a prefixed getter
-  // Importing MaterialInspector directly as a component expects sdk/entity; we cannot mount it standalone.
-  // Therefore, we inline a micro-UI: delegate to fields accessed through getInputProps with prefix.
+  // MaterialInspector cannot mount standalone, so this renders its sections inline with a prefixed getter.
 
   const getTextureProps = ((
     key: string,

@@ -114,11 +114,8 @@ export function applyEvent(state: PurchaseState, keyId: string, event: GroupEven
 }
 
 export type ResumePlan = {
-  /** Groups to start (again). */
   run: GroupProgress[];
-  /** Credit salts to cancel before re-running: authorizations nothing was handed off for. */
   release: string[];
-  /** Groups that may have been broadcast: follow their transaction, never re-run. */
   watch: GroupProgress[];
   done: GroupProgress[];
 };
@@ -136,7 +133,6 @@ export function resumePlan(state: PurchaseState): ResumePlan {
   return plan;
 }
 
-/** Puts every group the plan re-runs back to idle, so `authorize` can start it. */
 export function prepareResume(state: PurchaseState, now: number = Date.now()): PurchaseState {
   return {
     ...state,

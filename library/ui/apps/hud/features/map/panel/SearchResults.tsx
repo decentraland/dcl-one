@@ -1,4 +1,3 @@
-// The results of a search or a category: sort chips, the list, and paging.
 
 import { isWorldPlace, type MapSort } from '@explorer-core/features/map/mapApi'
 import type { DiscoverPlace } from '@explorer-core/features/places/placesApi'

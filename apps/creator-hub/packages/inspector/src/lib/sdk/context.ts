@@ -59,7 +59,6 @@ export type SdkContextValue = {
    */
   renderer: IRenderer;
 
-  /** The id of the renderer active this session (a registered plugin id). */
   currentRendererId: RendererId;
 };
 
@@ -68,7 +67,6 @@ export async function createSdkContext(
   catalog: AssetPack[],
   preferences: InspectorPreferences,
 ): Promise<SdkContextValue> {
-  // create inspector engine context and components
   const { engine, components, events, dispose: disposeEngine } = createInspectorEngine();
 
   // The operations layer + network-id allocator, created up front so the embedded
@@ -95,7 +93,6 @@ export async function createSdkContext(
   // stream (inspector + the active renderer's engine).
   store.dispatch(addEngines({ inspector: engine, babylon: built.engine }));
 
-  // register some globals for debugging
   Object.assign(globalThis, { inspectorEngine: engine });
 
   // If embedded, initialize the scene RPC server. It handles both renderer-

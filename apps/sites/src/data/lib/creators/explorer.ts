@@ -4,7 +4,6 @@ import { track } from './analytics'
 import { openExternal, openProtocolLink } from './navigation'
 
 type LaunchOptions = {
-  /** How long to wait for the tab to lose focus before assuming no desktop client is installed. */
   timeoutMs?: number
 }
 
@@ -14,11 +13,6 @@ function resolveDclEnv(): 'zone' | 'today' | 'org' {
   return 'org'
 }
 
-/**
- * `decentraland://` deep link that cold-starts the desktop explorer with an unreleased builder
- * collection injected. The client fetches it from the builder API with the logged-in wallet, lands
- * in the per-environment preview world and opens the backpack right away.
- */
 export function buildCollectionPreviewDeepLink(collectionId: string): string {
   const params = new URLSearchParams()
   params.set('self-preview-builder-collections', collectionId)
@@ -33,11 +27,7 @@ function isElectronApp(): boolean {
   return w.process?.type === 'renderer' || navigator.userAgent.includes('Electron')
 }
 
-/**
- * Opens the desktop explorer on the collection preview. Must run synchronously inside a user
- * gesture so the browser allows the protocol navigation. Resolves `true` when the tab loses focus
- * within the timeout (the OS routed the scheme to an installed client), `false` otherwise.
- */
+/** Opens the desktop explorer on the collection preview. Must run inside a user gesture so the browser allows the protocol navigation. Resolves `true` when the tab loses focus within the timeout (an installed client took the scheme). */
 export function launchCollectionPreview(
   collectionId: string,
   { timeoutMs = 750 }: LaunchOptions = {}
@@ -76,10 +66,6 @@ export function launchCollectionPreview(
   })
 }
 
-/**
- * Jumps into the collection preview, or sends the user to get the desktop app when none is installed.
- * Resolves whether the desktop client took over.
- */
 export async function previewCollection(collectionId: string): Promise<boolean> {
   const launched = await launchCollectionPreview(collectionId)
   if (!launched) openExternal(config.get('DOWNLOAD_URL'))
@@ -88,7 +74,6 @@ export async function previewCollection(collectionId: string): Promise<boolean> 
 
 const launching = new Set<string>()
 
-/** Launches the preview from a collection page and tracks it; a click while that launch is settling is ignored. */
 export function previewCollectionFromDetail(collectionId: string, itemCount: number): void {
   if (launching.has(collectionId)) return
   launching.add(collectionId)

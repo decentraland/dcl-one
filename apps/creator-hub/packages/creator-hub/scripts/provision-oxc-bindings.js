@@ -1,34 +1,19 @@
 /**
  * Ensures the packaged app ships a loadable oxc-parser native binding for the arch being built.
  *
- * Why: oxc-parser is a napi-rs package whose native code lives in per-platform OPTIONAL
- * dependencies (@oxc-parser/binding-darwin-x64, -arm64, ...), each gated by os/cpu. The install
- * brings only the one matching the build host, so a `macos-latest` (arm64) runner never installs the
- * Intel binding. electron-builder then packs BOTH the arm64 and x64 dmgs from that single
- * node_modules, and the Intel dmg shipped with no binding at all — the main process crashed on
- * launch with "Failed to load native binding" (oxc-parser/bindings.js), once #1524 wired native
- * oxc-parser into the main process.
+ * The binding is an optional per-platform dependency, so one install brings only the host's binding.
+ * electron-builder packs every arch's dmg from that single node_modules, and the Intel dmg shipped
+ * without one and crashed on launch ("Failed to load native binding").
  *
- * beforePack runs once per target arch, so we fetch the matching darwin binding straight from its
- * npm tarball into node_modules. (An install would reconcile the whole workspace tree right
- * before packaging; `npm pack` touches only its own temp cwd.) The cpu:wasm32 fallback is left
- * out: it needs @napi-rs/wasm-runtime, which is not installed, so it could not load, and
- * electron-builder fails on a package whose own dependency is missing.
- *
- * Only needed on macOS: the Windows/Linux artifacts build on their own native runners, where the
- * install brings the correct binding on its own.
- *
- * Runs as part of the electron-builder `beforePack` hook, once per target arch.
+ * beforePack runs once per arch, so the matching darwin binding is fetched from its npm tarball into
+ * node_modules. `npm pack` touches only its own temp cwd; an install would reconcile the whole tree.
+ * Only macOS needs it: the other runners install their own binding.
  */
 import path from 'path';
 import fs from 'fs';
 import os from 'os';
 import { execFileSync } from 'child_process';
 
-/**
- * electron-builder hands us an Arch enum value, whose numeric ordering is not something we want
- * to depend on. Prefer the name when it is available. (Mirrors download-node.js.)
- */
 function archName(context) {
   const raw = context.arch;
   if (typeof raw === 'string') return raw;

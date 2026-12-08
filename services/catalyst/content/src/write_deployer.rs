@@ -231,8 +231,7 @@ fn entity_of(uploads: &[HashedUpload], entity_id: &str) -> Result<(Entity, Bytes
     for pointer in &mut entity.pointers {
         *pointer = pointer.to_lowercase();
     }
-    // The id is the request's, as upstream's parser takes it: the file
-    // hashes to it, whatever `id` field it carries.
+    // The id is the request's, as upstream takes it: the file hashes to it, whatever its `id` field says.
     entity.id = entity_id.to_string();
     Ok((entity, entity_bytes))
 }
@@ -1182,7 +1181,6 @@ impl WriteDeployer {
             }
             #[cfg(any(test, feature = "test-support"))]
             LocalValidation::PartialChecks => {
-                // The chain was checked before the server checks.
                 if _context == "LOCAL"
                     && let Some(signer) = auth_chain.first().map(|link| link.payload.to_lowercase())
                 {
@@ -1242,7 +1240,6 @@ impl WriteDeployer {
                     .await
                     .map_err(super::validator::into_deploy_failure)
             }
-            // Its LAND check already reads the current state.
             #[cfg(any(test, feature = "test-support"))]
             LocalValidation::PartialChecks => Ok(()),
         }
@@ -1379,8 +1376,7 @@ impl WriteDeployer {
         let files: Vec<Upload> = files.into_iter().map(Into::into).collect();
         let mut deployed = self.deploying.lock(entity_id).await;
         if let Some(creation_ts) = *deployed {
-            // Verified unlocked: the check can hash the whole form and ask a
-            // contract wallet's RPC, and other copies of the id would queue.
+            // Verified unlocked: hashing the form and asking a contract wallet's RPC would queue other copies of the id.
             drop(deployed);
             self.verify_replay(None, &files, entity_id, &auth_chain)
                 .await?;
@@ -1482,15 +1478,11 @@ impl WriteDeployer {
         self.refuse_denylisted(&entity)?;
 
         let auth_chain = auth_chain_of(auth_chain)?;
-        // A partial upload's scene published past `REQUEST_TTL_BACKWARDS`: its
-        // contract wallet and access are asked of the current chain.
         let past_request_ttl = context == "LOCAL"
             && ttl_anchor_ms.is_some()
             && chrono::Utc::now().timestamp_millis() - entity.timestamp
                 > self.request_ttl_backwards_ms();
-        // The signature at the entity's timestamp, the pointers and the
-        // server checks (newer entity, rate limit, request TTLs), then the
-        // validator; the in-flight claim follows validation.
+        // Signature at the entity's timestamp, pointers and server checks (newer entity, rate limit, request TTLs), then the validator; the in-flight claim follows validation.
         if past_request_ttl {
             self.check_signature_at_latest(entity_id, &auth_chain, entity.timestamp)
                 .await?;
@@ -1522,7 +1514,6 @@ impl WriteDeployer {
             )]
             .into());
         }
-        // Upstream's early refusal, without taking a claim.
         let busy = self.busy_pointers(entity.entity_type.as_str(), &entity.pointers);
         if !busy.is_empty() {
             return Err(in_flight(busy));
@@ -1548,7 +1539,6 @@ impl WriteDeployer {
                 entity.pointers.join(",")
             )]
         };
-        // An early refusal; the reservation after validation is the binding check.
         if let Some(reason) = self
             .rate_limiter
             .limit(entity.entity_type.as_str(), pointers_lc)
@@ -1591,7 +1581,6 @@ impl WriteDeployer {
             .map(|c| c.hash.as_str())
             .chain(std::iter::once(entity.id.as_str()))
             .collect();
-        // The entity file in memory, as the validator reads it.
         let mut vfiles: HashMap<String, UploadedFile> =
             HashMap::from([(entity.id.clone(), entity_bytes.clone().into())]);
         let mut keyed: HashMap<&str, &str> = HashMap::new();
@@ -1655,8 +1644,7 @@ impl WriteDeployer {
         }
 
         let validation_us = crate::shared::casts::micros(validation_started.elapsed());
-        // Claimed once validation passed, so a deploy without rights never holds a pointer;
-        // the deploy function's per-pointer locks stay the binding serializer.
+        // Claimed once validation passes, so a deploy without rights never holds a pointer; per-pointer locks stay the binding serializer.
         let _claim = self
             .claim_pointers(entity.entity_type.as_str(), &entity.pointers)
             .map_err(in_flight)?;
@@ -1882,7 +1870,6 @@ pub(crate) fn deploy_function_sql(local_provenance: bool, or_replace: bool) -> S
 }
 
 pub(crate) fn deploy_function_call(name: &str) -> String {
-    // Keep the shared JSONB validity boundary without normalizing stored property order.
     format!(
         "SELECT dep_id, newer, overwrote, cleared, {LOCAL_MS_SQL} AS local_ms FROM content.{name}($1, $2, $3, $4, CASE WHEN $5::text::jsonb IS NOT NULL THEN $5::text::json ELSE NULL END, $6, $7, $8::json, $9, $10, $11)"
     )
@@ -1962,7 +1949,6 @@ impl WriteDeployer {
             .await
             .map_err(unavailable)?;
 
-        // Only a deploy against this node's own write API is forwarded.
         let forward = self.forwarder.as_ref().filter(|_| context == "LOCAL");
         let call = match forward {
             Some(_) => forward_call(deploy_fn),
@@ -1985,8 +1971,6 @@ impl WriteDeployer {
         }
         let write_failed = |e: sqlx::Error| unavailable(format!("deployment write failed: {e}"));
         let mut tx = self.pool.begin().await.map_err(write_failed)?;
-        // The collector unlinks under the exclusive side: every named file stays until commit.
-        // Bounded, so an unlink batch delays deploys briefly instead of queueing them.
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "SET LOCAL lock_timeout = '{STORE_LOCK_WAIT}'"
         )))

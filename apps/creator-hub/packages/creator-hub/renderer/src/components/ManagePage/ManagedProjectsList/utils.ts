@@ -4,8 +4,7 @@ import { ManagedProjectType } from '/shared/types/manage';
 const WORLDS_STORAGE_SERVICE_URL = config.get('WORLDS_STORAGE_SERVICE_URL');
 
 /**
- * Build a link to the storage service UI. Worlds pass the realm name; the page
- * lets the user pick a scene from there. Lands pass the parcel coords directly.
+ * Link to the storage service UI: worlds pass the realm name (the page lets the user pick a scene); lands pass parcel coords.
  */
 export const getStorageUrl = (type: ManagedProjectType, id: string) => {
   if (type === ManagedProjectType.WORLD) {

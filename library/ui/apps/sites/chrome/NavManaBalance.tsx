@@ -7,19 +7,13 @@ import styles from './NavManaBalance.module.css'
 export type NavManaBalanceProps<C extends ElementType = 'a'> = PolymorphicLinkProps<
   C,
   {
-    /** The network the MANA is on: Ethereum's MANA mark or Polygon's diamond. */
     network: 'ethereum' | 'polygon'
     label: ReactNode
-    /** Shown on hover and focus, naming the currency and its network ("MANA on Ethereum"). */
     tooltip?: string
   }
 >
 
-/**
- * The Sites header's MANA balance, beside the Credits': its network's mark and the amount, in the text colour, a link
- * (the wallets page) with a tooltip naming the network. NavBar's own `balances` are plain figures, with Ethereum's
- * mark in colour, so the Sites top bar draws these in its balance slot instead.
- */
+/** Sites header MANA balance, beside Credits: the network's mark and amount, linking to the wallets page. */
 export function NavManaBalance<C extends ElementType = 'a'>({
   as,
   network,

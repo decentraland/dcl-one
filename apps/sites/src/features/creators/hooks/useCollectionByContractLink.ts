@@ -10,17 +10,12 @@ export const CONTRACT_PARAM = 'contract'
 
 type Outcome = 'found' | 'not_found' | 'invalid' | 'error'
 
-/**
- * Opens the collection named by `?contract=<address>`, the link other apps (marketplace) have only a contract
- * address for. A signed-out visitor keeps the param through sign-in; any other outcome drops it and stays on the list.
- */
 export function useCollectionByContractLink(address: string | undefined): { isResolving: boolean } {
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
   const contract = searchParams.get(CONTRACT_PARAM)
   const isValid = !!contract && isContractAddress(contract)
 
-  // Always refetched on mount, since a cached answer may predate the collection's deployment.
   const collections = useQuery({
     queryKey: privateKey(address, 'collections', 'contract', contract?.toLowerCase()),
     queryFn: async () => (await fetchCollections(address!, { contractAddress: contract!, page: 1, limit: 1 })).results,

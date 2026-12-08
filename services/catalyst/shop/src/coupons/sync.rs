@@ -322,8 +322,7 @@ async fn save_state(
     .bind(&state.last_error)
     .execute(&mut *tx)
     .await?;
-    // Only a lease another acquisition claimed is `Fenced`; a check that failed is a database
-    // error, which the job reports (and backs off on), never a handoff.
+    // Only a lease another acquisition claimed is `Fenced`; a failed check is a database error the job reports and backs off on, never a handoff.
     if let Some(ctx) = ctx {
         ctx.check_fence(&mut tx).await.map_err(|e| match e {
             crate::jobs::FenceError::Database(db) => SyncError::Db(db),
@@ -555,9 +554,7 @@ impl Tick<'_> {
         let mut validations_left = self.budget.validations;
         let mut seen: HashSet<String> = state.attempted.iter().cloned().collect();
         loop {
-            // A spent budget of either kind stops before another page is asked for: a page read now
-            // would be thrown away, and a failed read would turn a tick that ended on its budget into
-            // an error.
+            // A spent budget stops before another page is asked for: a page read now would be thrown away, and a failed read would turn a tick that ended on its budget into an error.
             if pages_left == Some(0) || validations_left == Some(0) {
                 return self.stop_partial(&mut state, report).await;
             }
@@ -587,9 +584,7 @@ impl Tick<'_> {
             }
             if !rows.is_empty() {
                 let print = fingerprint(&rows);
-                // Compared only where the page after a whole one was asked for: a tick resuming
-                // inside a page reads an overlapping window, which listings added ahead can make
-                // read the same without the upstream ignoring anything.
+                // Compared only where the page after a whole one was asked for: a tick resuming inside a page reads an overlapping window, which can read the same without upstream ignoring anything.
                 let page = i64::try_from(self.page_size).unwrap_or(i64::MAX);
                 let after_whole_page = state
                     .last_page_skip
@@ -713,7 +708,6 @@ impl Tick<'_> {
         if seen.contains(&key) {
             return Outcome::Duplicate;
         }
-        // A chain no endpoint serves is never asked, nor its catalogue read.
         if coupon_contracts(prepared.creation.chain_id).is_empty()
             || !(self.serves_chain)(prepared.creation.chain_id)
         {

@@ -14,7 +14,6 @@ import { isWorldWideDeployer, type LandScene } from '/@/modules/store/management
 import type { RowMode } from '../../LandDetailPage/ScenesTab/SceneRow';
 import { scenesOnParcels, toWorldScenes } from './worldScenes';
 
-/** The World's scenes (all of them, and the rows the account may see), their deployers, how to unpublish one, and how to read them again after a failure. */
 export function useWorldScenes(worldName: string, mode: RowMode) {
   const dispatch = useDispatch();
   const { wallet } = useAuth();

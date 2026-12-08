@@ -88,8 +88,6 @@ export function Navbar(props: { active: NavbarItem }) {
     dispatch(actions.setOpenAppSettingsModal(true));
   }, [dispatch]);
 
-  // "Check for Updates" has no surface of its own — it opens App Settings on the
-  // About tab and kicks off the check there.
   const handleCheckForUpdates = useCallback(() => {
     setSettingsTab(SettingsTab.ABOUT);
     setAutoCheckForUpdates(true);

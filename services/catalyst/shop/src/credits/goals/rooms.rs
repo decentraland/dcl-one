@@ -244,8 +244,7 @@ pub(super) async fn process_batch(
             Ok(applied) => processed += u64::from(applied),
             Err(error) => {
                 tracing::warn!(event_id = id, %error, "room goal event remains retryable");
-                // Back off this fact so that an unavailable dependency cannot
-                // keep the front of the queue ahead of all other room events.
+                // Back off this fact so an unavailable dependency cannot hold the front of the queue ahead of all other room events.
                 sqlx::query(
                     "UPDATE credits.goal_room_events SET ready_at=$2 + interval '30 seconds'
                      WHERE event_id=$1 AND processed_at IS NULL",
@@ -293,7 +292,6 @@ where
             let mirror = mirror.clone();
             async move {
                 let clock = crate::credits::store::now;
-                // Run due timers even if an unrelated fact remains retryable.
                 let enrollments = login::process_pending(&state, &clock).await;
                 let facts = process_batch(&state, clock, mirror.as_deref()).await;
                 let timers = stays::process_due(&state, clock, observe.as_ref()).await;

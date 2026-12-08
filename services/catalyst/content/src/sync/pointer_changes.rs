@@ -396,7 +396,6 @@ where
     };
 
     let mut poll_started = std::time::Instant::now();
-    // Dropping the stream also cancels its page fetch.
     let mut in_flight = tokio::task::JoinSet::new();
     if should_stop() {
         return Ok(PointerChangesOutcome {
@@ -443,9 +442,7 @@ where
             debug!(server, from = confirmed_timestamp, "No new pointer-changes");
         }
 
-        // A peer that ignores `lastId` on ascending pages (a v2 node from before the keyset
-        // bound; upstream honours it) answers the continuation with rows it already sent;
-        // ending the chain there hands the rest to the next poll instead of looping on one page.
+        // A peer ignoring `lastId` on ascending pages (a pre-keyset v2 node) answers with rows already sent; ending the chain there leaves the rest to the next poll.
         let page_ids = page_entity_ids(&items);
         let repeated = !page_ids.is_empty() && page_ids.is_subset(&previous_page);
         if repeated {
@@ -569,8 +566,7 @@ where
             }
             pages_fetched = 0;
             if let Some(next) = next {
-                // Keep the chain's full span for cursor safety. The keyset still moves
-                // forward when the overlap keeps the durable timestamp unchanged.
+                // Keep the full span for cursor safety; the keyset still moves forward when the overlap keeps the timestamp unchanged.
                 spawn_fetch(&mut in_flight, next);
             } else {
                 delivered.begin_poll(confirmed_timestamp);

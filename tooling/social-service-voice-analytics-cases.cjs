@@ -1,7 +1,5 @@
 #!/usr/bin/env node
-// Output fixture: services/catalyst/tests/fixtures/conformance/social/voice-analytics-source-cases.json
-// Executes source voice mutations + analytics SDK; PostgreSQL is owned by this
-// capture. Media dependencies and analytics fetch are deterministic local stubs.
+// Output fixture: services/catalyst/tests/fixtures/conformance/social/voice-analytics-source-cases.json. Runs source voice mutations and the analytics SDK; the capture owns PostgreSQL, and media and analytics fetch are local stubs.
 const { requireNode26, sourceCapture, requireDatabaseUrl } = require('./social-capture-common.cjs')
 requireNode26()
 if (!process.argv[2] || !process.argv[3]) throw Error('Usage: node tooling/social-service-voice-analytics-cases.cjs <upstream-checkout> <output.json>')

@@ -997,7 +997,6 @@ describe('when the service rate-limits an upload', () => {
 
   it('should send the same records once the wait is over, and drop them only once accepted', async () => {
     vi.mocked(api.getConsent).mockResolvedValue(ok(serverSays(true, granted.decidedAt)));
-    // The queue holds both until they are acknowledged.
     let queued = [record('a'), record('b')];
     vi.mocked(aiSharing.peek).mockImplementation(async () => queued);
     vi.mocked(aiSharing.ack).mockImplementation(async () => {
@@ -1010,7 +1009,6 @@ describe('when the service rate-limits an upload', () => {
 
     await store.dispatch(actions.flush());
     expect(aiSharing.ack).not.toHaveBeenCalled();
-    // Still waiting: nothing is sent.
     await store.dispatch(actions.flush());
     expect(api.uploadTurns).toHaveBeenCalledTimes(1);
 
@@ -1022,7 +1020,6 @@ describe('when the service rate-limits an upload', () => {
     expect(api.uploadTurns).toHaveBeenCalledTimes(2);
     const ids = (call: number) =>
       (vi.mocked(api.uploadTurns).mock.calls[call][1] as AiTurnRecord[]).map(r => r.recordId);
-    // The same record ids: the service counts a resent id as already stored, never twice.
     expect(ids(1)).toEqual(ids(0));
     expect(aiSharing.ack).toHaveBeenCalledWith(['a', 'b']);
   });
@@ -1323,7 +1320,6 @@ describe('when the creator changes their mind before the first answer arrives', 
     const no = store.dispatch(actions.decide(false));
     await settled();
 
-    // The "no" waits for the "yes" to reach the service, so the service keeps the "no".
     expect(api.putConsent).toHaveBeenCalledTimes(1);
     answerFirst(ok(serverSays(true, NOW)));
     await Promise.all([yes, no]);

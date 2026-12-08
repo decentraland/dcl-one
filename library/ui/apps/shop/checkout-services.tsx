@@ -14,7 +14,6 @@ export type ShopServices = {
   client: ShopClient;
   reader: ChainReader;
   cart: CartStore;
-  /** Override cart quoting; undefined uses the shared live offer source, null explicitly disables it. */
   fetchOffers: OfferFetcher | null | undefined;
   offerSource?: OfferSource;
   resolvers: SettlementResolvers;
@@ -22,19 +21,13 @@ export type ShopServices = {
   fetchImpl?: typeof fetch;
   gasless?: boolean;
   wait?: ReceiptWaitOptions;
-  /** Leaves the page for Stripe or a card provider. The Explorer opens its own browser instead. */
   openExternal: (url: string) => void;
-  /** Signs the credits balance stream; without one the balance polls while credits are held. */
   signer?: ShopSigner | null;
-  /** A page on setting up a web3 wallet, for the MANA guidance. */
   walletSetupUrl?: string;
-  /** The browser's Web Locks (the page's by default): one tab at a time runs a credits + MANA sale of an item. */
   locks?: LockManager | null;
   /** How long a read of the chain's finalized time (what proves a credit expired) may take; FINALIZED_TIME_MS unless set. */
   finalizedTimeMs?: number;
-  /** How long a Credits and MANA purchase may take to read its listing again after its approval; 10 s unless set. */
   listingReadMs?: number;
-  /** How long the wallet may take to say its active account when a Credits and MANA purchase starts; 10 s unless set. */
   accountReadMs?: number;
 };
 
@@ -67,7 +60,6 @@ function defaults(partial: Partial<ShopServices>, getClient: () => ShopClient, g
   };
 }
 
-/** Provide some or all services to the Shopping and Credits pages below. */
 export function ShopServicesProvider({ value, children }: { value: Partial<ShopServices>; children: ReactNode }) {
   const parent = useContext(Ctx);
   const merged = useMemo(() => ({ ...parent, ...value }), [parent, value]);
@@ -79,7 +71,6 @@ export function useCheckoutServices(getClient: () => ShopClient, getReader: () =
   return useMemo(() => defaults(partial, getClient, getReader), [partial, getClient, getReader]);
 }
 
-/** Use the host's query client, or scope a private client to this standalone mount. */
 export function StandaloneShopQueries<Client>({
   context,
   provider: Provider,

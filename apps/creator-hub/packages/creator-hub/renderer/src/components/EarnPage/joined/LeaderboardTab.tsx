@@ -123,10 +123,6 @@ function LeaderboardRow({
 
 const STUCK_HEAD_HEIGHT = 66;
 
-/**
- * Tracks the sticky toolbar's height for the stuck table head, and publishes the toolbar and head
- * as `--cf-sticky-extra` on the root so focus scrolling keeps controls below them.
- */
 function useToolbarHeight() {
   const toolbarRef = useRef<HTMLDivElement>(null);
   const placesRef = useRef<HTMLDivElement>(null);
@@ -148,7 +144,6 @@ function useToolbarHeight() {
   return { toolbarRef, placesRef };
 }
 
-/** The Creator Fund leaderboard: the top 20 places of a closed cycle whose leaderboard is published. */
 export function LeaderboardTab() {
   const dispatch = useDispatch();
   const locale = useSelector(state => state.translation.locale);

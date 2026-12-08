@@ -1,5 +1,3 @@
-// The committed docs.decentraland.org mirror (content/docs, scripts/gen-docs-content.mts):
-// URL resolution, page views and the raw file and Markdown responses under /docs.
 import fs from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -73,7 +71,6 @@ function safeRelative(pathname: string): string | null {
   return rel;
 }
 
-/** What a /docs request names; `accept` negotiates a page URL to its Markdown. */
 export function resolveDocsRequest(url: URL, request?: Request): DocsTarget {
   const state = load();
   const { pathname } = url;
@@ -171,7 +168,6 @@ function navPath(node: DocsNavNode, url: string, trail: DocsNavNode[] = []): Doc
 
 const link = (node: DocsNavNode | undefined): DocsLink | null => (node?.url ? { title: node.title ?? "", url: node.url } : null);
 
-/** A page with its space's navigation, breadcrumb, neighbours and rendered body (cached per manifest). */
 export function docsPageView(page: DocsPageEntry): DocsPageView {
   const state = load();
   if (!state) throw new Error("docs content is not installed");

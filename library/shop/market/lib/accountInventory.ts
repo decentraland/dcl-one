@@ -120,7 +120,6 @@ export async function fetchAccountNfts(c: ShopClient, address: string, q: Accoun
     else if (q.section === "emotes") query.category = "emote";
     else if (isWearableSection(q.section)) {
       query.category = "wearable";
-      // A group (Head, Accessories) is its flag, as the catalog's: /v1/nfts reads one wearableCategory.
       Object.assign(query, catalogCategoryParams(wearableCategoriesOf(q.section)));
     }
   }

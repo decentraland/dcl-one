@@ -100,7 +100,6 @@ describe('createBrokenAssetsBridge', () => {
     await addModel('assets/missing.glb', { x: 4, y: 0, z: 6 });
     expect(lastBrokenPost()).toHaveLength(1);
 
-    // The file is restored on disk → the catalog now resolves the src.
     validSrcs.add('assets/missing.glb');
     notifyAssets?.();
 

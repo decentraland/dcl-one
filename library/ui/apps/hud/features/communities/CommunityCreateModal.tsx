@@ -1,11 +1,3 @@
-// Create-a-Community and Edit Community form, as unity-explorer's CommunityCreationEdition panel: a
-// NAME gate (create only), then profile picture, name*, membership, discoverability, description*
-// and places, in that order. The form waits for the places (the user's own LANDs and Worlds, and
-// the community's linked ones when editing) before it can be filled, as unity-explorer's does. Submits through the bridge (signed multipart POST or PUT, the
-// picture as a file part) and waits for the answer: success opens the new community (create) or
-// closes the form (edit), a refusal from the content check shows its findings, and any other
-// failure is a toast with the form left as it was. An edit sends only what changed; only the owner
-// can change the name, membership and discoverability.
 
 import { CharCounter, MaskIcon, Spinner } from '@dcl/one-ui'
 import { useEffect, useRef, useState } from 'react'
@@ -45,7 +37,6 @@ const IMAGE_WEIGHT_ERROR = 'Selected image exceeds 500KB size limit.'
 const IMAGE_RESOLUTION_ERROR = 'Selected image exceeds 512x512 px size limit.'
 const PLACES_DROPDOWN_TITLE = 'Select LAND or World'
 
-/** The ids to send, as unity-explorer's form collects them: lands first, then worlds. */
 function placeIdsOf(places: CommunityPlaceOption[]): string[] {
   return [...places.filter((p) => !p.isWorld), ...places.filter((p) => p.isWorld)].map((p) => p.id)
 }
@@ -109,7 +100,6 @@ export async function readCommunityPicture(file: File): Promise<{ dataUrl: strin
   return dataUrl == null ? { error: IMAGE_GENERAL_ERROR } : { dataUrl }
 }
 
-/** unity-explorer's text for the content check's findings: one line per field that has any. */
 function issueLines(issues: { name: string[]; description: string[]; image: string[] }): string[] {
   const line = (label: string, tags: string[]): string | null => (tags.length > 0 ? `${label}: ${tags.map((t) => `[${t}]`).join(', ')}` : null)
   return [line('COMMUNITY NAME', issues.name), line('COMMUNITY IMAGE', issues.image), line('COMMUNITY DESCRIPTION', issues.description)].filter(
@@ -129,25 +119,17 @@ export function CommunityCreateModal({
   onClose,
   onDirtyChange
 }: {
-  /** The user has a claimed NAME (community creation is gated behind one). Ignored when editing. */
   canCreate: boolean
-  /** The community being edited; absent to create one. */
   editing?: Community
-  /** The create or update in flight, or how it ended. */
   save: CommunitySave | null
-  /** The places for the picker and, when editing, the linked ones; null while they load. */
   placeOptions: CommunityPlaceOptionsMessage | null
   onCreate: (input: CreateCommunityInput) => void
   onUpdate: (input: UpdateCommunityInput) => void
-  /** Forget the outcome: back to the form. */
   onClearSave: () => void
-  /** Saved (or nothing to save): close the form without asking. Gets the community's id. */
   onSaved: (id: string) => void
   onClose: () => void
-  /** Announce entered details, so a stray backdrop click can't bin them. */
   onDirtyChange?: (dirty: boolean) => void
 }): React.JSX.Element {
-  // the values the form opens with: the community's when editing, unity-explorer's defaults otherwise
   const initial = useRef({
     name: editing?.name ?? '',
     description: editing?.description ?? '',
@@ -158,10 +140,8 @@ export function CommunityCreateModal({
   const [description, setDescription] = useState(initial.description)
   const [privacy, setPrivacy] = useState(initial.privacy)
   const [visibility, setVisibility] = useState(initial.visibility)
-  // a newly chosen picture (data URL); the current one shows until then
   const [pfp, setPfp] = useState<string | null>(null)
   const [focused, setFocused] = useState<'name' | 'description' | null>(null)
-  // the linked places (tags): the community's once its places arrive, none on create
   const [places, setPlaces] = useState<CommunityPlaceOption[]>([])
   const initialPlaceIds = useRef<string[]>([])
   const loadingPlaces = placeOptions == null
@@ -169,14 +149,12 @@ export function CommunityCreateModal({
   const linkedFailed = placeOptions?.linkedFailed === true
   useEffect(() => {
     if (placeOptions == null) return
-    // unity-explorer's notice for each read that failed
     placeOptions.errors.forEach((e) => showToast(e, { tone: 'error' }))
     setPlaces(placeOptions.linked)
     initialPlaceIds.current = placeOptions.linked.map((p) => p.id)
   }, [placeOptions])
   const fileRef = useRef<HTMLInputElement>(null)
   const isEdit = editing != null
-  // as unity-explorer: on edit only the owner may change the name, membership and discoverability
   const ownerFields = !isEdit || editing.role === 'owner'
   const shownPfp = pfp ?? editing?.thumbnail ?? null
   const valid = name.trim() !== '' && description.trim() !== ''
@@ -195,8 +173,6 @@ export function CommunityCreateModal({
     return () => dirtyCb.current?.(false)
   }, [dirty])
 
-  // How the save ended: success closes the form; a plain failure is a toast and the form stays; a
-  // refusal from the content check stays in `save` and is shown below.
   const result = save?.status === 'done' ? save.result : null
   const saved = useRef(onSaved)
   saved.current = onSaved
@@ -216,8 +192,6 @@ export function CommunityCreateModal({
       else setPfp(picked.dataUrl)
     })
   }
-  // as unity-explorer: on create every tag can go; on edit the owner may unlink any place, a
-  // moderator only the places they own (which includes every place they just added)
   const removable = (p: CommunityPlaceOption): boolean => !isEdit || editing.role === 'owner' || owned.some((o) => o.id === p.id)
   const addPlace = (id: string): void => {
     const place = owned.find((o) => o.id === id)
@@ -228,18 +202,15 @@ export function CommunityCreateModal({
   const submit = (): void => {
     if (!valid || saving || loadingPlaces) return
     const placeIds = placeIdsOf(places)
-    // what is sent: the places shown, and the linked ones the places service did not return
     const hidden = (placeOptions?.hiddenLinkedIds ?? []).filter((id) => !placeIds.includes(id))
     const sentIds = [...placeIds, ...hidden]
     if (isEdit) {
-      // only what changed, as unity-explorer; with nothing changed the form just closes
       const changes: UpdateCommunityInput = { id: editing.id }
       if (name.trim() !== initial.name.trim()) changes.name = name.trim()
       if (description.trim() !== initial.description.trim()) changes.description = description.trim()
       if (privacy !== initial.privacy) changes.privacy = privacy
       if (visibility !== initial.visibility) changes.discoverable = visibility === 'all'
       if (pfp != null) changes.thumbnail = pfp
-      // the whole set, only when it changed (unity-explorer sends it on every save)
       if (!linkedFailed && !sameIds(placeIds, initialPlaceIds.current)) changes.placeIds = sentIds
       if (Object.keys(changes).length === 1) saved.current(editing.id)
       else onUpdate(changes)
@@ -273,7 +244,6 @@ export function CommunityCreateModal({
 
   const moderation = result?.moderation
   if (moderation != null) {
-    // unity-explorer shows "Created" for both; an edit says "Updated" here (decisions guide)
     const refused = isEdit ? "Your Community Couldn't Be Updated" : "Your Community Couldn't Be Created"
     return (
       <div className={styles.modal} role="dialog" aria-modal="true" aria-label={refused} onClick={(e) => e.stopPropagation()}>
@@ -312,8 +282,6 @@ export function CommunityCreateModal({
   }
 
   const title = isEdit ? 'Edit Community' : 'Create a Community'
-  // Just the card — the popup layer (PopupHost's ModalBackdrop) draws the scrim, DPI-scales it and animates
-  // it in. stopPropagation keeps a click on the card from reaching the scrim.
   return (
     <div className={styles.modal} role="dialog" aria-modal="true" aria-label={title} aria-busy={saving} onClick={(e) => e.stopPropagation()}>
       <h2 className={styles.title}>{title}</h2>
@@ -468,7 +436,6 @@ export function CommunityCreateModal({
   )
 }
 
-/** The form with the session's save state: the popup content re-renders as the outcome arrives. */
 function CommunityFormContainer({
   canCreate,
   editing,
@@ -484,10 +451,7 @@ function CommunityFormContainer({
 }): React.JSX.Element {
   const { communities } = useSession()
   const { clearSave, loadPlaceOptions, clearPlaceOptions } = communities
-  // a save's outcome belongs to this form only: forget it when the form goes away
   useEffect(() => clearSave, [clearSave])
-  // the places, read once as the form opens and forgotten when it closes; not behind the NAME gate,
-  // which shows no places (a failed read would toast over it)
   const editingId = editing?.id
   const gated = editingId == null && !canCreate
   useEffect(() => {
@@ -511,9 +475,6 @@ function CommunityFormContainer({
   )
 }
 
-/** Open the form as a popup; returns the close handle. Same contract as the passport: the scrim
- *  refuses while there is something to lose, and the deliberate closes (CANCEL, the Cancel/Escape
- *  action) ask. A successful save closes through the handle, which does not ask. */
 function openCommunityForm(canCreate: boolean, editing: Community | undefined, onSaved: (id: string) => void): () => void {
   const dirty = { current: false }
   const handle = openPopup(
@@ -546,15 +507,10 @@ function openCommunityForm(canCreate: boolean, editing: Community | undefined, o
   return handle
 }
 
-/** Open the create-a-community flow (NAME gate or form) as a popup; returns the close handle.
- *  `canCreate` is a snapshot taken when the button is clicked — matches the other fire-once popups
- *  (WorldVisitModal): the profile's claimed-NAME state isn't expected to change mid-flow.
- *  `onCreated` gets the new community's id (empty if the service sent none) once the form closed. */
 export function openCommunityCreateModal(canCreate: boolean, onCreated: (id: string) => void): () => void {
   return openCommunityForm(canCreate, undefined, onCreated)
 }
 
-/** Open the Edit Community form for a community the user owns or moderates; returns the close handle. */
 export function openCommunityEditModal(community: Community): () => void {
   return openCommunityForm(true, community, () => undefined)
 }

@@ -487,7 +487,6 @@ impl CollectionState {
                     .into_iter()
                     .filter(|(_, left)| !left.is_zero())
                     .collect();
-                // In address order: the same rows wherever a fold resumed.
                 held.sort();
                 Some(ItemRow {
                     item_id: id,
@@ -602,7 +601,6 @@ pub fn fold(
         resumed: false,
     };
     for e in events {
-        // A replay knows every item, so no event asks for one.
         let _ = state.apply(e);
     }
     for (id, m) in mints {

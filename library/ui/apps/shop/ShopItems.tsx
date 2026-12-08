@@ -1,5 +1,4 @@
-// The page's cards and item panel: the public ShopCard and the Shop UI (./ui) fed from the HUD — the creator's profile, the item's
-// entity (description, hides), its price as the web Shop's card rule sets it and its category glyph.
+// Item cards and item panel fed from the HUD, priced by the web Shop's card rule.
 
 import { useEffect, useReducer } from 'react'
 import { cardPrice, type CardPrice } from '@shop/discovery/cardPrice'
@@ -21,17 +20,13 @@ import { buyableInWorld, PriceTag, ShopCardActions, ShopItemPanel, type PressedW
 const CATEGORY_NAMES: Record<string, string> = { hands_wear: 'Handwear', body_shape: 'Body shape', upper_body: 'Upper body', lower_body: 'Lower body', top_head: 'Top head', facial_hair: 'Facial hair' }
 const categoryName = (c: string): string => CATEGORY_NAMES[c] ?? c.replace(/[_-]+/g, ' ')
 
-/** The network an item's MANA price is in, for its MANA mark: Ethereum for an Ethereum item, Polygon otherwise. */
 function manaNetwork(item: CatalogItem): 'ethereum' | 'polygon' {
   return catalogNetwork(item) === 'ETHEREUM' ? 'ethereum' : 'polygon'
 }
 
 /**
- * An item's price as its card and panel show it, and its sale's tag ("-20%"). A creator's sale shows its price before it,
- * struck through, and its tag only while it runs. Once it has ended (or for an end that is no time), the item costs its
- * price before the sale again, which is shown alone, as the feed itself prices a sale it doesn't apply (discovery/api's
- * `withoutSale`). It is judged by the clock at each render, and a sale still running is redrawn at its end, whichever end
- * the latest read of the item gave.
+ * Price as the card and panel show it, with the sale tag ("-20%"). An ended sale, or one with no end time, shows the price
+ * before it. Judged at each render; a running sale redraws at its end.
  */
 export function useShownPrice(item: CatalogItem): { price: CardPrice; tag?: string } {
   const price = cardPrice(item, SIGNED_OUT)
@@ -39,28 +34,25 @@ export function useShownPrice(item: CatalogItem): { price: CardPrice; tag?: stri
   const resale = item.tokenId != null || item.listingType === 'secondary'
   const sale = price.kind === 'credits' && price.compareAt != null && !resale ? { priceCredits: price.credits, compareAtCredits: price.compareAt, saleEndsAt: item.saleEndsAt } : null
   const end = item.saleEndsAt
-  // An end that is no time at all (a malformed feed) is no sale: kept, it would pass the expiry check and redraw forever.
+  // A malformed end is no sale: it would pass the expiry check and redraw forever.
   const live = sale != null && (end == null || Number.isFinite(end)) && isSaleActive(sale, Date.now())
   useEffect(() => {
     if (!live || end == null) return
     const left = end - Date.now()
-    // Ended between the render and now: drawn again without it.
     if (!(left > 0)) {
       redraw()
       return
     }
-    // setTimeout runs at once past 2^31-1 ms (24.8 days): a later end is looked at again then (`tick`).
+    // setTimeout caps at 2^31-1 ms; a later end is re-checked then.
     const timer = setTimeout(redraw, Math.min(left + 50, 2_147_000_000))
     return () => clearTimeout(timer)
   }, [live, end, tick])
   if (price.kind !== 'credits' || price.compareAt == null) return { price }
-  // A resale has no creator's sale: its price stands.
   if (resale) return { price: { ...price, compareAt: null } }
   if (!live) return { price: { ...price, credits: price.compareAt, compareAt: null } }
   return { price, tag: `-${saleDiscountPct(price.compareAt, price.credits)}%` }
 }
 
-/** An item's category glyph: the emote mark, or its wearable category's. */
 function itemIcon(item: CatalogItem, size: number): React.ReactNode {
   if (item.category === 'emote') return <MaskIcon src={emotesIcon} size={size} />
   const category = item.wearableCategory ?? item.category
@@ -85,16 +77,12 @@ export function ShopCard({
   onSelect: () => void
   onTryOn: () => void
   onOpenOnWeb: () => void
-  /** BUY: buys the item (the shell's purchase dialog). */
   onBuy: (input: PressedWith) => void
-  /** Whether an emote can be tried on (InWorldShop's emoteTryOn). */
   emoteTryOn?: boolean
 }): React.JSX.Element {
   const creator = useProfile(item.creator)
   const creatorName = creator?.name || shortAddr(item.creator)
-  // Priced signed out: credits for primary sales, MANA for resales. The HUD's identity doesn't say how the
-  // buyer signed in (features/auth/sso.ts forwards it whatever the method), so a web3 buyer's extra MANA
-  // price waits for the Buy flow's wallet bridge, which knows.
+  // Signed out: credits for primary sales, MANA for resales; a web3 buyer's MANA price waits for the Buy flow's wallet bridge.
   const { price, tag } = useShownPrice(item)
   const emote = item.category === 'emote'
   return (
@@ -148,13 +136,11 @@ export function LandCard({ land, onSelect }: { land: ShopLand; onSelect: () => v
   )
 }
 
-/** A creator's name, from their profile (their short address without one). */
 export function CreatorName({ address }: { address: string }): React.JSX.Element {
   const creator = useProfile(address)
   return <>{creator?.name || shortAddr(address)}</>
 }
 
-/** An item's category glyph for a cart line (`category`: 'emote' or the wearable's). */
 export function categoryGlyph(category: string | undefined, size: number): React.ReactNode {
   if (category === 'emote') return <MaskIcon src={emotesIcon} size={size} />
   return category ? <CategoryIcon category={category} size={size} /> : undefined
@@ -171,17 +157,15 @@ export function SelectedItemPanel({
   onSave
 }: {
   item: CatalogItem
-  /** The buyer is shown MANA (capabilities' `mana`): the MANA equivalent goes under a credits price. */
+  /** Shows the MANA equivalent under a credits price, when the buyer sees MANA. */
   showMana?: boolean
   onClose: () => void
   onOpenOnWeb: () => void
-  /** BUY ITEM. */
   onBuy: (input: PressedWith) => void
-  /** ADD TO CART; absent while the cart can't take it (or nothing is bought here). */
+  /** Absent while the cart can't take the item. */
   onAddToCart?: () => void
-  /** Whether the item is in the buyer's favourites. */
   saved?: boolean
-  /** The heart: saves or removes the item; absent while it can't (its favourites not read yet). */
+  /** Absent until favourites are read. */
   onSave?: () => void
 }): React.JSX.Element {
   const creator = useProfile(item.creator)

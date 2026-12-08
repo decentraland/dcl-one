@@ -9,7 +9,6 @@ interface EmptyStateProps {
   action?: React.ReactNode;
 }
 
-/** Shared empty / first-run state for the UI Designer panels: icon, title, guidance, optional CTA. */
 export const EmptyState: React.FC<EmptyStateProps> = ({ icon, title, message, action }) => (
   <div className="ui-designer-empty-state">
     {icon ? (
@@ -26,7 +25,6 @@ export const EmptyState: React.FC<EmptyStateProps> = ({ icon, title, message, ac
   </div>
 );
 
-/** Names a real control inside empty-state copy so the instruction points at something findable. */
 export const EmptyStateChip: React.FC<{ children: React.ReactNode }> = ({ children }) => (
   <span className="ui-designer-empty-state-chip">{children}</span>
 );

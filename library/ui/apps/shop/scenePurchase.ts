@@ -1,26 +1,14 @@
-// A purchase a scene asked for (the engine's item purchase request, library/ui/apps/hud/App.tsx): one
-// collection item, bought through the web shell as the in-world Shop's BUY is (./shopProtocol). The shell
-// reads the terms and shows its purchase dialog; this only follows the operation to what the scene is told:
-// purchased, dismissed or failed. A purchase handed off and still settling is `dismissed`: the scene has no
-// later word, and `dismissed` claims nothing about whether the item was bought. A purchase the buyer
-// starts again from the dialog (a changed price) is a new operation, and the scene's request ended with
-// the first. When the shell answers with an earlier purchase of the item that is still settling, not one
-// this request opened, the request is `dismissed` at once: following it would hold every scene's next
-// request until that purchase settles, with its view already closed.
+// A purchase a scene asked for (the engine's item purchase request, library/ui/apps/hud/App.tsx): one collection item, bought through the web shell as the in-world BUY is (./shopProtocol). This follows the operation to what the scene is told: purchased, dismissed or failed. A handed-off purchase still settling is `dismissed`, which claims nothing about the item. A purchase restarted from the dialog (a changed price) is a new operation. An earlier purchase of the item still settling is `dismissed` at once: following it would hold every scene's next request.
 
 import { onShellMessage, shellRequest } from '@explorer-core/lib/shell'
 import type { ItemPurchaseState } from '@explorer-core/engine/generated'
 import { parseOperationEvent, SHOP_EVENT, SHOP_METHODS, SHOP_PROTOCOL, type ShopBuyRequest, type ShopOperation, type ShopOperationState } from './shopProtocol'
 
-/** What the scene is told, in the engine's own words for it. */
 export type SceneItemOutcome = Extract<ItemPurchaseState, 'purchased' | 'dismissed' | 'failed'>
 
-/** The shell loads its purchase code on the first shop request; give opening the dialog that long. */
 export const BUY_TIMEOUT_MS = 30_000
-/** The request itself is given longer, so a silent shell is told apart from one that refuses. */
 const REQUEST_TIMEOUT_MS = BUY_TIMEOUT_MS + 5_000
 
-/** What the scene is told as an operation reaches `state`; null while its dialog is still deciding. */
 export function sceneOutcome(state: ShopOperationState): SceneItemOutcome | null {
   switch (state) {
     case 'succeeded':
@@ -35,17 +23,13 @@ export function sceneOutcome(state: ShopOperationState): SceneItemOutcome | null
   }
 }
 
-/** How this reaches the shell; the tests' own in its place. */
 export interface SceneShell {
   request: typeof shellRequest
   listen: typeof onShellMessage
 }
 
 /**
- * Opens the shell's purchase dialog for one unit of `item`, paid in Credits, and resolves with how it ended.
- * `failed` when the shell refused to open the dialog: it won't take the item, or another purchase is open.
- * `dismissed` when the shell did not answer in time: it may still open the dialog once it has loaded, and
- * `dismissed` claims nothing about a purchase made there.
+ * Opens the shell's purchase dialog for one unit of `item`, paid in Credits, and resolves with how it ended. `failed`: the shell refused to open it (it won't take the item, or another purchase is open). `dismissed`: no answer in time; it may still open once loaded, and claims nothing about a purchase made there.
  */
 export function purchaseSceneItem(item: { contract: string; itemId: string }, shell: SceneShell = { request: shellRequest, listen: onShellMessage }): Promise<SceneItemOutcome> {
   return new Promise((resolve) => {

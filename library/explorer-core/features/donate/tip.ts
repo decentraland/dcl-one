@@ -2,7 +2,6 @@
 // catalyst then sends the creator `tip_received`), retried while that may still succeed. Used by the web
 // explorer's scene tip and by the Sites `/play` shell's Donate.
 
-/** The ERC-20 `transfer`, the one call a MANA tip makes. */
 export const TRANSFER_ABI = [
   {
     type: 'function',
@@ -29,7 +28,6 @@ export const TIP_INDEX_UNAVAILABLE = 'tip-index-unavailable'
  */
 export type ForwardOutcome = 'notified' | 'refused' | 'unavailable' | 'gave-up'
 
-/** A failed forward's HTTP status (0 or none: no answer), the seconds the server asked to wait and its body code. */
 function failure(e: unknown): { status: number; retryAfterSecs: number; code?: string } {
   const { status, retryAfterSecs, code } = (e ?? {}) as { status?: unknown; retryAfterSecs?: unknown; code?: unknown }
   return {
@@ -64,7 +62,6 @@ export async function forwardUntil(
       if (!(status === 0 || status === 429 || status >= 500)) return 'refused'
       hint = retryAfterSecs * 1000
     }
-    // Never sooner than the server's Retry-After, never longer than the max.
     const wait = Math.min(Math.max(delay, hint), MAX_RETRY_MS)
     if (now() + wait > opts.deadline) return 'gave-up'
     await sleep(wait)

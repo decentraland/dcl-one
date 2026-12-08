@@ -4,8 +4,6 @@ import type { GalleryPhoto } from '@explorer-core/engine/protocol'
 import { renderSession, enterAsGuest } from '../harness'
 import { BRIDGE_CALL_TIMEOUT_MS, GALLERY_DELETE_TIMEOUT_MS } from '../../features/session/useEngineSession'
 
-// DOMAIN: gallery (camera reel) — paged reads, lazy per-photo metadata, visibility and delete writes,
-// each answered by the requestId it was sent with.
 describe('gallery domain', () => {
   const photo = (id: string, dateTime: string): GalleryPhoto => ({
     id,
@@ -30,7 +28,6 @@ describe('gallery domain', () => {
     const sent = h.driver.last('getGallery')
     expect(sent).toMatchObject({ kind: 'getGallery', offset: 100, limit: 100 })
     const requestId = (sent as { requestId: number }).requestId
-    // Another request's reply doesn't settle this one.
     h.driver.emit({ kind: 'gallery', requestId: requestId + 99, ok: true, photos: [], received: 0, current: 0, max: 0 })
     h.driver.emit({ kind: 'gallery', requestId, ok: true, photos: [photo('old', '1000'), photo('new', '3000')], received: 2, current: 230, max: 500 })
     await act(async () => {

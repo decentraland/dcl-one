@@ -1,8 +1,7 @@
 import { useEffect } from 'react';
 import { useLocation } from 'react-router';
 
-// MemoryRouter has no scroll restoration, so the document offset of the page you
-// leave carries into the page you open (#1491). Reset it whenever the path changes.
+// MemoryRouter does not restore scroll, so the previous page's offset carries over (#1491).
 export function ScrollToTop() {
   const { pathname } = useLocation();
 

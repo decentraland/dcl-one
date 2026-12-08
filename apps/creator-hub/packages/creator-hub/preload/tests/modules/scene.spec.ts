@@ -74,9 +74,7 @@ describe('getRowsAndCols', () => {
   });
 
   it('should compute the correct bounding box when coordinates cross zero', () => {
-    // regression test for decentraland/creator-hub#1351: a scene spanning
-    // x: -3..3 (span 7) and y: -4..9 (span 14) was miscalculated as 3x6 (18)
-    // because of `Math.abs(max) - Math.abs(min)` instead of `max - min`.
+    // Regression for decentraland/creator-hub#1351: the span was `|max| - |min|` instead of `max - min`.
     const coords = [
       '-1,-4',
       '0,-4',

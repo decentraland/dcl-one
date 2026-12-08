@@ -16,7 +16,6 @@ function transform(partial: Partial<TransformType> = {}): TransformType {
   } as TransformType;
 }
 
-/** A lookup over a plain map, shaped like the Transform component's getOrNull. */
 function lookup(entries: Record<number, TransformType>) {
   return (entity: Entity) => entries[entity as number] ?? null;
 }
@@ -147,8 +146,7 @@ describe('when several entities are selected', () => {
       axis: 'y',
       amount: 90,
     });
-    // Centroid is (2,0,0); a quarter turn about Y swaps the pair onto the Z line,
-    // equidistant from it either way.
+    // Centroid (2,0,0): a quarter turn about Y swaps the pair onto the Z line, equidistant either way.
     const positions = edits.map(e => roundVec(e.transform.position));
     expect(positions[0].x).toBe(2);
     expect(positions[1].x).toBe(2);
@@ -173,8 +171,7 @@ describe('when several entities are selected', () => {
 
 describe('when the entity is nested under a transformed parent', () => {
   it('should express a world-space move in the parent local space', () => {
-    // Parent rotated a quarter turn about Y, so the world X axis is a local axis
-    // of the parent's own frame — the child's local delta must account for it.
+    // Parent turned a quarter about Y: world X is a local axis of the parent, so the child's local delta must follow it.
     const parentRotation = Quaternion.fromAngleAxis(90, Vector3.create(0, 1, 0));
     const entities = {
       1: transform({ position: { x: 10, y: 0, z: 0 }, rotation: parentRotation }),
@@ -227,10 +224,7 @@ describe('when the parent chain is malformed', () => {
 });
 
 describe('when the result is read back by the Transform panel', () => {
-  // The contract the user actually sees: typing 15 must put 15 in the panel, on
-  // the axis they named. Worth crossing into the panel's own converter to assert
-  // it — a quaternion that is "right" but reads back as -15 or as pitch/yaw swapped
-  // would pass every test above.
+  // The contract the user sees: typing 15 puts 15 in the panel, on the named axis.
   it.each(['x', 'y', 'z'] as const)('should show the typed angle on %s', axis => {
     const [edit] = computeTransformInputEdits([1 as Entity], lookup({ 1: transform() }), {
       mode: 'rotation',

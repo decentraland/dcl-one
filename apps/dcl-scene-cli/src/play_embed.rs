@@ -176,9 +176,7 @@ pub fn site_origin(site: &str) -> String {
 }
 
 fn origin_of(site: &str) -> Option<String> {
-    // The url crate lets `"` and `;` through as host characters; a `;`
-    // would end a CSP directive, so the host is held to a hostname's
-    // alphabet (an IPv6 literal's brackets and colons included).
+    // The url crate lets `"` and `;` through as host characters; a `;` would end a CSP directive, so hosts use a hostname's alphabet (IPv6 brackets and colons included).
     let plain_host = |h: &str| {
         h.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']'))
@@ -593,9 +591,7 @@ fn unpacked(file: &File) -> Result<Bytes, String> {
         }
         Encoding::Br => inflated_slot(file)
             .get_or_init(|| {
-                // raw_len is the stored size for a .br file; brotli runs
-                // near 5:1 on the wasm, so this is about the inflated size
-                // and the buffer is trimmed to what came out.
+                // raw_len is the stored size of a .br file; brotli runs near 5:1 on the wasm, so the buffer is trimmed to the inflated output.
                 let mut out = Vec::with_capacity(file.raw_len.saturating_mul(5));
                 brotli_decompressor::Decompressor::new(file.bytes, 1 << 16)
                     .read_to_end(&mut out)
@@ -1005,8 +1001,7 @@ mod tests {
             own.contains("__SITE_BASE__=\"https://example.org:8443\";"),
             "an origin, no path: {own}"
         );
-        // Not an origin: the default, not the string. A quote or a tag can
-        // never reach the script; even if one did, `<` is written \u003c.
+        // Not an origin: the default, not the string. `<` is written as \u003c, so no quote or tag reaches the script.
         for bad in [
             "https://x\";alert(1);",
             "</script><script>alert(1)",
@@ -1080,10 +1075,7 @@ mod tests {
                 && !page.contains("script-src 'self' 'unsafe-inline'"),
             "{page}"
         );
-        // The list is engine/web/csp-policy.mts (by way of the docroot's
-        // csp.json, or build.rs's copy of it for a build without one); the
-        // same literal is pinned in web/scripts/test-csp-policy.mts, so an
-        // edit to one side fails a test on the other.
+        // The list is engine/web/csp-policy.mts (via the docroot's csp.json, or build.rs's copy); test-csp-policy.mts pins the same literal, so an edit to one side fails the other.
         assert_eq!(
             policy("https://example.org", "", &[]),
             "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; worker-src 'self' blob:; \

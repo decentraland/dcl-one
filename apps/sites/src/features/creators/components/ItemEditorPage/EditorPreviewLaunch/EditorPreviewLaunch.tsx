@@ -9,11 +9,9 @@ import { Button } from '../../Button'
 type Props = {
   collectionId: string
   itemCount: number
-  /** A curator reviewing the collection; their launches are tracked apart from the creators'. */
   reviewing: boolean
 }
 
-/** Preview in World from the editor's preview bar, for creators editing and curators reviewing alike. */
 export function EditorPreviewLaunch({ collectionId, itemCount, reviewing }: Props) {
   const { t } = useTranslation()
   const [isLaunching, setLaunching] = useState(false)

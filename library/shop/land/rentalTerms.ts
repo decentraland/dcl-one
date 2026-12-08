@@ -46,7 +46,6 @@ export const PERIOD_LABEL: Record<PeriodOption, string> = {
   [PeriodOption.ONE_YEAR]: "365 days",
 };
 
-/** Upstream's `RENTAL_MIN_PRICE`: a day of LAND costs at least one MANA. */
 export const RENTAL_MIN_PRICE_MANA = 1;
 const DAY_MS = 86_400_000;
 
@@ -54,7 +53,6 @@ export function maxPriceOfPeriods(rental: { periods: readonly RentalListingPerio
   return rental.periods.reduce((max, p) => (BigInt(max) >= BigInt(p.pricePerDay) ? max : p.pricePerDay), "0");
 }
 
-/** The MANA a period costs in total: its price per day times its days. */
 export function pricePerRent(period: RentalListingPeriod): bigint {
   return BigInt(period.pricePerDay) * BigInt(period.maxDays);
 }
@@ -67,7 +65,6 @@ export const isRentalOpen = (r: RentalListing | null | undefined): boolean => !!
 export const isRentalExecuted = (r: RentalListing | null | undefined): boolean => !!r && r.status === "executed";
 export const isRentalCancelled = (r: RentalListing | null | undefined): boolean => !!r && r.status === "cancelled";
 
-/** When a started rental ends; null before it starts. `startedAt` is epoch ms. */
 export function rentalEndDate(rental: RentalListing): Date | null {
   return rental.startedAt && rental.rentedDays ? new Date(rental.startedAt + rental.rentedDays * DAY_MS) : null;
 }
@@ -85,10 +82,7 @@ const same = (a: string | null | undefined, b: string | null | undefined) => !!a
 
 export type RentalAsset = { chainId: number; contractAddress: string; tokenId: string; owner: string };
 
-/**
- * The lessor can take the LAND back: an executed rental whose time is over, or an open/cancelled
- * listing whose asset still sits in the Rentals contract from a past rental.
- */
+// The lessor can reclaim: an executed rental past its time, or a listing whose asset still sits in the Rentals contract.
 export function canBeClaimed(userAddress: string, rental: RentalListing, asset: RentalAsset, now: number = Date.now()): boolean {
   if (same(userAddress, asset.owner)) return false;
   if (rental.status === "executed") return hasRentalEnded(rental, now);
@@ -98,7 +92,6 @@ export function canBeClaimed(userAddress: string, rental: RentalListing, asset: 
   return false;
 }
 
-/** Transfers, sales and bids are locked while rented or while the LAND waits to be claimed back. */
 export function isLandLocked(userAddress: string, rental: RentalListing, asset: RentalAsset, now: number = Date.now()): boolean {
   return rental.status === "executed" || canBeClaimed(userAddress, rental, asset, now);
 }

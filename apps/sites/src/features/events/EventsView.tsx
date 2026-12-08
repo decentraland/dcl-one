@@ -83,31 +83,24 @@ import { EventsDateRange } from "./EventsDateRange";
 const STORY: StoryId = "admin/whats-on";
 const LEARN_MORE_PATH = "/blog/about-decentraland/how-to-make-and-run-an-event-in-decentraland";
 const CREATE_HREF = "/events/new-event";
-/** The All Events section, which arriving at My Events scrolls to. */
 const ALL_EVENTS_ID = "all-events";
 
 export type EventsViewProps = {
   sid: string;
   platform: DetectedPlatform;
-  /** The public origin share links and calendar entries point at. */
   origin: string;
-  /** The origin the browser loaded the page from: the request's on the server, the window's in the browser. */
   pageOrigin: string;
-  /** The loader's clock and its required-data outcome; null after a client navigation. */
   initial: { now: number; unavailable: boolean } | null;
 };
 
-/** Keep the day pager and its grid in sync when the calendar sits in a narrow host. */
 export function columnsFor(viewport: number, available = viewport): number {
   const maximum = viewport >= 1536 ? 5 : viewport >= 1024 ? 4 : viewport >= 768 ? 2 : 1;
-  // Narrow EventCards shrink their side padding to 8px. Three 48px controls, two 12px gaps,
-  // 16px of card padding and a 20px column inset need 204px. Keep 4px of extra room.
+  // Narrow EventCards shrink their side padding to 8px: three 48px controls, two 12px gaps, 16px card padding and a 20px inset need 204px, plus 4px spare.
   const columnWidth = 208;
   const gap = 16;
   return Math.max(1, Math.min(maximum, Math.floor((available + gap) / (columnWidth + gap))));
 }
 
-/** The server renders UTC at its own clock and a width guess; the page moves to the viewer's after hydration. */
 function useViewer(initialNow: number, platform: DetectedPlatform) {
   const calendarRef = useRef<HTMLElement>(null);
   const [zone, setZone] = useState<Zone>("UTC");
@@ -174,7 +167,6 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
     void navigate(closedHref(search), { replace: true, preventScrollReset: true });
   }, [navigate, search]);
 
-  // A link to an event or place the catalogue does not know closes, as source; an outage keeps the URL.
   const missing =
     (eventId && detail.isSuccess && detail.data === null) ||
     (placeTargetParam && place.isSuccess && place.data === null);
@@ -182,7 +174,6 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
     if (missing) close();
   }, [missing, close]);
 
-  // All Events: the visible days and their occurrences, inside the range when the URL names one.
   const bounds = dayBounds(range, today);
   const offset = Math.min(bounds.max, Math.max(bounds.min, readDayOffset(params)));
   // Without a range the pager is the page's own: a full row of days, up to an offset of a year.
@@ -213,7 +204,6 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
         : [],
     [live.data, minUsers, params],
   );
-  // One batched profile read per section, each asking only for wallets an earlier section did not.
   const creatorGroups = useMemo(
     () => [
       creatorWallets(liveItems.map(({ event }) => event)),
@@ -245,8 +235,7 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
     };
   });
 
-  // Genesis Plaza takes the rail whenever the settled live read shows nothing: no qualifying event, or the
-  // read failed. It waits for the first read to settle, so it never flashes before live events; it is not a live item.
+  // Genesis Plaza takes the rail when the settled live read shows no qualifying event or failed; it never flashes before live events and is not a live item.
   const plazaTarget = placeTarget(GENESIS_PLAZA);
   const plazaHref = placeHref(plazaTarget, search);
   const fallbackCard: LivePlaceCardProps | undefined =
@@ -380,7 +369,6 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
                 onFollow: (_view, event) => {
                   if (!isPlainClick(event)) return;
                   event.preventDefault();
-                  // The tabs swap the section in place, as source: the page keeps its scroll.
                   void navigate(event.currentTarget.getAttribute("href") ?? EVENTS_PATH, {
                     preventScrollReset: true,
                   });
@@ -424,7 +412,6 @@ function PlaceDetail({
 }: {
   profiles: CreatorProfiles;
   place: JumpPlaceRecord;
-  /** The parcel the link asked for: a scene spans several, and its base is only one of them. */
   parcel?: [number, number];
   origin: string;
   jumpIn: (target: Target) => JumpIn;
@@ -448,10 +435,6 @@ function PlaceDetail({
   );
 }
 
-/**
- * `?tab=my`, as source: a signed-out visitor is sent to sign in and back; a member who signs out while
- * on it falls back to All Events. Arriving at it scrolls to the section once the member's events load.
- */
 function useMyEventsTab(identity: AuthIdentity | null) {
   const [params, setParams] = useSearchParams();
   const wanted = params.get(TAB_PARAM) === "my";
@@ -459,7 +442,6 @@ function useMyEventsTab(identity: AuthIdentity | null) {
   useSignInRequired(wanted && !hadIdentity, Boolean(identity));
   useEffect(() => {
     if (identity) setHadIdentity(true);
-    // Once the tab is dropped after a sign-out, a later link to it asks to sign in again.
     else if (!wanted) setHadIdentity(false);
     else if (hadIdentity)
       setParams(
@@ -496,7 +478,6 @@ function useMyEventsTab(identity: AuthIdentity | null) {
   };
 }
 
-/** One view event per day window the visitor looks at, as the What's On feed reported per filter. */
 function useViewedOnce(sid: string, settled: boolean, liveCount: number, upcomingCount: number, offset: number) {
   const last = useRef<number | null>(null);
   useEffect(() => {

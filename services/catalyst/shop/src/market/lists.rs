@@ -709,7 +709,6 @@ async fn authenticate(
     path: &str,
 ) -> Result<String, ApiError> {
     require_not_scene_signer(headers)?;
-    // Every caller writes: the uncached check (`signed::fresh`).
     require_signer(
         super::signed::fresh(state.eip1654.as_deref()),
         headers,
@@ -744,8 +743,7 @@ async fn pick_inner(
         )
         .into());
     }
-    // A named list is the Marketplace's; the plain favorite stays the Shop's, by the shared default id or by the
-    // caller's own Favorites row's real id.
+    // A named list is the Marketplace's; the plain favorite is the Shop's, by the shared default id or the caller's Favorites row.
     let named: Vec<&String> = picked_for
         .iter()
         .chain(&unpicked_from)
@@ -1234,8 +1232,7 @@ pub async fn create_access(
     if !is_uuid(list_id) || is_default_list(list_id) {
         return Err(ListsError::ListNotFound(list_id.to_string()));
     }
-    // Validate ownership on the row that serializes grant changes. A missing
-    // locked row means the target disappeared; an existing grant is a success.
+    // Ownership is checked on the row that serializes grant changes; a missing locked row means the target disappeared.
     let owned: bool = sqlx::query_scalar(
         "WITH locked AS MATERIALIZED (
              SELECT id FROM shop.lists WHERE id=$1::uuid AND user_address=$4 FOR UPDATE
@@ -1530,7 +1527,6 @@ pub async fn create_list(
     headers: HeaderMap,
     body: Option<Json<ListCreationBody>>,
 ) -> Response {
-    // Lists are the Marketplace's (`features::MARKETPLACE_FEATURES`); the plain favorites (`/v1/picks`) are not.
     if let Err(error) = state.require_marketplace() {
         return error.into_response();
     }
@@ -1569,7 +1565,6 @@ pub async fn update_list_route(
     headers: HeaderMap,
     body: Option<Json<ListUpdate>>,
 ) -> Response {
-    // Lists are the Marketplace's (`features::MARKETPLACE_FEATURES`); the plain favorites (`/v1/picks`) are not.
     if let Err(error) = state.require_marketplace() {
         return error.into_response();
     }
@@ -1594,7 +1589,6 @@ pub async fn delete_list_route(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    // Lists are the Marketplace's (`features::MARKETPLACE_FEATURES`); the plain favorites (`/v1/picks`) are not.
     if let Err(error) = state.require_marketplace() {
         return error.into_response();
     }
@@ -1636,7 +1630,6 @@ pub async fn add_pick_to_list_route(
     headers: HeaderMap,
     body: Option<Json<AddPickBody>>,
 ) -> Response {
-    // Lists are the Marketplace's (`features::MARKETPLACE_FEATURES`); the plain favorites (`/v1/picks`) are not.
     if let Err(error) = state.require_marketplace() {
         return error.into_response();
     }
@@ -1669,7 +1662,6 @@ pub async fn delete_pick_in_list_route(
     Path((id, item_id)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Response {
-    // Lists are the Marketplace's (`features::MARKETPLACE_FEATURES`); the plain favorites (`/v1/picks`) are not.
     if let Err(error) = state.require_marketplace() {
         return error.into_response();
     }
@@ -1705,7 +1697,6 @@ pub async fn create_access_route(
     headers: HeaderMap,
     body: Option<Json<AccessBody>>,
 ) -> Response {
-    // Lists are the Marketplace's (`features::MARKETPLACE_FEATURES`); the plain favorites (`/v1/picks`) are not.
     if let Err(error) = state.require_marketplace() {
         return error.into_response();
     }
@@ -1721,7 +1712,6 @@ pub async fn delete_access_route(
     headers: HeaderMap,
     body: Option<Json<AccessBody>>,
 ) -> Response {
-    // Lists are the Marketplace's (`features::MARKETPLACE_FEATURES`); the plain favorites (`/v1/picks`) are not.
     if let Err(error) = state.require_marketplace() {
         return error.into_response();
     }

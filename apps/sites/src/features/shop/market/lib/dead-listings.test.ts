@@ -25,8 +25,7 @@ describe('liveTradeId', () => {
       expect(liveTradeId(qc, 'trade-1')).toBeUndefined()
     })
 
-    // The whole point of remembering exact ids rather than a "just cancelled" window: a re-list signs a NEW
-    // trade, and other sellers' listings are unrelated. Suppressing those would hide real liquidity.
+    // Exact ids, not a "just cancelled" window: a re-list signs a new trade, and other sellers' listings are unrelated.
     it('should leave every other trade buyable', () => {
       markListingCancelled(qc, 'trade-1')
 

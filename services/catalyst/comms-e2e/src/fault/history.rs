@@ -304,7 +304,6 @@ mod tests {
             assert_eq!(window.bytes, 2 * 80 + 4 * 12);
         }
         assert_eq!(windows[3].start, ms(600));
-        // a span that does not divide by the width: the last window counts up to the end only
         let windows = super::windows(&seen, ms(100), ms(350), ms(200), 40);
         assert_eq!(windows.len(), 2);
         assert_eq!((windows[0].large, windows[1].large), (2, 1));
@@ -323,7 +322,6 @@ mod tests {
         assert_eq!(silences.share, 0.0);
         assert_eq!(silences.period, None);
         assert_eq!(cadence.beyond_beat_share(), 0.0);
-        // one beat missed is a silence
         let missed = sender(100, 2000, &[(1000, 1100)]);
         let cadence = super::cadence(&missed, &[(ms(0), ms(2000))], 40);
         let silences = cadence.silences(cadence.silence_threshold(ms(120)));
@@ -333,7 +331,6 @@ mod tests {
 
     #[test]
     fn a_sender_that_stops_on_a_cycle_shows_each_stop_its_length_and_period() {
-        // sends for 600 ms of every 800 and stops for the rest, as a link that stops it would
         let quiet: Vec<(u64, u64)> = (0..10)
             .map(|cycle| (cycle * 800 + 600, cycle * 800 + 800))
             .collect();
@@ -341,14 +338,12 @@ mod tests {
         let cadence = cadence(&seen, &[(ms(0), ms(8000))], 40);
         assert_eq!(cadence.median_gap, ms(100));
         let silences = cadence.silences(cadence.silence_threshold(ms(150)));
-        // the last stop runs to the end of the span, from the last packet: it counts as well
         assert_eq!(silences.gaps.len(), 10);
         for gap in &silences.gaps {
             assert_eq!(gap.length, ms(300), "{gap:?}");
         }
         assert_eq!(silences.longest, ms(300));
         assert_eq!(silences.period, Some(ms(800)));
-        // beyond the beat each stop lasts 200 ms: 2 s of 8 s
         assert_eq!(silences.silent, ms(2000));
         assert!((silences.share - 0.25).abs() < 1e-9, "{}", silences.share);
         assert!((cadence.beyond_beat_share() - 0.25).abs() < 1e-9);
@@ -356,7 +351,6 @@ mod tests {
 
     #[test]
     fn a_sender_that_stops_for_the_rest_of_a_span_shows_the_stop() {
-        // sends until 6 s of a 10 s span, then nothing
         let seen = sender(100, 6000, &[]);
         let cadence = cadence(&seen, &[(ms(0), ms(10_000))], 40);
         assert_eq!(cadence.median_gap, ms(100));
@@ -393,7 +387,6 @@ mod tests {
             ),
             (ms(3000), ms(2000), 1)
         );
-        // and a sender that sends nothing at all is silent throughout
         let quiet = sender(100, 10_000, &[(0, 10_000)]);
         let cadence = super::cadence(&quiet, &[(ms(0), ms(4000)), (ms(5000), ms(9000))], 40);
         let silences = cadence.silences(cadence.silence_threshold(ms(150)));
@@ -436,13 +429,11 @@ mod tests {
     #[test]
     fn gaps_are_measured_inside_spans_only() {
         let seen = sender(100, 4000, &[(1000, 3000)]);
-        // two spans that leave the long stop out
         let cadence = cadence(&seen, &[(ms(0), ms(1000)), (ms(3000), ms(4000))], 40);
         assert_eq!(cadence.large, 20);
         assert_eq!(cadence.span, ms(2000));
         assert_eq!(cadence.longest_gap, ms(100));
         assert!(cadence.gaps.iter().all(|gap| gap.length == ms(100)));
-        // the same packets in one span: the stop is there
         let whole = super::cadence(&seen, &[(ms(0), ms(4000))], 40);
         assert_eq!(whole.longest_gap, ms(2100));
         assert_eq!(whole.median_gap, ms(100));

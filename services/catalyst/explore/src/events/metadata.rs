@@ -106,8 +106,7 @@ pub(super) fn default_image(raw: &Map<String, Value>, events_base_url: &str) -> 
 }
 
 fn refresh_poster(raw: &mut Map<String, Value>, creating: bool, events_base_url: &str) {
-    // Provenance is local authoring metadata in the existing document, never
-    // inferred from a poster URL that an organizer may have chosen explicitly.
+    // Provenance is local authoring metadata in the existing document, never inferred from a poster URL an organizer may have chosen.
     let generated = text(raw, "_image_source") == Some("generated")
         || (creating && text(raw, "image").is_none());
     if !generated {
@@ -129,8 +128,6 @@ pub(super) async fn enrich(
         refresh_target(raw, previous);
     }
     if let Some(user) = text(raw, "user").map(str::to_lowercase) {
-        // The deployers store a profile's metadata under `v`; the bare
-        // shape is the older rows'.
         let name: Option<String> = sqlx::query_scalar(
             "SELECT coalesce(d.entity_metadata::jsonb->'v', d.entity_metadata::jsonb)->'avatars'->0->>'name' \
              FROM content.active_pointers p JOIN content.deployments d ON d.entity_id=p.entity_id \
@@ -181,17 +178,13 @@ pub(super) async fn enrich(
         )
         && let Some(membership) = places.estate_at(conn, x, y).await?
     {
-        // A fresh native answer supersedes a stale catalogue estate. A name
-        // may only accompany the same known identity; no name is inferred.
         let old_id = raw.get("estate_id").and_then(Value::as_str);
         if old_id != membership.estate_id.as_deref() {
             raw.insert("estate_name".into(), Value::Null);
         }
         raw.insert("estate_id".into(), json!(membership.estate_id));
     }
-    // A transient catalogue miss must not change an already generated poster
-    // on an unrelated edit. A create or a move regenerates it for the new
-    // location (the estate image once the estate is known).
+    // A transient catalogue miss must not change an already generated poster on an unrelated edit; a create or move regenerates it for the new location (the estate image once known).
     if previous.is_none() || moved || place.is_some() {
         refresh_poster(raw, previous.is_none(), events_base_url);
     }

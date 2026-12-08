@@ -28,7 +28,6 @@ afterEach(() => {
 
 describe("approximateChargeBounds", () => {
   it("brackets the price at the rate, 2% each way, in whole credits", () => {
-    // 10 MANA at $0.25 is $2.50: 25 credits; 2% down is $2.45 (25 credits), 2% up $2.55 (26).
     const rate = { rate: 25_000_000n, decimals: 8 };
     expect(manaWeiToUsdWei(10n ** 19n, rate)).toBe(25n * 10n ** 17n);
     expect(approximateChargeBounds(10n ** 19n, rate)).toEqual({ minCents: 250n, maxCents: 260n });
@@ -89,7 +88,6 @@ describe("fetchAuthorizedCharge", () => {
   it("asks the node's ledger for the salt, signed as the buyer", async () => {
     const calls = answer(json({ usdCents: 50, lines: 1, status: "pending" }));
     expect(await fetchAuthorizedCharge(SALT, identity)).toEqual({ status: "found", charge: { cents: 50, lines: 1, status: "pending" } });
-    // The route the node serves the charge at (ENDPOINTS.creditAuthorizationCharge), signed for that path.
     expect(calls[0].url).toBe(`/shop-api/v1/credit-authorizations/${SALT}`);
     expect(
       [...new Headers(calls[0].init.headers).entries()].some(

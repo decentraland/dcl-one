@@ -1,7 +1,4 @@
-/* filter-names (291px): the categories and the price as ShopFilterSection's filterSection variant, a 1px White 20
-   divider after each, then More filters (the On Sale row with an sm switch, 28x18). In the categories, Wearables and
-   Emotes are closed filter-sections that lead to their pages, and the NAMEs row (bold/menu-item, 36px, a 20px icon) is
-   the checked one, on the pressed fill. The price is ShopPriceRange, in MANA. */
+/* Filter panel (291px): categories and MANA price as ShopFilterSection's filterSection variant, a 1px White 20 divider after each, then More filters. The checked NAMEs row sits on the pressed fill. */
 @layer dcl.components {
   .filters {
     display: flex;
@@ -11,7 +8,6 @@
     font-family: 'Inter', sans-serif;
   }
 
-  /* More filters: the On Sale row right under the last divider's space/8. */
   .section {
     display: flex;
     flex-direction: column;
@@ -44,7 +40,6 @@
     background: var(--dcl-bg-hover);
   }
 
-  /* Wearables and Emotes are closed filter-sections of their own: space/8 above and below their header. */
   .collapsed {
     margin: var(--dcl-space-8) 0;
   }
@@ -60,8 +55,6 @@
     flex-direction: column;
     gap: var(--dcl-space-4);
   }
-
-
 
   .item {
     display: flex;
@@ -88,7 +81,6 @@
     background: rgba(255, 255, 255, 0.05);
   }
 
-  /* navbar/places: its pin sits inside the 20px box, inset as the design's vector is. */
   .places {
     display: inline-flex;
     flex: none;
@@ -112,7 +104,6 @@
     outline-offset: -2px;
   }
 
-  /* Each divider ends its section: space/8 under it, then the next section's own space/8. */
   .divider {
     width: 100%;
     height: 1px;
@@ -127,12 +118,6 @@
     gap: 2px;
   }
 
-
-
-
-
-
-
   .problem {
     margin: var(--dcl-space-4) 0 0;
     color: var(--dcl-feedback-error);
@@ -140,13 +125,6 @@
     line-height: 1.5;
   }
 
-
-
-
-
-
-
-  /* switch, size sm: a 28x18 track of White 10 (action/primary when on) and a 14px Snow knob. */
   .switch {
     --toggle-w: 28px;
     --toggle-h: 18px;

@@ -10,11 +10,9 @@ import styles from "./CategoryFlap.module.css";
 type Props = {
   item: Pick<CatalogItem, "category" | "wearableCategory" | "rarity">;
   testId?: string;
-  /** `sm` pins the compact flap at every width (the cart's line); the default shrinks to it on narrow screens. */
   size?: "md" | "sm";
 };
 
-/** The rarity-coloured corner flap carrying the item's category glyph, over an artwork tile. */
 export default function CategoryFlap({ item, testId = "category-flap", size = "md" }: Props) {
   const icon = categoryIcon(item);
   return (

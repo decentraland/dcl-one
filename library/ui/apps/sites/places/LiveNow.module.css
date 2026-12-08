@@ -38,8 +38,7 @@
   position: relative;
 }
 
-/* Desktop: a row whose cards grow to share the width (up to 850px each), scrolling sideways once
-   four 300px cards outgrow it. The scrollport padding leaves room for keyboard focus. */
+/* Desktop: a row of cards sharing the width (850px at most each), scrolling sideways once four 300px cards overflow. */
 .rail {
   display: flex;
   justify-content: safe center;

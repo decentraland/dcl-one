@@ -16,20 +16,16 @@ import { useAccountIdentity } from "./useAccountIdentity";
 export type { AccountSection } from "./AccountSidebar";
 
 type AccountLayoutProps = {
-  /** The open section; null on `/account` itself, which a phone shows as the section menu. */
   active: AccountSection | null;
-  /** Rendered once the browser holds a session, keyed by its account so a switch starts afresh. */
   children: (identity: AuthIdentity) => ReactNode;
 };
 
-/** The browser router's position in this tab's history; 0 when there is none to read. */
 function historyIndex(): number {
   const state: unknown = typeof window === "undefined" ? null : window.history.state;
   const index = state && typeof state === "object" && "idx" in state ? Number(state.idx) : 0;
   return Number.isFinite(index) ? index : 0;
 }
 
-/** The history position the reader entered the settings at, carried by every link inside them. */
 export type AccountLinkState = { accountEntry: number };
 
 function entryOf(state: unknown): number | null {
@@ -38,10 +34,6 @@ function entryOf(state: unknown): number | null {
   return Number.isInteger(entry) && entry >= 0 ? entry : null;
 }
 
-/**
- * Where the settings were entered, and Close: back to the page before that entry, past every menu and
- * section screen visited since, or home when the settings were the first page in the tab.
- */
 function useAccountEntry(): { linkState: AccountLinkState; close: () => void } {
   const navigate = useNavigate();
   const { state } = useLocation();
@@ -56,11 +48,6 @@ function useAccountEntry(): { linkState: AccountLinkState; close: () => void } {
   };
 }
 
-/**
- * The account settings frame. From 1024px the section menu is a left rail beside the open section.
- * Below it the settings are master-detail: `/account` is the menu on its own, and each section is its
- * own screen under a "‹ Section ✕" header that goes back to the menu.
- */
 export function AccountLayout({ active, children }: AccountLayoutProps) {
   const account = useAccountIdentity();
   const { linkState, close } = useAccountEntry();

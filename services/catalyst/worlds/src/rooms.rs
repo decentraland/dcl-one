@@ -789,7 +789,6 @@ mod tests {
                 ..
             }
         ));
-        // All boundaries count, even when an earlier competing footprint is malformed.
         let other = WorldName::parse(&format!("{}-scene", short.key())).unwrap();
         seed_world_scene(&pool, &short, "scene-tail", &["invalid"], None, false, 0).await;
         seed_world_scene(&pool, &other, "tail", &["0,0"], None, false, 0).await;
@@ -942,7 +941,6 @@ mod tests {
             ws.deployment, gk.deployment,
             "one deployment through both requests"
         );
-        // The lobby carries no deployment.
         let lobby = resolve(&pool, RoomRequest::WorldLobby { world: &w })
             .await
             .unwrap();
@@ -979,8 +977,6 @@ mod tests {
                 true
             )
         );
-        // By parcel: the older scene still stands on 0,0 with its own
-        // namespace.
         let at = resolve(
             &pool,
             RoomRequest::Parcel {
@@ -1004,7 +1000,6 @@ mod tests {
             gk.deployment.as_ref().unwrap().namespace,
             "the scenes of a world have their own scopes"
         );
-        // A redeploy overlapping that one scene keeps its namespace, base moved.
         sqlx::query(
             "DELETE FROM worlds.world_scenes WHERE world_name = $1 AND entity_id = 'bafyOld'",
         )
@@ -1282,7 +1277,6 @@ mod tests {
             crate::comms::Address::parse(&format!("0x{:040x}", Uuid::new_v4().as_u128())).unwrap()
         };
         let (admin, other, late) = (wallet(), wallet(), wallet());
-        // `days` ago; a revoked grant was removed one day after it was added.
         let grant = async |place: &str, who: &crate::comms::Address, days: i32, active: bool| {
             sqlx::query(
                 "INSERT INTO social.scene_admins (place_id, admin_address, added_by, added_at, active, removed_at) \
@@ -1303,12 +1297,9 @@ mod tests {
             RealmId::parse("main").unwrap(),
         );
         let [p1, p2, p3, p4] = ["7,7", "7,8", "7,9", "8,8"].map(str::to_owned);
-        // One entity on Genesis (base "7,8") and in two worlds.
         let shared = deploy_genesis(&pool, &[&p1, &p2], " 07 , 08 ").await;
         seed_world_scene(&pool, &w, &shared, &["0,0"], None, false, 0).await;
         seed_world_scene(&pool, &w2, &shared, &["0,0"], None, false, 0).await;
-        // A second entity of the base "7,8": it takes the parcel "7,8". The
-        // first entity stays active, so two entities name one place.
         let second = deploy_genesis(&pool, &[&p2], &p2).await;
         sqlx::query(
             "UPDATE content.deployments SET deleter_deployment = NULL WHERE entity_id = $1",
@@ -1317,7 +1308,6 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        // No base that parses: one parcel that parses, then none.
         let junk = "junk".to_string();
         let partial = deploy_genesis(&pool, &[&junk, &p3], "junk").await;
         let no_parcel = deploy_genesis(&pool, &[&"none".to_string()], "junk").await;
@@ -1330,8 +1320,6 @@ mod tests {
         grant(&partial, &admin, 1, true).await;
         grant(&no_parcel, &admin, 1, true).await;
         grant("bafyGone", &admin, 1, true).await;
-        // Rows that the place has: an older revoked one loses to the active
-        // grant, a newer revocation wins over it.
         grant(&third, &admin, 3, true).await;
         grant(&p4, &admin, 9, false).await;
         grant(&third, &late, 3, true).await;
@@ -1416,7 +1404,6 @@ mod tests {
             .unwrap();
         };
         let [p1, p2, p3] = ["9,7", "9,8", "9,9"].map(str::to_owned);
-        // Two active entities of the base "9,8".
         let first = deploy_genesis(&pool, &[&p1, &p2], " 09 , 08 ").await;
         let second = deploy_genesis(&pool, &[&p2], &p2).await;
         sqlx::query(
@@ -1433,7 +1420,6 @@ mod tests {
         ban(&first, &other, "first", 5).await;
         ban(&no_parcel, &banned, "kept", 1).await;
         ban("bafyGone", &banned, "kept", 1).await;
-        // Rows the place has: a newer moved ban wins, a newer place row stays.
         ban(&third, &banned, "moved", 1).await;
         ban(&p3, &banned, "stale", 4).await;
         ban(&third, &other, "older-move", 6).await;
@@ -1502,7 +1488,6 @@ mod tests {
              VALUES ('0x0', 'v3', 'scene', $1, $2::json, timezone('UTC', now()), $3, timezone('UTC', now()), '[]'::json) RETURNING id",
         )
         .bind(&id)
-        // The content server stores entity metadata wrapped as `{"v": metadata}`.
         .bind(serde_json::json!({ "v": { "scene": { "base": p2 }, "display": { "title": "Exact Genesis" } } }))
         .bind(vec![p1.clone(), p2.clone()])
         .fetch_one(&pool)
@@ -1550,7 +1535,6 @@ mod tests {
             dep.namespace,
             "every shared realm shares the Genesis scope"
         );
-        // A preview realm's unknown scene is named, not resolved.
         let preview = resolve(
             &pool,
             RoomRequest::Adapter {

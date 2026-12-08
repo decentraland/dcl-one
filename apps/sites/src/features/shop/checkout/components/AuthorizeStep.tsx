@@ -28,7 +28,6 @@ export type AuthorizeStepProps = {
   auth: ShopAuthorization;
   step?: { index: number; total: number };
   requiredWei?: bigint;
-  /** Grants the approval (lib/authorizations setAuthorization); throws on a declined prompt or a failure. */
   grant(): Promise<void>;
   onAuthorized(): void;
   onCancel(): void;
@@ -40,8 +39,6 @@ export default function AuthorizeStep({ auth, step, requiredWei, grant, onAuthor
   const [error, setError] = useState<string | null>(null);
   const spender = contractAt(auth.chainId, auth.spenderAddress);
   const spenderName = spender?.label ?? shortAddress(auth.spenderAddress);
-  // The grant waits on the wallet: what follows it is the step's callback as it is then, never the one the click saw, and
-  // nothing once the step is gone (its purchase moved on meanwhile).
   const authorized = useRef(onAuthorized);
   authorized.current = onAuthorized;
   const shown = useRef(true);

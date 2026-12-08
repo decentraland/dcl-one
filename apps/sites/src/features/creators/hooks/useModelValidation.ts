@@ -11,10 +11,6 @@ import {
   type ValidationSource
 } from '@/data/lib/creators/validation'
 
-/**
- * Cache identity of a source: the hashes of a saved item's distinct models and their audio, with the body
- * shapes each one is worn by, or the caller's id for in-memory files.
- */
 function sourceKey(source: ValidationSource, blobId: string | undefined): unknown {
   if (source.kind === 'blob') return ['blob', blobId ?? source.mainFile]
   const { contents } = source.item
@@ -39,10 +35,6 @@ export function modelValidationKey(source: ValidationSource | null, ctx: Validat
   ] as const
 }
 
-/**
- * Query options for a model check, shared by every screen so they share one cache. Saved items' results
- * persist across reloads; a check that could not run is never persisted and never reads as a pass.
- */
 export function modelValidationQuery(
   source: ValidationSource | null,
   ctx: ValidationContext,
@@ -70,14 +62,9 @@ export function modelValidationQuery(
   })
 }
 
-/**
- * Validates every model of an item through `lib/validation`, re-running when its files, category, hides or
- * loop change. A run whose inputs change mid-flight is aborted. `null` source disables the query.
- */
 export function useModelValidation(
   source: ValidationSource | null,
   ctx: ValidationContext,
-  /** Blob sources have no stable identity of their own: the caller supplies one that changes with the files. */
   blobId?: string
 ) {
   const { t } = useTranslation()

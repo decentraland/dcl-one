@@ -27,7 +27,6 @@ type Events = {
 };
 
 export interface SpawnPointGizmoPoster {
-  /** Show a position handle at a world position (null hides it). */
   show(position: { x: number; y: number; z: number } | null): void;
 }
 
@@ -43,7 +42,6 @@ export type SpawnPositionResolver = (
 ) => { x: number; y: number; z: number } | null;
 
 export interface BevySpawnPointController extends SpawnPointController {
-  /** Route an agent-reported spawn-gizmo drag to the active onPositionChange. */
   handleGizmoCommit(position: { x: number; y: number; z: number }): void;
   /**
    * Re-resolve the attached spawn point's position and re-show the handle. Call

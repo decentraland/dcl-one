@@ -10,10 +10,8 @@ import unittest
 
 SOURCE = Path(__file__).resolve().parents[2] / "library/vendor/rusty_enet"
 
-
 def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
-
 
 def reseal(root, relative):
     manifest = root / "checksums.sha256"
@@ -23,7 +21,6 @@ def reseal(root, relative):
     pin = json.loads(pin_path.read_text())
     pin["manifests"]["checksums.sha256"] = sha(manifest)
     pin_path.write_text(json.dumps(pin), newline="\n")
-
 
 class ProvenanceTests(unittest.TestCase):
     def test_known_bad_sources_manifests_and_patches(self):
@@ -55,8 +52,6 @@ class ProvenanceTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertIn(diagnostic, result.stdout + result.stderr)
 
-# A bare local repository exercises the actual fetch/tree/blob boundary. No fetched
-# file is checked out or executed; these fixtures do not need a public network.
 class OnlineProvenanceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -122,7 +117,6 @@ class OnlineProvenanceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "cannot fetch exact upstream commit"):
             self.guard.verify_tree(str(self.repo), "f" * 40, self.manifest)
 
-
     def test_required_online_ci_step_and_relevant_selection(self):
         workflow = (SOURCE.parents[2] / ".github/workflows/development.yml").read_text()
         self.guard.validate_workflow(workflow)
@@ -140,12 +134,9 @@ class OnlineProvenanceTests(unittest.TestCase):
                     workflow.replace("    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' && needs.changes.outputs.rust != 'false' }}\n", ""),
                     workflow.replace("    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' && needs.changes.outputs.rust != 'false' }}\n", "    if: ${{ success() }}\n"),
                     workflow.replace("    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' && needs.changes.outputs.rust != 'false' }}\n", "    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' && needs.changes.outputs.rust != 'false' }}\n    continue-on-error: true\n"),
-                    # The skip must stay tied to the plan's comparison, never an unconditional or looser one.
                     workflow.replace("    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' && needs.changes.outputs.rust != 'false' }}\n", "    if: ${{ !cancelled() && false }}\n"),
-                    # Without a plan the outputs are empty: the job must run then.
                     workflow.replace("needs.changes.outputs.rust != 'false' }}", "needs.changes.outputs.rust == 'true' }}")]
         for bad in mutations:
-            # Every mutation must actually change the workflow, or the test would prove nothing.
             self.assertNotEqual(bad, workflow)
             with self.subTest(bad=bad[:80]), self.assertRaisesRegex(ValueError, "online provenance"):
                 self.guard.validate_workflow(bad)
@@ -160,7 +151,6 @@ class OnlineProvenanceTests(unittest.TestCase):
         revision = self.git("-C", str(self.repo), "rev-parse", "HEAD").decode().strip()
         with self.assertRaisesRegex(ValueError, "unsupported upstream tree entry"):
             self.guard.verify_tree(str(self.repo), revision, dict(self.manifest, link=hashlib.sha256(b"outside").hexdigest()))
-
 
 if __name__ == "__main__":
     unittest.main()

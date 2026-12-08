@@ -21,7 +21,6 @@ interface AuthorData {
   isLoading: boolean;
 }
 
-// Cache to store fetched author data
 const authorDataCache = new Map<string, AuthorData>();
 
 const DECENTRALAND_FOUNDATION_KEY = 'decentraland foundation';
@@ -38,14 +37,11 @@ const EMPTY_AUTHOR_DATA: AuthorData = {
 };
 
 const SMART_TOOLTIP_DELAY = 500;
-// Room the name tooltip and its gap take above or below a tile.
 const NAME_TOOLTIP_HEADROOM = 40;
 
 type NamePosition = 'top center' | 'bottom center' | 'left center';
 
-// A tile scrolled to the top of the list has no room above it under the catalog header: a tip
-// there would cover the asset pack path. It opens below the tile, or, with no room there either,
-// to its left (the smart item preview takes the right).
+// No room above a tile at the top of the list: the tip opens below it, or to its left.
 const getNameTooltipPosition = (tile: HTMLElement | null): NamePosition => {
   const header = tile?.closest('.assets-catalog')?.querySelector('.assets-catalog-header');
   if (!tile || !header) return 'top center';
@@ -229,8 +225,7 @@ const AssetContainer: React.FC<AssetContainerProps> = ({ value, onAddToFilesyste
   const isSmartItem = useMemo(() => isSmart(value), [value]);
   const [isOpen, setIsOpen] = useState(false);
   const [isHovered, setIsHovered] = useState(false);
-  // The name tooltip is portaled to the body, so once the grid scrolls it follows the tile out of
-  // the panel and over the viewport. Hide it on any scroll until the pointer re-enters the tile.
+  // The portaled name tooltip would drift over the viewport on scroll, so hide it on any scroll.
   const [hiddenByScroll, setHiddenByScroll] = useState(false);
   const [namePosition, setNamePosition] = useState<NamePosition>('top center');
   const assetRef = useRef<HTMLDivElement>(null);

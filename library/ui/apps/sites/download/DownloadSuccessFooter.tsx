@@ -31,17 +31,13 @@ type FooterColumn = { id: string; title: ReactNode; links: readonly FooterLink[]
 type FooterLocale = { code: string; label: string }
 
 type DownloadSuccessFooterProps = {
-  /** Alt text of the Decentraland wordmark. */
   wordmarkLabel: string
   newsletter: { title: ReactNode; src: string }
   connectLabel: ReactNode
-  /** The phone layout's heading above the collapsible columns. */
   menuLabel: ReactNode
   columns: readonly FooterColumn[]
   language: {
-    /** Names the list of languages. */
     listLabel: string
-    /** Names the trigger with the current language, e.g. "Change language: English". */
     triggerLabel: (current: string) => string
     locales: readonly FooterLocale[]
     current: string
@@ -49,13 +45,10 @@ type DownloadSuccessFooterProps = {
   }
   legal: readonly FooterLink[]
   copyright: ReactNode
-  /** A Getting started or Resources link was followed, e.g. for analytics. */
   onLinkClick?: (link: FooterLink) => void
-  /** A social profile link was followed, named by its platform. */
   onSocialClick?: (platform: string) => void
 }
 
-// The flags source Sites shows for its six languages (twemoji, vendored under assets/flags).
 const FLAGS: Record<string, string> = {
   en: flagGb,
   es: flagEs,
@@ -124,8 +117,6 @@ function Newsletter({ newsletter }: { newsletter: DownloadSuccessFooterProps['ne
   )
 }
 
-/** Listbox switcher: opening focuses the selected option, arrows/Home/End move (one tab stop),
-    Enter/Space pick, Escape or picking closes and returns focus to the trigger, Tab closes. */
 function LanguageSwitcher({ language }: { language: DownloadSuccessFooterProps['language'] }) {
   const { locales, current, onChange } = language
   const [open, setOpen] = useState(false)
@@ -258,7 +249,6 @@ function LanguageSwitcher({ language }: { language: DownloadSuccessFooterProps['
   )
 }
 
-/** The footer of the Sites home and download pages, as source Sites' LandingFooter. */
 function DownloadSuccessFooter({
   wordmarkLabel,
   newsletter,

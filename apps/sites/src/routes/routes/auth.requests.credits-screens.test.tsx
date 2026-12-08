@@ -39,9 +39,7 @@ const METADATA_URL = "https://metadata.example/collection/42";
 
 type Call = { url: string; method: string; body: unknown };
 type Options = {
-  /** The statuses the outcome posts get, in order; 200 once they run out. */
   outcomes?: number[];
-  /** Holds every outcome post until it resolves. */
   holdOutcomes?: Promise<void>;
 };
 
@@ -140,7 +138,6 @@ function signInWithEmail() {
   localStorage.setItem(THIRDWEB_SESSION_KEY, JSON.stringify({ token: "tw-session-token", address: BUYER }));
 }
 
-/** Acknowledges the seller's address without code, then confirms. */
 async function confirmPurchase() {
   expect(await screen.findByText("Confirm your purchase")).toBeTruthy();
   const confirm = screen.getByRole("button", { name: "Confirm purchase" }) as HTMLButtonElement;
@@ -152,7 +149,6 @@ async function confirmPurchase() {
 const outcomes = (calls: Call[]) => calls.filter((c) => c.url.endsWith("/outcome")).map((c) => c.body);
 
 beforeEach(() => {
-  // Only the clock: the trade and the credit in the fixtures are valid around NOW_SECONDS.
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(NOW_SECONDS * 1000);
   localStorage.clear();
@@ -177,11 +173,9 @@ describe("the credits purchase screen", () => {
     expect(screen.getByTestId("credits-purchase-item-name").textContent).toBe("Silver Visor");
     expect(screen.getByText("epic")).toBeTruthy();
     expect(screen.getByTestId("credits-purchase-price").textContent).toBe("5 credits");
-    // The technical details name it as a token, not a collection item.
     const details = screen.getByTestId("credits-purchase-details").textContent ?? "";
     expect(details).toContain("Token contract");
     expect(details).toContain("Token id42");
-    // A token is read from its collection's tokenURI, never from the catalyst's collection items.
     expect(calls.some((c) => c.url === METADATA_URL)).toBe(true);
     expect(calls.some((c) => c.url === "/content/entities/active")).toBe(false);
 

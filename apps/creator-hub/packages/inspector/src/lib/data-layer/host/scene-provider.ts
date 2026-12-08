@@ -50,9 +50,7 @@ export class SceneProvider implements StateProvider {
   private scene: SceneWithDefaults;
   private readonly fs: FileSystemInterface;
   private pendingSceneUpdates = new Map<string, Partial<Scene>>();
-  /** The Scene component's fields as the editor last loaded or wrote them. */
   private synced: Partial<Scene>;
-  /** The Scene component's fields as the engine holds them now. */
   private latest: Partial<Scene>;
   /**
    * Serializes writes. Never rejects: a failed write is recorded on `saveError` and leaves
@@ -60,7 +58,6 @@ export class SceneProvider implements StateProvider {
    * save that reaches nobody.
    */
   private saveQueue: Promise<void> = Promise.resolve();
-  /** The in-memory scene has edits that are not on disk yet — or whose write failed. */
   private dirty = false;
   private saveError: Error | null = null;
 

@@ -1,6 +1,3 @@
-// DOMAIN: the page→shell protocol behind the Google Ads conversion — the engine's "First Move In
-// World" Segment event (relayed as an `analytics` message) posts `bevy-shell:in-world` with the login
-// type and the analytics session, once per page load; reaching the world alone does not.
 
 import { describe, expect, it, vi } from 'vitest'
 import { act, waitFor } from '@testing-library/react'
@@ -14,9 +11,6 @@ vi.mock('@explorer-core/lib/shell', () => ({ inShell: true, postToShell: vi.fn()
 const inWorldPosts = (): unknown[] => vi.mocked(postToShell).mock.calls.map(([m]) => m).filter((m) => m.type === 'bevy-shell:in-world')
 const sessionPosts = (): unknown[] => vi.mocked(postToShell).mock.calls.map(([m]) => m).filter((m) => m.type === 'bevy-shell:session')
 
-// The shell asks before the page goes only while a session runs
-// (apps/bevy-explorer/src/play/shell/mount.ts), and only for a player who turned the question on in
-// Settings.
 describe('the session word to the shell', () => {
   it('says no session while the player has not turned the question on, and one as soon as they do', async () => {
     setAskBeforeLeaving(false)
@@ -46,19 +40,16 @@ describe('in-world conversion', () => {
   it('posts bevy-shell:in-world on the first move, once per page load, with the login type and the session', async () => {
     const h = renderSession({ userId: null })
     await enterAsGuest(h)
-    // in world, standing still: Jump In is not the conversion, nor is any other engine event
     h.driver.emit({ kind: 'analytics', event: 'Explorer Move To Parcel', properties: { position: '1,1' } })
     expect(inWorldPosts()).toEqual([])
 
     h.driver.emit({ kind: 'analytics', event: 'First Move In World', properties: {} })
     expect(inWorldPosts()).toEqual([{ type: 'bevy-shell:in-world', login_type: 'guest', session_id: sessionId() }])
 
-    // the engine reports a first move per login; the page reports once per load
     h.driver.emit({ kind: 'analytics', event: 'First Move In World', properties: {} })
     expect(inWorldPosts()).toHaveLength(1)
   })
 
-  // ?guest=1 skips the welcome page, so nothing has said the terms are accepted on this install
   it('does not post without the terms accepted', async () => {
     vi.mocked(postToShell).mockClear()
     window.history.replaceState(null, '', '/?guest=1&position=10,20')

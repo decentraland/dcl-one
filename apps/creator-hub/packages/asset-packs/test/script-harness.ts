@@ -9,7 +9,6 @@ export const triggers = {
   exit: [] as TriggerHandler[],
 };
 
-/** Stands in for `@dcl/sdk/ecs`: the real `@dcl/ecs`, every component bound to its helpers, and trigger-area events fired by the test. */
 export async function fakeSdkEcs() {
   const ecs = await vi.importActual<typeof Ecs>('@dcl/ecs');
   const withHelpers = Object.entries(ecs.components)
@@ -26,10 +25,6 @@ export async function fakeSdkEcs() {
   };
 }
 
-/**
- * The scene engine a smart-item script sees, with the asset-packs components defined, no
- * players and no trigger handlers left over from an earlier test.
- */
 export async function loadScriptEngine() {
   triggers.enter.length = 0;
   triggers.stay.length = 0;

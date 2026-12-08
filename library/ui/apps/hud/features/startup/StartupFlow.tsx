@@ -1,7 +1,3 @@
-// The screens from launch until a sign-in is submitted (startupScreen.ts picks one from the sign-in
-// state; the player moves between the sign-in screens here). They share one frame: the drifting logo
-// pattern on the purple vignette, laid out on a 1920x1080 canvas scaled to fit, with the footer in its
-// corner. A sign-in that fails shows Connection Error over whichever screen it was started on.
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { LogoPattern } from '../../design'
 import { EngineViewport } from '../engine/EngineViewport'
@@ -37,12 +33,9 @@ export function StartupFlow({
 }): React.JSX.Element {
   const session = useSession()
   const [view, setView] = useState<View>({ screen: 'guestOrSignUp' })
-  // a new account's two steps, and the look it picked (worn by its avatar, deployed with its name)
   const [step, setStep] = useState<'look' | 'name'>('look')
   const [look, setLook] = useState<LookChoice>({ body: 'a', slot: 0 })
   const { showLook } = session.welcome
-  // a new account starts on its look, body type A's first: one that signed out from its name screen
-  // and signs in again (a new guest, say) starts over
   const inWelcome = session.phase === 'welcome'
   useEffect(() => {
     if (inWelcome) return
@@ -59,9 +52,6 @@ export function StartupFlow({
     },
     [showLook]
   )
-  // A failed guest sign-in gets the generic Connection Error; a failed account sign-in (the desktop
-  // browser sign-in) keeps what went wrong, e.g. that no app on the computer opens Decentraland's
-  // sign-in links.
   const attempt = useRef<'guest' | 'account' | null>(null)
   const { error } = flow
   useEffect(() => {
@@ -71,11 +61,9 @@ export function StartupFlow({
     return () => abort.abort()
   }, [error])
 
-  // a sign-in that failed starts the screens over
   useEffect(() => {
     if (error != null) setView({ screen: 'guestOrSignUp' })
   }, [error])
-  // a new account's save that failed: Connection Error, on its name screen to try again
   const welcomeError = session.welcome.error
   useEffect(() => {
     if (welcomeError != null) showConnectionError()
@@ -122,8 +110,6 @@ export function StartupFlow({
 
   const screen = startupScreen(flow)
   if (screen === 'splash') return <StartupSplash />
-  // a checked email code still waiting for the engine to boot: Verifying meanwhile (once it can take
-  // the sign-in, the code screen shows Success for a moment first)
   if (flow.emailQueued && !flow.engineReady)
     return (
       <StartupFrame music={music}>
@@ -137,7 +123,6 @@ export function StartupFlow({
     flow.startWithAccount(method)
   }
 
-  // the desktop browser sign-in, under way: the methods screen waits with a spinner and Cancel
   const current: View =
     screen === 'browserSignIn' && view.screen !== 'loginSelection'
       ? { screen: 'loginSelection', email: '', emailError: false }
@@ -178,10 +163,6 @@ export function StartupFlow({
   )
 }
 
-/** The sign-in screens' frame: the pattern on the vignette and the footer, on the 1920x1080 canvas.
- *  `stage` is a new account's avatar: the engine draws the same background over the whole screen, with
- *  the avatar on its podium in the stage's column, and once it has (`stageReady`) this background
- *  fades out to show it. */
 function StartupFrame({
   music,
   stage,

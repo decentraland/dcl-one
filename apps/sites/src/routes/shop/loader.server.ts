@@ -1,7 +1,4 @@
 import { data, type RouterContextProvider } from "react-router";
-// The /shop route loaders: the page's SSR data (data/lib/shop/pages.server) with the session cookie
-// every sites document keeps. Caching is set by the routes' `headers` (shopHeaders): private, except the
-// cart document a shared cache may keep (shared-cart.ts).
 
 import type { ShopPageId } from "@shop/route-pages";
 
@@ -17,11 +14,9 @@ export async function shopLoader(
   context: Readonly<RouterContextProvider>,
 ) {
   const load = await loadShopPage(page, { request, params });
-  // A document a shared cache may keep carries no session id.
   if (context.get(publicResponseContext)) return data(load.data, { status: load.status });
   const session = sidLoader(request, context);
   const url = new URL(request.url);
-  // A friend-first-wear notification links the item page (src=ffw): its landing is that funnel's metric.
   if (page === "itemDetail" && url.searchParams.get("src") === "ffw") {
     const listing = load.data.queries.find(([key]) => key[0] === "shop-item");
     track(

@@ -71,7 +71,6 @@ function CartUpsell({ exclude }: { exclude: string[] }) {
     personalized: personal.result?.personalized,
     rowCount: personal.result?.data?.length ?? 0,
   });
-  // Without the Marketplace (market/access.tsx) the upsell is creators' primary sales only, never a resale.
   const marketplace = useMarketplace();
   const generic = useShopQuery(
     personalHidden !== null ? ["upsell-listings", marketplace ? "all" : "primary"] : null,
@@ -95,7 +94,6 @@ function CartUpsell({ exclude }: { exclude: string[] }) {
   );
 }
 
-/** Upstream's "← Cart" over the band (Cart.styles.ts Crumbs, Back); hidden at 880px and below. */
 function CartCrumbs({ onBack }: { onBack: () => void }) {
   return (
     <div className="shop-cart__crumbs">
@@ -110,8 +108,7 @@ function CartCrumbs({ onBack }: { onBack: () => void }) {
 function CartScreen() {
   const navigate = useNavigate();
   const location = useLocation();
-  // Back as upstream's, except a cart opened first (a link, a new tab, the Explorer's memory router) goes to the
-  // Shop rather than nowhere. The "default" key marks a router's first entry in both browser and memory routers.
+  // Back as upstream's, except a cart opened first (a link or a new tab) goes to the Shop. The `default` key marks a router's first entry.
   const goBack = () => (location.key !== "default" ? navigate(-1) : navigate(`${SHOP_BASE}/items`));
   const services = useShopServices();
   const nav = (location.state ?? {}) as CartNavState;
@@ -150,7 +147,6 @@ function CartScreen() {
   });
 
   const executorTopUp = Object.values(co.results).some((r) => r.status === "failed" && !!r.topUp);
-  // A purchase that stopped on a failure (not a short balance, which opens the packs): upstream's failure panel, once.
   const [failure, setFailure] = useState<{ message: string | null } | null>(null);
   const wasRunning = useRef(false);
   useEffect(() => {
@@ -180,11 +176,9 @@ function CartScreen() {
   const lineUnitsOf = (l: (typeof co.lines)[number]) => (l.asset.token.kind === "item" ? l.quantity : 1);
   const units = co.lines.reduce((n, l) => n + lineUnitsOf(l), 0);
   const isGone = (id: string) => co.offMarket.includes(id) || (co.changesByLine[id] ?? []).some((c) => c.kind === "unavailable" || (c.kind === "insufficientStock" && c.available === 0));
-  // The count is what the total prices: a line held back while access is pending counts in neither.
   const buyableUnits = co.lines.reduce((n, l) => n + (isGone(l.id) || co.heldBack.includes(l.id) ? 0 : lineUnitsOf(l)), 0);
   const allUnavailable = co.lines.length > 0 && co.lines.every((l) => isGone(l.id));
   const signedOut = co.session.kind === "signedOut";
-  // One CTA per rail the balances support (upstream's PaymentCtas), priced off the lines' own offers.
   const buyable = co.lines.filter((l) => !isGone(l.id));
   const summaryRails = cartRails({
     lines: buyable,
@@ -245,8 +239,6 @@ function CartScreen() {
   const balanceUnknown = !signedOut && co.balanceError;
   const shownBlockers = co.blockers.filter((b) => b !== CREDITS_SHORT);
 
-  // The cart's checkout dialog (upstream's CartCheckoutModal): the progress while the purchase runs (its approval draws
-  // its own step), the failure once it stops, the packs when the Credits fall short.
   const sent = !!co.checkout?.groups.some((g) => g.status === "submitted" || g.status === "pending");
   const dialogPhase: CartCheckoutPhase | null =
     co.running && !co.approval
@@ -256,7 +248,6 @@ function CartScreen() {
         : co.topUp && (topUpOpen || executorTopUp)
           ? { kind: "nofunds", shortfall: Math.max(1, creditsCeil(co.topUp.shortCents)) }
           : null;
-  // The lines the Credits pay, which are what the packs top up: a line paid in MANA (a LAND resale) is not short of them.
   const checkoutLines: CheckoutLine[] = buyable.flatMap((l) => {
     const view = co.views[l.id];
     const credits = view?.options.find((o) => o.method === "credits");
@@ -373,8 +364,8 @@ function CartScreen() {
               <h2 className="shop-cart__subtitle">Purchase Summary</h2>
               <div className="shop-cart__sidebody">
                 <CartSummary partition={co.partition} units={buyableUnits} />
-                {/* Upstream shows no group until checkout: a running or interrupted one shows its progress, and a
-                    group this session cannot pay (MANA without a web3 wallet) says so before. */}
+                {
+}
                 {signedOut || (!co.checkout && Object.keys(co.results).length === 0 && co.walletNeededKeys.length === 0) ? null : (
                   <CheckoutGroups
                     groups={co.partition?.groups ?? []}
@@ -387,11 +378,8 @@ function CartScreen() {
                 <PaymentCtas
                   rails={signedOut ? [] : summaryRails.rails}
                   creditsLabel={summaryRails.rails.length > 1 ? (working ? "Working…" : "Buy with Credits") : ctaLabel}
-                  // Signed out it asks for sign-in first; otherwise each line goes back on its default way to pay.
                   creditsFallback={balanceUnknown ? null : { label: ctaLabel, onClick: () => (signedOut ? void co.confirm() : rails.fallback()) }}
                   manaShortfall={signedOut ? null : summaryRails.manaShortfall}
-                  // dcl-one keeps its guards: a price change to accept, an outage, a gone line or a wallet on
-                  // another account holds every rail. A short balance does not: its button opens the top-up.
                   busy={working || allUnavailable || (!signedOut && shownBlockers.length > 0)}
                   working={working}
                   onPay={rails.pay}
@@ -439,7 +427,6 @@ function CartScreen() {
               co.dismissTopUp();
             }
           }}
-          // Nothing to run again while something else holds the cart (a wallet, a price to accept): no Try again then.
           onRetry={
             co.canResume
               ? () => {

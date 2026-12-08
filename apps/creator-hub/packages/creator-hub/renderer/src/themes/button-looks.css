@@ -1,10 +1,4 @@
-/*
- * The Creator Hub button looks, on the ui3 Button. A button takes `hub-button`, one colour class
- * (`hub-button--primary`, `--secondary`, `--info` or `--inherit`) and, for the outlined look,
- * `hub-button--outlined`. A split button (`SplitButton`) pairs two of them.
- */
 
-/* Two hub-button classes on the disabled selector: over the disabled rule of the text and outline looks. */
 .hub-button.btn,
 .hub-button.hub-button.btn:disabled {
   min-width: 64px;
@@ -31,7 +25,6 @@
   font-weight: 600;
 }
 
-/* Color primary */
 .hub-button.btn.hub-button--primary {
   background-color: var(--dcl) !important;
 }
@@ -40,7 +33,6 @@
   background-color: var(--primary-hover) !important;
 }
 
-/* Color secondary */
 .hub-button.btn.hub-button--secondary {
   background-color: var(--dark-gray) !important;
 }
@@ -55,7 +47,6 @@
   cursor: not-allowed !important;
 }
 
-/* Color info */
 .hub-button.btn.hub-button--info {
   background-color: initial;
   border: 1px solid var(--white);
@@ -66,13 +57,11 @@
   background-color: var(--light-gray);
 }
 
-/* The outline is an inset shadow, so the padding takes the 1px a border had. */
 .hub-button.btn.hub-button--outlined {
   padding: 6px 21px;
   background-color: transparent !important;
 }
 
-/* Split button: the main button and its menu button meet with square inner corners. */
 .SplitButton {
   display: inline-flex;
   border-radius: var(--ctl-radius);

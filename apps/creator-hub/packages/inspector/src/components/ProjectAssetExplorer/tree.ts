@@ -29,7 +29,6 @@ interface TreeGenerationResult {
   filters: Set<Filter>;
 }
 
-// Main tree generation function
 export const generateAssetTree = (
   folders: AssetNodeFolder[],
   openNodes: Set<string>,
@@ -39,7 +38,6 @@ export const generateAssetTree = (
   const tree = new Map<string, TreeNode>();
   const foundFilters = new Set<Filter>();
 
-  // Initialize root node
   tree.set(ROOT, {
     children: folders.map(folder => folder.name),
     name: ROOT,
@@ -48,7 +46,6 @@ export const generateAssetTree = (
   });
   openNodes.add(ROOT);
 
-  // Helper function to process a folder and get valid children
   const processFolder = (
     folderNode: AssetNodeFolder,
     currentPath: string,
@@ -94,7 +91,6 @@ export const generateAssetTree = (
     return { children: validChildren, hasValidChildren };
   };
 
-  // Build the filtered tree
   const validRootFolders: string[] = [];
 
   for (const folder of folders) {
@@ -112,7 +108,6 @@ export const generateAssetTree = (
     }
   }
 
-  // Update root node with only valid folders
   tree.set(ROOT, {
     name: ROOT,
     type: 'folder',
@@ -123,7 +118,6 @@ export const generateAssetTree = (
   return { tree, filters: foundFilters };
 };
 
-/** The folders that hold nothing but `paths`, so removing or moving those out leaves them empty. */
 export function getEmptiedFolders(tree: Map<string, TreeNode>, paths: string[]): string[] {
   const leaving = new Set(paths);
   const parents = new Set(
@@ -134,11 +128,9 @@ export function getEmptiedFolders(tree: Map<string, TreeNode>, paths: string[]):
   );
 }
 
-/** The children of a node. The tree is the whole project; search and type filters never prune it. */
 export const getChildren = (val: string, tree: Map<string, TreeNode>): string[] =>
   tree.get(val)?.children ?? [];
 
-// Whether a file belongs in the results of the current search and type filter.
 export const isMatch = (node: TreeNode, searchTerm: string, activeFilter: Filter): boolean => {
   const matchesFilter =
     activeFilter === Filter.All ||
@@ -148,18 +140,12 @@ export const isMatch = (node: TreeNode, searchTerm: string, activeFilter: Filter
   return matchesFilter && matchesSearch;
 };
 
-/**
- * What the file area lists for `nodeId`. Without a search or type filter that is the folder's own
- * contents. With one, it is every matching file at or below the folder (the whole project when the
- * root is selected), so a filter can be narrowed by picking a folder in the tree.
- */
 export const getTiles = (
   nodeId: string,
   tree: Map<string, TreeNode>,
   searchTerm: string,
   activeFilter: Filter,
 ): TreeNode[] => {
-  // For 'all' or 'recents' with no search, just return the children or the node itself
   if ((activeFilter === Filter.All || activeFilter === Filter.Recents) && !searchTerm) {
     const node = tree.get(nodeId);
     if (!node) return [];
@@ -182,10 +168,6 @@ export const getTiles = (
   return getAllMatchingFiles(tree.get(nodeId) ?? tree.get(ROOT)!);
 };
 
-/**
- * How many files under each folder match the current search and type filter. Folders with no
- * matches are left out, so the tree can show where the results are without hiding anything.
- */
 export const countMatches = (
   tree: Map<string, TreeNode>,
   searchTerm: string,

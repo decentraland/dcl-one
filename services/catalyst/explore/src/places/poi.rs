@@ -211,8 +211,6 @@ mod tests {
         assert_eq!(sync(&pool).await.unwrap(), SyncSummary::default());
         assert_eq!(categories(&pool, "derived").await, ["art", "poi"]);
 
-        // The mirror dropping the value removes the category; rows outside
-        // the sync's scope keep a poi they hold.
         for id in ["mirrored", "off", "world"] {
             sqlx::query("UPDATE explore.place SET categories = ARRAY['poi'] WHERE id = $1")
                 .bind(id)
@@ -233,7 +231,6 @@ mod tests {
             assert_eq!(categories(&pool, id).await, ["poi"], "{id}");
         }
 
-        // The operator overlay adds a parcel and hides a mirrored one.
         crate::api::lists::set_local(&pool, POIS, "10,10", true)
             .await
             .unwrap();
@@ -253,7 +250,6 @@ mod tests {
         assert_eq!(categories(&pool, "derived").await, ["art"]);
         assert_eq!(categories(&pool, "other").await, ["art", "poi"]);
 
-        // An empty list removes nothing.
         crate::api::lists::clear_local(&pool, POIS, "10,10")
             .await
             .unwrap();
@@ -320,8 +316,6 @@ mod tests {
             .await
             .unwrap();
 
-        // No mirrored list (no lists source, or a mirror not yet filled): one
-        // operator-added parcel gains the category, and no other place loses it.
         crate::api::lists::set_local(&pool, POIS, "10,10", true)
             .await
             .unwrap();
@@ -335,7 +329,6 @@ mod tests {
         assert_eq!(categories(&pool, "held").await, ["poi"]);
         assert_eq!(categories(&pool, "added").await, ["art", "poi"]);
 
-        // Once the mirror holds the list, the merged list decides removals.
         mirror(&pool, &["30,30"]).await;
         assert_eq!(
             sync(&pool).await.unwrap(),

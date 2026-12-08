@@ -19,7 +19,6 @@ async fn the_mute_body_is_read_after_the_signature_and_as_upstream_reads_it() {
     let (user, other) = (wallet(), wallet());
 
     for method in ["post", "delete"] {
-        // the gate first: no chain, whatever the body
         for body in [b"{}".to_vec(), b"not json".to_vec(), Vec::new()] {
             let (status, v) = hit(
                 app,
@@ -29,7 +28,6 @@ async fn the_mute_body_is_read_after_the_signature_and_as_upstream_reads_it() {
             assert_gate_400(status, &v, &format!("{method} unsigned"));
         }
 
-        // then request.json(): not JSON, empty or null is the error handler's 500
         for body in [&b"not json"[..], b"", b"null"] {
             let (status, v) = hit(
                 app,
@@ -50,7 +48,6 @@ async fn the_mute_body_is_read_after_the_signature_and_as_upstream_reads_it() {
             );
         }
 
-        // any other value without a non-empty string muted_address
         for body in [
             json!({}),
             json!([]),
@@ -77,7 +74,6 @@ async fn the_mute_body_is_read_after_the_signature_and_as_upstream_reads_it() {
             );
         }
 
-        // lowercased, never trimmed
         let padded = format!(" {} ", other.address.as_str());
         for raw in ["not-an-address", "0x1234", padded.as_str()] {
             let (status, v) = hit(
@@ -93,7 +89,6 @@ async fn the_mute_body_is_read_after_the_signature_and_as_upstream_reads_it() {
         }
     }
 
-    // a valid body needs no content type, and any casing names the same wallet
     let upper = format!("0X{}", other.address.as_str()[2..].to_ascii_uppercase());
     let (status, v) = hit(
         app,

@@ -34,11 +34,6 @@ function isFramed(): boolean {
 
 type MagicCallbackProps = {
   magicApiKey: string | null;
-  /**
-   * The end of a mobile app's sign-in (the return carries one, see mobile-flow): its session, signed for the app's
-   * three months and not kept here, goes to this view, which hands it to the app.
-   */
-  /** The mobile app's handoff, which calls `onHandedOff` once the app has the session: the sign-in's success. */
   mobileHandoff?: (identity: AuthIdentity, signIn: MobileSignIn, onHandedOff: () => void) => ReactNode;
 };
 
@@ -53,7 +48,6 @@ export default function MagicCallback({ magicApiKey, mobileHandoff }: MagicCallb
   const mobile = useRef<MobileSignIn | null>(null);
   const tracker = useAuthTracker();
 
-  // A mobile app's sign-in starts again at /auth/mobile, for the same request; the site's at its sign-in page.
   const backToSignIn = useCallback(
     () => window.location.replace(mobile.current ? mobilePath(mobile.current) : loginPath(returnTo.current)),
     [],
@@ -102,12 +96,10 @@ export default function MagicCallback({ magicApiKey, mobileHandoff }: MagicCallb
         if (signIn) {
           const identity = await finishMagicSignIn(magicApiKey, MOBILE_IDENTITY_MS, { requireRedirectResult: true });
           tracker.checkpointReached(identity.signer, "social");
-          // The success is counted once the app has the session, with the method picked, as upstream's mobile callback.
           setHandoff({ identity, signIn, method: socialMethodFromState(params.get("state")) });
           return;
         }
         const identity = await finishMagicSignIn(magicApiKey);
-        // As upstream's callback: checkpoint 2 and the success, once the provider's return made the account known.
         tracker.checkpointReached(identity.signer, "social");
         tracker.loginSuccess(identity.signer, "web2");
         setIdentity(identity);

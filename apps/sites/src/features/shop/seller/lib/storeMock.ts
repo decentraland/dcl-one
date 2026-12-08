@@ -11,7 +11,6 @@ import type { SaleableCollection } from "@shop/market/saleableCollections";
 import type { CreatorSale, CreatorSaleStatus } from "./coupons";
 
 const DAY = 86_400_000
-/** The invented store's dollars: close to where MANA traded when this was written, so the figures look real. */
 const MOCK_RATE = 0.093
 const NOW = Date.now()
 
@@ -32,7 +31,6 @@ const item = (n: number, name: string, minted: number, cap: number, state: Store
   state
 })
 
-/** A rising trend, a spiky one, a fading one and a flat one, so every shape the chart can draw is on screen. */
 const TRENDS: number[][] = [
   [0, 1, 1, 2, 3, 3, 5, 6, 8, 9, 11, 13, 16, 21],
   [2, 9, 1, 0, 7, 2, 11, 1, 0, 6, 14, 2, 8, 3],
@@ -179,11 +177,9 @@ const TOP_OWNERS: TopOwner[] = Array.from({ length: 23 }, (_, i) => ({
   items: Math.max(1, 12 - i),
   collections: Math.max(1, 6 - Math.floor(i / 3)),
   lastAcquiredAt: NOW - ((i * 7) % 23) * DAY - i * 3_600_000,
-  // One who holds little but spent the most, so sorting by spend visibly reorders the list.
   spentWei: String(BigInt(i === 5 ? 2400 : 1200 - i * 45) * 10n ** 18n)
 }))
 
-/** A page of the invented store's owners, sorted and paged the way the server does it. */
 export function mockTopOwners(
   sort: { key: TopOwnersSort; dir: 'asc' | 'desc' },
   page: number,
@@ -204,14 +200,6 @@ export function mockTopOwners(
   return { data: sorted.slice(page * perPage, (page + 1) * perPage), total: sorted.length }
 }
 
-/**
- * Two discounts, on the two collections whose rows read differently because of them: one on the store's
- * best seller and one on a collection with nothing left, which is the mistake the page should make visible.
- *
- * Whole sales rather than a contract-to-percentage map, so the table and the discounts panel read the same
- * source. They used to be fed separately, and the panel announced that nothing was running while two rows
- * above it wore a discount chip.
- */
 const sale = (
   n: number,
   contract: string,
@@ -257,20 +245,12 @@ export const mockSales: CreatorSale[] = [
   sale(5, `0xmock${'3'.padStart(36, '0')}`, 20, 60 * DAY, -57 * DAY, 3, 'cancelled')
 ]
 
-/** Saves per item, so the column beside "sold" has the pair that makes it a reading rather than a number. */
 export const mockSaves = new Map<string, number>(
   mockStats.collections.flatMap(c =>
     c.items.map((item, i) => [item.key, [41, 3, 128, 0, 17, 6, 92, 1][i % 8]!] as [string, number])
   )
 )
 
-/**
- * A page of sales for the recent-sales table, which otherwise reads empty here: the invented store has no
- * address, so the feed it is paged from has nothing to answer with.
- *
- * Mixed on purpose — first sales and resales, named buyers and bare addresses, minutes ago and days ago —
- * because those are the rows whose kind chip, face fallback and relative date the table has to get right.
- */
 const SALE_ITEMS = mockStats.collections.flatMap(c => c.items.map(item => [c.contractAddress, item] as const))
 
 export const mockSaleRows: SaleRow[] = SALE_ITEMS.slice(0, 5).map(([contractAddress, item], i) => ({
@@ -286,10 +266,6 @@ export const mockSaleRows: SaleRow[] = SALE_ITEMS.slice(0, 5).map(([contractAddr
   tokenId: i === 3 ? '1042' : null
 }))
 
-/**
- * Two years of sales for the chart, with a season in them: a summer lull and a spike each autumn, so the
- * comparison against last year has a shape to show. Deterministic, so a screenshot is the same every time.
- */
 export const mockChartRows: SaleRow[] = (() => {
   const rows: SaleRow[] = []
   let seed = 7
@@ -323,7 +299,6 @@ export const mockChartRows: SaleRow[] = (() => {
   return rows
 })()
 
-/** Two years of daily closes for the invented store, drifting around {@link MOCK_RATE} so a chart in dollars has a shape. */
 export const mockRateBook: Map<string, number> = (() => {
   const book = new Map<string, number>()
   for (let day = 0; day < 740; day++) {
@@ -333,7 +308,6 @@ export const mockRateBook: Map<string, number> = (() => {
   return book
 })()
 
-/** A page of resales of the invented store's items, with the royalty each paid, newest first. */
 export function mockRoyalties(
   page: number,
   perPage: number
@@ -358,10 +332,6 @@ export function mockRoyalties(
   return { data: rows.slice(page * perPage, (page + 1) * perPage), total: rows.length, royaltiesWei: String(total) }
 }
 
-/**
- * The invented store's collections as the discount flow sees them, so a preview can walk the whole flow.
- * One item is priced low enough that a small cut rounds back to its price.
- */
 export const mockSaleable: SaleableCollection[] = mockStats.collections.map((collection, c) => {
   const items = collection.items.map((entry, i) => ({
     key: entry.key,

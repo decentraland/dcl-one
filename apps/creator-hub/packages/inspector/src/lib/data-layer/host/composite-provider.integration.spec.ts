@@ -36,7 +36,6 @@ function positionOf(composite: any, entity: number) {
 
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
-/** Holds composite writes until `release()`, so a test can land an edit mid-write. */
 function holdCompositeWrites(fs: Awaited<ReturnType<typeof feededFileSystem>>['fs']) {
   const original = fs.writeFile;
   let held = true;
@@ -63,7 +62,6 @@ function holdCompositeWrites(fs: Awaited<ReturnType<typeof feededFileSystem>>['f
   };
 }
 
-/** Makes composite writes fail until `stop()` is called. */
 function breakCompositeWrites(fs: Awaited<ReturnType<typeof feededFileSystem>>['fs']) {
   const original = fs.writeFile;
   fs.writeFile = async (path: string, content: Buffer) => {
@@ -144,9 +142,7 @@ describe('CompositeProvider', () => {
   });
 
   describe('when two edits land inside the autosave throttle window', () => {
-    // The second edit is throttled out of its own save, and nothing else is queued behind
-    // it. Only the trailing save gets it to disk; without one it stays in memory and a
-    // publish right after packages a composite without it.
+    // The second edit is throttled out of its own save; only the trailing save writes it.
     it('should still persist the last edit of the burst', async () => {
       const mocked = await mockedRpcInit();
       await initRpcMethods(mocked.fs, mocked.engine, mocked.addEngineListener);
@@ -156,14 +152,12 @@ describe('CompositeProvider', () => {
 
       Transform.createOrReplace(entity, { position: { x: 1, y: 0, z: 0 } });
       await mocked.engine.update(1);
-      // Long enough for the state manager's setTimeout(0) batch to commit as its own
-      // transaction, short enough to stay inside the 100 ms throttle window.
+      // Long enough for setTimeout(0) to commit as its own transaction, within the 100 ms throttle.
       await wait(5);
 
       Transform.createOrReplace(entity, { position: { x: 7, y: 0, z: 0 } });
       await mocked.engine.update(1);
 
-      // Past the throttle window, so a trailing save has had its chance to run.
       await wait(300);
 
       expect(positionOf(await readComposite(mocked.fs), entity)).toMatchObject({ x: 7 });
@@ -171,9 +165,7 @@ describe('CompositeProvider', () => {
   });
 
   describe('when an edit lands while the trailing save is still writing', () => {
-    // The trailing save does not hold the transaction queue, so the edit is processed while
-    // the write is in flight. Marking the provider clean when that write finishes would
-    // leave the edit in memory with nothing left to save it.
+    // The trailing save does not hold the transaction queue, so an edit is processed while its write is in flight.
     it('should still persist that edit', async () => {
       const mocked = await mockedRpcInit();
       await initRpcMethods(mocked.fs, mocked.engine, mocked.addEngineListener);

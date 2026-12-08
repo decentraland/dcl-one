@@ -57,9 +57,6 @@ pub(crate) async fn start_private_voice_chat(
     me: &str,
     callee: &str,
 ) -> Result<Uuid, Refusal> {
-    // Upstream `startPrivateVoiceChat` (`src/logic/voice/voice.ts:36-58`): a
-    // self-call, a blocked pair and the privacy refusal are all
-    // `VoiceChatNotAllowedError`.
     if callee.eq_ignore_ascii_case(me) {
         return Err(Refusal::Forbidden(VOICE_CHAT_NOT_ALLOWED.into()));
     }
@@ -87,7 +84,6 @@ pub(crate) async fn start_private_voice_chat(
     {
         return Err(Refusal::Internal("Invalid Gatekeeper user address".into()));
     }
-    // Community-call presence is disclosed only once block and privacy allow the call.
     if pre.caller_in_community_voice {
         return Err(Refusal::Conflict(
             "Cannot start private voice chat while in a community voice chat".into(),

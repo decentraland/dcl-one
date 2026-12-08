@@ -100,7 +100,6 @@ pub fn socket_alias(router: Router, state: State) -> Router {
 }
 /// Install the complete public hosts outside shared path normalization and middleware.
 pub fn mount_services(shared: Router, state: State, stats: Router, connector: Router) -> Router {
-    // Camera Reel keeps its route spelling, including the Swagger UI directory.
     let camera_reel = shared.clone();
     let shared = tower_http::normalize_path::NormalizePath::trim_trailing_slash(shared);
     let assembled = merge_root(
@@ -199,7 +198,6 @@ impl Route {
 }
 fn structural_route(path: &str, shared_root: bool) -> Option<Route> {
     let path = path.strip_suffix('/').unwrap_or(path);
-    // Probe middleware run before the application router.
     for (p, r) in [
         ("/health/live", Route::Live),
         ("/health/ready", Route::Ready),
@@ -381,7 +379,6 @@ fn cors(reply: &mut Reply, headers: &HeaderMap, options: bool) {
 async fn dispatch(AxumState(state): AxumState<State>, request: Request) -> Response {
     dispatch_scoped(state, request, false).await
 }
-// The HTTP/1 parser accepts a finite method set.
 const NODE_METHODS: &[&str] = &[
     "ACL",
     "BIND",
@@ -451,7 +448,6 @@ async fn dispatch_scoped(state: State, request: Request, shared_root: bool) -> R
         cors(&mut reply, &request.headers, true);
         return reply.response(false);
     }
-    // URL parsing normalizes dot segments while retaining encoded slashes and repeats.
     let normalized =
         url::Url::parse(&format!("http://statistics.invalid{}", request.uri.path())).ok();
     let path = normalized

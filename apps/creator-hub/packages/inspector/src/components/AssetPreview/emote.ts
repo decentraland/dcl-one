@@ -1,13 +1,8 @@
 import type { AssetContainer } from '@babylonjs/core/assetContainer';
 
 /**
- * Whether a loaded glTF is an emote.
- *
- * Both conditions are required, and each rules out a case the other admits. An emote is an
- * animation authored against the avatar armature: with no clip there is nothing for the emote
- * preview to seek through, and with no avatar rig an ordinary animated scene model — a door,
- * a windmill — would be renamed and previewed as an emote. `Armature_Prop` covers emotes that
- * carry a prop.
+ * Whether a loaded glTF is an emote: it needs both an animation clip and the avatar armature
+ * (`Armature_Prop` covers emotes that carry a prop). Either alone admits scene models.
  */
 export function isEmoteContainer(
   container: Pick<AssetContainer, 'animationGroups' | 'transformNodes'>,

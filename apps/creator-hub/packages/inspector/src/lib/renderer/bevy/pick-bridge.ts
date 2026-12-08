@@ -23,7 +23,6 @@ import type { RendererEvents } from '../types';
  * `to:'page'` is agent→inspector; we ignore anything else (incl. our own posts).
  */
 
-/** Validate + narrow a raw bus message to a well-formed agent→inspector one. */
 function toAgentMsg(data: unknown): AgentToPage | null {
   if (!data || typeof data !== 'object') return null;
   const env = data as Partial<BusEnvelope>;
@@ -72,17 +71,9 @@ export interface PickBridgeOptions {
     entity: Entity,
     world: { x: number; y: number; z: number },
   ) => { x: number; y: number; z: number };
-  /**
-   * Test seam: the BroadcastChannel-like object to listen on. Defaults to a real
-   * `BroadcastChannel('dcl-editor-bus')`. Tests inject a fake.
-   */
   channel?: { onmessage: ((ev: { data: unknown }) => void) | null; close(): void };
 }
 
-/**
- * Translate agent reverse-channel messages into renderer events. Returns a
- * disconnect fn that detaches the listener and closes the channel.
- */
 export function createPickBridge(options: PickBridgeOptions): () => void {
   const { events } = options;
   const channel =

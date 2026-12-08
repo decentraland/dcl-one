@@ -265,13 +265,10 @@ async fn pages(pool: &PgPool, settings: &Settings, now: DateTime<Utc>) -> anyhow
             .await?;
         if rows.is_empty() {
             txn.rollback().await?;
-            // Nothing left up to the bound.
             notice_cursor::report_lag(PRODUCER, 0, 0);
             break;
         }
-        // Which contracts are collections, the tokens' descriptions and the
-        // catalogue's wait from one snapshot, so a publication that covers a
-        // bid's block never meets an older copy of its collection or item.
+        // Collection flags, token descriptions and the catalogue's wait come from one snapshot, so a publication covering a bid's block never meets an older copy.
         let (metas, wait) = {
             let mut snap = catalogue::read_snapshot(pool).await?;
             let contracts: Vec<String> = rows.iter().map(|r| r.contract_address.clone()).collect();
@@ -326,7 +323,6 @@ async fn pages(pool: &PgPool, settings: &Settings, now: DateTime<Utc>) -> anyhow
             break;
         };
         let (done_block, done_log) = (last.block_number, last.log_index);
-        // A ready collection bid still owing a backfill passed its hold bound.
         for r in ready.iter().filter(|r| r.collection && r.backfill_owed) {
             tracing::warn!(
                 block = r.block_number,
@@ -336,7 +332,6 @@ async fn pages(pool: &PgPool, settings: &Settings, now: DateTime<Utc>) -> anyhow
                 "bid_received: the contract's nft backfill outlasted the hold; the bid is not announced"
             );
         }
-        // Every bid before the first held one is described.
         let batch: Vec<NewNotification> = ready
             .iter()
             .filter_map(|r| {
@@ -347,7 +342,6 @@ async fn pages(pool: &PgPool, settings: &Settings, now: DateTime<Utc>) -> anyhow
         emitted += insert_notifications(&mut *txn, &batch).await?;
         notice_cursor::advance(&mut txn, PRODUCER, None, done_block, done_log).await?;
         txn.commit().await?;
-        // A page short of full read everything up to the bound.
         let drained = held.is_none() && rows.len() < crate::market::casts::page(PAGE_SIZE);
         notice_cursor::report_lag(
             PRODUCER,
@@ -589,7 +583,6 @@ mod tests {
         .execute(pool)
         .await
         .unwrap();
-        // Token 7 is minted to OWNER and sold to NEW_OWNER at block 90.
         nft(pool, 7, NEW_OWNER, 10, 90).await;
         transfer(pool, 10, 0, 7, nft_zero(), OWNER).await;
         transfer(pool, 90, 0, 7, OWNER, NEW_OWNER).await;
@@ -675,8 +668,6 @@ mod tests {
         let pool = &db.pool;
         use crate::market::catalogue::owning;
         let s = settings(true);
-        // Token 7 is minted to OWNER and sold to NEW_OWNER at block 90; the
-        // collection is not in the catalogue yet.
         nft(pool, 7, NEW_OWNER, 10, 90).await;
         transfer(pool, 10, 0, 7, nft_zero(), OWNER).await;
         transfer(pool, 90, 0, 7, OWNER, NEW_OWNER).await;
@@ -696,7 +687,6 @@ mod tests {
         assert_eq!(cursor(pool).await, (100, i32::MAX), "held below the bid");
         assert!(stored(pool).await.is_empty());
 
-        // The fold publishes block 105 with the collection and its item.
         sqlx::query(
             "INSERT INTO shop.collections (network, contract_address, chain_id, name, creator, owner, urn, is_completed, is_approved, is_editable, created_at, updated_at, reviewed_at, mirrored_at) \
              VALUES ('matic', $1, 137, 'Coll', $2, $2, 'urn:coll', true, true, false, 1, 1, 1, timezone('UTC', now()))",
@@ -745,16 +735,15 @@ mod tests {
         seed_assets(pool).await;
         let s = settings(false);
         let one_mana = "1000000000000000000";
-        // A cutover seed (`catalyst shop notice-rewind`) just before block 60.
         notice_cursor::seed(pool, PRODUCER, None, 59, i32::MAX)
             .await
             .unwrap();
 
-        bid(pool, 50, 7, BIDDER, one_mana).await; // before the seed
-        bid(pool, 70, 7, BIDDER, "1500000000000000000").await; // owner: OWNER
-        bid(pool, 80, 7, OWNER, one_mana).await; // the owner's own bid
-        bid(pool, 95, 7, BIDDER, "2000000000000000000").await; // owner: NEW_OWNER
-        bid(pool, 150, 7, BIDDER, one_mana).await; // past the published nft block
+        bid(pool, 50, 7, BIDDER, one_mana).await;
+        bid(pool, 70, 7, BIDDER, "1500000000000000000").await;
+        bid(pool, 80, 7, OWNER, one_mana).await;
+        bid(pool, 95, 7, BIDDER, "2000000000000000000").await;
+        bid(pool, 150, 7, BIDDER, one_mana).await;
 
         assert_eq!(
             run_once(pool, &s, Utc::now()).await.unwrap(),
@@ -819,7 +808,6 @@ mod tests {
             "the bid at 150, once the nft index passes it"
         );
 
-        // A replay over the same logs inserts nothing twice.
         sqlx::query(
             "UPDATE shop.notification_cursor SET block_number = 59, log_index = 2147483647 WHERE producer = 'bid_received'",
         )
@@ -833,7 +821,6 @@ mod tests {
         );
         assert_eq!(stored(pool).await.len(), 3);
 
-        // A recent bid on a collection token no index describes waits while the mirror runs.
         bid(pool, 190, 9, BIDDER, one_mana).await;
         recent(pool, 190).await;
         let mirrored = settings(true);
@@ -879,7 +866,7 @@ mod tests {
         let (on, off) = (settings(true), settings(false));
         let one_mana = "1000000000000000000";
 
-        bid(pool, 50, 7, BIDDER, one_mana).await; // history
+        bid(pool, 50, 7, BIDDER, one_mana).await;
         publish(pool, INDEXER_SALES, "matic", 100, T0 + 100).await;
         publish(pool, INDEXER_NFT, "matic", 100, T0 + 100).await;
         assert_eq!(
@@ -892,17 +879,16 @@ mod tests {
             "seeded at the published block"
         );
 
-        // Token 8: minted to OWNER at (120, 0), sold to NEW_OWNER at (130, 2).
         nft(pool, 8, NEW_OWNER, 120, 130).await;
         transfer(pool, 120, 0, 8, nft_zero(), OWNER).await;
         transfer(pool, 130, 2, 8, OWNER, NEW_OWNER).await;
-        bid(pool, 115, 8, BIDDER, one_mana).await; // before the mint: nobody
-        bid(pool, 120, 8, BIDDER, one_mana).await; // after the mint: OWNER
-        bid(pool, 130, 8, BIDDER, one_mana).await; // before the sale: OWNER
-        bid_on(pool, 140, 1, OTHER, 1, BIDDER, "1").await; // not a collection
+        bid(pool, 115, 8, BIDDER, one_mana).await;
+        bid(pool, 120, 8, BIDDER, one_mana).await;
+        bid(pool, 130, 8, BIDDER, one_mana).await;
+        bid_on(pool, 140, 1, OTHER, 1, BIDDER, "1").await;
         recent(pool, 140).await;
-        bid(pool, 141, 7, BIDDER, one_mana).await; // NEW_OWNER
-        bid(pool, 150, 9, BIDDER, one_mana).await; // undescribed: held
+        bid(pool, 141, 7, BIDDER, one_mana).await;
+        bid(pool, 150, 9, BIDDER, one_mana).await;
         recent(pool, 150).await;
         publish(pool, INDEXER_SALES, "matic", 200, T0 + 200).await;
         publish(pool, INDEXER_NFT, "matic", 200, T0 + 200).await;
@@ -924,7 +910,6 @@ mod tests {
         );
         assert_eq!(cursor(pool).await, (150, 1));
 
-        // COLLECTION owes a backfill; the bidder has since bought token 7.
         sqlx::query(
             "INSERT INTO shop.nft_contract (network, contract_address, walked_from_block, backfill_from_block) VALUES ('matic', $1, 200, 5)",
         )
@@ -937,7 +922,7 @@ mod tests {
             .execute(pool)
             .await
             .unwrap();
-        bid(pool, 155, 7, BIDDER, one_mana).await; // older than the bound: passed
+        bid(pool, 155, 7, BIDDER, one_mana).await;
         bid(pool, 160, 7, BIDDER, "2000000000000000000").await;
         recent(pool, 160).await;
         assert_eq!(
@@ -985,19 +970,16 @@ mod tests {
             return;
         };
         let pool = &db.pool;
-        seed_assets(pool).await; // minted to OWNER at 10, sold to NEW_OWNER at 90
+        seed_assets(pool).await;
         let s = settings(false);
         notice_cursor::seed(pool, PRODUCER, None, 59, i32::MAX)
             .await
             .unwrap();
-        bid(pool, 95, 7, BIDDER, "1000000000000000000").await; // owner: NEW_OWNER
+        bid(pool, 95, 7, BIDDER, "1000000000000000000").await;
         publish(pool, INDEXER_SALES, "matic", 200, T0 + 200).await;
         publish(pool, INDEXER_NFT, "matic", 200, T0 + 200).await;
         assert_eq!(start(pool, Utc::now()).await.unwrap(), None, "both ready");
 
-        // On another connection, as a divergence runs: the publication is
-        // withdrawn first (the rows still the old chain's), then the
-        // recovery rewinds to the fork at 80 and publishes there.
         let mut other = pool.acquire().await.unwrap();
         sqlx::query(
             "UPDATE shop.chain_cursor SET folded_block = NULL, folded_at = NULL, diverged_at = timezone('UTC', now()) \
@@ -1033,7 +1015,6 @@ mod tests {
             "nobody guessed from either history"
         );
 
-        // Walked and published again: the owner at the bid, once.
         transfer(pool, 90, 0, 7, OWNER, NEW_OWNER).await;
         publish(pool, INDEXER_NFT, "matic", 200, T0 + 200).await;
         assert_eq!(

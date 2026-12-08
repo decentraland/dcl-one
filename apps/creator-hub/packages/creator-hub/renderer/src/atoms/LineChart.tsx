@@ -31,48 +31,33 @@ import styles from './chart.module.css';
 export type LineChartSeries = {
   id: string;
   label: string;
-  /** Flat colour of the series: the line, the hover mark and the tooltip swatch. */
   color: string;
-  /** One value for each date; `null` breaks the line. */
   data: Array<number | null>;
-  /** Paint of the line when it is not the flat colour, for example `url(#gradient)`. */
   paint?: string;
-  /** SVG dash pattern of the line. */
   dash?: string;
-  /** `hollow`: the hover mark takes the surface colour and the flat colour goes to its outline. */
   mark?: 'solid' | 'hollow';
 };
 
 export type LineChartHover = { index: number; date: number; series: LineChartSeries[] };
 
-/** Positions in the SVG, for content the caller draws over the plot. */
 export type LineChartScales = { x: Scale; y: Scale; area: ChartArea };
 
 export type LineChartProps = {
-  /** Names the chart. The same text is the caption of the data table. */
   'aria-label': string;
-  /** Epoch milliseconds, rising, one for each point. */
   dates: number[];
   series: LineChartSeries[];
   height?: number;
-  /** Fixed width in pixels. Without it the chart takes the width of its container. */
   width?: number;
   margin?: ChartMargin;
-  /** Lower and upper bound of the y axis. A bound that is not given comes from the data, widened to a round value. */
   yMin?: number;
   yMax?: number;
-  /** Explicit y ticks; otherwise about `yTickCount` round values. */
   yTicks?: number[];
   yTickCount?: number;
-  /** Dates that take a label on the x axis. Default: every date. */
   xTicks?: number[];
   formatX?: (date: number) => string;
   formatY?: (value: number) => string;
-  /** A dashed line across the plot with its label at the right end. */
   reference?: { value: number; label: string };
-  /** Content of the hover tooltip. Default: a table with one row for each series. */
   renderTooltip?: (hover: LineChartHover) => ReactNode;
-  /** Extra SVG content over the plot (end labels, gradient definitions). */
   children?: (scales: LineChartScales) => ReactNode;
   className?: string;
   tooltipClassName?: string;
@@ -81,10 +66,6 @@ export type LineChartProps = {
 const defaultFormatX = (date: number) => new Date(date).toLocaleDateString();
 const defaultFormatY = (value: number) => String(value);
 
-/**
- * Lines over a time axis: horizontal grid, labels on both axes, a mark and a tooltip for the date nearest to
- * the pointer. The x axis is a time scale, so uneven dates keep their distance.
- */
 export default function LineChart({
   'aria-label': ariaLabel,
   dates,

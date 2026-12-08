@@ -1,12 +1,3 @@
-// Option lists for the passport's about-me dropdowns, keyed by the `ProfileInfo` field they fill.
-//
-// Ported from the old system scene (bevy-ui-scene's passport-field-selectable-values.json) so a
-// profile edited there and one edited here offer the same values — these strings are what actually
-// lands in the deployed profile, and unity-explorer matches on them too. The source file's values
-// each carried a trailing carriage return (an artifact of however the lists were pasted in); they
-// are stripped here, since saving one would write a `Brazil\r` that nothing else matches.
-//
-// The blank "not set" choice isn't listed — the edit form adds it to every dropdown.
 
 import type { ProfileInfo } from '../../engine/protocol'
 

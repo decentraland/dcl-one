@@ -6,7 +6,6 @@ import { openSignIn } from '../../components/auth/signin-store'
 
 type WalletState = {
   session: Session | null
-  /** False until the browser's session has been read: a page waits for it before treating the visitor as signed out. */
   restored: boolean
   signIn: () => void
   restore: () => void
@@ -15,7 +14,6 @@ type WalletState = {
 let stopListening: (() => void) | undefined
 
 export const useWallet = createStore<WalletState>((set, get) => {
-  // Sites owns the sign-in: this store only mirrors the account it holds, keeping one session object per account.
   const sync = () => {
     const next = currentSession()
     const previous = get().session

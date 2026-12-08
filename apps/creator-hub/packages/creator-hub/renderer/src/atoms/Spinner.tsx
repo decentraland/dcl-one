@@ -4,11 +4,8 @@ import styles from './Spinner.module.css';
 
 type SpinnerProps = {
   size?: number;
-  /** A CSS colour, or a keyword: "inherit" takes the text colour, "primary" the brand colour. */
   color?: string;
-  /** The accessible name. Pass role="progressbar" where the host expects that role. */
   label?: string;
-  /** "wide" draws a wider ring with butt ends and an arc that grows and shrinks. */
   ring?: 'wide';
 } & ComponentPropsWithoutRef<'span'>;
 

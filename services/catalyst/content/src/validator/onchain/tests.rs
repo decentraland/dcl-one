@@ -116,7 +116,6 @@ async fn land_is_granted_per_parcel_at_the_deploy_block_or_five_minutes_before()
             assert_eq!(*land, CONTRACTS.l1["mainnet"].land.0);
             assert_eq!(*estate, CONTRACTS.l1["mainnet"].estate.0);
             assert!(block == at || block == before, "{block}");
-            // (1,1) is the owner's now; (2,2) was until shortly before the deploy.
             Reply::Yes(
                 *sender == addr(OWNER)
                     && ((*x, *y) == (1, 1) || ((*x, *y) == (2, 2) && block == before)),
@@ -269,7 +268,6 @@ async fn collection_items_pass_the_hashes_and_the_contracts_active_at_the_block(
             assert_eq!(factories.len(), 2, "both factories are active by then");
             assert_eq!(*c, addr(collection));
             assert_eq!(*item, U256::from(3));
-            // Only the CIDv1 and only at the deploy block.
             Reply::Yes(*sender == addr(OWNER) && hash == "bafkreinew" && block == at)
         }
         other => panic!("{other:?}"),
@@ -390,7 +388,6 @@ async fn items_are_owned_by_token_and_third_party_nfts_by_their_standard() {
         first,
         "the standard is kept once known"
     );
-    // A contract that is neither: its items are not owned.
     let unknown = vec![format!(
         "urn:decentraland:matic:collections-thirdparty:tp:c:i:matic:{not_nft}:1"
     )];
@@ -434,7 +431,6 @@ async fn case_variants_are_asked_and_malformed_collection_urns_are_never_owned()
 async fn names_must_all_pass_at_one_block() {
     let at = at_deployment(TS);
     let chain = fake_chain::serve(move |q, block| match q {
-        // alice is held only at the deploy block, bob only five minutes before.
         Query::Name { name, .. } => Reply::Yes(match name.as_str() {
             "alice" => block == at,
             "bob" => block != at,
@@ -485,7 +481,6 @@ async fn items_must_all_pass_at_one_block_per_chain() {
     ];
     let owned = a.items(OWNER, &split, TS).await.unwrap();
     assert!(!owned.iter().all(|o| *o), "{owned:?}");
-    // Each chain at its own block: L2 at the deploy block, L1 five minutes before.
     let per_chain = vec![
         urn("matic", "collections-v2", l2_now),
         urn("sepolia", "collections-v2", l1_before),
@@ -563,7 +558,6 @@ async fn items_past_the_cap_refuse_the_check_without_asking() {
     let mut urns: Vec<String> = (0..MAX_ITEMS_ASKED)
         .map(|t| format!("urn:decentraland:matic:collections-v2:{v2}:0:{t}"))
         .collect();
-    // A repeated URN counts once.
     urns.insert(1, urns[0].clone());
     let owned = a.items(OWNER, &urns, TS).await.unwrap();
     assert_eq!(owned, vec![true; MAX_ITEMS_ASKED + 1]);
@@ -639,9 +633,7 @@ async fn the_standards_are_probed_in_one_batch_each() {
     a.l2().unwrap().chain.blocks_for(TS).await.unwrap();
     chain.clear();
     let owned = a.items(OWNER, &urns, TS).await.unwrap();
-    // The ERC-721s answer ownerOf; the ERC-1155s hold a zero balance.
     assert_eq!(owned, (1..=10u8).map(|c| c % 2 == 1).collect::<Vec<_>>());
-    // balanceOf probes, ownerOf probes of the rest, then the items at each block.
     assert_eq!(chain.requests(), 2 + 2);
 }
 
@@ -690,7 +682,6 @@ async fn a_contract_without_code_is_not_remembered_as_of_no_standard() {
     assert_eq!(a.items(OWNER, &urns, TS).await.unwrap(), vec![false]);
     assert_eq!(probes.load(Ordering::SeqCst), 2);
     assert!(chain.calls().iter().any(|c| c == "eth_getCode"));
-    // Probed again on the next check: nothing was kept.
     assert_eq!(a.items(OWNER, &urns, TS).await.unwrap(), vec![false]);
     assert_eq!(probes.load(Ordering::SeqCst), 4);
 }
@@ -808,7 +799,6 @@ async fn the_rpcs_must_answer_for_the_configured_network() {
 async fn a_check_the_rpc_cannot_answer_is_an_error_never_a_grant() {
     let at = at_deployment(TS);
     let chain = fake_chain::serve(move |q, block| match q {
-        // The deploy block grants nothing and the earlier one is pruned.
         Query::Land { .. } if block == at => Reply::Yes(false),
         Query::Land { .. } => Reply::Fail,
         Query::Name { .. } => Reply::Revert,
@@ -926,7 +916,6 @@ async fn a_block_read_is_asked_again_after_an_error_or_an_empty_answer() {
         ("an empty answer", fake_chain::FakeChain::miss_block_reads),
     ];
     for (what, fault) in faults {
-        // Before the first block the search reads only the head and block 0.
         chain.clear();
         fault(&chain, 2);
         assert_eq!(
@@ -1015,7 +1004,6 @@ async fn only_a_block_read_that_may_succeed_is_asked_again() {
     let chain = fake_chain::serve(|_, _| Reply::Yes(true)).await;
     let limit = r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32005,"message":"limit exceeded"}}"#;
     let internal = r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"internal error"}}"#;
-    // 401: a bad key; 429 or -32005: rate limited, not asked again within the check.
     for (status, body, said, reads) in [
         (401, "", "401", 1),
         (429, "", "429", 1),
@@ -1138,7 +1126,6 @@ async fn live_land_and_approved_item_on_mainnet() {
     let http = Outbound::new(Default::default()).unwrap();
     let a = OnChainAccess::new(http, "mainnet", Some(l1), Some(l2));
 
-    // Mainnet block 26336000.
     let at = 1_793_729_663_000;
     let direct = "0x5127bc7594839253bd204246b17a5a6ef60da540";
     let estate = "0x5188e308fee25ac49c10f9fd9270d953c4822ce5";
@@ -1190,7 +1177,6 @@ async fn live_land_and_approved_item_on_mainnet() {
 async fn the_verification_block_is_the_strict_predecessor() {
     let chain = fake_chain::serve(|_, _| Reply::Yes(true)).await;
     let a = access(Some(&chain.url), None);
-    // Block 10 is mined at `GENESIS + 20`.
     let block_10_ms = (fake_chain::GENESIS + 20) * 1000;
     assert_eq!(a.l1_verification_block(block_10_ms).await.unwrap(), 9);
     assert_eq!(a.l1_verification_block(block_10_ms + 1).await.unwrap(), 10);

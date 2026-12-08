@@ -3,7 +3,6 @@ import type { ManagedProject } from '/shared/types/manage';
 
 export type WorldTab = 'details' | 'scenes' | 'settings' | 'collaborators';
 
-/** How far a collaborator's deploy grant reaches: the whole World, or some of its parcels. */
 export type DeployScope = 'world' | 'parcels';
 
 export type WorldPermissions = {
@@ -37,7 +36,6 @@ const PARCEL_COLLABORATOR: WorldPermissions = {
   access: 'hidden',
 };
 
-/** What a role can see and do on the World detail page; `null` when it has no page (stream-only). */
 export function getWorldPermissions(
   project: ManagedProject,
   deployScope: DeployScope = 'parcels',

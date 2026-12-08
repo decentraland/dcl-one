@@ -60,7 +60,6 @@ TREES = (TREE, 'rendering/bevy-explorer/vendor', 'library/vendor/rusty_enet', 'r
 # A hashless file in .fingerprint: tooling/bevy-target-cache.py removes only units' hashed entries, so the manifest stays cached.
 MANIFEST = 'bevy-mtimes.json'
 
-
 def blobs(root):
     """{path: id} for every input under TREES: a file's blob id from the index, or from the bytes of the tree git does
     not track."""
@@ -74,7 +73,6 @@ def blobs(root):
     result.update(hashed(root, TREE))
     return result
 
-
 def directories(paths):
     """{directory/: id of the input names it holds} for every directory of TREES above an input in `paths`."""
     names = {}
@@ -85,7 +83,6 @@ def directories(paths):
     return {directory: hashlib.sha1('\0'.join(sorted(held)).encode('utf-8')).hexdigest()
             for directory, held in names.items()
             if any(directory.startswith(tree + '/') for tree in TREES)}
-
 
 def hashed(root, tree):
     """{path: blob id} of the bytes of every file under an untracked tree; no filter, so no line-ending conversion."""
@@ -99,14 +96,12 @@ def hashed(root, tree):
                                   input=''.join(path + '\n' for path in paths).encode('utf-8'))
     return dict(zip(paths, out.decode('ascii').split(), strict=True))
 
-
 def fingerprint_dirs(target):
     """The .fingerprint directory of every profile: target/<profile> and target/<triple>/<profile>."""
     target = Path(target)
     if not target.is_dir():
         return []
     return sorted(p for p in [*target.glob('*/.fingerprint'), *target.glob('*/*/.fingerprint')] if p.is_dir())
-
 
 def record(root, target):
     """Write the manifest into every profile; returns how many profiles got it."""
@@ -120,7 +115,6 @@ def record(root, target):
         (profile / MANIFEST).write_text(text)
     return len(profiles)
 
-
 def restore(root, *targets):
     """Give unchanged files, and directories that hold the same names, their recorded mtime; returns the files
     (restored, left with the checkout's time)."""
@@ -131,7 +125,6 @@ def restore(root, *targets):
         if found:
             manifests.append(json.loads(found[0].read_text()))
         elif profiles:
-            # A build of unknown inputs: it disagrees on every path, and no record is later than it.
             manifests.append({})
 
     def agreed(group, path, name):
@@ -160,13 +153,11 @@ def restore(root, *targets):
             restored += 1
         else:
             left += 1
-    # A manifest from before directories were recorded has none: they keep the checkout's time.
     for path, names in directories(inputs).items():
         mtime = agreed('directories', path, names)
         if mtime is not None and (Path(root) / path).is_dir():
             os.utime(Path(root) / path, ns=(mtime, mtime))
     return restored, left
-
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -182,7 +173,6 @@ def main():
         restored, left = restore(ROOT, *args.targets)
         print(f'{", ".join(TREES)}: {restored} unchanged input(s) and the directories with the same names keep their cached mtime; {left} changed or unrecorded')
     return 0
-
 
 if __name__ == '__main__':
     sys.exit(main())

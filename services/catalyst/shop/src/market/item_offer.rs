@@ -417,10 +417,7 @@ pub(crate) async fn refresh_at(
     };
     #[allow(clippy::cast_precision_loss, reason = "a bounded count")]
     JOURNAL_ENTRIES.handle([]).set(batch.entries as f64);
-    // Under the lock, after consuming: a newer version's worker owns the
-    // offers while its legs drain or its refresh ran within
-    // `trade_listing::NEWER_STALE_AFTER`. Rolling back leaves what this pass
-    // consumed, and the state that worker wrote, to it.
+    // Under the lock: a newer version owns the offers while its drain or refresh ran within `trade_listing::NEWER_STALE_AFTER`.
     let superseded: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM shop.trade_listing_state WHERE predicate_version > $1 \
                         AND drained_at > timezone('UTC', clock_timestamp()) - make_interval(secs => $3)) \
@@ -524,8 +521,7 @@ pub(crate) async fn refresh_at(
     let inserting: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) {new}")))
         .fetch_one(&mut *tx)
         .await?;
-    // No row changes when every stored row in scope equals one candidate
-    // and every candidate one row: the generation stays.
+    // No row changes when stored rows equal the candidates one to one: the generation stays.
     let generation = match generation {
         Some(generation) if deleted == 0 && inserting == 0 => generation,
         _ => {

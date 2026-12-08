@@ -310,7 +310,6 @@ fn run(paths: &Paths, sink: &dyn TelemetrySink, events: &mpsc::Sender<BridgeEven
             counted: false,
         };
         let alive = read_lines(stdout, |line| route(line, &mut run, sink, events));
-        // drop our end of ctl.in before the next run can open it, so its buffer goes too
         ended.store(true, Ordering::Release);
         if let Ok(writer) = writer {
             let _ = writer.join();
@@ -356,7 +355,6 @@ fn open_pair(paths: &Paths, created: [(u64, u64); 2]) -> std::io::Result<(File, 
                     break;
                 }
                 Err(RecvTimeoutError::Timeout) => {
-                    // a FIFO re-created at the path is still a FIFO: only its inode tells
                     let replaced = match paths.fifo_ids() {
                         Ok(now) if now != created => {
                             Some(std::io::Error::other("a control FIFO was re-created"))
@@ -422,7 +420,6 @@ fn write_commands(mut stdin: File, rx: &Receiver<Outgoing>, ended: &AtomicBool) 
     while !ended.load(Ordering::Acquire) {
         match rx.recv_timeout(Duration::from_millis(100)) {
             Ok(outgoing) => {
-                // the incarnation may have ended while this waited: never reach the next one
                 if broken || ended.load(Ordering::Acquire) {
                     metrics::command_dropped();
                     continue;
@@ -586,7 +583,6 @@ mod tests {
     fn dropped_commands_are_counted_and_their_warning_is_bounded() {
         let recorder = metrics::test_recorder();
         let handle = recorder.handle();
-        // a rendezvous channel nobody reads: every send fails as a full queue would
         let (tx, _rx) = std::sync::mpsc::sync_channel(0);
         let commands = Commands::new(tx);
         let command = Command::RemoveScene {
@@ -622,7 +618,6 @@ mod tests {
         let again = Starts::new(dir.join("engine-starts"));
         assert_eq!(again.current(), 1);
         assert_eq!(again.claim().unwrap(), 2);
-        // the controller's count is adopted only when ahead
         assert!(!again.adopt(1).unwrap());
         assert!(!again.adopt(2).unwrap());
         assert!(again.adopt(5).unwrap());
@@ -659,7 +654,6 @@ mod tests {
             starts: &starts,
             counted: false,
         };
-        // an engine still exiting reports, but never starts
         assert!(route(
             r#"@bevy-ctl {"type":"stdin-closed"}"#,
             &mut run,
@@ -710,7 +704,6 @@ mod tests {
         let paths = Paths::in_dir(&dir);
         paths.create_fifos().unwrap();
         let created = paths.fifo_ids().unwrap();
-        // ctl.in gone: its open fails at once while ctl.out's reader is parked
         std::fs::remove_file(&paths.ctl_in).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         let p = paths.clone();
@@ -739,7 +732,6 @@ mod tests {
         std::thread::spawn(move || {
             let _ = tx.send(open_pair(&p, p.fifo_ids().unwrap()).map(|_| ()));
         });
-        // no engine yet: both opens park on the FIFOs
         assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
         std::fs::remove_file(&paths.ctl_in).unwrap();
         std::fs::write(&paths.ctl_in, "not a fifo").unwrap();
@@ -764,9 +756,7 @@ mod tests {
         std::thread::spawn(move || {
             let _ = tx.send(open_pair(&p, p.fifo_ids().unwrap()).map(|_| ()));
         });
-        // no engine yet: both opens park on the FIFOs
         assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
-        // the parked open keeps the old inode alive, so the new FIFO gets another number
         std::fs::remove_file(&paths.ctl_in).unwrap();
         paths.create_fifos().unwrap();
         assert!(paths.check_fifos().is_ok());
@@ -785,7 +775,6 @@ mod tests {
         paths.create_fifos().unwrap();
         let nonblock = nix::fcntl::OFlag::O_NONBLOCK.bits();
         assert!(open_fifo(&paths.ctl_in, false, nonblock).is_ok());
-        // a FIFO reached through a symlink, and a regular file, are both refused
         let link = dir.join("link");
         std::os::unix::fs::symlink(&paths.ctl_in, &link).unwrap();
         assert!(open_fifo(&link, false, nonblock).is_err());

@@ -30,8 +30,6 @@ export function PreviewOptions({
   // window's right edge in practice — so a fixed-right flyout gets clipped off-screen. Flip
   // it to the left whenever there isn't enough room on the right.
   const desktopRowRef = useRef<HTMLDivElement>(null);
-  // null until measured for the current open — rendering nothing meanwhile (rather than a
-  // default side) avoids a visible flash-then-flip when the flyout needs to go left.
   const [submenuAlign, setSubmenuAlign] = useState<'left' | 'right' | null>(null);
 
   const isDesktopClient = options.client === PREVIEW_CLIENT.DESKTOP;
@@ -96,7 +94,6 @@ export function PreviewOptions({
 
   useLayoutEffect(() => {
     if (!showDesktopSubmenu || !desktopRowRef.current) {
-      // Reset so the next hover re-measures instead of briefly showing last time's side.
       setSubmenuAlign(null);
       return;
     }
@@ -107,7 +104,7 @@ export function PreviewOptions({
     // to flash on the wrong side in the meantime.
     const raf = requestAnimationFrame(() => {
       if (!desktopRowRef.current) return;
-      const SUBMENU_WIDTH_WITH_MARGIN = 308; // width: 300px + margin-left: 8px
+      const SUBMENU_WIDTH_WITH_MARGIN = 308;
       const { right } = desktopRowRef.current.getBoundingClientRect();
       const hasRoomOnRight = window.innerWidth - right >= SUBMENU_WIDTH_WITH_MARGIN;
       setSubmenuAlign(hasRoomOnRight ? 'right' : 'left');

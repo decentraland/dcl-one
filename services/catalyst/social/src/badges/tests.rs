@@ -709,7 +709,6 @@ async fn apply_progress_keeps_the_document_and_only_awards_awardable_badges() {
         "suppressed"
     );
 
-    // archived: no award, still listed for its earner with nothing left to reach
     sqlx::query(
         "UPDATE social.badge_definitions SET archived_at = timezone('UTC', now()) WHERE id = $1",
     )
@@ -751,7 +750,6 @@ async fn apply_progress_keeps_the_document_and_only_awards_awardable_badges() {
     .await;
     assert!(find(&body["data"]["notAchieved"], &badge).is_none());
 
-    // unpublished: invisible and not awardable
     sqlx::query(
         "UPDATE social.badge_definitions SET archived_at = NULL, published_at = NULL WHERE id = $1",
     )
@@ -794,7 +792,6 @@ async fn a_grant_waiting_on_an_archive_sees_it_archived() {
         let (state, badge, addr) = (state.clone(), badge.clone(), addr.clone());
         async move { state.badges.grant_badge(&addr, &badge, None, "t").await }
     });
-    // the grant blocks on the uncommitted archive before it reads the definition
     while !sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY (pg_blocking_pids(pid)))",
     )
@@ -1358,7 +1355,6 @@ async fn a_single_badge_is_created_unpublished_then_published_and_awarded() {
         Applied::Written(_)
     ));
 
-    // a replace keeps publication and creation order
     let mut renamed = body.clone();
     renamed["name"] = json!("Fright Night");
     let (status, _, resp) = send(
@@ -1370,7 +1366,6 @@ async fn a_single_badge_is_created_unpublished_then_published_and_awarded() {
     assert_eq!(resp["data"]["badge"]["name"], json!("Fright Night"));
     assert!(resp["data"]["badge"]["publishedAt"].is_i64());
 
-    // earners keep it: unpublishing is refused, archiving is the retirement
     let (status, _, resp) = send(
         app(state.clone()),
         admin_request(
@@ -1404,7 +1399,6 @@ async fn a_single_badge_is_created_unpublished_then_published_and_awarded() {
     );
     let (_, resp) = get(app(state.clone()), &uri).await;
     assert_eq!(resp["data"]["badge"]["archived"], json!(true));
-    // a repeated state is no transition
     let (status, _, _) = send(
         app(state.clone()),
         admin_request(
@@ -1510,7 +1504,6 @@ async fn tiered_updates_keep_held_tiers_and_refuse_removing_them() {
         [starter.clone(), bronze.clone()]
     );
 
-    // drop the unheld silver, add gold, retarget bronze: held tiers stay
     let (status, _, resp) = send(
         app(state.clone()),
         admin_request(
@@ -1539,7 +1532,6 @@ async fn tiered_updates_keep_held_tiers_and_refuse_removing_them() {
     );
     assert_eq!(progress(&pool, &addr, &id).await.unwrap().0, 5);
 
-    // reordering swaps ordinals within the transaction
     let (status, _, resp) = send(
         app(state.clone()),
         admin_request(
@@ -1581,7 +1573,6 @@ async fn tiered_updates_keep_held_tiers_and_refuse_removing_them() {
             .await
             .unwrap();
     assert_eq!(stored, 3, "a refused upsert changes nothing");
-    // listed in the reordered tier order
     assert_eq!(achieved(&pool, &addr, &id).await, [bronze, starter]);
     assert_eq!(
         catalog_audit(&pool, &id).await,
@@ -1747,7 +1738,6 @@ async fn a_write_achieves_the_tiers_its_grant_allows() {
         }
     };
 
-    // upstream's `find`: one tier per event, the lowest one reached
     let addr = fresh_address();
     let Applied::Written(c) = write(addr.clone(), TierGrant::OnePerWrite, 3).await else {
         panic!()
@@ -1768,7 +1758,6 @@ async fn a_write_achieves_the_tiers_its_grant_allows() {
     assert_eq!((c.new_tiers, c.completed), (vec!["t3".into()], true));
     assert_eq!(badge_notifications(&pool, &addr).await.len(), 3);
 
-    // a recount: one tier per step gained
     let addr = fresh_address();
     let Applied::Written(c) = write(addr.clone(), TierGrant::OnePerStep, 2).await else {
         panic!()
@@ -1779,7 +1768,6 @@ async fn a_write_achieves_the_tiers_its_grant_allows() {
         Applied::Unchanged
     );
 
-    // traveler, backfills and grants: every reached tier
     let addr = fresh_address();
     let Applied::Written(c) = write(addr.clone(), TierGrant::Reached, 3).await else {
         panic!()
@@ -1826,7 +1814,6 @@ async fn a_badge_published_ahead_of_its_code_is_served_and_warned() {
         }
     };
 
-    // served so admin grants stay visible; only the startup check names it
     assert_eq!(served(state.clone()).await, (true, StatusCode::OK, true));
     assert!(
         state
@@ -1846,7 +1833,6 @@ async fn a_badge_published_ahead_of_its_code_is_served_and_warned() {
         "an evaluated badge is servable"
     );
 
-    // a presence configuration evaluates it
     configure_presence(&pool, &id).await;
     assert!(
         !state
@@ -1862,7 +1848,6 @@ async fn a_badge_published_ahead_of_its_code_is_served_and_warned() {
         .await
         .unwrap();
 
-    // an archived badge needs no evaluator
     sqlx::query(
         "UPDATE social.badge_definitions SET archived_at = timezone('UTC', now()) WHERE id = $1",
     )
@@ -1937,7 +1922,6 @@ async fn admins_upload_catalog_art_to_the_assets_directory() {
         let (status, _, _) = send(app(state.clone()), put(bad, Some("s3cret"), body)).await;
         assert_eq!(status, expected, "{bad}");
     }
-    // past the router's 1 MiB limit: the route's own limit applies
     let large = [&png[..], &vec![0u8; 2 * super::MAX_BODY_BYTES]].concat();
     let (status, _, _) = send(app(state.clone()), put(path, Some("s3cret"), &large)).await;
     assert_eq!(status, StatusCode::NO_CONTENT);

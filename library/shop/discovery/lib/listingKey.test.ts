@@ -3,7 +3,6 @@ import { describe, it, expect } from "vitest"
 import { listingKey } from "./listingKey"
 import type { UnifiedListing } from "../api"
 
-// Minimal factory — listingKey only reads source/tradeId/contractAddress/itemId/tokenId.
 function listing(over: Partial<UnifiedListing>): UnifiedListing {
   return {
     // Defaults to a trade: that is what every row was before CollectionStore mints entered the feed, and

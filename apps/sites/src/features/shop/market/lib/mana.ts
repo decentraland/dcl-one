@@ -34,13 +34,9 @@ export async function hasManaAllowance(chainId: ChainId, owner: string, spender:
 }
 
 /**
- * An approval this page sent whose end it has not seen (its wait ran out), per chain, owner and spender, with the
- * meta-transaction nonce it signed when it was relayed. Kept until its own receipt says it mined or reverted, or until
- * the owner's meta-transaction nonce is past the one it signed (it can then never run: it ran, under this hash or a
- * relay's replacement, or another write took that nonce). Never released by time: while it stands, no second approval
- * goes out for that spender (it would only cost a second fee), and a purchase the allowance does not cover stops on its
- * hash. It lives in this page's memory: a direct (Ethereum) approval dropped or replaced without a receipt holds a short
- * allowance back until the page is reloaded.
+ * An approval this page sent whose end it has not seen (its wait ran out), with the meta-transaction nonce it was relayed with.
+ * Kept until its receipt settles it or the owner's nonce passes that nonce. Never released by time: while it stands, no second approval goes out for that spender.
+ * In memory only: a direct approval dropped without a receipt holds back a short allowance until reload.
  */
 type Unconfirmed = { hash: string; nonce?: bigint };
 const unconfirmedApprovals = new Map<string, Unconfirmed>();
@@ -73,9 +69,7 @@ async function approvalEnded(chainId: ChainId, owner: string, record: Unconfirme
 }
 
 /**
- * Runs `decide` once every decision already queued on `key` has ended, queued synchronously so two callers never
- * interleave. One that waits longer than `waitMs` ends with ApprovalBusyError, unsent; the decisions after it still
- * wait for the earlier ones, so giving up never lets a later decision past a stuck one.
+ * Runs `decide` once every decision queued on `key` has ended, queued synchronously. One waiting longer than `waitMs` ends with ApprovalBusyError, unsent; later decisions still wait for the earlier ones.
  */
 function serialized<T>(key: string, decide: () => Promise<T>, waitMs: number): Promise<T> {
   const prior = approvalQueue.get(key) ?? Promise.resolve();
@@ -91,12 +85,8 @@ function serialized<T>(key: string, decide: () => Promise<T>, waitMs: number): P
 }
 
 /**
- * Approves `spender` for `amount` MANA when the current allowance is short. Resolves null when nothing was
- * needed, else the confirmed hash. The exact amount, never an unlimited allowance. Decisions for one chain, owner
- * and spender run one after another, each reading its own allowance, and each bound to the account it started on:
- * a wallet on another account, or none, ends it before any prompt. While an earlier approval for that spender has
- * not been seen to end, a purchase its allowance does not cover throws `TxPendingError` with the earlier hash. Every
- * read is bounded (`wait.readTimeoutMs`): one that fails before sending sends nothing.
+ * Approves `spender` for `amount` MANA when the allowance is short: null when nothing was needed, else the confirmed hash. The exact amount, never unlimited.
+ * Decisions per chain, owner and spender run in turn, each bound to the account it started on. While an earlier approval is unseen to end, a purchase it does not cover throws `TxPendingError`. Reads are bounded by `wait.readTimeoutMs`.
  */
 export async function ensureManaAllowance(opts: {
   provider: Eip1193Provider;

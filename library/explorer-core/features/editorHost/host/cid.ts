@@ -1,6 +1,4 @@
-// Decentraland's content hash (@dcl/hashing hashV1), the same as the editor's `sync/cid.ts`: the
-// CIDv1 of the bytes as one raw sha2-256 block ("bafkrei…") up to 256 KiB, and above that the
-// root of a balanced UnixFS tree over raw 256 KiB leaves ("bafybei…").
+// Decentraland's content hash (@dcl/hashing hashV1), the same as the editor's `sync/cid.ts`: the CIDv1 of the bytes as one raw sha2-256 block ("bafkrei…") up to 256 KiB.
 const CHUNK = 262144
 const FANOUT = 174
 const RAW = 0x55

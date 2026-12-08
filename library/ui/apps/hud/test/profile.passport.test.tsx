@@ -41,7 +41,7 @@ describe('profile passport', () => {
     render(<ProfilePassport profile={profile} onClose={vi.fn()} />)
     expect(screen.getByText('kurd')).toBeInTheDocument()
     expect(screen.getByText('old gamer in dcl')).toBeInTheDocument()
-    expect(screen.getByText('mohammad')).toBeInTheDocument() // Real Name field value
+    expect(screen.getByText('mohammad')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: /x account/i })).toHaveAttribute('href', 'https://x.com/kurd')
   })
 
@@ -187,7 +187,7 @@ describe('profile passport', () => {
     await userEvent.click(screen.getByRole('button', { name: 'More options' }))
     await userEvent.click(screen.getByRole('menuitem', { name: 'Block' }))
     expect(onBlock).toHaveBeenCalledWith(profile.address)
-    expect(screen.queryByRole('menu')).toBeNull() // picking an item closes the menu
+    expect(screen.queryByRole('menu')).toBeNull()
     await userEvent.click(screen.getByRole('button', { name: 'More options' }))
     await userEvent.click(screen.getByRole('menuitem', { name: 'Report' }))
     expect(onReport).toHaveBeenCalledWith(profile.address)
@@ -247,7 +247,6 @@ describe('profile passport', () => {
     expect(screen.getAllByRole('img').some((i) => i.getAttribute('src') === 'https://x/body.png')).toBe(true)
   })
 
-  // The failure store behind the HUD's pictures is module state shared by URL: each test uses its own URLs.
   describe('when the full-body snapshot fails to load', () => {
     class FakeImage {
       static probes: FakeImage[] = []
@@ -353,7 +352,6 @@ describe('profile passport', () => {
       expect(screen.getByText('Locked')).toBeInTheDocument()
       expect(screen.getByText('50 scenes explored', { selector: 'p' })).toBeInTheDocument()
       expect(screen.getByText('NEXT TIER: Bronze')).toBeInTheDocument()
-      // The card carries the bar alone; the detail adds the count.
       expect(screen.getAllByText('5/50')).toHaveLength(1)
       expect(screen.getAllByRole('progressbar')).toHaveLength(2)
     })
@@ -372,9 +370,6 @@ describe('profile passport', () => {
   })
 })
 
-// Equipped Wearables / Equipped Emotes — the passport's read-only item grid (unity-explorer's
-// EquippedItems module). The rules pinned here: what earns a tile, what earns a SHOP link, and the
-// section order the Overview tab is supposed to follow.
 const SHOP_TIARA = 'https://decentraland.org/shop/item/0xc0ffee/3'
 const SHOP_DISCO = 'https://decentraland.org/shop/item/0xdecade/1'
 
@@ -384,7 +379,7 @@ const TIARA: Wearable = {
 }
 const BASE_HAIR: Wearable = {
   urn: 'urn:decentraland:off-chain:base-avatars:casual_hair_01',
-  name: 'Casual Hair', rarity: 'base', category: 'hair', equipped: true // off-chain: no listing
+  name: 'Casual Hair', rarity: 'base', category: 'hair', equipped: true
 }
 const BODY_SHAPE: Wearable = {
   urn: 'urn:decentraland:off-chain:base-avatars:BaseFemale',
@@ -411,7 +406,6 @@ describe('passport equipped items', () => {
 
   it('shows a SHOP link only for on-chain collectibles', () => {
     render(<ProfilePassport profile={equippedProfile} onClose={vi.fn()} />)
-    // One per collectible (the tiara + the Disco emote); the base hair and base emote get none.
     const shop = screen.getAllByRole('link', { name: 'Shop' })
     expect(shop.map((a) => a.getAttribute('href')).sort()).toEqual([SHOP_TIARA, SHOP_DISCO].sort())
     for (const a of shop) {
@@ -425,9 +419,6 @@ describe('passport equipped items', () => {
     expect(screen.queryByText('Base Female')).toBeNull()
   })
 
-  // The same emote can sit in two wheel slots (the emote list isn't deduped, unlike the wearable
-  // set). Both tiles render either way on the first pass, so the thing to pin is that they carry
-  // DISTINCT keys — with a duplicate key React's reconciliation of this list is undefined.
   it('gives the same emote in two wheel slots distinct keys', () => {
     const warn = vi.spyOn(console, 'error').mockImplementation(() => {})
     const twice: Emote[] = [{ ...WAVE, slot: 1 }, { ...WAVE, slot: 4 }]

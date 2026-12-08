@@ -1,5 +1,3 @@
-// Wraps draft contents into the blob shapes the WearablePreview iframe accepts, ported from the
-// legacy CreateSingleItemModal utils (toWearableWithBlobs / toEmoteWithBlobs).
 import {
   BodyShape,
   EmoteCategory,
@@ -81,10 +79,6 @@ export function toEmoteWithBlobs(contents: Record<string, Blob>, id = 'preview-i
   }
 }
 
-/**
- * A saved item as the definition the preview iframe renders (legacy toWearable / toEmote): every
- * content path resolved to its public storage URL. `id = item.id` so a changed model needs no new id.
- */
 export function itemToDefinition(item: Item): WearableDefinition | EmoteDefinition {
   const toContents = (paths: string[]) =>
     paths.map(path => ({ key: path, url: getContentsStorageUrl(item.contents[path]) }))
@@ -145,7 +139,6 @@ export function definitionToBase64(definition: WearableDefinition | EmoteDefinit
   return btoa(JSON.stringify(definition).replace(/[^\x20-\x7F]/g, ''))
 }
 
-/** An item's model files picked in the editor but not uploaded yet, by content path. */
 export type UnsavedFiles = { itemId: string; blobs: Record<string, Blob> }
 
 /**
@@ -211,7 +204,6 @@ export function unsavedItemPreview(
   }
 }
 
-/** Whether the preview is showing an emote item, which then owns the animation. */
 export function isEmoteSubject(source: AvatarPreviewSource): boolean {
   if (source.kind === 'items') return source.items.some(item => item.type === ItemType.EMOTE)
   return 'emoteDataADR74' in source.definition
@@ -226,7 +218,6 @@ export function isEmoteSubject(source: AvatarPreviewSource): boolean {
 export const PREVIEW_ZOOM_SCALE = 3
 export const PREVIEW_WHEEL_ZOOM = 5
 export const PREVIEW_WHEEL_START = 50
-/** wearable-preview's own default multiplier; restated because the scale has to start from a known value. */
 const BASE_ZOOM = 1.75
 // The jump animation leaves the frame at the default zoom, so it is framed further out (legacy quirk).
 const JUMP_ZOOM = 1
@@ -235,7 +226,6 @@ const JUMP_ZOOM = 1
 const MIN_ZOOM = 1
 const MAX_ZOOM = 2.8
 
-/** The `zoom` option (0–100) that puts the camera at the emote's legacy framing before scaling. */
 export function getPreviewZoom(emote: PreviewEmote | undefined): number {
   const multiplier = emote === PreviewEmote.JUMP ? JUMP_ZOOM : BASE_ZOOM
   return ((multiplier - MIN_ZOOM) / (MAX_ZOOM - MIN_ZOOM)) * 100
@@ -311,12 +301,10 @@ export function isPreviewReloading(error: unknown): boolean {
   return error instanceof Error && PREVIEW_RELOADING_REASONS.includes(error.message)
 }
 
-/** Unity's answer to a metrics read against its boot scene, where Babylon reports all zeros. */
 export function isPreviewEmpty(error: unknown): boolean {
   return error instanceof Error && error.message === PREVIEW_EMPTY_REASON
 }
 
-/** Runs a preview query, asking again while the renderer is still reloading, up to `maxWaitMs`. */
 export async function retryWhilePreviewReloads<T>(
   query: () => Promise<T>,
   { delayMs = 500, maxWaitMs = 30_000 }: { delayMs?: number; maxWaitMs?: number } = {}

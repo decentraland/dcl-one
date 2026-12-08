@@ -341,7 +341,6 @@ async fn edge_case_fixtures_replay_exactly() {
         None => TestNode::without_db("fixtures").await,
     };
     let has_db = std::env::var("CATALYST_TEST_DATABASE_URL").is_ok();
-    // A node that has caught up reports Syncing; the status fixture was captured on one.
     node.state.sync.set_state(SyncState::Syncing);
     // The write fixture is a node that takes deploys (upstream outside `READ_ONLY`).
     node.state.attach_writes(
@@ -499,7 +498,6 @@ async fn about_and_status_report_the_sync_state_honestly() {
         body["synchronizationStatus"]["synchronizationState"],
         "Failed"
     );
-    // `/about` is healthy only while `Syncing`: a failed sync is a 503 there.
     let (status, body) = get_json(node.router(), "/about").await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(body["healthy"], false);
@@ -766,13 +764,11 @@ async fn content_paths_match_case_insensitively() {
     assert_eq!(status, StatusCode::OK);
     assert!(body["synchronizationStatus"].is_object(), "{body}");
 
-    // The history handler reaches SQL instead of falling through to a 404.
     let (status, body) = get_json(node.router(), "/content/Deployments?limit=1").await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(body, json!({ "error": "Internal Server Error" }));
 
-    // A GET keeps `/entities/{type}` and echoes the type as sent, as
-    // upstream's `/entities/:type` does.
+    // A GET keeps `/entities/{type}` and echoes the type as sent, as upstream does.
     let (status, _, body) = send(
         node.router(),
         Request::get("/content/Entities/Active")
@@ -783,8 +779,6 @@ async fn content_paths_match_case_insensitively() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body, br#"{"error":"Unrecognized type: Active"}"#);
 
-    // The write routes keep their case: the gateway's deploy location and
-    // its limits match these spellings.
     let (status, _, _) = send(
         node.router(),
         Request::post("/content/Entities")
@@ -915,7 +909,6 @@ async fn active_entities_body_cap_is_ten_mib() {
     assert_eq!(headers[header::CONTENT_TYPE], "text/plain; charset=utf-8");
     assert_eq!(body, b"Payload Too Large");
 
-    // Under the cap the body reaches the lookup (the absent database's 500).
     let (status, _, _) = send(node.router(), post(body_of(1024 * 1024))).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
 }
@@ -1044,8 +1037,7 @@ async fn snapshot_routes_over_the_database() {
         .iter()
         .filter(|s| s["hash"].as_str().unwrap_or("").starts_with("test-snap-"))
         .collect();
-    // Division order, as upstream: oldest window first, then the shorter
-    // windows that start later.
+    // Division order, as upstream: oldest window first, then the shorter windows that start later.
     let order: Vec<&str> = listed.iter().map(|s| s["hash"].as_str().unwrap()).collect();
     assert_eq!(
         order,
@@ -1259,9 +1251,7 @@ async fn active_entities_by_pointers_dedupe_multi_pointer_entities() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(answer, json!([]));
 
-    // CR-8: upstream's POST answer has no `Cache-Control`, while the
-    // `GET /entities/:type` one does (`CR-14-active-entity-key-order.json`,
-    // `CR-16-trailing-slash-entities.json`).
+    // CR-8: upstream's POST answer has no `Cache-Control`; the `GET /entities/:type` one does.
     let (status, headers, _) = send(
         node.router(),
         Request::post("/content/entities/active")
@@ -1480,7 +1470,6 @@ async fn collection_listing_matches_percent_and_underscore_literally() {
             seed_deployment(&pool, tag, n as u32, "wearable", pointer, 1_700_000_000_000).await;
         ids.push(entity.id);
     }
-    // `_` sent as `%5F`, and the URN's `%25` sent as `%2525`.
     for (path, id) in [
         (format!("{base}%5F"), &ids[0]),
         (format!("{base}%2525"), &ids[2]),
@@ -1817,7 +1806,6 @@ async fn an_imported_entity_id_is_hidden_from_the_reads() {
     .unwrap();
     assert_eq!(out.imported, 1);
     node.state.load_denylist().await.unwrap();
-    // The history reads' answers are cached for DEPLOYMENTS_CACHE_TTL.
     node.state.deployments_cache.clear();
     assert_eq!(reads().await, [0, 0, 0, 0]);
 
@@ -1885,8 +1873,7 @@ async fn history_reads_over_seeded_rows() {
     assert_eq!(body["deployments"][0]["entityId"], ids[0]);
     assert_eq!(body["pagination"]["moreData"], false);
 
-    // As upstream `qsGetArray`, a single empty value is no filter, while an
-    // empty element inside a list is kept and matches nothing.
+    // As upstream `qsGetArray`: a single empty value is no filter; an empty element inside a list is kept and matches nothing.
     let (status, body) = get_json(
         node.router(),
         &format!("/content/deployments?{id_filter}&pointer=&entityType="),
@@ -1917,9 +1904,7 @@ async fn history_reads_over_seeded_rows() {
     assert!(resp.headers().get(header::CACHE_CONTROL).is_none());
     assert!(resp.headers().get("x-cache").is_none());
 
-    // Upstream drops denylisted entities from the page after computing
-    // `moreData` (`logic/deployments/component.ts:316-318`): the page is
-    // short, `moreData` still holds and `next` follows the last kept row.
+    // Upstream drops denylisted entities after computing `moreData`: the page is short, `moreData` holds and `next` follows the last kept row.
     node.state.denylist.add(&ids[1]);
     let (status, body) = get_json(
         node.router(),
@@ -2027,8 +2012,7 @@ async fn history_reads_over_seeded_rows() {
     assert_eq!(failed["snapshotHash"], "test-history-snapshot");
     assert!(failed["nextRetryAt"].as_i64().unwrap() > 0);
 
-    // CS-10: a failure outside a snapshot has no `snapshotHash` key, and every
-    // reason reads as upstream's only one.
+    // CS-10: no `snapshotHash` key outside a snapshot; every reason reads as upstream's only one.
     sqlx::query(
         "INSERT INTO content.failed_deployments
             (entity_id, entity_type, failure_time, reason, auth_chain, error_description, snapshot_hash)
@@ -2126,7 +2110,6 @@ async fn ordinary_content_routes_keep_value_metadata_projection() {
             .unwrap()
             .ends_with(r#""metadata":{"z":1,"a":2,"nested":{"z":true,"a":null}}}"#)
     );
-    // Stored order is authoritative here: already normalized rows are not repaired.
     sqlx::query("UPDATE content.deployments SET entity_metadata=$2::json WHERE entity_id=$1")
         .bind(&id)
         .bind(r#"{"v":{"a":2,"z":1}}"#)

@@ -28,7 +28,6 @@
   width: 172px;
   height: 171px;
   overflow: hidden;
-  /* The rarity's tile, as the cards draw it (rarityCardPalette): its wash and its outline. */
   border: 1.5px solid var(--tile-stroke, transparent);
   border-radius: 16px;
   background: var(--tile-bg, #ecebed);
@@ -170,7 +169,6 @@ a.shop-cartline__name:hover {
   font-weight: inherit;
 }
 
-/* Scoped past the shared .shop-price__credits (CreditsAmount): the line's own gap and weight. */
 .shop-cartline__price .shop-cartline__amount {
   gap: 4px;
   font-weight: inherit;

@@ -29,20 +29,14 @@ export class MetaTransactionError extends Error {
   constructor(
     message: string,
     readonly code: string,
-    /** The relay's HTTP status, and whether it answered with an explicit refusal (`ok: false`). */
     readonly status?: number,
     readonly refused?: boolean,
-    /** The relay's own word for the refusal (its daily limits), when it answered one. */
     readonly refusal: RelayRefusal = {},
   ) {
     super(message);
   }
 }
 
-/**
- * The relay's base; POSTs go to `${relayBase()}/transactions` (decentraland-transactions `serverURL`). A test or a
- * local build may repoint it from the page (../../pageOverride).
- */
 export function relayBase(): string {
   const fromPage = pageOverride<unknown>("__SHOP_RELAY__");
   return typeof fromPage === "string" ? fromPage : `${catalystBase()}/transactions-api/v1`;
@@ -61,7 +55,6 @@ export function splitSignature(signature: `0x${string}`): { r: `0x${string}`; s:
 
 export type MetaTxKind = "collection" | "offchain";
 
-/** The typed data a meta-transaction signs (decentraland-transactions `getDataToSign`). */
 export function metaTransactionTypedData(contract: ContractData, kind: MetaTxKind, from: string, nonce: bigint, functionData: `0x${string}`) {
   const field = kind === "offchain" ? "functionData" : "functionSignature";
   return {
@@ -78,7 +71,6 @@ export function metaTransactionTypedData(contract: ContractData, kind: MetaTxKin
   };
 }
 
-/** The calldata the relay submits for a signed meta-transaction. */
 export function executeMetaTransactionData(kind: MetaTxKind, from: string, signature: `0x${string}`, functionData: `0x${string}`): `0x${string}` {
   if (kind === "offchain") {
     const { r, s, v } = splitSignature(signature);
@@ -89,35 +81,25 @@ export function executeMetaTransactionData(kind: MetaTxKind, from: string, signa
   return encodeFunctionData({ abi: EXECUTE_ABI, functionName: "executeMetaTransaction", args: [from as `0x${string}`, functionData, r, s, v] });
 }
 
-/** The contract's meta-transaction nonce for `from`: the one its next meta-transaction signs. */
 export async function readNonce(contract: ContractData, from: string): Promise<bigint> {
   const data = encodeFunctionData({ abi: NONCE_ABI, functionName: "getNonce", args: [from as `0x${string}`] });
   const raw = await rpc<string>(contract.chainId, "eth_call", [{ to: contract.address, data }, "latest"]);
   return BigInt(raw);
 }
 
-/**
- * Signs `functionData` as a meta-transaction on `contract` and hands it to the relay. Returns the relay's
- * transaction hash (the relay may re-submit with a higher fee: confirm by effect where one is readable).
- */
+/** Signs `functionData` as a meta-transaction and hands it to the relay. Returns the relay's hash, which may be re-submitted at a higher fee: confirm by effect. */
 export async function sendMetaTransaction(opts: {
   provider: Eip1193Provider;
   contract: ContractData;
   kind: MetaTxKind;
   functionData: `0x${string}`;
   fetchImpl?: typeof fetch;
-  /** The nonce to sign instead of the contract's current one (a retry that must replace, never add to, a signed one). */
   nonce?: bigint;
-  /**
-   * The account this write was decided for. Another one on the wallet throws WalletAccountChangedError before any
-   * prompt, and a signature by another account is never posted.
-   */
+  /** The account this write was decided for: another one on the wallet throws WalletAccountChangedError before any prompt. */
   account?: string;
-  /** Bound on the account and nonce reads before the prompt: a late answer ends the write unprompted and unposted. */
   readTimeoutMs?: number;
   /**
-   * The confirmation this write is for (`@shop/model/review`): read after the account and nonce reads, before the wallet is
-   * asked to sign, and again once it has signed, before anything is posted. Ended, nothing is signed for or posted.
+   * The confirmation this write is for (`@shop/model/review`): read before the wallet signs, and again once it has signed, before posting.
    */
   review: ReviewToken;
 }): Promise<string> {
@@ -133,7 +115,6 @@ export async function sendMetaTransaction(opts: {
     if (signer.toLowerCase() !== expected) throw new WalletAccountChangedError();
   }
   const txData = executeMetaTransactionData(opts.kind, from, signature, opts.functionData);
-  // The wallet's wait: the confirmation may have ended while it asked.
   assertReviewLive(opts.review);
   const res = await (opts.fetchImpl ?? fetch)(`${relayBase()}/transactions`, {
     method: "POST",
@@ -142,8 +123,7 @@ export async function sendMetaTransaction(opts: {
   });
   const body = (await res.json().catch(() => null)) as { ok?: boolean; txHash?: string; message?: string; code?: string; error?: unknown } | null;
   if (!body || body.ok === false || !body.txHash) {
-    // The refusal's code: `code` (the upstream transactions-server's, which dcl-one's relay also answers), else
-    // dcl-one's own `error` (its only one before), else the status.
+    // Refusal code: `code` (upstream's), else dcl-one's `error`, else the status.
     const code = relayRefusal(body).error ?? String(res.status);
     throw new MetaTransactionError(body?.message ?? `The relay answered ${res.status}`, code, res.status, body?.ok === false, relayRefusal(body));
   }

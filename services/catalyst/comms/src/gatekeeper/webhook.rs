@@ -25,8 +25,7 @@ use super::livekit::{address_from_identity, verify_webhook_token};
 use super::voice::{DisconnectReason, require_livekit};
 use super::{CommsState, SharedState};
 
-// Metadata cooldowns only reduce redundant provider reads. Their eviction never
-// discards event ordering or required work, which are retained in PostgreSQL.
+// Metadata cooldowns only reduce redundant provider reads; eviction never discards event ordering or required work, which PostgreSQL retains.
 const MAX_ENTRIES: usize = 100_000;
 const METADATA_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -74,8 +73,6 @@ struct WebhookState {
 
 #[derive(Default)]
 pub(super) struct WebhookCoordinator {
-    // This cooldown only avoids redundant metadata repair calls. Event/session
-    // authority and required progress are always read from PostgreSQL.
     state: Mutex<WebhookState>,
 }
 
@@ -259,7 +256,6 @@ impl ValidatedEvent {
     }
 }
 
-// Host identities and counted players retain separate case-insensitive session keys.
 pub(super) fn identity_key(room: &str, identity: &str) -> String {
     let class = if crate::presence::counts_as_player(identity) {
         "player"
@@ -360,7 +356,6 @@ async fn process_receipt(state: &CommsState, receipt: &durable::Receipt) -> Resu
     }
     let result = tokio::time::timeout(durable::PROCESS_DEADLINE, async {
         let effects = process_effects(state, receipt).await;
-        // Required independent stores can progress even while media is down.
         let handoff = handoff_event(state, receipt).await;
         effects?;
         handoff
@@ -572,7 +567,6 @@ pub(super) fn spawn_recovery(state: &SharedState, jobs: &crate::jobs::Jobs) {
             compact,
         );
     } else {
-        // Unleased reader-only deployments still need to reclaim their admission budget.
         jobs.spawn_periodic(super::WEBHOOK_COMPACTION_JOB, cadence.clone(), move |ctx| {
             let pass = compact(ctx);
             async move { pass.await.map(drop) }

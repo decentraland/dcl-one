@@ -453,7 +453,6 @@ pub fn serves_visit_profile(served: &serde_json::Value, address: &str, index: us
 pub fn same(a: &serde_json::Value, b: &serde_json::Value) -> bool {
     use serde_json::Value;
     match (a, b) {
-        // two integers exactly, anything else by its value as a float
         (Value::Number(a), Value::Number(b)) => {
             match (a.as_i64(), b.as_i64(), a.as_u64(), b.as_u64()) {
                 (Some(a), Some(b), _, _) => a == b,
@@ -613,7 +612,6 @@ mod tests {
             cid_v1_raw(b"comms-e2e profile"),
             "bafkreihserwni6zs3nepabl5aulv4l3k42yypbzafqrs4pnbfuhghkqrki"
         );
-        // and as the content server names an uploaded file
         let deployment = profile_deployment(&Identity::visitor("unit", 2), 2, 1_700_000_000_000);
         assert_eq!(deployment.entity_id, cid_v1_raw(&deployment.entity));
         assert_eq!(
@@ -628,7 +626,6 @@ mod tests {
         let deployment = profile_deployment(&identity, 7, 1_700_000_000_123);
         let entity: serde_json::Value = serde_json::from_slice(&deployment.entity).unwrap();
         let text = String::from_utf8(deployment.entity.clone()).unwrap();
-        // the explorer's field order
         let order: Vec<usize> = [
             "\"version\"",
             "\"type\"",

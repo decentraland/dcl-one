@@ -27,17 +27,13 @@ export type ProfileBadge = {
   id: string;
   name: string;
   imageUrl?: string;
-  /** The tier the member has reached, for a tiered badge. */
   tierName?: string;
-  /** The reached tier's blurb for a tiered badge, else the badge's own description. */
   description?: string;
-  /** When the badge (or its latest tier) was unlocked, epoch milliseconds. */
   unlockedAt?: number;
 };
 
 /**
- * A tiered badge lists every tier's blurb in one description (`Bronze: 50 scenes;Silver: 250 …`);
- * only the reached tier's is shown.
+ * A tiered badge lists every tier's blurb; only the reached tier's is shown.
  */
 export function tierDescription(description: string | undefined, tierName: string | undefined): string | undefined {
   if (!description || !tierName) return description || undefined;
@@ -55,7 +51,6 @@ function toMillis(value: number | string | null | undefined): number | undefined
   return Number.isFinite(ms) ? ms : undefined;
 }
 
-/** The badges a member has achieved, from the node's `/badges` mount. */
 export async function fetchUserBadges(address: string, opts: GetOptions = {}): Promise<ProfileBadge[]> {
   const raw = await getJSON<unknown>(`/badges/users/${encodeURIComponent(address.toLowerCase())}/badges`, opts);
   return UserBadgesSchema.parse(raw).data.achieved.map((badge) => {

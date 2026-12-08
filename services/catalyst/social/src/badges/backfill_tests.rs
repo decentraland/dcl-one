@@ -163,7 +163,6 @@ async fn badge_and_body_checks_follow_upstream() {
             "{bad}"
         );
     }
-    // one refused registry fails the request before anything is written
     let other = fresh_address();
     let (status, body) = post(
         &state,
@@ -186,7 +185,6 @@ async fn badge_and_body_checks_follow_upstream() {
             .await
             .is_none()
     );
-    // in upstream's enum without a merger
     let (status, _) = post(&state, "traveler", json!([registry(&addr, json!({}))])).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let (status, body) = post(&state, "traveler", json!([])).await;
@@ -233,7 +231,6 @@ async fn a_one_time_badge_keeps_its_first_completion_and_never_notifies() {
     assert_eq!(body["data"]["badge"]["criteria"], json!({ "steps": 1 }));
     assert!(body["data"]["badge"].get("archived").is_none());
 
-    // earlier moves it back, later does not; a re-run changes nothing
     for (sent, kept) in [(first, first), (first + 9_000, first), (first, first)] {
         let (status, body) = post(
             &state,
@@ -301,7 +298,6 @@ async fn a_tiered_backfill_stamps_each_tier_with_the_item_that_reached_it() {
         doc["transactions_emotes_purchase"][0],
         json!({ "transactionHash": "0xtx0", "saleAt": t })
     );
-    // the same batch again is a no-op
     let (_, body) = post(
         &state,
         "emotionista",
@@ -354,7 +350,6 @@ async fn event_enthusiast_and_moves_master_merge_as_upstream() {
             ("moves-master-bronze".to_string(), naive_ms(t - 1_000)),
         ]
     );
-    // an unknown tier target refuses the request
     let (status, _) = post(
         &state,
         "moves_master",
@@ -528,7 +523,6 @@ async fn a_lost_database_fails_the_remaining_wallets_at_once() {
     let pool = state.badges.pool();
     let (before, broken, after) = (fresh_address(), fresh_address(), fresh_address());
     let name = format!("backfill_lost_{}", &broken.as_str()[2..]);
-    // the write of `broken` fails as a dropped connection would
     sqlx::query(AssertSqlSafe(format!(
         "CREATE FUNCTION social.{name}() RETURNS trigger LANGUAGE plpgsql AS $$ \
          BEGIN IF NEW.address = '{}' THEN RAISE EXCEPTION 'lost' USING ERRCODE = '08006'; END IF; \

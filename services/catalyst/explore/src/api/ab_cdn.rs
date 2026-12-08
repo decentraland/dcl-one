@@ -146,7 +146,6 @@ fn content_type_for(key: &str) -> &'static str {
 }
 
 async fn fetch_upstream(state: &Shared, key: &str) -> anyhow::Result<Option<Vec<u8>>> {
-    // No upstream CDN: what this node and abgen hold is all there is.
     if state.settings.sources.ab_cdn.is_empty() {
         return Ok(None);
     }

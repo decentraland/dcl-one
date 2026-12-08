@@ -49,7 +49,6 @@
   color: #a0abff;
 }
 
-/* A 2×2 collage of the collection's thumbnails in the avatar's circle; the avatar's fill shows through the 1px gaps. */
 .collage {
   display: flex;
   flex-direction: column;
@@ -73,7 +72,6 @@
   object-fit: cover;
 }
 
-/* The cart line's creator: a small ringed avatar and the bare name in the line's ink. */
 .root:is([data-size='sm'], [data-size='card']) {
   font-size: 12px;
   font-weight: 400;

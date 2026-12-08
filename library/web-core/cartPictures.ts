@@ -8,11 +8,9 @@ type CartPicturesConfig = {
 type Json = Record<string, unknown>;
 
 /**
- * Preloads with high priority the pictures of the first `count` stored cart lines, in the order that the cart store
- * merges them: the lines of the signed-in account, then the anonymous lines that it does not have. It runs while the
- * document's head parses, before the page's code. Thus it uses nothing outside its own body, and it repeats the checks
- * of the cart readers that the page uses: `readLines` and `decodeLine`. `account` gives the lower-case signer of the
- * stored session, null when signed out, or false while the page must not read the stored session. It only reads.
+ * Preloads the pictures of the first `count` stored cart lines, signed-in account first. Runs in the head, before the page's code,
+ * so it repeats the checks of `readLines` and `decodeLine` instead of using them. `account` is the signer, null when signed out,
+ * or false to skip reading the session.
  */
 function preloadCartPictures(config: CartPicturesConfig, account: () => string | false | null): void {
   const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
@@ -72,10 +70,7 @@ function preloadCartPictures(config: CartPicturesConfig, account: () => string |
   }
 }
 
-/**
- * `preloadCartPictures` as an inline script for the head of the cart document, called in a scope of its own. `account`
- * is the source of its `account` function: the site that owns the session supplies it.
- */
+/** Inline-script form of `preloadCartPictures`, called in its own scope; the owning session supplies `account`. */
 export function cartPicturesScript(config: CartPicturesConfig, account: string): string {
   return `(${preloadCartPictures.toString()})(${JSON.stringify(config).replace(/</g, "\\u003c")},${account})`;
 }

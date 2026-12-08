@@ -26,8 +26,7 @@ describe('attachSceneDebugger', () => {
 
       expect(cb).toHaveBeenCalledTimes(1);
       expect(cb).toHaveBeenCalledWith(backlog);
-      // The whole point of the fix: subscribe first, then replay — otherwise the backlog
-      // races the subscription and is dropped, emptying the console after a reload.
+      // Subscribe first, then replay: otherwise the backlog races the subscription and is dropped after a reload.
       expect(on.mock.invocationCallOrder[0]).toBeLessThan(cb.mock.invocationCallOrder[0]);
     });
   });

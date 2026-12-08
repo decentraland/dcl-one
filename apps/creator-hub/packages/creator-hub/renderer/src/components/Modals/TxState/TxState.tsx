@@ -16,7 +16,6 @@ import styles from './TxState.module.css';
 
 const SEPOLIA = 11155111;
 
-/** Etherscan page of a transaction on the given chain. */
 export function getExplorerTxUrl(hash: Hex, chainId: number): string {
   return `https://${chainId === SEPOLIA ? 'sepolia.' : ''}etherscan.io/tx/${hash}`;
 }
@@ -99,11 +98,9 @@ type Props = {
 
 const TERMINAL = new Set<TxPhase>(['done', 'unconfirmed']);
 
-/** Where a tx modal offers Close: the corner ✕, or only TxState's own action once the tx has ended. */
 export const txCorner = (flow: TxFlow | null): 'close' | 'none' =>
   flow && TERMINAL.has(flow.phase) ? 'none' : 'close';
 
-/** The transaction state block shown inside a DefaultModal once an on-chain action is confirmed. */
 export function TxState({ flow, doneText, stepLabels, onRetry, onClose }: Props) {
   const hasNextStep = !!flow.step && flow.step.n < flow.step.total;
   const phase = flow.phase === 'unconfirmed' && hasNextStep ? UNCONFIRMED_STEP : PHASES[flow.phase];

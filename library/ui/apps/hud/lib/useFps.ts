@@ -12,9 +12,7 @@
 import { useEffect, useState } from 'react'
 
 export interface FpsStats {
-  /** Page main-thread fps (rAF). */
   page: number
-  /** Engine render fps (heartbeat), or null if no engine. */
   engine: number | null
   /** Average page frame time, ms. */
   ms: number
@@ -22,7 +20,6 @@ export interface FpsStats {
 
 type HeartbeatWindow = Window & {
   __engineHeartbeat?: (...a: unknown[]) => unknown
-  // Native overlay pushes bevy's measured fps here (no engine on this document's rAF loop).
   __nativeEngineFps?: number
 }
 
@@ -84,7 +81,6 @@ export function useFps(enabled: boolean): FpsStats {
 
     return () => {
       cancelAnimationFrame(raf)
-      // Restore the engine's original heartbeat.
       if (hookedWin && origBeat) hookedWin.__engineHeartbeat = origBeat
     }
   }, [enabled])

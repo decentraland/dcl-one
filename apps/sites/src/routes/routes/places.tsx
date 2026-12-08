@@ -53,7 +53,6 @@ import type { Route } from "./+types/places";
 
 const STORY: StoryId = "misc/browse-places";
 const SEARCH_DEBOUNCE_MS = 300;
-/** Placeholder cards while a section loads: one row on the widest grid. */
 const SKELETONS = 4;
 
 const CATEGORY_LABELS: Record<DiscoverCategory, string> = {
@@ -122,23 +121,15 @@ function readView(params: URLSearchParams): View {
   };
 }
 
-/** Search collapses Live Now; a category or a member section leaves it in place (source, 2026-10-13). */
 function showsLive(view: View): boolean {
   return view.section !== "all" || !view.search;
 }
 
-/**
- * The first document: Explore all's first page is required (an unavailable catalogue answers 503 with
- * the page's error state), Live Now is optional. Member sections need the visitor's signature, so the
- * browser reads them.
- */
 export async function loader({ request, context }: Route.LoaderArgs) {
   const { sid, wrap } = sidLoader(request, context);
   const view = readView(new URL(request.url).searchParams);
   const client = new QueryClient(QUERY_CLIENT_CONFIG);
   let unavailable = false;
-  // Live Now's head count, from the rollout flags this server holds. Null when the service has not answered yet
-  // (the "all off" stand-in is not a read): the rail keeps every scene, and the browser reads the flags later.
   const minUsers = dappsFlagsAnswer().then(
     (answer) =>
       isUnread(answer) ? null : liveMinUsersFrom((flag) => remoteFlagOn(answer, flag), (flag) => remoteFlagVariantIn(answer, flag)),
@@ -147,13 +138,11 @@ export async function loader({ request, context }: Route.LoaderArgs) {
   const reads = Promise.all([
     view.section === "all"
       ? client.fetchInfiniteQuery(browsePlacesQuery(view)).catch(() => {
-          // A visitor who left aborted the read: that is not an outage.
           if (!request.signal.aborted) unavailable = true;
         })
       : undefined,
     showsLive(view) ? client.prefetchQuery(liveFeedQuery()) : undefined,
   ]);
-  // The query functions read their own signal; cancelling the queries aborts it, and so the upstream reads.
   const cancel = () => void client.cancelQueries();
   if (request.signal.aborted) cancel();
   else request.signal.addEventListener("abort", cancel, { once: true });
@@ -170,25 +159,13 @@ export async function loader({ request, context }: Route.LoaderArgs) {
   );
 }
 
-/** Jump In's target depends on the visitor's device. */
 export function headers() {
   return { Vary: "User-Agent" };
 }
 
-/**
- * Live Now's head count this document knows: the server's answer it rendered, or a browser read that succeeded.
- * A document rendered before the server had read the flags knows none, so its first client navigation reads them.
- */
 let knownMinUsers: number | null = null;
-/** One browser read of this server's rollout flags per document that never had the server's answer. */
 let flagsRead: Promise<number | null> | null = null;
 
-/**
- * Client navigations fetch the feeds through the browser cache; the server loader runs for the first document only.
- * Live Now's head count is the one this document already knows (the server's, kept at hydration), so a filter change
- * never waits on the flags. A document that never had it reads this server's flags (/internal/feature-flags) once; a
- * failed read keeps the last known value, which is 0 (every scene) when there was none.
- */
 export async function clientLoader(): Promise<{ liveMinUsers: number }> {
   if (knownMinUsers !== null) return { liveMinUsers: knownMinUsers };
   flagsRead ??= primeDappsFlags().then(() => (remoteFlagsPrimed() ? liveMinUsersFrom(remoteFlag, remoteFlagVariant) : null));
@@ -197,7 +174,6 @@ export async function clientLoader(): Promise<{ liveMinUsers: number }> {
   return { liveMinUsers: knownMinUsers ?? 0 };
 }
 
-/** Forgets the head count and the flags read this document holds (tests). */
 export function resetPlacesFlagsRead(): void {
   knownMinUsers = null;
   flagsRead = null;
@@ -208,7 +184,6 @@ const subscribeHydration = () => () => {};
 export default function Places({ loaderData }: Route.ComponentProps) {
   const server = loaderData && "dehydratedState" in loaderData ? loaderData : undefined;
   const serverMinUsers = server?.liveMinUsers;
-  // Effects run only in the browser, so the module keeps this document's value and never a server request's.
   useEffect(() => {
     if (typeof serverMinUsers === "number") knownMinUsers = serverMinUsers;
   }, [serverMinUsers]);
@@ -253,8 +228,6 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
     <PlaceCardActions key={identity?.signer.toLowerCase() ?? "guest"} card={card} identity={identity} reached={reached} knownFavorite={knownFavorite} onNotice={showNotice} />
   );
 
-  // A document the server answered 503 shows the error at once for the view it was asked for; Retry, not
-  // hydration, reads that feed again, and any other category or search reads normally.
   const viewKey = `${view.section}|${view.category}|${view.search}`;
   const [heldKey, setHeldKey] = useState(unavailable ? viewKey : null);
   const held = heldKey === viewKey;
@@ -266,7 +239,6 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
   const member = useMemberPlaces(view.section, hydrated ? identity : null);
 
   const liveRail = showsLive(view) ? live.rail : [];
-  // Under a category the grid is the complete filtered result, so Live Now takes nothing out of it.
   const exploreRows = useMemo(() => {
     if (view.category !== "all") return browse.rows;
     const shown = new Set(liveRail.map((place) => place.id));
@@ -289,7 +261,6 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
 
   usePageView(PLACES_PAGE_VIEW);
 
-  // Analytics: one list view per filter set, as the previous page reported it.
   const viewed = useRef<string | null>(null);
   const listKey = `${view.category}|${view.search}`;
   useEffect(() => {
@@ -302,11 +273,9 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
     );
   }, [sid, listKey, view.section, view.category, view.search, browse.data, browse.rows.length]);
 
-  // Search types into the field at once and reaches the URL (and the feed) once typing pauses.
   const [searchInput, setSearchInput] = useState(rawSearch);
   const lastPushed = useRef(rawSearch);
   useEffect(() => {
-    // Back and forward bring another search: the field follows the URL.
     if (rawSearch !== lastPushed.current) {
       lastPushed.current = rawSearch;
       setSearchInput(rawSearch);
@@ -340,7 +309,6 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
       { preventScrollReset: true },
     );
 
-  // A tab switch can shrink the page under the toolbar; bring it back under the navbar when it moved away.
   const band = useRef<HTMLDivElement>(null);
   const switched = useRef(false);
   useEffect(() => {
@@ -353,7 +321,6 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
     band.current.scrollIntoView?.({ behavior: reduce ? "auto" : "smooth", block: "start" });
   }, [view.section]);
 
-  /** Cards are plain links: a plain click stays in the app; modified and middle clicks keep the browser's behavior. */
   type Opens = "busy-navigates" | "modal" | "page";
   const open = (card: PlaceCardData, event: MouseEvent<HTMLAnchorElement>, opens: Opens) => {
     if (sid) track("place_card_clicked", { place_id: card.id }, { sid, story: STORY });
@@ -364,9 +331,6 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
     if (place && inPlace && platform.kind !== "mobile") setModal({ place, card });
     else void navigate(card.href);
   };
-  // On desktop, as source: an empty Explore card opens JUMP IN in place and a busy one the place page;
-  // Favourites and My places always open JUMP IN (source reads their rows as empty); Live Now cards always
-  // open the place page. On a phone every card opens the place page.
   const onOpen = (card: PlaceCardData, event: MouseEvent<HTMLAnchorElement>) => open(card, event, "busy-navigates");
   const onOpenMember = (card: PlaceCardData, event: MouseEvent<HTMLAnchorElement>) => open(card, event, "modal");
   const onOpenLive = (card: PlaceCardData, event: MouseEvent<HTMLAnchorElement>) => open(card, event, "page");
@@ -378,7 +342,6 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
 
   const status = view.section === "all" ? browseStatus() : memberStatus();
   function browseStatus(): string {
-    // The next page announces itself from the grid's sentinel.
     return !held && browse.isPending ? COPY.loading : "";
   }
   function memberStatus(): string {
@@ -447,7 +410,6 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
       return <PlacesMessage tone="alert" message={COPY.error} action={{ label: COPY.retry, onClick: () => void browse.refetch() }} />;
     }
     if (browse.isPending) return <PlaceGrid cards={[]} skeletons={SKELETONS} labels={CARD_LABELS} label={BAND_LABELS.sections.all} />;
-    // Judged before Live Now's deduplication: a first page Live Now holds entirely is not an empty result.
     if (!browse.rows.length && !browse.hasNextPage) return <PlacesMessage message={COPY.empty} />;
     return (
       <>

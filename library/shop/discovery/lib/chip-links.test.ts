@@ -3,11 +3,6 @@ import { describe, expect, it } from "vitest"
 
 import { categoryHref, rarityHref, smartHref } from "./chip-links"
 
-/**
- * These URLs have to be exactly what `useUrlFilters` would have written had the reader set the filter by
- * hand — a chip that lands on a grid ignoring half its query is worse than one that does not link at
- * all, because it looks like it worked.
- */
 describe("chip links", () => {
   describe("when the item has a rarity", () => {
     it("should filter the browse page by it, lowercased as the filter state spells it", () => {

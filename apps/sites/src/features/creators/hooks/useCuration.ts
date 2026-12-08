@@ -28,7 +28,6 @@ import { useProfiles } from './useProfile'
 import { getMaticChainId } from '@/data/lib/creators/publishCollection'
 import { isExpectedWalletError } from '@/data/lib/creators/walletErrors'
 
-/** The committee as picker options, the signed-in curator first and marked, after `leading` and a divider. */
 type CuratorOption = { value: string; label: string; dividerBefore?: boolean }
 
 export function useCuratorOptions(address: string | undefined, leading: CuratorOption) {
@@ -61,7 +60,6 @@ export function collectionEventsKey(address: string | undefined, collectionId: s
   return privateKey(address, 'collection-events', collectionId)
 }
 
-/** The collection's latest review request, `null` when it was never requested. */
 export function useCollectionCuration(address: string | undefined, collection: Collection | undefined) {
   return useQuery({
     queryKey: collectionCurationKey(address, collection?.id),
@@ -72,7 +70,6 @@ export function useCollectionCuration(address: string | undefined, collection: C
   })
 }
 
-/** Every collection's latest review request, keyed by collection id; the list endpoint doesn't carry them. */
 export function useCurationsByCollection(address: string | undefined, enabled: boolean) {
   const query = useQuery({
     queryKey: privateKey(address, 'curations'),
@@ -97,14 +94,12 @@ export function useCurationCollections(address: string | undefined, filters: Cur
   })
 }
 
-/** Rereads a collection's review: its timeline, its request and the request list. */
 export function refreshReview(queryClient: QueryClient, address: string | undefined, collectionId: string) {
   void queryClient.invalidateQueries({ queryKey: collectionEventsKey(address, collectionId) })
   void queryClient.invalidateQueries({ queryKey: collectionCurationKey(address, collectionId) })
   void queryClient.invalidateQueries({ queryKey: privateKey(address, 'curations') })
 }
 
-/** Shows a collection's new latest curation everywhere it is read, without refetching. */
 export function storeCuration(queryClient: QueryClient, address: string | undefined, curation: CollectionCuration) {
   queryClient.setQueryData(collectionCurationKey(address, curation.collectionId), curation)
   queryClient.setQueryData<CollectionCuration[]>(privateKey(address, 'curations'), current =>
@@ -125,7 +120,6 @@ export type AssignVariables = {
   assignee: string | null
 }
 
-/** Assigns, reassigns or unassigns the curator of a collection; a never-requested collection gets its first request. */
 export function useAssignCurator(address: string | undefined) {
   const queryClient = useQueryClient()
   const store = useStoreCuration(address)
@@ -153,14 +147,9 @@ export type RejectDecision = { rejectionReasons: RejectReasonCode[]; rejectionMe
 export type RejectVariables = {
   collection: Collection
   curation: CollectionCuration | null
-  /** The reasons and message the creator reads; only sent where builder-server's auto-curation accepts them. */
   decision?: RejectDecision
 }
 
-/**
- * Rejects the collection's review request. A collection nobody requested a review for has no request to
- * reject yet, so one is opened first: otherwise the rejection would leave no trace for the creator.
- */
 export function useRejectCuration(address: string | undefined) {
   const queryClient = useQueryClient()
   const store = useStoreCuration(address)
@@ -193,10 +182,8 @@ export function useRejectCuration(address: string | undefined) {
   })
 }
 
-/** The creator's "Publish changes": asks the committee to review the collection's changes again. */
 export type PushVariables = {
   collection: Collection
-  /** What changed, for the curator; only a server with the review timeline keeps it. */
   note?: string
 }
 
@@ -220,19 +207,16 @@ export function usePushCuration(address: string | undefined) {
     },
     onError: (error, { collection }) => {
       track('bd_curation_push_failed', { collection_id: collection.id, error: errorCode(error) })
-      // A running review, the daily limit and a busy collection are answers the creator acts on, not failures.
       const expected = error instanceof ValidationLimitError || isValidationRunning(error) || isCollectionBusy(error)
       if (!expected) {
         captureError(error, { flow: 'curation_push', collectionId: collection.id })
         return
       }
-      // The answer says the review moved on (a run started, the day's runs spent) or will (busy): reread it.
       refreshReview(queryClient, address, collection.id)
     }
   })
 }
 
-/** Disables an approved collection on chain (not mintable anymore) and waits until it is mined. */
 export type DisableVariables = { collection: Collection; onSigned?: () => void }
 
 export function useDisableCollection(session: Session | null) {
@@ -244,8 +228,7 @@ export function useDisableCollection(session: Session | null) {
       const txHash = await sendContractTransaction(session, buildSetApprovedCall(chainId, collection, false))
       onSigned?.()
       if (!(await waitForTransaction(chainId, txHash))) throw new Error(`Disable ${txHash} reverted`)
-      // Like the approval, done means the builder's lagging chain copy reads it too, so a refetch can't bring back
-      // `is_approved: true`; past the timeout the cache carries the on-chain result.
+      // Like the approval, done means the builder's lagging chain copy reads it too; past the timeout the cache carries the on-chain result.
       const indexed = await waitForIndexer(
         () => fetchCollection(session.address, collection.id),
         fetched => !fetched.isApproved,
@@ -254,7 +237,6 @@ export function useDisableCollection(session: Session | null) {
       return { txHash, indexed }
     },
     onSuccess: ({ txHash, indexed }, { collection }) => {
-      // The legacy builder named the on-chain disable "Reject collection".
       track('bd_collection_rejected', { collection_id: collection.id, tx_hash: txHash })
       if (!session) return
       queryClient.setQueryData<Collection>(privateKey(session.address, 'collection', collection.id), indexed)

@@ -4,7 +4,6 @@ export const UPCOMING_MAX = 10
 
 const startOf = (e: EventData): number => Date.parse(e.next_start_at ?? e.start_at ?? '')
 
-/** Live events keep the list's order; upcoming ones are sorted soonest first. */
 export function splitEvents(events: EventData[]): { live: EventData[]; upcoming: EventData[] } {
   const live = events.filter((e) => e.live)
   const upcoming = events

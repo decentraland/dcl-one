@@ -65,10 +65,8 @@ export class SceneContext {
   spawnPoints = createSpawnPointManager(this.scene);
 
   /**
-   * Reverse-channel event bus (pick/gizmoCommit/…). The renderer emits viewport
-   * interactions here; the inspector subscribes and owns the ECS response. This
-   * is the single path from viewport → ECS edits. {@link BabylonRenderer}
-   * re-exposes this as its `events`, and input.ts / GizmoManager emit onto it.
+   * Reverse-channel event bus (pick, gizmoCommit, ...). The inspector subscribes and owns the ECS response,
+   * so this is the single path from viewport to ECS edits. {@link BabylonRenderer} re-exposes it as its `events`.
    */
   rendererEvents: Emitter<RendererEvents> = createEmitter<RendererEvents>();
 
@@ -85,9 +83,7 @@ export class SceneContext {
   VideoPlayer = components.VideoPlayer(this.engine);
   AvatarAttach = components.AvatarAttach(this.engine);
   AvatarShape = components.AvatarShape(this.engine);
-  // No render operation for these two: they're defined so their state exists in
-  // this engine and the gizmo-commit path (operations.updateValue on Transform)
-  // can mirror scale changes into their `area` field.
+  // No render operation: they exist here so gizmo commits can mirror scale into their `area` field.
   AvatarModifierArea = components.AvatarModifierArea(this.engine);
   CameraModeArea = components.CameraModeArea(this.engine);
   ParticleSystem = this.engine.defineComponentFromSchema(
@@ -135,14 +131,10 @@ export class SceneContext {
     [this.ParticleSystem.componentId]: putParticleSystemComponent,
   };
 
-  // this future is resolved when the scene is disposed
   readonly stopped = future<void>();
 
   /**
-   * How file bytes are fetched. Defaults to the inspector's data layer (the
-   * in-process path). When this SceneContext runs inside an out-of-process
-   * renderer iframe, the boundary's `loadAsset` is injected instead, since the
-   * data layer is unreachable from there.
+   * How file bytes are fetched: the data layer, or a `loadAsset` injected across an out-of-process renderer iframe.
    */
   #assetLoader?: (src: string) => Promise<Uint8Array | null>;
 
@@ -163,11 +155,9 @@ export class SceneContext {
     component?: ComponentDefinition<any>,
   ) {
     if (op === CrdtMessageType.PUT_COMPONENT) {
-      // when setting a component value we need to get or create the entity
       const entity = this.getOrCreateEntity(entityId);
       entity.putComponent(component!);
     } else if (op === CrdtMessageType.DELETE_COMPONENT) {
-      // when deleting a component, we can skip the entity creation if it doesn't exist
       const entity = this.getOrCreateEntity(entityId);
       if (entity) {
         entity.deleteComponent(component!);
@@ -209,7 +199,6 @@ export class SceneContext {
     // filenames are lower cased as per https://adr.decentraland.org/adr/ADR-80
     const normalized = src.toLowerCase();
 
-    // and we iterate over the entity content mappings to resolve the file hash
     for (const { file, hash } of this.loadableScene.entity.content) {
       if (file.toLowerCase() === normalized) return hash;
     }
@@ -220,7 +209,6 @@ export class SceneContext {
   async getFile(src: string, retryCount = 3): Promise<Uint8Array | null> {
     if (!src) return null;
     try {
-      // Out-of-process: fetch bytes across the renderer boundary.
       if (this.#assetLoader) return await this.#assetLoader(src);
       // In-process: read from the inspector's data layer directly.
       // TODO: how we handle this with redux ?
@@ -230,7 +218,6 @@ export class SceneContext {
       return response.data;
     } catch (err) {
       if (retryCount > 0) {
-        // Wait for 500ms before retrying
         await new Promise(resolve => setTimeout(resolve, 500));
         console.log(`Retrying fetch for ${src}, attempts remaining: ${retryCount - 1}`);
         return this.getFile(src, retryCount - 1);
@@ -259,7 +246,6 @@ export class SceneContext {
   }
 }
 
-// an entity only exists if it has any component attached to it
 function shouldEntityBeDeleted(entity: EcsEntity) {
   return entity.usedComponents.size === 0;
 }

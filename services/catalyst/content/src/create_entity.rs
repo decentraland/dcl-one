@@ -439,7 +439,6 @@ async fn read_form(
                 Ok(part) => part,
                 Err(e) => return Ok(Form::Refused(spool_unavailable(&e))),
             };
-            // The files before it, this one and the request's directory.
             let charged = (files.len() as u64 + 2) * SPOOL_FILE_OVERHEAD_BYTES;
             while let Some(chunk) = field.chunk().await.map_err(|e| read_error(e, settings))? {
                 if part.len().saturating_add(chunk.len()) > max_file_bytes {
@@ -492,7 +491,6 @@ async fn read_form(
             if let Some(e) = over_total(total_bytes) {
                 return Err(e);
             }
-            // busboy decodes a value as UTF-8 with replacement characters.
             fields.insert(name, String::from_utf8_lossy(&buf).into_owned());
         }
     }
@@ -821,7 +819,6 @@ fn deploy_client(
 /// not one.
 fn looks_like_an_untrusted_proxy(headers: &HeaderMap, peer: std::net::IpAddr) -> bool {
     use crate::shared::client_ip::{is_internal, single_real_ip};
-    // A header equal to the peer is the server's own pin, not a proxy's.
     is_internal(peer)
         && headers.contains_key("x-real-ip")
         && single_real_ip(headers) != Some(peer.to_canonical())
@@ -867,24 +864,17 @@ pub async fn create_entity(
     if !state.sync.takes_some_deploys() {
         return Ok(writes::bootstrapping_response());
     }
-    // A declared partial batch is checked against the daily quota once its
-    // form is read ([`partial_deployments`]): a source that spent its quota
-    // may still resume its own uploads. Any other request of a spent source
-    // is turned away here, unread and uncounted.
+    // A declared partial batch is checked against the daily quota once its form is read ([`partial_deployments`]):
+    // a source that spent its quota may still resume its own uploads. Any other request of a spent source is turned away here, unread and uncounted.
     let declared_partial = partial_deployments::is_declared(query.as_deref());
     if !declared_partial && let Some(retry_after) = state.deploy_quota.exhausted(&client_ip) {
         return Ok(quota_exceeded_response(retry_after));
     }
 
-    // Admission checks fit and holds at most a directory's charge; each
-    // reservation grows with what is real, so a slow or short body holds
-    // only what it sent. Memory: its fixed share (fields, parsing) must fit;
-    // it is reserved with the real sizes once the form is read
-    // ([`uploads_of`]), as upstream's memory admission only checks `fits`.
-    // Disk: the declared payload must fit (none for a chunked body); the
-    // reservation holds the request directory's charge and grows with what
-    // the spool holds. Source: the declared body must fit its
-    // share; the lease grows with the bytes received.
+    // Admission checks fit and holds at most a directory's charge, growing with what is real. Memory: the fixed
+    // share (fields, parsing) must fit; it is reserved with real sizes once the form is read ([`uploads_of`]), as
+    // upstream's memory admission only checks `fits`. Disk: the declared payload must fit (none for a chunked body).
+    // Source: the declared body must fit its share; the lease grows with bytes received.
     let Some(mut memory) = state
         .upload_budget
         .try_admit(super::upload_admission::MIN_UPLOAD_RESERVATION_BYTES, 0)
@@ -920,7 +910,6 @@ pub async fn create_entity(
         headers: &headers,
         client_ip: &client_ip,
         declared_partial,
-        // Undeclared, a spent source was turned away above.
         quota_exhausted: if declared_partial {
             state.deploy_quota.exhausted(&client_ip)
         } else {
@@ -1050,8 +1039,6 @@ async fn deploy_form(
     source: Option<&mut SourceLease<'_>>,
 ) -> AppResult<Response> {
     let settings = &state.settings;
-    // Removed, with every file in it, when this request ends however it
-    // ends, after the deploy stored what it keeps.
     let mut spool = match UploadSpool::create(&state.spool_root, SPOOL_ROUTE, true).await {
         Ok(spool) => spool,
         Err(e) => return Ok(spool_unavailable(&e)),
@@ -1125,8 +1112,6 @@ async fn deploy_form(
     let Ok(answer) = tokio::time::timeout(settings.deployment_processing_timeout, deploy).await
     else {
         crate::series::deployment_answered("error");
-        // Counted: the client may have chosen what stalled (its contract
-        // wallet's RPC), and the deploy may yet have committed.
         return Ok(processing_timed_out(settings.deployment_processing_timeout));
     };
     Ok(match answer {
@@ -1171,19 +1156,15 @@ async fn deploy_regular(
             Answer::Decided(response)
         }
     };
-    // Deploys are idempotent: a replay answers the stored timestamp once it
-    // carries the entity file, names nothing denylisted and carries a chain
-    // that signs the id at the entity's timestamp, with the errors a fresh
-    // deploy gets; the TTL, rate-limit and access checks are not run again.
-    // A failed lookup goes on to the deploy, whose write answers a deployed
-    // entity the same way.
+    // Deploys are idempotent: a replay answers the stored timestamp once the entity file, denylist and chain
+    // checks pass, with the errors a fresh deploy gets; the TTL, rate-limit and access checks are not rerun.
+    // A failed lookup goes on to the deploy, whose write answers a deployed entity the same way.
     match deployer.deployed_timestamp(&entity_id).await {
         Ok(Some(creation_timestamp)) => {
             if let Err(failure) = deployer
                 .verify_replay(entity.as_ref(), &uploads, &entity_id, &auth_chain)
                 .await
             {
-                // Only a 503 is refundable; the check parses the entity file again.
                 let refundable = matches!(failure, DeployFailure::Unavailable(_))
                     && is_refundable(entity.as_ref());
                 return Ok(failed(failure, refundable));
@@ -1769,8 +1750,6 @@ mod tests {
                 json!({ "errors": ["no"] })
             );
         }
-        // This node's side only: a source down or unset, the store, a contract-wallet
-        // signature it could not ask about.
         for failure in [
             DeployFailure::Unavailable(vec!["down".into()]),
             DeployFailure::Unverifiable(vec!["The signature is invalid. rpc".into()]),

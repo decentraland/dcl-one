@@ -6,14 +6,11 @@ import styles from './Modal.module.css';
 export type ModalProps = {
   open: boolean;
   size?: 'tiny' | 'small' | 'medium' | 'large';
-  /** Class of the root element, the one that covers the window. */
   className?: string;
   title?: string;
   subtitle?: string;
-  /** Names a dialog that has no `title`. */
   'aria-label'?: string;
   'aria-labelledby'?: string;
-  /** Goes on the dialog element. */
   'data-testid'?: string;
   header?: ReactNode;
   children: ReactNode;
@@ -22,11 +19,9 @@ export type ModalProps = {
   /** The dialog gives the reason only: `event` is never set. */
   onClose?(event?: MouseEvent<HTMLButtonElement>, reason?: ModalCloseReason): void;
   onBack?(event?: MouseEvent<HTMLButtonElement>): void;
-  /** Not applied: the look comes from the CSS Module. */
   sx?: unknown;
 };
 
-/** The reason names of the library the app had before; a press on the close button gives none. */
 export type ModalCloseReason = 'backdropClick' | 'escapeKeyDown';
 
 const closeReasons: Record<DialogCloseReason, ModalCloseReason | undefined> = {

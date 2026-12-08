@@ -43,7 +43,6 @@ const IDENTITY: AuthIdentity = {
 beforeEach(() => {
   localStorage.clear();
   setIdentity(null);
-  // The sign-in this tab started (startMagicSignIn).
   sessionStorage.setItem(PENDING, NONCE);
 });
 afterEach(() => {
@@ -63,7 +62,6 @@ describe("returning from Magic", () => {
     expect(getIdentity()?.signer).toBe(SIGNER);
     expect(localStorage.getItem(`single-sign-on-${SIGNER}`)).not.toBeNull();
     expect(assign).toHaveBeenCalledWith("/shop/items?sortBy=newest");
-    // As upstream's callback: checkpoint 2 and the web2 success once the account is known.
     expect(tracker.checkpointReached).toHaveBeenCalledWith(SIGNER, "social");
     expect(tracker.loginSuccess).toHaveBeenCalledWith(SIGNER, "web2");
   });
@@ -113,7 +111,6 @@ describe("returning from Magic", () => {
     expect(finish).toHaveBeenCalledOnce();
     cleanup();
 
-    // The same return again: its sign-in is used up.
     at(`?state=${encodeURIComponent(state("/shop"))}`);
     await act(async () => {
       render(<MagicCallback magicApiKey="pk_example123" />);
@@ -187,7 +184,6 @@ describe("returning from Magic in the mobile app's sign-in", () => {
       expect.any(Function),
     );
     expect(screen.getByText("handing over")).toBeTruthy();
-    // The success waits for the app to have the session, and names the social method picked.
     expect(tracker.checkpointReached).toHaveBeenCalledWith(IDENTITY.signer, "social");
     expect(tracker.loginSuccess).not.toHaveBeenCalled();
     const onHandedOff = handoff.mock.lastCall![2];

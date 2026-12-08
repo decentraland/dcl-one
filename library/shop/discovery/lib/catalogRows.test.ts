@@ -5,7 +5,6 @@ import { fetchCatalogByIds as fetchFavoritesByIds } from "../../market/lib/catal
 import { fetchCatalogByIds } from "../api";
 import { catalogRowsByIds } from "./catalogRows";
 
-/** A catalogue that answers every ID with a row on each network, and keeps what each read asked for. */
 function twoNetworkCatalog() {
   const reads: { first: number; id: string[] }[] = [];
   const client = {
@@ -32,14 +31,12 @@ describe("catalogue rows by ID", () => {
       [50, 100],
       [1, 2],
     ]);
-    // Both networks' rows of every ID, the last one included.
     expect(rows).toHaveLength(102);
     expect(rows.filter((r) => r.id === "0xabc-50").map((r) => r.chainId)).toEqual([137, 1]);
   });
 });
 
 describe("one item per ID", () => {
-  // The catalogue lists an ID's Ethereum row before its Polygon row, as it did when the read took one row per ID.
   const row = (id: string, chainId: number) => {
     const [contractAddress, itemId] = id.split("-") as [string, string];
     return { id, contractAddress, itemId, chainId, network: chainId === 1 ? "ETHEREUM" : "MATIC", name: `${id}@${chainId}`, category: "wearable", available: 1, isOnSale: true, price: "0", priceCredits: 1 };

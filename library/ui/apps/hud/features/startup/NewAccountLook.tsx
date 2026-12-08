@@ -31,7 +31,6 @@ export function NewAccountLook({
   onBack
 }: {
   initial?: LookChoice
-  /** The choice, for the avatar to wear (and the account to deploy). */
   onShow: (choice: LookChoice) => void
   onContinue: (choice: LookChoice) => void
   onBack: () => void

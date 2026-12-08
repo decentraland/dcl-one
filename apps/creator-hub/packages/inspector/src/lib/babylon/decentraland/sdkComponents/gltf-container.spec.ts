@@ -103,10 +103,7 @@ describe('gltf-container setup', () => {
   });
 });
 
-// The optimizer parks deduped textures in a shared sidecar folder, so an optimized GLB reaches
-// them through `../` URIs. Babylon rejects those in `GLTFLoader._ValidateUri` unless the
-// DCL_file_resolver extension claims them first, and the data layer keys files by their
-// collapsed project-relative path.
+// Optimized GLBs reach shared textures through `../` URIs, which Babylon's GLTFLoader._ValidateUri rejects.
 describe('gltf-container sidecar texture resolution', () => {
   const GLB_DIR = 'assets/models/table';
   const TEXTURE_PATH = 'assets/optimized-textures/wood.png';
@@ -162,14 +159,14 @@ describe('gltf-container sidecar texture resolution', () => {
     const total = 12 + 8 + json.byteLength + 8 + binChunk.byteLength;
     const glb = new Uint8Array(total);
     const view = new DataView(glb.buffer);
-    view.setUint32(0, 0x46546c67, true); // 'glTF'
+    view.setUint32(0, 0x46546c67, true);
     view.setUint32(4, 2, true);
     view.setUint32(8, total, true);
     view.setUint32(12, json.byteLength, true);
-    view.setUint32(16, 0x4e4f534a, true); // 'JSON'
+    view.setUint32(16, 0x4e4f534a, true);
     glb.set(json, 20);
     view.setUint32(20 + json.byteLength, binChunk.byteLength, true);
-    view.setUint32(24 + json.byteLength, 0x004e4942, true); // 'BIN'
+    view.setUint32(24 + json.byteLength, 0x004e4942, true);
     glb.set(binChunk, 28 + json.byteLength);
     return glb;
   }
@@ -198,8 +195,7 @@ describe('gltf-container sidecar texture resolution', () => {
       path === TEXTURE_PATH ? new Uint8Array([1, 2, 3, 4]) : null,
     );
 
-    // `loadGltf` is what seeds the module's scene-context ref that the file resolver reads;
-    // this call bails as soon as the seed GLB comes back missing.
+    // loadGltf seeds the scene-context ref that the file resolver reads.
     const seedEntity = new EcsEntity(
       1024 as Entity,
       {

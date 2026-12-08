@@ -81,7 +81,6 @@
   background: transparent;
   text-decoration: underline;
 }
-/* 578x812, its right edge 710px right of the canvas centre */
 .padlock {
   position: absolute;
   left: calc(50% + 92px);

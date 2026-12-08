@@ -41,8 +41,6 @@ import { getWindow } from './window';
 
 export { getCliState } from './ai-cli-paths';
 
-// --- install --------------------------------------------------------------------------
-
 // Every npm run in the managed folder goes through this chain: two at once in the same folder
 // trip over each other, and a turn or a recheck waits on it (see whenManagedCliIdle).
 let npmQueue: Promise<void> = Promise.resolve();
@@ -111,7 +109,6 @@ function update(provider: AiProvider, onProgress: (message: string) => void): Pr
       // Offline, or Windows holding the binary open: the installed copy still works.
       log.warn(`[AI-CLI] could not update ${pkg}, keeping the installed version:`, error);
     }
-    // Also after a failed npm run, which may have left the placeholder in place.
     try {
       await runSetupScript(provider);
     } catch (error) {
@@ -120,7 +117,6 @@ function update(provider: AiProvider, onProgress: (message: string) => void): Pr
   });
 }
 
-/** Update every app-installed CLI once per app run, so a long-lived install keeps up. */
 export async function updateManagedClis(): Promise<void> {
   const due = (Object.keys(CLI_SPECS) as AiProvider[]).filter(
     provider =>
@@ -133,7 +129,6 @@ export async function updateManagedClis(): Promise<void> {
 
 let turnsStarting = 0;
 
-/** Start a turn once no npm run is replacing a CLI, and keep updates from starting meanwhile. */
 export async function startTurnWhenIdle<T>(startTurn: () => Promise<T>): Promise<T> {
   turnsStarting++;
   try {
@@ -144,8 +139,6 @@ export async function startTurnWhenIdle<T>(startTurn: () => Promise<T>): Promise
   }
 }
 
-/** Scan once any running update is done, then update in the background unless a turn is
- *  starting or running. Scanning first keeps the update from hiding the binary mid-scan. */
 export async function detectThenUpdate<T>(
   detect: () => Promise<T>,
   turnRunning: () => boolean,
@@ -176,7 +169,6 @@ function install(provider: AiProvider, onProgress: (message: string) => void): P
     const { pkg, bin } = CLI_SPECS[provider];
     onProgress(`Installing ${pkg}…`);
     log.info(`[AI-CLI] installing ${pkg} into ${dir}`);
-    // The shared npm helper runs the bundled npm/Node with --save-exact in cwd=dir.
     await npmInstall(dir, [`${pkg}@latest`], NPM_OPTIONS);
     await runSetupScript(provider);
     if (!isInstalled(provider)) {
@@ -185,8 +177,6 @@ function install(provider: AiProvider, onProgress: (message: string) => void): P
     onProgress('Installed.');
   });
 }
-
-// --- login ----------------------------------------------------------------------------
 
 function sendLoginEvent(event: AiCliLoginEvent): void {
   const win = getWindow(MAIN_WINDOW_ID);
@@ -223,7 +213,7 @@ function extractAuthUrl(text: string): string | null {
     try {
       host = new URL(candidate).hostname;
     } catch {
-      continue; // not a real URL (truncated/garbled) — keep scanning
+      continue;
     }
     if (host === 'localhost' || host === '127.0.0.1' || host === '::1') continue;
     return candidate;
@@ -319,7 +309,7 @@ async function login(provider: AiProvider, onProgress: (message: string) => void
     // activeLogin so every retry throws "Another sign-in is already in progress". Cap it: kill a
     // login that hasn't exited within LOGIN_TIMEOUT_MS and reject so the panel resets to idle.
     const timeout = setTimeout(() => {
-      if (activeLogin !== child) return; // already resolved / cancelled / superseded
+      if (activeLogin !== child) return;
       activeLogin = null;
       log.warn(`[AI-CLI] ${spec.pkg} sign-in timed out after ${LOGIN_TIMEOUT_MS}ms; killing`);
       killLogin(child);
@@ -333,7 +323,6 @@ async function login(provider: AiProvider, onProgress: (message: string) => void
       // its output so it can't emit progress into the panel of whatever login is current now.
       if (activeLogin !== child) return;
       buffer += data.replace(ANSI_RE, '');
-      // Emit whole lines; keep the trailing partial for the next chunk.
       const lines = buffer.split(/\r?\n/);
       buffer = lines.pop() ?? '';
       for (const line of lines) {
@@ -411,7 +400,6 @@ function killLogin(child: pty.IPty): void {
   child.onExit(() => clearTimeout(escalate));
 }
 
-/** Type the code the provider's page showed at the running login's prompt. */
 export async function submitSignInCode(code: string): Promise<void> {
   if (!activeLogin) throw new Error('No sign-in is in progress');
   // The code has no spaces; a newline or control key inside the paste would act on the prompt.

@@ -218,9 +218,8 @@ impl Presence {
         scope: Option<&Scope>,
     ) -> Result<Candidate, RecoveryFailure> {
         let mut budget = ScanBudget::default();
-        // One disappearance permits one complete re-enumeration/re-read, never
-        // a fabricated empty roster. Caller deadlines encompass both attempts;
-        // completed room/record/byte work is charged to the same scan budget.
+        // One disappearance permits one complete re-enumeration and re-read, never a fabricated empty roster.
+        // Caller deadlines cover both attempts; room, record and byte work charge the same scan budget.
         match self.candidate_attempt(state, scope, &mut budget).await {
             Err(RecoveryFailure::RoomDisappeared) => {
                 self.candidate_attempt(state, scope, &mut budget).await
@@ -545,7 +544,6 @@ impl Presence {
             } else {
                 rooms
             };
-            // Build the membership comparison outside the invalidation lock.
             let complete = self.complete();
             let members = ScopedMembers::from_rooms(&complete, rooms);
             let (added_records, added_bytes) = members.retained();

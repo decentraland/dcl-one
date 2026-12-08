@@ -19,20 +19,14 @@ const color = (c: LookColor | undefined): Color3 | null => (c?.color == null ? n
 const FETCH_TIMEOUT_MS = 10_000
 // a missing profile is asked for again this often, while its wait lasts
 
-
 export interface StoredProfile {
   name?: string
   body?: string
-  /** The profile's look, when it has a body shape. */
   look?: AvatarLook
-  /** The catalyst's answer: a profile, or none at the address; unset while unanswered or unreachable. */
   exists?: boolean
-  /** The fetch is over, answered or not (useStoredProfile). */
   settled?: boolean
 }
 
-/** The profile at `address` (an account's, or a curated default look's id `default<N>`), or nothing
- *  when it can't be fetched. */
 export async function fetchStoredProfile(address: string): Promise<StoredProfile | undefined> {
   if (!/^(0x[0-9a-fA-F]{40}|default\d+)$/.test(address)) return undefined
   try {

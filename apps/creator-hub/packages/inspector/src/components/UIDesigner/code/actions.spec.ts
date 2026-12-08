@@ -18,7 +18,6 @@ function parsed(source: string) {
   return { program: r.program as any, comments: r.comments as any };
 }
 
-// counter/on are typed-state vars (state.x); score is a bare @ui-bind marker.
 const VARS: BoundVar[] = [
   { name: 'counter', expr: 'state.counter' },
   { name: 'on', expr: 'state.on' },
@@ -60,7 +59,6 @@ describe('readActions → {{ var }} template', () => {
   it('does not templatize a member property or a non-bound identifier', () => {
     const src = '/** @ui-action */ function f(state: State) { obj.counter = list }';
     const { program, comments } = parsed(src);
-    // `obj.counter` is not `state.counter`; `list` is not a bound var.
     expect(readActions(program, comments, src, VARS)[0].template).toBe('obj.counter = list');
   });
 });
@@ -74,10 +72,10 @@ describe('isValidTemplate', () => {
   });
 
   it('rejects a malformed placeholder or stray braces', () => {
-    expect(isValidTemplate("{{ none prope }} = 'alave'")).toBe(false); // space in the name
-    expect(isValidTemplate('{{ counter }} += {{')).toBe(false); // unclosed
-    expect(isValidTemplate('foo }} bar')).toBe(false); // stray close
-    expect(isValidTemplate('{{ }}')).toBe(false); // empty
+    expect(isValidTemplate("{{ none prope }} = 'alave'")).toBe(false);
+    expect(isValidTemplate('{{ counter }} += {{')).toBe(false);
+    expect(isValidTemplate('foo }} bar')).toBe(false);
+    expect(isValidTemplate('{{ }}')).toBe(false);
   });
 });
 
@@ -143,7 +141,6 @@ describe('props in {{ }} templates (args-object handlers)', () => {
     expect(templateToBody('{{ counter }} = {{ props.nombre }}', PROP_VARS)).toBe(
       'state.counter = props.nombre',
     );
-    // props are always QUALIFIED — a bare name matching a prop stays bare.
     expect(templateToBody('{{ nombre }}', PROP_VARS)).toBe('nombre');
   });
 
@@ -225,7 +222,6 @@ describe('callback inputs — code-side ?. only', () => {
 
   it('adds ?. when writing a callback-input call (template → code)', () => {
     expect(templateToBody("{{ props.elcolo }}('x')", CB_VARS)).toBe("props.elcolo?.('x')");
-    // A bare reference (no call) is left as-is — no dangling ?.
     expect(templateToBody('const f = {{ props.elcolo }}', CB_VARS)).toBe('const f = props.elcolo');
   });
 

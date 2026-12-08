@@ -583,7 +583,6 @@ impl CrdtEngine {
             return ApplyResult::Ignored;
         }
         let key = cell_key(entity, component_id);
-        // Over the byte budget the append is still relayed, just not retained.
         let freed = match self.appends.get(&key) {
             Some(channel) if channel.len() >= MAX_APPEND_VALUES_PER_CHANNEL => {
                 channel.front().map_or(0, Vec::len)
@@ -714,7 +713,6 @@ impl CrdtEngine {
         if lo >= hi {
             return Vec::new();
         }
-        // lo < hi <= 2^16, so both bounds fit.
         let lo_key: CellKey = (u16::try_from(lo).unwrap_or(u16::MAX), 0, 0);
         let hi_key: CellKey = (
             u16::try_from(hi - 1).unwrap_or(u16::MAX),
@@ -988,7 +986,6 @@ mod tests {
             write_u32(&mut batch, (HEADER_LEN + body_len) as u32);
             write_u32(&mut batch, ty);
             batch.resize(HEADER_LEN + body_len, 0);
-            // The next record still decodes, so the short one is not a framing error.
             encode_message(&put(1, 1, 1, b"ok"), &mut batch);
             assert_eq!(decode_batch(&batch), vec![put(1, 1, 1, b"ok")], "type {ty}");
         }
@@ -1257,11 +1254,9 @@ mod tests {
         assert_eq!(e.apply(&put(1, 1, 3, &[0; 4])), ApplyResult::Applied);
         assert_eq!(e.apply(&put(2, 1, 1, &[0; 6])), ApplyResult::Applied);
         assert_eq!(e.payload_bytes(), 10);
-        // An append over budget is relayed but not retained.
         assert_eq!(e.apply(&append(3, 2, &[1])), ApplyResult::Applied);
         assert!(e.appended(3, 2).is_empty());
 
-        // Deleting frees the budget.
         e.apply(&CrdtMessage::DeleteEntity { entity: 1 });
         assert_eq!(e.payload_bytes(), 6);
         assert_eq!(e.apply(&append(3, 2, &[1])), ApplyResult::Applied);

@@ -35,7 +35,6 @@ function formatMana(value: number): string {
   return value >= 10 ? Math.round(value).toLocaleString('en-US') : value.toFixed(2)
 }
 
-/** The rows of one collection, and of one item in it, when either is picked. */
 function inScope(rows: SaleRow[], collection: string, item: string): SaleRow[] {
   return rows.filter(
     row =>
@@ -64,10 +63,8 @@ export function StoreSalesPanel({
   truncated: boolean
   fetching: boolean
   collections: StoreCollection[]
-  /** What the period is drawn against; the host reads that window's rows. */
   compare: CompareMode
   onCompare: (mode: CompareMode) => void
-  /** The comparison window's rows, once read; null while there is no window to compare with. */
   comparison: StoreComparisonRead
   currency: StoreCurrency
   rateBook: RateBook

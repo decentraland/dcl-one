@@ -16,7 +16,6 @@ FIXTURES = ROOT / 'services/catalyst/tests/fixtures/conformance/social'
 OUTPUT = FIXTURES / 'metrics-inventory.json'
 MACRO = re.compile(r'metrics::(counter|gauge|histogram)!\s*\(\s*"([^"]+)"')
 
-
 def inventory():
     source = json.loads((FIXTURES / 'auxiliary-cases.json').read_text())
     candidate = {}
@@ -25,12 +24,9 @@ def inventory():
             relative = path.relative_to(ROOT).as_posix()
             if '/tests/' in relative or relative.endswith('/tests.rs'):
                 continue
-            # A cfg(test) method may precede production methods. Scan the
-            # whole production file rather than truncating everything after it.
-            # Inline test-module hits are expressly possible and need review.
+            # A cfg(test) method may precede production methods, so scan the whole production file. Inline test-module hits need review.
             text = path.read_text()
             for match in MACRO.finditer(text):
-                # Nested calls inside label expressions must not truncate later labels.
                 cursor = match.end()
                 depth, quoted, escaped = 1, False, False
                 while cursor < len(text) and depth:
@@ -80,7 +76,6 @@ def inventory():
         'metrics': rows
     }
 
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--write', action='store_true')
@@ -92,7 +87,6 @@ def main():
         raise SystemExit('metrics inventory is stale; run tooling/social-service-metrics.py --write')
     print('source metric declaration inventory:', len(expected['metrics']), dict(Counter(row['status'] for row in expected['metrics'])))
     print('Static shapes only; runtime interpretation and reset parity are not inferred.')
-
 
 if __name__ == '__main__':
     main()

@@ -32,7 +32,6 @@ from tooling.tests.migration_content_cases import ContentMigrationCases
 from tooling.tests.migration_harness import blobs, migrate, pattern, private_postgres_cluster, validate_test_server
 CHUNK = blobs.CHUNK_SIZE
 
-
 def put_upstream(root, key, data):
     (root / blobs.shard(key)).mkdir(parents=True, exist_ok=True)
     (root / blobs.shard(key) / key).write_bytes(data)
@@ -78,14 +77,12 @@ FILES = {
     'tags.load.sql': 'INSERT INTO app.tags SELECT name, n FROM stage ON CONFLICT (name) DO UPDATE SET n = EXCLUDED.n;\n',
 }
 
-
 def write_source(root, files=FILES, name='toy'):
     directory = root / name
     directory.mkdir(parents=True)
     for file, text in files.items():
         (directory / file).write_text(text)
     return directory
-
 
 class HarnessImports(unittest.TestCase):
     def test_when_imported_both_ways_it_should_share_one_engine(self):
@@ -100,7 +97,6 @@ class HarnessImports(unittest.TestCase):
         for order in (names, names[::-1]):
             with self.subTest(first=order[0]):
                 subprocess.run([sys.executable, '-c', script, *order], cwd=ROOT, check=True)
-
 
 class Manifests(unittest.TestCase):
     def setUp(self):
@@ -183,7 +179,6 @@ class Manifests(unittest.TestCase):
                                                                          'database_env = "TOY_URL"\nafter = ["toy"]')})
         with self.assertRaisesRegex(migrate.MigrationError, 'cycle'):
             migrate.ordered(migrate.discover(self.tmp), ['all'])
-
 
 class CutoverSelection(unittest.TestCase):
     def setUp(self):
@@ -280,7 +275,6 @@ class CutoverSelection(unittest.TestCase):
                 self.assertEqual(migrate.run_sources(self.sources, [source])[0].steps, self.sources[source].steps)
         self.assertIn('credits-server', [s.name for s in migrate.ordered(self.sources, ['all'])])
 
-
 class WorldStorageScope(unittest.TestCase):
     def test_every_world_storage_load_should_scope_rows_the_same_way(self):
         folder = migrate.SOURCES / 'world-storage-service'
@@ -288,7 +282,6 @@ class WorldStorageScope(unittest.TestCase):
                   for f in sorted(folder.glob('*_storage.load.sql')) + [folder / 'env_variable.load.sql']}
         self.assertTrue(all(blocks.values()), blocks)
         self.assertEqual(len({b.group(0) for b in blocks.values()}), 1)
-
 
 class IngestIds(unittest.TestCase):
     def test_every_notification_load_should_derive_ingest_ids_the_same_way(self):
@@ -305,7 +298,6 @@ class IngestIds(unittest.TestCase):
         self.assertEqual(ingest_id('governance_proposal_enacted', '0x' + 'b' * 40, 'prop-1'),
                          '919ae02f-94a8-5a7e-892a-a08fce1d56fa')
         self.assertEqual(ingest_id('governance_announcement', None, 'ann-1'), 'f7f21e31-00d8-505f-8435-7d054405305c')
-
 
 class Connections(unittest.TestCase):
     def test_when_given_a_url_it_should_keep_credentials_out_of_argv(self):
@@ -352,7 +344,6 @@ class Connections(unittest.TestCase):
                 migrate.ExtractStream(step, 'postgres://127.0.0.1/x', 'SELECT 1;')
         proc.stdout.close.assert_called_once()
 
-
 class AfterOrder(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -395,7 +386,6 @@ class AfterOrder(unittest.TestCase):
                     contextlib.redirect_stdout(io.StringIO()), \
                     self.assertRaisesRegex(migrate.MigrationError, 'child runs after toy'):
                 migrate.cmd_run(args, self.sources)
-
 
 class Walks(unittest.TestCase):
     def setUp(self):
@@ -476,7 +466,6 @@ class Walks(unittest.TestCase):
         walk = self.plan(whole, cp, since_last=True)
         self.assertEqual((walk.cursor, walk.since, walk.fresh), (None, None, True))
 
-
 class Cids(unittest.TestCase):
     """The golden vectors of library/dcl-auth/src/hash.rs."""
 
@@ -511,7 +500,6 @@ class Cids(unittest.TestCase):
                     hasher.update(data[i:i + piece])
                 self.assertEqual((hasher.v1(), hasher.v0_unixfs()),
                                  (blobs.hash_bytes_v1(data), blobs.hash_bytes_v0_unixfs(data)), (size, piece))
-
 
 class BlobCopy(unittest.TestCase):
     def setUp(self):
@@ -686,7 +674,6 @@ class BlobCopy(unittest.TestCase):
         self.assertEqual([o.key for o in [first, *rest]], keys)
         self.assertTrue(all(o.status == 'copied' for o in [first, *rest]))
 
-
 class FakeFolder:
     """An upstream whose reads can fail: `fail_reads[key]` reads raise after the first chunk."""
 
@@ -702,7 +689,6 @@ class FakeFolder:
             self.fail_reads[key] -= 1
         return body
 
-
 class FakeBody:
     def __init__(self, data, fail=False):
         self.stream, self.fail, self.reads = io.BytesIO(data), fail, 0
@@ -716,12 +702,10 @@ class FakeBody:
     def close(self):
         pass
 
-
 class FakeClientError(Exception):
     def __init__(self, code, status):
         super().__init__(code)
         self.response = {'Error': {'Code': code}, 'ResponseMetadata': {'HTTPStatusCode': status}}
-
 
 class FakeS3:
     """get_object as boto3 answers it: ClientError with `response`, a streaming Body."""
@@ -741,7 +725,6 @@ class FakeS3:
         data, encoding, fail = self.objects[Key]
         body = FakeBody(data, fail=fail and self.calls == 1)
         return {'Body': body, **({'ContentEncoding': encoding} if encoding else {})}
-
 
 class S3Copy(unittest.TestCase):
     def setUp(self):
@@ -835,10 +818,8 @@ class S3Copy(unittest.TestCase):
         self.assertEqual(self.store.path(key).read_bytes(), data)
         self.assertEqual(list((self.tmp / 'node').rglob('*.tmp')), [])
 
-
 class FakeResponse(io.BytesIO):
     pass
-
 
 class ShortResponse(io.BytesIO):
     """An HTTP body whose connection dropped: `length` still counts what its Content-Length promised."""
@@ -850,7 +831,6 @@ class ShortResponse(io.BytesIO):
     @property
     def length(self):
         return self.promised - self.tell()
-
 
 class BadgeArt(unittest.TestCase):
     def setUp(self):
@@ -907,7 +887,6 @@ class BadgeArt(unittest.TestCase):
         self.answers['https://cdn.example/a/2d/normal.png'] = [b'<html>']
         self.assertEqual(blobs.copy_art(self.source, self.art, 'a/2d/normal.png').status, 'corrupt')
         self.assertFalse((self.tmp / 'art/a').exists())
-
 
 class CommunityThumbnails(unittest.TestCase):
     ID = '0b0e2c3a-1111-4222-8333-444455556666'
@@ -975,7 +954,6 @@ class CommunityThumbnails(unittest.TestCase):
     def test_when_the_id_is_not_a_community_id_it_should_read_nothing(self):
         self.assertEqual(blobs.copy_community_thumbnail(self.source, self.store, '../x').status, 'invalid')
 
-
 class EventPosters(unittest.TestCase):
     KEY = 'poster/1ad0d5dd6a03ac29.png'
     URL = f'https://bucket.example/{KEY}'
@@ -1039,7 +1017,6 @@ class EventPosters(unittest.TestCase):
         for key in ('poster/../x', 'other/a.png', 'poster/_a.png', 'poster/'):
             self.assertEqual(self.copy(key).status, 'invalid', key)
 
-
 class MissingThreshold(unittest.TestCase):
     def setUp(self):
         self.args = migrate.parser().parse_args(['blobs', 'worlds-content-server'])
@@ -1051,7 +1028,6 @@ class MissingThreshold(unittest.TestCase):
     def test_when_a_batch_loses_more_than_both_limits_it_should_fail(self):
         self.assertTrue(migrate.too_many_missing(11, 100, self.args))
         self.assertFalse(migrate.too_many_missing(11, 2000, self.args))
-
 
 class RecordOutcomes(unittest.TestCase):
     def test_when_there_are_more_than_a_batch_of_outcomes_it_should_flush_in_batches(self):
@@ -1076,7 +1052,6 @@ class RecordOutcomes(unittest.TestCase):
         with self.assertRaises(blobs.SourceError):
             migrate.record_outcomes(outcomes(), lambda s, m: flushed.append(s), 1, lambda line: None)
         self.assertEqual(flushed, [[('a', 'ca', 1)]])
-
 
 class WhitelistRows(unittest.TestCase):
     def test_when_an_entry_sets_limits_it_should_convert_megabytes(self):
@@ -1113,20 +1088,16 @@ class WhitelistRows(unittest.TestCase):
                                        'b.dcl.eth': {'max_parcels': '1.5', 'max_size_in_mb': 'big'}}, 100)
         self.assertEqual(rows, {'a.dcl.eth': (12, 30 * 1024 * 1024), 'b.dcl.eth': (None, 100 * 1024 * 1024)})
 
-
 def free_port():
     with socket.socket() as s:
         s.bind(('127.0.0.1', 0))
         return s.getsockname()[1]
 
-
-# A throwaway server to use instead of initdb (e.g. a disposable container). Tests create and drop
-# databases there, so a non-local one also needs DISPOSABLE_ENV=1.
+# A throwaway server to use instead of initdb (e.g. a disposable container). Tests create and drop databases there, so a non-local one also needs DISPOSABLE_ENV=1.
 SERVER_ENV = 'MIGRATION_TEST_SERVER_URL'
 DISPOSABLE_ENV = 'MIGRATION_TEST_SERVER_DISPOSABLE'
 # CI must run these tests: there a missing binary or a schema that does not apply fails instead of skipping.
 IN_CI = bool(os.environ.get('CI'))
-
 
 @unittest.skipUnless(IN_CI or (shutil.which('psql') and (os.environ.get(SERVER_ENV) or
                                                         (shutil.which('initdb') and shutil.which('pg_ctl')))),
@@ -1141,7 +1112,6 @@ class AgainstPostgres(CommsMigrationCases, SocialMigrationCases, WorldsMigration
             raise RuntimeError('psql is not on PATH')
         cls.tmp = Path(tempfile.mkdtemp())
         cls.addClassCleanup(shutil.rmtree, cls.tmp)
-        # Per-run database names, so concurrent runs on one server never touch each other's.
         cls.suffix = f'_t{os.getpid()}_{os.urandom(3).hex()}'
         server = os.environ.get(SERVER_ENV)
         if server:
@@ -1426,8 +1396,6 @@ class AgainstPostgres(CommsMigrationCases, SocialMigrationCases, WorldsMigration
             code, out = self.migrate('check', sources_dir=migrate.SOURCES)
         self.assertEqual(code, 0, out)
 
-    # ── worlds-content-server: blobs, quota blocks, limits ──
-
     WCS_SCHEMA = textwrap.dedent('''
         CREATE TABLE worlds (name text PRIMARY KEY, owner text, access jsonb, spawn_coordinates text, title text,
           description text, content_rating text, skybox_time int, categories text[], single_player boolean,
@@ -1515,7 +1483,6 @@ class AgainstPostgres(CommsMigrationCases, SocialMigrationCases, WorldsMigration
         self.assertEqual(code, 0, out)
         self.assertIn('copied 0, already in the store 0, absent or unreadable upstream 2, hash mismatch 0,'
                       ' not a content id 1', out)
-        # A re-run neither retries nor counts the keys recorded missing.
         code, out = self.migrate(*copy, '--max-missing-count', '0', sources_dir=migrate.SOURCES)
         self.assertEqual(code, 0, out)
         self.assertIn('8 objects named, 5 already copied, 3 recorded missing; copying 0', out)
@@ -1534,7 +1501,6 @@ class AgainstPostgres(CommsMigrationCases, SocialMigrationCases, WorldsMigration
         self.assertEqual(aliases, [f'{upload_key}\t{blobs.hash_bytes_v1(upload)}'])
         self.assertEqual(self.count(tgt, 'worlds.world_scenes'), 2)
 
-        # A verified import pins an existing mirror alias, even over newer local settings.
         self.sql(tgt, "UPDATE worlds.thumbnail_aliases SET mirror_expires_at = now() - interval '1 day';\n"
                       "UPDATE worlds.worlds SET title = 'local edit', settings_version = settings_version + 1, "
                       "updated_at = updated_at + interval '1 day' WHERE name = 'alpha.dcl.eth';\n")
@@ -1621,7 +1587,6 @@ class AgainstPostgres(CommsMigrationCases, SocialMigrationCases, WorldsMigration
         self.assertEqual(code, 0, out)
         self.assertIn('copying 0', out)
 
-        # One new key, absent upstream: the probe reads keys copied before.
         lost_again = world(4, stored=False)
         code, out = copy()
         self.assertEqual(code, 0, out)
@@ -1725,7 +1690,6 @@ class AgainstPostgres(CommsMigrationCases, SocialMigrationCases, WorldsMigration
         self.sql(src, f"INSERT INTO blocked VALUES ('{imported}', '2026-01-01', '2026-01-02'), "
                       f"('{rebanned}', '2026-01-01', '2026-01-02');\n")
         migrate.ensure_checkpoint_table(self.url(tgt))
-        # The admin ban upsert keeps created_at and bumps updated_at.
         self.sql(tgt, f"INSERT INTO worlds.blocked_wallets VALUES ('{imported}', '2026-01-01', '2026-01-02'), "
                       f"('{rebanned}', '2026-01-01', '2026-06-01');\n"
                       "INSERT INTO dcl_migration.checkpoint (source, step, walk_started_at) "
@@ -1798,9 +1762,6 @@ class AgainstPostgres(CommsMigrationCases, SocialMigrationCases, WorldsMigration
         rows = self.sql(tgt, 'SELECT world_name, max_parcels FROM worlds.world_limit_overrides ORDER BY 1;\n')
         self.assertEqual(rows.splitlines(), ['edited.dcl.eth\t9', 'node.dcl.eth\t7', 'seeded.dcl.eth\t60'])
 
-
-    # ── notifications-workers: broadcast audience, deletions ──
-
     NW_SCHEMA = textwrap.dedent("""
         CREATE TABLE notifications (id uuid PRIMARY KEY, event_key varchar NOT NULL, type varchar NOT NULL,
           address varchar, metadata jsonb NOT NULL, "timestamp" bigint NOT NULL, read_at bigint,
@@ -1825,7 +1786,7 @@ class AgainstPostgres(CommsMigrationCases, SocialMigrationCases, WorldsMigration
         src, tgt = self.fresh_db('nw_src'), self.catalyst_db('nw_tgt')
         self.sql(src, self.NW_SCHEMA)
         w = self.wallet
-        t = 1767225600000  # 2026-01-01
+        t = 1767225600000
         self.sql(src, textwrap.dedent(f"""
             INSERT INTO subscriptions VALUES ('{w("a")}', NULL, '{{}}', {t}, {t});
             INSERT INTO notifications VALUES
@@ -1839,7 +1800,6 @@ class AgainstPostgres(CommsMigrationCases, SocialMigrationCases, WorldsMigration
               ('{w("e")}', 'e@example.com', '{"e" * 32}', {t}, {t}),
               ('{w("f")}', 'f@example.com', '{"f" * 32}', {t}, {t});
         """))
-        # A wallet only the node has seen: it polled the node's bell.
         self.sql(tgt, f"INSERT INTO social.notification_reader_seen VALUES ('{w('2')}', now());\n")
         env = {'NOTIFICATIONS_DATABASE_URL': self.url(src), 'TARGET_DATABASE_URL': self.url(tgt)}
         patcher = unittest.mock.patch.dict(os.environ, env)
@@ -1854,7 +1814,6 @@ class AgainstPostgres(CommsMigrationCases, SocialMigrationCases, WorldsMigration
         self.assertEqual(self.count(tgt, 'social.broadcast_notifications'), 1)
         self.assertEqual(self.count(tgt, 'social.notifications'), 1)
         self.assertEqual(self.sql(tgt, 'SELECT address FROM social.broadcast_reads;').strip(), self.wallet('1'))
-        # An unseen wallet gets the same global entry without any stored audience row.
         self.assertEqual(self.sql(tgt, "SELECT count(*) FROM social.broadcast_notifications b "
                                  "LEFT JOIN social.broadcast_reads r ON r.broadcast_id = b.id "
                                  f"AND r.address = '{self.wallet('9')}' WHERE r.broadcast_id IS NULL;").strip(), '1')
@@ -1868,7 +1827,6 @@ class AgainstPostgres(CommsMigrationCases, SocialMigrationCases, WorldsMigration
         src, tgt = self.notifications_dbs()
         w = self.wallet
         self.assertEqual(self.migrate('run', 'notifications-workers', sources_dir=migrate.SOURCES)[0], 0)
-        # The node's own opt-out, and a code the node issued for f after the import.
         self.sql(tgt, f"INSERT INTO social.subscription_opt_outs VALUES ('{w('9')}', 'community', "
                       f"'{self.COMMUNITY}', now());\n"
                       f"UPDATE social.unconfirmed_emails SET code = '{'9' * 32}' WHERE address = '{w('f')}';\n")
@@ -1894,9 +1852,6 @@ class AgainstPostgres(CommsMigrationCases, SocialMigrationCases, WorldsMigration
         self.assertEqual(code, 1, out)
         self.assertEqual(self.count(tgt, 'social.subscription_opt_outs'), 2)
 
-
-    # ── world-storage-service: Genesis scopes, deletions ──
-
     WSS_SCHEMA = textwrap.dedent("""
         CREATE TABLE world_storage (world_name text NOT NULL, place_id uuid NOT NULL, key text NOT NULL,
           value jsonb NOT NULL, value_size integer, created_at timestamp NOT NULL, updated_at timestamp NOT NULL,
@@ -1908,7 +1863,6 @@ class AgainstPostgres(CommsMigrationCases, SocialMigrationCases, WorldsMigration
           value_enc bytea NOT NULL, value_size integer, created_at timestamp NOT NULL, updated_at timestamp NOT NULL,
           PRIMARY KEY (world_name, place_id, key));
     """)
-    # Genesis places: base outside its footprint, base in it (non-canonical), stale positions, disabled.
     OUTSIDE = '00000000-0000-4000-8000-00000000000a'
     INSIDE = '00000000-0000-4000-8000-00000000000b'
     STALE = '00000000-0000-4000-8000-00000000000c'
@@ -1933,7 +1887,6 @@ class AgainstPostgres(CommsMigrationCases, SocialMigrationCases, WorldsMigration
                  "('{1}', ' 01 , 2', false, '{{\"positions\": [\"0,0\", \"1,2\"]}}'),"
                  "('{2}', '30,30', false, '{{\"positions\": [\"20,20\", \"21,20\"]}}'),"
                  "('{3}', '9,9', true, '{{\"positions\": [\"9,9\"]}}');\n")
-        # The stale place's active scene moved west; it declares the same (outside) base.
         content = ("INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, entity_metadata,"
                    " entity_timestamp, entity_pointers, local_timestamp, auth_chain) VALUES ('0x0', 'v3', 'scene', 'bafy1',"
                    " '{\"v\": {\"scene\": {\"base\": \"30,30\"}}}', now(), ARRAY['19,20', '20,20'], now(), '[]');\n"
@@ -1964,7 +1917,6 @@ class AgainstPostgres(CommsMigrationCases, SocialMigrationCases, WorldsMigration
     def test_when_upstream_deletes_storage_it_should_delete_only_unchanged_imported_rows(self):
         src, tgt = self.wss_dbs()
         self.assertEqual(self.migrate('run', 'world-storage-service', sources_dir=migrate.SOURCES)[0], 0)
-        # The node's own key, and a node write to an imported one.
         self.sql(tgt, "INSERT INTO worlds.world_storage (realm, scene_namespace, key, value, value_size) "
                       "VALUES ('main', '0,3', 'native', '1', 1);\n"
                       f"UPDATE worlds.world_storage SET value = '\"node\"', updated_at = timezone('UTC', now()) "
@@ -1983,7 +1935,6 @@ class AgainstPostgres(CommsMigrationCases, SocialMigrationCases, WorldsMigration
 
     def test_when_one_of_two_collapsed_keys_is_deleted_upstream_it_should_keep_the_row(self):
         src, tgt = self.wss_dbs()
-        # A second place on the same effective base: both upstream keys land on main/0,3/a.
         other = '00000000-0000-4000-8000-0000000000aa'
         self.sql(tgt, f"INSERT INTO explore.place (id, base_position, raw) VALUES ('{other}', '0,3', "
                       "'{\"positions\": [\"0,3\"]}');\n")
@@ -2003,9 +1954,6 @@ class AgainstPostgres(CommsMigrationCases, SocialMigrationCases, WorldsMigration
                                  sources_dir=migrate.SOURCES)
         self.assertEqual(code, 1, out)
         self.assertEqual(self.count(tgt, 'worlds.world_storage'), 7)
-
-
-    # ── badges: catalog, presence configuration, progress ──
 
     BADGES_SCHEMA = textwrap.dedent("""
         CREATE TABLE badge_definitions (id text PRIMARY KEY, name text NOT NULL, category text NOT NULL,
@@ -2061,7 +2009,6 @@ class AgainstPostgres(CommsMigrationCases, SocialMigrationCases, WorldsMigration
               ('stay_fest', 'scene', '10,-20', NULL, '2026-11-01 00:00:00+00', '2026-11-02 00:00:00+00', 'stay', 600,
                '2026-10-30 00:00:00+00');
         """))
-        # Only the seed rows the import replaces or deletes, whichever catalog the schema seeds.
         self.sql(tgt, "DELETE FROM social.badge_definitions WHERE id NOT IN ('dclcitizen', 'open_for_business', "
                       "'emotionista', 'decentraland_citizen', 'walkabout');\n")
         env = {'BADGES_DATABASE_URL': self.url(src), 'TARGET_DATABASE_URL': self.url(tgt)}
@@ -2259,7 +2206,6 @@ class AgainstPostgres(CommsMigrationCases, SocialMigrationCases, WorldsMigration
         self.assertEqual(code, 0, out)
         steps, document = self.sql(tgt, query).strip().split('\t')
         self.assertEqual((steps, json.loads(document)), ('7', expected))
-        # A node-side evaluator has progressed further since the import.
         self.sql(tgt, "UPDATE social.user_badge_progress SET steps_done = 9, "
                       "progress = '{\"steps\":9,\"transactions_emotes_purchase\":[\"node\"]}', "
                       "updated_at = timestamp '2026-02-01';\n")
@@ -2321,7 +2267,6 @@ class AgainstPostgres(CommsMigrationCases, SocialMigrationCases, WorldsMigration
         self.assertIn(f'copied 1, already there {len(expected) - 1}', out)
         code, out = self.migrate('blobs', 'badges', '--to', str(art), '--verify', sources_dir=migrate.SOURCES)
         self.assertEqual(code, 0, out)
-
 
 import unittest.mock  # noqa: E402
 

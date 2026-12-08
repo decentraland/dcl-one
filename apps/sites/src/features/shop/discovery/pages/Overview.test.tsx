@@ -1,8 +1,5 @@
 // @vitest-environment jsdom
 import "../../test-setup";
-// The home page's states: skeleton rails while loading, the rails and their cards priced under the
-// payment rule, the empty state, a failed read with a retry, and an index without a complete pass shown
-// as catching up rather than as "no drops".
 
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { resetIapModeCache } from "@dcl/one-ui/apps/shop/iap";
@@ -34,7 +31,6 @@ function overview(scenario: CatalogScenario = "ok", session: SessionKind = "sign
   );
 }
 
-/** Lets the reads that resolve without a visible change (the hero's profile) land inside act. */
 const settle = () => act(async () => {});
 
 describe("the Shop overview", () => {

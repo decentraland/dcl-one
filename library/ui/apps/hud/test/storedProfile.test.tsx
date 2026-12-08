@@ -6,7 +6,6 @@ const ADDRESS = '0x1234567890123456789012345678901234567890'
 const missing = (): Response => new Response('{"error":"Not Found","message":"Profile not found"}', { status: 404 })
 const found = (): Response => new Response(JSON.stringify({ avatars: [{ name: 'Quill', avatar: { bodyShape: 'urn:body', wearables: [] } }] }))
 
-// The catalyst's answers for the address, in order (the last repeats); other fetches pass through.
 function answering(answers: Array<() => Response>): { asked: () => number; restore: () => void } {
   const real = globalThis.fetch
   let n = 0
@@ -35,8 +34,6 @@ describe('useStoredProfile', () => {
     }
   })
 
-  // Back from the auth site, the profile it made can still be syncing: a missing one is asked for
-  // again, for the wait, and the stored sign-in (useEngineSession) holds until then.
   it('keeps asking for a missing profile within the wait, and settles once it is there', async () => {
     vi.useFakeTimers()
     const stub = answering([missing, missing, found])

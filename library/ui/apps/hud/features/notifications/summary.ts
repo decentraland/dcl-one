@@ -1,5 +1,3 @@
-// How a notification reads: title, body and image derived from its type-specific metadata, its
-// age, and where clicking it leads. Shared by the panel and the new-notification toast.
 
 import { openCommunityModal } from '../communities/CommunityModal'
 import { trackCommunityProfileClick } from '@explorer-core/features/communities/analytics'
@@ -33,7 +31,6 @@ function str(m: Record<string, unknown>, ...keys: string[]): string | undefined 
   return undefined
 }
 
-/** Read a string field from a nested object (e.g. metadata.sender.name). */
 function nested(m: Record<string, unknown>, parent: string, ...keys: string[]): string | undefined {
   const p = m[parent]
   if (p && typeof p === 'object') return str(p as Record<string, unknown>, ...keys)
@@ -50,7 +47,6 @@ export function ago(ts: string): string {
   if (h < 24) return `${h}h`
   const d = Math.floor(h / 24)
   if (d < 7) return `${d}d`
-  // an old one reads in whole months
   if (d >= 30) return Math.floor(d / 30) === 1 ? '1 month ago' : `${Math.floor(d / 30)} months ago`
   return new Date(t).toLocaleDateString([], { month: 'short', day: 'numeric' })
 }
@@ -69,23 +65,17 @@ const FRIENDSHIP_BODY: Record<string, string> = {
 
 const cname = (m: Record<string, unknown>): string => str(m, 'communityName') ?? 'a community'
 
-/** A tip's amount ("a 166 MANA"), with at most two decimals; "a MANA" when the notification carries none. */
 function tipAmount(m: Record<string, unknown>): string {
   const n = Number(m.amount)
   return Number.isFinite(n) && n > 0 ? `a ${Math.round(n * 100) / 100} MANA` : 'a MANA'
 }
 
-/** The tipper (or a gift's sender) as the HUD knows them: their profile name when already loaded, else their short address. The
- *  notification carries the address only. */
 function tipSender(m: Record<string, unknown>): string {
   const address = str(m, 'senderAddress')
   if (!address) return 'Someone'
   return peekProfile(address)?.name || `${address.slice(0, 6)}…${address.slice(-4)}`
 }
 
-// Notification types whose metadata has NO server-rendered title (community_*, credit reminders, …):
-// the generic path would show the raw humanized type ("Community Post Added"), so build the same
-// readable copy unity-explorer uses (a header + a line composed from the metadata fields).
 const TEMPLATES: Record<string, (m: Record<string, unknown>) => { title: string; body?: string }> = {
   tip_received: (m) => ({ title: 'New Tip received!', body: `${tipSender(m)} sent you ${tipAmount(m)} tip for one of your scenes!` }),
   transfer_received: (m) => ({ title: 'Gift received', body: `${tipSender(m)} sent you something! ${GIFT_ON_ITS_WAY}` }),
@@ -111,8 +101,6 @@ const TEMPLATES: Record<string, (m: Record<string, unknown>) => { title: string;
   ban_lifted: () => ({ title: 'Your Access Has Been Restored', body: 'Your ban has been lifted, and your account is now active again.' })
 }
 
-// The picture a type shows when its metadata carries none, fitted whole inside the frame, as unity-explorer's
-// NotificationDefaultThumbnails (FitAndCenter). A gift's notification names no picture of its own.
 const DEFAULT_THUMBNAILS: Record<string, string> = {
   transfer_received: giftThumbnail
 }
@@ -121,7 +109,6 @@ export interface NotificationSummary {
   title: string
   body?: string
   image?: string
-  /** The image is the type's default picture: shown whole, not cropped to the frame. */
   fitImage?: boolean
 }
 
@@ -135,21 +122,16 @@ export function summarize(n: AppNotification): NotificationSummary {
 
 function summarizeText(n: AppNotification): { title: string; body?: string } {
   const m = n.metadata
-  // Friendship: the title is the sender's name (no useful metadata.title).
   if (FRIENDSHIP_BODY[n.type]) {
     return { title: nested(m, 'sender', 'name') ?? str(m, 'title') ?? 'Someone', body: FRIENDSHIP_BODY[n.type] }
   }
-  // Server-rendered copy wins when present (events, rewards, badges, governance, items, referral, …).
   const metaTitle = str(m, 'title')
   if (metaTitle != null) return { title: metaTitle, body: str(m, 'description', 'message') }
-  // Otherwise the readable client template — never the raw humanized type.
   const tmpl = TEMPLATES[n.type]
   if (tmpl) return tmpl(m)
   return { title: humanize(n.type), body: str(m, 'description', 'message', 'name') }
 }
 
-/** Where a friendship notification leads: an existing friend opens the friends panel, a pending
- *  request its popup, anything else the sender's passport. */
 export function friendshipTarget(n: AppNotification, friends?: FriendsState): (() => void) | undefined {
   if (!FRIENDSHIP_BODY[n.type]) return undefined
   const address = nested(n.metadata, 'sender', 'address')
@@ -169,15 +151,12 @@ export function friendshipTarget(n: AppNotification, friends?: FriendsState): ((
   return clicked(() => openPassport(address))
 }
 
-/** A tip's notification opens the tipper's passport. */
 export function tipTarget(n: AppNotification): (() => void) | undefined {
   if (n.type !== 'tip_received') return undefined
   const address = str(n.metadata, 'senderAddress')
   return address == null ? undefined : () => openPassport(address)
 }
 
-/** A referral notification: a player who accepted the invite opens that player's passport, and a new
- *  reward tier opens the referrer's Referral Rewards page on the site. */
 export function referralTarget(n: AppNotification): (() => void) | undefined {
   if (n.type === 'referral_invited_users_accepted') {
     const invited = str(n.metadata, 'invitedUserAddress')
@@ -193,8 +172,6 @@ export function referralTarget(n: AppNotification): (() => void) | undefined {
   return undefined
 }
 
-/** A platform ban's notifications: a warning opens Support, and a ban has the engine check again,
- *  which opens the ban notice while it still stands. A lifted ban leads nowhere. */
 export function banTarget(n: AppNotification, platformBan?: Pick<EngineSession['platformBan'], 'recheck'>, openExternalUrl?: OpenExternalUrl): (() => void) | undefined {
   if (n.type === 'ban_warning') return () => {
     track('open_support')
@@ -204,26 +181,21 @@ export function banTarget(n: AppNotification, platformBan?: Pick<EngineSession['
   return undefined
 }
 
-/** A gift's notification opens the gift-received popup. */
 export function giftTarget(n: AppNotification): (() => void) | undefined {
   const gift = giftOf(n)
   return gift == null ? undefined : () => openGiftReceived(gift)
 }
 
-/** A reward that reached the account opens the Backpack, where the item now is. */
 export function rewardTarget(n: AppNotification): (() => void) | undefined {
   return n.type === 'reward_assignment' ? () => openBackpack('wearables') : undefined
 }
 
-/** A community stream notification joins the stream if it is still live (an old one would hang up the
- *  user's call for nothing) and the user is not in it (a rejoin comes back as a listener), then opens
- *  that community's chat. */
+/** Joins a live community stream unless the user is already in it, then opens that community's chat. */
 export function streamTarget(n: AppNotification, voiceChat?: VoiceChatSession, chat?: ChatState): (() => void) | undefined {
   if (n.type !== 'community_voice_chat_started' || voiceChat == null) return undefined
   const communityId = str(n.metadata, 'communityId')
   if (communityId == null) return undefined
   return () => {
-    // before the live list is read the notification is all there is to go by
     if (!inCommunityStream(voiceChat.state, communityId)) {
       if (streamLive(voiceChat, communityId, true)) streamAct(voiceChat, { op: 'joinCommunityCall', communityId })
       else showToast('This stream has ended.')
@@ -239,7 +211,6 @@ export function streamTarget(n: AppNotification, voiceChat?: VoiceChatSession, c
   }
 }
 
-/** A community invite or join request notification opens that community's card. */
 export function communityTarget(n: AppNotification): (() => void) | undefined {
   if (!COMMUNITY_REQUEST_NOTIFICATIONS.has(n.type)) return undefined
   const communityId = str(n.metadata, 'communityId')

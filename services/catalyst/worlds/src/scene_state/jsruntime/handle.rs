@@ -456,15 +456,12 @@ pub(super) fn finish(
     tracing::info!(scene = %scene_hash, "scene JS loop stopped");
 }
 
-// The watchdog decides and terminates in one critical section on `isolate`:
-// it re-reads `tick_active` and the deadline under the lock, then sets `fired`
-// and terminates before releasing it. `arm` and `disarm` change `tick_active`
-// and the deadline only under the same lock. So every termination falls
-// strictly between an `arm` and its `disarm`, and `was_terminated`, which
-// always follows `disarm`, sees it and cancels it. No termination reaches a
-// later phase. None of these calls takes another lock while holding it.
-// `arm` leaves `fired` to `was_terminated`: only the heap-limit callback can
-// set it outside a phase, and the next phase then reports that request.
+// The watchdog decides and terminates in one critical section on `isolate`: it
+// re-reads `tick_active` and the deadline under the lock, then sets `fired` and
+// terminates. `arm` and `disarm` change those only under the same lock, so every
+// termination falls between an `arm` and its `disarm`, and `was_terminated`
+// cancels it. `arm` leaves `fired` to `was_terminated`: only the heap-limit
+// callback sets it outside a phase.
 impl Watchdog {
     pub(super) fn arm(&self, budget_ms: u64) {
         let _isolate = self.isolate.lock();
@@ -1184,8 +1181,6 @@ mod tests {
 
         let (tx, mut rx) = mpsc::channel::<Vec<u8>>(64);
         let index = connect(&handle, tx);
-        // The probe's echo comes from an onUpdate that already saw the open, so the
-        // hostile registerScene above ran before the config is read.
         handle
             .tx
             .send(Command::ClientCrdt {
@@ -1426,8 +1421,6 @@ mod tests {
             Vec::new(),
             None,
         );
-        // Bounded well below the hang guard, so the test fails fast if the
-        // lookup runs unwatched.
         let bound = std::time::Instant::now()
             + std::time::Duration::from_millis(limits.js_tick_budget_ms * 30);
         wait_for(|| {
@@ -1470,7 +1463,6 @@ mod tests {
                 seen_tx.send(wd.was_terminated()).unwrap();
             }
         });
-        // The scene may report only after the decided termination has landed.
         let early = seen_rx.recv_timeout(std::time::Duration::from_millis(100));
         release_tx.send(()).unwrap();
         assert!(fire.join().unwrap(), "the watchdog fires the decided phase");

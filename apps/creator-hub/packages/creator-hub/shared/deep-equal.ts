@@ -1,8 +1,3 @@
-/**
- * Tells if two values are equal in depth. Arrays are equal when their items are equal, and
- * objects when they have the same own keys with equal values. Dates are equal by time, regular
- * expressions by source and flags, and `NaN` is equal to `NaN`.
- */
 export function deepEqual(a: unknown, b: unknown): boolean {
   if (a === b) return true;
   if (!a || !b || typeof a !== 'object' || typeof b !== 'object') {

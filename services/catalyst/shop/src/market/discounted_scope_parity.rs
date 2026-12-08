@@ -254,27 +254,21 @@ async fn a_discounted_read_reads_the_rows_of_every_open_trade() {
     let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
         return;
     };
-    // Whole milliseconds, as the coupon window stores them, so that the
-    // window's ends fall exactly on the clock.
+    // Whole milliseconds, as the coupon window stores them.
     let now = chrono::DateTime::from_timestamp_millis(chrono::Utc::now().timestamp_millis())
         .unwrap()
         .naive_utc();
     let clock = FeedClock { now, since: None };
     seed(&pool, now).await;
-    // The legs are not built yet: every trade is read live.
     let live = compare_all(&pool, clock).await;
-    // The live coupon discounts its creator's three USD listings on two
-    // items, and the one taking effect at the clock's instant its listing;
-    // nothing else is discounted.
+    // The live coupon discounts its creator's three USD listings on two items; nothing else is discounted.
     assert_eq!(total(&live, "items | discounted=true"), 3, "{live:?}");
     assert_eq!(total(&live, "listings | discounted=true"), 4, "{live:?}");
     assert_eq!(total(&live, "shop | discounted=true"), 4, "{live:?}");
     assert_eq!(total(&live, "items | discounted=false"), 9, "{live:?}");
-    // The legs, built, read the same rows.
     trade_listing::drain_all(&pool).await.unwrap();
     assert_eq!(compare_all(&pool, clock).await, live);
-    // A trade written since the drain is journaled and read live beside the
-    // legs: a cheaper listing of a discounted item.
+    // Trades written since the drain are read live beside the legs.
     market_tests::item_listing(&pool, "MATIC", 137, LIVE, "0", "2000000000000000000").await;
     let journaled: i64 = sqlx::query_scalar("SELECT count(*) FROM shop.trade_listing_dirty")
         .fetch_one(&pool)
@@ -288,7 +282,6 @@ async fn a_discounted_read_reads_the_rows_of_every_open_trade() {
         5,
         "{beside:?}"
     );
-    // With no coupon left, a discounted read is empty either way.
     sqlx::query("DELETE FROM shop.coupons")
         .execute(&pool)
         .await

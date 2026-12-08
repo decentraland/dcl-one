@@ -16,8 +16,7 @@ const action = (name: string): { kind: 'systemAction'; action: string; pressed: 
   pressed: true
 })
 
-// DOMAIN: photo mode (camera reel capture) — the engine owns the camera; the session opens and
-// closes it (the key, the rail, the gallery key), declares it as focus and sends the buttons.
+// Photo mode (camera reel capture): the session opens and closes the engine's camera, declares it as focus and sends the buttons.
 describe('photo mode domain', () => {
   const snapshot = (over: Partial<PhotoModeSnapshot> = {}): PhotoModeSnapshot => ({
     active: true,

@@ -4,7 +4,6 @@ import type { MetaDescriptor } from "react-router";
 export const tagContent = (tags: readonly MetaDescriptor[], key: string) =>
   tags.filter((t) => ("property" in t && t.property === key) || ("name" in t && t.name === key)).map((t) => (t as { content: string }).content);
 
-/** The `href` of every canonical link. */
 export const canonicalHrefs = (tags: readonly MetaDescriptor[]) =>
   tags.filter((t) => "rel" in t && t.rel === "canonical").map((t) => (t as { href: string }).href);
 

@@ -25,7 +25,6 @@ const SELF_LOCKED = "edit_any_profile";
 
 type Editing = { user?: AdminUserRow; permissions: readonly string[] };
 
-/** The wallet's current grants with the switches that changed from `initial` to `chosen` applied. */
 function applyPermissionChanges(current: readonly string[], initial: readonly string[], chosen: readonly string[]): string[] {
   const removed = new Set(initial.filter((permission) => !chosen.includes(permission)));
   return [...new Set([...current.filter((permission) => !removed.has(permission)), ...chosen.filter((permission) => !initial.includes(permission))])];
@@ -91,10 +90,8 @@ function UsersAdmin({ access, profiles }: { access: EventAdminAccess; profiles: 
     setBusy(true);
     setError(null);
     try {
-      // A save replaces the wallet's whole set, and the switches started from a list read up to the access
-      // query's stale time ago (or from nothing, for an address typed in Add). So the wallet's grants are read
-      // now and only the switches that changed are applied to them: a grant another moderator added since
-      // the list loaded is kept.
+      // A save replaces the wallet's whole set, so the wallet's grants are read now and only the switches that changed
+      // are applied to them: a grant another moderator added since the list loaded is kept.
       let held: EventProfile | null;
       try {
         held = await loadEventProfileSettings(signer, address);
@@ -103,7 +100,6 @@ function UsersAdmin({ access, profiles }: { access: EventAdminAccess; profiles: 
         return;
       }
       const changed = applyPermissionChanges(held?.permissions ?? [], initial, permissions);
-      // The signed-in account keeps its own user administration, as the dialog's locked switch shows.
       const own = address.toLowerCase() === signer.signer.toLowerCase();
       const sent = own && !changed.includes(SELF_LOCKED) ? [...changed, SELF_LOCKED] : changed;
       const saved = await saveEventPermissions(signer, address, sent);

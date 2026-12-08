@@ -1,14 +1,8 @@
 type IdleOptions = {
-  /** Upper bound the browser may hold the callback once the page has loaded. */
   timeout?: number
-  /** Upper bound on waiting for `load`, which one slow third-party resource can hold back indefinitely. */
   loadTimeout?: number
 }
 
-/**
- * Runs `callback` once the page has finished loading and the main thread is idle, so non-critical work
- * (media, widgets, extra monitoring) never competes with the first paint. Returns a cancel function.
- */
 export function afterLoadIdle(
   callback: () => void,
   { timeout = 4000, loadTimeout = 10_000 }: IdleOptions = {}

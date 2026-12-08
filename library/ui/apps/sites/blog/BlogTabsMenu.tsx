@@ -6,15 +6,12 @@ import { blogCategoryHref, type BlogCategory } from './blogModel'
 
 export type BlogTabsMenuProps = {
   categories: readonly BlogCategory[]
-  /** The highlighted tab's slug ("" is All articles); null highlights none. */
   activeCategory: string | null
-  /** `page` on a list, where the tab is the page shown; `true` on a post in that category. */
   current: 'page' | 'true'
   query: string
   desktopSearch?: ReactNode
 }
 
-/** Category tabs, then search (hidden on small screens, where the page shows its own field). */
 export function BlogTabsMenu({
   categories,
   activeCategory,

@@ -458,8 +458,6 @@ async fn rpc(
     match body {
         Value::Array(calls) => {
             chain.batches.fetch_add(1, Ordering::SeqCst);
-            // A batch: every element answered, except the one a flaky
-            // backend drops (the client asks it again alone).
             let answers: Vec<Value> = calls
                 .iter()
                 .filter(|c| {
@@ -512,7 +510,6 @@ fn answer(chain: &FakeChain, body: &Value) -> Value {
             "0x{:x}",
             chain.chain_id.load(Ordering::SeqCst)
         ))),
-        // `royaltiesCutPerMillion()` of any venue: the pinned 2.5 %.
         Some("eth_call") if body["params"][0]["data"] == sales_index::ROYALTIES_CUT_SELECTOR => {
             reply(json!(format!("0x{:064x}", 25_000)))
         }
@@ -701,7 +698,6 @@ fn answer(chain: &FakeChain, body: &Value) -> Value {
                     })
                 })
                 .cloned()
-                // Each log names its block's hash, as an endpoint's do.
                 .map(|mut l| {
                     if !chain.strip_block_hash.load(Ordering::SeqCst) {
                         let block = hex_u64(&l["blockNumber"]);
@@ -808,8 +804,6 @@ async fn try_pass(
         ),
         shadow.as_deref(),
     );
-    // With a portal the pass checks the chain through its source first, as
-    // a job's pass does (and counts it): the portal admits only that chain.
     let checked = if portal.is_some() {
         super::ensure_chain(&source, ix.chain_id()).await?;
         1
@@ -1110,7 +1104,6 @@ async fn trade_events_walk_under_a_budget_resume_after_a_kill_fold_the_verdicts_
     .execute(&db.pool)
     .await
     .unwrap();
-    // Each item order is its creator's primary sale, so every verdict is read.
     for (item_id, creator) in [(1, ALICE), (2, ALICE), (3, BOB), (4, ALICE)] {
         sqlx::query(
             "INSERT INTO shop.items (network, contract_address, item_id, chain_id, item_type, urn, creator, rarity, total_supply, max_supply, available, price, image, name, category, created_at, updated_at, reviewed_at, mirrored_at) \
@@ -1146,9 +1139,6 @@ async fn trade_events_walk_under_a_budget_resume_after_a_kill_fold_the_verdicts_
     let chain = FakeChain::new(head, logs, 1_000, 10);
     let url = serve(chain.clone()).await;
 
-    // Pass 1, budget 3: the refused 10,000-block window narrows to 1,000, a
-    // few windows land, the cursor is durable, nothing is published and the
-    // accept route answers the envelope.
     let st = state_over(db.pool.clone(), &url, index_settings(4, 10_000), false);
     let app = super::market_router(st.clone());
     let first = pass(&st, &url, &TradeEventsIndex::mainnet(ChainNet::Matic)).await;
@@ -1168,7 +1158,6 @@ async fn trade_events_walk_under_a_budget_resume_after_a_kill_fold_the_verdicts_
         "an unknown trade is the 404 even before readiness"
     );
 
-    // A kill: a new state and index resume from the durable cursor.
     let st = state_over(db.pool.clone(), &url, index_settings(4, 10_000), false);
     let mut last = PassOutcome::default();
     for _ in 0..20 {
@@ -1213,10 +1202,7 @@ async fn trade_events_walk_under_a_budget_resume_after_a_kill_fold_the_verdicts_
     );
     assert_eq!(status_of(&db.pool, &bid.0).await.as_deref(), Some("sold"));
 
-    // The routes over the published index.
     let app = super::market_router(st.clone());
-    // The walk can be ahead of the published verdict. Its last execution is
-    // visible only through the published height in the route's snapshot.
     let published: i64 = sqlx::query_scalar(
         "SELECT folded_block FROM shop.chain_cursor WHERE indexer='trade_events' AND network='matic'",
     )
@@ -1291,9 +1277,6 @@ async fn trade_events_walk_under_a_budget_resume_after_a_kill_fold_the_verdicts_
         "{bids:?}"
     );
 
-    // A stale publish is not trusted, and the listings fail closed: no
-    // trade of the network is listed, the sold one never again as open,
-    // and no bid of it is reported.
     sqlx::query("UPDATE shop.chain_cursor SET folded_at = folded_at - interval '31 minutes' WHERE indexer = 'trade_events'").execute(&db.pool).await.unwrap();
     let open_ids: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "WITH {} SELECT id::text FROM unified_trades",
@@ -1373,8 +1356,6 @@ async fn a_v3_cancellation_names_the_digest_the_fold_recomputes_from_the_stored_
     assert_eq!(stored_digest.as_deref(), Some(digest.as_str()));
     assert_eq!(status, "cancelled");
 
-    // A derived state that lost its digest: a rewind keeps it, a rebuild
-    // recomputes it from the stored trade and the cancellation applies again.
     sqlx::query("UPDATE shop.trade_chain_state SET digest = NULL, status = 'open' WHERE trade_id = $1::uuid")
         .bind(&id)
         .execute(&db.pool)
@@ -1425,7 +1406,6 @@ async fn a_v3_cancellation_names_the_digest_the_fold_recomputes_from_the_stored_
         (Some(digest.clone()), "cancelled".to_string()),
         "the rebuild matches a clean walk"
     );
-    // A provider with no pre-deployment header still permits the reset.
     chain.missing_headers.lock().push(start - 1);
     for published in [true, false] {
         if !published {
@@ -1554,13 +1534,9 @@ async fn a_v3_cancellation_applies_on_the_stored_digest_and_a_trade_without_one_
             .address()
             .to_string()
             .to_ascii_lowercase();
-        // kept: its checks no longer parse, its stored digest keys the cancellation.
         let kept = stored_v3_trade(&db.pool, net, "0x1235").await;
-        // bogus: a stored digest the signature does not recover over; the row rebuilds.
         let bogus = stored_v3_trade(&db.pool, net, "0x1236").await;
-        // late: no stored digest and a row that does not rebuild, until an import brings it.
         let late = stored_v3_trade(&db.pool, net, "0x1237").await;
-        // open: nothing closes it.
         let open = stored_v3_trade(&db.pool, net, "0x1238").await;
         super::owned_items::test_support::publish(
             &db.pool,
@@ -1655,9 +1631,6 @@ async fn a_v3_cancellation_applies_on_the_stored_digest_and_a_trade_without_one_
             "{net:?}"
         );
 
-        // The import brings the late trade's digest; within the backoff the
-        // fold does not try again, past it the digest is verified and the
-        // cancellation already in the log applies.
         sqlx::query("UPDATE shop.trades SET trade_digest = $2 WHERE id = $1::uuid")
             .bind(&late.0)
             .bind(&late.1)
@@ -1701,9 +1674,6 @@ async fn a_v3_cancellation_applies_on_the_stored_digest_and_a_trade_without_one_
             "{net:?}: past the backoff"
         );
 
-        // A row held without a digest and never marked (as an older binary
-        // left it), which the object pass queued for the digest step when it
-        // created the queue, is settled on the next fold.
         sqlx::query("UPDATE shop.trade_chain_state SET digest = NULL, status = 'open', digest_failed_at = NULL WHERE trade_id = $1::uuid")
             .bind(&kept.0)
             .execute(&db.pool)
@@ -1852,7 +1822,6 @@ async fn the_listing_routes_fail_closed_until_the_trade_events_index_is_current_
     );
     records_served().await;
 
-    // Polygon current, Ethereum not: still refused, naming Ethereum.
     sqlx::query("INSERT INTO shop.chain_cursor (indexer, network, start_block, last_block, fold_through, folded_block, folded_at, full_history, chain_id) VALUES ('trade_events', 'matic', 0, 10, 10, 10, timezone('UTC', now()), true, 137)")
         .execute(&db.pool)
         .await
@@ -1869,9 +1838,6 @@ async fn the_listing_routes_fail_closed_until_the_trade_events_index_is_current_
     trade_events::tests::publish_cursors(&db.pool).await;
     assert_eq!(listing_gate(&st).await.0, StatusCode::OK);
 
-    // A pass in progress (its windows advanced `last_block`, its fold has not
-    // published yet) keeps the previous publish: the routes serve, the trade
-    // stays listed, and a sold one stays closed.
     let (sold, _) = seed_trade(
         &db.pool,
         "public_nft_order",
@@ -1897,8 +1863,6 @@ async fn the_listing_routes_fail_closed_until_the_trade_events_index_is_current_
     assert_eq!(listing_gate(&st).await.0, StatusCode::OK, "mid-pass");
     assert_eq!(listed_ids(&db.pool).await, vec![id.clone()], "mid-pass");
 
-    // The walker's clock a few minutes ahead of the reader's still counts;
-    // past the skew allowance it does not.
     sqlx::query("UPDATE shop.chain_cursor SET folded_at = timezone('UTC', now()) + interval '5 minutes' WHERE indexer = 'trade_events'")
         .execute(&db.pool)
         .await
@@ -1917,9 +1881,6 @@ async fn the_listing_routes_fail_closed_until_the_trade_events_index_is_current_
     assert!(listed_ids(&db.pool).await.is_empty());
     trade_events::tests::publish_cursors(&db.pool).await;
 
-    // The publish is withdrawn after the gate (a rewind, a divergence): the
-    // statement drops the trade, and the next gate refuses; the records stay
-    // served.
     sqlx::query("UPDATE shop.chain_cursor SET folded_block = NULL WHERE indexer = 'trade_events' AND network = 'matic'")
         .execute(&db.pool)
         .await
@@ -2079,7 +2040,6 @@ async fn seed_item(
     .execute(pool)
     .await
     .unwrap();
-    // The items mirror's pass, which the owned-items reads need.
     sqlx::query(
         "INSERT INTO shop.mirror_state (mirror, network, source_url, last_complete_pass_at) \
          VALUES ('items', $1, 'https://items.example', timezone('UTC', now())) ON CONFLICT (mirror, network) DO NOTHING",
@@ -2212,7 +2172,6 @@ async fn a_testnet_graph_page_proves_its_block_even_when_the_page_is_empty() {
         let vars = &body["variables"];
         if vars["hash"].is_string() {
             if meta["answersAnyHash"] == true {
-                // A misbehaving graph: it answers a hash pin with its own block.
                 let block = json!({"number":meta["number"],"hash":meta["hash"]});
                 return axum::Json(json!({"data":{"_meta":{"block":block}}}));
             }
@@ -2260,13 +2219,11 @@ async fn a_testnet_graph_page_proves_its_block_even_when_the_page_is_empty() {
             .to_string()
             .contains("no block hash")
     );
-    // The graph holds the chain's block, but at another height: a rejection.
     *meta.lock() = json!({"number":91,"hash":good});
     assert!(matches!(
         prove().await.unwrap_err(),
         super::mirrors::CatalogueProofError::Disagreement(_)
     ));
-    // The right hash without a usable height is incomplete data, not a rejection.
     for number in [Value::Null, json!("90")] {
         *meta.lock() = json!({"number":number,"hash":good});
         let error = prove().await.unwrap_err();
@@ -2283,7 +2240,6 @@ async fn a_testnet_graph_page_proves_its_block_even_when_the_page_is_empty() {
         prove().await.unwrap_err(),
         super::mirrors::CatalogueProofError::GraphUnavailable(_)
     ));
-    // A valid hash that contradicts the chain is a rejection, with or without a height.
     for number in [Value::Null, json!(90)] {
         *meta.lock() = json!({"answersAnyHash":true,"number":number,"hash":chain.hash_of(89)});
         let error = prove().await.unwrap_err();
@@ -2426,8 +2382,6 @@ async fn a_lagging_mainnet_rpc_pins_a_matching_confirmed_block() {
         assert_eq!(copy.pass_block_hash.as_deref(), Some(hash.as_str()));
         assert!(nft_index::mirror_complete(&db.pool, net, net.chain_id()).await);
 
-        // Starting a replacement pass during an RPC failure keeps the last
-        // completed publication and retries the proof on the next tick.
         chain.fail_headers.store(true, Ordering::SeqCst);
         let err = mirrors::run_tick(&state, Mirror::Collections, &ctx)
             .await
@@ -2451,8 +2405,6 @@ async fn a_lagging_mainnet_rpc_pins_a_matching_confirmed_block() {
         assert_eq!(copy.pass_block_hash.as_deref(), Some(hash.as_str()));
         assert!(!copy.in_progress());
 
-        // The next pass had been paged at that hash. Losing its proof clears
-        // its keyset, and leaves the prior completed copy available.
         sqlx::query("UPDATE shop.mirror_state SET pass_started_at=last_complete_pass_at+interval '1 second',
                     cursor_id='next-page' WHERE network=$1 AND mirror='collections'")
             .bind(net.db_name()).execute(&db.pool).await.unwrap();
@@ -2701,7 +2653,6 @@ async fn mainnet_items_retry_then_refresh_prices_during_an_extended_rpc_outage()
     tick().await.unwrap();
     assert_eq!(stored_price().await.unwrap(), "100");
 
-    // An older graph failure does not count toward the RPC-only window.
     price.store(200, Ordering::SeqCst);
     graph_failure.store(1, Ordering::SeqCst);
     assert!(
@@ -2724,7 +2675,6 @@ async fn mainnet_items_retry_then_refresh_prices_during_an_extended_rpc_outage()
     assert_eq!(retried.pass_started_at, pending.pass_started_at);
     assert_eq!(retried.last_complete_pass_at, earlier.last_complete_pass_at);
     assert_eq!(stored_price().await.unwrap(), "100");
-    // The catalogue gate still prices from the last complete pass.
     assert!(
         super::catalogue::begin(
             &state,
@@ -2737,7 +2687,6 @@ async fn mainnet_items_retry_then_refresh_prices_during_an_extended_rpc_outage()
         .is_ok()
     );
 
-    // Advance the persisted RPC outage clock without a wall-clock wait.
     age_proof().await.unwrap();
     let aged = read().await.unwrap().unwrap();
     graph_failure.store(502, Ordering::SeqCst);
@@ -2877,8 +2826,6 @@ async fn a_split_mirror_resumes_the_pinned_graph_block_without_another_rpc_read(
             .is_err()
     );
     assert!(nft_index::mirror_complete(&db.pool, net, net.testnet_chain_id()).await);
-    // A missing hash restarts immediately. Even an old pin survives the
-    // first opaque error after a successful page, but two failures restart it.
     sqlx::query("UPDATE shop.mirror_state SET last_error=NULL")
         .execute(&db.pool)
         .await
@@ -2904,8 +2851,6 @@ async fn a_split_mirror_resumes_the_pinned_graph_block_without_another_rpc_read(
         assert_eq!(row.cursor_id.as_deref(), (!reset).then_some("old"));
         assert!(row.last_complete_pass_at.is_some());
         if pin == "orphan" {
-            // A successful read of the old pin followed by a real write
-            // failure leaves the first opaque read retry available.
             sqlx::query("UPDATE shop.mirror_state SET pass_started_at=timezone('UTC',now())-interval '2 hours',
                          pass_block_hash=$1, cursor_id=NULL")
                 .bind(&hash).execute(&db.pool).await.unwrap();
@@ -2935,8 +2880,6 @@ async fn a_split_mirror_resumes_the_pinned_graph_block_without_another_rpc_read(
         .unwrap()
         .unwrap();
     assert_eq!(resumed.pass_block_hash.as_deref(), Some(hash.as_str()));
-    // Even a hash that the graph still serves expires. The new pass fetches
-    // a confirmed block and starts at the first page again.
     sqlx::query(
         "UPDATE shop.mirror_state SET pass_started_at=timezone('UTC',now())-interval '2 days'",
     )
@@ -2998,7 +2941,6 @@ async fn testnet_item_verification_requires_a_new_complete_pass_after_upgrade() 
         assert_eq!(row.cursor_id.as_deref(), expected_key);
         assert!(row.last_complete_pass_at.is_some());
     }
-    // The old writer's conflict insert cannot mark an unverified copy ready.
     let old = sqlx::query("INSERT INTO shop.mirror_state(mirror,network,source_url,chain_id,pass_block_hash) VALUES ('items','matic','amoy',80002,'pin')
         ON CONFLICT (mirror,network) DO UPDATE SET chain_id=EXCLUDED.chain_id, pass_block_hash=EXCLUDED.pass_block_hash").execute(&db.pool).await.unwrap_err();
     assert_eq!(
@@ -3081,8 +3023,6 @@ async fn an_unbound_mirror_keyset_is_adopted_only_for_the_same_mainnet_source() 
         .unwrap();
     assert!(read("source", Some(137)).await.is_err());
     assert!(read("source", None).await.is_err());
-    // Once RPC proof is configured, a legacy mainnet keyset cannot be
-    // spliced onto a pinned pass.
     sqlx::query("UPDATE shop.mirror_state SET chain_id=137,pass_block_hash=NULL")
         .execute(&db.pool)
         .await
@@ -3415,8 +3355,6 @@ async fn testnet_nft_walks_publish_only_their_catalogue_and_chain() {
             "Other chain",
         )
         .await;
-        // A graph-only writer can have stamped this chain ID before an RPC
-        // was attached. A later proven empty pass cannot admit that address.
         sqlx::query(
             "UPDATE shop.collections SET chain_id=$1 WHERE network=$2 AND contract_address=$3",
         )
@@ -3553,13 +3491,10 @@ async fn an_advanced_nft_cursor_repairs_estate_creations_after_publication_and_r
     assert!(publish_nft(&original, &url, &index).await.published);
     *chain.head.lock() = last + net.confirmations();
     assert!(publish_nft(&original, &url, &index).await.published);
-    // Model the pre-upgrade database: it has the Update and a published
-    // cursor, but never requested the two historical creations.
     sqlx::query("DELETE FROM shop.worker_progress WHERE worker='nft_estate_creations'")
         .execute(&db.pool)
         .await
         .unwrap();
-    // The old parser accepted "0" and erased the preceding valid Update.
     sqlx::query("UPDATE shop.land_data SET name=NULL, description=NULL, updated_block=$1, updated_log=2 WHERE token_id=2")
         .bind(last as i64).execute(&db.pool).await.unwrap();
     let mut undecodable = log_json(&estate_document(first + 1, 4, 9, true, "0,Ignored,"));
@@ -3598,14 +3533,10 @@ async fn an_advanced_nft_cursor_repairs_estate_creations_after_publication_and_r
     let old = vec![(String::from("2"), String::new())];
     assert_eq!(names().await.unwrap(), old);
 
-    // The forward walk spends this pass's log budget. It captures the old
-    // cursor before advancing and publishes the next block immediately.
     let busy = state_over(db.pool.clone(), &url, index_settings(1, 2), false);
     *chain.head.lock() += 1;
     assert!(pass(&busy, &url, &NftIndex::new(net)).await.published);
     assert_eq!(marker().await.unwrap(), (first as i64 - 1, last as i64));
-    // Pause the archive at its historical upper bound and observe the new
-    // publish from a separate connection before the read can finish.
     let published_at = || {
         sqlx::query_scalar::<_, chrono::NaiveDateTime>(
         "SELECT folded_at FROM shop.chain_cursor WHERE indexer='nft' AND network='ethereum' AND folded_block=last_block"
@@ -3634,8 +3565,6 @@ async fn an_advanced_nft_cursor_repairs_estate_creations_after_publication_and_r
     assert_eq!(marker().await.unwrap(), (first as i64 - 1, last as i64));
     chain.forks.lock().remove(&(first + 1));
 
-    // The RPC briefly serves another branch for just the historical log
-    // read. Both endpoint headers look stable again by the closing bracket.
     *chain.fork_after.lock() = Some(ForkAfter {
         header: first + 1,
         reads: 1,
@@ -3647,8 +3576,6 @@ async fn an_advanced_nft_cursor_repairs_estate_creations_after_publication_and_r
     assert!(pass(&small, &url, &NftIndex::new(net)).await.published);
     assert_eq!(marker().await.unwrap(), (first as i64 - 1, last as i64));
 
-    // This first window spans the first two event blocks. Its request budget
-    // stops before the next creation block; the next owner resumes there.
     let dense = state_over(db.pool.clone(), &url, index_settings(2, 6), false);
     let rebuilds = || {
         sqlx::query_scalar::<_, i32>(
@@ -3666,8 +3593,6 @@ async fn an_advanced_nft_cursor_repairs_estate_creations_after_publication_and_r
             assert_eq!(rebuilds().await.unwrap(), unrepaired);
         }
     }
-    // The final window rewrote names in place: it counts itself in the
-    // cursor, where the explorer map's marks see it.
     assert_eq!(rebuilds().await.unwrap(), unrepaired + 1);
     assert_eq!(
         names().await.unwrap(),
@@ -3730,8 +3655,6 @@ async fn estate_repair_reconciles_legacy_rows_and_recovers_an_old_writer_interva
     let url = serve(chain.clone()).await;
     let st = state_over(db.pool.clone(), &url, index_settings(100, 2_000_000), false);
     assert!(publish_nft(&st, &url, &ix).await.published);
-    // State of a legacy writer that accepted the whitespace before the comma
-    // and never captured CreateEstate. Keep its parcel row through the repair.
     sqlx::query("DELETE FROM shop.worker_progress WHERE worker='nft_estate_creations'")
         .execute(&db.pool)
         .await
@@ -3751,8 +3674,6 @@ async fn estate_repair_reconciles_legacy_rows_and_recovers_an_old_writer_interva
         .execute(&db.pool)
         .await
         .unwrap();
-    // A retained recovery point lands on the last archived block while
-    // reconciliation is still owed. The legacy row has no orphaned event.
     let partial = state_over(db.pool.clone(), &url, index_settings(100, 2), false);
     assert!(pass(&partial, &url, &ix).await.published);
     let retained = first + 1;
@@ -3838,8 +3759,6 @@ async fn estate_repair_reconciles_legacy_rows_and_recovers_an_old_writer_interva
 
     *chain.head.lock() = h + net.confirmations();
     assert!(publish_nft(&st, &url, &ix).await.published);
-    // Stop the new writer at H. The old writer commits the Updates and its
-    // cursor through J, without changing our existing, completed marker.
     let owner = chain_walk::test_owner(&db.pool, &ix, &IndexSettings::default()).await;
     let j = h + 3;
     let rename = estate_document(j, 0, 4, false, r#"0,"Later","Update""#);
@@ -3869,7 +3788,6 @@ async fn estate_repair_reconciles_legacy_rows_and_recovers_an_old_writer_interva
     .unwrap();
     owner.check(&mut tx).await.unwrap();
     tx.commit().await.unwrap();
-    // Restart caught up at J: no marker reset or manual replay.
     assert!(pass(&st, &url, &NftIndex::new(net)).await.published);
     let names: Vec<(String,String)> = sqlx::query_as(
         "SELECT token_id::text,name FROM shop.land_data WHERE token_address=$1 AND token_id IN (3,4) ORDER BY token_id"
@@ -3881,8 +3799,6 @@ async fn estate_repair_reconciles_legacy_rows_and_recovers_an_old_writer_interva
             ("4".into(), "Later".into())
         ]
     );
-    // An old writer resets the whole projection and advances over the
-    // same chain. Its cursor ends at exactly the marker's former height and hash.
     let before_rebuild = rows().await.unwrap();
     let mut tx = db.pool.begin().await.unwrap();
     sqlx::query("UPDATE shop.chain_cursor SET rebuild_requested_at=timezone('UTC',now()) WHERE indexer='nft' AND network='ethereum'")
@@ -3978,8 +3894,6 @@ async fn estate_repair_recovers_after_a_legacy_bounded_rewind_to_the_same_tip() 
     assert_eq!(completed["position"], h);
     assert_eq!(completed["ceiling"], h);
 
-    // The old writer's projection cleanup and cursor rewind commit together.
-    // Neither the old cleanup nor its forward filter knows about creations.
     let owner = chain_walk::test_owner(&db.pool, &ix, &IndexSettings::default()).await;
     let mut tx = db.pool.begin().await.unwrap();
     sqlx::query(
@@ -4043,8 +3957,6 @@ async fn estate_repair_recovers_after_a_legacy_bounded_rewind_to_the_same_tip() 
         chain.get_logs.load(Ordering::SeqCst) > reads,
         "the same-tip restart read historical creations"
     );
-    // With no retained checkpoint a normal reorg can reach the same
-    // hashless start as a rebuild. Its rewind count distinguishes it.
     let owner = chain_walk::test_owner(&db.pool, &ix, &IndexSettings::default()).await;
     let mut tx = db.pool.begin().await.unwrap();
     let start: i64 = sqlx::query_scalar(
@@ -4346,7 +4258,6 @@ async fn the_nft_walk_folds_owners_orders_and_resumes_a_kill_backfills_a_late_co
         "before readiness the envelope: {body}"
     );
 
-    // Pass 1 under a budget of 3; then a kill (new index state) and the rest.
     let first = pass(&st, &url, &NftIndex::new(ChainNet::Matic)).await;
     assert!(first.paused && !first.published, "{first:?}");
     let last = publish_nft(&st, &url, &NftIndex::new(ChainNet::Matic)).await;
@@ -4388,7 +4299,6 @@ async fn the_nft_walk_folds_owners_orders_and_resumes_a_kill_backfills_a_late_co
         "the 2-address limit split the list"
     );
 
-    // The index-served shapes.
     let (code, body) = get_json(&app, "/v1/nfts?search=hat&network=MATIC").await;
     assert_eq!(code, StatusCode::OK, "{body}");
     assert_eq!(body["total"], 1, "{body}");
@@ -4435,9 +4345,6 @@ async fn the_nft_walk_folds_owners_orders_and_resumes_a_kill_backfills_a_late_co
         (StatusCode::OK, json!({ "5000": 1 })),
         "{body}"
     );
-    // The ownership readers over the walked index: the emotes (Polygon
-    // only) list CARL's dance, and a profile naming BOB's hat and ALICE's
-    // parrot resolves each to its holder's token.
     let (code, body) = get_json(
         &super::router(st.clone()),
         &format!("/lambdas/users/{CARL}/emotes"),
@@ -4474,8 +4381,6 @@ async fn the_nft_walk_folds_owners_orders_and_resumes_a_kill_backfills_a_late_co
     assert_eq!(owned[ALICE][parrot], vec![t2.to_string()]);
     assert!(!owned[ALICE].contains_key(hat), "ALICE sold the hat to BOB");
 
-    // A late collection: the mirror learns c3 after the walk passed its
-    // creation; the backfill lane reads it before the network republishes.
     seed_collection(
         &db.pool,
         "matic",
@@ -4499,8 +4404,6 @@ async fn the_nft_walk_folds_owners_orders_and_resumes_a_kill_backfills_a_late_co
         Some(Some(ALICE.to_string())),
         "the backfilled token is folded"
     );
-    // The comparison tool asks for a historical window before this
-    // collection's forward admission. Its completed backfill covers it.
     let comparison = super::compare_sources::index_for(INDEXER_NFT, ChainNet::Matic).unwrap();
     let transfer_block = s + 1_500;
     let anchor = (head + 100, time_of(head + 100));
@@ -4546,8 +4449,6 @@ async fn walks_use_the_standing_projection_or_the_chain_bound_mirror_pass() {
     assert_eq!(wait(137).await.unwrap(), None);
     assert!(wait(80_002).await.unwrap().unwrap().contains("projection"));
 
-    // A catch-up close withdraws the fold marker while the projected rows
-    // still stand. Age and catch-up do not interrupt either walk.
     sqlx::query(
         "UPDATE shop.chain_cursor SET last_block=120,folded_block=NULL,folded_at=NULL
          WHERE indexer='collections' AND network='matic'",
@@ -4598,8 +4499,6 @@ async fn a_catalogue_hand_back_after_the_gate_cannot_advance_either_walk() {
             None
         );
     }
-    // The native state persists in the log but no longer supplies the
-    // catalogue. The first subsequent mirror pass is the new gate.
     assert!(
         super::collections_projection::hand_back(pool, net)
             .await
@@ -4628,7 +4527,6 @@ async fn a_catalogue_hand_back_after_the_gate_cannot_advance_either_walk() {
     }
     assert_eq!(chain.get_logs.load(Ordering::SeqCst), log_calls);
 
-    // A valid empty pass is different from a withdrawn source.
     sqlx::query(
         "INSERT INTO shop.mirror_state (mirror, network, source_url, last_complete_pass_at, chain_id)
          VALUES ('collections','matic','test',timezone('UTC',now()),137)",
@@ -4761,8 +4659,6 @@ async fn the_object_pass_installs_nft_order_proof_for_an_existing_cursor() {
         !proof().await,
         "the old publication cannot certify order rows"
     );
-    // An older binary's same-height publication establishes proof for the
-    // empty order projection. No application code writes the proof row.
     sqlx::query(
         "UPDATE shop.chain_cursor SET folded_at=folded_at+interval '1 second'
          WHERE indexer='nft' AND network='matic'",
@@ -4871,8 +4767,6 @@ async fn order_filtered_collections_refuse_a_committed_unpublished_nft_fold() {
         "{body}"
     );
 
-    // Walk a mint for another token. This fold changes ownership rows
-    // only, so the existing nft_order proof is still acknowledged.
     let previous = chain_walk::cursor(pool, INDEXER_NFT, net)
         .await
         .unwrap()
@@ -4987,9 +4881,6 @@ async fn a_reorg_past_the_confirmation_depth_rewinds_and_the_refold_follows_the_
         .await
         .unwrap()
         .unwrap();
-    // The chain reorganizes from s+1,880: the transfer to BOB is gone and
-    // one to CARL replaces it. One window walked the whole history, so the
-    // only recovery point is the cursor's own: the rewind goes to the start.
     chain.fork(
         s + 1_880,
         0xee,
@@ -5127,9 +5018,7 @@ async fn pinned_requests_in_order() -> bool {
         panic!("never published: {outcomes:?}");
     };
     until_published(&mut outcomes).await;
-    // Nothing new: the cursor check, the heads and the publish refresh.
     outcomes.push(tag(&pass(&st, &url, &NftIndex::new(ChainNet::Matic)).await));
-    // The mirror learns c3 after the walk passed its creation.
     seed_collection(
         &db.pool,
         "matic",
@@ -5141,9 +5030,6 @@ async fn pinned_requests_in_order() -> bool {
     .await;
     *chain.head.lock() = head + 100;
     until_published(&mut outcomes).await;
-    // The chain reorganizes from s+25,000 on: the recovery compares the
-    // recovery points below the cursor newest first (s+29,936 is past the
-    // fork) and rewinds to s+19,999, the newest still on the chain.
     chain.fork(s + 25_000, 0xee, vec![]);
     outcomes.push(tag(&pass(&st, &url, &NftIndex::new(ChainNet::Matic)).await));
     until_published(&mut outcomes).await;
@@ -5339,7 +5225,6 @@ async fn a_rewind_fails_profile_ownership_until_the_refill_publishes() {
         100,
     );
     let url = serve(chain.clone()).await;
-    // Four 200-block windows a pass: the refill of 3,000 blocks is several passes.
     let st = state_over(db.pool.clone(), &url, index_settings(4, 200), false);
     assert!(
         publish_nft(&st, &url, &NftIndex::new(ChainNet::Matic))
@@ -5354,10 +5239,6 @@ async fn a_rewind_fails_profile_ownership_until_the_refill_publishes() {
     };
     assert_eq!(read().await.unwrap()[ALICE][&urn], vec![t1.to_string()]);
 
-    // The chain reorganizes from just past the start block, the transfer
-    // kept: no recovery point below the cursor is still on the chain, so the
-    // rewind goes back to the start and the refill walks the whole history
-    // again on the new branch.
     chain.fork(s + 1, 0xee, vec![transfer(c1, ZERO, ALICE, t1, s + 100, 0)]);
     let rewound = pass(&st, &url, &NftIndex::new(ChainNet::Matic)).await;
     assert!(rewound.reorg_rewound_to.is_some(), "{rewound:?}");
@@ -5450,8 +5331,6 @@ async fn a_fold_that_owes_a_backfill_clears_the_marker_when_the_pass_fails_after
     let published = cursor().await;
     assert!(published.folded_block.is_some(), "{published:?}");
 
-    // The mirror learns the late collection after the walk passed its
-    // creation; the pass reads the head once, then the endpoint fails.
     seed_collection(
         &db.pool,
         "matic",
@@ -5939,7 +5818,6 @@ async fn ethereum_names_v1_wearables_land_data_and_the_land_routes() {
     )
         .abi_encode_params();
     let reg = nft_index::DCL_REGISTRAR;
-    // PixelGolf on sale for 5,000 wei, under the parcel's 9,000: the NAME browse's price range.
     let name_order = (
         FixedBytes::<32>::repeat_byte(0x08),
         Address::from_str(reg).unwrap(),
@@ -6035,7 +5913,6 @@ async fn ethereum_names_v1_wearables_land_data_and_the_land_routes() {
             .await
             .published
     );
-    // The LAND facts are land_authz's: a published cursor and its rows.
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "INSERT INTO land_authz.index_cursor (network, land_registry, estate_registry, last_block, folded_block, folded_at, full_replay_started) \
          VALUES ('ethereum-mainnet', '{land}', '{estate}', 10, 10, timezone('UTC', now()), true); \
@@ -6112,7 +5989,6 @@ async fn ethereum_names_v1_wearables_land_data_and_the_land_routes() {
         (StatusCode::OK, Some("Jester Feet"), Some("1")),
         "{body}"
     );
-    // A v1 token's wearable id is its Issue log's, not a tokenURI.
     let (wearable, issued): (Option<String>, Option<String>) = sqlx::query_as(
         "SELECT wearable_id, issued_id::text FROM shop.nft WHERE network = 'ethereum' AND contract_address = $1 AND token_id = 0",
     )
@@ -6128,8 +6004,6 @@ async fn ethereum_names_v1_wearables_land_data_and_the_land_routes() {
         SELECT 'rentals',network,start_block,last_block,folded_block,folded_at,true,chain_id
         FROM shop.chain_cursor WHERE indexer='nft' AND network='ethereum'")
         .execute(&db.pool).await.unwrap();
-    // A read naming no category also answers the owner's names and LAND,
-    // their indexes being published.
     let (code, body) = get_json(&app, &format!("/v1/nfts?owner={ALICE}&network=ETHEREUM")).await;
     let mut held: Vec<(String, String)> = body["data"]
         .as_array()
@@ -6166,7 +6040,6 @@ async fn ethereum_names_v1_wearables_land_data_and_the_land_routes() {
         (StatusCode::OK, Some("PixelGolf"), Some(1)),
         "{body}"
     );
-    // A collection filter keeps the collections alone.
     let (code, body) = get_json(
         &app,
         &format!("/v1/nfts?owner={ALICE}&network=ETHEREUM&category=wearable"),
@@ -6177,9 +6050,6 @@ async fn ethereum_names_v1_wearables_land_data_and_the_land_routes() {
         (StatusCode::OK, Some(1)),
         "{body}"
     );
-    // The wardrobe reads both networks: Polygon not published yet is the
-    // envelope naming it; published, ALICE's v1 copy is listed by the URN
-    // its Issue log names.
     let lambdas = super::router(st.clone());
     let wardrobe = format!("/lambdas/users/{ALICE}/wearables");
     let (code, body) = get_json(&lambdas, &wardrobe).await;
@@ -6330,8 +6200,6 @@ async fn ethereum_names_v1_wearables_land_data_and_the_land_routes() {
         (StatusCode::OK, json!({ "9000": 1 })),
         "{body}"
     );
-    // The trades mirror past its budget: every read over the order legs
-    // answers its envelope (the prices memo above included); the rest serve.
     trades_pass_ended(
         &st,
         super::trades::max_age(st.settings.trades_sync_interval)
@@ -6365,7 +6233,6 @@ async fn ethereum_names_v1_wearables_land_data_and_the_land_routes() {
         (StatusCode::OK, json!({ "2": 1 })),
         "{body}"
     );
-    // land_authz unpublished: the LAND shapes answer its envelope.
     sqlx::query("UPDATE land_authz.index_cursor SET folded_at = NULL")
         .execute(&db.pool)
         .await
@@ -6463,8 +6330,6 @@ async fn a_bounded_window_start_is_never_published() {
         Some(c.last_block),
         "the fold is recorded without a publish"
     );
-    // Collections older than a bounded window owe no backfill: the window
-    // is the walk.
     let owed: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM shop.nft_contract WHERE backfill_from_block IS NOT NULL",
     )
@@ -6512,7 +6377,6 @@ async fn neighbours_publish_all_ranks_across_insert_batches() {
     super::neighbours::rebuild_from(&db.pool, &["matic".into()], Some(1), None)
         .await
         .unwrap();
-    // 101 items with 50 neighbours each span a full insert batch and a partial one.
     let rank_sets: Vec<Vec<i16>> = sqlx::query_scalar(
         "SELECT array_agg(rank ORDER BY rank) FROM shop.item_neighbors GROUP BY item_id",
     )
@@ -6551,13 +6415,11 @@ async fn the_neighbours_build_from_holdings_and_personalise_the_rail() {
         )
         .await;
     }
-    // Item 0 can anchor recommendations, but its lack of approval excludes it as a neighbour.
     sqlx::query("UPDATE shop.items SET search_is_collection_approved = false WHERE network = 'matic' AND contract_address = $1 AND item_id = 0")
         .bind(c)
         .execute(&db.pool)
         .await
         .unwrap();
-    // Four wallets hold items 0 and 1; two hold 0 and 2.
     let mut rows = Vec::new();
     for w in 0..6u64 {
         let wallet = format!("0x{:040x}", 0x1000 + w);
@@ -6602,7 +6464,6 @@ async fn the_neighbours_build_from_holdings_and_personalise_the_rail() {
         Some(format!("{c}-1").as_str()),
         "four co-owners beat two: {n:?}"
     );
-    // A seed's weight scales what it contributes (an equipped item outranks a holding).
     let weighted = super::neighbours::weighted_neighbours_of(
         &db.pool,
         &[("matic".into(), c.into(), "0".into(), 1.5)],
@@ -6758,7 +6619,6 @@ async fn a_coupon_is_stored_once_for_its_collections_creator_and_its_state_refre
         .await
         .unwrap();
     assert_eq!(listed.len(), 1);
-    // The state reader: a used-up coupon reads exhausted after a refresh.
     let exhausted = Arc::new(FakeManager {
         uses: 10,
         reads: AtomicUsize::new(0),
@@ -6775,8 +6635,6 @@ async fn a_coupon_is_stored_once_for_its_collections_creator_and_its_state_refre
         (Some(10), crate::coupons::CouponStatus::Exhausted)
     );
 
-    // A refresh whose chain read began before another write of the state
-    // (an overlapping pass that read the chain later) keeps that write.
     let overtaken = Arc::new(OvertakenManager {
         pool: db.pool.clone(),
     });
@@ -7014,8 +6872,6 @@ async fn amoy_sales_use_the_local_store_bid_and_collection_chain() {
         sales_index::status(&db.pool, &IndexSettings::default()).await["matic"]["ready"],
         false
     );
-    // The schema's object pass seeded only the four Polygon venues on an
-    // upgraded node. The Amoy gate installs the missing pins on its first pass.
     sqlx::query("DELETE FROM shop.sale_venue WHERE address=$1")
         .bind(bid)
         .execute(&db.pool)
@@ -7178,8 +7034,6 @@ async fn sepolia_v1_upgrade_rebuilds_once_and_fences_the_old_trade_writer() {
         .unwrap()
         .unwrap();
     assert!(cur.folded_block.is_some() && cur.rebuild_requested_at.is_none());
-    // Operator revalidation clears the chain binding. The same canonical
-    // checkpoint proves this already-rebuilt V1 history without a second replay.
     sqlx::query("UPDATE shop.chain_cursor SET chain_id=NULL WHERE indexer='trade_events' AND network='ethereum'").execute(&db.pool).await.unwrap();
     let outcome = pass(&st, &url, &ix).await;
     assert!(outcome.published && !outcome.rebuilt, "{outcome:?}");
@@ -7189,7 +7043,6 @@ async fn sepolia_v1_upgrade_rebuilds_once_and_fences_the_old_trade_writer() {
         .unwrap();
     assert_eq!(rebound.chain_id, Some(ix.chain_id));
     assert!(rebound.rebuild_requested_at.is_none());
-    // An empty legacy pass can have checkpointed its fold at the old start - 1.
     sqlx::raw_sql("ALTER TABLE shop.chain_cursor DROP CONSTRAINT chain_cursor_sepolia_trade_v1;
         UPDATE shop.chain_cursor SET sepolia_trade_v1=false, start_block=9455328, last_block=9455327,
             last_block_hash=NULL, fold_through=9455327, folded_block=NULL, folded_at=NULL
@@ -7203,8 +7056,6 @@ async fn sepolia_v1_upgrade_rebuilds_once_and_fences_the_old_trade_writer() {
         (empty.last_block, empty.fold_through),
         (start as i64 - 1, None)
     );
-    // A pre-binding cursor is invisible to 0071 until a matching RPC proves
-    // its history (here the legacy cursor is still at its start). Adoption fences the old owner and schedules replay.
     sqlx::query(
         "UPDATE shop.chain_cursor SET chain_id=NULL, sepolia_trade_v1=false, rebuild_requested_at=NULL, start_block=9455328,
         last_block=9455327, last_block_hash=NULL, fold_through=9455327, folded_at=NULL, folded_block=NULL
@@ -7288,7 +7139,6 @@ async fn revalidating_quarantined_sepolia_trades_replays_v1() {
     assert!(pass(&state, &url, &ix).await.quarantined.is_some());
     assert_eq!(chain.get_logs.load(Ordering::SeqCst), 0);
 
-    // The documented Revalidate operation keeps the history and its checkpoint.
     sqlx::query(
         "UPDATE shop.chain_cursor SET quarantined_at=NULL, quarantine_reason=NULL, chain_id=NULL,
         owner_generation=owner_generation+1
@@ -7347,7 +7197,6 @@ async fn an_operator_can_rebuild_quarantined_legacy_sepolia_trades_with_an_unpro
     chain.chain_id.store(ix.chain_id as u64, Ordering::SeqCst);
     let url = serve(chain).await;
     let state = state_over(db.pool.clone(), &url, index_settings(100, 1000), false);
-    // Revalidate left the old chain unknown and the old checkpoint unproven.
     sqlx::query("INSERT INTO shop.chain_cursor (indexer,network,start_block,last_block,full_history,
            last_block_hash,quarantined_at,quarantine_reason)
         VALUES ('trade_events','ethereum',9455328,9455330,true,$1,timezone('UTC',now()),'unproven history')")
@@ -7507,30 +7356,24 @@ async fn the_sales_walk_keeps_store_mints_folds_the_bids_and_checks_the_venues()
     let chain = FakeChain::new(
         b + 1_000,
         vec![
-            // The store sells t1 to ALICE; the creator mints t2 to CARL.
             sales_index::tests::issue_log(c1, ALICE, t1, 0, sales_index::STORE_MATIC, s + 100, 0),
             transfer(c1, ZERO, ALICE, t1, s + 100, 1),
             sales_index::tests::issue_log(c1, CARL, t2, 0, CARL, s + 100, 2),
             transfer(c1, ZERO, CARL, t2, s + 100, 3),
-            // The store's Bought prices its mint (same transaction).
             sales_index::tests::bought_log(
                 &[(c1, 0, 3_000_000_000_000_000_000, ALICE)],
                 &format!("0x{:064x}", (s + 100) * 100),
                 s + 100,
                 4,
             ),
-            // BOB, CARL and DAVE bid on t1; ALICE accepts CARL's, which
-            // drops DAVE's without an event; BOB cancels.
             sales_index::tests::bid_created_log(c1, t1, BOB, 0x11, 7, 1_700_000_000, b, 0),
             sales_index::tests::bid_created_log(c1, t1, CARL, 0x22, 8, 1_700_000_000, b + 1, 0),
             sales_index::tests::bid_created_log(c1, t1, DAVE, 0x55, 9, 1_700_000_000, b + 1, 1),
             sales_index::tests::bid_accepted_log(c1, t1, CARL, ALICE, 0x22, 8, b + 2, 0),
             transfer(c1, ALICE, CARL, t1, b + 2, 1),
             sales_index::tests::bid_cancelled_log(c1, t1, BOB, 0x11, b + 3, 0),
-            // BOB bids twice on t2: the second replaces the first.
             sales_index::tests::bid_created_log(c1, t2, BOB, 0x33, 1, 1_700_000_000, b + 4, 0),
             sales_index::tests::bid_created_log(c1, t2, BOB, 0x44, 2, 1_700_000_100, b + 5, 0),
-            // BOB bids on a token of a collection the nft walk never sees.
             sales_index::tests::bid_created_log(c9, t9, BOB, 0x66, 3, 1_700_000_000, b + 6, 0),
         ],
         1_000_000,
@@ -7538,9 +7381,6 @@ async fn the_sales_walk_keeps_store_mints_folds_the_bids_and_checks_the_venues()
     );
     let url = serve(chain.clone()).await;
     let st = state_over(db.pool.clone(), &url, index_settings(100, 1_000_000), false);
-    // The sales walk runs ahead of the nft walk: the bids fold without the
-    // owners; the next fold after the nft walk fills exactly the sellers
-    // it reached, and the one it never reaches is not revisited.
     assert!(publish(&st, &url, &POLYGON_SALES).await.published);
     assert_eq!(
         bids_of(&db.pool)
@@ -7691,9 +7531,6 @@ async fn the_sales_walk_keeps_store_mints_folds_the_bids_and_checks_the_venues()
         untouched, "cancelled",
         "a seller-less bid on a token the nft walk has no transfer for is not revisited"
     );
-    // A database folded before the invalidation rule existed keeps DAVE's
-    // bid open: an incremental fold reads only the acceptances past its
-    // cursor and leaves it, and the next full fold invalidates it.
     sqlx::query("UPDATE shop.nft_bid SET status = 'open' WHERE network = 'matic' AND bid_id = $1")
         .bind(bid_id(0x55))
         .execute(&db.pool)
@@ -7738,8 +7575,6 @@ async fn the_sales_walk_keeps_store_mints_folds_the_bids_and_checks_the_venues()
         (1_700_000_000, (b + 1) as i64, (b + 2) as i64)
     );
 
-    // The venue check: both charging venues answer the pinned cut; a changed
-    // seed row is reported as a difference (and left as it is).
     let rpc = Rpc::at(&st.http, &url);
     let checks = sales_index::check_venues(&rpc, &db.pool, POLYGON_SALES)
         .await
@@ -7780,8 +7615,6 @@ async fn a_bid_past_the_nft_walk_takes_no_seller_until_the_walk_passes_it() {
     };
     let c1 = "0x00000000000000000000000000000000000000c1";
     let t1 = v2_token(0, 1).to_string();
-    // The nft walk has indexed the mint to ALICE but not her transfer to
-    // CARL; DAVE bids after the transfer.
     sqlx::query(
         "INSERT INTO shop.nft_event (network, block_number, log_index, block_time, kind, emitter, contract_address, token_id, from_address, to_address) \
          VALUES ('matic', 100, 0, 100, 'transfer', $1, $1, $2::numeric, $3, $4), ('matic', 110, 0, 110, 'transfer', $1, $1, $2::numeric, $4, $5)",
@@ -7852,8 +7685,6 @@ async fn a_bid_past_the_nft_walk_takes_no_seller_until_the_walk_passes_it() {
     .execute(&db.pool)
     .await
     .unwrap();
-    // The contract is still owed a backfill below its walked range: the
-    // transfers before the bid may be missing, so the seller still waits.
     sqlx::query(
         "INSERT INTO shop.nft_contract (network, contract_address, walked_from_block, backfill_from_block) VALUES ('matic', $1, 120, 50)",
     )
@@ -7883,8 +7714,6 @@ async fn a_bid_past_the_nft_walk_takes_no_seller_until_the_walk_passes_it() {
     .execute(&db.pool)
     .await
     .unwrap();
-    // The nft walk's history set apart: its progress counts for nothing, so
-    // the seller still waits; once it is bound again the seller follows.
     sqlx::query("UPDATE shop.chain_cursor SET quarantined_at = timezone('UTC', now()), quarantine_reason = 'test' WHERE indexer = 'nft'")
         .execute(&db.pool)
         .await
@@ -7973,7 +7802,6 @@ async fn a_sales_reorg_rewinds_and_the_refold_follows_the_new_chain() {
         .await
         .unwrap()
         .unwrap();
-    // The newest recovery point below the fork, which the rewind keeps.
     let kept: i64 = sqlx::query_scalar(
         "SELECT max(block_number) FROM shop.chain_checkpoint WHERE indexer = 'sales' AND network = 'matic' AND block_number < $1",
     )
@@ -7985,8 +7813,6 @@ async fn a_sales_reorg_rewinds_and_the_refold_follows_the_new_chain() {
         kept > cursor.start_block - 1,
         "a recovery point below the fork"
     );
-    // The chain reorganizes from b+880: the acceptance is gone and CARL
-    // cancels instead.
     chain.fork(
         b + 880,
         0xee,
@@ -8673,7 +8499,6 @@ async fn the_rentals_walk_feeds_rental_started_and_rental_ended() {
         l.block_timestamp = Some(format!("0x{:x}", time_of(block)));
         l
     };
-    // Parcel 1,2.
     let parcel = (U256::from(1u64) << 128) | U256::from(2u64);
     let chain = FakeChain::new(
         1_000 + 2 * day_blocks,
@@ -9017,7 +8842,6 @@ async fn a_committee_pass_without_new_logs_refreshes_the_publish() {
         )
     };
 
-    // The head has not moved.
     age_out().await;
     assert!(!ready().await.0, "aged out");
     let quiet = pass(&st, &url, &POLYGON).await;
@@ -9026,7 +8850,6 @@ async fn a_committee_pass_without_new_logs_refreshes_the_publish() {
     let (is_ready, folded) = ready().await;
     assert!(is_ready, "the same head republishes");
 
-    // New blocks, none with a MemberSet.
     age_out().await;
     *chain.head.lock() = s + 200;
     let quiet = pass(&st, &url, &POLYGON).await;
@@ -9406,11 +9229,9 @@ async fn a_job_that_lost_its_projection_commits_nothing() {
     };
     let (event_count, owned) = (events().await, owners().await);
 
-    // B takes the projection at the same block and hash.
     let b = chain_walk::test_owner(&db.pool, &ix, &settings).await;
     assert!(b.generation > a.generation);
 
-    // A window: new blocks carry a transfer.
     chain
         .logs
         .lock()
@@ -9422,7 +9243,6 @@ async fn a_job_that_lost_its_projection_commits_nothing() {
     assert!(fenced(&err), "{err:#}");
     assert_eq!(events().await, event_count, "no window committed");
 
-    // A reorg rewind: the cursor block has another hash.
     chain
         .forks
         .lock()
@@ -9434,7 +9254,6 @@ async fn a_job_that_lost_its_projection_commits_nothing() {
     assert_eq!(events().await, event_count, "no rewind committed");
     chain.forks.lock().clear();
 
-    // A fold whose writes reach the fence after B took the projection.
     sqlx::query("UPDATE shop.nft SET owner = NULL")
         .execute(&db.pool)
         .await
@@ -9456,7 +9275,6 @@ async fn a_job_that_lost_its_projection_commits_nothing() {
         .unwrap();
     let _ = owned;
 
-    // The fold record, the publish and its withdrawal.
     for err in [
         chain_walk::record_fold(&db.pool, &a, before.0)
             .await
@@ -9475,7 +9293,6 @@ async fn a_job_that_lost_its_projection_commits_nothing() {
         before
     );
 
-    // A trade-events digest batch.
     let te = TradeEventsIndex {
         net: ChainNet::Matic,
         chain_id: 137,
@@ -9508,7 +9325,6 @@ async fn a_job_that_lost_its_projection_commits_nothing() {
         .unwrap();
     assert_eq!(states, 0, "no digest batch committed");
 
-    // The nft backfill lane.
     let lane = "0x00000000000000000000000000000000000000c9";
     sqlx::query("INSERT INTO shop.nft_contract (network, contract_address, walked_from_block, backfill_from_block) VALUES ('matic', $1, $2, $3)")
         .bind(lane)
@@ -9542,7 +9358,6 @@ async fn a_job_that_lost_its_projection_commits_nothing() {
         "no lane progress committed"
     );
 
-    // B walks on.
     let o = chain_walk::run_pass(&db.pool, &source, &ix, &settings, &b, None, &|_| {})
         .await
         .unwrap();
@@ -9608,22 +9423,18 @@ async fn a_legacy_cursor_is_adopted_by_proof_or_set_apart() {
         .await
         .unwrap();
 
-    // Published but unbound (a row from before the binding): not ready.
     set("UPDATE shop.chain_cursor SET chain_id = NULL WHERE indexer = 'nft'").await;
     assert!(!ready().await, "an unadopted legacy cursor is not served");
-    // A backend that does not answer: the pass fails and decides nothing.
     chain.fail_headers.store(true, Ordering::SeqCst);
     assert!(try_pass(&st, &url, &ix).await.is_err());
     let c = cursor().await;
     assert_eq!((c.chain_id, c.quarantine_reason), (None, None));
     chain.fail_headers.store(false, Ordering::SeqCst);
-    // The proof, on a pass with nothing new: adopted and published again.
     let o = pass(&st, &url, &ix).await;
     assert!(o.published && o.quarantined.is_none(), "{o:?}");
     assert_eq!(cursor().await.chain_id, Some(137));
     assert!(ready().await);
 
-    // Bound to another chain: set apart; revalidation keeps the history.
     set("UPDATE shop.chain_cursor SET chain_id = 80002 WHERE indexer = 'nft'").await;
     let o = pass(&st, &url, &ix).await;
     assert!(
@@ -9642,7 +9453,6 @@ async fn a_legacy_cursor_is_adopted_by_proof_or_set_apart() {
         .unwrap();
     assert_eq!(kept, events, "revalidation keeps the history");
 
-    // A stored hash the chain does not have: set apart, unpublished, not walked.
     set("UPDATE shop.chain_cursor SET chain_id = NULL, last_block_hash = '0xabababababababababababababababababababababababababababababababab' WHERE indexer = 'nft'").await;
     let o = pass(&st, &url, &ix).await;
     assert!(o.quarantined.is_some(), "{o:?}");
@@ -9654,8 +9464,6 @@ async fn a_legacy_cursor_is_adopted_by_proof_or_set_apart() {
     );
     assert!(cursor().await.folded_block.is_none() && !ready().await);
 
-    // A rebuild of that unproven history is refused and keeps its rows and
-    // the notification producers' position.
     sqlx::query("INSERT INTO shop.notification_cursor (producer, block_number, log_index, seed_block, seed_log_index) VALUES ('transfer_received', $1, 0, 0, 0)")
         .bind((s + 500) as i64)
         .execute(&db.pool)
@@ -9694,9 +9502,6 @@ async fn a_legacy_cursor_is_adopted_by_proof_or_set_apart() {
     );
     assert!(cursor().await.rebuild_requested_at.is_none());
 
-    // Proven again (the hash restored and revalidated), a rebuild of the
-    // bound history runs: the other network's rows stay, the old owner is
-    // fenced, and the chain stays bound.
     sqlx::query("UPDATE shop.chain_cursor SET last_block_hash = $1 WHERE indexer = 'nft'")
         .bind(chain.hash_of(cursor().await.last_block as u64))
         .execute(&db.pool)
@@ -10747,7 +10552,6 @@ mod supervisor {
             state_over(alone.pool.clone(), &url, settings.clone(), false),
             state_over(together.pool.clone(), &url, settings.clone(), false),
         );
-        // Both walk alone to the head first, in both databases.
         for st in [&st_alone, &st_together] {
             assert!(
                 publish(st, &url, &NftIndex::new(ChainNet::Matic))
@@ -10756,7 +10560,6 @@ mod supervisor {
             );
             assert!(publish(st, &url, &POLYGON_SALES).await.published);
         }
-        // The next segment: CARL mints t2 and sells it to BOB.
         {
             let mut logs = chain.logs.lock();
             for l in [
@@ -10782,7 +10585,6 @@ mod supervisor {
         )
         .unwrap();
         let admission = if portal {
-            // Each address once, as a coverage answer lists it.
             let mut every = std::collections::BTreeMap::new();
             let nft = NftIndex::new(ChainNet::Matic);
             for ix in [&nft as &dyn ChainIndex, &POLYGON_SALES] {
@@ -10896,21 +10698,15 @@ mod supervisor {
         let logs = format!("logs {}..{} x1", s + 499, s + 1_498);
         let expected: Vec<String> = [
             "chain id".to_string(),
-            // The checkpoint's header, once for both (the reorg check).
             format!("header {}", s + 498),
             "head".into(),
             "finalized".into(),
-            // The window's before is the finalized header: one read for
-            // both, each address once.
             logs.clone(),
             logs.clone(),
             logs,
-            // Historical fee changes across the configured venues.
             format!("logs {}..{} x5", s + 499, s + 1_498),
-            // The checkpoint both extend, read in the window's bracket.
             format!("header {}", s + 498),
             format!("header {}", s + 1_498),
-            // Each close reads the heads again after its fold.
             "head".into(),
             "finalized".into(),
             "head".into(),
@@ -10970,8 +10766,6 @@ mod supervisor {
         )
         .unwrap();
         *chain.head.lock() = 200;
-        // Fresh holdings, claimed before the lock: each member's first walk
-        // under its new generation owes its touch.
         let members: Vec<chain_group::Member> = [trades.clone(), mana.clone()]
             .into_iter()
             .enumerate()
@@ -11035,7 +10829,6 @@ mod supervisor {
             ),
             "the locked member left at the deadline"
         );
-        // The companion committed while the lock is still held.
         assert_eq!(last_block(&db.pool, chain_walk::INDEXER_MANA).await, 198);
         assert_eq!(last_block(&db.pool, INDEXER_TRADE_EVENTS).await, 98);
         lock.rollback().await.unwrap();
@@ -11114,8 +10907,6 @@ mod supervisor {
             100,
         );
         chain.finalized_lag.store(2, Ordering::SeqCst);
-        // The union of the two first topics on the collection is refused;
-        // each projection's own read is not.
         *chain.refuse_topics.lock() = vec![
             nft_index::TOPIC_TRANSFER.to_string(),
             sales_index::TOPIC_ISSUE.to_string(),
@@ -11647,8 +11438,6 @@ mod supervisor {
             })
             .await;
         }
-        // Trade events' cursor goes back to block 50, a checkpoint the chain
-        // still proves, under the supervisor's cached 98.
         sqlx::query(
             "UPDATE shop.chain_cursor SET last_block = 50, last_block_hash = $1, last_block_time = NULL, \
              fold_through = NULL, folded_block = NULL, folded_at = NULL \
@@ -11793,9 +11582,6 @@ mod supervisor {
                 }
             }
         };
-        // A first shared walk, then the mirror adds c2 with a mint in the
-        // next segment, then a second shared walk. The walks alone cover the
-        // same windows: a pass at each head.
         add_mint(&chain, c1, v2_token(0, 2), s + 700);
         *chain.head.lock() = s + 1_500;
         walk_together(s + 1_500).await;
@@ -11870,7 +11656,6 @@ mod supervisor {
                 .published
         );
         assert!(publish(&st, &url, &POLYGON_SALES).await.published);
-        // A store purchase with no Issue in its transaction: an unchecked line.
         chain
             .logs
             .lock()
@@ -11942,12 +11727,9 @@ mod supervisor {
         assert_eq!(failed, 1);
         assert_eq!(lines().await, 0, "the failed window rolled back");
         held.commit().await.unwrap();
-        // Out of step with the NFT walk now, the sales projection walks
-        // alone next: its pass writes the window that failed.
         let out = try_pass(&st, &url, &POLYGON_SALES).await.unwrap();
         assert!(out.indexed_to >= (s + 700) as i64, "{out:?}");
         assert_eq!(lines().await, 1);
-        // The kept issuers are their definition over the written line.
         let (kept, defined): (String, String) = sqlx::query_as(
             "SELECT (SELECT coalesce(json_agg(json_build_array(contract_address, first_block) ORDER BY 1), '[]') \
                      FROM shop.store_sale_issue_owed)::text, \
@@ -12017,9 +11799,6 @@ mod supervisor {
         let b = u64::try_from(at.block).unwrap();
         *chain.head.lock() = s + 600;
         let to = s + 598;
-        // The shared filters take the collections created by the time bound
-        // of the window's end from the checkpoint's time: c2 is created after
-        // the bound a stray time gives, and by the one the real time gives.
         let stray_time = time_of(b) - 20;
         let wrong = chain_walk::time_at_most(ChainNet::Matic, (b, stray_time), to);
         let right = chain_walk::time_at_most(ChainNet::Matic, (b, time_of(b)), to);
@@ -12157,7 +11936,6 @@ mod supervisor {
             })
             .await;
         }
-        // ALICE gets t1; BOB bids on it. nft fails its writes meanwhile.
         fails.store(usize::MAX, Ordering::SeqCst);
         let t1 = v2_token(0, 1);
         {
@@ -12314,7 +12092,6 @@ mod supervisor {
             })
             .await;
         }
-        // A contract the nft walk took in late owes its history before.
         sqlx::query(
             "INSERT INTO shop.nft_contract (network, contract_address, walked_from_block, backfill_from_block) \
              VALUES ('matic', $1, $2, $3)",
@@ -12372,7 +12149,6 @@ mod supervisor {
             ..walk_settings()
         };
         let st = state_over(db.pool.clone(), &url, settings.clone(), false);
-        // A reads two addresses (two requests a window at chunk 1), B one.
         let a: Arc<dyn ChainIndex> = Arc::new(Hooked {
             inner: Some(Arc::new(super::super::mana_transfers::ManaTransfersIndex {
                 net: ChainNet::Matic,
@@ -12441,8 +12217,6 @@ mod supervisor {
             chain.requests.load(Ordering::SeqCst) - seen,
             "the walk counts every request the chain saw"
         );
-        // The client tries a refused read again a few times; the count above
-        // holds every attempt.
         assert!(chain.refused.load(Ordering::SeqCst) >= 1);
         let budgets: Vec<_> = ends
             .iter()
@@ -12478,7 +12252,6 @@ mod supervisor {
                 "the second window, committed"
             );
         }
-        // A falls back with nothing left: it reads no logs at all.
         let source = chain_walk::RpcSource::new(Rpc::at(&st.http, &url));
         let logs = chain.get_logs.load(Ordering::SeqCst);
         let out = chain_walk::job_pass_with(
@@ -12504,7 +12277,6 @@ mod supervisor {
             "no eth_getLogs on an empty budget"
         );
         assert_eq!(last_block(&db.pool, chain_walk::INDEXER_MANA).await, 70);
-        // Nothing left is nothing, even for a window that costs one request.
         let out = chain_walk::job_pass_with(
             &db.pool,
             &source,
@@ -12527,7 +12299,6 @@ mod supervisor {
             logs,
             "no eth_getLogs on an empty budget"
         );
-        // B falls back with three: its own reads are not refused.
         let out = chain_walk::job_pass_with(
             &db.pool,
             &source,
@@ -12724,8 +12495,6 @@ mod supervisor {
             })
             .await;
         }
-        // Reads before nft commits the new window answer (the walk's opening);
-        // the one after it, in nft's close, waits.
         let target = (s + 1_498) as i64;
         hooks.alone_from.store(target, Ordering::SeqCst);
         hooks.alone_armed.store(true, Ordering::SeqCst);
@@ -12781,8 +12550,6 @@ mod supervisor {
         chain.finalized_lag.store(2, Ordering::SeqCst);
         *chain.watch_topics.lock() = vec![topic_a.to_string(), topic_c.to_string()];
         let url = serve(chain.clone()).await;
-        // A and C owe two requests a window, B one; three a pass: from 50 to
-        // 98 in windows of 20, B walks all three, A and C pause after the first.
         let settings = IndexSettings {
             address_chunk: 1,
             window_blocks: 20,
@@ -12894,8 +12661,6 @@ mod supervisor {
             folding.load(Ordering::SeqCst) >= 3
         })
         .await;
-        // The reads after the closes and at the shared walk's opening
-        // (cursors at 50) answer; the ones after the pause at 70 wait.
         from.store(70, Ordering::SeqCst);
         armed.store(true, Ordering::SeqCst);
         let mixed = chain.watched.load(Ordering::SeqCst);
@@ -12925,8 +12690,6 @@ mod supervisor {
             },
         )
         .await;
-        // A's hint answers yes, C's no. The reads after the next pause, at
-        // 90, wait: until then, no shared walk starts.
         from.store(90, Ordering::SeqCst);
         a_answer.store(true, Ordering::SeqCst);
         let (walks, mixed) = (
@@ -13126,7 +12889,6 @@ mod supervisor {
             let jobs = jobs.clone();
             async move { jobs.shutdown(Duration::from_secs(10)).await }
         });
-        // A request already in flight when the stop starts still counts.
         tokio::time::sleep(Duration::from_millis(300)).await;
         let at_stop = committee_asks();
         tokio::time::sleep(Duration::from_millis(1200)).await;
@@ -13189,7 +12951,6 @@ mod supervisor {
                     match n {
                         1..=3 => Err(anyhow::anyhow!("the venue check failed")),
                         4 => Ok(Some("waiting for the mirror".to_string())),
-                        // Then the walk fails on another chain.
                         _ => Ok(None),
                     }
                 })
@@ -13310,7 +13071,6 @@ mod supervisor {
             })
         };
         let namespace = format!("supervisor-handover-{}", std::process::id());
-        // A stands by long after a loss, so the successor takes the lease.
         let a = Jobs::with_leases(
             db.pool.clone(),
             lease_settings(&namespace, Duration::from_secs(60)),
@@ -13799,7 +13559,6 @@ mod supervisor {
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
         p.between_turns(|chain| {
             *chain.head.lock() = 1_100;
-            // The fork comes once the shared walk's own check at 998 answered.
             *chain.fork_after.lock() = Some(ForkAfter {
                 header: 998,
                 reads: 1,
@@ -13808,9 +13567,6 @@ mod supervisor {
                 logs: vec![log_json(&mana_at(970, 2))],
                 one_read: false,
             });
-            // After the walk's second read at 998 (the window's predecessor),
-            // every read at or below 998 waits: the passes alone that follow
-            // wait on their own check, before anything of theirs withdraws.
             *chain.gate_after.lock() = Some((998, 2, 999, gate.clone()));
         })
         .await;
@@ -13871,8 +13627,6 @@ mod supervisor {
             *chain.probe_delay.lock() = Some((998, Duration::from_millis(150)));
         })
         .await;
-        // Read the moment both rewound: each one's next walk (which reads
-        // those heights again as window ends) waits half a second after it.
         let mut calls = Vec::new();
         for _ in 0..2_000 {
             let done = rewinds(&db.pool, INDEXER_TRADE_EVENTS).await == 1
@@ -14027,9 +13781,6 @@ mod recovery {
         let mark = chain.calls.lock().len();
         let rewound = pass(&st, &url, &MANA).await;
         assert_eq!(rewound.reorg_rewound_to, Some(499), "{rewound:?}");
-        // The tip's check, read twice (one read on another hash is not taken
-        // as a fork), then the points below it, newest first, until one is
-        // on the chain.
         assert_eq!(
             calls_since(&chain, mark),
             headers([998, 998, 899, 799, 699, 599, 499])
@@ -14261,11 +14012,8 @@ mod recovery {
         let old = vec![mana_log(700, ALICE, BOB, 1), mana_log(1_030, ALICE, BOB, 2)];
         let new = vec![mana_log(1_030, BOB, CARL, 3)];
         let (chain, url) = chain_of(1_000, old, 60).await;
-        // One window a pass, so the pass ends with the window that forks.
         let st = state_over(db.pool.clone(), &url, index_settings(1, 100), false);
         assert!(publish(&st, &url, &MANA).await.published);
-        // The next window is [999, 1098], narrowed to [999, 1058]; the fork
-        // comes once its second read at 1098 (the bracket's close) answered.
         *chain.head.lock() = 1_100;
         *chain.fork_after.lock() = Some(ForkAfter {
             header: 1_098,
@@ -14331,7 +14079,6 @@ mod recovery {
         let st = state_over(db.pool.clone(), &url, index_settings(100, 100), false);
         assert!(publish(&st, &url, &MANA).await.published);
         assert!(ready(&db.pool, INDEXER_MANA).await);
-        // The fork lands right after the pass's own check at 998 answered.
         *chain.head.lock() = 1_100;
         *chain.fork_after.lock() = Some(ForkAfter {
             header: 998,
@@ -14557,8 +14304,6 @@ mod recovery {
         let st = state_over(db.pool.clone(), &url, index_settings(100, 500), false);
         let nft = NftIndex::new(ChainNet::Matic);
         assert!(publish_nft(&st, &url, &nft).await.published);
-        // The mirror learns the late collection; the next pass takes it in,
-        // owing a backfill below the cursor.
         seed_collection(
             &db.pool,
             "matic",
@@ -14571,9 +14316,6 @@ mod recovery {
         *chain.head.lock() = s + 3_100;
         let taken = pass(&st, &url, &nft).await;
         let cursor_block = taken.indexed_to as u64;
-        // The lane's pass: right after its own check at the cursor answered,
-        // the chain stands on a branch where the late token went to CARL, for
-        // exactly one log read.
         *chain.fork_after.lock() = Some(ForkAfter {
             header: cursor_block,
             reads: 1,
@@ -14650,7 +14392,6 @@ mod recovery {
             .unwrap()
             .is_empty()
         );
-        // The next advance records its point in the table it gained.
         *chain.head.lock() = 1_100;
         assert!(publish(&st, &url, &MANA).await.published);
         assert_eq!(points(&db.pool, INDEXER_MANA).await, vec![1_098]);
@@ -14688,8 +14429,6 @@ mod recovery {
             100,
         );
         let url = serve(chain.clone()).await;
-        // Three requests a pass: a lane window (its bracket, its read and its
-        // times) spends a whole pass.
         let st = state_over(db.pool.clone(), &url, index_settings(3, 500), false);
         let nft = NftIndex::new(ChainNet::Matic);
         assert!(publish_nft(&st, &url, &nft).await.published);
@@ -14769,8 +14508,6 @@ mod recovery {
             100,
         );
         let url = serve(chain.clone()).await;
-        // Different windows, so the two recover at different points: nft at
-        // s+6,999,999, sales at s+5,999,999.
         let by_million = state_over(db.pool.clone(), &url, index_settings(100, 1_000_000), false);
         let by_1_5m = state_over(db.pool.clone(), &url, index_settings(100, 1_500_000), false);
         let nft = NftIndex::new(ChainNet::Matic);
@@ -14778,8 +14515,6 @@ mod recovery {
         assert!(publish(&by_1_5m, &url, &POLYGON_SALES).await.published);
         let seller = async || bids_of(&db.pool).await[0].3.clone();
         assert_eq!(seller().await, Some(ALICE.to_string()));
-        // The chain reorganizes from b+200: BOB sold to CARL, not ALICE; the
-        // bid stands on both branches.
         chain.fork(
             b + 200,
             0xee,
@@ -14806,7 +14541,6 @@ mod recovery {
             .unwrap()
             .unwrap();
         assert!(c.diverged_at.is_some(), "the nft cursor is marked diverged");
-        // Sales recovers on its own and refolds the bid meanwhile.
         let recovered = pass(&by_1_5m, &url, &POLYGON_SALES).await;
         assert_eq!(
             recovered.reorg_rewound_to,
@@ -14815,8 +14549,6 @@ mod recovery {
         );
         assert!(publish(&by_1_5m, &url, &POLYGON_SALES).await.published);
         assert_eq!(seller().await, None, "no seller from an orphaned transfer");
-        // The nft walk recovers with the transfer to CARL; the next sales
-        // fold sets the seller, with no further sale event.
         gate.add_permits(10);
         let nft_rewound = nft_recovery.await.unwrap().unwrap();
         assert_eq!(nft_rewound.reorg_rewound_to, Some((s + 6_999_999) as i64));
@@ -14901,7 +14633,6 @@ mod recovery {
             "Pirates",
         )
         .await;
-        // DAVE's open bid on t1, and his bid on t2 accepted naming ALICE.
         let bids = || {
             vec![
                 sales_index::tests::bid_created_log(
@@ -14961,15 +14692,11 @@ mod recovery {
             ]
         };
         assert_eq!(sellers().await, both(ALICE, ALICE));
-        // The chain reorganizes from b+200: BOB sold t1 to CARL, not ALICE;
-        // the bids stand on both branches.
         chain.fork(
             b + 200,
             0xee,
             [vec![transfer(C1, BOB, CARL, t1, b + 250, 0)], bids()].concat(),
         );
-        // Sales recovers and folds first, while the nft walk has not looked:
-        // its cursor still stands, unmarked, past the bid.
         let recovered = pass(&by_1_5m, &url, &POLYGON_SALES).await;
         assert_eq!(
             recovered.reorg_rewound_to,
@@ -14982,7 +14709,6 @@ mod recovery {
             both(ALICE, ALICE),
             "inferred from the old branch"
         );
-        // The nft walk recovers and walks the new branch.
         let nft_rewound = pass(&by_million, &url, &nft).await;
         assert_eq!(nft_rewound.reorg_rewound_to, Some((s + 6_999_999) as i64));
         let rechecks: Vec<i64> =
@@ -14992,7 +14718,6 @@ mod recovery {
                 .unwrap();
         assert_eq!(rechecks, vec![(s + 6_999_999) as i64]);
         assert!(publish_nft(&by_million, &url, &nft).await.published);
-        // The next sales fold, with no new sale event.
         let sale_events: i64 = sqlx::query_scalar("SELECT count(*) FROM shop.sale_event")
             .fetch_one(&db.pool)
             .await
@@ -15024,9 +14749,6 @@ mod recovery {
         let (chain, url) = chain_of(1_000, vec![mana_log(700, ALICE, BOB, 1)], 10_000).await;
         let st = state_over(db.pool.clone(), &url, index_settings(100, 100), false);
         assert!(publish(&st, &url, &MANA).await.published);
-        // An older binary's full rewind: the cursor back at the start with no
-        // hash, every point left behind, and one more at a height no window
-        // of this walk ends at.
         sqlx::query(
             "UPDATE shop.chain_cursor SET last_block = -1, last_block_hash = NULL, last_block_time = NULL, \
                  fold_through = NULL, folded_block = NULL, folded_at = NULL WHERE indexer = 'mana_transfers'",
@@ -15160,7 +14882,6 @@ mod recovery {
             .iter()
             .filter(|c| **c == format!("header {cursor_block}"))
             .count() as i64;
-        // The pass's own check, the lane's opening read, one read a window.
         assert_eq!(reads, 2 + windows);
         db.drop().await;
     }
@@ -15216,7 +14937,6 @@ async fn a_started_walk_touch_is_fenced_by_its_owner() {
         "the stale job's touch changed nothing"
     );
     assert!(!stale.started.done(), "a fenced touch is not marked done");
-    // The current job, at a checkpoint the cursor no longer stands on.
     let c = chain_walk::cursor(&db.pool, chain_walk::INDEXER_MANA, ChainNet::Matic)
         .await
         .unwrap()
@@ -15572,7 +15292,6 @@ mod compare_sources_tests {
         assert_eq!(r.compared, [(101, 200), (201, 300), (301, 400)]);
         assert!(r.uncovered.is_empty());
         assert_eq!(r.totals.missing + r.totals.extra + r.totals.mismatch, 0);
-        // The fixture's three logs, one per window, on both sides.
         assert_eq!((r.totals.rpc_logs, r.totals.portal_logs), (3, 3));
         assert_eq!(
             r.windows
@@ -15678,7 +15397,6 @@ mod compare_sources_tests {
         assert_eq!((r.outcome, r.exit_code()), ("refused", 4), "{r:#?}");
         assert!(r.refused.is_some() && r.compared.is_empty());
         assert_eq!(r.sends.portal.pages, 0, "no window was read");
-        // The dataset right but the RPC on another chain: refused too.
         let r = compare(&db, &rpc, &portal, 101, 400).await;
         assert_eq!((r.outcome, r.exit_code()), ("refused", 4));
         db.drop().await;
@@ -15844,7 +15562,6 @@ mod compare_sources_tests {
         assert_eq!(r.sends.rpc_requests, 0);
         assert_eq!(r.sends.portal, Default::default());
         assert_eq!(chain.requests.load(Ordering::SeqCst), 0);
-        // A URL that does not parse is refused, never echoed.
         let reader = PortalReader::new(&portal, "polygon-mainnet", None, 1_000.0).unwrap();
         let r = compare_sources::command(
             "not a url with sk-example-db",
@@ -15977,8 +15694,6 @@ mod compare_sources_tests {
         };
         let st = state_over(db.pool.clone(), &url, settings.clone(), false);
         let admission = if portal {
-            // Every address the walk reads: the collections, the late one
-            // and the index's fixed contracts.
             let mut every: Vec<(String, u64)> = contracts.iter().map(|c| (c.clone(), 0)).collect();
             every.push((late.to_string(), 0));
             every.extend(
@@ -16041,11 +15756,8 @@ mod compare_sources_tests {
             .scope(admission.as_ref().map(|(a, ..)| a.clone()), walk)
             .await;
         if let Some((admission, hits, keyed)) = &admission {
-            // The key went to the portal and never to the RPC.
             assert!(keyed.load(Ordering::SeqCst) > 0);
             assert_eq!(chain.api_keys.load(Ordering::SeqCst), 0);
-            // A carried fallback with nothing left reads nothing from either
-            // source: it pauses before its first window.
             *chain.head.lock() = head + 20_000;
             let source = AdmittedPortal::new(
                 chain_walk::RpcSource::new(Rpc::at(&st.http, &url)),
@@ -16216,8 +15928,6 @@ mod compare_sources_tests {
                 "Late",
             )
             .await;
-            // The pass that walks the new blocks learns the late
-            // collection; the next one runs its lane.
             *chain.head.lock() = s + 30_100;
             pass(&st, &url, &NftIndex::new(ChainNet::Matic)).await;
             let ix = NftIndex::new(ChainNet::Matic);
@@ -16361,7 +16071,6 @@ async fn an_nft_window_at_repeatable_read_retries_past_the_watch_fence() {
             .await
             .published
     );
-    // A collection the walk takes in at its next window.
     seed_collection(
         &db.pool,
         "matic",
@@ -16376,8 +16085,6 @@ async fn an_nft_window_at_repeatable_read_retries_past_the_watch_fence() {
         watch_parity(&db.pool).await,
         vec![("matic".to_string(), c2.to_string())]
     );
-    // Another writer holds Polygon's fence: a collection inserted, not
-    // committed.
     let mut held = db.pool.begin().await.unwrap();
     sqlx::query(
         "INSERT INTO shop.collections (network, contract_address, chain_id, name, creator, owner, urn, is_completed, \
@@ -16430,8 +16137,6 @@ async fn an_nft_window_at_repeatable_read_retries_past_the_watch_fence() {
         Vec::<(String, String)>::new(),
         "the retry, a new transaction, watched c2 and the committed c3"
     );
-    // c3 predates the walk's position: its backfill comes first, then the
-    // walk publishes.
     assert!(
         publish(&st_rr, &url, &NftIndex::new(ChainNet::Matic))
             .await
@@ -16531,7 +16236,6 @@ async fn the_v1_gauge_follows_the_committed_publication() {
         assert_eq!(gauge(&handle).as_deref(), ONE, "set after the commit");
     }
 
-    // Another process: a pass that walks nothing new restores it.
     *chain.head.lock() += 10;
     let (recorder, handle) = process();
     {

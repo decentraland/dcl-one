@@ -1,4 +1,3 @@
-/** Header carrying the verifier when fetching a deep-link sign in identity. */
 export const SIGN_IN_VERIFIER_HEADER = 'x-identity-verifier';
 
 const VERIFIER_BYTES = 32;
@@ -21,10 +20,8 @@ export function createSignInVerifier(): string {
 }
 
 /**
- * Derives the request id the auth dapp is opened with from a verifier: the first
- * 16 bytes of SHA-256(verifier) with the UUID v4 version and variant bits set.
- * The auth server recomputes it from the verifier, and the hash keeps the
- * verifier unrecoverable from the id visible in the browser URL and deep link.
+ * Derives the request id from the verifier: the first 16 bytes of SHA-256(verifier) with the UUID v4
+ * bits set. The hash keeps the verifier unrecoverable from the id in the browser URL.
  */
 export async function deriveSignInRequestId(verifier: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));

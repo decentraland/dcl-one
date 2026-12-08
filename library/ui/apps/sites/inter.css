@@ -1,4 +1,3 @@
-/* Sites serves these Inter v20 files from /fonts/. Each script is declared for 400, 600 and 700 as in the Shop reference. The preload and the parity harness share those URLs. The Explorer loads the separate variable faces in foundations/typography/inter.css. Inter is OFL-1.1. */
 @font-face {
   font-family: 'Inter';
   src: url('/fonts/Inter-v20-cyrillic-ext.woff2') format('woff2');

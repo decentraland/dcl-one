@@ -11,10 +11,6 @@ import { useCreditsStatus, useOptOutOfCredits } from "./hooks";
 
 const COPY = CREDITS_COPY;
 
-/**
- * `/account/credits`: the member's status in the Marketplace Credits program. Joining happens in-world,
- * so the web offers only leaving, behind a confirmation dialog the member can dismiss.
- */
 export function CreditsSettings({ identity }: { identity: AuthIdentity }) {
   const titleId = useId();
   const status = useCreditsStatus(identity);

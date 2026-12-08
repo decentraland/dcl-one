@@ -18,20 +18,12 @@ import { dropTrackedUser, restoreTrackedUser } from "@/core/lib/telemetry/tracke
 export const AUTH_CALLBACK_PATH = "/auth/callback";
 
 let generation = 0;
-/** The change root's data has not taken yet; 0 for none. */
 let pending = 0;
-/** The change a root reload was last asked for. */
 let requested = 0;
 let revalidateRoot: (() => void) | null = null;
-/** A reload was asked for before the router could take it (the page had not hydrated yet). */
 let reloadBeforeMount = false;
-/** The change carrying the server's answer to a sign-out; 0 while none has answered. */
 let signOutAnswered = 0;
 
-/**
- * Marks the session changed, and reloads the page's data now when `revalidate` is set; asked before
- * the router is mounted, the reload runs as soon as it is.
- */
 export function markSessionChanged(opts: { revalidate?: boolean } = {}): void {
   generation += 1;
   pending = generation;
@@ -40,16 +32,13 @@ export function markSessionChanged(opts: { revalidate?: boolean } = {}): void {
   else reloadBeforeMount = true;
 }
 
-/** For root's shouldRevalidate: true while a change has not reached root's data. */
 export function sessionChangePending(): boolean {
   if (!pending) return false;
   requested = pending;
   return true;
 }
 
-/** Root's data reloaded: the change a reload was asked for has reached it. */
 export function sessionChangeApplied(): void {
-  // Root's data read after the sign-out's answer has no verified wallet: it takes over from the drop.
   if (signOutAnswered && requested >= signOutAnswered) {
     signOutAnswered = 0;
     restoreTrackedUser();
@@ -57,7 +46,6 @@ export function sessionChangeApplied(): void {
   if (pending && requested === pending) pending = 0;
 }
 
-/** Test-only: forgets every change, request and pending reload, as a fresh document starts. */
 export function resetSessionChangeForTests(): void {
   generation = 0;
   pending = 0;
@@ -67,34 +55,19 @@ export function resetSessionChangeForTests(): void {
   signOutAnswered = 0;
 }
 
-/**
- * A sign-out starts: page views leave the account out from now on, without waiting for the server,
- * and root's data is read again on the next navigation. Call it before posting the sign-out.
- */
 export function beginSignOut(): void {
   signOutAnswered = 0;
   dropTrackedUser();
   markSessionChanged();
 }
 
-/**
- * Another tab signed the account out: it posted the sign-out, which cleared the verified-wallet
- * cookie this tab shares. Page views here leave the account out from now on, and root's data is
- * read again in place.
- */
 export function signedOutElsewhere(): void {
   beginSignOut();
   markSessionChanged({ revalidate: true });
 }
 
-/** What a caller learns from `/auth/callback`'s answer; its body is never read. */
 export type AuthCallbackAnswer = { ok: boolean; status: number };
 
-/**
- * Posts to `/auth/callback`, which sets or clears the verified-wallet cookie on every answer it
- * gives; a post that got an answer marks the session changed, one that failed on the way (offline,
- * aborted) does not, since no cookie changed. Resolves to the answer's status, or null.
- */
 export async function postAuthCallback(
   body: { token: string } | { signout: true },
   opts: { keepalive?: boolean; revalidate?: boolean } = {},
@@ -120,7 +93,6 @@ export async function postAuthCallback(
   if (!answer.ok) return answer;
   if ("signout" in body) signOutAnswered = generation;
   else {
-    // A sign-in replaces whatever sign-out was in progress.
     signOutAnswered = 0;
     restoreTrackedUser();
   }

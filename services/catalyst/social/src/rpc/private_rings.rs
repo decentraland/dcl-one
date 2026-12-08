@@ -39,7 +39,6 @@ pub(super) fn recovery_window(ctx: &Context) -> Duration {
 pub(super) async fn reconcile(ctx: &Context, bus: &dyn NatsBus, catch_up: &Notify) {
     let window = recovery_window(ctx);
     let Some(budget) = ctx.pubsub().ring_budget().filter(|_| !window.is_zero()) else {
-        // The other Social fanout branches keep running while recovery is disabled.
         return std::future::pending().await;
     };
     loop {
@@ -54,7 +53,6 @@ pub(super) async fn reconcile(ctx: &Context, bus: &dyn NatsBus, catch_up: &Notif
                 .handle(["timeout", "pass"])
                 .increment(1);
         }
-        // A burst during a pass leaves at most one more pass waiting.
         tokio::time::sleep(CATCH_UP_COOLDOWN).await;
     }
 }
@@ -86,7 +84,6 @@ async fn recover_subscriptions(ctx: &Context, bus: &dyn NatsBus, budget: &Semaph
         };
         let result = recovery_read("page", read).await;
         if matches!(result, Some(None)) || !bus.is_ready() {
-            // Retry the same registration page after the ready fence returns.
             continue;
         }
         if let Some(Some(calls)) = result {

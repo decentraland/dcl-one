@@ -4,7 +4,6 @@ import { fromRemoteItem, toRemoteItem } from './mappers'
 import { request } from './transport'
 import type { RemoteItem } from './wire'
 
-/** One item as builder-server holds it right now: GET /items/{id}. */
 export async function fetchItem(address: string, itemId: string): Promise<Item> {
   return fromRemoteItem(await request<RemoteItem>(address, 'GET', `/items/${itemId}`))
 }
@@ -16,7 +15,6 @@ export async function fetchItem(address: string, itemId: string): Promise<Item> 
  * POST /items/{id}/videos instead (field name = path), which has its own 250MB cap.
  */
 export type SaveItemOptions = {
-  /** The video hash the item had before this save, restored if the new video fails to upload. */
   previousVideo?: string
 }
 
@@ -57,12 +55,10 @@ export async function saveItem(
   return fromRemoteItem(remote)
 }
 
-/** Rarities with their current USD and MANA prices: GET /rarities. Every rarity costs the same. */
 export async function fetchRarities(address: string | undefined): Promise<BlockchainRarity[]> {
   return request<BlockchainRarity[]>(address, 'GET', '/rarities')
 }
 
-/** Removes a draft item (and its files): DELETE /items/{id}. */
 export async function deleteItem(address: string, itemId: string): Promise<void> {
   await request<boolean>(address, 'DELETE', `/items/${itemId}`)
 }

@@ -17,32 +17,22 @@ type Action = {
 type Props = {
   title: string
   description: ReactNode
-  /** Illustration shown instead of the warning glyph. */
   art?: { src: string }
-  /** Glyph shown instead of the warning one, for confirmations that aren't warnings. */
   icon?: ReactNode
-  /** Failure copy of a rejected confirm, shown as an error toast so the dialog keeps its shape. */
   error?: string | null
-  /** Extra content under the description, e.g. an error's technical details. */
   children?: ReactNode
-  /** While the confirm action is in flight: blocks closing, disables cancel, spins the confirm button. */
   busy?: boolean
   showClose?: boolean
-  /** Rains the purchase confetti over the dialog: for a celebration, never a confirmation. */
   celebrate?: boolean
   onClose: () => void
   cancel?: Action
   confirm?: Action
-  /** A wider dialog, for an illustrated notice with longer copy. */
   size?: 'default' | 'medium'
-  /** Sizes the two actions to their labels' column and pushes them to the edges, instead of filling the row. */
   spreadActions?: boolean
-  /** Keeps a lone action full width, for a dialog that hides Cancel only while its request is open. */
   fillActions?: boolean
   testId: string
 }
 
-/** Centered dialog with a glyph or illustration, a heading, copy and up to two footer actions. */
 export function ConfirmModal({
   title,
   description,

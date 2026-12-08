@@ -35,7 +35,6 @@ import genderMale from '../../assets/icons/gender-male.svg'
 import genderUnisex from '../../assets/icons/gender-unisex.svg'
 import styles from './ItemIcons.module.css'
 
-// Wearable categories + emote categories share one namespace, like the i18n labels.
 const CATEGORY_ICONS: Record<string, string> = {
   eyebrows: catEyebrows,
   eyes: catEyes,
@@ -79,12 +78,10 @@ function iconStyle(url: string): CSSProperties {
 
 type CategoryProps = {
   category: string
-  /** Renders the translated category name next to the glyph. */
   withLabel?: boolean
   testId?: string
 }
 
-/** The category glyph (upper body, hat, dance, ...), optionally with its label. */
 export function CategoryIcon({ category, withLabel = false, testId = 'category-icon' }: CategoryProps) {
   const { t } = useTranslation()
   const url = CATEGORY_ICONS[category]
@@ -105,7 +102,6 @@ type BodyShapeProps = {
   testId?: string
 }
 
-/** The body-shape glyph (male / female / unisex), optionally with its label. */
 export function BodyShapeIcon({ bodyShape, withLabel = false, testId = 'body-shape-icon' }: BodyShapeProps) {
   const { t } = useTranslation()
   const label = t(`collection_detail_page.body_type.${bodyShape}`)
@@ -127,7 +123,6 @@ type PlayModeProps = {
   testId?: string
 }
 
-/** The emote play-mode glyph (loop / play once), optionally with its label. */
 export function PlayModeIcon({ playMode, withLabel = false, testId = 'play-mode-icon' }: PlayModeProps) {
   const { t } = useTranslation()
   const label = t(`collection_detail_page.play_mode.${playMode}`)

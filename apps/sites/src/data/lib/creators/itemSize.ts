@@ -13,35 +13,24 @@ import { THIRD_PARTY_URN_TYPE } from './thirdParty'
 const SKIN_CATEGORY = 'skin'
 const MIB = 1024 * 1024
 
-/** Stored files measured at once, app-wide: a collection's worth of sizes must not open dozens of requests together. */
 export const MAX_CONCURRENT_MEASUREMENTS = 6
-/** A stored file's size that hasn't arrived by then counts as unmeasurable (non-blocking), never as pending. */
 export const MEASUREMENT_TIMEOUT_MS = 20_000
 
 export type ItemSize = { bytes: number; limit: number }
 
-/** Bytes of a stored file, by content hash. */
 export type SizeOf = (hash: string) => Promise<number>
 
-/** The image.png an item saved without one gets at deploy (lib/catalystEntity#buildMissingImage). */
 export type ImageOf = (item: Item) => Promise<MissingImage | null>
 
-/**
- * How stored files are measured: their bytes by hash, and the image.png a legacy item would get at deploy. `remember`
- * is told the bytes of every file measured from memory (an upload or a generated image), so storage need not be asked.
- */
 export type MeasureDeps = { sizeOf: SizeOf; imageOf?: ImageOf; remember?: (hash: string, bytes: number) => void }
 
-/** An item, with the files a save is about to upload (keyed by path) when there are any. */
 export type MeasurableItem = Pick<BuiltItem, 'item'> & { blobs?: Record<string, Blob> }
 
-/** The ceiling for an item's whole deployment: 3 MB for wearables and emotes, 9 MB for skins. */
 export function getItemSizeLimit(type: ItemType | null | undefined, category?: string | null): number {
   if (type === ItemType.EMOTE) return MAX_EMOTE_FILE_SIZE
   return category === SKIN_CATEGORY ? MAX_SKIN_FILE_SIZE : MAX_WEARABLE_FILE_SIZE
 }
 
-/** The catalyst's sum: every distinct content hash once, however many paths point at it. */
 export function sumUniqueContent(files: Iterable<{ hash: string; bytes: number }>): number {
   const byHash = new Map<string, number>()
   for (const { hash, bytes } of files) if (!byHash.has(hash)) byHash.set(hash, bytes)
@@ -50,16 +39,10 @@ export function sumUniqueContent(files: Iterable<{ hash: string; bytes: number }
   return total
 }
 
-/** A linked (third-party) item: its URN, like its collection's, is a `collections-thirdparty` one. */
 function isLinkedItem(item: Pick<Item, 'urn'>): boolean {
   return item.urn?.split(':')[3] === THIRD_PARTY_URN_TYPE
 }
 
-/**
- * The bytes the item's entity deploys. Files about to be uploaded are measured from `blobs`, stored ones through
- * `sizeOf`; `imageOf` renders the image.png a standard item saved without one would get at deploy, so it counts
- * too. A linked item deploys its stored files exactly (getLinkedEntityContent), never a generated image.
- */
 export async function measureItemBytes(
   { item, blobs = {} }: MeasurableItem,
   { sizeOf, imageOf, remember }: MeasureDeps
@@ -78,7 +61,6 @@ export async function measureItemBytes(
   return sumUniqueContent(files)
 }
 
-/** The item's size against the limit for its type and category. */
 export async function measureItem(built: MeasurableItem, deps: MeasureDeps): Promise<ItemSize> {
   const bytes = await measureItemBytes(built, deps)
   return { bytes, limit: getItemSizeLimit(built.item.type, built.item.data.category) }
@@ -100,7 +82,6 @@ export function formatItemSize({ bytes, limit }: ItemSize): { size: string; limi
   return { size: shown.toFixed(2), limit: cap.toFixed(2) }
 }
 
-/** The error a save refuses an item over its limit with: `add_items_modal.file_error.size_exceeded`. */
 function itemTooBigError(size: ItemSize): ItemFileError {
   return new ItemFileError('size_exceeded', formatItemSize(size))
 }
@@ -109,17 +90,12 @@ export function isItemTooBigError(error: unknown): error is ItemFileError {
   return error instanceof ItemFileError && error.messageKey === 'size_exceeded'
 }
 
-/** Measures the item and refuses it, with the creator-facing error, when it is over its limit. */
 export async function assertItemSize(built: MeasurableItem, deps: MeasureDeps): Promise<ItemSize> {
   const size = await measureItem(built, deps)
   if (isOverSizeLimit(size)) throw itemTooBigError(size)
   return size
 }
 
-/**
- * Whether a save can change the item's size or its limit: it uploads files other than the preview video, or it moves
- * the item to another limit (to or from a skin). Any other edit saves an item as big as it already was.
- */
 export function changesItemSize({ item, blobs = {} }: MeasurableItem, previous?: Item): boolean {
   if (Object.keys(blobs).some(path => path !== VIDEO_PATH)) return true
   if (!previous) return false

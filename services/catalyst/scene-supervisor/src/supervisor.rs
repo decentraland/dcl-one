@@ -192,9 +192,7 @@ impl Supervisor {
         if let Some(mut s) = session.take() {
             s.abort_all();
             let incarnation = s.incarnation;
-            // the engine's last lines (the stack trace behind a failure) still reach telemetry:
-            // read its stdout until it ends or the drain window passes, then close its stdin,
-            // which ends it
+            // Read the engine's stdout (its last lines, e.g. a failure's stack trace, reach telemetry) until it ends or the drain window passes, then close its stdin.
             let ended = disconnected(&mut events, incarnation, this.throttles.drain).await;
             drop(s);
             if !ended && !disconnected(&mut events, incarnation, Duration::from_millis(500)).await {
@@ -316,7 +314,6 @@ impl Supervisor {
                 Step::Continue
             }
             Event::SceneLive { scene } if self.ours(&scene) => {
-                // live only counts for the scene this supervisor added
                 if !s.added {
                     return Step::Continue;
                 }
@@ -536,7 +533,6 @@ impl Supervisor {
         let scene_id = self.meta.entity_hash.clone();
         match minting.purpose {
             Purpose::Initial => {
-                // a stale-engine retry may have settled on a later count
                 if s.engine_start != minted.engine_start {
                     s.engine_start = minted.engine_start;
                     self.telemetry.set_engine_start(s.engine_start);
@@ -568,8 +564,7 @@ impl Supervisor {
                 self.send_add(s);
             }
             Purpose::Redial => {
-                // the engine reports a disconnect once, so a re-dial its stdin could not take
-                // yet is retried like the first `add-scene`
+                // The engine reports a disconnect once: a re-dial it cannot take yet is retried like the first `add-scene`.
                 s.pending_add = Some(Command::AddScene {
                     scene_id,
                     urn: self.meta.urn.clone(),
@@ -670,7 +665,6 @@ async fn disconnected(
                 return true;
             }
         }
-        // the bridge is gone, so is the engine's stdout
         true
     })
     .await
@@ -742,7 +736,6 @@ mod tests {
                 ..Throttles::default()
             },
         };
-        // a rendezvous channel nobody reads: every send fails as a full queue would
         let (tx, rx) = std::sync::mpsc::sync_channel(0);
         let (events_tx, events_rx) = mpsc::channel(8);
         let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
@@ -772,7 +765,6 @@ mod tests {
             .await
             .unwrap();
         tokio::time::sleep(Duration::from_millis(300)).await;
-        // the engine starts reading: the next retry gets through
         let (line, rx) = tokio::task::spawn_blocking(move || {
             let line = rx
                 .recv_timeout(Duration::from_secs(5))

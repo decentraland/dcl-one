@@ -37,22 +37,16 @@ import { captureError } from '@/data/lib/creators/monitoring'
 import { getMaticChainId } from '@/data/lib/creators/publishCollection'
 import { isWalletRejection, isWalletStateError } from '@/data/lib/creators/walletErrors'
 
-/**
- * `approve` runs the whole flow; `enable` only switches a disabled collection back on as last approved, so changes the
- * creator never sent for review stay out; `deploy_missing` only deploys the entities an approved collection lacks.
- */
 export type ApprovalMode = 'approve' | 'enable' | 'deploy_missing'
 
 export type ApprovalStep = 'rescue' | 'deploy' | 'approve'
 
-/** Where a running step is: waiting for the wallet, then for the chain or the uploads. */
 export type StepPhase =
   | { kind: 'idle' }
   | { kind: 'signing'; tx: number; txs: number }
   | { kind: 'pending'; tx: number; txs: number }
   | { kind: 'uploading'; done: number; total: number }
 
-/** `changed`: the creator edited items after the curator opened them, so approving would ship unseen content. */
 export type ApprovalFailure = ApprovalStep | 'prepare' | 'changed'
 
 export type ApprovalView =
@@ -64,7 +58,6 @@ export type ApprovalView =
       step: ApprovalFailure
       detail: string | null
       failed: DeployFailure[]
-      /** The wallet sits on another account or network: the curator switches it back and retries. */
       wallet?: boolean
     }
 
@@ -88,7 +81,6 @@ class RunStoppedError extends Error {
 
 const rescueKey = ({ item, contentHash }: RescueTarget) => `${item.id}:${contentHash}`
 
-/** Whether the items still match what the curator reviewed: same set, none saved since. */
 function matchesReview(items: Item[], reviewed: Item[]): boolean {
   const seen = new Map(reviewed.map(item => [item.id, item.updatedAt]))
   return items.length === seen.size && items.every(item => seen.get(item.id) === item.updatedAt)
@@ -103,13 +95,11 @@ const contentOf = (item: Item) =>
     item.currentContentHash
   ])
 
-/** The same check on what ships, for a list the token-id backfill saved again (so `updatedAt` moved anyway). */
 function matchesReviewedContent(items: Item[], reviewed: Item[]): boolean {
   const seen = new Map(reviewed.map(item => [item.id, contentOf(item)]))
   return items.length === seen.size && items.every(item => seen.get(item.id) === contentOf(item))
 }
 
-/** The raw failure, for curators to send to support: wallets and RPCs often throw plain objects. */
 function errorDetail(error: unknown): string | null {
   if (error instanceof Error) return error.message || null
   if (typeof error === 'string') return error || null
@@ -126,7 +116,6 @@ export function useApprovalFlow(
   curation: CollectionCuration | null,
   mode: ApprovalMode,
   reviewed: Item[],
-  /** What the curator tells the creator along with the approval; read when the request is approved. */
   note = ''
 ) {
   const queryClient = useQueryClient()
@@ -145,7 +134,6 @@ export function useApprovalFlow(
   // Rescue chunks already mined in this session, so a retry after a rejected later chunk doesn't pay for them again.
   const mined = useRef<RescueTarget[]>([])
   const dismissed = useRef(false)
-  // Mirrors `inFlight` for rendering: the modal can't close while a request is open in the wallet or a step runs.
   const [running, setRunning] = useState(false)
 
   const set = useCallback((token: number, next: ApprovalView) => {
@@ -170,7 +158,6 @@ export function useApprovalFlow(
   const wait = useCallback((txHash: string) => waitForTransaction(chainId, txHash), [chainId])
   const fetchItems = useCallback(() => fetchAllCollectionItems(address, collection.id), [address, collection.id])
 
-  /** Moves the in-flight step to `phase` and shows it; a wallet prompt the curator backed out of stays hidden. */
   const progress = useCallback(
     (token: number, step: ApprovalStep, phase: StepPhase) => {
       inFlight.current = { step, phase }
@@ -181,10 +168,6 @@ export function useApprovalFlow(
     [set]
   )
 
-  /**
-   * Sends a transaction through the wallet, mirroring its prompt and its confirmation in the view. A closed flow
-   * opens no further prompts: the next chunk of a multi-transaction step is never sent.
-   */
   const txSender = useCallback(
     (token: number, step: ApprovalStep, txs: number) => {
       let tx = 0
@@ -200,7 +183,6 @@ export function useApprovalFlow(
     [session, progress]
   )
 
-  /** Runs a step once: while it is in flight, asking again shows where it is instead of sending it twice. */
   const once = useCallback(
     (step: ApprovalStep, body: (token: number) => Promise<void>) => async () => {
       dismissed.current = false
@@ -231,14 +213,10 @@ export function useApprovalFlow(
     async (token: number) => {
       const key = collectionCurationKey(address, collection.id)
       const latest = queryClient.getQueryData<CollectionCuration | null>(key) ?? curation
-      // Enable leaves the request alone: approving one would also promote unsent smart-wearable videos.
       if (mode === 'approve' && latest?.status !== 'approved') {
         try {
-          // A rejected first review gets a request in the approver's name to approve, or it would keep reading
-          // as rejected.
           if (latest?.status !== 'pending') {
             const opened = await pushCollectionCuration(address, collection.id, address.toLowerCase())
-            // A failed approval below must find this one on retry, not open another (builder-server answers 400).
             queryClient.setQueryData(key, opened)
           }
           const text = approvalNote.current.trim()
@@ -301,8 +279,6 @@ export function useApprovalFlow(
         items = (await publishCollectionItems(address, collection.id)).items
         if (!matchesReviewedContent(items, reviewed)) throw new ItemsChangedError()
       }
-      // The same blank answer may have been what the editor loaded: fail here with a clear cause rather than deploying
-      // nothing or hashing an item without its urn.
       if (items.some(item => !item.urn || !item.isPublished)) {
         throw new Error('The items were loaded without their on-chain data; reload the collection and try again')
       }
@@ -430,17 +406,12 @@ export function useApprovalFlow(
     [once, collection, address, chainId, mode, txSender, wait, complete, fail, queryClient]
   )
 
-  /**
-   * Backs out of the wallet prompt: the step screen comes back, but the request stays open in the wallet. Signing it
-   * anyway carries the step on; confirming the step again shows the open request instead of sending a second one.
-   */
   const cancelSigning = useCallback(() => {
     if (view.kind !== 'step') return
     dismissed.current = true
     setView({ kind: 'step', step: view.step, phase: IDLE })
   }, [view])
 
-  /** The creator's edits reach the editor, so the curator reviews them before approving. */
   const reloadItems = useCallback(
     () => queryClient.invalidateQueries({ queryKey: allCollectionItemsKey(address, collection.id) }),
     [queryClient, address, collection.id]

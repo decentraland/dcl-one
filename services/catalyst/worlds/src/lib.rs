@@ -32,7 +32,6 @@
     )
 )]
 
-// The crates this one builds on, under their module names (AGENTS.md).
 pub(crate) use catalyst_chain_index as chain_index;
 use catalyst_comms as comms;
 pub(crate) use catalyst_config::config;
@@ -464,7 +463,6 @@ pub fn app_router(
                 .head(erase(crate::content::get_content::get_world_content))
                 .with_state(blobs.clone()),
         )
-        // The deploy clients' pre-upload check, over the same blob store.
         .route(
             "/available-content",
             get(available_content::get).with_state(blobs.clone()),
@@ -479,7 +477,6 @@ pub fn app_router(
             "/openapi.json",
             get(|| async { crate::shared::openapi::document(crate::shared::openapi::WORLDS) }),
         )
-        // WCS's status checks, under its prefix only (the root `/health/*` are the node's).
         .merge(crate::shared::health::status_checks_router())
         .layer(axum::middleware::from_fn(nul_guard::nul_guard_middleware))
         .layer(axum::middleware::from_fn(cors::cors_middleware));

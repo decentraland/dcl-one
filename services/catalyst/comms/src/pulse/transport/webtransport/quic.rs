@@ -132,7 +132,6 @@ impl Host {
         let endpoint_config = quinn::EndpointConfig::default();
         let socket =
             std::net::UdpSocket::bind(bind_addr).map_err(|e| HostError::Endpoint(e.to_string()))?;
-        // Binding a quinn endpoint needs a runtime context.
         let endpoint = runtime
             .block_on(async move {
                 let runtime = quinn::default_runtime()
@@ -150,7 +149,6 @@ impl Host {
         let peers: Arc<Mutex<HashMap<u64, PeerHandle>>> = Arc::new(Mutex::new(HashMap::new()));
         let accept_peers = peers.clone();
 
-        // Accept loop: assign sequential peer ids and serve each session on its own task.
         crate::shared::task::spawn_on(runtime.handle(), async move {
             let mut server = server;
             let mut next_id: u64 = 1;
@@ -239,7 +237,6 @@ impl Host {
 impl Drop for Host {
     fn drop(&mut self) {
         if let Some(runtime) = self.runtime.take() {
-            // Don't block teardown indefinitely on in-flight connection tasks.
             runtime.shutdown_timeout(Duration::from_millis(200));
         }
     }
@@ -272,9 +269,7 @@ async fn serve_connection(
         remote_addr,
     });
 
-    // Unreliable datagrams in.
     crate::shared::task::spawn(datagram_loop(session.clone(), peer_id, events_tx.clone()));
-    // Reliable bidi stream: the peer opens it; we forward raw chunks and write queued bytes.
     crate::shared::task::spawn(stream_loop(
         session.clone(),
         peer_id,
@@ -282,7 +277,6 @@ async fn serve_connection(
         cmd_rx,
     ));
 
-    // This task is the disconnect monitor.
     let _ = session.closed().await;
     let _ = events_tx.send(Event::Disconnect { peer_id, reason: 0 });
     peers.lock().remove(&peer_id);
@@ -435,7 +429,6 @@ mod tests {
 
     #[test]
     fn the_transport_config_carries_every_pulse_limit() {
-        // quinn exposes no getters, so read the values back from its field-by-field Debug.
         let config = format!("{:?}", transport_config(IDLE_TIMEOUT).unwrap());
         for field in [
             "max_concurrent_bidi_streams: 4,",
@@ -580,7 +573,6 @@ mod tests {
             let session = connect(address, hash).await;
             let (mut send, _recv) = session.open_bi().await.unwrap();
             send.write_all(b"pulse").await.unwrap();
-            // The CONNECT stream and the Pulse stream hold two of the limit.
             let mut extra = vec![];
             for _ in 2..MAX_CONCURRENT_BIDI_STREAMS {
                 extra.push(session.open_bi().await.unwrap());
@@ -614,7 +606,6 @@ mod tests {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         runtime.block_on(async move {
             let session = connect(address, hash).await;
-            // The client's HTTP/3 control stream already holds one of the limit.
             let mut streams = vec![];
             for _ in 1..MAX_CONCURRENT_UNI_STREAMS {
                 streams.push(session.open_uni().await.unwrap());
@@ -625,7 +616,6 @@ mod tests {
                     .is_err(),
                 "a unidirectional stream past the limit must wait for stream credit"
             );
-            // Enough streams that their windows together exceed the connection window.
             let filled = (CONNECTION_RECEIVE_WINDOW / STREAM_RECEIVE_WINDOW + 1) as usize;
             let mut total = 0;
             for send in &mut streams[..filled] {

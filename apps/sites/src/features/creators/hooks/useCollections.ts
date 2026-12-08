@@ -9,7 +9,6 @@ import {
   type CollectionSort
 } from '@/data/lib/creators/collections'
 
-// Same page size as the legacy builder's collections page.
 export const COLLECTIONS_PAGE_SIZE = 8
 
 export type CollectionsFilters = {
@@ -18,7 +17,6 @@ export type CollectionsFilters = {
   status: CollectionListFilter
   sort?: CollectionSort
   limit?: number
-  /** List linked (third-party) collections too; off by default, since only My collections shows them. */
   includeLinked?: boolean
 }
 
@@ -39,16 +37,11 @@ export function useCollections(
           : { ...listFilterToParams(status), type: CollectionType.STANDARD })
       }),
     enabled: !!address,
-    // Keeps the previous page rendered while the next one loads, like the legacy page.
     placeholderData: keepPreviousData,
     staleTime: 30_000
   })
 }
 
-/**
- * Every chip's count for the search, whichever chip is active: an unfiltered one-row page, since a filtered
- * list (the Linked chip's type filter) would count only what it lists.
- */
 export function useCollectionsSummary(address: string | undefined, search: string) {
   return useQuery({
     queryKey: privateKey(address, 'collections', 'summary', search),
@@ -60,7 +53,6 @@ export function useCollectionsSummary(address: string | undefined, search: strin
   })
 }
 
-/** First 4 item thumbnails of a collection, for the 2x2 mosaic cover. */
 export function useCollectionPreview(address: string | undefined, collectionId: string, itemCount: number) {
   return useQuery({
     queryKey: privateKey(address, 'collection-preview', collectionId),
@@ -70,10 +62,8 @@ export function useCollectionPreview(address: string | undefined, collectionId: 
   })
 }
 
-// Far more than any creator has.
 const ALL_DRAFTS_LIMIT = 1000
 
-/** Every draft standard collection of the creator, for picking where to move an item. */
 export function useDraftCollections(address: string | undefined, enabled = true) {
   return useQuery({
     queryKey: privateKey(address, 'collections', 'drafts'),

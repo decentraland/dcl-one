@@ -1,8 +1,3 @@
-// Reward popup, as unity-explorer's RewardPanel: a reward_in_progress notification from the poll
-// opens it on its own (RewardPanelPlugin.cs), next to the usual new-notification toast. It shows
-// the item on its rarity tile with rays in the rarity colour, and COLLECT closes it. Rewards that
-// arrive together open one after another, in turn with the gifts (../notifications/arrivalPopups). Imperative like
-// the toasts: queueRewardPopups() from the session; the popup renders through the shared popup layer.
 
 import type { AppNotification } from '@explorer-core/engine/protocol'
 import { rarityOf, rarityTile, type Rarity } from '../../design'
@@ -13,7 +8,6 @@ import styles from './RewardPopup.module.css'
 import { Button } from '@dcl/one-ui'
 
 export const REWARD_TYPE = 'reward_in_progress'
-
 
 export interface Reward {
   name?: string
@@ -27,8 +21,6 @@ function str(m: Record<string, unknown>, key: string): string | undefined {
   return typeof v === 'string' && v !== '' ? v : undefined
 }
 
-/** The reward a notification announces, from the fields unity's RewardInProgressNotification
- *  reads (tokenName, tokenImage, tokenRarity, tokenCategory); null for any other type. */
 export function rewardOf(n: AppNotification): Reward | null {
   if (n.type !== REWARD_TYPE) return null
   const m = n.metadata ?? {}
@@ -41,7 +33,6 @@ export function rewardOf(n: AppNotification): Reward | null {
   }
 }
 
-/** Open a popup for each reward in the list, in the order given (oldest first). */
 export function queueRewardPopups(list: AppNotification[]): void {
   for (const n of list) {
     const reward = rewardOf(n)
@@ -55,13 +46,10 @@ export function queueRewardPopups(list: AppNotification[]): void {
   }
 }
 
-/** Close the reward on screen and drop the ones waiting (logout). */
 export function clearRewardPopups(): void {
   clearArrivalPopups('reward')
 }
 
-/** The rays-behind-a-column layout reward and gift popups share: rays
- *  in the rarity's colour turn behind the content, which bounces in. */
 export function RaysPopup({ rarity = 'base', labelledBy, children }: { rarity?: string; labelledBy: string; children: React.ReactNode }): React.JSX.Element {
   return (
     <div className={styles.root} data-rarity={rarity} role="dialog" aria-modal="true" aria-labelledby={labelledBy} onClick={(e) => e.stopPropagation()}>
@@ -71,7 +59,6 @@ export function RaysPopup({ rarity = 'base', labelledBy, children }: { rarity?: 
   )
 }
 
-/** An item on its rarity tile, with the category's corner flap. */
 export function ItemTile({ rarity, image, category }: { rarity: string; image?: string; category?: string }): React.JSX.Element {
   return (
     <div className={styles.item} style={{ backgroundImage: `url(${rarityTile(rarity)})` }}>

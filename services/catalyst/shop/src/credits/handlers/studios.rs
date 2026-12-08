@@ -154,7 +154,6 @@ async fn get_studio(
         "operators": operators,
         "entries": entries,
         "page": { "limit": limit, "offset": offset, "total": total },
-        // The largest grant a client may send; null while studios cannot grant.
         "grantLimits": { "maxGrantCents": null },
     })))
 }
@@ -323,7 +322,6 @@ async fn record_budget(
     }
     let note = parse_note(body.get("note"))?;
     if kind == "adjustment" && note.is_none() {
-        // An adjustment rewrites what the studio was given, so it says why.
         return Err(StudioError::Invalid(
             "An adjustment needs a \"note\" saying why".into(),
         ));

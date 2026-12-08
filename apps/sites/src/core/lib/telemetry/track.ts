@@ -12,11 +12,8 @@ export type TrackContext = {
   sid: string;
   story?: string;
   variant?: string;
-  /** The signed-in user's id (a wallet address), sent lowercased as Segment's `userId`. */
   userId?: string;
-  /** Unset means `sites`. */
   source?: TelemetrySource;
-  /** Incoming request's User-Agent for server tracking. Background reports have no request. */
   requestUserAgent?: string | null;
   /**
    * A Sites conversion (a download) skips the bot and exempt-session gates, as the legacy site's
@@ -41,7 +38,6 @@ export type TrackFn = <K extends TelemetryEventName>(
 const DEFAULT_SEGMENT_API = "https://api.segment.io/v1";
 export const DEFAULT_SEGMENT_TRACK_URL = `${DEFAULT_SEGMENT_API}/track`;
 const LIBRARY = { name: "dcl-sites-beacon", version: "1.0.0" } as const;
-/** A slow endpoint holds neither a browser socket nor a server-rendered request past this. */
 const SEND_TIMEOUT_MS = 5000;
 /**
  * The events the server sends a minute, in three windows: its 404s, its reports (schema
@@ -246,7 +242,6 @@ export type SegmentBody = SegmentTrackBody | SegmentPageBody | SegmentIdentifyBo
 type SegmentPage = { url: string; path: string; referrer: string; search: string; title: string };
 type SegmentCampaign = { name?: string; source?: string; medium?: string; term?: string; content?: string };
 
-/** The low-entropy `navigator.userAgentData` slice (Chromium only) the legacy beacon and analytics.js attach. */
 type SegmentUserAgentData = {
   brands?: Array<{ brand: string; version: string }>;
   mobile?: boolean;
@@ -338,7 +333,6 @@ const AUTH_ROUTES: Array<[RegExp, string]> = [
   [/^\/auth\/requests\/[^/]+\/?$/i, "/auth/requests/:id"],
 ];
 
-/** A sign-in page's route: its name, path and URL path on the auth source. */
 export function authPagePath(path: string): string {
   const pathname = path.split(/[?#]/, 1)[0] ?? "";
   return AUTH_ROUTES.find(([pattern]) => pattern.test(pathname))?.[1] ?? "/auth/*";
@@ -465,7 +459,6 @@ export function buildSegmentPayload<B extends SegmentBody>(
   };
 }
 
-/** The classifier the legacy apps' analytics provider used (`isbot`). */
 export function isBotUserAgent(userAgent: string): boolean {
   return isbot(userAgent);
 }
@@ -538,7 +531,6 @@ function suppressedInBrowser(body: SegmentBody, ctx: GateContext): boolean {
   return sites && legacyParity && exemptSession();
 }
 
-/** Sends `body` unless a gate holds it back; true when it left for Segment. */
 function sendToSegment(body: SegmentBody, ctx: GateContext): boolean {
   const writeKey = segmentWriteKey(ctx.source);
   if (!writeKey) return false;
@@ -704,7 +696,6 @@ export function page(name: string, properties: Record<string, unknown>, ctx: Tra
  */
 export function identify(userId: string, traits: Record<string, unknown>, ctx: TrackContext): void {
   try {
-    // The auth source names no wallet (see identity).
     if (!isBrowser() || !userId || ctx.source === "auth") return;
     sendToSegment(
       { type: "identify", anonymousId: ctx.sid, userId: userId.toLowerCase(), traits },
@@ -714,12 +705,9 @@ export function identify(userId: string, traits: Record<string, unknown>, ctx: T
   }
 }
 
-/** The client a caller outside React holds (a store, an imperative flow). */
 export type TelemetryClient = {
   readonly anonymousId: string;
-  /** Sends with this client's identity; it has no story, variant or conversion. */
   track(event: string, props?: Record<string, unknown>): void;
-  /** Never pass personal data (e-mail, name, phone) as a trait. */
   identify(userId: string, traits?: Record<string, unknown>): void;
   /**
    * Forgets the user and starts a new anonymous id, returned so the caller can persist it. It

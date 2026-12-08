@@ -27,10 +27,8 @@ SPEC = importlib.util.spec_from_file_location('foundation_dev', Path(__file__).p
 dev = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(dev)
 
-
 class DevTest(unittest.TestCase):
     def setUp(self):
-        # Under /tmp so the stack's own temporary folder stays inside it (see supervisor_temporary).
         self.temporary = tempfile.TemporaryDirectory(prefix='foundation-dev-test-', dir='/tmp')
         self.addCleanup(self.temporary.cleanup)
         self.state = Path(self.temporary.name)
@@ -121,7 +119,6 @@ class DevTest(unittest.TestCase):
         block = range(self.config['port'], self.config['port'] + 10)
         self.assertFalse({valkey, rtmp, relay, health} & set(block), "outside the stack's full block")
         self.assertEqual(len({valkey, rtmp, relay, health}), 4)
-        # LiveKit and the ingress meet in the stack's Valkey; the server hands out the ingress's RTMP URL.
         yaml = dev.livekit_yaml(self.config)
         password = self.config['VALKEY_PASSWORD']
         self.assertGreaterEqual(len(password), 32)
@@ -133,7 +130,6 @@ class DevTest(unittest.TestCase):
         for line in (f"api_key: {self.config['LIVEKIT_API_KEY']}", f"api_secret: {self.config['LIVEKIT_API_SECRET']}",
                      f'ws_url: ws://127.0.0.1:{signaling}', f'  address: 127.0.0.1:{valkey}', f'  password: {password}',
                      f'rtmp_port: {rtmp}', 'whip_port: -1', f'http_relay_port: {relay}', f'health_port: {health}',
-                     # A busy development machine still takes a stream.
                      '  rtmp_cpu_cost: 0.01', '  min_idle_ratio: 0.001'):
             self.assertIn(line + '\n', ingress)
         processes = dev.project(self.config)['processes']
@@ -167,7 +163,6 @@ class DevTest(unittest.TestCase):
             rtmp = dev.ingress_ports(config)[1]
             self.assertEqual(dev.rtmp_base_url(config), f'rtmp://{host}:{rtmp}/x')
             self.assertIn(f'  rtmp_base_url: {dev.rtmp_base_url(config)}\n', dev.livekit_yaml(config))
-            # status prints what the server hands out.
             with patch.object(dev, 'pc', return_value=subprocess.CompletedProcess([], 0)), \
                     patch.object(dev, 'tls_files', return_value=None), contextlib.redirect_stdout(io.StringIO()) as out, \
                     patch.object(dev, 'settings', return_value=config):
@@ -179,7 +174,6 @@ class DevTest(unittest.TestCase):
         dev.save_json(self.state / 'process-compose.json', {'processes': old_graph})
         self.assertEqual(dev.stale_graph(self.config), {'valkey', 'ingress'})
         with patch.object(dev, 'supervisor_running', return_value=True):
-            # LiveKit's config now names Valkey, which the old graph never started.
             with self.assertRaisesRegex(RuntimeError, 'predates ingress, valkey.*down, then foundation-dev up'):
                 dev.prepare_supervisor()
             with patch.object(dev.sys, 'argv', ['foundation-dev', 'restart', 'livekit']), \
@@ -196,7 +190,6 @@ class DevTest(unittest.TestCase):
         dev.save_json(dev.SETTINGS, old)
         start = old['port'] + 10000
         with socket.socket() as busy:
-            # A held port in the first candidate block moves the ingress to the next one.
             busy.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
                 busy.bind(('127.0.0.1', start + 2))
@@ -277,7 +270,6 @@ class DevTest(unittest.TestCase):
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 42, result.stderr)
         listed = calls.read_text().splitlines()
-        # The provisioned tests run beside the broad run, so either may log first.
         listed[-3:-1] = sorted(listed[-3:-1], key=lambda call: call.startswith('make:'))
         self.assertEqual(listed,
                          ['up --postgres-only', 'wait --postgres-only --timeout 3600', 'env',
@@ -468,7 +460,6 @@ class DevTest(unittest.TestCase):
         self.assertEqual(process['readiness_probe']['http_get']['port'], dev.message_router_metrics_port(stale))
         self.assertEqual(process['readiness_probe']['http_get']['path'], '/health/ready')
         self.assertIn('message-router', dev.SERVICES)
-        # Turning the router on under a running stack asks for a full restart.
         dev.save_json(self.state / 'process-compose.json', {'processes': dev.project(self.config)['processes']})
         self.assertEqual(dev.stale_graph(stale), {'message-router'})
 
@@ -516,7 +507,6 @@ class DevTest(unittest.TestCase):
         self.assertTrue(dev.settings()['MESSAGE_ROUTER_KEY'])
 
     def test_the_message_router_identity_is_the_one_the_explorer_trusts(self):
-        # The engine gets a base domain from /play only on a bare dotted host; otherwise it keeps decentraland.org.
         for origin, prefix in ((None, 'message-router-prd'),
                                ('https://dev.example.test:5443', 'message-router-prd'),
                                ('https://dev.example.test', 'message-router-dev'),
@@ -524,7 +514,6 @@ class DevTest(unittest.TestCase):
                                ('http://localhost', 'message-router-prd'),
                                ('https://play.decentraland.zone', 'message-router-dev'),
                                ('https://play.decentraland.org', 'message-router-prd'),
-                               # the page's host in punycode is a bare dotted host
                                ('https://dév.example.test', 'message-router-dev')):
             config = {**self.config, 'public_origin': dev.public_origin(origin)}
             self.assertEqual(dev.message_router_identity_prefix(config), prefix, origin)
@@ -569,7 +558,6 @@ class DevTest(unittest.TestCase):
 
     def test_pulse_serves_webtransport_on_the_sites_host_and_port(self):
         webtransport, enet, metrics = dev.pulse_ports(self.config)
-        # The /play HUD hands the engine the page's own host:port as its Pulse server.
         self.assertEqual(webtransport, self.config['port'] + 2)
         self.assertNotIn(enet, (self.config['port'] + offset for offset in range(7)))
         self.assertTrue(self.config['port'] < enet < self.config['port'] + 10, "inside the stack's port block")
@@ -667,9 +655,7 @@ class DevTest(unittest.TestCase):
                                          'COMMS_FIXED_ADAPTER': 'offline:offline'}):
                 env = dev.runtime_env(config)
             self.assertEqual(env['NATS_URL'], dev.nats_url(self.config))
-            # Only the primary serve mounts /ws and runs the island subscriber.
             self.assertNotEqual(env.get('FLEET_JOBS_ENABLED', 'true'), 'false')
-            # /about advertises the API's own ws-connector, and its health is Pulse's heartbeat over NATS.
             self.assertEqual(env['COMMS_FIXED_ADAPTER'], f"archipelago:ws://127.0.0.1:{self.config['port']}/ws")
             self.assertEqual(env['COMMS_ADAPTER'], 'fixed-adapter:' + env['COMMS_FIXED_ADAPTER'])
         processes = dev.project(self.config)['processes']
@@ -745,7 +731,6 @@ class DevTest(unittest.TestCase):
             self.assertFalse(dev.ports_free(base), 'Pulse needs UDP on the Sites port')
 
     def test_a_public_origin_serves_enet_where_native_clients_dial(self):
-        # A native client dials ENet on UDP 7777 of pulse-server.<base domain>, never a port of the block.
         base, files = self.config['port'], (Path('c'), Path('k'))
         config = {**self.config, 'public_origin': 'https://dev.example.test'}
         env = dev.pulse_env(config, *files)
@@ -754,7 +739,6 @@ class DevTest(unittest.TestCase):
         self.assertEqual(dev.pulse_env(second, *files)['PULSE_BIND'], '0.0.0.0:7778', 'a second stack on the machine')
         self.assertEqual(dev.pulse_env({**self.config, 'pulse_enet_port': 7778}, *files)['PULSE_BIND'],
                          f'127.0.0.1:{base + 7}', 'a loopback stack stays in its block')
-        # Startup checks both of Pulse's public UDP ports.
         with patch.object(dev, 'settings', return_value=second), patch.object(dev, 'supervisor_running', return_value=False), \
                 patch.object(dev, 'ingress_ports_free', return_value=True), patch.object(dev, 'save_json'), \
                 patch.object(dev, 'ports_free', return_value=True) as free:
@@ -845,7 +829,6 @@ class DevTest(unittest.TestCase):
             dev.origin_settings({'FOUNDATION_DEV_TLS_CERT': '/unused', 'FOUNDATION_DEV_TLS_KEY': '/unused'})
 
     def test_a_developers_certificate_replaces_the_generated_pulse_pair(self):
-        # The settings keep resolved paths, and the macOS temporary directory is behind a link.
         certificate, key = (self.state / 'dev.crt').resolve(), (self.state / 'dev.key').resolve()
         config = {**self.config, 'public_origin': 'https://dev.example.test'}
         with self.assertRaisesRegex(RuntimeError, 'missing'):
@@ -930,7 +913,6 @@ class DevTest(unittest.TestCase):
         livekit = self.start_server(['livekit-server'], {'LIVEKIT_CONFIG': dev.livekit_yaml(self.config)})
         self.wait_http_ok(livekit, dev.livekit_ports(self.config)[0], 'livekit-server')
         ingress = self.start_server(['ingress'], {'INGRESS_CONFIG_BODY': dev.ingress_yaml(self.config)})
-        # The first start on a fresh store scans GStreamer's plugins first.
         self.wait_http_ok(ingress, dev.ingress_ports(self.config)[3], 'ingress', timeout=300)
         # The request /scene-stream-access makes (IngressClient::create_ingress): the server answers
         # with the stack's RTMP listener, which a streaming app then pushes to.
@@ -1009,7 +991,6 @@ class DevTest(unittest.TestCase):
         self.assertNotIn('NODE_POSTURE', env)
         self.assertEqual(env['READ_THROUGH_ENABLED'], 'true')
         self.assertTrue(env['SYNC_SOURCE'].startswith('https://'))
-        # Worlds read through from their content server; the full worlds pass stays off.
         self.assertTrue(env['WORLDS_CONTENT_MIRROR_SOURCE'].startswith('https://'))
         self.assertNotIn('WORLDS_CONTENT_MIRROR_SOURCE', dev.runtime_env(self.config))
         self.assertEqual(env['WORLDS_READ_THROUGH_TRUST_UPSTREAM_GRANTS'], 'true')
@@ -1017,15 +998,12 @@ class DevTest(unittest.TestCase):
         for key in ('SYNC_ENABLED', 'WORLDS_CONTENT_MIRROR_ENABLED', 'SCENE_HOST_ENABLED',
                     'CREDITS_USAGE_INDEX_ENABLED'):
             self.assertEqual(env[key], 'false', key)
-        # The Shop's catalogue follows the public subgraphs and chain, as `posture show mirror` does; its
-        # listings wait for the trade-events index, which walks mainnet over the tagged endpoints.
         for key in ('MARKETPLACE_MIRRORS_ENABLED', 'MARKETPLACE_NFT_INDEX_ENABLED', 'LAND_AUTHZ_INDEX_ENABLED',
                     'SHOP_RENTALS_INDEX_ENABLED', 'MARKETPLACE_COMMITTEE_INDEX_ENABLED',
                     'MARKETPLACE_TRADE_EVENTS_INDEX_ENABLED'):
             self.assertEqual(env[key], 'true', key)
         self.assertEqual(sorted(e.split('=', 1)[0] for e in env['TRADE_RPC_URLS'].split(',')), ['1', '137'])
         self.assertTrue(all(e.endswith('?project=dcl-one-dev') for e in env['TRADE_RPC_URLS'].split(',')))
-        # The mirror posture's pause between index passes, and the tag naming dev stacks in the RPC's logs.
         self.assertEqual(env['MARKETPLACE_INDEX_INTERVAL_SECS'], '30')
         for key in ('ETH_RPC_URL', 'RPC_ENDPOINT_POLYGON'):
             self.assertTrue(env[key].endswith('?project=dcl-one-dev'), key)
@@ -1034,7 +1012,6 @@ class DevTest(unittest.TestCase):
         self.assertNotIn('index', dev.project(self.config)['processes'])
         # A loaded machine slows the probe's Python start; a 1 s timeout would stop the database.
         self.assertGreaterEqual(dev.project(self.config)['processes']['postgres']['readiness_probe']['timeout_seconds'], 10)
-        # Every supervised process is a task the CLI accepts.
         for name, process in dev.project({**self.config, 'profile': 'mirror'})['processes'].items():
             task = shlex.split(process['command'].removeprefix('exec '))[-1]
             with patch.object(dev.sys, 'argv', ['foundation-dev', '_task', task]), patch.object(dev, 'task') as run:
@@ -1046,7 +1023,6 @@ class DevTest(unittest.TestCase):
         self.assertNotIn('MEDIA_CONVERT_REMOTE_SOURCES', dev.runtime_env(self.config))
         self.assertEqual(env['PROFILE_IMAGES_ORIGIN_URL'], 'https://profile-images.decentraland.org')
         self.assertNotIn('PROFILE_IMAGES_ORIGIN_URL', offline)
-        # The map grid is built from the node's own indexes, not copied from api.decentraland.org.
         self.assertNotIn('EXPLORER_MAP_SOURCE_URL', env)
         self.assertEqual(env['PRICE_POLL_ENABLED'], 'true')
         self.assertNotIn('WORLD_MANIFEST_UPSTREAM_URL', env)
@@ -1060,16 +1036,12 @@ class DevTest(unittest.TestCase):
         self.assertEqual(env['VITE_SHOP_CHAIN_ID'], '80002')
         self.assertEqual(env['COLLECTIONS_CHAIN_ID'], '80002')
         self.assertEqual(env['CONTRACT_ADDRESSES_CHAIN_KEY'], 'amoy')
-        # Without a relayer key, the published list (see the relayer key test for the other case).
         self.assertEqual(env['CONTRACT_ADDRESSES_URL'], 'https://contracts.decentraland.org/addresses.json')
-        # On-chain cancels and executions close local trades: the trade-events index walks the testnets.
         self.assertEqual(env['MARKETPLACE_TRADE_EVENTS_INDEX_ENABLED'], 'true')
         self.assertEqual((env['MARKETPLACE_INDEX_CHAIN_ID_MATIC'], env['MARKETPLACE_INDEX_CHAIN_ID_ETHEREUM']), ('80002', '11155111'))
-        # A trade signed into the stack closes within seconds: the testnet keeps the binary's pause, not the mirror's.
         self.assertEqual((env['MARKETPLACE_INDEX_INTERVAL_SECS'], mirror['MARKETPLACE_INDEX_INTERVAL_SECS']), ('5', '30'))
         self.assertEqual(mirror['MARKETPLACE_TRADE_EVENTS_INDEX_ENABLED'], 'true')
         self.assertNotIn('MARKETPLACE_INDEX_CHAIN_ID_MATIC', mirror)
-        # The NFT index knows mainnet's contracts only, so it does not walk the testnets.
         self.assertEqual(env['MARKETPLACE_NFT_INDEX_ENABLED'], 'false')
         self.assertEqual(mirror['MARKETPLACE_NFT_INDEX_ENABLED'], 'true')
         self.assertEqual((env['SHOP_RENTALS_INDEX_ENABLED'], mirror['SHOP_RENTALS_INDEX_ENABLED']), ('false', 'true'))
@@ -1091,7 +1063,6 @@ class DevTest(unittest.TestCase):
         self.assertEqual(env['USD_PEGGED_ORACLE_MAX_AGE_SECS'], '27')
         for key in ('MANA_USD_AGGREGATOR_ADDRESS', 'USD_PEGGED_ORACLE_MAX_AGE_SECS'):
             self.assertNotIn(key, mirror, key)
-        # Otherwise the mirror profile's catalogue passes, against the testnet subgraphs.
         self.assertEqual(env['MARKETPLACE_MIRRORS_ENABLED'], 'true')
         self.assertIn('index', dev.project({**self.config, 'profile': 'testnet'})['processes'])
 
@@ -1136,7 +1107,6 @@ class DevTest(unittest.TestCase):
         with patch.dict(os.environ, {'FOUNDATION_DEV_NAME_SIMULATION': '1', 'VITE_SHOP_NAME_SIMULATION': 'true'}):
             env = dev.runtime_env({**self.config, 'profile': 'testnet'})
             self.assertEqual((env['VITE_SHOP_NAME_SIMULATION'], env['VITE_SHOP_CHAIN_ID']), ('true', '80002'))
-            # Never on the mirror profile, which settles on Polygon, even when the shell's environment has it.
             self.assertNotIn('VITE_SHOP_NAME_SIMULATION', dev.runtime_env({**self.config, 'profile': 'mirror'}))
 
     def test_the_testnet_profile_settles_credits_on_amoy(self):
@@ -1145,14 +1115,12 @@ class DevTest(unittest.TestCase):
         # dcl-one's own manager: the settlement gate refuses the shared upstream one (0x8052…2fb3).
         self.assertEqual(env['CREDITS_MANAGER_CONTRACT'], '0xb65fd692d15c30c3adcacdd5ccf80e1facecfc7c')
         self.assertNotEqual(env['CREDITS_MANAGER_CONTRACT'], '0x8052a560e6e6ac86eeb7e711a4497f639b322fb3')
-        # The Sites build trusts the same manager.
         self.assertEqual(env['VITE_SHOP_CREDITS_MANAGER'], env['CREDITS_MANAGER_CONTRACT'])
         self.assertEqual((env['CREDITS_USAGE_INDEX_ENABLED'], env['CREDITS_MOCK_CARD']), ('true', 'true'))
         # Its usage index replays from the manager's deployment block, not the shared manager's.
         self.assertEqual(env['CREDITS_USAGE_START_BLOCK'], '52152027')
         for key in ('CREDITS_MANAGER_CONTRACT', 'VITE_SHOP_CREDITS_MANAGER', 'CREDITS_MOCK_CARD', 'CREDITS_SIGNER_KEY_FILE', 'CREDITS_USAGE_START_BLOCK'):
             self.assertNotIn(key, mirror, key)
-        # Without a signer key in the stack's state, nothing signs credits on chain.
         self.assertEqual(env['CREDITS_ONCHAIN_AUTHORIZE_ENABLED'], 'false')
         self.assertNotIn('CREDITS_SIGNER_KEY_FILE', env)
         key = self.state / 'credits-signer.key'
@@ -1168,7 +1136,6 @@ class DevTest(unittest.TestCase):
         env = dev.runtime_env({**self.config, 'profile': 'testnet'})
         self.assertEqual(env['CREDITS_ONCHAIN_AUTHORIZE_ENABLED'], 'true')
         self.assertEqual(env['CREDITS_SIGNER_KEY_FILE'], str(key))
-        # The file's path is passed, never its contents.
         self.assertNotIn('not a real key', '\n'.join(env.values()))
 
     def test_the_testnet_relay_signs_its_own_transactions_only_with_a_relayer_key(self):
@@ -1204,14 +1171,10 @@ class DevTest(unittest.TestCase):
         # Capped: 200 gwei at most per gas, and 100 free calls (approvals, cancels) a day across every address.
         self.assertEqual(env['RELAYER_MAX_FEE_PER_GAS_WEI'], '200000000000')
         self.assertEqual(env['MAX_RELAYED_TRANSACTIONS_PER_DAY'], '100')
-        # The bundled `amoy` entry, which carries dcl-one's manager, so the relay admits it.
         self.assertNotIn('CONTRACT_ADDRESSES_URL', env)
-        # The key signs on Amoy alone: never on the NAMEs chain, whose ETH_RPC_URL is Sepolia's here.
         self.assertEqual(env['NAMES_SIGNER_ENABLED'], 'false')
         self.assertTrue(env['ETH_RPC_URL'].endswith('/sepolia'))
-        # The file's path is passed, never its contents.
         self.assertNotIn('not a real key', '\n'.join(env.values()))
-        # The mirror profile, which relays on Polygon mainnet, never reads it.
         mirror = dev.runtime_env({**self.config, 'profile': 'mirror'})
         for name in relayer:
             self.assertNotIn(name, mirror, name)
@@ -1219,7 +1182,6 @@ class DevTest(unittest.TestCase):
     def test_a_testnet_stack_behind_a_public_origin_never_starts_with_a_relayer_key(self):
         exposed = {**self.config, 'profile': 'testnet', 'public_origin': 'https://dev.example.test'}
         published = 'https://contracts.decentraland.org/addresses.json'
-        # Without a key, or with an empty one, a public testnet stack starts: the .zone transactions API pays.
         key = self.state / 'relayer.key'
         self.assertEqual(dev.runtime_env(exposed)['CONTRACT_ADDRESSES_URL'], published)
         key.write_text('  \n')
@@ -1249,7 +1211,6 @@ class DevTest(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 dev.up()
         started.assert_not_called()
-        # `service install` refuses before it touches the installed unit or stops the running stack.
         with patch.object(dev, 'DARWIN', False):
             unit = dev.service_file()
         unit.parent.mkdir(parents=True, exist_ok=True)
@@ -1275,7 +1236,6 @@ class DevTest(unittest.TestCase):
                     patch.object(dev, 'ingress_ports_free', return_value=True), \
                     patch.object(dev, 'save_json'):
                 self.assertIsNotNone(dev.prepare_supervisor())
-        # What only reads the environment, or runs PostgreSQL alone, signs nothing and still works.
         self.assertEqual(dev.psql_env(exposed)['PGDATABASE'], 'catalyst')
         with patch.object(dev, 'run', return_value=subprocess.CompletedProcess([], 0, stdout='1\n')):
             self.assertEqual(dev.sql(exposed, 'SELECT 1'), '1')
@@ -1289,7 +1249,6 @@ class DevTest(unittest.TestCase):
                 patch.object(dev, 'ingress_ports_free', return_value=True), \
                 patch.object(dev, 'save_json'):
             self.assertIsNotNone(dev.prepare_supervisor(postgres_only=True))
-        # The same key on loopback starts, capped; another profile never reads it.
         self.assertEqual(dev.runtime_env({**exposed, 'public_origin': None})['MAX_RELAYED_TRANSACTIONS_PER_DAY'], '100')
         self.assertNotIn('RELAYER_PRIVATE_KEY_FILE', dev.runtime_env({**exposed, 'profile': 'mirror'}))
 
@@ -1472,10 +1431,8 @@ class DevTest(unittest.TestCase):
         processes = dev.project(self.config)['processes']
         policy = processes['pulse']['availability']
         self.assertEqual(policy['restart'], 'on_failure')
-        # Unlimited: the supervisor never resets the count, and a lease can be lost many times over a stack's life.
         self.assertEqual(policy['max_restarts'], 0)
         self.assertGreaterEqual(policy['backoff_seconds'], 1)
-        # The other tasks keep failing the wait on their first non-zero exit.
         self.assertEqual([name for name, process in processes.items() if 'availability' in process], ['pulse'])
 
     def test_wait_tolerates_pulse_between_restarts_and_fails_when_they_run_out(self):
@@ -1485,7 +1442,6 @@ class DevTest(unittest.TestCase):
         health_checks = []
 
         def response(url, timeout):
-            # The last heartbeat can still be fresh while Pulse waits for its restart.
             if url == api_url + '/health':
                 health_checks.append(url)
                 body = io.BytesIO(b'{"status":"pass","details":{"comms":{"status":"pass"},"postgres":{"status":"pass"}}}')
@@ -1501,7 +1457,6 @@ class DevTest(unittest.TestCase):
                 patch.object(dev, 'wait_first_mirror_pass', return_value=0), \
                 contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(dev.wait_ready(10), 0)
-        # Ready only on the listing after the restart.
         self.assertEqual(len(health_checks), 1)
         self.assertIsNone(next(listings, None))
         exhausted = subprocess.CompletedProcess([], 0, json.dumps([
@@ -1826,7 +1781,6 @@ class DevTest(unittest.TestCase):
             order = dev.sql(self.config, '''SELECT string_agg(name, ',' ORDER BY name COLLATE "en_US.utf8")
                 FROM unnest(ARRAY['move-04.glb','game.js','OpenFork_0.glb','move_02.glb','scene.json']) AS name''', 'postgres')
             self.assertEqual(order, 'game.js,move_02.glb,move-04.glb,OpenFork_0.glb,scene.json')
-            # The API pins search_path=content,meta; the collation must resolve without public.
             self.assertEqual(dev.sql(self.config, '''SET search_path = information_schema;
                 SELECT 'ok' COLLATE "en_US.utf8"''', 'postgres'), 'ok')
             dev.sql(self.config, "CREATE TABLE preserved(value text); INSERT INTO preserved VALUES ('saved')", 'postgres')
@@ -1839,7 +1793,6 @@ class DevTest(unittest.TestCase):
             stop(process)
         finally:
             log.close()
-
 
 if __name__ == '__main__':
     unittest.main()

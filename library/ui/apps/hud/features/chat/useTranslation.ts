@@ -6,7 +6,6 @@ export function useTranslationPrefs(): TranslationPrefs {
   return useSyncExternalStore(subscribeTranslationPrefs, translationPrefs)
 }
 
-/** Re-renders when any translation changes; read them with getTranslation. */
 export function useTranslations(): number {
   return useSyncExternalStore(subscribeTranslations, translationsVersion)
 }

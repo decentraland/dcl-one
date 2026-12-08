@@ -18,20 +18,12 @@ function declaredAuthor(place: Destination): string | undefined {
   return name && name.toLowerCase() !== "sdk" ? name : undefined;
 }
 
-/** The violet source puts behind the Foundation's logo. */
 export const FOUNDATION_AVATAR_BACKGROUND = "#9d76e3";
 
-/** A name with no wallet: the explorer's colour for the name alone, behind a disc with its initial. */
 function namedCreator(name: string): NonNullable<PlaceCardData["creator"]> {
   return { name, avatarUrl: syntheticAvatar(name), avatarBackground: getAvatarBackgroundColor(getDisplayName(name, false)) };
 }
 
-/**
- * Who the card credits, as source: the scene's declared author, with the face of the wallet that
- * deployed it on the wallet's ADR-292 colour (white until the profile is read); the Foundation gets
- * its logo; a scene with no author credits its own title and links no wallet. A missing face shows
- * the name's initial.
- */
 export function placeCreator(place: Destination, profiles: CreatorProfiles = {}): PlaceCardData["creator"] {
   const author = declaredAuthor(place);
   if (author === FOUNDATION_CONTACT_NAME) return { name: author, foundation: true, avatarBackground: FOUNDATION_AVATAR_BACKGROUND };
@@ -50,7 +42,6 @@ export function placeCreator(place: Destination, profiles: CreatorProfiles = {})
   };
 }
 
-/** The wallets whose faces the cards show, for one batched profile read. */
 export function creatorAddresses(places: readonly Destination[]): string[] {
   const out = new Set<string>();
   for (const place of places) {
@@ -61,7 +52,6 @@ export function creatorAddresses(places: readonly Destination[]): string[] {
   return [...out];
 }
 
-/** Each group's own addresses keep browse-page cache keys independent of changes in Live Now. */
 export function creatorBatches(groups: readonly (readonly Destination[])[]): string[][] {
   return groups.map(creatorAddresses).filter((addresses) => addresses.length > 0);
 }
@@ -71,7 +61,6 @@ function coordinates(place: Destination): [number, number] {
   return match ? [Number(match[1]), Number(match[2])] : [0, 0];
 }
 
-/** Jump In for this visitor, reusing /jump's helpers: the web explorer on desktop, the app on a phone. */
 export function placeJumpIn(place: Destination, platform: DetectedPlatform) {
   const realm = place.world ? (place.world_name ?? undefined) : undefined;
   return jumpInFor(
@@ -105,7 +94,6 @@ export function placeCard(place: Destination, platform: DetectedPlatform, profil
   };
 }
 
-/** The JUMP IN modal's view of a place; `origin` makes the copied link absolute. */
 export function modalPlace(place: Destination, card: PlaceCardData, origin: string): JumpInModalPlace {
   return {
     title: card.title,

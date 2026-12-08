@@ -26,7 +26,6 @@ export async function loader({ request, context, params }: Route.LoaderArgs) {
   if (slug === "seasons") {
     throw redirect("/shop/credits");
   }
-  // The exact /credits path is the Credits API; its terms are served at /credits-terms.
   const key = slug === "credits" ? null : resolveLegalKey(slug);
   if (!key) {
     throw new Response(null, { status: 404, statusText: "Not Found" });
@@ -34,7 +33,6 @@ export async function loader({ request, context, params }: Route.LoaderArgs) {
 
   const { sid, wrap } = await pageLoader(request, context, FALLBACK);
 
-  // Only the requested document reaches the client, not every one.
   const payload = { doc: key, legal: LEGAL_DOCS[key], sid };
   return wrap(payload);
 }
@@ -44,7 +42,6 @@ export function meta({ loaderData, matches }: Route.MetaArgs) {
     return socialMeta({ title: "Legal | Decentraland", description: "Decentraland policies and legal documents." });
   }
   const { doc, legal } = loaderData;
-  // An alias (/rewards, /content-policy, ...) serves the same document as its slug.
   const path = legalPath(doc);
   const base = publicBase(matches);
   if (isStaticPagePath(path)) return staticPageMeta(path, base);

@@ -27,12 +27,10 @@ export const DefaultBasicViewField = withSdk<DefaultBasicViewFieldProps>(
       }
     }, [field.layout]);
 
-    // Get the component based on field type using our utility function
     const component = useMemo(() => {
       return getComponentByType(sdk, field.type);
     }, [sdk, field.type]);
 
-    // If layout or component is missing, we can't render the field
     if (!layout || !component) return null;
 
     return (
@@ -56,7 +54,6 @@ function renderField(entity: Entity, component: any, propName: string, config: F
   const { getInputProps } = useComponentInput(
     entity,
     component,
-    // Convert component value to input format
     (value: Record<string, any>) => {
       const raw = getValue(value, propName);
 
@@ -79,7 +76,6 @@ function renderField(entity: Entity, component: any, propName: string, config: F
 
       return setValue(value, propName, inputValue);
     },
-    // Convert input back to component value format
     (input: Record<string, any>) => {
       const raw = getValue(input, propName);
 

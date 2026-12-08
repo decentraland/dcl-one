@@ -27,22 +27,17 @@ import { shopClient } from "@shop-host";
 import { chainContracts } from "../chain/contracts";
 
 const PPM = 1_000_000;
-/** CollectionDiscountCoupon.DISCOUNT_TYPE_RATE: the only kind the Shop prices and settles. */
 const RATE_DISCOUNT = 1;
 
 /** sessionStorage flag: a top-up was started to finish this cart; the cart page resumes the review on return. */
 export { RESUME_CART_KEY } from "@shop/checkout/persistenceKeys";
 
-// ---- availability (cart-availability.ts) ----
-
 export type CartLineAvailability = "available" | "sold-out" | "unavailable";
 
-/** Optimistic: a line is buyable until its live listing is proven gone. */
 export function isLineBuyable(status: CartLineAvailability | undefined): boolean {
   return status === undefined || status === "available";
 }
 
-/** A line's live trade: no trade is sold out (a mint) or unavailable (a token); expired or $0 is unavailable. */
 export function classifyTrade(line: Pick<CartLine, "asset"> & Partial<Pick<CartLine, "listing">>, trade: SignedTrade | null, now: number = Date.now()): CartLineAvailability {
   if (!trade) return line.asset.token.kind === "token" ? "unavailable" : "sold-out";
   // Another listing than the line's (one found after its own was gone) is not what the buyer reviewed: the line's is gone.
@@ -68,7 +63,6 @@ export function classifyTrade(line: Pick<CartLine, "asset"> & Partial<Pick<CartL
   return positive ? "available" : "unavailable";
 }
 
-/** A mint's live store state: only remaining stock and a positive price matter. */
 export function classifyStoreMint(state: { priceWei: string; available: number } | null): CartLineAvailability {
   if (!state || state.available <= 0) return "sold-out";
   try {
@@ -78,7 +72,6 @@ export function classifyStoreMint(state: { priceWei: string; available: number }
   }
 }
 
-/** A line's availability through the same resolvers checkout uses. Network failures propagate (stay optimistic). */
 export async function resolveLineAvailability(line: CartLine, client: ShopClient = shopClient()): Promise<CartLineAvailability> {
   const itemId = itemIdOf(line);
   if (line.listing.acquisition === "store") {
@@ -97,8 +90,6 @@ export async function resolveLineAvailability(line: CartLine, client: ShopClient
   }
 }
 
-// ---- checkout (cart-checkout.ts) ----
-
 export type LineSettlement =
   | { acquisition: "trade"; trade: SignedTrade; coupon?: ListingCoupon }
   | { acquisition: "store"; priceWei: string; available: number };
@@ -107,12 +98,10 @@ export type ResolvedLine = {
   line: CartLine;
   offer: PurchaseOffer;
   method: PaymentMethod;
-  /** The server's unit quote for the method: what a credits line authorizes and what MANA sizes to. */
   quote: Quote;
   quantity: number;
 } & LineSettlement;
 
-/** The purchase a resolved line settles as, minus the credit that pays for it. */
 export type PurchaseDraft =
   | { kind: "store"; item: { collection: string; itemId: string; priceWei: string }; chainId: number }
   | { kind: "trade"; trade: SignedTrade; coupon?: ListingCoupon };
@@ -148,12 +137,10 @@ export function purchaseTargetFor(resolved: ResolvedLine): PurchaseTarget {
   return { kind: "store", mint: { item, chainId: resolved.line.asset.chainId } };
 }
 
-/** One unit per copy: N copies of a mint are N units of the same group (the trade's uses allow it). */
 export function toUnits(lines: ResolvedLine[]): ResolvedLine[] {
   return lines.flatMap((l) => Array.from({ length: l.quantity }, () => ({ ...l, quantity: 1 })));
 }
 
-/** Split units into the groups that each become one transaction and one credit, in cart order. */
 export function groupUnitsForAuthorization(units: ResolvedLine[], keyOf: (draft: PurchaseDraft) => string): { key: string; units: ResolvedLine[]; drafts: PurchaseDraft[] }[] {
   const groups = new Map<string, { key: string; units: ResolvedLine[]; drafts: PurchaseDraft[] }>();
   for (const unit of units) {
@@ -184,9 +171,6 @@ export function couponForTrade(coupon: ListingCoupon | undefined, trade: SignedT
   return sent.length > 0 && sent.every((a) => Number(a.assetType) === ASSET_TYPE.COLLECTION_ITEM) ? coupon : undefined;
 }
 
-
-
-/** Whether two decimal IDs are the same number. */
 function sameNumber(a: string | undefined, b: string): boolean {
   if (a == null) return false;
   try {
@@ -197,9 +181,8 @@ function sameNumber(a: string | undefined, b: string): boolean {
 }
 
 /**
- * Whether a signed trade sells the line's asset: on its chain, its (first) sent asset of the line's kind, contract and ID,
- * as the node checks it. An ordinary trade sends that one asset. One that sends more is a bundle, which settles only as
- * the very trade the buyer reviewed (`bundleOf`, the line's own trade id), never as one found for the line.
+ * Whether a signed trade sells the line's asset (its first sent asset). A bundle settles only as the trade the buyer reviewed
+ * (`bundleOf`).
  */
 function tradeSellsLine(trade: SignedTrade, asset: AssetId, bundleOf?: string): boolean {
   if (trade.chainId !== asset.chainId || !trade.sent?.length) return false;
@@ -211,18 +194,15 @@ function tradeSellsLine(trade: SignedTrade, asset: AssetId, bundleOf?: string): 
     : sent.assetType === ASSET_TYPE.ERC721 && sameNumber(sent.tokenId ?? sent.value, asset.token.tokenId);
 }
 
-/** Whether a store sale settles on the line's chain, at that chain's registered CollectionStore. */
 function storeSellsLine(key: { chainId: number; contract: string }, asset: AssetId): boolean {
   const store = chainContracts(asset.chainId)?.collectionStore;
   return key.chainId === asset.chainId && !!store && key.contract.toLowerCase() === store.address.toLowerCase();
 }
 
-/** Why a line cannot be charged now. */
 export type LineUnbuyable = "gone" | "own" | "no-price" | "stale" | "unsupported";
 
 export type LineOutcome = { status: "buyable"; resolved: ResolvedLine } | { status: LineUnbuyable; lineId: string; detail?: string };
 
-/** The coupon about to settle is the one the offer was priced with: same id, contract and discount. */
 function sameCoupon(coupon: ListingCoupon, priced: PurchaseOffer["coupon"]): boolean {
   return (
     !!priced &&
@@ -246,10 +226,8 @@ export function tradeManaPrice(trade: SignedTrade, coupon: ListingCoupon | undef
 }
 
 /**
- * Whether the signed trade's price is the one `quote` priced. A USD-pegged listing's MANA is only fixed at settlement, so
- * on the MANA rail its signed USD price is held to the offer's Credits quote instead (`usdQuote`, that very USD price),
- * whenever the offer has one: paid either way, it settles at the price the buyer reviewed. With none, only the trade the
- * line names (`named`) settles: one found for a line that names no trade is stale.
+ * Whether the signed trade's price is the one `quote` priced. A USD-pegged MANA price is held to `usdQuote` when the offer
+ * has one; otherwise only the `named` trade settles.
  */
 function tradePriceMatches(trade: SignedTrade, coupon: ListingCoupon | undefined, quote: Quote, usdQuote: Quote | null, named: boolean): boolean {
   const price = trade.received[0];
@@ -362,7 +340,6 @@ export async function reviewCart(
   return review;
 }
 
-/** A reservation paired with the cart line it pays for, where it was created. */
 export type Reservation = { salt: string; lineId: string };
 
 /**
@@ -378,7 +355,6 @@ export function partitionReservations(opts: { reservations: readonly Reservation
   return { toRelease, boughtLineIds };
 }
 
-/** The unit price a resolved credits line is debited at: its whole-credit charge. */
 export function unitCents(resolved: ResolvedLine): UsdCents | null {
   return resolved.quote.method === "credits" ? resolved.quote.quoted : null;
 }

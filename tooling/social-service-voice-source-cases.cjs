@@ -1,7 +1,5 @@
 #!/usr/bin/env node
-// Output fixture: services/catalyst/tests/fixtures/conformance/social/voice-source-cases.json
-// Run the pinned upstream handlers/parsers with injected component states. No sibling
-// checkout is an application/build dependency; this tool only regenerates captures.
+// Output fixture: services/catalyst/tests/fixtures/conformance/social/voice-source-cases.json. Runs the pinned upstream handlers and parsers with injected component states; this tool only regenerates captures.
 const { requireNode26, sourceCapture, sha256 } = require('./social-capture-common.cjs')
 requireNode26()
 const fs = require('node:fs')
@@ -93,13 +91,11 @@ async function main() {
     const closed = options.buildStreamClosedUpdate({ reason: proto.SubscriptionStreamClosedReason.STREAM_CLOSED_DUPLICATE_SUBSCRIPTION, message: `This connection already has an active ${String(options.eventName)} subscription` })
     cases.push({ group: 'stream-closed', id, response_type: responseType, response: closed, expected_hex: Buffer.from(proto[responseType].encode(closed).finish()).toString('hex') })
     if (id === 'friendship') {
-      // Execute the real lifecycle: a registry failure skips that queued update;
-      // a following address-only cancellation still reaches the same subscription.
+      // Runs the real lifecycle: a registry failure skips that queued update; a later address-only cancellation still reaches the subscription.
       const emitter = req('mitt').default ? req('mitt').default() : req('mitt')()
       const subscribersContext = { hasActiveSubscription: () => false, getSubscriber: () => emitter,
         setActiveSubscription() {}, clearActiveSubscription() {}, registerGenerator() {}, unregisterGenerator() {} }
-      // This lifecycle owns distinct addresses: the positive stream cases may
-      // legitimately retain their profile facts for the source's ten-minute TTL.
+      // This lifecycle owns distinct addresses; positive stream cases may keep their profile facts for the source's ten-minute TTL.
       const missingCaller = '0x9811111111111111111111111111111111111111'
       const missingTarget = '0x9922222222222222222222222222222222222222'
       const missingUpdate = { ...update, from: missingTarget, to: missingCaller }

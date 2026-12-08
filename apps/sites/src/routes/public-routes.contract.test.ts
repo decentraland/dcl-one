@@ -9,8 +9,8 @@ const PUBLIC_CACHE = /cache-control["']?\s*[:,]\s*["'`][^"'`]*\b(public|s-maxage
 const isDocument = (source: string) => /export\s+default\b|export\s*\{[^}]*\bdefault\b/.test(source);
 
 /**
- * A document route a shared cache may store renders root data too, and the root middleware only drops
- * the cookie: the sid and wallet in that data are dropped only when the route calls `markPublicResponse`.
+ * A document route a shared cache may store renders root data too; the root middleware drops only the cookie. The sid
+ * and wallet in that data are dropped only when the route calls `markPublicResponse`.
  */
 describe("public document routes", () => {
   describe("when reading the route modules", () => {

@@ -35,7 +35,6 @@ import {
 export type SubscriptionUpdate = { identity: AuthIdentity; details: SubscriptionDetails };
 const UPDATE_SUBSCRIPTION = ["account", "update-subscription"] as const;
 
-/** A write with no reply could otherwise hold every later write in its queue. */
 export const SUBSCRIPTION_WRITE_TIMEOUT_MS = 15_000;
 
 const writesOf = (account: string): MutationFilters => ({
@@ -132,7 +131,6 @@ export function useCreditsStatus(identity: AuthIdentity | null) {
   );
 }
 
-/** The DELETE has no reply body, so the status is read again rather than written from the browser. */
 export function useOptOutOfCredits() {
   const client = useQueryClient();
   return useMutation({
@@ -142,7 +140,6 @@ export function useOptOutOfCredits() {
   });
 }
 
-/** Unsigned: the emailed link names the account, which this browser may not be signed in as. */
 export function useConfirmEmail() {
   const client = useQueryClient();
   return useMutation({

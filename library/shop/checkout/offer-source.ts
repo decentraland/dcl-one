@@ -7,14 +7,12 @@ import type { CartListingRef, PurchaseOffer } from "../model/purchase";
 import type { Session } from "../model/settlement";
 
 export type OfferQuery = {
-  /** The caller's key for the answer (a cart line id, a listing key). */
   key: string;
   asset: AssetId;
   listing: CartListingRef;
   quantity?: number;
 };
 
-/** Answers the server's offer per query key; null for a listing that no longer exists. */
 export type OfferSource = (queries: OfferQuery[], session: Session, signal: AbortSignal) => Promise<Record<string, PurchaseOffer | null>>;
 
 export class OfferRouteMissing extends Error {

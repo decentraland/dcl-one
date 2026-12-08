@@ -33,16 +33,12 @@ export type LegacyOrderBuyProps = {
   contractAddress: string;
   tokenId: string;
   order: LegacyOrderRef;
-  /** The server's MANA quote the page showed; the order's own price is what settles. */
   quoted: ManaWei | null;
   onClose(): void;
   onDone?(txHash: string): void;
-  /** The sale was sent and is still confirming: the dialog stays on its notice, and the page may read the token again. */
   onPending?(txHash: string): void;
   wait?: WaitOptions;
-  /** Reads the Estate registry (defaults to the node's read relay for the order's chain). */
   reader?: ChainReader;
-  /** The page moved to another asset or listing since this dialog opened: it asks for review again instead of buying. */
   changed?: boolean;
 };
 
@@ -59,8 +55,6 @@ export default function LegacyOrderBuy({ name, contractAddress, tokenId, order, 
   const qc = useQueryClient();
   const [phase, setPhase] = useState<Phase>({ kind: "review" });
   const [accepted, setAccepted] = useState(false);
-  // Each Buy press is a confirmation with a review token of its own (`@shop/model/review`): revoked for good on the first
-  // change of the listing, and when the dialog goes. The approval and the sale each read it right before the wallet is asked.
   const attempts = useReviewAttempts(changed);
   // An Estate is bought bound to the composition reviewed now: its registry fingerprint, read on open.
   const estate = landCategoryOf(contractAddress)?.category === "estate";
@@ -117,14 +111,12 @@ export default function LegacyOrderBuy({ name, contractAddress, tokenId, order, 
         wait,
       });
       setPhase({ kind: "success", txHash: hash });
-      // The order spent MANA: the balances, the token and the buyer's lists are read again.
       invalidateAfterPurchase(qc, { contractAddress, tokenId });
       onDone?.(hash);
     } catch (e) {
       const failure = purchaseFailure(e, sent);
       setPhase(failure);
       if (failure.kind === "pending") {
-        // The sale sent but not confirmed: the MANA is probably spent, so the balances are read again here too.
         invalidateAfterPurchase(qc, { contractAddress, tokenId });
         onPending?.(failure.txHash);
       }

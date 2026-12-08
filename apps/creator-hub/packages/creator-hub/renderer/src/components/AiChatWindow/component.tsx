@@ -14,24 +14,17 @@ import { ChatView } from '../AiChatPanel/ChatView';
 
 import styles from './component.module.css';
 
-// The detached chat window (#1504). It keeps no chat store of its own: it renders the
-// state the main window mirrors here and sends the user's actions back as remote commands
-// (both relayed through main). The surrounding StoreProvider exists only for i18n/theme —
-// the `ai` slice is never read here.
 export function AiChatWindow() {
   const dispatch = useDispatch();
   const [mirror, setMirror] = useState<AiMirrorState | null>(null);
 
-  // Match the app's locale (passed on the window URL) so the chrome isn't stuck on English.
   useEffect(() => {
     const raw = new URLSearchParams(window.location.search).get('locale');
-    // Runtime-checked against the actual locale list, so a new locale needs no change here.
     if (raw !== null && (locales as string[]).includes(raw)) {
       dispatch(translationActions.changeLocale(raw as Locale));
     }
   }, [dispatch]);
 
-  // Receive mirrored state, and ask the main window to push the current state on mount.
   useEffect(() => {
     const { cleanup } = aiPreload.onAiMirrorState(setMirror);
     aiPreload.sendAiRemoteCommand({ type: 'sync' });
@@ -95,8 +88,6 @@ export function AiChatWindow() {
     () => aiPreload.sendAiRemoteCommand({ type: 'consumeDraftPrompt' }),
     [],
   );
-  // The close button shuts the assistant entirely (window + inline panel), consistent with the
-  // inline close — not a dock-back. The main window handles it (it owns the inline open flag).
   const onClose = useCallback(() => aiPreload.sendAiRemoteCommand({ type: 'closeAssistant' }), []);
   const onToggleRecording = useCallback(
     () => aiPreload.sendAiRemoteCommand({ type: 'toggleRecording' }),

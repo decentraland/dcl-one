@@ -72,7 +72,7 @@ function setup(
     defaults,
   );
   const controls = createVideoPlayerControls(screen, engine);
-  // Read component updates through a real SDK transport: identical serialized requests are dropped.
+  // Real SDK transport: identical serialized requests are dropped.
   const sent: Partial<PBVideoPlayer>[] = [];
   engine.addTransport({
     filter: message =>

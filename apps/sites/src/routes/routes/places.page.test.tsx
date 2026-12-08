@@ -117,8 +117,6 @@ const pageOf = (prefix: string) => Array.from({ length: 48 }, (_, i) => destinat
 const owner = (n: number) => `0x${n.toString(16).padStart(40, "0")}`;
 const LOAD_ERROR = "Something went wrong loading places.";
 
-
-/** Opens the category Dropdown and presses the named option. */
 async function pickCategory(user: ReturnType<typeof userEvent.setup>, select: HTMLElement, name: string) {
   await user.click(select);
   await user.click(await screen.findByRole("option", { name }));
@@ -991,7 +989,6 @@ describe("Places page", () => {
       it("should open the shared scene dialog and close on Escape, returning focus to the card", () => {
         expect(dialog.tagName).toBe("DIALOG");
         expect(dialog.getAttribute("data-layout")).toBe("scene");
-        // The native dialog keeps focus inside in a browser; jsdom does not move it, so Escape goes to the dialog.
         fireEvent.keyDown(dialog, { key: "Escape" });
         expect(screen.queryByRole("dialog")).toBeNull();
         expect(document.activeElement).toBe(link);

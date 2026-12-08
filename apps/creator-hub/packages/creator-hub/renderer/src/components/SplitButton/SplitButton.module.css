@@ -3,8 +3,6 @@
   --overlay-surface: var(--secondary);
   --overlay-radius: 4px;
   --overlay-shadow: none;
-  /* The Play options' Desktop Client flyout sits beside the menu, outside the surface; the
-     Popover's `overflow: auto` cut it off, so it never showed. These menus are short and never
-     need to scroll. */
+  /* Visible so the Play options' Desktop Client flyout can sit outside the surface. */
   overflow: visible;
 }

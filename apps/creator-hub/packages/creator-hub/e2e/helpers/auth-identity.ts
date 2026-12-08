@@ -7,17 +7,14 @@ const DEEPLINK_SCHEME = 'dcl-creator-hub://';
 const TESTNET_AUTH_API = 'auth-api.decentraland.zone';
 const MAINNET_AUTH_API = 'auth-api.decentraland.org';
 
-/** Gitignored file holding the renderer localStorage captured by the `electron-live-auth` setup. */
 export const IDENTITY_STATE_PATH = join(creatorHubDir, 'e2e', '.auth', 'live-state.json');
 
-/** Dumps the signed-in renderer's localStorage so later `@live` tests can reuse the identity. */
 export async function saveIdentity(page: Page): Promise<void> {
   const entries = await page.evaluate(() => ({ ...localStorage }));
   mkdirSync(dirname(IDENTITY_STATE_PATH), { recursive: true });
   writeFileSync(IDENTITY_STATE_PATH, JSON.stringify(entries, null, 2));
 }
 
-/** Restores the captured identity into a freshly launched app and reloads it. */
 export async function seedIdentity(page: Page): Promise<void> {
   if (!existsSync(IDENTITY_STATE_PATH)) {
     throw new Error(
@@ -34,11 +31,7 @@ export async function seedIdentity(page: Page): Promise<void> {
   await page.reload();
 }
 
-/**
- * Rewrites the auth-dapp URL the app opened into one that loads on `decentraland.org`.
- *
- * @remarks Carries `env=dev` on both the login URL and its `redirectTo`. See docs/testing-standards.md.
- */
+/** Rewrites the auth-dapp URL to load on `decentraland.org`, carrying `env=dev` on the login URL and its `redirectTo`. */
 export function authDappUrl(openedUrl: string): string {
   const opened = new URL(openedUrl);
   const loginUrl = new URL('https://decentraland.org/auth/login');
@@ -48,12 +41,7 @@ export function authDappUrl(openedUrl: string): string {
   return loginUrl.href;
 }
 
-/**
- * Records the `dcl-creator-hub://` deeplink the dapp fires through a hidden iframe.
- *
- * @returns a Node-side getter for the captured deeplink. Reading it never touches a page context,
- * so it survives the dapp navigating away after firing (which destroys a `page.evaluate` read).
- */
+/** Records the `dcl-creator-hub://` deeplink the dapp fires; returns a Node-side getter for it. */
 export async function captureDeepLink(page: Page): Promise<() => string | undefined> {
   let deepLink: string | undefined;
 
@@ -82,10 +70,8 @@ export async function captureDeepLink(page: Page): Promise<() => string | undefi
   return () => deepLink;
 }
 
-/** Asserts the dapp resolved the identity against the testnet backend. */
 export type AuthApiGuard = { assertTestnetBackend: () => void };
 
-/** Watches the dapp's auth-api traffic for `assertTestnetBackend`. */
 export function watchAuthApi(page: Page): AuthApiGuard {
   const testnetCalls: string[] = [];
   const mainnetCalls: string[] = [];

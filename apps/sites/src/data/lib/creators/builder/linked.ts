@@ -19,22 +19,17 @@ import type {
   RemoteTOSBody
 } from './wire'
 
-/** A third party: GET /thirdParties/{id}. 404 for an unpublished one the signer doesn't manage. */
 export async function fetchThirdParty(address: string, thirdPartyId: string): Promise<ThirdParty> {
   const remote = await request<RemoteThirdParty>(address, 'GET', `/thirdParties/${encodeURIComponent(thirdPartyId)}`)
   return fromRemoteThirdParty(remote)
 }
 
-/**
- * Item slots the third party still has: GET /thirdParties/{id}/slots (bought slots minus items ever submitted).
- * builder-server answers 0 on any internal failure, so 0 is also "unknown".
- */
+/** Item slots left for a third party: GET /thirdParties/{id}/slots (bought minus items ever submitted). A failure answers 0, which also means unknown. */
 export async function fetchThirdPartySlots(address: string, thirdPartyId: string): Promise<number> {
   const slots = await request<number>(address, 'GET', `/thirdParties/${encodeURIComponent(thirdPartyId)}/slots`)
   return Number(slots) || 0
 }
 
-/** Picks the third party's kind before its first publish: PATCH /thirdParties/{id} (virtual ones only). */
 export async function setThirdPartyKind(address: string, thirdPartyId: string, isProgrammatic: boolean): Promise<void> {
   await request<unknown>(
     address,
@@ -46,20 +41,13 @@ export async function setThirdPartyKind(address: string, thirdPartyId: string, i
   )
 }
 
-/**
- * Drops the virtual third party once it exists on chain: DELETE /thirdParties/{id}. builder-server answers 400 until
- * the registry index holds the registration, so callers retry on that status.
- */
+/** Drops the virtual third party once it exists on chain (DELETE /thirdParties/{id}). 400 until the registry index holds it, so callers retry on that status. */
 export async function deleteVirtualThirdParty(address: string, thirdPartyId: string): Promise<void> {
   await request<unknown>(address, 'DELETE', `/thirdParties/${encodeURIComponent(thirdPartyId)}`, '', undefined, false)
 }
 
 export type LinkedItemsPage = PaginatedResource<Item>
 
-/**
- * One page of a linked collection's items, server-filtered: GET /collections/{id}/items?page&limit&synced&mappingStatus.
- * Linked collections can hold thousands of items, so they are never fetched whole.
- */
 export async function fetchLinkedCollectionItems(
   address: string,
   collectionId: string,
@@ -76,7 +64,6 @@ export async function fetchLinkedCollectionItems(
   return { ...remote, results: remote.results.map(fromRemoteItem) }
 }
 
-/** Every item of a linked collection under a filter, page by page: what "Select all" picks across pages. */
 export async function fetchAllLinkedCollectionItems(
   address: string,
   collectionId: string,
@@ -91,7 +78,6 @@ export async function fetchAllLinkedCollectionItems(
   }
 }
 
-/** The linked items waiting for review, every page of them: GET /collections/{id}/items?status=pending. */
 export async function fetchPendingLinkedItems(address: string, collectionId: string, limit = 50): Promise<Item[]> {
   const items: Item[] = []
   for (let page = 1; ; page++) {
@@ -103,15 +89,11 @@ export async function fetchPendingLinkedItems(address: string, collectionId: str
   return items
 }
 
-/** The EIP-712 "ConsumeSlots" cheque the creator signs for a publish, as builder-server stores it. */
 export type SlotsCheque = { signature: string; qty: number; salt: string }
 
 export type PublishLinkedItemsResult = { collection: Collection; items: Item[]; itemCurations: ItemCuration[] }
 
-/**
- * Submits linked items for review: POST /collections/{id}/publish with the item ids and the signed cheque. One
- * pending item curation per item; 409 when slots are short or a review is already pending.
- */
+/** Submits linked items for review (POST /collections/{id}/publish) with the item ids and signed cheque. One pending curation per item; 409 when slots are short or a review is pending. */
 export async function publishLinkedItems(
   address: string,
   collectionId: string,
@@ -134,7 +116,6 @@ export async function publishLinkedItems(
 
 const PUBLISH_LINKED_ITEMS_TOS_EVENT = 'publish_third_party_items_tos'
 
-/** Records the creator's Terms of Service acceptance for a linked publish, with the submitted content hashes. */
 export async function saveLinkedItemsTOS(
   address: string,
   collection: Collection,
@@ -151,18 +132,13 @@ export async function saveLinkedItemsTOS(
   )
 }
 
-/** What the committee needs to approve a linked collection's pending items (committee only). */
 export type LinkedApprovalData = {
   cheque: SlotsCheque
-  /** The third party's current Merkle root on chain, null before its first approval. */
   root: string | null
-  /** The latest curated content hash of every item ever submitted, by item id: the whole tree's leaves. */
   contentHashes: Record<string, string>
-  /** Whether the cheque's slots were already consumed on chain (a retry, or a push with no new slots). */
   chequeWasConsumed: boolean
 }
 
-/** GET /collections/{id}/approvalData. */
 export async function fetchLinkedApprovalData(address: string, collectionId: string): Promise<LinkedApprovalData> {
   const remote = await request<RemoteLinkedApprovalData>(address, 'GET', `/collections/${collectionId}/approvalData`)
   return fromRemoteLinkedApprovalData(remote)

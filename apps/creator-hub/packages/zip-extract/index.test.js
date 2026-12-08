@@ -17,8 +17,7 @@ const FOLDER = 0o040755;
 const LINK = 0o120777;
 const unix = process.platform !== 'win32';
 
-// Writes the archive by hand, so that a test can state a name, a type or a size that no zip
-// tool writes.
+// Writes the archive by hand, so a test can state names, types or sizes that no zip tool writes.
 function zip(entries) {
   const locals = [];
   const centrals = [];
@@ -70,7 +69,6 @@ function zip(entries) {
   return Buffer.concat([...locals, directory, end]);
 }
 
-// Gives the deflated data of `size` zero bytes, and never holds all the zero bytes in memory.
 async function deflatedZeros(size) {
   const zero = Buffer.alloc(2 ** 20);
   const parts = [];
@@ -281,7 +279,6 @@ describe('extract', () => {
 
     await extract(archive, { dir: target });
 
-    // The highest memory use of the process, so that a short peak is also seen.
     const growth = process.resourceUsage().maxRSS * 1024 - before;
     assert.equal(fs.statSync(path.join(target, 'zeros.bin')).size, size);
     assert.ok(growth < 128 * 2 ** 20, `memory use grew by ${Math.round(growth / 2 ** 20)} MiB`);

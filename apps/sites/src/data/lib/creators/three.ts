@@ -6,8 +6,6 @@ export type * from 'three-full'
 
 export type ThreeModules = typeof import('three-full')
 
-
-/** What a loaded glTF file gives the creators code. */
 export type GLTF = { scene: Group; animations: AnimationClip[] }
 
 type GltfLoader = new (manager?: LoadingManager) => {

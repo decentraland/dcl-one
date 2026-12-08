@@ -70,7 +70,6 @@
       }
     }
 
-    /* A square glyph box; it widens to fit the chevron on hover, focus or while open. */
     &[data-variant="glyph"] {
       display: flex;
       justify-content: center;
@@ -129,7 +128,6 @@
     }
   }
 
-  /* Field label inside the trigger, before the value (the legacy attribute dropdowns' look). */
   .inlineLabel {
     flex: none;
     font-size: 12px;
@@ -158,7 +156,6 @@
     }
   }
 
-  /* Portaled to <body> and positioned from the trigger's rect, so scroll containers can't clip it. */
   .listbox {
     position: fixed;
     z-index: var(--creators-z-tooltip);
@@ -181,7 +178,6 @@
     }
   }
 
-  /* Wraps each option so a group boundary can draw its separator without a second list item. */
   .optionGroup {
     display: contents;
 
@@ -231,7 +227,6 @@
     line-height: 1.4;
     white-space: nowrap;
 
-    /* An icon-only badge: square, no pill padding. */
     &:has(> [data-icon-badge]) {
       display: inline-flex;
       padding: 4px;

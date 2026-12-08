@@ -34,7 +34,6 @@ const STORIES: Record<CreatorsPage, string> = {
   livePreview: 'creator-hub/live-preview'
 }
 
-// Pages that take the whole viewport, without the site's top bar and footer.
 const FULLSCREEN: readonly CreatorsPage[] = ['editor', 'livePreview']
 
 const Loading = () => (
@@ -45,7 +44,6 @@ const Loading = () => (
 
 const noop = () => () => undefined
 
-/** One of the creators pages inside the site: its chrome, the section tabs, and what every page shares. */
 export default function CreatorsShell({ page, sid }: { page: CreatorsPage; sid: string }) {
   // The pages read the visitor's session and wallet, which only the browser has: the server renders the frame.
   const inBrowser = useSyncExternalStore(
@@ -58,7 +56,6 @@ export default function CreatorsShell({ page, sid }: { page: CreatorsPage; sid: 
   useFailureReports()
   const restore = useWallet(state => state.restore)
   useEffect(() => restore(), [restore])
-  // A layout effect, so the page's own effects already report under its story.
   useLayoutEffect(() => {
     setTrackContext({ sid, story: STORIES[page] })
     return () => setTrackContext(null)

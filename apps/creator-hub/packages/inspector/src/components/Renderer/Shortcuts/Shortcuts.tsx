@@ -21,9 +21,7 @@ const prefixKey = isMac ? '⌘' : 'ctrl';
 
 const Shortcuts: React.FC<Props> = ({ viewport, onResetCamera, onZoomIn, onZoomOut }) => {
   const [showShortcuts, setShowShortcuts] = React.useState(false);
-  // Measure the viewport container, never the shared canvas: Bevy hides that canvas
-  // (display:none) while its iframe renders, so observing it reports height 0 and the
-  // overlay loses its height cap (#1602).
+  // Measures the viewport container, not the shared canvas: Bevy hides that canvas while its iframe renders (#1602).
   const { height } = useContainerSize(viewport);
 
   const maxOverlayHeight = useMemo(() => {

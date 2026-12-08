@@ -41,9 +41,7 @@ const GIFT = { method: "eth_sendTransaction", params: [{ from: ACCOUNT, to: COLL
 
 type Call = { url: string; method: string; body: unknown };
 type Options = {
-  /** Whether the app asks for the code to be checked. */
   requiresValidation?: boolean;
-  /** The statuses the outcome posts get, in order; 200 once they run out. */
   outcomes?: number[];
 };
 
@@ -76,8 +74,6 @@ function serve(request: { method: string; params: unknown[] }, { requiresValidat
       if (url === "/rpc/polygon") {
         const rpc = body as { id: number; method: string; params: [{ to: string; data: string }] };
         if (rpc.method === "eth_getCode") return json({ jsonrpc: "2.0", id: rpc.id, result: "0x" });
-        // getNonce(address) on the reviewed contract; tokenURI(uint256) on the collection; isCollectionFromFactory on a
-        // factory, which deployed the collection.
         if (rpc.params[0].data.startsWith("0x2d0335ab")) {
           return json({ jsonrpc: "2.0", id: rpc.id, result: `0x${"0".repeat(63)}5` });
         }
@@ -137,26 +133,22 @@ const outcomes = (calls: Call[]) => calls.filter((c) => c.url.endsWith("/outcome
 const signed = (calls: Call[]) => calls.filter((c) => c.url.endsWith("/internal/thirdweb-sign"));
 const relayed = (calls: Call[]) => calls.filter((c) => c.url === "/transactions-api/v1/transactions");
 
-/** Lets whatever a click started run: the wallet, the relay and the page's own updates all wait on a later tick. */
 async function settle() {
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
   });
 }
 
-/** Confirms a tip or gift screen once it can be confirmed. */
 async function confirmTransfer() {
   const send = (await screen.findByRole("button", { name: "Confirm & send" })) as HTMLButtonElement;
   await waitFor(() => expect(send.disabled).toBe(false));
   fireEvent.click(send);
 }
 
-// The relay claims each answer under a Web Lock, which jsdom lacks.
 let locks: FakeLocks;
 
 beforeEach(() => {
   locks = installFakeLocks();
-  // Each case stands for a new document: no owner of a request is left from another one.
   forgetSubmissionOwners();
   localStorage.clear();
   setIdentity(null);
@@ -196,7 +188,6 @@ describe("the tip and gift screens", () => {
     const send = screen.getByRole("button", { name: "Confirm & send" }) as HTMLButtonElement;
     expect(send.disabled).toBe(true);
     fireEvent.click(send);
-    // Given time to run, the click before the code is confirmed still signs, relays and tells nothing.
     await settle();
     expect(signed(calls)).toHaveLength(0);
     expect(relayed(calls)).toHaveLength(0);
@@ -208,7 +199,6 @@ describe("the tip and gift screens", () => {
     fireEvent.click(send);
     expect(await screen.findByText("Success! 10 MANA tip sent to")).toBeTruthy();
     expect(outcomes(calls)).toEqual([{ sender: ACCOUNT, result: TX_HASH }]);
-    // One signature and one relay, both after the code was confirmed.
     expect(signed(calls)).toHaveLength(1);
     expect(relayed(calls)).toHaveLength(1);
   });

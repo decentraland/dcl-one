@@ -7,15 +7,10 @@ type Props = {
   tags: string[]
   disabled?: boolean
   onChange: (tags: string[]) => void
-  /** The text field, for callers that add a tag from elsewhere and want focus to land here afterwards. */
   inputRef?: RefObject<HTMLInputElement | null>
   testId?: string
 }
 
-/**
- * Chip list plus a text field: Enter or comma adds a tag, Backspace on an empty field removes the last.
- * Disabled, it is a plain read-only list.
- */
 export function TagsInput({ tags, disabled = false, onChange, inputRef, testId = 'tags-input' }: Props) {
   const { t } = useTranslation()
   const [value, setValue] = useState('')

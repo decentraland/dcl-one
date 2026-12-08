@@ -1,7 +1,5 @@
 #!/usr/bin/env node
-// Output fixture: services/catalyst/tests/fixtures/conformance/social/ws-transport-source-cases.json
-// Runs the actual pinned transport with a controlled socket and virtual timers.
-// The socket outcomes are component fixtures, not kernel-buffer measurements.
+// Output fixture: services/catalyst/tests/fixtures/conformance/social/ws-transport-source-cases.json. Runs the pinned transport with a controlled socket and virtual timers; socket outcomes are fixtures, not kernel-buffer measurements.
 const { requireNode26, sourceCapture } = require('./social-capture-common.cjs')
 requireNode26()
 if (!process.argv[2] || !process.argv[3]) throw Error('Usage: node tooling/social-service-ws-transport-cases.cjs <upstream-checkout> <output.json>')
@@ -35,8 +33,7 @@ async function capture(id,config,actions,script=[],threshold=false) {
   }
   try {
     api=await createUWebSocketTransport(socket,emitter,dependencies)
-    // The RPC server closes on transport error; ws-handler's close listener
-    // then ends the connected socket with its source code and reason.
+    // On transport error the RPC server closes; the ws-handler close listener then ends the socket with its code and reason.
     api.on('error',error=>{errors.push(error.message);api.close()})
     api.on('close',()=>{if(active)socket.end(1011,'RPC transport closed')})
     api.on('message',bytes=>received.push([...bytes]))

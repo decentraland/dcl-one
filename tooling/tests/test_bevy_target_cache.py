@@ -21,7 +21,6 @@ ENV = {'RUNNER_OS': 'Linux', 'RUNNER_ARCH': 'X64', 'CC': '/opt/hostedtoolcache/l
        'LD_LIBRARY_PATH': '/opt/cef', 'PATH': os.environ['PATH']}
 RUSTC = 'rustc 1.99.1 (abcdef012 2026-10-01)\nhost: x86_64-unknown-linux-gnu\n'
 
-
 class KeyTest(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -82,7 +81,6 @@ class KeyTest(unittest.TestCase):
         lanes = re.findall(r'bevy-target-cache\.py" key --lane ([a-z0-9-]+)\n', workflow)
         self.assertTrue(lanes)
         self.assertEqual(len(lanes), workflow.count('bevy-target-cache.py" key'))
-        # Every lane runs on Linux; only the test lane also runs on Windows and macOS.
         keys = [(lane, 'Linux', 'X64') for lane in lanes] + [('test', 'macOS', 'ARM64'), ('test', 'Windows', 'X64')]
         for lane, system, arch in keys:
             with self.subTest(lane=lane, system=system):
@@ -121,8 +119,7 @@ class KeyTest(unittest.TestCase):
                 exact, fallbacks = changed, changed_fallbacks
 
     def test_workspace_sources_and_protocol_definitions_change_the_members_digest_only(self):
-        # The entry holds the workspace crates: main saves one for each state of what they compile from,
-        # and a pull request finds the newest of them under the unchanged first fallback.
+        # The entry holds the workspace crates: main saves one per state of what they compile from; a pull request finds the newest under the unchanged first fallback.
         exact, fallbacks = self.key()
         for name, text in (('rendering/bevy-explorer/source/src/lib.rs', 'fn main() { }\n'),
                            ('library/protocol/proto/decentraland/common/vectors.proto', 'syntax = "proto3";\npackage common;\n'),
@@ -162,7 +159,6 @@ class KeyTest(unittest.TestCase):
         self.assertTrue(exact.startswith(fallbacks[0] + '-'))
         self.assertIn(exact, stdout.getvalue())
 
-
 class PruneTest(unittest.TestCase):
     KEPT = ('release/deps/libbevy_ecs-1a.rlib', 'release/deps/libbevy_ecs-1a.rmeta', 'release/deps/bevy_ecs-1a.d',
             'release/deps/libbasisu-2b.rlib', 'release/deps/liblibsqlite3_sys-3c.rlib',
@@ -184,7 +180,6 @@ class PruneTest(unittest.TestCase):
     PRUNED = ('release/incremental/webgpu_build-xyz/s-abc.lock', 'release/examples/demo-1', 'release/avatar_render',
               'release/.cargo-lock', 'ci-test/webgpu_build', 'x86_64-unknown-linux-gnu/release/dcl_scene_wasm.wasm',
               'cargo-timings/cargo-timing.html', 'native-test-artifacts.jsonl', 'sccache-stats.json', 'tmp/scratch')
-    # The Cargo home is the runner's own: the prune removes nothing in it, saved path or not.
     HOME_KEPT = ('registry/index/index.crates.io-1cd66030c949c28d/config.json',
                  'registry/cache/index.crates.io-1cd66030c949c28d/cc-1.2.57.crate', 'git/db/livekit-abc/HEAD', 'bin/export-cef-dir',
                  'registry/src/index.crates.io-1cd66030c949c28d/cc-1.2.57/src/lib.rs',
@@ -193,7 +188,6 @@ class PruneTest(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        # Resolved, as the prune command resolves its target: the macOS temporary directory is behind a link.
         root = Path(temporary.name).resolve()
         self.target = root / 'target'
         self.home = root / 'cargo-home'
@@ -249,7 +243,7 @@ class PruneTest(unittest.TestCase):
         self.assertLess(measured, 4096)
         scandir = os.scandir
 
-        def refuse(path):  # On Windows a listing at the link failed with WinError 5.
+        def refuse(path):
             if Path(path) == out:
                 raise PermissionError(13, 'Access is denied')
             return scandir(path)
@@ -259,10 +253,8 @@ class PruneTest(unittest.TestCase):
             self.assertEqual(cache.size(self.target), 0)
         self.assertEqual(cache.size(self.target / 'absent'), 0)
 
-
 def unit(prefix):
     return prefix * 8
-
 
 class GenerationTest(unittest.TestCase):
     """A dependency change leaves the old build of every unit it reaches; the prune keeps only the units Cargo named."""
@@ -432,7 +424,6 @@ class GenerationTest(unittest.TestCase):
         self.assertIn('Access is denied', failed[0])
         self.assertFalse((self.target / f'release/deps/libbevy_ecs-{self.STALE}.rmeta').exists())
 
-
 class V8GuardTest(unittest.TestCase):
     """A restore that is not exact may bring v8's fresh build script records without the gn_out library they link."""
     URL = 'https://github.com/denoland/rusty_v8/releases/download/v{0}/librusty_v8_release_x86_64-unknown-linux-gnu.a.gz'
@@ -580,7 +571,6 @@ class V8GuardTest(unittest.TestCase):
         self.assertTrue((self.target / 'release/build/v8.fslock').exists())
         self.assertTrue((self.target / f'release/build/v8-{self.SCRIPT}').exists())
 
-
 class WorkflowTest(unittest.TestCase):
     """The native jobs key after their tool steps, build after the restore and save from main's first attempts;
     a pull request saves only when the restored entry was not built for its dependencies."""
@@ -643,12 +633,10 @@ class WorkflowTest(unittest.TestCase):
 
     # A Cargo call in shell or in a script's argument list, with global flags and aliases; `metadata` builds nothing.
     CALL = re.compile(r"""\bcargo['"]?,?\s*['"]?(\+\S+\s+)?(-\S+\s+([^-\s]\S*\s+)?)*(build|test|check|clippy|run|doc|nextest|rustc|bench|[btcrd])\b""")
-    # Scripts the native jobs run that call Cargo, and why their units are still named.
     CARGO_SCRIPTS = {'apps/bevy-explorer/build-headless.py': 'writes CARGO_MESSAGES',
                      'tooling/dev-regressions.py': 'runs no Cargo with --bevy-artifacts'}
 
     def test_every_cargo_call_of_a_native_job_writes_its_messages(self):
-        # A call that writes none loses its units at every save, and every later run rebuilds them.
         def units(line):
             # What selects the units: the env prefix and arguments, without test arguments, filters, output-only flags or redirect.
             start = self.CALL.search(line).start()
@@ -662,13 +650,11 @@ class WorkflowTest(unittest.TestCase):
             owners = set()
             for step in re.split(r'^      - ', job, flags=re.M):
                 step = re.split(r'(?m)^    \S', step)[0]
-                # One file per step, or a later step overwrites the units an earlier one named.
                 for file in set(re.findall(r'target/cargo-messages/([\w.-]+\.jsonl)', step)):
                     with self.subTest(job=name, file=file):
                         self.assertNotIn(file, owners)
                     owners.add(file)
                 if self.CALL.search(step) or 'build-headless.py' in step:
-                    # target/cargo-messages is relative to the job's working directory, the pruned target's parent.
                     self.assertNotIn('working-directory:', step)
                 listed = None
                 for line in re.sub(r'\\\n\s*', ' ', step).splitlines():
@@ -678,7 +664,6 @@ class WorkflowTest(unittest.TestCase):
                         if re.search(r'(^|[;&|]\s*)[A-Za-z_]\w*=|\b(export|unset)\s+[A-Za-z_]', line.strip()):
                             listed = None
                         continue
-                    # Standard output only: `2>` or `&>` would send the JSON elsewhere or mix in the diagnostics.
                     writes = ('--message-format=json-render-diagnostics' in line
                               and re.search(r'(?<![0-9&])> target/cargo-messages/', line))
                     with self.subTest(job=name, line=line.strip()):
@@ -700,7 +685,6 @@ class WorkflowTest(unittest.TestCase):
                 if self.CALL.search(path.read_text(encoding='utf-8')):
                     with self.subTest(job=name, script=script):
                         self.assertIn(script, self.CARGO_SCRIPTS)
-
 
 if __name__ == '__main__':
     unittest.main()

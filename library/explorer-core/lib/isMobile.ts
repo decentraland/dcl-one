@@ -4,7 +4,6 @@
 
 const MOBILE_RE = /Android|iPhone|iPad|iPod|webOS|BlackBerry|Opera Mini|IEMobile|Windows Phone/i
 
-// iPadOS 13+ reports as desktop Safari ("Macintosh") but is touch-first.
 function isIPadOS(): boolean {
   return /Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1
 }
@@ -19,7 +18,7 @@ export function isMobile(): boolean {
 // Safari don't, and the engine renders its own "Browser Not Supported" page there — so react-web must
 // gate too, or the HUD mounts over that page and the login sits frozen at 0%.
 export function isChromiumBased(): boolean {
-  if (typeof navigator === 'undefined') return true // fail-open (SSR/tests): never gate without a UA
+  if (typeof navigator === 'undefined') return true
   return /Chrome\//.test(navigator.userAgent)
 }
 

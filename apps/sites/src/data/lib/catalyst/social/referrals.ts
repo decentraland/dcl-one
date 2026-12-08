@@ -5,17 +5,13 @@ import { ReferralProgressStatsSchema } from "../generated-schemas/communities";
 const PATH = "/v1/referral-progress";
 
 export type ReferralProgress = {
-  /** Invited friends who count toward the rewards. */
   accepted: number;
-  /** How many of them the member had already seen on an earlier visit. */
   viewed: number;
-  /** The granted rewards' own pictures, by the tier's invite count; https only. */
   rewardImages: Record<number, string>;
 };
 
 /**
- * The signed-in member's referral progress. The signed request names the account, so there is no
- * address in the path; the node also marks the count as seen on this read.
+ * The signed-in member's referral progress. The request names the account, so the path carries no address; the node marks the count seen on this read.
  */
 export async function fetchReferralProgress(
   identity: AuthIdentity,
@@ -32,13 +28,11 @@ export async function fetchReferralProgress(
 export type ReferralRarity = "epic" | "legendary" | "exotic" | "mythic" | "swag";
 
 export type ReferralTier = {
-  /** Invited friends the tier needs; also the key of its picture in `rewardImages`. */
   invites: number;
   rarity: ReferralRarity;
   reward: string;
 };
 
-/** The reward program's tiers, in order. */
 export const REFERRAL_TIERS: readonly ReferralTier[] = [
   { invites: 5, rarity: "epic", reward: "RainbowWave Jeans + Community Recruiter Starter Badge" },
   { invites: 10, rarity: "epic", reward: "Good Vibes Letterman + Community Recruiter Bronze Badge" },
@@ -51,16 +45,10 @@ export const REFERRAL_TIERS: readonly ReferralTier[] = [
   { invites: 100, rarity: "swag", reward: "IRL Swag Pack + In-World Wearable + Community Recruiter Diamond Badge" },
 ];
 
-/** The first tier the member has not reached, or `null` after the last one. */
 export function nextReferralTier(accepted: number): ReferralTier | null {
   return REFERRAL_TIERS.find((tier) => accepted < tier.invites) ?? null;
 }
 
-/**
- * How far along the journey's track the member is, from 0 to 1. The tiers sit at the centre of
- * equal columns, so tier `i` of `n` is at `(i + 0.5) / n`; between two tiers the track fills in
- * proportion to the invites between them, and it is full from the last tier on.
- */
 export function referralJourneyProgress(accepted: number): number {
   const count = REFERRAL_TIERS.length;
   const last = REFERRAL_TIERS[count - 1];
@@ -74,12 +62,10 @@ export function referralJourneyProgress(accepted: number): number {
   return fromPosition + share * (toPosition - fromPosition);
 }
 
-/** The same referral link is shared by the Profile header and the Referral Rewards tab. */
 export function profileReferralHandle(profile: { address: string; name: string; hasClaimedName: boolean }): string {
   return profile.hasClaimedName && profile.name ? profile.name : profile.address;
 }
 
-/** The invite page a member shares: by claimed NAME when they have one, by wallet otherwise. */
 export function referralInviteUrl(origin: string, handle: string): string {
   return `${origin.replace(/\/+$/, "")}/invite/${encodeURIComponent(handle)}`;
 }

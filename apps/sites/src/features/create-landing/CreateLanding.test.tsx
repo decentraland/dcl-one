@@ -92,7 +92,6 @@ it("shows the newest posts with their picture, category and date, and hides the 
   render(landing([]));
   const link = screen.getByRole("link", { name: /Halloweeks 2026/ });
   expect(link.getAttribute("href")).toBe("/blog/announcements/halloweeks-2026");
-  // The picture is decorative: the link is named by the post's title alone, once.
   const picture = link.querySelector("img");
   expect(picture?.getAttribute("src")).toBe("/blog/_media/760gckxgmBstLrWqgvDAM2/blog-hero.webp");
   expect(picture?.getAttribute("alt")).toBe("");
@@ -116,7 +115,6 @@ it("opens one FAQ answer at a time", () => {
 
 it("moves between a card's tabs with the arrow keys and names the panel by the selected tab", () => {
   render(landing([]));
-  // jsdom has no layout, so the test also reads the tabs of slides that are not on show.
   const first = screen.getAllByRole("tab", { hidden: true })[0]!;
   const tabs = within(first.parentElement as HTMLElement).getAllByRole("tab", { hidden: true });
   expect(tabs.length).toBeGreaterThan(1);

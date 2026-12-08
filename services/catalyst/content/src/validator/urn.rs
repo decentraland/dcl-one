@@ -179,7 +179,6 @@ fn is_digits(s: &str) -> bool {
 
 fn resolve(path: &str) -> Result<Option<Parsed>, Throws> {
     let parts: Vec<&str> = path.split(':').collect();
-    // Every route segment is a literal or a non-empty `[^:]+` group.
     if parts.iter().any(|p| p.is_empty()) {
         return Ok(None);
     }
@@ -245,8 +244,6 @@ fn route(parts: &[&str], decoded: &[String]) -> Option<UrnType> {
     let accepted = match kind {
         OffChain | Entity => true,
         CollectionV1 | CollectionV1Asset | CollectionV1Item => {
-            // By contract on any known network, else by collection name on
-            // `ethereum` only (spelled exactly so).
             let by_contract = on(NETWORKS) && is_hex(parts[3]);
             let by_name = decoded[1] == "ethereum";
             by_contract

@@ -1,8 +1,4 @@
-/* names-hero, viewport=large-desktop (from 1536px): Transparencies/Black 40 at radius/xl inside a 1px Gradients/Amethyst
-   border, space/48 between the avatar column and the content and on each side. The avatar column (427px) reserves
-   space/64 over the nametag, then space/16 and the avatar cropped at 383px; the content column centres the title
-   (heading/lg), the subtitle (heading/4 in Neutrals/Pearl) and the claim field (up to 785px), space/48 apart.
-   desktop (1024-1535px): avatar 260px, space/24 padding and gap. mobile: stacked. */
+/* names-hero: an Amethyst-bordered card with a 427px avatar column over the nametag and a centred content column, space/48 gaps. Desktop 260px avatar, mobile stacked. */
 @layer dcl.components {
   .hero {
     position: relative;
@@ -45,7 +41,6 @@
     padding-top: var(--dcl-space-64);
   }
 
-  /* Gradients/Avatar Glow behind the avatar: Mythic at the feet, Lavender behind the body; no blur. */
   .avatar::before {
     content: '';
     position: absolute;
@@ -74,8 +69,7 @@
     overflow: hidden;
   }
 
-  /* The profile's full-body snapshot (256x512, the avatar from about 10% to 89% of its height) scaled so the avatar
-     stands as tall as the design's 747px figure, its head at the top of the crop, which cuts it at the waist. */
+  /* Full-body snapshot (256x512) scaled so the avatar stands 747px tall, cropped at the waist. */
   .body {
     position: absolute;
     top: -100px;
@@ -380,8 +374,7 @@
     white-space: nowrap;
   }
 
-  /* nametag-preview, size lg: Neutrals/Shadow inside a 2px border/default, radius/full; heading/2 in the nametag cyan
-     (it has no token yet), the 2px cursor in text/secondary while it is typed, then the verified badge. */
+  /* Nametag cyan has no token yet. */
   .nametag {
     position: relative;
     display: inline-flex;

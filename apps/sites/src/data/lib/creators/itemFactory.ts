@@ -1,6 +1,3 @@
-// Builds builder-server Items out of reviewed upload drafts, ported from the legacy
-// CreateSingleItemModal's createItem/addItemRepresentation + utils (sortContent,
-// buildRepresentations) and modules/deployment/contentUtils (computeHashes).
 import { hashV1 } from '@dcl/hashing'
 import type { Mappings } from '@dcl/schemas'
 import { maxUint256 } from 'viem'
@@ -31,7 +28,6 @@ import { mergeSpringBonesIntoItem, type SpringBoneParamsByName } from './springB
 
 export const ITEM_NAME_MAX_LENGTH = 32
 
-// Same rules as collection names: non-empty, ≤32 chars and no ':' (names feed the on-chain metadata).
 export function isValidItemName(name: string): boolean {
   const trimmed = name.trim()
   return trimmed.length > 0 && trimmed.length <= ITEM_NAME_MAX_LENGTH && !trimmed.includes(':')
@@ -51,7 +47,6 @@ export type SortedContent = {
   all: Record<string, Blob>
 }
 
-/** A reviewed draft, ready to become an Item. */
 export type ItemDraftPayload = {
   id: string
   name: string
@@ -60,35 +55,26 @@ export type ItemDraftPayload = {
   category: string
   rarity: string
   playMode?: EmotePlayMode
-  /** Smart wearables only: permissions read from the zip's scene.json. */
   requiredPermissions?: string[]
-  /** From wearable.json / emote.json when the zip ships one. */
   description?: string
   utility?: string
   tags?: string[]
   blockVrmExport?: boolean
-  /** Wearables only: slots and body parts the item hides (the Blender live preview hands these over). */
   hides?: string[]
-  /** Wearables only: tuned spring bone params for the model, keyed by bone name. */
   springBoneParams?: SpringBoneParamsByName
-  /** Normalized contents including thumbnail.png (and video.mp4 for a smart wearable); model/texture keys unprefixed unless a BOTH zip. */
   contents: Record<string, Blob>
-  /** Main model/texture path within contents. */
   model: string
   metrics: ItemMetrics
   owner: string
   collectionId: string
-  /** Linked items only: the item's URN (collection URN + its own suffix) and the tokens that unlock it. */
   urn?: string
   mappings?: Mappings
 }
 
 const prefixContentName = (bodyShape: BodyShapeType, contentKey: string): string => `${bodyShape}/${contentKey}`
 
-// Item-level files that are never part of a body-shape representation.
 const ROOT_PATHS = new Set([THUMBNAIL_PATH, VIDEO_PATH, IMAGE_PATH])
 
-/** Prefixes every content key with the body shape; the thumbnail, catalyst image and video stay at the root. */
 const prefixContents = (bodyShape: BodyShapeType, contents: Record<string, Blob>): Record<string, Blob> => {
   return Object.keys(contents).reduce((newContents: Record<string, Blob>, key: string) => {
     if (ROOT_PATHS.has(key)) {
@@ -99,10 +85,6 @@ const prefixContents = (bodyShape: BodyShapeType, contents: Record<string, Blob>
   }, {})
 }
 
-/**
- * Sorts contents into male / female / all according to the chosen body shape. `all` carries the
- * thumbnail plus both prefixed representations.
- */
 export function sortContent(bodyShape: BodyShapeType, contents: Record<string, Blob>): SortedContent {
   const male =
     bodyShape === BodyShapeType.BOTH || bodyShape === BodyShapeType.MALE
@@ -122,7 +104,6 @@ function withRootFiles(all: Record<string, Blob>, contents: Record<string, Blob>
   return all
 }
 
-/** Variant of sortContent for zips that already ship male/ and female/ folders. */
 export function sortContentZipBothBodyShape(bodyShape: BodyShapeType, contents: Record<string, Blob>): SortedContent {
   let male: Record<string, Blob> = {}
   let female: Record<string, Blob> = {}
@@ -228,7 +209,6 @@ export async function computeHashes(contents: Record<string, Blob>): Promise<Rec
   return hashes
 }
 
-/** The thumbnail's own cap, re-checked right before a save uploads a new one (legacy sagas). */
 export function assertThumbnailSize(blobs: Record<string, Blob>): void {
   const thumbnail = blobs[THUMBNAIL_PATH]
   if (thumbnail && thumbnail.size > MAX_THUMBNAIL_FILE_SIZE) {
@@ -236,10 +216,6 @@ export function assertThumbnailSize(blobs: Record<string, Blob>): void {
   }
 }
 
-/**
- * An emote has one model for both body shapes: from a zip with a folder per body shape, only the folder of the
- * picked model is kept, moved to the root.
- */
 function toSingleModel(
   contents: Record<string, Blob>,
   model: string
@@ -258,16 +234,11 @@ function toSingleModel(
   }
 }
 
-/** An item to persist plus the blobs to upload, keyed by content path. */
 export type BuiltItem = {
   item: Item
   blobs: Record<string, Blob>
 }
 
-/**
- * Builds a brand-new Item from a reviewed draft (legacy createItem): contents are prefixed per
- * body shape and hashed, representations derived, and the item is priced as "not for sale".
- */
 export async function buildItem(draft: ItemDraftPayload): Promise<BuiltItem> {
   if (draft.type === ItemType.EMOTE) draft = { ...draft, ...toSingleModel(draft.contents, draft.model) }
   const isBothZip =
@@ -295,7 +266,6 @@ export async function buildItem(draft: ItemDraftPayload): Promise<BuiltItem> {
               : representations,
           blockVrmExport: draft.blockVrmExport ?? false,
           outlineCompatible: true,
-          // Legacy sends an empty list for every wearable; a smart one carries its scene.json permissions.
           requiredPermissions: draft.requiredPermissions ?? []
         }
       : {
@@ -308,7 +278,6 @@ export async function buildItem(draft: ItemDraftPayload): Promise<BuiltItem> {
   const now = Date.now()
   const blobs = await withCatalystImage(sorted.all, draft.rarity)
   const contents = await computeHashes(blobs)
-  // Spring bones are keyed by the representation model hash, known only now.
   const springBones =
     draft.type === ItemType.WEARABLE && draft.springBoneParams
       ? mergeSpringBonesIntoItem(
@@ -337,7 +306,6 @@ export async function buildItem(draft: ItemDraftPayload): Promise<BuiltItem> {
     data: springBones ? { ...data, springBones } : data,
     metrics: draft.metrics,
     contents,
-    // "Not for sale" defaults, as the legacy modal saves standard items.
     price: maxUint256.toString(),
     beneficiary: draft.owner,
     createdAt: now,
@@ -347,10 +315,6 @@ export async function buildItem(draft: ItemDraftPayload): Promise<BuiltItem> {
   return { item, blobs }
 }
 
-/**
- * Quantizes the thumbnail and adds the catalyst image next to it (legacy compressPngBlob + generateCatalystImage
- * before every save). Quantizing first keeps the stored thumbnail under its cap more often.
- */
 async function withCatalystImage(blobs: Record<string, Blob>, rarity: string): Promise<Record<string, Blob>> {
   if (!blobs[THUMBNAIL_PATH]) return blobs
   const thumbnail = await compressPngBlob(blobs[THUMBNAIL_PATH])
@@ -358,20 +322,12 @@ async function withCatalystImage(blobs: Record<string, Blob>, rarity: string): P
   return { ...blobs, [THUMBNAIL_PATH]: thumbnail, [IMAGE_PATH]: image }
 }
 
-/**
- * Rebuilds only the catalyst image from the stored thumbnail, for a rarity change that uploads no new thumbnail
- * (legacy regenerated the image whenever the rarity changed).
- */
 export async function withCatalystImageForRarity(item: Item, thumbnail: Blob): Promise<BuiltItem> {
   const image = await compressPngBlob(await generateCatalystImage(thumbnail, item.rarity ?? ''))
   const hashes = await computeHashes({ [IMAGE_PATH]: image })
   return { item: { ...item, contents: { ...item.contents, ...hashes } }, blobs: { [IMAGE_PATH]: image } }
 }
 
-/**
- * Appends a single-body-shape draft to an existing item as a new representation (legacy
- * addItemRepresentation). The target's thumbnail is kept — the draft's is dropped.
- */
 export async function addRepresentationToItem(
   target: BuiltItem | { item: Item; blobs?: Record<string, Blob> },
   draft: ItemDraftPayload
@@ -411,7 +367,6 @@ export async function addRepresentationToItem(
   return { item, blobs: { ...(target.blobs ?? {}), ...newBlobs } }
 }
 
-/** Replaces a saved item's thumbnail with a new PNG, hashing it so the file can be uploaded alongside. */
 export async function withThumbnail(item: Item, thumbnail: Blob): Promise<BuiltItem> {
   const blobs = await withCatalystImage({ [THUMBNAIL_PATH]: thumbnail }, item.rarity ?? '')
   const hashes = await computeHashes(blobs)
@@ -432,10 +387,6 @@ export function hasOldHashedContents(item: Item): boolean {
   return Object.values(item.contents).some(isOldHash)
 }
 
-/**
- * Re-hashes the item's legacy-hashed files with the current algorithm (legacy reHashOlderContents):
- * downloads each of them and returns the item pointing at the new hashes plus the files to re-upload.
- */
 export async function withRehashedContents(item: Item, download: (hash: string) => Promise<Blob>): Promise<BuiltItem> {
   const stale = Object.entries(item.contents).filter(([, hash]) => isOldHash(hash))
   const blobs = Object.fromEntries(
@@ -445,23 +396,15 @@ export async function withRehashedContents(item: Item, download: (hash: string) 
   return { item: { ...item, contents: { ...item.contents, ...hashes }, updatedAt: Date.now() }, blobs }
 }
 
-/** A freshly imported model for an existing item: the same file-side shape the add-items flow produces. */
 export type ReplacementModel = {
   contents: Record<string, Blob>
   model: string
   bodyShape: BodyShapeType
   metrics: ItemMetrics
-  /** A smart wearable's new preview video; `null` drops the current one (the new file has no scene), `undefined` keeps it. */
   video?: Blob | null
-  /** A smart wearable's scene permissions; `null` clears them (the new file has no scene), `undefined` keeps them. */
   requiredPermissions?: string[] | null
 }
 
-/**
- * Swaps a saved item's model for a new file (legacy "change file"): the representations are rebuilt for
- * `replacement.bodyShape` from the new contents (every previous representation goes), while the
- * thumbnail, catalyst image and video stay. Callers reject a wearable↔emote type switch before getting here.
- */
 export async function withReplacedModel(item: Item, replacement: ReplacementModel): Promise<BuiltItem> {
   const { bodyShape } = replacement
   const { contents: files, model } =
@@ -495,18 +438,12 @@ export async function withReplacedModel(item: Item, replacement: ReplacementMode
   return { item: next, blobs }
 }
 
-/** Files that stay with the item when `shape` is replaced: every path the other shape's representation lists. */
 export function getKeptRepresentationPaths(item: Item, shape: string): string[] {
   return item.data.representations
     .filter(representation => !representation.bodyShapes.includes(shape))
     .flatMap(representation => representation.contents)
 }
 
-/**
- * Replaces one body shape's model of a saved item and keeps the other representation and its files. The
- * item must already have that shape, in a representation of its own: this editor and the legacy builder
- * never store one representation for both shapes.
- */
 export async function withReplacedRepresentation(
   item: Item,
   bodyShape: BodyShapeType.MALE | BodyShapeType.FEMALE,

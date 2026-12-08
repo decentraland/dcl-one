@@ -139,7 +139,6 @@ export function installEditorAudio(win, options = {}) {
       }
       eachMedia(applyMedia);
     },
-    // Diagnostics: how much of the engine's audio is routed through this mute.
     stats: () => ({ audioContexts: masterGains.size, mediaElements: media.size }),
   };
   win.__editorAudio = control;

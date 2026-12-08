@@ -35,7 +35,6 @@ const EMPTY: BindingSurface = { variables: [], actions: [] };
 
 const RESERVED_ACTION_NAMES = ['state', 'props', 'value', 'UiAction'];
 
-/** Whether a new @ui-action may NOT be called `name` (collides with a reserved name, another action, or a variable). */
 export function isActionNameTaken(surface: BindingSurface, name: string): boolean {
   return (
     RESERVED_ACTION_NAMES.includes(name) ||
@@ -44,14 +43,12 @@ export function isActionNameTaken(surface: BindingSurface, name: string): boolea
   );
 }
 
-/** Build a default-value lookup (binding expr → value string) from a surface's variables, for previewing bound text on the canvas. */
 export function buildResolveMap(variables: BindVariable[]): Record<string, string> {
   const map: Record<string, string> = {};
   for (const v of variables) if (v.value !== undefined) map[v.expr] = String(v.value);
   return map;
 }
 
-/** The nested component's own defaults, overlaid with what this instance passes: literal props directly, bound props through the outer root's preview values. */
 export function instanceResolveMap(
   componentDefaults: Record<string, string>,
   props: ComponentRefProp[],
@@ -86,7 +83,6 @@ function inferInitializerType(init: AstNode | undefined): string {
   return 'string';
 }
 
-/** A leading JSDoc marker for a declaration: a comment abutting the declaration's start that carries the tag. */
 export function markerFor(
   comments: Comment[],
   declStart: number,

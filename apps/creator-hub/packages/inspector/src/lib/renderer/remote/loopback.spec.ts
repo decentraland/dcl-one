@@ -6,12 +6,6 @@ import { GizmoType } from '../../utils/gizmo';
 import type { IRenderer, RendererEvents } from '../types';
 import { createLoopback } from './loopback';
 
-/**
- * A fully in-memory fake of the renderer-side IRenderer. Stands in for the real
- * BabylonRenderer (which needs a WebGL scene) so we can prove the loopback
- * transport + state mirror end-to-end. The host reads this fake's state into
- * snapshots; commands mutate it; events flow back through the fake's bus.
- */
 function createFakeRenderer() {
   const events: Emitter<RendererEvents> = createEmitter<RendererEvents>();
   const calls: string[] = [];
@@ -126,7 +120,6 @@ describe('renderer loopback (out-of-process proof)', () => {
 
   describe('synchronous mirror reads', () => {
     it('should answer camera/gizmo/metrics getters from the primed snapshot', () => {
-      // createLoopback calls host.pushState() up front.
       expect(loop.remote.camera.getSpeed()).toBe(4);
       expect(loop.remote.camera.getPose()).toEqual({
         position: { x: 1, y: 2, z: 3 },
@@ -145,7 +138,7 @@ describe('renderer loopback (out-of-process proof)', () => {
 
     it('should refresh the mirror when the host re-pushes state', () => {
       fake.setSpeed(12);
-      fake.triggerMetricsChange(); // host.pushState() fires on metrics change
+      fake.triggerMetricsChange();
       expect(loop.remote.camera.getSpeed()).toBe(12);
     });
   });

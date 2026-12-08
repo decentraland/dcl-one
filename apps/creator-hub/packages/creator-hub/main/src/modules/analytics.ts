@@ -34,12 +34,6 @@ export async function getAnonymousId() {
   return userId;
 }
 
-/**
- * Detects and tracks first-install and app-update events once per launch by
- * comparing the current app version against markers persisted in config.json.
- * Must run before any other `track()` call so the existing-user check (presence
- * of `userId`) is not poisoned by the anonymous id that `track()` lazily creates.
- */
 export async function trackLifecycleEvent(version: string): Promise<void> {
   try {
     const config = await getConfigStorage();
@@ -79,7 +73,6 @@ export function getAnalytics(): Analytics | null {
   }
 }
 
-/** Recursively serializes arrays of objects to avoid "[object Object]" in analytics properties */
 const serializeProperties = (properties: Record<string, any> | undefined): Record<string, any> => {
   const serialized: Record<string, any> = {};
   if (!properties) return serialized;

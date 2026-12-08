@@ -9,9 +9,7 @@ export enum DEPENDENCY_UPDATE_STRATEGY {
 export const DEFAULT_DEPENDENCY_UPDATE_STRATEGY = DEPENDENCY_UPDATE_STRATEGY.NOTIFY;
 
 export enum PREVIEW_CLIENT {
-  // The Decentraland Desktop (Unity) client, launched via `decentraland://` deep-link.
   DESKTOP = 'desktop',
-  // The Bevy web client, opened in the browser via `sdk-commands start --bevy-web`.
   BEVY_WEB = 'bevy_web',
 }
 
@@ -32,7 +30,6 @@ export type PreviewOptions = {
 };
 
 export enum RENDERER {
-  // The built-in Babylon.js renderer.
   BABYLON = 'babylon',
   // The Bevy engine renderer (default). Editing runs against a headless sdk-commands realm
   // + the super-user editor-agent portable experience.
@@ -45,19 +42,11 @@ export type AppSettings = {
   scenesPath: string;
   dependencyUpdateStrategy: DEPENDENCY_UPDATE_STRATEGY;
   previewOptions: PreviewOptions;
-  // Marker for the one-time `previewOptions.debugger` promotion (the toolbar's "Open Debug
-  // Console" checkbox was removed, so this is now the only way an existing install gets it
-  // turned on) — see `promoteDebugConsoleSetting`.
   debugConsolePromoted?: boolean;
-  // Which engine the inspector uses to render the scene in the editor viewport.
   renderer: RENDERER;
-  // Marker for the one-time switch of existing installs to the Bevy renderer — see
-  // `promoteBevyRenderer`.
   bevyRendererPromoted?: boolean;
   aiAssistant: boolean;
   aiAssistantPromoted?: boolean;
-  // Marker for the one-time move of `scenesPath` off the hidden app data folder — see
-  // `promoteScenesPath`.
   scenesPathPromoted?: boolean;
   // Opt-in: let AI agents running OUTSIDE the app (Claude Code in a terminal or VS Code,
   // Codex, Claude Desktop…) use the Creator Hub MCP server. While on, its URL + token are shown

@@ -10,11 +10,9 @@ import SitesLayout from "../../components/chrome/SitesLayout";
 import { CastNotFoundScreen } from "../cast-not-found/CastNotFound";
 import { castMachine, resolveCastSnapshot, slugToState, stateToSlug, DEFAULT_DEVICES, type EndCastFn, type GoLiveFn, type RequestPermissionsFn, type ResolveTokenFn, type ShareScreenFn, type StopShareFn, type TrackFn } from "./machine";
 
-/** What a real session adds to the console; the story pages leave it out. */
 export type LiveBindings = {
   goLive: GoLiveFn;
   stopShare: StopShareFn;
-  /** Calls `onEnded` when the browser ends the screen capture; answers the unsubscribe. */
   bindShareEnded: (onEnded: () => void) => () => void;
   /** Calls `onLost` when the room goes away while live (`removed`: on purpose, so joining again
    * is pointless); answers the unsubscribe. */
@@ -26,14 +24,11 @@ export type LiveBindings = {
   dismissDeviceError?: () => void;
   /** The published media and the room's audio, shown in the live view; `muted` mutes the audio. */
   stage?: (muted: boolean) => ReactNode;
-  /** The microphone and camera as published, and their toggles. */
   micOn: boolean;
   cameraOn: boolean;
   toggleMicrophone: () => void;
   toggleCamera: () => void;
-  /** A toggle is under way. */
   devicesBusy: boolean;
-  /** The browser blocked playback until a click; `enableAudio` is that click. */
   audioBlocked: boolean;
   enableAudio: () => void;
   participants?: number;
@@ -67,7 +62,6 @@ export default function CastConsole({
   const [searchParams] = useSearchParams();
 
   const urlStep = (searchParams.get("step")?.trim() || initialStep) ?? undefined;
-  // A live session runs the whole flow once; only the story pages jump between steps.
   const stateId = live ? slugToState(undefined) : slugToState(urlStep);
 
   return (
@@ -183,7 +177,6 @@ function CastConsoleInner({
   const placeName = state.context.info?.placeName ?? "Genesis Plaza";
   const displayName = state.context.identity || identity || "";
 
-  // The story pages have no session: their microphone and camera switch only on screen.
   const [simMic, setSimMic] = useState(true);
   const [simCamera, setSimCamera] = useState(true);
   const [tabMuted, setTabMuted] = useState(false);
@@ -201,7 +194,6 @@ function CastConsoleInner({
           displayName={name}
           onNameChange={setName}
           devices={state.context.devices}
-          // One click runs the whole join: devices, then access, then the room.
           onJoin={() => send({ type: "SELECT_DEVICES", devices: DEFAULT_DEVICES, name, join: true })}
           toasts={[]}
         />

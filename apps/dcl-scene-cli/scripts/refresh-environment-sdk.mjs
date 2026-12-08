@@ -1,7 +1,5 @@
 #!/usr/bin/env node
-// Refresh only the environment bindings in the pinned CLI SDK. The original blob builder is
-// absent from this tree; rebuilding its complete core from another SDK would discard patches.
-// Keep the original core intact and install generated bindings through its lazy module registry.
+// Refreshes only the environment bindings in the pinned CLI SDK. The original blob builder is absent, so the core stays intact and bindings go in through its lazy module registry.
 import { createRequire } from 'node:module'
 import { readFile, writeFile, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -29,7 +27,6 @@ const transpile = text => ts.transpileModule(text, {compilerOptions: {
   target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS, esModuleInterop: true
 }}).outputText
 try {
-  // The component factory declarations are copied from the generator's AST, not reimplemented.
   const index = ts.createSourceFile('index.ts', await source('components/generated/index.gen.ts'), ts.ScriptTarget.Latest, true)
   const declarations = names.map(name => {
     const statement = index.statements.find(s => ts.isVariableStatement(s) && s.declarationList.declarations.some(d => d.name.getText(index) === name))
@@ -53,7 +50,6 @@ try {
     visited.add(relative)
     const text = await source(relative)
     files[`node_modules/@dcl/ecs/dist-cjs/${relative.replace(/\.ts$/, '.js')}`] = transpile(text)
-    // Only generated protobuf dependencies belong to this refresh. Schema type imports disappear.
     const parsed = ts.createSourceFile(relative, text, ts.ScriptTarget.Latest, true)
     for (const statement of parsed.statements) {
       if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) continue
@@ -64,7 +60,6 @@ try {
     }
   }
   for (const name of names) await collect(`components/generated/${name}.gen.ts`)
-  // Common codecs already present in the pinned SDK are deliberately not overwritten below.
   const indexAppend = `\n;(function(exports){\n${factories}\n${names.map(n => `exports.componentDefinitionByName['core::${n}'] = exports.${n};`).join('\n')}\n})(exports);\n`
   const globalAppend = '\n' + names.map(n => `exports.${n} = require('./index.gen').${n}(require('../../runtime/initialization').engine);`).join('\n') + '\n'
   const protoImports = protoPaths.map((p, i) => `import * as proto${i} from '${path.join(sdk, 'components/generated', p)}'`).join('\n') + `\nimport * as gradients from '${path.join(sdk, 'components/generated/pb/decentraland/common/gradient.gen')}'`;
@@ -104,8 +99,7 @@ for (const key of ['@dcl/ecs', '@dcl/sdk/ecs', '@dcl/ecs/dist/components']) {
 }
 `
   const result = await build({stdin:{contents:entry, resolveDir:root, loader:'ts'}, bundle:true, format:'iife', platform:'neutral', target:'es2020', write:false, minify:true, nodePaths:[path.join(root,'library/js-sdk-toolchain/node_modules')]})
-  // The blob's TypeScript surface is one ambient declaration bundle in @dcl/js-runtime.
-  // Emit declarations from the same generated TS, then resolve imports to that bundle's names.
+  // The blob's TS surface is one ambient bundle in @dcl/js-runtime: emit declarations from the generated TS, then resolve imports to its names.
   const ambient = (relative, text) => {
     const options = {target:ts.ScriptTarget.ES2020, module:ts.ModuleKind.ESNext, declaration:true, emitDeclarationOnly:true, noResolve:true}
     const host = ts.createCompilerHost(options)
@@ -132,7 +126,6 @@ for (const key of ['@dcl/ecs', '@dcl/sdk/ecs', '@dcl/ecs/dist/components']) {
   const globals = names.map(name => globalSource.statements.find(statement => ts.isVariableStatement(statement) && statement.declarationList.declarations.some(d => d.name.getText(globalSource) === name)).getText(globalSource)).join('\n')
   declarationsAppend += ambient('components/generated/global.gen.ts', componentType + pbImports + '\n' + globals)
   declarationsAppend += ambient('components/generated/types.gen.ts', "export * from './pb/decentraland/common/gradient.gen'")
-  // Record generated source inputs and bundle bytes. ZIP handling preserves every untouched entry.
   const payload = {files, marker, indexAppend, globalAppend, extension:result.outputFiles[0].text.replaceAll("__dclEnvironmentRegistry", "module.exports"), inputs, selectedMappings, declarationsAppend, typesAppend: transpile("export * from './pb/decentraland/common/gradient.gen'")}
   await writeFile(path.join(temp,'payload.json'), JSON.stringify(payload))
   execFileSync('python3', [path.join(path.dirname(fileURLToPath(import.meta.url)), 'refresh-environment-sdk.py'), archive, path.join(temp,'payload.json')], {stdio:'inherit'})

@@ -32,8 +32,6 @@ export const PROTOCOL_VERSION = 1;
  * the wire. The mirror rebuilds richer shapes (e.g. Map) on the inspector side.
  */
 
-// --- Commands: inspector → renderer ---------------------------------------
-
 export type RendererCommand =
   | { kind: 'setSelection'; entities: Entity[] }
   | { kind: 'setGridVisible'; visible: boolean }
@@ -95,8 +93,6 @@ export type RendererOutbound =
 export type OutboundEventName = keyof RendererEvents;
 export type OutboundEventPayload = RendererEvents[OutboundEventName];
 
-// --- Snapshot: the pushed state the mirror answers sync reads from ---------
-
 /**
  * Each sub-object MUST be sent whole (the inspector-side mirror shallow-merges
  * top-level keys; a partial sub-object would drop its unsent fields).
@@ -123,11 +119,8 @@ export interface RendererSnapshot {
     hidden: string[];
   };
   metrics: { triangles: number; bodies: number; materials: number; textures: number };
-  /** Entities currently outside the layout bounds. */
   entitiesOutsideLayout: Entity[];
-  /** Ground/parcel plane centers. */
   groundPlanes: GroundPlane[];
-  /** Per-frame entity world positions, as `[entity, {x,y,z}]` pairs (Map on the wire). */
   entityPositions: Array<[Entity, Vector3]>;
 }
 
@@ -138,13 +131,10 @@ export interface RendererSnapshot {
  * Worker/iframe MessageTransport.
  */
 export interface RendererTransport {
-  /** Inspector → renderer: fire-and-forget command. */
   sendCommand(command: RendererCommand): void;
-  /** Inspector → renderer: request awaiting a single typed response. */
   request<K extends RendererRequest['kind']>(
     request: Extract<RendererRequest, { kind: K }>,
   ): Promise<RendererRequestResult[K]>;
-  /** Renderer → inspector: subscribe to events and snapshot pushes. */
   onOutbound(handler: (message: RendererOutbound) => void): () => void;
   /**
    * Inspector side: register the handler that answers renderer→inspector
@@ -156,14 +146,12 @@ export interface RendererTransport {
       request: Extract<InspectorRequest, { kind: K }>,
     ) => Promise<InspectorRequestResult[K]>,
   ): () => void;
-  /** Renderer side: ask the inspector to fulfil a request (asset loading). */
   requestInspector?<K extends InspectorRequest['kind']>(
     request: Extract<InspectorRequest, { kind: K }>,
   ): Promise<InspectorRequestResult[K]>;
   dispose(): void;
 }
 
-/** What the inspector side provides to answer renderer asset requests. */
 export interface AssetProvider {
   getFile(src: string): Promise<Uint8Array | null>;
 }

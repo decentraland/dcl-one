@@ -21,14 +21,11 @@ function* processImportAsset(action: ReturnType<typeof importAsset>) {
 }
 
 export function* importAssetSaga(importAssetActionType: ActionPattern): any {
-  // Create a channel that buffers all importAsset actions
   const channel = yield actionChannel(importAssetActionType);
 
   while (true) {
-    // Take one action at a time from the channel
     const action: ReturnType<typeof importAsset> = yield take(channel);
 
-    // Process the import sequentially
     yield call(processImportAsset, action);
   }
 }

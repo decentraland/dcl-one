@@ -46,7 +46,6 @@ const thirdParty: ThirdParty = {
   published: false
 }
 
-/** Encodes the call with the registry ABI and decodes it back: proves the args fit the contract's signature. */
 function roundTrip(call: ReturnType<typeof buildBuyItemSlotsCall>): any[] {
   expect(call.contract.address).toBe(REGISTRY.address)
   return decodeCall(call) as any[]
@@ -302,7 +301,6 @@ describe('fetchThirdPartyPrice', () => {
   })
 })
 
-/** The registry's `thirdParties` outputs, as the chain returns them. */
 function thirdPartyRecord({
   root = zeroHash,
   maxItems = 0n,

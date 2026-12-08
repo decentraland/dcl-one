@@ -56,7 +56,6 @@ const DEPTH_CUE_FRAGMENT_SHADER = `
   }
 `;
 
-// Types for better type safety
 type EntityTransformData = {
   initialRotation: Quaternion;
   offset?: Vector3;
@@ -84,7 +83,6 @@ type AxisDepthCueData = {
 // Visual/picking config: make the rotation rings easier to hit without changing their diameter
 const ROTATION_RING_THICKNESS_MULTIPLIER = 2.25;
 
-// Helper class for entity rotation calculations
 class EntityRotationHelper {
   static getWorldRotation(entity: EcsEntity): Quaternion {
     if (!entity.rotationQuaternion) return Quaternion.Identity();
@@ -126,12 +124,10 @@ class EntityRotationHelper {
       entity.rotationQuaternion.copyFrom(rotation);
     }
 
-    // Force update world matrix
     entity.computeWorldMatrix(true);
   }
 }
 
-// Helper class for multi-entity operations
 class MultiEntityHelper {
   static calculateCentroid(entities: EcsEntity[]): Vector3 {
     if (entities.length === 0) return Vector3.Zero();
@@ -162,7 +158,6 @@ class MultiEntityHelper {
   }
 }
 
-// Helper class for gizmo synchronization
 class GizmoSyncHelper {
   static syncGizmoRotation(
     gizmoNode: TransformNode,
@@ -172,12 +167,10 @@ class GizmoSyncHelper {
     if (entities.length === 0) return;
 
     if (isWorldAligned) {
-      // World aligned: reset to identity rotation
       if (gizmoNode.rotationQuaternion) {
         gizmoNode.rotationQuaternion.set(0, 0, 0, 1);
       }
     } else {
-      // Local aligned: sync with the first entity's rotation (if single entity)
       if (entities.length === 1) {
         const entity = entities[0];
         if (entity.rotationQuaternion && gizmoNode.rotationQuaternion) {
@@ -185,7 +178,6 @@ class GizmoSyncHelper {
           gizmoNode.rotationQuaternion.copyFrom(worldRotation);
         }
       } else {
-        // For multiple entities, always reset to identity rotation
         if (gizmoNode.rotationQuaternion) {
           gizmoNode.rotationQuaternion.set(0, 0, 0, 1);
         }
@@ -196,13 +188,11 @@ class GizmoSyncHelper {
   }
 }
 
-// Helper class for smooth snapping calculations
 class SmoothSnapHelper {
   static getRotationAngle(quaternion: Quaternion): number {
     const normalized = quaternion.normalize();
     const { w } = normalized;
 
-    // For very small rotations, return 0
     if (Math.abs(w) > 0.9999) {
       return 0;
     }
@@ -215,23 +205,19 @@ class SmoothSnapHelper {
     lastAppliedAngle: number | undefined,
     snapThreshold: number,
   ): boolean {
-    // If snapping is disabled, always apply rotation immediately
     if (!snapManager.isEnabled()) {
       return true;
     }
 
     if (lastAppliedAngle === undefined) {
-      // First time, apply snap if we've moved significantly
       return Math.abs(currentAngle) >= snapThreshold * 0.5;
     }
 
-    // Check if we've moved enough to warrant a new snap
     const angleDifference = Math.abs(currentAngle - lastAppliedAngle);
     return angleDifference >= snapThreshold;
   }
 
   static getSnapThreshold(): number {
-    // Get snap threshold in radians from the snap manager
     return snapManager.getRotationSnap();
   }
 
@@ -247,24 +233,19 @@ export class RotationGizmo implements IGizmoTransformer {
   private currentEntityIds = new Set<Entity>();
   private dragState: DragState | null = null;
 
-  // Observers
   private dragStartObserver: any = null;
   private dragObserver: any = null;
   private dragEndObserver: any = null;
 
-  // Callbacks
   private updateEntityRotation: ((entity: EcsEntity) => void) | null = null;
   private updateEntityPosition: ((entity: EcsEntity) => void) | null = null;
   private dispatchOperations: (() => void) | null = null;
 
-  // Configuration
   private isWorldAligned = true;
   private sceneContext: any = null;
 
-  // Store original materials for customization
   private originalMaterials: Map<any, { colored: any; hover: any }> = new Map();
 
-  // Depth-cue: outward-facing side of each loop brighter, inward duller
   private depthCueAxisData: AxisDepthCueData[] = [];
   private beforeRenderObserver: Nullable<Observer<Scene>> = null;
 
@@ -283,7 +264,6 @@ export class RotationGizmo implements IGizmoTransformer {
   private customizeGizmoAppearance(): void {
     if (!this.rotationGizmo) return;
 
-    // Access axis gizmos (xGizmo, yGizmo, zGizmo) - these are public properties
     const axisGizmos = [
       this.rotationGizmo.xGizmo,
       this.rotationGizmo.yGizmo,
@@ -293,12 +273,10 @@ export class RotationGizmo implements IGizmoTransformer {
     for (const gizmo of axisGizmos) {
       if (!gizmo) continue;
 
-      // Access public material properties
       const coloredMaterial = gizmo.coloredMaterial;
       const hoverMaterial = gizmo.hoverMaterial;
 
       if (coloredMaterial && hoverMaterial) {
-        // Store original materials for reference
         this.originalMaterials.set(gizmo, {
           colored: coloredMaterial,
           hover: hoverMaterial,
@@ -309,14 +287,12 @@ export class RotationGizmo implements IGizmoTransformer {
         const originalColor = coloredMaterial.diffuseColor || new Color3(1, 1, 1);
         const originalEmissive = coloredMaterial.emissiveColor || new Color3(0, 0, 0);
 
-        // Make hover color brighter (1.5x) while preserving the original color
         hoverMaterial.diffuseColor = new Color3(
           Math.min(1, originalColor.r * 1.5),
           Math.min(1, originalColor.g * 1.5),
           Math.min(1, originalColor.b * 1.5),
         );
 
-        // Increase emissive to make it appear thicker/brighter
         hoverMaterial.emissiveColor = new Color3(
           Math.min(1, originalEmissive.r + originalColor.r * 0.6),
           Math.min(1, originalEmissive.g + originalColor.g * 0.6),
@@ -392,7 +368,6 @@ export class RotationGizmo implements IGizmoTransformer {
     if (dot > 0.999999) return Quaternion.Identity();
 
     if (dot < -0.999999) {
-      // 180° rotation; pick an arbitrary orthogonal axis
       const arbitrary = Math.abs(f.x) < 0.1 ? Vector3.Right() : Vector3.Up();
       const axis = Vector3.Cross(f, arbitrary).normalize();
       return Quaternion.RotationAxis(axis, Math.PI);
@@ -471,7 +446,6 @@ export class RotationGizmo implements IGizmoTransformer {
       scene,
     );
 
-    // Align tmp torus axis to match the existing mesh's symmetry axis
     tmp.refreshBoundingInfo(true);
     const tmpExt = tmp.getBoundingInfo().boundingBox.extendSize;
     const tmpAxisIdx = this.getSmallestExtentAxisIndex(tmpExt);
@@ -621,12 +595,10 @@ export class RotationGizmo implements IGizmoTransformer {
   enable(): void {
     if (!this.gizmoManager.gizmos.rotationGizmo) return;
     this.rotationGizmo = this.gizmoManager.gizmos.rotationGizmo;
-    // Run customization when rotation gizmo is enabled so first use shows new gizmo
     this.customizeGizmoAppearance();
     this.thickenRotationLoops();
     this.applyDepthCueToRotationLoops();
     this.setupDragObservables();
-    // Configure gizmo to only work with left click
     configureGizmoButtons(this.gizmoManager.gizmos.rotationGizmo, [LEFT_BUTTON]);
   }
 
@@ -643,7 +615,6 @@ export class RotationGizmo implements IGizmoTransformer {
     this.currentEntities = entities;
     this.currentEntityIds = new Set(entities.map(e => e.entityId));
 
-    // Check if entities changed
     const entitiesChanged =
       previousEntityIds.size !== this.currentEntityIds.size ||
       Array.from(this.currentEntityIds).some(id => !previousEntityIds.has(id));
@@ -652,7 +623,6 @@ export class RotationGizmo implements IGizmoTransformer {
     // This fixes the bug where gizmo doesn't reset when switching entities
     this.syncGizmoRotation();
 
-    // If world-aligned and entities changed, ensure gizmo is reset to identity
     if (this.isWorldAligned && entitiesChanged) {
       if (this.gizmoManager.attachedNode) {
         const gizmoNode = this.gizmoManager.attachedNode as TransformNode;
@@ -687,7 +657,6 @@ export class RotationGizmo implements IGizmoTransformer {
   }
 
   setSnapDistance(_distance: number): void {
-    // We handle the snap distance in the snap manager
     return;
   }
 
@@ -697,7 +666,6 @@ export class RotationGizmo implements IGizmoTransformer {
     if (selectionChanged) {
       this.clearDragState();
       this.initializeDragState(entities, gizmoNode);
-      // Update current entity IDs for selection change detection
       this.currentEntityIds = new Set(entities.map(e => e.entityId));
     } else {
       this.updateDragStateRotations(entities);
@@ -708,7 +676,6 @@ export class RotationGizmo implements IGizmoTransformer {
       this.initializeDragState(entities, gizmoNode);
     }
 
-    // Store the initial gizmo rotation for delta calculation
     this.dragState!.startRotation = gizmoNode.rotationQuaternion?.clone() || Quaternion.Identity();
 
     // For world-aligned mode, allow the gizmo to rotate during drag
@@ -716,8 +683,6 @@ export class RotationGizmo implements IGizmoTransformer {
     if (this.isWorldAligned && this.rotationGizmo) {
       this.dragState!.initialGizmoRotation =
         gizmoNode.rotationQuaternion?.clone() || Quaternion.Identity();
-      // Temporarily allow the gizmo to rotate with the attached mesh
-      // This makes the whole gimbal rotate during drag
       this.rotationGizmo.updateGizmoRotationToMatchAttachedMesh = true;
     }
   }
@@ -725,7 +690,6 @@ export class RotationGizmo implements IGizmoTransformer {
   update(entities: EcsEntity[], gizmoNode: TransformNode): void {
     if (entities.length === 0) return;
 
-    // Ensure dragState exists
     if (!this.dragState) {
       console.warn('RotationGizmo: No drag state found, initializing...');
       this.initializeDragState(entities, gizmoNode);
@@ -743,11 +707,8 @@ export class RotationGizmo implements IGizmoTransformer {
       this.updateMultipleEntitiesRotation();
     }
 
-    // Restore world-aligned behavior: disable rotation matching and reset gizmo
     if (this.isWorldAligned && this.rotationGizmo) {
-      // Disable rotation matching first
       this.rotationGizmo.updateGizmoRotationToMatchAttachedMesh = false;
-      // Then sync/reset the gizmo rotation back to identity
       this.syncGizmoRotation();
     } else if (!this.isWorldAligned) {
       // For local alignment, let the gizmo maintain its current rotation
@@ -757,7 +718,6 @@ export class RotationGizmo implements IGizmoTransformer {
     this.clearDragState();
   }
 
-  // Private methods for drag observable management
   private setupDragObservables(): void {
     if (!this.gizmoManager.gizmos.rotationGizmo) return;
 
@@ -809,7 +769,6 @@ export class RotationGizmo implements IGizmoTransformer {
     }
   }
 
-  // Private methods for drag state management
   private clearDragState(): void {
     if (this.dragState?.multiTransform) {
       this.dragState.multiTransform.dispose();
@@ -880,7 +839,6 @@ export class RotationGizmo implements IGizmoTransformer {
     }
   }
 
-  // Private methods for entity updates
   private updateSingleEntity(entity: EcsEntity, gizmoNode: TransformNode): void {
     if (!gizmoNode.rotationQuaternion || !this.dragState) return;
 
@@ -907,11 +865,9 @@ export class RotationGizmo implements IGizmoTransformer {
     if (hasRotated) {
       const rotationDelta = this.dragState!.startRotation.invert().multiply(currentGizmoRotation);
 
-      // Calculate the accumulated rotation angle since drag start
       const accumulatedAngle = SmoothSnapHelper.getRotationAngle(rotationDelta);
       const snapThreshold = SmoothSnapHelper.getSnapThreshold();
 
-      // Check if we should apply the snap based on the accumulated angle
       const shouldApplySnap = SmoothSnapHelper.shouldApplySnap(
         accumulatedAngle,
         this.dragState!.lastAppliedSnapAngle,
@@ -919,19 +875,16 @@ export class RotationGizmo implements IGizmoTransformer {
       );
 
       if (shouldApplySnap) {
-        // Apply the snapped rotation
         const snappedRotationDelta = this.snapRotation(rotationDelta);
         const newWorldRotation = snappedRotationDelta.multiply(data.initialRotation);
 
         EntityRotationHelper.applyRotationToEntity(entity, newWorldRotation, this.isWorldAligned);
 
-        // Update the last applied snap angle to the accumulated angle
         this.dragState!.lastAppliedSnapAngle = accumulatedAngle;
       }
       // If we shouldn't apply snap, the entity keeps its current rotation
       // The gizmo continues to move freely until the next threshold
     } else {
-      // Gizmo hasn't rotated, keep the entity's initial rotation
       EntityRotationHelper.applyRotationToEntity(entity, data.initialRotation, this.isWorldAligned);
     }
   }
@@ -946,14 +899,11 @@ export class RotationGizmo implements IGizmoTransformer {
     const hasRotated = !currentGizmoRotation.equals(this.dragState!.startRotation);
 
     if (hasRotated) {
-      // Calculate the rotation delta from the start of the drag
       const rotationDelta = this.dragState!.startRotation.invert().multiply(currentGizmoRotation);
 
-      // Calculate the accumulated rotation angle since drag start
       const accumulatedAngle = SmoothSnapHelper.getRotationAngle(rotationDelta);
       const snapThreshold = SmoothSnapHelper.getSnapThreshold();
 
-      // Check if we should apply the snap based on the accumulated angle
       const shouldApplySnap = SmoothSnapHelper.shouldApplySnap(
         accumulatedAngle,
         this.dragState!.lastAppliedSnapAngle,
@@ -961,7 +911,6 @@ export class RotationGizmo implements IGizmoTransformer {
       );
 
       if (shouldApplySnap) {
-        // Apply the snapped rotation
         const snappedGizmoRotation = this.snapRotation(currentGizmoRotation);
 
         // For local alignment, the gizmo rotation represents the target world rotation
@@ -977,36 +926,30 @@ export class RotationGizmo implements IGizmoTransformer {
           }
           entity.rotationQuaternion.copyFrom(localRotation);
         } else {
-          // No parent, world rotation is local rotation
           if (!entity.rotationQuaternion) {
             entity.rotationQuaternion = new Quaternion();
           }
           entity.rotationQuaternion.copyFrom(snappedGizmoRotation);
         }
 
-        // Update the last applied snap angle to the accumulated angle
         this.dragState!.lastAppliedSnapAngle = accumulatedAngle;
       }
       // If we shouldn't apply snap, the entity keeps its current rotation
       // The gizmo continues to move freely until the next threshold
     } else {
-      // Gizmo hasn't rotated, keep the entity's initial rotation
       if (!entity.rotationQuaternion) {
         entity.rotationQuaternion = new Quaternion();
       }
       entity.rotationQuaternion.copyFrom(data.initialRotation);
     }
 
-    // Force update world matrix
     entity.computeWorldMatrix(true);
   }
 
   private updateMultipleEntities(entities: EcsEntity[], gizmoNode: TransformNode): void {
     if (!gizmoNode.rotationQuaternion || !this.dragState) return;
 
-    // Ensure we have the multiTransform and initial data
     if (!this.dragState.multiTransform || this.dragState.transformData.size === 0) {
-      // If we don't have the data, recreate them
       this.clearDragState();
       this.initializeDragState(entities, gizmoNode);
     }
@@ -1017,11 +960,9 @@ export class RotationGizmo implements IGizmoTransformer {
     if (hasRotated) {
       const rotationDelta = this.dragState.startRotation.invert().multiply(currentGizmoRotation);
 
-      // Calculate the accumulated rotation angle since drag start
       const accumulatedAngle = SmoothSnapHelper.getRotationAngle(rotationDelta);
       const snapThreshold = SmoothSnapHelper.getSnapThreshold();
 
-      // Check if we should apply the snap based on the accumulated angle
       const shouldApplySnap = SmoothSnapHelper.shouldApplySnap(
         accumulatedAngle,
         this.dragState.lastAppliedSnapAngle,
@@ -1029,12 +970,10 @@ export class RotationGizmo implements IGizmoTransformer {
       );
 
       if (shouldApplySnap) {
-        // Apply the snapped rotation
         const snappedRotationDelta = this.snapRotation(rotationDelta);
 
         this.applyRotationToMultipleEntities(entities, snappedRotationDelta);
 
-        // Update the last applied snap angle to the accumulated angle
         this.dragState.lastAppliedSnapAngle = accumulatedAngle;
       }
       // If we shouldn't apply snap, the entities keep their current rotation
@@ -1097,11 +1036,9 @@ export class RotationGizmo implements IGizmoTransformer {
       entity.rotationQuaternion.copyFrom(worldRotation);
     }
 
-    // Force update world matrix
     entity.computeWorldMatrix(true);
   }
 
-  // Private utility methods
   private hasSelectionChanged(entities: EcsEntity[]): boolean {
     const newEntityIds = new Set(entities.map(e => e.entityId));
 
@@ -1119,14 +1056,12 @@ export class RotationGizmo implements IGizmoTransformer {
 
     const gizmoNode = this.gizmoManager.attachedNode as TransformNode;
 
-    // Always ensure world-aligned gizmo is reset to identity, regardless of previous state
     if (this.isWorldAligned) {
       if (gizmoNode.rotationQuaternion) {
         gizmoNode.rotationQuaternion.set(0, 0, 0, 1);
       }
       gizmoNode.computeWorldMatrix(true);
     } else {
-      // For local alignment, use the helper
       GizmoSyncHelper.syncGizmoRotation(gizmoNode, this.currentEntities, this.isWorldAligned);
     }
   }

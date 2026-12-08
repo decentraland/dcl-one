@@ -597,7 +597,6 @@ impl ChainIndex for CollectionsV1Index {
                 );
             }
         }
-        // The closed v1 set waits for no creation read.
         Ok(None)
     }
 }
@@ -875,7 +874,6 @@ mod tests {
         let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
             return;
         };
-        // A mirror row the projection replaces.
         sqlx::query(
             "INSERT INTO shop.collections (network, contract_address, chain_id, name, symbol, creator, owner, urn, \
                  is_completed, is_approved, is_editable, items_count, minters, managers, search_is_store_minter, \
@@ -969,7 +967,6 @@ mod tests {
             .await
             .unwrap();
         drop(conn);
-        // A copy the mirror left of a collection the walk does not project.
         sqlx::query(
             "INSERT INTO shop.v1_royalty_collection (contract_address, urn, creator) \
              VALUES ('0xabababababababababababababababababababab', 'urn:gone', '0xab')",
@@ -1157,12 +1154,10 @@ mod tests {
         };
         const ONE: Option<&str> = Some("catalyst_index_collections_v1_unrepresented_items 1");
 
-        // Nothing owned yet: a rolled-back first publication sets nothing.
         let (recorder, handle) = process();
         {
             let _local = dcl_metrics::set_default_local_recorder(&recorder);
             let ix = CollectionsV1Index::projecting(true);
-            // A failed close never calls `published`.
             publish_at(&pool, &ix, upto, false).await;
             ix.abandon();
             assert_eq!(gauge(&handle), None, "a rollback sets nothing");
@@ -1171,7 +1166,6 @@ mod tests {
             assert_eq!(gauge(&handle).as_deref(), ONE, "the committed count");
         }
 
-        // A restart: a quiet publication (nothing walked since) restores it.
         let (recorder, handle) = process();
         {
             let _local = dcl_metrics::set_default_local_recorder(&recorder);
@@ -1214,10 +1208,7 @@ mod tests {
         drop(conn);
         project(&pool, upto).await;
         owning::own(&pool, "ethereum", 1, upto, 60).await;
-        // Polygon too, empty: a priced read needs a source on every network.
         owning::own(&pool, "matic", 137, 100, 60).await;
-        // The item reads also join the open trades: local writes are their
-        // source, and the trade-events index has published.
         super::super::trade_events::tests::publish_cursors(&pool).await;
         let state = Arc::new(MarketplaceState::new(
             pool.clone(),

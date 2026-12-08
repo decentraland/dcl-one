@@ -32,14 +32,12 @@ import { Switch } from '../../Switch'
 import { cx } from '@/data/lib/creators/cx'
 import styles from './SellItemModal.module.css'
 
-
 export type SellFormValues = {
   selfBeneficiary: boolean
   beneficiary: string
   price: PriceFormValues
   free: boolean
   withExpiration: boolean
-  /** `YYYY-MM-DD`, as the native date input reports it. */
   expirationDate: string
 }
 
@@ -61,17 +59,13 @@ export type SellSubmission = {
 type Props = {
   item: Item
   session: Session
-  /** Restores a previous attempt's form after a failure. */
   initialValues?: SellFormValues
-  /** Warns that buyers get the last approved version while edits await the committee. */
   hasPendingChanges?: boolean
-  /** A submit is in flight (custodial wallet, no prompt to wait for): the form dims and the button spins. */
   busy: boolean
   onSubmit: (values: SellFormValues, submission: SellSubmission) => void
   onClose: () => void
 }
 
-/** Resolves the form into what gets signed, or null while something is still missing or invalid. */
 export function toSubmission(values: SellFormValues, address: string, now = Date.now()): SellSubmission | null {
   const beneficiary = values.selfBeneficiary ? address : values.beneficiary
   if (!values.free && !isValidAddress(beneficiary)) return null
@@ -90,7 +84,6 @@ export function toSubmission(values: SellFormValues, address: string, now = Date
   }
 }
 
-/** The Sell Item form: beneficiary, price in credits or MANA (or giveaway), optional expiration date. */
 export function SellItemModal({
   item,
   session,
@@ -123,7 +116,6 @@ export function SellItemModal({
   function handleSubmit(event: FormEvent) {
     event.preventDefault()
     if (busy) return
-    // Re-derived at submit time: the memoized check may hold a stale `now` if the form sat open past midnight.
     const fresh = toSubmission(values, session.address)
     if (fresh) onSubmit(values, fresh)
   }

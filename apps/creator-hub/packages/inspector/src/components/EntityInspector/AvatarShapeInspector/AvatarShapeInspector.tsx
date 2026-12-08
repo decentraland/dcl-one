@@ -95,8 +95,7 @@ function isLocalAsset(node: TreeNode | undefined): node is AssetNodeItem {
 
 export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
   const { AvatarShape } = sdk.components;
-  // On the Player, AvatarShape changes each visitor's own avatar: an unset field keeps their
-  // profile, and the fields only an NPC uses are left out.
+  // On the Player, AvatarShape changes each visitor's own avatar: an unset field keeps their profile.
   const isPlayer = entity === PLAYER;
   const hasAvatarShape = useHasComponent(entity, AvatarShape);
   // Tolerance 0: one hex step of a colour is 1/255, under the default tolerance of 0.01.
@@ -108,7 +107,6 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
   const copyToSlotName = useCopyToSlotName();
   const [resolved, setResolved] = useState<ReadonlyMap<string, WearableItem>>(new Map());
   const [flyout, setFlyout] = useState<OpenFlyout | null>(null);
-  // Slots just added from a + menu, shown before an item is chosen for them.
   const [pending, setPending] = useState<ReadonlySet<WearableCategory>>(new Set());
   // A slot added from a + menu, waiting for its random base item: a choice made meanwhile, or the
   // slot's picker closed empty, cancels it.
@@ -247,7 +245,6 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
     dropPending(category);
   };
 
-  // A slot added from a + menu gets a random base item to start from, and its picker opens.
   const addSlot = async (category: WearableCategory, anchor: HTMLElement | null) => {
     const start = Symbol(category);
     startingRef.current.set(category, start);
@@ -646,7 +643,6 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
         onSelect={item => void putOn(item)}
         onClear={() => flyoutCategory && clearSlot(flyoutCategory)}
         onClose={() => {
-          // a slot added from a + menu and left without an item goes away
           if (flyoutCategory && !flyoutWorn) dropPending(flyoutCategory);
           setFlyout(null);
         }}

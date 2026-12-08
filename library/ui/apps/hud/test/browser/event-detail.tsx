@@ -1,6 +1,3 @@
-// The real event detail for the real-browser test (library/ui/test/hud-event-detail.browser.build.test.ts): one
-// event with a cover and a description taller than the panel, opened through the popup host as the Events page
-// opens it, under a session that holds only what the detail reads.
 import { createRoot } from 'react-dom/client'
 import type { EventData } from '@explorer-core/engine/protocol'
 import '../../../../foundations/foundations.css'
