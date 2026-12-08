@@ -20327,11 +20327,11 @@
     },
     {
       "path": "library/ui/components/ButtonDownload/ButtonDownload.module.css",
-      "sha256": "0512f79f587d9561dd66eff689f368a09f937e6a5aff8c5aae652a25abd6f66f"
+      "sha256": "8b7b721ae1101c06834946cd669e548d8e7c2b4c583afb32b19a52ce80814360"
     },
     {
       "path": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
-      "sha256": "1b7f98bd94c49e0bc19ab32da6c1393992a3e3ad05e0fcc6361509e47bb3bba3"
+      "sha256": "f8b74508f1fa3764e442c649593e064549b81e392da0b86a1708d920a39278bb"
     },
     {
       "path": "library/ui/components/CardActionButton/CardActionButton.module.css",
