@@ -88,6 +88,7 @@ def main():
         docker(*schema, 'migrate')
         env = {
             'DATABASE_URL': database, 'NODE_POSTURE': 'journey', 'SERVE_UNSYNCED': 'true',
+            'SERVE_STANDALONE': 'true',
             'LIVEKIT_ALLOW_DEV_CREDS': 'true', 'LIVEKIT_HOST': '127.0.0.1:7880',
             'ENCRYPTION_KEY': secrets.token_hex(32), 'SCENE_HOST_ENABLED': 'false',
             'PG_POOL_SIZE': '8', 'PUBLIC_URL': 'http://localhost:5212',
@@ -114,7 +115,7 @@ def main():
             ''', url, 'text' if body == 'text' else 'json' if body else '', check=False)
             return json.loads(result.stdout) if result.returncode == 0 else None
         api_url, sites_url = 'http://api:5210', 'http://sites:5212'
-        wait_until(lambda: get(api_url + '/about'), 'API HTTP readiness')
+        wait_until(lambda: get(api_url + '/health'), 'API HTTP readiness')
         wait_until(lambda: get(sites_url + '/'), 'Sites HTTP readiness')
         # The API and Sites ship one canonical error document. Use HTTP directly
         # so the test can send the navigation metadata a browser gives nginx.
@@ -205,7 +206,7 @@ def main():
                                  '-h', '127.0.0.1', check=False).returncode == 0, 'restarted PostgreSQL')
         wait_until(lambda: get(api_url + '/places/api/places?limit=1'), 'API database reconnection')
         docker('restart', api)
-        wait_until(lambda: get(api_url + '/about'), 'restarted API')
+        wait_until(lambda: get(api_url + '/health'), 'restarted API')
         assert sql('SELECT value FROM public.image_smoke').stdout.strip() == 'preserved'
         print('Image smoke passed: non-root, read-only root, schema guards, API/Sites/docs/media, database and API restart.')
     finally:

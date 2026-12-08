@@ -70,7 +70,7 @@ describe('the lobby modal', () => {
       Object.defineProperty(window, 'innerHeight', { configurable: true, value: height })
     }
     try {
-      // No HUD scale installed here: 1, so a window under 1740×910 shrinks the frame by the smaller ratio.
+      // No HUD scale installed here: 1, so a window under 1740×1000 shrinks the frame by the smaller ratio.
       window_(870, 2000)
       render(
         <SessionProvider value={session}>
@@ -81,7 +81,8 @@ describe('the lobby modal', () => {
       )
       const frame = screen.getByRole('dialog', { name: 'Shop' })
       expect(frame.style.getPropertyValue('--frame-scale')).toBe('0.5')
-      await resized(() => window_(870, 455))
+      // The height alone bounds it: 500 of the frame's 1000.
+      await resized(() => window_(1740, 500))
       expect(frame.style.getPropertyValue('--frame-scale')).toBe('0.5')
       await resized(() => window_(435, 2000))
       expect(frame.style.getPropertyValue('--frame-scale')).toBe('0.25')

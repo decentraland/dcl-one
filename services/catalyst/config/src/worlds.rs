@@ -116,7 +116,7 @@ pub struct WorldsConfig {
     pub worlds_personal_world_max_size_bytes: u64,
 
     /// Parcels a world scene may span unless `worlds.world_limit_overrides` says otherwise.
-    #[arg(long, env = "MAX_PARCELS", default_value_t = 4, value_parser = clap::value_parser!(u32).range(1..))]
+    #[arg(long, env = "MAX_PARCELS", default_value_t = 90_000, value_parser = clap::value_parser!(u32).range(1..))]
     pub max_parcels: u32,
 
     /// Publish and own ENS (`*.eth`) worlds, their holder read on chain over ETH_RPC_URL.
@@ -528,9 +528,21 @@ pub struct WorldsConfig {
     #[arg(long, env = "BLOCKED_WORLD_NAMES", default_value = "")]
     pub blocked_world_names: String,
 
-    /// The NATS broker `serve` (comms' one link) and `catalyst pulse` meet on; unset, no island is ever delivered.
+    /// The NATS broker shared by Serve and Pulse. Required by Serve unless standalone mode is enabled.
     #[arg(long, env = "NATS_URL")]
     pub nats_url: Option<String>,
+
+    /// Permit one Serve process to run without a broker. A configured broker still carries fanout.
+    #[arg(
+        long,
+        env = "SERVE_STANDALONE",
+        action = clap::ArgAction::Set,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        default_value_t = false
+    )]
+    pub serve_standalone: bool,
 
     #[arg(
         long,
@@ -680,6 +692,33 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<Config, clap::Error> {
         Config::parse_for_tests(args)
+    }
+
+    #[test]
+    fn scene_parcel_limit_allows_large_worlds_and_remains_configurable() {
+        let config = parse(&["catalyst", "--database-url", "postgres:///test"]).unwrap();
+        assert_eq!(config.worlds.max_parcels, 90_000);
+        for cap in ["4", "100"] {
+            let config = parse(&[
+                "catalyst",
+                "--database-url",
+                "postgres:///test",
+                "--max-parcels",
+                cap,
+            ])
+            .unwrap();
+            assert_eq!(config.worlds.max_parcels, cap.parse::<u32>().unwrap());
+        }
+        assert!(
+            parse(&[
+                "catalyst",
+                "--database-url",
+                "postgres:///test",
+                "--max-parcels",
+                "0",
+            ])
+            .is_err()
+        );
     }
 
     #[test]

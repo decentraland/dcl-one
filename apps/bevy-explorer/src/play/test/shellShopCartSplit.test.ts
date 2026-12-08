@@ -14,7 +14,8 @@ import { BOOK, serverOffer, storeMint, storePrice } from '@shop/payment/fixtures
 import { itemAsset, type AssetId } from '@shop/model/asset'
 import { CHAIN } from '@shop/model/chain'
 import type { StoredLogin } from '@explorer-core/features/auth/sso'
-import { parseOperationEvent, SHOP_EVENT, SHOP_PROTOCOL, type ShopItemOperation, type ShopOperationEvent } from '@dcl/one-ui/apps/shop/shopProtocol'
+import type { ShellCommerceAnalytics } from '@explorer-core/features/shop/commerceAnalytics'
+import { parseOperationEvent, SHOP_EVENT, SHOP_PROTOCOL, type ShopItemOperation, type ShopOperationEvent, type ShopWalletKind } from '@dcl/one-ui/apps/shop/shopProtocol'
 import { cartStampFor, touchCart } from './cartRecordFixture'
 import { sharedClaims } from './tabLocks'
 import { createShellShop, RECEIPT_AUTO_MS, type ShellPurchaseHandlers, type ShellPurchaseView, type ShellShopServices } from '../shell/shop/purchase'
@@ -146,6 +147,8 @@ function page(
     services?: Partial<ShellShopServices>
     /** Who is signed in (LOGIN unless said; null: a guest). */
     login?: () => StoredLogin | null
+    walletKind?: () => ShopWalletKind
+    analytics?: ShellCommerceAnalytics
   } = {}
 ) {
   const shown: { view: ShellPurchaseView; handlers: ShellPurchaseHandlers }[] = []
@@ -156,9 +159,10 @@ function page(
   const signIn = vi.fn()
   const shell = createShellShop({
     login: opts.login ?? (() => LOGIN),
-    wallet: { kind: () => 'web3', provider: () => w.wallet },
+    wallet: { kind: opts.walletKind ?? (() => 'web3'), provider: () => w.wallet },
     ui: { show: (view, handlers) => void shown.push({ view, handlers }), hide: () => {} },
     post: (e) => void events.push(e),
+    analytics: opts.analytics,
     openExternal: vi.fn(),
     signIn,
     services: {
@@ -268,7 +272,8 @@ describe('a cart paid with Credits and MANA together', () => {
   describe('when it runs', () => {
     it('pays the split part first, then the Credits group, each credit named by its own id, and delivers both with receipts', async () => {
       const w = world()
-      const p = page(w)
+      const analytics = vi.fn<ShellCommerceAnalytics>()
+      const p = page(w, { analytics })
       await p.open([BOTH_A, BOTH_B])
       ;(await p.until('method')).handlers.onPay?.('split')
       await p.until('success')
@@ -293,6 +298,10 @@ describe('a cart paid with Credits and MANA together', () => {
         expect(e).not.toHaveProperty('cart')
         expect(e.cartReceipt).toEqual({ buyer: BUYER, operation: e.operation, items: e.items, boughtAt: w.clock.now, acked: false, auto: true })
       }
+      await vi.waitFor(() => expect(analytics.mock.calls).toEqual([
+        [BUYER, 'Shop Started Checkout', { checkout_source: 'cart', cart_size: 2, has_sufficient_credits: false }],
+        [BUYER, 'Shop Completed Purchase', { items_count: 2, payment_type: 'credits_and_mana', partial: false }]
+      ]))
     })
 
     it('pays a Credits group and then a MANA sale when no line is split', async () => {
@@ -344,7 +353,8 @@ describe('a cart paid with Credits and MANA together', () => {
       // No allowance yet for the gap: Authorize MANA goes first; then the node refuses the Credits part (402).
       const w = world({ authorize: (b) => (b.items[0]?.creditsCents != null ? { status: 402, body: { ok: false, error: 'insufficient', balanceCents: 0, requiredCents: 30 } } : undefined) })
       w.chain.allowances.delete(`137:${BUYER}:${MANAGER}`)
-      const p = page(w)
+      const analytics = vi.fn<ShellCommerceAnalytics>()
+      const p = page(w, { analytics })
       await p.open([BOTH_A, BOTH_B])
       ;(await p.until('method')).handlers.onPay?.('split')
       ;(await p.until('authorize')).handlers.onAuthorize?.()
@@ -354,6 +364,71 @@ describe('a cart paid with Credits and MANA together', () => {
       expect(authorizations(w)).toHaveLength(1)
       const [plan] = plansOf(w)
       expect(plan.parts.map((part) => part.state)).toEqual(['failed', 'cancelled'])
+      expect(analytics.mock.calls).toEqual([
+        [BUYER, 'Shop Started Checkout', { checkout_source: 'cart', cart_size: 2, has_sufficient_credits: false }]
+      ])
+      ;(await p.until('method')).handlers.onClose?.()
+      expect(analytics.mock.calls.at(-1)).toEqual([
+        BUYER, 'Shop Purchase Cancelled', { step: 'purchase', cart_size: 2, payment_type: 'credits_and_mana' }
+      ])
+    })
+
+    it.each([
+      { method: 'credits', change: 'the buyer' },
+      { method: 'split', change: 'the wallet kind' }
+    ] as const)('reports that $change changed when $method checkout cannot refresh refused terms', async ({ method, change }) => {
+      let login = LOGIN
+      let walletKind: ShopWalletKind = 'web3'
+      let finishAuthorization = (): void => {}
+      const authorization = new Promise<void>((resolve) => { finishAuthorization = resolve })
+      let finishClaim = (_release: () => void): void => {}
+      const replacementClaim = new Promise<() => void>((resolve) => { finishClaim = resolve })
+      const releaseOriginal = vi.fn()
+      const releaseReplacement = vi.fn()
+      const claim = vi.fn<ShellShopServices['claim']>()
+        .mockResolvedValueOnce(releaseOriginal)
+        .mockImplementationOnce(() => replacementClaim)
+      const w = world({
+        authorize: async () => {
+          await authorization
+          return { status: 402, body: { ok: false, error: 'insufficient', balanceCents: 0, requiredCents: 120 } }
+        }
+      })
+      const analytics = vi.fn<ShellCommerceAnalytics>()
+      const p = page(w, {
+        creditsCents: method === 'credits' ? 500 : 150,
+        login: () => login,
+        walletKind: () => walletKind,
+        analytics,
+        services: { claim }
+      })
+      await p.open([BOTH_A, BOTH_B])
+      ;(await p.until('method')).handlers.onPay?.(method)
+      await vi.waitFor(() => expect(authorizations(w)).toHaveLength(1))
+      if (change === 'the buyer') {
+        login = { ...LOGIN, address: STORE, identity: { ...LOGIN.identity, authChain: [{ type: 'SIGNER', payload: STORE, signature: '' }] } }
+      }
+      finishAuthorization()
+      if (change === 'the wallet kind') {
+        await vi.waitFor(() => expect(claim).toHaveBeenCalledTimes(2))
+        walletKind = 'managed'
+        finishClaim(releaseReplacement)
+      }
+
+      const { view, handlers } = await p.until('failed')
+      expect(view).toEqual({ step: 'failed', message: 'Your sign-in changed meanwhile. Open the item again to buy it.', retry: false })
+      expect(claim).toHaveBeenCalledTimes(change === 'the buyer' ? 1 : 2)
+      expect(releaseReplacement).toHaveBeenCalledTimes(change === 'the buyer' ? 0 : 1)
+      handlers.onClose?.()
+      expect(releaseOriginal).toHaveBeenCalledOnce()
+      expect(p.events.at(-1)).toMatchObject({ buyer: BUYER, state: 'failed' })
+      expect(new Set(p.events.map((event) => event.operation)).size).toBe(1)
+      expect(authorizations(w)).toHaveLength(1)
+      expect(relayedTo(w)).toEqual([])
+      expect(analytics.mock.calls).toEqual([
+        [BUYER, 'Shop Started Checkout', { checkout_source: 'cart', cart_size: 2, has_sufficient_credits: method === 'credits' }],
+        [BUYER, 'Shop Purchase Failed', { step: 'purchase', cart_size: 2, payment_type: method === 'split' ? 'credits_and_mana' : 'credits' }]
+      ])
     })
 
     it('holds the MANA sale back while the Credits group’s transaction isn’t found as its own', async () => {

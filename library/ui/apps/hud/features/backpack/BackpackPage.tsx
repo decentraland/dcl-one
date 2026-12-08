@@ -4,8 +4,9 @@
 // grid, and a right-hand detail panel. Wearables + Emotes tabs. Data via the bridge relay
 // of fetchWearablesPage; equipping goes back through setAvatar.
 
-import { Button, EmptyState, KeyCap, MaskIcon, Skeleton } from '@dcl/one-ui'
+import { Button, EmptyState, KeyCap, MaskIcon, Skeleton, Tooltip } from '@dcl/one-ui'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { track } from '@explorer-core/lib/analytics'
 import { Chip, ColorPicker, HintsButton, OptionMenu, Pager, SearchField, Tabs, WearableCard, showConfirm, preloadRarityPanels, rarityPanel, rarityTile, type Rarity, type TabItem, NameSeal } from '../../design'
 import allIcon from '../../assets/category-icons/all.png'
 import arrowLeftIcon from '../../assets/backpack/icon-arrow-left.webp'
@@ -41,6 +42,7 @@ import { EngineViewport } from '../engine/EngineViewport'
 import { MainMenuShell } from '../menu/MainMenuShell'
 import { BackpackModal } from './BackpackModal'
 import { OutfitSlotCard } from './OutfitSlotCard'
+import { orderEmotes } from './emoteOrder'
 import type { AvatarColorTarget, EngineViewportRegion, Emote, Outfit, Wearable } from '@explorer-core/engine/protocol'
 import type { BackpackState, EmotesState, OutfitHistory, ProfileState } from '../session/useEngineSession'
 import styles from './BackpackPage.module.css'
@@ -83,7 +85,6 @@ const HINTS = [HINT_ROTATE, ...HINTS_CAMERA, { icon: <MaskIcon src={leftClickIco
 const HINTS_MODAL = [HINT_ROTATE, ...HINTS_CAMERA, { icon: <MaskIcon src={leftClickIcon} size={20} />, text: 'Double-click items to equip.' }, HINT_EMOTE]
 
 const RARITIES: Rarity[] = ['base', 'common', 'uncommon', 'rare', 'epic', 'legendary', 'mythic', 'unique', 'exotic']
-const RARITY_RANK: Record<string, number> = Object.fromEntries(RARITIES.map((r, i) => [r, i]))
 const SHOP_URL = siteUrl('/shop')
 const MARKETPLACE_URL = siteUrl('/marketplace')
 
@@ -145,52 +146,61 @@ function CategoryTile({
   const [failed, setFailed] = useState(false)
   const filled = equipped != null
   return (
-    <button
-      type="button"
-      className={`${styles.slot} ${active ? styles.slotActive : ''}`.trim()}
-      aria-label={humanize(cat)}
-      aria-pressed={active}
-      onClick={onClick}
+    <Tooltip
+      appearance="hud"
+      surface="dark-bold"
+      tipClassName={styles.slotTip}
+      side="top"
+      content={(
+        <>
+          <span className={styles.tooltipTitle}>{humanize(cat)}</span>
+          {hider != null && <span className={styles.tooltipNote}>Hidden by <b>{categoryName(hider)}</b></span>}
+        </>
+      )}
     >
-      <span className={styles.slotSelected} aria-hidden="true" />
-      <span className={styles.slotIcon}><CategoryIcon category={cat} size={39} /></span>
-      <span
-        className={`${styles.slotThumb} ${filled ? '' : styles.slotEmpty}`.trim()}
-        style={filled ? { backgroundImage: `url(${rarityTile(equipped.rarity)})` } : undefined}
+      <button
+        type="button"
+        className={`${styles.slot} ${active ? styles.slotActive : ''}`.trim()}
+        aria-label={humanize(cat)}
+        aria-pressed={active}
+        onClick={onClick}
       >
-        {filled && equipped.thumbnail && !failed && (
-          <img className={styles.slotImg} src={equipped.thumbnail} alt="" onError={() => setFailed(true)} />
-        )}
-        <span className={styles.slotHover} aria-hidden="true" />
-      </span>
-      <span className={styles.tooltip} role="tooltip">
-        <span className={styles.tooltipTitle}>{humanize(cat)}</span>
-        {hider != null && <span className={styles.tooltipNote}>Hidden by <b>{categoryName(hider)}</b></span>}
-      </span>
-      {onToggleHide != null && (
+        <span className={styles.slotSelected} aria-hidden="true" />
+        <span className={styles.slotIcon}><CategoryIcon category={cat} size={39} /></span>
         <span
-          className={styles.hideToggle}
-          role="button"
-          aria-label={forced ? `Hide ${categoryName(cat)}` : `Show ${categoryName(cat)}`}
-          aria-pressed={forced}
-          onClick={(e) => { e.stopPropagation(); onToggleHide() }}
+          className={`${styles.slotThumb} ${filled ? '' : styles.slotEmpty}`.trim()}
+          style={filled ? { backgroundImage: `url(${rarityTile(equipped.rarity)})` } : undefined}
         >
-          <span className={styles.hideToggleInner} data-forced={forced}>
-            <MaskIcon src={forced ? visibleIcon : hiddenIcon} size={20} />
+          {filled && equipped.thumbnail && !failed && (
+            <img className={styles.slotImg} src={equipped.thumbnail} alt="" onError={() => setFailed(true)} />
+          )}
+          <span className={styles.slotHover} aria-hidden="true" />
+        </span>
+        {onToggleHide != null && (
+          <span
+            className={styles.hideToggle}
+            role="button"
+            aria-label={forced ? `Hide ${categoryName(cat)}` : `Show ${categoryName(cat)}`}
+            aria-pressed={forced}
+            onClick={(e) => { e.stopPropagation(); onToggleHide() }}
+          >
+            <span className={styles.hideToggleInner} data-forced={forced}>
+              <MaskIcon src={forced ? visibleIcon : hiddenIcon} size={20} />
+            </span>
           </span>
-        </span>
-      )}
-      {onUnequip != null && (
-        <span
-          className={styles.slotUnequip}
-          role="button"
-          aria-label={`Unequip ${humanize(cat)}`}
-          onClick={(e) => { e.stopPropagation(); onUnequip() }}
-        >
-          <MaskIcon src={closeIcon} size={10} />
-        </span>
-      )}
-    </button>
+        )}
+        {onUnequip != null && (
+          <span
+            className={styles.slotUnequip}
+            role="button"
+            aria-label={`Unequip ${humanize(cat)}`}
+            onClick={(e) => { e.stopPropagation(); onUnequip() }}
+          >
+            <MaskIcon src={closeIcon} size={10} />
+          </span>
+        )}
+      </button>
+    </Tooltip>
   )
 }
 
@@ -266,7 +276,7 @@ function NameBanner(): React.JSX.Element {
           and 100 Voting Power in the DAO.
         </p>
         <p className={styles.nameBannerBody}>Get your own for the full Decentraland experience!</p>
-        <a className={styles.nameBannerCta} href={NAMES_URL} target="_blank" rel="noopener noreferrer">
+        <a className={styles.nameBannerCta} href={NAMES_URL} target="_blank" rel="noopener noreferrer" onClick={() => track('outfit_click_name')}>
           <NameSeal />
           GET A NAME
         </a>
@@ -406,10 +416,28 @@ export function BackpackPage({
     const t = setTimeout(() => setSearchDebounced(query), 300)
     return () => clearTimeout(t)
   }, [query])
+  // The page stays mounted while closed, so each open starts it again.
+  const [wasOpen, setWasOpen] = useState(backpack.open)
+  if (backpack.open !== wasOpen) {
+    setWasOpen(backpack.open)
+    if (backpack.open) {
+      setSection('categories')
+      setCat('all')
+      setQuery('')
+      setSearchDebounced('')
+      setPage(0)
+      setEmotePage(0)
+      setEmoteSlot(1)
+      setShowFilter(false)
+      setSortKey('newest')
+      setView('all')
+    }
+  }
   // Any filter change resets to the first page.
   useEffect(() => {
     setPage(0)
-  }, [cat, searchDebounced, collectiblesOnly, smartOnly, sortBy, sortDir])
+    setEmotePage(0)
+  }, [cat, query, searchDebounced, collectiblesOnly, smartOnly, sortBy, sortDir])
   // The query the grid's page answers, recorded as it is asked: a render that changes the query
   // still shows the old page until the effect below asks for the new one. None while the grid is
   // not shown (the page stays mounted while closed), so a reopened grid asks again first.
@@ -446,18 +474,10 @@ export function BackpackPage({
 
   // Emotes share the same search / sort / collectibles filter as wearables (no category — emotes
   // aren't grouped by body part). The wheel slot list on the left is unaffected.
-  const emoteItems = useMemo(() => {
-    const dir = sortDir === 'asc' ? 1 : -1
-    return emotes.list
-      .filter((e) => (!query || (e.name ?? '').toLowerCase().includes(query.toLowerCase())) && (!collectiblesOnly || (e.rarity ?? 'base') !== 'base'))
-      .sort((a, b) =>
-        sortBy === 'name'
-          ? dir * (a.name ?? '').localeCompare(b.name ?? '')
-          : sortBy === 'rarity'
-            ? dir * ((RARITY_RANK[a.rarity ?? 'base'] ?? 0) - (RARITY_RANK[b.rarity ?? 'base'] ?? 0))
-            : 0
-      )
-  }, [emotes.list, query, collectiblesOnly, sortBy, sortDir])
+  const emoteItems = useMemo(
+    () => orderEmotes(emotes.list.filter((e) => (!query || (e.name ?? '').toLowerCase().includes(query.toLowerCase())) && (!collectiblesOnly || (e.rarity ?? 'base') !== 'base')), sortBy, sortDir),
+    [emotes.list, query, collectiblesOnly, sortBy, sortDir]
+  )
   const emotePageCount = Math.max(1, Math.ceil(emoteItems.length / PAGE_SIZE))
   const safeEmotePage = Math.min(emotePage, emotePageCount - 1)
 
@@ -472,6 +492,15 @@ export function BackpackPage({
   useEffect(() => {
     if (backpack.open) setTab(initialTab)
   }, [backpack.open, initialTab])
+
+  const switchTab = (next: BackpackTab): void => {
+    setTab(next)
+    setSelected(null)
+    setQuery('')
+    setSearchDebounced('')
+    setPage(0)
+    setEmotePage(0)
+  }
 
   // When the Backpack closes, drop any unequipped preview and clear the selection so a reopen
   // starts clean (selecting an item must never persist).
@@ -586,7 +615,7 @@ export function BackpackPage({
         <div className={`${styles.backdrop} ${previewReady ? '' : styles.backdropShut}`.trim()} aria-hidden="true" />
         <header className={`${styles.head} ${styles.headIn}`}>
           <h1 className={styles.title}>Backpack</h1>
-          <Tabs variant="section" className={styles.tabs} items={BACKPACK_TABS} value={tab} onChange={(t) => { setTab(t); setSelected(null) }} aria-label="Backpack sections" />
+          <Tabs variant="section" className={styles.tabs} items={BACKPACK_TABS} value={tab} onChange={switchTab} aria-label="Backpack sections" />
           <div className={styles.filterWrap}>
             <Button appearance="hud" variant="light" className={styles.filterBtn} aria-expanded={showFilter} disabled={inOutfits} onClick={() => setShowFilter((s) => !s)}>
               <MaskIcon src={filterIcon} size={20} />

@@ -71,7 +71,7 @@ export function MinimapSettings({
         </button>
       )}
       <button type="button" className={styles.entry} role="menuitem" onClick={onReloadScene}>
-        <MaskIcon src={reloadIcon} size={20} />
+        <MaskIcon src={reloadIcon} size={22} />
         Reload Scene
       </button>
       <div className={styles.separator} />

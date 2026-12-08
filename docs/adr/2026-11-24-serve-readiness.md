@@ -9,8 +9,10 @@ Each service owns its readiness predicate. Serve runs the applicable checks conc
 | Required check | When the replica can accept traffic |
 | --- | --- |
 | `server` | Its listener has started and is accepting requests. |
-| `social-rpc` | Its initial fanout subscription is ready to admit connections, or fanout is disabled. |
+| `social-rpc` | Its initial fanout subscription is ready to admit connections, or this process runs in explicit brokerless standalone mode. |
 | `map` | Its first grid is loaded. This check applies to replicas configured with the sources for a mainnet map. |
+
+Serve requires `NATS_URL` at startup so that replicas cannot silently start independent Social socket populations. Set `SERVE_STANDALONE=true` (or pass `--serve-standalone`) only for a deployment with one Serve process. This permits brokerless local delivery. A configured broker still requires the initial subscription. A deployment with `ARCHIPELAGO_CONTROL_V4_AUDIENCE` always requires a broker for island assignments. Once the first subscription is ready, a later broker outage leaves socket admission open.
 
 ## Shared dependencies
 
@@ -21,8 +23,10 @@ Moving a request to another replica helps when the failure is local. The followi
 | `content` | Sync reports bootstrap or failure. Followers mirror the leader's published state and can all report bootstrap during lease takeover. The same routing policy applies on both sides of the handoff. Nodes explicitly serving unsynced content omit this check. |
 | `comms` | The configured Pulse heartbeat appears unhealthy. A Pulse outage or clock skew can affect this observation across replicas. |
 | `postgres` | A query through the request pool failed or exceeded the deadline. This can indicate local pool saturation or a shared database outage. Withdrawing a busy replica would move its load onto peers. |
+| `storage` | The blob store's content or item-files tree could not be listed within the deadline: the volume is not mounted in this process, or it stopped answering. The replicas of a node share the volume, so its loss would fail all of them. While one probe has not returned, the check fails without starting another. |
+| `nats` | The link to the broker is down, as during a disconnect or reconnect. A process started with `SERVE_STANDALONE=true` and no broker omits this check. |
 
-Alert on these diagnostics separately. During a database outage, database-backed requests can fail while the API stays in rotation and other routes continue serving.
+A failed `storage` check on one replica while its peers pass points at that replica's mount; the routing decision still ignores it, so alert on it per replica. Alert on these diagnostics separately. During a database outage, database-backed requests can fail while the API stays in rotation and other routes continue serving.
 
 ## Deployment
 

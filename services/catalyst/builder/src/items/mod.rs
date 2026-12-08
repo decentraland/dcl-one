@@ -117,9 +117,11 @@ impl ItemsComponent {
         &self,
         read: &CollectionRead,
     ) -> Result<Option<CollectionMetaRow>, ApiError> {
-        let mut conn = self.pool.acquire().await?;
-        let view = chain_state::for_read(&mut conn, &self.clock, self.network.chain_id).await?;
-        collection_meta(&mut conn, &view, read).await
+        let (mut tx, view) =
+            chain_state::read_catalogue(&self.pool, &self.clock, self.network.chain_id).await?;
+        let result = collection_meta(&mut tx, &view, read).await?;
+        tx.commit().await?;
+        Ok(result)
     }
 }
 
