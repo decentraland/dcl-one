@@ -77,6 +77,7 @@ const BAND_LABELS: ExploreBandLabels = {
   sectionsGroup: "Places sections",
   search: "Search places",
   searchPlaceholder: "Search places",
+  clearSearch: "Clear search",
   category: "Category",
   filters: "Filters",
   closeFilters: "Close",
