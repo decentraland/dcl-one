@@ -45,11 +45,15 @@ const prevInput: StepInput = { x: 0, z: 0, limit: 0, grounded: true };
 // movement key (on the web, Ctrl+W closes the tab). It stays on through stops until the next press.
 var walkOn = false;
 
+// gaitStep's result, reused each tick: read it before the next call.
+const gaitKeys: { walkOn: boolean; key: GaitKey } = { walkOn: false, key: 'none' };
+
 // One tick of the gait keys: a press of the walk key this tick toggles walking, and sprint, while held, outranks
 // walking, which comes back when sprint is released.
-export function gaitStep(walkOn: boolean, walkPressed: boolean, sprintHeld: boolean): { walkOn: boolean; key: GaitKey } {
-  const on = walkPressed ? !walkOn : walkOn;
-  return { walkOn: on, key: sprintHeld ? 'run' : on ? 'walk' : 'none' };
+export function gaitStep(wasOn: boolean, walkPressed: boolean, sprintHeld: boolean): Readonly<typeof gaitKeys> {
+  gaitKeys.walkOn = walkPressed ? !wasOn : wasOn;
+  gaitKeys.key = sprintHeld ? 'run' : gaitKeys.walkOn ? 'walk' : 'none';
+  return gaitKeys;
 }
 
 // Exported for the test of its input wiring.

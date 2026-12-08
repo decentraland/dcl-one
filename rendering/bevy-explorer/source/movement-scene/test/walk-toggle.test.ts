@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { engine, InputAction, inputSystem, PointerEventType, Transform } from '@dcl/sdk/ecs'
 import type { Gait } from '../src/animation-parameters'
-import { GaitKey } from '../src/parameters'
+import type { GaitKey } from '../src/parameters'
 import { gait, gaitStep, readInput } from '../src/horizontal'
 import { initWalkSystem } from '../src/walk'
 
@@ -62,7 +62,7 @@ test('readInput toggles walking when the walk key goes down, not while it is hel
     action === InputAction.IA_FORWARD || keys.held.includes(action))
   t.mock.method(inputSystem, 'isTriggered', (action: InputAction, type: PointerEventType) =>
     type === PointerEventType.PET_DOWN && (keys.down ?? []).includes(action))
-  // the scene's setup that readInput() reads: the walk system's ground cast, registered on the next engine tick, and the
+  // the scene's setup that readInput() reads: the auto-walk drop cast, registered on the next engine tick, and the
   // camera
   initWalkSystem()
   await engine.update(1 / 60)
