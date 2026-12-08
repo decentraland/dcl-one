@@ -276,7 +276,7 @@ jobs:
 
             The merge only lands when it is clean: a conflict pushes nothing and asks @decentraland/sdk-team to resolve it on `chore/sync-main-into-auth-server`, and later runs build on that resolution. The API report and SDK snapshots are regenerated and the SDK tests run on every update.
 
-            After approving, merge with **Create a merge commit**, never squash: squashing drops `main`'s commits from `auth-server`'s history, so every later sync replays changes `auth-server` already has. If it does get squashed, restore the ancestry with `git merge -s ours origin/main` on `auth-server`.
+            Merge with **Create a merge commit**, never squash: squashing drops `main`'s commits from `auth-server`'s history, so every later sync replays changes `auth-server` already has. If it does get squashed, restore the ancestry with `git merge -s ours origin/main` on `auth-server`.
         run: |
           gh pr create --base auth-server --head "$BRANCH" --title "chore: sync main into auth-server" \
             --body "${PR_BODY}"$'\n'"SDK tests on the merged tree: **$TESTS**"
