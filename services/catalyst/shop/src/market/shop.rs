@@ -1184,7 +1184,15 @@ async fn item_offers_read(
     Ok(match item_offer::gate(&mut read.tx, clock.now).await? {
         item_offer::Gate::Live(reason) => (ReadPath::Live(reason), None),
         item_offer::Gate::Serve { live } => {
-            match build_unified_items_offers_sql(f, rate, clock, &live) {
+            // The builder answers `None` only for a read of legacy MANA
+            // resales, which returned above. Were it to answer `None` here,
+            // the read would take today's statement, which is always right.
+            let sql = build_unified_items_offers_sql(f, rate, clock, &live);
+            debug_assert!(
+                sql.is_some(),
+                "only a legacy resales read has no offers statement"
+            );
+            match sql {
                 Some(sql) => (ReadPath::Offers, Some(sql)),
                 None => (ReadPath::LegacySecondary, None),
             }
