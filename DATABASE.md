@@ -12096,11 +12096,13 @@ asserts this plan):
 - It selects `kind`, which no covering index holds.
 - The scan filters on the row's own columns only, below `OFFSET 0`. The offer probe applies above it. With the probe costed inside the scan, the planner chose a scan of the whole page index instead. Such a scan reads one page at a time: on the dev database, 2,567 cold reads took 1.05 s.
 
-On the dev database, before the legacy price was added, the table had 2,904
-pages and 73,703 rows on sale. The statement took 124–134 ms warm at every
-window up to 1,000. Its rows (6.4 MB) pass `work_mem` (4 MB) and go to a
-temporary file. A cold sequential scan of the table read its 2,904 pages in
-252 ms. See
+On the dev database (2026-12-08) the table has 3,585 pages and 73,672 rows on
+sale. Warm, the route's page statement takes 92–95 ms and reads each table
+page once from shared buffers (`pg_stat_statements`). The window doesn't
+change that up to 1,000: the scan and the sort take every row on sale either
+way. Those rows (6.4 MB) pass `work_mem` (4 MB) and go to a temporary file.
+See
+[After the reshape](METRICS.md#after-the-reshape-2026-12-08) and
 [On-sale page of every seller](METRICS.md#on-sale-page-of-every-seller-2026-12-07).
 
 **When to revisit.** Cold, the statement costs about 130 µs per table page:
@@ -12114,15 +12116,9 @@ legacy listings, under [Collections index](#collections-index)) scans the same
 table, so the same trigger covers it; its signal is the cold first call of
 the emote catalogue sorted by cheapest.
 
-The baseline is the table after the reshape: 3,585 pages on the dev database
-(2026-12-08), so the trigger sits at 1.4 times its size. The legacy price and
-creation time widen each row by about 8%, which alone would give about
-3,050–3,150 pages. The rest is free space: the reshape's updates were almost
-all outside HOT (6,961 HOT among 227,313 updates, the day's ordinary writes
-included), and later writes reuse that space, but the table does not give it
-back. The page statement still reads the table with its sequential scan,
-about one hit per table page, in the same time as before. See
-[After the reshape](METRICS.md#after-the-reshape-2026-12-08).
+The trigger's baseline is the table's current size, 3,585 pages on the dev
+database (2026-12-08), so the trigger sits at 1.4 times it. Part of those
+pages are free space: later writes reuse it, but the file doesn't shrink.
 
 Past the trigger, an index in page order over the owned rows would let the
 page stop at its window, but the total would still count every row on sale.

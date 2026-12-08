@@ -737,10 +737,12 @@ This is the dev database once the build job had reshaped the rows written before
 shape is recorded (`rows_version` 1), no key is left to reshape, and all 72,868 legacy rows carry a price and a
 creation time.
 
-**The reshape.** 73 pages of up to 1,024 keys:
+**The reshape.** 73 pages of up to 1,024 keys, measured with `pg_stat_statements` over the window that held it:
 - the page statements took 123 ms each, 9.0 s in all;
-- each page's commit phase recomputed its keys in about 1.5 s;
-- about 2.4 minutes in all, estimated from `pg_stat_statements`. The catalogue read the legacy book until it ended.
+- the window's 89 commit phases took 134.1 s. About 73 of them are the reshape's, one per page; the rest are the
+  indexer's. So each page's commit phase recomputed its keys in 1.5–1.8 s (134.1 s over 89 calls, or over 73);
+- about 2.0–2.4 minutes in all, estimated: from 9.0 s plus 73 × 1.5 s, up to 9.0 s plus the whole 134.1 s. The
+  catalogue read the legacy book until it ended.
 
 **Sizes.** "Before" is 2026-12-07, after the Account rows existed and before the legacy price. "After" is 2026-12-08,
 after the reshape and an autovacuum.
@@ -755,26 +757,52 @@ after the reshape and an autovacuum.
 | `account_listing_token_key` | not measured | 3,715 |
 | `account_listing_token_item` | not measured | 326 |
 
-The wider rows alone would give about 3,050–3,150 table pages. The rest is free space left by the reshape:
-- Its updates were almost all outside HOT, so each one added a version to the table and an entry to every index.
-- `pg_stat_user_tables` counts 227,313 updates with 6,961 HOT (3%). The counts are cumulative and include the day's
-  ordinary writes, so they bound the reshape's share from above. They do not show how many rows the reshape rewrote.
+The wider rows alone would give about 3,050–3,150 table pages. The rest is free space left by the updates that gave
+the legacy rows their new columns. Most of them were not HOT, so each added a row version to the table and an entry to
+every index:
+- `pg_stat_user_tables` counts from the table's creation: its 78,429 inserts less its 2,630 deletes are exactly its
+  75,799 live rows. In all it counts 227,313 updates and 6,961 HOT updates.
+- On 2026-12-07 at 18:09Z, before the columns existed, the table had 75,819 live rows (`n_live_tup`). So at most
+  2,610 rows were inserted after that.
+- All 72,868 legacy rows now have a legacy price. The columns were added without a default, so a row older than them
+  got its price only from an update. At least 70,258 of them existed before the columns did, so each was updated at
+  least once since. At most 6,961 of those updates were HOT: at least 63,297, 90%, were not.
 - After the autovacuum, 127 rows were dead.
 - Later writes reuse the free space, but the files keep their size.
 
 **The reads, measured again.** `pg_stat_statements` times are server-side, with the pages in shared buffers. End-to-end
 times are from a client outside the cluster.
 
-| Read | Before | After |
+The on-sale page of every seller (`first=24`) is the same statement on both days, read the same way: three calls of
+the route, then `pg_stat_statements`. Before is 2026-12-07 at 18:09Z, after is 2026-12-08 at 10:22Z. The 124–134 ms
+and 2,904 hits of [On-sale page of every seller](#on-sale-page-of-every-seller-2026-12-07) came from the statement
+run by hand as a prepared statement, so they are not compared here.
+
+| On-sale page of every seller | Before | After |
 | --- | --- | --- |
-| On-sale page of every seller (`first=24`), statement | 94.1 ms, 2,907 hits, 0 reads, 808 temp blocks | 93.3 ms (91.7–94.6), 3,585 hits, 0 reads, 808 temp blocks |
-| The same, end to end, three calls | 0.65 / 0.54 / 0.57 s | 0.36 / 0.29 / 0.27 s |
-| Catalogue legacy-listing probe, six shapes (`first=24`) | 110–146 ms, 8,620 buffers | 107–145 ms, 9,311 buffers, 0 reads, no temp |
-| The same, end to end, first and repeat call | | 0.31–0.57 s first, 0.15–0.44 s repeat |
+| Statement | 94.1 ms (93.2–94.7), 2,907 hits, 0 reads, 808 temp blocks | 93.3 ms (91.7–94.6), 3,585 hits, 0 reads, 808 temp blocks |
+| End to end, three calls | 0.65 / 0.54 / 0.57 s | 0.36 / 0.29 / 0.27 s |
 
 The page still reads the table with its sequential scan: about one hit per table page. Its time did not change. The
-end-to-end difference is outside the statement (the route and the network), not an effect of the reshape. The probe's
-buffers grew with the relations above.
+end-to-end difference is outside the statement (the route and the network), not an effect of the reshape.
+
+The catalogue's legacy-listing probe was measured differently on each side. Before is the 2026-12-07 probe above:
+run by hand under `EXPLAIN (ANALYZE, BUFFERS)`, with stand-in columns, on a table of 2,912 pages; three of its shapes
+come from its later, busier run. After is `pg_stat_statements` of the route's own calls: two calls per shape ran
+the statement once (twice for recently listed).
+
+| Probe shape (`first=24`) | Before | After |
+| --- | ---: | ---: |
+| Emotes, cheapest | 110.1–114.3 ms | 109.8 ms |
+| Emotes on sale | 112.8–113.6 ms (busier run) | 107.3 ms |
+| Wearables, cheapest | 145.6–145.9 ms | 143.6 ms |
+| Wearables on sale | 132.1–141.3 ms (busier run) | 128.8 ms |
+| Recently listed | 156.4–187.0 ms (busier run) | 133.9–136.1 ms |
+| Default order | not measured | 144.6 ms |
+| Shared buffers | 8,620 | 9,311–9,313, 0 reads, no temp |
+
+End to end, the six shapes took 0.31–0.57 s on the first call and 0.15–0.44 s on the repeat. The methods differ, so
+only the buffers compare: 691 more, about the table's 673 new pages.
 
 **Fallbacks.** The serving process scraped was up from 08:30Z to 10:23Z on 2026-12-08, about 7 hours after the
 reshape ended. It answered 13 catalogue and 29 `/v1/nfts` requests, and `catalyst_account_listing_exact_reads_total`
