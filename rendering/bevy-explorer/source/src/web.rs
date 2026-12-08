@@ -1,6 +1,9 @@
 use bevy::{
     asset::WasmLoaderHandle,
-    log::{BoxedLayer, Level, LogPlugin},
+    log::{
+        tracing_subscriber::{Layer, Registry},
+        BoxedLayer, Level, LogPlugin,
+    },
     prelude::*,
     render::{render_resource::PipelineCompilationHandler, renderer::RenderDevice},
     tasks::BoxedFuture,
@@ -17,6 +20,7 @@ use common::{
     },
     util::JsThread,
 };
+use console::log_ring::LogRingLayer;
 use dcl_wasm::init_runtime;
 use futures_lite::io::{AsyncReadExt, AsyncWriteExt};
 use input_manager::InputPriorities;
@@ -607,21 +611,16 @@ pub fn engine_run(options: JsValue) -> Result<(), JsValue> {
         level: Level::INFO,
         filter,
         custom_layer: |_| {
-            // the benchmark log when the page streams it
+            // the benchmark log when the page streams it, then the ring `/scene_logs` reads
             let benchmark_log = perf_output::stream::log_sink().map(PerfLogLayer::new);
+            let layer = <Option<PerfLogLayer> as Layer<Registry>>::and_then(
+                benchmark_log,
+                LogRingLayer::new(),
+            );
             // and in a `performance-profiler` build the scope profiler's layer
             #[cfg(feature = "performance-profiler")]
-            {
-                use bevy::log::tracing_subscriber::{Layer, Registry};
-                Some(
-                    Box::new(<Option<PerfLogLayer> as Layer<Registry>>::and_then(
-                        benchmark_log,
-                        crate::perf::profiled_scopes::profiled_scopes_layer(),
-                    )) as BoxedLayer,
-                )
-            }
-            #[cfg(not(feature = "performance-profiler"))]
-            benchmark_log.map(|layer| Box::new(layer) as BoxedLayer)
+            let layer = layer.and_then(crate::perf::profiled_scopes::profiled_scopes_layer());
+            Some(Box::new(layer) as BoxedLayer)
         },
     });
 
@@ -817,6 +816,8 @@ fn perf_flush() {
 #[derive(Resource)]
 struct PerfStreamEnd;
 
+// R14 exception: dropping the world is the last of the engine's code to run, so the page's perf
+// stream can only be flushed and ended here.
 impl Drop for PerfStreamEnd {
     fn drop(&mut self) {
         if perf_output::stream::mark_ended() {

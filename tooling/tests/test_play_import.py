@@ -540,6 +540,13 @@ class PlayImportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'inputs differ'):
             play.install(self.build)
 
+    def test_commerce_contract_changes_invalidate_the_engine(self):
+        key = contract.engine_inputs(self.root)
+        self.write(contract.COMMERCE_WIRE, '{"events":{}}')
+        self.assertNotEqual(key, contract.engine_inputs(self.root))
+        with self.assertRaisesRegex(ValueError, 'inputs differ'):
+            play.install(self.build)
+
     def test_the_patch_tool_is_not_an_engine_input(self):
         # No build step runs the tool: Cargo fetches each revision.
         self.write('tooling/patched-sources.py', 'changed\n')
@@ -658,7 +665,7 @@ class PlayImportTests(unittest.TestCase):
         responses.update({
             'http://sites:5212/avatar-preview/': (self.build / 'avatar-preview/index.html').read_bytes(),
             f'http://sites:5212/assets/avatar-preview/{module}': (self.build / 'avatar-preview/assets' / module).read_bytes(),
-            'http://api:5210/about': b'{}',
+            'http://api:5210/health': b'{}',
             'http://api:5210/places/api/places?limit=1': b'[]',
             'http://sites:5212/': b'fixture',
             'http://sites:5212/docs/index.md': b'fixture',
