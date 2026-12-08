@@ -214,19 +214,21 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   }, [])
   // The search box searches the section it is in (searchable): the catalogue's items, RESALE NAME's NAMEs, the LAND on
   // sale. From the All home a typed search goes into the wearables catalogue, and on Names into RESALE NAME (UNIQUE NAME's
-  // own field is its search), only while the player is still where they typed it: a section picked meanwhile wins. The
-  // debounce's first run (an empty box) goes nowhere.
+  // own field is its search), only if the player has picked no section or NAMEs tab since typing it (`picks`): their
+  // pick wins, even one that comes back to the same section. The debounce's first run (an empty box) goes nowhere.
   const sectionNow = useRef(section)
   sectionNow.current = section
+  const picks = useRef(0)
   useEffect(() => {
     const search = draft.trim().toLowerCase()
     const typedIn = sectionNow.current
+    const picksThen = picks.current
     const t = setTimeout(() => {
       setFilters((f) => (f.search === search ? f : { ...f, search }))
       setPage(0)
       setResalePage(0)
       setLandsPage(0)
-      if (search === '' || sectionNow.current !== typedIn) return
+      if (search === '' || picks.current !== picksThen || sectionNow.current !== typedIn) return
       if (typedIn === 'all') setSection('wearables')
       if (typedIn === 'names') setNameTab('resale')
     }, SEARCH_DEBOUNCE_MS)
@@ -713,7 +715,13 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   }
   // The tab already open keeps its filters, page, panel and try-on when clicked again.
   const pickSection = (next: Section): void => {
+    picks.current += 1
     if (next !== section) enterSection(next)
+  }
+  // UNIQUE NAME or RESALE NAME as the player picks it.
+  const pickNameTab = (tab: ShopNamesTab): void => {
+    picks.current += 1
+    setNameTab(tab)
   }
   // As on the web Shop, both rows lead to the catalogue as it opens (its items grid, `/items`): on sale and
   // newest first, New's own order. No status is picked for the player, so a search still widens to all.
@@ -1039,7 +1047,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
               <ShopNames
                 fit={modal}
                 tab={namesTab}
-                onTab={setNameTab}
+                onTab={pickNameTab}
                 resale={
                   marketplaceFlag ? (
                   <SectionBody scroller={resaleScroller} panel={resalePanel}>

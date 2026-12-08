@@ -405,6 +405,21 @@ describe('the in-world Shop’s Names', () => {
     expect(await screen.findByRole('button', { name: 'Mojito.dcl.eth' })).toBeInTheDocument()
   })
 
+  it('keeps UNIQUE NAME when the player picks it while a search typed in RESALE NAME is still on its way', async () => {
+    serve({ flags: MARKETPLACE_ON, resales: { names: [{ name: 'Mojito', priceWei: '500000000000000000000' }] } })
+    renderShop()
+    await openNames()
+    await userEvent.click(screen.getByRole('button', { name: 'Resale name' }))
+    await userEvent.type(screen.getByPlaceholderText('Search NAMEs'), 'Moj')
+    // UNIQUE NAME, before the search's debounce runs out: once the search lands it applies, but takes nobody back
+    await userEvent.click(screen.getByRole('button', { name: 'Unique name' }))
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 600))
+    })
+    expect(screen.getByRole('button', { name: 'Unique name' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'Resale name' })).toHaveAttribute('aria-pressed', 'false')
+  })
+
   it('has no search on Names without RESALE NAME: UNIQUE NAME\'s field is its own', async () => {
     serve({})
     renderShop()
