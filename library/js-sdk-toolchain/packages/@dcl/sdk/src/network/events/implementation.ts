@@ -3,6 +3,7 @@ import { CommsMessage } from '../binary-message-bus'
 import { AUTH_SERVER_PEER_ID } from '../message-bus-sync'
 import type { EventTypes, EventSchemaRegistry } from './registry'
 import { encodeEvent, decodeEvent } from './protocol'
+import { assertCustomEventSize, createEventReassembler, MAX_WHOLE_EVENT_BYTES, splitEvent } from './fragments'
 import type { Atom } from '../../atom'
 import type { IFuture } from '../../future'
 import { future } from '../../future'
@@ -25,12 +26,10 @@ export type SendOptions = {
  * Uses binary serialization with Schema definitions for efficiency
  */
 type QueuedMessage<T extends EventSchemaRegistry = EventSchemaRegistry> = {
-  [K in keyof T]: {
-    eventType: K
-    data: EventTypes<T>[K]
-    options?: SendOptions
-  }
-}[keyof T]
+  eventType: keyof T
+  event: Uint8Array
+  options?: SendOptions
+}
 
 export class Room<T extends EventSchemaRegistry = EventSchemaRegistry> {
   private listeners = new Map<keyof T, Set<EventCallback<any>>>()
@@ -39,12 +38,17 @@ export class Room<T extends EventSchemaRegistry = EventSchemaRegistry> {
   private isRoomReadyAtom: Atom<boolean>
   private messageQueue: QueuedMessage<T>[] = []
   private isProcessingQueue = false
+  private isServerAtom: Atom<boolean>
+  private reassembler = createEventReassembler()
+  // Random start, so a restarted sender doesn't complete its previous run's partial events.
+  private nextMessageId = Math.floor(Math.random() * 0x100000000)
 
   constructor(_engine: IEngine, binaryMessageBus: any, isServerFn: Atom<boolean>, isRoomReadyAtom: Atom<boolean>) {
     void isServerFn.deref().then(($) => this.isServerFuture.resolve($))
 
     this.binaryMessageBus = binaryMessageBus
     this.isRoomReadyAtom = isRoomReadyAtom
+    this.isServerAtom = isServerFn
 
     // Subscribe to room readiness changes to flush queue
     this.isRoomReadyAtom.observable.add((isReady) => {
@@ -53,26 +57,34 @@ export class Room<T extends EventSchemaRegistry = EventSchemaRegistry> {
       }
     })
     // Listen for CUSTOM_EVENT messages
-    binaryMessageBus.on(CommsMessage.CUSTOM_EVENT, (data: Uint8Array, sender: string) => {
-      try {
-        const { eventType, payload } = decodeEvent(data, globalEventRegistry)
-        const callbacks = this.listeners.get(eventType)
-
-        if (callbacks) {
-          callbacks.forEach(async (cb) => {
-            if (await this.isServerFuture) {
-              // Server handlers receive sender context
-              cb(payload, { from: sender })
-            } else if (sender === AUTH_SERVER_PEER_ID) {
-              // Client only processes events from authoritative server
-              cb(payload)
-            }
-          })
-        }
-      } catch (error) {
-        console.error('[EventBus] Failed to decode event:', error)
-      }
+    binaryMessageBus.on(CommsMessage.CUSTOM_EVENT, (data: Uint8Array, sender: string) => this.receive(data, sender))
+    binaryMessageBus.on(CommsMessage.CUSTOM_EVENT_FRAGMENT, (data: Uint8Array, sender: string) => {
+      // Clients only accept the server's events, so they hold no one else's fragments.
+      if (this.isServerAtom.getOrNull() === false && sender !== AUTH_SERVER_PEER_ID) return
+      const event = this.reassembler.add(sender, data)
+      if (event) this.receive(event, sender)
     })
+  }
+
+  private receive(data: Uint8Array, sender: string) {
+    try {
+      const { eventType, payload } = decodeEvent(data, globalEventRegistry)
+      const callbacks = this.listeners.get(eventType)
+
+      if (callbacks) {
+        callbacks.forEach(async (cb) => {
+          if (await this.isServerFuture) {
+            // Server handlers receive sender context
+            cb(payload, { from: sender })
+          } else if (sender === AUTH_SERVER_PEER_ID) {
+            // Client only processes events from authoritative server
+            cb(payload)
+          }
+        })
+      }
+    } catch (error) {
+      console.error('[EventBus] Failed to decode event:', error)
+    }
   }
 
   /**
@@ -89,7 +101,7 @@ export class Room<T extends EventSchemaRegistry = EventSchemaRegistry> {
 
     // Re-send all queued messages
     for (const message of messages) {
-      await this.send(message.eventType, message.data, message.options)
+      await this.emit(message.eventType, message.event, message.options)
     }
 
     this.isProcessingQueue = false
@@ -102,30 +114,39 @@ export class Room<T extends EventSchemaRegistry = EventSchemaRegistry> {
    * @param options - Optional send options (server only)
    *
    * Messages are automatically queued if the room is not ready and sent once connected.
+   * An event larger than one network message is sent in pieces and rebuilt on arrival.
+   * @throws Error, synchronously, when the encoded event is larger than 128 KiB
    */
-  async send<K extends keyof T>(eventType: K, data: EventTypes<T>[K], options?: SendOptions): Promise<void> {
+  send<K extends keyof T>(eventType: K, data: EventTypes<T>[K], options?: SendOptions): Promise<void> {
+    let event: Uint8Array
     try {
-      const isRoomReady = this.isRoomReadyAtom.getOrNull() ?? false
+      event = encodeEvent(eventType as string, data, globalEventRegistry)
+    } catch (error) {
+      console.error(`[EventBus] Failed to send event '${String(eventType)}':`, error)
+      return Promise.resolve()
+    }
+    assertCustomEventSize(String(eventType), event.byteLength)
 
-      // If room is not ready, queue the message with original params
-      if (!isRoomReady) {
-        this.messageQueue.push({
-          eventType,
-          data,
-          options
-        })
+    // If room is not ready, queue the encoded event
+    if (!(this.isRoomReadyAtom.getOrNull() ?? false)) {
+      this.messageQueue.push({ eventType, event, options })
+      return Promise.resolve()
+    }
+    return this.emit(eventType, event, options)
+  }
+
+  private async emit(eventType: keyof T, event: Uint8Array, options?: SendOptions): Promise<void> {
+    try {
+      // Server can send to specific clients or broadcast; a client always sends to the server
+      const to = (await this.isServerFuture) ? options?.to : undefined
+      if (event.byteLength <= MAX_WHOLE_EVENT_BYTES) {
+        this.binaryMessageBus.emit(CommsMessage.CUSTOM_EVENT, event, to)
         return
       }
-
-      // Room is ready, send immediately
-      const buffer = encodeEvent(eventType as string, data, globalEventRegistry)
-
-      if (await this.isServerFuture) {
-        // Server can send to specific clients or broadcast
-        this.binaryMessageBus.emit(CommsMessage.CUSTOM_EVENT, buffer, options?.to)
-      } else {
-        // Client always sends to authoritative server
-        this.binaryMessageBus.emit(CommsMessage.CUSTOM_EVENT, buffer)
+      const messageId = this.nextMessageId
+      this.nextMessageId = (this.nextMessageId + 1) >>> 0
+      for (const fragment of splitEvent(event, messageId)) {
+        this.binaryMessageBus.emit(CommsMessage.CUSTOM_EVENT_FRAGMENT, fragment, to)
       }
     } catch (error) {
       console.error(`[EventBus] Failed to send event '${String(eventType)}':`, error)

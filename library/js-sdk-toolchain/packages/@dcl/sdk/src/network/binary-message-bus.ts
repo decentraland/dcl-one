@@ -6,8 +6,14 @@ export enum CommsMessage {
   RES_CRDT_STATE = 9,
   CRDT_SERVER = 4,
   CRDT_AUTHORITATIVE = 5,
-  CUSTOM_EVENT = 6
+  CUSTOM_EVENT = 6,
+  // One piece of a custom event too large for a single message
+  CUSTOM_EVENT_FRAGMENT = 10
 }
+
+// The engine's binary scene message cap, type byte included: a 13 KiB receive buffer less a
+// length byte and a 42-byte sender address
+export const MAX_COMMS_MESSAGE_BYTES = 13 * 1024 - 1 - 42
 
 export function BinaryMessageBus<T extends CommsMessage>(
   send: (message: Uint8Array, toPeerAddress?: string[]) => void
@@ -18,6 +24,13 @@ export function BinaryMessageBus<T extends CommsMessage>(
       mapping.set(message, callback)
     },
     emit: <K extends T>(message: K, value: Uint8Array, toPeerAddress?: string[]) => {
+      // The engine fails the whole batch on an oversized message, so it never joins one.
+      if (value.byteLength + 1 > MAX_COMMS_MESSAGE_BYTES) {
+        console.error(
+          `Comms message type ${message} is ${value.byteLength + 1} bytes, over the ${MAX_COMMS_MESSAGE_BYTES}-byte limit; dropped`
+        )
+        return
+      }
       send(craftCommsMessage<T>(message, value), toPeerAddress)
     },
     __processMessages: (messages: Uint8Array[]) => {
