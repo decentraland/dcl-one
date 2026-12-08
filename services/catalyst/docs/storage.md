@@ -220,7 +220,12 @@ filesystem with the configured blob trees, uploads, caches, publications or the
 other enabled generator. Missing protected directories are checked using their
 nearest existing ancestor; mount all final storage before starting the node.
 With `ASSET_BUNDLES_DIR` or `IMPOSTERS_DIR` set, the matching pod-local store
-(`AB_CDN_CACHE_DIR`, `BVIMPOSTERS_STORE_ROOT`) is never created.
+(`AB_CDN_CACHE_DIR`, `BVIMPOSTERS_STORE_ROOT`) is never created, opened, swept
+or evicted, and every request starts as a miss on the shared root. A store left
+from before still holds its files: the node logs a warning naming it at startup
+while it is not empty, and the operator deletes it once the shared root serves.
+With `IMPOSTERS_DIR` and `BVIMPOSTERS_BAKE_ENABLED` the node refuses to start
+without `IMPOSTER_BAKES_DIR`.
 `AB_CDN_CACHE_DIR` is still compared with `ASSET_BUNDLES_DIR`: the node refuses
 to start when one contains the other. `BVIMPOSTERS_STORE_ROOT` is not checked.
 

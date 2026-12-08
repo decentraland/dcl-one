@@ -767,6 +767,19 @@ async fn the_postgres_ledger_keeps_the_generation_contract() {
     generation_contract(&dir.0.join("pub"), &ledger).await;
 }
 
+/// A pod-local store a shared root replaced counts as left behind only while it
+/// holds something.
+#[test]
+fn a_store_is_left_behind_only_while_it_holds_files() {
+    let dir = tempdir("publication-left-behind");
+    let store = dir.0.join("store");
+    assert!(!crate::publication::left_behind(&store), "absent");
+    std::fs::create_dir_all(&store).unwrap();
+    assert!(!crate::publication::left_behind(&store), "empty");
+    std::fs::write(store.join("bundle"), b"x").unwrap();
+    assert!(crate::publication::left_behind(&store));
+}
+
 /// The fresh table's digest check refuses a digest without a size and a size
 /// without a digest; both or neither pass.
 #[tokio::test]

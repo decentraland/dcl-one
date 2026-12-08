@@ -760,7 +760,14 @@ cleanup in the new layout.
    `IMPOSTER_BAKES_DIR` and removes `AB_CDN_CACHE_DIR` and
    `BVIMPOSTERS_STORE_ROOT`. With `IMPOSTERS_DIR` the bake queue and bake
    failures live in the baker's `IMPOSTER_BAKES_DIR`; the old markers are
-   lost with the volume.
+   lost with the volume. With `BVIMPOSTERS_BAKE_ENABLED` and `IMPOSTERS_DIR`
+   the node refuses to start without `IMPOSTER_BAKES_DIR`, a setting a node
+   without the shared mount accepted. Every request is a miss at cutover:
+   the first reads go to the upstreams and bakes. Where a node keeps its old
+   volume, the node no longer opens, sweeps or evicts the replaced store
+   (`AB_CDN_CACHE_DIR`, `BVIMPOSTERS_STORE_ROOT`) and logs a warning at
+   startup while it still holds files; the operator deletes it once the
+   shared root serves. Nothing removes it automatically.
 6. Pulse moves to `comms-pulse-state` in a change of its own. Its current
    journal is on an `emptyDir` and is lost when the comms pod is replaced.
    The first start on the new claim creates the journal and its marker and
