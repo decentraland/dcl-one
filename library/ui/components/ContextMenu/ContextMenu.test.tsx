@@ -124,6 +124,21 @@ describe('ContextMenu', () => {
     expect(input?.closest('[inert]')).not.toBeNull()
   })
 
+  it('toggles once for a held key: its repeats are taken and change nothing', () => {
+    const onChange = vi.fn()
+    const outer = vi.fn()
+    render(<ContextMenu items={[{ kind: 'toggle', label: 'Mute', onChange }]} />)
+    const row = screen.getByRole('menuitemcheckbox', { name: 'Mute' })
+    document.addEventListener('keydown', outer)
+    fireEvent.keyDown(row, { key: ' ' })
+    fireEvent.keyDown(row, { key: ' ', repeat: true })
+    fireEvent.keyDown(row, { key: ' ', repeat: true })
+    document.removeEventListener('keydown', outer)
+    expect(onChange.mock.calls).toEqual([[true]])
+    expect(row).toHaveAttribute('aria-checked', 'true')
+    expect(outer).not.toHaveBeenCalled()
+  })
+
   it('toggles once, not twice, from a click on the switch itself', () => {
     const onChange = vi.fn()
     const view = render(<ContextMenu items={[{ kind: 'toggle', label: 'Mute', onChange }]} />)

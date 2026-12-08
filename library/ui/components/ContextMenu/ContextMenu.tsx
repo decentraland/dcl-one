@@ -304,7 +304,8 @@ function ToggleItem({
       }}
       onKeyDown={(event) => {
         if (event.target !== event.currentTarget || (event.key !== 'Enter' && event.key !== ' ')) return
-        change(!on)
+        // A held key toggles once, as a native switch does; its repeats are taken all the same.
+        if (!event.repeat) change(!on)
         taken.current.add(event.key)
         event.preventDefault()
         event.stopPropagation()
