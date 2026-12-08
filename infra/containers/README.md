@@ -767,7 +767,15 @@ python3 tooling/satellite-map-publisher.py --root "$MAP_DIRECTORY" \
   --capture-image "$CAPTURE_IMAGE" --section 3,3 once
 ```
 
-Check `/satellite-maps/manifest.json` through the public gateway and decode a JPEG at each zoom level of the canary section. Deploy a visible test change on the canary realm and verify that the new section version reaches an already-open map. The worker reads active scenes again before switching the manifest. A superseded or unavailable snapshot keeps the previous version visible. A deployment that reaches the authority after that read is picked up on a later pass. Catalyst can cache the active scene list for up to five seconds. The worker reuses complete batches whose scene and terrain inputs match, resumes interrupted captures on restart, and retains published versions for clients with earlier manifests.
+Check `/satellite-maps/manifest.json` through the public gateway and decode a JPEG at each zoom level of the canary section. Start the watcher for that same section before deploying the test change.
+
+```sh
+python3 tooling/satellite-map-publisher.py --root "$MAP_DIRECTORY" \
+  --realm "$REALM_ORIGIN" --content-server "$CONTENT_URL" \
+  --capture-image "$CAPTURE_IMAGE" --section 3,3 watch
+```
+
+Deploy a visible change in section (3,3) and verify that its new version reaches both an already-open map and a fresh map. Stop this canary watcher before enabling the full-map service. The worker reads active scenes again before switching the manifest. A superseded or unavailable snapshot keeps the previous version visible. A deployment that reaches the authority after that read is picked up on a later pass. Catalyst can cache the active scene list for up to five seconds. The worker reuses complete batches whose scene and terrain inputs match, resumes interrupted captures on restart, and retains published versions for clients with earlier manifests.
 
 For unattended updates on Linux, put the checkout at `/opt/dcl-one` and install the user unit under the service account. Set `MAP_DIRECTORY`, `REALM_ORIGIN`, `CONTENT_URL` and the digest-pinned `CAPTURE_IMAGE` in `~/.config/dcl-one/satellite-map.env`, one `NAME=value` per line. For rootless Docker, also set `DOCKER_HOST` to the service account’s Docker socket URI. Pull the pinned capture image before starting the unit. Run these commands from the checkout.
 
