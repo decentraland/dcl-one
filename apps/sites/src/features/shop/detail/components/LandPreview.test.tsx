@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "../../test-setup";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -103,8 +103,15 @@ describe("Scene View", () => {
   /** The browser, by its user agent: the web Explorer runs on Chromium on a desktop only. */
   function browserIs(userAgent: string, touchPoints = 0) {
     vi.spyOn(navigator, "userAgent", "get").mockReturnValue(userAgent);
-    // jsdom has no maxTouchPoints
+    // jsdom has no maxTouchPoints, nor WebGPU
     stub(navigator, "maxTouchPoints", touchPoints);
+    gpuIs("usable");
+  }
+  /** WebGPU as the browser offers it: an adapter, none (`requestAdapter()` resolves null), or no WebGPU at all. */
+  function gpuIs(gpu: "usable" | "no adapter" | "absent") {
+    const requestAdapter = vi.fn(async () => (gpu === "usable" ? { info: {} } : null));
+    stub(navigator, "gpu", gpu === "absent" ? undefined : { requestAdapter });
+    return requestAdapter;
   }
   /** A browser whose page matches the phone query's narrow screen, its low touch screen, or neither. */
   function screenIs(phone: "narrow" | "low touch" | false) {
@@ -132,7 +139,7 @@ describe("Scene View", () => {
     screenIs(false);
     await renderWith(SCENE);
     expect(screen.queryByTestId("land-scene")).toBeNull();
-    expect(screen.getByRole("tablist", { name: "View" })).toBeInTheDocument();
+    expect(await screen.findByRole("tablist", { name: "View" })).toBeInTheDocument();
     const map = screen.getByRole("tab", { name: "Map View" });
     const scene = screen.getByRole("tab", { name: "Scene View" });
     expect(map).toHaveAttribute("aria-selected", "true");
@@ -169,7 +176,7 @@ describe("Scene View", () => {
   it("opens another LAND on its map", async () => {
     screenIs(false);
     const { rerender } = await renderWith(SCENE);
-    fireEvent.click(screen.getByRole("tab", { name: "Scene View" }));
+    fireEvent.click(await screen.findByRole("tab", { name: "Scene View" }));
     expect(screen.getByTestId("land-scene")).toBeInTheDocument();
 
     const other = "/play/?hud=0&position=40%2C2&bounds=40%2C2&guest=1";
@@ -211,5 +218,21 @@ describe("Scene View", () => {
       document.body.innerHTML = "";
       vi.restoreAllMocks();
     }
+  });
+
+  it("keeps a Chromium desktop without a usable GPU on the map, as /play would show its GPU page", async () => {
+    for (const gpu of ["no adapter", "absent"] as const) {
+      screenIs(false);
+      const requestAdapter = gpuIs(gpu);
+      await renderWith(SCENE);
+      if (gpu === "no adapter") await waitFor(() => expect(requestAdapter).toHaveBeenCalled());
+      await act(async () => {});
+      expect(screen.queryByRole("tablist", { name: "View" }), gpu).toBeNull();
+      document.body.innerHTML = "";
+    }
+    // and with an adapter, the same browser gets the switch
+    screenIs(false);
+    await renderWith(SCENE);
+    expect(await screen.findByRole("tablist", { name: "View" })).toBeInTheDocument();
   });
 });

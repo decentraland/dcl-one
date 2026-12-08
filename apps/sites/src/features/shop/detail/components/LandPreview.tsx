@@ -1,10 +1,12 @@
 // Figma `land-preview` on the LAND page: the LAND on the map (view=map) or in the web Explorer (view=scene), the
 // controls (full screen; on the map, zoom and back to the LAND), its coordinates with a copy button, and Jump In.
-// Scene View loads only when chosen, and only where the web Explorer runs: Chromium on a desktop wider than a phone.
+// Scene View loads only when chosen, and only where the web Explorer runs: Chromium on a desktop wider than a phone,
+// with a usable GPU.
 import { useEffect, useId, useRef, useState } from "react";
 
 import { Button, CopyFeedback, GeneralCopy, GeneralExpand, GeneralMapPin, GeneralNavigation, GeneralScenes, GeneralZoomIn, GeneralZoomOut, JumpInCTA, Tabs, TabsBar, Tag } from "@dcl/one-ui";
-import { isChromiumBased, isMobile } from "@explorer-core/lib/isMobile";
+import { probeGpu } from "@explorer-core/lib/gpu";
+import { hasBypassCookie, isChromiumBased, isMobile } from "@explorer-core/lib/isMobile";
 import type { Tiles } from "@shop/land/tiles";
 import LandAtlas from "./LandAtlas";
 
@@ -31,21 +33,29 @@ export type LandPreviewProps = {
 };
 
 /**
- * Whether this browser can show the web Explorer: wider than a phone, and one `/play` runs in (Chromium on a desktop;
- * elsewhere it shows its own "Browser Not Supported" or mobile page, which the preview should not frame). False until it
- * is known in the browser.
+ * Whether this browser can show the web Explorer, asked only for a LAND with a scene to show (`wanted`): wider than a
+ * phone, and one `/play` boots in. That is `/play`'s own gate: Chromium on a desktop with a usable WebGPU adapter
+ * (`probeGpu`, which counts a hung probe as usable, and the engine gate's bypass cookie, as `/play` does). Elsewhere
+ * `/play` shows its "Browser Not Supported", mobile or GPU page, which the preview should not frame. False until known.
  */
-function useExplorerFits(): boolean {
-  const [fits, setFits] = useState(false);
+function useExplorerFits(wanted: boolean): boolean {
+  const [wide, setWide] = useState(false);
+  const [boots, setBoots] = useState(false);
   useEffect(() => {
-    if (typeof window.matchMedia !== "function" || !isChromiumBased() || isMobile()) return;
+    if (!wanted || typeof window.matchMedia !== "function" || !isChromiumBased() || isMobile()) return;
+    let cancelled = false;
+    if (hasBypassCookie()) setBoots(true);
+    else void probeGpu().then((gpu) => !cancelled && setBoots(gpu.usable));
     const phone = window.matchMedia(PHONE);
-    const update = () => setFits(!phone.matches);
+    const update = () => setWide(!phone.matches);
     update();
     phone.addEventListener("change", update);
-    return () => phone.removeEventListener("change", update);
-  }, []);
-  return fits;
+    return () => {
+      cancelled = true;
+      phone.removeEventListener("change", update);
+    };
+  }, [wanted]);
+  return wanted && wide && boots;
 }
 
 export default function LandPreview({ tiles, parcels, estateId, chainId, name, coordinates, jumpInHref, sceneHref = null, dissolved = false }: LandPreviewProps) {
@@ -58,7 +68,7 @@ export default function LandPreview({ tiles, parcels, estateId, chainId, name, c
     setViewOf(sceneHref);
     setView("map");
   }
-  const canScene = useExplorerFits() && sceneHref != null;
+  const canScene = useExplorerFits(sceneHref != null) && sceneHref != null;
   const scene = canScene && view === "scene";
   const [zoom, setZoom] = useState(0);
   // A new key draws the map again on the LAND: "back to the LAND" after a drag.
