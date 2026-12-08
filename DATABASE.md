@@ -93,15 +93,16 @@ the data and its operations.
      reaches its deadlock check before the attempt ends. That holds for
      every role whose `deadlock_timeout` is at least the server's; no role
      sets a lower one;
-   - a failed attempt (a lock timeout, or a deadlock its own check found) is
+   - a failed attempt (a lock timeout, or a deadlock the run's own check
+     found, which only a probe waits long enough for) is
      rolled back, which lets go of every table; any other error, a cancel or
      a lost connection included, fails the run at once. The log names the sessions
      holding each table (pid, application, mode, age, kind), and the writers
      go on for 1 s before the next attempt;
-   - after 10 attempts `migrate` fails with every table named, applies and
-     records nothing, and the next run tries again: about 17 s for two tables
-     at the server's 1 s `deadlock_timeout`, where a reader is held at most
-     0.8 s at a time.
+   - after 10 attempts, probes included, `migrate` fails with every table
+     named, applies and records nothing, and the next run tries again: about
+     17 s for two tables at the server's 1 s `deadlock_timeout` with no probe,
+     where a reader is held at most 0.8 s at a time.
    Once taken, the locks are held until the run commits, which logs
    `schema migrate: committed N steps; <tables> were locked up front for M
    ms (attempts A)`.

@@ -189,7 +189,7 @@ const AE: TableLock = TableLock::AccessExclusive;
 const SRE: TableLock = TableLock::ShareRowExclusive;
 const SUE: TableLock = TableLock::ShareUpdateExclusive;
 
-/// Test 1. One step alters `a` then `b` while a reader holds `b`: each
+/// One step alters `a` then `b` while a reader holds `b`: each
 /// failed attempt lets go of `a`, so a reader of `a` gets in within one
 /// attempt, and the run succeeds once `b`'s reader ends.
 #[tokio::test]
@@ -226,7 +226,7 @@ async fn a_reader_of_a_locked_table_gets_in_between_attempts() {
     db.drop().await;
 }
 
-/// Test 2. Two pending steps, one per table: both tables are locked
+/// Two pending steps, one per table: both tables are locked
 /// together before the first step, so the first step's table is never held
 /// while the run waits for the second's.
 #[tokio::test]
@@ -267,7 +267,7 @@ async fn the_tables_of_every_pending_step_are_locked_together_up_front() {
     db.drop().await;
 }
 
-/// Test 6. Our wait for `b` starts first, then the holder of `b` asks for
+/// Our wait for `b` starts first, then the holder of `b` asks for
 /// `a`, which we hold: our own deadlock check finds the cycle, our attempt
 /// fails with 40P01 and is retried, and the other session goes on. Both
 /// sessions run at the server's `deadlock_timeout`; the attempt's budget is
@@ -327,7 +327,7 @@ fn a_lock_timeout_and_a_deadlock_are_retried_and_nothing_else() {
     }
 }
 
-/// Test 7. A table that isn't there at the start (an `IF EXISTS` target)
+/// A table that isn't there at the start (an `IF EXISTS` target)
 /// stays out of the set; the table beside it is taken.
 #[tokio::test]
 async fn a_table_absent_at_the_start_stays_out_of_the_set() {
@@ -375,7 +375,7 @@ impl Captured {
     }
 }
 
-/// Test 8. A failed attempt on an ACCESS EXCLUSIVE table names its readers:
+/// A failed attempt on an ACCESS EXCLUSIVE table names its readers:
 /// the warning lists the reader's pid, its AccessShareLock and its kind.
 #[tokio::test(flavor = "current_thread")]
 async fn a_failed_attempt_names_the_readers_of_the_table() {
@@ -420,7 +420,98 @@ async fn a_failed_attempt_names_the_readers_of_the_table() {
     db.drop().await;
 }
 
-/// Test 9. A step drops a constraint of `x` while a reader holds `x`, and
+/// A session of another database is never a holder: tables cloned from one
+/// template keep their oids, and `pg_locks` covers the whole server. A
+/// session of this database on the same table is.
+#[tokio::test(flavor = "current_thread")]
+async fn the_holders_are_this_databases_sessions() {
+    let Some(db) = fixture("uh-here").await else {
+        return;
+    };
+    let Some(other) =
+        crate::scratch::OwnedDatabase::new("uh-other", crate::scratch::Schema::Full, 2).await
+    else {
+        db.drop().await;
+        return;
+    };
+    let oid = "SELECT 'shop.trade_event'::regclass::oid::int8";
+    let here: i64 = sqlx::query_scalar(oid).fetch_one(&db.pool).await.unwrap();
+    let there: i64 = sqlx::query_scalar(oid)
+        .fetch_one(&other.pool)
+        .await
+        .unwrap();
+    assert_eq!(here, there, "both databases are clones of one template");
+    let (elsewhere, elsewhere_pid) = holding(
+        &other.pool,
+        "LOCK TABLE shop.trade_event IN ROW EXCLUSIVE MODE",
+    )
+    .await;
+    let (local, local_pid) = holding(
+        &db.pool,
+        "LOCK TABLE shop.trade_event IN ROW EXCLUSIVE MODE",
+    )
+    .await;
+    let mut tx = db.pool.begin().await.unwrap();
+    let pids: Vec<i32> = table_holders(&mut tx, "shop.trade_event", TableLock::AccessExclusive)
+        .await
+        .unwrap()
+        .iter()
+        .map(|h| h.pid)
+        .collect();
+    tx.rollback().await.unwrap();
+    assert_eq!(
+        pids,
+        [local_pid],
+        "another database's session {elsewhere_pid} is no holder"
+    );
+    local.rollback().await.unwrap();
+    elsewhere.rollback().await.unwrap();
+    other.drop().await;
+    db.drop().await;
+}
+
+/// A holders read that fails is a diagnostic only: its own error comes back
+/// and the run's transaction stays usable for the next attempt.
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_holders_read_leaves_the_transaction_usable() {
+    let Some(db) = fixture("uh-fail").await else {
+        return;
+    };
+    // The read names `pg_locks` unqualified: a view of that name ahead of
+    // `pg_catalog` in the search path makes it fail.
+    sqlx::raw_sql(
+        "CREATE FUNCTION ul.fail() RETURNS boolean LANGUAGE plpgsql \
+             AS $$ BEGIN RAISE EXCEPTION 'holders read failed'; END $$; \
+         CREATE VIEW ul.pg_locks AS SELECT * FROM pg_catalog.pg_locks WHERE ul.fail()",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    // A reader of `a`, so a row reaches the failing filter.
+    let (reader, _) = holding(&db.pool, "SELECT count(*) FROM ul.a").await;
+    let mut tx = db.pool.begin().await.unwrap();
+    sqlx::raw_sql("SET LOCAL search_path = ul, pg_catalog")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let read = table_holders(&mut tx, "ul.a", TableLock::AccessExclusive).await;
+    assert!(
+        read.as_ref()
+            .is_err_and(|e| e.to_string().contains("holders read failed")),
+        "{:?}",
+        read.map(|rows| rows.len())
+    );
+    let still: i32 = sqlx::query_scalar("SELECT 1")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(still, 1);
+    tx.rollback().await.unwrap();
+    reader.rollback().await.unwrap();
+    db.drop().await;
+}
+
+/// A step drops a constraint of `x` while a reader holds `x`, and
 /// a later step adds a column to `a`: `x` is in the set, so the run waits
 /// for it in bounded attempts holding nothing, never holding `a` while it
 /// waits. With the constraint gone, the same statement is skipped and `x`
@@ -483,7 +574,7 @@ async fn a_dropped_constraints_table_is_locked_up_front_with_the_others() {
     db.drop().await;
 }
 
-/// Test 9, the guard. A statement whose table lock the set doesn't hold (a
+/// A statement whose table lock the set doesn't hold (a
 /// table whose state changed after the run's start) waits at most
 /// [`EXCLUSIVE_LOCK_TIMEOUT`], even with the session's own `lock_timeout`
 /// unbounded.
@@ -548,7 +639,7 @@ fn render(targets: &[LockTarget]) -> String {
         .join(" + ")
 }
 
-/// Test 10. The table and mode every statement of every step of this binary
+/// The table and mode every statement of every step of this binary
 /// locks, as [`lock_targets`] reads it, one line per statement in order
 /// (`-` for none: the backfills and the functions). A new step adds its
 /// lines here; a statement form `lock_targets` doesn't match doesn't compile.
@@ -567,7 +658,7 @@ fn main_steps_lock_these_tables() {
     assert_eq!(got, expected);
 }
 
-/// Test 11. The attempt budget: n shares of 400 ms, never past 0.8 ×
+/// The attempt budget: n shares of 400 ms, never past 0.8 ×
 /// `deadlock_timeout`, at least 1 ms.
 #[test]
 fn an_attempt_waits_at_most_its_budget() {
@@ -592,7 +683,7 @@ fn an_attempt_waits_at_most_its_budget() {
     }
 }
 
-/// Test 11, the remainder. Each `LOCK` waits for what is left of the
+/// Each `LOCK` waits for what is left of the
 /// attempt: with a 2 s budget over two tables, a holder of the first that
 /// ends 1.2 s into our wait still lets the first attempt succeed (a 1 s
 /// share would have timed out).
@@ -625,7 +716,7 @@ async fn each_lock_waits_for_what_is_left_of_the_attempt() {
     db.drop().await;
 }
 
-/// Test 12. One step references `t` from a foreign key (SHARE ROW
+/// One step references `t` from a foreign key (SHARE ROW
 /// EXCLUSIVE), another adds a column to it (ACCESS EXCLUSIVE): the set takes
 /// `t` once, where it first appears, in ACCESS EXCLUSIVE, and `pg_locks`
 /// shows only that mode on it.
@@ -702,7 +793,7 @@ fn row(pid: i32, mode: &str, backend_type: Option<&str>, server_process: bool) -
     }
 }
 
-/// Test 13. The probe's gate: of a failed table's holders, those whose mode
+/// The probe's gate: of a failed table's holders, those whose mode
 /// conflicts with the probe's (SHARE UPDATE EXCLUSIVE) must be at least one,
 /// and every one a cancellable autovacuum worker. Readers and writers don't
 /// count either way.
@@ -781,7 +872,7 @@ fn the_probe_runs_when_only_cancellable_workers_conflict_with_it() {
     }
 }
 
-/// Test 14. The probe waits past `deadlock_timeout`, so our own deadlock
+/// The probe waits past `deadlock_timeout`, so our own deadlock
 /// check runs while it waits.
 #[test]
 fn the_probe_waits_past_the_deadlock_timeout() {
@@ -792,7 +883,7 @@ fn the_probe_waits_past_the_deadlock_timeout() {
     }
 }
 
-/// Test 15. The set is `a` then `b`, both ACCESS EXCLUSIVE. A stand-in for
+/// The set is `a` then `b`, both ACCESS EXCLUSIVE. A stand-in for
 /// an autovacuum worker holds `b` in SHARE UPDATE EXCLUSIVE, and a reader
 /// holds `b` through the failed attempt: the probe still runs. It waits for
 /// `b` in SHARE UPDATE EXCLUSIVE, holding nothing of `a`, while a reader of
@@ -867,7 +958,7 @@ async fn the_probe_holds_nothing_of_the_set_and_stalls_no_reader_or_writer() {
     db.drop().await;
 }
 
-/// Test 16. A view stays out of the set: `LOCK TABLE` on it would lock its
+/// A view stays out of the set: `LOCK TABLE` on it would lock its
 /// base tables too. Its statement runs under the bound, with no panic of
 /// the guard.
 #[tokio::test]
@@ -993,7 +1084,7 @@ fn a_set_lock_covers_the_modes_it_waits_for_everyone_of() {
     }
 }
 
-/// R1's check: the locks above ROW EXCLUSIVE a session holds on tables that
+/// The strict check: the locks above ROW EXCLUSIVE a session holds on tables that
 /// predate the run are each covered by the set, or reported. ROW EXCLUSIVE
 /// and a table the run created are never reported.
 #[tokio::test]
@@ -1118,7 +1209,7 @@ async fn a_strict_run_charges_a_statement_only_with_the_locks_it_took() {
     db.drop().await;
 }
 
-/// R2: a statement whose lock the targets miss waits at most the bound in
+/// A statement whose lock the targets miss waits at most the bound in
 /// production too, not the session's own `lock_timeout` (none here).
 #[tokio::test]
 async fn a_lock_the_targets_miss_waits_at_most_the_bound() {
@@ -1196,12 +1287,13 @@ async fn an_update_keeps_the_sessions_own_lock_timeout() {
     db.drop().await;
 }
 
-/// R1 over every form `classify_step` accepts, main's and the ones main
+/// The server check over every form `classify_step` accepts, main's and the ones main
 /// doesn't use yet: with the set its targets predict held, the statement takes no
 /// lock above ROW EXCLUSIVE the set doesn't cover (checked by the server's
-/// `pg_locks`, not by another reading of the levels). A comment on a
-/// table's constraint, trigger, policy or rule locks that object, and the
-/// table only in ACCESS SHARE, so it needs no set.
+/// `pg_locks`, not by another reading of the levels), and no mode is
+/// stronger than the locks the server takes. A comment on a table's
+/// constraint, trigger, policy or rule locks that object, and the table only
+/// in ACCESS SHARE, so it needs no set.
 #[tokio::test]
 async fn every_step_form_takes_only_the_locks_its_targets_name() {
     let Some(db) = fixture("uf-forms").await else {
@@ -1303,11 +1395,46 @@ async fn every_step_form_takes_only_the_locks_its_targets_name() {
         // The server's check comes first; then the count pins the targets.
         assert_eq!(set.len(), tables, "{stmt}: {set:?}");
         tx.rollback().await.unwrap();
+        // And no table's predicted mode is stronger than the statement needs:
+        // run alone, the server takes locks on it that the predicted mode
+        // covers and the next weaker one doesn't. A stronger prediction would
+        // hold that table's readers or writers for every deploy's lock.
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(stmt.to_owned()))
+            .execute(&mut *tx)
+            .await
+            .unwrap_or_else(|e| panic!("{stmt}: {e}"));
+        for held in &set {
+            let taken: Vec<String> = sqlx::query_scalar(
+                "SELECT mode FROM pg_catalog.pg_locks \
+                 WHERE pid = pg_backend_pid() AND locktype = 'relation' \
+                   AND relation = $1::oid AND granted",
+            )
+            .bind(held.oid)
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap();
+            let needed = [
+                TableLock::ShareUpdateExclusive,
+                TableLock::ShareRowExclusive,
+                TableLock::AccessExclusive,
+            ]
+            .into_iter()
+            .find(|lock| taken.iter().all(|mode| lock.covers(mode)));
+            assert_eq!(
+                Some(held.lock),
+                needed,
+                "{stmt}: {} predicted {:?}, the server took {taken:?}",
+                held.name,
+                held.lock
+            );
+        }
+        tx.rollback().await.unwrap();
     }
     db.drop().await;
 }
 
-/// N2: a `DROP CONSTRAINT IF EXISTS` on an absent table is not skipped. It
+/// A `DROP CONSTRAINT IF EXISTS` on an absent table is not skipped. It
 /// fails as PostgreSQL fails it, and with `ALTER TABLE IF EXISTS` it does
 /// nothing.
 #[tokio::test]
@@ -1339,7 +1466,7 @@ async fn a_dropped_constraint_on_an_absent_table_fails_unless_the_table_is_optio
     db.drop().await;
 }
 
-/// Test 10's listing: per statement of main's steps, in order, the step's
+/// `main_steps_lock_these_tables`'s listing: per statement of main's steps, in order, the step's
 /// number and the table locks it takes. Checked once against an independent
 /// reading of the step files; a new step appends its lines.
 const MAIN_STEP_LOCKS: &str = r#"

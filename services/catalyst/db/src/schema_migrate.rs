@@ -637,9 +637,18 @@ pub fn classify_step(stmt: &str) -> Result<StepStatement, String> {
                 ),
                 ("ADD", "CONSTRAINT") => Ok(StepStatement::AddConstraint {
                     table,
-                    name: at(i + 3),
+                    name: identifier(&at(i + 3)),
                 }),
                 ("ADD", _) => refuse("ADD without COLUMN or CONSTRAINT is not a step"),
+                ("DROP", "CONSTRAINT")
+                    if k(i + 3) == "IF"
+                        && k(i + 4) == "EXISTS"
+                        && kw.iter().any(|x| x.trim_end_matches(';') == "CASCADE") =>
+                {
+                    refuse(
+                        "a step drops a constraint without CASCADE: what a cascade drops on other tables is outside the step's table locks",
+                    )
+                }
                 ("DROP", "CONSTRAINT") if k(i + 3) == "IF" && k(i + 4) == "EXISTS" => {
                     Ok(StepStatement::DropConstraint {
                         table,
@@ -1440,7 +1449,13 @@ async fn table_holders(
     lock: TableLock,
 ) -> sqlx::Result<Vec<Holder>> {
     let modes: Vec<&str> = lock.conflicting_modes().to_vec();
-    let rows: Vec<HolderRow> =
+    // A diagnostic: in its own savepoint, so that its failure (a statement
+    // timeout, say) leaves the run's transaction usable and its own error is
+    // the one reported.
+    sqlx::raw_sql("SAVEPOINT table_holders")
+        .execute(&mut *conn)
+        .await?;
+    let read: sqlx::Result<Vec<HolderRow>> =
         sqlx::query_as(
             "SELECT a.pid, coalesce(nullif(a.application_name, ''), '-'), l.mode, \
                     coalesce((now() - a.xact_start)::text, '-'), a.backend_type, a.usesysid IS NULL, \
@@ -1448,14 +1463,22 @@ async fn table_holders(
                          ELSE coalesce(a.query LIKE '%(to prevent wraparound)%', false) END \
              FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid \
              WHERE l.locktype = 'relation' AND l.relation = to_regclass($1) AND l.granted \
+               AND l.database = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database()) \
                AND l.mode = ANY ($2) AND l.pid <> pg_backend_pid() \
              ORDER BY a.xact_start",
         )
         .bind(table)
         .bind(&modes)
-        .fetch_all(conn)
-        .await?;
-    Ok(rows
+        .fetch_all(&mut *conn)
+        .await;
+    sqlx::raw_sql(if read.is_ok() {
+        "RELEASE SAVEPOINT table_holders"
+    } else {
+        "ROLLBACK TO SAVEPOINT table_holders; RELEASE SAVEPOINT table_holders"
+    })
+    .execute(&mut *conn)
+    .await?;
+    Ok(read?
         .into_iter()
         .map(
             |(pid, application, mode, age, backend_type, server_process, wraparound)| Holder {
@@ -1663,7 +1686,7 @@ async fn lock_up_front(
     })
 }
 
-/// `deadlock_timeout` in milliseconds, as the server runs it (D5).
+/// `deadlock_timeout` in milliseconds, as this session runs it.
 async fn deadlock_timeout_ms(conn: &mut sqlx::PgConnection) -> sqlx::Result<u64> {
     let ms: i64 = sqlx::query_scalar(
         "SELECT setting::int8 FROM pg_catalog.pg_settings WHERE name = 'deadlock_timeout'",
@@ -3935,6 +3958,21 @@ mod tests {
                 name: "t_c_check".into()
             })
         );
+        // The name as PostgreSQL stores it, as `DROP CONSTRAINT` reads it.
+        assert_eq!(
+            classify_step("ALTER TABLE a.t ADD CONSTRAINT T_C_Check CHECK (c >= 0)"),
+            Ok(StepStatement::AddConstraint {
+                table: "a.t".into(),
+                name: "t_c_check".into()
+            })
+        );
+        assert_eq!(
+            classify_step("ALTER TABLE a.t DROP CONSTRAINT IF EXISTS \"T_C\";"),
+            Ok(StepStatement::DropConstraint {
+                table: "a.t".into(),
+                name: "T_C".into()
+            })
+        );
         assert_eq!(
             classify_step(
                 "CREATE FUNCTION a.f_47d21316abf2(text) RETURNS int LANGUAGE sql RETURN 1"
@@ -3956,6 +3994,14 @@ mod tests {
             ),
             ("ALTER TABLE a.t DROP COLUMN c", "never drops a column"),
             ("ALTER TABLE a.t DROP CONSTRAINT t_check", "IF EXISTS"),
+            (
+                "ALTER TABLE a.t DROP CONSTRAINT IF EXISTS t_pkey CASCADE",
+                "without CASCADE",
+            ),
+            (
+                "ALTER TABLE a.t DROP CONSTRAINT IF EXISTS t_pkey cascade;",
+                "without CASCADE",
+            ),
             (
                 "ALTER TABLE a.t ALTER COLUMN c TYPE bigint",
                 "never retypes",
@@ -4615,7 +4661,7 @@ mod tests {
              UPDATE lt.t SET after_add = current_setting('lock_timeout');\n";
         let done = migrate(&session, &layout, migrations).await.unwrap();
         assert_eq!(done.steps, ["9201_bounded"]);
-        // Test 4: both tables were locked up front, and the statements after
+        // Both tables were locked up front, and the statements after
         // the steps still read the session's own value.
         assert_eq!(
             (
