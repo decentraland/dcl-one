@@ -1610,6 +1610,17 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     keeps the animation non-idle for 1.5 s ends either. So does a jump that a scene raises
     (`jump_height`, `run_jump_height`) or a double jump, when it keeps the animation non-idle
     past 1.5 s from the take-off; Unity plays the player's own emote after the landing.
+- **Only the movement animation turning non-idle takes an emote out over 0.25 s.** For 0.25 s
+  after the movement scene's animation turns non-idle under a playing emote (input, the air, a
+  `movePlayerTo`), each looping clip the scene starts gets a transition that ends at that mark,
+  or its own when that is longer (`movement-scene/src/emote-stop.ts`); a one-shot such as a
+  jump's take-off keeps its own and takes the emote out over it. The transitions go out with
+  the animation, so remote avatars show the same exit. Unity gives every emote stop that
+  0.25 s exit. Here an emote ended another way (a scene's `stopEmote`, a dropped scene emote
+  request) fades out over the blend of the clip that replaces it, and so does one the scene
+  cannot see play: the scene reads that from the engine's report of its clip, whose playback
+  time stays frozen under an emote, and a one-shot clip that has run out reports a frozen time
+  too.
 - **The local player turns toward its heading at the same pace at every frame rate.** The
   movement scene's facing takes 1/6 of the rotation left to its heading every 1/60 s
   (`movement-scene/src/turn.ts`): a frame runs its whole steps, then the part of a step left

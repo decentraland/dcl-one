@@ -10,6 +10,7 @@ import { MAX_SPEED, MAX_TICK_TIME, GLIDE_TILT_DAMP_TIME, GLIDE_TILT_FULL_ANGLE, 
 import { settings } from './settings';
 import { beginTick } from './clock';
 import { endEmoteOnInput } from './emote';
+import { EmoteStop } from './emote-stop';
 import { Animator } from './animator';
 import { CHARACTER_ANIMATOR, GLIDE_POSE, LOCOMOTION } from './character-animator';
 import { AnimationParameters, emoteWaits, LocomotionClip } from './animation-parameters';
@@ -115,8 +116,8 @@ function initFrame() {
     && Vector3.distanceSquared(prevPlayerPosition, playerPosition) > 1e-8;
 }
 
-// The engine's report of the scene animation it plays, read in initFrame: the glide pose swap and the footsteps read
-// its playback time.
+// The engine's report of the scene animation it plays, read in initFrame: the glide pose swap, the footsteps and the
+// emote stop read its playback time.
 var activeAnimationState: AvatarAnimationState | undefined = undefined;
 
 // --- Animation state ---
@@ -126,6 +127,8 @@ const animationParameters = new AnimationParameters();
 const animator = new Animator(CHARACTER_ANIMATOR);
 // The movement sounds (sounds.ts), from the same tick.
 const avatarSounds = new AvatarSounds();
+// The transitions that take a playing emote out of the pose (emote-stop.ts).
+const emoteStop = new EmoteStop();
 
 // --- Glide turn rate ---
 // Smoothed avatar turn rate (deg/s), used to pick the left/right glide lean.
@@ -247,6 +250,7 @@ function locomotionAnimation({ src, speed, playbackTime, transitionSeconds }: Lo
 function writeMovement() {
   const animation = selectAnimation();
   endEmoteOnInput(animation, engineMoveVelocity !== undefined);
+  emoteStop.update(animation, activeAnimationState, tickTime);
   AvatarMovement.createOrReplace(engine.PlayerEntity, {
     velocity,
     orientation: -orientation,
