@@ -47,11 +47,12 @@ function nextLayers(was: Layers, images: readonly MapImage[]): Layers {
   for (const image of [...was.kept, ...was.images].slice(-MAX_KEPT)) {
     if (!wanted.has(image.url) && was.settled.has(image.url)) kept.set(image.url, image);
   }
+  const allIn = images.every((image) => was.settled.has(image.url));
+  if (allIn) kept.clear();
   // only what stays mounted keeps its answer: an image mounted again must load again before it counts
   const settled = new Set<string>();
   for (const url of was.settled) if (wanted.has(url) || kept.has(url)) settled.add(url);
-  const allIn = images.every((image) => settled.has(image.url));
-  return { images, kept: allIn ? [] : [...kept.values()], settled };
+  return { images, kept: [...kept.values()], settled };
 }
 
 /** The layers once every wanted image is in: the kept ones go, and so do their answers. */
@@ -72,6 +73,10 @@ export const MapImagery = memo(function MapImagery({ images, crossOrigin }: { im
   const { kept } = current;
   // how many times each failed image has been asked for again: a new attempt is a new element, so a new request
   const [attempts, setAttempts] = useState<ReadonlyMap<string, number>>(() => new Map());
+  const attemptsNow = useRef(attempts);
+  attemptsNow.current = attempts;
+  // the images whose last element failed and has not loaded since; a retry is for these only
+  const failed = useRef(new Set<string>());
   const timers = useRef(new Set<ReturnType<typeof setTimeout>>());
   useEffect(() => {
     const pending = timers.current;
@@ -87,14 +92,24 @@ export const MapImagery = memo(function MapImagery({ images, crossOrigin }: { im
       return was.images.every((image) => settled.has(image.url)) ? withoutKept(next) : next;
     });
 
+  const load = (url: string) => {
+    failed.current.delete(url);
+    settle(url);
+  };
+
   const fail = (url: string) => {
+    failed.current.add(url);
     settle(url);
     const attempt = attempts.get(url) ?? 0;
     const wait = RETRY_MS[attempt];
     if (wait === undefined) return;
     const timer = setTimeout(() => {
       timers.current.delete(timer);
-      setAttempts((was) => new Map(was).set(url, attempt + 1));
+      // an element of this image that loaded since, or a later attempt, makes this retry stale
+      if (!failed.current.has(url) || (attemptsNow.current.get(url) ?? 0) !== attempt) return;
+      const next = new Map(attemptsNow.current).set(url, attempt + 1);
+      attemptsNow.current = next;
+      setAttempts(next);
       // waiting again: the new request counts once it answers
       setLayers((was) => {
         if (!was.settled.has(url)) return was;
@@ -115,7 +130,7 @@ export const MapImagery = memo(function MapImagery({ images, crossOrigin }: { im
       draggable={false}
       decoding="async"
       crossOrigin={crossOrigin}
-      onLoad={() => settle(image.url)}
+      onLoad={() => load(image.url)}
       onError={() => fail(image.url)}
       style={{ left: pct(image.left - BLEED), top: pct(image.top - BLEED), width: pct(image.size + 2 * BLEED), height: pct(image.size + 2 * BLEED) }}
     />

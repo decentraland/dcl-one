@@ -67,6 +67,37 @@ describe("MapImagery", () => {
     expect(shown(container)).toEqual(["/tiles/A.jpg"]);
   });
 
+  it("keeps the last view under an image that comes back after a view drawn at once", () => {
+    const { container, rerender } = render(<MapImagery images={[image("A"), image("B", 40)]} />);
+    settle(container, ["A", "B"]);
+    // only B: already drawn, so A goes at once
+    rerender(<MapImagery images={[image("B", 40)]} />);
+    expect(shown(container)).toEqual(["/tiles/B.jpg"]);
+    // A again: a new element, so B stays until it loads
+    rerender(<MapImagery images={[image("A")]} />);
+    expect(shown(container)).toEqual(["/tiles/B.jpg", "/tiles/A.jpg"]);
+    settle(container, ["A"]);
+    expect(shown(container)).toEqual(["/tiles/A.jpg"]);
+  });
+
+  it("drops a retry once the image has loaded again in another element", () => {
+    vi.useFakeTimers();
+    try {
+      const { container, rerender } = render(<MapImagery images={[image("A")]} />);
+      settle(container, ["A"], "error");
+      rerender(<MapImagery images={[image("B", 40)]} />);
+      settle(container, ["B"]);
+      rerender(<MapImagery images={[image("A")]} />);
+      settle(container, ["A"]);
+      const healthy = container.querySelector('img[src="/tiles/A.jpg"]');
+      act(() => vi.advanceTimersByTime(RETRY_MS[0]));
+      expect(container.querySelector('img[src="/tiles/A.jpg"]')).toBe(healthy);
+      expect(container.querySelectorAll('img[src="/tiles/A.jpg"]')).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("asks for a failed image again, further apart each time, then leaves it", () => {
     vi.useFakeTimers();
     try {

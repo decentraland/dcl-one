@@ -200,6 +200,66 @@ describe('ShopLandAerial', () => {
     expect(idle.getByTestId('idle').querySelectorAll('img')).toHaveLength(0)
   })
 
+  it('waits for every remounted tile before it measures a renewed capture after a black one', () => {
+    // black for the first measurement, bright for any later one
+    let measures = 0
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      drawImage: vi.fn(),
+      getImageData: vi.fn(() => ({ data: new Uint8ClampedArray(4 * 64).fill(measures === 1 ? 0 : 255) }))
+    } as unknown as CanvasRenderingContext2D)
+    vi.spyOn(HTMLImageElement.prototype, 'naturalWidth', 'get').mockReturnValue(1024)
+    const { card, layer, tiles, loadAll, rerender } = renderInCard()
+    fireEvent.pointerEnter(card)
+    measures = 1
+    loadAll()
+    expect(layer().dataset.state).toBe('dark')
+    expect(tiles()).toHaveLength(0)
+    measures = 2
+    rerender(
+      <article data-testid="card">
+        <a href="/land">LAND</a>
+        <ShopLandAerial shot={{ ...shot, tiles: [shot.tiles[0]!, { ...shot.tiles[1]!, url: '/t/b2.jpg' }] }} />
+      </article>
+    )
+    expect(tiles().map((img) => img.getAttribute('src'))).toEqual(['/t/a.jpg', '/t/b2.jpg'])
+    // the new tile answers first: the remounted one has not, so nothing is measured yet
+    act(() => fireEvent.load(tiles()[1]!))
+    expect(layer().dataset.state).toBe('loading')
+    act(() => fireEvent.load(tiles()[0]!))
+    expect(layer().dataset.state).toBe('ready')
+  })
+
+  it('loads nothing in a card narrower than the shot is framed for, and shows it once the card is wide enough', () => {
+    let width = 173
+    let resized: (() => void) | undefined
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: () => void) {
+          resized = callback
+        }
+        observe() {}
+        disconnect() {}
+      }
+    )
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => ({ width, height: 188 }) as DOMRect)
+    try {
+      const { card, layer, tiles, loadAll, getByText } = renderInCard()
+      fireEvent.pointerEnter(card)
+      act(() => getByText('LAND').focus())
+      expect(tiles()).toHaveLength(0)
+      expect(layer().dataset.active).toBeUndefined()
+      // the focused card grows past 220px
+      width = 300
+      act(() => resized?.())
+      expect(tiles()).toHaveLength(2)
+      loadAll()
+      expect(layer().dataset.active).toBe('true')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('writes the coordinates and a call to buy when asked', () => {
     const { getByText } = renderInCard({ label: '-37, -108', buy: true })
     expect(getByText('-37, -108')).toBeTruthy()
