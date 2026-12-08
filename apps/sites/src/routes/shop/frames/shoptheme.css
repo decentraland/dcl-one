@@ -255,7 +255,8 @@ html [data-site-layout]:has([data-holiday-lights]) {
 }
 
 /* The lights hang about 35px under the bar, deeper than a page's top padding, so they would sit on its first line
-   (the filters, the item count). A page under the campaign's banner keeps its own: there they hang over the art. */
+   (the filters, the item count). 52px is the string's 44px (HolidayLights) plus 8px of air. A page under the
+   campaign's banner keeps its own: there they hang over the art. */
 .shop-chrome:has([data-holiday-lights]) .shop-page:not(.shop-campaign ~ .shop-page) {
   padding-top: 52px;
 }

@@ -1,4 +1,5 @@
-/* Hung from the bottom edge of the positioned bar it is placed in, full width, never in the way. */
+/* Hung from the bottom edge of the positioned bar it is placed in, full width, never in the way. The wire, socket and
+   bulb colours (the bulbs' are in HolidayLights.tsx) are the web Shop's string of lights and have no token. */
 .string {
   position: absolute;
   left: 0;

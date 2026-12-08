@@ -9,12 +9,12 @@ const SPAN_PX = 120
 const SAG_PX = 12
 
 /** Tall enough for the deepest sag plus a hanging bulb and its glow; the pages under the bar keep this much clear. */
-export const HOLIDAY_LIGHTS_HEIGHT_PX = 44
+const HOLIDAY_LIGHTS_HEIGHT_PX = 44
 
 /** Where along each span a bulb hangs. Three per span, so the string reads as dense without crowding. */
 const BULB_AT = [0.2, 0.5, 0.8] as const
 
-/** The classic four, cycled in order rather than at random so no two neighbours ever match. */
+/** The classic four, cycled in order rather than at random so no two neighbours ever match. They have no token. */
 const COLORS = ['#ff3b4f', '#ffc83d', '#36d97a', '#3cb8ff'] as const
 
 type Bulb = { x: number; y: number; color: string; tilt: number }

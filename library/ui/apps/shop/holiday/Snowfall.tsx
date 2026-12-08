@@ -72,8 +72,6 @@ function makeFlake(layer: Layer, width: number, height: number, anywhere: boolea
   }
 }
 
-const reducedMotion = (): boolean => typeof window !== 'undefined' && (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false)
-
 /**
  * Snow across the whole viewport, one layer of it. A canvas, not DOM flakes: one composited layer stamped from a
  * pre-drawn sprite, so a frame is only `drawImage` calls. Stops while the tab is hidden; nothing at all for a reader
@@ -81,10 +79,13 @@ const reducedMotion = (): boolean => typeof window !== 'undefined' && (window.ma
  */
 export function Snowfall({ depth }: { depth: SnowDepth }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
-  const [still, setStill] = useState(reducedMotion)
+  // Unknown until mounted, on the server and the client's first render alike, so both draw nothing and hydration
+  // agrees whatever the reader's motion preference: the snow only exists on the client anyway.
+  const [still, setStill] = useState<boolean | null>(null)
 
   useEffect(() => {
     const query = window.matchMedia?.('(prefers-reduced-motion: reduce)')
+    setStill(query?.matches ?? false)
     if (!query) return
     const onChange = () => setStill(query.matches)
     query.addEventListener?.('change', onChange)
@@ -92,7 +93,7 @@ export function Snowfall({ depth }: { depth: SnowDepth }) {
   }, [])
 
   useEffect(() => {
-    if (still) return
+    if (still !== false) return
     const canvas = canvasRef.current
     const ctx = canvas?.getContext('2d')
     if (!canvas || !ctx) return
@@ -163,6 +164,6 @@ export function Snowfall({ depth }: { depth: SnowDepth }) {
     }
   }, [depth, still])
 
-  if (still) return null
+  if (still !== false) return null
   return <canvas ref={canvasRef} className={styles.canvas} aria-hidden="true" data-depth={depth} data-testid={`snowfall-${depth}`} />
 }
