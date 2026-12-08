@@ -197,12 +197,7 @@ manifests, which their producer rewrites in place, are mutable files on the
 mount that the ledger does not record ([Manifests](#manifests)). The
 statements, indexes and workloads are in [DATABASE.md](../../DATABASE.md),
 "File publication ledger workload". The
-tables and their sequences arrive through the additive object pass; steps
-`0130_file_publication_generation` and `0131_file_publication_checks` bring
-a database that already has `ops.file_publications` to the same columns and
-checks. Step `0131_file_publication_checks` adds its digest check `NOT
-VALID`, so a row edited by hand cannot fail it; an operator validates it
-afterwards (DATABASE.md, "Validating the check").
+tables and their sequences arrive through the additive object pass.
 [Ledger and store](../../services/catalyst/explore/src/publication.rs) ·
 [Asset-bundle route](../../services/catalyst/explore/src/api/ab_cdn.rs) ·
 [Imposter routes](../../services/catalyst/explore/src/imposters/mod.rs) ·
@@ -519,7 +514,7 @@ under `GITHUB_ACTIONS`. Sub-rules that no test asserts are listed under
 | A ledger or mount outage serves and keeps nothing | `a_bundle_that_cannot_be_published_is_served_and_retried`, `an_upstream_zip_that_cannot_be_published_is_served_and_retried` |
 | What is published as a manifest | `only_an_explicitly_successful_manifest_counts`, `a_published_manifest_is_refreshed_only_by_a_verified_successor` |
 | A manifest asks the upstream first, completes its files and is served from the mount with the upstream disabled; a published manifest that fails its check is never served | `a_manifest_completes_its_files_and_survives_an_origin_disabled_replacement`, `a_corrupt_published_manifest_is_never_served`, `manifests_revalidate_and_bundles_are_immutable` |
-| Schema steps and the object pass reach one layout | `the_generation_step_upgrades_the_first_shape_with_rows`, `a_ledger_that_ran_the_withdrawn_tombstone_step_upgrades_and_starts`, `a_key_left_a_tombstone_row_by_the_withdrawn_step_is_published_again`, `rows_that_violate_the_tightened_checks_do_not_block_the_step`, `a_fresh_database_already_has_the_end_state` |
+| The ledger refuses a digest without a size and a size without a digest | `the_ledger_refuses_a_digest_or_a_size_alone` |
 | Reads only the request's own realm directory; no other realm stands in; realm directories never alias | `a_realm_without_its_archive_never_gets_another_realms_bytes`, `realm_archives_survive_replacement_without_aliasing`, `realm_dirs_encode_once_and_never_alias` |
 | Writes: the upstream under its realm, a bake under the renderer's directory, a seed under a named realm | `an_upstream_miss_is_published_not_kept_locally`, `a_shared_bake_publishes_and_keeps_nothing_local`, `seeds_publications_only_under_a_named_realm`, `publication_directories_stay_apart_from_bakes` |
 | An archive is verified on every read and before every publication | `a_corrupt_published_archive_is_never_served`, `invalid_bytes_are_never_published`, `a_corrupt_archive_of_the_upstream_realm_is_repaired_not_served` |
@@ -593,11 +588,6 @@ Open:
   collector keeps the file, not that a read on another pod succeeds. Behind an
   unlink hold a pin waits about the hold's 250 ms bound plus one file
   (measured locally at 270 ms with 20 ms unlinks).
-- **A ledger that ran the withdrawn tombstone step.** Such a database keeps an
-  unused nullable `retired_at` column on `ops.file_publications` and rows
-  with no digest for the keys that step retired: a step drops no column and
-  deletes no row. No statement lists those rows; the next publication of such
-  a key fills its row and a retirement deletes it.
 - **One realm named several ways.** A realm's directory is the realm as the
   request names it, so one realm named two ways (the URL the explorer
   requests, the address the renderer loads, the upstream's realm) is two
@@ -609,10 +599,6 @@ Open:
   holder's own misses are baked, a miss on another replica is never queued,
   and the failure counts start over when the lease moves. A PostgreSQL queue
   that every replica reaches is the target.
-- **Validating the tightened check.** Step `0131_file_publication_checks`
-  leaves the digest check unvalidated on a database it ran on; validating
-  it, and clearing a hand-edited row first, is an operator's step
-  (DATABASE.md, "Validating the check").
 - **Setting a published archive aside.** With `IMPOSTERS_DIR` there is no
   operator quarantine of a published archive: `catalyst bvimposters
   quarantine` acts on the pod-local store, no publication row has a

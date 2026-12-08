@@ -986,42 +986,7 @@ that cannot be published is served without being kept.
 - **Size.** About one row per published bundle or tile, written when a node
   first publishes it, served by the primary key; publications are a few
   writes a minute. A retired key leaves no row. The table and the sequence
-  arrive through the additive object pass; step
-  `0130_file_publication_generation` (`ALTER TABLE IF EXISTS … ADD COLUMN IF
-  NOT EXISTS generation bigint NOT NULL DEFAULT 0`) adds the generation to a
-  database that already has the table. Step `0131_file_publication_checks`
-  replaces `file_publications_digest_check` with one that refuses a digest
-  without a size and a size without a digest (a `CHECK` passes on NULL, so
-  the earlier spelling let them through), and drops
-  `file_publications_retired_check` and `file_publications_retired_at_idx`
-  where a database has them. Such a database ran a withdrawn step that
-  added a `retired_at` column and left a row with no digest per retired
-  key. The step cannot remove either: a step drops no column and deletes no
-  row. So that database keeps one unused nullable column, and rows with no
-  digest that no statement lists; a publication of such a key fills its
-  row and a retirement deletes it. The withdrawn step's record in
-  `meta.schema_steps` is ignored: the migration and its status walk the
-  steps the binary embeds. No reset.
-- **Validating the check.** Step `0131_file_publication_checks` adds
-  `file_publications_digest_check` `NOT VALID`: every new or updated row is
-  checked, and the step neither scans the table under its lock nor fails on
-  a row the earlier check let through. No statement of any revision wrote
-  such a row (a digest and its size are set and cleared together), so only a
-  row edited by hand can be one. On a database the step ran on, find them,
-  clear them and validate, each in its own transaction after the migration
-  commits:
-
-  ```sql
-  SELECT namespace, key FROM ops.file_publications
-   WHERE (sha256 IS NULL) <> (size IS NULL);
-  ALTER TABLE ops.file_publications
-      VALIDATE CONSTRAINT file_publications_digest_check;
-  ```
-
-  A row found is cleared by setting both columns NULL (`UPDATE
-  ops.file_publications SET sha256 = NULL, size = NULL WHERE …`): the next
-  publication of the key fills it. A fresh database has the check validated
-  from the start.
+  arrive through the additive object pass. No reset.
 
 ## Remote content deny lists
 
