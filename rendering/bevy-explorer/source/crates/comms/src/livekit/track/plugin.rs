@@ -35,9 +35,9 @@ use crate::livekit::{
 #[cfg(target_arch = "wasm32")]
 use crate::livekit::{
     track::{
-        handover_step, hands_over, video_recovery, AutomaticVideoWatchdog, HandingOver,
-        HandoverStep, HtmlMediaEntity, SelectedHtmlMediaEntity, StartVideoOutputs, VideoRecovery,
-        FIRST_FRAME_TIMEOUT_SECS, MAX_VIDEO_RECOVERIES,
+        handover_step, hands_over, recovery_timeout, video_recovery, AutomaticVideoWatchdog,
+        HandingOver, HandoverStep, HtmlMediaEntity, SelectedHtmlMediaEntity, StartVideoOutputs,
+        VideoRecovery, MAX_VIDEO_RECOVERIES, SLOW_RECOVERY_SECS,
     },
     web::{RemoteTrack, TrackKind, TrackSource},
 };
@@ -1013,9 +1013,10 @@ fn stop_automatic_video_watchdog(
         .try_remove::<AutomaticVideoWatchdog>();
 }
 
-/// A shown automatic track that drew no frame within [`FIRST_FRAME_TIMEOUT_SECS`] gets its
-/// element adopted again, then a new subscription, so the screen does not stay black until a
-/// reload. Once a frame was drawn it is left alone: a camera turned off sends no frames.
+/// A shown automatic track that drew no frame within [`recovery_timeout`] gets its element
+/// adopted again, then a new subscription, so the screen does not stay black until a reload.
+/// After [`MAX_VIDEO_RECOVERIES`] it keeps getting a new element every [`SLOW_RECOVERY_SECS`].
+/// Once a frame was drawn it is left alone: a camera turned off sends no frames.
 #[cfg(target_arch = "wasm32")]
 fn recover_stalled_automatic_video(
     mut commands: Commands,
@@ -1033,41 +1034,36 @@ fn recover_stalled_automatic_video(
 ) {
     let now = time.elapsed_secs_f64();
     for (entity, track, mut watchdog, output, subscribed) in &mut tracks {
+        let waited = now - watchdog.since;
         if output.is_some_and(|output| output.got_frame)
-            || now - watchdog.since < FIRST_FRAME_TIMEOUT_SECS
+            || waited < recovery_timeout(watchdog.attempts)
         {
             continue;
         }
-        match video_recovery(watchdog.attempts, subscribed, output.is_some()) {
-            VideoRecovery::GiveUp => {
-                // warned once per showing
-                if watchdog.attempts == MAX_VIDEO_RECOVERIES {
-                    warn!(
-                        "cast-switch: video track {} ({entity}) drew no frame after {MAX_VIDEO_RECOVERIES} recoveries",
-                        track.sid()
-                    );
-                    watchdog.attempts += 1;
-                }
-            }
-            recovery => {
-                watchdog.attempts += 1;
-                watchdog.since = now;
-                // a camera that is off draws nothing either, so each attempt is only a debug line
-                debug!(
-                    "cast-switch: video track {} ({entity}) drew no frame in {FIRST_FRAME_TIMEOUT_SECS}s (subscribed={subscribed}, attached={}); {recovery:?}",
-                    track.sid(),
-                    output.is_some()
-                );
-                let mut track_commands = commands.entity(entity);
-                track_commands.try_remove::<HtmlMediaEntity>();
-                match recovery {
-                    VideoRecovery::Reattach => track_commands.trigger(StartVideoOutputs),
-                    // still shown, so `resubscribe_shown_video` subscribes again once it lands
-                    _ if subscribed => track_commands.trigger(UnsubscribeToTrack),
-                    _ => track_commands.trigger(SubscribeToTrack),
-                };
-            }
+        let recovery = video_recovery(watchdog.attempts, subscribed, output.is_some());
+        // a camera that is off draws nothing either, so each attempt is only a debug line
+        debug!(
+            "cast-switch: video track {} ({entity}) drew no frame in {waited:.0}s (subscribed={subscribed}, attached={}); {recovery:?}",
+            track.sid(),
+            output.is_some()
+        );
+        // warned once per showing
+        if watchdog.attempts == MAX_VIDEO_RECOVERIES {
+            warn!(
+                "cast-switch: video track {} ({entity}) drew no frame after {MAX_VIDEO_RECOVERIES} recoveries; trying again every {SLOW_RECOVERY_SECS}s",
+                track.sid()
+            );
         }
+        watchdog.attempts = watchdog.attempts.saturating_add(1);
+        watchdog.since = now;
+        let mut track_commands = commands.entity(entity);
+        track_commands.try_remove::<HtmlMediaEntity>();
+        match recovery {
+            VideoRecovery::Reattach => track_commands.trigger(StartVideoOutputs),
+            // still shown, so `resubscribe_shown_video` subscribes again once it lands
+            VideoRecovery::Resubscribe if subscribed => track_commands.trigger(UnsubscribeToTrack),
+            VideoRecovery::Resubscribe => track_commands.trigger(SubscribeToTrack),
+        };
     }
 }
 
