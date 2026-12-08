@@ -125,6 +125,18 @@ class MigrationImmutableCheck(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn('nothing checked', err)
 
+    def test_a_pass_that_checked_nothing_can_have_its_own_code(self):
+        code, _ = self.run_main('--base', 'origin/absent', '--allow-missing-base', '--unchecked-exit', '75')
+        self.assertEqual(code, 75)
+        code, _ = self.run_main('--base', 'main', '--allow-missing-base', '--unchecked-exit', '75')
+        self.assertEqual(code, 0, 'a base that resolves is checked')
+
+    def test_a_mode_only_change_passes(self):
+        # The migration runner records the digest of the step's text, not its mode.
+        (self.root / STEP).chmod(0o755)
+        commit(self.root, 'mode')
+        self.assertEqual(check.problems(self.root, 'main'), [])
+
     def test_allowing_a_missing_base_does_not_hide_an_edit(self):
         write(self.root, STEP, b'x\n')
         code, err = self.run_main('--base', 'main', '--allow-missing-base')

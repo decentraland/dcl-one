@@ -1105,9 +1105,7 @@ CREATE TABLE ops.blob_handoff_pins (
 -- digest draws `generation` from `ops.file_publication_generation`, so a
 -- value never returns. A retirement locks the row, removes the file and
 -- deletes the row in one transaction. A row with no digest exists only
--- inside the transaction that reserved it (a database that ran a withdrawn
--- tombstone step keeps such rows, and its unused `retired_at` column, until
--- each key is published or retired again). One row per published file: at
+-- inside the transaction that reserved it. One row per published file: at
 -- most the bundles and tiles a node publishes; publications are a few writes
 -- a minute.
 CREATE SEQUENCE ops.file_publication_generation AS bigint;

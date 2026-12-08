@@ -442,7 +442,14 @@ impl State {
             })
             .transpose()?;
         let store = match &published {
-            Some(_) => None,
+            Some(_) => {
+                crate::publication::warn_left_behind(
+                    "BVIMPOSTERS_STORE_ROOT",
+                    &settings.store_root,
+                    "IMPOSTERS_DIR",
+                );
+                None
+            }
             None => {
                 let store = Arc::new(FileCache::new(
                     settings.store_root.clone(),
