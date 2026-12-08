@@ -10752,7 +10752,8 @@ it goes further, per step and for at most 64 steps: one read of
 `content.deployments` for the scenes it replaced
 (`deleter_deployment = ANY(...)`), and, for a scene with none of the same
 place on record, one read of `content.deployments` by the `entity_id` of the
-rows its base parcel or footprint could continue. That is a scene new to the catalogue, and also,
+rows its base parcel or footprint could continue. That is a scene new to the
+catalogue, and also,
 on every pass while it lasts, a scene whose row a pass could not write: its
 derived id belongs to a mirrored or imported row, or its `scene.json` cannot
 be read and it has no row yet.
