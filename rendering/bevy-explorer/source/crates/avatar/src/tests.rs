@@ -2425,7 +2425,7 @@ fn plain_emote_gltf(world: &mut World) -> Gltf {
 /// An emote GLB that carries a prop, as the loader gives it: the avatar's clip named
 /// `avatar_clip`, the prop's clip, and a default scene with the prop's animation player at a root
 /// and the avatar's armature beside it.
-pub(crate) fn prop_emote_gltf(world: &mut World, avatar_clip: &str) -> Gltf {
+fn prop_emote_gltf(world: &mut World, avatar_clip: &str) -> Gltf {
     let mut clip = AnimationClip::default();
     clip.set_duration(1.0);
     let mut clips = world.resource_mut::<Assets<AnimationClip>>();
@@ -2468,7 +2468,7 @@ fn silent_sound() -> bevy_kira_audio::AudioSource {
 
 /// The play systems in their frame order, and the player with a body animation player and no
 /// emote yet.
-pub(crate) fn app_with_emote_player() -> (App, Entity, Entity) {
+fn app_with_emote_player() -> (App, Entity, Entity) {
     let mut app = app_with_avatar_scenes();
     app.init_asset::<AnimationClip>()
         .init_asset::<bevy_kira_audio::AudioSource>()
