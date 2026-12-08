@@ -23,6 +23,11 @@ export const MAX_BINARY_SENDS_PER_TICK = 448
 
 export type PeerMessages = { data: Uint8Array[]; address: string[] }
 
+/** Engine sends a batch takes: one per message for each address, or one when broadcast. */
+export function sendCost(batch: PeerMessages[]): number {
+  return batch.reduce((total, { data, address }) => total + data.length * Math.max(1, address.length), 0)
+}
+
 /**
  * Removes from `queue`, in order, what fits `budget` engine sends: one per message for each
  * address, or one per message when broadcast. An entry with too many addresses is split.
@@ -33,7 +38,7 @@ export function takeSendBatch(queue: PeerMessages[], budget: number = MAX_BINARY
   while (queue.length > 0 && left > 0) {
     const entry = queue[0]
     const perAddress = entry.data.length
-    const cost = perAddress * Math.max(1, entry.address.length)
+    const cost = sendCost([entry])
     if (cost <= left) {
       batch.push(entry)
       queue.shift()

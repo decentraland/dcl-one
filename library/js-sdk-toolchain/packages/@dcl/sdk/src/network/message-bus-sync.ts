@@ -4,7 +4,13 @@ import type { SendBinaryRequest, SendBinaryResponse } from '~system/Communicatio
 
 import { syncFilter } from './filter'
 import { engineToCrdt } from './state'
-import { BinaryMessageBus, CommsMessage, takeSendBatch } from './binary-message-bus'
+import {
+  BinaryMessageBus,
+  CommsMessage,
+  MAX_BINARY_SENDS_PER_TICK,
+  sendCost,
+  takeSendBatch
+} from './binary-message-bus'
 import type { PeerMessages } from './binary-message-bus'
 import { fetchProfile } from './utils'
 import { entityUtils } from './entities'
@@ -66,9 +72,12 @@ export function addSyncTransport(
     pendingMessageBusMessagesToSend.push({ data: [data], address: address ?? [] })
   })
 
-  // Past the engine's per-tick send budget the rest waits for the next tick.
+  // Both sends of a tick share the engine's budget; what doesn't fit waits for the next tick.
+  let budgetLeft = 0
   function getMessagesToSend(): PeerMessages[] {
-    return takeSendBatch(pendingMessageBusMessagesToSend)
+    const batch = takeSendBatch(pendingMessageBusMessagesToSend, budgetLeft)
+    budgetLeft -= sendCost(batch)
+    return batch
   }
   const players = definePlayerHelper(engine)
 
@@ -98,9 +107,16 @@ export function addSyncTransport(
           }
         }
       }
+      budgetLeft = MAX_BINARY_SENDS_PER_TICK
       const peerMessages = getMessagesToSend()
       const response = await sendBinary({ data: [], peerData: peerMessages })
       binaryMessageBus.__processMessages(response.data)
+      // Replies the handlers above emitted go out this tick instead of waiting for the next one
+      const replies = getMessagesToSend()
+      if (replies.length) {
+        const next = await sendBinary({ data: [], peerData: replies })
+        binaryMessageBus.__processMessages(next.data)
+      }
     },
     type: name
   }

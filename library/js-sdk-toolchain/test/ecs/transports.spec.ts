@@ -144,4 +144,22 @@ describe('Transport tests', () => {
 
     jest.resetAllMocks()
   })
+  it('should still send the tick to the renderer when another transport fails', async () => {
+    const crdtSendToRenderer = jest.fn().mockResolvedValue({ data: [] })
+    const engine = Engine(undefined, { authoritativePuts: true })
+    const Transform = components.Transform(engine)
+    engine.addTransport(createRendererTransport({ crdtSendToRenderer }))
+    engine.addTransport({
+      type: 'network',
+      filter: () => true,
+      send: () => Promise.reject(new Error('per-tick message budget exhausted (512)'))
+    })
+    jest.spyOn(console, 'error').mockImplementation(() => {})
+
+    Transform.create(engine.addEntity())
+    await engine.update(1)
+
+    expect(crdtSendToRenderer).toHaveBeenCalledTimes(1)
+    expect(crdtSendToRenderer.mock.calls[0][0].data.byteLength).toBeGreaterThan(0)
+  })
 })

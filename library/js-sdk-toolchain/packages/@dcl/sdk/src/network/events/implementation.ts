@@ -35,20 +35,20 @@ export class Room<T extends EventSchemaRegistry = EventSchemaRegistry> {
   private listeners = new Map<keyof T, Set<EventCallback<any>>>()
   private binaryMessageBus: any
   private isServerFuture: IFuture<boolean> = future()
+  private isServerAtom: Atom<boolean>
   private isRoomReadyAtom: Atom<boolean>
   private messageQueue: QueuedMessage<T>[] = []
   private isProcessingQueue = false
-  private isServerAtom: Atom<boolean>
   private reassembler = createEventReassembler()
   // Random start, so a restarted sender doesn't complete its previous run's partial events.
   private nextMessageId = Math.floor(Math.random() * 0x100000000)
 
   constructor(_engine: IEngine, binaryMessageBus: any, isServerFn: Atom<boolean>, isRoomReadyAtom: Atom<boolean>) {
     void isServerFn.deref().then(($) => this.isServerFuture.resolve($))
+    this.isServerAtom = isServerFn
 
     this.binaryMessageBus = binaryMessageBus
     this.isRoomReadyAtom = isRoomReadyAtom
-    this.isServerAtom = isServerFn
 
     // Subscribe to room readiness changes to flush queue
     this.isRoomReadyAtom.observable.add((isReady) => {
@@ -70,18 +70,27 @@ export class Room<T extends EventSchemaRegistry = EventSchemaRegistry> {
     try {
       const { eventType, payload } = decodeEvent(data, globalEventRegistry)
       const callbacks = this.listeners.get(eventType)
+      if (!callbacks) return
 
-      if (callbacks) {
-        callbacks.forEach(async (cb) => {
-          if (await this.isServerFuture) {
-            // Server handlers receive sender context
-            cb(payload, { from: sender })
-          } else if (sender === AUTH_SERVER_PEER_ID) {
-            // Client only processes events from authoritative server
-            cb(payload)
+      const dispatch = (isServer: boolean) => {
+        callbacks.forEach((cb) => {
+          try {
+            if (isServer) {
+              // Server handlers receive sender context
+              cb(payload, { from: sender })
+            } else if (sender === AUTH_SERVER_PEER_ID) {
+              // Client only processes events from authoritative server
+              cb(payload)
+            }
+          } catch (error) {
+            console.error(`[EventBus] Handler for '${String(eventType)}' failed:`, error)
           }
         })
       }
+      // Synchronous once the role is known, so replies sent by a handler join this tick's flush
+      const isServer = this.isServerAtom.getOrNull()
+      if (isServer === null) void this.isServerFuture.then(dispatch)
+      else dispatch(isServer)
     } catch (error) {
       console.error('[EventBus] Failed to decode event:', error)
     }
@@ -139,7 +148,7 @@ export class Room<T extends EventSchemaRegistry = EventSchemaRegistry> {
   private async emit(eventType: keyof T, event: Uint8Array, options?: SendOptions): Promise<void> {
     try {
       // Server can send to specific clients or broadcast; a client always sends to the server
-      const to = (await this.isServerFuture) ? options?.to : undefined
+      const to = (this.isServerAtom.getOrNull() ?? (await this.isServerFuture)) ? options?.to : undefined
       if (event.byteLength <= MAX_WHOLE_EVENT_BYTES) {
         this.binaryMessageBus.emit(CommsMessage.CUSTOM_EVENT, event, to)
         return

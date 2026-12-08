@@ -3228,3 +3228,7 @@ Now a pass that saw windows writes `snapshot_pass_completed_at` (DATABASE.md), a
 - Read `snapshot_pass_completed_at` before and after a deploy: the deploy does not change it, unless the interval ran out in between.
 - The first tick logs "Snapshot pass deferred" with the seconds left. The job's progress line reads `pass N ok in X ms` at every tick, and carries a pass's detail (`W windows: R reused, G generated, P pruned`) only when a pass runs, at the interval.
 - Leg-1 calls in `pg_stat_statements`: none from the deploy, then at most one per saved window and pass (19 windows when this was written, 20 on 2026-12-08), four passes a day at the default 6 h interval.
+
+## Authoritative scene message round trip
+
+A ping scene sends `ping` 30 times a second and its authoritative server answers each with `pong`. One bevy headless client and the scene's server ran at 30 ticks/s through a local multiplayer-server scene socket for 60 s. With the SDK sending to the renderer last and flushing handler replies in the tick they are emitted, the median round trip fell from 100 ms to 33 ms and p95 from 102 ms to 37 ms.

@@ -107,6 +107,10 @@ changes the same paths publishes under the `auth-server` dist-tag, with the same
 install it with `npm install @dcl/sdk@auth-server`. The branch takes changes by pull request only
 and is kept current by merging `main` into it, never by a squash.
 
+GitHub matches a push's path filter against its first 300 changed files only, so merging a large
+`main` into `auth-server` may start no release run. A pull request into `auth-server` that changes
+a file under `library/js-sdk-toolchain` then publishes the merged tree.
+
 A versioned release is a manual run from `main`:
 
 1. Run `SDK / Release` from `main` with the `version` to publish, following the

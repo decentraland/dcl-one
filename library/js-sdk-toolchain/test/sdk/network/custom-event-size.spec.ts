@@ -5,6 +5,7 @@ import {
   encodeString,
   MAX_BINARY_SENDS_PER_TICK,
   MAX_COMMS_MESSAGE_BYTES,
+  sendCost,
   takeSendBatch
 } from '../../../packages/@dcl/sdk/src/network/binary-message-bus'
 import type { PeerMessages } from '../../../packages/@dcl/sdk/src/network/binary-message-bus'
@@ -250,19 +251,21 @@ describe('when a custom event is sent', () => {
 
   describe('and its encoded size is over the custom event limit', () => {
     let data: string
+    let result: Promise<void>
 
-    beforeEach(() => {
+    beforeEach(async () => {
       data = 'd'.repeat(payloadLengthFor(MAX_CUSTOM_EVENT_BYTES + 1))
+      result = client.room.send('blob', data)
+      await result.catch(() => undefined)
     })
 
     it('should reject naming the size and the limit', async () => {
-      await expect(client.room.send('blob', data)).rejects.toThrow(
+      await expect(result).rejects.toThrow(
         `Custom event 'blob' is ${MAX_CUSTOM_EVENT_BYTES + 1} bytes encoded, larger than the ${MAX_CUSTOM_EVENT_BYTES}-byte limit`
       )
     })
 
-    it('should send nothing', async () => {
-      await client.room.send('blob', data).catch(() => undefined)
+    it('should send nothing', () => {
       expect(clientSent).toEqual([])
     })
   })
@@ -455,7 +458,11 @@ describe('when fragments are reassembled', () => {
 describe('when queued messages are taken for one tick', () => {
   let queue: PeerMessages[]
   let batch: PeerMessages[]
-  const message = new Uint8Array([1])
+  let message: Uint8Array
+
+  beforeEach(() => {
+    message = new Uint8Array([1])
+  })
 
   describe('and one message is addressed to more peers than the budget', () => {
     beforeEach(() => {
@@ -489,16 +496,12 @@ describe('when queued messages are taken for one tick', () => {
 })
 
 describe('when one tick queues more sends than the engine allows per tick', () => {
-  let requests: number[]
+  let ticks: number[]
   let sent: number
 
-  // Engine sends a request takes: one per message for each address, or one when broadcast.
-  function cost(request: SendBinaryRequest) {
-    return request.peerData.reduce((total, { data, address }) => total + data.length * Math.max(1, address.length), 0)
-  }
-
   beforeEach(async () => {
-    requests = []
+    ticks = []
+    let tickSends = 0
     const engine = DistEngine(undefined, { authoritativePuts: true })
     components.NetworkEntity(engine as any)
     components.NetworkParent(engine as any)
@@ -506,8 +509,8 @@ describe('when one tick queues more sends than the engine allows per tick', () =
     components.SyncComponents(engine as any)
     const { binaryMessageBus } = addSyncTransport(
       engine as any,
-      async (request) => {
-        requests.push(cost(request))
+      async (request: SendBinaryRequest) => {
+        tickSends += sendCost(request.peerData)
         return { data: [] }
       },
       async () => ({
@@ -519,12 +522,16 @@ describe('when one tick queues more sends than the engine allows per tick', () =
     const peers = Array.from({ length: 300 }, (_, i) => `peer-${i}`)
     for (let i = 0; i < 400; i++) binaryMessageBus.emit(CommsMessage.CUSTOM_EVENT_FRAGMENT, new Uint8Array(1000))
     binaryMessageBus.emit(CommsMessage.CUSTOM_EVENT, new Uint8Array(10), peers)
-    for (let tick = 0; tick < 5; tick++) await engine.update(1)
-    sent = requests.reduce((total, n) => total + n, 0)
+    for (let tick = 0; tick < 5; tick++) {
+      tickSends = 0
+      await engine.update(1)
+      ticks.push(tickSends)
+    }
+    sent = ticks.reduce((total, n) => total + n, 0)
   })
 
-  it('should pass the engine at most its per-tick budget in each call', () => {
-    expect(Math.max(...requests)).toBeLessThanOrEqual(MAX_BINARY_SENDS_PER_TICK)
+  it('should pass the engine at most its per-tick budget in each tick', () => {
+    expect(Math.max(...ticks)).toBeLessThanOrEqual(MAX_BINARY_SENDS_PER_TICK)
   })
 
   it('should send the rest on the following ticks', () => {
