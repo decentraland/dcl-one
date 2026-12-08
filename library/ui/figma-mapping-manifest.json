@@ -11520,6 +11520,164 @@
           }
         }
       ]
+    },
+    {
+      "setId": "18084:304486",
+      "name": "quantity-stepper",
+      "page": "",
+      "kind": "set",
+      "properties": {
+        "size": {
+          "type": "VARIANT",
+          "default": "md",
+          "options": [
+            "md",
+            "sm"
+          ]
+        },
+        "state": {
+          "type": "VARIANT",
+          "default": "default",
+          "options": [
+            "default",
+            "disabled"
+          ]
+        },
+        "value#17893:0": {
+          "type": "TEXT",
+          "default": "0"
+        }
+      },
+      "variants": [
+        {
+          "id": "18084:304487",
+          "name": "size=md, state=default",
+          "props": {
+            "size": "md",
+            "state": "default"
+          }
+        },
+        {
+          "id": "18084:304492",
+          "name": "size=md, state=disabled",
+          "props": {
+            "size": "md",
+            "state": "disabled"
+          }
+        },
+        {
+          "id": "18159:4317",
+          "name": "size=sm, state=default",
+          "props": {
+            "size": "sm",
+            "state": "default"
+          }
+        },
+        {
+          "id": "18159:4329",
+          "name": "size=sm, state=disabled",
+          "props": {
+            "size": "sm",
+            "state": "disabled"
+          }
+        }
+      ]
+    },
+    {
+      "setId": "18169:433",
+      "name": "quantity-button",
+      "page": "",
+      "kind": "set",
+      "properties": {
+        "icon#18169:0": {
+          "type": "INSTANCE_SWAP",
+          "default": "9180:3706"
+        },
+        "size": {
+          "type": "VARIANT",
+          "default": "md",
+          "options": [
+            "md",
+            "sm"
+          ]
+        },
+        "state": {
+          "type": "VARIANT",
+          "default": "default",
+          "options": [
+            "default",
+            "hover",
+            "pressed",
+            "disabled"
+          ]
+        }
+      },
+      "variants": [
+        {
+          "id": "18169:409",
+          "name": "size=md, state=default",
+          "props": {
+            "size": "md",
+            "state": "default"
+          }
+        },
+        {
+          "id": "18169:412",
+          "name": "size=md, state=hover",
+          "props": {
+            "size": "md",
+            "state": "hover"
+          }
+        },
+        {
+          "id": "18169:415",
+          "name": "size=md, state=pressed",
+          "props": {
+            "size": "md",
+            "state": "pressed"
+          }
+        },
+        {
+          "id": "18169:418",
+          "name": "size=md, state=disabled",
+          "props": {
+            "size": "md",
+            "state": "disabled"
+          }
+        },
+        {
+          "id": "18169:421",
+          "name": "size=sm, state=default",
+          "props": {
+            "size": "sm",
+            "state": "default"
+          }
+        },
+        {
+          "id": "18169:424",
+          "name": "size=sm, state=hover",
+          "props": {
+            "size": "sm",
+            "state": "hover"
+          }
+        },
+        {
+          "id": "18169:427",
+          "name": "size=sm, state=pressed",
+          "props": {
+            "size": "sm",
+            "state": "pressed"
+          }
+        },
+        {
+          "id": "18169:430",
+          "name": "size=sm, state=disabled",
+          "props": {
+            "size": "sm",
+            "state": "disabled"
+          }
+        }
+      ]
     }
   ]
 }

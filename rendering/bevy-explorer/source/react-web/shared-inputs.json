@@ -9535,6 +9535,14 @@
           "kind": "regular"
         },
         {
+          "name": "quantity-add.svg",
+          "kind": "regular"
+        },
+        {
+          "name": "quantity-remove.svg",
+          "kind": "regular"
+        },
+        {
           "name": "skeleton-sweep.webp",
           "kind": "regular"
         },
@@ -9781,6 +9789,14 @@
         },
         {
           "name": "ProgressBar",
+          "kind": "directory"
+        },
+        {
+          "name": "QuantityButton",
+          "kind": "directory"
+        },
+        {
+          "name": "QuantityStepper",
           "kind": "directory"
         },
         {
@@ -11227,6 +11243,48 @@
         },
         {
           "name": "ProgressBar.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/QuantityButton",
+      "entries": [
+        {
+          "name": "QuantityButton.figma.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "QuantityButton.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "QuantityButton.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "QuantityButton.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/QuantityStepper",
+      "entries": [
+        {
+          "name": "QuantityStepper.figma.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "QuantityStepper.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "QuantityStepper.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "QuantityStepper.tsx",
           "kind": "regular"
         }
       ]
@@ -20021,6 +20079,14 @@
       }
     },
     {
+      "path": "library/ui/assets/quantity-add.svg",
+      "sha256": "898cc7127ba3281396ed73ac593c0b4213893c38a9f23465c5512e079437b992"
+    },
+    {
+      "path": "library/ui/assets/quantity-remove.svg",
+      "sha256": "8231e29cd54a9f679443dde4ec38b4c33747de9aa2243248072d214521555d54"
+    },
+    {
       "path": "library/ui/assets/skeleton-sweep.webp",
       "sha256": "dee4bc1d859ac1dabb7f15db732c97ba56496af298bf29995c889dc2eb11e322",
       "lfs": {
@@ -20613,6 +20679,22 @@
       "sha256": "73a805fe83953b2352af7351760bd1a9fdbd22bf323ac6cb70725b586b68d799"
     },
     {
+      "path": "library/ui/components/QuantityButton/QuantityButton.module.css",
+      "sha256": "a27220e698bf0661c8b51fd1394902ff2bd038b146ed0ff5bfb472f1c38243bb"
+    },
+    {
+      "path": "library/ui/components/QuantityButton/QuantityButton.tsx",
+      "sha256": "0133c81cc20e1fb963f21b0d2df7a7801de58610e0b2543a246f084cb1879852"
+    },
+    {
+      "path": "library/ui/components/QuantityStepper/QuantityStepper.module.css",
+      "sha256": "32e5de95804c46e1a0584ea3f233d3fb8014fe8690ac0bb10af20aac2d2f5ad1"
+    },
+    {
+      "path": "library/ui/components/QuantityStepper/QuantityStepper.tsx",
+      "sha256": "7b5b5ee0a17ca5e2f16eb7ccab14dbd4529b9c30ad4913f9bb6b26ef88842aaa"
+    },
+    {
       "path": "library/ui/components/Radio/Radio.module.css",
       "sha256": "d988ec054aa0401f88ba19627e87969b0faec2e32640f2e206f4e6556ba743e9"
     },
@@ -20958,7 +21040,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "5ede335a5930c42cfc53a3f7b611459102a07706359bdb785ae47f6b19e67c7c"
+      "sha256": "c338aff686d2ebd5db596434e9d4e7bebddee87765cb9f4276b4d9aaf7ef8436"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -78528,6 +78610,96 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/QuantityButton/QuantityButton.tsx",
+      "to": "library/ui/assets/quantity-add.svg",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/QuantityButton/QuantityButton.tsx",
+      "to": "library/ui/assets/quantity-add.svg",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/QuantityButton/QuantityButton.tsx",
+      "to": "library/ui/assets/quantity-add.svg",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/QuantityButton/QuantityButton.tsx",
+      "to": "library/ui/assets/quantity-remove.svg",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/QuantityButton/QuantityButton.tsx",
+      "to": "library/ui/assets/quantity-remove.svg",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/QuantityButton/QuantityButton.tsx",
+      "to": "library/ui/assets/quantity-remove.svg",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/QuantityButton/QuantityButton.tsx",
+      "to": "library/ui/components/MaskIcon/MaskIcon.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/QuantityButton/QuantityButton.tsx",
+      "to": "library/ui/components/MaskIcon/MaskIcon.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/QuantityButton/QuantityButton.tsx",
+      "to": "library/ui/components/MaskIcon/MaskIcon.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/QuantityButton/QuantityButton.tsx",
+      "to": "library/ui/components/QuantityButton/QuantityButton.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/QuantityButton/QuantityButton.tsx",
+      "to": "library/ui/components/QuantityButton/QuantityButton.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/QuantityButton/QuantityButton.tsx",
+      "to": "library/ui/components/QuantityButton/QuantityButton.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/QuantityStepper/QuantityStepper.tsx",
+      "to": "library/ui/components/QuantityButton/QuantityButton.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/QuantityStepper/QuantityStepper.tsx",
+      "to": "library/ui/components/QuantityButton/QuantityButton.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/QuantityStepper/QuantityStepper.tsx",
+      "to": "library/ui/components/QuantityButton/QuantityButton.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/QuantityStepper/QuantityStepper.tsx",
+      "to": "library/ui/components/QuantityStepper/QuantityStepper.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/QuantityStepper/QuantityStepper.tsx",
+      "to": "library/ui/components/QuantityStepper/QuantityStepper.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/QuantityStepper/QuantityStepper.tsx",
+      "to": "library/ui/components/QuantityStepper/QuantityStepper.module.css",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/Radio/Radio.tsx",
       "to": "library/ui/components/Radio/Radio.module.css",
       "kind": "native:runtime"
@@ -80775,6 +80947,36 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/ProgressBar/ProgressBar.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/QuantityButton/QuantityButton.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/QuantityButton/QuantityButton.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/QuantityButton/QuantityButton.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/QuantityStepper/QuantityStepper.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/QuantityStepper/QuantityStepper.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/QuantityStepper/QuantityStepper.tsx",
       "kind": "test:runtime"
     },
     {
@@ -86995,6 +87197,16 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/ProgressBar/ProgressBar.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/QuantityButton/QuantityButton.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/QuantityStepper/QuantityStepper.tsx",
       "kind": "type"
     },
     {
@@ -94470,6 +94682,16 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/assets/notifications-empty.webp",
+      "kind": "test:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/assets/quantity-add.svg",
+      "kind": "test:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/assets/quantity-remove.svg",
       "kind": "test:asset"
     },
     {
