@@ -170,6 +170,16 @@ impl Config {
         }
     }
 
+    /// The chains the indexes walk, as [`index_chain_ids`] resolves them from
+    /// this node's `ETH_NETWORK` and chain-id settings.
+    pub fn index_chain_ids(&self) -> (i64, i64) {
+        index_chain_ids(
+            &self.node.eth_network,
+            self.marketplace.marketplace_index_chain_id_ethereum,
+            self.marketplace.marketplace_index_chain_id_matic,
+        )
+    }
+
     /// A mirror's `TRADE_RPC_URLS` is this node's own two endpoints,
     /// `1=<ETH_RPC_URL>,137=<RPC_ENDPOINT_POLYGON>`, derived once the secret
     /// files are read so an endpoint held in `RPC_ENDPOINT_POLYGON_FILE` still
@@ -829,6 +839,21 @@ impl Config {
     }
 }
 
+/// The chains the indexes walk, Ethereum then Polygon: the explicit
+/// `MARKETPLACE_INDEX_CHAIN_ID_ETHEREUM` and `MARKETPLACE_INDEX_CHAIN_ID_MATIC`,
+/// each falling back to the pair `eth_network` names (mainnet's for a network
+/// it does not name). Every reader of those settings, the server and the
+/// operator commands alike, resolves them here.
+pub fn index_chain_ids(eth_network: &str, ethereum: Option<i64>, matic: Option<i64>) -> (i64, i64) {
+    let (default_ethereum, default_matic) = ChainPair::from_eth_network(eth_network)
+        .unwrap_or(ChainPair::Mainnet)
+        .chain_ids();
+    (
+        ethereum.unwrap_or(default_ethereum),
+        matic.unwrap_or(default_matic),
+    )
+}
+
 fn on_a_wide_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     std::thread::Builder::new()
         .stack_size(64 << 20)
@@ -888,6 +913,40 @@ mod tests {
         );
         for bad in ["0", "-1", "invalid", "4294967296"] {
             assert!(with_limit(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn relay_rate_limit_defaults_to_thirty_a_minute_and_must_be_positive() {
+        let vars = [("DATABASE_URL", "postgres:///catalyst")];
+        let default = Config::parse_env_for_tests(vars).unwrap();
+        assert_eq!(
+            (
+                default.economy.rate_limit_max_requests.get(),
+                default.economy.rate_limit_window_ms.get()
+            ),
+            (30, 60_000)
+        );
+        let configured = Config::parse_env_for_tests([
+            vars[0],
+            ("RATE_LIMIT_MAX_REQUESTS", "5"),
+            ("RATE_LIMIT_WINDOW_MS", "1500"),
+        ])
+        .unwrap();
+        assert_eq!(
+            (
+                configured.economy.rate_limit_max_requests.get(),
+                configured.economy.rate_limit_window_ms.get()
+            ),
+            (5, 1_500)
+        );
+        for name in ["RATE_LIMIT_MAX_REQUESTS", "RATE_LIMIT_WINDOW_MS"] {
+            for bad in ["0", "-1", "invalid", "1.5"] {
+                assert!(
+                    Config::parse_env_for_tests([vars[0], (name, bad)]).is_err(),
+                    "{name}={bad}"
+                );
+            }
         }
     }
 

@@ -38,7 +38,7 @@ fn parsed_with_flags(pairs: &[(&str, &str)], flags: &[&str]) -> Config {
 /// The posture expands from the environment before the arguments are
 /// parsed. A command-line override that hands a network back to the mirror
 /// after the posture took it as owned (its mirror left off; on mainnet its
-/// source stays set for the Builder routes) would leave that catalogue with
+/// source stays set for the catalogue's fallback) would leave that catalogue with
 /// no writer: refused, naming the way out. The same hand-back in the
 /// environment keeps the mirror, as does passing the mirror switch with it,
 /// the effective source being set already.
@@ -132,10 +132,14 @@ fn a_bounded_mainnet_walk_retains_its_mirror() {
             let vars = expanded(Posture::Mirror, &values);
             assert_eq!(vars["MARKETPLACE_COLLECTIONS_INDEX_OWNS"], owned, "{key}");
             assert_eq!(vars["MARKETPLACE_MIRRORS_ENABLED"], "true", "{key}");
-            // The bounded network keeps its mirror's source; the owned one
-            // keeps its own for the Builder routes.
-            assert!(vars.contains_key(mirrored_url), "{key}");
-            assert!(vars.contains_key(owned_url), "{key}");
+            assert!(
+                vars.contains_key(mirrored_url),
+                "the bounded network keeps its mirror's source ({key})"
+            );
+            assert!(
+                vars.contains_key(owned_url),
+                "the owned one keeps its own for the catalogue's fallback ({key})"
+            );
             check(&parsed(&values), &lookup(&env(&values))).unwrap();
             // Both networks listed explicitly: the bounded one still keeps its
             // mirror and source, so the posture's own defaults start.
@@ -183,8 +187,7 @@ fn a_parsed_replay_bound_with_ownership_and_no_mirror_is_refused() {
 
 /// On mainnet the collections index owns both networks by default, so the
 /// mirror posture runs no mirror, but it keeps both collections subgraphs
-/// for the Builder's on-chain routes (Builder and the web Shop's Sell page)
-/// until they read the collections index (#2806). A network handed back to
+/// for the lambdas catalogue's fallback. A network handed back to
 /// the mirror (in the environment) gets the mirror too, as does a disabled
 /// projection. A testnet chain pair reads its own subgraphs and mirrors them.
 #[test]
@@ -255,10 +258,18 @@ fn the_mirror_sources_follow_the_catalogue_chain_pair() {
         cfg["MATIC_COLLECTIONS_SUBGRAPH_URL"],
         "https://subgraph.decentraland.org/collections-matic-amoy"
     );
+    let unknown = expanded(Posture::Mirror, &[("ETH_NETWORK", "goerli")]);
+    assert_eq!(
+        unknown["MARKETPLACE_COLLECTIONS_INDEX_OWNS"], "matic,ethereum",
+        "only sepolia takes the testnet pair: an unknown ETH_NETWORK walks the mainnet chains \
+         index_chain_ids resolves it to"
+    );
+    assert_eq!(unknown["ETH_COLLECTIONS_SUBGRAPH_URL"], ETH_MAIN);
+    assert_eq!(unknown["MATIC_COLLECTIONS_SUBGRAPH_URL"], MATIC_MAIN);
 }
 
 /// The startup line names each mainnet subgraph fallback still on and why:
-/// both collections subgraphs for the Builder's on-chain routes by default,
+/// both collections subgraphs for the catalogue's fallback by default,
 /// the mirror's for a network handed back, and "set explicitly" for anything
 /// the posture would leave off. Off mainnet there is no such line.
 #[test]
@@ -274,7 +285,7 @@ fn the_startup_line_names_each_subgraph_fallback_and_why() {
         "MATIC_COLLECTIONS_SUBGRAPH_URL",
     ] {
         assert!(
-            default.contains(&format!("{key} ({BUILDER_READS_COLLECTIONS})")),
+            default.contains(&format!("{key} ({CATALOGUE_FALLBACK_READS})")),
             "{default}"
         );
     }
@@ -292,7 +303,7 @@ fn the_startup_line_names_each_subgraph_fallback_and_why() {
     );
     assert!(
         handed.contains(&format!(
-            "MATIC_COLLECTIONS_SUBGRAPH_URL ({BUILDER_READS_COLLECTIONS})"
+            "MATIC_COLLECTIONS_SUBGRAPH_URL ({CATALOGUE_FALLBACK_READS})"
         )),
         "{handed}"
     );
@@ -835,7 +846,7 @@ fn a_mirror_indexes_the_third_party_registry_without_a_subgraph() {
 }
 
 #[test]
-fn a_sepolia_mirror_keeps_its_polygon_registry_subgraph_during_index_catch_up() {
+fn a_sepolia_mirror_keeps_its_amoy_registry_subgraph_during_index_catch_up() {
     const URL: &str = "THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL";
     let pairs = [
         ("DATABASE_URL", "postgres:///catalyst"),
@@ -853,7 +864,7 @@ fn a_sepolia_mirror_keeps_its_polygon_registry_subgraph_during_index_catch_up() 
             .validator
             .third_party_registry_l2_subgraph_url
             .as_deref(),
-        Some("https://subgraph.decentraland.org/tpr-matic-mainnet")
+        Some("https://subgraph.decentraland.org/tpr-matic-amoy")
     );
     let custom = parsed(&[
         pairs[0],
@@ -1305,14 +1316,7 @@ fn ethereum_network_aliases_derive_the_rpc_defaults_for_their_catalogue_pair() {
             Some(l2.as_str()),
             "{alias}"
         );
-        assert_eq!(
-            (
-                config.marketplace.marketplace_index_chain_id_ethereum,
-                config.marketplace.marketplace_index_chain_id_matic
-            ),
-            expected_ids,
-            "{alias}"
-        );
+        assert_eq!(config.index_chain_ids(), expected_ids, "{alias}");
         assert!(walks_catalogue(&config), "{alias}");
         assert_eq!(
             config.marketplace.trade_rpc_urls,
@@ -1939,10 +1943,11 @@ fn a_collections_subgraph_without_the_nft_walk_is_warned_about() {
     let sepolia = ("ETH_NETWORK", "sepolia");
     let run = |pairs: &[(&str, &str)]| unchecked_profile_items(&parsed(pairs));
 
+    let mainnet_chain = ("MARKETPLACE_INDEX_CHAIN_ID_MATIC", "137");
     for pairs in [
         &[db, eth][..],
         &[db, matic][..],
-        &[db, eth, matic, index, sepolia][..],
+        &[db, eth, matic, index, sepolia, mainnet_chain][..],
     ] {
         let warning = run(pairs).unwrap_or_else(|| panic!("{pairs:?}"));
         assert!(warning.contains("served as deployed"), "{warning}");
@@ -1952,6 +1957,7 @@ fn a_collections_subgraph_without_the_nft_walk_is_warned_about() {
         &[db][..],
         &[db, index][..],
         &[db, eth, matic, index][..],
+        &[db, eth, matic, index, sepolia][..],
         &[db, ("ETH_COLLECTIONS_SUBGRAPH_URL", " ")][..],
     ] {
         assert_eq!(run(pairs), None, "{pairs:?}");
@@ -1971,18 +1977,25 @@ fn world_writes_need_the_names_reader_unless_chain_checks_are_skipped() {
     let sepolia = ("ETH_NETWORK", "sepolia");
     let run = |pairs: &[(&str, &str)]| worlds_names_reader(&parsed(pairs));
 
-    // A node that walks the nft index reads the holders there; the indexer
-    // process publishes, `serve` reads the same database.
     for pairs in [
         &[db, writes, walks][..],
         &[db, writes, walks, ("MARKETPLACE_SUBGRAPH_URL", " ")][..],
         &[db, writes, walks, ("ETH_NETWORK", " mainnet ")][..],
+        &[db, writes, walks, sepolia][..],
     ] {
         assert_eq!(run(pairs).unwrap(), None, "{pairs:?}");
     }
 
-    // One that does not (the index off, or off mainnet) needs the subgraph.
-    for pairs in [&[db, writes][..], &[db, writes, walks, sepolia][..]] {
+    for pairs in [
+        &[db, writes][..],
+        &[
+            db,
+            writes,
+            walks,
+            sepolia,
+            ("MARKETPLACE_INDEX_CHAIN_ID_MATIC", "137"),
+        ][..],
+    ] {
         let err = run(pairs).unwrap_err().to_string();
         assert!(err.contains("MARKETPLACE_SUBGRAPH_URL"), "{pairs:?}: {err}");
     }

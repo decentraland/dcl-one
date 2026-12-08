@@ -262,6 +262,153 @@ CREATE INDEX studio_budget_entries_inflow_idx
 CREATE INDEX studio_budget_entries_studio_idx
     ON credits.studio_budget_entries (studio_id, created_at) INCLUDE (usd_cents);
 
+-- Scene reward programs: what ops approved for a studio's scene to pay
+-- players from its authoritative server (`shop::credits::scene_rewards`).
+-- A program pins a world and a base parcel and names the wallets that may
+-- deploy the scene that pays there; the amount, the ceiling, the caps and the
+-- rules are the program's, never the scene's. `issued_cents` is what it paid,
+-- written only by a grant under the program's row lock in the transaction
+-- that writes the receipt. `revision` grows with every admin change. A Genesis
+-- City (`main`) program carries ops' approval of its footprint, all of it set
+-- or none; an edit of the pin, the deployers or the denylist clears it.
+-- Amounts are USD cents (1 Credit = 10 cents).
+CREATE TABLE credits.scene_reward_programs (
+    id uuid NOT NULL DEFAULT gen_random_uuid(),
+    studio_id uuid NOT NULL,
+    name text NOT NULL,
+    world_name text NOT NULL,
+    base_parcel text NOT NULL,
+    deployers text[] NOT NULL DEFAULT '{}',
+    usd_cents_per_reward bigint NOT NULL,
+    ceiling_cents bigint NOT NULL,
+    issued_cents bigint NOT NULL DEFAULT 0,
+    daily_limit integer,
+    player_daily_limit integer NOT NULL DEFAULT 1,
+    player_total_limit integer,
+    requires_name boolean NOT NULL DEFAULT false,
+    denylist text[] NOT NULL DEFAULT '{}',
+    calendar_start date,
+    calendar_days integer,
+    calendar_grace_seconds integer NOT NULL DEFAULT 900,
+    status text NOT NULL DEFAULT 'paused',
+    revision integer NOT NULL DEFAULT 1,
+    approved_deployers_digest text,
+    approved_base_parcel text,
+    approved_parcels text[],
+    approved_denylist_digest text,
+    approved_requires_name boolean,
+    approved_validator text,
+    approved_by text,
+    approved_at timestamp without time zone,
+    created_by text NOT NULL,
+    created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    CONSTRAINT scene_reward_programs_pkey PRIMARY KEY (id),
+    CONSTRAINT scene_reward_programs_studio_fkey FOREIGN KEY (studio_id)
+        REFERENCES credits.studios (id),
+    CONSTRAINT scene_reward_programs_status_check CHECK (status IN ('active', 'paused')),
+    CONSTRAINT scene_reward_programs_amounts_check CHECK (
+        usd_cents_per_reward > 0 AND usd_cents_per_reward % 10 = 0
+        AND ceiling_cents >= usd_cents_per_reward
+        AND issued_cents >= 0 AND issued_cents <= ceiling_cents),
+    CONSTRAINT scene_reward_programs_limits_check CHECK (
+        (daily_limit IS NULL OR daily_limit > 0) AND player_daily_limit > 0
+        AND (player_total_limit IS NULL OR player_total_limit > 0)),
+    CONSTRAINT scene_reward_programs_calendar_check CHECK (
+        (calendar_start IS NULL) = (calendar_days IS NULL)
+        AND (calendar_days IS NULL OR calendar_days BETWEEN 1 AND 366)
+        AND calendar_grace_seconds BETWEEN 0 AND 3600),
+    -- Locations and wallets are compared as stored.
+    CONSTRAINT scene_reward_programs_lowercase_check CHECK (
+        world_name = lower(world_name) AND denylist = lower(denylist::text)::text[]
+        AND deployers = lower(deployers::text)::text[]),
+    CONSTRAINT scene_reward_programs_deployers_check CHECK (
+        cardinality(deployers) <= 20 AND (status <> 'active' OR cardinality(deployers) > 0)),
+    CONSTRAINT scene_reward_programs_approval_check CHECK (
+        (approved_deployers_digest IS NULL) = (approved_base_parcel IS NULL)
+        AND (approved_deployers_digest IS NULL) = (approved_parcels IS NULL)
+        AND (approved_deployers_digest IS NULL) = (approved_denylist_digest IS NULL)
+        AND (approved_deployers_digest IS NULL) = (approved_requires_name IS NULL)
+        AND (approved_deployers_digest IS NULL) = (approved_validator IS NULL)
+        AND (approved_deployers_digest IS NULL) = (approved_by IS NULL)
+        AND (approved_deployers_digest IS NULL) = (approved_at IS NULL)
+        AND (approved_deployers_digest IS NULL OR (world_name = 'main'
+            AND cardinality(approved_parcels) > 0 AND approved_requires_name)))
+);
+
+-- A studio's programs, newest first.
+CREATE INDEX scene_reward_programs_studio_idx
+    ON credits.scene_reward_programs (studio_id, created_at);
+
+-- One row per reward paid, keyed by (program, outcome, recipient): a repeat
+-- is answered with it instead of paying again. It records where the reward
+-- was paid (world, scene entity, base parcel) and who deployed that scene,
+-- independent of where the program is pinned now, the revision it was paid
+-- under and the UTC day its caps count it for. The credit is a `grant` row
+-- of `credits.ledger` and a `grant` entry of the studio's budget, written in
+-- the same transaction; neither is ever removed.
+CREATE TABLE credits.scene_reward_receipts (
+    program_id uuid NOT NULL,
+    outcome_id text NOT NULL,
+    recipient text NOT NULL,
+    ledger_id bigint NOT NULL,
+    usd_cents bigint NOT NULL,
+    world_name text NOT NULL,
+    scene_id text NOT NULL,
+    base_parcel text NOT NULL,
+    deployer text NOT NULL,
+    program_revision integer NOT NULL,
+    reward_day date NOT NULL,
+    -- The NAME a program requiring one paid on (its token, as the NAME
+    -- authority answered it, and the block it had folded through); NULL for
+    -- a program requiring none.
+    name_contract text,
+    name_token_id text,
+    name_observed_block bigint,
+    created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    CONSTRAINT scene_reward_receipts_pkey PRIMARY KEY (program_id, outcome_id, recipient),
+    CONSTRAINT scene_reward_receipts_program_fkey FOREIGN KEY (program_id)
+        REFERENCES credits.scene_reward_programs (id),
+    CONSTRAINT scene_reward_receipts_ledger_fkey FOREIGN KEY (ledger_id)
+        REFERENCES credits.ledger (id),
+    CONSTRAINT scene_reward_receipts_ledger_uidx UNIQUE (ledger_id),
+    CONSTRAINT scene_reward_receipts_amount_check CHECK (usd_cents > 0),
+    CONSTRAINT scene_reward_receipts_wallets_check CHECK (
+        recipient ~ '^0x[0-9a-f]{40}$' AND deployer ~ '^0x[0-9a-f]{40}$'),
+    CONSTRAINT scene_reward_receipts_name_check CHECK (
+        (name_contract IS NULL) = (name_token_id IS NULL)
+        AND (name_token_id IS NOT NULL OR name_observed_block IS NULL))
+);
+
+-- The caps: a program's rewards of a day, and a player's of a day.
+CREATE INDEX scene_reward_receipts_day_idx
+    ON credits.scene_reward_receipts (program_id, reward_day, recipient);
+-- A player's rewards over the program's life.
+CREATE INDEX scene_reward_receipts_recipient_idx
+    ON credits.scene_reward_receipts (program_id, recipient);
+-- The receipts page, newest first.
+CREATE INDEX scene_reward_receipts_created_idx
+    ON credits.scene_reward_receipts (program_id, created_at);
+
+-- The NAME tokens a program rewarded on a UTC reward day: one token pays at
+-- most one reward of a program a day, whoever holds it, so a NAME passed to
+-- another wallet pays nothing more that day. Written with the receipt it
+-- names, under the program's row lock; never deleted.
+CREATE TABLE credits.scene_reward_name_days (
+    program_id uuid NOT NULL,
+    reward_day date NOT NULL,
+    name_contract text NOT NULL,
+    name_token_id text NOT NULL,
+    outcome_id text NOT NULL,
+    recipient text NOT NULL,
+    created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    CONSTRAINT scene_reward_name_days_pkey PRIMARY KEY (program_id, reward_day, name_contract, name_token_id),
+    CONSTRAINT scene_reward_name_days_receipt_fkey FOREIGN KEY (program_id, outcome_id, recipient)
+        REFERENCES credits.scene_reward_receipts (program_id, outcome_id, recipient),
+    CONSTRAINT scene_reward_name_days_token_check CHECK (
+        name_contract ~ '^0x[0-9a-f]{40}$' AND name_token_id ~ '^[0-9]{1,78}$')
+);
+
 -- Buyable Credit packs; `credits` is the numeric Credits granted on
 -- purchase, `price_cents` the fiat charge in minor units. Product
 -- configuration: the four tiers at the 0.10 USD/Credit peg are seeded here
@@ -463,9 +610,10 @@ CREATE TABLE credits.checkouts (
 CREATE INDEX checkouts_address_id_idx ON credits.checkouts (address, id DESC);
 CREATE INDEX checkouts_reversing_idx ON credits.checkouts (id) WHERE status = 'reversing';
 
--- The fulfilment outbox: one row per charged UNIT (a line of qty N is N
--- rows, one broker buy each), drained by the `credits-fulfillment` job.
--- `mode` selects the economy broker path; `token_id` + `basis_wei` pin a
+-- The fulfilment outbox of the retired server cart: one row per charged UNIT
+-- (a line of qty N is N rows, one broker buy each). No code writes or drains
+-- it any more; it stays until a release drops it. `mode` selected the economy
+-- broker path; `token_id` + `basis_wei` pin a
 -- secondary listing (MarketplaceV2 binds both on-chain, so fulfilment can
 -- never pay a different amount than the buyer was charged for), `trade_id`
 -- pins a v3 signed trade (re-fetched from shop.trades and checked
@@ -503,7 +651,7 @@ CREATE TABLE credits.fulfillment_outbox (
 CREATE INDEX fulfillment_outbox_pending_idx ON credits.fulfillment_outbox (id) WHERE status = 'pending';
 -- A checkout's lines (the checkout view, compensation, the confirmed sum the reconciler checks).
 CREATE INDEX fulfillment_outbox_checkout_idx ON credits.fulfillment_outbox (checkout_id, id);
--- The escrow grant lookup by broker reference (/admin/grants/{escrow_ref}/*, the reconciler's escrow pass).
+-- The escrow grant lookup by broker reference, from the retired server cart; nothing reads it now.
 CREATE INDEX fulfillment_outbox_external_ref_idx ON credits.fulfillment_outbox (external_ref)
     WHERE external_ref IS NOT NULL;
 
