@@ -732,6 +732,7 @@ export function Chat({
   // "active" = the user is interacting → show the full solid panel + chrome.
   // A profile card opened from the chat keeps it active, so the view under the card stays put.
   const [cardOpen, setCardOpen] = useState(false)
+  const cardSeq = useRef(0)
   const active = open && (hovered || focused || within || menuOpen || picker || cardOpen || reacting != null)
   const bare = !active // collapsed or idle-open → borderless translucent input only
   // `within` is where the focus is, read from the document, not kept from focus and blur events: a
@@ -909,9 +910,19 @@ export function Chat({
 
   // Profile viewer: clicking a name/avatar/@mention opens the shared profile card at the click.
   const openProfile = useCallback((user: ChatUser, x: number, y: number): void => {
+    const card = ++cardSeq.current
     setCardOpen(true)
-    openProfileCard(user.address, x, y, { onClose: () => setCardOpen(false) })
-  }, [])
+    // The card closes before its layer unmounts and hands the focus back to the opener (a members
+    // row): read the focus after that handover, or the chat goes idle for one render and the members
+    // view resets, so one Cancel would close two layers. A card opened meanwhile keeps the chat active.
+    openProfileCard(user.address, x, y, {
+      onClose: () => setTimeout(() => {
+        if (card !== cardSeq.current) return
+        syncWithin()
+        setCardOpen(false)
+      }, 0)
+    })
+  }, [syncWithin])
   // The HUD passes fresh arrows each render; read them through refs so bubbles stay memoized.
   const handlers = useRef({ onTeleport, onVisitWorld, onOpenUrl })
   useEffect(() => {
