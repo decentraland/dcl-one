@@ -6740,7 +6740,8 @@ processor, `tooling/migration/sources/badges/cutover.sql` creates the
 `deployments`, `client_events` and three sales cursors at the import boundary
 before the processor first runs, only ever moving an existing one forward
 (and dropping the gaps below it); it refuses while the sales inputs fail the
-readiness the sales job reads (`tooling/migration/sources/badges/MAPPING.md`,
+readiness the sales job reads, and while a cursor is already strictly ahead
+of its seed unless the operator passes `allow_ahead` (`tooling/migration/sources/badges/MAPPING.md`,
 "Processor cutover").
 
 The id cursors (`client_events` by `seq`, `deployments` by `id`) never skip a

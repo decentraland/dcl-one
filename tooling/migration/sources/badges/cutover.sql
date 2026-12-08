@@ -5,7 +5,7 @@
 --
 --   psql -X -v ON_ERROR_STOP=1 \
 --     -v deployments_position=<id> -v client_events_position=<seq> \
---     -v last_covered_block=<Polygon block> \
+--     -v last_covered_block=<Polygon block> [-v allow_ahead=1] \
 --     "$TARGET_DATABASE_URL" -f tooling/migration/sources/badges/cutover.sql
 --
 -- `deployments_position` and `client_events_position` are what
@@ -19,9 +19,14 @@
 -- boundary (`catalogue::published_sql_on`), and the catalogue the sales are
 -- described from served (the collections index's descriptive verdict when it
 -- owns Polygon, `catalogue::index_verdict`, else a complete items mirror
--- pass). A cursor only moves forward: one already at or past its seed keeps
--- its position, so a repeated run with the same values changes nothing. An
--- id cursor it moves forward drops its gaps, which all lie below the seed.
+-- pass). A cursor only moves forward: one at its seed keeps its position, so
+-- a repeated run with the same values changes nothing, and one behind it
+-- moves up and drops its gaps, which all lie below the seed. One strictly
+-- ahead of its seed means a processor already ran past the boundary, and the
+-- events between the two would never be evaluated: the script refuses,
+-- unless `-v allow_ahead=1` is passed, which keeps such a cursor where it is
+-- with a warning. Going back means deleting the cursor and seeding again
+-- (MAPPING.md, "Processor cutover", rollback).
 \set ON_ERROR_STOP on
 \if :{?deployments_position}
 \else
@@ -35,15 +40,30 @@ DO $missing$ BEGIN RAISE EXCEPTION 'badges/cutover: pass -v client_events_positi
 \else
 DO $missing$ BEGIN RAISE EXCEPTION 'badges/cutover: pass -v last_covered_block=<block>, the last Polygon block whose sales the upstream processor counted'; END $missing$;
 \endif
+\if :{?allow_ahead}
+\else
+\set allow_ahead 0
+\endif
 BEGIN;
 SET LOCAL lock_timeout = '10s';
 CREATE TEMP TABLE badge_cutover_boundary (
     deployments bigint NOT NULL CHECK (deployments >= 0),
     client_events bigint NOT NULL CHECK (client_events >= 0),
-    block bigint NOT NULL CHECK (block >= 0)
+    block bigint NOT NULL CHECK (block >= 0),
+    allow_ahead boolean NOT NULL
 ) ON COMMIT DROP;
 INSERT INTO badge_cutover_boundary
-VALUES (:'deployments_position', :'client_events_position', :'last_covered_block');
+VALUES (:'deployments_position', :'client_events_position', :'last_covered_block', :'allow_ahead');
+
+CREATE TEMP TABLE badge_cutover_seed ON COMMIT DROP AS
+SELECT 'deployments' AS source, deployments AS position, 0 AS log_index FROM badge_cutover_boundary
+UNION ALL
+SELECT 'client_events', client_events, 0 FROM badge_cutover_boundary
+UNION ALL
+SELECT log.source, b.block, 2147483647
+FROM badge_cutover_boundary b
+CROSS JOIN (VALUES ('sales:sale_event:matic'), ('sales:trade_event:matic'),
+                   ('sales:nft_event:matic')) AS log(source);
 
 -- A position past the head was not captured on this database.
 DO $heads$
@@ -62,6 +82,30 @@ BEGIN
     END IF;
 END
 $heads$;
+
+-- A cursor strictly ahead of its seed: a processor ran after the upstream
+-- one stopped, and what it skipped between the seed and its cursor is lost.
+DO $ahead$
+DECLARE
+    allowed boolean;
+    ahead text;
+BEGIN
+    SELECT allow_ahead INTO allowed FROM badge_cutover_boundary;
+    SELECT string_agg(format('%s at (%s, %s), seed (%s, %s)', cur.source, cur.position,
+                             cur.log_index, s.position, s.log_index), '; ' ORDER BY cur.source)
+    INTO ahead
+    FROM social.badge_cursors cur JOIN badge_cutover_seed s USING (source)
+    WHERE (cur.position, cur.log_index) > (s.position, s.log_index);
+    IF ahead IS NULL THEN
+        RETURN;
+    ELSIF allowed THEN
+        RAISE WARNING 'badges/cutover: keeping cursors ahead of their seed (allow_ahead): %', ahead;
+    ELSE
+        RAISE EXCEPTION 'badges/cutover: cursors already ahead of their seed: %', ahead
+            USING HINT = 'A processor ran past the boundary, so the events between the seed and the cursor were never evaluated. Pass -v allow_ahead=1 to keep these cursors, or delete them and seed again (MAPPING.md, "Processor cutover").';
+    END IF;
+END
+$ahead$;
 
 -- The sales job reads each log up to its index's publish marker
 -- (`catalogue::published_sql_on` on Polygon, chain 137): the whole history
@@ -122,18 +166,9 @@ BEGIN
 END
 $catalogue$;
 
-WITH seed (source, position, log_index) AS (
-    SELECT 'deployments', deployments, 0 FROM badge_cutover_boundary
-    UNION ALL
-    SELECT 'client_events', client_events, 0 FROM badge_cutover_boundary
-    UNION ALL
-    SELECT log.source, b.block, 2147483647
-    FROM badge_cutover_boundary b
-    CROSS JOIN (VALUES ('sales:sale_event:matic'), ('sales:trade_event:matic'),
-                       ('sales:nft_event:matic')) AS log(source)
-), moved AS (
+WITH moved AS (
     INSERT INTO social.badge_cursors AS cur (source, position, log_index)
-    SELECT source, position, log_index FROM seed
+    SELECT source, position, log_index FROM badge_cutover_seed
     ON CONFLICT (source) DO UPDATE
         SET position = EXCLUDED.position, log_index = EXCLUDED.log_index,
             updated_at = timezone('UTC', now())

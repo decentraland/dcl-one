@@ -54,13 +54,9 @@ keep `BADGES_PROCESSOR_ENABLED=false` on every node until step 7.
    check that the node's content sync has caught up with the network, so
    deployments the upstream processor already saw are below the captured
    position rather than counted again after it.
-2. **Stop the upstream processor** after it drains its queue. Note the last
-   Polygon block whose sales it counted as `LAST_COVERED_BLOCK`. When unsure,
-   take a block a little earlier: a sale counted on both sides is counted
-   once, since the imported progress keeps each purchase's transaction hash,
-   while a block skipped is lost. The exception is a legacy marketplace
-   order indexed without its transaction hash, which the node keys by its
-   chain position and would count again; keep the margin to a few blocks.
+2. **Stop the upstream processor** after it drains its queue, and work out
+   `LAST_COVERED_BLOCK`, the last Polygon block whose sales it counted (see
+   "Finding `LAST_COVERED_BLOCK`" below).
 3. **Capture the id positions** on the target immediately:
 
    ```sh
@@ -81,7 +77,8 @@ keep `BADGES_PROCESSOR_ENABLED=false` on every node until step 7.
    python3 tooling/migration/migrate.py blobs badges --to "$BADGES_ASSETS_DIR"
    ```
 
-5. **Seed the cursors** with the values from steps 2 and 3:
+5. **Seed the cursors** with the values from steps 2 and 3, on a target where
+   no processor has run since step 2:
 
    ```sh
    psql -X -v ON_ERROR_STOP=1 \
@@ -95,10 +92,15 @@ keep `BADGES_PROCESSOR_ENABLED=false` on every node until step 7.
    (step 1), when the indexes have not published `LAST_COVERED_BLOCK` yet
    (wait and run it again), or when a position is past the node's head (it
    was captured on another database). On success it prints the five cursors.
-   A cursor only moves forward: one already at or past its seed keeps its
-   position, so running it again with the same values changes nothing. A
-   cursor a processor created earlier at an older head moves up to the seed
-   and drops its gaps.
+   A cursor only moves forward. One at its seed keeps its position, so
+   running it again with the same values changes nothing. A cursor a
+   processor created earlier at an older head moves up to the seed and drops
+   its gaps. It also refuses, naming each cursor and its seed, when a cursor
+   is already strictly ahead of its seed: a processor ran after step 2, and
+   the events between the seed and that cursor were never evaluated. Find
+   out why before going on. To discard the seed, follow "Rolling back a
+   seed" below. To keep the cursors as they are, run it again with
+   `-v allow_ahead=1`: it keeps them, prints a warning and seeds the rest.
 6. **Hand over presence.** Visits open at the cutover are not migrated (see
    "Not migrated"), so cut over outside any presence badge's window. In the
    production LiveKit project, point the webhook at the node's
@@ -124,6 +126,119 @@ keep `BADGES_PROCESSOR_ENABLED=false` on every node until step 7.
    `social.badge_cursors.updated_at` advances. A sale, deployment or client
    event after the boundary shows in its wallet's progress
    (`GET /badges/users/<address>/badges`, or `social.user_badge_progress`).
+
+### Finding `LAST_COVERED_BLOCK`
+
+Upstream's processor counts a purchase for `emotionista` (emotes) and
+`fashionista` (wearables) from an `ITEM_SOLD` event in its queue. It appends
+`{transactionHash, saleAt}` to the buyer's `transactions_emotes_purchase` or
+`transactions_wearable_purchase` list in `user_progress.progress`
+(`processor/src/logic/badges/emotionista.ts` and `fashionista.ts` at the
+pinned revision). The events come from events-notifier's `item-sold` producer
+(`src/adapters/producers/item-sold.ts` at `decentraland/events-notifier@1550a6e8`).
+It reads the collections subgraph's `sales` in id order and sets the event's
+key to the sale's `txHash` and its timestamp to the sale's block time in
+milliseconds. The node's sales job deduplicates on the same lists
+(`evaluators::buyer`, by transaction hash).
+
+1. **Check that the queue was empty when the processor stopped.** Nothing in
+   these repositories shows which queue feeds production or whether it
+   drained; the operator checks it in the queue's console. Events left in it
+   were never counted, so if it was not empty, take the sale time from step 3
+   instead of step 2, or the earlier of the two.
+2. **Find the newest counted purchase**, on the stopped upstream database
+   (`BADGES_DATABASE_URL`):
+
+   ```sql
+   SELECT e->>'transactionHash' AS tx_hash, (e->>'saleAt')::bigint AS sale_at_ms
+   FROM user_progress p
+   CROSS JOIN LATERAL jsonb_array_elements(
+       coalesce(p.progress->'transactions_emotes_purchase', '[]')
+       || coalesce(p.progress->'transactions_wearable_purchase', '[]')) e
+   WHERE p.badge_id IN ('emotionista', 'fashionista')
+   ORDER BY sale_at_ms DESC LIMIT 1;
+   ```
+
+   This can only err early, which is safe. A buyer who has completed a badge
+   is not recorded again. Entries written by the backfill route also carry a
+   `saleAt`, so step 3 cross-checks this value.
+3. **Cross-check against events-notifier.** On its database, read
+   `SELECT last_successful_run_at FROM cursors WHERE id = 'item-sold'`.
+   A value below 10^12 is a sale id of the collections subgraph: look up
+   that sale's `timestamp` (Unix seconds) and `txHash` in the subgraph. A
+   larger value is epoch milliseconds. If events-notifier kept producing
+   after the processor stopped, this point is later than what the processor
+   counted. Take the earlier of steps 2 and 3, and record both.
+4. **Map it to a block** on the target, whose indexes are current (step 1 of
+   the runbook):
+
+   ```sql
+   SELECT block_number, block_time FROM (
+       SELECT block_number, block_time, tx_hash FROM shop.sale_event WHERE network = 'matic'
+       UNION ALL SELECT block_number, block_time, tx_hash FROM shop.trade_event WHERE network = 'matic'
+       UNION ALL SELECT block_number, block_time, tx_hash FROM shop.nft_event WHERE network = 'matic'
+   ) e WHERE e.tx_hash = lower(:'tx_hash');
+   ```
+
+   Check that `block_time * 1000` equals `sale_at_ms` (`block_time` is in Unix
+   seconds). If the transaction is not found, take the last block at or
+   before the time instead: the greatest `block_number` over the same three
+   tables with `block_time <= sale_at_ms / 1000`.
+5. **Subtract the margin.** `LAST_COVERED_BLOCK` is that block minus 150
+   (about five minutes of Polygon blocks). The margin covers sales later in
+   the same block, which the seed counts as processed, and events the queue
+   delivered out of order around the stop. Erring early is safe: a purchase
+   counted on both sides is counted once, because the imported progress
+   keeps its transaction hash. Erring late loses the skipped sales for good.
+   The one exception is a legacy marketplace order indexed without a
+   transaction hash. The node keys it by its chain position
+   (`nft_event:matic:<block>:<log index>`), so it would be counted again.
+   Count those rows:
+
+   ```sql
+   SELECT count(*) FROM shop.nft_event
+   WHERE network = 'matic' AND kind = 'order_successful' AND tx_hash IS NULL
+     AND block_number > :'last_covered_block';
+   ```
+
+   Zero means the margin double-counts nothing. Otherwise, record the count
+   with the cutover; those buyers may gain one extra step each.
+
+Record the transaction hash, the sale time, the events-notifier cursor and
+the resulting block with the cutover. dcl.dev rehearses this recipe (#3118).
+
+### Rolling back a seed
+
+Cursors only move forward and a cursor ahead of its seed is refused, so a
+wrong seed cannot be fixed by running `cutover.sql` again with the corrected
+values.
+
+- **Before step 7**, with `BADGES_PROCESSOR_ENABLED=false` on every node,
+  delete the five cursors, then seed again from step 5:
+
+  ```sql
+  DELETE FROM social.badge_cursors
+  WHERE source IN ('deployments', 'client_events', 'sales:sale_event:matic',
+                   'sales:trade_event:matic', 'sales:nft_event:matic');
+  ```
+
+  Their gaps in `social.badge_cursor_gaps` go with them (the foreign key
+  cascades). Delete only while no processor runs. A processor that finds a
+  cursor missing creates it at its source's head, which loses everything
+  between the boundary and that head.
+- **After step 7**, the cursors hold what the processor has already applied
+  to progress. Set `BADGES_PROCESSOR_ENABLED=false` on the primary, restart
+  it, and check that `social.badge_cursors.updated_at` has stopped moving
+  before touching anything.
+  - A sales cursor can be deleted and seeded again at an earlier block:
+    purchases deduplicate by transaction hash, except the legacy orders
+    above.
+  - Do not move the `deployments` or `client_events` cursor back. Not every
+    evaluator keeps state that would stop it counting an event twice.
+  - Activity the seed skipped (a seed that was too late) is not replayed. A
+    wallet's missing purchases can be merged with
+    `POST /badges/{id}/backfill` (`emotesBought`, `wearablesBought`).
+  - A badge wrongly earned is revoked through the admin routes.
 
 ## Catalog mapping
 

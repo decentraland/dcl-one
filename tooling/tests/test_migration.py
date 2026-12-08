@@ -2345,11 +2345,11 @@ class AgainstPostgres(CommsMigrationCases, SocialMigrationCases, WorldsMigration
             self.sql(db, "INSERT INTO shop.mirror_state (mirror, network, source_url, last_complete_pass_at) "
                          "VALUES ('items', 'matic', '', timezone('UTC', now()));\n")
 
-    def badge_cutover(self, db, deployments, client_events, block):
+    def badge_cutover(self, db, deployments, client_events, block, *extra):
         script = migrate.SOURCES / 'badges' / 'cutover.sql'
         return migrate.psql(self.url(db), f'\\i {migrate.psql_path(script)}\n', extra=(
             '-v', f'deployments_position={deployments}', '-v', f'client_events_position={client_events}',
-            '-v', f'last_covered_block={block}'))
+            '-v', f'last_covered_block={block}', *extra))
 
     def badge_cursors(self, db):
         return self.sql(db, 'SELECT source, position, log_index FROM social.badge_cursors ORDER BY source;\n') \
@@ -2442,22 +2442,60 @@ class AgainstPostgres(CommsMigrationCases, SocialMigrationCases, WorldsMigration
         self.assertEqual(self.badge_cursors(db), seeded)
         self.assertEqual(self.sql(db, 'SELECT source, updated_at FROM social.badge_cursors ORDER BY source;\n'),
                          stamps)
-        # The processor advances past the boundary; a later run with an earlier boundary leaves it there.
+        # A processor ran past the boundary: the run refuses and writes nothing, not even the cursor behind its seed
+        # (a sales cursor inside the seed block is behind it).
         self.sql(db, """UPDATE social.badge_cursors SET position = 3 WHERE source IN ('deployments', 'client_events');
-                        UPDATE social.badge_cursors SET position = 99, log_index = 4 WHERE source LIKE 'sales:%';
+                        UPDATE social.badge_cursors SET position = 96, log_index = 0
+                        WHERE source IN ('sales:sale_event:matic', 'sales:trade_event:matic');
+                        UPDATE social.badge_cursors SET position = 95, log_index = 5
+                        WHERE source = 'sales:nft_event:matic';
                         INSERT INTO social.badge_cursor_gaps (source, lo, hi, horizon, seen_at)
                         VALUES ('deployments', 1, 1, 1, timezone('UTC', now()));""")
-        self.badge_cutover(db, 2, 2, 95)
-        self.assertEqual(self.badge_cursors(db), [
-            'client_events\t3\t0', 'deployments\t3\t0', 'sales:nft_event:matic\t99\t4',
-            'sales:sale_event:matic\t99\t4', 'sales:trade_event:matic\t99\t4'])
+        ahead = ['client_events\t3\t0', 'deployments\t3\t0', 'sales:nft_event:matic\t95\t5',
+                 'sales:sale_event:matic\t96\t0', 'sales:trade_event:matic\t96\t0']
+        with self.assertRaisesRegex(migrate.MigrationError, r'(?s)already ahead of their seed: '
+                                    r'client_events at \(3, 0\), seed \(2, 0\); deployments at \(3, 0\).*'
+                                    r'sales:sale_event:matic at \(96, 0\), seed \(95, 2147483647\)'):
+            self.badge_cutover(db, 2, 2, 95)
+        self.assertEqual(self.badge_cursors(db), ahead)
+        self.assertEqual(self.count(db, 'social.badge_cursor_gaps'), 1)
+        # allow_ahead=0 is not an override.
+        with self.assertRaisesRegex(migrate.MigrationError, 'already ahead of their seed'):
+            self.badge_cutover(db, 2, 2, 95, '-v', 'allow_ahead=0')
+        # With the override the cursors ahead stay, with a warning, and the one behind moves up to its seed.
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.badge_cutover(db, 2, 2, 95, '-v', 'allow_ahead=1')
+        self.assertIn('keeping cursors ahead of their seed (allow_ahead)', err.getvalue())
+        self.assertNotIn('sales:nft_event:matic at', err.getvalue())
+        self.assertEqual(self.badge_cursors(db), [*ahead[:2], 'sales:nft_event:matic\t95\t2147483647', *ahead[3:]])
         self.assertEqual(self.count(db, 'social.badge_cursor_gaps'), 1)
         # A cursor behind the boundary (one a processor started at its head earlier) moves forward, and the gaps it
         # held, all below the boundary, go with it.
         self.sql(db, "UPDATE social.badge_cursors SET position = 1 WHERE source = 'deployments';\n")
-        self.badge_cutover(db, 2, 2, 95)
+        self.badge_cutover(db, 2, 2, 95, '-v', 'allow_ahead=1')
         self.assertIn('deployments\t2\t0', self.badge_cursors(db))
         self.assertEqual(self.count(db, 'social.badge_cursor_gaps'), 0)
+
+    def test_when_a_badge_cutover_seed_is_rolled_back_it_should_seed_again_at_the_corrected_boundary(self):
+        db = self.catalyst_db('badge_cutover_rollback')
+        for key in ('one', 'two', 'three'):
+            self.badge_activity(db, key)
+        self.badge_sales_ready(db, block=100)
+        self.badge_cutover(db, 3, 3, 99)
+        self.sql(db, "INSERT INTO social.badge_cursor_gaps (source, lo, hi, horizon, seen_at) "
+                     "VALUES ('client_events', 2, 2, 1, timezone('UTC', now()));\n")
+        # A seed too late refuses a corrected, earlier one; the runbook's rollback deletes the cursors, and their gaps
+        # go with them.
+        with self.assertRaisesRegex(migrate.MigrationError, 'already ahead of their seed'):
+            self.badge_cutover(db, 2, 2, 95)
+        self.sql(db, "DELETE FROM social.badge_cursors WHERE source IN ('deployments', 'client_events', "
+                     "'sales:sale_event:matic', 'sales:trade_event:matic', 'sales:nft_event:matic');\n")
+        self.assertEqual(self.count(db, 'social.badge_cursor_gaps'), 0)
+        self.badge_cutover(db, 2, 2, 95)
+        self.assertEqual(self.badge_cursors(db), [
+            'client_events\t2\t0', 'deployments\t2\t0', 'sales:nft_event:matic\t95\t2147483647',
+            'sales:sale_event:matic\t95\t2147483647', 'sales:trade_event:matic\t95\t2147483647'])
 
     def test_when_mirroring_badge_art_it_should_copy_every_texture_the_catalog_names(self):
         _, tgt = self.badges_dbs()
