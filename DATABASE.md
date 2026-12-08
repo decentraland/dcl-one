@@ -10911,12 +10911,12 @@ preserve creation times. Whether to bound it is open next work in the
 
 `ops.abgen_conversion` (`schemas/60_ops.sql`, owned by the root crate, since
 its job reads the content and worlds tables) is the queue of the hand-off of
-this node's own scene publishes to the abgen function named by
+this node's own scene, wearable and emote publishes to the abgen function named by
 `ABGEN_LAMBDA_FUNCTION`. One row per entity (`entity_id` is the primary key),
 `kind` `content` or `world`, `status` `queued`, `sending` (leased), `sent` (the
 function answered 202: accepted, not converted), `converted` (the result was
 found on the asset-bundle CDN), `failed` or `skipped` (held back, see below),
-`attempts` (claims of the current send that have not recorded an outcome or whose answer was lost), `sends` (accepted sends), `answered` (how many of those sends had their failure manifest seen), `owner` (the world's name for a world scene, the deployer's lowercased `content.deployments.deployer_address` for a Genesis scene; set when the row is inserted), `sent_at`
+`attempts` (claims of the current send that have not recorded an outcome or whose answer was lost), `sends` (accepted sends), `answered` (how many of those sends had their failure manifest seen), `owner` (the world's name for a world scene, the deployer's lowercased `content.deployments.deployer_address` for a Genesis scene, a wearable or an emote; set when the row is inserted), `sent_at`
 (when the last send was accepted), `queued_at` (when the row was inserted or last
 queued for a resend; the open rows' age counts from it), `next_attempt_at` (the next claim, or for a
 `sent` row the next check), a capped `last_error` and the timestamps. The
@@ -10928,11 +10928,14 @@ Filling is a reconcile, never a write in the publish path. A pass inserts, with
 `INSERT ... SELECT ... ON CONFLICT DO NOTHING`, at most 100 entities for each
 source that have no row yet, newest first:
 
-- Genesis: `content.local_entities` rows with `tombstoned_at IS NULL`, joined
-  to `content.deployments` by `entity_id` with `deleter_deployment IS NULL` and
-  `entity_type = 'scene'`. A deploy to this node's write API records
-  provenance for a scene only. A synced entity has no `local_entities` row and
-  is never queued. An entity id in the operator's `content.denylist` (`id`, exact),
+- Content (`kind` `content`): `content.local_entities` rows with
+  `tombstoned_at IS NULL`, joined to `content.deployments` by `entity_id` with
+  `deleter_deployment IS NULL` and `entity_type` `scene`, `wearable` or
+  `emote`. A deploy to this node's write API records provenance for those
+  three types (`content::write_deployer::records_provenance`), in the deploy
+  function's own statement. A synced entity has no `local_entities` row and
+  is never queued, and neither is an entity deployed here before its type
+  recorded provenance. An entity id in the operator's `content.denylist` (`id`, exact),
   or a pointer of the deployment in it (`lower(id)` against `lower(pointer)`,
   by `content_denylist_lower_id_idx`), is left out, so the hourly skip, sweep
   and queue cycle does not run for it; the remote lists are not read by this
@@ -10953,7 +10956,12 @@ most one a second, ten a pass, and a pass ends at its first retryable or
 refused send, which also pauses all sending (below), so a node's history is
 sent over time and an unreachable function costs one bounded send each pause. A pass reads `content.local_entities` and its deployments by primary
 key and anti-joins the queue's primary key: a table of the node's active local
-scenes plus the open rows. The claim reads `abgen_conversion_due_idx`, which holds only
+scenes, wearables and emotes plus the open rows. `content.local_entities` itself
+holds every local scene ever deployed and the wearables and emotes that still
+have a deployment row: with history pruning on, the row of a superseded
+wearable or emote is deleted with its deployment
+(`content/src/history_prune.rs`); with it off those rows stay, and each pass
+reads and discards them through the join. The claim reads `abgen_conversion_due_idx`, which holds only
 `queued` and `sending` rows, and the open-row gauges read the same rows;
 `abgen_conversion_verify_idx` holds only `sent` rows, in check order, and serves
 the verification pass, the awaiting count and the send gate; the failed count
@@ -10989,20 +10997,20 @@ Invariants:
   without a row and a deleted row would send it again. The catch-up reconcile
   (every 60 s, not the wake-up one) deletes at most 100 such rows a pass whose entity
   no longer passes the queueing filters: a `content` row with no untombstoned
-  `local_entities` scene without a `deleter_deployment`, a `world` row with no
+  `local_entities` scene, wearable or emote without a `deleter_deployment`, a `world` row with no
   `worlds.world_scenes` row with that `entity_id` and `mirror_source IS NULL`.
   A swept entity cannot be queued again while it stays inactive. A `queued`
   or `sending` row is never swept. The same sweep deletes `skipped` rows last
   updated more than an hour ago, so the next reconcile queues those entities
   again and the check below is made again. The sweep scans the queue table, no
-  index serves it, and the table is the node's active local scenes plus the
-  open rows: tens of thousands at most, one scan a minute.
+  index serves it, and the table is the node's active local scenes, wearables
+  and emotes plus the open rows: tens of thousands at most, one scan a minute.
 - Held entities are not sent. After a claim and before the invocation, the job
   checks the entity: its id on the content denylist (`storage::Denylist`,
   operator and remote lists, the instance the node's routes use); for a
   `content` row, a pointer of its deployment (`content.deployments.entity_pointers`)
   the operator denied, compared case-insensitively as the routes do, and that its entity still passes the queueing predicate (an
-  untombstoned `local_entities` scene without a `deleter_deployment`), since a
+  untombstoned `local_entities` scene, wearable or emote without a `deleter_deployment`), since a
   resend can reach one overwritten or unpublished after the last sweep, which
   ends `skipped` as "no longer active" and is deleted by the sweep after an
   hour without being queued again, as the reconcile's predicate excludes it; for a
@@ -11053,7 +11061,12 @@ Invariants:
   `/ab-cdn` route, which caches an absent answer). The result is the manifest of each
   platform, `manifest/<entityId>_mac.json` then `manifest/<entityId>_windows.json`,
   which the converter writes after that platform's bundles, a scene with no
-  convertible model included; a world scene uses the same keys. Both must
+  convertible model included; a world scene, a wearable and an emote use the
+  same keys. The function refuses, with no manifest and no failure manifest, an
+  entity that a content server on its own owner list also holds; the node does
+  not see the refusal and asks no other server, so such a row is verified like
+  any other: `converted` if that server's pipeline publishes the manifests at
+  these keys, `failed` after the last send's window if none appears. Both must
   answer 200 with an `exitCode` of 0 or 12 (assets tolerated as failed); a
   failure tombstone carries another code and is not a result. A tombstone whose
   `Last-Modified` header is later than `sent_at` is the final answer for that send
