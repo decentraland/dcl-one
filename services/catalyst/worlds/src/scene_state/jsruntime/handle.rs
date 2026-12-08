@@ -2020,4 +2020,167 @@ mod tests {
         assert!(entities.contains(&406));
         assert!(entities.contains(&600));
     }
+
+    fn signing_storage(expiration: chrono::DateTime<chrono::Utc>) -> fetch::StorageCtx {
+        use crate::scene_state::delegation::{StorageDelegation, Wallet};
+        let ephemeral = Wallet::random().unwrap();
+        let delegation = StorageDelegation {
+            ephemeral_address: ephemeral.address(),
+            ephemeral: Arc::new(ephemeral),
+            world: "myworld.dcl.eth".into(),
+            scene_id: "bafkreiscene".into(),
+            parcel: "0,0".into(),
+            expiration,
+            scope_header: "e30=".into(),
+        };
+        fetch::StorageCtx {
+            origin: url::Url::parse("https://storage.decentraland.org").unwrap(),
+            allow_http_loopback: false,
+            delegation: Arc::new(Mutex::new(Some(delegation))),
+            renew_tx: None,
+            http: crate::http::Outbound::for_tests(),
+        }
+    }
+
+    /// A scene that reports through component 1 of entity `entity`: JS writes
+    /// its numbers into the trailing bytes of a pre-encoded PUT.
+    fn report_template(entity: u32, len: usize) -> Vec<u8> {
+        encode_batch(&[put(entity, 1, 1, &vec![0; len])])
+    }
+
+    fn reported(handle: &JsRuntimeHandle, entity: u32) -> Option<Vec<u8>> {
+        decode_batch(&handle.shared.snapshot.lock())
+            .into_iter()
+            .find_map(|m| match m {
+                CrdtMessage::Put {
+                    entity: e, data, ..
+                } if e == entity => Some(data),
+                _ => None,
+            })
+    }
+
+    const SIGNED_FETCH_PRELUDE: &str = r#"
+        var EngineApi = require('~system/EngineApi');
+        var SignedFetch = require('~system/SignedFetch');
+        function getHeaders() {
+          return SignedFetch.getHeaders({ url: 'https://storage.decentraland.org/values/k' });
+        }
+        function signed(r) { return Object.keys(r.headers).length > 0 ? 1 : 0; }
+        function report(template, values) {
+          var bytes = new Uint8Array(template);
+          for (var i = 0; i < values.length; i++) {
+            bytes[bytes.length - values.length + i] = values[i];
+          }
+          return EngineApi.crdtSendToRenderer({ data: bytes });
+        }
+        registerScene(
+          { reservedLocalEntities: 512, networkEntitiesLimit: { serverLimit: 512, clientLimit: 512 } },
+          function (ev) {}
+        );
+    "#;
+
+    #[test]
+    fn get_headers_signs_at_most_32_calls_per_tick() {
+        let js = format!(
+            r#"{SIGNED_FETCH_PRELUDE}
+            module.exports.onStart = async function () {{
+              var calls = [];
+              for (var i = 0; i < 33; i++) calls.push(getHeaders());
+              var results = await Promise.all(calls);
+              var count = results.filter(function (r) {{ return signed(r) === 1; }}).length;
+              await report({start:?}, [count, signed(results[32])]);
+            }};
+            // The first onUpdate runs in the startup tick, with onStart; the
+            // second is the first tick of the loop.
+            var updates = 0;
+            module.exports.onUpdate = async function () {{
+              updates++;
+              if (updates !== 2) return;
+              var r = await getHeaders();
+              await report({next:?}, [signed(r)]);
+            }};
+            "#,
+            start = report_template(600, 2),
+            next = report_template(601, 1),
+        );
+        let handle = spawn(
+            "get-headers-cap".into(),
+            js,
+            "dcl-test".into(),
+            RuntimeLimits::default(),
+            Vec::new(),
+            Some(signing_storage(
+                chrono::Utc::now() + chrono::Duration::hours(1),
+            )),
+        );
+        assert!(wait_for(
+            || reported(&handle, 600).is_some() && reported(&handle, 601).is_some()
+        ));
+        assert_eq!(
+            reported(&handle, 600),
+            Some(vec![32, 0]),
+            "32 calls are signed and the 33rd in the same tick is not"
+        );
+        assert_eq!(
+            reported(&handle, 601),
+            Some(vec![1]),
+            "the cap resets on the next tick"
+        );
+    }
+
+    #[test]
+    fn get_headers_does_not_sign_with_an_expired_delegation() {
+        let js = format!(
+            r#"{SIGNED_FETCH_PRELUDE}
+            module.exports.onStart = async function () {{
+              var r = await getHeaders();
+              await report({start:?}, [1, signed(r)]);
+            }};
+            "#,
+            start = report_template(600, 2),
+        );
+        let handle = spawn(
+            "get-headers-expired".into(),
+            js,
+            "dcl-test".into(),
+            RuntimeLimits::default(),
+            Vec::new(),
+            Some(signing_storage(
+                chrono::Utc::now() - chrono::Duration::seconds(1),
+            )),
+        );
+        assert!(wait_for(|| reported(&handle, 600).is_some()));
+        assert_eq!(reported(&handle, 600), Some(vec![1, 0]));
+    }
+
+    /// The tick budget is shared by every JS phase of a tick: an `onUpdate`
+    /// and a `setImmediate` that each stay under `js_tick_budget_ms` but
+    /// together exceed it stop the scene.
+    #[test]
+    fn phases_that_together_exceed_the_tick_budget_are_terminated() {
+        let js = r#"
+            function spin(ms) { var end = Date.now() + ms; while (Date.now() < end) {} }
+            module.exports.onUpdate = function (dt) {
+              spin(70);
+              setImmediate(function () { spin(70); });
+            };
+        "#
+        .to_string();
+        let limits = RuntimeLimits {
+            js_tick_budget_ms: 100,
+            ..RuntimeLimits::default()
+        };
+        let handle = spawn(
+            "shared-tick-budget".into(),
+            js,
+            "dcl-test".into(),
+            limits,
+            Vec::new(),
+            None,
+        );
+        assert!(
+            wait_for(|| !handle.shared.running.load(Ordering::SeqCst)),
+            "onUpdate and setImmediate share one tick budget"
+        );
+    }
 }
