@@ -1143,8 +1143,8 @@ async fn an_update_keeps_the_sessions_own_lock_timeout() {
     db.drop().await;
 }
 
-/// R1 over every form a step may take, main's and the ones main doesn't
-/// use yet: with the set its targets predict held, the statement takes no
+/// R1 over every form `classify_step` accepts, main's and the ones main
+/// doesn't use yet: with the set its targets predict held, the statement takes no
 /// lock above ROW EXCLUSIVE the set doesn't cover (checked by the server's
 /// `pg_locks`, not by another reading of the levels). A comment on a
 /// table's constraint, trigger, policy or rule locks that object, and the
@@ -1162,13 +1162,20 @@ async fn every_step_form_takes_only_the_locks_its_targets_name() {
          CREATE FUNCTION ul.trg() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN RETURN NEW; END$$; \
          CREATE TRIGGER b_trg BEFORE INSERT ON ul.b FOR EACH ROW EXECUTE FUNCTION ul.trg(); \
          CREATE POLICY b_pol ON ul.b USING (true); \
-         CREATE RULE b_rule AS ON UPDATE TO ul.b DO ALSO NOTHING",
+         CREATE RULE b_rule AS ON UPDATE TO ul.b DO ALSO NOTHING; \
+         CREATE TABLE ul.n (id int NOT NULL); \
+         CREATE TYPE ul.e AS ENUM ('a'); \
+         ALTER TABLE ops.rate_limit_buckets SET LOGGED",
     )
     .execute(&pool)
     .await
     .unwrap();
     let forms = [
         ("ALTER TABLE ul.c ADD COLUMN IF NOT EXISTS n int", 1),
+        (
+            "ALTER TABLE ul.c ADD COLUMN IF NOT EXISTS m1 int, ADD COLUMN IF NOT EXISTS m2 int",
+            1,
+        ),
         (
             "ALTER TABLE ul.c ADD COLUMN IF NOT EXISTS t2 int REFERENCES ul.t (id)",
             2,
@@ -1181,15 +1188,28 @@ async fn every_step_form_takes_only_the_locks_its_targets_name() {
             "ALTER TABLE ul.x ADD CONSTRAINT x_d_check CHECK (id < 100)",
             1,
         ),
+        ("ALTER TABLE ul.x ADD CONSTRAINT x_id_key UNIQUE (id)", 1),
+        ("ALTER TABLE ul.n ADD CONSTRAINT n_pkey PRIMARY KEY (id)", 1),
         ("ALTER TABLE ul.x DROP CONSTRAINT IF EXISTS x_c_check", 1),
         ("ALTER TABLE ul.b DROP CONSTRAINT IF EXISTS b_a_fk", 2),
         ("ALTER TABLE ul.a ALTER COLUMN id SET DEFAULT 7", 1),
+        ("ALTER TABLE ul.a ALTER COLUMN id DROP DEFAULT", 1),
         ("ALTER TABLE ul.c ALTER COLUMN t_id DROP NOT NULL", 1),
         (
             "ALTER TABLE ul.a SET (autovacuum_vacuum_scale_factor = 0)",
             1,
         ),
         ("ALTER TABLE ul.a RESET (autovacuum_vacuum_scale_factor)", 1),
+        ("ALTER TABLE ops.rate_limit_buckets SET UNLOGGED", 1),
+        ("ALTER TYPE ul.e ADD VALUE IF NOT EXISTS 'z'", 0),
+        (
+            "CREATE OR REPLACE FUNCTION ul.trg() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN RETURN NEW; END$$",
+            0,
+        ),
+        (
+            "CREATE FUNCTION ul.f_0123456789ab(a int) RETURNS int LANGUAGE sql AS 'SELECT a'",
+            0,
+        ),
         (
             "CREATE OR REPLACE TRIGGER b_trg BEFORE INSERT ON ul.b FOR EACH ROW EXECUTE FUNCTION ul.trg()",
             1,
