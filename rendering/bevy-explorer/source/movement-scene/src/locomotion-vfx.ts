@@ -261,8 +261,8 @@ export const RING: BurstEffect = {
 // two steps in a row (a clip a scene speeds up): two emitters on each foot hold every puff of a gait while a puff holds
 // its slot less than two intervals less a few ticks. A puff that finds both of its foot's emitters busy is dropped.
 export const FOOT_DUST: BurstEffect = { particles: DUST_PARTICLES, rotation: UP_AND_BACK, poolSize: 2, sheet: dustSheet };
-// A running step's puff: a lump that always comes and two more at even odds each, unlike in size, kicked back faster
-// and low along the ground, so they trail behind the avatar no higher than the shin.
+// A running step's puff: two lumps and a third at even odds, unlike in size, kicked back faster and low along the
+// ground, so they trail behind the avatar no higher than the shin.
 export const RUN_DUST: BurstEffect = {
   ...FOOT_DUST,
   rotation: LOW_AND_BACK,
@@ -272,13 +272,19 @@ export const RUN_DUST: BurstEffect = {
     initialSize: { start: 0.215, end: 0.31 },
     initialVelocitySpeed: { start: 3, end: 4 },
     shape: { $case: 'cone', cone: { angle: 15, radius: 0.12 } },
-    bursts: { values: [{ time: 0, count: 1 }, ...[1, 2].map(() => ({ time: 0, count: 1, probability: 0.5 }))] },
+    bursts: { values: [{ time: 0, count: 2 }, { time: 0, count: 1, probability: 0.5 }] },
   },
 };
-// A jogging step's puff: the run's, kicked back slower, its lumps no larger than a walking step's.
+// A jogging step's puff: the run's, a lump that always comes and two more at even odds each, kicked back slower, its
+// lumps no larger than a walking step's.
 export const JOG_DUST: BurstEffect = {
   ...RUN_DUST,
-  particles: { ...RUN_DUST.particles, initialSize: { start: 0.2, end: 0.245 }, initialVelocitySpeed: { start: 2, end: 3 } },
+  particles: {
+    ...RUN_DUST.particles,
+    initialSize: { start: 0.2, end: 0.245 },
+    initialVelocitySpeed: { start: 2, end: 3 },
+    bursts: { values: [{ time: 0, count: 1 }, ...[1, 2].map(() => ({ time: 0, count: 1, probability: 0.5 }))] },
+  },
 };
 // m: a footstep's puff starts at most this far below the foot's bone, at the sole: on the ground under a planted foot.
 export const ANKLE_HEIGHT = 0.1;

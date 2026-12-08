@@ -1615,8 +1615,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     heard on the sound's tick would show a run's stride behind the foot. A step the sound hears that
     the dust did not take, as a clip changes under it, puffs with its sound.
   - A walking step's puff throws two to four lumps of unlike sizes across a wide cone, so some rise
-    to the shin and knee and some skim back; a jogging and a running step's throw one to three low
-    and back along the ground, faster, as the captured runs show. A jog's lumps are no larger than
+    to the shin and knee and some skim back; a jogging step's throws one to three and a running
+    step's two or three, low and back along the ground, faster, as the captured runs show. A jog's lumps are no larger than
     a walk's and a run's are larger, as unity-explorer's are.
   - The puff starts under the foot's bone, set down to the sole and not below the player's feet,
     where unity-explorer's starts at the ground a cast finds under the animated foot.
