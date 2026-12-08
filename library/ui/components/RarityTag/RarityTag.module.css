@@ -1,0 +1,44 @@
+@layer dcl.components {
+  .root {
+    display: inline-flex;
+    box-sizing: border-box;
+    align-items: center;
+    gap: var(--dcl-space-8);
+    position: relative;
+    min-height: 26px;
+    max-inline-size: 100%;
+    padding-inline: var(--dcl-space-8);
+    border-radius: var(--dcl-radius-sm);
+    background: var(--rarity-fill);
+    /* Figma keeps the white label on solid fills; design accepted the low contrast as decorative because the label text carries the rarity. */
+    color: var(--dcl-neutrals-white);
+    overflow-wrap: anywhere;
+  }
+
+  .root[data-appearance='semi-transparent'] {
+    background: color-mix(in srgb, var(--rarity-fill) 40%, transparent);
+    color: var(--rarity-light);
+  }
+
+  .root[data-viewport='mobile'] {
+    gap: var(--dcl-space-4);
+    min-height: 24px;
+    border-radius: var(--dcl-radius-xs);
+  }
+
+  .visuallyHidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  @media (forced-colors: active) {
+    .root {
+      outline: 1px solid CanvasText;
+      outline-offset: -1px;
+    }
+  }
+}
