@@ -31,6 +31,11 @@ export const exclusions: readonly Exclusion[] = [
       'Paints listings over the live map service atlas or tiles. The gallery loads bundled assets only; the Shop LAND map and the Creator Hub tile editor render it with live data.'
   },
   {
+    name: 'MapImagery',
+    reason:
+      "Lays a host's tile images over InteractiveParcelMap's stage, which the gallery excludes; it has no frame of its own."
+  },
+  {
     name: 'ChromeBody',
     reason: 'App chrome frame for a host page; it draws nothing of its own without the host layout.'
   },

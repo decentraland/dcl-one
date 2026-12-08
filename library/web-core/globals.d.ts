@@ -23,6 +23,7 @@ interface ImportMeta {
     readonly VITE_CAMERA_REEL_URL?: string;
     readonly VITE_MAP_URL?: string;
     readonly VITE_SATELLITE_URL?: string;
+    readonly VITE_SATELLITE_MAPS_URL?: string;
     readonly VITE_MARKET_URL?: string;
     readonly VITE_DCL_WALLETCONNECT_PROJECT_ID?: string;
     readonly VITE_SHOP_CMS_URL?: string;

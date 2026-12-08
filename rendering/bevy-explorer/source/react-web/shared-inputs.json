@@ -553,6 +553,10 @@
           "kind": "regular"
         },
         {
+          "name": "satellitePyramid.ts",
+          "kind": "regular"
+        },
+        {
           "name": "satelliteTiles.ts",
           "kind": "regular"
         },
@@ -11025,6 +11029,18 @@
           "kind": "regular"
         },
         {
+          "name": "MapImagery.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "MapImagery.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "MapImagery.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "ParcelAtlas.module.css",
           "kind": "regular"
         },
@@ -13199,7 +13215,7 @@
     },
     {
       "path": "library/explorer-core/features/map/atlas.ts",
-      "sha256": "fa439f1c10238724689b94c54ceb484b5845e73c3e7d40af260bfc5ad23cb7ee"
+      "sha256": "dd63664bd172ae1df7a6a5bd69e80785612aff6466e7ed7f9af7872b02d3953c"
     },
     {
       "path": "library/explorer-core/features/map/cityParcels.ts",
@@ -13260,6 +13276,10 @@
     {
       "path": "library/explorer-core/features/map/parcelsCenter.ts",
       "sha256": "63a071cf77f4f124c423c12d31a4dce4580c7bb09a44822c0ed467a6e880850f"
+    },
+    {
+      "path": "library/explorer-core/features/map/satellitePyramid.ts",
+      "sha256": "ba0a7faf8c37080dfbcad9923ba554bd6a312c7db08b9c03496b2def709c976c"
     },
     {
       "path": "library/explorer-core/features/map/satelliteTiles.ts",
@@ -20379,7 +20399,15 @@
     },
     {
       "path": "library/ui/components/ParcelAtlas/InteractiveParcelMap.tsx",
-      "sha256": "ed7a2e1a90525faeaf37747350786416c10a15b645564aa47cc72c208f176c40"
+      "sha256": "ab5d2468dd1c42aba8220293e3163bfcf69d15e684facb760c2a3c84bea3dffd"
+    },
+    {
+      "path": "library/ui/components/ParcelAtlas/MapImagery.module.css",
+      "sha256": "63f4424af5c3b8098390415d20f9bde9b1047fc329e9ed516559feb8c237795e"
+    },
+    {
+      "path": "library/ui/components/ParcelAtlas/MapImagery.tsx",
+      "sha256": "02fcb1c09fafd327685b8d9f963765b95710908eb91c0b92253817edee0b6b78"
     },
     {
       "path": "library/ui/components/ParcelAtlas/ParcelAtlas.module.css",
@@ -20775,7 +20803,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "8cdcd38a7fc6f9c54cbedae8f05112a1a7f366dc5ceae3facbc1a1ac52a0e60c"
+      "sha256": "64d520c7bcd925c00f276b5a5704e656ccf53e31e78c44d15ff6e3e9af99beb8"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -21825,6 +21853,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/explorer-core/features/map/atlas.ts",
+      "to": "library/explorer-core/features/map/satellitePyramid.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/features/map/atlas.ts",
+      "to": "library/explorer-core/features/map/satellitePyramid.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/features/map/atlas.ts",
+      "to": "library/explorer-core/features/map/satellitePyramid.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/explorer-core/features/map/clusters.ts",
       "to": "library/explorer-core/features/map/mapCoords.ts",
       "kind": "native:runtime"
@@ -77206,6 +77249,21 @@
     },
     {
       "from": "library/ui/components/ParcelAtlas/InteractiveParcelMap.tsx",
+      "to": "library/ui/components/ParcelAtlas/MapImagery.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ParcelAtlas/InteractiveParcelMap.tsx",
+      "to": "library/ui/components/ParcelAtlas/MapImagery.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ParcelAtlas/InteractiveParcelMap.tsx",
+      "to": "library/ui/components/ParcelAtlas/MapImagery.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ParcelAtlas/InteractiveParcelMap.tsx",
       "to": "library/ui/components/ParcelAtlas/ParcelAtlas.tsx",
       "kind": "native:runtime"
     },
@@ -77232,6 +77290,36 @@
     {
       "from": "library/ui/components/ParcelAtlas/InteractiveParcelMap.tsx",
       "to": "library/ui/components/ParcelAtlas/mapView.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ParcelAtlas/MapImagery.tsx",
+      "to": "library/shop/land/atlas.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ParcelAtlas/MapImagery.tsx",
+      "to": "library/shop/land/atlas.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ParcelAtlas/MapImagery.tsx",
+      "to": "library/shop/land/atlas.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ParcelAtlas/MapImagery.tsx",
+      "to": "library/ui/components/ParcelAtlas/MapImagery.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ParcelAtlas/MapImagery.tsx",
+      "to": "library/ui/components/ParcelAtlas/MapImagery.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ParcelAtlas/MapImagery.tsx",
+      "to": "library/ui/components/ParcelAtlas/MapImagery.module.css",
       "kind": "test:runtime"
     },
     {
@@ -79617,6 +79705,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/ParcelAtlas/InteractiveParcelMap.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/ParcelAtlas/MapImagery.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/ParcelAtlas/MapImagery.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/ParcelAtlas/MapImagery.tsx",
       "kind": "test:runtime"
     },
     {
@@ -81532,6 +81635,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/features/map/parcelsCenter.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/features/map/satellitePyramid.ts",
       "kind": "type"
     },
     {
@@ -85817,6 +85925,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/ParcelAtlas/InteractiveParcelMap.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/ParcelAtlas/MapImagery.tsx",
       "kind": "type"
     },
     {
