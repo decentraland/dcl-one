@@ -13,6 +13,13 @@ export { ShopBrowseLayout } from './ShopBrowseLayout'
 export { ShopFilterBar, ShopOpenFilters, type ShopFilterChip } from './ShopFilterBar'
 export { ShopLoadMore } from './ShopLoadMore'
 export { ShopIndexNotice } from './ShopIndexNotice'
+export {
+  ShopBuyManaDialog,
+  type ShopBuyManaDialogProps,
+  type ShopBuyManaNetwork,
+  type ShopBuyManaOutcome,
+  type ShopBuyManaStep
+} from './ShopBuyManaDialog'
 export { ShopCatalogueFilters, type ShopCatalogueFiltersProps } from './ShopCatalogueFilters'
 export {
   ShopLandFilters,
@@ -27,9 +34,8 @@ export {
 } from './ShopLandFilters'
 export {
   ShopCategoryFilter,
-  ShopCategoryActions,
   ShopCategoryButton,
-  ShopCategoryLink,
+  ShopCategoryLandsIcon,
   ShopFilterSection,
   ShopFilterSidebar,
   ShopRarityFilter
@@ -106,3 +112,5 @@ export {
   type StepRail,
   type StepRails
 } from './ShopPaymentMethodStep'
+// The full-colour Credits coin (library/ui/assets), for an app's own Credits price.
+export { default as shopCreditsCoinUrl } from '../../assets/credits-coin.svg'

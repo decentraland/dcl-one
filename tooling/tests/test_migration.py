@@ -256,6 +256,7 @@ class CutoverSelection(unittest.TestCase):
 
     def test_when_a_cutover_step_is_explicitly_selected_it_should_include_its_guard_first(self):
         for source, step, guard in [('credits-server', 'ledger', 'cutover_guard'),
+                                    ('credits-server', 'card_dispute', 'cutover_guard'),
                                     ('shop-server', 'treasury_ledger', 'treasury_guard')]:
             with self.subTest(source=source):
                 selected = migrate.run_sources(self.sources, [source], [step])
