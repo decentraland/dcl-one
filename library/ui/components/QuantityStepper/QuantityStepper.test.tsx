@@ -17,7 +17,7 @@ describe('QuantityStepper', () => {
   })
 
   describe('when the caller controls the quantity', () => {
-    it('should request changes and announce the value supplied by the caller', async () => {
+    it('should request changes and show the caller value in a polite status region', async () => {
       const user = userEvent.setup()
       const { rerender } = render(<QuantityStepper {...labels} value={2} onChange={onChange} />)
       const group = screen.getByRole('group', { name: labels.label })

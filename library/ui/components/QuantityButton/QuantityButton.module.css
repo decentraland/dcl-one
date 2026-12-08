@@ -58,4 +58,16 @@
   .root:disabled .icon {
     opacity: 0.4;
   }
+
+  /* The glyph is a mask over a background, which forced colors would repaint as the button face. */
+  @media (forced-colors: active) {
+    .icon {
+      forced-color-adjust: none;
+      background-color: ButtonText;
+    }
+
+    .root:disabled .icon {
+      background-color: GrayText;
+    }
+  }
 }
