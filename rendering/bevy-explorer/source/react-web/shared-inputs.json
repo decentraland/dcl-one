@@ -9792,6 +9792,10 @@
           "kind": "directory"
         },
         {
+          "name": "RarityTag",
+          "kind": "directory"
+        },
+        {
           "name": "ScrollThumb",
           "kind": "directory"
         },
@@ -11279,6 +11283,27 @@
         },
         {
           "name": "RangeSlider.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/RarityTag",
+      "entries": [
+        {
+          "name": "RarityTag.figma.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "RarityTag.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "RarityTag.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "RarityTag.tsx",
           "kind": "regular"
         }
       ]
@@ -20625,6 +20650,14 @@
       "sha256": "3d137cba916a116e5ab1017d02c0b6294242fe64b4f149913d0ec5116315abee"
     },
     {
+      "path": "library/ui/components/RarityTag/RarityTag.module.css",
+      "sha256": "94580b417c87f955ea57d3bbcd70df874fc0f64e9267075e306d4111eb3d76ab"
+    },
+    {
+      "path": "library/ui/components/RarityTag/RarityTag.tsx",
+      "sha256": "7d7655ba901d30d4ba3a824f647b79dc2180ab54e80d3a5e9242cb8e948c1489"
+    },
+    {
       "path": "library/ui/components/ScrollThumb/ScrollThumb.module.css",
       "sha256": "8fc41535d10454806cfd8a200838b4c4714b4144fe93452eb0e0ea069c95e94f"
     },
@@ -20934,7 +20967,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "5ede335a5930c42cfc53a3f7b611459102a07706359bdb785ae47f6b19e67c7c"
+      "sha256": "cf6df9550ae62d302c64412b66544a9350b351c1a68e0315d12a74f30af02873"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -78534,6 +78567,51 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/RarityTag/RarityTag.tsx",
+      "to": "library/ui/components/RarityTag/RarityTag.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/RarityTag/RarityTag.tsx",
+      "to": "library/ui/components/RarityTag/RarityTag.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/RarityTag/RarityTag.tsx",
+      "to": "library/ui/components/RarityTag/RarityTag.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/RarityTag/RarityTag.tsx",
+      "to": "library/ui/foundations/theme.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/RarityTag/RarityTag.tsx",
+      "to": "library/ui/foundations/theme.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/RarityTag/RarityTag.tsx",
+      "to": "library/ui/foundations/theme.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/RarityTag/RarityTag.tsx",
+      "to": "library/ui/text-styles.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/RarityTag/RarityTag.tsx",
+      "to": "library/ui/text-styles.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/RarityTag/RarityTag.tsx",
+      "to": "library/ui/text-styles.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/ScrollThumb/ScrollThumb.tsx",
       "to": "library/ui/components/ScrollThumb/ScrollThumb.module.css",
       "kind": "native:runtime"
@@ -80736,6 +80814,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/RangeSlider/RangeSlider.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/RarityTag/RarityTag.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/RarityTag/RarityTag.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/RarityTag/RarityTag.tsx",
       "kind": "test:runtime"
     },
     {
@@ -86911,6 +87004,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/RangeSlider/RangeSlider.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/RarityTag/RarityTag.tsx",
       "kind": "type"
     },
     {
