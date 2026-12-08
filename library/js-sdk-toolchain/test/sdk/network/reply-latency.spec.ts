@@ -10,7 +10,8 @@ describe('when the authoritative server answers a message in its handler', () =>
   let ecs: Ecs
   let bus: Bus
   let inbox: Uint8Array[]
-  let sentPerCall: string[][]
+  let sent: { to: string[]; data: Uint8Array }[]
+  let readEvent: (data: Uint8Array) => { eventType: string | number | symbol; payload: unknown }
   let releaseRendererFrame: () => void
   let rendererEntered: Promise<void>
   let enterRenderer: () => void
@@ -31,10 +32,10 @@ describe('when the authoritative server answers a message in its handler', () =>
     bus = require('../../../packages/@dcl/sdk/network/binary-message-bus')
     const { addSyncTransport } = require('../../../packages/@dcl/sdk/network/message-bus-sync')
     const { registerMessages } = require('../../../packages/@dcl/sdk/network/events/implementation')
-    const { encodeEvent } = require('../../../packages/@dcl/sdk/network/events/protocol')
+    const { encodeEvent, decodeEvent } = require('../../../packages/@dcl/sdk/network/events/protocol')
     const { engine, Schemas, RealmInfo } = ecs
     inbox = []
-    sentPerCall = []
+    sent = []
     releaseRendererFrame = () => {}
     rendererEntered = new Promise((resolve) => (enterRenderer = resolve))
 
@@ -51,7 +52,7 @@ describe('when the authoritative server answers a message in its handler', () =>
     addSyncTransport(
       engine,
       async (request: SendBinaryRequest): Promise<SendBinaryResponse> => {
-        sentPerCall.push(request.peerData.flatMap((peer) => peer.data.map((data) => String(data[0]))))
+        for (const peer of request.peerData) for (const data of peer.data) sent.push({ to: peer.address, data })
         const pending = inbox
         inbox = []
         return { data: pending }
@@ -62,6 +63,7 @@ describe('when the authoritative server answers a message in its handler', () =>
     )
     const Messages = { ping: Schemas.Map({ seq: Schemas.Int }), pong: Schemas.Map({ seq: Schemas.Int }) }
     const room = registerMessages(Messages)
+    readEvent = (data) => decodeEvent(data, Messages)
     room.onMessage('ping', (data: { seq: number }, context?: { from: string }) => {
       void room.send('pong', { seq: data.seq }, { to: [context!.from] })
     })
@@ -81,7 +83,7 @@ describe('when the authoritative server answers a message in its handler', () =>
       releaseRendererFrame()
       await update
     }
-    sentPerCall = []
+    sent = []
     inbox.push(fromPeer(CLIENT, encodeEvent('ping', { seq: 1 }, Messages)))
     // Reloading the SDK modules takes seconds when the suite runs in parallel
   }, 30000)
@@ -89,10 +91,15 @@ describe('when the authoritative server answers a message in its handler', () =>
   it('should send the reply before the renderer finishes its frame, in the tick that received the message', async () => {
     const update = ecs.engine.update(0.1)
     await rendererEntered
-    const sentBeforeFrame = sentPerCall.flat()
+    const events = sent
+      .filter(({ data }) => data[0] === bus.CommsMessage.CUSTOM_EVENT)
+      .map(({ to, data }) => {
+        const { eventType, payload } = readEvent(data.subarray(1))
+        return { to, eventType, payload }
+      })
     releaseRendererFrame()
     await update
 
-    expect(sentBeforeFrame).toContain(String(bus.CommsMessage.CUSTOM_EVENT))
+    expect(events).toEqual([{ to: [CLIENT], eventType: 'pong', payload: { seq: 1 } }])
   })
 })
