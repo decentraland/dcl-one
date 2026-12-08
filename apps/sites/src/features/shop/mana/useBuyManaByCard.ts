@@ -1,28 +1,15 @@
-import { useShopQuery } from "@dcl/one-ui";
-import { isShopApiError } from "@shop/api/client";
+import { useQuery } from "@tanstack/react-query";
 
-import { sitesUnsignedShopClient } from "@/data/lib/auth/shop-client";
+import { transakAvailabilityQuery } from "@/data/lib/shop/transak";
 
 /** Whether this node sells MANA by card: `pending` until it answers, then `on` or `off`. */
 export type BuyManaByCard = "pending" | "on" | "off";
 
 /**
- * Asks the node whether its Transak on-ramp is set up, with no side effect: an unsigned order read is refused with 401
- * before Transak is called when it is, and answers 503 (the six `TRANSAK_*` settings unset) when it isn't
- * (services/catalyst/shop/src/market/transak.rs, `order`). Anything else, an older node without the route included,
- * reads as off, so a Buy MANA button falls back to the wallets page instead of opening a dialog that cannot work.
+ * Whether a Buy MANA button may open the card dialog. Until the node answers yes, the button falls back to the wallets
+ * page, so a node that can't sell by card (or a read that failed) never shows a dialog that cannot work.
  */
-export async function probeBuyManaByCard(): Promise<boolean> {
-  try {
-    await sitesUnsignedShopClient().onramp.transakOrder("availability");
-    return false;
-  } catch (error) {
-    return isShopApiError(error) && error.status === 401;
-  }
-}
-
-/** The answer is kept for ten minutes: a node's Transak setup changes only with a deploy. */
 export function useBuyManaByCard(): BuyManaByCard {
-  const { data } = useShopQuery(["transak-available"], () => probeBuyManaByCard(), { staleMs: 10 * 60_000 });
+  const { data } = useQuery(transakAvailabilityQuery());
   return data === undefined ? "pending" : data ? "on" : "off";
 }

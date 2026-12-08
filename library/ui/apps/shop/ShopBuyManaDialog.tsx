@@ -11,7 +11,11 @@ import { ShopManaMark } from './ShopManaMark'
 import styles from './ShopBuyManaDialog.module.css'
 
 export type ShopBuyManaNetwork = 'ethereum' | 'polygon'
-export type ShopBuyManaOutcome = 'pending' | 'completed' | 'failed' | 'cancelled' | 'refunded'
+/**
+ * How the order is going. `untracked`: the dialog stopped checking (the order can't be read, or it took too long); the
+ * MANA may still arrive.
+ */
+export type ShopBuyManaOutcome = 'pending' | 'completed' | 'failed' | 'cancelled' | 'refunded' | 'untracked'
 
 export type ShopBuyManaStep =
   | {
@@ -73,7 +77,9 @@ function manaFigure(amount: number | undefined): string {
   return amount === undefined ? 'Your MANA' : `${amount.toLocaleString('en-US', { maximumFractionDigits: 2 })} MANA`
 }
 
-const ENDED: Record<Exclude<ShopBuyManaOutcome, 'pending' | 'completed'>, { title: string; text: string }> = {
+const UNTRACKED_TITLE = 'We stopped checking this order'
+
+const ENDED: Record<Exclude<ShopBuyManaOutcome, 'pending' | 'completed' | 'untracked'>, { title: string; text: string }> = {
   failed: { title: "The payment didn't go through", text: "Transak couldn't complete this purchase. No MANA was sent." },
   cancelled: { title: 'The purchase was cancelled', text: 'No MANA was sent.' },
   refunded: { title: 'The payment was refunded', text: 'Transak refunded this purchase. No MANA was sent.' }
@@ -158,7 +164,7 @@ function Status({ step, onClose }: { step: Extract<ShopBuyManaStep, { kind: 'sta
     const done = step.outcome === 'completed'
     return (
       <div className={styles.status} role="status">
-        {done ? null : <Spinner variant="light" size={40} label="Waiting for the MANA" className={styles.spinner} />}
+        {done ? null : <Spinner variant="light" size={40} label="Waiting for the MANA" />}
         <p className={styles.statusText}>
           {done
             ? `${manaFigure(step.manaAmount)} is in your wallet on ${network}.`
@@ -171,6 +177,18 @@ function Status({ step, onClose }: { step: Extract<ShopBuyManaStep, { kind: 'sta
         ) : null}
         <Button size="lg" className={styles.continue} onClick={onClose}>
           {done ? 'Done' : 'Close'}
+        </Button>
+      </div>
+    )
+  }
+  if (step.outcome === 'untracked') {
+    return (
+      <div className={styles.status} role="status">
+        <p className={styles.statusText}>
+          {`If Transak took your payment, ${manaFigure(step.manaAmount).replace('Your MANA', 'your MANA')} still arrives in your wallet on ${network}, and your balance will show it.`}
+        </p>
+        <Button size="lg" className={styles.continue} onClick={onClose}>
+          Close
         </Button>
       </div>
     )
@@ -198,6 +216,7 @@ function titleOf(step: ShopBuyManaStep): string {
   if (step.kind !== 'status') return 'Buy MANA'
   if (step.outcome === 'pending') return 'Your MANA is on its way'
   if (step.outcome === 'completed') return 'Your MANA arrived'
+  if (step.outcome === 'untracked') return UNTRACKED_TITLE
   return ENDED[step.outcome].title
 }
 

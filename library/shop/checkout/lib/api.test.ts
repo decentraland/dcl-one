@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { createShopClient } from "../../api/shop";
 import { BOOK } from "../../payment/fixtures";
-import { fetchStoreMintState, fetchTradeForItem, fetchTransakWidgetUrl, resolveLiveCoupon } from "./api";
+import { fetchStoreMintState, fetchTradeForItem, fetchTransakOrder, fetchTransakWidgetUrl, resolveLiveCoupon } from "./api";
 
 const COLLECTION = BOOK.collection;
 const ITEM_ID = "7";
@@ -178,5 +178,34 @@ describe("the Transak widget URL", () => {
     expect(await fetchTransakWidgetUrl({}, widget({ data: { widgetUrl: "https://a.test/w" } }).client)).toBe("https://a.test/w");
     expect(await fetchTransakWidgetUrl({}, widget({ widgetUrl: "https://b.test/w" }).client)).toBe("https://b.test/w");
     await expect(fetchTransakWidgetUrl({}, widget({ ok: true, data: "http://c.test/w" }).client)).rejects.toThrow("did not return a page");
+  });
+});
+
+describe("the Transak order read", () => {
+  const order = (body: unknown) =>
+    createShopClient({
+      base: "http://shop.test",
+      mode: "canonical",
+      signer: null,
+      transport: async (request) => {
+        if (new URL(request.url).pathname !== "/shop-api/v1/transak/orders/order-1") throw new Error("Unexpected request: " + request.url);
+        return { status: 200, body: JSON.stringify(body) };
+      },
+    });
+
+  it("reads the order two envelopes down, as the node answers it", async () => {
+    const node = {
+      ok: true,
+      data: {
+        meta: { orderId: "order-1" },
+        data: { id: "order-1", status: "COMPLETED", transactionHash: "0xabc", walletAddress: "0xAbC", errorMessage: null, isNFTOrder: false },
+      },
+    };
+    expect(await fetchTransakOrder("order-1", order(node))).toMatchObject({ status: "COMPLETED", transactionHash: "0xabc", errorMessage: null });
+  });
+
+  it("still reads a single envelope, and refuses a reply with no status", async () => {
+    expect(await fetchTransakOrder("order-1", order({ ok: true, data: { id: "order-1", status: "PROCESSING" } }))).toMatchObject({ status: "PROCESSING" });
+    await expect(fetchTransakOrder("order-1", order({ ok: true, data: { meta: { orderId: "order-1" } } }))).rejects.toThrow("no status");
   });
 });

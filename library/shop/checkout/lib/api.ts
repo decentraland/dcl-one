@@ -240,10 +240,20 @@ export async function fetchTransakWidgetUrl(params: Record<string, unknown>, cli
 
 export type TransakOrderStatus = { status: string; isNFTOrder?: boolean; transactionHash?: string | null; errorMessage?: string | null };
 
-/** GET /shop-api/v1/transak/orders/{id}: a card order's status. */
+/**
+ * GET /shop-api/v1/transak/orders/{id}: a card order's status. The node wraps Transak's own reply in its envelope, so the
+ * order is two `data` layers down: `{ ok, data: { meta: { orderId }, data: { id, status, transactionHash, … } } }`
+ * (`order` in services/catalyst/shop/src/market/transak.rs). A reply with no status is an error, not an order still on
+ * its way.
+ */
 export async function fetchTransakOrder(orderId: string, client: ShopClient): Promise<TransakOrderStatus> {
-  const body = await client.onramp.transakOrder<{ data?: TransakOrderStatus } | TransakOrderStatus>(orderId);
-  return unwrap<TransakOrderStatus>(body);
+  const outer = unwrap<unknown>(await client.onramp.transakOrder<unknown>(orderId));
+  const inner = outer && typeof outer === "object" ? (outer as { data?: unknown }).data : undefined;
+  const order = inner && typeof inner === "object" ? inner : outer;
+  if (!order || typeof order !== "object" || typeof (order as { status?: unknown }).status !== "string") {
+    throw new Error("The order read has no status");
+  }
+  return order as TransakOrderStatus;
 }
 
 /** POST /shop-api/v1/wert/sign: a signed Wert session for a card purchase. */

@@ -82,5 +82,15 @@ describe('ShopBuyManaDialog', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
       expect(onRetry).toHaveBeenCalled()
     })
+
+    it('should say the MANA still arrives once it stopped checking, with no way to buy again', () => {
+      const onClose = vi.fn()
+      render(<ShopBuyManaDialog step={{ kind: 'status', outcome: 'untracked', network: 'ethereum', manaAmount: 80 }} onClose={onClose} />)
+      expect(screen.getByRole('heading', { name: 'We stopped checking this order' })).toBeInTheDocument()
+      expect(screen.getByRole('status')).toHaveTextContent('If Transak took your payment, 80 MANA still arrives in your wallet on Ethereum, and your balance will show it.')
+      expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+      fireEvent.click(within(screen.getByRole('status')).getByRole('button', { name: 'Close' }))
+      expect(onClose).toHaveBeenCalled()
+    })
   })
 })

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { isTransakOrderId, readTransakMessage, transakOutcome } from "./transak";
+import { isTransakAwaitingPayment, isTransakOrderId, readTransakMessage, transakOrderReadRetry, transakOutcome } from "./transak";
 
 describe("transakOutcome", () => {
   it("reads every status still in flight as pending, an unknown one included", () => {
@@ -47,5 +47,27 @@ describe("readTransakMessage", () => {
     expect(readTransakMessage({ type: "webpackOk" })).toBeNull();
     expect(readTransakMessage("TRANSAK_WIDGET_CLOSE")).toBeNull();
     expect(readTransakMessage(null)).toBeNull();
+  });
+});
+
+describe("transakOrderReadRetry", () => {
+  it("stops on the refusals asking again can't fix", () => {
+    for (const status of [400, 401, 403, 404]) expect(transakOrderReadRetry(status, 1, 5_000)).toEqual({ kind: "stop" });
+  });
+
+  it("backs off on network errors and server failures, up to a minute between reads", () => {
+    expect(transakOrderReadRetry(null, 1, 5_000)).toEqual({ kind: "retry", delayMs: 10_000 });
+    expect(transakOrderReadRetry(503, 2, 5_000)).toEqual({ kind: "retry", delayMs: 20_000 });
+    expect(transakOrderReadRetry(502, 3, 5_000)).toEqual({ kind: "retry", delayMs: 40_000 });
+    expect(transakOrderReadRetry(429, 4, 5_000)).toEqual({ kind: "retry", delayMs: 60_000 });
+    expect(transakOrderReadRetry(500, 40, 5_000)).toEqual({ kind: "retry", delayMs: 60_000 });
+  });
+});
+
+describe("isTransakAwaitingPayment", () => {
+  it("is true only before the buyer paid", () => {
+    expect(isTransakAwaitingPayment("AWAITING_PAYMENT_FROM_USER")).toBe(true);
+    expect(isTransakAwaitingPayment(undefined)).toBe(true);
+    for (const status of ["PAYMENT_DONE_MARKED_BY_USER", "PROCESSING", "PENDING_DELIVERY_FROM_TRANSAK", "COMPLETED"]) expect(isTransakAwaitingPayment(status)).toBe(false);
   });
 });

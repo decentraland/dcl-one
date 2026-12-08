@@ -135,10 +135,10 @@
 
   .other {
     display: inline-flex;
-    flex: 1 1 96px;
+    flex: 1 1 var(--dcl-space-96);
     align-items: center;
     gap: var(--dcl-space-4);
-    min-width: 96px;
+    min-width: var(--dcl-space-96);
     padding: 0 var(--dcl-space-16);
   }
 
@@ -166,7 +166,7 @@
 
   .error {
     margin: 0;
-    color: var(--dcl-feedback-warning);
+    color: var(--dcl-feedback-error);
     font-size: var(--dcl-font-size-body-sm);
   }
 
@@ -238,7 +238,8 @@
     align-self: stretch;
   }
 
-  @media (max-width: 599.95px) {
+  /* Below the foundations' tablet breakpoint (768). */
+  @media (max-width: 767.98px) {
     .networks {
       grid-template-columns: 1fr;
     }

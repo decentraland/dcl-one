@@ -30,6 +30,14 @@ export function transakOutcome(status: string | null | undefined): TransakOutcom
   }
 }
 
+/**
+ * Whether an order the widget created is still waiting for the buyer to pay: closing the widget then means no
+ * purchase. An order with no status yet counts as waiting, since only a payment moves it on.
+ */
+export function isTransakAwaitingPayment(status: string | null | undefined): boolean {
+  return status === undefined || status === null || status === "AWAITING_PAYMENT_FROM_USER";
+}
+
 /** The order ids the node's order read accepts (`is_order_id` in services/catalyst/shop/src/market/transak.rs). */
 const ORDER_ID = /^[A-Za-z0-9-]{1,64}$/;
 
@@ -74,4 +82,30 @@ export function readTransakMessage(message: unknown): TransakWidgetEvent | null 
   if (id === "TRANSAK_WIDGET_CLOSE") return { kind: "closed" };
   const kind = typeof id === "string" ? ORDER_EVENTS[id] : undefined;
   return kind ? { kind, order: orderOf(data) } : null;
+}
+
+/** How long a dialog follows one order before it stops and says the MANA still arrives. */
+export const TRANSAK_FOLLOW_MS = 30 * 60_000;
+
+/** The longest wait between two reads after failures, in polls (12 × 5 s = 1 min). */
+const MAX_BACKOFF_POLLS = 12;
+
+/**
+ * The order read's refusals that asking again can't fix: an id the node rejects (400), a signer that is not the order's
+ * wallet or whose identity expired (401, 403), an order Transak doesn't know (404).
+ */
+const FINAL_READ_STATUSES = new Set([400, 401, 403, 404]);
+
+/** What to do after an order read failed: stop following, or read again after `delayMs`. */
+export type TransakOrderReadRetry = { kind: "stop" } | { kind: "retry"; delayMs: number };
+
+/**
+ * After the `failures`-th failed order read in a row (1 for the first), with the node's HTTP `status` or null for a
+ * network error: stop on a refusal that can't change, else read again after an exponential backoff from `pollMs` (×2,
+ * ×4, ×8...) capped at one minute's worth of polls.
+ */
+export function transakOrderReadRetry(status: number | null, failures: number, pollMs: number): TransakOrderReadRetry {
+  if (status !== null && FINAL_READ_STATUSES.has(status)) return { kind: "stop" };
+  const polls = Math.min(2 ** Math.max(1, failures), MAX_BACKOFF_POLLS);
+  return { kind: "retry", delayMs: pollMs * polls };
 }
