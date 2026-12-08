@@ -101,9 +101,10 @@ with its catalogue declarations in `common/src/metrics.ts` at `659e40a5`, and
 at `1550a6e8`. The events-notifier declarations are the same at `5ceb8abc`. The families the
 three services took from shared packages are read at
 [`core-components`](https://github.com/decentraland/core-components/tree/4c8e35b0cf7f68e525a76fd8f67c2f67ab626d1b/components)
-`4c8e35b0` and `@well-known-components/logger`.
+`4c8e35b0` and `@well-known-components/logger` 3.1.3.
 
-Families shared by all three services:
+Families shared by all three services. The HTTP rows apply to the notifications, badges and
+Segment webhook API routes. The processors' own status and probe paths are not carried.
 
 | Legacy series | Type and labels | Status | Notes |
 | --- | --- | --- | --- |
@@ -133,7 +134,7 @@ Badge processor:
 | `events_processing_duration_seconds` | histogram | not carried | `dcl_job_duration_seconds{worker}` times whole passes, not single events. |
 | `badges_granted_count` | counter | not carried | Only presence grants are counted, in `badges_presence_grants_total`. |
 | `badge_grants_refused_total` | counter `badge_name` | not carried | |
-| `attached_observers_count` | gauge `event_type`, `event_sub_type`, `badge_name` | not carried | The processor has no observer registry to measure. |
+| `attached_observers_count` | gauge `event_type`, `event_sub_type`, `badge_name` | not carried | |
 | `available_badges` | gauge `badge_name`, `badge_category` | not carried | |
 | `badge_catalog_load_total` | counter `result` | not carried | |
 | `badge_catalog_invalid_row_total` | counter `reason` | not carried | |
@@ -141,9 +142,11 @@ Badge processor:
 | `explorer_events_arriving_to_badges_count` | counter `event_type` | not carried | The webhook side is counted by `handled_explorer_events_count`. |
 | `end_to_end_event_delay_in_seconds_total` | counter `event_type` | not carried | As for `webhook_badges_event_delay_in_seconds_total`. |
 
-The processor also publishes series of its own. `badges_processor_cursor_lag{source}`,
+The processor also publishes series of its own. `badges_processor_cursor_lag{source}` gives
+how far each source cursor is behind its head: in ids for `client_events` and `deployments`, and
+in blocks for `sales:sale_event:matic`, `sales:trade_event:matic` and `sales:nft_event:matic`.
 `badges_processor_cursor_gaps{source}` and `badges_processor_cursor_oldest_gap_seconds{source}`
-describe each source cursor: `client_events`, `deployments` and the three `sales:` sources.
+count the open gaps of the `client_events` and `deployments` cursors and give the oldest one's age.
 `badges_presence_waiting_events`, `badges_presence_queue_oldest_seconds` and
 `badges_presence_queue_age_read_failures` describe the presence queue. Each leased job
 (`badges-client-events`, `badges-deployments`, `badges-sales`, `badges-recount`,
@@ -153,7 +156,9 @@ under its `worker` name.
 
 Notifications: `notifications-workers` declared only the shared families above. The delivery
 and retention jobs report the `dcl_job_*` families as `worker="notification-deliveries"` and
-`worker="notification-broadcast-retention"`.
+`worker="notification-broadcast-retention"`. The friend first-wear producer runs as
+`worker="friend-first-wear"` and reports its cursor in the `badges_processor_cursor_*` gauges
+under `source="friend_first_wear"`.
 
 Events-notifier:
 
@@ -169,7 +174,7 @@ Events-notifier:
 
 Remove the scrape targets of `notifications-workers` (inbox and processor), the badge processor
 and events-notifier, and their `/metrics` paths. Scrape the serve target at `SERVE_METRICS_BIND`
-(job `catalyst-serve`). The gateway does not route `/metrics`. Then apply the renames above to the
+(job `catalyst-serve`). `/metrics` is not public through the gateway. Then apply the renames above to the
 dashboards and alerts that read these series.
 
 Only the replica that holds a job's lease runs it, so badge processor, presence and notification
