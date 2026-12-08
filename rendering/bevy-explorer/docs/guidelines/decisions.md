@@ -1689,7 +1689,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     starts (not checked in a running client), so its first sound would come at once.
   - On the tick the scene turns back to the fall loop, the engine's report is still of the last
     engine frame in which Slide played, and a mark Slide crossed in that frame does not sound, as
-    a step's mark does not on the tick its clip gives way.
+    a step's mark does not on the tick its clip gives way. The same holds on the tick the fall
+    state gives way to Grounded or Hard Landing: only a fall state's Slide sounds.
 - **A timed `movePlayerTo` is the engine's move, and the movement scene animates it (#3353).**
   With a `duration` the engine carries the avatar along a straight line at a constant speed
   (`crates/restricted_actions/src/lib.rs`). The avatar faces its horizontal travel for the
