@@ -16,7 +16,7 @@ import { RadioLabel } from '../../components/RadioLabel/RadioLabel'
 import { Switch } from '../../components/Switch/Switch'
 import { GeneralMana, GeneralMapPin } from '../../foundations/icons/general'
 import { ShopFilterSection } from './ShopCategoryFilter'
-import { ShopPriceRange, type ShopPriceRangeProps } from './ShopPriceRange'
+import { PriceRange as SharedPriceRange, type PriceRangeProps } from '../../components/PriceRange/PriceRange'
 import styles from './ShopCatalogueFilters.module.css'
 import landStyles from './ShopLandFilters.module.css'
 
@@ -263,8 +263,8 @@ function PriceRange({
 }: {
   min: string
   max: string
-  minField: ShopPriceRangeProps['min']
-  maxField: ShopPriceRangeProps['max']
+  minField: PriceRangeProps['min']
+  maxField: PriceRangeProps['max']
   onCommit: (patch: { minPrice?: string; maxPrice?: string }) => void
 }) {
   const committedLow = landPriceToSliderPos(amount(min) ?? 0)
@@ -298,7 +298,7 @@ function PriceRange({
     onCommit(patch)
   }
   return (
-    <ShopPriceRange
+    <SharedPriceRange
       min={minField}
       max={maxField}
       to="to"
@@ -350,7 +350,7 @@ function PlazaDistance({
       <span id={labelId} className={landStyles.distanceLabel}>
         Distance from a plaza (in parcels)
       </span>
-      <ShopPriceRange
+      <SharedPriceRange
         slider={{
           low,
           high,

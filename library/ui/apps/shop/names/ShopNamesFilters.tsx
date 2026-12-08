@@ -9,7 +9,7 @@ import { MaskIcon } from '../../../components/MaskIcon/MaskIcon'
 import type { ShopCardLinkProps } from '../../../components/ShopCard/ShopCard'
 import { Switch } from '../../../components/Switch/Switch'
 import { ShopFilterSection } from '../ShopCategoryFilter'
-import { ShopPriceRange } from '../ShopPriceRange'
+import { PriceRange as SharedPriceRange } from '../../../components/PriceRange/PriceRange'
 import chevronIcon from '../assets/names/web/filter-down-chevron.svg'
 import wearablesIcon from '../assets/names/web/filter-wearables.svg'
 import emotesIcon from '../assets/names/web/filter-emotes.svg'
@@ -200,7 +200,7 @@ function PriceRange({
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) apply()
       }}
     >
-      <ShopPriceRange
+      <SharedPriceRange
         min={{
           label: 'Min',
           'aria-label': 'Minimum price in MANA',

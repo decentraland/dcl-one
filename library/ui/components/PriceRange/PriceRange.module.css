@@ -1,4 +1,4 @@
-/* The design system's price-range (product=web): Min and Max (body/md-strong) 12px over their 48px fields, 6px either
+/* Figma's price-range (product=web): Min and Max (body/md-strong) 12px over their 48px fields, 6px either
    side of a body/sm "to" in Neutrals/Gray; then, 12px below, slider-range-bar and 4px under it the range's two ends,
    body/sm in white beside the currency's 16px mark. */
 @layer dcl.components {

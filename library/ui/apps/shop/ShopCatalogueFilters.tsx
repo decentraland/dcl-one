@@ -27,7 +27,7 @@ import type { ShopCardLinkProps } from '../../components/ShopCard/ShopCard'
 import { RadioLabel } from '../../components/RadioLabel/RadioLabel'
 import { Switch } from '../../components/Switch/Switch'
 import { EditorSmartOutline } from '../../foundations/icons/editor'
-import { ShopPriceRange } from './ShopPriceRange'
+import { PriceRange } from '../../components/PriceRange/PriceRange'
 import { ShopCategoryFilter, ShopRarityFilter, ShopFilterSection } from './ShopCategoryFilter'
 import styles from './ShopCatalogueFilters.module.css'
 
@@ -279,7 +279,7 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
               onToggle={() => setOpenPrice((o) => !o)}
               summary={priceSummary}
             >
-              <ShopPriceRange
+              <PriceRange
                 min={{
                   label: t('assets.min'),
                   'aria-label': t('assets.minPriceAria'),

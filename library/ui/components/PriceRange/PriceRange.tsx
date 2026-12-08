@@ -1,12 +1,12 @@
-// The design system's price-range (product=web), shared by the Shop's filters: Min and Max (input-semi-transparent)
-// either side of "to", over the range slider and the range's two ends. The caller owns the values, the slider's
-// scale and when they apply. Without fields it is the slider and its ends alone (LAND's distance from a plaza).
+// Figma's price-range (product=web): Min and Max (input-semi-transparent) either side of "to", over the range slider
+// and the range's two ends. The caller owns the values, the slider's scale and when they apply. Without fields it is
+// the slider and its ends alone (LAND's distance from a plaza). product=explorer is not built yet.
 
 import type { InputHTMLAttributes, KeyboardEvent, ReactNode } from 'react'
 
-import { InputWebCreatorTools } from '../../components/InputWebCreatorTools/InputWebCreatorTools'
-import { RangeSlider, type RangeSliderProps } from '../../components/RangeSlider/RangeSlider'
-import styles from './ShopPriceRange.module.css'
+import { InputWebCreatorTools } from '../InputWebCreatorTools/InputWebCreatorTools'
+import { RangeSlider, type RangeSliderProps } from '../RangeSlider/RangeSlider'
+import styles from './PriceRange.module.css'
 
 type FieldProps = {
   /** The visible label over the field ("Min", "Max"). */
@@ -20,7 +20,7 @@ type FieldProps = {
   onKeyDown?: (event: KeyboardEvent<HTMLInputElement>) => void
 }
 
-export type ShopPriceRangeProps = {
+export type PriceRangeProps = {
   /** The typed bounds over the slider. Without both, the slider stands alone, with no space over it. */
   min?: FieldProps
   max?: FieldProps
@@ -36,7 +36,7 @@ export type ShopPriceRangeProps = {
   ends: readonly [ReactNode, ReactNode]
 }
 
-export function ShopPriceRange({ min, max, to, inputType = 'number', inputMode = 'numeric', invalid, slider, ends }: ShopPriceRangeProps) {
+export function PriceRange({ min, max, to, inputType = 'number', inputMode = 'numeric', invalid, slider, ends }: PriceRangeProps) {
   const field = (f: FieldProps) => (
     <InputWebCreatorTools
       className={styles.field}
