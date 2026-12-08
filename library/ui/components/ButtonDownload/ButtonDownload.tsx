@@ -1,6 +1,7 @@
 import type { AnchorHTMLAttributes, ButtonHTMLAttributes, MouseEvent, ReactNode } from 'react'
 import { GeneralApple, GeneralWindows } from '../../foundations/icons'
 import { secureRel } from '../../link.helpers'
+import cta from '../CtaButton/CtaButton.module.css'
 import styles from './ButtonDownload.module.css'
 
 export type ButtonDownloadPlatform = 'apple' | 'windows' | 'google-play'
@@ -77,7 +78,7 @@ function Mark({ name, label }: { name: ButtonDownloadPlatform | 'epic'; label?: 
   )
 }
 
-/** The download call to action: a 4px frame around a JumpInCTA-sized button, ringed white on hover and press. */
+/** The download call to action: the shared CTA face in its 4px frame, ringed white on hover and press. */
 export function ButtonDownload(props: ButtonDownloadProps) {
   const {
     variant = 'primary',
@@ -106,7 +107,7 @@ export function ButtonDownload(props: ButtonDownloadProps) {
     <span className={styles.face}>
       <span>{text}</span>{' '}
       {loading ? (
-        <span className={styles.spinner} role="img" aria-label={platformLabel ?? PLATFORM_NAMES[mark]} />
+        <span className={cta.spinner} role="img" aria-label={platformLabel ?? PLATFORM_NAMES[mark]} />
       ) : (
         <Mark name={mark} label={platformLabel} />
       )}

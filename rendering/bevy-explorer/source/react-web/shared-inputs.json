@@ -9652,6 +9652,10 @@
           "kind": "directory"
         },
         {
+          "name": "CtaButton",
+          "kind": "directory"
+        },
+        {
           "name": "DateField",
           "kind": "directory"
         },
@@ -10450,6 +10454,15 @@
         },
         {
           "name": "CountBadge.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/CtaButton",
+      "entries": [
+        {
+          "name": "CtaButton.module.css",
           "kind": "regular"
         }
       ]
@@ -20327,11 +20340,11 @@
     },
     {
       "path": "library/ui/components/ButtonDownload/ButtonDownload.module.css",
-      "sha256": "0052e794fb41ef9aa2652c71e09c4b2fd7f046ad55f0f12b2b8204ed45fe1842"
+      "sha256": "5ae744263c982fc1c730ff0bc41f9c522dbfc40bc6e4681dcb16f078ab4129b5"
     },
     {
       "path": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
-      "sha256": "02d659b382e207cab6946490ce7b4ac5bdb92e6cd99c7e357ac919eb09522bdd"
+      "sha256": "7aec8665873189bb9214acbfd3176e0334822b0457a386f80f9bf82ed88baeec"
     },
     {
       "path": "library/ui/components/CardActionButton/CardActionButton.module.css",
@@ -20464,6 +20477,10 @@
     {
       "path": "library/ui/components/CountBadge/CountBadge.tsx",
       "sha256": "e4d4e419272750efa3ccecbf741599a644772f1cefeca3dea8fc742bd3c0ba03"
+    },
+    {
+      "path": "library/ui/components/CtaButton/CtaButton.module.css",
+      "sha256": "763b0ecfd49f6a7a5e580fa160f36c4fa9e30d61325216a8282fd4373b11e328"
     },
     {
       "path": "library/ui/components/DateField/DateField.module.css",
@@ -20603,11 +20620,11 @@
     },
     {
       "path": "library/ui/components/JumpInCTA/JumpInCTA.module.css",
-      "sha256": "be34bb94d120621def9789318f4d9e68776132676835932531bdb8f58355de95"
+      "sha256": "0fb37e522be18d6d1a15752631206137fedbceec127320ac0bd4a97482f4a60e"
     },
     {
       "path": "library/ui/components/JumpInCTA/JumpInCTA.tsx",
-      "sha256": "2bd2412a9b981213019edf80fc96e985ec1bc7c095b03ab59fa39bc48102ef6c"
+      "sha256": "c7fb4db79e6454056c5a6b8d273c6373b3abfde328afe2ecfe69c725f449e7be"
     },
     {
       "path": "library/ui/components/MaskIcon/MaskIcon.module.css",
@@ -76864,17 +76881,17 @@
     },
     {
       "from": "library/ui/components/ButtonDownload/ButtonDownload.module.css",
-      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "to": "library/ui/components/CtaButton/CtaButton.module.css",
       "kind": "native:composes"
     },
     {
       "from": "library/ui/components/ButtonDownload/ButtonDownload.module.css",
-      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "to": "library/ui/components/CtaButton/CtaButton.module.css",
       "kind": "production:composes"
     },
     {
       "from": "library/ui/components/ButtonDownload/ButtonDownload.module.css",
-      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "to": "library/ui/components/CtaButton/CtaButton.module.css",
       "kind": "test:composes"
     },
     {
@@ -76890,6 +76907,21 @@
     {
       "from": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
       "to": "library/ui/components/ButtonDownload/ButtonDownload.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
+      "to": "library/ui/components/CtaButton/CtaButton.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
+      "to": "library/ui/components/CtaButton/CtaButton.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
+      "to": "library/ui/components/CtaButton/CtaButton.module.css",
       "kind": "test:runtime"
     },
     {
@@ -77643,6 +77675,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/CtaButton/CtaButton.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/components/CtaButton/CtaButton.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/components/CtaButton/CtaButton.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "test:composes"
+    },
+    {
       "from": "library/ui/components/DateField/DateField.tsx",
       "to": "library/ui/components/DateField/DateField.module.css",
       "kind": "native:runtime"
@@ -78349,18 +78396,33 @@
     },
     {
       "from": "library/ui/components/JumpInCTA/JumpInCTA.module.css",
-      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "to": "library/ui/components/CtaButton/CtaButton.module.css",
       "kind": "native:composes"
     },
     {
       "from": "library/ui/components/JumpInCTA/JumpInCTA.module.css",
-      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "to": "library/ui/components/CtaButton/CtaButton.module.css",
       "kind": "production:composes"
     },
     {
       "from": "library/ui/components/JumpInCTA/JumpInCTA.module.css",
-      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "to": "library/ui/components/CtaButton/CtaButton.module.css",
       "kind": "test:composes"
+    },
+    {
+      "from": "library/ui/components/JumpInCTA/JumpInCTA.tsx",
+      "to": "library/ui/components/CtaButton/CtaButton.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/JumpInCTA/JumpInCTA.tsx",
+      "to": "library/ui/components/CtaButton/CtaButton.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/JumpInCTA/JumpInCTA.tsx",
+      "to": "library/ui/components/CtaButton/CtaButton.module.css",
+      "kind": "test:runtime"
     },
     {
       "from": "library/ui/components/JumpInCTA/JumpInCTA.tsx",
