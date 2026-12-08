@@ -56,8 +56,9 @@ const LAND_DROP = 0.5;
 
 // One tick of the scene as its sounds read it.
 export type SoundTick = {
-  // s, the scene's clock: the engine's previousStepTime summed over the ticks, each up to MAX_TICK_TIME. It stands at
-  // the frame of the `played` report this tick reads, before the frame this tick publishes for.
+  // s, the scene's clock: the engine's previousStepTime summed over the ticks, each up to MAX_TICK_TIME. It stands a
+  // frame ahead of the `played` report this tick reads: the last previousStepTime covers the engine's frame before this
+  // tick, while the report gives the playback from before that frame.
   time: number;
   pose: Pose; // the base layer's pose of this tick
   locomotion: LocomotionClip; // the clip the Movement state plays on this tick
