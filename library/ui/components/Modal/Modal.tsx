@@ -29,8 +29,11 @@ export type ModalProps = Omit<
    * `scene` keep the title out of view, so the content draws its own visible heading. `list` is
    * a start-aligned card on the Sites gradient that fills the screen on a phone. Its column
    * lets an overflowing child list shrink and scroll while the heading and other controls stay in view.
+   * `titled` is Figma's `web-modal` with its title bar (`web-modal/parts/title-bar`): the title start-aligned in a
+   * 64px bar with the close button at its end and a line under it, on Brand/Purple Dark under the Modal Glow; the
+   * children follow 48px below, 24px from the sides and the bottom, start-aligned.
    */
-  layout?: 'message' | 'gallery' | 'drawer' | 'sheet' | 'detail' | 'scene' | 'list'
+  layout?: 'message' | 'gallery' | 'drawer' | 'sheet' | 'detail' | 'scene' | 'list' | 'titled'
   /**
    * `scene` only: the dialog is the page's main content, such as a place's own page. It is
    * server-rendered shown, so it paints before the page hydrates, its title is the page's `h1`, and
@@ -174,6 +177,15 @@ export function Modal({
 
   const inPage = pageContent && layout === 'scene'
   const detailed = layout === 'detail' || layout === 'scene'
+  const titled = layout === 'titled'
+  // The titled layout keeps its actions in the content column, 32px under the rest, as its design does.
+  const actionRow =
+    actions != null ? (
+      <div className={styles.actions}>
+        {divider ? <hr className={styles.divider} /> : null}
+        <div className={styles.buttons}>{actions}</div>
+      </div>
+    ) : null
   // A page's own card names the page too, so its title is the page's main heading.
   const Heading = inPage ? 'h1' : 'h2'
   const heading = (
@@ -327,7 +339,19 @@ export function Modal({
       }}
     >
       <ModalPortalContext.Provider value={modal}>
-        {closeButton ? (
+        {titled ? (
+          <div className={styles.titleBar}>
+            {heading}
+            {closeButton ? (
+              <CloseButton
+                variant="thick"
+                aria-label={closeLabel}
+                onClick={dismiss}
+                disabled={!dismissible}
+              />
+            ) : null}
+          </div>
+        ) : closeButton ? (
           <CloseButton
             variant={detailed ? 'filled' : 'plain'}
             className={styles.close}
@@ -340,9 +364,9 @@ export function Modal({
         {detailed ? heading : null}
         {image != null ? <div className={styles.image}>{image}</div> : null}
         <div className={styles.body}>
-          {detailed && description == null ? null : (
+          {(detailed || titled) && description == null ? null : (
             <div className={styles.text}>
-              {detailed ? null : heading}
+              {detailed || titled ? null : heading}
               {description != null ? (
                 <div id={descriptionId} className={styles.description}>
                   {description}
@@ -356,13 +380,9 @@ export function Modal({
               <CheckboxLabel {...checkbox} />
             </div>
           ) : null}
+          {titled ? actionRow : null}
         </div>
-        {actions != null ? (
-          <div className={styles.actions}>
-            {divider ? <hr className={styles.divider} /> : null}
-            <div className={styles.buttons}>{actions}</div>
-          </div>
-        ) : null}
+        {titled ? null : actionRow}
       </ModalPortalContext.Provider>
     </dialog>
   )

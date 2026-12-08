@@ -32,6 +32,7 @@ export type TagVariant =
   | 'adult'
   | 'restricted'
   | 'category'
+  | 'label'
 
 /**
  * A `category` pill's colour. `updates`, `communities` and `about` are Figma's `category-tag` colours; `ruby`,
@@ -69,8 +70,26 @@ export type TagProps = TagCommon &
          * `lg` is not in Figma: 31px high, 16px bold capitals.
          */
         size?: 'md' | 'lg'
+        container?: never
+        emphasis?: never
       }
-    | { variant: Exclude<TagVariant, 'category'>; tone?: never; size?: never }
+    | {
+        /** Figma's generic `tag` (3742:28456): a short status or value, such as a purchase's "Processing". */
+        variant: 'label'
+        /** The surface: `light` (white at 10%, the default), `dark` (black at 40%) or `none`. */
+        container?: 'none' | 'light' | 'dark'
+        /** `primary` (the default): semibold primary text. `secondary`: regular secondary text. */
+        emphasis?: 'primary' | 'secondary'
+        tone?: never
+        size?: never
+      }
+    | {
+        variant: Exclude<TagVariant, 'category' | 'label'>
+        tone?: never
+        size?: never
+        container?: never
+        emphasis?: never
+      }
   )
 
 const DEFAULT_TEXT: Partial<Record<TagVariant, string>> = {
@@ -171,6 +190,8 @@ export function Tag({
   countLabel,
   tone,
   size,
+  container,
+  emphasis,
   className,
   ...rest
 }: TagProps) {
@@ -189,6 +210,7 @@ export function Tag({
       data-variant={variant}
       data-appearance={appearance}
       {...(variant === 'category' ? { 'data-tone': tone ?? 'about', 'data-size': size ?? 'md' } : null)}
+      {...(variant === 'label' ? { 'data-container': container ?? 'light', 'data-emphasis': emphasis ?? 'primary' } : null)}
     >
       {mark(variant)}
       {variant === 'role' ? text : text != null && <span className={styles.text}>{text}</span>}

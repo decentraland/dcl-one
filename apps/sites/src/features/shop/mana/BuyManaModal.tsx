@@ -1,6 +1,6 @@
-// Buy MANA by card with Transak: Transak's widget in a frame (it asks for the amount), then the order followed to its
-// end. The node holds the partner key and makes the widget URL; the order is read signed, since only its wallet may
-// read it.
+// Buy MANA by card with Transak: the introduction, Transak's widget in a frame (it asks for the amount), then the order
+// followed to its end. The node holds the partner key and makes the widget URL; the order is read signed, since only its
+// wallet may read it, and only that read says how the order goes: the widget's messages are hints.
 // from: decentraland-dapps@965326d:src/containers/BuyManaWithFiatModal (the flow) and src/modules/gateway/transak
 // (the widget's events and the order statuses). decentraland-dapps: Apache-2.0, Copyright Decentraland Foundation.
 
@@ -11,7 +11,7 @@ import { ShopBuyManaDialog, type ShopBuyManaOutcome, type ShopBuyManaStep } from
 import { isShopApiError } from "@shop/api/client";
 import { explorerTxUrl } from "@shop/checkout/chain/explorer";
 import { selectEthereumChain, selectSettlementChain } from "@shop/checkout/chain/selection";
-import { fetchTransakOrder, fetchTransakWidgetUrl } from "@shop/checkout/lib/api";
+import { fetchTransakOrder, fetchTransakWidgetUrl, type TransakOrderStatus } from "@shop/checkout/lib/api";
 import {
   TRANSAK_FOLLOW_MS,
   isTransakAwaitingPayment,
@@ -29,24 +29,28 @@ import { invalidateAfterManaDelivered } from "@/data/lib/shop/transak";
 /** How often an order on its way is read again. */
 export const ORDER_POLL_MS = 5_000;
 
+/** What the node's signed order read has said so far: the dialog shows only this. */
+type OrderRead = Pick<TransakOrderStatus, "cryptoAmount" | "network" | "transactionHash">;
+
 /** The dialog's state. `widget` and `status` keep the network Transak was opened with. */
 type Phase =
-  | { kind: "choose"; busy: boolean; error: string | null }
-  | { kind: "widget"; url: string | null; network: TransakNetwork }
+  | { kind: "intro"; busy: boolean; error: string | null }
+  | { kind: "widget"; url: string | null; network: TransakNetwork; waiting?: string }
   | {
       kind: "status";
       outcome: ShopBuyManaOutcome;
       order: TransakOrderEvent | null;
-      txHash: string | null;
+      read: OrderRead;
       reason: string | null;
       network: TransakNetwork;
     };
 
 /**
- * Where the MANA goes: the order's own network once the widget says it (the buyer may change it there), else the one
- * Transak was opened with.
+ * Where the MANA lands: the node's order read once it says it, else the widget's hint (the buyer may switch networks
+ * inside Transak), else the network Transak was opened with. It picks the mark, the explorer and the balances refreshed.
  */
-function deliveredNetwork(order: TransakOrderEvent | null, opened: TransakNetwork): TransakNetwork {
+function deliveredNetwork(read: OrderRead, order: TransakOrderEvent | null, opened: TransakNetwork): TransakNetwork {
+  if (read.network) return read.network;
   return order?.network === "ethereum" || order?.network === "polygon" ? order.network : opened;
 }
 
@@ -60,39 +64,48 @@ function mergeOrder(known: TransakOrderEvent | null, next: TransakOrderEvent): T
   return merged;
 }
 
-function explorerFor(network: TransakNetwork, hash: string | null): string | null {
+/** A later read's known fields over the earlier ones; a field it omits is kept. */
+function mergeRead(known: OrderRead, next: TransakOrderStatus): OrderRead {
+  return {
+    cryptoAmount: next.cryptoAmount ?? known.cryptoAmount,
+    network: next.network ?? known.network,
+    transactionHash: next.transactionHash ?? known.transactionHash,
+  };
+}
+
+/** The delivery on the network's explorer; `explorerTxUrl` builds it only for a well-formed 0x hash. */
+function explorerFor(network: TransakNetwork, hash: string | null | undefined): string | null {
   if (!hash) return null;
   const environment = shopChainEnvironment();
   return explorerTxUrl(network === "ethereum" ? selectEthereumChain(environment) : selectSettlementChain(environment), hash);
 }
 
 /**
- * The Buy MANA dialog for `account`, which receives the MANA. With a `network` (the LAND notice's Ethereum, a wallet
- * card's own), it opens Transak's widget at once, as the old marketplace did, and Transak asks for the amount; closing
- * the widget without buying closes the dialog. Without one, it asks for the network first. Close stops following an
- * order; the MANA still arrives, and the balances show it on their next read.
+ * The Buy MANA dialog for `account`, which receives the MANA, opening Transak on `network` (the LAND notice's Ethereum,
+ * a wallet card's own). It starts on the introduction; Continue opens Transak, which asks for the amount. Closing
+ * Transak without a purchase closes the dialog. Close stops following an order; the MANA still arrives, and the
+ * balances show it on their next read.
  */
 export default function BuyManaModal({
   account,
-  network: given,
+  network,
   onClose,
+  onViewBalance,
   pollMs = ORDER_POLL_MS,
   followMs = TRANSAK_FOLLOW_MS,
 }: {
   account: string;
-  network?: TransakNetwork;
+  network: TransakNetwork;
   onClose: () => void;
+  /** Where "You're all set!" sends the buyer to see the MANA; without it the dialog offers only Continue shopping. */
+  onViewBalance?: () => void;
   /** How often an order on its way is read again (tests shorten it). */
   pollMs?: number;
   /** How long one order is followed before the dialog stops checking (tests shorten it). */
   followMs?: number;
 }) {
   const queryClient = useContext(QueryClientContext);
-  const direct = given !== undefined;
-  const [network, setNetwork] = useState<TransakNetwork>(given ?? "polygon");
-  const [phase, setPhase] = useState<Phase>(() =>
-    given ? { kind: "widget", url: null, network: given } : { kind: "choose", busy: false, error: null },
-  );
+  const [phase, setPhase] = useState<Phase>({ kind: "intro", busy: false, error: null });
   const frameRef = useRef<HTMLIFrameElement>(null);
   // The order the widget created, kept apart from the phase: its successful and failed events may not repeat the id.
   const orderRef = useRef<TransakOrderEvent | null>(null);
@@ -101,43 +114,31 @@ export default function BuyManaModal({
     onCloseRef.current = onClose;
   });
 
-  const open = async (opened: TransakNetwork) => {
+  const open = async () => {
     orderRef.current = null;
-    setPhase(direct ? { kind: "widget", url: null, network: opened } : { kind: "choose", busy: true, error: null });
+    setPhase({ kind: "intro", busy: true, error: null });
     try {
       const url = await fetchTransakWidgetUrl(
-        { walletAddress: account, defaultNetwork: opened, productsAvailed: "BUY" },
+        { walletAddress: account, defaultNetwork: network, productsAvailed: "BUY" },
         sitesShopClient(),
       );
-      setPhase({ kind: "widget", url, network: opened });
+      setPhase({ kind: "widget", url, network });
     } catch (error) {
       // The node answers 503 without the Transak settings. Anything else is worth one more try: no amount is sent, so
       // there is nothing Transak could keep refusing.
       const off = isShopApiError(error) && error.status === 503;
-      setNetwork(opened);
       setPhase({
-        kind: "choose",
+        kind: "intro",
         busy: false,
         error: off ? "Card purchases aren't available right now." : "Transak couldn't open its checkout. Try again in a moment.",
       });
     }
   };
 
-  // With a network, Transak opens as soon as the dialog does: once, even where effects run twice in development.
-  const openedOnMount = useRef(false);
-  useEffect(() => {
-    if (!given || openedOnMount.current) return;
-    openedOnMount.current = true;
-    void open(given);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, on mount
-  }, []);
-
-  // No purchase was made: the dialog closes when it opened Transak directly, as the old marketplace's did, or goes back
-  // to the network otherwise.
+  // No purchase was made: the dialog closes, as the old marketplace's did when its widget closed.
   const noPurchase = () => {
     orderRef.current = null;
-    if (direct) onCloseRef.current();
-    else setPhase({ kind: "choose", busy: false, error: null });
+    onCloseRef.current();
   };
 
   // The widget's messages, only from its own frame and origin. A layout effect, so the listener is in place in the same
@@ -148,12 +149,14 @@ export default function BuyManaModal({
     if (!widgetUrl) return;
     const origin = new URL(widgetUrl).origin;
     const opened = widgetNetwork;
+    const follow = (order: TransakOrderEvent) =>
+      setPhase({ kind: "status", outcome: "pending", order, read: {}, reason: null, network: opened });
     // The widget closed on an order it named: only the node knows whether it was paid (the widget may close before it
     // reports a payment), so one signed read decides. Waiting for payment is no purchase. Anything else, a read that
     // failed included, is followed, so a paid order never offers a second purchase. While the read runs, the frame
     // leaves (its listener with it), so a second close can't start a second read.
     const settleClose = async (order: TransakOrderEvent) => {
-      setPhase(direct ? { kind: "widget", url: null, network: opened } : { kind: "choose", busy: true, error: null });
+      setPhase({ kind: "widget", url: null, network: opened, waiting: "Checking your order" });
       let awaiting = false;
       try {
         awaiting = isTransakAwaitingPayment((await fetchTransakOrder(order.id, sitesShopClient())).status);
@@ -161,7 +164,7 @@ export default function BuyManaModal({
         awaiting = false;
       }
       if (awaiting) noPurchase();
-      else setPhase({ kind: "status", outcome: "pending", order, txHash: null, reason: null, network: opened });
+      else follow(order);
     };
     const listen = (event: MessageEvent) => {
       if (event.origin !== origin || !frameRef.current || event.source !== frameRef.current.contentWindow) return;
@@ -176,28 +179,37 @@ export default function BuyManaModal({
       const order = read.order ? mergeOrder(orderRef.current, read.order) : orderRef.current;
       orderRef.current = order;
       if (read.kind === "order-created") return;
-      // A payment the widget reports for an order it never named can't be followed: say so rather than spin.
+      // Success, failure and cancellation alike are hints: an order the widget named is followed, and the node's read
+      // ends it. An event about an order it never named can't be read: say so rather than spin.
+      if (order) {
+        follow(order);
+        return;
+      }
       const outcome: ShopBuyManaOutcome =
-        read.kind === "order-successful" ? (order ? "pending" : "untracked") : read.kind === "order-failed" ? "failed" : "cancelled";
-      setPhase({ kind: "status", outcome, order, txHash: null, reason: null, network: opened });
+        read.kind === "order-successful" ? "untracked" : read.kind === "order-failed" ? "failed" : "cancelled";
+      setPhase({ kind: "status", outcome, order: null, read: {}, reason: null, network: opened });
     };
     window.addEventListener("message", listen);
     return () => window.removeEventListener("message", listen);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- `direct` and `noPurchase` read stable values
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `noPurchase` reads stable refs
   }, [widgetUrl, widgetNetwork]);
 
   // An order on its way is read again until it ends, the node refuses to read it, or `followMs` passes. Then the
-  // dialog says it stopped checking: the MANA may still arrive.
+  // dialog says it stopped checking: the MANA may still arrive. Each read keeps what it says (the amount, the network,
+  // the transaction). The follow keys on the order alone, so storing a read neither restarts it nor resets its cap.
   const following = phase.kind === "status" && phase.outcome === "pending" && phase.order ? phase.order.id : null;
-  const delivered = deliveredNetwork(phase.kind === "status" ? phase.order : null, phase.kind === "status" ? phase.network : network);
+  const phaseRef = useRef(phase);
+  useEffect(() => {
+    phaseRef.current = phase;
+  });
   useEffect(() => {
     if (!following) return;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let failures = 0;
     const until = Date.now() + followMs;
-    const end = (outcome: ShopBuyManaOutcome, txHash: string | null = null, reason: string | null = null) =>
-      setPhase((now) => (now.kind === "status" && now.order?.id === following ? { ...now, outcome, txHash, reason } : now));
+    const update = (change: (now: Extract<Phase, { kind: "status" }>) => Phase) =>
+      setPhase((now) => (now.kind === "status" && now.order?.id === following ? change(now) : now));
     const read = async () => {
       let delay = pollMs;
       try {
@@ -205,20 +217,35 @@ export default function BuyManaModal({
         if (stopped) return;
         failures = 0;
         const outcome = transakOutcome(order.status);
+        update((now) => ({
+          ...now,
+          read: mergeRead(now.read, order),
+          ...(outcome === "pending" ? null : { outcome, reason: order.errorMessage ?? null }),
+        }));
         if (outcome !== "pending") {
-          end(outcome, order.transactionHash ?? null, order.errorMessage ?? null);
-          if (outcome === "completed" && queryClient) invalidateAfterManaDelivered(queryClient, account, delivered);
+          if (outcome === "completed" && queryClient) {
+            const now = phaseRef.current;
+            const opened = now.kind === "status" ? now.network : network;
+            const known = now.kind === "status" ? mergeRead(now.read, order) : mergeRead({}, order);
+            invalidateAfterManaDelivered(queryClient, account, deliveredNetwork(known, now.kind === "status" ? now.order : null, opened));
+          }
           return;
         }
       } catch (error) {
         if (stopped) return;
         failures += 1;
         const next = transakOrderReadRetry(isShopApiError(error) ? error.status : null, failures, pollMs);
-        if (next.kind === "stop") return end("untracked");
+        if (next.kind === "stop") {
+          update((now) => ({ ...now, outcome: "untracked" }));
+          return;
+        }
         delay = next.delayMs;
       }
       if (stopped) return;
-      if (Date.now() + delay > until) return end("untracked");
+      if (Date.now() + delay > until) {
+        update((now) => ({ ...now, outcome: "untracked" }));
+        return;
+      }
       timer = setTimeout(() => void read(), delay);
     };
     void read();
@@ -226,29 +253,32 @@ export default function BuyManaModal({
       stopped = true;
       clearTimeout(timer);
     };
-  }, [following, account, delivered, queryClient, pollMs, followMs]);
+  }, [following, account, network, queryClient, pollMs, followMs]);
 
-  // Another try after an order that ended without MANA: Transak again with the same network, or the network first.
+  // Another try after an order that ended without MANA: back to the introduction.
   const retry = () => {
     orderRef.current = null;
-    if (direct && given) void open(given);
-    else setPhase({ kind: "choose", busy: false, error: null });
+    setPhase({ kind: "intro", busy: false, error: null });
   };
 
-  const step: ShopBuyManaStep =
-    phase.kind === "choose"
-      ? { kind: "choose", network, onNetwork: setNetwork, onContinue: () => void open(network), busy: phase.busy, error: phase.error }
-      : phase.kind === "widget"
-        ? { kind: "widget", url: phase.url, frameRef }
-        : {
-            kind: "status",
-            outcome: phase.outcome,
-            network: delivered,
-            manaAmount: phase.order?.cryptoAmount,
-            txHref: explorerFor(delivered, phase.txHash),
-            reason: phase.reason,
-            // No new purchase while this one may still deliver.
-            onRetry: phase.outcome === "pending" || phase.outcome === "completed" || phase.outcome === "untracked" ? undefined : retry,
-          };
+  let step: ShopBuyManaStep;
+  if (phase.kind === "intro") {
+    step = { kind: "intro", onContinue: () => void open(), busy: phase.busy, error: phase.error };
+  } else if (phase.kind === "widget") {
+    step = { kind: "widget", url: phase.url, waiting: phase.waiting, frameRef };
+  } else {
+    const delivered = deliveredNetwork(phase.read, phase.order, phase.network);
+    step = {
+      kind: "status",
+      outcome: phase.outcome,
+      network: delivered,
+      manaAmount: phase.read.cryptoAmount,
+      txHref: explorerFor(delivered, phase.read.transactionHash),
+      reason: phase.reason,
+      onViewBalance,
+      // No new purchase while this one may still deliver.
+      onRetry: phase.outcome === "pending" || phase.outcome === "completed" || phase.outcome === "untracked" ? undefined : retry,
+    };
+  }
   return <ShopBuyManaDialog step={step} onClose={onClose} />;
 }
