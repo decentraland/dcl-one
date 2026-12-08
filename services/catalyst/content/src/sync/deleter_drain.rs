@@ -31,6 +31,7 @@ use tokio::time::Instant;
 
 use crate::jobs::JobContext;
 use crate::snapshot_gen::{DELETER_REPAIR_RUNS_KEY, SNAPSHOT_ROWS_LOCK};
+use crate::system_properties::RAISE_PROPERTY_SQL;
 
 /// At most this many queued (or older) rows per chunk.
 pub const CHUNK_IDS: i64 = 500;
@@ -195,12 +196,6 @@ const PICK_OLDER_SQL: &str = "SELECT id, cardinality(entity_pointers)::int8
 /// now", which would drop one committed after the chunk's chain read
 /// without its row being checked.
 const DEQUEUE_SQL: &str = "DELETE FROM content.deleter_pending WHERE deployment = ANY($1)";
-
-/// Raises a numeric `content.system_properties` value, never lowers it.
-const RAISE_PROPERTY_SQL: &str =
-    "INSERT INTO content.system_properties (key, value) VALUES ($1, $2)
-     ON CONFLICT (key) DO UPDATE SET value =
-         GREATEST(content.system_properties.value::bigint, EXCLUDED.value::bigint)::text";
 
 /// What a chunk did.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

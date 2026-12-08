@@ -3063,7 +3063,7 @@ Before, the process taking the `sync` lease read every deployed entity id into a
 - The time from the leader's "Sync memory limits" log to "Sync orchestrator ready" drops from the seed's duration to milliseconds.
 - `is_entity_deployed` calls grow by about the new entities offered.
 - `deployed_entity_ids` calls grow by the snapshot batches whose records all used to miss the filter, at most one call per in-scope batch, each about one index descent per record. More calls than in-scope batches, or a mean per call well above that, is a regression.
-- `dcl_deployments_stream_failure_count{remote_server}` counts every stream error and starts from 0 with each process, so compare its increase per day for each `remote_server`, over a window before the deploy and the same span after, never raw values. Each failure logs "Sync stream failed" with its error text, which tells a pool acquire timeout on the probe from other errors. A rise from those timeouts would call for one bounded retry of the probe: on the acquire timeout only, with a bound on its wait, and a second failure still ending the stream.
+- `dcl_deployments_stream_failure_count{remote_server}` counts every stream error and starts from 0 with each process, so compare its increase per day for each `remote_server`, over a window before the deploy and the same span after, never raw values. Each failure logs "Sync stream failed" with its error text, which tells a pool acquire timeout on the probe from other errors. That line is only in the serving process's log, not in /metrics, so the after-deploy check is read by whoever runs the post-deploy guard with access to that log; the series alone shows how many, not why. A rise from those timeouts would call for one bounded retry of the probe: on the acquire timeout only, with a bound on its wait, and a second failure still ending the stream.
 - `BLOOM_FILTER_EXPECTED_ELEMENTS`, if an environment still sets it, is ignored.
 
 ## Snapshot pass at a restart (2026-12-07)
@@ -3076,11 +3076,11 @@ Before, the snapshot generator's schedule lived in one process's memory, so ever
 
 None of those passes found a late arrival: 0 in all 19 windows. A high-water mark (`max(local_timestamp)` against a generation) cannot answer instead, because rows land every hour; one combined read of every window cost 1.8 s and 70 k buffers, no real saving.
 
-Now a pass that saw windows writes `snapshot_pass_completed_at` (DATABASE.md), and a new process whose last completed pass is under one interval old, with every saved window's file in the store, waits out the rest of the interval. What a start costs instead: one primary key read and one stat per saved window. A window marked outdated, a requested pass, a missing file or an aged mark still runs a pass at the first tick.
+Now a pass that saw windows writes `snapshot_pass_completed_at` (DATABASE.md), and a new process whose last completed pass is under one interval old, with every saved window's file in the store, waits out the rest of the interval. What a start costs instead: one primary key read and one stat per saved window. A window marked outdated, a requested pass, a missing file or an aged mark still runs a pass at the first tick. A process reads the mark once, before its first pass: one that held the lease before and takes it back keeps its own schedule.
 
 **After the deploy:**
 
 - The deploy that ships this finds no mark: it passes at its start as before and writes the mark. The checks below are for the starts after it.
 - Read `snapshot_pass_completed_at` before and after a deploy: the deploy does not change it, unless the interval ran out in between.
-- The first tick logs "Snapshot pass deferred" with the seconds left, and the job's progress line changes only at the interval.
-- Leg-1 calls in `pg_stat_statements`: none from the deploy, then 19 per pass, four passes a day at the default 6 h interval.
+- The first tick logs "Snapshot pass deferred" with the seconds left. The job's progress line reads `pass N ok in X ms` at every tick, and carries a pass's detail (`W windows: R reused, G generated, P pruned`) only when a pass runs, at the interval.
+- Leg-1 calls in `pg_stat_statements`: none from the deploy, then one per saved window and pass (19 windows when this was written, 20 on 2026-12-08), four passes a day at the default 6 h interval.
