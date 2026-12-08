@@ -698,6 +698,296 @@
       ]
     },
     {
+      "setId": "8706:7405",
+      "name": "mark-as-favorite",
+      "page": "",
+      "kind": "set",
+      "properties": {
+        "Stat": {
+          "type": "VARIANT",
+          "default": "default",
+          "options": [
+            "default",
+            "Selected",
+            "Blocked",
+            "Hover"
+          ]
+        },
+        "size": {
+          "type": "VARIANT",
+          "default": "xl",
+          "options": [
+            "xl",
+            "lg",
+            "md",
+            "sm"
+          ]
+        },
+        "viewport": {
+          "type": "VARIANT",
+          "default": "desktop",
+          "options": [
+            "desktop",
+            "mobile"
+          ]
+        }
+      },
+      "variants": [
+        {
+          "id": "8706:7410",
+          "name": "Stat=default, size=lg, viewport=desktop",
+          "props": {
+            "Stat": "default",
+            "size": "lg",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16809:34795",
+          "name": "Stat=Hover, size=lg, viewport=desktop",
+          "props": {
+            "Stat": "Hover",
+            "size": "lg",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "8706:7412",
+          "name": "Stat=Selected, size=lg, viewport=desktop",
+          "props": {
+            "Stat": "Selected",
+            "size": "lg",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "8706:7414",
+          "name": "Stat=Blocked, size=lg, viewport=desktop",
+          "props": {
+            "Stat": "Blocked",
+            "size": "lg",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16812:3",
+          "name": "Stat=default, size=xl, viewport=desktop",
+          "props": {
+            "Stat": "default",
+            "size": "xl",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16812:5",
+          "name": "Stat=default, size=xl, viewport=mobile",
+          "props": {
+            "Stat": "default",
+            "size": "xl",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "16812:7",
+          "name": "Stat=default, size=lg, viewport=mobile",
+          "props": {
+            "Stat": "default",
+            "size": "lg",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "16812:9",
+          "name": "Stat=default, size=md, viewport=desktop",
+          "props": {
+            "Stat": "default",
+            "size": "md",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16812:11",
+          "name": "Stat=default, size=md, viewport=mobile",
+          "props": {
+            "Stat": "default",
+            "size": "md",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "16812:13",
+          "name": "Stat=default, size=sm, viewport=desktop",
+          "props": {
+            "Stat": "default",
+            "size": "sm",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16812:15",
+          "name": "Stat=default, size=sm, viewport=mobile",
+          "props": {
+            "Stat": "default",
+            "size": "sm",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "16812:17",
+          "name": "Stat=Hover, size=xl, viewport=desktop",
+          "props": {
+            "Stat": "Hover",
+            "size": "xl",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16812:19",
+          "name": "Stat=Hover, size=md, viewport=desktop",
+          "props": {
+            "Stat": "Hover",
+            "size": "md",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16812:21",
+          "name": "Stat=Hover, size=sm, viewport=desktop",
+          "props": {
+            "Stat": "Hover",
+            "size": "sm",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16812:23",
+          "name": "Stat=Selected, size=xl, viewport=desktop",
+          "props": {
+            "Stat": "Selected",
+            "size": "xl",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16812:26",
+          "name": "Stat=Selected, size=xl, viewport=mobile",
+          "props": {
+            "Stat": "Selected",
+            "size": "xl",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "16812:29",
+          "name": "Stat=Selected, size=lg, viewport=mobile",
+          "props": {
+            "Stat": "Selected",
+            "size": "lg",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "16812:32",
+          "name": "Stat=Selected, size=md, viewport=desktop",
+          "props": {
+            "Stat": "Selected",
+            "size": "md",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16812:35",
+          "name": "Stat=Selected, size=md, viewport=mobile",
+          "props": {
+            "Stat": "Selected",
+            "size": "md",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "16812:38",
+          "name": "Stat=Selected, size=sm, viewport=desktop",
+          "props": {
+            "Stat": "Selected",
+            "size": "sm",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16812:41",
+          "name": "Stat=Selected, size=sm, viewport=mobile",
+          "props": {
+            "Stat": "Selected",
+            "size": "sm",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "16812:44",
+          "name": "Stat=Blocked, size=xl, viewport=desktop",
+          "props": {
+            "Stat": "Blocked",
+            "size": "xl",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16812:46",
+          "name": "Stat=Blocked, size=xl, viewport=mobile",
+          "props": {
+            "Stat": "Blocked",
+            "size": "xl",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "16812:48",
+          "name": "Stat=Blocked, size=lg, viewport=mobile",
+          "props": {
+            "Stat": "Blocked",
+            "size": "lg",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "16812:50",
+          "name": "Stat=Blocked, size=md, viewport=desktop",
+          "props": {
+            "Stat": "Blocked",
+            "size": "md",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16812:52",
+          "name": "Stat=Blocked, size=md, viewport=mobile",
+          "props": {
+            "Stat": "Blocked",
+            "size": "md",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "16812:54",
+          "name": "Stat=Blocked, size=sm, viewport=desktop",
+          "props": {
+            "Stat": "Blocked",
+            "size": "sm",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16812:56",
+          "name": "Stat=Blocked, size=sm, viewport=mobile",
+          "props": {
+            "Stat": "Blocked",
+            "size": "sm",
+            "viewport": "mobile"
+          }
+        }
+      ]
+    },
+    {
       "setId": "8706:8009",
       "name": "age-rating-tag",
       "page": "",
