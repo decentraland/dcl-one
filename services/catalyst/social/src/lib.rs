@@ -158,14 +158,12 @@ pub fn router(states: &States, writes_enabled: bool) -> Router {
         .nest(
             "/social-api",
             social_api_gateway_with_limit(
-                social_api()
-                    .route(
-                        "/openapi.json",
-                        shared::routing::get(|| async {
-                            crate::shared::openapi::document(crate::shared::openapi::COMMUNITIES)
-                        }),
-                    )
-                    .merge(communities::health_router()),
+                social_api().route(
+                    "/openapi.json",
+                    shared::routing::get(|| async {
+                        crate::shared::openapi::document(crate::shared::openapi::COMMUNITIES)
+                    }),
+                ),
                 states.communities.settings.http_max_request_body_bytes,
             ),
         )

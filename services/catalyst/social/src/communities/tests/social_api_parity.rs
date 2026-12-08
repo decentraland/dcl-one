@@ -271,32 +271,23 @@ async fn social_api_methods_match_the_executed_source_server() {
     rig.finish();
 }
 
+/// The service's own status-check probes are not carried: the node's root
+/// `/health` reports the social RPC's readiness (`social-rpc`), and these
+/// paths answer as an unknown path does, at the root and under the prefix.
 #[tokio::test]
-async fn the_probes_answer_under_the_gateway_prefix_only() {
-    let probes = Router::new().nest("/social-api", super::super::health_router());
-    for name in ["health-live", "health-ready", "health-startup"] {
-        let notes = replayed(&probes, "/social-api", name).await;
-        assert!(notes.is_empty(), "{name}: {notes:#?}");
-    }
-    let (_, headers, body) = send(&probes, Method::GET, "/social-api/health/ready", &[]).await;
-    assert_eq!(
-        String::from_utf8(body).unwrap(),
-        r#"{"details":{"httpServer":{"status":"pass"}},"status":"pass"}"#
-    );
-    assert_eq!(
-        headers["content-type"],
-        "application/health+json; charset=utf-8"
-    );
-    let (_, _, body) = send(&probes, Method::GET, "/social-api/health/live", &[]).await;
-    assert_eq!(body, b"alive");
-
-    // the communities router, merged at the node's root, has none
+async fn the_social_api_serves_no_probes_of_its_own() {
     let Some(rig) = Rig::new(Settings::for_tests()).await else {
         return;
     };
-    for path in ["/health/live", "/health/ready", "/social-api/health/live"] {
-        let (status, _, _) = send(&rig.app, Method::GET, path, &[]).await;
-        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+    for prefix in ["", "/social-api"] {
+        let unknown = format!("{prefix}/no-such-path");
+        let (_, _, unknown_body) = send(&rig.app, Method::GET, &unknown, &[]).await;
+        for probe in ["/health/live", "/health/ready", "/health/startup"] {
+            let path = format!("{prefix}{probe}");
+            let (status, _, body) = send(&rig.app, Method::GET, &path, &[]).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+            assert_eq!(body, unknown_body, "{path} answers as an unknown path");
+        }
     }
     rig.finish();
 }
