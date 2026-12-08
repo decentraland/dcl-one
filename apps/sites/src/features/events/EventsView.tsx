@@ -77,7 +77,7 @@ import {
   visibleDays,
   type Target,
 } from "./view";
-import { dayBounds, rangeUpperBound, readDateRange } from "./date-range";
+import { calendarBound, dayBounds, readDateRange } from "./date-range";
 
 const STORY: StoryId = "admin/whats-on";
 const LEARN_MORE_PATH = "/blog/about-decentraland/how-to-make-and-run-an-event-in-decentraland";
@@ -141,10 +141,11 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
 
   const live = useQuery({ ...liveNowQuery(), refetchInterval: LIVE_NOW_REFRESH_MS });
   const upcoming = useQuery(upcomingQuery());
-  // A `?from=&to=` range is fitted to the viewer's today: UTC's on the server render, the zone's after hydration.
+  // A `?from=&to=` range shows the viewer's days (UTC's on the server render, the zone's after hydration), and
+  // its read is keyed the same in every zone.
   const today = dayKey(now, zone);
   const range = readDateRange(params, today);
-  const calendar = useQuery(calendarQuery(range ? rangeUpperBound(range) : undefined));
+  const calendar = useQuery(calendarQuery(calendarBound(params, now)));
 
   const eventId = readEventId(params);
   const placeTargetParam = eventId ? null : readPlaceTarget(params);
@@ -182,7 +183,8 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
   // All Events: the visible days and their occurrences, inside the range when the URL names one.
   const bounds = dayBounds(range, today);
   const offset = Math.min(bounds.max, Math.max(bounds.min, readDayOffset(params)));
-  const dayCount = Math.min(columns, bounds.max - offset + 1);
+  // Without a range the pager is the page's own: a full row of days, up to an offset of a year.
+  const dayCount = range ? Math.min(columns, bounds.max - offset + 1) : columns;
   const days = useMemo(() => visibleDays(now, zone, offset, dayCount), [now, zone, offset, dayCount]);
   const buckets = useMemo(
     () =>
@@ -363,7 +365,7 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
         days={allDays}
         layout={columns === 1 ? "list" : "columns"}
         canGoBack={offset > bounds.min}
-        canGoForward={offset + dayCount - 1 < bounds.max}
+        canGoForward={range ? offset + dayCount - 1 < bounds.max : offset < bounds.max}
         onPrevious={() => setDayOffset(Math.max(bounds.min, offset - columns))}
         onNext={() => setDayOffset(Math.min(bounds.max, offset + columns))}
         views={

@@ -4,7 +4,11 @@ import { CatalystError } from "../client";
 import * as events from "./events";
 import {
   CALENDAR_LIMIT,
-  CALENDAR_MAX_PAGES,
+  DATED_MAX_EVENTS,
+  DATED_PAGE_LIMIT,
+  PAGE_OVERLAP,
+  RECURRING_MAX_EVENTS,
+  RECURRING_PAGE_LIMIT,
   eventsAgentData,
   eventsPageKeys,
   fetchCalendar,
@@ -131,8 +135,17 @@ describe("fetchEventDetail", () => {
 });
 
 describe("fetchCalendar", () => {
-  const page = (from: number, count: number) =>
-    Array.from({ length: count }, (_, i) => event({ id: `e${from + i}` }));
+  const BEFORE = "2099-06-03T00:00:00.000Z";
+  const page = (from: number, count: number, prefix = "e") =>
+    Array.from({ length: count }, (_, i) => event({ id: `${prefix}${from + i}` }));
+  /** The list as the API serves it: one-time rows `o<n>` and recurring rows `r<n>`, counted per read. */
+  const serve = (once: number, recurring: number) =>
+    vi.spyOn(events, "fetchEvents").mockImplementation(async (params) => {
+      const total = params?.recurrent ? recurring : once;
+      const offset = params?.offset ?? 0;
+      const rows = page(offset, Math.max(0, Math.min(params?.limit ?? 0, total - offset)), params?.recurrent ? "r" : "o");
+      return { data: rows, total: rows.length, received: rows.length };
+    });
 
   describe("when no upper bound is given", () => {
     it("should read the first page alone, as source", async () => {
@@ -143,68 +156,96 @@ describe("fetchCalendar", () => {
     });
   });
 
-  describe("when an upper bound is given and the first page is full", () => {
-    let read: ReturnType<typeof vi.spyOn>;
+  describe("when an upper bound is given", () => {
+    let read: ReturnType<typeof serve>;
     let result: Awaited<ReturnType<typeof fetchCalendar>>;
 
     beforeEach(async () => {
-      read = vi
-        .spyOn(events, "fetchEvents")
-        .mockResolvedValueOnce({ data: page(0, CALENDAR_LIMIT), total: CALENDAR_LIMIT, received: CALENDAR_LIMIT })
-        // A row that ended between the reads shifts the next page: its first row repeats the last one.
-        .mockResolvedValueOnce({ data: page(CALENDAR_LIMIT - 1, 3), total: 3, received: 3 });
-      result = await fetchCalendar({}, "2099-06-03T00:00:00.000Z");
+      read = serve(DATED_PAGE_LIMIT + 10, RECURRING_PAGE_LIMIT + 3);
+      result = await fetchCalendar({}, BEFORE);
     });
 
-    it("should read the next page with the bound and stop at a short page", () => {
-      expect(read).toHaveBeenCalledTimes(2);
-      expect(read).toHaveBeenNthCalledWith(
-        2,
-        { list: "active", to: "2099-06-03T00:00:00.000Z", limit: CALENDAR_LIMIT, offset: CALENDAR_LIMIT },
+    it("should read recurring events with every stored date, at the page size that allows", () => {
+      expect(read).toHaveBeenCalledWith(
+        { list: "active", to: BEFORE, recurrent: true, with_recurrent_dates: true, limit: RECURRING_PAGE_LIMIT, offset: 0 },
         {},
       );
     });
 
-    it("should keep a repeated event once", () => {
-      expect(result).toHaveLength(CALENDAR_LIMIT + 2);
+    it("should read one-time events at the list's maximum page", () => {
+      expect(read).toHaveBeenCalledWith({ list: "active", to: BEFORE, recurrent: false, limit: DATED_PAGE_LIMIT, offset: 0 }, {});
+    });
+
+    it("should start each later page PAGE_OVERLAP rows early and stop at a short page", () => {
+      expect(read).toHaveBeenCalledWith(
+        expect.objectContaining({ recurrent: false, offset: DATED_PAGE_LIMIT - PAGE_OVERLAP }),
+        {},
+      );
+      expect(read).toHaveBeenCalledTimes(4);
+    });
+
+    it("should answer every event of both reads once", () => {
+      expect(result).toHaveLength(DATED_PAGE_LIMIT + 10 + RECURRING_PAGE_LIMIT + 3);
       expect(new Set(result.map(({ id }) => id)).size).toBe(result.length);
     });
   });
 
-  describe("when every page is full", () => {
-    it("should stop at the page cap", async () => {
-      const read = vi
-        .spyOn(events, "fetchEvents")
-        .mockImplementation(async (params) => ({ data: page(params?.offset ?? 0, CALENDAR_LIMIT), total: CALENDAR_LIMIT, received: CALENDAR_LIMIT }));
-      await expect(fetchCalendar({}, "2099-06-03T00:00:00.000Z")).resolves.toHaveLength(CALENDAR_LIMIT * CALENDAR_MAX_PAGES);
-      expect(read).toHaveBeenCalledTimes(CALENDAR_MAX_PAGES);
+  describe("when an earlier event ends between two page reads", () => {
+    it("should keep the event the shift moves onto the previous page", async () => {
+      // The second read sees the list without o0: every row moves up one, so o500 sits at index 499.
+      vi.spyOn(events, "fetchEvents").mockImplementation(async (params) => {
+        if (params?.recurrent) return { data: [], total: 0, received: 0 };
+        const offset = params?.offset ?? 0;
+        // 503 rows o0..o502; the second read sees o1..o502.
+        const rows = offset === 0 ? page(0, DATED_PAGE_LIMIT, "o") : page(offset + 1, 502 - offset, "o");
+        return { data: rows, total: rows.length, received: rows.length };
+      });
+      const ids = (await fetchCalendar({}, BEFORE)).map(({ id }) => id);
+      expect(ids).toContain(`o${DATED_PAGE_LIMIT}`);
+    });
+  });
+
+  describe.each([
+    ["one-time", DATED_MAX_EVENTS, 0],
+    ["recurring", 0, RECURRING_MAX_EVENTS],
+  ])("when the %s events run past their cap", (_kind, once, recurring) => {
+    it("should fail the read instead of answering a truncated calendar", async () => {
+      serve(once + DATED_PAGE_LIMIT, recurring + DATED_PAGE_LIMIT);
+      await expect(fetchCalendar({}, BEFORE)).rejects.toBeInstanceOf(CatalystError);
     });
   });
 
   describe("when a full page holds rows that failed validation", () => {
     it("should count the received rows, not the valid ones, to decide there is another page", async () => {
-      const read = vi
-        .spyOn(events, "fetchEvents")
-        .mockResolvedValueOnce({ data: page(0, CALENDAR_LIMIT - 1), total: CALENDAR_LIMIT, received: CALENDAR_LIMIT, invalidCount: 1 })
-        .mockResolvedValueOnce({ data: [], total: 0, received: 0 });
-      await fetchCalendar({}, "2099-06-03T00:00:00.000Z");
-      expect(read).toHaveBeenCalledTimes(2);
+      const read = vi.spyOn(events, "fetchEvents").mockImplementation(async (params) =>
+        !params?.recurrent && !params?.offset
+          ? { data: page(0, DATED_PAGE_LIMIT - 1), total: DATED_PAGE_LIMIT, received: DATED_PAGE_LIMIT, invalidCount: 1 }
+          : { data: [], total: 0, received: 0 },
+      );
+      await fetchCalendar({}, BEFORE);
+      expect(read).toHaveBeenCalledWith(expect.objectContaining({ recurrent: false, offset: DATED_PAGE_LIMIT - PAGE_OVERLAP }), {});
     });
   });
 
   describe("when a later page fails", () => {
     it("should fail the read instead of answering a partial calendar", async () => {
-      vi.spyOn(events, "fetchEvents")
-        .mockResolvedValueOnce({ data: page(0, CALENDAR_LIMIT), total: CALENDAR_LIMIT, received: CALENDAR_LIMIT })
-        .mockRejectedValueOnce(new CatalystError("down", "/events", 503));
-      await expect(fetchCalendar({}, "2099-06-03T00:00:00.000Z")).rejects.toBeInstanceOf(CatalystError);
+      vi.spyOn(events, "fetchEvents").mockImplementation(async (params) => {
+        if (params?.offset) throw new CatalystError("down", "/events", 503);
+        const rows = page(0, params?.limit ?? 0, params?.recurrent ? "r" : "o");
+        return { data: rows, total: rows.length, received: rows.length };
+      });
+      await expect(fetchCalendar({}, BEFORE)).rejects.toBeInstanceOf(CatalystError);
     });
   });
 
   describe("when unapproved events come back", () => {
     it("should leave them out", async () => {
-      vi.spyOn(events, "fetchEvents").mockResolvedValueOnce({ data: [event({ id: "ok" }), event({ id: "no", approved: false })], total: 2, received: 2 });
-      await expect(fetchCalendar({}, "2099-06-03T00:00:00.000Z")).resolves.toMatchObject([{ id: "ok" }]);
+      vi.spyOn(events, "fetchEvents").mockImplementation(async (params) =>
+        params?.recurrent
+          ? { data: [], total: 0, received: 0 }
+          : { data: [event({ id: "ok" }), event({ id: "no", approved: false })], total: 2, received: 2 },
+      );
+      await expect(fetchCalendar({}, BEFORE)).resolves.toMatchObject([{ id: "ok" }]);
     });
   });
 });

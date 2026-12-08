@@ -16,8 +16,15 @@ const UPCOMING_LIMIT = 10;
 const UPCOMING_WINDOW_MS = 24 * 60 * 60_000;
 /** The source's All Events window: every active event, bucketed by day on the client. */
 export const CALENDAR_LIMIT = 200;
-/** A dated calendar read pages up to this many pages of CALENDAR_LIMIT events. */
-export const CALENDAR_MAX_PAGES = 5;
+/** A dated read pages one-time events at the list's own maximum. */
+export const DATED_PAGE_LIMIT = 500;
+/** Recurring events come with every stored date (`with_recurrent_dates`), which the list serves 25 a page. */
+export const RECURRING_PAGE_LIMIT = 25;
+/** Each later page starts this many rows early: rows that end between two reads shift none past it unread. */
+export const PAGE_OVERLAP = 5;
+/** Past this many one-time or recurring events a dated read fails rather than answer an incomplete calendar. */
+export const DATED_MAX_EVENTS = 5000;
+export const RECURRING_MAX_EVENTS = 1000;
 /** Minimum reported players for an event to join Live Now. */
 export const DEFAULT_MIN_USERS = 5;
 
@@ -76,24 +83,44 @@ export async function fetchUpcoming(opts: GetOptions = {}, now = Date.now()): Pr
 
 /**
  * Without a bound, the first CALENDAR_LIMIT active events, as source. With `before` (an instant), every
- * active event whose next occurrence starts before it: the API answers a bare list with no total, so pages
- * are read until a short one, at most CALENDAR_MAX_PAGES. Rows a shifting page repeats are kept once.
+ * active event whose next occurrence starts before it, each recurring one with all its stored dates, so an
+ * occurrence past its next ten still lands on its day.
  */
 export async function fetchCalendar(opts: GetOptions = {}, before?: string): Promise<Event[]> {
   if (!before) {
     const { data } = await fetchEvents({ list: "active", limit: CALENDAR_LIMIT }, opts);
     return data.filter(isPublic);
   }
-  const seen = new Map<string, Event>();
-  for (let page = 0; page < CALENDAR_MAX_PAGES; page++) {
-    const { data, received } = await fetchEvents(
-      { list: "active", to: before, limit: CALENDAR_LIMIT, offset: page * CALENDAR_LIMIT },
+  const [once, recurring] = await Promise.all([
+    readEveryPage({ list: "active", to: before, recurrent: false }, DATED_PAGE_LIMIT, DATED_MAX_EVENTS, opts),
+    readEveryPage(
+      { list: "active", to: before, recurrent: true, with_recurrent_dates: true },
+      RECURRING_PAGE_LIMIT,
+      RECURRING_MAX_EVENTS,
       opts,
-    );
+    ),
+  ]);
+  return [...once, ...recurring].filter(isPublic);
+}
+
+/**
+ * Every row of a list the API answers with no total: pages until a short one, each later page overlapping
+ * the last by PAGE_OVERLAP rows, and rows a page repeats kept once. Past `max` rows it throws, so the page
+ * shows the calendar unavailable rather than an incomplete one.
+ */
+async function readEveryPage(
+  params: Omit<Parameters<typeof fetchEvents>[0] & object, "limit" | "offset">,
+  limit: number,
+  max: number,
+  opts: GetOptions,
+): Promise<Event[]> {
+  const seen = new Map<string, Event>();
+  for (let offset = 0; ; offset += limit - PAGE_OVERLAP) {
+    if (offset >= max) throw new CatalystError(`more than ${max} events before ${params.to}`, "events");
+    const { data, received } = await fetchEvents({ ...params, limit, offset }, opts);
     for (const event of data) if (!seen.has(event.id)) seen.set(event.id, event);
-    if ((received ?? data.length) < CALENDAR_LIMIT) break;
+    if ((received ?? data.length) < limit) return [...seen.values()];
   }
-  return [...seen.values()].filter(isPublic);
 }
 
 /** Null when the events service does not know the id; an outage throws. */

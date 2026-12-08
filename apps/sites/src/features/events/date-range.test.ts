@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  calendarBound,
   dayBounds,
   rangeUpperBound,
   readDateRange,
@@ -68,6 +69,38 @@ describe("dayBounds", () => {
   describe("when the range crosses a daylight-saving change", () => {
     it("should still count whole days", () => {
       expect(dayBounds({ start: "2027-03-27", end: "2027-03-29" }, "2027-03-20")).toEqual({ min: 7, max: 9 });
+    });
+  });
+});
+
+describe("calendarBound", () => {
+  // 23:30 UTC on 2026-12-07: already the 8th east of UTC+1, still the 7th in UTC and west of it.
+  const NOW = Date.parse("2026-12-07T23:30:00Z");
+  const bound = (query: string) => calendarBound(new URLSearchParams(query), NOW);
+
+  describe("when the range ends on UTC's today or earlier", () => {
+    it("should read the undated calendar, which the viewers who still see that day get too", () => {
+      expect(bound("from=2026-12-07&to=2026-12-07")).toBeUndefined();
+      expect(bound("from=2026-12-01&to=2026-12-06")).toBeUndefined();
+    });
+  });
+
+  describe("when the range ends on UTC's tomorrow", () => {
+    it("should bound the read past that day in every zone", () => {
+      expect(bound("from=2026-12-08&to=2026-12-08")).toBe("2026-12-10T00:00:00.000Z");
+    });
+  });
+
+  describe("when the range ends past the last day any zone offers", () => {
+    it("should cap it at UTC's tomorrow plus the page's year, the last day of the zone furthest ahead", () => {
+      expect(bound("from=2026-12-10&to=2099-01-01")).toBe(rangeUpperBound({ start: "2026-12-10", end: "2027-12-08" }));
+    });
+  });
+
+  describe("when there is no valid range", () => {
+    it("should read the undated calendar", () => {
+      expect(bound("")).toBeUndefined();
+      expect(bound("from=2026-12-20&to=2026-12-10")).toBeUndefined();
     });
   });
 });

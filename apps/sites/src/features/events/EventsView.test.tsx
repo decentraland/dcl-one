@@ -96,7 +96,9 @@ beforeEach(() => {
   vi.mocked(fetchEvents).mockImplementation(async (params) => {
     if (params?.list === "live") return { data: live, total: live.length };
     if (params?.list === "upcoming") return { data: upcoming, total: upcoming.length };
-    return { data: calendar, total: calendar.length };
+    // A dated read asks for one-time and recurring events apart.
+    const rows = params?.recurrent === undefined ? calendar : calendar.filter((event) => Boolean(event.recurrent) === params.recurrent);
+    return { data: rows, total: rows.length };
   });
   vi.mocked(fetchEvent).mockImplementation(async (id) => {
     const found = [...calendar, ...upcoming].find((event) => event.id === id);
@@ -895,6 +897,20 @@ describe("when /events opens My Events", () => {
   });
 });
 
+describe("when /events pages without a date range", () => {
+  it("should page as it did: a full row of days, and Next until the year's last offset", async () => {
+    const { router, user } = setup("/events?day=362");
+    const labels = await within(await screen.findByRole("navigation", { name: "Event days" })).findAllByRole("listitem");
+    expect(labels).toHaveLength(4);
+    const next = screen.getByRole("button", { name: "Navigate to next dates" }) as HTMLButtonElement;
+    expect(next.disabled).toBe(false);
+    await user.click(next);
+    expect(router.state.location.search).toBe("?day=365");
+    expect((screen.getByRole("button", { name: "Navigate to next dates" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(within(screen.getByRole("navigation", { name: "Event days" })).getAllByRole("listitem")).toHaveLength(4);
+  });
+});
+
 describe("when /events is linked with a date range", () => {
   /** An event on the local calendar day `day` days after NOW, at 15:00. */
   const onDay = (id: string, day: number) => {
@@ -957,6 +973,13 @@ describe("when /events is linked with a date range", () => {
     expect(labels[0]).toMatch(/November 22, 2026$/);
     expect(button("Navigate to previous dates").disabled).toBe(false);
     expect(button("Navigate to next dates").disabled).toBe(true);
+  });
+
+  it("should read the undated calendar the server read, the same in every zone, when it ends today", async () => {
+    setup("/events?from=2026-11-19&to=2026-11-19");
+    expect(await dayLabels()).toHaveLength(1);
+    await waitFor(() => expect(calendarReads().length).toBeGreaterThan(0));
+    expect(calendarReads().every((params) => params?.to === undefined)).toBe(true);
   });
 
   describe("and the range is invalid", () => {

@@ -91,7 +91,7 @@ describe("the /events loader", () => {
 
     it("should read the calendar up to two days past the range, without a lower bound", () => {
       expect(vi.mocked(fetchEvents)).toHaveBeenCalledWith(
-        { list: "active", to: "2099-06-06T00:00:00.000Z", limit: 200, offset: 0 },
+        { list: "active", to: "2099-06-06T00:00:00.000Z", recurrent: false, limit: 500, offset: 0 },
         expect.anything(),
       );
     });
@@ -116,7 +116,8 @@ describe("the /events loader", () => {
       vi.mocked(fetchEvents).mockImplementation(async (params) => {
         if (params?.list !== "active") return { data: [eventRecord()], total: 1 };
         if (params.offset) throw new CatalystError("down", "/events/v1/events", 502);
-        return { data: Array.from({ length: 200 }, (_, i) => eventRecord({ id: `e${i}` })), total: 200, received: 200 };
+        const limit = params.limit ?? 0;
+        return { data: Array.from({ length: limit }, (_, i) => eventRecord({ id: `e${i}` })), total: limit, received: limit };
       });
       result = await load("/events?from=2099-06-03&to=2099-06-04");
       vi.useRealTimers();
