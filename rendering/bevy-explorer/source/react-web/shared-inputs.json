@@ -7856,10 +7856,6 @@
           "kind": "regular"
         },
         {
-          "name": "download-on-the-app-store.svg",
-          "kind": "regular"
-        },
-        {
           "name": "download-steps",
           "kind": "directory"
         },
@@ -7869,10 +7865,6 @@
         },
         {
           "name": "ellipse_gradient.webp",
-          "kind": "regular"
-        },
-        {
-          "name": "epic_icon.svg",
           "kind": "regular"
         },
         {
@@ -7893,10 +7885,6 @@
         },
         {
           "name": "genesis-plaza.webp",
-          "kind": "regular"
-        },
-        {
-          "name": "google_play_cta.svg",
           "kind": "regular"
         },
         {
@@ -18714,10 +18702,6 @@
       "sha256": "950fe8282e03836f9f7b1245116c74a06d3c14bc869196d1d36b8e1929970a35"
     },
     {
-      "path": "library/ui/apps/sites/assets/download-on-the-app-store.svg",
-      "sha256": "59ec020d1583d8caf193c2e11d46116867ba326cb704091755ebf9667e1a3431"
-    },
-    {
       "path": "library/ui/apps/sites/assets/download-steps/external-link-icon.svg",
       "sha256": "100c99385c53a80a7c9b484c5d4ed610083a9a313acd88ee2b916c38d8dd7ce0"
     },
@@ -18850,10 +18834,6 @@
       }
     },
     {
-      "path": "library/ui/apps/sites/assets/epic_icon.svg",
-      "sha256": "f1a488983ea834a8ee5398132a8fba2701cb185070ccff00fd8d4d8cc0031f29"
-    },
-    {
       "path": "library/ui/apps/sites/assets/errors/crew.webp",
       "sha256": "1f15cce39cb3794f5abba0abaa1b6854fac414125cb93a5d5306e613b33d682d",
       "lfs": {
@@ -18948,10 +18928,6 @@
         "oid": "aab6862038cc832d5416f5a36373a32719d1075d32e730fa3b08c11da4d4bb8d",
         "size": 54812
       }
-    },
-    {
-      "path": "library/ui/apps/sites/assets/google_play_cta.svg",
-      "sha256": "f2b11a7516e9eddea7d99493cc50cd8e08fbe61e734942686ae400e89ea961b5"
     },
     {
       "path": "library/ui/apps/sites/assets/google_play_icon.svg",
@@ -19559,11 +19535,11 @@
     },
     {
       "path": "library/ui/apps/sites/download/DownloadActions.module.css",
-      "sha256": "f246e8ecd276b71be9fc7623ba2a317c67f1b5bff1fcc9c984635bd5be077915"
+      "sha256": "a52d16505e4979aeeab992bce2e9a284fbc1f5f73ba5ba28acdf0fca5f8561c9"
     },
     {
       "path": "library/ui/apps/sites/download/DownloadActions.tsx",
-      "sha256": "8b5cbc536d35e039264f5ac11fa1680aae379160dd6f5797bb00f0692466d160"
+      "sha256": "44a3cc15ce6eab67028393ae9fc7848b45aae560294271a75348ea724b2174e2"
     },
     {
       "path": "library/ui/apps/sites/download/DownloadPage.module.css",
@@ -19855,7 +19831,7 @@
     },
     {
       "path": "library/ui/apps/sites/index.ts",
-      "sha256": "6635f0c9f226e35e07b09c51ae09dcd5faef69609033b803f67d0ab1191bfb6b"
+      "sha256": "ae15783626e5d5d4f29c55aa4057a77d51e51083e09171c17de73fa6c0bb0fcf"
     },
     {
       "path": "library/ui/apps/sites/invite/InviteLanding.module.css",
@@ -69304,51 +69280,6 @@
     },
     {
       "from": "library/ui/apps/sites/download/DownloadActions.tsx",
-      "to": "library/ui/apps/sites/assets/download-on-the-app-store.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadActions.tsx",
-      "to": "library/ui/apps/sites/assets/download-on-the-app-store.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadActions.tsx",
-      "to": "library/ui/apps/sites/assets/download-on-the-app-store.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadActions.tsx",
-      "to": "library/ui/apps/sites/assets/epic_icon.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadActions.tsx",
-      "to": "library/ui/apps/sites/assets/epic_icon.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadActions.tsx",
-      "to": "library/ui/apps/sites/assets/epic_icon.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadActions.tsx",
-      "to": "library/ui/apps/sites/assets/google_play_cta.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadActions.tsx",
-      "to": "library/ui/apps/sites/assets/google_play_cta.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadActions.tsx",
-      "to": "library/ui/apps/sites/assets/google_play_cta.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadActions.tsx",
       "to": "library/ui/apps/sites/assets/google_play_icon.svg",
       "kind": "native:runtime"
     },
@@ -69420,6 +69351,21 @@
     {
       "from": "library/ui/apps/sites/download/DownloadActions.tsx",
       "to": "library/ui/components/Button/Button.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/download/DownloadActions.tsx",
+      "to": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/download/DownloadActions.tsx",
+      "to": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/download/DownloadActions.tsx",
+      "to": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
       "kind": "test:runtime"
     },
     {
@@ -72510,21 +72456,6 @@
     {
       "from": "library/ui/apps/sites/index.ts",
       "to": "library/ui/apps/sites/assets/genesis-plaza.webp",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/index.ts",
-      "to": "library/ui/apps/sites/assets/google_play_cta.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/index.ts",
-      "to": "library/ui/apps/sites/assets/google_play_cta.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/index.ts",
-      "to": "library/ui/apps/sites/assets/google_play_cta.svg",
       "kind": "test:runtime"
     },
     {
@@ -94919,11 +94850,6 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/download-on-the-app-store.svg",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/apps/sites/assets/download-steps/external-link-icon.svg",
       "kind": "test:asset"
     },
@@ -95009,11 +94935,6 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/epic_icon.svg",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/apps/sites/assets/errors/crew.webp",
       "kind": "test:asset"
     },
@@ -95085,11 +95006,6 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/apps/sites/assets/genesis-plaza.webp",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/google_play_cta.svg",
       "kind": "test:asset"
     },
     {

@@ -257,31 +257,9 @@
   display: none;
 }
 
+/* The phone's store download (ButtonDownload): the full width of the page, inside its 16px margins. */
 .storeButton {
-  display: flex;
-  align-items: center;
-  justify-content: center;
   width: calc(100% - 32px);
-  max-width: 345px;
-  height: 64px;
-  border-radius: var(--dcl-radius-md);
-  background-color: var(--dcl-primary-primary);
-  box-shadow: var(--dcl-transparencies-black-40) 0 2px 8px;
-  text-decoration: none;
-  cursor: pointer;
-}
-
-.storeButton:hover {
-  opacity: 0.9;
-}
-
-.storeButton:active {
-  opacity: 0.8;
-}
-
-.storeBadge {
-  width: auto;
-  height: 40px;
 }
 
 @media (max-width: 1279.95px) {

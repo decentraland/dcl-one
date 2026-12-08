@@ -2,7 +2,6 @@ import { lazy, Suspense, useEffect, useRef, useState } from "react";
 
 import {
   dclLogoUrl as logo,
-  googlePlayCtaUrl as googlePlayBadge,
   VerifiedIcon,
   useChromeAuth,
   Button,
@@ -17,7 +16,6 @@ import { useLegacyTrackScope } from "@/core/lib/telemetry/legacy-click";
 import { googlePlayHref } from "./google-play";
 
 import appleLogo from "./assets/apple-logo.svg?url";
-import appStoreBadge from "./assets/download-on-the-app-store.svg?url";
 import googlePlayIcon from "./assets/google_play_icon.svg?url";
 import iosLogo from "./assets/ios-logo.svg?url";
 import microsoftLogo from "./assets/microsoft-logo.svg?url";
@@ -187,15 +185,16 @@ export default function DownloadPage({
         {signedIn && <AvatarPreview account={auth.account} />}
       </div>
       <div className={styles.share}>
-        <a
+        <ButtonDownload
           className={styles.storeButton}
           href={android ? googlePlay : APP_STORE_URL}
           target="_blank"
           rel="noopener noreferrer"
           onClick={() => trackDownloadClick(android ? CLICKS.googlePlay : CLICKS.appStore, { sid, userId, scope })}
-        >
-          <img className={styles.storeBadge} src={android ? googlePlayBadge : appStoreBadge} alt={android ? "Get it on Google Play" : "Download on the App Store"} />
-        </a>
+          platform={android ? "google-play" : "apple"}
+          label="Download on"
+          platformLabel={android ? "Google Play" : "App Store"}
+        />
       </div>
     </main>
   );
