@@ -722,6 +722,10 @@
           "kind": "regular"
         },
         {
+          "name": "hudLogRing.ts",
+          "kind": "regular"
+        },
+        {
           "name": "hudScale.ts",
           "kind": "regular"
         },
@@ -937,6 +941,10 @@
         },
         {
           "name": "hudAutomation.test.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "hudLogRing.test.ts",
           "kind": "regular"
         },
         {
@@ -4282,6 +4290,10 @@
         },
         {
           "name": "FpsMeter.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "copyLogs.ts",
           "kind": "regular"
         },
         {
@@ -12584,7 +12596,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/main.tsx",
-      "sha256": "71308f3e5257b606c59896913c7a66466a4e964fa8d08f28660648989b86eecf"
+      "sha256": "3b81b8e9589f4491d8150261d79b457683260e4da6554120a25ca58ab7e07684"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/shell/localGuest.ts",
@@ -13551,6 +13563,10 @@
       "sha256": "9f8a1dd04691cc1dc39ecf4238c8a23125d449c29bb10e57c68c0d4d1808ed9b"
     },
     {
+      "path": "library/explorer-core/lib/hudLogRing.ts",
+      "sha256": "e073897793b5282e5ce86edaff49dafb8b3d51b609c2971067c11b945f13f70d"
+    },
+    {
       "path": "library/explorer-core/lib/hudScale.ts",
       "sha256": "93420d019964aaf5bfb66ca1aa542f56d82aa35fbde2ed1aea83a835a5f1ab23"
     },
@@ -13757,6 +13773,10 @@
     {
       "path": "library/explorer-core/test/hudAutomation.test.ts",
       "sha256": "773c348181ec1a049f827e805ebb4a82cc016dc1b00a3cef9af73fbaab65a637"
+    },
+    {
+      "path": "library/explorer-core/test/hudLogRing.test.ts",
+      "sha256": "39083e9351097b4860654b555cffd8508f458affc8c86bd28a575b6d968809df"
     },
     {
       "path": "library/explorer-core/test/hudScale.test.ts",
@@ -15872,11 +15892,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/debug/DebugPanel.module.css",
-      "sha256": "54467bfff9358eb3e94c9aa6fa1474520b3e0f2d01e30bd606e05459f7515ed1"
+      "sha256": "b72bf3b1ef8283f461edb84208a33e7267be7a3aa57364713795136a6d1a78b5"
     },
     {
       "path": "library/ui/apps/hud/features/debug/DebugPanel.tsx",
-      "sha256": "61959345d01157401cddab54ffb939ae53db2b7de5ece610a6643867bf44318e"
+      "sha256": "dc5c48d9b650b98336ccac5eb0086b23468926d149072402efa827d6d265651f"
     },
     {
       "path": "library/ui/apps/hud/features/debug/FpsMeter.module.css",
@@ -15885,6 +15905,10 @@
     {
       "path": "library/ui/apps/hud/features/debug/FpsMeter.tsx",
       "sha256": "893279ae4e73fc3ac56ea09e8f3433017569a6014d1ee1ea81c5a9a27a76b2e3"
+    },
+    {
+      "path": "library/ui/apps/hud/features/debug/copyLogs.ts",
+      "sha256": "cfe97f721b32092fe94abf26365058ad1ecce2acf23d082ad5ddcbece5ebb629"
     },
     {
       "path": "library/ui/apps/hud/features/debug/useDebugPanel.ts",
@@ -17376,7 +17400,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/debugPanel.test.tsx",
-      "sha256": "d77b08e250b2ba864b1dc0acbc1e1052ecf91eb2445c13f848316fd1a70f7393"
+      "sha256": "9cbf8d3da38ec8245d46f3c8d3bb2b0dd9f33f703589ffb1cbd4db659fa41b71"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/discoverPanel.test.tsx",
@@ -23585,6 +23609,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/explorer-core/test/hudLogRing.test.ts",
+      "to": "library/explorer-core/lib/hudLogRing.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/hudLogRing.test.ts",
+      "to": "library/explorer-core/lib/hudLogRing.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/hudLogRing.test.ts",
+      "to": "library/explorer-core/lib/hudLogRing.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/explorer-core/test/hudScale.test.ts",
       "to": "library/explorer-core/lib/hudScale.ts",
       "kind": "native:runtime"
@@ -31836,6 +31875,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/debug/DebugPanel.tsx",
+      "to": "library/ui/apps/hud/features/debug/copyLogs.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/debug/DebugPanel.tsx",
+      "to": "library/ui/apps/hud/features/debug/copyLogs.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/debug/DebugPanel.tsx",
+      "to": "library/ui/apps/hud/features/debug/copyLogs.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/debug/DebugPanel.tsx",
       "to": "library/ui/apps/hud/features/debug/useDebugPanel.ts",
       "kind": "native:runtime"
     },
@@ -31907,6 +31961,21 @@
     {
       "from": "library/ui/apps/hud/features/debug/FpsMeter.tsx",
       "to": "library/ui/apps/hud/lib/useFps.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/debug/copyLogs.ts",
+      "to": "library/explorer-core/lib/hudLogRing.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/debug/copyLogs.ts",
+      "to": "library/explorer-core/lib/hudLogRing.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/debug/copyLogs.ts",
+      "to": "library/explorer-core/lib/hudLogRing.ts",
       "kind": "test:runtime"
     },
     {
@@ -54546,6 +54615,36 @@
     },
     {
       "from": "library/ui/apps/hud/test/hosted/debugPanel.test.tsx",
+      "to": "library/explorer-core/lib/hudLogRing.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/debugPanel.test.tsx",
+      "to": "library/explorer-core/lib/hudLogRing.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/debugPanel.test.tsx",
+      "to": "library/explorer-core/lib/hudLogRing.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/debugPanel.test.tsx",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/debugPanel.test.tsx",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/debugPanel.test.tsx",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/debugPanel.test.tsx",
       "to": "library/ui/apps/hud/design/popups.tsx",
       "kind": "native:runtime"
     },
@@ -54572,6 +54671,21 @@
     {
       "from": "library/ui/apps/hud/test/hosted/debugPanel.test.tsx",
       "to": "library/ui/apps/hud/features/debug/DebugPanel.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/debugPanel.test.tsx",
+      "to": "library/ui/apps/hud/features/debug/copyLogs.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/debugPanel.test.tsx",
+      "to": "library/ui/apps/hud/features/debug/copyLogs.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/debugPanel.test.tsx",
+      "to": "library/ui/apps/hud/features/debug/copyLogs.ts",
       "kind": "test:runtime"
     },
     {
@@ -81726,6 +81840,16 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/src/main.tsx",
+      "to": "library/explorer-core/lib/hudLogRing.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/src/main.tsx",
+      "to": "library/explorer-core/lib/hudLogRing.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/src/main.tsx",
       "to": "library/explorer-core/lib/hudScale.ts",
       "kind": "native:runtime"
     },
@@ -82901,6 +83025,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/lib/hudLogRing.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/lib/hudScale.ts",
       "kind": "type"
     },
@@ -83157,6 +83286,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/test/hudAutomation.test.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/test/hudLogRing.test.ts",
       "kind": "type"
     },
     {
@@ -83747,6 +83881,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/features/debug/FpsMeter.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/features/debug/copyLogs.ts",
       "kind": "type"
     },
     {
