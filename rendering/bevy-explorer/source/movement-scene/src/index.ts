@@ -128,7 +128,7 @@ const ring = new BurstEmitters(RING);
 const footDust = new FootDust();
 const gliderWind = new GliderWind();
 const vfx = new LocomotionVfx(dust, ring, footDust, gliderWind);
-// the steps the footstep dust takes, up to STEP_LEAD frames before the sounds hear them
+// the steps the footstep dust takes before the sounds hear them, by up to STEP_LEAD frames of at most LEAD_FRAME each
 const dustSteps = new StepsAhead();
 // The engine's report of the scene animation it plays, read in initFrame: the glide pose swap and the footsteps read
 // its playback time.

@@ -381,17 +381,20 @@ export class LocomotionVfx {
   }
 }
 
-// The footsteps the dust puffs for: the steps the sounds hear (sounds.ts), each taken up to STEP_LEAD frames sooner. A
-// tick reads the engine's report of a frame, and a burst it writes shows STEP_LEAD frames after that report, so a step
-// heard on the tick its clip crosses a mark would puff that long after the foot landed, a long way behind a running
-// avatar. A tick here takes every step whose mark the clip reaches by the frame its burst shows on, at the pace it played
-// since the last report, so a burst shows about as the foot lands. The frames to come count as long as the last one, up
-// to LEAD_FRAME: a longer tick is a hitch or a frame rate too low to lead by, and a lead it stretched would take a step
-// long before its foot lands. It holds the steps apart as the sounds do: each gait's least time between the marks, none
-// in the air or in a creep. A step comes here up to STEP_LEAD ticks before its sound, or with it: a step the sounds hear
-// that was not taken for its mark (a clip that changes under the step takes the step of the clip it leaves, and holds
-// the next one back) is taken on the tick its sound plays, unless a step was taken less than half the gait's least time
-// before.
+// The footsteps the dust puffs for: the steps the sounds hear (sounds.ts), each taken sooner by the clip's playback of
+// up to STEP_LEAD frames. A tick reads the engine's report of a frame, and a burst it writes shows STEP_LEAD frames
+// after that report, so a step heard on the tick its clip crosses a mark would puff that long after the foot landed, a
+// long way behind a running avatar. A tick here takes every step whose mark the clip reaches by the frame its burst
+// shows on, at the pace it played since the last report, so a burst shows about as the foot lands. The frames to come
+// count as long as the last one, up to LEAD_FRAME: a longer tick is a hitch or a frame rate too low to lead by, and a
+// lead it stretched would take a step long before its foot lands. It holds the steps apart as the sounds do: each
+// gait's least time between the marks, none in the air or in a creep. A step comes here before its sound by up to
+// STEP_LEAD × LEAD_FRAME s and the frame over which the sounds may hear it late, or with it. A step the sounds hear is
+// the one taken for its foot to land within half the gait's least time of it, on whichever clip took it: a clip that
+// changes before the foot lands moves the landing, and that step may have come up to that much sooner still. A step the
+// sounds hear that none was taken for (a clip that changes under the step takes the step of the clip it leaves, and
+// holds the next one back) is taken on the tick its sound plays, unless a step was taken less than half the gait's
+// least time before.
 export const STEP_LEAD = 2;
 // s: the longest frame the lead counts on
 export const LEAD_FRAME = 0.1;
@@ -412,9 +415,10 @@ export class StepsAhead {
   update(t: SoundTick, heard: Footstep | undefined, heardTime = t.time): Footstep[] {
     const steps: Footstep[] = [];
     if (heard !== undefined) {
-      // the step taken for the mark heard: of its clip and its foot, landing within half the gait's least time of it
+      // the step taken for the mark heard: of its foot, landing within half the gait's least time of it, on whichever
+      // clip took it (a clip that changes between the step taken and its sound still lands that foot)
       const near = STEPS[t.gait].interval / 2;
-      const same = this.unheard.find((s) => s.src === heard.src && s.foot === heard.foot && Math.abs(s.time - heardTime) < near);
+      const same = this.unheard.find((s) => s.foot === heard.foot && Math.abs(s.time - heardTime) < near);
       if (same === undefined && t.time - this.takenAt >= near) {
         steps.push(heard);
         this.takenAt = t.time;
@@ -437,11 +441,10 @@ export class StepsAhead {
     if (marks === undefined) return [];
     const { locomotion: { src }, start = 0, played } = t;
     if (played === undefined || played.src !== src || this.src !== src) {
-      // a clip starts: its marks count from where it starts, and the steps taken on the clip it leaves go unheard
+      // a clip starts: its marks count from where it starts
       this.src = src;
       this.last = played?.src === src ? played.playbackTime : start;
       this.taken = 0;
-      this.unheard = [];
       return [];
     }
     const { playbackTime: cur, duration, speed } = played;

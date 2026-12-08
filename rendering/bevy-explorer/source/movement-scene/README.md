@@ -93,14 +93,18 @@ constants there.
   longer than a step's, one rising to the knee while another skims back.
 - Dust at a foot on each step of the walk, jog and run clips. A tick reads the engine's report of a
   frame and its burst shows `STEP_LEAD` frames after that report, so the dust takes a step when the
-  clip reaches its mark by then (`StepsAhead`), up to `STEP_LEAD` ticks before the footstep sound,
-  and the puff shows as the foot lands instead of a run's stride behind it. It keeps the sounds'
-  gates and each gait's least time between marks; a step the sound hears that the dust did not take
-  (a clip that changes under the step) puffs with its sound. A walking step's puff rises to the
-  shin and knee and skims back; a jogging and a running step's are kicked back low along the
-  ground, the run's lumps larger. A step puffs at the foot its mark names, from
-  emitters under an entity attached to that foot's bone (`AvatarAttach`), set down to the sole and
-  turned from the foot's rotation in the pose the engine writes back to that entity.
+  clip reaches its mark by then (`StepsAhead`), and the puff shows as the foot lands instead of a
+  run's stride behind it. It counts the frames to come as long as the last one, but no longer than
+  `LEAD_FRAME` (0.1 s), so a hitch or a low frame rate takes no step long before its foot lands: a
+  puff comes up to `STEP_LEAD` × `LEAD_FRAME` before the clip reaches its mark, and the sound
+  hears the step up to a frame after. It keeps the sounds' gates and each gait's least time between
+  marks. A step the sound hears matches the one the dust took for that foot landing within half the
+  gait's least time, even when the clip changed in between, so it puffs once; a step the sound
+  hears that the dust did not take (a clip that changes under the step) puffs with its sound. A
+  walking step's puff rises to the shin and knee and skims back; a jogging and a running step's are
+  kicked back low along the ground, the run's lumps larger. A step puffs at the foot its mark names,
+  from emitters under an entity attached to that foot's bone (`AvatarAttach`), set down to the sole
+  and turned from the foot's rotation in the pose the engine writes back to that entity.
 - Wind while the avatar glides faster than `GLIDER_WIND_SPEED` across the ground: thin streaks
   from two emitters behind the glider's wing, one each side, thrown back and turned out to their
   side (`GLIDER_WIND`). Each streak grows back from where it starts as it drifts and fades. When

@@ -693,6 +693,54 @@ test('a frame of 100, 150 or 200 ms among frames at 60 Hz, and a steady 6 fps: a
   }
 })
 
+// A long frame just before the gait changes: a step taken ahead on the clip the avatar leaves lands its foot, and the
+// sounds hear that landing from the clip it changes to. The foot puffs once for it, not again with its sound, and every
+// step sound still has its foot's puff. The same foot steps again no sooner than 0.2 s at any of these switches, so two
+// puffs of one foot closer than that are one step puffed twice.
+test('a frame of 100, 150 or 200 ms as the gait changes: a step taken ahead on the clip it leaves puffs once', () => {
+  const switches = [
+    [{ gait: 'walk', horizontalSpeed: 2 }, { gait: 'run', horizontalSpeed: 9 }],
+    [{ gait: 'jog', horizontalSpeed: 5 }, { gait: 'run', horizontalSpeed: 10 }],
+    [{ gait: 'run', horizontalSpeed: 10 }, { gait: 'jog', horizontalSpeed: 6 }],
+    [{ gait: 'run', horizontalSpeed: 9 }, { gait: 'walk', horizontalSpeed: 1.2 }],
+  ] as const
+  for (const [from, to] of switches) {
+    for (const long of [0.1, 0.15, 0.2]) {
+      for (const change of [3, 3.2, 3.4]) {
+        for (let before = 0; before <= 12; before += 2) {
+          const scene = new Scene()
+          let i = 0
+          for (let t = 0; t < 4.5;) {
+            const d = i++ === Math.round(change / DT) - before ? long : DT
+            scene.tick(model(t < change ? from : to), 0, d)
+            t += d
+          }
+          const at = `${from.gait} to ${to.gait} at ${change} s, a ${long * 1000} ms frame ${before} frames before`
+          const { heard } = scene
+          const puffs = puffsOf(heard)
+          const lastOf = new Map<Foot, number>()
+          for (const { tick, foot } of puffs) {
+            const last = lastOf.get(foot)
+            assert.ok(last === undefined || heard[tick].clock - heard[last].clock >= 0.2,
+              `${at}: the ${foot} foot puffed on tick ${last} and again on tick ${tick}`)
+            lastOf.set(foot, tick)
+          }
+          // a puff comes before its step lands by no more than the lead, the step the sounds hear lands within half its
+          // gait's least time of the step taken, and the sound plays up to a frame after it lands
+          heard.forEach((h, tick) => {
+            if (h.step === undefined || h.time <= 1) return
+            const gait = h.step.src === LOCOMOTION.run ? 'run' : h.step.src === LOCOMOTION.jog ? 'jog' : 'walk'
+            const lead = STEP_LEAD * LEAD_FRAME + STEPS[gait].interval / 2 + (h.clock - heard[tick - 1].clock) + 1e-9
+            const foot = h.step.foot
+            assert.ok(puffs.some((p) => p.foot === foot && p.tick <= tick && h.clock - heard[p.tick].clock <= lead),
+              `${at}: the ${h.step.foot} step sounded on tick ${tick} has no puff`)
+          })
+        }
+      }
+    }
+  }
+})
+
 // A tick of the scene as the dust's steps read it, at `time` on its clock: the Movement state plays `src` at its gait,
 // and the engine last reported `played` playing from `at` s into it.
 function soundTick(time: number, src: string, played: string, at: number, start?: number): SoundTick {

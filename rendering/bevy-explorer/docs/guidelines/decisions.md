@@ -1611,11 +1611,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   player has it; unity-explorer puffs at every visible avatar's steps. Other differences:
   - unity-explorer plays the particles on the clip's event in the frame it happens. The scene reads
     the engine's report of a frame and its burst shows two frames after that report, so it takes a
-    step when the clip reaches the mark by then, up to two ticks before the step's sound; a puff
-    heard on the sound's tick would show a run's stride behind the foot. It counts the frames to
-    come no longer than 0.1 s, so a long frame or a low frame rate takes no step a stride early. A
-    step the sound hears that the dust did not take, as a clip changes under it, puffs with its
-    sound.
+    step when the clip reaches the mark by then, two ticks before the step's sound at a steady frame
+    rate; a puff heard on the sound's tick would show a run's stride behind the foot. It counts the
+    frames to come no longer than 0.1 s, so a long frame or a low frame rate takes a step no more
+    than 0.2 s before the clip reaches its mark. A step the sound hears matches the one the dust
+    took for that foot even when the clip changed in between, so it puffs once; one the dust did not
+    take, as a clip changes under it, puffs with its sound.
   - A walking step's puff throws two to four lumps of unlike sizes across a wide cone, so some rise
     to the shin and knee and some skim back; a jogging step's throws one to three and a running
     step's two or three, low and back along the ground, faster, as the captured runs show. A jog's
