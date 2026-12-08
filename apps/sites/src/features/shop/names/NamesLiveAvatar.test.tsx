@@ -164,8 +164,8 @@ describe("what the preview is asked for", () => {
     expect(p.get("disableBackground")).toBe("true");
     expect(p.get("disableFadeEffect")).toBe("true");
     expect(p.get("disableAutoCenter")).toBe("true");
-    expect(p.get("offsetY")).toBe("0.93");
-    expect(p.get("zoomScale")).toBe("0.69");
+    expect(p.get("offsetY")).toBe("0.95");
+    expect(p.get("zoomScale")).toBe("0.676");
     for (const renderer of ["unity", "bevy", "mode"]) expect(p.has(renderer)).toBe(false);
     expect(p.has("urn")).toBe(false);
   });

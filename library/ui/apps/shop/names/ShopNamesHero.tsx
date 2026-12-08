@@ -24,7 +24,7 @@ export const SHOP_NAMETAG_PLACEHOLDER = 'YourName'
  * snapshot's box: the head at the same height and the same size whatever the outfit, so the swap from the snapshot
  * to the live avatar doesn't jump. Without it Babylon fits its camera to each outfit.
  */
-export const SHOP_NAMES_HERO_CAMERA = { disableAutoCenter: true, offsetY: 0.93, zoomScale: 0.69 } as const
+export const SHOP_NAMES_HERO_CAMERA = { disableAutoCenter: true, offsetY: 0.95, zoomScale: 0.676 } as const
 
 export type ShopNamesHeroProps = {
   title?: string
