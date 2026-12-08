@@ -5,6 +5,7 @@ import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   DETAIL_BASE_LEVEL,
+  levelFor,
   parseSatelliteManifest,
   planDetail,
   satelliteTilePath,
@@ -16,8 +17,9 @@ import {
   type SatelliteManifest,
   type TileId,
 } from "@explorer-core/features/map/satellitePyramid";
-import type { MapImage, MapViewport } from "@dcl/one-ui";
+import type { MapImage, MapViewport, ShopLandAerialShot } from "@dcl/one-ui";
 import { GRID_PARCELS } from "@shop/land/atlas";
+import type { Coord } from "@shop/land/tiles";
 import { serviceHref } from "@web-core/catalyst/client";
 
 // The Shop's grid: x from -170 east, y from 169 south, one cell per parcel.
@@ -84,11 +86,8 @@ export async function readSatelliteManifest(base: string, signal?: AbortSignal):
   return manifest && manifest.size > 0 ? manifest : null;
 }
 
-/**
- * `InteractiveParcelMap`'s `imagery` for the node's satellite tiles, or undefined while the manifest is unknown and
- * when the node serves none: the map then shows the atlas alone. Needs a TanStack Query client above it.
- */
-export function useSatelliteImagery(): ((view: MapViewport, devicePxPerParcel: number) => readonly MapImage[]) | undefined {
+/** The node's satellite tiles: their manifest and where they are served, or null while unknown and when there are none. */
+export function useSatelliteManifest(): { manifest: SatelliteManifest; base: string } | null {
   const base = serviceHref("satelliteMaps");
   const { data: manifest } = useQuery({
     queryKey: ["satellite-maps", "manifest", base],
@@ -97,5 +96,66 @@ export function useSatelliteImagery(): ((view: MapViewport, devicePxPerParcel: n
     refetchInterval: MANIFEST_POLL_MS,
     retry: false,
   });
-  return useMemo(() => (manifest ? (view: MapViewport, px: number) => satelliteImages(manifest, base, view, px) : undefined), [manifest, base]);
+  return useMemo(() => (manifest ? { manifest, base } : null), [manifest, base]);
+}
+
+/**
+ * `InteractiveParcelMap`'s `imagery` for the node's satellite tiles, or undefined while the manifest is unknown and
+ * when the node serves none: the map then shows the atlas alone. Needs a TanStack Query client above it.
+ */
+export function useSatelliteImagery(): ((view: MapViewport, devicePxPerParcel: number) => readonly MapImage[]) | undefined {
+  const source = useSatelliteManifest();
+  return useMemo(() => (source ? (view: MapViewport, px: number) => satelliteImages(source.manifest, source.base, view, px) : undefined), [source]);
+}
+
+// The drone shot over a LAND card (`ShopLandAerial`). A card's artwork is 188px tall and 220 to 420px wide: the shot is
+// planned as wide as the widest, and its middle, where the LAND is, fits the narrowest.
+const CARD_HEIGHT_PX = 188;
+const SHOT_ASPECT = 420 / 188;
+const NARROWEST_ASPECT = 220 / 188;
+/** The shot's height in parcels at least, and the room it leaves around the LAND. */
+const SHOT_MIN_HEIGHT = 3;
+const SHOT_MARGIN = 1.2;
+/** How far the shot zooms in while hovered (ShopLandAerial.module.css). */
+const SHOT_ZOOM = 1.12;
+/** Past this level a card shows little more and loads much more. */
+const SHOT_MAX_LEVEL = 7;
+
+/**
+ * The drone shot of the LAND made of `parcels`, for a screen of `devicePixelRatio`: centred on the LAND with room
+ * around it, at the level that stays sharp through the zoom. Null when part of it has no capture.
+ */
+export function landAerial(manifest: SatelliteManifest, base: string, parcels: readonly Coord[], devicePixelRatio: number): ShopLandAerialShot | null {
+  if (!parcels.length) return null;
+  const xs = parcels.map((p) => p.x);
+  const ys = parcels.map((p) => p.y);
+  const [minX, maxX, minY, maxY] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+  const height = Math.max(SHOT_MIN_HEIGHT, maxY - minY + 1 + 2 * SHOT_MARGIN, (maxX - minX + 1 + 2 * SHOT_MARGIN) / NARROWEST_ASPECT);
+  const width = height * SHOT_ASPECT;
+  // parcel space: parcel (x, y) spans [x - 1, x] × [y - 1, y]
+  const cx = (minX - 1 + maxX) / 2;
+  const cy = (minY - 1 + maxY) / 2;
+  const rect = { xMin: cx - width / 2, xMax: cx + width / 2, yMin: cy - height / 2, yMax: cy + height / 2 };
+  const level = Math.min(SHOT_MAX_LEVEL, levelFor((CARD_HEIGHT_PX / height) * devicePixelRatio * SHOT_ZOOM * SHARPEN));
+  const tiles: ShopLandAerialShot["tiles"][number][] = [];
+  for (const tile of tilesOf(rect, level)) {
+    const path = satelliteTilePath(manifest, tile);
+    if (path === null) return null;
+    const r = tileRect(tile);
+    tiles.push({ key: tileKey(tile), url: `${base}/${path.replace(/\.ktx2$/, ".jpg")}`, left: r.xMin - rect.xMin, top: rect.yMax - r.yMax, size: tileParcels(tile.level) });
+  }
+  if (!tiles.length) return null;
+  return { width, height, tiles, parcels: parcels.map((p) => ({ left: p.x - 1 - rect.xMin, top: rect.yMax - p.y })) };
+}
+
+/** {@link landAerial} for this screen, once the node's manifest is known. Needs a TanStack Query client above it. */
+export function useLandAerial(parcels: readonly Coord[]): ShopLandAerialShot | undefined {
+  const source = useSatelliteManifest();
+  const key = parcels.map((p) => `${p.x},${p.y}`).join(";");
+  return useMemo(
+    () => (source && typeof window !== "undefined" ? (landAerial(source.manifest, source.base, parcels, window.devicePixelRatio || 1) ?? undefined) : undefined),
+    // the parcels by value: a host may build a new array each render
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [source, key],
+  );
 }

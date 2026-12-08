@@ -4,6 +4,7 @@ import {
   type ShopCardLinkComponent
 } from '../../components/ShopCard/ShopCard'
 import { GeneralMapPin } from '../../foundations/icons/general'
+import { ShopLandAerial, type ShopLandAerialShot } from './ShopLandAerial'
 import styles from './ShopPropertyCards.module.css'
 
 /** The design system's shop/land icon (LAND: a road), drawn in the text colour. */
@@ -17,7 +18,8 @@ function LandGlyph() {
 
 /**
  * A LAND on the design system's shop-card (type=land): its map under the pin flap, the name, its network, the
- * coordinates (or the estate's size) and the LAND chip, and its price in MANA.
+ * coordinates (or the estate's size) and the LAND chip, and its price in MANA. With `aerial`, hovering or focusing
+ * the card shows a drone shot of the LAND over the map (`ShopLandAerial`).
  */
 export function ShopLandCard({
   name,
@@ -30,7 +32,9 @@ export function ShopLandCard({
   sale,
   rent,
   location,
-  kind = 'parcel'
+  kind = 'parcel',
+  aerial,
+  aerialLabel
 }: {
   name: string
   href: string
@@ -44,6 +48,10 @@ export function ShopLandCard({
   /** A parcel's coordinates (drawn with a pin) or an estate's size. */
   location?: string
   kind?: 'parcel' | 'estate'
+  /** The drone shot shown on hover; the host plans it from the satellite tiles. */
+  aerial?: ShopLandAerialShot
+  /** The coordinates written on the shot. */
+  aerialLabel?: string
 }) {
   const rentalPrice =
     rent === undefined ? undefined : (
@@ -63,14 +71,18 @@ export function ShopLandCard({
       data-testid="land-card"
       artwork={
         image ? (
-          <img
-            className={styles.map}
-            src={image}
-            alt=""
-            loading={position !== undefined && position < 6 ? 'eager' : 'lazy'}
-            decoding="async"
-            fetchPriority={position !== undefined && position < 3 ? 'high' : undefined}
-          />
+          <>
+            <img
+              className={styles.map}
+              src={image}
+              alt=""
+              loading={position !== undefined && position < 6 ? 'eager' : 'lazy'}
+              decoding="async"
+              fetchPriority={position !== undefined && position < 3 ? 'high' : undefined}
+            />
+            {/* the rental badge holds the bottom left corner, so the shot writes no coordinates under it */}
+            {aerial ? <ShopLandAerial shot={aerial} label={rent === undefined ? aerialLabel : undefined} buy={sale !== undefined} /> : null}
+          </>
         ) : undefined
       }
       mediaBadges={rent !== undefined && <span className={styles.rental}>Listed for rent</span>}

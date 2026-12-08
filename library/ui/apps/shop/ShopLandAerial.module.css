@@ -1,0 +1,103 @@
+/* The drone shot over a LAND card's map. It covers the artwork the way an image with object-fit: cover would: as
+   wide as the card or as tall as it, whichever covers, so a card of any width shows the shot's middle. */
+.root {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  overflow: hidden;
+  container-type: size;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.22s ease;
+}
+
+.root[data-active] {
+  opacity: 1;
+}
+
+.shot {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: max(100cqw, calc(100cqh * var(--shot-ratio)));
+  aspect-ratio: var(--shot-aspect);
+  transform: translate(-50%, -50%) scale(1);
+  transition: transform 0.3s ease;
+}
+
+/* The slow push in while the card is hovered. */
+.root[data-active] .shot {
+  transform: translate(-50%, -50%) scale(1.12);
+  transition: transform 3.2s cubic-bezier(0.2, 0.6, 0.3, 1);
+}
+
+.tile {
+  position: absolute;
+  display: block;
+  max-width: none;
+  user-select: none;
+}
+
+.outline {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  fill: none;
+  stroke: var(--dcl-brand-ruby);
+  stroke-width: 3px;
+  stroke-linecap: square;
+  filter: drop-shadow(0 0 4px var(--dcl-brand-ruby));
+}
+
+/* vector-effect is not inherited: on the path, the line stays 3px whatever the shot's scale. */
+.outline path {
+  vector-effect: non-scaling-stroke;
+}
+
+.label,
+.buy {
+  position: absolute;
+  bottom: var(--dcl-space-8);
+  color: var(--dcl-neutrals-white);
+  font-size: var(--dcl-font-size-body-xs);
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.label {
+  left: var(--dcl-space-8);
+  padding: 0.25rem 0.5rem;
+  border-radius: 1rem;
+  background: var(--dcl-neutrals-onix);
+}
+
+.buy {
+  right: var(--dcl-space-8);
+  padding: 0.375rem 0.875rem;
+  border-radius: var(--dcl-radius-sm);
+  background: var(--dcl-brand-ruby);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .root,
+  .shot,
+  .root[data-active] .shot {
+    transition: none;
+  }
+
+  .root[data-active] .shot {
+    transform: translate(-50%, -50%);
+  }
+}
+
+@media (forced-colors: active) {
+  .outline {
+    stroke: Highlight;
+    filter: none;
+  }
+}
