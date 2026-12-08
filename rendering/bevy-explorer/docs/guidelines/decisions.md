@@ -250,13 +250,16 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     reads nothing for 30 seconds. A descent starts when the median frame times of the last two 30 second readings are over
     the target by 20% of it between them (one reading 20% over starts it alone, one marginal
     reading does not), the CPU side is under 85% of the frame, the GPU time (where
-    present) is at least the CPU side and no hold is running. Each rung is then read over 10 seconds after a 1 second settle, and
+    present) is at least the CPU side. Each rung is then read over 10 seconds after a 1 second settle, and
     the descent ends on the first rung whose frame is shorter than where the descent started
     (by the larger of 1.5 ms and 6%). A frame near its target is not enough by itself: after a
     descent that started just over the threshold it shows the frame eased, not that the rung
     did it. The gain is measured across rungs because frames snap to the display's refresh, so
-    one rung alone may change nothing. The
-    next descent after a kept rung waits 2 minutes. A descent in which no rung helped stays
+    one rung alone may change nothing. Nothing
+    waits after a kept rung: its own reading counts as the one before, so the next 30 second
+    reading on it can start the next descent, about 40 seconds a rung while the frame stays
+    over the target. Since graphics are never raised, a longer wait would only keep the player
+    on a slow frame. A descent in which no rung helped stays
     on the lowest rung and none is tried until the next boundary: a trial cannot tell a rung's
     effect from a change of load under it, and an unclear result costs quality until the next
     teleport rather than frame time. It returns to where it started only when it shows the
@@ -281,9 +284,11 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     period and over the target, which a full descent in which no rung helped did not shorten,
     is taken as the display's rate and becomes the effective target; a frame clearly shorter
     than that period clears it, and it survives a boundary.
-  - The HUD shows a message once the controller has stayed 10 seconds on a rung lower than the
-    lowest it has told the player about for this ladder, so a descent is named where it ended
-    and the same depth is not announced again after each teleport.
+  - The HUD shows two messages for a run of descents, not one a rung: one when a rung lower
+    than the lowest the player was told about for this ladder is kept (graphics are being
+    lowered), and one where it ended, which names what is lowered: a reading on a rung that
+    starts no descent, or the lowest rung. The same depth is not announced again after each
+    teleport.
 - **Sun shadows keep bevy's default bias.** Unity's `DepthBias` (1.75 or 1.56 texels, times
   URP's soft kernel radius 2.5) is a depth bias, not a normal bias, and carried over as bevy's
   normal bias it offset each lookup about half a metre on Low at 60 m, dropping thin and contact

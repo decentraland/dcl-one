@@ -262,7 +262,7 @@ export type BevyApiInterface = {
   /** The signed-in wallet's platform ban: now, then again on every change. Optional: absent on
    *  runtimes whose SystemApi predates it. */
   getPlatformBanStream?: () => Promise<AsyncIterable<PlatformBanNotice>>
-  /** What Auto Graphics lowered, once each time it settles on lower graphics. Optional: absent on
+  /** What Auto Graphics lowered, when it starts lowering graphics and when it stops. Optional: absent on
    *  runtimes whose SystemApi predates it. */
   getAutoGraphicsStream?: () => Promise<AsyncIterable<AutoGraphicsNotice>>
   /** Checks the platform ban now; resolves with what is known once that check ends. Optional:

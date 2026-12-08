@@ -697,7 +697,7 @@ preview socket; the engine relays it (`textureOptimization`, from `getTextureOpt
 
 ## Auto Graphics message
 
-Each time Auto Graphics settles on lower graphics for the session, the engine relays what it lowered
+When Auto Graphics starts lowering graphics for the session, and when it stops, the engine relays what it lowered
 (`autoGraphics`, from `getAutoGraphicsStream`, `bridge-scene/src/domains/autoGraphics.ts`) and the shared
 HUD's `library/ui/apps/hud/features/autoGraphics/autoGraphicsToast.tsx` shows it as one toast under the key
 `autoGraphics`. Expectations:
@@ -706,6 +706,9 @@ HUD's `library/ui/apps/hud/features/autoGraphics/autoGraphicsToast.tsx` shows it
   Bloom off": only the parts that apply) and that the saved settings did not change. It has a Dismiss and a
   **Settings** button (accessible name "Open graphics settings") and goes after 15 s; a later message
   replaces it in place.
+- While the engine is still lowering (`lowering`), the toast says "Lowering graphics to keep things
+  smooth…" with the same reassurance and buttons and no list of what changed; the message that follows
+  when it stops replaces it and names what changed.
 - It shows only while the session is in the world and the HUD's chrome is up (no menu page, editor, photo mode,
   hidden HUD or popup over the HUD, and not the embedded mode). A message arriving at any other time is dropped, not held, and the
   toast goes when the chrome goes.

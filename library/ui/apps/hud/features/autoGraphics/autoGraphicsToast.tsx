@@ -1,5 +1,5 @@
-// The Auto Graphics message: each time the engine settles on lower graphics for the session, one
-// toast says what changed and that the saved settings did not. It is shown only while the player
+// The Auto Graphics message: one toast when the engine starts lowering graphics for the session, and
+// one when it stops, which says what changed; both say that the saved settings did not. It is shown only while the player
 // is in the world with the HUD's chrome up; a notice arriving at any other time (a menu page, photo
 // mode, the editor, the lobby, a hidden HUD, a popup over the HUD) is dropped, not held for later, since the picture it
 // describes has changed again by then. A later notice replaces the toast in place.
@@ -10,6 +10,7 @@ import { dismissToast, showToast } from '../../design'
 
 export const AUTO_GRAPHICS_TOAST_KEY = 'autoGraphics'
 export const AUTO_GRAPHICS_TITLE = 'Graphics lowered to keep things smooth'
+export const AUTO_GRAPHICS_LOWERING_TITLE = 'Lowering graphics to keep things smooth…'
 const AUTO_GRAPHICS_REASSURANCE = "Your saved settings haven't changed. You can turn off Auto Graphics in Settings."
 /** How long the toast stays when the player does nothing. */
 export const AUTO_GRAPHICS_TOAST_MS = 15_000
@@ -27,10 +28,11 @@ export function autoGraphicsSummary(notice: AutoGraphicsNotice): string {
 
 /** Show the toast for a notice; `openSettings` opens Settings on the Performance tab. */
 function showAutoGraphicsToast(notice: AutoGraphicsNotice, openSettings: () => void): void {
-  const summary = autoGraphicsSummary(notice)
+  // what is lowered so far is not named: it is still changing
+  const summary = notice.lowering ? '' : autoGraphicsSummary(notice)
   showToast(
     <>
-      <strong>{AUTO_GRAPHICS_TITLE}</strong>
+      <strong>{notice.lowering ? AUTO_GRAPHICS_LOWERING_TITLE : AUTO_GRAPHICS_TITLE}</strong>
       {summary !== '' && (
         <>
           <br />

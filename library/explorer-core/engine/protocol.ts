@@ -1271,7 +1271,7 @@ export interface PlatformBanMessage {
   ban: PlatformBanNotice
 }
 
-/** What Auto Graphics lowered for the session, once each time it settles on lower graphics
+/** What Auto Graphics lowered for the session, when it starts lowering graphics and when it stops
  *  (scene → page). Not repeated on `hello`. */
 export interface AutoGraphicsMessage {
   kind: 'autoGraphics'

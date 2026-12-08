@@ -855,7 +855,7 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
   const onWorldShown = (): void => {
     if (autoGraphicsSent || new URLSearchParams(location.search).get('mockautographics') !== '1') return
     autoGraphicsSent = true
-    setTimeout(() => reply({ kind: 'autoGraphics', notice: { shadowsOff: true, renderScalePercent: 70, bloomOff: false } }), 4000)
+    setTimeout(() => reply({ kind: 'autoGraphics', notice: { lowering: false, shadowsOff: true, renderScalePercent: 70, bloomOff: false } }), 4000)
   }
   const spawnPlayer = (): void => {
     setTimeout(() => {

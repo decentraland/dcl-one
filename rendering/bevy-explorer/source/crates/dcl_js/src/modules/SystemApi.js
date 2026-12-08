@@ -708,8 +708,8 @@ module.exports.getPlatformBanStream = async function() {
   return streamGenerator();
 }
 
-// what Auto Graphics lowered, once each time it settles on lower graphics
-// type AutoGraphicsNotice = { shadowsOff: bool, renderScalePercent: number | null, bloomOff: bool }
+// what Auto Graphics lowered, when it starts lowering graphics and when it stops
+// type AutoGraphicsNotice = { lowering: bool, shadowsOff: bool, renderScalePercent: number | null, bloomOff: bool }
 module.exports.getAutoGraphicsStream = async function() {
   const rid = await Deno.core.ops.op_get_auto_graphics_stream();
 

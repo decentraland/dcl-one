@@ -1,5 +1,5 @@
 // What Auto Graphics lowered for the session, relayed to the page.
-//   from: SystemApi.getAutoGraphicsStream (one notice each time it settles on lower graphics)
+//   from: SystemApi.getAutoGraphicsStream (a notice when it starts lowering graphics and when it stops)
 //   to:   the page, as `autoGraphics`
 // A notice is a one-shot event, so it is not sent again on `hello`.
 import { BevyApi } from '../bevy-api'

@@ -1,5 +1,5 @@
-//! `GetAutoGraphicsStream`: each time Auto Graphics settles on lower graphics, the streams get
-//! an `AutoGraphicsNotice`. The notice is a one-time event: unlike a state stream, nothing is
+//! `GetAutoGraphicsStream`: when Auto Graphics starts lowering graphics, and when it stops on
+//! lower graphics, the streams get an `AutoGraphicsNotice`. The notice is a one-time event: unlike a state stream, nothing is
 //! sent on subscribe, and a notice raised before a stream opened is not replayed.
 
 use bevy::{
@@ -19,17 +19,19 @@ use system_bridge::{AutoGraphicsNotice, SystemApi};
 
 use crate::auto_graphics::AutoGraphics;
 
-/// Auto Graphics settled on lower graphics than it has told the player about; carries what is
-/// lowered. `sample`: raised by the console to check the HUD, not by the controller.
+/// Auto Graphics is lowering graphics (`lowering`) or has stopped on lower graphics than it has
+/// told the player about; carries what is lowered. `sample`: raised by the console to check the HUD, not by the controller.
 #[derive(Event, Clone, Copy)]
 pub(crate) struct AutoGraphicsRaised {
     pub adjusted: AutoGraphics,
+    pub lowering: bool,
     pub sample: bool,
 }
 
 /// What the HUD is told about lowered graphics.
-fn notice(adjusted: &AutoGraphics) -> AutoGraphicsNotice {
+fn notice(adjusted: &AutoGraphics, lowering: bool) -> AutoGraphicsNotice {
     AutoGraphicsNotice {
+        lowering,
         shadows_off: adjusted.shadows == Some(ShadowSetting::Off),
         render_scale_percent: adjusted
             .render_scale
@@ -57,11 +59,16 @@ fn publish_auto_graphics(
         }
     }
     streams.streams.retain(|stream| !stream.is_closed());
-    for AutoGraphicsRaised { adjusted, sample } in raised.read() {
+    for AutoGraphicsRaised {
+        adjusted,
+        lowering,
+        sample,
+    } in raised.read()
+    {
         if !sample {
             streams.raised = streams.raised.wrapping_add(1);
         }
-        let notice = notice(adjusted);
+        let notice = notice(adjusted, *lowering);
         for stream in &streams.streams {
             let _ = stream.send(notice.clone());
         }
@@ -104,10 +111,12 @@ mod tests {
             .send_event(SystemApi::GetAutoGraphicsStream(sender));
         app.world_mut().send_event(AutoGraphicsRaised {
             adjusted: lowered(),
+            lowering: false,
             sample: false,
         });
         app.update();
         let expected = AutoGraphicsNotice {
+            lowering: false,
             shadows_off: true,
             render_scale_percent: Some(70),
             bloom_off: false,
@@ -118,6 +127,7 @@ mod tests {
         // a sample notice is delivered, not counted
         app.world_mut().send_event(AutoGraphicsRaised {
             adjusted: lowered(),
+            lowering: false,
             sample: true,
         });
         app.update();

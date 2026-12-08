@@ -26,7 +26,7 @@ vi.mock('../../features/session/useEngineSession', async (importOriginal) => {
   }
 })
 
-const NOTICE: AutoGraphicsNotice = { shadowsOff: true, renderScalePercent: 70, bloomOff: false }
+const NOTICE: AutoGraphicsNotice = { lowering: false, shadowsOff: true, renderScalePercent: 70, bloomOff: false }
 const toast = (): HTMLElement | null => screen.queryByRole('button', { name: 'Open graphics settings' })
 
 const snapshot = (): PhotoModeSnapshot => ({

@@ -5,6 +5,7 @@ import { renderSession, enterAsGuest } from '../harness'
 import { ToastHost, dismissToast, openPopup, resetPopups } from '../../design'
 import { getSettingsTab, setSettingsTab, subscribeSettingsTab } from '../../features/settings/settingsTab'
 import {
+  AUTO_GRAPHICS_LOWERING_TITLE,
   AUTO_GRAPHICS_TITLE,
   AUTO_GRAPHICS_TOAST_KEY,
   AUTO_GRAPHICS_TOAST_MS,
@@ -13,8 +14,8 @@ import {
 } from '../../features/autoGraphics/autoGraphicsToast'
 import type { AutoGraphicsNotice } from '@explorer-core/engine/generated'
 
-const NOTICE: AutoGraphicsNotice = { shadowsOff: true, renderScalePercent: 70, bloomOff: false }
-const ALL: AutoGraphicsNotice = { shadowsOff: true, renderScalePercent: 50, bloomOff: true }
+const NOTICE: AutoGraphicsNotice = { lowering: false, shadowsOff: true, renderScalePercent: 70, bloomOff: false }
+const ALL: AutoGraphicsNotice = { lowering: false, shadowsOff: true, renderScalePercent: 50, bloomOff: true }
 
 const toast = () => screen.queryByRole('button', { name: 'Open graphics settings' })
 
@@ -108,7 +109,16 @@ describe('the auto graphics toast', () => {
   it('words only the parts that changed', () => {
     expect(autoGraphicsSummary(NOTICE)).toBe('Shadows off · Resolution 70%')
     expect(autoGraphicsSummary(ALL)).toBe('Shadows off · Resolution 50% · Bloom off')
-    expect(autoGraphicsSummary({ shadowsOff: false, renderScalePercent: null, bloomOff: true })).toBe('Bloom off')
+    expect(autoGraphicsSummary({ lowering: false, shadowsOff: false, renderScalePercent: null, bloomOff: true })).toBe('Bloom off')
+  })
+
+  it('says graphics are being lowered, without naming what, while the engine is still lowering', () => {
+    mount({ ...NOTICE, lowering: true, id: 3 })
+    const status = screen.getByRole('status')
+    expect(status.textContent).toContain(AUTO_GRAPHICS_LOWERING_TITLE)
+    expect(status.textContent).not.toContain(AUTO_GRAPHICS_TITLE)
+    expect(status.textContent).not.toContain('Shadows off')
+    expect(status.textContent).toContain("Your saved settings haven't changed")
   })
 
   it('shows nothing without a notice', () => {

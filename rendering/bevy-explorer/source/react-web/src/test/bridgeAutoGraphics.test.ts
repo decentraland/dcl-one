@@ -8,8 +8,8 @@ vi.mock('../../bridge-scene/node_modules/@dcl/sdk/ecs.js', () => ({
 }))
 
 const notices: AutoGraphicsNotice[] = [
-  { shadowsOff: true, renderScalePercent: 70, bloomOff: false },
-  { shadowsOff: true, renderScalePercent: null, bloomOff: true }
+  { lowering: true, shadowsOff: true, renderScalePercent: 70, bloomOff: false },
+  { lowering: false, shadowsOff: true, renderScalePercent: null, bloomOff: true }
 ]
 const { api } = vi.hoisted(() => ({ api: {} as Record<string, unknown> }))
 vi.mock('../../bridge-scene/src/bevy-api', () => ({ BevyApi: api }))

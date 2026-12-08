@@ -4,7 +4,8 @@
 //! the last two readings are over the target by [`OVER_TARGET_SUM`] of it between them, so one
 //! reading that far over starts it alone and one marginal reading does not. Each rung of a
 //! descent is read over a short window, and the descent ends on the first rung that shortened the
-//! frame, measured from where it started. A descent in which no rung helped stays on the lowest
+//! frame, measured from where it started. Nothing waits after a kept rung: its own reading counts
+//! as the one before, so the next reading on it can start the next descent. A descent in which no rung helped stays on the lowest
 //! rung and none is tried until the next boundary: a trial cannot tell a rung's effect from a
 //! change of load, and an unclear result costs quality rather than frame time. It returns to where
 //! it started only when it shows the frame pinned at the display's refresh. The rungs, in the order measured to buy the
@@ -83,11 +84,6 @@ const CPU_BOUND_SHARE: f32 = 0.85;
 /// the descent started from.
 const MIN_GAIN_MS: f32 = 1.5;
 const MIN_GAIN_SHARE: f32 = 0.06;
-/// The wait before the next descent after a rung was kept.
-const RUNG_HOLD_SECONDS: f64 = 120.0;
-/// How long the controller stays on a lower rung before the player is told: a descent stops on
-/// several rungs on its way down, and the message names where it ended.
-const ANNOUNCE_AFTER_SECONDS: f64 = 10.0;
 /// Where the display's refresh is not known (the web), frames pinned at one of these periods
 /// (30, 50, 60, 75, 90, 100, 120, 144, 165 and 240 Hz; a browser saving energy can hold a page to
 /// 30), within [`REFRESH_TOLERANCE`] and with a spread
@@ -117,6 +113,17 @@ impl Phase {
     }
 }
 
+/// What a completed reading decided, for the messages.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Outcome {
+    /// A descent ended on a rung that shortened the frame.
+    Kept,
+    /// A reading on the rung in use started no descent.
+    Stays,
+    /// A descent in which no rung helped ended on the lowest rung.
+    HeldLowest,
+}
+
 /// The frame time to reach.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Limits {
@@ -137,7 +144,8 @@ struct Controller {
     window_started: Option<f64>,
     settle_until: f64,
     warm_until: f64,
-    lower_hold_until: f64,
+    /// What the reading this frame closed decided; `None` on a frame that closed none.
+    outcome: Option<Outcome>,
     /// A descent in which no rung helped has ended: none is tried again by this controller.
     gave_up: bool,
     /// How far over the target the reading before the last was, as a share of the target; 0 when
@@ -169,7 +177,7 @@ impl Controller {
             window_started: None,
             settle_until: 0.0,
             warm_until: now + WARMUP_SECONDS,
-            lower_hold_until: 0.0,
+            outcome: None,
             gave_up: false,
             previous_excess: 0.0,
             display_ms,
@@ -215,6 +223,7 @@ impl Controller {
         gpu_ms: Option<f32>,
         limits: Limits,
     ) -> i32 {
+        self.outcome = None;
         if frame_ms > STALL_MS {
             self.clear_window();
             return self.steps;
@@ -270,19 +279,15 @@ impl Controller {
                 let cpu_bound = cpu_ms >= frame_ms * CPU_BOUND_SHARE;
                 // with no GPU time the wall time and the CPU timers decide alone
                 let gpu_bound = gpu_ms.is_none_or(|gpu| gpu >= cpu_ms);
-                if over_target
-                    && !cpu_bound
-                    && gpu_bound
-                    && !self.gave_up
-                    && self.steps > 0
-                    && now >= self.lower_hold_until
-                {
+                if over_target && !cpu_bound && gpu_bound && !self.gave_up && self.steps > 0 {
                     self.phase = Phase::TryingLower {
                         from_steps: self.steps,
                         from_ms: frame_ms,
                     };
                     self.trial_spread = spread;
                     self.set_steps(self.steps - 1, now);
+                } else {
+                    self.outcome = Some(Outcome::Stays);
                 }
             }
             Phase::TryingLower {
@@ -292,9 +297,11 @@ impl Controller {
                 // only a shorter frame keeps a rung: a frame near its target after a descent that
                 // started just over it shows the frame eased, not that the rung did it
                 if helped(from_ms, frame_ms) {
+                    // the rung's own reading is the one before the next: the next reading
+                    // on this rung can start the next descent
                     self.phase = Phase::Steady;
-                    self.previous_excess = 0.0;
-                    self.lower_hold_until = now + RUNG_HOLD_SECONDS;
+                    self.previous_excess = ((frame_ms - target_ms) / target_ms).max(0.0);
+                    self.outcome = Some(Outcome::Kept);
                 } else if self.steps > 0 {
                     self.set_steps(self.steps - 1, now);
                 } else {
@@ -306,6 +313,8 @@ impl Controller {
                     self.gave_up = true;
                     if !limits.refresh_known && self.learn_display_rate(from_ms, target_ms) {
                         self.set_steps(from_steps, now);
+                    } else {
+                        self.outcome = Some(Outcome::HeldLowest);
                     }
                 }
             }
@@ -391,7 +400,6 @@ impl Plugin for AutoGraphicsPlugin {
                     ("GPU ms (median)", "gpuMs"),
                     ("Display ms (0: not learned)", "displayMs"),
                     ("Warm-up left (s)", "warmUpSeconds"),
-                    ("Next descent allowed in (s)", "lowerHoldSeconds"),
                     ("Waiting for a boundary", "waitingForBoundary"),
                     ("Messages raised", "notices"),
                 ],
@@ -527,8 +535,8 @@ struct Running {
     inputs: LadderInputs,
     ladder: Vec<AutoGraphics>,
     controller: Controller,
-    /// When the controller last settled, and on which rung.
-    settled: Option<(f64, i32)>,
+    /// The player was told graphics are being lowered and not yet where it ended.
+    lowering_told: bool,
 }
 
 impl AutoGraphicsState {
@@ -559,32 +567,39 @@ fn target_frame_ms(config: &AppConfig, refresh_hz: Option<usize>) -> f32 {
     1000.0 / fps.max(1) as f32
 }
 
-/// Whether to tell the player of a lower rung, and the lowest rung announced afterwards. The
-/// message is raised once the controller has stayed on a rung below the lowest announced one for
-/// [`ANNOUNCE_AFTER_SECONDS`] (`settled_seconds`, from [`track_settled`]).
-fn announce_rule(announced: i32, steps: i32, settled_seconds: Option<f64>) -> (bool, i32) {
-    if steps < announced && settled_seconds.is_some_and(|seconds| seconds >= ANNOUNCE_AFTER_SECONDS)
-    {
-        (true, steps)
-    } else {
-        (false, announced)
-    }
+/// What the player is told.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Message {
+    /// A first rung was kept: graphics are being lowered.
+    Lowering,
+    /// The lowering stopped; the message names the rung it ended on.
+    Lowered,
 }
 
-/// Keeps when the controller settled on its rung: unset while it is trying, restarted when the
-/// rung changes. Returns the seconds it has been settled.
-fn track_settled(
-    settled: &mut Option<(f64, i32)>,
-    phase: Phase,
+/// The message a reading's `outcome` raises on rung `steps`, with `announced`, the lowest rung
+/// the player was told about, and `lowering_told`, both kept up to date. The player is told
+/// once when a rung below `announced` is kept, and once where it ended: a reading on a rung that
+/// starts no descent, or the lowest rung. A rung the player was told about is not named again.
+fn message_rule(
+    lowering_told: &mut bool,
+    announced: &mut i32,
     steps: i32,
-    now: f64,
-) -> Option<f64> {
-    if phase != Phase::Steady {
-        *settled = None;
-    } else if settled.is_none_or(|(_, rung)| rung != steps) {
-        *settled = Some((now, steps));
+    outcome: Option<Outcome>,
+) -> Option<Message> {
+    let outcome = outcome?;
+    if steps >= *announced {
+        *lowering_told = false;
+        None
+    } else if steps == 0 || outcome != Outcome::Kept {
+        *lowering_told = false;
+        *announced = steps;
+        Some(Message::Lowered)
+    } else if !*lowering_told {
+        *lowering_told = true;
+        Some(Message::Lowering)
+    } else {
+        None
     }
-    settled.map(|(since, _)| now - since)
 }
 
 /// Overrides what `rung` lowers and ends what the controller overrode and `rung` does not lower.
@@ -735,7 +750,7 @@ fn auto_adjust_graphics(
             inputs,
             ladder,
             controller,
-            settled: None,
+            lowering_told: false,
         });
         // the player's settings are in effect from here, also while a pause skips the rest
         give_back(&mut config, &mut state.applied);
@@ -766,14 +781,17 @@ fn auto_adjust_graphics(
             .frame(now, frame_ms, cpu_ms, breakdown.gpu_frame_time_ms, limits);
     state.display_ms = running.controller.display_ms;
     let rung = running.ladder[steps as usize];
-    let settled_seconds =
-        track_settled(&mut running.settled, running.controller.phase(), steps, now);
     let (_, announced) = state.announced.as_mut().unwrap();
-    let (announce, lowest) = announce_rule(*announced, steps, settled_seconds);
-    *announced = lowest;
-    if announce {
+    let message = message_rule(
+        &mut running.lowering_told,
+        announced,
+        steps,
+        running.controller.outcome,
+    );
+    if let Some(message) = message {
         notices.write(AutoGraphicsRaised {
             adjusted: rung,
+            lowering: message == Message::Lowering,
             sample: false,
         });
     }
@@ -788,8 +806,7 @@ fn auto_adjust_graphics(
 /// (while something else holds a field the ladder lowers and keeps the controller off with the
 /// setting on: `"hostRenderScale"` for the render scale, `"runOverride"` for shadows or bloom;
 /// else `null`), the seconds left of the warm-up
-/// (`warmUpSeconds`, 0 after) and before the next descent may start after a kept rung
-/// (`lowerHoldSeconds`), `waitingForBoundary` (a descent in which no rung helped ended, or something
+/// (`warmUpSeconds`, 0 after), `waitingForBoundary` (a descent in which no rung helped ended, or something
 /// else ended one of the controller's overrides, and none is tried until the next boundary) and `notices`, the number of messages the controller raised this session (the sample message is
 /// not counted).
 #[derive(clap::Parser, ConsoleCommand)]
@@ -824,7 +841,6 @@ fn auto_graphics_state(
             "gpuMs": controller.and_then(|c| c.last_gpu_ms),
             "displayMs": controller.map(|c| c.display_ms),
             "warmUpSeconds": controller.map(|c| remaining(c.warm_until)),
-            "lowerHoldSeconds": controller.map(|c| remaining(c.lower_hold_until)),
             "waitingForBoundary": if state.ended_outside.is_some() {
                 Some(true)
             } else {
@@ -853,6 +869,7 @@ fn auto_graphics_notice(
             render_scale: Some(0.7),
             bloom: None,
         },
+        lowering: false,
         sample: true,
     });
     cmd.reply_ok("raised");
@@ -950,7 +967,7 @@ mod tests {
     }
 
     #[test]
-    fn keeps_the_first_rung_whose_gain_passes_the_threshold_and_waits_before_the_next_descent() {
+    fn keeps_the_first_rung_whose_gain_passes_the_threshold_and_the_next_reading_decides_again() {
         let mut controller = controller();
         let mut now = 0.0;
         while !(controller.steps() < 10 && controller.phase() == Phase::Steady) {
@@ -966,10 +983,11 @@ mod tests {
             run(&mut controller, &mut now, until, ramp);
             assert!(now < 600.0, "no second descent");
         }
+        // 20 ms is 20% over the target on the kept rung's own reading and on the next
+        let waited = now - kept_at;
         assert!(
-            now - kept_at >= RUNG_HOLD_SECONDS - 0.2,
-            "descended again after {:.1} s",
-            now - kept_at
+            (WINDOW_SECONDS..WINDOW_SECONDS + 3.0).contains(&waited),
+            "descended again after {waited:.1} s"
         );
     }
 
@@ -1172,24 +1190,48 @@ mod tests {
     }
 
     #[test]
-    fn a_rung_below_the_lowest_announced_is_announced_once_settled() {
-        let top = 5;
-        // settled on the rung below the top: announced once
-        assert_eq!(
-            announce_rule(top, 4, Some(ANNOUNCE_AFTER_SECONDS)),
-            (true, 4)
-        );
-        // not before the rung has held, nor while trying
-        assert_eq!(announce_rule(top, 4, Some(1.0)), (false, top));
-        assert_eq!(announce_rule(top, 4, None), (false, top));
+    fn a_walk_is_told_when_its_first_rung_is_kept_and_where_it_ended() {
+        let (mut told, mut announced) = (false, 5);
+        macro_rules! rule {
+            ($steps:expr, $outcome:expr) => {
+                message_rule(&mut told, &mut announced, $steps, $outcome)
+            };
+        }
+        // no reading closed, or a reading on the player's own rung
+        assert_eq!(rule!(5, None), None);
+        assert_eq!(rule!(5, Some(Outcome::Stays)), None);
+        // the first kept rung, then further ones in the same walk
+        assert_eq!(rule!(4, Some(Outcome::Kept)), Some(Message::Lowering));
+        assert_eq!(rule!(3, None), None);
+        assert_eq!(rule!(3, Some(Outcome::Kept)), None);
+        // a reading that starts no descent ends it
+        assert_eq!(rule!(3, Some(Outcome::Stays)), Some(Message::Lowered));
+        assert_eq!(announced, 3);
+        assert_eq!(rule!(3, Some(Outcome::Stays)), None);
+        // a later walk from there
+        assert_eq!(rule!(2, Some(Outcome::Kept)), Some(Message::Lowering));
+        assert_eq!(rule!(0, Some(Outcome::Kept)), Some(Message::Lowered));
+        assert_eq!(announced, 0);
     }
 
     #[test]
-    fn the_same_depth_or_a_higher_rung_is_not_announced_again() {
-        let held = Some(ANNOUNCE_AFTER_SECONDS);
-        assert_eq!(announce_rule(4, 4, held), (false, 4));
-        assert_eq!(announce_rule(4, 5, held), (false, 4));
-        assert_eq!(announce_rule(4, 3, held), (true, 3));
+    fn a_descent_that_ends_on_the_lowest_rung_is_told_once_where_it_ended() {
+        let (mut told, mut announced) = (false, 5);
+        assert_eq!(
+            message_rule(&mut told, &mut announced, 0, Some(Outcome::HeldLowest)),
+            Some(Message::Lowered)
+        );
+        assert_eq!((told, announced), (false, 0));
+    }
+
+    #[test]
+    fn a_rung_the_player_was_told_about_is_not_named_again() {
+        let (mut told, mut announced) = (false, 3);
+        let mut rule = |steps, outcome| message_rule(&mut told, &mut announced, steps, outcome);
+        assert_eq!(rule(4, Some(Outcome::Kept)), None);
+        assert_eq!(rule(3, Some(Outcome::Kept)), None);
+        assert_eq!(rule(3, Some(Outcome::Stays)), None);
+        assert_eq!(rule(2, Some(Outcome::Kept)), Some(Message::Lowering));
     }
 
     #[test]
@@ -1579,8 +1621,9 @@ mod tests {
     #[test]
     fn the_lowest_announced_rung_survives_a_boundary() {
         let mut app = lowered_app();
-        // 16 ms frames: the first rung is kept and announced once settled
-        drive_until(&mut app, 3000, |app| raised(app) == 1);
+        // 16 ms frames: the first rung is kept, and the next reading on it starts no descent:
+        // one message for each
+        drive_until(&mut app, 6000, |app| raised(app) == 2);
         app.world_mut().resource_mut::<SamplingPause>().0 =
             Some(SamplingPausedReason::LoadingScreen);
         app.update();
@@ -1595,7 +1638,7 @@ mod tests {
         let state = app.world().resource::<AutoGraphicsState>();
         assert_eq!(state.phase(), Some(Phase::Steady));
         assert!(adjusted(&app));
-        assert_eq!(raised(&app), 1);
+        assert_eq!(raised(&app), 2);
     }
 
     #[test]
