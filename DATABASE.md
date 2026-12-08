@@ -9103,8 +9103,10 @@ builder (`market::items::build_items_query`).
     live winners. Those filters keep an item by its open order whatever its
     supply.
   - **Metrics:** `catalyst_shop_item_winners_reads_total{path}` counts each
-    winners' read: `offers`, the gate's clause that sent it live (or
-    `gate_error`, a failed gate), `off`, or `mana_price`. Its denominator is the requests that read winners.
+    winners' read that answered: `offers`, the gate's clause that sent it
+    live (or `gate_error`, a failed gate), `off`, or `mana_price`. A read
+    that fails or is cancelled is not counted, as for the grouped reads. Its
+    denominator is the requests whose winners' read answered.
   - **Known limit:** W′ reads `shop.item_offer` whole, since no index leads
     with its type. One key probe per stored item order goes to
     `shop.trade_assets`.
@@ -13173,7 +13175,7 @@ A full build is the decision over every key: on dcl.dev the comparable live grou
 
 A read with `includeLegacySecondary=true` reads MANA resales, which the offers don't store; it reads live without a gate (`legacy_secondary`), as every read does while the switch is off (`off`).
 
-**A gate that fails** sends the read live too (`gate_error`), on the same snapshot: the gate runs under a savepoint, and the read rolls back to it. A failure is an SQL error, an unknown clause, or a live key whose item ID isn't canonical: the reader's binding would drop that key and serve its stored offers. A cancel is not a failure: the request's statement bound ran out (SQLSTATE 57014), so the read answers the bound's 503, as any read statement does, rather than run today's statement past the bound. The items grid's winners read through the same gate (below), so a failed gate reads their live winners.
+**A gate that fails** sends the read live too (`gate_error`), on the same snapshot: the gate runs under a savepoint, and the read rolls back to it. A failure is an SQL error, an unknown clause, or a live key whose item ID isn't canonical: the reader's binding would drop that key and serve its stored offers. A cancel is not a failure: the request's statement bound ran out (SQLSTATE 57014), so the read answers the bound's 503, as any read statement does, rather than run today's statement past the bound. A rollback to the savepoint that fails leaves no snapshot to read on, so the read answers its error: the bound's 503 when the bound cut the rollback, else the gate's own error. The items grid's winners read through the same gate (below), so a failed gate reads their live winners.
 
 The gate maps the entries as the refresh does (above), at the state's `cutoff`, with two differences. It maps no `collection` entry: one owes the read instead. And each read of an `nft` entry takes at most 9 rows: the token's stored NFT offers, and its item's open accepted legs on `trade_listing_legs_offer_item`. If either read reaches 9 rows, the token's item is mapped whether or not one of them sells it.
 
