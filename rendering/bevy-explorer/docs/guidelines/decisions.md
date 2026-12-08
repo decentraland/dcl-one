@@ -859,7 +859,13 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   Walking stays on through stops until the next press; sprint, while held, outranks it, and walking
   resumes when sprint is released. The engine still reports the key as pressed and released, so
   scenes that read `IA_WALK` see the key itself; the toggle lives in `movement-scene`. Key bindings
-  name the action Toggle Walk; no indicator shows the state beyond the avatar's pace.
+  name the action Toggle Walk; no indicator shows the state beyond the avatar's pace. Left Ctrl
+  stays a bound action, so the engine hands its press to scenes even when it starts a chord meant
+  for something else: Ctrl+wheel or Ctrl+= zoom and Ctrl+click toggle walking too and leave it
+  toggled, as do Ctrl+Tab and Ctrl+T on the web, so a player who comes back to the tab can find
+  the avatar walking with nothing on screen to say why. Possible follow-ups are a clean-tap toggle (toggle on
+  release, dropped if another action went down while the key was held or the hold was long) and a
+  HUD hint that shows the state.
 - **A scene that forces first person on a drone camera keeps the player's aim.** unity-explorer's
   first-person camera then comes back with the aim it had when the player last left first person.
   Here the camera has one aim, so first person looks along the heading and pitch the drone had.
