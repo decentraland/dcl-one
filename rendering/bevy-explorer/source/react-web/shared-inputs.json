@@ -20480,7 +20480,7 @@
     },
     {
       "path": "library/ui/components/CreditsButton/CreditsButton.tsx",
-      "sha256": "e02378a0c5307980a75c857cf58c28021d4983e8e546492736d8a5243369c758"
+      "sha256": "40e1a4df07abceda47ab9c866b85f06bd69d668aa1f31a00a87d3118b6c07e0a"
     },
     {
       "path": "library/ui/components/DateField/DateField.module.css",
