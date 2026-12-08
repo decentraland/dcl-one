@@ -13778,7 +13778,7 @@
     },
     {
       "path": "library/shop/checkout/lib/transak.ts",
-      "sha256": "e35feac7db8290f51dc9049a5093389cb61ddb5d35a57324611a918a065fefa9"
+      "sha256": "739d882be70559d7386e89dc12c04a1f32b21f5ca865d43bbd8980eada38ed9c"
     },
     {
       "path": "library/shop/discovery/freshnessState.ts",
@@ -16446,15 +16446,15 @@
     },
     {
       "path": "library/ui/apps/hud/features/minimap/Minimap.tsx",
-      "sha256": "640a1c75fbaf44cd1d4218f9aa0917e16324735c812dc95227839970fb196b7a"
+      "sha256": "267856205a5d4710f69b3eb87bf1ea5e15b4e8d6791c15df01d764f26c062082"
     },
     {
       "path": "library/ui/apps/hud/features/minimap/MinimapSettings.module.css",
-      "sha256": "1c98aaccde6a4e3bd9d1fab2e122bafbec24d4fd1cb1c596ef4fe016f1d92d43"
+      "sha256": "32906f46a66df07c3485d524c9958aae9541ec8d5ff454b1ad6ada27f826a6ab"
     },
     {
       "path": "library/ui/apps/hud/features/minimap/MinimapSettings.tsx",
-      "sha256": "ef2581cf96ad74e1cb8ec847981a129f91abe99145fa41f91ec4c667d7087153"
+      "sha256": "35bb89268f27709b5defbb1f2e3f350bb261a053bf9fc127ca00c24ee328fbb9"
     },
     {
       "path": "library/ui/apps/hud/features/minimap/MinimapTiles.tsx",
@@ -17254,7 +17254,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/chatTranslation.test.tsx",
-      "sha256": "576cf94950b01e4684edc3363e2cc368f51bcd102875d41b51811b0fd6d91438"
+      "sha256": "60706c4acbd8679eae81d978dd3028c443e9a14286602f1d430fd965a580311b"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/clicks.test.tsx",
@@ -17482,7 +17482,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/minimap.render.test.tsx",
-      "sha256": "0c79350c9196498a01466ad1c278251912092c94fe8249472b79ff7f3c6edb49"
+      "sha256": "805e79e72016e68da65a4729e791128d5ee3a9af29a4068b3c6d96e2f888ddc9"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/minimapCamera.session.test.tsx",
@@ -17870,7 +17870,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopBuyManaDialog.tsx",
-      "sha256": "787602471ad601f2c937921ff5532500678171841b26a80132684115e2885353"
+      "sha256": "5c15645a83cd35f559925669aeb0f1b0869ff24f8f9eea79b7b15124d0795f30"
     },
     {
       "path": "library/ui/apps/shop/ShopBuyStatus.module.css",
@@ -18354,11 +18354,11 @@
     },
     {
       "path": "library/ui/apps/shop/names/ShopNamesHero.module.css",
-      "sha256": "5498775947c50ebad34662461cb6ebab50014c79101ad0cf038e49d7686b808e"
+      "sha256": "a6f507a12407959485adf2ce70ce7cf10c112c01dd0c1280c87018f2331267cb"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNamesHero.tsx",
-      "sha256": "2f7ec5a40cea30cc916fa9f499e83bd0e7afb9d9e780306d88887d11d038e016"
+      "sha256": "7b5ce1181d86130b041132f6685086bc516d6371d7b7c548e9224a78239796c5"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNamesTabs.tsx",
@@ -20194,11 +20194,11 @@
     },
     {
       "path": "library/ui/components/ContextMenu/ContextMenu.module.css",
-      "sha256": "ff43102b33744e32b12034350422c5ef0420c39ca072848d13bb5dac2a18fb56"
+      "sha256": "389be06f9a6a9bd7229fb5a4fa7dc52db353c475b09f62c9f261f9af62aeb4e7"
     },
     {
       "path": "library/ui/components/ContextMenu/ContextMenu.tsx",
-      "sha256": "bac3528675cf6b22db5156f1999444be57dbc06efa80d4444e2e1cfd912e13b6"
+      "sha256": "e650da08addf626bf29449770b26f71d77aadd70f24ad5bf547f8dc9aeed9727"
     },
     {
       "path": "library/ui/components/ContextMenu/KebabMenu.tsx",
@@ -20386,11 +20386,11 @@
     },
     {
       "path": "library/ui/components/Modal/Modal.module.css",
-      "sha256": "f50dfae795807efe47eca4675181ba056f1ec891e3abe7e404de736a53fb146d"
+      "sha256": "1da7b2053f9297e8e8e4e7b23572b16931a67e2a627f857f221a7a3f3c0b9d33"
     },
     {
       "path": "library/ui/components/Modal/Modal.tsx",
-      "sha256": "05a93d03420e46ffc2e2d532bc8f8130383b9a96ddbb31827e3a651f86e06c40"
+      "sha256": "7329a16343097298920f57b167e94a22921aa8ab7088c6dbc74c884afdcffd36"
     },
     {
       "path": "library/ui/components/ModalCard/ModalCard.module.css",
@@ -20726,7 +20726,7 @@
     },
     {
       "path": "library/ui/components/Tag/Tag.module.css",
-      "sha256": "47273cb8392b731bda4480a0e93f54c717890db1a6fd4028032bb3732286b755"
+      "sha256": "0de64fde78457f0387ad51bbc4475074e411f479ee8fd1dfa7fbf112fc7ac197"
     },
     {
       "path": "library/ui/components/Tag/Tag.tsx",
@@ -41930,6 +41930,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/minimap/Minimap.tsx",
+      "to": "library/ui/apps/hud/lib/pressedWith.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/minimap/Minimap.tsx",
+      "to": "library/ui/apps/hud/lib/pressedWith.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/minimap/Minimap.tsx",
+      "to": "library/ui/apps/hud/lib/pressedWith.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/minimap/Minimap.tsx",
       "to": "library/ui/index.ts",
       "kind": "native:runtime"
     },
@@ -65701,6 +65716,21 @@
     {
       "from": "library/ui/apps/shop/names/ShopNamesHero.tsx",
       "to": "library/ui/components/Button/Button.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/names/ShopNamesHero.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/names/ShopNamesHero.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/names/ShopNamesHero.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
       "kind": "test:runtime"
     },
     {
