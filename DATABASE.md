@@ -10518,8 +10518,8 @@ builds it from its own indexes.
   its last rights event. That time is the `updated_time` stored with the row
   while `updated_time_block` is its `updated_block` and the time is
   positive; otherwise it is the `block_time` of the `authz_event` row its
-  `(updated_block, updated_log)` names, read by primary key as every row's
-  was before step 0132, 0 read as unknown (below, "The rights' time"). Every
+  `(updated_block, updated_log)` names, read by primary key, 0 read as
+  unknown (below, "The rights' time"). Every
   Estate `token_right` row that holds LAND, with its time read the same way
   and the name of its latest
   `estate_data_event` at or before the snapshot cursor's `folded_block`
@@ -10532,22 +10532,21 @@ builds it from its own indexes.
   published] (primary-key range). The LAND tokens those rights and
   memberships name, and the estates they name or the touched LAND held
   before, are read again by primary key with the same joins; the rest
-  stand. On the dev deployment on 2026-12-05, the whole read took 375,937
-  buffers for the LAND rows (2.5 s) and 21,833 for the estates. The
-  continued one took 3 buffers for an empty range, 9 for a day's 15
-  events, 6 for the documents, and about 12 per LAND and 11 per estate it
-  reads again.
+  stand. The whole read is a scan of the rights and memberships plus one
+  event probe per right whose stored time it cannot take; the continued one
+  reads a few buffers per range and per token it reads again (METRICS.md,
+  "Continued passes" and "The rights' time (step 0132)").
 - **The rights' time:** step `0132_land_authz_token_right_time` adds
   `updated_time` and `updated_time_block` to `land_authz.token_right`,
   nullable and without a default, so no row is rewritten and the table's
   lock lasts only as long as migrate does. The token fold writes both with
   each right, from the event at its position (0 when that event has no time
   yet: the row then reads the event, which the block-time repair sets later
-  without writing the right). The rows written before the step are filled
-  after it by the land-authz pass (`indexer::fill_token_times`), after the
-  publication and the block-time and transfer repairs, within the same
-  30 s limit (`LEGACY_REPAIR_TIME_LIMIT`), so a pass ends no later than it
-  did without it and the scene rewards' freshness window still covers it:
+  without writing the right). The land-authz pass fills the rows whose
+  pair is not their position's (`indexer::fill_token_times`), after the
+  publication and the block-time and transfer repairs, within their 30 s
+  limit (`LEGACY_REPAIR_TIME_LIMIT`), so the fill never lengthens a pass
+  and the scene rewards' freshness window covers it:
   - It walks the table in primary-key order, 1,000 keys a statement, from
     where the process's last batch stopped, for at most 10 s a pass, and no
     batch starts in the limit's last 2 s. Once a walk reaches the end, the
@@ -10567,12 +10566,10 @@ builds it from its own indexes.
     fill's batch keeps it under the capture bound even without that guard:
     one `token` key a row, at most 1,000 a transaction against 4,096, so
     no batch overflows ("Bounds of a commit phase").
-  - On the dev deployment the whole LAND read's event join took 401,410
-    buffers and 5.0 s cold; the fill spreads the same probes over about
-    100 batches and a few passes. Once the rows are filled, a walk with
-    nothing to fill is about 100 statements of a few milliseconds, and the
-    LAND read is the scan of `token_right` and `estate_land` without the
-    probes.
+  - A walk reads, for each row it fills, its event by primary key, spread
+    over its batches and passes; with nothing to fill it is one key range a
+    batch, and the LAND read takes every right's stored time with no probe
+    (METRICS.md, "The rights' time (step 0132)").
 - **Shop reads** (`shop/src/market/land_map.rs`): whole, the Ethereum
   `shop.nft_order` rows of the LAND and Estate registries, whatever their
   status (primary-key range), and the `shop.land_data` rows of both

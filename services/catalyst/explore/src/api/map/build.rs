@@ -697,9 +697,8 @@ pub fn canonical_body(tiles: &HashMap<String, Tile>) -> Vec<u8> {
 /// time of its last rights event. The time stored with the row is taken while
 /// it is its position's (`updated_time_block = updated_block`) and positive.
 /// Otherwise the event at the position is read by primary key
-/// (`land_authz.authz_event`), as it was for every row before the time was
-/// stored: a row written before step 0132 and not filled yet, one an older
-/// binary folded, and one whose event had no time when it was folded (the
+/// (`land_authz.authz_event`): a row not filled yet, one an older binary
+/// folded, and one whose event had no time when it was folded (the
 /// block-time repair sets it on the event later). Either way the value is
 /// the event's time, 0 read as unknown.
 const LANDS_SQL: &str = "\

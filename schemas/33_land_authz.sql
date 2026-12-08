@@ -122,8 +122,8 @@ CREATE TABLE land_authz.token_right (
     -- the block that time is for. Readers take it only while that block is
     -- the row's `updated_block` and the time is positive, and read the log
     -- otherwise (the explorer map's `LANDS_SQL`). The fold writes both with
-    -- the position; the land-authz pass fills the rows written before them,
-    -- in batches after migrate (`indexer::fill_token_times`).
+    -- the position; the land-authz pass fills, in batches, a row whose pair
+    -- is not its position's (`indexer::fill_token_times`).
     updated_time bigint,
     updated_time_block bigint,
     PRIMARY KEY (token_address, token_id)
