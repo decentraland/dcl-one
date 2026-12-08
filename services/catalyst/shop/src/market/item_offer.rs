@@ -24,7 +24,10 @@
 //!   version or decision, or more than [`FULL_BUILD_PAST_KEYS`] keys
 //!   re-decides every key. The published `cutoff` never moves back.
 //!
-//! No reader serves the offers yet: the grouped reads read live.
+//! The grouped item reads (`shop::item_offers_read`) and the items grid's
+//! winners read them only while `ITEM_OFFER_READS` serves them
+//! ([`reads_served`]), each through the [`gate`] on its own snapshot;
+//! otherwise they read live.
 
 use chrono::NaiveDateTime;
 use sqlx::{PgConnection, PgPool, Row};
@@ -959,49 +962,35 @@ const WINNER_READS: dcl_metrics::CounterFamily<1> = dcl_metrics::CounterFamily::
 /// grouped reads' and the items grid winners'.
 pub const READ_FAMILIES: &[dcl_metrics::Descriptor] = &[READS.descriptor, WINNER_READS.descriptor];
 
-/// The paths an items grid winners' read can take besides the offers: the
-/// gate's reasons ([`LiveReason`]), the switch (`off`), and a MANA price
-/// filter (`mana_price`), which keeps an item by its open order whether or
-/// not it is sold out, when the offers hold no sold-out item's order. Never
-/// `legacy_secondary`: the items grid reads no legacy resale.
-const WINNER_PATHS: [&str; 12] = [
-    "state",
-    "trade_events",
-    "legs_state",
-    "over_journal",
-    "owed_rebuild",
-    "owed_collection",
-    "over_keys",
-    "over_rows",
-    "clock",
-    "gate_error",
-    "off",
-    "mana_price",
-];
-
-/// Counts one items grid winners' read on `path`: `offers`, or what sent it
-/// live ([`WINNER_PATHS`]). Its own family, so the grouped reads' share of
-/// `offers` keeps its denominator.
-pub(super) fn count_winners_read(path: Option<&str>) {
-    WINNER_READS.handle([winners_read_label(path)]).increment(1);
+/// The path an items grid winners' read took: the offers, or what sent it
+/// live. Never `legacy_secondary`: the items grid reads no legacy resale.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WinnersPath {
+    Offers,
+    Live(LiveReason),
+    /// The switch is off ([`reads_served`]).
+    Off,
+    /// A MANA price filter, which keeps an item by its open order whether or
+    /// not it is sold out, when the offers hold no sold-out item's order.
+    ManaPrice,
 }
 
-/// The label of an items grid winners' read on `path`.
-fn winners_read_label(path: Option<&str>) -> &'static str {
-    match path {
-        None => "offers",
-        Some(reason) => WINNER_PATHS
-            .iter()
-            .copied()
-            .find(|clause| *clause == reason)
-            .unwrap_or("unknown"),
+impl WinnersPath {
+    /// The path's label on `catalyst_shop_item_winners_reads_total`.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Offers => "offers",
+            Self::Live(reason) => reason.label(),
+            Self::Off => "off",
+            Self::ManaPrice => "mana_price",
+        }
     }
 }
 
-/// [`winners_read_label`], for the tests.
-#[cfg(test)]
-pub(crate) fn winners_read_label_for_tests(path: Option<&str>) -> &'static str {
-    winners_read_label(path)
+/// Counts one items grid winners' read that answered, on `path`. Its own
+/// family, so the grouped reads' share of `offers` keeps its denominator.
+pub(super) fn count_winners_read(path: WinnersPath) {
+    WINNER_READS.handle([path.label()]).increment(1);
 }
 
 /// Counts one grouped read that answered, on `path`.
@@ -1208,7 +1197,9 @@ pub(crate) async fn gate_over_for_tests(
 /// the read its offers, not its answer. A cancel (SQLSTATE 57014, the
 /// request's statement bound: `crate::db::read_scope`) is returned, so the
 /// read answers the bound's 503 rather than run today's statement past the
-/// bound. So is a failed rollback, which leaves no snapshot to read on.
+/// bound. So is a failed rollback, which leaves no snapshot to read on: the
+/// rollback's own error when it was cancelled (the bound's 503), else the
+/// gate's ([`unrestored`]).
 pub(crate) async fn gate(conn: &mut PgConnection, now: NaiveDateTime) -> sqlx::Result<Gate> {
     gate_under_savepoint(conn, gate_sql(), now).await
 }
@@ -1234,10 +1225,28 @@ async fn gate_under_savepoint(
         .await
     {
         tracing::warn!(%error, %rollback, "the item offers' gate failed and its savepoint could not be restored");
-        return Err(error);
+        return Err(unrestored(error, rollback));
     }
     tracing::warn!(%error, "the item offers' gate failed: the read takes today's statement");
     Ok(Gate::Live(LiveReason::GateError))
+}
+
+/// The error a failed gate answers with when its savepoint could not be
+/// restored: the rollback's when Postgres cancelled it (the request's bound
+/// ran out on it), so the read answers the bound's 503 as any cancelled read
+/// statement does; else the gate's own.
+fn unrestored(gate: sqlx::Error, rollback: sqlx::Error) -> sqlx::Error {
+    if crate::db::read_scope::is_cancelled(&rollback) {
+        rollback
+    } else {
+        gate
+    }
+}
+
+/// [`unrestored`], for the tests.
+#[cfg(test)]
+pub(crate) fn unrestored_for_tests(gate: sqlx::Error, rollback: sqlx::Error) -> sqlx::Error {
+    unrestored(gate, rollback)
 }
 
 /// The gate's answer: an unknown clause, or a live key whose item ID is not
