@@ -63,6 +63,7 @@ export type LandingsEvents = {
   };
   cast_watch_unmuted: Record<string, never>;
   cast_went_live: {
+    rejoin: boolean;
     room_id?: string;
     stub: boolean;
   };
