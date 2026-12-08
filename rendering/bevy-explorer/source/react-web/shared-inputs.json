@@ -20216,7 +20216,7 @@
     },
     {
       "path": "library/ui/components/Pager/Pager.tsx",
-      "sha256": "a5dc197ef0e2d2f26d06d9c3f416fcf7f21a2f3948122e7a5c2c1916cf9f772f"
+      "sha256": "ebf2d53677d253877a26ef2d92d7da62a7fab21fbcfd20161d0d5a7dc44455f3"
     },
     {
       "path": "library/ui/components/PaginationDots/PaginationDots.module.css",

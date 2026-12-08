@@ -1,7 +1,7 @@
 import '@testing-library/jest-dom/vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { useState } from 'react'
 import postcss, { type AtRule, type Rule } from 'postcss'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -378,6 +378,57 @@ describe('the web catalogue pager', () => {
     const elsewhere = screen.getByRole('button', { name: '1' })
     elsewhere.focus()
     rerender(<Pager variant="catalogue" page={11} count={12} onChange={onChange} />)
+    expect(elsewhere).toHaveFocus()
+  })
+
+  it.each([
+    [2, 'Next page'],
+    [11, 'Previous page']
+  ])(
+    'moves the focus from a page number to an arrow that stays when the viewport narrows to the phone layout, on page %s',
+    (page, arrow) => {
+      let width = 1000
+      const listeners = new Set<() => void>()
+      window.matchMedia = ((query: string) => ({
+        get matches() {
+          const max = /max-width:\s*(\d+)px/.exec(query)
+          return max ? width <= Number(max[1]) : false
+        },
+        media: query,
+        addEventListener: (_: string, listener: () => void) => listeners.add(listener),
+        removeEventListener: (_: string, listener: () => void) => listeners.delete(listener)
+      })) as unknown as typeof window.matchMedia
+      render(<Pager variant="catalogue" page={page} count={12} onChange={() => {}} />)
+      act(() => screen.getByRole('button', { name: '1' }).focus())
+      width = 390
+      act(() => listeners.forEach((listener) => listener()))
+      expect(screen.queryByRole('button', { name: '1' })).toBeNull()
+      expect(screen.getByRole('button', { name: arrow })).toHaveFocus()
+    }
+  )
+
+  it('leaves the focus alone when the viewport narrows while it is outside the page numbers', () => {
+    let width = 1000
+    const listeners = new Set<() => void>()
+    window.matchMedia = ((query: string) => ({
+      get matches() {
+        const max = /max-width:\s*(\d+)px/.exec(query)
+        return max ? width <= Number(max[1]) : false
+      },
+      media: query,
+      addEventListener: (_: string, listener: () => void) => listeners.add(listener),
+      removeEventListener: (_: string, listener: () => void) => listeners.delete(listener)
+    })) as unknown as typeof window.matchMedia
+    render(
+      <>
+        <button type="button">Elsewhere</button>
+        <Pager variant="catalogue" page={2} count={12} onChange={() => {}} />
+      </>
+    )
+    const elsewhere = screen.getByRole('button', { name: 'Elsewhere' })
+    act(() => elsewhere.focus())
+    width = 390
+    act(() => listeners.forEach((listener) => listener()))
     expect(elsewhere).toHaveFocus()
   })
 })

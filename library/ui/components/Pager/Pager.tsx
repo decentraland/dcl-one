@@ -1,4 +1,4 @@
-import { type MouseEvent, type ReactNode, useLayoutEffect, useRef } from 'react'
+import { type MouseEvent, type ReactNode, useLayoutEffect, useRef, useState } from 'react'
 import { pageWindow as catalogueWindow } from '../../../web-core/pageWindow'
 import { useMediaQuery } from '../../hooks/useMediaQuery'
 import { NavArrow } from '../NavArrow/NavArrow'
@@ -168,6 +168,21 @@ function CataloguePager({
     if (direction === 'previous' && current === 0) nextArrow.current?.focus()
     if (direction === 'next' && current === count - 1) previousArrow.current?.focus()
   }, [current, count])
+  // Narrowed to the phone layout while a page number has the focus: the numbers go, and the focus moves to an arrow
+  // that stays instead of dropping to the document.
+  const pages = useRef<HTMLSpanElement>(null)
+  const toArrow = useRef(false)
+  const [laidOutPhone, setLaidOutPhone] = useState(phone)
+  if (laidOutPhone !== phone) {
+    setLaidOutPhone(phone)
+    if (phone && pages.current?.contains(document.activeElement)) toArrow.current = true
+  }
+  useLayoutEffect(() => {
+    if (!toArrow.current) return
+    toArrow.current = false
+    const next = nextArrow.current
+    ;(next && !next.disabled ? next : previousArrow.current)?.focus()
+  }, [phone])
   return (
     <nav
       className={[styles.catalogue, className].filter(Boolean).join(' ')}
@@ -192,7 +207,7 @@ function CataloguePager({
           </span>
         </span>
       ) : (
-        <span className={styles.pages}>
+        <span ref={pages} className={styles.pages}>
           {catalogueWindow(current, count).map((index, slot) =>
             index === 'gap' ? (
               <span key={`gap-${slot}`} className={styles.gap} aria-hidden="true">
