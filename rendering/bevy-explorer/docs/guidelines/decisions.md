@@ -1589,8 +1589,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   the locomotion blend and fades out on its own over a fixed 0.25 s (`EMOTE_STOP_FADE_SECS`),
   whatever blends the scene gives the clips that follow; a one-shot such as a jump's take-off
   takes it out over its own transition. Unity's animator gives every emote stop, on any avatar,
-  that 0.25 s exit. Here only this stop gets it: it is the case where the movement scene's quick
-  clip changes after the input cut the emote short. A remote or scene-placed avatar's emote, and
+  that 0.25 s exit, unless a jump takes the emote out first over the jump's own 0.13 s
+  transition. Here only this stop gets it: it is the case where the movement scene's quick clip
+  changes after the input cut the emote short. A remote or scene-placed avatar's emote, and
   the player's emote ended another way (a scene's `stopEmote`, a dropped scene emote request),
   fade out over the blend of the clip that replaces them.
 - **The local player turns toward its heading at the same pace at every frame rate.** The
