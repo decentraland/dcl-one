@@ -8786,6 +8786,48 @@ builder (`market::items::build_items_query`).
     statement starts `WITH unified_trade_cursors` and selects
     `DISTINCT ON (lower(u.network)`.
   - **Measurements:** [Items grid winners (2026-12-07)](METRICS.md#items-grid-winners-2026-12-07).
+- **The winners from the stored item offers:** while `ITEM_OFFER_READS`
+  serves, the winners come from `shop.item_offer`, on the read's snapshot,
+  when the grouped reads' gate (`item_offer::gate`) passes on it
+  (`items::winners_from_offers`).
+  - **What W′ reads:** the stored item orders through the stored branch's
+    read-time clauses (`shop::stored_trade_served_sql`, one spelling for
+    both readers). Each takes its beneficiary from its received asset
+    (`shop.trade_assets` by key, since the store doesn't keep it). The keys
+    the gate takes live are read as the live winners read them, restricted
+    to those keys. Then the same `DISTINCT ON` and order.
+  - **Sold-out items:** the store holds an item order only while its item
+    has supply (`TRADE_ITEM_AVAILABLE`), so W′ has no winner for a sold-out
+    item. No predicate or order the stored winners serve depends on one:
+    each requires `items.available > 0`. The live winners of the page's
+    sold-out keys are read by those keys, and the rows that have one are
+    read again, by their exact keys, over them. A sold-out row without a
+    live winner has none under either read, so it stays as the page read
+    it.
+  - **Read live:** a request with a MANA `minPrice` or `maxPrice` takes the
+    live winners. Those filters keep an item by its open order whatever its
+    supply.
+  - **Metrics:** `catalyst_shop_item_winners_reads_total{path}` counts each
+    winners' read: `offers`, the gate's clause that sent it live, `off`, or
+    `mana_price`. Its denominator is the requests that read winners.
+  - **Known limit:** W′ reads `shop.item_offer` whole, since no index leads
+    with its type. One key probe per stored item order goes to
+    `shop.trade_assets`.
+    - **Warm:** on the development deployment (2026-12-07), 4,831 offers in
+      293 pages, 685 of them item orders: 3,028 buffers, 7 ms, custom and
+      generic plans alike. The probe's rows span 160 heap pages.
+    - **Cold:** at most the 298-page scan plus about 845 random pages (the
+      probe's 160 heap pages and its index leaves), about 0.3 s.
+    - **The sold-out rows' second read:** the live winners of the page's
+      sold-out keys, proportional to them: 3–6 ms for 100 keys and
+      10–14 ms for 1,000 (generic and custom plans, listing-legs reads
+      off), at most about 340 and 1,460 pages cold (0.11 s and 0.48 s).
+      Only the rows with a live winner are read again: 8 of 2,324 sold-out
+      items had one, 0.8 ms.
+    - **A read sent live** (`mana_price`, or a gate clause) pays the live
+      winners (24,446 buffers, 59 ms warm). Cold, with the grouped reads
+      serving from the offers too, nothing keeps those pages cached: about
+      1.5–1.75 s.
 
 Workload of `items_served_idx (search_is_collection_approved, network,
 chain_id, testnet_verified)`:
