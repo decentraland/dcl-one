@@ -1,6 +1,7 @@
 import { useCallback, type ReactNode, type Ref, type RefObject } from 'react'
 
-import { Button, KebabMenu, type MenuTriggerProps } from '../../../index'
+import { Button } from '../../../components/Button/Button'
+import { KebabMenu, type MenuTriggerProps } from '../../../components/ContextMenu/KebabMenu'
 import { EditorKebabSmall, MenusShare } from '../../../foundations/icons'
 
 export type MoreAction = {

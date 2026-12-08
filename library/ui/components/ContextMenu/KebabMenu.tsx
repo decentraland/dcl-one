@@ -16,6 +16,9 @@ import { ContextMenu, FIRST_ROW, type ContextMenuItem, type MenuWhileOpen } from
 import { pressedWith } from './pressedWith'
 import styles from './ContextMenu.module.css'
 
+/** The least room a menu leaves between itself and the viewport's left edge. */
+const GUTTER = 16
+
 /** What a caller's own trigger spreads on its button, so it opens and names the menu as the kebab does. */
 export interface MenuTriggerProps {
   ref: Ref<HTMLButtonElement>
@@ -44,11 +47,14 @@ export interface KebabMenuProps {
 }
 
 /**
- * A kebab button that opens a ContextMenu below it, right-aligned. It closes on a press outside. Down or Up on the
- * button opens it on its first or last row.
+ * A kebab button that opens a ContextMenu below it, right-aligned, moved right when that would cross the viewport's
+ * left edge. It closes on a press outside. Without a host's cancel (`whileOpen`), opening it moves the focus to its
+ * first row, and Down or Up on the button opens it on its first or last row. With one, as in the Explorer HUD, a
+ * pointer press leaves the focus on the button and the arrow keys on a closed menu stay the host's.
  */
 export function KebabMenu({ label, items, size = 'md', onClosed, whileOpen, trigger: drawTrigger }: KebabMenuProps) {
   const [open, setOpen] = useState(false)
+  const hosted = whileOpen != null
   const root = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
   const surface = useRef<HTMLDivElement>(null)
@@ -106,6 +112,17 @@ export function KebabMenu({ label, items, size = 'md', onClosed, whileOpen, trig
   }, [open, portal])
 
   useLayoutEffect(() => {
+    const menu = surface.current
+    if (!open || !menu || (portal && !position)) return
+    menu.style.setProperty('--menu-shift', '0px')
+    const rect = menu.getBoundingClientRect()
+    if (rect.left >= GUTTER) return
+    // The shift is in the menu's own pixels, which an ancestor's scale (the HUD's) can make differ from the viewport's.
+    const scale = menu.offsetWidth > 0 ? rect.width / menu.offsetWidth : 1
+    menu.style.setProperty('--menu-shift', `${(GUTTER - rect.left) / (scale || 1)}px`)
+  }, [open, portal, position])
+
+  useLayoutEffect(() => {
     // Inline, the menu is placed as it renders; in a dialog's portal, once it is measured.
     if (!open || (portal && !position) || !focusOnOpen.current) return
     const which = focusOnOpen.current
@@ -134,12 +151,13 @@ export function KebabMenu({ label, items, size = 'md', onClosed, whileOpen, trig
     onClick: (event) => {
       if (open) close()
       else {
-        focusOnOpen.current = pressedWith(event) === 'keyboard' ? 'first' : false
+        focusOnOpen.current = !hosted || pressedWith(event) === 'keyboard' ? 'first' : false
         setOpen(true)
       }
     },
     onKeyDown: (event) => {
-      if (!open && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+      // A host's focused button leaves the arrow keys to the host (the HUD's go to the engine).
+      if (!hosted && !open && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
         focusOnOpen.current = event.key === 'ArrowDown' ? 'first' : 'last'
         setOpen(true)
         event.preventDefault()

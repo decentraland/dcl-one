@@ -6,6 +6,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ProfileMoreActions } from './ProfileMoreActions'
 
+// The @dcl/one-ui entry re-exports this module, so loading the entry from it would be a circular import.
+const entry = vi.hoisted(() => ({ loaded: false }))
+vi.mock('../../../index', async (original) => {
+  entry.loaded = true
+  return original()
+})
+
 afterEach(cleanup)
 
 type Actions = Parameters<typeof ProfileMoreActions>[0]['actions']
@@ -29,7 +36,12 @@ describe('ProfileMoreActions', () => {
         { label: 'Unavailable', icon: null, disabled: true, onSelect: vi.fn() },
         { label: 'Share', icon: null, onSelect: vi.fn() }
       ]
-      render(<ProfileMoreActions actions={actions} />)
+      render(
+        <>
+          <ProfileMoreActions actions={actions} />
+          <button type="button">Next</button>
+        </>
+      )
     })
 
     it('should open from the keyboard, skip disabled items and return focus on Escape', async () => {
@@ -63,6 +75,7 @@ describe('ProfileMoreActions', () => {
       await user.keyboard('{ArrowDown}')
       await user.tab()
       expect(screen.queryByRole('menu')).toBeNull()
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Next' }))
     })
 
     it('should run a chosen action once and close, and run nothing for a disabled one', async () => {
@@ -96,13 +109,39 @@ describe('ProfileMoreActions', () => {
 
   describe('when the trigger is clicked', () => {
     beforeEach(async () => {
-      actions = [{ label: 'Share', icon: null, onSelect: vi.fn() }]
+      actions = [
+        { label: 'Unavailable', icon: null, disabled: true, onSelect: vi.fn() },
+        { label: 'Share', icon: null, onSelect: vi.fn() }
+      ]
       render(<ProfileMoreActions actions={actions} />)
       await user.click(screen.getByRole('button', { name: 'More actions' }))
     })
 
-    it('should open the menu', () => {
+    it('should open the menu with the focus on its first enabled action', () => {
       expect(screen.getByRole('menu')).toBeTruthy()
+      expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: 'Share' }))
+    })
+
+    describe('and the user presses Escape', () => {
+      beforeEach(async () => {
+        await user.keyboard('{Escape}')
+      })
+
+      it('should close the menu with the focus back on the trigger', () => {
+        expect(screen.queryByRole('menu')).toBeNull()
+        expect(document.activeElement).toBe(screen.getByRole('button', { name: 'More actions' }))
+      })
+    })
+
+    describe('and the user chooses an action', () => {
+      beforeEach(async () => {
+        await user.click(screen.getByRole('menuitem', { name: 'Share' }))
+      })
+
+      it('should run it with the focus back on the trigger', () => {
+        expect(actions[1].onSelect).toHaveBeenCalledTimes(1)
+        expect(document.activeElement).toBe(screen.getByRole('button', { name: 'More actions' }))
+      })
     })
 
     describe('and the user presses outside the open menu', () => {
@@ -114,5 +153,9 @@ describe('ProfileMoreActions', () => {
         expect(screen.queryByRole('menu')).toBeNull()
       })
     })
+  })
+
+  it('should not load the @dcl/one-ui entry, which re-exports it', () => {
+    expect(entry.loaded).toBe(false)
   })
 })
