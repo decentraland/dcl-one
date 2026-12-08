@@ -722,6 +722,10 @@
           "kind": "regular"
         },
         {
+          "name": "hudLogRing.ts",
+          "kind": "regular"
+        },
+        {
           "name": "hudScale.ts",
           "kind": "regular"
         },
@@ -937,6 +941,10 @@
         },
         {
           "name": "hudAutomation.test.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "hudLogRing.test.ts",
           "kind": "regular"
         },
         {
@@ -4282,6 +4290,10 @@
         },
         {
           "name": "FpsMeter.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "copyLogs.ts",
           "kind": "regular"
         },
         {
@@ -9804,6 +9816,10 @@
           "kind": "directory"
         },
         {
+          "name": "RarityTag",
+          "kind": "directory"
+        },
+        {
           "name": "ScrollThumb",
           "kind": "directory"
         },
@@ -11084,6 +11100,14 @@
       "path": "library/ui/components/Pager",
       "entries": [
         {
+          "name": "PageNumber.figma.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "Pager.figma.ts",
+          "kind": "regular"
+        },
+        {
           "name": "Pager.module.css",
           "kind": "regular"
         },
@@ -11370,6 +11394,27 @@
         },
         {
           "name": "RangeSlider.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/RarityTag",
+      "entries": [
+        {
+          "name": "RarityTag.figma.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "RarityTag.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "RarityTag.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "RarityTag.tsx",
           "kind": "regular"
         }
       ]
@@ -12613,7 +12658,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/main.tsx",
-      "sha256": "71308f3e5257b606c59896913c7a66466a4e964fa8d08f28660648989b86eecf"
+      "sha256": "3b81b8e9589f4491d8150261d79b457683260e4da6554120a25ca58ab7e07684"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/shell/localGuest.ts",
@@ -13580,6 +13625,10 @@
       "sha256": "9f8a1dd04691cc1dc39ecf4238c8a23125d449c29bb10e57c68c0d4d1808ed9b"
     },
     {
+      "path": "library/explorer-core/lib/hudLogRing.ts",
+      "sha256": "e073897793b5282e5ce86edaff49dafb8b3d51b609c2971067c11b945f13f70d"
+    },
+    {
       "path": "library/explorer-core/lib/hudScale.ts",
       "sha256": "93420d019964aaf5bfb66ca1aa542f56d82aa35fbde2ed1aea83a835a5f1ab23"
     },
@@ -13786,6 +13835,10 @@
     {
       "path": "library/explorer-core/test/hudAutomation.test.ts",
       "sha256": "773c348181ec1a049f827e805ebb4a82cc016dc1b00a3cef9af73fbaab65a637"
+    },
+    {
+      "path": "library/explorer-core/test/hudLogRing.test.ts",
+      "sha256": "39083e9351097b4860654b555cffd8508f458affc8c86bd28a575b6d968809df"
     },
     {
       "path": "library/explorer-core/test/hudScale.test.ts",
@@ -15617,7 +15670,7 @@
     },
     {
       "path": "library/ui/apps/hud/design/Pager.tsx",
-      "sha256": "3e71317234cdfc2681e4e8bf91169ec3adcd8c891181ff1f70755b0b03f2af08"
+      "sha256": "9418f7abffcfd1b240947c92d2997852fd678eaa5f073f2d18f2ebaa8cae9591"
     },
     {
       "path": "library/ui/apps/hud/design/Rail.tsx",
@@ -15901,11 +15954,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/debug/DebugPanel.module.css",
-      "sha256": "54467bfff9358eb3e94c9aa6fa1474520b3e0f2d01e30bd606e05459f7515ed1"
+      "sha256": "b72bf3b1ef8283f461edb84208a33e7267be7a3aa57364713795136a6d1a78b5"
     },
     {
       "path": "library/ui/apps/hud/features/debug/DebugPanel.tsx",
-      "sha256": "61959345d01157401cddab54ffb939ae53db2b7de5ece610a6643867bf44318e"
+      "sha256": "dc5c48d9b650b98336ccac5eb0086b23468926d149072402efa827d6d265651f"
     },
     {
       "path": "library/ui/apps/hud/features/debug/FpsMeter.module.css",
@@ -15914,6 +15967,10 @@
     {
       "path": "library/ui/apps/hud/features/debug/FpsMeter.tsx",
       "sha256": "893279ae4e73fc3ac56ea09e8f3433017569a6014d1ee1ea81c5a9a27a76b2e3"
+    },
+    {
+      "path": "library/ui/apps/hud/features/debug/copyLogs.ts",
+      "sha256": "cfe97f721b32092fe94abf26365058ad1ecce2acf23d082ad5ddcbece5ebb629"
     },
     {
       "path": "library/ui/apps/hud/features/debug/useDebugPanel.ts",
@@ -17409,7 +17466,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/debugPanel.test.tsx",
-      "sha256": "d77b08e250b2ba864b1dc0acbc1e1052ecf91eb2445c13f848316fd1a70f7393"
+      "sha256": "9cbf8d3da38ec8245d46f3c8d3bb2b0dd9f33f703589ffb1cbd4db659fa41b71"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/discoverPanel.test.tsx",
@@ -20617,11 +20674,11 @@
     },
     {
       "path": "library/ui/components/Pager/Pager.module.css",
-      "sha256": "17cd6b1431c474d7f568e8b4745ba75d3e986a01924c3e3d2065dbd38fea4482"
+      "sha256": "8b591f5cbeffb9ec2287d62a2a89013c61dd591a087f613db80976c1119a3a7b"
     },
     {
       "path": "library/ui/components/Pager/Pager.tsx",
-      "sha256": "86efdcee39e753b122b6ab22a1fc437d2ab7f5378ea4fe67870c283f8a192b6b"
+      "sha256": "1a4d4681e38f93e8ea1b0bc2b433e7149e9614cda52de8ff478257d8cc4b2dff"
     },
     {
       "path": "library/ui/components/PaginationDots/PaginationDots.module.css",
@@ -20748,6 +20805,14 @@
       "sha256": "3d137cba916a116e5ab1017d02c0b6294242fe64b4f149913d0ec5116315abee"
     },
     {
+      "path": "library/ui/components/RarityTag/RarityTag.module.css",
+      "sha256": "4265f7825b4357d31b7d0b958473cff9c95964381a627d7c0a33381ad99dfd95"
+    },
+    {
+      "path": "library/ui/components/RarityTag/RarityTag.tsx",
+      "sha256": "635d72b7cfae751c0464cf9aa958dfbd7ea3a8c47adacdbff9613316be0a4c48"
+    },
+    {
       "path": "library/ui/components/ScrollThumb/ScrollThumb.module.css",
       "sha256": "8fc41535d10454806cfd8a200838b4c4714b4144fe93452eb0e0ea069c95e94f"
     },
@@ -20757,11 +20822,11 @@
     },
     {
       "path": "library/ui/components/SearchBar/SearchBar.module.css",
-      "sha256": "6b86f178c5f8262d4b857bf0215dec14a70418da906e6d743ccf30fa674c6d25"
+      "sha256": "78f6c8ba7ffdfc6d29108aaffe862852e7321f6efa04535f260f2ba7f4101155"
     },
     {
       "path": "library/ui/components/SearchBar/SearchBar.tsx",
-      "sha256": "77803ef906f2d911e14b402912fb7025e373b9e41f3e31cfd38d62cd45e5a906"
+      "sha256": "a9b0f6084949d968cd2fc466f77d6028b3b55cd5f38f6d11f3404cc79fa98037"
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.module.css",
@@ -21061,7 +21126,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "65aa58bcec643f17fd521a371d7635b3bd8369bb7146cb6c466d8334064bfd80"
+      "sha256": "0b661067064b8277540c1baea8e1935deb9607b55592030af19f2b76e0449946"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -21097,7 +21162,7 @@
     },
     {
       "path": "library/web-core/pageWindow.ts",
-      "sha256": "d03754098ac71147f14c76947a56bbcfa34fc607964d7553eaf5f9e21a4321bf"
+      "sha256": "98d811b035ff9e8bc812522f2927e2e15a57fbefb5f02df90e2ccdaf7d5e091c"
     },
     {
       "path": "library/web-core/status-copy.ts",
@@ -23626,6 +23691,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/explorer-core/test/hudLogRing.test.ts",
+      "to": "library/explorer-core/lib/hudLogRing.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/hudLogRing.test.ts",
+      "to": "library/explorer-core/lib/hudLogRing.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/hudLogRing.test.ts",
+      "to": "library/explorer-core/lib/hudLogRing.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/explorer-core/test/hudScale.test.ts",
       "to": "library/explorer-core/lib/hudScale.ts",
       "kind": "native:runtime"
@@ -31877,6 +31957,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/debug/DebugPanel.tsx",
+      "to": "library/ui/apps/hud/features/debug/copyLogs.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/debug/DebugPanel.tsx",
+      "to": "library/ui/apps/hud/features/debug/copyLogs.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/debug/DebugPanel.tsx",
+      "to": "library/ui/apps/hud/features/debug/copyLogs.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/debug/DebugPanel.tsx",
       "to": "library/ui/apps/hud/features/debug/useDebugPanel.ts",
       "kind": "native:runtime"
     },
@@ -31948,6 +32043,21 @@
     {
       "from": "library/ui/apps/hud/features/debug/FpsMeter.tsx",
       "to": "library/ui/apps/hud/lib/useFps.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/debug/copyLogs.ts",
+      "to": "library/explorer-core/lib/hudLogRing.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/debug/copyLogs.ts",
+      "to": "library/explorer-core/lib/hudLogRing.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/debug/copyLogs.ts",
+      "to": "library/explorer-core/lib/hudLogRing.ts",
       "kind": "test:runtime"
     },
     {
@@ -54647,6 +54757,36 @@
     },
     {
       "from": "library/ui/apps/hud/test/hosted/debugPanel.test.tsx",
+      "to": "library/explorer-core/lib/hudLogRing.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/debugPanel.test.tsx",
+      "to": "library/explorer-core/lib/hudLogRing.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/debugPanel.test.tsx",
+      "to": "library/explorer-core/lib/hudLogRing.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/debugPanel.test.tsx",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/debugPanel.test.tsx",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/debugPanel.test.tsx",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/debugPanel.test.tsx",
       "to": "library/ui/apps/hud/design/popups.tsx",
       "kind": "native:runtime"
     },
@@ -54673,6 +54813,21 @@
     {
       "from": "library/ui/apps/hud/test/hosted/debugPanel.test.tsx",
       "to": "library/ui/apps/hud/features/debug/DebugPanel.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/debugPanel.test.tsx",
+      "to": "library/ui/apps/hud/features/debug/copyLogs.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/debugPanel.test.tsx",
+      "to": "library/ui/apps/hud/features/debug/copyLogs.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/debugPanel.test.tsx",
+      "to": "library/ui/apps/hud/features/debug/copyLogs.ts",
       "kind": "test:runtime"
     },
     {
@@ -78317,6 +78472,21 @@
     },
     {
       "from": "library/ui/components/Pager/Pager.tsx",
+      "to": "library/ui/components/NavArrow/NavArrow.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/Pager/Pager.tsx",
+      "to": "library/ui/components/NavArrow/NavArrow.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/Pager/Pager.tsx",
+      "to": "library/ui/components/NavArrow/NavArrow.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/Pager/Pager.tsx",
       "to": "library/ui/components/Pager/Pager.module.css",
       "kind": "native:runtime"
     },
@@ -78883,6 +79053,51 @@
     {
       "from": "library/ui/components/RangeSlider/RangeSlider.tsx",
       "to": "library/ui/components/RangeSlider/RangeSlider.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/RarityTag/RarityTag.tsx",
+      "to": "library/ui/components/RarityTag/RarityTag.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/RarityTag/RarityTag.tsx",
+      "to": "library/ui/components/RarityTag/RarityTag.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/RarityTag/RarityTag.tsx",
+      "to": "library/ui/components/RarityTag/RarityTag.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/RarityTag/RarityTag.tsx",
+      "to": "library/ui/foundations/theme.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/RarityTag/RarityTag.tsx",
+      "to": "library/ui/foundations/theme.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/RarityTag/RarityTag.tsx",
+      "to": "library/ui/foundations/theme.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/RarityTag/RarityTag.tsx",
+      "to": "library/ui/text-styles.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/RarityTag/RarityTag.tsx",
+      "to": "library/ui/text-styles.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/RarityTag/RarityTag.tsx",
+      "to": "library/ui/text-styles.ts",
       "kind": "test:runtime"
     },
     {
@@ -81133,6 +81348,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/RangeSlider/RangeSlider.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/RarityTag/RarityTag.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/RarityTag/RarityTag.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/RarityTag/RarityTag.tsx",
       "kind": "test:runtime"
     },
     {
@@ -81883,6 +82113,16 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/src/main.tsx",
       "to": "library/explorer-core/lib/hudAutomation.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/src/main.tsx",
+      "to": "library/explorer-core/lib/hudLogRing.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/src/main.tsx",
+      "to": "library/explorer-core/lib/hudLogRing.ts",
       "kind": "production:runtime"
     },
     {
@@ -83062,6 +83302,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/lib/hudLogRing.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/lib/hudScale.ts",
       "kind": "type"
     },
@@ -83318,6 +83563,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/test/hudAutomation.test.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/test/hudLogRing.test.ts",
       "kind": "type"
     },
     {
@@ -83908,6 +84158,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/features/debug/FpsMeter.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/features/debug/copyLogs.ts",
       "kind": "type"
     },
     {
@@ -87338,6 +87593,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/RangeSlider/RangeSlider.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/RarityTag/RarityTag.tsx",
       "kind": "type"
     },
     {
