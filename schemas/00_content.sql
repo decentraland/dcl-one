@@ -413,13 +413,14 @@ CREATE TABLE content.deleter_pending (
 -- Every row is queued, one inserted with a deleter already set too: the
 -- drain's rule takes the nearest newer row of any status. A queue write that
 -- finds the entry there writes a new version of it (a new xmin), so a chunk
--- that read the older version leaves the entry for the next one.
+-- that read the older version leaves the entry for the next one; the entry
+-- keeps its first queued_at, so the queue's age is that of its oldest wait.
 -- Migration 0129 gives a database bootstrapped before it these bodies.
 CREATE FUNCTION content.queue_deleter_pending() RETURNS trigger AS $$
 BEGIN
     INSERT INTO content.deleter_pending (deployment)
     SELECT id FROM new_rows
-    ON CONFLICT (deployment) DO UPDATE SET queued_at = EXCLUDED.queued_at;
+    ON CONFLICT (deployment) DO UPDATE SET queued_at = content.deleter_pending.queued_at;
     RETURN NULL;
 END;
 $$ LANGUAGE plpgsql;
@@ -427,7 +428,7 @@ $$ LANGUAGE plpgsql;
 CREATE FUNCTION content.queue_deleter_pending_row() RETURNS trigger AS $$
 BEGIN
     INSERT INTO content.deleter_pending (deployment) VALUES (NEW.id)
-    ON CONFLICT (deployment) DO UPDATE SET queued_at = EXCLUDED.queued_at;
+    ON CONFLICT (deployment) DO UPDATE SET queued_at = content.deleter_pending.queued_at;
     RETURN NULL;
 END;
 $$ LANGUAGE plpgsql;

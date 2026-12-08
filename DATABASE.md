@@ -1522,8 +1522,9 @@ nothing else:
   and a test pins its condition. A row given a deleter is never queued.
 
 A queue write that finds its entry there writes a new version of it
-(`ON CONFLICT DO UPDATE SET queued_at`): the entry gets a new `xmin` and its
-`queued_at` becomes the re-queue's time. Migration
+(`ON CONFLICT DO UPDATE`, setting `queued_at` to its own value): the entry
+gets a new `xmin` and keeps its first `queued_at`, so the queue's age is that
+of its oldest unread wait, never moved forward by a re-queue. Migration
 `0129_content_deleter_queue_any_status` gives a database bootstrapped before
 it these function bodies (a body replaced in place, no lock on
 `content.deployments`). The queue has no foreign

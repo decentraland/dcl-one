@@ -194,6 +194,15 @@ async fn entries(pool: &PgPool, ids: &[i32]) -> Vec<(i32, String)> {
     .unwrap()
 }
 
+/// When the queue entry of `id` was queued, as text (`None` once it is gone).
+async fn queued_at(pool: &PgPool, id: i32) -> Option<String> {
+    sqlx::query_scalar("SELECT queued_at::text FROM content.deleter_pending WHERE deployment = $1")
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+        .unwrap()
+}
+
 fn ids_of(entries: &[(i32, String)]) -> Vec<i32> {
     entries.iter().map(|(id, _)| *id).collect()
 }
@@ -956,8 +965,15 @@ async fn an_entry_queued_again_after_a_chunk_read_it_stays() {
     // Queued again, and committed, between the chunk's read and its delete.
     let read = drain.pick_queued().await.unwrap();
     assert_eq!(ids_of(&read), vec![id]);
+    let first_queued = queued_at(&db.pool, id).await;
+    assert!(first_queued.is_some());
     requeue("0,1").execute(&db.pool).await.unwrap();
     assert_ne!(entries(&db.pool, &[id]).await, read, "a new version");
+    assert_eq!(
+        queued_at(&db.pool, id).await,
+        first_queued,
+        "a re-queue keeps the entry's first queued_at"
+    );
     drain.dequeue(&read).await.unwrap();
     assert_eq!(queued(&db.pool).await, 1, "the entry queued again stays");
     drain_all(&drain, false).await;
