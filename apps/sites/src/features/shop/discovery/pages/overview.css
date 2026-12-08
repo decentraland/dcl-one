@@ -96,7 +96,7 @@
 
 @media (max-width: 768px) {
   .shop-chrome .shop-overview > .shop-overview__campaign {
-    margin-top: -16px;
+    margin-top: calc(-1 * var(--dcl-space-16));
   }
 }
 

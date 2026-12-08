@@ -71,9 +71,9 @@ function DefaultHero() {
 }
 
 /**
- * The campaign's banner while one runs, the Shop's own hero otherwise. The server primes the campaign, so the first paint
- * already draws the right one; until a client navigation's first answer, the hero's box holds its size, empty, rather
- * than drawing the Shop's hero and swapping it.
+ * The campaign's banner while one runs, the Shop's own hero otherwise. The server primes the campaign (an already stale
+ * "none" when its read failed, so the browser asks again), so the first paint already draws a hero; until a client
+ * navigation's first answer, the hero's box holds its size, empty, rather than drawing the Shop's hero and swapping it.
  */
 function Hero() {
   const { data: campaign, error } = useActiveCampaign();
@@ -82,7 +82,7 @@ function Hero() {
   if (!campaign || !campaignArt(campaign, locale)) return <DefaultHero />;
   return (
     <>
-      <h1 className="u-sr-only">{campaignLabel(campaign, locale)}</h1>
+      <h1 className="u-sr-only">{campaignLabel(campaign, locale) ?? campaign.name}</h1>
       <div className="shop-overview__campaign" data-testid="hero-campaign">
         <CampaignHero campaign={campaign} locale={locale} withAction={!isIapMode()} />
       </div>

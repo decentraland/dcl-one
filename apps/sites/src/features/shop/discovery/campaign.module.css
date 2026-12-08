@@ -1,8 +1,8 @@
 /* The campaign page's banner spans the window, as the hero of a campaign does on the web Shop. */
 .campaign {
-  width: 100vw;
-  margin-inline: calc(50% - 50vw);
-  margin-bottom: 32px;
+  width: 100cqw;
+  margin-inline: calc(50% - 50cqw);
+  margin-bottom: var(--dcl-space-32);
 }
 
 /* The campaign page's single items, in the Collectibles grid's frame below them. */

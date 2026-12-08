@@ -28,19 +28,21 @@ export async function readCampaignItems(campaign: Pick<Campaign, "items">, opts:
 
 /**
  * The campaign's rail: its single items first, then the newest primary sales of its collections, each item once, at
- * most CAMPAIGN_RAIL_SIZE. Empty when the campaign selects nothing on sale.
+ * most CAMPAIGN_RAIL_SIZE. Empty when the campaign selects nothing on sale. Either read failing leaves the other's
+ * items; both failing is the rail's error.
  */
 export async function readCampaignRail(campaign: Pick<Campaign, "items" | "collections">, opts: Opts): Promise<CatalogItem[]> {
   const contracts = campaignContracts(campaign);
-  const [single, newest] = await Promise.all([
+  const [single, newest] = await Promise.allSettled([
     readCampaignItems(campaign, opts),
     contracts.length
       ? fetchShopItems({ first: CAMPAIGN_RAIL_SIZE, sortBy: "newest", listingType: "primary", contractAddresses: contracts }, opts).then((page) => page.items)
       : Promise.resolve([] as CatalogItem[]),
   ]);
+  if (single.status === "rejected" && newest.status === "rejected") throw single.reason;
   const seen = new Set<string>();
   const rail: CatalogItem[] = [];
-  for (const item of [...single, ...newest]) {
+  for (const item of [...(single.status === "fulfilled" ? single.value : []), ...(newest.status === "fulfilled" ? newest.value : [])]) {
     if (seen.has(item.id)) continue;
     seen.add(item.id);
     rail.push(item);

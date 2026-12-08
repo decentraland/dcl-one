@@ -5,7 +5,7 @@
 import { useEffect, useMemo } from "react";
 import { Navigate } from "react-router";
 
-import { Spinner } from "@dcl/one-ui";
+import { Button, Spinner } from "@dcl/one-ui";
 import { campaignContracts } from "@shop/model/campaign";
 import { SHOP_BASE } from "@shop/route-aliases";
 import { t } from "@shop/discovery/intl";
@@ -29,16 +29,26 @@ function useNoindex(): void {
 
 /**
  * The campaign's page: its banner (whose call to action leads here, so it shows none), its single items, then its
- * collections' items. Gone when no campaign runs.
+ * collections' items. Gone when shop-api answers that no campaign runs; a failed read offers to try again instead.
  */
 export default function Event() {
   useNoindex();
-  const { data: campaign, error } = useActiveCampaign();
+  const { data: campaign, error, refetch } = useActiveCampaign();
   const locale = useCampaignLocale();
   const single = useCampaignItems(campaign);
   const contracts = useMemo(() => campaignContracts(campaign), [campaign]);
 
-  if (campaign === null || (campaign === undefined && error)) return <Navigate to={`${SHOP_BASE}/items`} replace />;
+  if (campaign === null) return <Navigate to={`${SHOP_BASE}/items`} replace />;
+  if (campaign === undefined && error) {
+    return (
+      <div className="shop-page__error" role="alert" data-testid="event-error">
+        <p>{t("event.loadError")}</p>
+        <Button variant="secondary" size="sm" onClick={refetch}>
+          {t("loadMore.retry")}
+        </Button>
+      </div>
+    );
+  }
   if (campaign === undefined) {
     return (
       <div className="page-loading" aria-busy="true" data-testid="event-loading" style={{ display: "grid", placeItems: "center", minHeight: "60vh" }}>

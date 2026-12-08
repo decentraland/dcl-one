@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { campaignArt, campaignContracts, campaignItemIds, campaignText } from "./campaign";
+import { campaignArt, campaignContracts, campaignItemIds, campaignText, MAX_CAMPAIGN_CONTRACTS } from "./campaign";
 
 const D = "a".repeat(64);
 const M = "b".repeat(64);
@@ -30,5 +30,13 @@ describe("campaign selections", () => {
     ];
     expect(campaignItemIds({ items })).toEqual(["0xa-1"]);
     expect(campaignContracts({ collections: [{ tag: "t", network: "matic", contractAddress: "0xb" }, { tag: "u", network: "matic", contractAddress: "0xb" }] })).toEqual(["0xb"]);
+  });
+
+  it("keeps at most MAX_CAMPAIGN_CONTRACTS contracts, the first ones shop-api lists", () => {
+    const collections = Array.from({ length: MAX_CAMPAIGN_CONTRACTS + 5 }, (_, i) => ({ tag: "t", network: "matic", contractAddress: `0x${i}` }));
+    const contracts = campaignContracts({ collections });
+    expect(contracts).toHaveLength(MAX_CAMPAIGN_CONTRACTS);
+    expect(contracts[0]).toBe("0x0");
+    expect(contracts.at(-1)).toBe(`0x${MAX_CAMPAIGN_CONTRACTS - 1}`);
   });
 });

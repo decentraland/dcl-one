@@ -149,4 +149,34 @@ describe("the campaign page", () => {
     const single = await screen.findByTestId("campaign-items-rail");
     expect(await within(single).findByText("Nacho Hat")).toBeInTheDocument();
   });
+
+  it("sends the visitor to the collectibles when shop-api answers that no campaign runs", async () => {
+    mount(<Event />, "/shop/event", { "/v1/campaigns/active": { ok: true, data: null } });
+    await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent("/shop/items"));
+  });
+
+  it("stays on the page and offers to try again when the campaign read fails", async () => {
+    let reads = 0;
+    mount(<Event />, "/shop/event", {
+      "/v1/campaigns/active": () => {
+        reads++;
+        if (reads === 1) throw new Error("down");
+        return { ok: true, data: campaignFixture() };
+      },
+    });
+    const error = await screen.findByTestId("event-error");
+    expect(error).toHaveTextContent("The event could not be loaded.");
+    expect(screen.getByTestId("where")).toHaveTextContent("/shop/event");
+    fireEvent.click(within(error).getByRole("button", { name: "Try again" }));
+    await bannerNamed("JollyDays: get your backpack ready");
+    expect(screen.getByTestId("where")).toHaveTextContent("/shop/event");
+  });
+});
+
+describe("the overview's heading while a campaign runs", () => {
+  it("is the campaign's name when its label is blank", async () => {
+    mount(<Overview />, "/shop/overview", active({ label: { en: "  " } }));
+    await bannerNamed("JollyDays: get your backpack ready");
+    expect(screen.getByRole("heading", { level: 1, name: "JollyDays 2026" })).toBeInTheDocument();
+  });
 });

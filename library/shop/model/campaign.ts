@@ -24,7 +24,10 @@ export function campaignItemIds(campaign: Pick<Campaign, "items"> | null | undef
   return [...new Set((campaign?.items ?? []).map((i) => `${i.contractAddress}-${i.itemId}`))];
 }
 
-/** The contracts of the collections the campaign's tags select. */
+/** At most this many contracts go into a catalogue query's string; shop-api allows 120 per tag and 16 tags. */
+export const MAX_CAMPAIGN_CONTRACTS = 120;
+
+/** The contracts of the collections the campaign's tags select, in shop-api's order, at most MAX_CAMPAIGN_CONTRACTS. */
 export function campaignContracts(campaign: Pick<Campaign, "collections"> | null | undefined): string[] {
-  return [...new Set((campaign?.collections ?? []).map((c) => c.contractAddress))];
+  return [...new Set((campaign?.collections ?? []).map((c) => c.contractAddress))].slice(0, MAX_CAMPAIGN_CONTRACTS);
 }

@@ -40,6 +40,15 @@ describe("the campaign reads", () => {
     expect(asked.some((u) => u.includes("/v3/catalog/unified") && u.includes(`contractAddress=${D}`))).toBe(true);
   });
 
+  it("keeps the half of the rail that answered when the other read fails, and fails only when both do", async () => {
+    const campaign = { items: [{ network: "matic", contractAddress: C, itemId: "1" }], collections: [{ tag: "t", network: "matic", contractAddress: D }] };
+    const singleOnly = client({ "/v3/catalog/items": { data: [row(C, "1")] } });
+    expect((await readCampaignRail(campaign, singleOnly.opts)).map((i) => i.id)).toEqual([`${C}-1`]);
+    const newestOnly = client({ "/v3/catalog/unified": { data: [row(D, "0")], total: 1 } });
+    expect((await readCampaignRail(campaign, newestOnly.opts)).map((i) => i.id)).toEqual([`${D}-0`]);
+    await expect(readCampaignRail(campaign, client({}).opts)).rejects.toThrow();
+  });
+
   it("reads nothing for a campaign that selects nothing", async () => {
     const { asked, opts } = client({});
     expect(await readCampaignRail({ items: [], collections: [] }, opts)).toEqual([]);

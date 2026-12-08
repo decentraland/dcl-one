@@ -268,7 +268,9 @@ async function campaignQueries(
   read: Promise<{ ok: true; value: { value: Campaign | null; at: number } } | { ok: false; error: unknown }>,
 ): Promise<PrimedQuery[]> {
   const answer = await read;
-  if (!answer.ok) return [];
+  // A failed read paints the Shop's own hero and no tab, as an answer already stale so the browser asks again once it
+  // hydrates. Not on the event page, which that "none" would send away: it waits for the browser's read instead.
+  if (!answer.ok) return page === "event" ? [] : [[CAMPAIGN_KEYS.active, null, 0]];
   const { value: campaign, at } = answer.value;
   const queries: PrimedQuery[] = [[CAMPAIGN_KEYS.active, campaign, at]];
   if (!campaign) return queries;
