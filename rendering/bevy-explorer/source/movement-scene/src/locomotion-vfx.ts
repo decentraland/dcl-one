@@ -157,8 +157,8 @@ const LUMP_LIFE = 0.2;
 const RING_LUMP_LIFE = 0.24;
 // The dust's and the ring's lump: the reference client's lit lump of dust over its life, a sprite sheet of DUST_FRAMES
 // frames that tools/textures.ts bakes from its mesh, one sheet for each of DUST_SIDES sides of the lump. It grows,
-// then shrinks to nothing within its square, so a lump keeps its shape to its end, which the SDK's linear size over a
-// particle's life cannot give it. A sheet's frame follows a particle's age alone, so every lump of a burst shows the
+// holds, shrinks and melts away within its square, so a lump keeps its shape to its end, which the SDK's linear colour
+// and size over a particle's life cannot give it. A sheet's frame follows a particle's age alone, so every lump of a burst shows the
 // same side, as the reference client's lumps, all turned the same way, do; each emitter of a pool shows its own side
 // (BurstEmitters). The engine turns a camera-facing particle to the camera alone, so the lumps take no rotation.
 export const DUST_SHEET = { tilesX: 4, tilesY: 2 } as const;
