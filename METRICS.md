@@ -2944,8 +2944,9 @@ only. The refresh shows only during a long pass. Dev's repair is done by the
 time this deploys, so the check waits for production's first repair (or any
 database whose marker is below 3), or a long catch-up pass, such as a node
 bootstrapping from empty that drains its queue:
-- the pending gauges change during the pass, at most a tick apart, and
-  follow `SELECT count(*) FROM content.deleter_pending`;
+- the pending gauges change during the pass, with at most a tick, one chunk,
+  its pause and the queue read between two exports, and follow
+  `SELECT count(*) FROM content.deleter_pending`;
 - during a repair, `content_deleter_pending_oldest_age_seconds` stays near 0
   while the queue drains between repair chunks.
 

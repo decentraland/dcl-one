@@ -514,10 +514,12 @@ impl Schedule {
 /// time. Returns false once cancelled. A database error ends the pass: the
 /// caller tries again at its next tick.
 ///
-/// The caller exports the queue's gauges before and after a pass; a pass
+/// The caller exports the queue's gauges before and after a pass. A pass
 /// that runs longer than a tick (the repair of older rows runs for many
-/// minutes) exports them again once per tick, so they are never older than a
-/// tick and a chunk.
+/// minutes) exports them again before its next chunk once a tick has passed
+/// since the last export. Each chunk is followed by a pause as long as it
+/// took, so two exports are at most a tick, one chunk, its pause and the
+/// queue read apart.
 pub async fn drain_pass(
     ctx: &JobContext,
     drain: &DeleterDrain,
