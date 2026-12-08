@@ -26,7 +26,7 @@ export default defineConfig({
     ],
     // library/ has no node_modules of its own: every package it loads resolves to this package's copy, so one React,
     // viem and React Query run.
-    dedupe: ["viem", "zod", "@walletconnect/sign-client", "qrcode-generator", "react", "react-dom", "@tanstack/react-query", "@noble/curves", "@noble/hashes", "@testing-library/react", "@testing-library/user-event", "@testing-library/dom", "@testing-library/jest-dom"],
+    dedupe: ["viem", "zod", "@walletconnect/sign-client", "qrcode-generator", "react", "react-dom", "@tanstack/react-query", "@sentry/browser", "@noble/curves", "@noble/hashes", "@testing-library/react", "@testing-library/user-event", "@testing-library/dom", "@testing-library/jest-dom"],
   },
   // The HUD UI, the Sites assets (the bar's wordmark) and the shared images (AnimatedBackground's) live outside this
   // package; their assets load through the dev server.

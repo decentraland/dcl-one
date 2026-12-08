@@ -702,6 +702,18 @@
           "kind": "regular"
         },
         {
+          "name": "errorReports.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "errorReportsHost.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "errorReportsSdk.ts",
+          "kind": "regular"
+        },
+        {
           "name": "gateway.ts",
           "kind": "regular"
         },
@@ -889,6 +901,18 @@
         },
         {
           "name": "engineDriver.test.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "errorReports.test.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "errorReportsHost.test.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "errorReportsSdk.test.ts",
           "kind": "regular"
         },
         {
@@ -12170,7 +12194,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/boot.js",
-      "sha256": "0e424c1b90a383ea26ebfebf57c1790159d74824db53272f863cdf6f707c2df4"
+      "sha256": "ef8ec30b19c4fc4eef9e5f5f0664e84e70503d6a19b7691c49d0b0025579b699"
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/content_cache.js",
@@ -12178,7 +12202,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/engine.js",
-      "sha256": "1bbc66135c61f9b904ee72a5ae1e96b1cf3b78ec3955f61bbc030902147467ed"
+      "sha256": "a2a2471c5d96045a8f6b60209374f950834c524445a24b838b384c94c85f87ef"
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/perf_stream.js",
@@ -12442,11 +12466,11 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/package.json",
-      "sha256": "cbea6e9ebebd093af93aeea49d4d68cecf44c1e096a07fe6703206ab41147ad6"
+      "sha256": "6f59c9b0aeb7224c028c6c13ca7e54d1e3b4daefb1ffb68751d3e1e73577e1e3"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/pnpm-lock.yaml",
-      "sha256": "3b1fc0d307360f1c36afe197506d9b3dde158514586c2b2666072ac62b21ded3"
+      "sha256": "21ce4c389ea5d786620fbbc9b814c9bcdca3b48d86f3e59ca1762525acec79a1"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/scripts/shared-inputs.d.mts",
@@ -12562,7 +12586,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bootWatchdog.test.ts",
-      "sha256": "b16d26264b805f36607a4641c2759256cb55325e527e7278cf196e8146934a2a"
+      "sha256": "dcadbf079a2a978afc18d67e1fc4d88ceff88f7fb7ec674026a488c31a95a3b9"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeAvatarDraft.test.ts",
@@ -12882,7 +12906,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "sha256": "0165fd43fdec86b56e6d3c165873044abca4d96f406e75456fd03fbe368304a4"
+      "sha256": "531139f75b7ebe9dbdb1e82b3f59e46e0db6ffc1ff43714acb5d0e5eeb471fc6"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/vite.config.ts",
@@ -12890,7 +12914,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/vite.shared.ts",
-      "sha256": "c5b215c9f8e2229ce8b80f998aef5a46c09bd1cb9fee75816e30b21135b44271"
+      "sha256": "1fc3966321d1af83f9dc74bf5a153f69bc4cab73262779d92cb5edfa189df5cf"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/vitest.config.ts",
@@ -13010,7 +13034,7 @@
   "files": [
     {
       "path": "library/explorer-core/boundary.test.ts",
-      "sha256": "051bb00c6da192d8aaadb681ea405acab64924023c58dfbf42fac0a65089bbef"
+      "sha256": "5d1ffd78904990775616b72c3ddbcb6568400f32f93fcd40b4cbcb5921ec384c"
     },
     {
       "path": "library/explorer-core/engine/EngineDriver.ts",
@@ -13465,6 +13489,18 @@
       "sha256": "ee0e0a9c62e867993505d3390bc49b1fdaf4a03bdb2c7942036ba89dfaf37f95"
     },
     {
+      "path": "library/explorer-core/lib/errorReports.ts",
+      "sha256": "d641ee5dd15c421e98e107137a7b361ac8708556ab04cb0d657e2ded075a7240"
+    },
+    {
+      "path": "library/explorer-core/lib/errorReportsHost.ts",
+      "sha256": "275dce4e39bd74098afb8ec6dd79bfb830284e34b812761a4521377f6dcd33b4"
+    },
+    {
+      "path": "library/explorer-core/lib/errorReportsSdk.ts",
+      "sha256": "16a6f7122af495e8775cd3b48f8d52cf09704911a71cbb0dfcc5966fdd776c50"
+    },
+    {
       "path": "library/explorer-core/lib/gateway.ts",
       "sha256": "aac44319c9e0cef1c14adcbfeae57516bbee4bf236591d18c3fff5a722eda79b"
     },
@@ -13643,6 +13679,18 @@
     {
       "path": "library/explorer-core/test/engineDriver.test.ts",
       "sha256": "2f214a17441173c028820fa22b5ee6cb359612884fab84f035cb45b36e53723d"
+    },
+    {
+      "path": "library/explorer-core/test/errorReports.test.ts",
+      "sha256": "e61eab2d0e3dcf7641c76805d04419bd81c45d64b80402d099970968da82a798"
+    },
+    {
+      "path": "library/explorer-core/test/errorReportsHost.test.ts",
+      "sha256": "95221598d3b2c2ca53e944808575a0f0b6cf4485ff4806f04d17502506396663"
+    },
+    {
+      "path": "library/explorer-core/test/errorReportsSdk.test.ts",
+      "sha256": "2a07e3c513948ba872563f08151f28b2f49415f975bbc212013a696f7008d20c"
     },
     {
       "path": "library/explorer-core/test/featureFlags.test.ts",
@@ -15918,7 +15966,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/engine/EngineHost.tsx",
-      "sha256": "914bb64a44abcd31dd5ba2f1ebe06704d5b69c9e966f4ec1e1c9b79c7d329b21"
+      "sha256": "5d0aa0f542cd737b1ff1a349713b5c5ced1b030611c0c1ecb780f916da6a132f"
     },
     {
       "path": "library/ui/apps/hud/features/engine/EngineViewport.module.css",
@@ -22569,6 +22617,36 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/explorer-core/lib/errorReportsHost.ts",
+      "to": "library/explorer-core/lib/errorReports.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/lib/errorReportsHost.ts",
+      "to": "library/explorer-core/lib/errorReports.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/lib/errorReportsHost.ts",
+      "to": "library/explorer-core/lib/errorReports.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/explorer-core/lib/errorReportsHost.ts",
+      "to": "library/explorer-core/lib/errorReportsSdk.ts",
+      "kind": "native:dynamic"
+    },
+    {
+      "from": "library/explorer-core/lib/errorReportsHost.ts",
+      "to": "library/explorer-core/lib/errorReportsSdk.ts",
+      "kind": "production:dynamic"
+    },
+    {
+      "from": "library/explorer-core/lib/errorReportsHost.ts",
+      "to": "library/explorer-core/lib/errorReportsSdk.ts",
+      "kind": "test:dynamic"
+    },
+    {
       "from": "library/explorer-core/lib/gpu.test.ts",
       "to": "library/explorer-core/lib/gpu.ts",
       "kind": "native:runtime"
@@ -23226,6 +23304,66 @@
     {
       "from": "library/explorer-core/test/engineDriver.test.ts",
       "to": "library/explorer-core/lib/shell.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/errorReports.test.ts",
+      "to": "library/explorer-core/lib/errorReports.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/errorReports.test.ts",
+      "to": "library/explorer-core/lib/errorReports.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/errorReports.test.ts",
+      "to": "library/explorer-core/lib/errorReports.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/errorReportsHost.test.ts",
+      "to": "library/explorer-core/lib/errorReportsHost.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/errorReportsHost.test.ts",
+      "to": "library/explorer-core/lib/errorReportsHost.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/errorReportsHost.test.ts",
+      "to": "library/explorer-core/lib/errorReportsHost.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/errorReportsSdk.test.ts",
+      "to": "library/explorer-core/lib/errorReports.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/errorReportsSdk.test.ts",
+      "to": "library/explorer-core/lib/errorReports.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/errorReportsSdk.test.ts",
+      "to": "library/explorer-core/lib/errorReports.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/errorReportsSdk.test.ts",
+      "to": "library/explorer-core/lib/errorReportsSdk.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/errorReportsSdk.test.ts",
+      "to": "library/explorer-core/lib/errorReportsSdk.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/errorReportsSdk.test.ts",
+      "to": "library/explorer-core/lib/errorReportsSdk.ts",
       "kind": "test:runtime"
     },
     {
@@ -32316,6 +32454,21 @@
     {
       "from": "library/ui/apps/hud/features/engine/EngineHost.tsx",
       "to": "library/explorer-core/engine/protocol.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/engine/EngineHost.tsx",
+      "to": "library/explorer-core/lib/errorReportsHost.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/engine/EngineHost.tsx",
+      "to": "library/explorer-core/lib/errorReportsHost.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/engine/EngineHost.tsx",
+      "to": "library/explorer-core/lib/errorReportsHost.ts",
       "kind": "test:runtime"
     },
     {
@@ -82640,6 +82793,21 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/lib/errorReports.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/lib/errorReportsHost.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/lib/errorReportsSdk.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/lib/gateway.ts",
       "kind": "type"
     },
@@ -82861,6 +83029,21 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/test/engineDriver.test.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/test/errorReports.test.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/test/errorReportsHost.test.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/test/errorReportsSdk.test.ts",
       "kind": "type"
     },
     {

@@ -3,19 +3,12 @@
 
 use std::{
     collections::VecDeque,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
-    },
+    sync::{atomic::Ordering, Arc, Mutex},
     time::Duration,
 };
 
-use bevy::log::{
-    tracing::{Event as LogEvent, Subscriber},
-    tracing_subscriber::{layer::Context, Layer},
-    Level,
-};
-use common::{log_fields::Fields, scrub, sync::MutexExt};
+use bevy::log::Level;
+use common::{scrub, sync::MutexExt};
 use sentry::{
     protocol::{Event, Level as Severity},
     transports::DefaultTransportFactory,
@@ -24,80 +17,17 @@ use sentry::{
     TransportOptions,
 };
 
-use super::{Player, SceneTags, Settings};
+use super::{
+    routing::{self, category, CONSENT, ENABLED, FACTS, PANICS},
+    Settings,
+};
 
 // One build-time value, like the Segment write key; unset, nothing here runs.
 const DSN: Option<&str> = option_env!("BEVY_SENTRY_DSN");
 // As many as Sentry's own default.
 const MAX_BREADCRUMBS: usize = 100;
-const MAX_CHARS: usize = 2000;
-// `log_panics` logs a panic under this target, and the panic hook already reports it.
-const PANIC_TARGET: &str = "panic";
 
-static ENABLED: AtomicBool = AtomicBool::new(false);
-static CONSENT: AtomicBool = AtomicBool::new(false);
-static FACTS: Mutex<Facts> = Mutex::new(Facts::new());
 static BREADCRUMBS: Mutex<VecDeque<Breadcrumb>> = Mutex::new(VecDeque::new());
-
-/// What the tags of an event are made of.
-struct Facts {
-    session_id: String,
-    catalyst_url: String,
-    content_url: String,
-    lambda_url: String,
-    wallet: String,
-    scene: Option<SceneTags>,
-}
-
-impl Facts {
-    const fn new() -> Self {
-        Self {
-            session_id: String::new(),
-            catalyst_url: String::new(),
-            content_url: String::new(),
-            lambda_url: String::new(),
-            wallet: String::new(),
-            scene: None,
-        }
-    }
-
-    /// The tags every report carries, those with a value.
-    fn tags(&self) -> Vec<(&'static str, &str)> {
-        let scene = self.scene.as_ref();
-        [
-            ("session_id", Some(self.session_id.as_str())),
-            ("wallet", Some(self.wallet.as_str())),
-            ("base_catalyst_url", Some(self.catalyst_url.as_str())),
-            ("base_content_url", Some(self.content_url.as_str())),
-            ("base_lambda_url", Some(self.lambda_url.as_str())),
-            (
-                "current_scene.base_parcel",
-                scene.map(|s| s.base_parcel.as_str()),
-            ),
-            ("current_scene.name", scene.map(|s| s.name.as_str())),
-            (
-                "current_scene.sdk_version",
-                scene.map(|s| s.sdk_version.as_str()),
-            ),
-        ]
-        .into_iter()
-        .filter_map(|(name, value)| value.filter(|v| !v.is_empty()).map(|v| (name, v)))
-        .collect()
-    }
-}
-
-/// Error, warn and info lines are breadcrumbs, except the line a panic logs.
-fn is_breadcrumb(level: Level, target: &str) -> bool {
-    target != PANIC_TARGET && level <= Level::INFO
-}
-
-fn category(target: &str) -> &str {
-    target.split("::").next().unwrap_or(target)
-}
-
-fn clip(text: &str, chars: usize) -> String {
-    text.chars().take(chars).collect()
-}
 
 fn severity(level: Level) -> Severity {
     if level == Level::ERROR {
@@ -144,14 +74,7 @@ pub fn init(settings: Settings) -> Option<Guard> {
             return None;
         }
     };
-    *FACTS.lock_ignore_poison() = Facts {
-        session_id: settings.session_id,
-        catalyst_url: settings.catalyst_url,
-        content_url: settings.content_url,
-        lambda_url: settings.lambda_url,
-        ..Facts::new()
-    };
-    CONSENT.store(settings.consent, Ordering::Relaxed);
+    routing::load(&settings);
     let mut options = ClientOptions::new()
         .release(settings.release)
         .environment(settings.environment)
@@ -169,26 +92,12 @@ pub fn init(settings: Settings) -> Option<Guard> {
     Some(Guard { client })
 }
 
-pub fn set_consent(consent: bool) {
-    CONSENT.store(consent, Ordering::Relaxed);
-}
-
-pub fn set_player(player: Player) {
-    FACTS.lock_ignore_poison().wallet = player.wallet;
-}
-
-pub fn set_scene(scene: Option<SceneTags>) {
-    FACTS.lock_ignore_poison().scene = scene.map(|scene| SceneTags {
-        name: clip(&scene.name, 100),
-        ..scene
-    });
-}
-
 /// Adds the tags and breadcrumbs to a panic, and drops it until the terms are accepted.
 fn before_send(mut event: Event<'static>) -> Option<Event<'static>> {
     if !CONSENT.load(Ordering::Relaxed) {
         return None;
     }
+    PANICS.fetch_add(1, Ordering::Relaxed);
     event.server_name = None;
     for exception in &mut event.exception.values {
         if let Some(value) = &mut exception.value {
@@ -243,37 +152,24 @@ impl Transport for Gated {
     }
 }
 
-/// The log layer that keeps the engine's error, warn and info lines as breadcrumbs.
-pub struct ReportLayer;
+// Nothing to tell Sentry: the tags and the terms are read when an event is sent.
+pub(super) fn tags_changed() {}
 
-pub fn layer() -> ReportLayer {
-    ReportLayer
-}
+pub(super) fn consent_changed(_: bool) {}
 
-impl<S: Subscriber> Layer<S> for ReportLayer {
-    fn on_event(&self, event: &LogEvent<'_>, _: Context<'_, S>) {
-        let metadata = event.metadata();
-        let level = *metadata.level();
-        if !ENABLED.load(Ordering::Relaxed) || level > Level::INFO {
-            return;
-        }
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        // an event from the `log` crate carries its own target
-        let target = fields.log_target().unwrap_or(metadata.target());
-        if !is_breadcrumb(level, target) {
-            return;
-        }
-        push_breadcrumb(
-            &mut BREADCRUMBS.lock_ignore_poison(),
-            Breadcrumb {
-                category: Some(category(target).to_owned()),
-                level: severity(level),
-                message: Some(clip(&scrub::credentials(&fields.message()), MAX_CHARS)),
-                ..Default::default()
-            },
-        );
-    }
+pub(super) fn breadcrumb(level: Level, target: &str, message: String) {
+    let Some(mut crumbs) = routing::lock(&BREADCRUMBS) else {
+        return;
+    };
+    push_breadcrumb(
+        &mut crumbs,
+        Breadcrumb {
+            category: Some(category(target).to_owned()),
+            level: severity(level),
+            message: Some(message),
+            ..Default::default()
+        },
+    );
 }
 
 #[cfg(test)]
@@ -284,28 +180,10 @@ mod tests {
         warn,
     };
 
-    use super::*;
-
-    #[test]
-    fn error_warn_and_info_lines_are_breadcrumbs_and_finer_ones_are_not() {
-        for level in [Level::ERROR, Level::WARN, Level::INFO] {
-            assert!(is_breadcrumb(level, "ipfs"));
-        }
-        for level in [Level::DEBUG, Level::TRACE] {
-            assert!(!is_breadcrumb(level, "ipfs"));
-        }
-    }
-
-    #[test]
-    fn a_panic_is_left_to_the_panic_hook() {
-        assert!(!is_breadcrumb(Level::ERROR, PANIC_TARGET));
-    }
-
-    #[test]
-    fn the_category_is_the_crate_of_the_target() {
-        assert_eq!(category("scene_runner::initialize_scene"), "scene_runner");
-        assert_eq!(category("ipfs"), "ipfs");
-    }
+    use super::{
+        super::routing::{layer, set_consent, Facts, PANIC_TARGET},
+        *,
+    };
 
     #[test]
     fn breadcrumbs_keep_the_newest() {
@@ -319,37 +197,6 @@ mod tests {
         }
         assert_eq!(crumbs.len(), MAX_BREADCRUMBS);
         assert_eq!(crumbs.front().unwrap().message.as_deref(), Some("1"));
-    }
-
-    #[test]
-    fn the_tags_are_the_agreed_ones_and_only_those_with_a_value() {
-        let mut facts = Facts::new();
-        facts.session_id = "s".into();
-        facts.wallet = "0xabc".into();
-        assert_eq!(facts.tags(), [("session_id", "s"), ("wallet", "0xabc")]);
-
-        facts.catalyst_url = "https://peer.example.test".into();
-        facts.content_url = "https://peer.example.test/content".into();
-        facts.lambda_url = "https://peer.example.test/lambdas".into();
-        facts.scene = Some(SceneTags {
-            base_parcel: "10,-4".into(),
-            name: "Plaza".into(),
-            sdk_version: "7".into(),
-        });
-        let names: Vec<_> = facts.tags().into_iter().map(|(name, _)| name).collect();
-        assert_eq!(
-            names,
-            [
-                "session_id",
-                "wallet",
-                "base_catalyst_url",
-                "base_content_url",
-                "base_lambda_url",
-                "current_scene.base_parcel",
-                "current_scene.name",
-                "current_scene.sdk_version",
-            ]
-        );
     }
 
     #[test]
@@ -446,6 +293,7 @@ mod tests {
 
         set_consent(true);
         hub.capture_event(panic());
+        assert_eq!(PANICS.load(Ordering::Relaxed), 1);
         let envelopes = sent.lock_ignore_poison();
         assert_eq!(envelopes.len(), 1);
         let event = envelopes[0].event().unwrap();

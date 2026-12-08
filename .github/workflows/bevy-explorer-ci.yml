@@ -1053,6 +1053,9 @@ jobs:
       # The Segment source the engine reports to (crates/analytics); unset, the shared key. Part
       # of the compiled engine's cache key (tooling/play-artifact.py engine-cache-key).
       BEVY_SEGMENT_WRITE_KEY: ${{ vars.BEVY_SEGMENT_WRITE_KEY }}
+      # The Sentry project the web build reports errors to (crates/analytics, `error_reports`); unset, it reports none.
+      # Part of the compiled engine's cache key too.
+      BEVY_SENTRY_DSN: ${{ vars.BEVY_SENTRY_DSN }}
       # The remote benchmark requires an optimized web build. Until the laptops can take every
       # Explorer PR, only a PR with the performance-suite label is benchmarked (benchmark.md,
       # "Remote PR benchmarking"), so only that PR runs wasm-opt.
@@ -1630,6 +1633,7 @@ jobs:
     runs-on: ${{ vars.RUNNER_LINUX_X86_UBUNTU_24_04_16CORE || 'ubuntu-24.04-16core' }}
     env:
       BEVY_SEGMENT_WRITE_KEY: ${{ vars.BEVY_SEGMENT_WRITE_KEY }}
+      BEVY_SENTRY_DSN: ${{ vars.BEVY_SENTRY_DSN }}
     permissions:
       contents: read
     steps:

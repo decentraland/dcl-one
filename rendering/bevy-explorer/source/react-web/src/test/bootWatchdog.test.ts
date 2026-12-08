@@ -12,7 +12,9 @@ import { createPerfStream, crashBlock } from '../../../deploy/web/engine/perf_st
 
 const engine = vi.hoisted(() => ({
   /** what the engine still held when it was asked, as the wasm export answers */
-  perfTake: vi.fn(() => ({ csv: '', log: '' }))
+  perfTake: vi.fn(() => ({ csv: '', log: '' })),
+  /** the error reports the engine queued, as the wasm export answers: a JSON array, or null for none */
+  reportsTake: vi.fn((): string | null => null)
 }))
 
 vi.mock('../../../deploy/web/engine/engine.js', () => ({
@@ -24,6 +26,8 @@ vi.mock('../../../deploy/web/engine/engine.js', () => ({
   engine_home_scene: vi.fn(),
   engine_terms_accepted: vi.fn(),
   engine_crash_event: vi.fn(() => null),
+  engine_error_reports_config: () => JSON.stringify({ dsn: 'https://publickey@o0.ingest.example.test/1', release: 'bevy-web-1.2.3', environment: 'dev', consent: true }),
+  engine_error_reports_take: () => engine.reportsTake(),
   engine_set_pulse_certificate_hash: vi.fn(),
   engine_set_perf_stream: vi.fn(),
   engine_perf_take: () => engine.perfTake()
@@ -41,8 +45,12 @@ type PageWindow = Window & {
   reportEngineError?: (err: unknown, source?: string) => void
   __rearmCrashWatchdog?: () => void
   __onEngineCrash?: (message: string, source: string) => void
+  __bevyErrorReports?: { start: unknown; reports: unknown; crash: unknown }
 }
 const page = window as PageWindow
+
+/** The host's error-reports sink (library/explorer-core/lib/errorReportsHost.ts), as boot.js calls it. */
+const sink = { start: vi.fn(), reports: vi.fn(), crash: vi.fn() }
 
 /** A panic's block as the engine's panic hook hands it over, scrubbed by the engine. */
 const ENGINE_PANIC_BLOCK =
@@ -102,6 +110,7 @@ beforeAll(async () => {
   // before the import: the watchdog's interval starts as boot.js is evaluated
   vi.useFakeTimers()
   page.__bevyPerfStream = { path: '/__perf/run', csv: true }
+  page.__bevyErrorReports = sink
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string, init: { body: Uint8Array | string }) => {
@@ -123,11 +132,15 @@ afterAll(() => {
   vi.useRealTimers()
   delete page.__bevyPerfStream
   delete page.__perfStream
+  delete page.__bevyErrorReports
 })
 
 beforeEach(() => {
   sent.length = 0
   engine.perfTake.mockClear()
+  engine.reportsTake.mockReset().mockReturnValue(null)
+  sink.reports.mockClear()
+  sink.crash.mockClear()
   delete page.__engineExited
   delete page.__onEngineCrash
   page.__rearmCrashWatchdog?.()
@@ -282,6 +295,55 @@ describe("the engine's own exit", () => {
     expect(page.__engineExited).toBe(true)
     for (let i = 0; i < 20; i++) tick()
     expect(host).not.toHaveBeenCalled()
+  })
+})
+
+describe('error reports to Sentry', () => {
+  const PANIC = { kind: 'panic', message: 'panicked at src/lib.rs:5:9', stack: 'Error' }
+
+  it("starts the host's sink with the engine's config, once", () => {
+    expect(sink.start).toHaveBeenCalledExactlyOnceWith({ dsn: 'https://publickey@o0.ingest.example.test/1', release: 'bevy-web-1.2.3', environment: 'dev', consent: true })
+  })
+
+  it('hands the sink what the engine queued, every second, and nothing while there is none', () => {
+    vi.advanceTimersByTime(1000)
+    expect(sink.reports).not.toHaveBeenCalled()
+    engine.reportsTake.mockReturnValueOnce(JSON.stringify([{ kind: 'consent', consent: true }]))
+    vi.advanceTimersByTime(1000)
+    expect(sink.reports).toHaveBeenCalledExactlyOnceWith([{ kind: 'consent', consent: true }])
+  })
+
+  it('hands the sink a crash the watchdog confirms, with what the engine queued before it stopped', () => {
+    engine.reportsTake.mockReturnValueOnce(JSON.stringify([PANIC]))
+    console.error('[gpu fatal] the WebGPU device was lost')
+    expect(sink.crash).toHaveBeenCalledExactlyOnceWith({ message: '[gpu fatal] the WebGPU device was lost', source: 'gpu', reports: [PANIC] })
+  })
+
+  it("keeps a scene worker's own error text out of the crash it explains", () => {
+    const host = vi.fn()
+    page.__onEngineCrash = host
+    page.__engineHeartbeat?.()
+    page.reportEngineError?.('scene says: SCENESECRET', 'sandbox worker')
+    ticksUntil(() => host.mock.calls.length > 0)
+    expect(sink.crash).toHaveBeenCalledTimes(1)
+    const report = sink.crash.mock.calls[0]![0] as { message: string; source: string }
+    expect(report.source).toBe('sandbox worker')
+    expect(report.message).not.toContain('SCENESECRET')
+    // the host and the Segment crash event keep the text as before
+    expect(host).toHaveBeenCalledWith('scene says: SCENESECRET', 'sandbox worker')
+  })
+
+  it('sends no crash for a run that ended itself, and a crash with no reports when the queue cannot be read', () => {
+    page.__engineExited = true
+    console.error('[gpu fatal] the WebGPU device was lost')
+    expect(sink.crash).not.toHaveBeenCalled()
+    delete page.__engineExited
+    page.__rearmCrashWatchdog?.()
+    engine.reportsTake.mockImplementationOnce(() => {
+      throw new Error('queue busy')
+    })
+    console.error('[gpu fatal] the WebGPU device was lost')
+    expect(sink.crash).toHaveBeenCalledExactlyOnceWith({ message: '[gpu fatal] the WebGPU device was lost', source: 'gpu', reports: [] })
   })
 })
 
