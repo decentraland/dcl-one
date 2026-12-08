@@ -135,6 +135,11 @@ export class AvatarSounds {
   private footstep(t: SoundTick, marks: number[]): string[] {
     const { locomotion: { src }, start, played } = t;
     if (played === undefined || played.src !== src) {
+      // A tick publishes `start` only on the switch to its clip, so the ticks after it keep that start until the engine
+      // reports the clip, rather than count from 0. A pose without marks ends the tracked clip (update), so a return to
+      // the clip never keeps a time from before it. When the engine reports another clip or none for some ticks while
+      // the clip stays published (an emote, a gap in the reports), the time kept may be stale: once the reports resume,
+      // at most one step is lost, or one is dated from the wrong mark through the loop wrap's guess.
       if (start !== undefined || this.trackedSrc !== src) {
         this.trackedSrc = src;
         this.trackedTime = start ?? 0;
