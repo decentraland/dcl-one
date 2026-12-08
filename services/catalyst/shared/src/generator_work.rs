@@ -18,12 +18,15 @@
 //! cross-directory links and renames are handled.
 //! [`GeneratorJob::spawn`] runs the command with stdin from `/dev/null`,
 //! stdout and stderr discarded or piped, its working directory, `HOME`,
-//! `TMPDIR` and XDG directories inside the job directory and, in the child
+//! `TMPDIR` and XDG directories inside the job directory, an environment of
+//! only the variables the caller set and those [`inherited`] names (so no
+//! database URL or other secret of the node reaches it) and, in the child
 //! before exec, raw syscalls only: `no_new_privs`, `landlock_restrict_self`
 //! and `close_range` marking every other descriptor close-on-exec. The child
 //! and its descendants may read and execute anywhere and open `/dev/null` and,
-//! on request, GPU character devices; they may change files only beneath the
-//! job directory.
+//! on request, GPU character devices; they may create, write, truncate,
+//! remove, rename and link files only beneath the job directory. That is
+//! write confinement only: what they may read is not limited.
 //!
 //! Landlock checks access when a file is opened, so a descriptor the child
 //! already holds keeps its rights: spawn passes it no file other than
@@ -40,6 +43,81 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 pub use imp::{GeneratorJob, GeneratorWorkVolume};
+
+/// Variables of the node's environment a confined generator keeps; every
+/// other one is removed. The search path, locale and time zone, the display
+/// and GPU driver selection, the CA bundle and proxies for its downloads, and
+/// Rust logging.
+const INHERITED: &[&str] = &[
+    "PATH",
+    "LANG",
+    "LANGUAGE",
+    "TZ",
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "XAUTHORITY",
+    "LD_LIBRARY_PATH",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "NIX_SSL_CERT_FILE",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "no_proxy",
+    "RUST_LOG",
+    "RUST_BACKTRACE",
+];
+
+/// Prefixes of the locale and graphics-stack variables a confined generator
+/// keeps.
+const INHERITED_PREFIXES: &[&str] = &[
+    "LC_",
+    "VK_",
+    "WGPU_",
+    "MESA_",
+    "LIBGL_",
+    "__GLX_",
+    "__EGL_",
+    "__NV_",
+    "NVIDIA_",
+    "EGL_",
+    "GBM_",
+    "DRI_",
+    "FONTCONFIG_",
+];
+
+/// Whether a confined generator keeps the node's variable `name`.
+pub fn inherited(name: &str) -> bool {
+    INHERITED.contains(&name) || INHERITED_PREFIXES.iter().any(|p| name.starts_with(p))
+}
+
+/// Replaces `cmd`'s environment with the node's [`inherited`] variables and
+/// the ones the caller set or removed on `cmd`.
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(dead_code, reason = "used by the Linux spawn")
+)]
+fn confine_env(cmd: &mut tokio::process::Command) {
+    let explicit: Vec<_> = cmd
+        .as_std()
+        .get_envs()
+        .map(|(k, v)| (k.to_owned(), v.map(std::ffi::OsStr::to_owned)))
+        .collect();
+    cmd.env_clear();
+    for (name, value) in std::env::vars_os() {
+        if name.to_str().is_some_and(inherited) {
+            cmd.env(name, value);
+        }
+    }
+    for (name, value) in explicit {
+        match value {
+            Some(value) => cmd.env(name, value),
+            None => cmd.env_remove(name),
+        };
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum GeneratorWorkError {
@@ -371,7 +449,9 @@ mod imp {
         }
 
         /// Spawns `cmd` confined to the job directory. The working directory,
-        /// stdio, `HOME`, `TMPDIR` and XDG variables set on `cmd` are replaced.
+        /// stdio, `HOME`, `TMPDIR` and XDG variables set on `cmd` are replaced,
+        /// and of the node's environment only the [`inherited`](super::inherited)
+        /// variables are passed.
         pub fn spawn(
             &self,
             mut cmd: Command,
@@ -386,6 +466,7 @@ mod imp {
                 ChildOutput::Discard => Stdio::null(),
                 ChildOutput::Capture => Stdio::piped(),
             };
+            super::confine_env(&mut cmd);
             cmd.current_dir(&self.dir)
                 .env("HOME", &home)
                 .env("TMPDIR", self.dir.join("tmp"))
@@ -809,6 +890,11 @@ mod imp {
             match landlock_abi() {
                 Ok(abi) if abi >= REQUIRED_ABI => true,
                 other => {
+                    // CI's runners have the Landlock ABI: a skip there would prove nothing.
+                    assert!(
+                        std::env::var_os("GITHUB_ACTIONS").is_none(),
+                        "{test}: Landlock ABI {other:?} below {REQUIRED_ABI} in CI"
+                    );
                     skip(
                         test,
                         &format!("Landlock ABI {other:?} below {REQUIRED_ABI}"),
@@ -1389,5 +1475,61 @@ mod output_tests {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         panic!("generator descendant outlived cancellation");
+    }
+}
+
+#[cfg(all(test, unix))]
+mod env_tests {
+    /// A confined generator sees the caller's variables and the inherited ones, and none of
+    /// the node's others: cargo's own variables and the test database URL stand in for its
+    /// secrets.
+    #[tokio::test]
+    async fn a_confined_generator_gets_only_the_inherited_and_the_callers_variables() {
+        assert!(
+            std::env::var_os("CARGO_MANIFEST_DIR").is_some(),
+            "cargo sets it"
+        );
+        let mut cmd = tokio::process::Command::new("/usr/bin/env");
+        cmd.env("JOB_SETTING", "kept")
+            .env("DATABASE_URL", "postgres://example");
+        cmd.env_remove("DATABASE_URL");
+        super::confine_env(&mut cmd);
+        let out = cmd.output().await.unwrap();
+        let env = String::from_utf8(out.stdout).unwrap();
+        let names: Vec<&str> = env.lines().filter_map(|l| l.split('=').next()).collect();
+        assert!(names.contains(&"JOB_SETTING"), "{names:?}");
+        if std::env::var_os("PATH").is_some() {
+            assert!(names.contains(&"PATH"), "{names:?}");
+        }
+        for name in &names {
+            assert!(
+                super::inherited(name) || *name == "JOB_SETTING",
+                "{name} reached the child"
+            );
+        }
+        assert!(!names.contains(&"CARGO_MANIFEST_DIR"));
+        assert!(!names.contains(&"CATALYST_TEST_DATABASE_URL"));
+        assert!(!names.contains(&"DATABASE_URL"));
+    }
+
+    #[test]
+    fn the_inherited_variables_leave_out_secrets() {
+        for kept in [
+            "PATH",
+            "LC_ALL",
+            "VK_ICD_FILENAMES",
+            "SSL_CERT_FILE",
+            "DISPLAY",
+        ] {
+            assert!(super::inherited(kept), "{kept}");
+        }
+        for dropped in [
+            "DATABASE_URL",
+            "AWS_SECRET_ACCESS_KEY",
+            "LIVEKIT_API_SECRET",
+            "HOME",
+        ] {
+            assert!(!super::inherited(dropped), "{dropped}");
+        }
     }
 }

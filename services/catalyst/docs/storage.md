@@ -83,6 +83,13 @@ it opens the same trees.
 
 ## Moving existing report attachments
 
+Until `STORAGE_REPORT_EVIDENCE_DIR` binds the restricted tree, evidence of the
+legacy layout is stored in the content tree, which `/contents/{cid}` serves to
+anyone who knows the hash; `serve` logs a warning at startup while the report
+intake (`SOCIAL_WRITES_ENABLED`) is on in that layout. `BADGES_ASSETS_DIR`,
+served at `/badges/assets`, must neither contain nor lie in a blob tree:
+`serve` refuses to start otherwise.
+
 1. Stop old evidence writers and disable destructive collection. Apply the
    additive schema migration and bind `STORAGE_REPORT_EVIDENCE_DIR` to the same shared directory on every
    `serve` replica and on the maintenance environment. A replica without it
@@ -141,6 +148,15 @@ catalogs. A private draft keeps its item-file copy; a public reference keeps
 its content copy; an evidence row keeps the copy in its recorded tree. Missing
 catalog columns refuse deletion. The periodic destination-staging sweep visits
 every bound CID tree.
+
+The staging sweep removes only an abandoned staging file it can attribute: a
+`.tmp` whose name carries a writer's 32-hex token beside that writer's `.own`
+owner file. It counts and keeps every other `.tmp`, such as a crash leftover
+from before owner files or the importer's `<cid>.<pid>.<seq>.tmp`
+(`tooling/migration/blobs.py`). An operator removes those with no writer
+running on the tree: list the `.tmp` files under the tree's shard directories
+that are older than a day and delete them; a blob is never stored under a
+`.tmp` name, so this removes no stored blob.
 
 `POST /worlds-content-server/gc` deletes unless `dry_run=true`;
 `catalyst storage gc` only reports unless `--delete`. A candidate whose age
@@ -214,7 +230,12 @@ baker behavior. `GENERATOR_CONFINEMENT=strict` requires Linux Landlock ABI 3 or
 newer, a supported ext4 or XFS block filesystem and a separate work volume for
 each enabled generator. Set `PROFILE_IMAGES_RENDER_WORKDIR` for the Bevy avatar
 renderer and `IMPOSTER_BAKES_DIR` for the imposter baker to existing absolute
-directories on those volumes. Strict mode refuses the Godot avatar renderer and
+directories on those volumes. The confinement limits writes only: a child may
+read anything its user can, and Landlock does not cover metadata changes (mode,
+timestamps, extended attributes) to files that user owns. A confined child gets
+only the environment its caller sets plus the search path, locale, display and
+GPU driver variables, CA bundle, proxies and Rust logging
+(`generator_work::inherited`), never the node's secrets. Strict mode refuses the Godot avatar renderer and
 a baker display wrapper. It refuses startup when the work mount shares its
 filesystem with the configured blob trees, uploads, caches, publications or the
 other enabled generator. Missing protected directories are checked using their
