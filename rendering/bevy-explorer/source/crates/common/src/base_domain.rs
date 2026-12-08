@@ -152,51 +152,46 @@ fn host(sub: &str) -> String {
     format!("{sub}.{}", get())
 }
 
-/// An override as it is latched, in the service's shape ([`Service::value`]): a full base url
-/// whose scheme fits the service (http(s) or ws(s)), as the url parser writes it (lowercase
-/// scheme and host, the port as a number, a default port dropped) with the trailing slash
-/// dropped so paths can always be appended; or, for an authority service, `host` or `host:port`.
-pub fn normalised(service: Service, value: &str) -> Result<String, String> {
-    let flag = service.flag();
-    match service.value() {
-        ServiceValue::Authority => {
-            let (host, port) =
-                split_authority(value).map_err(|e| format!("{flag} {value}: {e}"))?;
-            Ok(match port {
-                Some(port) => format!("{host}:{port}"),
-                None => host,
-            })
-        }
-        kind => {
-            let parsed = url::Url::parse(value.trim())
-                .map_err(|e| format!("{flag} {value}: not a url ({e})"))?;
-            let (scheme_ok, expected) = match kind {
-                ServiceValue::Websocket => (matches!(parsed.scheme(), "ws" | "wss"), "ws(s)"),
-                _ => (matches!(parsed.scheme(), "http" | "https"), "http(s)"),
-            };
-            if !scheme_ok || parsed.host_str().is_none() {
-                return Err(format!(
-                    "{flag} {value}: must be a full {expected} base url"
-                ));
-            }
-            if parsed.query().is_some() || parsed.fragment().is_some() {
-                return Err(format!(
-                    "{flag} {value}: a base url takes no query or fragment"
-                ));
-            }
-            Ok(parsed.as_str().trim_end_matches('/').to_owned())
-        }
-    }
-}
-
-/// Latch the per-service overrides, once, before anything composes a service url, each
-/// [`normalised`].
+/// Latch the per-service overrides, once, before anything composes a service url. Each value
+/// takes the service's shape ([`Service::value`]): a full base url whose scheme fits the service
+/// (http(s) or ws(s)), trailing slash dropped so paths can always be appended — or, for an
+/// authority service, `host` or `host:port`.
 pub fn set_services<'a>(
     overrides: impl IntoIterator<Item = (Service, &'a str)>,
 ) -> Result<(), String> {
     let mut map = HashMap::new();
     for (service, value) in overrides {
-        map.insert(service, normalised(service, value)?);
+        let flag = service.flag();
+        let normalised = match service.value() {
+            ServiceValue::Authority => {
+                let (host, port) =
+                    split_authority(value).map_err(|e| format!("{flag} {value}: {e}"))?;
+                match port {
+                    Some(port) => format!("{host}:{port}"),
+                    None => host,
+                }
+            }
+            kind => {
+                let parsed = url::Url::parse(value.trim())
+                    .map_err(|e| format!("{flag} {value}: not a url ({e})"))?;
+                let (scheme_ok, expected) = match kind {
+                    ServiceValue::Websocket => (matches!(parsed.scheme(), "ws" | "wss"), "ws(s)"),
+                    _ => (matches!(parsed.scheme(), "http" | "https"), "http(s)"),
+                };
+                if !scheme_ok || parsed.host_str().is_none() {
+                    return Err(format!(
+                        "{flag} {value}: must be a full {expected} base url"
+                    ));
+                }
+                if parsed.query().is_some() || parsed.fragment().is_some() {
+                    return Err(format!(
+                        "{flag} {value}: a base url takes no query or fragment"
+                    ));
+                }
+                parsed.as_str().trim_end_matches('/').to_owned()
+            }
+        };
+        map.insert(service, normalised);
     }
     // nothing given latches nothing: `latch` runs unconditionally, and no overrides means the
     // lock stays empty (every `service_override` None) rather than holding an empty map

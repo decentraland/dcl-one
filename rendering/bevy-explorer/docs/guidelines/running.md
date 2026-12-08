@@ -101,7 +101,7 @@ other storage value the server runs and answers its scenes' storage requests as 
 ([scene storage](security.md#scene-storage)). A server that pays scene Credits signs its Credits
 requests the same way: set `--credits https://credits.example.org` when it is not the base
 domain's, over HTTPS only. Storage and Credits hostnames must resolve to public addresses, as a
-scene's own requests must; an in-cluster storage service must resolve to private addresses
+scene's own requests must; an in-cluster storage service may resolve to private addresses
 instead. The authentication page and public Reels links
 also keep their configured destinations, set with `--auth-page https://example.org/auth`
 and `--reels https://example.org/reels` when needed.

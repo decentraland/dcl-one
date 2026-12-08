@@ -37,17 +37,10 @@ impl reqwest::dns::Resolve for PublicOnlyResolver {
 /// scene) widens this to the local network but never to link-local / metadata. Automatic proxy
 /// settings are ignored because a proxy would resolve and dial outside that resolver.
 pub fn scene_client_builder(allow_private: bool) -> reqwest::ClientBuilder {
-    scene_client_builder_with(std::sync::Arc::new(PublicOnlyResolver { allow_private }))
-}
-
-/// The same base with `resolver` in place of the public-only one.
-pub fn scene_client_builder_with<R: reqwest::dns::Resolve + 'static>(
-    resolver: std::sync::Arc<R>,
-) -> reqwest::ClientBuilder {
     platform::http_client_builder()
         .no_proxy()
         .connect_timeout(Duration::from_secs(5))
         .use_native_tls()
         .user_agent(crate::util::USER_AGENT)
-        .dns_resolver(resolver)
+        .dns_resolver(std::sync::Arc::new(PublicOnlyResolver { allow_private }))
 }

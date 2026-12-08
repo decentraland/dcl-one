@@ -239,17 +239,16 @@ exactly as the scene gave it, still percent-encoded.
 
 The storage service is HTTPS, without credentials, query or fragment, or exactly
 `http://<name>.<namespace>.svc.cluster.local[:port]`: name and namespace are each one lowercase
-RFC 1123 label, the port is 1-65535 with no leading zero, and there is no path, credentials,
-query, fragment, trailing dot, IP literal or short form. A server with any other storage value
-runs and refuses each storage request. The rule applies to `--storage` as the engine latches
-it, written by the URL parser: another spelling of one such origin (uppercase letters, a
-zero-padded or default port, surrounding whitespace, a percent-encoded host character, extra
-trailing slashes) is that origin, and nothing else passes. An in-cluster service is reached over
-plain HTTP inside the cluster network by a client built from the same base and settings as the
-one above, with one difference: its resolver answers only for an in-cluster service name and
-refuses the whole answer unless every address is RFC 1918 or IPv6 unique-local (no loopback,
-link-local or IPv4-mapped address). Only storage requests to an in-cluster service use it:
-Credits requests and scene requests never do.
+RFC 1123 label, the port is 1-65535, and there is no path, credentials, query, fragment,
+trailing dot, IP literal or short form. A server with any other storage value runs and refuses
+each storage request. The rule applies to the URL the engine parses from `--storage`, so another
+spelling of one such origin (uppercase letters, a zero-padded or default port, surrounding
+whitespace, a percent-encoded host character) is that origin, and nothing else passes. An
+in-cluster service is reached over plain HTTP inside the cluster network by a client with the
+same settings as the one above, built on the scene client's base with the private network
+allowed (`scene_client_builder(true)`: still no link-local or metadata address). Only storage
+requests to that exact in-cluster URL use it: Credits requests, https storage and scene requests
+never do.
 
 Compatibility for scenes built before `~system/SceneStorage`: on a server, a scene's
 `signedFetch` to exactly `https://storage.decentraland.org` or `https://storage.decentraland.zone`

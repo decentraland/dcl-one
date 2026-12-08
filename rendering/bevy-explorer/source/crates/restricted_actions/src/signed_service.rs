@@ -8,7 +8,7 @@ pub(crate) const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::fro
 
 /// What every signed-service client adds to the scene client's base: no redirects, since a
 /// redirect would carry the signed headers wherever it points, and [`REQUEST_TIMEOUT`].
-fn build(base: reqwest::ClientBuilder) -> reqwest::Result<reqwest::Client> {
+pub(crate) fn build(base: reqwest::ClientBuilder) -> reqwest::Result<reqwest::Client> {
     base.redirect(reqwest::redirect::Policy::none())
         .timeout(REQUEST_TIMEOUT)
         .build()
@@ -25,14 +25,6 @@ pub(crate) fn http_client() -> Option<&'static reqwest::Client> {
                 .ok()
         })
         .as_ref()
-}
-
-/// [`http_client`]'s settings with `resolver` in place of the public-only one: for the
-/// in-cluster storage service alone (`scene_storage::remote`).
-pub(crate) fn client_resolving_with<R: reqwest::dns::Resolve + 'static>(
-    resolver: std::sync::Arc<R>,
-) -> reqwest::Result<reqwest::Client> {
-    build(common::scene_http::scene_client_builder_with(resolver))
 }
 
 /// The response body, or None past `cap` bytes.

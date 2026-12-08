@@ -9,7 +9,7 @@
 //!
 //! The storage service is https, or an in-cluster service over http
 //! (`http://<name>.<namespace>.svc.cluster.local[:port]`), sent with the same client settings
-//! and a resolver of its own, which answers for that name only with private addresses.
+//! built on the scene client's base with the private network allowed.
 //!
 //! Compatibility for scenes built before `~system/SceneStorage`, removable once they are rebuilt:
 //! on a server, a scene's `signedFetch` to `https://storage.decentraland.org` or
@@ -200,30 +200,18 @@ pub(crate) fn in_cluster_host(host: &str) -> bool {
     }
 }
 
-/// `http://<name>.<namespace>.svc.cluster.local[:port][/]`, read from the text of `raw`: a
-/// cluster service name, an optional port 1-65535 without a leading zero and nothing else. Keep
-/// in step with `in_cluster_http_origin` in `services/catalyst/multiplayer/src/config.rs`, which
-/// checks the value the multiplayer controller hands the engine. The engine reads `--storage`
-/// as latched (`common::base_domain::normalised`), so another spelling of such an origin (case,
-/// a zero-padded port) reaches this as the origin itself.
-pub(crate) fn in_cluster_http_origin(raw: &str) -> bool {
-    let Some(rest) = raw.strip_prefix("http://") else {
-        return false;
-    };
-    let authority = rest.strip_suffix('/').unwrap_or(rest);
-    let (host, port) = match authority.split_once(':') {
-        Some((host, port)) => (host, Some(port)),
-        None => (authority, None),
-    };
-    let port_ok = port.is_none_or(|p| {
-        !p.starts_with('0')
-            && p.bytes().all(|b| b.is_ascii_digit())
-            && p.parse::<u16>().is_ok_and(|p| p > 0)
-    });
-    port_ok
-        && in_cluster_host(host)
-        && url::Url::parse(raw)
-            .is_ok_and(|url| url.scheme() == "http" && url.host_str() == Some(host))
+/// `http://<name>.<namespace>.svc.cluster.local[:port][/]`: a cluster service name, an
+/// optional non-zero port and nothing else: the rule of `in_cluster_http_origin` in
+/// `services/catalyst/multiplayer/src/config.rs`, applied to the parsed url.
+pub(crate) fn in_cluster_http_origin(url: &url::Url) -> bool {
+    url.scheme() == "http"
+        && matches!(url.host(), Some(url::Host::Domain(host)) if in_cluster_host(host))
+        && url.port() != Some(0)
+        && matches!(url.path(), "" | "/")
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
 }
 
 /// The storage service a server sends its scenes' storage requests to: an https URL with a host
@@ -233,7 +221,7 @@ pub(crate) fn in_cluster_http_origin(raw: &str) -> bool {
 pub(crate) fn storage_base(storage: &str) -> Result<url::Url, &'static str> {
     let url = url::Url::parse(storage).map_err(|_| "the storage service is not a url")?;
     if url.scheme() == "http" {
-        return if in_cluster_http_origin(storage) {
+        return if in_cluster_http_origin(&url) {
             Ok(url)
         } else {
             Err("an http storage service must be http://<name>.<namespace>.svc.cluster.local[:port]")
@@ -339,13 +327,6 @@ pub(crate) fn as_fetch_answer(answer: SceneStorageAnswer) -> SceneStorageAnswer 
 /// Signing and sending a storage request, and reading the answer.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod remote {
-    use std::{
-        future::Future,
-        net::{IpAddr, SocketAddr},
-        pin::Pin,
-        sync::Arc,
-    };
-
     use bevy::log::{error, warn};
     use common::rpc::{SceneStorageAnswer, SceneStorageError};
     use wallet::delegation::StorageDelegation;
@@ -354,72 +335,14 @@ pub(crate) mod remote {
 
     /// As much as a scene server lets a scene's own fetch receive.
     pub(crate) const MAX_RESPONSE_BYTES: usize = 10 * 1024 * 1024;
-    /// Resolves a host name to its addresses.
-    pub(crate) type Lookup = Arc<
-        dyn Fn(String) -> Pin<Box<dyn Future<Output = std::io::Result<Vec<SocketAddr>>> + Send>>
-            + Send
-            + Sync,
-    >;
 
-    /// A private address inside the cluster network: RFC 1918 or IPv6 unique-local
-    /// (`common::util::is_private_lan`), without loopback or IPv4-mapped addresses.
-    pub(crate) fn is_cluster_private(ip: &IpAddr) -> bool {
-        let mapped = matches!(ip, IpAddr::V6(v6) if v6.to_ipv4_mapped().is_some());
-        common::util::is_private_lan(ip) && !ip.is_loopback() && !mapped
-    }
-
-    /// The resolver of the in-cluster client: only an in-cluster service name, and only when every
-    /// address it resolves to is private. Errors never name the host.
-    pub(crate) struct PrivateOnly(pub(crate) Lookup);
-
-    impl PrivateOnly {
-        /// With the system resolver.
-        fn system() -> Self {
-            Self(Arc::new(|host| {
-                Box::pin(async move {
-                    // port 0: reqwest sets the URL's port
-                    Ok(tokio::net::lookup_host((host.as_str(), 0)).await?.collect())
-                })
-            }))
-        }
-    }
-
-    impl reqwest::dns::Resolve for PrivateOnly {
-        fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
-            let lookup = self.0.clone();
-            let host = name.as_str().to_owned();
-            Box::pin(async move {
-                type Failure = Box<dyn std::error::Error + Send + Sync>;
-                if !super::in_cluster_host(&host) {
-                    return Err(Failure::from(
-                        "only an in-cluster storage service is resolved",
-                    ));
-                }
-                let addrs = lookup(host)
-                    .await
-                    .map_err(|_| Failure::from("the storage service did not resolve"))?;
-                if addrs.is_empty() || !addrs.iter().all(|addr| is_cluster_private(&addr.ip())) {
-                    return Err("the storage service did not resolve to a private address".into());
-                }
-                Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
-            })
-        }
-    }
-
-    /// The client for an in-cluster storage service: the signed-service client's settings, with
-    /// names resolved by `resolver` (a [`PrivateOnly`]).
-    pub(crate) fn in_cluster_client_with<R: reqwest::dns::Resolve + 'static>(
-        resolver: Arc<R>,
-    ) -> reqwest::Result<reqwest::Client> {
-        crate::signed_service::client_resolving_with(resolver)
-    }
-
-    /// The in-cluster client with the system resolver. None if it cannot be built.
+    /// The client for an in-cluster storage service: the signed-service client's settings on the
+    /// scene client's base with the private network allowed. None if it cannot be built.
     fn in_cluster_client() -> Option<&'static reqwest::Client> {
         static CLIENT: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
         CLIENT
             .get_or_init(|| {
-                in_cluster_client_with(Arc::new(PrivateOnly::system()))
+                crate::signed_service::build(common::scene_http::scene_client_builder(true))
                     .map_err(|error| error!("scene storage: cannot build the HTTP client: {error}"))
                     .ok()
             })
