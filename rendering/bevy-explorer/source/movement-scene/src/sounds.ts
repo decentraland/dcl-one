@@ -128,7 +128,6 @@ export class AvatarSounds {
     this.heardLanding = landed && drop > LAND_DROP;
     return [
       ...(marks !== undefined ? this.footstep(t, marks) : []),
-      ...(marks !== undefined ? this.footstep(t, marks) : []),
       ...(sliding ? this.slide(t) : []),
       ...(this.heardJump ? [this.pick(JUMP_SOUNDS)] : []),
       ...(this.heardAirJump ? [AIR_JUMP_SOUND] : []),

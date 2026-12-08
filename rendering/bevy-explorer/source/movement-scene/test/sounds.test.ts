@@ -286,6 +286,30 @@ test('a gait clip resumed after a pose without marks counts from its start, not 
   assert.deepEqual(tick(gaitPose, report(late + DT)), [])
 })
 
+test('a tick that restarts the playing walk hears only what its old run crossed, not the marks from the restart again', () => {
+  // the walk is tracked past its second mark; a tick restarts it from its start while the engine still reports the
+  // old run, whose last frame crosses no mark: that tick is silent, and the restarted walk steps on its first mark
+  const walk = CHARACTER_ANIMATOR.clips[LOCOMOTION.walk].length
+  const [first, second] = FOOT_DOWN[LOCOMOTION.walk]
+  const sounds = new AvatarSounds()
+  const pose = { state: 'Movement', scene: 'locomotion', speed: 1, loop: true, blend: 0, entered: false }
+  let time = 0
+  const tick = (start: number | undefined, playbackTime: number) => {
+    time += DT
+    return sounds.update({
+      time, pose, locomotion: { src: LOCOMOTION.walk, speed: 1, playbackTime: start, transitionSeconds: 0 },
+      fall: undefined, start, played: { src: LOCOMOTION.walk, speed: 1, playbackTime, duration: walk }, gait: 'walk',
+      moveBlend: 1.5, jumpingOrFalling: false, newJump: false, height: 0, glideProp: GlideProp.CLOSED,
+    }).map(name)
+  }
+  assert.deepEqual(tick(undefined, second + DT), [])
+  assert.deepEqual(tick(0, second + 2 * DT), [], `the restart over the old run's ${(second + 2 * DT).toFixed(3)} s`)
+  // the first report of the restarted walk, past its first mark: one step
+  const heard = tick(undefined, first + DT / 2)
+  assert.equal(heard.length, 1, `heard ${JSON.stringify(heard)} past the restarted walk's first mark`)
+  assert.match(heard[0], STEP)
+})
+
 test('a landing sounds after a drop of more than half a metre, not after one of half a metre or less', () => {
   const landings = (drop: number) => {
     const scene = new Scene()
