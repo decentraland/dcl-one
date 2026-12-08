@@ -88,6 +88,7 @@ jobs:
           sparse-checkout: |
             .github
             tooling
+            apps/creator-hub/packages/inspector/src
             apps/creator-hub/packages/inspector/test/e2e
             apps/creator-hub/packages/creator-hub/renderer
             apps/creator-hub/packages/creator-hub/e2e
