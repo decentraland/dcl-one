@@ -146,11 +146,14 @@ describe('ResultsAssetEntry', () => {
         .map((match) => match[1])
     )
 
-    it.each(['white', 'semiTransparent'])(
-      'should draw the %s hover for a pointer and for an active option',
-      (product) => {
+    it.each([
+      ['white', '10'],
+      ['semiTransparent', '20']
+    ])(
+      'should draw the %s hover, white %s%, for a pointer and for an active option',
+      (product, alpha) => {
         const rule = new RegExp(
-          String.raw`:is\(\[data-active\], \[aria-selected='true'\]\) > \.root\[data-product='${product}'\],\s*\.root\[data-product='${product}'\]:hover\s*\{\s*background:`
+          String.raw`:is\(\[data-active\], \[aria-selected='true'\]\) > \.root\[data-product='${product}'\],\s*\.root\[data-product='${product}'\]:hover\s*\{\s*background: var\(--dcl-transparencies-white-${alpha}\);`
         )
         expect(css).toMatch(rule)
       }
