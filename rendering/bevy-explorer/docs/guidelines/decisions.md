@@ -1682,9 +1682,17 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   - While Long Fall's tree weighs Slide in part, unity-explorer plays the tree at a pace between
     the long fall loop's 48 frames and Slide's 40, so its marks come further apart. Here Slide
     always plays at its own pace.
+  - A Slide that starts at frame 0 (the avatar stuck on a face slips at a blend of 0.5 or more,
+    or Down restarts the Slide that Long Fall played) does not sound the mark it starts on: its
+    first sound comes 1/6 s later, at frame 10, as a step does not sound on the mark its clip
+    starts on. unity-explorer's animator is expected to fire the frame-0 event as the state
+    starts (not checked in a running client), so its first sound would come at once.
   - On the tick the scene turns back to the fall loop, the engine's report is still of the last
     engine frame in which Slide played, and a mark Slide crossed in that frame does not sound, as
     a step's mark does not on the tick its clip gives way.
+  - On the tick Down restarts the Slide that Long Fall played, the report is likewise still of
+    the old run's last engine frame, and a mark that frame crossed does not sound: about one
+    restart in ten loses one sound.
 - **A timed `movePlayerTo` is the engine's move, and the movement scene animates it (#3353).**
   With a `duration` the engine carries the avatar along a straight line at a constant speed
   (`crates/restricted_actions/src/lib.rs`). The avatar faces its horizontal travel for the
