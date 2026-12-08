@@ -2,9 +2,9 @@
 //! the package pinned in server-engine-release.lock (or
 //! SERVER_ENGINE_EMBED_BIN; nothing on a target the engine is not published
 //! for), the engine and its scene-runtime sidecar, deflated. They are inflated
-//! once per machine into one temp directory keyed by [`TAG`], a content hash,
-//! so a new build never runs an old engine and the engine finds its sidecar
-//! beside it.
+//! once per user into one directory of [`crate::embed_dir`] keyed by [`TAG`],
+//! a content hash, so a new build never runs an old engine and the engine
+//! finds its sidecar beside it.
 
 use std::path::{Path, PathBuf};
 
@@ -24,15 +24,15 @@ pub fn ensure_extracted() -> Option<PathBuf> {
     if FILES.is_empty() {
         return None;
     }
-    let root = std::env::temp_dir().join("dcl-server-engine").join(TAG);
     let _guard = EXTRACT.lock().unwrap_or_else(|e| e.into_inner());
-    match extract_into(&root) {
-        Ok(()) => Some(root.join(BIN_NAME)),
+    let unpacked = crate::embed_dir::root().and_then(|dir| {
+        let root = dir.join("dcl-server-engine").join(TAG);
+        extract_into(&root).map(|()| root.join(BIN_NAME))
+    });
+    match unpacked {
+        Ok(bin) => Some(bin),
         Err(e) => {
-            crate::ux::note_stderr(format!(
-                "embedded server engine could not be unpacked into {}: {e}",
-                root.display()
-            ));
+            crate::ux::note_stderr(format!("embedded server engine could not be unpacked: {e}"));
             None
         }
     }

@@ -40,8 +40,8 @@ use axum::{
 use editor::{data_layer_ws, inspector_asset, inspector_index, inspector_redirect, mobile_preview};
 use http::{
     about, contents, entities_active, entities_scene, feature_flags, get_scene_adapter,
-    get_server_scene_adapter, preview_origin, preview_wearable, preview_wearables, root,
-    scene_id_for, scene_json, scenes, signed_login,
+    preview_origin, preview_wearable, preview_wearables, root, scene_id_for, scene_json, scenes,
+    signed_login,
 };
 use proxy::{
     catalyst_proxy, lambdas_contracts_servers, lambdas_explore_realms, world_about, world_content,
@@ -294,9 +294,6 @@ pub(crate) struct AppState {
     /// The engine said it cannot run here: the server is the node harness
     /// from then on.
     engine_refused: std::sync::atomic::AtomicBool,
-    /// The path segment only the engine this preview spawned knows; the
-    /// gatekeeper mints the `authoritative-server` identity under it alone.
-    server_secret: String,
     port: u16,
     data_layer: Option<DataLayerState>,
     entity_cache: Mutex<HashMap<PathBuf, (Instant, Value)>>,
@@ -351,7 +348,6 @@ impl AppState {
             host: Mutex::new(None),
             server_engine: OnceLock::from(None),
             engine_refused: std::sync::atomic::AtomicBool::new(false),
-            server_secret: mint_token(),
             port,
             data_layer: None,
             entity_cache: Mutex::new(HashMap::new()),
@@ -1349,10 +1345,6 @@ fn build_router(state: Arc<AppState>, comms_state: Arc<crate::comms::CommsState>
         .route("/", get(root))
         .route("/about", get(about))
         .route("/get-scene-adapter", post(get_scene_adapter))
-        .route(
-            "/server-room/{secret}/get-server-scene-adapter",
-            post(get_server_scene_adapter),
-        )
         .route("/signed-login", post(signed_login))
         .route("/scenes", get(scenes))
         .route("/scene.json", get(scene_json))

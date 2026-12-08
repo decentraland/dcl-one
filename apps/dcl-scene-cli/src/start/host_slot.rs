@@ -133,11 +133,6 @@ impl AppState {
         })
     }
 
-    /// The path the engine of this preview asks for its scene room under.
-    pub(super) fn server_room_secret(&self) -> Option<&str> {
-        self.engine_known().map(|_| self.server_secret.as_str())
-    }
-
     /// The router's clones of the state outlive `start`; the isolate must
     /// not. The engine is waited for here, on the way out: its group must not
     /// outlive the preview.
@@ -276,19 +271,25 @@ impl AppState {
             return;
         }
         let preview = format!("http://127.0.0.1:{}", self.port);
-        let spawned = match self.engine() {
-            Some(bin) => crate::host::spawn_engine(
+        // the engine is used only where there is a LiveKit server to join
+        let spawned = match self.engine().zip(self.livekit.get()) {
+            Some((bin, lk)) => crate::host::spawn_engine(
                 bin,
                 &first.root,
                 &preview,
-                &format!("{preview}/server-room/{}", self.server_secret),
+                // The token that names the engine `authoritative-server`,
+                // the identity explorers take the scene's authoritative
+                // traffic from: minted here, for the scene this preview
+                // serves, and served to nobody.
+                &lk.local_adapter(
+                    crate::host::ENGINE_IDENTITY,
+                    &lk.scene_room(&super::http::scene_id_for(&first, &self.machine)),
+                ),
                 &{
                     let (x, y) = crate::joinblock::base_coords(&first.scene_json);
                     format!("{x},{y}")
                 },
-                self.livekit
-                    .get()
-                    .is_some_and(crate::livekit::Livekit::on_this_machine),
+                lk.on_this_machine(),
             ),
             None => crate::host::spawn_isolate(&first.root, &preview, "room-1"),
         };

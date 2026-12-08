@@ -1,8 +1,8 @@
 //! The livekit-server carried inside this binary: build.rs embeds the release
 //! pinned in livekit-release.lock (or LIVEKIT_EMBED_BIN; nothing on a target
 //! LiveKit publishes no release for), one static executable, deflated. It is
-//! inflated once per machine into a temp directory keyed by [`TAG`], a
-//! content hash, so a new build never runs an old server.
+//! inflated once per user into a directory of [`crate::embed_dir`] keyed by
+//! [`TAG`], a content hash, so a new build never runs an old server.
 
 use std::path::{Path, PathBuf};
 
@@ -20,17 +20,16 @@ pub fn ensure_extracted() -> Option<PathBuf> {
     if PACKED.is_empty() {
         return None;
     }
-    let path = std::env::temp_dir()
-        .join("dcl-livekit")
-        .join(TAG)
-        .join(BIN_NAME);
     let _guard = EXTRACT.lock().unwrap_or_else(|e| e.into_inner());
-    match extract_to(&path) {
-        Ok(()) => Some(path),
+    let unpacked = crate::embed_dir::root().and_then(|dir| {
+        let path = dir.join("dcl-livekit").join(TAG).join(BIN_NAME);
+        extract_to(&path).map(|()| path)
+    });
+    match unpacked {
+        Ok(path) => Some(path),
         Err(e) => {
             crate::ux::note_stderr(format!(
-                "embedded livekit-server could not be unpacked into {}: {e}",
-                path.display()
+                "embedded livekit-server could not be unpacked: {e}"
             ));
             None
         }

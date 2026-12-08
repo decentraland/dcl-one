@@ -23,6 +23,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// re-sign, and the ws-room preview trusts the same peers indefinitely.
 pub const TOKEN_TTL_SECS: i64 = 60 * 60;
 
+/// The scene's server is handed its token once, when the preview starts it,
+/// and joins again with that same token after a dropped connection: it has
+/// to outlast the preview.
+pub const SERVER_TOKEN_TTL_SECS: i64 = 30 * 24 * 60 * 60;
+
 /// The same names the `lk` CLI reads, so a shell set up for it is set up for
 /// the preview too.
 pub const URL_ENV: &str = "LIVEKIT_URL";
@@ -151,10 +156,10 @@ impl Livekit {
     /// A join token for `identity` in `room`: publish + subscribe + data,
     /// valid from ten seconds ago (clock skew) for `ttl_secs`.
     pub fn token(&self, identity: &str, room: &str) -> String {
-        self.token_at(identity, room, unix_now())
+        self.token_at(identity, room, unix_now(), self.ttl_secs)
     }
 
-    fn token_at(&self, identity: &str, room: &str, now: i64) -> String {
+    fn token_at(&self, identity: &str, room: &str, now: i64, ttl_secs: i64) -> String {
         let grants = VideoGrants {
             room_join: true,
             room: room.to_string(),
@@ -166,9 +171,7 @@ impl Livekit {
             can_publish_sources: None,
         };
         AccessToken::new(&self.api_key, &self.api_secret, identity, grants)
-            .with_ttl(Duration::from_secs(
-                u64::try_from(self.ttl_secs).unwrap_or(0),
-            ))
+            .with_ttl(Duration::from_secs(u64::try_from(ttl_secs).unwrap_or(0)))
             .with_clock_skew(Duration::from_secs(10))
             .to_jwt_at(u64::try_from(now).unwrap_or(0))
             .expect("HMAC accepts a key of any length and the claims are plain JSON")
@@ -181,6 +184,18 @@ impl Livekit {
             "livekit:{}?access_token={}",
             self.url_for(preview_host),
             self.token(identity, room)
+        )
+    }
+
+    /// The adapter a process this preview starts on this machine joins
+    /// `room` with as `identity`, for as long as the preview may run. It is
+    /// a credential: hand it over in the process's environment, never on its
+    /// command line or in a log.
+    pub fn local_adapter(&self, identity: &str, room: &str) -> String {
+        format!(
+            "livekit:{}?access_token={}",
+            self.url_for("127.0.0.1"),
+            self.token_at(identity, room, unix_now(), SERVER_TOKEN_TTL_SECS)
         )
     }
 }
@@ -368,7 +383,7 @@ mod tests {
 
     #[test]
     fn token_carries_the_room_grant_for_the_identity() {
-        let tok = lk().token_at("0xabc", "room-1", 1_000_000);
+        let tok = lk().token_at("0xabc", "room-1", 1_000_000, TOKEN_TTL_SECS);
         let parts: Vec<&str> = tok.split('.').collect();
         assert_eq!(parts.len(), 3);
         assert_eq!(decode(parts[0]), json!({"alg": "HS256", "typ": "JWT"}));
@@ -392,7 +407,7 @@ mod tests {
 
     #[test]
     fn signature_is_hs256_over_header_dot_payload() {
-        let tok = lk().token_at("0xabc", "room-1", 1_000_000);
+        let tok = lk().token_at("0xabc", "room-1", 1_000_000, TOKEN_TTL_SECS);
         let (signing_input, sig) = tok.rsplit_once('.').unwrap();
         let mut mac = Hmac::<Sha256>::new_from_slice(b"secret").unwrap();
         mac.update(signing_input.as_bytes());
@@ -438,6 +453,20 @@ mod tests {
         assert_eq!(a.matches("?access_token=").count(), 1);
         assert_eq!(lk().realm_room(), "LocalPreview");
         assert_eq!(lk().scene_room("bafk"), "scene:LocalPreview:bafk");
+    }
+
+    #[test]
+    fn a_local_adapter_is_reached_on_this_machine_and_outlasts_the_preview() {
+        let embedded = Livekit::embedded(7880, "devkey", "devsecret", "LocalPreview").unwrap();
+        let a = embedded.local_adapter("authoritative-server", "scene:LocalPreview:bafk");
+        let token = a
+            .strip_prefix("livekit:ws://127.0.0.1:7880?access_token=")
+            .unwrap_or_else(|| panic!("{a}"));
+        let payload = decode(token.split('.').nth(1).unwrap());
+        assert_eq!(payload["sub"], "authoritative-server");
+        assert_eq!(payload["video"]["room"], "scene:LocalPreview:bafk");
+        let life = payload["exp"].as_i64().unwrap() - payload["nbf"].as_i64().unwrap();
+        assert_eq!(life, SERVER_TOKEN_TTL_SECS + 10);
     }
 
     #[test]
@@ -514,7 +543,7 @@ mod tests {
         })
         .unwrap()
         .unwrap();
-        let tok = lk.token_at("0x1", "r", 1);
+        let tok = lk.token_at("0x1", "r", 1, TOKEN_TTL_SECS);
         let (signing_input, sig) = tok.rsplit_once('.').unwrap();
         let mut mac = Hmac::<Sha256>::new_from_slice(b"s3cret").unwrap();
         mac.update(signing_input.as_bytes());

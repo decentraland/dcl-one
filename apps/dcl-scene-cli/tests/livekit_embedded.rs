@@ -460,20 +460,38 @@ async fn a_scene_with_an_engine_server_keeps_comms_on_livekit() {
         !text.contains("voice off") && !text.contains("the server stopped"),
         "a scene served by the engine keeps voice, and its engine stays up:\n{text}"
     );
-    // nobody but the engine this preview started is given the server's room
-    let refused = client
-        .post(format!(
-            "{base}/server-room/not-the-secret/get-server-scene-adapter"
-        ))
+    // The engine was handed its room when it was started: no address of the
+    // preview gives out the server's identity, and its pages show no token.
+    let asked = client
+        .post(format!("{base}/get-server-scene-adapter"))
         .send()
         .await
         .unwrap();
-    assert_eq!(refused.status().as_u16(), 404);
+    assert_eq!(asked.status().as_u16(), 404);
+    let landing = client
+        .get(&base)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(
+        !landing.contains("access_token"),
+        "the preview's page shows a room token"
+    );
 
     #[cfg(target_os = "linux")]
     {
         let engine = children_named(guard.0.id(), "headless");
         assert_eq!(engine.len(), 1, "one engine runs beside the preview");
+        // any local account can read a command line
+        let command_line = std::fs::read(format!("/proc/{}/cmdline", engine[0])).unwrap();
+        let command_line = String::from_utf8_lossy(&command_line);
+        assert!(
+            !command_line.contains("access_token") && !command_line.contains("server-room"),
+            "the engine's command line carries a credential: {command_line}"
+        );
         let mut left = children_named(engine[0], "dcl_deno_ipc");
         left.extend(&engine);
         // SIGKILL: the preview drops nothing and signals nothing

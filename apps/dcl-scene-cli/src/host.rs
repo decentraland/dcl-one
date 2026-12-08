@@ -230,9 +230,13 @@ fn engine_starts(bin: &Path) -> std::result::Result<(), String> {
         .unwrap_or_else(|| output.status.to_string()))
 }
 
-/// The engine's command line for the scene at `position` of `preview`, whose
-/// server-room gatekeeper is `gatekeeper`.
-fn engine_args(preview: &str, gatekeeper: &str, position: &str) -> Vec<String> {
+/// The variable the engine takes its scene room from, in place of asking a
+/// gatekeeper for it.
+pub const ENGINE_ROOM_ENV: &str = "DCL_SCENE_ROOM_ADAPTER";
+
+/// The engine's command line for the scene at `position` of `preview`. Any
+/// local account can read a command line, so nothing here is a credential.
+fn engine_args(preview: &str, position: &str) -> Vec<String> {
     [
         "--realm",
         preview,
@@ -240,8 +244,6 @@ fn engine_args(preview: &str, gatekeeper: &str, position: &str) -> Vec<String> {
         "--server-mode",
         "--position",
         position,
-        "--preview-gatekeeper",
-        gatekeeper,
     ]
     .map(str::to_string)
     .to_vec()
@@ -257,9 +259,36 @@ const PROXY_ENV: &[&str] = &[
     "all_proxy",
 ];
 
+/// The engine's process, not yet started: see [`spawn_engine`].
+fn engine_command(
+    bin: &Path,
+    root: &Path,
+    preview: &str,
+    room: &str,
+    position: &str,
+    direct: bool,
+) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new(bin);
+    command
+        .args(engine_args(preview, position))
+        .env(ENGINE_ROOM_ENV, room)
+        .current_dir(root)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    if direct {
+        for name in PROXY_ENV {
+            command.env_remove(name);
+        }
+    }
+    command
+}
+
 /// Spawns the Explorer's headless engine as the server of the scene at
-/// `position`. It asks `gatekeeper` for its scene room, so the preview may
-/// still be binding when this returns. `direct` says that room's LiveKit
+/// `position` of `preview`, which may still be binding when this returns.
+/// `room` is the adapter of its scene room, token and all: it goes to the
+/// engine in its environment, which only this user can read, and the engine
+/// joins that room without asking anyone. `direct` says that room's LiveKit
 /// server is on this machine: the engine then runs without the proxy of the
 /// environment, which its LiveKit client would otherwise send that
 /// connection through, NO_PROXY or not, and which cannot reach this machine.
@@ -271,28 +300,17 @@ pub fn spawn_engine(
     bin: &Path,
     root: &Path,
     preview: &str,
-    gatekeeper: &str,
+    room: &str,
     position: &str,
     direct: bool,
 ) -> Result<Isolate> {
-    let mut command = tokio::process::Command::new(bin);
-    command
-        .args(engine_args(preview, gatekeeper, position))
-        .current_dir(root)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
+    let mut command = engine_command(bin, root, preview, room, position, direct);
     // Whoever sets RUST_LOG asked for the engine's own log: it is passed on
     // as the engine wrote it, and the filter below is left out.
     let raw = std::env::var_os("RUST_LOG").is_some();
     if !raw {
         // the scene's console is an info line of this one target
         command.env("RUST_LOG", "warn,scene_runner::renderer_context=info");
-    }
-    if direct {
-        for name in PROXY_ENV {
-            command.env_remove(name);
-        }
     }
     #[cfg(unix)]
     command.process_group(0);
@@ -553,13 +571,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_engine_serves_the_preview_through_its_own_gatekeeper() {
+    fn the_engine_is_given_its_room_in_its_environment_not_on_its_command_line() {
+        let room = "livekit:ws://127.0.0.1:7880?access_token=eyJ.s3cret";
+        let command = engine_command(
+            Path::new("/opt/engine/headless"),
+            Path::new("."),
+            "http://127.0.0.1:8000",
+            room,
+            "52,-68",
+            true,
+        );
+        let command = command.as_std();
+        let args: Vec<_> = command.get_args().map(|a| a.to_string_lossy()).collect();
         assert_eq!(
-            engine_args(
-                "http://127.0.0.1:8000",
-                "http://127.0.0.1:8000/server-room/s3cret",
-                "52,-68"
-            ),
+            args,
             [
                 "--realm",
                 "http://127.0.0.1:8000",
@@ -567,9 +592,16 @@ mod tests {
                 "--server-mode",
                 "--position",
                 "52,-68",
-                "--preview-gatekeeper",
-                "http://127.0.0.1:8000/server-room/s3cret",
             ]
+        );
+        let envs: Vec<_> = command.get_envs().collect();
+        assert!(envs.contains(&(
+            std::ffi::OsStr::new(ENGINE_ROOM_ENV),
+            Some(std::ffi::OsStr::new(room))
+        )));
+        assert!(
+            envs.contains(&(std::ffi::OsStr::new("HTTPS_PROXY"), None)),
+            "an engine beside its LiveKit server runs without the proxy"
         );
     }
 

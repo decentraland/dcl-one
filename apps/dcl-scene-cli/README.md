@@ -458,7 +458,8 @@ With `"authoritativeMultiplayer": true`, `start` also runs the scene's server; `
 
 - With the Explorer's headless engine and a LiveKit server (the embedded one, or `--livekit-url`),
   the server is that engine, the one that runs a deployed scene's server. It joins the scene's
-  LiveKit room as `authoritative-server`, so voice stays on. The Bevy links of the banner and of the
+  LiveKit room as `authoritative-server`, so voice stays on; the preview hands it that room's token
+  in its environment when it starts it, and serves that identity to nobody. The Bevy links of the banner and of the
   preview's page carry `--preview-gatekeeper` / `previewGatekeeper`, which is how a Bevy explorer
   asks this preview, not the hosted gatekeeper, for that room: open the scene from those links. An
   engine that stops is reported and started again, three times in a row at most; the next build of
@@ -471,8 +472,8 @@ With `"authoritativeMultiplayer": true`, `start` also runs the scene's server; `
 
 `Storage` and `EnvVar` of `@dcl/sdk/server` read and write this preview's storage (below) under
 both. `DCL_SCENE_CLI_SERVER_BIN` names another engine (the `headless` executable, with
-`dcl_deno_ipc` beside it). The embedded engine is unpacked to the temporary folder the first time a
-scene needs a server; it adds about 90 MB to the binary. Behind an http proxy the engine runs
+`dcl_deno_ipc` beside it). The embedded engine is unpacked the first time a scene needs a server, into a
+folder of the temporary folder that only this user can write to; it adds about 90 MB to the binary. Behind an http proxy the engine runs
 without it when the LiveKit server is on this machine.
 
 ### Storage

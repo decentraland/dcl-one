@@ -12,6 +12,7 @@ pub mod crdt_gen;
 pub mod data_layer;
 pub mod deep_link;
 pub mod deploy;
+pub mod embed_dir;
 pub mod entity_names;
 pub mod entrypoint;
 pub mod esbuild;
