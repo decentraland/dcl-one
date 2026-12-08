@@ -875,8 +875,9 @@ pub fn service_routers(state: Shared) -> Vec<(&'static str, Router)> {
 /// the statics the main vhost served at the root: `/world-manifest.json`,
 /// `/satellite/{z}/{x}/{y}` (web.nix's `/satellite/` location) and the
 /// poster bucket's `/poster[-vertical]/{file}` (the vhost's own paths), and
-/// the satellite map's JPEG tiles under `/satellite-maps` ([`satellite_maps`]),
-/// which have no subdomain form.
+/// the satellite map's JPEG tiles under `/satellite-maps` ([`satellite_maps`]).
+/// Those are no service of their own; the gateway's generic alias still
+/// sends `satellite-maps.<domain>` to that prefix, as it does any host.
 /// The Registry and sign-in relay keep their own CORS policies.
 pub fn router(state: Shared) -> Router {
     let mut app = Router::new()

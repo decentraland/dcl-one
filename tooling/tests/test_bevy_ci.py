@@ -113,6 +113,18 @@ class WorkflowTest(unittest.TestCase):
                 paths = local.workflow_paths(workflow, event, source=ci.ROOT)
                 self.assertEqual(local.matching_paths([host, sibling, suite], paths), expected)
 
+    def test_the_library_path_crates_the_engine_compiles_start_its_workflows(self):
+        local = load_tool('ci-local')
+        changes = ['library/vendor/basisu/src/lib.rs', 'library/dcl-satellite-tiles/src/lib.rs']
+        for workflow in ('bevy-explorer-ci.yml', 'bevy-explorer-scenes.yml'):
+            with self.subTest(workflow=workflow):
+                paths = local.workflow_paths(workflow, 'push', source=ci.ROOT)
+                for change in changes:
+                    self.assertEqual(local.matching_paths([change], paths), [change], change)
+        for change in changes:
+            with self.subTest(change=change):
+                self.assertTrue(any(change.startswith(entry.rstrip('/') + '/') for entry in ci.INPUTS))
+
     def test_preview_patches_match_the_explorer_pins(self):
         preview = tomllib.loads((ci.ROOT / 'rendering/avatar-preview/Cargo.toml').read_text())
         explorer = tomllib.loads((ci.ROOT / 'rendering/bevy-explorer/source/Cargo.toml').read_text())

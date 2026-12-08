@@ -508,7 +508,8 @@ impl<K: Clone + Hash + Eq> Supply<K> {
 
     /// Memory, then the file, then `fetch` once per key at a time; a fetched
     /// body passes `verify` before it lands, an upstream miss is remembered
-    /// for a minute, a failed fetch is not.
+    /// for a minute, a failed fetch is not. A get that waited for the key
+    /// takes what the get before it found, a body or a miss.
     pub async fn get<F, Fut, V>(&self, key: &K, rel: &str, fetch: F, verify: V) -> Result<Served>
     where
         F: FnOnce() -> Fut,
@@ -524,8 +525,11 @@ impl<K: Clone + Hash + Eq> Supply<K> {
         let lock = self.locks.claim(key);
         {
             let _guard = lock.lock().await;
+            // a get that held the key meanwhile may have landed it or found it missing
             if let Some(bytes) = self.cached(key, rel) {
                 Ok(Served::Hit(bytes, Source::Store))
+            } else if self.is_known_miss(key) {
+                Ok(Served::Miss)
             } else if let Some(bytes) = self.read_store(key, rel).await {
                 Ok(Served::Hit(bytes, Source::Store))
             } else {
@@ -888,6 +892,48 @@ pub(crate) mod tests {
                 .unwrap(),
             Served::Miss
         ));
+    }
+
+    #[tokio::test]
+    async fn coalesces_concurrent_fetches_of_a_missing_object() {
+        let dir = tempdir("coalesce-miss");
+        let store = cache(&dir, u64::MAX);
+        let supply = Supply::<String>::new(store.clone(), MEM);
+        let count = AtomicUsize::new(0);
+        let (entered, release) = (tokio::sync::Notify::new(), tokio::sync::Notify::new());
+        let fetch = {
+            let (count, entered, release) = (&count, &entered, &release);
+            move || async move {
+                // only the first fetch is held, so a second one fails the count instead of hanging
+                if count.fetch_add(1, Ordering::SeqCst) == 0 {
+                    entered.notify_one();
+                    release.notified().await;
+                }
+                Ok(None)
+            }
+        };
+        let mut gets = std::pin::pin!(futures::future::join_all((0..2).map(|_| async {
+            supply
+                .get(&"k".to_string(), "0/k", fetch, no_verify)
+                .await
+                .unwrap()
+        })));
+        // One poll queues both gets; the first then fetches until released, the second waits for the key.
+        assert!(futures::poll!(&mut gets).is_pending());
+        tokio::select! {
+            _ = &mut gets => panic!("the gets finished while the fetch was held"),
+            _ = entered.notified() => {}
+        }
+        release.notify_one();
+        for served in gets.await {
+            assert!(matches!(served, Served::Miss));
+        }
+        assert_eq!(
+            count.load(Ordering::SeqCst),
+            1,
+            "the waiting get takes the miss"
+        );
+        assert_eq!(supply.locks_len(), 0);
     }
 
     #[tokio::test]

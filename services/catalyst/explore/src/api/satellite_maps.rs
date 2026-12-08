@@ -249,7 +249,8 @@ impl Versions {
 fn parse_manifest(body: &[u8]) -> anyhow::Result<HashMap<(u32, u32), String>> {
     #[derive(serde::Deserialize)]
     struct Document {
-        sections: HashMap<String, String>,
+        // each value is checked on its own, so one that is not a string skips only its entry
+        sections: HashMap<String, serde_json::Value>,
     }
     let document: Document =
         serde_json::from_slice(body).context("not a satellite map manifest")?;
@@ -261,8 +262,12 @@ fn parse_manifest(body: &[u8]) -> anyhow::Result<HashMap<(u32, u32), String>> {
     let sections: HashMap<_, _> = document
         .sections
         .into_iter()
-        .filter(|(_, version)| dcl_satellite_tiles::is_version(version))
-        .filter_map(|(key, version)| Some((section(&key)?, version)))
+        .filter_map(|(key, version)| match version {
+            serde_json::Value::String(version) if dcl_satellite_tiles::is_version(&version) => {
+                Some((section(&key)?, version))
+            }
+            _ => None,
+        })
         .collect();
     anyhow::ensure!(
         !sections.is_empty(),
@@ -499,7 +504,7 @@ mod tests {
     fn a_manifest_keeps_its_usable_sections() {
         let sections = parse_manifest(
             br#"{"sections": {"0,0": "2026-11-09-143044", "7,7": "v2", "8,0": "v", "0,-1": "v", "1,1": "../x",
-                "2,2": "", "x": "v", "3,3,3": "v"}, "other": 1}"#,
+                "2,2": "", "x": "v", "3,3,3": "v", "4,4": null, "5,5": 7, "6,6": ["v"]}, "other": 1}"#,
         )
         .unwrap();
         assert_eq!(
@@ -510,6 +515,7 @@ mod tests {
             ])
         );
         assert!(parse_manifest(br#"{"sections": {"9,9": "v"}}"#).is_err());
+        assert!(parse_manifest(br#"{"sections": {"4,4": null}}"#).is_err());
         assert!(parse_manifest(br#"{"sections": []}"#).is_err());
         assert!(parse_manifest(b"not json").is_err());
     }
