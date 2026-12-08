@@ -61,6 +61,13 @@ the data and its operations.
    row touched) to what the table's `WITH (…)` declares; any other storage
    parameter is refused. `catalyst schema status` does not compare storage
    parameters, the upgrade test does.
+   A step that only adds columns (`ALTER TABLE [IF EXISTS] t ADD COLUMN IF
+   NOT EXISTS …`, one action or several) takes no lock when every column is
+   already there, or when its table is absent under `IF EXISTS`. Otherwise
+   it waits at most 5 s for its table's lock, as a `SET UNLOGGED` step does,
+   and then puts back the session's own `lock_timeout`. Past that wait
+   `migrate` fails with lock_not_available (55P03) and records nothing, so
+   running it again applies the step.
    A changed body of a hash-named function (`content.deploy_entity_<hash>`,
    `content.unpublish_scene_<hash>`, `social.world_authorization_started_<hash>`,
    `social.world_secret_refund_<hash>`, the `explore.*_<hash>` functions the
@@ -81,18 +88,27 @@ the data and its operations.
    test shows both bodies agree on every input a generated column can pass
    them (`0033_explore_recurrence_one_pass`; `raw` is NOT NULL, and a SQL
    NULL `raw` is the one input where the `live_until` bodies differ).
-   The `deleter_deployment` repair runs once per database and repair version
-   (`content.system_properties` key `deleter_repair_version`, only ever
-   raised), at a sync leader's bootstrap or a non-syncing process's startup.
-   During a rolling deploy an older binary still writing can leave rows the
-   repair's rules would change after the marker is set; the next sync leader
-   bootstrap repairs them, or restart a sync leader once the rollout is done.
-   The repair marks each snapshot window whose rows it superseded with
-   `content.snapshots.outdated` (step `0026_content_snapshots_outdated`, a
-   constant default without a rewrite; the table holds a few dozen rows, one
-   per generation window). The generator's tick scans for the flag and
-   regenerates those windows; the row keeps its real `generation_time`, which
-   `/snapshots` publishes as upstream does.
+   A new object on a table that holds rows needs no step when it only adds:
+   `migrate` creates every missing object of the layout. A trigger on such a
+   table takes SHARE ROW EXCLUSIVE, which waits for every write in flight on
+   it and holds every new one until the run commits. So:
+   - its file sorts last (`schemas/99_content_deleter_queue.sql`), and the
+     trigger is created as one of the transaction's last statements. The lock
+     is held for the commit alone.
+   - each attempt waits at most 5 s for the lock (`lock_timeout`, rolled back
+     to a savepoint), 6 attempts 5 s apart. The log names the sessions
+     holding the table. The statements after the trigger wait with the
+     session's own `lock_timeout` again.
+   - a run that never gets the lock fails and applies nothing, and the next
+     run tries again. A write waits one attempt at most, never the whole of a
+     long writer (an anti-wraparound vacuum, a bulk load).
+   The drain of [the deleter queue](#the-deleter-queue) marks each snapshot
+   window whose rows it superseded with `content.snapshots.outdated` (step
+   `0026_content_snapshots_outdated`, a constant default without a rewrite;
+   the table holds a few dozen rows, one per generation window). The
+   generator's tick scans for the flag and regenerates those windows; the row
+   keeps its real `generation_time`, which `/snapshots` publishes as upstream
+   does.
 
 Content sync looks up peer snapshot receipts by primary key in batches during
 bootstrap and periodic refresh. A receipt records the entity types already
@@ -187,7 +203,7 @@ Invariants:
 - A lock key is 32 bits of `hashtext(name)`. `serve` and `index` refuse to
   start when two of the leased jobs they spawn share a key. A name a job takes
   itself (the chain index supervisors' per-index leases, `sync` taken by the
-  deleter repair) is not in that check: it is refused when it is acquired, if
+  deleter drain of a process without a sync worker) is not in that check: it is refused when it is acquired, if
   its key belongs to another name the process already asked for, and the job
   reports the collision and stands by.
   Across processes, `ops.job_lease_fence` holds one name per key in a
@@ -803,7 +819,7 @@ import, community thumbnails and contents, MLS blobs, cached profile images,
 worlds settings thumbnails, event posters, outfit thumbnails and the snapshot
 generator's window files (stored first, then checked again with the
 `content.snapshots` row, the shared side taken after the snapshot rows lock so
-a wait behind the deleter repair holds no store lock). One collector run at a
+a wait behind a deleter drain chunk holds no store lock). One collector run at a
 time holds the run lock across the fleet; `POST /gc` answers busy and
 `catalyst storage gc` exits with an error while another run holds it. A worlds mirror pass re-checks the blobs its rows name under
 the shared side and fails when one is gone, for the next pass to fetch
@@ -1416,9 +1432,9 @@ after taking it. The horizon never trails the database clock by
 more than 10 minutes: a writer open longer than that (every writer statement
 runs under the 60 s `statement_timeout`) is passed, and a reader paging by
 `local_timestamp` can skip its rows until its next full resync. The trade-off favours
-a moving feed over that skip. A long deleter repair, which updates
-`content.deployments` in one transaction, holds the feed back for its duration
-up to that bound. `content_pointer_changes_horizon_lag_seconds` reports the
+a moving feed over that skip. A deleter drain chunk that supersedes rows
+updates `content.deployments` in one transaction of at most 500 queue entries
+and 1,000 pointers, and holds the feed back for that transaction's duration. `content_pointer_changes_horizon_lag_seconds` reports the
 last lag, and a warning (at most once a minute) names a horizon held past the
 grace or cut at the bound. `xact_start` is visible only for sessions of the
 reading role, or to a role with `pg_read_all_stats`; every writer runs as the
@@ -1454,6 +1470,135 @@ At most eight shared reads run at once; a new key at capacity fails retryably.
 Failed or timed-out reads are not retained, and process restart rebuilds from
 the events API. Page views reuse the same calendar read within the freshness
 budget while live/catalogue reads stay uncached.
+
+### The deleter queue
+
+The rule. In `content.deployments`, a row's deleter is its nearest newer row
+of the same type on any of its pointers, by (`entity_timestamp`,
+`lower(entity_id)`), whatever that newer row's status. A row with no newer row
+is active (`deleter_deployment IS NULL`), and on each (type, pointer) at most
+one row is active: the newest.
+- The sync flush (`sync_deployer::flush_batch`) and the local deploy function
+  keep this rule per row.
+- A pointer therefore never moves back to an older entity, even when the
+  newer one was superseded in turn on another pointer.
+- Under this rule a row's status and deleter depend only on the set of rows,
+  never on the order rows were written or resolved in. Setting one row's
+  deleter changes no other row's answer, so the drain's chunks may run in any
+  order. (A chain of active rows alone would not have this property. Once the
+  newer of two rows on a pointer is superseded on another pointer, the older
+  one finds no active successor and stays active.)
+- The rule needs the newer row to exist when the drain resolves the older
+  one. The history prune keeps a superseded row for
+  `CONTENT_HISTORY_PRUNE_GRACE_HOURS` (24 h by default) after it was
+  superseded. The queue alerts when its oldest entry is 10 minutes old
+  (METRICS.md, "Deleter queue drain").
+
+What could break it:
+- No writer in this tree. The sync flush (`lock_deployment_pointers`) and the
+  local deploy functions, the only writers of `content.deployments` rows, take
+  `pg_advisory_xact_lock(hashtext(pointer))` on every pointer they store, in
+  one order, before their first statement on it; the unpublish function takes
+  the same locks before it writes.
+  PostgreSQL makes a commit visible before it releases the committing
+  transaction's locks, so a writer that waited on a pointer reads the other
+  writer's row in its later statements (READ COMMITTED).
+- A writer that skipped those locks could miss another's uncommitted row and
+  leave two active rows on a pointer.
+- Rows a database already held could break it: the whole-table pass that ran
+  at every start before the queue followed a chain of active rows only.
+
+The queue and its drain are the guard for these cases, now that no pass runs
+at every start. A drain that supersedes a queued row
+(`content_deleter_superseded_total{source="queue"}` above 0) means a writer
+skipped the pointer locks. The one-time repair of older rows
+(`source="older_rows"`) checks what the old pass left.
+
+`content.deleter_pending` (`deployment` primary key, `queued_at`) names
+every row that may break the rule. It is filled by two triggers on
+`content.deployments` (`schemas/99_content_deleter_queue.sql`), and by
+nothing else:
+- `deployments_deleter_pending_insert`: statement-level, after insert, over
+  the statement's transition table. It queues every row inserted active, in
+  one insert per statement. A row inserted with a deleter is not queued.
+- `deployments_deleter_pending_update`: per row, after an update of
+  `deleter_deployment`, `entity_pointers` or `entity_type`. Its `WHEN` queues
+  a row made active again, or an active row moved to other pointers or
+  another type. Neither happens in production today; the trigger is a guard,
+  and a test pins its condition. A row given a deleter is never queued.
+
+A duplicate is ignored (`ON CONFLICT DO NOTHING`). The queue has no foreign
+key to `content.deployments`, because the history prune deletes rows a queue
+entry may still name. The invariant is that every entry names a deployment
+id. The only writers are the two triggers; the only deleter is the drain. An
+entry whose row is gone names no chain, and the next chunk removes it.
+
+The workload on dev:
+- about 2,000 rows a day;
+- the 12-02 burst was 17,778 rows.
+
+The drain runs one loop per database, paced at no more than half the
+wall time (it sleeps as long as a chunk took) and every 60 s once the queue
+is empty:
+- In the sync leader, the scoped job `deleter-drain` starts when the
+  leader's bootstrap completes.
+- A process without a sync worker runs a `deleter-drain` job that borrows
+  the `sync` lease each tick for at most 10 s of work. While a sync leader
+  holds the lease, it skips.
+
+A chunk is the oldest queue entries, up to 500 entries and 1,000 pointers.
+A row with more pointers than that is a chunk alone. For each chunk:
+1. One read without a lock finds the active rows to supersede:
+   - the chunk's rows by primary key (`dirty` is their pointers, whether
+     they are still active or not);
+   - one GIN scan (`deployments_entity_pointers_index`) of every row on
+     those pointers;
+   - a second GIN scan of the rows on the other pointers of the active rows
+     found (usually none);
+   - a window per (type, pointer) over those rows, leaving out the ones older
+     than the oldest active row found.
+2. If it finds a row to supersede, one transaction under the snapshot rows
+   lock runs the same statement again. It gives each such row still without
+   a deleter its nearest newer row, and removes the row's `active_pointers`
+   entries. It marks the snapshot windows that may list the row and bumps
+   `deleter_repair_runs`. A deleter set meanwhile by a flush is kept.
+3. It deletes exactly the entries it read (`deployment = ANY($ids)`). An
+   entry queued after the read stays for the next chunk.
+
+On dev, chunks at the caps took:
+- about 0.48 s for 500 profiles;
+- 0.63 s for 1,000 scene pointers;
+- up to 0.70 s (custom plan) and 0.78 s (generic plan) for the worst set
+  measured: 500 recently superseded scenes, 1,010 pointers.
+
+Nearly all of it is the GIN scan. The job's progress line shows each chunk's
+rows, dirty keys, extra keys (the other pointers of the active rows found: the
+one input the cap does not bound, non-zero only where two rows are active on
+one pointer), superseded rows and time.
+
+Rows a database held before the queue existed carry no entry. Once per
+repair version (`content.system_properties` key `deleter_repair_version`,
+only ever raised; a new database is seeded with the current one), the same
+loop walks the active rows by `id` up to `W0`:
+- `W0` is `max(id)`, read and stored at the walk's first run
+  (`deleter_repair_v3_w0`);
+- the walk keeps its position in `deleter_repair_v3_cursor` and starts 15 min
+  after the loop starts;
+- the queue goes first in every pass;
+- rows above `W0` are the queue's.
+
+The triggers are the database's, so during a rolling deploy rows written by
+an older binary are queued like any other. After a rollback to a binary
+without the drain, that binary's every-start pass resolves the rows and
+nothing drains the queue; the next binary with the drain works through what
+it holds. The stuck-queue alert is silent while nobody drains, because only
+the draining process sets its gauges: after such a rollback, or while a
+leader never finishes its bootstrap (the sync status then stays
+`Bootstrapping`).
+
+`content_deleter_pending_rows` and `content_deleter_pending_oldest_age_seconds`
+report the queue, and `content_deleter_superseded_total` reports the rows it
+superseded.
 
 ## Place visits workload
 
@@ -1511,6 +1656,66 @@ neither; the presence collector owns them.
   it. The `user_visits` order sorts on the same expression. Only
   `POST /api/places` reaches that order, over at most 100 ids, so no index
   serves it.
+
+## Read request statement bound
+
+Every pool `connect_pool` builds runs one statement on each acquire, in place
+of sqlx's liveness ping (`catalyst_db::read_scope`). A connection that fails
+it is closed and replaced, as one that failed the ping was.
+
+- **Inside a read scope:** the market's GET and HEAD routes and its POST
+  routes that only read (the lambdas profiles, the signature check, the
+  historical holdings reads, the profile faces). The connection gets two
+  session settings:
+  - `statement_timeout` = min(10 s, the time the request has left before the
+    node's request timeout), never under 100 ms;
+  - `application_name` = `read <route template>`. The longest template fits
+    whole in Postgres's 63 bytes.
+
+  A connection the pool opens inside a scope gets the same settings when it
+  connects.
+- **Outside a scope:** `RESET statement_timeout; RESET application_name`.
+  These go back to the values the pool connected with (60 s, or 5 s on the
+  message router's pool), so jobs and writers run as before.
+- **Transaction-local bounds still win,** shorter or longer: `SET LOCAL`, and
+  `set_config(…, true)`. `nft_reads::set_read_timeout` takes min(10 s, time
+  left), so it never lengthens the request's bound. `limit_statement_to`,
+  the 2.5 s picks bound and the 5 s top-owners bound stay shorter.
+- **A dropped request's statement runs until its bound.** On release, sqlx
+  drains the statement and, on the cancel error, closes the connection. The
+  next acquire opens a new one.
+- **The bound is set per acquire.** A connection held across several
+  statements keeps the bound it was acquired with. A statement it starts
+  later can run past the request's deadline by up to that bound.
+- **`application_name` marks the request scope, not read-only work.** A read
+  route can write through a read-through component. Never use `read …` to
+  leave backends out of a writer horizon, such as the content pointer-changes
+  read horizon's.
+- **Cuts:** a statement cancelled under a scope (SQLSTATE 57014) answers the
+  statement bound's 503, and the request counts once in
+  `dcl_read_statements_cancelled_total` (METRICS.md). A route that degrades a
+  failed read keeps its answer, and the cut still counts: a `/v1/indexes`
+  field read as null, an index read as not ready, the lambdas profile's 404.
+- **`pg_stat_statements` gains two utility statements with top call counts:**
+  the hook's `set_config` pair, and the `RESET`.
+
+What keeps it sound, each rule guarded:
+
+- **A session-level `SET` of `statement_timeout` or `application_name` only
+  on a connection taken out of the pool (`detach`).** Today these are the job
+  lease and `build_concurrently`. Elsewhere the next acquire would reset it,
+  or a request's value would outlive the request. The census test
+  `only_detached_connections_set_a_session_bound_or_name` lists them.
+- **Never `Pool::try_acquire`.** It skips `before_acquire`, so the connection
+  would keep the last scope's bound, or miss its own. `clippy.toml` refuses
+  it.
+- **A connection detached inside a scope keeps that scope's bound for life.**
+- **A task spawned on a read path goes through `read_scope::spawn`,** or it
+  runs at the pool's own bound.
+- **Every point that turns a `sqlx::Error` into an answer, or drops it, calls
+  `read_scope::observe`** (or reads through `read_scope::named`), or the cut
+  is not counted and a 500 is not turned into the 503. No market code matches
+  `57014` itself outside the job-side retries; a test holds that list.
 
 ## Measurement and acceptance
 
@@ -1702,6 +1907,15 @@ It does not depend on statistics for `content.local_entities`, which autovacuum
 never analyzes at its size. Each scan of the pointer index also reads that
 index's pending list, which is bounded by `gin_pending_list_limit` (4 MB by
 default). Measurements are in METRICS.md, "Snapshot outdated probe".
+
+The generator's schedule is kept in `content.system_properties`, key
+`snapshot_pass_completed_at`: epoch ms on the database clock, raised with
+`GREATEST` at the end of each pass that saw windows and never lowered. A process
+that has run no pass reads it once, by primary key. When it is under one interval
+old and every saved window's file is in the store (one stat per window), that
+process's first pass waits out the rest of the interval. During a rolling deploy
+an older binary ignores the key and passes at its start, as before; it never
+writes the key. Measurements are in METRICS.md, "Snapshot pass at a restart".
 
 **Migration 0024 does not support a rolling deployment from a pre-0024 binary,
 even when both binaries require schema version 3.** A pre-0024 binary treats any
@@ -4939,6 +5153,15 @@ its expiry, because its credit can still be spent on chain until then. Two
 first requests for one draft therefore reserve once, and a request whose own
 row was bound to a later call is answered from that pledge rather than
 refused.
+
+A publication pledge's `expires_at` is `CREDITS_PUBLICATION_TTL_SECONDS`
+(1800 by default) past its creation, not the purchase credits'
+`CREDITS_TTL_SECONDS`, and the call it co-signs expires no later. The app
+signs its call for 15 minutes, so every retry less than 15 minutes after the
+first finds the pledge expiring after its new call and takes it: one row, one
+hold. An abandoned attempt keeps its charge in the hold until the sweep reads
+its expiry, up to 30 minutes by default
+([ADR](docs/adr/2026-12-07-publication-credit-window.md)).
 
 The relay reads the row by primary key before it relays a `useCredits` whose
 call is `createCollection` (`publication::guard_relayed`): one `EXISTS` over
@@ -8581,6 +8804,48 @@ builder (`market::items::build_items_query`).
     statement starts `WITH unified_trade_cursors` and selects
     `DISTINCT ON (lower(u.network)`.
   - **Measurements:** [Items grid winners (2026-12-07)](METRICS.md#items-grid-winners-2026-12-07).
+- **The winners from the stored item offers:** while `ITEM_OFFER_READS`
+  serves, the winners come from `shop.item_offer`, on the read's snapshot,
+  when the grouped reads' gate (`item_offer::gate`) passes on it
+  (`items::winners_from_offers`).
+  - **What W′ reads:** the stored item orders through the stored branch's
+    read-time clauses (`shop::stored_trade_served_sql`, one spelling for
+    both readers). Each takes its beneficiary from its received asset
+    (`shop.trade_assets` by key, since the store doesn't keep it). The keys
+    the gate takes live are read as the live winners read them, restricted
+    to those keys. Then the same `DISTINCT ON` and order.
+  - **Sold-out items:** the store holds an item order only while its item
+    has supply (`TRADE_ITEM_AVAILABLE`), so W′ has no winner for a sold-out
+    item. No predicate or order the stored winners serve depends on one:
+    each requires `items.available > 0`. The live winners of the page's
+    sold-out keys are read by those keys, and the rows that have one are
+    read again, by their exact keys, over them. A sold-out row without a
+    live winner has none under either read, so it stays as the page read
+    it.
+  - **Read live:** a request with a MANA `minPrice` or `maxPrice` takes the
+    live winners. Those filters keep an item by its open order whatever its
+    supply.
+  - **Metrics:** `catalyst_shop_item_winners_reads_total{path}` counts each
+    winners' read: `offers`, the gate's clause that sent it live, `off`, or
+    `mana_price`. Its denominator is the requests that read winners.
+  - **Known limit:** W′ reads `shop.item_offer` whole, since no index leads
+    with its type. One key probe per stored item order goes to
+    `shop.trade_assets`.
+    - **Warm:** on the development deployment (2026-12-07), 4,831 offers in
+      293 pages, 685 of them item orders: 3,028 buffers, 7 ms, custom and
+      generic plans alike. The probe's rows span 160 heap pages.
+    - **Cold:** at most the 298-page scan plus about 845 random pages (the
+      probe's 160 heap pages and its index leaves), about 0.3 s.
+    - **The sold-out rows' second read:** the live winners of the page's
+      sold-out keys, proportional to them: 3–6 ms for 100 keys and
+      10–14 ms for 1,000 (generic and custom plans, listing-legs reads
+      off), at most about 340 and 1,460 pages cold (0.11 s and 0.48 s).
+      Only the rows with a live winner are read again: 8 of 2,324 sold-out
+      items had one, 0.8 ms.
+    - **A read sent live** (`mana_price`, or a gate clause) pays the live
+      winners (24,446 buffers, 59 ms warm). Cold, with the grouped reads
+      serving from the offers too, nothing keeps those pages cached: about
+      1.5–1.75 s.
 
 Workload of `items_served_idx (search_is_collection_approved, network,
 chain_id, testnet_verified)`:
@@ -8647,6 +8912,57 @@ establishes the newest listing, cheapest listing or resale existence,
 respectively. The item rank and count use that evidence with the existing
 mint rules. Ethereum uses its full legacy order leg. The selected page
 gets complete listing fields in the same snapshot.
+
+**V1 legacy listings from the Account listing rows.** On mainnet, while the
+Account listing rows serve and have this binary's shape (`rows_version`; see
+the Account on-sale rows under
+[Wearable and emote ownership workload](#wearable-and-emote-ownership-workload)),
+a v1 read takes its legacy listings from `shop.account_listing_token`
+instead of `shop.legacy_order`. The price prefix, the listing rank and the
+full book do not run then.
+- **The source.** A row stands for its seller's latest legacy order on the
+  token (`shop.nft_order`), as on `/v1/nfts`: its expiry, price and creation
+  time. The book holds every live order. So a token with live orders on two
+  marketplaces counts twice from the book and once from the rows. On the dev
+  database each side matches the other: every live open `nft_order` row is
+  an open `legacy_order` row with the same token, price, seller, expiry and
+  creation time, and the reverse (1,226 Ethereum and 71,650 Polygon orders).
+  No token there had two live orders.
+- **Mode changes.** The same request can count such a token once while the
+  rows serve and twice while the book answers: before a build, during a
+  rebuild, while a network is recomputed, or while older rows are reshaped.
+- **Liveness.** A row counts as the book's ownership proof counts its order:
+  - the seller owns the token (`owner_match`);
+  - its transfer block and its latest transfer event are at or below the
+    published fold;
+  - its contract owes no refold and waits on no backfill;
+  - its expiry is past the request clock.
+
+  Items resolve as from the book: the key's item ID on Polygon, and the
+  collection URN with the key's wearable ID on Ethereum v1.
+- **A page that sorts or filters on listings** runs one probe:
+  - one sequential scan of the table, aggregated per catalogue key and
+    joined to the items;
+  - the contracts that owe a refold or wait on a backfill come from one list
+    per statement, the one the Account pages read, not from a lookup per
+    key;
+  - Polygon's keys (about 2,000 collections on the dev database) join their
+    collections in one hash join. A fence (`OFFSET 0`) keeps the planner from
+    probing them one by one, which read 3 buffers a key. Ethereum's few keys
+    probe their collection by its key and resolve the item by URN;
+  - ranked by the book page's own `WHERE` and `ORDER BY`, cut to the window;
+  - with the total of the ranked items, also for a window past the last one.
+
+  The probe keeps only the columns the ranking reads, so the ranked set stays
+  in memory. The page statement then binds the window's keys and their
+  listing values, and reads items and collections for those rows only. Both
+  statements run on the catalogue's REPEATABLE READ snapshot.
+- **An item-ordered page** (no listing sort and no listing filter) reads its
+  items' rows only: Polygon's through `account_listing_token_item`, and
+  Ethereum's by contract through `account_listing_token_key`.
+- **Otherwise** the read takes the book and counts
+  `catalyst_account_listing_exact_reads_total{page="catalog"}` with the
+  reason.
 
 V2 combines the legacy counts and prices with backed v3 resales. A v3
 resale needs published NFT ownership even when the legacy book is withheld.
@@ -10042,11 +10358,12 @@ builds it from its own indexes.
   4.8 MB of WAL) and a reload in every process (70 to 93 ms to fetch, inflate
   and parse, 50 to 130 MB of transient memory). The build and every reload
   also serialize and gzip the unfiltered `/v1/tiles` and `/v2/tiles` bodies
-  once, off the async workers. On the mainnet grid that is about 0.5 s to
-  serialize them (11 MB and 35 MB, freed once compressed) and 0.13 s to
-  compress them to 1.40 MB and 2.73 MB. Those 4.1 MB stay resident with the
-  grid, twice while a swap holds the old grid. Every request for the whole
-  grid is answered from them and none walks or serializes the tiles:
+  once, off the async workers. Each body is written from the tiles straight
+  into the compressor, so its identity form (11 MB and 35 MB on the mainnet
+  grid) is never held. They compress to 1.40 MB and 2.73 MB. Those 4.1 MB
+  stay resident with the grid, twice while a swap holds the old grid. Every
+  request for the whole grid is answered from them and none walks or
+  serializes the tiles:
   - a client that takes gzip gets the stored bytes;
   - any other client gets them inflated in 64 KiB chunks as it reads (about
     100 KiB transient per request; a whole v1 or v2 response took 8 ms or
@@ -10089,6 +10406,46 @@ builds it from its own indexes.
   pass skips an index that exists by name. Drop an invalid one with
   `DROP INDEX CONCURRENTLY` and its schema-qualified name, and build it
   again before migrating.
+
+## Satellite render caches
+
+`/satellite/{z}/{x}/{y}` (`explore/src/api/satellite.rs`) paints a tile from
+the region renders that the `satellite` mirror pass keeps in
+`explore.satellite_region` and in the blob store. The code of the route reads
+no table: it reads the index that each process loads from that table after a
+pass, the region blobs from storage, and the tile grid in memory. Storage
+asks the moderation tables on each read. The caches of the route are process
+memory. None is stored, and a restart starts them empty.
+
+- **Workload:** a map client asks for the tiles of its viewport, and each
+  pan ends requests in flight. The pyramid has 349,525 tiles. A cold tile
+  costs a storage read and a decode for each region under it, then a paint
+  and a PNG encode. A storage read asks the moderation tables before it
+  hands out the bytes ("Replica display projections and blob authority").
+- **Output cache:** the encoded tiles by tile, least recently used first
+  out, at most `SATELLITE_OUTPUT_ENTRIES` (4,096). An entry is served only
+  for the generation of the region index (it moves when the region set or a
+  blob id changes) and the land version of the grid (`/v2/tiles/info`'s
+  `landVersion`) that it was painted from. A grid update that changes only
+  prices or listings keeps the stored tiles. A complete stored tile stays
+  until the generation or the land version changes, the cache drops it, or
+  the process restarts. So a region blob that is removed or withheld after
+  a tile was painted stays in that tile for that time. A tile painted
+  without one of its regions (the blob is missing or unreadable), or whose
+  PNG encode failed, is served only for the grid content it was painted
+  from, so the next request after a grid update paints it again and reads
+  that region again.
+- **Source cache:** the decoded regions by blob id, least recently used
+  first out, inside `SATELLITE_SOURCE_BUDGET_MB` (256 MiB). A decoded
+  region has no time limit: it stays, also after its blob is removed or
+  withheld, until the cache drops it or the process restarts.
+- **Limits:** 4 tiles render at once, one render for a tile at a time. A
+  render keeps its slot from its first region read to its encoded tile. A
+  miss that cannot start its render in 10 s answers 503.
+- **Invariants:** a tile is never served from a region index or a land
+  version other than the current ones. A tile painted without a region, or
+  whose PNG encode failed, is never served for another grid content than
+  the one it was painted from.
 
 ## Place curation overlays
 
@@ -11421,7 +11778,7 @@ a static-live v3 offer leg on a token. It holds:
 - whether the seller owns the page row;
 - the mint time and the catalogue key;
 - the facts of the v3 backing proof: the transfer blocks of the sent asset's NFT row, or of its LAND right on a LAND or Estate registry;
-- the legacy order's expiry;
+- the legacy order's expiry, and its price and creation time (seconds), from the same `shop.nft_order` row;
 - the latest v3 expiry, exact;
 - upper bounds over the offers' start time, verdict block, excluding-event block, mirror flag and venues.
 
@@ -11429,6 +11786,22 @@ An offer row is one received leg of a public NFT order with a numeric token,
 an open uncancelled verdict on a watched venue, its expiry, start time,
 verdict block and newest excluding event. No row holds a clock, a cursor or a
 global flag.
+
+**Row shape.** `shop.account_listing_state.rows_version` is the shape of the
+built epoch's token rows. `ROWS_VERSION` is the shape this binary reads.
+- **Shape 1** adds the legacy order's price and creation time
+  (`legacy_price`, `legacy_created_at`). The row trigger
+  `account_listing_token_legacy_order` sets them on every write of
+  `legacy_expires_ms`, from the same `shop.nft_order` row on the same
+  snapshot. Only the refresh writes that column, and it names it on every
+  insert and update.
+- The transaction that finishes a build records the binary's shape.
+- The catalogue reads the rows only at its shape (fallback reason
+  `rows_version`). The Account pages read none of these columns, and keep
+  serving at any shape. A test lists the readers of these columns.
+- **Any change to what the refresh writes in a token row bumps
+  `ROWS_VERSION`.** The build job then reshapes the older rows (Operations,
+  step 4) instead of rebuilding them.
 
 **The reader**, on the request snapshot:
 1. A first statement reads the cursors, the index bumps, the flagged contracts and the catalogue keys the catalogue lacks.
@@ -11467,7 +11840,13 @@ of a cold call is about 0.33 s: the scalars, the hydration of the keys, the
 handler's other reads and the response. That is what a cold Account call
 took with its page statement at 1 ms. So the request reaches 1 s cold at
 about 5,000 pages (40 MB), 1.7 times today's size. Watch the table's
-`relpages` and the cold first call of `/v1/nfts?isOnSale=true`. Past that,
+`relpages` and the cold first call of `/v1/nfts?isOnSale=true`. The
+catalogue's legacy-listing probe (V1 legacy listings, under
+[Collections index](#collections-index)) scans the same table, so the same
+trigger covers it; its signal is the cold first call of the emote catalogue
+sorted by cheapest. The legacy price and creation time
+widen each row by about 8%, so once the older rows are reshaped the table
+holds about 3,050–3,150 pages, not 2,904. Past that,
 an index in page order over the owned rows would let the page stop at its
 window, but the total would still count every row on sale. As with any new
 index, plan every reader of the table with and without it first.
@@ -11553,10 +11932,16 @@ measured window, its parts and the exact reader's latency during it are in
 - `catalyst_account_listing_overflows{network,reason}`: cumulative overflows by `captures` or `collections`.
 - Both are gauges, read from the database by whichever replica holds the recompute job's lease, before and after each run's passes, also when a pass fails: a network whose passes keep failing shows its age rising.
 - A replica that loses the lease keeps its last values until it restarts, so alert on `max by (network)`, or together with `dcl_job_last_success_timestamp_seconds{worker="account-listings-recompute"}`.
-- `catalyst_account_listing_exact_reads_total{reason,page}` counts the pages that the exact reader answered, by reason: `pre_cutover`, `not_activated`, `rollback`, `configuration_cutover`, `pruned_clock` or `network_recompute`. The `page` label is `account` (an owner's) or `listed` (every seller's). Each is also logged at debug level, with its latency.
+- `catalyst_account_listing_exact_reads_total{reason,page}` counts the reads that the exact reader answered, by reason:
+  - `pre_cutover`, `not_activated`, `rollback`, `configuration_cutover`, `pruned_clock` or `network_recompute`, on every page;
+  - `signers`, on every seller's page only: more signers with an index bump than `LISTED_SIGNER_CAP`;
+  - `rows_version`, on the catalogue only: the built rows are of an older shape.
+
+  The `page` label is `account` (an owner's), `listed` (every seller's) or `catalog` (a v1 catalogue read of the legacy listings). Each is also logged at debug level, with its latency.
 - Info logs cover:
   - a pass's start (network, d), a settle that waits more than five seconds, its end (keys, pages, settle and enumeration time, elapsed), and a superseded pass;
   - a build's start, enumeration, pages and end;
+  - a reshape's enumeration (keys, from and to shape) and end (pages, elapsed), and a reshape that a running build skipped;
   - parity, serving and stops.
 
 **Operations.** The index role runs it on a mainnet catalogue. Every ten minutes a leased job, under `ACCOUNT_LISTINGS`, does the following:
@@ -11573,6 +11958,13 @@ measured window, its parts and the exact reader's latency during it are in
    - `off` stops capture and serving (`shop.account_listing_stop()`), and installs nothing.
 
    A rebuild stops serving first. Rows not yet served are compared before they are served: for the three sellers with the most listed tokens, and up to six sellers picked at random from the open legacy orders and v3 NFT orders, the first page, its total and its v3 orders are read by both readers on one repeatable-read snapshot. Any difference is logged, and the rows stay unserved; the next pass compares again. It is a smoke check: nine sellers catch a systematic difference, not a single stale key, and do not prove the rows exact.
+
+4. **Reshapes** the built rows when their `rows_version` is below the binary's, after the serve step, whether they are served or not:
+   - under the build lock (a running build makes it skip, for a later run), a settle, then one enumeration of the keys of the older rows (a legacy expiry without its price) into `shop.account_listing_todo` under scope `reshape`;
+   - pages at a build's cadence that recompute those keys in their commit phase, as bounded maintenance under the writers' identities, like a pass;
+   - a finish that records the shape only while the epoch is still the built one, its list is empty and no older row is left. Otherwise, as after an interruption, the next run enumerates again.
+
+   The Account pages keep serving throughout. Only the catalogue reads the book until the finish.
 
 The operator commands do the same steps by hand, without the comparison:
 - `catalyst shop account-listings-build` prints the epoch.
@@ -11923,6 +12315,54 @@ CREATE INDEX CONCURRENTLY nft_ens_label_idx
 ```
 
 Its size and the lookup time on production data are unmeasured.
+
+The item and `ids` filters of the items and catalogue reads (`/v1/items`,
+`/v1/catalog`, `/v2/catalog`) compare `item_id` as a number and match exact
+contract and item pairs, so each is an index condition. A comparison of
+`item_id::text`, or of the joined `contract-item` text, is a filter over every
+item. A request names a contract without its network, so
+`items_contract_item_idx` on `shop.items (contract_address, item_id)` serves
+these filters with one probe for each item. Without it the planner reaches the
+same rows through `items_pkey`, with one probe for each network.
+`/v1/collections?contractAddress=` reads `collections_contract_idx` on
+`shop.collections (contract_address)` in the same way.
+
+Shared buffers of the `/v1/items` statement on PostgreSQL 18, over a catalogue
+of 12,594 items in 6,299 collections, as ratios. A ratio is the same for a
+plan made for the values and for the generic plan of a repeated statement,
+unless it gives both. The number filters against such text filters, both
+without the new index: an `ids` list of one contract 5.1 times fewer (5.0
+repeated), a pair of two contracts 3.9 times fewer, ten items of ten contracts
+2.6 times fewer, one item of a contract of 72 items 1.3 times fewer (1.2
+repeated), one item of a contract of 6 items no gain (the contract filter
+alone reaches `items_pkey`). The text filter of an `ids` list reads every page
+of `shop.items`, so the three `ids` ratios follow the size of that table: on a
+new copy of the same rows they are 3.0, 2.4 and 1.75. No case reads more
+buffers than with the text filters. The planner uses
+`items_contract_item_idx` in each of these cases, and the item lookup itself
+reads 1.6 to 4.0 times fewer buffers with it. That is at most 1.09 times fewer
+for the statement, because the open-trade lookup of each item is most of what
+the statement reads. `collections_contract_idx` does not change the
+`/v1/items` statement. A collection lookup by contract reads 2.3 times fewer
+buffers with it. Each index is under 1 MB on that catalogue. The write cost of
+the two indexes during projection rebuilds and mirror upserts is unmeasured.
+`item_filter_plans_benchmark` in `market/items.rs` prints the buffers and the
+indexes of both statements over a seeded catalogue, with and without the
+index.
+
+Both tables are small, so neither index is in
+`schema_migrate::CONCURRENT_INDEXES`: `catalyst schema migrate` builds them in
+its object pass, inside the migrate transaction, under a `SHARE` lock on
+`shop.items` and `shop.collections`. To build them outside that window, run
+this beforehand with the definitions of `schemas/30_shop.sql` and verify
+`pg_index.indisvalid` and `pg_get_indexdef`:
+
+```sql
+CREATE INDEX CONCURRENTLY collections_contract_idx
+    ON shop.collections (contract_address);
+CREATE INDEX CONCURRENTLY items_contract_item_idx
+    ON shop.items (contract_address, item_id);
+```
 
 ## Legacy bids
 

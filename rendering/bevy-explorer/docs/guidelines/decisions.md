@@ -1546,8 +1546,22 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     glider exists only in the clips.
   - Up keeps the jump's start clip instead of the rise loops, which never lead in Unity either:
     the next state interrupts the cross-fade into Up on the next update.
-  - No slide while falling (the movement model has no slope sliding), and the double jump
-    clips do not loop: the air jump leaves at 0.778 of its clip.
+  - The double jump clips do not loop: the air jump leaves at 0.778 of its clip.
+  - Sliding down a steep face plays one clip instead of weights. In Unity, Down and Long Fall
+    are trees that `SlideBlend` weighs between the fall loop and Slide. Here Down's tree holds
+    only the fall loops and the scene plays Slide over it; Long Fall's tree keeps Slide as a
+    child. Either state plays one clip: it starts on the one the slide blend leads, turns to
+    Slide once the blend reaches 0.6 and back to the fall loop below 0.4, so a contact with the
+    face that comes and goes keeps one clip, where Unity moves the weights each frame.
+  - The slide blend is set to 0 once it falls to 0.01 or less, and only then. Unity sets any
+    value of 0.01 or less to 0, on the way up too, so at frames of 1/700 s or shorter its
+    blend never leaves 0 and the slide never plays.
+  - While a jump rises the avatar is on no steep face for the animation, though the capsule
+    may still touch the face it leaves: a jump from a face the avatar was stuck on starts in the
+    air. In Unity a jump ends the ground contact that its steep face needs.
+  - On a steep face the animation reads the movement model's vertical speed, as Unity reads its
+    gravity speed and pushes; off one, the speed the scene sends. Stuck there, the reply presses
+    down the face while the model stands still, and that press would read as a fall.
   - A requested emote also waits while a jump state is being blended into; Unity reads only the
     state blended from.
 
@@ -1721,6 +1735,77 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 
   Don't copy the fall cancel or the 4× gravity on forces: a net upward acceleration should
   mirror the same net downward one.
+- **The local player slides down a face too steep to stand on, and walks or falls off the edge
+  of a step or a ledge.**
+  The movement scene (`movement-scene/src/slope.ts`) finds the face from two ground casts: the
+  capsule rests on a face steeper than 46.5°, and the ray down from the centre finds that face,
+  another one too steep to stand on, or nothing where a face that steep is out of its reach.
+  Down the face the avatar speeds up at g along it, less a scene's steady force up, as in
+  unity-explorer. The reply sends the slide along the face, as unity-explorer turns its gravity
+  down the face, so past the face's edge the avatar leaves it along the face. The move into the
+  face is cut whole, as unity-explorer's character controller does not climb a face steeper
+  than its slope limit: a move up the face stops at it, and collide-and-slide does not turn it
+  into a climb. The exception is a reply that rises, as a jump off the face does: the move
+  into the face is not cut, so a jump with a move into a 47° face goes higher than one in open
+  air. Each tick the slide takes the speed the avatar moved at short of what the reply moves it
+  at, so a move up, down or along the face gives the slide no speed. When the engine takes the
+  move over, the slide goes on from the speed the avatar moved at down the face, and the move
+  from that speed less the slide the last reply sent, or from all of it after a reply with no
+  slide (one from the air as the avatar reaches the face, or one while an air jump holds the
+  height); `resyncMove` in `horizontal.ts` describes the approximation this makes. A fall that
+  reaches the face carries its speed onto it, as does a slide that leaves a face and reaches
+  one again within 0.14 s (the coyote time), before the ground, a jump or the glider: the
+  speed keeps its size and turns down the face. After a longer fall the next face starts
+  from the fall speed, since the air move keeps none of the slide's horizontal speed.
+  On the face the avatar counts as on the ground, so a scene's push loses its vertical speed
+  there, as in unity-explorer; a push up that launches the avatar lifts it off the face as it
+  would off the ground, and while an air jump holds the height a push keeps its speed, as in the
+  air. A fall of more than 8 m stuns where it reaches the face; the slide adds nothing to the
+  drop. Sliding, the avatar is in the air for the jump (the coyote time, then the air jump) and
+  the glider stays closed. On the face the ground for the air jump is the walkable floor under
+  the centre, and a press on the tick that reaches it is spent as a landing, as over the ground.
+  Faces that hold it still, such as a groove, leave it stuck, which counts as ground for the
+  jump, the fall and the pose, not for the horizontal move, which keeps the air's acceleration:
+  no fall speed builds up, and a press jumps from the ground. Kept differences:
+  - unity-explorer counts the corner of a ledge or a step under the capsule's rim as a steep
+    face, so its avatar can hang on an edge, stuck. Here an edge with walkable ground under the
+    centre (the tread below a step), or with nothing under the centre where a face would be, is
+    no steep face, and the avatar walks or falls off it. Don't copy the hang: an edge has no
+    face to slide down, and the capsule's hit on its corner takes the normal of the capsule's
+    own surface there. A face steeper than about 85.5° passes under the centre beyond the ray's
+    reach (3.6 m below the feet), so the corner of a ledge over a deeper drop, touched that
+    steeply, reads as such a face while the capsule touches it: meanwhile a fall gathers no
+    height toward a hard landing and the glider does not open. A hit on a face with the same
+    normal, within 1°, as the face the capsule rested on the tick before stays that face
+    whatever the ray finds, so the slide holds down to the foot (within about 3.4 m of it at
+    85°), where the ray finds the floor in front of the face; `steepContactAngle` in `ground.ts`
+    gives the geometry. It compares normals, not planes, so near the foot of a meshed slope a
+    seam of over 1° between its faces still turns the slide into a fall.
+  - unity-explorer keeps the slide's horizontal speed in its gravity speed once the avatar leaves
+    the face, through a jump and the glider, until the ground: a slide off the end of a ramp flies
+    on forward. Here only the tick past the edge moves along the face. The air move keeps none
+    of it after that, since it has no speed apart from the move and the pushes to keep it in, and
+    only a face reached within 0.14 s takes it on.
+  - Each tick the model takes the speed the avatar moved at, short of what its reply asked, so a
+    slide the faces hold back gathers no speed. unity-explorer keeps building its slide speed
+    meanwhile, and a fall off the face starts at it. Kept because the same rule keeps a move up,
+    down or along the face from giving the slide speed, and keeps jumps into a face from
+    climbing it (next bullet; `slideResync` in `vertical.ts`).
+  - Stuck means that over the last frame the avatar moved at most 0.19 m/s and at most half the
+    speed that frame asked of it along the face (at least 0.01 m/s), as the engine reports the
+    frame: the velocity it applied and the one the avatar moved at, since the transform the
+    scene is sent misses a slow move on most ticks (`updateSlope` in `slope.ts`). A stuck
+    avatar presses down the face at 0.3 m/s, so it slides again once the faces let it go.
+    unity-explorer counts a move of at most 3.2 mm in a frame, which depends on the frame rate,
+    and its gravity always asks for a frame of speed down the face. Here a slide the faces hold
+    asks for a frame's gravity each frame, since the model takes what the avatar moved at, while
+    the top of a jump against a face, or the start of a slide, asks for as little and the avatar
+    makes it: it is no ground to jump from again at any frame rate, so jumps into the face do not
+    climb it.
+  - A scene's steady force down stops on the face with a push's vertical speed: the engine
+    reports a frame's impulses and forces as one push, and the model tells a force from an
+    impulse only for the part up to g that pushes up. unity-explorer adds that force to gravity,
+    so it speeds the slide up.
 - **The engine moves the local player at most 50 m/s horizontally and 50 m/s vertically,
   whatever a scene asks.** Any scene the player is in can write `AvatarMovement`, so
   `avatar_movement.rs` caps the horizontal part of the velocity it applies at 50 m/s in the same
@@ -1741,12 +1826,14 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   clips that open and close the glider, and other clients that play the animation hear them too.
   unity-explorer plays them for the local player only. The idle and moving loops are the scene's
   own audio sources, kept on the player around the glider: they fade with distance and pan with
-  the camera, as the one-shots at the avatar do. unity-explorer plays them at the glider of every
-  avatar on the avatar mixer; here they play for the local player only, on purpose: other players
-  hear the opening and closing sounds, and their gliders need no loops.
+  the camera, as the one-shots at the avatar do, but on the scene sounds' curve `(1 - d / 75)²`,
+  where the one-shots take the movement sounds' `1 / d` (below). unity-explorer plays them at the
+  glider of every avatar on the avatar mixer; here they play for the local player only, on
+  purpose: other players hear the opening and closing sounds, and their gliders need no loops.
   - The loops follow the Scene volume and the one-shots the Avatar volume; unity-explorer puts all
-    four on the avatar mixer. The loops' level changes every tick, and an emitter on the Avatar bus
-    plays at the Avatar volume whatever its own volume, so the loops stay scene audio sources.
+    four on the avatar mixer. The loops' level changes every tick, and `MovementAnimation.sounds`
+    starts one-shots with no volume of their own, so the loops stay scene audio sources, which
+    play on the Scene bus.
   - The loops' level follows the player's published horizontal velocity, scene pushes included;
     unity-explorer takes the character's own move (`MoveVelocity`), without external velocity. A
     scene's impulse or force (a wind area, say) that carries a hovering glider at 6 m/s along a
@@ -1760,6 +1847,18 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     one-shots keep playing under an area: the movement scene can't tell that an area hides the
     avatar. Blocking and banning don't reach the loops either way: they play for the local player
     only, whom neither hides.
+- **The glider's opening and closing sounds play 8 dB under Unity's.** Every sound a scene lists
+  in `MovementAnimation.sounds` plays at volume 0.4, Unity's level for steps, jumps and
+  landings; Unity plays the glider's at 1.0. The engine knows a movement sound only by its file,
+  so it cannot tell a glider sound from a step. This holds until the volume is a protocol field
+  beside `MovementAnimation.sounds`, which the scene sets per sound.
+- **Movement sounds fall as exact `1 / d` to 32 m, then fade to silence at 50 m.**
+  unity-explorer keys the movement sounds' rolloff at each doubling of distance from 1 m to
+  32 m, gain halving from 1 to 1/32, and interpolates between the keys. Those keys sample the
+  inverse-distance law (gain `1 / d`, halved by each doubling of distance), so here the gain is
+  `1 / d` itself: it matches the keys and needs no key table. From 32 m both fade to 0 at 50 m
+  on a cubic Hermite that starts on the slope of `1 / d`, so the fade leaves it without a kink
+  (the arithmetic is on `Rolloff::fade`).
 - **A loading screen that stops moving for 2 minutes ends in Connection Error.** unity-explorer's
   `LoadingScreenTimeout` counts 2 minutes in all, and shows Connection Error only on the first
   entry; an in-world teleport that runs out ends its loading screen silently or falls back to the
