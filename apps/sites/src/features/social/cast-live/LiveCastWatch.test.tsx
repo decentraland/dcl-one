@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const facts = vi.hoisted(() => {
   Object.assign(window, { __vite_plugin_react_preamble_installed__: true });
-  return { identity: null as { signer: string } | null, guestIdentity: vi.fn<() => Promise<{ signer: string }>>(), lost: false, removed: false, reconnecting: null as "signal" | "all" | null, listeners: new Set<() => void>(), tracks: [] as object[], codec: null as string | null, decodes: false, canDecodeCalls: 0, room: [] as string[], join: vi.fn(), disconnect: vi.fn(async () => {}) };
+  return { identity: null as { signer: string } | null, guestIdentity: vi.fn<() => Promise<{ signer: string }>>(), lost: false, lossReason: "network" as "network" | "removed" | "ended" | "duplicate", reconnecting: null as "signal" | "all" | null, listeners: new Set<() => void>(), tracks: [] as object[], codec: null as string | null, decodes: false, canDecodeCalls: 0, room: [] as string[], join: vi.fn(), disconnect: vi.fn(async () => {}) };
 });
 vi.mock("@/data/lib/auth/context", () => ({ useAuth: () => ({ identity: facts.identity }) }));
 vi.mock("@/data/lib/catalyst/cast-guest", () => ({ guestWatcherIdentity: () => facts.guestIdentity() }));
@@ -25,7 +25,7 @@ vi.mock("./session", async (original) => ({
   joinCast: facts.join.mockImplementation(async () => {
     const identity = `watch:room:${facts.join.mock.calls.length}`;
     const participantCount = (own?: ReadonlySet<string>) => 1 + facts.room.filter((id) => id !== identity && !own?.has(id)).length;
-    return { identity: () => identity, participantCount, undecodable: () => facts.codec, tracks: () => facts.tracks, videoOnAir: () => facts.tracks.length > 0 || facts.codec !== null, onAir: () => true, reconnecting: () => facts.reconnecting, disconnected: () => facts.lost, removed: () => facts.removed, subscribe: (l: () => void) => (facts.listeners.add(l), () => facts.listeners.delete(l)), canPlaybackAudio: () => true, disconnect: facts.disconnect };
+    return { identity: () => identity, participantCount, undecodable: () => facts.codec, tracks: () => facts.tracks, videoOnAir: () => facts.tracks.length > 0 || facts.codec !== null, onAir: () => true, reconnecting: () => facts.reconnecting, disconnected: () => facts.lost, lossReason: () => facts.lossReason, subscribe: (l: () => void) => (facts.listeners.add(l), () => facts.listeners.delete(l)), canPlaybackAudio: () => true, disconnect: facts.disconnect };
   }),
 }));
 
@@ -87,7 +87,7 @@ afterEach(() => {
   cleanup();
   facts.identity = null;
   facts.guestIdentity.mockReset();
-  Object.assign(facts, { lost: false, removed: false, reconnecting: null, tracks: [], codec: null, decodes: false, canDecodeCalls: 0, room: [] });
+  Object.assign(facts, { lost: false, lossReason: "network", reconnecting: null, tracks: [], codec: null, decodes: false, canDecodeCalls: 0, room: [] });
   facts.listeners.clear();
   facts.join.mockClear();
   facts.disconnect.mockClear();
@@ -96,13 +96,13 @@ afterEach(() => {
 });
 
 describe("the Cast watcher page", () => {
-  it("names the place the same way before the join and after LEAVE", async () => {
+  it("starts with the link location in the lobby and updates to the resolved place name after joining", async () => {
     facts.identity = { signer: "0x" + "ab".repeat(20) };
     open();
     expect(await screen.findByRole("heading", LOBBY)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "JOIN NOW" }));
     fireEvent.click(await screen.findByRole("button", { name: "Leave" }));
-    expect(await screen.findByRole("heading", LOBBY)).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Decentraland Cast from Test Plaza" })).toBeTruthy();
   });
 
   it("joins again by itself after a room that was gone before the page listened to it", async () => {
@@ -194,20 +194,27 @@ describe("the Cast watcher page", () => {
     expect(screen.getByRole("status").textContent).toBe("1");
   });
 
-  it("shows the end card of a watcher that the server removed, and does not join again by itself", async () => {
-    facts.identity = { signer: "0x" + "ab".repeat(20) };
-    open();
-    fireEvent.click(await screen.findByRole("button", { name: "JOIN NOW" }));
-    await screen.findByText("LIVE");
+  it.each([
+    { lossReason: "removed", title: "You were removed from this Cast", canRejoin: false },
+    { lossReason: "ended", title: "This Cast has ended", canRejoin: true },
+    { lossReason: "duplicate", title: "Connected in another tab", canRejoin: true },
+  ] as const)(
+    "shows \"$title\" on $lossReason, does not auto-rejoin, and offers Join again only when retryable",
+    async ({ lossReason, title, canRejoin }) => {
+      facts.identity = { signer: "0x" + "ab".repeat(20) };
+      open();
+      fireEvent.click(await screen.findByRole("button", { name: "JOIN NOW" }));
+      await screen.findByText("LIVE");
 
-    facts.removed = true;
-    await lose();
-    expect(screen.getByRole("alertdialog", { name: "You were removed from this Cast" })).toBeTruthy();
-    expect(screen.queryByText(/Reconnecting/)).toBeNull();
-    await act(() => vi.advanceTimersByTimeAsync(60_000));
-    expect(facts.join).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole("button", { name: "Join again" })).toBeTruthy();
-  });
+      facts.lossReason = lossReason;
+      await lose();
+      expect(screen.getByRole("alertdialog", { name: title })).toBeTruthy();
+      expect(screen.queryByText(/Reconnecting/)).toBeNull();
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(facts.join).toHaveBeenCalledTimes(1);
+      expect(screen.queryAllByRole("button", { name: "Join again" })).toHaveLength(canRejoin ? 1 : 0);
+    },
+  );
 
   it("says it reconnects, with no LIVE, while LiveKit restores the whole connection, and stays LIVE while it restores the signal", async () => {
     facts.identity = { signer: "0x" + "ab".repeat(20) };
@@ -255,7 +262,7 @@ describe("the Cast watcher page", () => {
     expect(facts.join).toHaveBeenCalledTimes(2);
     expect(aborted).toBe(false);
 
-    facts.removed = true;
+    facts.lossReason = "removed";
     facts.lost = true;
     act(() => facts.listeners.forEach((l) => l()));
     facts.lost = false;

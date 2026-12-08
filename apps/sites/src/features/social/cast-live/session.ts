@@ -1,6 +1,15 @@
 // One Cast connection to the scene's LiveKit room. Browser only: livekit-client is loaded on
 // first use, so the server bundle never imports it.
-import type { ConnectionState, Room, RoomEvent as RoomEventEnum, Track, TrackPublication } from "livekit-client";
+import type {
+  ConnectionState,
+  DisconnectReason as DisconnectReasonEnum,
+  ParticipantKind as ParticipantKindEnum,
+  Room,
+  RoomEvent as RoomEventEnum,
+  SubscriptionError as SubscriptionErrorEnum,
+  Track,
+  TrackPublication,
+} from "livekit-client";
 
 import type { CastCredentials } from "@/data/lib/catalyst/cast";
 
@@ -17,16 +26,21 @@ const SAMPLE_MS = 2_000;
  * loses its screen share and must press Rejoin, so it waits as long as LiveKit's own retries
  * are known to succeed (a 90 s outage). */
 export const RECONNECT_LIMIT_MS = { watcher: 30_000, streamer: 120_000 };
-/** livekit's `DisconnectReason` values the server chose: DUPLICATE_IDENTITY, PARTICIPANT_REMOVED,
- * ROOM_DELETED, ROOM_CLOSED. Any other end of the room is a lost connection. */
-const SERVER_ENDED = [2, 4, 5, 10];
-/** livekit's `SubscriptionError.SE_CODEC_UNSUPPORTED`. */
-const CODEC_UNSUPPORTED = 1;
-/** livekit's `ParticipantKind.INGRESS`: the RTMP ingress of a stream key. */
-const INGRESS = 1;
 /** An RTMP ingress publishes its sound first and its video 0 to 11.2 s later (40 pushes). One
  * with no video after this long is a Cast with no video. */
 export const INGRESS_VIDEO_MS = 15_000;
+
+/** Why a Cast room went away: the connection was lost, the server removed this participant,
+ * the room closed, or another connection took the same identity. */
+export type RoomLoss = "network" | "removed" | "ended" | "duplicate";
+
+/** The `livekit-client` enum values `sessionOf` reads, passed from the dynamic import. */
+export type LiveKitEnums = {
+  RoomEvent: typeof RoomEventEnum;
+  DisconnectReason: typeof DisconnectReasonEnum;
+  SubscriptionError: typeof SubscriptionErrorEnum;
+  ParticipantKind: typeof ParticipantKindEnum;
+};
 
 export type StageTrack = StageCandidate & {
   /** Stable key for rendering. */
@@ -71,9 +85,9 @@ export type CastSession = {
   /** True once the room is gone: the server closed it, removed us, or reconnection gave up or
    * lasted its `RECONNECT_LIMIT_MS`. */
   disconnected: () => boolean;
-  /** True when the room ended this participant on purpose (a kick, a ban, a deleted room):
-   * joining again with the same link would fail or be undone. */
-  removed: () => boolean;
+  /** Why the room went away once disconnected: a lost connection, a server removal, a closed
+   * room, or a duplicate identity. */
+  lossReason: () => RoomLoss;
   disconnect: () => Promise<void>;
 };
 
@@ -131,10 +145,11 @@ async function progressOf(track: Track): Promise<number> {
 /** Wraps a connected room. Exported for tests, which pass a stand-in room. */
 export function sessionOf(
   room: Room,
-  RoomEvent: typeof RoomEventEnum,
+  lk: LiveKitEnums,
   reconnectLimitMs = RECONNECT_LIMIT_MS.watcher,
   cleanups: Set<() => void> = new Set(),
 ): CastSession {
+  const { RoomEvent, DisconnectReason, SubscriptionError, ParticipantKind } = lk;
   const listeners = new Set<() => void>();
   const notify = () => listeners.forEach((l) => l());
 
@@ -144,6 +159,20 @@ export function sessionOf(
       (track as StoppableTrack | undefined)?.stop?.();
     } catch {
       // Best-effort local media cleanup.
+    }
+  };
+  const muteBestEffort = async (target: unknown): Promise<void> => {
+    try {
+      await (target as { mute?: () => Promise<unknown> } | undefined)?.mute?.();
+    } catch {
+      // Best-effort mute.
+    }
+  };
+  const unpublishBestEffort = async (track: unknown): Promise<void> => {
+    try {
+      await room.localParticipant.unpublishTrack?.(track as never, true);
+    } catch {
+      // Best-effort unpublish.
     }
   };
   const pubTracks = (pub: { track?: unknown; audioTrack?: unknown; videoTrack?: unknown } | undefined) =>
@@ -216,19 +245,9 @@ export function sessionOf(
       stopPubTracks(pub);
       for (const t of pubTracks(pub)) dropOwnedTrack(t);
       if (src === "screen_share") {
-        for (const t of pubTracks(pub)) {
-          try {
-            void room.localParticipant.unpublishTrack?.(t as never, true)?.catch?.(() => {});
-          } catch {
-            // Best-effort unpublish.
-          }
-        }
+        for (const t of pubTracks(pub)) void unpublishBestEffort(t);
       } else {
-        try {
-          void (pub as { mute?: () => Promise<unknown> })?.mute?.()?.catch?.(() => {});
-        } catch {
-          // Best-effort mute.
-        }
+        void muteBestEffort(pub);
       }
       return;
     }
@@ -309,7 +328,7 @@ export function sessionOf(
   const refused = new WeakSet<TrackPublication>();
   room.on(RoomEvent.TrackSubscriptionFailed, (sid, participant, reason) => {
     const pub = participant.trackPublications.get(sid);
-    if (pub && reason === CODEC_UNSUPPORTED) refused.add(pub);
+    if (pub && reason === SubscriptionError.SE_CODEC_UNSUPPORTED) refused.add(pub);
     notify();
   });
 
@@ -319,7 +338,8 @@ export function sessionOf(
   const ingressTimers = new Set<ReturnType<typeof setTimeout>>();
   const videoToCome = () =>
     remotes().some((p) => {
-      if (p.kind !== INGRESS || ![...p.trackPublications.values()].some((pub) => !pub.isMuted)) return false;
+      if (p.kind !== ParticipantKind.INGRESS || ![...p.trackPublications.values()].some((pub) => !pub.isMuted))
+        return false;
       const since = soundOnlySince.get(p) ?? Date.now();
       if (!soundOnlySince.has(p)) {
         soundOnlySince.set(p, since);
@@ -381,17 +401,21 @@ export function sessionOf(
     notify();
   };
   // The room gives its reason with `Disconnected`, after the state change: the end settles there.
-  let removed = false;
+  let lossReason: RoomLoss = "network";
+  const classifyDisconnect = (reason: DisconnectReasonEnum | undefined): RoomLoss => {
+    if (reason === DisconnectReason.PARTICIPANT_REMOVED) return "removed";
+    if (reason === DisconnectReason.ROOM_CLOSED || reason === DisconnectReason.ROOM_DELETED) return "ended";
+    if (reason === DisconnectReason.DUPLICATE_IDENTITY) return "duplicate";
+    return "network";
+  };
   room.on(RoomEvent.ConnectionStateChanged, (to) => {
     if (to !== "disconnected") settle(to);
   });
   room.on(RoomEvent.Disconnected, (reason) => {
-    if (!closed) removed = SERVER_ENDED.includes(reason ?? 0);
+    if (!closed) lossReason = classifyDisconnect(reason);
     settle("disconnected");
   });
 
-  const matchesSource = (src: unknown, source: CastSource) =>
-    src === source || (source === "screen_share" && src === "screen_share_audio");
   const stopOwnedSource = (source: CastSource) => {
     // Keep camera/mic ownership during reconnect so a disconnect while LiveKit is
     // republishing can still stop the track even if trackPublications is empty.
@@ -399,26 +423,14 @@ export function sessionOf(
     const bucket = ownedBySource.get(source);
     if (bucket) {
       for (const t of [...bucket]) {
-        if (source !== "screen_share") {
-          try {
-            void (t as { mute?: () => Promise<unknown> })?.mute?.()?.catch?.(() => {});
-          } catch {
-            // Best-effort mute.
-          }
-        }
+        if (source !== "screen_share") void muteBestEffort(t);
         stopTrack(t);
         if (dropNow) dropOwnedTrack(t);
       }
     }
     for (const p of [...room.localParticipant.trackPublications.values()]) {
-      if (matchesSource(p.source, source)) {
-        if (source !== "screen_share") {
-          try {
-            void (p as { mute?: () => Promise<unknown> })?.mute?.()?.catch?.(() => {});
-          } catch {
-            // Best-effort mute.
-          }
-        }
+      if (normalizeSource(p.source) === source) {
+        if (source !== "screen_share") void muteBestEffort(p);
         for (const t of pubTracks(p)) {
           stopTrack(t);
           if (dropNow) dropOwnedTrack(t);
@@ -461,15 +473,11 @@ export function sessionOf(
             }
           }
           for (const p of [...room.localParticipant.trackPublications.values()]) {
-            if (p.source === "screen_share" || p.source === "screen_share_audio") {
+            if (normalizeSource(p.source) === "screen_share") {
               for (const t of pubTracks(p)) {
                 stopTrack(t);
                 dropOwnedTrack(t);
-                try {
-                  void room.localParticipant.unpublishTrack?.(t as never, true)?.catch?.(() => {});
-                } catch {
-                  // Best-effort unpublish of ended screen publications.
-                }
+                void unpublishBestEffort(t);
               }
             }
           }
@@ -520,13 +528,7 @@ export function sessionOf(
           dropOwnedTrack(track);
         }
         for (const pub of published) {
-          if (!closed && pub?.track) {
-            try {
-              await room.localParticipant.unpublishTrack?.(pub.track as never, true);
-            } catch {
-              // Best-effort unpublish.
-            }
-          }
+          if (!closed && pub?.track) await unpublishBestEffort(pub.track);
           stopPubTracks(pub);
           for (const t of pubTracks(pub)) dropOwnedTrack(t);
         }
@@ -556,28 +558,16 @@ export function sessionOf(
               : await room.localParticipant.setScreenShareEnabled(false);
         if (closed) stopPubTracks(pub);
       } finally {
-        const matches = (src: unknown) =>
-          source === "screen_share"
-            ? src === "screen_share" || src === "screen_share_audio"
-            : src === source;
         for (const p of [...room.localParticipant.trackPublications.values()]) {
-          if (!matches(p.source)) continue;
+          if (normalizeSource(p.source) !== source) continue;
           if (source === "screen_share") {
             for (const t of pubTracks(p)) {
-              try {
-                await room.localParticipant.unpublishTrack?.(t as never, true);
-              } catch {
-                // Best-effort unpublish.
-              }
+              await unpublishBestEffort(t);
               stopTrack(t);
               dropOwnedTrack(t);
             }
           } else {
-            try {
-              await (p as { mute?: () => Promise<unknown> }).mute?.();
-            } catch {
-              // Best-effort mute.
-            }
+            await muteBestEffort(p);
           }
         }
         stopOwnedSource(source);
@@ -655,7 +645,7 @@ export function sessionOf(
       notify();
     },
     disconnected: () => link === "disconnected",
-    removed: () => removed,
+    lossReason: () => lossReason,
     disconnect: async () => {
       const wasConnected = link !== "disconnected";
       // Settle locally first so a stuck livekit-client disconnect lock never traps callers in
@@ -679,15 +669,15 @@ export function sessionOf(
   };
 }
 
-/** Calls `onLost` one time when the session's room is gone, with `removed()`. It reads the room
+/** Calls `onLost` one time when the session's room is gone, with `lossReason()`. It reads the room
  * when it starts to listen: a room that ended between the join and this call had no listener.
  * Answers the unsubscribe. */
-export function onRoomLost(session: CastSession, onLost: (removed: boolean) => void): () => void {
+export function onRoomLost(session: CastSession, onLost: (reason: RoomLoss) => void): () => void {
   let told = false;
   const read = () => {
     if (told || !session.disconnected()) return;
     told = true;
-    onLost(session.removed());
+    onLost(session.lossReason());
   };
   const stop = session.subscribe(read);
   read();
@@ -701,10 +691,15 @@ export async function joinCast(
   credentials: CastCredentials,
   opts: { publish?: Publish; signal?: AbortSignal } = {},
 ): Promise<CastSession> {
-  const { Room, RoomEvent } = await import("livekit-client");
+  const { Room, RoomEvent, DisconnectReason, SubscriptionError, ParticipantKind } = await import("livekit-client");
   const room: Room = new Room({ adaptiveStream: true, dynacast: true });
   const cleanups = new Set<() => void>();
-  const session = sessionOf(room, RoomEvent, RECONNECT_LIMIT_MS[opts.publish ? "streamer" : "watcher"], cleanups);
+  const session = sessionOf(
+    room,
+    { RoomEvent, DisconnectReason, SubscriptionError, ParticipantKind },
+    RECONNECT_LIMIT_MS[opts.publish ? "streamer" : "watcher"],
+    cleanups,
+  );
   const onAbort = () => {
     void session.disconnect().catch(() => {});
   };

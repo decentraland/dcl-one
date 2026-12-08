@@ -11,10 +11,12 @@
 pub mod casts;
 pub mod composite_norm;
 pub mod containment;
-pub use containment::is_within_root;
+pub use containment::{ContainmentError, check_within_root, is_within_root, normalize_script_path};
 pub mod crdt_gen;
 pub mod entity_names;
 pub mod jsjson;
+pub mod prebuilt;
+pub use prebuilt::SMART_REGISTRY_KEYS;
 pub mod schema_crdt;
 
 use std::collections::BTreeMap;
@@ -38,6 +40,16 @@ pub trait SceneFiles {
     /// default is `true`.
     fn is_contained(&self, _rel: &str) -> bool {
         true
+    }
+    /// Detailed containment check returning the reason a path was rejected
+    /// (path escape, I/O error, etc.). Defaults to delegating to
+    /// [`Self::is_contained`].
+    fn check_contained(&self, rel: &str) -> Result<(), ContainmentError> {
+        if self.is_contained(rel) {
+            Ok(())
+        } else {
+            Err(ContainmentError::EscapesRoot)
+        }
     }
 }
 
@@ -102,7 +114,11 @@ pub struct Scripts {
     /// The second argument of `_initializeScripts`, with its comma: the
     /// instances to start. Empty when the scene has no script.
     pub argument: String,
-    /// The composites that cannot be instanced. Their components are ignored.
+    /// Normalized scene-relative paths of every valid script entry referenced
+    /// across composites (including any skipped by filesystem containment),
+    /// sorted and deduplicated.
+    pub script_paths: Vec<String>,
+    /// Warnings for composites or script entries that could not be instanced.
     pub skipped: Vec<String>,
 }
 
@@ -110,6 +126,24 @@ impl Scripts {
     /// Whether the scene has no script to start.
     pub fn is_empty(&self) -> bool {
         self.imports.is_empty()
+    }
+}
+
+fn script_rejection_message(path: &str, rel: &str, err: &ContainmentError) -> String {
+    match err {
+        ContainmentError::Empty => format!("empty script path in {rel} is ignored"),
+        ContainmentError::NulByte => {
+            format!("script path {path:?} in {rel} contains a NUL byte and is ignored")
+        }
+        ContainmentError::QueryString => {
+            format!("script path {path:?} in {rel} contains a query string ('?') and is ignored")
+        }
+        ContainmentError::EscapesRoot => {
+            format!("script path {path:?} in {rel} escapes the scene directory and is ignored")
+        }
+        ContainmentError::Io(detail) => {
+            format!("script path {path:?} in {rel} could not be accessed ({detail}) and is ignored")
+        }
     }
 }
 
@@ -122,6 +156,8 @@ pub fn scripts(files: &dyn SceneFiles, root: &str) -> Scripts {
     let mut normalizer = composite_norm::CompositeNormalizer::new();
     let mut out = Scripts::default();
     let mut modules: Vec<(String, Vec<Value>)> = Vec::new();
+    let mut contained_cache: std::collections::HashMap<String, Result<(), ContainmentError>> =
+        std::collections::HashMap::new();
     for rel in find_composites(files) {
         let composite = read_composite_text(files, &rel)
             .map_err(anyhow::Error::msg)
@@ -138,25 +174,41 @@ pub fn scripts(files: &dyn SceneFiles, root: &str) -> Scripts {
         };
         let components = composite["components"].as_array().into_iter().flatten();
         for component in components.filter(|c| c["name"] == "asset-packs::Script") {
-            for (entity, entry) in component["data"].as_object().into_iter().flatten() {
+            for (entity_key, entry) in component["data"].as_object().into_iter().flatten() {
                 if entry.get("binary").is_some_and(|v| !v.is_null()) && entry["json"].is_null() {
                     out.skipped.push(format!(
-                        "binary asset-packs::Script entry for entity {entity} in {rel} is not started by the Rust scene builder and is ignored"
+                        "binary asset-packs::Script entry for entity {entity_key} in {rel} is not started by the Rust scene builder and is ignored"
                     ));
                     continue;
                 }
+                let Ok(entity) = entity_key.parse::<u64>() else {
+                    out.skipped.push(format!(
+                        "asset-packs::Script entry for non-numeric entity {entity_key:?} in {rel} is ignored"
+                    ));
+                    continue;
+                };
                 for script in entry["json"]["value"].as_array().into_iter().flatten() {
-                    let (Some(path), Ok(entity)) = (script["path"].as_str(), entity.parse::<u64>())
-                    else {
-                        continue;
-                    };
-                    let Some(safe_path) = safe_script_path(path).filter(|p| files.is_contained(p))
-                    else {
+                    let Some(path) = script["path"].as_str() else {
                         out.skipped.push(format!(
-                            "script path {path:?} in {rel} escapes the scene directory and is ignored"
+                            "asset-packs::Script entry for entity {entity} in {rel} has a non-string path and is ignored"
                         ));
                         continue;
                     };
+                    let safe_path = match normalize_script_path(path) {
+                        Ok(safe_path) => safe_path,
+                        Err(err) => {
+                            out.skipped.push(script_rejection_message(path, &rel, &err));
+                            continue;
+                        }
+                    };
+                    out.script_paths.push(safe_path.clone());
+                    let check = contained_cache
+                        .entry(safe_path.clone())
+                        .or_insert_with(|| files.check_contained(&safe_path));
+                    if let Err(err) = check {
+                        out.skipped.push(script_rejection_message(path, &rel, err));
+                        continue;
+                    }
                     let mut instance = script.clone();
                     instance["entity"] = entity.into();
                     match modules.iter_mut().find(|(file, _)| file == &safe_path) {
@@ -167,6 +219,8 @@ pub fn scripts(files: &dyn SceneFiles, root: &str) -> Scripts {
             }
         }
     }
+    out.script_paths.sort();
+    out.script_paths.dedup();
     let root = root.trim_end_matches(['/', '\\']);
     let mut lines = Vec::new();
     for (index, (path, instances)) in modules.iter().enumerate() {
@@ -187,31 +241,129 @@ pub fn scripts(files: &dyn SceneFiles, root: &str) -> Scripts {
     out
 }
 
-/// Normalizes a composite script path and rejects absolute or parent-escaping paths.
-fn safe_script_path(path: &str) -> Option<String> {
-    if path.is_empty() {
-        return None;
+/// Side-effect module imported before the scene entrypoint so the composite
+/// provider is registered before top-level `initAssetPacks()` calls execute.
+pub const SDK_BOOT: &str = "import { engine, setCompositeProvider } from '@dcl/sdk/ecs'\n\
+                        import { compositeProvider } from '@dcl/sdk/composite-provider'\n\
+                        setCompositeProvider(engine, compositeProvider)\n";
+
+fn indent_lines(text: &str, spaces: usize) -> String {
+    let pad = " ".repeat(spaces);
+    text.lines()
+        .map(|line| {
+            if line.is_empty() {
+                String::new()
+            } else {
+                format!("{pad}{line}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn startup_block(scripts: &Scripts) -> String {
+    let main_call = "const maybePromise = (entrypoint as any).main()\n\
+                     if (maybePromise && typeof maybePromise === 'object' && typeof (maybePromise as unknown as Promise<unknown>).then === 'function') {\n  \
+                       maybePromise.catch(__reportSceneError)\n\
+                     }";
+    let call_main = if scripts.is_empty() {
+        indent_lines(main_call, 4)
+    } else {
+        format!(
+            "    if ((entrypoint as any).main !== undefined) {{\n{}\n    }}",
+            indent_lines(main_call, 6)
+        )
+    };
+    let system = format!(
+        "function _INTERNAL_startup_system() {{\n  \
+           try {{\n    \
+             _initializeScripts(engine{})\n\n\
+             {call_main}\n  \
+           }} catch (e) {{\n    \
+             __reportSceneError(e)\n  \
+           }} finally {{\n    \
+             engine.removeSystem(_INTERNAL_startup_system)\n  \
+           }}\n\
+         }}\n\
+         engine.addSystem(_INTERNAL_startup_system, Infinity)",
+        scripts.argument
+    );
+    if scripts.is_empty() {
+        format!(
+            "if ((entrypoint as any).main !== undefined) {{\n{}\n}}",
+            indent_lines(&system, 2)
+        )
+    } else {
+        system
     }
-    let normalized = path.replace('\\', "/");
-    if normalized.starts_with('/') || normalized.contains(['?', '#', '\0']) {
-        return None;
-    }
-    if normalized.as_bytes().get(1) == Some(&b':') && normalized.as_bytes()[0].is_ascii_alphabetic()
-    {
-        return None;
-    }
-    let mut parts = Vec::new();
-    for part in normalized.split('/') {
-        match part {
-            "" | "." => continue,
-            ".." => return None,
-            other => parts.push(other),
-        }
-    }
-    if parts.is_empty() {
-        return None;
-    }
-    Some(parts.join("/"))
+}
+
+/// Generated `.dcl-one/entrypoint.ts` shared by `dcl-scene-cli` and
+/// `dcl-scene-build`. Comments are part of the output because development
+/// builds inline this file's source into the scene chunk's sourcemap.
+pub fn entrypoint_code(
+    safe_entry: &str,
+    editor_scene: bool,
+    split: bool,
+    scripts: &Scripts,
+) -> String {
+    let composite_fill = if split {
+        "import { compositeFromLoader as __sceneComposites } from './all-composites.js'\nObject.assign(compositeFromLoader, __sceneComposites)\n"
+    } else {
+        ""
+    };
+    // The scene chunk holds the script modules: `~sdk/script-utils` is in a
+    // chunk that no scene owns, so the scene gives it the instances to start.
+    let composite_fill = format!("{composite_fill}{}", scripts.imports);
+    let startup_block = startup_block(scripts);
+    let editor_block = if editor_scene {
+        "\nimport { syncEntity } from '@dcl/sdk/network'\nimport players from '@dcl/sdk/players'\nimport { setCompositeProvider } from '@dcl/sdk/ecs'\nimport { initAssetPacks } from '@dcl/asset-packs/dist/scene-entrypoint'\nsetCompositeProvider(engine, compositeProvider)\ninitAssetPacks(engine, { syncEntity }, players)\n"
+            .to_string()
+    } else {
+        "false".to_string()
+    };
+    format!(
+        r#"// BEGIN AUTO GENERATED CODE "~sdk/scene-entrypoint"
+"use strict";
+import {{ engine, NetworkEntity }} from '@dcl/sdk/ecs'
+import * as sdk from '@dcl/sdk'
+import {{ compositeProvider }} from '@dcl/sdk/composite-provider'
+import {{ compositeFromLoader }} from '~sdk/all-composites'
+import {{ _initializeScripts }} from '~sdk/script-utils'
+// Registers the composite provider, and must be imported BEFORE the scene.
+// A scene that calls initAssetPacks() at module scope -- as the Creator Hub
+// templates do -- reads that provider while its own module body runs, and until
+// this existed the only thing registering it was `@dcl/sdk`'s body, which the
+// bundler emits at the END of the chunk. So the editor logged "[asset-packs] No
+// SDK composite provider registered; SPAWN_ENTITY cannot resolve composites"
+// and placing a smart item resolved nothing. Upstream sdk-commands has the same
+// ordering (logic/bundle.ts) and gets away with it only because upstream scenes
+// never call initAssetPacks themselves.
+//
+// A separate module because neither cheaper fix works: statements here run after
+// every import including the scene's, and the bundler does not honour moving
+// `@dcl/sdk` earlier -- a side-effect import is shaken to a bare require and the
+// re-export below then reads a `_dcl_sdk` binding that was never declared, while
+// `export * from` is emitted at the end wherever it is written.
+import './sdk-boot.js'
+import * as entrypoint from {safe_entry}
+{composite_fill}
+{editor_block}
+
+// `console.error(e)` drops the frames, and the host captures its own stack at
+// the call site — this catch block. `e.stack` carries the throw site, so it is
+// a superset of what upstream prints.
+function __reportSceneError(e: any) {{
+  console.error(e && e.stack ? e.stack : e)
+}}
+
+{startup_block}
+
+export * from '@dcl/sdk'
+export * from {safe_entry}
+export * from '~sdk/script-utils'
+"#
+    )
 }
 
 /// The loader stub (`main` of a built scene) without its comment lines,
@@ -274,19 +426,70 @@ pub fn rewrite_inline_sourcemap_file(content: &str, final_name: &str) -> Option<
 
 /// Process-wide exclusive lock at `<root>/.dcl-one/build.lock` serializing
 /// concurrent scene builds that share `.dcl-one/*` generated inputs, the
-/// staged scene chunk, `sdk-smart-items.js`, `scene.js`, and the loader stub.
-/// On `wasm32` or filesystems where advisory locks return `Unsupported`, the
-/// guard degrades to a no-op.
+/// staged scene chunk, `sdk-smart-items.js`, `scene.js`, the loader stub, and
+/// `main.crdt`. On `wasm32` (single-threaded) or filesystems where advisory
+/// locks are unavailable (`Unsupported`, `ENOLCK`, `ENOSYS`, `EOPNOTSUPP`),
+/// the guard degrades to a no-op.
 pub struct BuildLock {
     #[cfg(not(target_arch = "wasm32"))]
     _file: Option<std::fs::File>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn is_lock_unsupported(err: &std::io::Error) -> bool {
+    if err.kind() == std::io::ErrorKind::Unsupported {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        // POSIX/Linux/macOS errnos where advisory locks are unavailable (for
+        // example NFS without lockd or restricted filesystems): ENOLCK, ENOSYS,
+        // EOPNOTSUPP / ENOTSUP.
+        #[cfg(all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        const UNSUPPORTED_RAW: &[i32] = &[37, 38, 95];
+        #[cfg(target_os = "macos")]
+        const UNSUPPORTED_RAW: &[i32] = &[77, 78, 45];
+        #[cfg(not(any(
+            all(
+                target_os = "linux",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ),
+            target_os = "macos"
+        )))]
+        const UNSUPPORTED_RAW: &[i32] = &[];
+        if err
+            .raw_os_error()
+            .is_some_and(|code| UNSUPPORTED_RAW.contains(&code))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 impl BuildLock {
+    #[allow(
+        clippy::print_stderr,
+        reason = "informs the user on stderr when waiting for a concurrent build lock"
+    )]
     pub fn acquire(root: &std::path::Path) -> anyhow::Result<Self> {
+        Self::acquire_with_wait_notice(root, || {
+            eprintln!("waiting for another build to finish\u{2026}");
+        })
+    }
+
+    /// Like [`Self::acquire`], invoking `on_wait` once before blocking when
+    /// another build already holds the lock.
+    pub fn acquire_with_wait_notice(
+        root: &std::path::Path,
+        on_wait: impl FnOnce(),
+    ) -> anyhow::Result<Self> {
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = root;
+            let _ = (root, on_wait);
             Ok(Self {})
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -302,13 +505,40 @@ impl BuildLock {
                 .truncate(false)
                 .open(&path)
                 .with_context(|| format!("opening {}", path.display()))?;
-            match file.lock() {
+            match file.try_lock() {
                 Ok(()) => Ok(Self { _file: Some(file) }),
-                Err(e) if e.kind() == std::io::ErrorKind::Unsupported => Ok(Self { _file: None }),
-                Err(e) => Err(e).with_context(|| format!("locking {}", path.display())),
+                Err(std::fs::TryLockError::Error(e)) if is_lock_unsupported(&e) => {
+                    Ok(Self { _file: None })
+                }
+                Err(std::fs::TryLockError::Error(e)) => {
+                    Err(e).with_context(|| format!("locking {}", path.display()))
+                }
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    on_wait();
+                    match file.lock() {
+                        Ok(()) => Ok(Self { _file: Some(file) }),
+                        Err(e) if is_lock_unsupported(&e) => Ok(Self { _file: None }),
+                        Err(e) => Err(e).with_context(|| format!("locking {}", path.display())),
+                    }
+                }
             }
         }
     }
+}
+
+/// Writes the updated loader stub BEFORE removing any stale smart-item chunk so
+/// no reader ever fetches a loader pointing at a deleted `sdk-smart-items.js`.
+/// When `write_loader` fails, `stale_smart_chunk` is left intact.
+#[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
+pub fn write_loader_then_cleanup(
+    write_loader: impl FnOnce() -> anyhow::Result<()>,
+    stale_smart_chunk: Option<&std::path::Path>,
+) -> anyhow::Result<()> {
+    write_loader()?;
+    if let Some(path) = stale_smart_chunk {
+        let _ = std::fs::remove_file(path);
+    }
+    Ok(())
 }
 
 /// RAII dot-prefixed staging path `.<name>.staging` in the exact same
@@ -458,11 +688,15 @@ mod tests {
                 {"path": "a/../../escape.ts", "priority": 0},
                 {"path": "C:\\evil.ts", "priority": 0},
                 {"path": "s/link.ts?x=1", "priority": 0},
-                {"path": "s/link.ts#frag", "priority": 0},
+                {"path": "s/in\0valid.ts", "priority": 0},
+                {"path": "", "priority": 0},
+                {"path": 42, "priority": 0},
+                {"path": "s/file#1.ts", "priority": 0},
                 {"path": "s/foo-bar.ts", "priority": 0},
                 {"path": "s/foo_bar.ts", "priority": 0},
                 {"path": "s/foo_bar.tsx", "priority": 0}
-            ]}}
+            ]}},
+            "not-a-number": {"json": {"value": [{"path": "s/ignored.ts", "priority": 0}]}}
         });
         let comp = json!({
             "version": 1,
@@ -474,20 +708,110 @@ mod tests {
         .to_string();
         let files: BTreeMap<String, Vec<u8>> = [("main.composite".to_string(), comp.into())].into();
         let found = scripts(&files, "/scene");
-        assert_eq!(found.skipped.len(), 6);
+        assert_eq!(found.skipped.len(), 9, "{:?}", found.skipped);
+        assert_eq!(
+            found
+                .skipped
+                .iter()
+                .filter(|m| m.contains("escapes the scene directory"))
+                .count(),
+            4
+        );
         assert!(
             found
                 .skipped
                 .iter()
-                .all(|m| m.contains("escapes the scene directory"))
+                .any(|m| m.contains("contains a query string ('?')"))
+        );
+        assert!(
+            found
+                .skipped
+                .iter()
+                .any(|m| m.contains("contains a NUL byte"))
+        );
+        assert!(
+            found
+                .skipped
+                .iter()
+                .any(|m| m.contains("empty script path"))
+        );
+        assert!(found.skipped.iter().any(|m| m.contains("non-string path")));
+        assert!(
+            found
+                .skipped
+                .iter()
+                .any(|m| m.contains("non-numeric entity"))
         );
         assert_eq!(
             found.imports,
             concat!(
-                "import * as script_0_s_foo_bar from \"/scene/s/foo-bar.ts\"\n",
-                "import * as script_1_s_foo_bar from \"/scene/s/foo_bar.ts\"\n",
-                "import * as script_2_s_foo_bar from \"/scene/s/foo_bar.tsx\"\n",
+                "import * as script_0_s_file_1 from \"/scene/s/file#1.ts\"\n",
+                "import * as script_1_s_foo_bar from \"/scene/s/foo-bar.ts\"\n",
+                "import * as script_2_s_foo_bar from \"/scene/s/foo_bar.ts\"\n",
+                "import * as script_3_s_foo_bar from \"/scene/s/foo_bar.tsx\"\n",
             )
+        );
+    }
+
+    #[test]
+    fn scripts_caches_containment_per_normalized_path_and_surfaces_io_errors() {
+        use serde_json::json;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountingFiles {
+            inner: BTreeMap<String, Vec<u8>>,
+            checks: AtomicUsize,
+        }
+
+        impl SceneFiles for CountingFiles {
+            fn list(&self) -> Vec<String> {
+                self.inner.list()
+            }
+            fn read(&self, rel: &str) -> Option<Vec<u8>> {
+                self.inner.read(rel)
+            }
+            fn check_contained(&self, rel: &str) -> Result<(), ContainmentError> {
+                self.checks.fetch_add(1, Ordering::Relaxed);
+                if rel == "s/denied.ts" {
+                    Err(ContainmentError::Io("permission denied".to_string()))
+                } else {
+                    Ok(())
+                }
+            }
+        }
+
+        let comp = json!({
+            "version": 1,
+            "components": [
+                {"name": "core::Transform", "data": {}},
+                {
+                    "name": "asset-packs::Script",
+                    "jsonSchema": {"type": "object"},
+                    "data": {
+                        "512": {"json": {"value": [{"path": "s/shared.ts", "priority": 0}]}},
+                        "513": {"json": {"value": [{"path": "./s/shared.ts", "priority": 1}]}},
+                        "514": {"json": {"value": [{"path": "s\\shared.ts", "priority": 2}]}},
+                        "515": {"json": {"value": [{"path": "s/denied.ts", "priority": 0}]}}
+                    }
+                }
+            ]
+        })
+        .to_string();
+        let files = CountingFiles {
+            inner: [("main.composite".to_string(), comp.into())].into(),
+            checks: AtomicUsize::new(0),
+        };
+        let found = scripts(&files, "/scene");
+        assert_eq!(
+            files.checks.load(Ordering::Relaxed),
+            2,
+            "expected one containment check per unique normalized path"
+        );
+        assert_eq!(found.skipped.len(), 1);
+        assert!(
+            found.skipped[0].contains("could not be accessed (permission denied)"),
+            "{:?}",
+            found.skipped
         );
     }
 
@@ -556,10 +880,10 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn build_lock_serializes_concurrent_acquisitions() {
+    fn build_lock_serializes_concurrent_acquisitions_and_notifies_when_contended() {
         use std::sync::{
             Arc,
-            atomic::{AtomicBool, Ordering},
+            atomic::{AtomicBool, AtomicUsize, Ordering},
         };
         use std::time::Duration;
 
@@ -573,12 +897,23 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
 
-        let first = BuildLock::acquire(&dir).unwrap();
+        let uncontended_waits = AtomicUsize::new(0);
+        let first = BuildLock::acquire_with_wait_notice(&dir, || {
+            uncontended_waits.fetch_add(1, Ordering::SeqCst);
+        })
+        .unwrap();
+        assert_eq!(uncontended_waits.load(Ordering::SeqCst), 0);
+
         let acquired_second = Arc::new(AtomicBool::new(false));
+        let wait_notices = Arc::new(AtomicUsize::new(0));
         let flag = acquired_second.clone();
+        let notices = wait_notices.clone();
         let dir_clone = dir.clone();
         let handle = std::thread::spawn(move || {
-            let _second = BuildLock::acquire(&dir_clone).unwrap();
+            let _second = BuildLock::acquire_with_wait_notice(&dir_clone, || {
+                notices.fetch_add(1, Ordering::SeqCst);
+            })
+            .unwrap();
             flag.store(true, Ordering::SeqCst);
         });
 
@@ -587,6 +922,11 @@ mod tests {
             !acquired_second.load(Ordering::SeqCst),
             "second BuildLock::acquire must wait while first lock is held"
         );
+        assert_eq!(
+            wait_notices.load(Ordering::SeqCst),
+            1,
+            "contended BuildLock must emit wait notice before blocking"
+        );
         drop(first);
         handle.join().unwrap();
         assert!(
@@ -594,6 +934,46 @@ mod tests {
             "second BuildLock::acquire must proceed after first lock drops"
         );
 
+        assert!(is_lock_unsupported(&std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "unsupported"
+        )));
+        #[cfg(all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        assert!(is_lock_unsupported(&std::io::Error::from_raw_os_error(37)));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
+    #[test]
+    fn write_loader_then_cleanup_preserves_stale_smart_chunk_on_error() {
+        let dir = std::env::temp_dir().join(format!(
+            "dcl-loader-cleanup-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let smart = dir.join("sdk-smart-items.js");
+        std::fs::write(&smart, "// smart").unwrap();
+
+        let err = write_loader_then_cleanup(|| anyhow::bail!("disk full"), Some(&smart));
+        assert!(err.is_err());
+        assert!(
+            smart.exists(),
+            "failed loader write must leave stale smart chunk intact"
+        );
+
+        write_loader_then_cleanup(|| Ok(()), Some(&smart)).unwrap();
+        assert!(
+            !smart.exists(),
+            "successful loader write must remove stale smart chunk"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

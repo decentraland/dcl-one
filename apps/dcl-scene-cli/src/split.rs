@@ -1,6 +1,6 @@
 use crate::scene::Project;
 use anyhow::{Context, Result};
-pub use dcl_scene_authoring::compact_loader;
+pub use dcl_scene_authoring::{SMART_REGISTRY_KEYS, compact_loader};
 use std::path::{Path, PathBuf};
 
 const LOADER_TEMPLATE: &str = include_str!("templates/split-loader.js");
@@ -65,29 +65,6 @@ const REGISTRY_KEYS: &[&str] = &[
     "~sdk/script-utils",
 ];
 
-/// What the *smart-item* chunk publishes, on top of the core registry.
-///
-/// `~sdk/script-utils` is deliberately in both lists. The core chunk carries
-/// the no-op stub (`_initializeScripts` does nothing); the smart chunk carries
-/// the real `runScripts` runtime and must shadow it. That shadowing is what the
-/// loader's later-chunk-wins overlay exists for — without it a smart-item scene
-/// loads the smart chunk and still never runs a script.
-const SMART_REGISTRY_KEYS: &[&str] = &[
-    "@dcl/asset-packs",
-    "@dcl/asset-packs/dist/scene-entrypoint",
-    // The modules that the scripts of the catalogue items import. A script
-    // shares their state with the item runtime, so the scene chunk cannot
-    // hold a second copy.
-    "@dcl/asset-packs/dist/admin-toolkit-ui",
-    "@dcl/asset-packs/dist/admin-toolkit-ui/panel-api",
-    "@dcl/asset-packs/dist/components",
-    "@dcl/asset-packs/dist/definitions",
-    "@dcl/asset-packs/dist/events",
-    "@dcl/asset-packs/dist/helpers",
-    "@dcl/asset-packs/dist/triggers",
-    "~sdk/script-utils",
-];
-
 /// Wildcards for everything the *core* chunk owns. Broader than the registry on
 /// purpose (design section 4): a specifier that matches here but is not a
 /// registry key fails loudly in the loader instead of being silently inlined
@@ -147,19 +124,29 @@ pub fn core_registry_keys(project: &Project) -> Vec<&'static str> {
 /// The keys of the single mono SDK chunk built from source — the npm flow,
 /// where `@dcl/asset-packs` is in the scene's own `node_modules` and lands in
 /// the same chunk as the SDK.
-pub fn registry_keys(project: &Project) -> Vec<&'static str> {
+///
+/// The extra `@dcl/asset-packs/dist/*` script modules (admin-toolkit UI,
+/// triggers, events, …) are added only when `include_script_modules` is true
+/// (a scene with composite scripts), so scriptless npm-flow scenes keep their
+/// smaller SDK chunk size.
+pub fn registry_keys(project: &Project, include_script_modules: bool) -> Vec<&'static str> {
     let mut keys = core_registry_keys(project);
     let packs = project
         .node_module("@dcl/asset-packs")
         .or_else(|| project.node_module("@dcl/inspector/node_modules/@dcl/asset-packs"));
     if let Some(packs) = packs {
-        // An older `@dcl/asset-packs` has fewer of these modules.
-        keys.extend(SMART_REGISTRY_KEYS.iter().copied().filter(|key| {
-            key.strip_prefix("@dcl/asset-packs").is_some_and(|module| {
-                let module = packs.join(module.trim_start_matches('/'));
-                module.is_dir() || module.with_extension("js").is_file()
-            })
-        }));
+        if include_script_modules {
+            // An older `@dcl/asset-packs` has fewer of these modules.
+            keys.extend(SMART_REGISTRY_KEYS.iter().copied().filter(|key| {
+                key.strip_prefix("@dcl/asset-packs").is_some_and(|module| {
+                    let module = packs.join(module.trim_start_matches('/'));
+                    module.is_dir() || module.with_extension("js").is_file()
+                })
+            }));
+        } else {
+            keys.push("@dcl/asset-packs");
+            keys.push("@dcl/asset-packs/dist/scene-entrypoint");
+        }
     }
     keys
 }
@@ -185,13 +172,16 @@ pub fn smart_externals() -> Vec<String> {
         .collect()
 }
 
-pub fn write_generated(project: &Project, dir: &Path) -> Result<()> {
+pub fn write_generated(project: &Project, dir: &Path, include_script_modules: bool) -> Result<()> {
     let slot = dir.join("composite-slot.js");
     std::fs::write(&slot, "export const compositeFromLoader = {}\n")
         .with_context(|| format!("writing {}", slot.display()))?;
     let entry = dir.join("sdk-runtime-entry.js");
-    std::fs::write(&entry, registry_module(&registry_keys(project)))
-        .with_context(|| format!("writing {}", entry.display()))?;
+    std::fs::write(
+        &entry,
+        registry_module(&registry_keys(project, include_script_modules)),
+    )
+    .with_context(|| format!("writing {}", entry.display()))?;
     Ok(())
 }
 
@@ -463,15 +453,23 @@ mod tests {
             root: dir.0.clone(),
             scene_json: serde_json::json!({}),
         };
-        let mut packs = registry_keys(&project);
-        packs.retain(|key| key.contains("asset-packs"));
+        let mut with_scripts = registry_keys(&project, true);
+        with_scripts.retain(|key| key.contains("asset-packs"));
         assert_eq!(
-            packs,
+            with_scripts,
             [
                 "@dcl/asset-packs",
                 "@dcl/asset-packs/dist/admin-toolkit-ui",
                 "@dcl/asset-packs/dist/events"
             ]
+        );
+
+        let mut without_scripts = registry_keys(&project, false);
+        without_scripts.retain(|key| key.contains("asset-packs"));
+        assert_eq!(
+            without_scripts,
+            ["@dcl/asset-packs", "@dcl/asset-packs/dist/scene-entrypoint"],
+            "scriptless npm-flow scenes must not pull extra asset-packs script modules"
         );
     }
 

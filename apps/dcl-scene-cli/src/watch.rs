@@ -450,15 +450,183 @@ impl WatchSession {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(unix)]
+    ctime_ns: i128,
+}
+
+impl FileStamp {
+    fn from_meta(meta: &std::fs::Metadata) -> Self {
+        #[cfg(unix)]
+        let (ino, ctime_ns) = {
+            use std::os::unix::fs::MetadataExt as _;
+            (
+                meta.ino(),
+                i128::from(meta.ctime()) * 1_000_000_000 + i128::from(meta.ctime_nsec()),
+            )
+        };
+        Self {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+            #[cfg(unix)]
+            ino,
+            #[cfg(unix)]
+            ctime_ns,
+        }
+    }
+
+    fn of(path: &Path) -> Option<Self> {
+        let meta = std::fs::metadata(path).ok()?;
+        meta.is_file().then(|| Self::from_meta(&meta))
+    }
+
+    fn of_regular(path: &Path) -> Option<Self> {
+        let meta = std::fs::symlink_metadata(path).ok()?;
+        (!meta.file_type().is_symlink() && meta.is_file()).then(|| Self::from_meta(&meta))
+    }
+}
+
+/// Session-scoped cache for prebuilt SDK verification and installed chunk
+/// copies, keyed on lightweight `stat` stamps so unchanged saves avoid
+/// synchronously re-reading the prebuilt SDK chunks.
+#[derive(Default)]
+struct PrebuiltCache {
+    archive_stamp: Option<FileStamp>,
+    registry_stamp: Option<FileStamp>,
+    core_src_stamp: Option<FileStamp>,
+    smart_src_stamp: Option<FileStamp>,
+    verified: build::PrebuiltVerify,
+    core_dst_stamp: Option<FileStamp>,
+    smart_dst_stamp: Option<FileStamp>,
+}
+
+impl PrebuiltCache {
+    fn refresh_sources(&mut self, project: &Project, chunks: &crate::prebuilt::Prebuilt) {
+        let archive_stamp = FileStamp::of(&project.root.join(crate::init::ARCHIVE_MARKER));
+        let manifest_path = chunks
+            .registry
+            .clone()
+            .unwrap_or_else(|| chunks.core.with_file_name("registry.json"));
+        let registry_stamp = FileStamp::of(&manifest_path);
+        let core_src_stamp = FileStamp::of(&chunks.core);
+        let smart_src_stamp = chunks.smart.as_deref().and_then(FileStamp::of);
+
+        if archive_stamp != self.archive_stamp
+            || registry_stamp != self.registry_stamp
+            || core_src_stamp != self.core_src_stamp
+            || smart_src_stamp != self.smart_src_stamp
+        {
+            self.archive_stamp = archive_stamp;
+            self.registry_stamp = registry_stamp;
+            self.core_src_stamp = core_src_stamp;
+            self.smart_src_stamp = smart_src_stamp;
+            self.verified = build::PrebuiltVerify::default();
+            self.core_dst_stamp = None;
+            self.smart_dst_stamp = None;
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct GeneratedSummary {
+    max_composite_entity: u32,
+    has_scripts: bool,
+    editor_scene: bool,
+    script_paths: Vec<String>,
+}
+
+impl From<&entrypoint::Generated> for GeneratedSummary {
+    fn from(g: &entrypoint::Generated) -> Self {
+        Self {
+            max_composite_entity: g.max_composite_entity,
+            has_scripts: g.has_scripts,
+            editor_scene: g.editor_scene,
+            script_paths: g.script_paths.clone(),
+        }
+    }
+}
+
+/// Session-scoped cache of `.dcl-one/*` generated inputs so plain `.ts` edits
+/// do not re-parse composites or reprint skipped-script warnings, while any
+/// out-of-band overwrite of `.dcl-one/*` (for example a concurrent
+/// `build --ignoreComposite`) still triggers regeneration.
+struct GeneratedCache {
+    summary: GeneratedSummary,
+    file_hashes: Vec<(PathBuf, u64)>,
+}
+
+impl GeneratedCache {
+    fn from_generated(generated: &entrypoint::Generated, custom_entry_point: bool) -> Self {
+        let files: &[&str] = if custom_entry_point {
+            &["entrypoint.ts"]
+        } else {
+            &[
+                "entrypoint.ts",
+                "all-composites.js",
+                "script-utils.js",
+                "sdk-boot.js",
+            ]
+        };
+        let file_hashes = files
+            .iter()
+            .filter_map(|name| {
+                let path = generated.dir.join(name);
+                file_fnv1a(&path).map(|hash| (path, hash))
+            })
+            .collect();
+        Self {
+            summary: GeneratedSummary::from(generated),
+            file_hashes,
+        }
+    }
+
+    fn outputs_intact(&self) -> bool {
+        !self.file_hashes.is_empty()
+            && self
+                .file_hashes
+                .iter()
+                .all(|(path, expected)| file_fnv1a(path) == Some(*expected))
+    }
+
+    fn needs_regenerate(&self, root: &Path, paths: &[PathBuf]) -> bool {
+        if !self.outputs_intact() {
+            return true;
+        }
+        paths.iter().any(|p| {
+            if p.extension().and_then(|e| e.to_str()) == Some("composite") {
+                return true;
+            }
+            if p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| matches!(n, "package.json" | "scene.json"))
+            {
+                return true;
+            }
+            let Ok(rel) = p.strip_prefix(root) else {
+                return false;
+            };
+            let rel_str = rel.to_string_lossy().replace('\\', "/");
+            self.summary.script_paths.iter().any(|s| s == &rel_str)
+        })
+    }
+}
+
 pub struct BuiltinWatchSession {
     project: Project,
     es_opts: EsbuildOptions,
     ignore_composite: bool,
     custom_entry_point: bool,
+    generated: Option<GeneratedCache>,
     split: SplitState,
     /// `Some` when the toolchain ships prebuilt chunks: the SDK chunk is copied
     /// rather than bundled, and the smart-item chunk is a separate file.
     prebuilt: Option<crate::prebuilt::Prebuilt>,
+    prebuilt_cache: PrebuiltCache,
     loader: split::Loader,
     typecheck: build::BackgroundCheck,
     type_checking: bool,
@@ -472,18 +640,33 @@ impl BuiltinWatchSession {
         initial_build: bool,
         steps: &mut ux::Steps,
     ) -> Result<Self> {
-        let (staged, registry, script_utils, outfile_hash) = {
+        let (staged, registry, script_utils, outfile_hash, generated_cache, prebuilt_cache) = {
             let _lock = build::acquire_build_lock(&project.root).await?;
             let mut staged = build::stage(&project, opts, &project.root)?;
+            let mut prebuilt_cache = PrebuiltCache::default();
             if initial_build {
                 let smart = build::emit_chunks(&project, &staged, &project.root, steps).await?;
                 staged.loader.smart_installed = smart;
-                staged.loader.write()?;
-                if staged.prebuilt.is_some() && !smart {
-                    crate::prebuilt::remove_stale_smart_chunk(
-                        &project.root,
-                        &staged.loader.paths.smart,
-                    );
+                let stale_smart = (staged.prebuilt.is_some() && !smart)
+                    .then(|| project.root.join(&staged.loader.paths.smart));
+                dcl_scene_authoring::write_loader_then_cleanup(
+                    || staged.loader.write(),
+                    stale_smart.as_deref(),
+                )?;
+                if let Some(chunks) = &staged.prebuilt {
+                    prebuilt_cache.refresh_sources(&project, chunks);
+                    prebuilt_cache.verified = build::PrebuiltVerify {
+                        core: true,
+                        smart: smart
+                            || staged.generated.editor_scene
+                            || staged.generated.has_scripts,
+                        archive: staged.generated.has_scripts,
+                    };
+                    prebuilt_cache.core_dst_stamp = FileStamp::of_regular(&staged.sdk_opts.outfile);
+                    if smart {
+                        prebuilt_cache.smart_dst_stamp =
+                            FileStamp::of_regular(&project.root.join(&staged.loader.paths.smart));
+                    }
                 }
                 steps.done(format!(
                     "Loader stub saved {}",
@@ -500,17 +683,26 @@ impl BuiltinWatchSession {
                     staged.loader.write()?;
                 }
             }
-            let registry = split::registry_keys(&project);
+            let registry = split::registry_keys(&project, staged.generated.has_scripts);
             let script_utils = read_script_utils(&staged.generated.dir);
-            // Only trust the on-disk SDK chunk hash when this session actually built it;
-            // under `--skip-build`, an earlier one-shot build (e.g. `--ignoreComposite`) may
-            // have left a mismatched SDK chunk on disk.
-            let outfile_hash = if initial_build {
+            let generated_cache =
+                GeneratedCache::from_generated(&staged.generated, opts.custom_entry_point);
+            // Only trust the on-disk SDK chunk hash when this session built the
+            // source-path SDK chunk itself; under `--skip-build` or prebuilt mode
+            // keep it `None`.
+            let outfile_hash = if initial_build && staged.prebuilt.is_none() {
                 file_fnv1a(&staged.sdk_opts.outfile)
             } else {
                 None
             };
-            (staged, registry, script_utils, outfile_hash)
+            (
+                staged,
+                registry,
+                script_utils,
+                outfile_hash,
+                generated_cache,
+                prebuilt_cache,
+            )
         };
         let build::Staged {
             generated,
@@ -525,6 +717,7 @@ impl BuiltinWatchSession {
             es_opts: scene_opts,
             ignore_composite,
             custom_entry_point: opts.custom_entry_point,
+            generated: Some(generated_cache),
             split: SplitState {
                 outfile_hash,
                 sdk_opts,
@@ -533,6 +726,7 @@ impl BuiltinWatchSession {
                 generated_dir: generated.dir,
             },
             prebuilt,
+            prebuilt_cache,
             loader,
             typecheck: build::BackgroundCheck::default(),
             type_checking: !opts.skip_type_check,
@@ -580,8 +774,11 @@ impl BuiltinWatchSession {
         let was_prebuilt = self.prebuilt.is_some();
         self.prebuilt = crate::prebuilt::locate(&self.project);
         self.es_opts.externals = split::scene_externals(&self.project);
-        if was_prebuilt && self.prebuilt.is_none() {
-            self.split.outfile_hash = None;
+        if self.prebuilt.is_none() {
+            self.prebuilt_cache = PrebuiltCache::default();
+            if was_prebuilt {
+                self.split.outfile_hash = None;
+            }
         }
         was_prebuilt
     }
@@ -657,6 +854,7 @@ impl BuiltinWatchSession {
                     self.ignore_composite,
                     self.custom_entry_point,
                     &paths,
+                    &mut self.generated,
                 )
                 .await
                 {
@@ -672,25 +870,27 @@ impl BuiltinWatchSession {
                 let was_prebuilt = self.refresh_prebuilt_and_externals();
                 let verified = if let Some(chunks) = &self.prebuilt {
                     let needs_smart_known = regen.editor_scene || regen.has_scripts;
-                    let verified = match sync_prebuilt_core_chunk(
+                    match sync_prebuilt_core_chunk(
                         &self.project,
                         chunks,
                         &self.split.sdk_opts.outfile,
                         needs_smart_known,
+                        regen.has_scripts,
+                        &mut self.prebuilt_cache,
                     ) {
                         Ok(verified) => verified,
                         Err(e) => {
                             ux::report_build(&e);
                             continue;
                         }
-                    };
-                    self.split.outfile_hash = file_fnv1a(&self.split.sdk_opts.outfile);
-                    verified
+                    }
                 } else {
-                    if !refresh_sdk_chunk_cli(&self.project, &mut self.split).await {
+                    if !refresh_sdk_chunk_cli(&self.project, &mut self.split, regen.has_scripts)
+                        .await
+                    {
                         continue;
                     }
-                    build::PrebuiltVerify::None
+                    build::PrebuiltVerify::default()
                 };
                 let staging = match dcl_scene_authoring::StagedScene::new(&self.es_opts.outfile) {
                     Ok(s) => s,
@@ -705,7 +905,8 @@ impl BuiltinWatchSession {
                     ux::report_build(&e);
                     continue;
                 }
-                let now = match build::prepare_smart_chunk(
+                let smart_dst_stamp = &mut self.prebuilt_cache.smart_dst_stamp;
+                let (now, verified) = match build::prepare_smart_chunk_with(
                     &self.project,
                     self.prebuilt.as_ref(),
                     &self.project.root,
@@ -714,13 +915,28 @@ impl BuiltinWatchSession {
                     regen.editor_scene,
                     regen.has_scripts,
                     verified,
+                    |src, dst| {
+                        let cur = FileStamp::of_regular(dst);
+                        if cur.is_some() && cur == *smart_dst_stamp {
+                            return Ok(false);
+                        }
+                        let changed = crate::prebuilt::install_if_changed(src, dst)?;
+                        *smart_dst_stamp = FileStamp::of_regular(dst);
+                        Ok(changed)
+                    },
                 ) {
-                    Ok(now) => now,
+                    Ok(result) => result,
                     Err(e) => {
                         ux::report_build(&e);
                         continue;
                     }
                 };
+                if self.prebuilt.is_some() {
+                    self.prebuilt_cache.verified = verified;
+                    if !now {
+                        self.prebuilt_cache.smart_dst_stamp = None;
+                    }
+                }
                 if let Err(e) = staging.commit(&self.es_opts.outfile) {
                     ux::report_build(&e);
                     continue;
@@ -784,16 +1000,24 @@ fn sync_prebuilt_core_chunk(
     chunks: &crate::prebuilt::Prebuilt,
     sdk_outfile: &Path,
     needs_smart_known: bool,
+    has_scripts: bool,
+    cache: &mut PrebuiltCache,
 ) -> Result<build::PrebuiltVerify> {
-    crate::prebuilt::verify_prebuilt(project, chunks, needs_smart_known)?;
-    if crate::prebuilt::install_if_changed(&chunks.core, sdk_outfile)? {
-        tracing::info!("prebuilt sdk chunk refreshed {}", sdk_outfile.display());
+    cache.refresh_sources(project, chunks);
+    let need = build::PrebuiltVerify {
+        core: true,
+        smart: needs_smart_known,
+        archive: has_scripts,
+    };
+    cache.verified = crate::prebuilt::verify_prebuilt_delta(project, chunks, cache.verified, need)?;
+    let current_dst = FileStamp::of_regular(sdk_outfile);
+    if current_dst.is_none() || current_dst != cache.core_dst_stamp {
+        if crate::prebuilt::install_if_changed(&chunks.core, sdk_outfile)? {
+            tracing::info!("prebuilt sdk chunk refreshed {}", sdk_outfile.display());
+        }
+        cache.core_dst_stamp = FileStamp::of_regular(sdk_outfile);
     }
-    Ok(if needs_smart_known {
-        build::PrebuiltVerify::CoreAndSmart
-    } else {
-        build::PrebuiltVerify::Core
-    })
+    Ok(cache.verified)
 }
 
 /// Writes the updated loader stub BEFORE removing any stale smart chunk so no
@@ -811,13 +1035,14 @@ fn update_loader_and_cleanup(
     let prev_max_entity = loader.max_composite_entity;
     loader.smart_installed = smart_installed;
     loader.max_composite_entity = max_composite_entity;
-    if let Err(e) = loader.write() {
+    let stale_smart =
+        (cleanup_stale_smart && !smart_installed).then(|| root.join(&loader.paths.smart));
+    if let Err(e) =
+        dcl_scene_authoring::write_loader_then_cleanup(|| loader.write(), stale_smart.as_deref())
+    {
         loader.smart_installed = prev_smart;
         loader.max_composite_entity = prev_max_entity;
         return Err(e);
-    }
-    if cleanup_stale_smart && !smart_installed {
-        crate::prebuilt::remove_stale_smart_chunk(root, &loader.paths.smart);
     }
     Ok(())
 }
@@ -850,11 +1075,17 @@ async fn regenerate_composites(
     ignore_composite: bool,
     custom_entry_point: bool,
     paths: &[PathBuf],
-) -> Result<entrypoint::Generated> {
-    // Always restore `.dcl-one/*` generated inputs under the build lock so a concurrent
-    // one-shot `build` (for example with `--ignoreComposite`) cannot leave stale
-    // entrypoint or composite files for a subsequent source-only rebuild.
+    cache: &mut Option<GeneratedCache>,
+) -> Result<GeneratedSummary> {
+    if let Some(cached) = cache.as_ref()
+        && !cached.needs_regenerate(&project.root, paths)
+    {
+        return Ok(cached.summary.clone());
+    }
     let generated = entrypoint::generate(project, ignore_composite, custom_entry_point, true)?;
+    let next_cache = GeneratedCache::from_generated(&generated, custom_entry_point);
+    let summary = next_cache.summary.clone();
+    *cache = Some(next_cache);
     let touched = paths
         .iter()
         .any(|p| p.extension().and_then(|e| e.to_str()) == Some("composite"));
@@ -879,7 +1110,7 @@ async fn regenerate_composites(
             ux::report_build(&e);
         }
     }
-    Ok(generated)
+    Ok(summary)
 }
 
 fn sdk_chunk_is_fresh(keys: &[&'static str], script_utils: &str, sp: &SplitState) -> bool {
@@ -890,35 +1121,33 @@ fn sdk_chunk_is_fresh(keys: &[&'static str], script_utils: &str, sp: &SplitState
         && on_disk == sp.outfile_hash
 }
 
-async fn refresh_sdk_chunk_cli(project: &Project, sp: &mut SplitState) -> bool {
-    let keys = split::registry_keys(project);
+async fn refresh_sdk_chunk_cli(project: &Project, sp: &mut SplitState, has_scripts: bool) -> bool {
+    let keys = split::registry_keys(project, has_scripts);
     let script_utils = read_script_utils(&sp.generated_dir);
     if sdk_chunk_is_fresh(&keys, &script_utils, sp) {
         return true;
     }
-    if let Err(e) = split::write_generated(project, &sp.generated_dir) {
+    if let Err(e) = split::write_generated(project, &sp.generated_dir, has_scripts) {
         ux::report_build(&watch_regen_error(
             e,
             "sdk runtime entry rebuild failed \u{2014} watching continues",
         ));
         return false;
     }
-    let mut aliases = match esbuild::resolve_aliases(project) {
-        Ok(aliases) => aliases,
+    let sdk_opts = match build::sdk_chunk_options(
+        project,
+        &sp.generated_dir,
+        sp.sdk_opts.outfile.clone(),
+        &sp.sdk_opts.tsconfig,
+        sp.sdk_opts.production,
+    ) {
+        Ok(opts) => opts,
         Err(e) => {
             ux::report_build(&e);
             return false;
         }
     };
-    aliases.push((
-        "~sdk/all-composites".to_string(),
-        sp.generated_dir.join("composite-slot.js"),
-    ));
-    aliases.push((
-        "~sdk/script-utils".to_string(),
-        sp.generated_dir.join("script-utils.js"),
-    ));
-    sp.sdk_opts.aliases = aliases;
+    sp.sdk_opts = sdk_opts;
     match crate::sdk_cache::bundle(project, &sp.sdk_opts).await {
         Ok(_) => {
             sp.registry = keys;
@@ -1284,12 +1513,28 @@ mod tests {
         // Initial watch setup includes composite scripts.
         let initial = crate::entrypoint::generate(&project, false, false, true).unwrap();
         assert!(initial.has_scripts);
+        let mut cache = Some(super::GeneratedCache::from_generated(&initial, false));
         let ep_path = dir.join(".dcl-one/entrypoint.ts");
         assert!(
             std::fs::read_to_string(&ep_path)
                 .unwrap()
                 .contains("Counter.ts")
         );
+
+        // Plain `src/index.ts` edit with intact `.dcl-one/*` reuses cached generation
+        // without re-parsing composites (even if a broken root composite is placed on disk).
+        std::fs::write(dir.join("main.composite"), "{ broken json").unwrap();
+        let reused = super::regenerate_composites(
+            &project,
+            false,
+            false,
+            &[dir.join("src/index.ts")],
+            &mut cache,
+        )
+        .await
+        .unwrap();
+        assert!(reused.has_scripts);
+        std::fs::remove_file(dir.join("main.composite")).unwrap();
 
         // Concurrent one-shot `build --ignoreComposite` overwrites `.dcl-one/entrypoint.ts`.
         let ignored = crate::entrypoint::generate(&project, true, false, false).unwrap();
@@ -1300,11 +1545,17 @@ mod tests {
                 .contains("Counter.ts")
         );
 
-        // Source-only edit in `watch` (no `.composite` in changed paths) must restore scripts.
-        let restored =
-            super::regenerate_composites(&project, false, false, &[dir.join("src/index.ts")])
-                .await
-                .unwrap();
+        // Source-only edit in `watch` (no `.composite` in changed paths) detects the
+        // clobbered `.dcl-one/entrypoint.ts` and restores scripts.
+        let restored = super::regenerate_composites(
+            &project,
+            false,
+            false,
+            &[dir.join("src/index.ts")],
+            &mut cache,
+        )
+        .await
+        .unwrap();
         assert!(restored.has_scripts);
         assert!(
             std::fs::read_to_string(&ep_path)
@@ -1535,21 +1786,45 @@ mod tests {
             chunks,
             &session.split.sdk_opts.outfile,
             false,
+            false,
+            &mut session.prebuilt_cache,
         )
         .unwrap();
-        assert_eq!(verified, crate::build::PrebuiltVerify::Core);
+        assert_eq!(
+            verified,
+            crate::build::PrebuiltVerify {
+                core: true,
+                smart: false,
+                archive: false,
+            }
+        );
         assert_eq!(
             std::fs::read_to_string(t.0.join("bin/sdk-runtime.js")).unwrap(),
             core_body
         );
+        assert!(session.prebuilt_cache.core_dst_stamp.is_some());
 
-        // Corrupting `bin/sdk-runtime.js` on disk causes it to be reinstalled.
+        // Second sync with unchanged stamps reuses the cached verification & copy state.
+        let verified_again = super::sync_prebuilt_core_chunk(
+            &session.project,
+            session.prebuilt.as_ref().unwrap(),
+            &session.split.sdk_opts.outfile,
+            false,
+            false,
+            &mut session.prebuilt_cache,
+        )
+        .unwrap();
+        assert_eq!(verified_again, verified);
+
+        // Corrupting `bin/sdk-runtime.js` on disk moves its stamp and triggers reinstall.
         t.write("bin/sdk-runtime.js", "// stale or corrupted");
         super::sync_prebuilt_core_chunk(
             &session.project,
             session.prebuilt.as_ref().unwrap(),
             &session.split.sdk_opts.outfile,
             false,
+            false,
+            &mut session.prebuilt_cache,
         )
         .unwrap();
         assert_eq!(
@@ -1564,6 +1839,7 @@ mod tests {
         assert!(was_prebuilt);
         assert!(session.prebuilt.is_none());
         assert!(session.split.outfile_hash.is_none());
+        assert!(!session.prebuilt_cache.verified.core);
         assert!(
             !session
                 .es_opts
@@ -1615,7 +1891,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn regenerate_composites_fails_on_broken_assets_scene_main_composite() {
+    async fn regenerate_composites_warns_on_broken_non_root_and_fails_on_broken_root() {
         let t = crate::scene::Tmp::new("watch-broken-composite");
         t.write(
             "scene.json",
@@ -1632,26 +1908,48 @@ mod tests {
             r#"{"version":1,"components":[{"name":"asset-packs::Script","jsonSchema":{"type":"object"},"data":{"512":{"json":{"value":[{"path":"assets/scene/Scripts/Counter.ts","priority":0}]}}}}]}"#,
         );
         let project = super::Project::load(&t.0).unwrap();
-        let ok = super::regenerate_composites(&project, false, false, &[t.0.join("src/index.ts")])
-            .await
-            .unwrap();
+        let mut cache = None;
+        let ok = super::regenerate_composites(
+            &project,
+            false,
+            false,
+            &[t.0.join("src/index.ts")],
+            &mut cache,
+        )
+        .await
+        .unwrap();
         assert!(ok.has_scripts);
         let prev_entry = std::fs::read_to_string(t.0.join(".dcl-one/entrypoint.ts")).unwrap();
         assert!(prev_entry.contains("Counter.ts"));
 
-        // Corrupt `assets/scene/main.composite`: watch rebuild must error and keep old entrypoint.
+        // Corrupt non-root `assets/scene/main.composite`: watch warns and keeps building.
         t.write("assets/scene/main.composite", "{ broken json");
-        let err = super::regenerate_composites(
+        let non_root = super::regenerate_composites(
             &project,
             false,
             false,
             &[t.0.join("assets/scene/main.composite")],
+            &mut cache,
+        )
+        .await
+        .unwrap();
+        assert!(!non_root.has_scripts);
+
+        // Corrupt root `main.composite`: editing `main.composite` fails and preserves previous entrypoint.
+        let before_root_err = std::fs::read_to_string(t.0.join(".dcl-one/entrypoint.ts")).unwrap();
+        t.write("main.composite", "{ broken root json");
+        let err = super::regenerate_composites(
+            &project,
+            false,
+            false,
+            &[t.0.join("main.composite")],
+            &mut cache,
         )
         .await;
         assert!(err.is_err());
         assert_eq!(
             std::fs::read_to_string(t.0.join(".dcl-one/entrypoint.ts")).unwrap(),
-            prev_entry
+            before_root_err
         );
     }
 }

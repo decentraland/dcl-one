@@ -281,7 +281,7 @@ fn template_development() {
 }
 
 #[test]
-fn ignore_composite_drops_smart_chunk_for_editor_scene_unless_explicitly_imported() {
+fn ignore_composite_keeps_editor_asset_packs_and_drops_smart_chunk_for_script_only_scenes() {
     let work = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join("parity")
         .join("ignore-composite-editor");
@@ -294,8 +294,7 @@ fn ignore_composite_drops_smart_chunk_for_editor_scene_unless_explicitly_importe
         // (which is not generated under --ignore-composite) or @dcl/asset-packs.
         std::fs::write(
             root.join("src/index.ts"),
-            "export function main() { console.log('plain') }
-",
+            "export function main() { console.log('plain') }\n",
         )
         .unwrap();
     }
@@ -332,7 +331,9 @@ fn ignore_composite_drops_smart_chunk_for_editor_scene_unless_explicitly_importe
         .unwrap()
     };
 
-    // Normal build: editor composite + script require the smart-item chunk.
+    // 1. Editor scene (`asset-packs::Counter` + `asset-packs::Script`):
+    //    `--ignore-composite` drops composite scripts while keeping `initAssetPacks`
+    //    and the smart-item chunk, matching `@dcl/sdk-commands`.
     let normal_report = run_both(false);
     assert!(
         normal_report.warnings.is_empty(),
@@ -341,17 +342,84 @@ fn ignore_composite_drops_smart_chunk_for_editor_scene_unless_explicitly_importe
     );
     for root in [&native, &ours] {
         assert!(root.join("bin/sdk-smart-items.js").is_file());
+        let entry = std::fs::read_to_string(root.join(".dcl-one/entrypoint.ts")).unwrap();
+        assert!(entry.contains("Counter.ts"), "{entry}");
+    }
+
+    let editor_ignored = run_both(true);
+    assert!(
+        editor_ignored.warnings.is_empty(),
+        "{:?}",
+        editor_ignored.warnings
+    );
+    for root in [&native, &ours] {
+        let entry = std::fs::read_to_string(root.join(".dcl-one/entrypoint.ts")).unwrap();
+        assert!(!entry.contains("Counter.ts"), "{entry}");
+        assert!(entry.contains("initAssetPacks"), "{entry}");
+        assert!(root.join("bin/sdk-smart-items.js").is_file());
         let loader = std::fs::read_to_string(root.join("bin/index.js")).unwrap();
         assert!(loader.contains("sdk-smart-items.js"), "{loader}");
     }
 
-    // With --ignore-composite: both builders drop the stale smart-item chunk,
-    // its loader reference, and editor initAssetPacks wiring.
-    let ignored_report = run_both(true);
+    // 2. Script-only non-editor scene (only `asset-packs::Script`):
+    //    normal build installs smart chunk; `--ignore-composite` drops the stale
+    //    smart-item chunk and loader reference unless `@dcl/asset-packs` is imported.
+    let script_only_composite = r#"{
+      "version": 1,
+      "components": [
+        {"name": "core::Transform", "data": {}},
+        {
+          "name": "asset-packs::Script",
+          "jsonSchema": {
+            "type": "object",
+            "properties": {
+              "value": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "path": { "type": "string", "serializationType": "utf8-string" },
+                    "priority": { "type": "number", "serializationType": "float32" }
+                  },
+                  "serializationType": "map"
+                },
+                "serializationType": "array"
+              }
+            },
+            "serializationType": "map"
+          },
+          "data": {
+            "512": {
+              "json": {
+                "value": [{ "path": "assets/scene/Scripts/Counter.ts", "priority": 0 }]
+              }
+            }
+          }
+        }
+      ]
+    }"#;
+    for root in [&native, &ours] {
+        std::fs::write(
+            root.join("assets/scene/main.composite"),
+            script_only_composite,
+        )
+        .unwrap();
+    }
+    let script_normal = run_both(false);
     assert!(
-        ignored_report.warnings.is_empty(),
+        script_normal.warnings.is_empty(),
         "{:?}",
-        ignored_report.warnings
+        script_normal.warnings
+    );
+    for root in [&native, &ours] {
+        assert!(root.join("bin/sdk-smart-items.js").is_file());
+    }
+
+    let script_ignored = run_both(true);
+    assert!(
+        script_ignored.warnings.is_empty(),
+        "{:?}",
+        script_ignored.warnings
     );
     for root in [&native, &ours] {
         assert!(
@@ -366,13 +434,11 @@ fn ignore_composite_drops_smart_chunk_for_editor_scene_unless_explicitly_importe
         assert!(!scene.contains("initAssetPacks"), "{scene}");
     }
 
-    // An explicit @dcl/asset-packs import in scene source still installs the smart chunk.
+    // 3. Explicit `@dcl/asset-packs` import in scene source still installs the smart chunk.
     for root in [&native, &ours] {
         std::fs::write(
             root.join("src/index.ts"),
-            "import { initAssetPacks } from '@dcl/asset-packs/dist/scene-entrypoint'
-export function main() { void initAssetPacks }
-",
+            "import { initAssetPacks } from '@dcl/asset-packs/dist/scene-entrypoint'\nexport function main() { void initAssetPacks }\n",
         )
         .unwrap();
     }
@@ -515,6 +581,98 @@ fn symlink_escaping_scene_root_is_rejected_by_both_builders() {
     }
 }
 
+fn script_composite(paths: &[&str]) -> String {
+    let entries: Vec<serde_json::Value> = paths
+        .iter()
+        .enumerate()
+        .map(|(idx, p)| serde_json::json!({ "path": p, "priority": idx }))
+        .collect();
+    serde_json::json!({
+        "version": 1,
+        "components": [
+            {
+                "name": "core::Transform",
+                "data": { "512": { "json": { "position": {"x":0,"y":0,"z":0}, "rotation": {"x":0,"y":0,"z":0,"w":1}, "scale": {"x":1,"y":1,"z":1}, "parent": 0 } } }
+            },
+            {
+                "name": "asset-packs::Script",
+                "jsonSchema": {
+                    "type": "object",
+                    "properties": {
+                        "value": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "path": { "type": "string", "serializationType": "utf8-string" },
+                                    "priority": { "type": "number", "serializationType": "float32" }
+                                },
+                                "serializationType": "map"
+                            },
+                            "serializationType": "array"
+                        }
+                    },
+                    "serializationType": "map"
+                },
+                "data": {
+                    "512": {
+                        "json": {
+                            "value": entries
+                        }
+                    }
+                }
+            }
+        ]
+    })
+    .to_string()
+}
+
+fn assert_both_builders_reject_script_escape(native: &Path, ours: &Path, composite: &str) {
+    for root in [native, ours] {
+        std::fs::create_dir_all(root.join("assets/scene")).unwrap();
+        std::fs::write(root.join("assets/scene/main.composite"), composite).unwrap();
+    }
+    let cli_err = tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(dcl_scene_cli::build::build(&BuildOptions {
+            built_in: true,
+            dir: native.to_path_buf(),
+            production: true,
+            ignore_composite: false,
+            custom_entry_point: false,
+            skip_type_check: true,
+            out_root: None,
+            quiet: true,
+        }))
+        .err()
+        .expect("dcl-scene-cli must reject escaping script import");
+    let cli_msg = dcl_scene_cli::ux::render(&cli_err, false, false);
+    assert!(
+        cli_msg.contains("resolved outside the scene directory"),
+        "unexpected dcl-scene-cli error: {cli_msg}"
+    );
+
+    let build_err = build(
+        ours,
+        &Options {
+            production: true,
+            ignore_composite: false,
+        },
+    )
+    .err()
+    .expect("dcl-scene-build must reject escaping script import");
+    let build_msg = format!("{build_err:#}");
+    assert!(
+        build_msg.contains("resolved outside the scene directory"),
+        "unexpected dcl-scene-build error: {build_msg}"
+    );
+
+    for root in [native, ours] {
+        assert!(!root.join("bin/scene.js").exists());
+        assert!(!root.join("bin/sdk-smart-items.js").exists());
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn resolver_sibling_symlink_and_escaping_package_json_are_rejected_by_both_builders() {
@@ -526,63 +684,18 @@ fn resolver_sibling_symlink_and_escaping_package_json_are_rejected_by_both_build
     let outside = fresh(&work.join("outside"));
     std::fs::write(
         outside.join("secret.ts"),
-        "export class Secret { start() { console.log('OUTSIDE_SIBLING_MARKER') } }
-",
+        "export class Secret { start() { console.log('OUTSIDE_SIBLING_MARKER') } }\n",
     )
     .unwrap();
     std::fs::write(
         outside.join("pkg-secret.js"),
-        "export class PkgSecret { start() { console.log('OUTSIDE_PKG_MARKER') } }
-",
+        "export class PkgSecret { start() { console.log('OUTSIDE_PKG_MARKER') } }\n",
     )
     .unwrap();
 
     let native = fresh(&work.join("dcl-scene-cli"));
     let ours = fresh(&work.join("scene-build"));
     let sources = golden("cube");
-    let composite = r#"{
-  "version": 1,
-  "components": [
-    {
-      "name": "core::Transform",
-      "data": { "512": { "json": { "position": {"x":0,"y":0,"z":0}, "rotation": {"x":0,"y":0,"z":0,"w":1}, "scale": {"x":1,"y":1,"z":1}, "parent": 0 } } }
-    },
-    {
-      "name": "asset-packs::Script",
-      "jsonSchema": {
-        "type": "object",
-        "properties": {
-          "value": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "path": { "type": "string", "serializationType": "utf8-string" },
-                "priority": { "type": "number", "serializationType": "float32" }
-              },
-              "serializationType": "map"
-            },
-            "serializationType": "array"
-          }
-        },
-        "serializationType": "map"
-      },
-      "data": {
-        "512": {
-          "json": {
-            "value": [
-              { "path": "src/foo", "priority": 0 },
-              { "path": "src/foo.ts?v=1", "priority": 1 },
-              { "path": "src/foo.ts#frag", "priority": 2 },
-              { "path": "src/pkg-main", "priority": 3 },
-              { "path": "src/pkg-exports", "priority": 4 }
-            ]
-          }
-        }
-      }
-    }
-  ]
-}"#;
 
     for root in [&native, &ours] {
         copy_sources(&sources, root);
@@ -596,20 +709,18 @@ fn resolver_sibling_symlink_and_escaping_package_json_are_rejected_by_both_build
             r#"{"main":"../../../outside/pkg-secret.js"}"#,
         )
         .unwrap();
-        // 3. Directory `src/pkg-exports/` with package.json `exports` pointing to an escaping symlink.
-        std::fs::create_dir_all(root.join("src/pkg-exports")).unwrap();
+        // 3. Directory `src/pkg-main-symlink/` with package.json `main` pointing to an escaping symlink.
+        std::fs::create_dir_all(root.join("src/pkg-main-symlink")).unwrap();
         std::fs::write(
-            root.join("src/pkg-exports/package.json"),
-            r#"{"exports":{".":{"import":"./entry.js"}}}"#,
+            root.join("src/pkg-main-symlink/package.json"),
+            r#"{"main":"./entry.js"}"#,
         )
         .unwrap();
         symlink(
             outside.join("pkg-secret.js"),
-            root.join("src/pkg-exports/entry.js"),
+            root.join("src/pkg-main-symlink/entry.js"),
         )
         .unwrap();
-        std::fs::create_dir_all(root.join("assets/scene")).unwrap();
-        std::fs::write(root.join("assets/scene/main.composite"), composite).unwrap();
     }
 
     dcl_scene_cli::init::init(&dcl_scene_cli::init::InitOptions {
@@ -619,21 +730,30 @@ fn resolver_sibling_symlink_and_escaping_package_json_are_rejected_by_both_build
         node_modules_only: true,
     })
     .expect("extracting vendored node_modules");
-    tokio::runtime::Runtime::new()
-        .unwrap()
-        .block_on(dcl_scene_cli::build::build(&BuildOptions {
-            built_in: true,
-            dir: native.clone(),
-            production: true,
-            ignore_composite: false,
-            custom_entry_point: false,
-            skip_type_check: true,
-            out_root: None,
-            quiet: true,
-        }))
-        .unwrap();
-
     assert!(install_sdk(&ours).unwrap());
+
+    // Resolver-level escapes are caught by Rolldown's ScriptBoundaryPlugin in both builders.
+    for escaping_path in [
+        "src/foo",
+        "src/foo.ts#frag",
+        "src/pkg-main",
+        "src/pkg-main-symlink",
+    ] {
+        assert_both_builders_reject_script_escape(
+            &native,
+            &ours,
+            &script_composite(&[escaping_path]),
+        );
+    }
+
+    // Query-string paths are rejected up-front with a distinct warning.
+    for root in [&native, &ours] {
+        std::fs::write(
+            root.join("assets/scene/main.composite"),
+            script_composite(&["src/foo.ts?v=1"]),
+        )
+        .unwrap();
+    }
     let report = build(
         &ours,
         &Options {
@@ -642,26 +762,12 @@ fn resolver_sibling_symlink_and_escaping_package_json_are_rejected_by_both_build
         },
     )
     .unwrap();
-    assert_eq!(report.warnings.len(), 5, "{:?}", report.warnings);
+    assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
     assert!(
-        report
-            .warnings
-            .iter()
-            .all(|w| w.contains("escapes the scene directory")),
+        report.warnings[0].contains("contains a query string ('?')"),
         "{:?}",
         report.warnings
     );
-
-    for root in [&native, &ours] {
-        let entry = std::fs::read_to_string(root.join(".dcl-one/entrypoint.ts")).unwrap();
-        let scene = std::fs::read_to_string(root.join("bin/scene.js")).unwrap();
-        assert!(!entry.contains("src/foo"), "{entry}");
-        assert!(!entry.contains("pkg-main"), "{entry}");
-        assert!(!entry.contains("pkg-exports"), "{entry}");
-        assert!(!scene.contains("OUTSIDE_SIBLING_MARKER"), "{scene}");
-        assert!(!scene.contains("OUTSIDE_PKG_MARKER"), "{scene}");
-        assert!(!root.join("bin/sdk-smart-items.js").exists());
-    }
 }
 
 #[cfg(unix)]
@@ -675,60 +781,18 @@ fn enclosing_browser_alias_and_symlinked_pkg_escape_are_rejected_by_both_builder
     let outside = fresh(&work.join("outside"));
     std::fs::write(
         outside.join("browser-secret.ts"),
-        "export class BrowserSecret { start() { console.log('OUTSIDE_BROWSER_MARKER') } }
-",
+        "export class BrowserSecret { start() { console.log('OUTSIDE_BROWSER_MARKER') } }\n",
     )
     .unwrap();
     std::fs::write(
         work.join("outside.js"),
-        "export class SymPkgSecret { start() { console.log('OUTSIDE_SYMPKG_MARKER') } }
-",
+        "export class SymPkgSecret { start() { console.log('OUTSIDE_SYMPKG_MARKER') } }\n",
     )
     .unwrap();
 
     let native = fresh(&work.join("dcl-scene-cli"));
     let ours = fresh(&work.join("scene-build"));
     let sources = golden("cube");
-    let composite = r#"{
-  "version": 1,
-  "components": [
-    {
-      "name": "core::Transform",
-      "data": { "512": { "json": { "position": {"x":0,"y":0,"z":0}, "rotation": {"x":0,"y":0,"z":0,"w":1}, "scale": {"x":1,"y":1,"z":1}, "parent": 0 } } }
-    },
-    {
-      "name": "asset-packs::Script",
-      "jsonSchema": {
-        "type": "object",
-        "properties": {
-          "value": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "path": { "type": "string", "serializationType": "utf8-string" },
-                "priority": { "type": "number", "serializationType": "float32" }
-              },
-              "serializationType": "map"
-            },
-            "serializationType": "array"
-          }
-        },
-        "serializationType": "map"
-      },
-      "data": {
-        "512": {
-          "json": {
-            "value": [
-              { "path": "src/browser-case/sub/script.ts", "priority": 0 },
-              { "path": "link", "priority": 1 }
-            ]
-          }
-        }
-      }
-    }
-  ]
-}"#;
 
     for root in [&native, &ours] {
         copy_sources(&sources, root);
@@ -736,8 +800,7 @@ fn enclosing_browser_alias_and_symlinked_pkg_escape_are_rejected_by_both_builder
         std::fs::create_dir_all(root.join("src/browser-case/sub")).unwrap();
         std::fs::write(
             root.join("src/browser-case/sub/script.ts"),
-            "export class Innocent { start() {} }
-",
+            "export class Innocent { start() {} }\n",
         )
         .unwrap();
         std::fs::write(
@@ -747,24 +810,16 @@ fn enclosing_browser_alias_and_symlinked_pkg_escape_are_rejected_by_both_builder
         .unwrap();
 
         // 2. Symlinked package dir: `link -> src/deep/pkg` where `../../outside.js`
-        // stays in-root from `src/deep/pkg` (`src/outside.js`) but escapes root
-        // lexically from `link` (`../outside.js` == `work/outside.js`).
+        // stays in-root from canonical `src/deep/pkg` (`src/outside.js`) but escapes
+        // root lexically from `link` (`../outside.js` == `work/outside.js`).
         std::fs::create_dir_all(root.join("src/deep/pkg")).unwrap();
-        std::fs::write(
-            root.join("src/outside.js"),
-            "export class Safe {}
-",
-        )
-        .unwrap();
+        std::fs::write(root.join("src/outside.js"), "export class Safe {}\n").unwrap();
         std::fs::write(
             root.join("src/deep/pkg/package.json"),
             r#"{"main":"../../outside.js"}"#,
         )
         .unwrap();
         symlink(root.join("src/deep/pkg"), root.join("link")).unwrap();
-
-        std::fs::create_dir_all(root.join("assets/scene")).unwrap();
-        std::fs::write(root.join("assets/scene/main.composite"), composite).unwrap();
     }
 
     dcl_scene_cli::init::init(&dcl_scene_cli::init::InitOptions {
@@ -774,48 +829,14 @@ fn enclosing_browser_alias_and_symlinked_pkg_escape_are_rejected_by_both_builder
         node_modules_only: true,
     })
     .expect("extracting vendored node_modules");
-    tokio::runtime::Runtime::new()
-        .unwrap()
-        .block_on(dcl_scene_cli::build::build(&BuildOptions {
-            built_in: true,
-            dir: native.clone(),
-            production: true,
-            ignore_composite: false,
-            custom_entry_point: false,
-            skip_type_check: true,
-            out_root: None,
-            quiet: true,
-        }))
-        .unwrap();
-
     assert!(install_sdk(&ours).unwrap());
-    let report = build(
-        &ours,
-        &Options {
-            production: true,
-            ignore_composite: false,
-        },
-    )
-    .unwrap();
-    assert_eq!(report.warnings.len(), 2, "{:?}", report.warnings);
-    assert!(
-        report
-            .warnings
-            .iter()
-            .all(|w| w.contains("escapes the scene directory")),
-        "{:?}",
-        report.warnings
-    );
 
-    for root in [&native, &ours] {
-        let entry = std::fs::read_to_string(root.join(".dcl-one/entrypoint.ts")).unwrap();
-        let scene = std::fs::read_to_string(root.join("bin/scene.js")).unwrap();
-        assert!(!entry.contains("browser-case"), "{entry}");
-        assert!(!entry.contains("/link\""), "{entry}");
-        assert!(!scene.contains("OUTSIDE_BROWSER_MARKER"), "{scene}");
-        assert!(!scene.contains("OUTSIDE_SYMPKG_MARKER"), "{scene}");
-        assert!(!root.join("bin/sdk-smart-items.js").exists());
-    }
+    assert_both_builders_reject_script_escape(
+        &native,
+        &ours,
+        &script_composite(&["src/browser-case/sub/script.ts"]),
+    );
+    assert_both_builders_reject_script_escape(&native, &ours, &script_composite(&["link"]));
 }
 
 #[test]
@@ -826,8 +847,7 @@ fn ancestor_browser_above_root_is_rejected_and_unrelated_browser_entry_keeps_val
     let parent = fresh(&work);
     std::fs::write(
         parent.join("outside.ts"),
-        "export class Outside { start() { console.log('OUTSIDE_ABOVE_ROOT_MARKER') } }
-",
+        "export class Outside { start() { console.log('OUTSIDE_ABOVE_ROOT_MARKER') } }\n",
     )
     .unwrap();
     // Parent package.json ABOVE both scene roots:
@@ -849,46 +869,6 @@ fn ancestor_browser_above_root_is_rejected_and_unrelated_browser_entry_keeps_val
     let native = fresh(&parent.join("dcl-scene-cli"));
     let ours = fresh(&parent.join("scene-build"));
     let sources = golden("cube");
-    let composite = r#"{
-  "version": 1,
-  "components": [
-    {
-      "name": "core::Transform",
-      "data": { "512": { "json": { "position": {"x":0,"y":0,"z":0}, "rotation": {"x":0,"y":0,"z":0,"w":1}, "scale": {"x":1,"y":1,"z":1}, "parent": 0 } } }
-    },
-    {
-      "name": "asset-packs::Script",
-      "jsonSchema": {
-        "type": "object",
-        "properties": {
-          "value": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "path": { "type": "string", "serializationType": "utf8-string" },
-                "priority": { "type": "number", "serializationType": "float32" }
-              },
-              "serializationType": "map"
-            },
-            "serializationType": "array"
-          }
-        },
-        "serializationType": "map"
-      },
-      "data": {
-        "512": {
-          "json": {
-            "value": [
-              { "path": "src/aliased.ts", "priority": 0 },
-              { "path": "src/valid.ts", "priority": 1 }
-            ]
-          }
-        }
-      }
-    }
-  ]
-}"#;
 
     for root in [&native, &ours] {
         copy_sources(&sources, root);
@@ -896,18 +876,14 @@ fn ancestor_browser_above_root_is_rejected_and_unrelated_browser_entry_keeps_val
         let _ = std::fs::remove_file(root.join("package.json"));
         std::fs::write(
             root.join("src/aliased.ts"),
-            "export class Aliased { start() {} }
-",
+            "export class Aliased { start() {} }\n",
         )
         .unwrap();
         std::fs::write(
             root.join("src/valid.ts"),
-            "export class Valid { start() { console.log('VALID_IN_SCENE_MARKER') } }
-",
+            "export class Valid { start() { console.log('VALID_IN_SCENE_MARKER') } }\n",
         )
         .unwrap();
-        std::fs::create_dir_all(root.join("assets/scene")).unwrap();
-        std::fs::write(root.join("assets/scene/main.composite"), composite).unwrap();
     }
 
     dcl_scene_cli::init::init(&dcl_scene_cli::init::InitOptions {
@@ -917,9 +893,24 @@ fn ancestor_browser_above_root_is_rejected_and_unrelated_browser_entry_keeps_val
         node_modules_only: true,
     })
     .expect("extracting vendored node_modules");
-    // Ensure init didn't recreate package.json inside `native`.
     let _ = std::fs::remove_file(native.join("package.json"));
+    assert!(install_sdk(&ours).unwrap());
 
+    // Escaping above-root browser alias is rejected by both builders.
+    assert_both_builders_reject_script_escape(
+        &native,
+        &ours,
+        &script_composite(&["src/aliased.ts"]),
+    );
+
+    // Unrelated escaping browser entries do not interfere with valid scripts.
+    for root in [&native, &ours] {
+        std::fs::write(
+            root.join("assets/scene/main.composite"),
+            script_composite(&["src/valid.ts"]),
+        )
+        .unwrap();
+    }
     tokio::runtime::Runtime::new()
         .unwrap()
         .block_on(dcl_scene_cli::build::build(&BuildOptions {
@@ -933,8 +924,6 @@ fn ancestor_browser_above_root_is_rejected_and_unrelated_browser_entry_keeps_val
             quiet: true,
         }))
         .unwrap();
-
-    assert!(install_sdk(&ours).unwrap());
     let report = build(
         &ours,
         &Options {
@@ -943,18 +932,11 @@ fn ancestor_browser_above_root_is_rejected_and_unrelated_browser_entry_keeps_val
         },
     )
     .unwrap();
-    assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
-    assert!(
-        report.warnings[0].contains("src/aliased.ts")
-            && report.warnings[0].contains("escapes the scene directory"),
-        "{:?}",
-        report.warnings
-    );
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
 
     for root in [&native, &ours] {
         let entry = std::fs::read_to_string(root.join(".dcl-one/entrypoint.ts")).unwrap();
         let scene = std::fs::read_to_string(root.join("bin/scene.js")).unwrap();
-        assert!(!entry.contains("aliased.ts"), "{entry}");
         assert!(entry.contains("valid.ts"), "{entry}");
         assert!(!scene.contains("OUTSIDE_ABOVE_ROOT_MARKER"), "{scene}");
         assert!(scene.contains("VALID_IN_SCENE_MARKER"), "{scene}");
@@ -969,8 +951,7 @@ fn sibling_dir_unprefixed_browser_key_and_js_vs_ts_key_behave_like_oxc_resolver(
     let parent = fresh(&work);
     std::fs::write(
         parent.join("outside.ts"),
-        "export class Outside { start() { console.log('OUTSIDE_SIBLING_MARKER') } }
-",
+        "export class Outside { start() { console.log('OUTSIDE_SIBLING_MARKER') } }\n",
     )
     .unwrap();
     std::fs::write(
@@ -993,47 +974,6 @@ fn sibling_dir_unprefixed_browser_key_and_js_vs_ts_key_behave_like_oxc_resolver(
     let native = fresh(&parent.join("dcl-scene-cli"));
     let ours = fresh(&parent.join("scene-build"));
     let sources = golden("cube");
-    let composite = r#"{
-  "version": 1,
-  "components": [
-    {
-      "name": "core::Transform",
-      "data": { "512": { "json": { "position": {"x":0,"y":0,"z":0}, "rotation": {"x":0,"y":0,"z":0,"w":1}, "scale": {"x":1,"y":1,"z":1}, "parent": 0 } } }
-    },
-    {
-      "name": "asset-packs::Script",
-      "jsonSchema": {
-        "type": "object",
-        "properties": {
-          "value": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "path": { "type": "string", "serializationType": "utf8-string" },
-                "priority": { "type": "number", "serializationType": "float32" }
-              },
-              "serializationType": "map"
-            },
-            "serializationType": "array"
-          }
-        },
-        "serializationType": "map"
-      },
-      "data": {
-        "512": {
-          "json": {
-            "value": [
-              { "path": "src/folder", "priority": 0 },
-              { "path": "src/unprefixed.ts", "priority": 1 },
-              { "path": "src/valid.ts", "priority": 2 }
-            ]
-          }
-        }
-      }
-    }
-  ]
-}"#;
 
     for root in [&native, &ours] {
         copy_sources(&sources, root);
@@ -1042,30 +982,24 @@ fn sibling_dir_unprefixed_browser_key_and_js_vs_ts_key_behave_like_oxc_resolver(
         std::fs::write(root.join("src/folder/package.json"), "{}").unwrap();
         std::fs::write(
             root.join("src/folder/index.ts"),
-            "export class Dir { start() {} }
-",
+            "export class Dir { start() {} }\n",
         )
         .unwrap();
         std::fs::write(
             root.join("src/folder.ts"),
-            "export class Sibling { start() {} }
-",
+            "export class Sibling { start() {} }\n",
         )
         .unwrap();
         std::fs::write(
             root.join("src/unprefixed.ts"),
-            "export class Unprefixed { start() {} }
-",
+            "export class Unprefixed { start() {} }\n",
         )
         .unwrap();
         std::fs::write(
             root.join("src/valid.ts"),
-            "export class Valid { start() { console.log('VALID_SIBLING_MARKER') } }
-",
+            "export class Valid { start() { console.log('VALID_SIBLING_MARKER') } }\n",
         )
         .unwrap();
-        std::fs::create_dir_all(root.join("assets/scene")).unwrap();
-        std::fs::write(root.join("assets/scene/main.composite"), composite).unwrap();
     }
 
     dcl_scene_cli::init::init(&dcl_scene_cli::init::InitOptions {
@@ -1076,7 +1010,22 @@ fn sibling_dir_unprefixed_browser_key_and_js_vs_ts_key_behave_like_oxc_resolver(
     })
     .expect("extracting vendored node_modules");
     let _ = std::fs::remove_file(native.join("package.json"));
+    assert!(install_sdk(&ours).unwrap());
 
+    assert_both_builders_reject_script_escape(&native, &ours, &script_composite(&["src/folder"]));
+    assert_both_builders_reject_script_escape(
+        &native,
+        &ours,
+        &script_composite(&["src/unprefixed.ts"]),
+    );
+
+    for root in [&native, &ours] {
+        std::fs::write(
+            root.join("assets/scene/main.composite"),
+            script_composite(&["src/valid.ts"]),
+        )
+        .unwrap();
+    }
     tokio::runtime::Runtime::new()
         .unwrap()
         .block_on(dcl_scene_cli::build::build(&BuildOptions {
@@ -1090,8 +1039,6 @@ fn sibling_dir_unprefixed_browser_key_and_js_vs_ts_key_behave_like_oxc_resolver(
             quiet: true,
         }))
         .unwrap();
-
-    assert!(install_sdk(&ours).unwrap());
     let report = build(
         &ours,
         &Options {
@@ -1100,21 +1047,11 @@ fn sibling_dir_unprefixed_browser_key_and_js_vs_ts_key_behave_like_oxc_resolver(
         },
     )
     .unwrap();
-    assert_eq!(report.warnings.len(), 2, "{:?}", report.warnings);
-    assert!(
-        report
-            .warnings
-            .iter()
-            .all(|w| w.contains("escapes the scene directory")),
-        "{:?}",
-        report.warnings
-    );
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
 
     for root in [&native, &ours] {
         let entry = std::fs::read_to_string(root.join(".dcl-one/entrypoint.ts")).unwrap();
         let scene = std::fs::read_to_string(root.join("bin/scene.js")).unwrap();
-        assert!(!entry.contains("src/folder"), "{entry}");
-        assert!(!entry.contains("unprefixed.ts"), "{entry}");
         assert!(entry.contains("valid.ts"), "{entry}");
         assert!(!scene.contains("OUTSIDE_SIBLING_MARKER"), "{scene}");
         assert!(scene.contains("VALID_SIBLING_MARKER"), "{scene}");
@@ -1308,5 +1245,167 @@ fn scene_directory_containing_hash_builds_cleanly_in_both_builders() {
         assert!(dir.join("bin/index.js").is_file());
         assert!(dir.join("bin/scene.js").is_file());
         assert!(dir.join("bin/sdk-smart-items.js").is_file());
+    }
+}
+
+#[test]
+fn script_filename_containing_hash_builds_cleanly_in_both_builders() {
+    let work = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("parity")
+        .join("hash-script-filename");
+    let native = fresh(&work.join("dcl-scene-cli"));
+    let ours = fresh(&work.join("scene-build"));
+    let sources = golden("cube");
+    let composite = script_composite(&["assets/scene/Scripts/Counter#1.ts"]);
+
+    for root in [&native, &ours] {
+        copy_sources(&sources, root);
+        std::fs::create_dir_all(root.join("assets/scene/Scripts")).unwrap();
+        std::fs::write(
+            root.join("assets/scene/Scripts/Counter#1.ts"),
+            "export class CounterHash { start() { console.log('HASH_SCRIPT_OK') } }\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("assets/scene/main.composite"), &composite).unwrap();
+    }
+
+    dcl_scene_cli::init::init(&dcl_scene_cli::init::InitOptions {
+        dir: native.clone(),
+        project: None,
+        yes: true,
+        node_modules_only: true,
+    })
+    .expect("extracting vendored node_modules");
+    assert!(install_sdk(&ours).unwrap());
+
+    tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(dcl_scene_cli::build::build(&BuildOptions {
+            built_in: true,
+            dir: native.clone(),
+            production: true,
+            ignore_composite: false,
+            custom_entry_point: false,
+            skip_type_check: true,
+            out_root: None,
+            quiet: true,
+        }))
+        .unwrap();
+    let report = build(
+        &ours,
+        &Options {
+            production: true,
+            ignore_composite: false,
+        },
+    )
+    .unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+
+    for root in [&native, &ours] {
+        let scene = std::fs::read_to_string(root.join("bin/scene.js")).unwrap();
+        assert!(scene.contains("HASH_SCRIPT_OK"), "{scene}");
+        assert!(root.join("bin/sdk-smart-items.js").is_file());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_src_index_ts_outside_root_builds_in_both_builders() {
+    use std::os::unix::fs::symlink;
+
+    let work = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("parity")
+        .join("symlinked-entry");
+    let shared = fresh(&work.join("shared"));
+    std::fs::write(
+        shared.join("entry.ts"),
+        "export function main() { console.log('SHARED_MONOREPO_ENTRY') }\n",
+    )
+    .unwrap();
+
+    let native = fresh(&work.join("dcl-scene-cli"));
+    let ours = fresh(&work.join("scene-build"));
+    let sources = golden("cube");
+    for root in [&native, &ours] {
+        copy_sources(&sources, root);
+        std::fs::remove_file(root.join("src/index.ts")).unwrap();
+        symlink(shared.join("entry.ts"), root.join("src/index.ts")).unwrap();
+    }
+
+    dcl_scene_cli::init::init(&dcl_scene_cli::init::InitOptions {
+        dir: native.clone(),
+        project: None,
+        yes: true,
+        node_modules_only: true,
+    })
+    .expect("extracting vendored node_modules");
+    assert!(install_sdk(&ours).unwrap());
+
+    tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(dcl_scene_cli::build::build(&BuildOptions {
+            built_in: true,
+            dir: native.clone(),
+            production: true,
+            ignore_composite: false,
+            custom_entry_point: false,
+            skip_type_check: true,
+            out_root: None,
+            quiet: true,
+        }))
+        .unwrap();
+    build(
+        &ours,
+        &Options {
+            production: true,
+            ignore_composite: false,
+        },
+    )
+    .unwrap();
+
+    for root in [&native, &ours] {
+        let scene = std::fs::read_to_string(root.join("bin/scene.js")).unwrap();
+        assert!(scene.contains("SHARED_MONOREPO_ENTRY"), "{scene}");
+    }
+}
+
+#[test]
+fn scene_build_keeps_stale_smart_chunk_if_loader_write_fails() {
+    let work = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("parity")
+        .join("loader-order");
+    let dir = fresh(&work);
+    copy_sources(&golden("cube"), &dir);
+    dcl_scene_build::install_sdk(&dir).unwrap();
+    std::fs::create_dir_all(dir.join("bin")).unwrap();
+    let stale_smart = dir.join("bin/sdk-smart-items.js");
+    std::fs::write(&stale_smart, "/* previous smart chunk */").unwrap();
+    // Make `bin/index.js` a directory? main_output rejects directories up front,
+    // so make `bin/index.js` read-only on Unix or verify via write_loader_then_cleanup.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let loader = dir.join("bin/index.js");
+        std::fs::write(&loader, "/* previous loader */").unwrap();
+        let mut perms = std::fs::metadata(&loader).unwrap().permissions();
+        perms.set_mode(0o444);
+        std::fs::set_permissions(&loader, perms).unwrap();
+        // Root user ignores 0444; only assert when write actually fails.
+        let res = build(
+            &dir,
+            &Options {
+                production: true,
+                ignore_composite: false,
+            },
+        );
+        let mut reset = std::fs::metadata(&loader).unwrap().permissions();
+        reset.set_mode(0o644);
+        std::fs::set_permissions(&loader, reset).unwrap();
+        if res.is_err() {
+            assert!(
+                stale_smart.exists(),
+                "stale smart chunk must remain when loader write fails"
+            );
+        }
     }
 }

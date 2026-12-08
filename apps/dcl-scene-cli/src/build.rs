@@ -112,14 +112,14 @@ pub fn stage(project: &Project, opts: &BuildOptions, art_root: &Path) -> Result<
         opts.custom_entry_point,
         true,
     )?;
-    split::write_generated(project, &generated.dir)?;
+    split::write_generated(project, &generated.dir, generated.has_scripts)?;
     split::write_marker(&generated.dir)?;
     let sdk_opts = sdk_chunk_options(
         project,
-        &generated,
+        &generated.dir,
         art_root.join(&paths.sdk),
         &tsconfig,
-        opts,
+        opts.production,
     )?;
     let scene_opts = EsbuildOptions {
         production: opts.production,
@@ -160,16 +160,17 @@ pub async fn emit_chunks(
     let paths = &staged.loader.paths;
     let verified = match &staged.prebuilt {
         Some(chunks) => {
-            let needs_smart_known = staged.generated.editor_scene || staged.generated.has_scripts;
-            prebuilt::verify_prebuilt(project, chunks, needs_smart_known)?;
+            let need = PrebuiltVerify {
+                core: true,
+                smart: staged.generated.editor_scene || staged.generated.has_scripts,
+                archive: staged.generated.has_scripts,
+            };
+            let verified =
+                prebuilt::verify_prebuilt_delta(project, chunks, PrebuiltVerify::default(), need)?;
             prebuilt::install(&chunks.core, &art_root.join(&paths.sdk))?;
             tracing::info!("prebuilt sdk chunk installed {}", paths.sdk);
             steps.done(format!("SDK chunk installed {} (prebuilt)", paths.sdk));
-            if needs_smart_known {
-                PrebuiltVerify::CoreAndSmart
-            } else {
-                PrebuiltVerify::Core
-            }
+            verified
         }
         None => {
             let started = Instant::now();
@@ -184,7 +185,7 @@ pub async fn emit_chunks(
                     format!("SDK chunk reused {} (SDK unchanged)", paths.sdk)
                 }
             });
-            PrebuiltVerify::None
+            PrebuiltVerify::default()
         }
     };
     let started = Instant::now();
@@ -275,11 +276,12 @@ pub async fn build_as(opts: &BuildOptions, mode: BuildMode) -> Result<Built> {
     };
 
     staged.loader.smart_installed = emit_chunks(&project, &staged, &art_root, &mut steps).await?;
-    staged.loader.write()?;
-    if staged.prebuilt.is_some() && !staged.loader.smart_installed {
-        prebuilt::remove_stale_smart_chunk(&art_root, &staged.loader.paths.smart);
-    }
-    drop(build_lock);
+    let stale_smart = (staged.prebuilt.is_some() && !staged.loader.smart_installed)
+        .then(|| art_root.join(&staged.loader.paths.smart));
+    dcl_scene_authoring::write_loader_then_cleanup(
+        || staged.loader.write(),
+        stale_smart.as_deref(),
+    )?;
     let shown = ux::rel_to(&project.root, &outfile);
     steps.done(match staged.loader.smart_installed {
         true => format!("Loader stub saved {shown} (core + smart-item chunks)"),
@@ -299,7 +301,10 @@ pub async fn build_as(opts: &BuildOptions, mode: BuildMode) -> Result<Built> {
         )),
     }
 
-    match crate::data_layer::regenerate_main_crdt(&project.root, opts.ignore_composite).await? {
+    let crdt_regen =
+        crate::data_layer::regenerate_main_crdt(&project.root, opts.ignore_composite).await?;
+    drop(build_lock);
+    match crdt_regen {
         Some(crate::data_layer::CrdtRegen::Native(n)) => steps.done(format!(
             "main.crdt regenerated ({n} composite{})",
             plural(n)
@@ -482,23 +487,23 @@ pub fn single_entrypoints(root: &Path, pattern: &str) -> Result<Vec<PathBuf>> {
 /// reached when the scene has no prebuilt chunk.
 pub fn sdk_chunk_options(
     project: &Project,
-    generated: &entrypoint::Generated,
+    generated_dir: &Path,
     outfile: PathBuf,
     tsconfig: &Path,
-    opts: &BuildOptions,
+    production: bool,
 ) -> Result<EsbuildOptions> {
     let mut aliases = esbuild::resolve_aliases(project)?;
     aliases.push((
         "~sdk/all-composites".to_string(),
-        generated.dir.join("composite-slot.js"),
+        generated_dir.join("composite-slot.js"),
     ));
     aliases.push((
         "~sdk/script-utils".to_string(),
-        generated.dir.join("script-utils.js"),
+        generated_dir.join("script-utils.js"),
     ));
     Ok(EsbuildOptions {
-        production: opts.production,
-        entrypoint: generated.dir.join("sdk-runtime-entry.js"),
+        production,
+        entrypoint: generated_dir.join("sdk-runtime-entry.js"),
         outfile,
         tsconfig: tsconfig.to_path_buf(),
         aliases,
@@ -510,18 +515,22 @@ pub fn sdk_chunk_options(
 /// never stall async tasks.
 pub(crate) async fn acquire_build_lock(root: &Path) -> Result<dcl_scene_authoring::BuildLock> {
     let root = root.to_path_buf();
-    tokio::task::spawn_blocking(move || dcl_scene_authoring::BuildLock::acquire(&root))
-        .await
-        .context("joining scene build lock task")?
+    tokio::task::spawn_blocking(move || {
+        dcl_scene_authoring::BuildLock::acquire_with_wait_notice(&root, || {
+            ux::note_stderr("waiting for another build to finish\u{2026}");
+        })
+    })
+    .await
+    .context("joining scene build lock task")?
 }
 
 /// How much of the prebuilt contract the caller already verified during this
 /// build pass, so [`prepare_smart_chunk`] avoids redundant disk reads.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PrebuiltVerify {
-    None,
-    Core,
-    CoreAndSmart,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PrebuiltVerify {
+    pub core: bool,
+    pub smart: bool,
+    pub archive: bool,
 }
 
 /// Verify prebuilt chunks and install the smart-item chunk when `scene_chunk`
@@ -542,14 +551,50 @@ pub(crate) fn prepare_smart_chunk(
     has_scripts: bool,
     verified: PrebuiltVerify,
 ) -> Result<bool> {
+    prepare_smart_chunk_with(
+        project,
+        prebuilt,
+        art_root,
+        scene_chunk,
+        smart_rel,
+        editor_scene,
+        has_scripts,
+        verified,
+        prebuilt::install_if_changed,
+    )
+    .map(|(installed, _)| installed)
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "internal helper shared by build and watch with explicit prebuilt verification state"
+)]
+pub(crate) fn prepare_smart_chunk_with(
+    project: &Project,
+    prebuilt: Option<&prebuilt::Prebuilt>,
+    art_root: &Path,
+    scene_chunk: &Path,
+    smart_rel: &str,
+    editor_scene: bool,
+    has_scripts: bool,
+    verified: PrebuiltVerify,
+    install_smart: impl FnOnce(&Path, &Path) -> Result<bool>,
+) -> Result<(bool, PrebuiltVerify)> {
     let Some(chunks) = prebuilt else {
-        return Ok(false);
+        return Ok((false, verified));
     };
     if !prebuilt::scene_needs_smart_chunk(scene_chunk, editor_scene, has_scripts) {
-        if verified == PrebuiltVerify::None {
-            prebuilt::verify_prebuilt(project, chunks, false)?;
-        }
-        return Ok(false);
+        let verified = prebuilt::verify_prebuilt_delta(
+            project,
+            chunks,
+            verified,
+            PrebuiltVerify {
+                core: true,
+                smart: false,
+                archive: false,
+            },
+        )?;
+        return Ok((false, verified));
     }
     let Some(smart) = &chunks.smart else {
         return Err(UserError::new(
@@ -568,15 +613,20 @@ pub(crate) fn prepare_smart_chunk(
         ))
         .into());
     };
-    match verified {
-        PrebuiltVerify::None => prebuilt::verify_prebuilt(project, chunks, true)?,
-        PrebuiltVerify::Core => prebuilt::verify_prebuilt_smart(project, chunks)?,
-        PrebuiltVerify::CoreAndSmart => {}
-    }
-    if prebuilt::install_if_changed(smart, &art_root.join(smart_rel))? {
+    let verified = prebuilt::verify_prebuilt_delta(
+        project,
+        chunks,
+        verified,
+        PrebuiltVerify {
+            core: true,
+            smart: true,
+            archive: has_scripts,
+        },
+    )?;
+    if install_smart(smart, &art_root.join(smart_rel))? {
         tracing::info!("prebuilt smart-item chunk installed {smart_rel}");
     }
-    Ok(true)
+    Ok((true, verified))
 }
 
 /// Install the prebuilt smart-item chunk if this scene uses smart items, clear
@@ -601,7 +651,7 @@ pub fn install_smart_chunk(
         smart_rel,
         editor_scene,
         has_scripts,
-        PrebuiltVerify::None,
+        PrebuiltVerify::default(),
     )?;
     if prebuilt.is_some() && !installed {
         prebuilt::remove_stale_smart_chunk(art_root, smart_rel);

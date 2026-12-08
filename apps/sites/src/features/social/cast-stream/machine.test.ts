@@ -468,7 +468,7 @@ describe("castMachine \u{2014} a real session (goLive, stopShare, SHARE_ENDED)",
     expect(goLive).toHaveBeenCalledTimes(1 + MAX_AUTO_REJOINS);
     actor.send({ type: "CONNECTION_LOST" });
     expect(actor.getSnapshot().matches("ended")).toBe(true);
-    expect(actor.getSnapshot().context).toMatchObject({ connectionLost: true, removed: false });
+    expect(actor.getSnapshot().context).toMatchObject({ connectionLost: true, lossReason: "network" });
     const lost = track.mock.calls.find((c) => c[0] === CAST_EVENTS.connectionLost);
     expect(lost?.[1]).toEqual({ room_id: "scene-room" });
   });
@@ -477,11 +477,11 @@ describe("castMachine \u{2014} a real session (goLive, stopShare, SHARE_ENDED)",
     const actor = await toPreview(vi.fn<GoLiveFn>(async () => CREDS), vi.fn());
     actor.send({ type: "JOIN" });
     await waitFor(actor, (s) => s.matches({ live: "idle" }));
-    actor.send({ type: "CONNECTION_LOST", removed: true });
-    expect(actor.getSnapshot().context).toMatchObject({ connectionLost: true, removed: true });
+    actor.send({ type: "CONNECTION_LOST", reason: "removed" });
+    expect(actor.getSnapshot().context).toMatchObject({ connectionLost: true, lossReason: "removed" });
     actor.send({ type: "RETRY" });
     await waitFor(actor, (s) => s.matches("deviceSelect"));
-    expect(actor.getSnapshot().context.removed).toBe(false);
+    expect(actor.getSnapshot().context.lossReason).toBeUndefined();
     expect(actor.getSnapshot().context.connectionLost).toBe(false);
   });
 
@@ -593,6 +593,7 @@ describe("castMachine \u{2014} every wait of the join has a bound", () => {
     expect(actor.getSnapshot().matches("unreachable")).toBe(true);
     expect(actor.getSnapshot().context.invalidReason).toBe(NO_ANSWER);
     expect(track.mock.calls.map(([event]) => event)).not.toContain(CAST_EVENTS.invalidToken);
+    expect(track).toHaveBeenCalledWith(CAST_EVENTS.tokenUnreachable, { reason: NO_ANSWER }, expect.anything());
     actor.send({ type: "RETRY" });
     await vi.advanceTimersByTimeAsync(0);
     expect(actor.getSnapshot().matches("deviceSelect")).toBe(true);
@@ -611,9 +612,20 @@ describe("castMachine \u{2014} every wait of the join has a bound", () => {
       const actor = createActor(castMachine, { input: inputFor(resolveToken, grant, track) }).start();
       await waitFor(actor, (s) => s.matches(state));
       expect(actor.getSnapshot().context.invalidReason).toBe(error.message);
-      // Only the server's refusal of the key is words for the page and cast_invalid_token telemetry.
+      // Only the server's refusal of the key is words for the page and cast_invalid_token telemetry;
+      // network/5xx failures emit cast_token_unreachable instead.
       expect(actor.getSnapshot().context.invalidWords).toBe(state === "invalid" ? error.message : undefined);
       expect(track.mock.calls.map(([event]) => event).includes(CAST_EVENTS.invalidToken)).toBe(state === "invalid");
+      expect(track.mock.calls.map(([event]) => event).includes(CAST_EVENTS.tokenUnreachable)).toBe(
+        state === "unreachable",
+      );
+      if (state === "unreachable") {
+        expect(track).toHaveBeenCalledWith(
+          CAST_EVENTS.tokenUnreachable,
+          { reason: error.message },
+          expect.anything(),
+        );
+      }
     }
   });
 

@@ -3,8 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 import type { AuthIdentity } from "@/data/lib/auth/types";
 import { CatalystError } from "@/data/lib/catalyst/client";
 
-import { NO_ANSWER } from "./answer";
-import { answeredIn, joinAsWatcher, type WatchDeps } from "./LiveCastWatch";
+import { NO_ANSWER, answeredIn } from "./answer";
+import { joinAsWatcher, type WatchDeps } from "./LiveCastWatch";
 import type { CastSession } from "./session";
 
 const identity = { signer: "0x00000000000000000000000000000000000abcd1" } as unknown as AuthIdentity;

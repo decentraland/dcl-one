@@ -20,8 +20,11 @@
   --undefined-join-grad: linear-gradient(90deg, var(--dcl-action-primary) 0%, #ff6b82 100%);
   --undefined-join-grad-hover: linear-gradient(90deg, #e02849 0%, #e65970 100%);
   --undefined-control-circle: #ffffff;
+  --stcastwatcher-header-h: var(--site-header-h, 92px);
+  --stcastwatcher-pill-offset: 20px;
+  --stcastwatcher-pill-h: 32px;
 
-  min-height: calc(100dvh - 92px);
+  min-height: calc(100dvh - var(--stcastwatcher-header-h));
   display: flex;
   flex-direction: column;
   background: var(--undefined-stage-grad);
@@ -32,7 +35,7 @@
 .stcastwatcher__layout {
   display: flex;
   flex-direction: column;
-  height: calc(100dvh - 92px);
+  height: calc(100dvh - var(--stcastwatcher-header-h));
   width: 100%;
   position: relative;
   overflow: hidden;
@@ -76,8 +79,8 @@
 
 .stcastwatcher__counter {
   position: absolute;
-  top: 20px;
-  left: 20px;
+  top: var(--stcastwatcher-pill-offset);
+  left: var(--stcastwatcher-pill-offset);
   z-index: 15;
 }
 .stcastwatcher__livepill {
@@ -387,7 +390,7 @@
   align-items: center;
   justify-content: center;
   flex: 1;
-  min-height: calc(100dvh - 92px);
+  min-height: calc(100dvh - var(--stcastwatcher-header-h));
   background: var(--undefined-onboard-hero);
   background-size: cover;
   background-position: center;
@@ -559,14 +562,14 @@
 
 .stcastwatcher__toasts {
   position: fixed;
-  top: 108px;
-  right: 16px;
+  top: calc(var(--stcastwatcher-header-h) + var(--dcl-space-16));
+  right: var(--dcl-space-16);
   z-index: 200;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--dcl-space-8);
   width: 360px;
-  max-width: calc(100vw - 32px);
+  max-width: calc(100vw - var(--dcl-space-32));
 }
 .stcastwatcher__toast {
   background: #2a2730;
@@ -637,13 +640,8 @@
 }
 
 @media (max-width: 900px) {
-  .stcastwatcher,
-  .stcastwatcher__layout,
-  .stcastwatcher__onboard {
-    min-height: calc(100dvh - 64px);
-  }
-  .stcastwatcher__layout {
-    height: calc(100dvh - 64px);
+  .stcastwatcher {
+    --stcastwatcher-header-h: var(--site-header-h, 64px);
   }
   .stcastwatcher__main {
     padding: 0;
@@ -676,7 +674,10 @@
   }
   /* Below the LIVE pill, which a notice of the full width would cover. */
   .stcastwatcher__toasts {
-    top: 132px;
+    top: calc(
+      var(--stcastwatcher-header-h) + var(--stcastwatcher-pill-offset) +
+        var(--stcastwatcher-pill-h) + var(--dcl-space-16)
+    );
   }
   .stcastwatcher__modal {
     padding: 24px 32px 32px;
@@ -685,6 +686,7 @@
 }
 
 .stcastwatcher__stage {
+  position: relative;
   width: 100%;
   height: 100%;
   background: var(--undefined-video-bg);
@@ -696,12 +698,12 @@
   object-fit: contain;
 }
 
-.stcastwatcher__videoarea video[data-unseen] {
+.stcastwatcher__stage video[data-mirror] {
+  transform: scaleX(-1);
+}
+.stcastwatcher__stage video[data-unseen] {
   position: absolute;
   inset: 0;
   opacity: 0;
   pointer-events: none;
-}
-.stcastwatcher__videoarea video[data-mirror] {
-  transform: scaleX(-1);
 }

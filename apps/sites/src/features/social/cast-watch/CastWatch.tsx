@@ -3,9 +3,10 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { Button, StCastWatcher } from "@dcl/one-ui";
 
 import { track, type TrackContext } from "@/core/lib/telemetry/track";
-import { fallbackPlaceName, type WatchResult } from "@/data/lib/catalyst/landings/cast-watcher";
+import type { WatchResult } from "@/data/lib/catalyst/landings/cast-watcher";
 import SitesLayout from "../../components/chrome/SitesLayout";
 import { failureWords } from "../cast-live/answer";
+import type { RoomLoss } from "../cast-live/session";
 
 const JOIN_CLASS = "stcastwatcher__join";
 const LEAVE_CLASS = "stcastwatcher__leave";
@@ -24,8 +25,34 @@ const REJOIN_WAITS_MS = [2_000, 5_000, 10_000];
  * of the stream. An `error` is the end card, with Join again when `again`. */
 export type WatchRefusal = { kind: "waiting" | "error"; title: string; message: string; again?: boolean };
 
-/** How a watched room went away: the connection was lost, or the server ended it on purpose. */
-export type WatchLoss = "network" | "removed";
+/** How a watched room went away: the connection was lost, the server removed the viewer,
+ * the room closed, or another connection took the same identity. */
+export type WatchLoss = RoomLoss;
+
+function lossCard(why: Exclude<WatchLoss, "network">): WatchRefusal {
+  if (why === "removed") {
+    return {
+      kind: "error",
+      title: "You were removed from this Cast",
+      message: "The server closed your connection.",
+      again: false,
+    };
+  }
+  if (why === "ended") {
+    return {
+      kind: "error",
+      title: "This Cast has ended",
+      message: "The Cast room closed. Join again when a new Cast starts.",
+      again: true,
+    };
+  }
+  return {
+    kind: "error",
+    title: "Connected in another tab",
+    message: "This Cast was opened in another tab or window.",
+    again: true,
+  };
+}
 
 /** A join's outcome: connected to `roomId`, refused, or null while the sign-in dialog has the
  * visitor: the lobby stays, with no notice. */
@@ -90,7 +117,7 @@ export default function CastWatch({
   const placeName = watch.placeName;
 
   // A lost connection is joined again `REJOIN_WAITS_MS.length` times and no more: only the Cast
-  // that arrives, or a click, gives new tries. What the server ended waits for a click.
+  // that arrives, or a click, gives new tries. What the server ended does not rejoin automatically.
   const lose = useCallback((why: WatchLoss, trackLoss = true) => {
     if (trackLoss) onTrack("cast_watch_lost", { reason: why }, trackCtx);
     if (why === "network") {
@@ -98,18 +125,13 @@ export default function CastWatch({
       setState("joining");
       return setDue(true);
     }
-    setRefusal({ kind: "error", title: "You were removed from this Cast", message: "The server closed your connection.", again: true });
+    setRefusal(lossCard(why));
     setState("ended");
   }, [onTrack, trackCtx]);
-  // The count changes in the render that shows its cause, never in a later effect: a loss
-  // between that render and its effects counts from the right number.
+  // The count resets in the render that shows the live Cast, never in a later effect: a loss
+  // during that commit must count from 0 without a late effect wiping try 1.
   if (state === "live" && live?.signal === "live" && tries) setTries(0);
-  if (due && tries > REJOIN_WAITS_MS.length) {
-    const message = `The Cast did not return in ${REJOIN_WAITS_MS.length} tries.`;
-    setRefusal({ kind: "error", title: "The connection was lost", message, again: true });
-    setState("ended");
-    setDue(false);
-  }
+  const exhausted = due && tries > REJOIN_WAITS_MS.length;
 
   const joinGenRef = useRef(0);
   const stubTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -182,9 +204,20 @@ export default function CastWatch({
 
   useEffect(() => {
     if (!due) return;
+    if (exhausted) {
+      setRefusal({
+        kind: "error",
+        title: "The connection was lost",
+        message: `The Cast did not return in ${REJOIN_WAITS_MS.length} tries.`,
+        again: true,
+      });
+      setState("ended");
+      setDue(false);
+      return;
+    }
     const timer = setTimeout(() => join(true), REJOIN_WAITS_MS[tries - 1]);
     return () => clearTimeout(timer);
-  }, [due, tries, join]);
+  }, [due, exhausted, tries, join]);
 
   const leave = useCallback(() => {
     joinGenRef.current += 1;
@@ -246,37 +279,12 @@ export default function CastWatch({
     [join, leave, toggleMute, toggleChat],
   );
 
-  const Watcher = StCastWatcher as unknown as React.ComponentType<{
-    streamName?: string;
-    state?: WatcherState;
-    sidebarOpen?: boolean;
-    isTabMuted?: boolean;
-    chatFooter?: string;
-    participantCount?: number;
-    unreadCount?: number;
-    stage?: ReactNode;
-    messages?: Array<{ name: string; time: string; body: string }>;
-    watcherTitle?: ReactNode;
-    watcherMessage?: ReactNode;
-    canRejoin?: boolean;
-    joiningLabel?: string;
-    canLeave?: boolean;
-    toasts?: Array<{
-      id?: string;
-      title: ReactNode;
-      message: ReactNode;
-      action?: { label?: string; onClick?: () => void };
-      onDismiss?: () => void;
-    }>;
-    reconnecting?: boolean;
-  }>;
-
   const chooseScene = live?.chooseScene;
   // LIVE only while the Cast arrives: a joined room with nothing on air waits like a link with no stream.
   const signal = state === "live" && live ? live.signal : "live";
   const shown = chooseScene ? "waiting" : signal === "none" ? "waiting" : state;
   // An automatic join waits or runs.
-  const retrying = state === "joining" && tries > 0;
+  const retrying = state === "joining" && tries > 0 && !exhausted;
   const reconnecting = signal === "reconnecting";
   const chatFooter = `Jump into ${placeName} in Decentraland to participate in the chat.`;
 
@@ -289,11 +297,10 @@ export default function CastWatch({
       onClickCapture={onClickCapture}
     >
       <SitesLayout active="legal">
-        <Watcher
-          // The lobby names the place as the link does, before the join and after LEAVE.
-          streamName={fallbackPlaceName(watch.location)}
+        <StCastWatcher
+          streamName={placeName}
           state={shown}
-          reconnecting={signal !== "live"}
+          showLive={signal === "live"}
           sidebarOpen={shown === "live" && sidebarOpen}
           isTabMuted={isTabMuted}
           chatFooter={chatFooter}

@@ -197,9 +197,17 @@ pub async fn build_chunks(dir: &Path, out_core: &Path, out_smart: &Path) -> Resu
     verify_requires(out_core, &[])?;
     verify_requires(out_smart, &core_keys)?;
 
+    let core_crc32 = dcl_scene_authoring::prebuilt::chunk_crc32_hex(
+        &std::fs::read(out_core).with_context(|| format!("reading {}", out_core.display()))?,
+    );
+    let smart_crc32 = dcl_scene_authoring::prebuilt::chunk_crc32_hex(
+        &std::fs::read(out_smart).with_context(|| format!("reading {}", out_smart.display()))?,
+    );
     let registry = serde_json::json!({
         "core": core_keys,
         "smart": smart_keys,
+        "coreCrc32": core_crc32,
+        "smartCrc32": smart_crc32,
     });
     let manifest = out_core.with_file_name("registry.json");
     std::fs::write(&manifest, serde_json::to_vec_pretty(&registry)?)
@@ -229,42 +237,39 @@ async fn bundle_chunk(
     .await
 }
 
-#[derive(serde::Deserialize)]
-struct RegistryManifest {
-    #[serde(default)]
-    core: Vec<String>,
-    #[serde(default)]
-    smart: Vec<String>,
-}
-
-fn chunk_publishes(code: &str, spec: &str) -> bool {
-    if code.contains(&format!("\"{spec}\":")) || code.contains(&format!("'{spec}':")) {
-        return true;
-    }
-    if !spec.is_empty()
-        && spec
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$')
-    {
-        return code.contains(&format!(",{spec}:"))
-            || code.contains(&format!("{{{spec}:"))
-            || code.contains(&format!(" {spec}:"));
-    }
-    false
-}
-
 /// Verify that the installed prebuilt SDK chunks match this CLI's contract and
 /// publish every runtime registry key this CLI expects (`core`, plus `smart`
-/// when `include_smart` is true). Checks both the manifest (when present) and
-/// the actual chunk bytes — never scans emitted scene code.
-pub fn verify_prebuilt(project: &Project, chunks: &Prebuilt, include_smart: bool) -> Result<()> {
-    verify_prebuilt_parts(project, chunks, true, include_smart)
+/// when `include_smart` is true). When `check_archive` is true (scenes with
+/// composite scripts), also checks that `node_modules/.dcl-one-archive` matches
+/// this CLI's vendored archive. Never scans emitted scene code.
+pub fn verify_prebuilt(
+    project: &Project,
+    chunks: &Prebuilt,
+    include_smart: bool,
+    check_archive: bool,
+) -> Result<()> {
+    verify_prebuilt_parts(project, chunks, true, include_smart, check_archive)
 }
 
-/// Verify only the smart-item prebuilt contract (after `core` was already
-/// verified during the same build).
-pub(crate) fn verify_prebuilt_smart(project: &Project, chunks: &Prebuilt) -> Result<()> {
-    verify_prebuilt_parts(project, chunks, false, true)
+/// Verify only the portions of the prebuilt contract not already covered by
+/// `already`, returning the combined verified set.
+pub(crate) fn verify_prebuilt_delta(
+    project: &Project,
+    chunks: &Prebuilt,
+    already: crate::build::PrebuiltVerify,
+    need: crate::build::PrebuiltVerify,
+) -> Result<crate::build::PrebuiltVerify> {
+    let check_core = need.core && !already.core;
+    let check_smart = need.smart && !already.smart;
+    let check_archive = need.archive && !already.archive;
+    if check_core || check_smart || check_archive {
+        verify_prebuilt_parts(project, chunks, check_core, check_smart, check_archive)?;
+    }
+    Ok(crate::build::PrebuiltVerify {
+        core: already.core || need.core,
+        smart: already.smart || need.smart,
+        archive: already.archive || need.archive,
+    })
 }
 
 fn verify_prebuilt_parts(
@@ -272,6 +277,7 @@ fn verify_prebuilt_parts(
     chunks: &Prebuilt,
     check_core: bool,
     check_smart: bool,
+    check_archive: bool,
 ) -> Result<()> {
     let marker = project.root.join(crate::init::ARCHIVE_MARKER);
     if marker.exists() {
@@ -297,7 +303,7 @@ fn verify_prebuilt_parts(
             .why(format!("{} is empty", crate::init::ARCHIVE_MARKER))
             .into());
         }
-        if check_smart && trimmed != crate::init::vendored_archive_sha256() {
+        if check_archive && trimmed != crate::init::vendored_archive_sha256() {
             return Err(UserError::new(
                 "the installed vendored SDK toolchain is out of date for this version of dcl-scene-cli",
                 TrySteps::one(
@@ -328,8 +334,7 @@ fn verify_prebuilt_parts(
         candidate.is_file().then_some(candidate)
     });
 
-    let mut missing: Vec<String> = Vec::new();
-    if let Some(path) = manifest_path {
+    let manifest = if let Some(path) = manifest_path {
         let raw = std::fs::read_to_string(&path).map_err(|e| {
             anyhow::Error::from(
                 UserError::new(
@@ -341,7 +346,7 @@ fn verify_prebuilt_parts(
                 .why(format!("{}: {e}", path.display())),
             )
         })?;
-        let manifest: RegistryManifest = serde_json::from_str(&raw).map_err(|e| {
+        let parsed = dcl_scene_authoring::prebuilt::RegistryManifest::parse(&raw).map_err(|e| {
             anyhow::Error::from(
                 UserError::new(
                     "the installed prebuilt SDK registry manifest is invalid",
@@ -352,62 +357,85 @@ fn verify_prebuilt_parts(
                 .why(format!("{}: {e}", path.display())),
             )
         })?;
-        for key in &expected_core {
-            if !manifest.core.iter().any(|k| k == key) {
-                missing.push((*key).to_string());
-            }
-        }
-        for key in expected_smart {
-            if !manifest.smart.iter().any(|k| k == key) {
-                missing.push((*key).to_string());
-            }
-        }
-    }
+        Some(parsed)
+    } else {
+        None
+    };
 
-    // Always verify the actual chunk bytes too so a mixed install (updated
-    // registry.json beside stale chunk bytes) cannot slip through.
+    let mut missing: Vec<String> = Vec::new();
+    let mut mismatch_reason: Option<String> = None;
+
     if check_core {
-        let core_code = std::fs::read_to_string(&chunks.core)
+        let core_bytes = std::fs::read(&chunks.core)
             .with_context(|| format!("reading prebuilt core chunk {}", chunks.core.display()))?;
-        for key in &expected_core {
-            if !chunk_publishes(&core_code, key) {
-                missing.push((*key).to_string());
+        match dcl_scene_authoring::prebuilt::verify_chunk_bytes(
+            manifest.as_ref().map(|m| m.core.as_slice()),
+            manifest.as_ref().and_then(|m| m.core_crc32.as_deref()),
+            &core_bytes,
+            &expected_core,
+        ) {
+            Ok(()) => {}
+            Err(dcl_scene_authoring::prebuilt::ChunkCheckError::MissingKeys(keys)) => {
+                missing.extend(keys);
+            }
+            Err(dcl_scene_authoring::prebuilt::ChunkCheckError::ChecksumMismatch {
+                expected,
+                actual,
+            }) => {
+                mismatch_reason = Some(format!(
+                    "core.js checksum mismatch (expected {expected}, got {actual})"
+                ));
             }
         }
     }
     if check_smart {
-        let smart_code = match &chunks.smart {
-            Some(smart) => Some(
-                std::fs::read_to_string(smart)
-                    .with_context(|| format!("reading prebuilt smart chunk {}", smart.display()))?,
-            ),
-            None => None,
-        };
-        for key in expected_smart {
-            if !smart_code
-                .as_deref()
-                .is_some_and(|smart| chunk_publishes(smart, key))
-            {
-                missing.push((*key).to_string());
+        match &chunks.smart {
+            Some(smart) => {
+                let smart_bytes = std::fs::read(smart)
+                    .with_context(|| format!("reading prebuilt smart chunk {}", smart.display()))?;
+                match dcl_scene_authoring::prebuilt::verify_chunk_bytes(
+                    manifest.as_ref().map(|m| m.smart.as_slice()),
+                    manifest.as_ref().and_then(|m| m.smart_crc32.as_deref()),
+                    &smart_bytes,
+                    expected_smart,
+                ) {
+                    Ok(()) => {}
+                    Err(dcl_scene_authoring::prebuilt::ChunkCheckError::MissingKeys(keys)) => {
+                        missing.extend(keys);
+                    }
+                    Err(dcl_scene_authoring::prebuilt::ChunkCheckError::ChecksumMismatch {
+                        expected,
+                        actual,
+                    }) => {
+                        mismatch_reason = Some(format!(
+                            "smart.js checksum mismatch (expected {expected}, got {actual})"
+                        ));
+                    }
+                }
+            }
+            None => {
+                missing.extend(expected_smart.iter().map(|k| (*k).to_string()));
             }
         }
     }
 
-    if missing.is_empty() {
+    if missing.is_empty() && mismatch_reason.is_none() {
         return Ok(());
     }
-    missing.sort();
-    missing.dedup();
+    let why = if !missing.is_empty() {
+        missing.sort();
+        missing.dedup();
+        format!("missing from prebuilt registry: {}", missing.join(", "))
+    } else {
+        mismatch_reason.unwrap_or_default()
+    };
     Err(UserError::new(
         "the installed prebuilt SDK runtime chunks are out of date for this version of dcl-scene-cli",
         TrySteps::one(
             "re-install the vendored toolchain with dcl-scene-cli init --node-modules-only",
         ),
     )
-    .why(format!(
-        "missing from prebuilt registry: {}",
-        missing.join(", ")
-    ))
+    .why(why)
     .into())
 }
 
@@ -667,8 +695,9 @@ mod tests {
             format!("var s={{{smart_entries}}};module.exports=s;"),
         );
 
-        // 4. Stale .dcl-one-archive marker: core-only scene still succeeds with complete core.js,
-        //    while smart-item scene fails cleanly.
+        // 4. Stale .dcl-one-archive marker: core-only and scriptless editor scenes
+        //    still succeed with complete core.js/smart.js, while a scripted scene
+        //    fails cleanly so it refreshes the script runtime.
         t.write(crate::init::ARCHIVE_MARKER, "0000000000000000");
         let prebuilt_stale_archive = locate(&project);
         assert!(
@@ -682,6 +711,19 @@ mod tests {
                 false,
             )
             .unwrap()
+        );
+        assert!(
+            crate::build::install_smart_chunk(
+                &project,
+                prebuilt_stale_archive.as_ref(),
+                &t.0,
+                "bin/scene.js",
+                "bin/sdk-smart-items.js",
+                true,
+                false,
+            )
+            .unwrap(),
+            "scriptless editor scene must keep building after a CLI upgrade when chunks publish all keys"
         );
         let err_archive = crate::build::install_smart_chunk(
             &project,
@@ -749,5 +791,39 @@ mod tests {
             .unwrap()
         );
         assert!(t.0.join("bin/sdk-smart-items.js").exists());
+
+        // 7. Manifest with CRC32 checksum verifies chunks without scraping minified JS
+        //    and rejects tampered chunk bytes.
+        let opaque_smart = b"module.exports=Object.fromEntries(buildSmart());";
+        let smart_crc = dcl_scene_authoring::prebuilt::chunk_crc32_hex(opaque_smart);
+        let core_bytes = std::fs::read(t.0.join("node_modules/@dcl/sdk/prebuilt/core.js")).unwrap();
+        let core_crc = dcl_scene_authoring::prebuilt::chunk_crc32_hex(&core_bytes);
+        t.write(
+            "node_modules/@dcl/sdk/prebuilt/smart.js",
+            std::str::from_utf8(opaque_smart).unwrap(),
+        );
+        t.write(
+            "node_modules/@dcl/sdk/prebuilt/registry.json",
+            serde_json::to_string(&serde_json::json!({
+                "core": core_keys,
+                "smart": smart_keys,
+                "coreCrc32": core_crc,
+                "smartCrc32": smart_crc,
+            }))
+            .unwrap(),
+        );
+        let prebuilt_crc = locate(&project);
+        assert!(
+            verify_prebuilt(&project, prebuilt_crc.as_ref().unwrap(), true, true).is_ok(),
+            "CRC32-backed manifest should verify without text-scraping minified JS"
+        );
+        t.write("node_modules/@dcl/sdk/prebuilt/smart.js", "/* tampered */");
+        let err_crc =
+            verify_prebuilt(&project, prebuilt_crc.as_ref().unwrap(), true, true).unwrap_err();
+        let rendered_crc = format!("{:?}", err_crc.downcast_ref::<UserError>().unwrap());
+        assert!(
+            rendered_crc.contains("checksum mismatch"),
+            "tampered smart chunk should fail CRC32 verification: {rendered_crc}"
+        );
     }
 }

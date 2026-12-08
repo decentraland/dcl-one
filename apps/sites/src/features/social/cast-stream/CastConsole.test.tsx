@@ -11,6 +11,7 @@ vi.hoisted(() => {
 import { CatalystError } from "@/data/lib/catalyst/client";
 
 import CastConsole, { type LiveBindings } from "./CastConsole";
+import type { RoomLoss } from "../cast-live/session";
 import type { GoLiveFn, RequestPermissionsFn, ResolveTokenFn } from "./machine";
 
 const INFO = { placeName: "Test Plaza", placeId: "p1", location: "1,2", isWorld: false };
@@ -47,7 +48,6 @@ function setup(
     cameraOn: true,
     toggleMicrophone: vi.fn(),
     toggleCamera: vi.fn(),
-    devicesBusy: false,
     audioBlocked: false,
     enableAudio: vi.fn(),
     participants: 1,
@@ -137,11 +137,11 @@ describe("the Cast speaker page", () => {
     expect(goLive).toHaveBeenCalledTimes(1);
 
     cleanup();
-    let lost = (_removed: boolean) => {};
+    let lost = (_reason: RoomLoss) => {};
     const disconnected = setup({ live: { bindConnectionLost: (onLost) => ((lost = onLost), () => {}) } });
     fireEvent.click(await screen.findByRole("button", { name: "JOIN NOW" }));
     await screen.findByRole("button", { name: "Leave stream" });
-    act(() => lost(false));
+    act(() => lost("network"));
     fireEvent.click(await screen.findByRole("button", { name: "Rejoin" }));
     fireEvent.click(await screen.findByRole("button", { name: "JOIN NOW" }));
     await waitFor(() => expect(disconnected.goLive).toHaveBeenCalledTimes(2));
@@ -171,14 +171,16 @@ describe("the Cast speaker page", () => {
   });
 
   it.each([
-    { removed: true, title: "You were removed from this Cast", rejoin: 0 },
-    { removed: false, title: "Your cast was disconnected", rejoin: 1 },
-  ])("ends a room that went away with \"$title\" and $rejoin Rejoin", async ({ removed, title, rejoin }) => {
-    let lost = (_removed: boolean) => {};
+    { reason: "removed", title: "You were removed from this Cast", rejoin: 0 },
+    { reason: "ended", title: "This Cast has ended", rejoin: 1 },
+    { reason: "duplicate", title: "Connected in another tab", rejoin: 1 },
+    { reason: "network", title: "Your cast was disconnected", rejoin: 1 },
+  ] as const)("ends a room that went away ($reason) with \"$title\" and $rejoin Rejoin", async ({ reason, title, rejoin }) => {
+    let lost = (_reason: RoomLoss) => {};
     setup({ live: { bindConnectionLost: (onLost) => ((lost = onLost), () => {}) } });
     fireEvent.click(await screen.findByRole("button", { name: "JOIN NOW" }));
     await screen.findByRole("button", { name: "Leave stream" });
-    act(() => lost(removed));
+    act(() => lost(reason));
     const card = screen.getByRole("alertdialog", { name: title });
     expect(screen.queryAllByRole("button", { name: "Rejoin" })).toHaveLength(rejoin);
     // The card names Rejoin only beside its button, and says what it does.

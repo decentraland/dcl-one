@@ -173,11 +173,8 @@ The build bundles each script of a smart item (an entry of `asset-packs::Script`
 into the scene chunk, and the scene starts it before `main()`. A scene with a script loads the
 smart-item chunk.
 
-Differences from `@dcl/sdk-commands`: `--ignoreComposite` also leaves out the `initAssetPacks` call of
-an editor scene, so that scene starts the `asset-packs` Actions and Triggers only when its code imports
-and calls `initAssetPacks`. With `--watch`, each rebuild writes the generated entrypoint again, so a
-composite that does not parse stops every rebuild, also one of source files only, until the composite
-is fixed.
+Differences from `@dcl/sdk-commands`: when a scene has smart-item scripts, the startup system runs
+`_initializeScripts` even when the scene module exports no `main()`.
 
 The built-in pipeline bundles to `bin/index.js`, type-checks beside the build with incremental tsc
 (`.dcl-cache/`), and encodes `main.crdt` in Rust (`DCL_ONE_CRDT_VERIFY=1` compares with node).

@@ -7,7 +7,7 @@ const room = vi.hoisted(() => {
   Object.assign(window, { __vite_plugin_react_preamble_installed__: true });
   return {
     lost: false,
-    removed: false,
+    lossReason: "network" as "network" | "removed" | "ended" | "duplicate",
     reconnecting: null as string | null,
     publishing: { microphone: false, camera: false, screen_share: false },
     setMicrophone: vi.fn<(_: boolean) => Promise<void>>(),
@@ -36,7 +36,7 @@ vi.mock("./session", async (original) => ({
     setScreenShare: (on: boolean) => room.setScreenShare(on),
     canPlaybackAudio: () => true,
     disconnected: () => room.lost,
-    removed: () => room.removed,
+    lossReason: () => room.lossReason,
     subscribe: (l: () => void) => (room.listeners.add(l), () => room.listeners.delete(l)),
     disconnect: async () => {},
   }),
@@ -53,8 +53,8 @@ async function live() {
 }
 
 /** The room goes away. */
-function end(removed: boolean) {
-  Object.assign(room, { lost: true, removed });
+function end(lossReason: "network" | "removed" | "ended" | "duplicate") {
+  Object.assign(room, { lost: true, lossReason });
   act(() => room.listeners.forEach((l) => l()));
 }
 
@@ -62,7 +62,7 @@ afterEach(() => {
   cleanup();
   Object.assign(room, {
     lost: false,
-    removed: false,
+    lossReason: "network",
     reconnecting: null,
     publishing: { microphone: false, camera: false, screen_share: false },
   });
@@ -73,11 +73,16 @@ afterEach(() => {
 });
 
 describe("the Cast streamer page", () => {
-  it("tells a streamer that the server removed so, with no Rejoin", async () => {
+  it.each([
+    { reason: "removed", title: "You were removed from this Cast", rejoin: false },
+    { reason: "ended", title: "This Cast has ended", rejoin: true },
+    { reason: "duplicate", title: "Connected in another tab", rejoin: true },
+    { reason: "network", title: "Your cast was disconnected", rejoin: true },
+  ] as const)("shows \"$title\" on $reason with rejoin=$rejoin", async ({ reason, title, rejoin }) => {
     await live();
-    end(true);
-    expect(screen.getByRole("alertdialog", { name: "You were removed from this Cast" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Rejoin" })).toBeNull();
+    end(reason);
+    expect(screen.getByRole("alertdialog", { name: title })).toBeTruthy();
+    expect(screen.queryAllByRole("button", { name: "Rejoin" })).toHaveLength(rejoin ? 1 : 0);
   });
 
   it("ends a room that was gone before the page listened to it", async () => {
@@ -86,13 +91,6 @@ describe("the Cast streamer page", () => {
     render(<RouterProvider router={createMemoryRouter([{ path: "/", Component: Page }])} />);
     fireEvent.click(await screen.findByRole("button", { name: "JOIN NOW" }));
     expect(await screen.findByRole("alertdialog", { name: "Your cast was disconnected" })).toBeTruthy();
-  });
-
-  it("offers Rejoin to a streamer whose connection was lost", async () => {
-    await live();
-    end(false);
-    expect(screen.getByRole("alertdialog", { name: "Your cast was disconnected" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Rejoin" })).toBeTruthy();
   });
 
   it("cancels a pending microphone enable while connected and keeps Stop sharing across reconnect republish", async () => {
@@ -170,7 +168,7 @@ describe("the Cast streamer page", () => {
 
     // Start toggling mic on in session 1, then lose connection before it settles.
     fireEvent.click(screen.getByRole("button", { name: "Unmute microphone" }));
-    end(false);
+    end("network");
     // Dead session was cleared from React state so subscriptions were cleaned up.
     expect(room.listeners.size).toBe(0);
 

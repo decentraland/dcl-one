@@ -71,7 +71,7 @@ beforeEach(() => {
     identity: () => "watch:room:1",
     subscribe: () => () => {},
     disconnected: () => false,
-    removed: () => false,
+    lossReason: () => "network",
     reconnecting: () => null,
     onAir: () => true,
     videoOnAir: () => false,

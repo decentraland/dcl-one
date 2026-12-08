@@ -5,7 +5,8 @@ import { and, assign, fromPromise, setup } from "xstate";
 
 import { track as defaultTrack, type TrackContext, type TrackFn } from "@/core/lib/telemetry/track";
 
-import { JOIN_TIMEOUT_MS, NO_ANSWER, failureWords } from "../cast-live/answer";
+import { JOIN_TIMEOUT_MS, NO_ANSWER, TOKEN_TIMEOUT_MS, failureWords } from "../cast-live/answer";
+import type { RoomLoss } from "../cast-live/session";
 
 export type { TrackFn };
 
@@ -96,10 +97,10 @@ type CastContext = {
   /** What the page says of that join: the server's own words for its refusal, what to do about
    * the devices, or plain words. */
   joinWords?: string;
-  /** The room went away while live (closed, removed, or reconnection gave up). */
+  /** The room went away while live (closed, removed, duplicate, or reconnection gave up). */
   connectionLost: boolean;
-  /** The room ended the streamer on purpose: the Cast was closed or its link replaced. */
-  removed: boolean;
+  /** Why the room went away when `connectionLost` is true. */
+  lossReason?: RoomLoss;
   /** Joining again by itself after a lost room, until the cast is live again. */
   rejoining: boolean;
   /** A rejoin dropped the screen share: the browser needs a click to share again. */
@@ -122,8 +123,8 @@ type CastEvent =
   | { type: "TOGGLE_SCREENSHARE" }
   | { type: "SHARE_ENDED" }
   | { type: "DISMISS_SHARE_DROPPED" }
-  /** `removed`: the room ended the streamer on purpose, so the page does not join again. */
-  | { type: "CONNECTION_LOST"; removed?: boolean }
+  /** `reason`: why the room went away; defaults to `"network"`. */
+  | { type: "CONNECTION_LOST"; reason?: RoomLoss }
   | { type: "LEAVE" }
   | { type: "RETRY" };
 
@@ -131,6 +132,7 @@ export const CAST_EVENTS = {
   tokenChecked: "cast_token_checked",
   tokenValid: "cast_token_valid",
   invalidToken: "cast_invalid_token",
+  tokenUnreachable: "cast_token_unreachable",
   devicesSelected: "cast_devices_selected",
   permissionsGranted: "cast_permissions_granted",
   permissionsDenied: "cast_permissions_denied",
@@ -145,7 +147,7 @@ export const CAST_EVENTS = {
   ended: "cast_ended",
 } as const;
 
-export { JOIN_TIMEOUT_MS, NO_ANSWER };
+export { JOIN_TIMEOUT_MS, NO_ANSWER, TOKEN_TIMEOUT_MS };
 
 export const STATE_TO_SLUG = {
   tokenCheck: "token-check",
@@ -364,6 +366,12 @@ export const castMachine = setup({
         { reason: context.invalidReason ?? "Invalid streaming key" },
         context.trackCtx,
       ),
+    trackTokenUnreachable: ({ context }) =>
+      context.track(
+        CAST_EVENTS.tokenUnreachable,
+        { reason: context.invalidReason ?? NO_ANSWER },
+        context.trackCtx,
+      ),
     setDevices: assign({
       devices: ({ context, event }) =>
         event.type === "SELECT_DEVICES" ? event.devices : context.devices,
@@ -426,7 +434,7 @@ export const castMachine = setup({
       connectionLost: true,
       screenSharing: false,
       rejoining: false,
-      removed: ({ event }) => event.type === "CONNECTION_LOST" && event.removed === true,
+      lossReason: ({ event }) => (event.type === "CONNECTION_LOST" ? (event.reason ?? "network") : "network"),
     }),
     trackConnectionLost: ({ context }) =>
       context.track(
@@ -462,7 +470,7 @@ export const castMachine = setup({
     trackEnded: ({ context }) =>
       context.track(CAST_EVENTS.ended, { stub: isStub(context) }, context.trackCtx),
   },
-  delays: { tokenTimeout: 15_000, joinTimeout: JOIN_TIMEOUT_MS },
+  delays: { tokenTimeout: TOKEN_TIMEOUT_MS, joinTimeout: JOIN_TIMEOUT_MS },
   guards: {
     // The request failed (network, 5xx): the server did not refuse the key.
     unanswered: ({ event }) => {
@@ -474,7 +482,7 @@ export const castMachine = setup({
     joinOnGrant: ({ context }) => context.joinOnGrant,
     canRejoin: ({ context, event }) =>
       event.type === "CONNECTION_LOST" &&
-      event.removed !== true &&
+      (event.reason ?? "network") === "network" &&
       context.rejoins < MAX_AUTO_REJOINS,
     published: ({ event }) =>
       "output" in event && (event.output as { published: boolean }).published === true,
@@ -498,7 +506,6 @@ export const castMachine = setup({
     screenSharing: false,
     screenShareFailed: false,
     connectionLost: false,
-    removed: false,
     rejoining: false,
     shareDropped: false,
     rejoins: 0,
@@ -520,14 +527,22 @@ export const castMachine = setup({
           actions: ["setTokenResult", "trackTokenValid"],
         },
         onError: [
-          { guard: "unanswered", target: "unreachable", actions: ["setInvalidReason", "logInvalidReason"] },
+          {
+            guard: "unanswered",
+            target: "unreachable",
+            actions: ["setInvalidReason", "logInvalidReason", "trackTokenUnreachable"],
+          },
           { target: "invalid", actions: ["setInvalidReason", "logInvalidReason", "trackInvalidToken"] },
         ],
       },
       after: {
         tokenTimeout: {
           target: "unreachable",
-          actions: [assign({ invalidReason: NO_ANSWER, invalidWords: undefined }), "logInvalidReason"],
+          actions: [
+            assign({ invalidReason: NO_ANSWER, invalidWords: undefined }),
+            "logInvalidReason",
+            "trackTokenUnreachable",
+          ],
         },
       },
     },
@@ -686,7 +701,12 @@ export const castMachine = setup({
       on: {
         RETRY: {
           target: "tokenCheck",
-          actions: assign({ connectionLost: false, removed: false, screenSharing: false, screenShareFailed: false }),
+          actions: assign({
+            connectionLost: false,
+            lossReason: undefined,
+            screenSharing: false,
+            screenShareFailed: false,
+          }),
         },
       },
     },
@@ -748,7 +768,6 @@ export function resolveCastSnapshot(args: {
     screenSharing: false,
     screenShareFailed: false,
     connectionLost: false,
-    removed: false,
     rejoining: false,
     shareDropped: false,
     rejoins: 0,

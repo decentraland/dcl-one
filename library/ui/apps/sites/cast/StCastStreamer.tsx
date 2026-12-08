@@ -259,8 +259,6 @@ type StCastStreamerProps = {
   sharing?: boolean
   shareBusy?: boolean
   onToggleShare?: () => void
-  /** Blocks the microphone and camera while a toggle is under way. */
-  devicesBusy?: boolean
   /** Live: LEAVE STREAM. */
   onLeaveStream?: () => void
   /** Live: mute the Cast's audio in this tab. */
@@ -268,8 +266,8 @@ type StCastStreamerProps = {
   /** Live: the chat and people buttons; each is shown only with its handler. */
   onOpenChat?: () => void
   onOpenPeople?: () => void
-  /** Live, without the LIVE pill: the viewers do not receive the Cast. */
-  reconnecting?: boolean
+  /** Shows the LIVE pill in the live view; false while viewers do not receive the Cast. */
+  showLive?: boolean
 }
 
 export default function StCastStreamer({
@@ -302,12 +300,11 @@ export default function StCastStreamer({
   sharing = false,
   shareBusy = false,
   onToggleShare,
-  devicesBusy = false,
   onLeaveStream,
   onToggleTabMute,
   onOpenChat,
   onOpenPeople,
-  reconnecting = false
+  showLive = true
 }: StCastStreamerProps) {
   const pick = (kind: 'mic' | 'speaker' | 'camera') =>
     onPickDevice ? () => onPickDevice(kind) : undefined
@@ -382,7 +379,7 @@ export default function StCastStreamer({
           <div className="stcast__main">
             <div className="stcast__videocontainer">
               <div className="stcast__videoarea">
-                {!reconnecting && (
+                {showLive && (
                   <div className="stcast__livepill">
                     <LiveDotGlyph size={16} fill="#fff" />
                     LIVE
@@ -408,14 +405,12 @@ export default function StCastStreamer({
                   glyph={<MicGlyph size={24} fill="currentColor" />}
                   label={micOn === false ? 'Unmute microphone' : 'Mute microphone'}
                   on={micOn}
-                  disabled={devicesBusy}
                   onClick={onToggleMic}
                 />
                 <CircleControl
                   glyph={<VideocamGlyph size={24} fill="currentColor" />}
                   label={cameraOn === false ? 'Turn camera on' : 'Turn camera off'}
                   on={cameraOn}
-                  disabled={devicesBusy}
                   onClick={onToggleCamera}
                 />
                 <CircleControl

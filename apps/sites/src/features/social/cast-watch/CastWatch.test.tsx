@@ -8,6 +8,8 @@ vi.hoisted(() => {
 });
 vi.mock("../../components/chrome/SitesLayout", () => ({ default: ({ children }: { children: import("react").ReactNode }) => <>{children}</> }));
 
+import { StCastWatcher } from "@dcl/one-ui";
+
 import CastWatch, { type WatchLive, type WatchLoss } from "./CastWatch";
 
 const WATCH = { status: "live", location: "0,0", isWorld: false, placeName: "Test Plaza", identity: "Guest#1" } as const;
@@ -208,17 +210,34 @@ describe("the Cast watcher page", () => {
     expect(screen.getByText("Reconnecting\u{2026} (1 of 3)").closest(".cast-watch")?.getAttribute("data-state")).toBe("reconnecting");
   });
 
-  it("shows the end card and does not join again by itself when the server removed the watcher", async () => {
-    const join = vi.fn<WatchLive["join"]>(async () => ({ roomId: "room-1" }));
-    const lose = await watching({ join });
-    lose("removed");
-    const card = screen.getByRole("alertdialog", { name: "You were removed from this Cast" });
-    expect(document.activeElement).toBe(card);
-    expect(screen.queryByText("LIVE")).toBeNull();
-    expect(again()).toHaveLength(1);
-    await pass(60_000);
-    expect(join).toHaveBeenCalledTimes(1);
+  it("shows the place name in the lobby heading and chat footer", async () => {
+    const Page = () => (
+      <CastWatch trackCtx={{ sid: "sid", story: "cast/watch", variant: "stub" }} watch={WATCH} onTrack={vi.fn()} />
+    );
+    render(<RouterProvider router={createMemoryRouter([{ path: "/", Component: Page }])} />);
+    expect(await screen.findByRole("heading", { name: "Decentraland Cast from Test Plaza" })).toBeTruthy();
   });
+
+  it.each([
+    { reason: "removed", title: "You were removed from this Cast", canRejoin: 0 },
+    { reason: "ended", title: "This Cast has ended", canRejoin: 1 },
+    { reason: "duplicate", title: "Connected in another tab", canRejoin: 1 },
+  ] as const)(
+    "shows \"$title\" with $canRejoin Join again and does not auto-rejoin on $reason",
+    async ({ reason, title, canRejoin }) => {
+      const onTrack = vi.fn();
+      const join = vi.fn<WatchLive["join"]>(async () => ({ roomId: "room-1" }));
+      const lose = await watching({ join }, onTrack);
+      lose(reason);
+      const card = screen.getByRole("alertdialog", { name: title });
+      expect(document.activeElement).toBe(card);
+      expect(screen.queryByText("LIVE")).toBeNull();
+      expect(again()).toHaveLength(canRejoin);
+      expect(onTrack).toHaveBeenCalledWith("cast_watch_lost", { reason }, expect.anything());
+      await pass(60_000);
+      expect(join).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("ends the tries with the end card, and no Join again for a ban, when a new join is refused", async () => {
     const refused = { kind: "error", title: "You cannot join this Cast", message: "You are banned from this scene", again: false } as const;
@@ -287,5 +306,15 @@ describe("the Cast watcher page", () => {
     await pass(1_000);
     // No unhandled state update or timer firing after unmount.
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("lets StCastWatcher customize rejoinLabel and hide the LIVE pill via showLive", () => {
+    const { rerender } = render(
+      <StCastWatcher state="ended" canRejoin rejoinLabel="Reconnect now" />,
+    );
+    expect(screen.getByRole("button", { name: "Reconnect now" })).toBeTruthy();
+
+    rerender(<StCastWatcher state="live" showLive={false} />);
+    expect(screen.queryByText("LIVE")).toBeNull();
   });
 });

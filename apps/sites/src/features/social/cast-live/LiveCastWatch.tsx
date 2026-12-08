@@ -14,16 +14,20 @@ import type { TrackContext } from "@/core/lib/telemetry/track";
 import { usePageView } from "@/core/lib/telemetry/page-view";
 
 import CastWatch, { type WatchJoin, type WatchLive, type WatchLoss, type WatchRefusal } from "../cast-watch/CastWatch";
-import { JOIN_TIMEOUT_MS, NO_ANSWER } from "./answer";
+import { JOIN_TIMEOUT_MS, REJOIN_TIMEOUT_MS, TRY_AGAIN, answeredIn } from "./answer";
 import { WatcherStage, useCastTracks, useWatcherStage } from "./CastStage";
 import { CAST_WATCHER_TITLE, castPageView, type CastPageInfo } from "./page-view";
 import { canDecode, joinCast, onRoomLost, type CastSession } from "./session";
 import { stalledCast } from "./stage";
 
+export { REJOIN_TIMEOUT_MS, answeredIn };
+
 /** How the gatekeeper's refusals of `POST /cast/watcher-token` read on the page. Null for a
- * request that failed, which is no refusal. */
+ * request that failed (network, 5xx, 429), which is no refusal. */
 export function watchRefusal(err: unknown): WatchRefusal | null {
-  if (!(err instanceof CatalystError) || err.status < 400 || err.status >= 500) return null;
+  if (!(err instanceof CatalystError) || err.status < 400 || err.status >= 500 || err.status === 429) {
+    return null;
+  }
   const server = err.serverMessage ? err.message : "";
   if (err.status === 404 && !server.includes("place found")) {
     return {
@@ -39,12 +43,20 @@ export function watchRefusal(err: unknown): WatchRefusal | null {
       message: "The stream link for this place has expired.",
     };
   }
+  if (err.status === 401 || err.status === 403) {
+    return {
+      kind: "error",
+      title: "You cannot join this Cast",
+      message: server || "Access denied.",
+      // A ban holds for a new join; a world's access can come back.
+      again: err.status !== 403 && !server.includes("deny-listed"),
+    };
+  }
   return {
     kind: "error",
-    title: "You cannot join this Cast",
-    message: server || "Access denied.",
-    // A ban holds for a new join; a place or a world's access can come back.
-    again: err.status !== 403 && !server.includes("deny-listed"),
+    title: "Could not join the cast",
+    message: server || TRY_AGAIN,
+    again: true,
   };
 }
 
@@ -55,44 +67,11 @@ export type WatchDeps = {
 
 const LIVE_DEPS: WatchDeps = { getToken: getWatcherToken, join: (c, o) => joinCast(c, o) };
 
-/** An automatic join has this long to answer, so the three tries of a lost Cast end in 47 s (their
- * waits and three bounds), not in 152 s. A join by a click keeps `JOIN_TIMEOUT_MS`. */
-export const REJOIN_TIMEOUT_MS = 10_000;
-
 /** How often the page asks the browser for the codec of a video it could not decode, and how
  * many times it joins again for it. Longer than `REJOIN_TIMEOUT_MS`: a join has its answer
  * before the next. */
 const CODEC_RETRY_MS = 15_000;
 const CODEC_REJOINS = 3;
-
-/** `run`'s answer, or a rejection with `NO_ANSWER` when it has none in `ms`: its signal aborts
- * then, as it does with `signal`. A run the page abandoned (`signal`) is never rejected. */
-export function answeredIn<T>(ms: number, signal: AbortSignal, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
-  const controller = new AbortController();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const forwardAbort = () => {
-    clearTimeout(timer);
-    controller.abort(signal.reason);
-  };
-  if (signal.aborted) {
-    forwardAbort();
-  } else {
-    signal.addEventListener("abort", forwardAbort, { once: true });
-  }
-  const late = new Promise<never>((_, reject) => {
-    if (signal.aborted) return;
-    timer = setTimeout(() => {
-      if (signal.aborted) return;
-      const err = new Error(NO_ANSWER);
-      controller.abort(err);
-      reject(err);
-    }, ms);
-  });
-  return Promise.race([run(controller.signal), late]).finally(() => {
-    clearTimeout(timer);
-    signal.removeEventListener("abort", forwardAbort);
-  });
-}
 
 /** One watcher join: the signed token, then the room. A join the page abandoned (`signal`)
  * disconnects whatever it connected and answers null. */
@@ -231,13 +210,13 @@ export default function LiveCastWatch({
   const bindLost = useCallback(
     (onLost: (why: WatchLoss) => void) => {
       if (!session) return () => {};
-      return onRoomLost(session, (removed) => {
+      return onRoomLost(session, (reason) => {
         // Our own leave clears the ref first; anything else is a lost room.
         if (sessionRef.current !== session) return;
         aborter.current?.abort();
         sessionRef.current = null;
         setSession(null);
-        onLost(removed ? "removed" : "network");
+        onLost(reason);
       });
     },
     [session],

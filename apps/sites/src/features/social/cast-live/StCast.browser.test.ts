@@ -85,10 +85,11 @@ describe.each([
     }
   }, 30_000);
 
-  async function evaluate<T>(page: ReactElement, expression: string): Promise<T> {
+  async function evaluate<T>(page: ReactElement, expression: string, headerHeight = width < 992 ? 64 : 92, setVar = false): Promise<T> {
     // The site header above the page: 64px below 992px, 92px from there.
-    currentHtml = `<!doctype html><style>body{margin:0}${css}</style><div class="ui2">
-      <header aria-label="Site header" style="height:${width < 992 ? 64 : 92}px"></header>${renderToStaticMarkup(page)}</div>`;
+    const varStyle = setVar ? ` style="--site-header-h:${headerHeight}px"` : "";
+    currentHtml = `<!doctype html><style>body{margin:0}${css}</style><div class="ui2"${varStyle}>
+      <header aria-label="Site header" style="height:${headerHeight}px"></header>${renderToStaticMarkup(page)}</div>`;
     await session.navigate(baseUrl);
     const { result } = (await session.send("Runtime.evaluate", { expression, returnByValue: true })) as { result: { value: T } };
     return result.value;
@@ -123,4 +124,16 @@ describe.each([
     expect(video.covered).toBe(false);
     expect(Math.min(video.width, video.height)).toBeGreaterThanOrEqual(200);
   });
+
+  it.each(["streamerNotice", "watcherNotice"] as const)(
+    "should keep %s notices below a taller site header via --site-header-h",
+    async (page) => {
+      expect(await evaluate<Layout>(pages[page], LAYOUT, 120, true)).toEqual({
+        overlaps: [],
+        outside: [],
+        cut: [],
+        overflow: 0,
+      });
+    },
+  );
 });

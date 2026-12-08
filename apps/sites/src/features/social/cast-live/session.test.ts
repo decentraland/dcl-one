@@ -1,7 +1,23 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Room, RoomEvent as RoomEventEnum } from "livekit-client";
+import {
+  DisconnectReason,
+  ParticipantKind,
+  SubscriptionError,
+  type Room,
+  type RoomEvent as RoomEventEnum,
+} from "livekit-client";
 
-import { INGRESS_VIDEO_MS, RECONNECT_LIMIT_MS, STALL_MS, canDecode, joinCast, onRoomLost, sessionOf } from "./session";
+import {
+  INGRESS_VIDEO_MS,
+  RECONNECT_LIMIT_MS,
+  STALL_MS,
+  canDecode,
+  joinCast,
+  onRoomLost,
+  sessionOf,
+  type LiveKitEnums,
+  type RoomLoss,
+} from "./session";
 
 // The string values of livekit-client's RoomEvent members this module listens to.
 const RoomEvent = {
@@ -22,6 +38,8 @@ const RoomEvent = {
   Disconnected: "disconnected",
   ConnectionQualityChanged: "connectionQualityChanged",
 } as unknown as typeof RoomEventEnum;
+
+const LK: LiveKitEnums = { RoomEvent, DisconnectReason, SubscriptionError, ParticipantKind };
 
 type Pub = { source: string; trackSid: string; isMuted: boolean; track: object | undefined; isEnabled?: boolean; kind?: string; mimeType?: string };
 
@@ -99,7 +117,7 @@ describe("sessionOf", () => {
     ] as const) {
       room.remoteParticipants.set(identity, { identity, trackPublications });
     }
-    expect(sessionOf(room as unknown as Room, RoomEvent).participantCount()).toBe(3);
+    expect(sessionOf(room as unknown as Room, LK).participantCount()).toBe(3);
   });
 
   it("counts the page one time while the room of a new join lists the page's earlier connection", () => {
@@ -109,7 +127,7 @@ describe("sessionOf", () => {
     for (const identity of ["watch:room:other", "0b9d2f6e-1c57-4c1e-9a53-0d7c1c2a4e11-streamer", "watch:room:first"]) {
       room.remoteParticipants.set(identity, { identity, trackPublications: new Map<string, Pub>() });
     }
-    const s = sessionOf(room as unknown as Room, RoomEvent);
+    const s = sessionOf(room as unknown as Room, LK);
     const own = new Set(["watch:room:first"]);
     expect(s.participantCount(own)).toBe(2);
     room.remoteParticipants.delete("watch:room:first");
@@ -121,7 +139,7 @@ describe("sessionOf", () => {
   it("is on air only while another participant has an unmuted track", () => {
     const room = standInRoom();
     const pub = (isMuted: boolean): Pub => ({ source: "camera", trackSid: "TR_a", isMuted, track: undefined });
-    const s = sessionOf(room as unknown as Room, RoomEvent);
+    const s = sessionOf(room as unknown as Room, LK);
     const theirs = new Map([["a", pub(true)]]);
     room.localParticipant.trackPublications.set("a", pub(false));
     room.remoteParticipants.set("s", { identity: "stream:place:access:uuid", trackPublications: theirs });
@@ -133,7 +151,11 @@ describe("sessionOf", () => {
   /** An RTMP ingress (livekit's `ParticipantKind.INGRESS`) that joins and publishes its sound. */
   function ingressWithSound(room: ReturnType<typeof standInRoom>) {
     const pubs = new Map<string, Pub>();
-    room.remoteParticipants.set("i", { identity: "0b9d2f6e-1c57-4c1e-9a53-0d7c1c2a4e11-streamer", kind: 1, trackPublications: pubs });
+    room.remoteParticipants.set("i", {
+      identity: "0b9d2f6e-1c57-4c1e-9a53-0d7c1c2a4e11-streamer",
+      kind: ParticipantKind.INGRESS,
+      trackPublications: pubs,
+    });
     room.emit(RoomEvent.ParticipantConnected);
     vi.advanceTimersByTime(25);
     pubs.set("a", { source: "microphone", kind: "audio", trackSid: "TR_a", isMuted: false, track: {} });
@@ -144,7 +166,7 @@ describe("sessionOf", () => {
   it("must get a picture from an RTMP ingress on air whose video is published 4.6 s after its sound", () => {
     vi.useFakeTimers();
     const room = standInRoom();
-    const s = sessionOf(room as unknown as Room, RoomEvent);
+    const s = sessionOf(room as unknown as Room, LK);
     const pubs = ingressWithSound(room);
     expect([s.onAir(), s.videoOnAir()]).toEqual([true, true]);
     vi.advanceTimersByTime(4_590);
@@ -158,7 +180,7 @@ describe("sessionOf", () => {
   it("takes an RTMP ingress with no video after INGRESS_VIDEO_MS for a Cast with no video, and says so", () => {
     vi.useFakeTimers();
     const room = standInRoom();
-    const s = sessionOf(room as unknown as Room, RoomEvent);
+    const s = sessionOf(room as unknown as Room, LK);
     ingressWithSound(room);
     expect(s.videoOnAir()).toBe(true);
     const heard = vi.fn();
@@ -173,7 +195,7 @@ describe("sessionOf", () => {
     const room = standInRoom();
     const microphone: Pub = { source: "microphone", kind: "audio", trackSid: "TR_a", isMuted: false, track: {} };
     room.remoteParticipants.set("s", { identity: "stream:place:access:uuid", kind: 0, trackPublications: new Map([["a", microphone]]) });
-    const s = sessionOf(room as unknown as Room, RoomEvent);
+    const s = sessionOf(room as unknown as Room, LK);
     expect([s.onAir(), s.videoOnAir()]).toEqual([true, false]);
   });
 
@@ -188,7 +210,7 @@ describe("sessionOf", () => {
         ["c", { source: "camera", trackSid: "TR_c", isMuted: false, track: undefined }],
       ]),
     });
-    const s = sessionOf(room as unknown as Room, RoomEvent);
+    const s = sessionOf(room as unknown as Room, LK);
     expect(s.tracks().map(({ key, source, muted, local }) => ({ key, source, muted, local }))).toEqual([
       { key: "stream:p:1/TR_a", source: "camera", muted: false, local: true },
       { key: "0xabc/TR_b", source: "microphone", muted: true, local: false },
@@ -200,7 +222,7 @@ describe("sessionOf", () => {
 
   it("has a video on air while another participant has an unmuted one, subscribed or not", () => {
     const room = standInRoom();
-    const s = sessionOf(room as unknown as Room, RoomEvent);
+    const s = sessionOf(room as unknown as Room, LK);
     const pub: Pub = { source: "screen_share", kind: "video", trackSid: "TR_v", isMuted: true, track: undefined };
     room.remoteParticipants.set("s", { identity: "stream:place:uuid", trackPublications: new Map([["v", pub], ["a", { ...pub, kind: "audio", isMuted: false }]]) });
     expect(s.videoOnAir()).toBe(false);
@@ -211,7 +233,7 @@ describe("sessionOf", () => {
   it("says a track has a picture once an element it is attached to shows a frame, tells its listeners immediately and on resize, and detaches listeners cleanly", () => {
     const room = standInRoom();
     const { track } = remoteCamera(room);
-    const s = sessionOf(room as unknown as Room, RoomEvent);
+    const s = sessionOf(room as unknown as Room, LK);
     const on = vi.fn();
     room.emit("trackSubscribed", { on });
     const listener = vi.fn();
@@ -245,16 +267,15 @@ describe("sessionOf", () => {
 
   it("names the codec of a video that the server refused for it, while the video is on air with no track", () => {
     const room = standInRoom();
-    const s = sessionOf(room as unknown as Room, RoomEvent);
+    const s = sessionOf(room as unknown as Room, LK);
     const listener = vi.fn();
     s.subscribe(listener);
     const pub: Pub = { source: "camera", kind: "video", mimeType: "video/H264", trackSid: "TR_v", isMuted: false, track: undefined };
     const ingress = { identity: "uuid-streamer", trackPublications: new Map([["TR_v", pub]]) };
     room.remoteParticipants.set("i", ingress);
-    // livekit's SubscriptionError: 2 = the track was not found, 1 = no codec of it for this browser.
-    room.emit("trackSubscriptionFailed", "TR_v", ingress, 2);
+    room.emit("trackSubscriptionFailed", "TR_v", ingress, SubscriptionError.SE_TRACK_NOTFOUND);
     expect(s.undecodable()).toBeNull();
-    room.emit("trackSubscriptionFailed", "TR_v", ingress, 1);
+    room.emit("trackSubscriptionFailed", "TR_v", ingress, SubscriptionError.SE_CODEC_UNSUPPORTED);
     expect(s.undecodable()).toBe("video/H264");
     expect(listener).toHaveBeenCalledTimes(2);
 
@@ -271,7 +292,7 @@ describe("sessionOf", () => {
 
   it("is already disconnected when its listeners hear the room close, and a later leave does not call the room", async () => {
     const room = standInRoom();
-    const s = sessionOf(room as unknown as Room, RoomEvent);
+    const s = sessionOf(room as unknown as Room, LK);
     const seen: boolean[] = [];
     s.subscribe(() => seen.push(s.disconnected()));
     room.emit("connectionStateChanged", "disconnected");
@@ -284,10 +305,10 @@ describe("sessionOf", () => {
   it("tells of a lost room one time, also of a room that was gone before it listened", () => {
     for (const early of [true, false]) {
       const room = standInRoom();
-      const s = sessionOf(room as unknown as Room, RoomEvent);
+      const s = sessionOf(room as unknown as Room, LK);
       const end = () => {
         room.emit("connectionStateChanged", "disconnected");
-        room.emit("disconnected", 4);
+        room.emit("disconnected", DisconnectReason.PARTICIPANT_REMOVED);
       };
       const onLost = vi.fn();
       if (early) end();
@@ -296,22 +317,29 @@ describe("sessionOf", () => {
       expect(onLost).toHaveBeenCalledTimes(early ? 1 : 0);
       if (!early) end();
       room.emit("participantConnected");
-      expect(onLost.mock.calls).toEqual([[true]]);
+      expect(onLost.mock.calls).toEqual([["removed"]]);
       stop();
     }
   });
 
-  it("tells a removal by the server from a lost connection when its listeners hear the room close", () => {
-    // livekit's DisconnectReason: none when its retries end, 1 at the page's limit, 3 a server that stops.
-    const reasons = [[undefined, false], [1, false], [3, false], [2, true], [4, true], [5, true], [10, true]] as const;
-    for (const [reason, removed] of reasons) {
+  it("classifies server disconnect reasons distinctly from a lost connection when its listeners hear the room close", () => {
+    const reasons: ReadonlyArray<readonly [DisconnectReason | undefined, RoomLoss]> = [
+      [undefined, "network"],
+      [DisconnectReason.CLIENT_INITIATED, "network"],
+      [DisconnectReason.SERVER_SHUTDOWN, "network"],
+      [DisconnectReason.DUPLICATE_IDENTITY, "duplicate"],
+      [DisconnectReason.PARTICIPANT_REMOVED, "removed"],
+      [DisconnectReason.ROOM_DELETED, "ended"],
+      [DisconnectReason.ROOM_CLOSED, "ended"],
+    ];
+    for (const [reason, expected] of reasons) {
       const room = standInRoom();
-      const s = sessionOf(room as unknown as Room, RoomEvent);
-      const seen: boolean[] = [];
-      s.subscribe(() => seen.push(s.disconnected() && s.removed()));
+      const s = sessionOf(room as unknown as Room, LK);
+      const seen: Array<[boolean, RoomLoss]> = [];
+      s.subscribe(() => seen.push([s.disconnected(), s.lossReason()]));
       room.emit("connectionStateChanged", "disconnected");
       room.emit("disconnected", reason);
-      expect(seen).toEqual([removed]);
+      expect(seen).toEqual([[true, expected]]);
     }
   });
 
@@ -331,7 +359,7 @@ describe("sessionOf audio", () => {
     const room = standInRoom();
     room.canPlaybackAudio = false;
     remoteMicrophone(room);
-    const s = sessionOf(room as unknown as Room, RoomEvent);
+    const s = sessionOf(room as unknown as Room, LK);
     const listener = vi.fn();
     s.subscribe(listener);
     expect(s.canPlaybackAudio()).toBe(false);
@@ -343,7 +371,7 @@ describe("sessionOf audio", () => {
   it("follows the audio elements, not the room, and tells its listeners when one starts to play", () => {
     const room = standInRoom();
     room.canPlaybackAudio = false;
-    const s = sessionOf(room as unknown as Room, RoomEvent);
+    const s = sessionOf(room as unknown as Room, LK);
     expect(s.canPlaybackAudio()).toBe(true);
 
     const { element, track } = remoteMicrophone(room);
@@ -366,7 +394,7 @@ describe("sessionOf", () => {
 
   it("answers false for a cancelled screen picker and true once a share publishes", async () => {
     const room = standInRoom();
-    const s = sessionOf(room as unknown as Room, RoomEvent);
+    const s = sessionOf(room as unknown as Room, LK);
     room.localParticipant.createScreenTracks.mockRejectedValueOnce(new Error("NotAllowedError"));
     expect(await s.setScreenShare(true)).toBe(false);
     const screenTrack = { stop: vi.fn() };
@@ -385,7 +413,7 @@ describe("sessionOf", () => {
     pickerRoom.localParticipant.createScreenTracks.mockImplementationOnce(
       () => new Promise((resolve) => (resolvePicker = resolve)),
     );
-    const sPicker = sessionOf(pickerRoom as unknown as Room, RoomEvent);
+    const sPicker = sessionOf(pickerRoom as unknown as Room, LK);
     const sharing = sPicker.setScreenShare(true);
     await sPicker.disconnect();
     const lateVideo = { stop: vi.fn() };
@@ -404,7 +432,7 @@ describe("sessionOf", () => {
     publishRoom.localParticipant.publishTrack.mockImplementationOnce(
       () => new Promise((resolve) => (resolvePublish = resolve)),
     );
-    const sPublish = sessionOf(publishRoom as unknown as Room, RoomEvent);
+    const sPublish = sessionOf(publishRoom as unknown as Room, LK);
     const publishing = sPublish.setScreenShare(true);
     await vi.waitFor(() => expect(publishRoom.localParticipant.publishTrack).toHaveBeenCalledTimes(1));
 
@@ -429,7 +457,7 @@ describe("sessionOf", () => {
       .mockResolvedValueOnce({ source: "screen_share", track: screenTrack });
     reconnectRoom.disconnect.mockImplementation(() => new Promise<void>(() => {}));
 
-    const s1 = sessionOf(reconnectRoom as unknown as Room, RoomEvent);
+    const s1 = sessionOf(reconnectRoom as unknown as Room, LK);
     await s1.setCamera(true);
     await s1.setScreenShare(true);
 
@@ -456,7 +484,7 @@ describe("sessionOf", () => {
     dupRoom.localParticipant.setMicrophoneEnabled.mockResolvedValue({ source: "microphone", track: micTrack });
     dupRoom.localParticipant.setCameraEnabled.mockResolvedValue({ source: "camera", track: camTrack2 });
 
-    const s2 = sessionOf(dupRoom as unknown as Room, RoomEvent);
+    const s2 = sessionOf(dupRoom as unknown as Room, LK);
     await s2.setMicrophone(true);
     await s2.setCamera(true);
     expect(dupRoom.localParticipant.createTracks).toHaveBeenCalledTimes(2);
@@ -478,7 +506,7 @@ describe("sessionOf", () => {
     cancelRoom.localParticipant.createScreenTracks.mockImplementationOnce(
       () => new Promise((resolve) => (resolvePicker = resolve)),
     );
-    const s3 = sessionOf(cancelRoom as unknown as Room, RoomEvent);
+    const s3 = sessionOf(cancelRoom as unknown as Room, LK);
     const enabling = s3.setScreenShare(true);
     const disabling = s3.setScreenShare(false);
     const lateTrack = { stop: vi.fn() };
@@ -501,7 +529,7 @@ describe("sessionOf", () => {
     stopRoom.localParticipant.setScreenShareEnabled.mockImplementationOnce(
       () => new Promise((_, reject) => (rejectDisable = reject)),
     );
-    const s4 = sessionOf(stopRoom as unknown as Room, RoomEvent);
+    const s4 = sessionOf(stopRoom as unknown as Room, LK);
     expect(await s4.setScreenShare(true)).toBe(true);
 
     const stopping = s4.setScreenShare(false);
@@ -524,7 +552,7 @@ describe("sessionOf", () => {
       .mockResolvedValueOnce({ source: "camera", track: endedCam });
     endedRoom.localParticipant.setMicrophoneEnabled.mockResolvedValue({ source: "microphone", track: endedMic });
     endedRoom.localParticipant.setCameraEnabled.mockResolvedValue({ source: "camera", track: endedCam });
-    const s5 = sessionOf(endedRoom as unknown as Room, RoomEvent);
+    const s5 = sessionOf(endedRoom as unknown as Room, LK);
     await s5.setMicrophone(true);
     await s5.setCamera(true);
     expect(endedRoom.localParticipant.createTracks).toHaveBeenCalledTimes(2);
@@ -552,7 +580,7 @@ describe("sessionOf", () => {
   it("owns and synchronously stops brand-new captures started while reconnecting on disable or disconnect", async () => {
     // 1. Disable while publishTrack is blocked on reconnect stops screen share, camera, and microphone immediately.
     const r1 = standInRoom();
-    const s1 = sessionOf(r1 as unknown as Room, RoomEvent);
+    const s1 = sessionOf(r1 as unknown as Room, LK);
     r1.emit("connectionStateChanged", "reconnecting");
     const stopScreenVideo = vi.fn();
     const stopScreenAudio = vi.fn();
@@ -590,7 +618,7 @@ describe("sessionOf", () => {
 
     // 2. Disconnecting while publishTrack is blocked on reconnect stops all newly created captures immediately.
     const r2 = standInRoom();
-    const s2 = sessionOf(r2 as unknown as Room, RoomEvent);
+    const s2 = sessionOf(r2 as unknown as Room, LK);
     r2.emit("connectionStateChanged", "reconnecting");
     const stopScreen2 = vi.fn();
     const stopCam2 = vi.fn();
@@ -619,7 +647,7 @@ describe("sessionOf", () => {
     // 1. Existing camera disabled during reconnect while publication is temporarily removed;
     // LiveKit republishes a restarted camera track -> must be stopped immediately on publish AND on disconnect.
     const r1 = standInRoom();
-    const s1 = sessionOf(r1 as unknown as Room, RoomEvent);
+    const s1 = sessionOf(r1 as unknown as Room, LK);
     const initialCam = { source: "camera", stop: vi.fn(), mute: vi.fn().mockResolvedValue(undefined) };
     r1.localParticipant.createTracks.mockResolvedValueOnce([initialCam]);
     r1.localParticipant.publishTrack.mockResolvedValueOnce({ source: "camera", track: initialCam });
@@ -648,7 +676,7 @@ describe("sessionOf", () => {
     // 2. Screen share ended via the browser's own "Stop sharing" bar during reconnect
     // leaves an ended track; next share during reconnect must use createScreenTracks (owned immediately).
     const r2 = standInRoom();
-    const s2 = sessionOf(r2 as unknown as Room, RoomEvent);
+    const s2 = sessionOf(r2 as unknown as Room, LK);
     const oldScreen = { source: "screen_share", mediaStreamTrack: { readyState: "live" }, stop: vi.fn() };
     r2.localParticipant.createScreenTracks.mockResolvedValueOnce([oldScreen]);
     r2.localParticipant.publishTrack.mockResolvedValueOnce({ source: "screen_share", track: oldScreen });
@@ -674,7 +702,7 @@ describe("sessionOf", () => {
 
   it("stops leftover screen audio and keeps fresh display capture session-owned when only display video ended during reconnect", async () => {
     const r = standInRoom();
-    const s = sessionOf(r as unknown as Room, RoomEvent);
+    const s = sessionOf(r as unknown as Room, LK);
     const oldVideo = { source: "screen_share", mediaStreamTrack: { readyState: "live" }, stop: vi.fn() };
     const oldAudio = { source: "screen_share_audio", mediaStreamTrack: { readyState: "live" }, stop: vi.fn() };
     r.localParticipant.createScreenTracks.mockResolvedValueOnce([oldVideo, oldAudio]);
@@ -707,7 +735,7 @@ describe("sessionOf", () => {
 
   it("is reconnecting while LiveKit restores the signal or the connection, and while the server lost this page's media", () => {
     const room = standInRoom();
-    const s = sessionOf(room as unknown as Room, RoomEvent);
+    const s = sessionOf(room as unknown as Room, LK);
     const seen: Array<string | null> = [];
     s.subscribe(() => seen.push(s.reconnecting()));
     for (const state of ["signalReconnecting", "connected", "reconnecting", "connected"]) {
@@ -722,7 +750,7 @@ describe("sessionOf", () => {
     const room = standInRoom();
     const other = { identity: "watch:room:uuid", trackPublications: new Map<string, Pub>() };
     room.remoteParticipants.set("w", other);
-    const s = sessionOf(room as unknown as Room, RoomEvent);
+    const s = sessionOf(room as unknown as Room, LK);
     const listener = vi.fn();
     s.subscribe(listener);
     room.emit("connectionQualityChanged", "poor", other);
@@ -735,7 +763,7 @@ describe("sessionOf", () => {
     vi.useFakeTimers();
     const room = standInRoom();
     const media = remoteCamera(room);
-    const s = sessionOf(room as unknown as Room, RoomEvent);
+    const s = sessionOf(room as unknown as Room, LK);
     const listener = vi.fn();
     s.subscribe(listener);
     const stalled = () => s.tracks()[0]!.stalled;
@@ -760,7 +788,7 @@ describe("sessionOf", () => {
     const pub: Pub = { source: "microphone", kind: "audio", trackSid: "TR_a", isMuted: false, isEnabled: true, track: bare };
     room.remoteParticipants.set("a", { identity: "stream:place:other", trackPublications: new Map([["a", pub]]) });
     remoteCamera(room);
-    const s = sessionOf(room as unknown as Room, RoomEvent);
+    const s = sessionOf(room as unknown as Room, LK);
     await vi.advanceTimersByTimeAsync(STALL_MS + 2_000);
     expect(s.tracks().map((t) => [t.source, t.stalled])).toEqual([["microphone", false], ["camera", true]]);
     await s.disconnect();
@@ -771,7 +799,7 @@ describe("sessionOf", () => {
     for (const pub of [{ isMuted: true }, { isEnabled: false }]) {
       const room = standInRoom();
       remoteCamera(room, pub);
-      const s = sessionOf(room as unknown as Room, RoomEvent);
+      const s = sessionOf(room as unknown as Room, LK);
       await vi.advanceTimersByTimeAsync(STALL_MS * 3);
       expect(s.tracks()[0]!.stalled).toBe(false);
       await s.disconnect();
@@ -783,7 +811,7 @@ describe("sessionOf", () => {
     for (const limit of [undefined, RECONNECT_LIMIT_MS.streamer]) {
       const ms = limit ?? RECONNECT_LIMIT_MS.watcher;
       const room = standInRoom();
-      sessionOf(room as unknown as Room, RoomEvent, limit);
+      sessionOf(room as unknown as Room, LK, limit);
       room.emit("connectionStateChanged", "signalReconnecting");
       await vi.advanceTimersByTimeAsync(ms - 1);
       room.emit("connectionStateChanged", "connected");
@@ -802,7 +830,7 @@ describe("sessionOf", () => {
     vi.useFakeTimers();
     const hungRoom = standInRoom();
     hungRoom.disconnect.mockImplementation(() => new Promise<void>(() => {}));
-    const s1 = sessionOf(hungRoom as unknown as Room, RoomEvent, 5_000);
+    const s1 = sessionOf(hungRoom as unknown as Room, LK, 5_000);
     hungRoom.emit("connectionStateChanged", "reconnecting");
     await vi.advanceTimersByTimeAsync(5_000);
     expect(s1.disconnected()).toBe(true);
@@ -826,7 +854,7 @@ describe("sessionOf", () => {
       track: { stop: stopCam },
     });
     hungLeave.disconnect.mockImplementation(() => new Promise<void>(() => {}));
-    const s2 = sessionOf(hungLeave as unknown as Room, RoomEvent);
+    const s2 = sessionOf(hungLeave as unknown as Room, LK);
     let left = false;
     const leaving = s2.disconnect().then(() => {
       left = true;
@@ -852,7 +880,7 @@ describe("sessionOf", () => {
     r1.localParticipant.publishTrack
       .mockResolvedValueOnce({ source: "screen_share", track: videoTrack })
       .mockRejectedValueOnce(new Error("audio publish failed"));
-    const s1 = sessionOf(r1 as unknown as Room, RoomEvent);
+    const s1 = sessionOf(r1 as unknown as Room, LK);
     expect(await s1.setScreenShare(true)).toBe(false);
     expect(r1.localParticipant.unpublishTrack).toHaveBeenCalledWith(videoTrack, true);
     expect(videoTrack.stop).toHaveBeenCalled();
@@ -866,7 +894,7 @@ describe("sessionOf", () => {
     r2.localParticipant.publishTrack
       .mockResolvedValueOnce({ source: "camera", track: t1 })
       .mockRejectedValueOnce(new Error("boom"));
-    const s2 = sessionOf(r2 as unknown as Room, RoomEvent);
+    const s2 = sessionOf(r2 as unknown as Room, LK);
     await expect(s2.setCamera(true)).rejects.toThrow("boom");
     expect(r2.localParticipant.unpublishTrack).toHaveBeenCalledWith(t1, true);
     expect(t1.stop).toHaveBeenCalled();
@@ -880,7 +908,7 @@ describe("sessionOf", () => {
     r3.localParticipant.publishTrack.mockImplementationOnce(
       () => new Promise((resolve) => (resolvePublish = resolve)),
     );
-    const s3 = sessionOf(r3 as unknown as Room, RoomEvent);
+    const s3 = sessionOf(r3 as unknown as Room, LK);
     const enabling = s3.setScreenShare(true);
     await vi.waitFor(() => expect(r3.localParticipant.publishTrack).toHaveBeenCalledTimes(1));
     const disabling = s3.setScreenShare(false);
@@ -901,13 +929,13 @@ describe("sessionOf", () => {
     const track = { attachedElements: [], getRTCStatsReport };
     room.remoteParticipants.set("s", {
       identity: "stream:place:uuid",
-      kind: 1,
+      kind: ParticipantKind.INGRESS,
       trackPublications: new Map([
         ["a", { source: "microphone", kind: "audio", trackSid: "TR_a", isMuted: false, isEnabled: true, track }],
       ]),
     });
     const cleanup = vi.fn();
-    const s = sessionOf(room as unknown as Room, RoomEvent, RECONNECT_LIMIT_MS.watcher, new Set([cleanup]));
+    const s = sessionOf(room as unknown as Room, LK, RECONNECT_LIMIT_MS.watcher, new Set([cleanup]));
     // Start the ingress video timer.
     expect(s.videoOnAir()).toBe(true);
 
@@ -929,7 +957,7 @@ describe("sessionOf", () => {
 
   it("stops disallowed republished tracks before notifying subscribers and reports ended tracks as not publishing", async () => {
     const room = standInRoom();
-    const s = sessionOf(room as unknown as Room, RoomEvent);
+    const s = sessionOf(room as unknown as Room, LK);
     const initialCam = { source: "camera", mediaStreamTrack: { readyState: "live" }, stop: vi.fn() };
     room.localParticipant.createTracks.mockResolvedValueOnce([initialCam]);
     room.localParticipant.publishTrack.mockResolvedValueOnce({ source: "camera", track: initialCam });
@@ -970,6 +998,9 @@ describe("joinCast device failures and presenter cleanup", () => {
     let configureRoom: (room: ReturnType<typeof standInRoom>) => void = () => {};
     let lastRoom!: ReturnType<typeof standInRoom> & { connect: ReturnType<typeof vi.fn>; off: ReturnType<typeof vi.fn> };
     vi.doMock("livekit-client", () => ({
+      DisconnectReason,
+      SubscriptionError,
+      ParticipantKind,
       RoomEvent: {
         ...RoomEvent,
         ParticipantMetadataChanged: "participantMetadataChanged",

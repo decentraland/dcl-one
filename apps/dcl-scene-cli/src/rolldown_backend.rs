@@ -174,62 +174,7 @@ fn defines(production: bool) -> FxIndexMap<String, String> {
     .collect()
 }
 
-/// Defense-in-depth Rolldown plugin verifying that every import emitted into
-/// the generated `.dcl-one/entrypoint.ts` resolves inside the scene root.
-#[derive(Debug)]
-struct ScriptBoundaryPlugin {
-    boundary: dcl_scene_authoring::containment::EntryBoundary,
-}
-
-impl ScriptBoundaryPlugin {
-    fn new(entrypoint: PathBuf, scene_root: PathBuf) -> Self {
-        Self {
-            boundary: dcl_scene_authoring::containment::EntryBoundary::new(entrypoint, scene_root),
-        }
-    }
-}
-
-impl rolldown::plugin::Plugin for ScriptBoundaryPlugin {
-    fn name(&self) -> std::borrow::Cow<'static, str> {
-        std::borrow::Cow::Borrowed("dcl-script-boundary")
-    }
-
-    fn register_hook_usage(&self) -> rolldown::plugin::HookUsage {
-        rolldown::plugin::HookUsage::ResolveId
-    }
-
-    async fn resolve_id(
-        &self,
-        ctx: &rolldown::plugin::PluginContext,
-        args: &rolldown::plugin::HookResolveIdArgs<'_>,
-    ) -> rolldown::plugin::HookResolveIdReturn {
-        if !self.boundary.should_check(args.importer, args.specifier) {
-            return Ok(None);
-        }
-        let resolved = ctx
-            .resolve(
-                args.specifier,
-                args.importer,
-                Some(rolldown::plugin::PluginContextResolveOptions {
-                    import_kind: args.kind,
-                    is_entry: args.is_entry,
-                    skip_self: true,
-                    custom: std::sync::Arc::clone(&args.custom),
-                    attributes: args.attributes.clone(),
-                }),
-            )
-            .await?;
-        let Ok(resolved) = resolved else {
-            return Ok(None);
-        };
-        if resolved.external.is_external() {
-            return Ok(None);
-        }
-        self.boundary
-            .verify_resolved(args.specifier, resolved.id.as_str())?;
-        Ok(None)
-    }
-}
+dcl_scene_authoring::define_script_boundary_plugin!(struct ScriptBoundaryPlugin);
 
 #[cfg(test)]
 mod tests {
@@ -293,7 +238,7 @@ mod tests {
         t.write(
             ".dcl-one/entrypoint.ts",
             format!(
-                "import * as entry from {}\nimport * as script_0 from {}\nexport {{ entry, script_0 }}\n",
+                "import * as entrypoint from {}\nimport * as script_0 from {}\nexport {{ entrypoint, script_0 }}\n",
                 serde_json::to_string(&entry_path.display().to_string()).unwrap(),
                 serde_json::to_string(&escape_path.display().to_string()).unwrap(),
             ),
@@ -321,23 +266,23 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn script_boundary_plugin_blocks_escaping_user_entry_index_ts() {
+    async fn script_boundary_plugin_allows_symlinked_user_entry_index_ts() {
         let outside = crate::scene::Tmp::new("rolldown-boundary-entry-outside");
         outside.write(
-            "secret.ts",
-            "export function main() { console.log('OUTSIDE') }
-",
+            "shared-entry.ts",
+            "export function main() { console.log('MONOREPO_ENTRY') }\n",
         );
 
         let t = crate::scene::Tmp::new("rolldown-boundary-entry-scene");
         t.write("tsconfig.json", "{}");
         std::fs::create_dir_all(t.0.join("src")).unwrap();
-        std::os::unix::fs::symlink(outside.0.join("secret.ts"), t.0.join("src/index.ts")).unwrap();
+        std::os::unix::fs::symlink(outside.0.join("shared-entry.ts"), t.0.join("src/index.ts"))
+            .unwrap();
         let entry_path = t.0.join("src/index.ts");
         t.write(
             ".dcl-one/entrypoint.ts",
             format!(
-                "import * as entry from {}\nexport {{ entry }}\n",
+                "import * as entrypoint from {}\nexport {{ entrypoint }}\n",
                 serde_json::to_string(&entry_path.display().to_string()).unwrap(),
             ),
         );
@@ -353,12 +298,8 @@ mod tests {
             aliases: Vec::new(),
             externals: Vec::new(),
         };
-        let err = run(&project, &opts).await.unwrap_err();
-        let debug = format!("{:?}", err.downcast_ref::<UserError>().expect("UserError"));
-        assert!(
-            debug.contains("resolved outside the scene directory"),
-            "unexpected error: {debug}"
-        );
-        assert!(!opts.outfile.exists());
+        run(&project, &opts).await.unwrap();
+        let bundle = std::fs::read_to_string(&opts.outfile).unwrap();
+        assert!(bundle.contains("MONOREPO_ENTRY"), "{bundle}");
     }
 }

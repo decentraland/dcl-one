@@ -184,6 +184,7 @@ type StCastWatcherProps = {
   watcherMessage?: ReactNode
   /** The end card offers Join again. */
   canRejoin?: boolean
+  rejoinLabel?: ReactNode
   toasts?: WatcherToast[]
   participantCount?: number
   unreadCount?: number
@@ -191,8 +192,8 @@ type StCastWatcherProps = {
   stage?: ReactNode
   /** Chat lines in the sidebar; defaults to the demo conversation. */
   messages?: ChatMessage[]
-  /** The live view without the LIVE pill: the Cast does not arrive. */
-  reconnecting?: boolean
+  /** Shows the LIVE pill in the live view; false while the Cast is not arriving. */
+  showLive?: boolean
 }
 
 export default function StCastWatcher({
@@ -211,12 +212,13 @@ export default function StCastWatcher({
   watcherTitle = 'No one is currently casting to this link...',
   watcherMessage = 'This Decentraland Cast may be starting soon or has already ended.',
   canRejoin = true,
+  rejoinLabel = 'Join again',
   toasts = [],
   participantCount = 12,
   unreadCount = 0,
   stage,
   messages = DEMO_MESSAGES,
-  reconnecting = false
+  showLive = true
 }: StCastWatcherProps) {
   const onboardTitle = `Decentraland Cast from ${streamName}`
 
@@ -289,7 +291,7 @@ export default function StCastWatcher({
           </p>
           {canRejoin && (
             <button type="button" className="stcastwatcher__join">
-              Join again
+              {rejoinLabel}
             </button>
           )}
         </div>
@@ -307,7 +309,7 @@ export default function StCastWatcher({
                   <WatcherEmptyState title={watcherTitle} message={watcherMessage} />
                 ) : (
                   <>
-                    {!reconnecting && <LivePill label={liveLabel} />}
+                    {showLive && <LivePill label={liveLabel} />}
                     {stage ? (
                       <div className="stcastwatcher__stage">{stage}</div>
                     ) : (
