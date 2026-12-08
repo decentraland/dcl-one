@@ -27,8 +27,10 @@
 //! of representation only: an empty text is no text, wallets compare in
 //! lowercase, instants to the millisecond, an image by the content hash
 //! after `/contents/` (each catalogue names its own content server),
-//! categories as a set without `poi` and `featured` (neither comes from the
-//! pass). The rules by which the legacy service (the old places service the
+//! positions as a set (the pass's overlap check and the map read them
+//! without order; the pairs that cover the same parcels in another stored
+//! order are counted apart, `order_only`), categories as a set without `poi`
+//! and `featured` (neither comes from the pass). The rules by which the legacy service (the old places service the
 //! mirror copies) builds a field are not applied to the derived side: those
 //! differences are the evidence. They are counted instead, as the differing
 //! rows whose mirrored value is what the legacy rule gives for the same scene
@@ -67,11 +69,19 @@ const SELECT_MIRRORED: &str = r#"
     ORDER BY id
 "#;
 
+const POSITIONS: &str = "positions";
+const IMAGE: &str = "image";
+
+/// Reported beside the image's `following_legacy_rule`: that count is not an
+/// equality with a value built here.
+const IMAGE_RULE_NOTE: &str = "a scene with no navmap thumbnail derives no image, and the legacy service stores a generated map image for it; that image's URL is not rebuilt here, so a pair follows the rule when the derived image is none and the mirrored one is not a content file";
+
 struct Field {
     name: &'static str,
     /// Why every row may differ, for a difference known before the run.
     expected: Option<&'static str>,
-    /// Whether [`legacy_values`] answers the field.
+    /// Whether [`legacy_values`] answers the field, or for the image
+    /// [`follows_legacy_image`].
     legacy_rule: bool,
 }
 
@@ -89,7 +99,7 @@ const FIELDS: [Field; 13] = [
         legacy_rule: true,
     },
     Field {
-        name: "positions",
+        name: POSITIONS,
         expected: None,
         legacy_rule: true,
     },
@@ -128,9 +138,9 @@ const FIELDS: [Field; 13] = [
         legacy_rule: false,
     },
     Field {
-        name: "image",
+        name: IMAGE,
         expected: None,
-        legacy_rule: false,
+        legacy_rule: true,
     },
     Field {
         name: "sdk",
@@ -214,6 +224,15 @@ pub struct FieldReport {
     /// rule gives for the same scene; absent for a field with no such rule.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub following_legacy_rule: Option<u64>,
+    /// How `following_legacy_rule` is decided, where it is not an equality
+    /// with the legacy rule's value.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legacy_rule_note: Option<&'static str>,
+    /// Positions only. Matched rows that cover the same parcels and store
+    /// them differently (another order, or a parcel repeated): none of them
+    /// is in `differing`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub order_only: Option<u64>,
     /// The rows no legacy rule accounts for come first.
     pub samples: Vec<Sample>,
 }
@@ -308,8 +327,16 @@ async fn snapshot(pool: &PgPool) -> sqlx::Result<Transaction<'static, Postgres>>
 pub async fn run(pool: &PgPool, samples: usize) -> Result<Report> {
     let mut tx = snapshot(pool).await?;
     let report = compare(&mut tx, samples.min(MAX_SAMPLES)).await;
+    finish(tx, report).await
+}
+
+/// Ends the snapshot. A failed comparison is the error returned: what failed
+/// it (a lost connection) can fail the rollback too, and the transaction is
+/// read-only, so dropping it unfinished rolls it back.
+async fn finish(tx: Transaction<'static, Postgres>, report: Result<Report>) -> Result<Report> {
+    let report = report?;
     tx.rollback().await?;
-    report
+    Ok(report)
 }
 
 async fn compare(conn: &mut PgConnection, samples: usize) -> Result<Report> {
@@ -586,13 +613,39 @@ fn categories(list: &[String]) -> Value {
     json!(list)
 }
 
+/// The parcels a place covers, as a set: the pass's overlap check and the
+/// map read them without order.
+fn parcels(list: &[String]) -> Value {
+    let mut list: Vec<&str> = list.iter().map(String::as_str).collect();
+    list.sort_unstable();
+    list.dedup();
+    json!(list)
+}
+
+/// The content hash an image URL ends in, when it names a content file.
+fn content_hash(url: &str) -> Option<&str> {
+    url.rsplit_once("/contents/")
+        .map(|(_, hash)| hash)
+        .filter(|hash| !hash.is_empty())
+}
+
 /// The content hash an image URL ends in; any other image is itself.
 fn image(url: Option<&str>) -> Value {
     let url = url.filter(|u| !u.is_empty());
-    match url.and_then(|u| u.rsplit_once("/contents/")) {
-        Some((_, hash)) if !hash.is_empty() => json!(hash),
-        _ => json!(url),
+    match url.and_then(content_hash) {
+        Some(hash) => json!(hash),
+        None => json!(url),
     }
+}
+
+/// Whether a differing image is the legacy service's for the same scene
+/// ([`IMAGE_RULE_NOTE`]): the scene has no thumbnail and the mirrored image is
+/// not a content file, which would be a thumbnail the scene no longer has.
+fn follows_legacy_image(d: &Derived, m: &Mirrored) -> bool {
+    d.thumbnail_hash.is_none()
+        && m.image
+            .as_deref()
+            .is_some_and(|url| !url.is_empty() && content_hash(url).is_none())
 }
 
 fn derived_values(d: &Derived) -> Vec<Value> {
@@ -601,7 +654,7 @@ fn derived_values(d: &Derived) -> Vec<Value> {
     vec![
         text(p.title.as_deref()),
         text(p.description.as_deref()),
-        json!(positions_of(p)),
+        parcels(&positions_of(p)),
         json!(p.base_position),
         wallet(raw("owner")),
         wallet(p.creator_address.as_deref()),
@@ -624,7 +677,7 @@ fn mirrored_values(m: &Mirrored) -> Vec<Value> {
     vec![
         text(m.title.as_deref()),
         text(m.description.as_deref()),
-        json!(m.positions),
+        parcels(&m.positions),
         json!(m.base_position),
         wallet(m.owner.as_deref()),
         wallet(m.creator_address.as_deref()),
@@ -654,11 +707,12 @@ fn utf16_prefix(s: &str, units: usize) -> &str {
 /// What the legacy service stores for the same scene, per field of
 /// [`FIELDS`], where it follows a rule this module can evaluate: the title cut
 /// to 50 characters or `Untitled`, the description with its markup stripped,
-/// the deployment's pointers sorted, the base parcel the scene names or else
-/// the first sorted pointer, the metadata's owner, the scene's creator, the
+/// the deployment's pointers sorted (compared as the set they are), the base
+/// parcel the scene names or else the first sorted pointer, the metadata's owner, the scene's creator, the
 /// contact name unless it is the template's `author-name`, and the scene's
 /// rating in the stored codes (`E` reads `T`, `M` reads `A`, anything else
-/// unknown is pending).
+/// unknown is pending). The image's rule reads the mirrored row
+/// ([`follows_legacy_image`]) and has no value here.
 fn legacy_values(meta: &Value, pointers: &[String], place: &DerivedPlace) -> Vec<Option<Value>> {
     let m = meta.get("v").unwrap_or(meta);
     // a JavaScript `||`: an empty or absent string is none
@@ -688,7 +742,7 @@ fn legacy_values(meta: &Value, pointers: &[String], place: &DerivedPlace) -> Vec
                 .map(crate::sanitize::sanitize_markup_description)
                 .as_deref(),
         )),
-        Some(json!(positions)),
+        Some(parcels(&positions)),
         Some(json!(base)),
         Some(wallet(truthy(m.get("owner")))),
         Some(wallet(
@@ -731,6 +785,7 @@ fn field_reports(
     struct Tally {
         differing: u64,
         following: u64,
+        order_only: u64,
         unexplained: Vec<Sample>,
         explained: Vec<Sample>,
     }
@@ -739,6 +794,7 @@ fn field_reports(
         .map(|_| Tally {
             differing: 0,
             following: 0,
+            order_only: 0,
             unexplained: Vec::new(),
             explained: Vec::new(),
         })
@@ -747,9 +803,16 @@ fn field_reports(
         let (d, m) = (&derived[d], &mirrored[m]);
         let ours = derived_values(d);
         let theirs = mirrored_values(m);
-        for (i, tally) in tallies.iter_mut().enumerate() {
-            let follows = d.legacy[i].as_ref().map(|legacy| *legacy == theirs[i]);
+        for (i, (field, tally)) in FIELDS.iter().zip(&mut tallies).enumerate() {
+            let follows = if field.name == IMAGE {
+                Some(follows_legacy_image(d, m))
+            } else {
+                d.legacy[i].as_ref().map(|legacy| *legacy == theirs[i])
+            };
             if ours[i] == theirs[i] {
+                if field.name == POSITIONS && positions_of(&d.place) != m.positions {
+                    tally.order_only += 1;
+                }
                 continue;
             }
             tally.differing += 1;
@@ -785,6 +848,8 @@ fn field_reports(
                     reason: field.expected,
                     differing: tally.differing,
                     following_legacy_rule: field.legacy_rule.then_some(tally.following),
+                    legacy_rule_note: (field.name == IMAGE).then_some(IMAGE_RULE_NOTE),
+                    order_only: (field.name == POSITIONS).then_some(tally.order_only),
                     samples: tally.unexplained,
                 },
             )
@@ -911,7 +976,8 @@ mod tests {
         let mut renamed_row = upstream("mirrored-21,20", &["21,20"], "Old name");
         renamed_row["owner"] = json!("0x00000000000000000000000000000000000000aa");
 
-        // two positions: one upstream sorted, one it lists a parcel short
+        // two positions: one upstream stores in another order, which covers
+        // the same parcels, and one it lists a parcel short
         scene(&pool, "bafyorder", &["50,51", "50,50"], &{
             let mut m = metadata(&["50,51", "50,50"], "Order");
             m["v"]["scene"]["base"] = json!("50,50");
@@ -925,6 +991,34 @@ mod tests {
             &metadata(&["60,60", "60,61"], "Grown"),
         )
         .await;
+
+        // three images: no thumbnail against upstream's generated map image,
+        // a thumbnail upstream holds another file for, and no thumbnail
+        // against a content file upstream still holds
+        scene(&pool, "bafybare", &["90,90"], &metadata(&["90,90"], "Bare")).await;
+        let mut bare_row = upstream("mirrored-90,90", &["90,90"], "Bare");
+        bare_row["image"] = json!("https://map.example/parcels/90/90/map.png");
+        let mut rethumbed = metadata(&["91,90"], "Rethumbed");
+        rethumbed["v"]["display"]["navmapThumbnail"] = json!("thumb.png");
+        let rethumbed_deployment = scene(&pool, "bafyrethumbed", &["91,90"], &rethumbed).await;
+        sqlx::query(
+            "INSERT INTO content.content_files (deployment, content_hash, key) VALUES ($1, 'bafkreinewexample', 'thumb.png')",
+        )
+        .bind(rethumbed_deployment)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut rethumbed_row = upstream("mirrored-91,90", &["91,90"], "Rethumbed");
+        rethumbed_row["image"] = json!("https://peer.example/content/contents/bafkreioldexample");
+        scene(
+            &pool,
+            "bafyunthumbed",
+            &["92,90"],
+            &metadata(&["92,90"], "Unthumbed"),
+        )
+        .await;
+        let mut unthumbed_row = upstream("mirrored-92,90", &["92,90"], "Unthumbed");
+        unthumbed_row["image"] = json!("https://peer.example/content/contents/bafkreigoneexample");
 
         // only derived: the row this node already derived from it is no mirrored row
         scene(
@@ -980,6 +1074,9 @@ mod tests {
                 upstream("mirrored-50,50", &["50,50", "50,51"], "Order"),
                 upstream("mirrored-60,60", &["60,60"], "Grown"),
                 upstream("mirrored-70,71", &["70,71", "70,72"], "Moved"),
+                bare_row,
+                rethumbed_row,
+                unthumbed_row,
                 // only mirrored, one of them disabled
                 upstream("mirrored-30,30", &["30,30"], "Upstream only"),
                 disabled,
@@ -996,18 +1093,18 @@ mod tests {
             .unwrap();
 
         let before = catalogue(&pool).await;
-        assert_eq!(before.0, 12);
+        assert_eq!(before.0, 15);
         let report = serde_json::to_value(run(&pool, 5).await.unwrap()).unwrap();
         assert_eq!(catalogue(&pool).await, before);
 
         assert_eq!(
             report["totals"],
             json!({
-                "scenes": 9,
+                "scenes": 12,
                 "scenes_without_a_place": 1,
-                "derived": 7,
-                "mirrored": 10,
-                "matched": 5,
+                "derived": 10,
+                "mirrored": 13,
+                "matched": 8,
                 "matched_by_overlap": 1,
                 "only_derived": 1,
                 "only_mirrored": 4,
@@ -1036,20 +1133,46 @@ mod tests {
             ])
         );
         let positions = &report["fields"]["positions"];
+        // the same parcels in another order are no difference of coverage
         assert_eq!(
-            (&positions["differing"], &positions["following_legacy_rule"]),
-            (&json!(2), &json!(1))
+            (
+                &positions["differing"],
+                &positions["following_legacy_rule"],
+                &positions["order_only"]
+            ),
+            (&json!(1), &json!(0), &json!(1))
         );
         assert_eq!(
             positions["samples"],
+            json!([{
+                "base_position": "60,60", "entity_id": "bafygrown", "mirrored_id": "mirrored-60,60",
+                "derived": ["60,60", "60,61"], "mirrored": ["60,60"], "following_legacy_rule": false,
+            }])
+        );
+        // upstream's map image for a scene with no thumbnail follows its
+        // rule; a content file the scene does not name does not
+        let image = &report["fields"]["image"];
+        assert_eq!(image["expected_to_differ"], false);
+        assert_eq!(image["legacy_rule_note"], IMAGE_RULE_NOTE);
+        assert_eq!(
+            (&image["differing"], &image["following_legacy_rule"]),
+            (&json!(3), &json!(1))
+        );
+        assert_eq!(
+            image["samples"],
             json!([
                 {
-                    "base_position": "60,60", "entity_id": "bafygrown", "mirrored_id": "mirrored-60,60",
-                    "derived": ["60,60", "60,61"], "mirrored": ["60,60"], "following_legacy_rule": false,
+                    "base_position": "91,90", "entity_id": "bafyrethumbed", "mirrored_id": "mirrored-91,90",
+                    "derived": "bafkreinewexample", "mirrored": "bafkreioldexample", "following_legacy_rule": false,
                 },
                 {
-                    "base_position": "50,50", "entity_id": "bafyorder", "mirrored_id": "mirrored-50,50",
-                    "derived": ["50,51", "50,50"], "mirrored": ["50,50", "50,51"], "following_legacy_rule": true,
+                    "base_position": "92,90", "entity_id": "bafyunthumbed", "mirrored_id": "mirrored-92,90",
+                    "derived": null, "mirrored": "bafkreigoneexample", "following_legacy_rule": false,
+                },
+                {
+                    "base_position": "90,90", "entity_id": "bafybare", "mirrored_id": "mirrored-90,90",
+                    "derived": null, "mirrored": "https://map.example/parcels/90/90/map.png",
+                    "following_legacy_rule": true,
                 },
             ])
         );
@@ -1069,14 +1192,25 @@ mod tests {
         // every other field agrees: the hash of the image, the instant, the
         // categories without the editorial ones
         for (name, field) in report["fields"].as_object().unwrap() {
-            if !matches!(name.as_str(), "title" | "positions" | "owner") {
+            if !matches!(name.as_str(), "title" | "positions" | "owner" | "image") {
                 assert_eq!(field["differing"], 0, "{name}: {field}");
                 assert_eq!(field["samples"], json!([]), "{name}");
             }
+            // only the positions count an order, only the image explains its rule
+            assert_eq!(
+                field.get("order_only").is_some(),
+                name == POSITIONS,
+                "{name}"
+            );
+            assert_eq!(
+                field.get("legacy_rule_note").is_some(),
+                name == IMAGE,
+                "{name}"
+            );
         }
         assert_eq!(report["fields"].as_object().unwrap().len(), FIELDS.len());
         assert!(
-            report["fields"]["image"]
+            report["fields"]["sdk"]
                 .get("following_legacy_rule")
                 .is_none()
         );
@@ -1092,6 +1226,7 @@ mod tests {
         );
         assert_eq!(overlap["fields"]["base_position"]["differing"], 1);
         assert_eq!(overlap["fields"]["positions"]["differing"], 1);
+        assert_eq!(overlap["fields"]["positions"]["order_only"], 0);
         assert_eq!(overlap["fields"]["title"]["differing"], 0);
 
         assert_eq!(
@@ -1160,6 +1295,117 @@ mod tests {
         assert_eq!(catalogue(&pool).await, before);
     }
 
+    #[tokio::test]
+    async fn a_failed_comparison_is_the_error_a_failing_rollback_does_not_replace() {
+        let Some(pool) = crate::db::scratch::pool(2).await else {
+            return;
+        };
+        let mut tx = snapshot(&pool).await.unwrap();
+        let backend: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        // the connection is lost under the comparison: its rollback fails too
+        let ended: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1)")
+            .bind(backend)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(ended);
+        let failed = finish(tx, Err(anyhow::anyhow!("the comparison's own failure")))
+            .await
+            .unwrap_err();
+        assert_eq!(failed.to_string(), "the comparison's own failure");
+
+        // a comparison that succeeded still reports a rollback that failed
+        let mut tx = snapshot(&pool).await.unwrap();
+        let backend: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query("SELECT pg_terminate_backend($1)")
+            .bind(backend)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let report = compare_nothing();
+        assert!(finish(tx, Ok(report)).await.is_err());
+    }
+
+    fn compare_nothing() -> Report {
+        Report {
+            totals: Totals::default(),
+            fields: BTreeMap::new(),
+            matched_by_overlap: Overlap {
+                count: 0,
+                fields: BTreeMap::new(),
+                samples: Vec::new(),
+            },
+            only_derived: Vec::new(),
+            only_mirrored: Vec::new(),
+            not_compared: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_differing_image_follows_the_legacy_rule_only_without_a_thumbnail() {
+        let derived = |thumbnail_hash: Option<&str>| Derived {
+            place: derive::derive(
+                DEPLOYER,
+                &["1,1".to_string()],
+                None,
+                &json!({ "scene": { "base": "1,1" } }),
+                thumbnail_hash,
+                "",
+                false,
+            )
+            .unwrap(),
+            entity_id: "bafyexample".to_string(),
+            thumbnail_hash: thumbnail_hash.map(str::to_string),
+            legacy: Vec::new(),
+        };
+        let mirrored = |image: Option<&str>| Mirrored {
+            id: "mirrored-1,1".to_string(),
+            base_position: "1,1".to_string(),
+            title: None,
+            description: None,
+            content_rating: None,
+            categories: Vec::new(),
+            deployed_at: None,
+            disabled: false,
+            positions: Vec::new(),
+            owner: None,
+            creator_address: None,
+            contact_name: None,
+            image: image.map(str::to_string),
+            sdk: None,
+        };
+        let map = Some("https://map.example/parcels/1/1/map.png");
+        let file = Some("https://peer.example/content/contents/bafkreiexample");
+        assert!(follows_legacy_image(&derived(None), &mirrored(map)));
+        assert!(!follows_legacy_image(&derived(None), &mirrored(file)));
+        assert!(!follows_legacy_image(&derived(None), &mirrored(Some(""))));
+        assert!(!follows_legacy_image(&derived(None), &mirrored(None)));
+        assert!(!follows_legacy_image(
+            &derived(Some("bafkreiexample")),
+            &mirrored(map)
+        ));
+    }
+
+    #[test]
+    fn positions_compare_as_the_set_of_parcels() {
+        let list = |parcels: &[&str]| parcels.iter().map(|p| p.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            parcels(&list(&["2,1", "1,1", "2,1"])),
+            json!(["1,1", "2,1"])
+        );
+        assert_eq!(
+            parcels(&list(&["2,1", "1,1"])),
+            parcels(&list(&["1,1", "2,1"]))
+        );
+        assert_ne!(parcels(&list(&["1,1"])), parcels(&list(&["1,1", "2,1"])));
+    }
+
     #[test]
     fn the_legacy_rules_are_evaluated_on_the_scene() {
         let place = |meta: &Value, pointers: &[String]| {
@@ -1191,10 +1437,11 @@ mod tests {
         );
         assert_eq!(named["contact_name"], Some(Value::Null));
         assert_eq!(named["content_rating"], Some(json!("T")));
+        // the image's rule reads the mirrored row and has no value
         for field in &FIELDS {
             assert_eq!(
                 field.legacy_rule,
-                named[field.name].is_some(),
+                named[field.name].is_some() || field.name == IMAGE,
                 "{}",
                 field.name
             );

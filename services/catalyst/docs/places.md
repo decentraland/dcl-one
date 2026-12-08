@@ -36,23 +36,25 @@ A derived place is matched to the mirrored row with the same base parcel: an ena
 
 - `differing`: the pairs whose values differ;
 - `following_legacy_rule`: how many of those hold, on the mirrored side, exactly what the old service's rule gives for the same scene. The rest are differences the rule does not account for: a mirrored row that is stale, edited, or built from another deployment. A field with no such rule omits the key;
+- `legacy_rule_note`, on `image` only: how its `following_legacy_rule` is decided, since the command does not rebuild the old service's image (below);
+- `order_only`, on `positions` only: the pairs that cover the same parcels and store the list differently (another order, or a parcel repeated). They are not in `differing`;
 - `expected_to_differ` and `reason`: whether the field is known to differ by design;
 - `samples`: rows with both values, the ones no rule accounts for first.
 
-The values are compared as stored, apart from representation: an empty text counts as none, wallets compare in lowercase, `deployed_at` to the millisecond, and `image` by the content hash after `/contents/`, since each catalogue names its own content server. The compared fields and the old service's rule for each:
+The values are compared as stored, apart from representation: an empty text counts as none, wallets compare in lowercase, `deployed_at` to the millisecond, `image` by the content hash after `/contents/`, since each catalogue names its own content server, and `positions` as a set of parcels, since the map and the derive job's overlap check read them without order. The compared fields and the old service's rule for each:
 
 | Field | Derived place | Old service's rule |
 | --- | --- | --- |
 | `title` | the scene's title, trimmed; none when empty | the first 50 characters, or `Untitled` |
 | `description` | the scene's description, trimmed | the description with its markup stripped, safe links kept |
-| `positions` | the scene's parcels in the order it lists them | the deployment's pointers, sorted |
+| `positions` | the scene's parcels in the order it lists them | the deployment's pointers, sorted; compared as a set, and a difference of order alone is counted in `order_only` |
 | `base_position` | the scene's base parcel, else the deployment's first pointer | the scene's base parcel, else the first sorted pointer |
 | `owner` | the signed deployer | the scene metadata's `owner` |
 | `creator_address` | the signed deployer | the creator the scene names |
 | `contact_name` | the scene's contact name | the same, none when it is the template's `author-name` |
 | `content_rating` | the scene's rating, none when it names none | the scene's rating in the stored codes (`E` reads `T`, `M` reads `A`, none or unknown reads `RP`); on a redeployment the old service keeps a place's stricter earlier rating, which counts here as not following the rule |
 | `categories` | at most three known categories from the scene's tags | none; compared as a set, without `poi` and `featured` |
-| `image` | the scene's navmap thumbnail among its files | none; without a thumbnail the old service stores a generated map image, and a derived place none |
+| `image` | the scene's navmap thumbnail among its files | without a thumbnail the old service stores a generated map image, and a derived place none. The command does not rebuild that image's URL: a differing pair follows the rule when the derived image is none and the mirrored one is not a content file (no `/contents/` hash). With a thumbnail on either side, a differing pair does not follow it |
 | `sdk` | the scene's `runtimeVersion` | none |
 | `deployed_at` | the deployment's timestamp | none |
 | `disabled` | never | none; an operator's or the old service's disable |

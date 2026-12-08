@@ -339,7 +339,9 @@ enum ExploreCommand {
     /// base parcel, matched by a shared parcel, on one side only) and, per
     /// compared field, the differing rows, how many of them follow the
     /// legacy rule for that field, whether the difference is expected, and
-    /// `--samples` rows of it.
+    /// `--samples` rows of it. Positions differ by the parcels covered; the
+    /// rows that only store them in another order are counted apart
+    /// (`order_only`).
     ComparePlaces {
         #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
         database_url: String,
