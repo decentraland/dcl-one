@@ -3928,6 +3928,174 @@ async fn estate_repair_reconciles_legacy_rows_and_recovers_an_old_writer_interva
     db.drop().await;
 }
 
+/// Step 0131 adds the names' time columns without rewriting the table: the
+/// relation keeps its file, the rows written before it keep their names and
+/// read NULLs, and a second migrate applies nothing.
+#[tokio::test]
+async fn the_land_name_time_step_adds_its_columns_without_a_rewrite() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let land = crate::land_authz::LAND_REGISTRY_MAINNET;
+    sqlx::raw_sql(
+        "ALTER TABLE shop.land_data DROP COLUMN updated_time, DROP COLUMN updated_time_block;
+         DELETE FROM meta.schema_steps WHERE step = '0131_shop_land_data_time';",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO shop.land_data (token_address, token_id, name, updated_block, updated_log) \
+         SELECT $1, g, 'Parcel ' || g, 100 + g, 0 FROM generate_series(1, 50) g",
+    )
+    .bind(land)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let file = || {
+        sqlx::query_scalar::<_, i64>("SELECT pg_relation_filenode('shop.land_data')::bigint")
+            .fetch_one(&db.pool)
+    };
+    let before = file().await.unwrap();
+    let done = crate::db::schema_migrate::migrate(
+        &db.pool,
+        crate::db::SCHEMA_SQL,
+        crate::db::MIGRATIONS_SQL,
+    )
+    .await
+    .unwrap();
+    assert_eq!(done.steps, ["0131_shop_land_data_time"]);
+    assert_eq!(file().await.unwrap(), before, "the step rewrites no row");
+    let rows: (i64, i64, i64) = sqlx::query_as(
+        "SELECT count(*), count(updated_time), count(updated_time_block) FROM shop.land_data \
+         WHERE name = 'Parcel ' || token_id",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(rows, (50, 0, 0));
+    let again = crate::db::schema_migrate::migrate(
+        &db.pool,
+        crate::db::SCHEMA_SQL,
+        crate::db::MIGRATIONS_SQL,
+    )
+    .await
+    .unwrap();
+    assert!(again.steps.is_empty(), "{:?}", again.steps);
+    assert_eq!(file().await.unwrap(), before);
+    db.drop().await;
+}
+
+/// The fold stores each name's log time with its position. The fill stores
+/// the time of the rows that lack their position's: the rows written before
+/// step 0131 and a row an older binary moved. It leaves a row whose log has
+/// no time, and finds nothing on its second run. Through the projection it
+/// runs after the first fold of a process only.
+#[tokio::test]
+async fn land_name_times_are_stored_by_the_fold_and_filled_once_per_process() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let net = ChainNet::Ethereum;
+    let land = crate::land_authz::LAND_REGISTRY_MAINNET;
+    let index = NftIndex::new(net);
+    let owner = chain_walk::test_owner(&db.pool, &index, &IndexSettings::default()).await;
+    let update = |block: i64, token: i64, time: i64| {
+        sqlx::query(
+            "INSERT INTO shop.nft_event (network, block_number, log_index, block_time, kind, emitter, contract_address, token_id, detail) \
+             VALUES ('ethereum', $1, 0, $2, 'land_data', $3, $3, $4, $5)",
+        )
+        .bind(block)
+        .bind(time)
+        .bind(land)
+        .bind(token)
+        .bind(format!("0,\"Parcel {token}\",\"\""))
+        .execute(&db.pool)
+    };
+    let rows = || {
+        sqlx::query_as::<_, (String, i64, Option<i64>, Option<i64>)>(
+            "SELECT token_id::text, updated_block, updated_time, updated_time_block \
+             FROM shop.land_data ORDER BY token_id",
+        )
+        .fetch_all(&db.pool)
+    };
+    let set = |sql: &'static str| sqlx::query(sql).execute(&db.pool);
+    for (block, token, time) in [(100, 1, 1_000), (101, 2, 1_010), (102, 3, 0)] {
+        update(block, token, time).await.unwrap();
+    }
+    nft_index::fold(&db.pool, net, None, &owner).await.unwrap();
+    let stored = vec![
+        ("1".to_owned(), 100, Some(1_000), Some(100)),
+        ("2".to_owned(), 101, Some(1_010), Some(101)),
+        ("3".to_owned(), 102, Some(0), Some(102)),
+    ];
+    assert_eq!(
+        rows().await.unwrap(),
+        stored,
+        "the fold stores each log's time"
+    );
+
+    // A newer document moves a row, and the fold stores the new log's time.
+    update(110, 1, 1_100).await.unwrap();
+    nft_index::fold(&db.pool, net, Some(105), &owner)
+        .await
+        .unwrap();
+    let mut moved = stored.clone();
+    moved[0] = ("1".to_owned(), 110, Some(1_100), Some(110));
+    assert_eq!(rows().await.unwrap(), moved);
+
+    // Rows as the step leaves them (1, 3), and a row an older binary moved
+    // past its stored time (2).
+    set("UPDATE shop.land_data SET updated_time = NULL, updated_time_block = NULL WHERE token_id IN (1, 3)")
+        .await
+        .unwrap();
+    set("UPDATE shop.land_data SET updated_time = 5, updated_time_block = 50 WHERE token_id = 2")
+        .await
+        .unwrap();
+    assert_eq!(nft_index::fill_land_data_times(&db.pool).await.unwrap(), 2);
+    let mut filled = moved.clone();
+    filled[2] = ("3".to_owned(), 102, None, None);
+    assert_eq!(
+        rows().await.unwrap(),
+        filled,
+        "the logs' times; a log with no time is left to the reader"
+    );
+    assert_eq!(
+        nft_index::fill_land_data_times(&db.pool).await.unwrap(),
+        0,
+        "nothing left to fill"
+    );
+
+    // Through the projection: the first fold of a process fills, its later
+    // folds do not, and a new process fills again.
+    let unfill = || {
+        set(
+            "UPDATE shop.land_data SET updated_time = NULL, updated_time_block = NULL WHERE token_id = 1",
+        )
+    };
+    let head = 120;
+    unfill().await.unwrap();
+    ChainIndex::fold(&index, &db.pool, Some(head), head, &owner)
+        .await
+        .unwrap();
+    assert_eq!(rows().await.unwrap(), filled, "the first fold fills");
+    unfill().await.unwrap();
+    ChainIndex::fold(&index, &db.pool, Some(head), head, &owner)
+        .await
+        .unwrap();
+    assert_eq!(
+        rows().await.unwrap()[0],
+        ("1".to_owned(), 110, None, None),
+        "a later fold of the same process does not"
+    );
+    let restarted = NftIndex::new(net);
+    ChainIndex::fold(&restarted, &db.pool, Some(head), head, &owner)
+        .await
+        .unwrap();
+    assert_eq!(rows().await.unwrap(), filled, "a new process fills again");
+    db.drop().await;
+}
+
 #[tokio::test]
 async fn estate_repair_recovers_after_a_legacy_bounded_rewind_to_the_same_tip() {
     let Some(db) = ScratchDb::create().await else {

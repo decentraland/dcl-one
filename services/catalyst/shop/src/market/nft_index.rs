@@ -67,6 +67,7 @@ use deployments::Deployments;
 
 use crate::market::chain_walk::{topic_address, topic_u256};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use alloy_sol_types::{SolType, sol_data};
 use anyhow::Context;
@@ -710,15 +711,16 @@ pub async fn fold(
 
 /// Materialized so the per-token order does not shape the window's scan.
 pub(super) const LAND_DATA_SQL: &str = "WITH w AS MATERIALIZED (\
-    SELECT contract_address, token_id, detail, block_number, log_index FROM shop.nft_event \
+    SELECT contract_address, token_id, detail, block_number, log_index, block_time FROM shop.nft_event \
     WHERE network = 'ethereum' AND kind = 'land_data' AND block_number > $1 AND ($2::text IS NULL OR contract_address = $2) \
       AND (to_address IS NULL OR contract_address <> $3 OR block_number > COALESCE((SELECT ceiling FROM shop.worker_progress \
            WHERE worker='nft_estate_creations' AND scope=1 AND position < ceiling), -1))) \
-SELECT w.contract_address, w.token_id::text AS token_id, w.detail, w.block_number, w.log_index \
+SELECT w.contract_address, w.token_id::text AS token_id, w.detail, w.block_number, w.log_index, w.block_time \
 FROM w ORDER BY w.contract_address, w.token_id, w.block_number DESC, w.log_index DESC";
 
 /// The latest parcel Update or valid estate document per touched token, parsed in Rust (the CSV
-/// has quoting SQL would re-implement badly) and upserted.
+/// has quoting SQL would re-implement badly) and upserted, with its log's time and the block that
+/// time is for (`updated_time`, `updated_time_block`).
 async fn fold_land_data(conn: &mut PgConnection, since: i64) -> anyhow::Result<u64> {
     fold_registry_data(conn, since, None).await
 }
@@ -746,6 +748,7 @@ async fn fold_registry_data(
         Vec<Option<String>>,
         Vec<i64>,
         Vec<i32>,
+        Vec<i64>,
     );
     let mut cols: Columns = Default::default();
     while let Some(r) = rows.try_next().await? {
@@ -774,16 +777,18 @@ async fn fold_registry_data(
         cols.3.push(description);
         cols.4.push(r.get("block_number"));
         cols.5.push(r.get("log_index"));
+        cols.6.push(r.get("block_time"));
     }
     drop(rows);
     let mut written = 0;
     for start in (0..cols.0.len()).step_by(1_000) {
         let end = (start + 1_000).min(cols.0.len());
         written += sqlx::query(
-            "INSERT INTO shop.land_data (token_address, token_id, name, description, updated_block, updated_log) \
-             SELECT a, t::numeric, n, d, b, l FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[], $5::bigint[], $6::int[]) AS u(a, t, n, d, b, l) \
+            "INSERT INTO shop.land_data (token_address, token_id, name, description, updated_block, updated_log, updated_time, updated_time_block) \
+             SELECT a, t::numeric, n, d, b, l, bt, b FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[], $5::bigint[], $6::int[], $7::bigint[]) AS u(a, t, n, d, b, l, bt) \
              ON CONFLICT (token_address, token_id) DO UPDATE SET name = EXCLUDED.name, description = EXCLUDED.description, \
-                 updated_block = EXCLUDED.updated_block, updated_log = EXCLUDED.updated_log",
+                 updated_block = EXCLUDED.updated_block, updated_log = EXCLUDED.updated_log, \
+                 updated_time = EXCLUDED.updated_time, updated_time_block = EXCLUDED.updated_time_block",
         )
         .bind(&cols.0[start..end])
         .bind(&cols.1[start..end])
@@ -791,12 +796,40 @@ async fn fold_registry_data(
         .bind(&cols.3[start..end])
         .bind(&cols.4[start..end])
         .bind(&cols.5[start..end])
+        .bind(&cols.6[start..end])
         .execute(&mut *conn)
         .await?
         .rows_affected();
     }
     Ok(written)
 }
+
+/// Fills the stored time of every LAND and estate name that lacks its
+/// position's: the rows written before the columns existed, and those an
+/// older binary folded during a rollout. One statement, run once per process
+/// after the Ethereum fold commits ([`NftIndex`]'s `fold`), rather than in
+/// step 0131, so the table's exclusive lock never covers the log's read
+/// (about 2.3 s cold on the dev database). It takes row locks only, which the
+/// map's reads do not wait for, and no cursor lock: the names authorization's
+/// publication hold (`chain_index::names::hold_index_publication`) waits for
+/// that row. This process's folds and rewinds run after it, in the same pass
+/// loop. A row another process's fold moves or deletes while it runs is
+/// re-read and skipped: a moved row no longer joins the log the statement
+/// read. A row whose log has no positive time keeps what it has, and the
+/// reader takes the log. Returns the rows filled.
+pub(super) async fn fill_land_data_times(pool: &PgPool) -> anyhow::Result<u64> {
+    Ok(sqlx::query(FILL_LAND_DATA_TIMES_SQL)
+        .execute(pool)
+        .await?
+        .rows_affected())
+}
+
+/// [`fill_land_data_times`]'s statement.
+const FILL_LAND_DATA_TIMES_SQL: &str = "UPDATE shop.land_data d \
+    SET updated_time = e.block_time, updated_time_block = d.updated_block \
+    FROM shop.nft_event e \
+    WHERE e.network = 'ethereum' AND e.block_number = d.updated_block AND e.log_index = d.updated_log \
+      AND e.block_time > 0 AND d.updated_time_block IS DISTINCT FROM d.updated_block";
 
 /// A catalogue collection the walk may take in.
 #[derive(Clone, Debug)]
@@ -849,6 +882,10 @@ pub struct NftIndex {
     /// window's history, or none at all for a full one).
     walk_start: Mutex<Option<u64>>,
     legacy_book_lane: super::legacy_orders::RebuildLane,
+    /// Whether this process has run [`fill_land_data_times`]: once, after
+    /// its first Ethereum fold. A restart runs it again; with nothing left to
+    /// fill it reads the table once and writes nothing.
+    land_data_times_filled: AtomicBool,
 }
 
 impl NftIndex {
@@ -873,6 +910,7 @@ impl NftIndex {
             walked: Mutex::new(None),
             walk_start: Mutex::new(None),
             legacy_book_lane: super::legacy_orders::RebuildLane::default(),
+            land_data_times_filled: AtomicBool::new(false),
         }
     }
 
@@ -1253,6 +1291,19 @@ impl ChainIndex for NftIndex {
             land_data = counts.land_data,
             "nft index: folded"
         );
+        if self.net == ChainNet::Ethereum && !self.land_data_times_filled.load(Ordering::Relaxed) {
+            // The fold has committed: a failure here leaves it published and
+            // is retried after the next fold.
+            match fill_land_data_times(pool).await {
+                Ok(filled) => {
+                    self.land_data_times_filled.store(true, Ordering::Relaxed);
+                    tracing::info!(filled, "nft index: land name times filled");
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "nft index: land name times not filled; retried after the next fold");
+                }
+            }
+        }
         Ok(counts.backfills_owed == 0)
     }
 

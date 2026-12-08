@@ -2663,6 +2663,20 @@ Both indexes cover `updated_block` and `updated_log`, which a fold write changes
 
 A pass that continues the last one's inputs (`read_land_since`, `land_market_since`) reads only what changed. On the dev deployment (PostgreSQL 18.6, 2026-12-05) the whole LAND read took 375,937 buffers and 2.5 s, and the whole estate read 21,833. For the continued read, the touched-token range of `authz_event` read 3 buffers when empty, 4 for an hour's 6 events and 9 for a day's 15. The estate documents in that range took 6. Reading again the 10 LAND tokens of that day took 124 buffers, and 5 estates took 55. On the dev deployment (2026-12-06), the orders past a position, as an open range, took the primary key and 813 buffers whatever they returned (0, 1 or 6 orders): `updated_block`'s statistics include Polygon's higher block numbers, so the range past an Ethereum block was estimated as most of the table. Closed at the newest order's block, the same read is one range of `nft_order_position_idx` per registry and took 6 buffers when empty, 10 for a month (4) and 21 for a year (15) as custom plans, and 7 for a day back (1 order) as a custom or a generic plan. The names, closed the same way, took 21 buffers for a day's 3 and 2,165 for a year's 507, mostly the log probe per name. Trades and rentals are read whole; on the dev deployment the trades read took 74,508 buffers for 141 trades, read live as the digest is.
 
+### The names' time (step 0131)
+
+A process's first map pass reads every name with its time. On the dev deployment (PostgreSQL 18.6, 2026-12-08) that read took 58,306 buffers: 49,869 of them were the 12,467 primary-key probes of `shop.nft_event`, about 4 per name, for one `block_time` each. It took 1,014 ms with 7,825 disk reads, and 2.86 s at a deploy. Step 0131 stores each name's time with its position, and the read takes the log only for a row whose stored time is not its position's.
+
+The fill that stores the time of the rows written before the step runs once per process, after the first Ethereum fold. On the dev deployment its join, read alone and cold, took 50,170 buffers and 2.25 s, 7,441 of them disk reads; warm, 71 ms. A PostgreSQL 17.6 copy with the same 12,467 names and 2,012,467 `shop.nft_event` rows measured:
+
+| Statement | Buffers | Time |
+| --- | ---: | ---: |
+| the fill, every row to fill (OS cache warm) | | 69–82 ms |
+| the names read, every row filled | 555, a scan of the table; no probe ran | 2.2 ms |
+| the fill, nothing to fill | a scan of the table: 1,158 on a copy repeated fills had grown to 1,158 pages | 7.5 ms |
+
+The fill writes a new version of every row, and the table's pages are full, so the table grows from 302 pages to about 555, as it did on the copy. Until the fill has run, each row reads its log as before, so a deploy pays the old read at most once more.
+
 ### The trades on the LAND offers (2026-12-06)
 
 Before, on the dev deployment (PostgreSQL 18.6, `pg_stat_statements` at 11:40Z, `TRADE_LISTING_LEGS_READS` unset, no trades floor): the poll averaged 74,512 buffers and 195 ms over 6,883 calls, and the pass's live trades read 73,545 buffers and 202 ms over 3. The poll's statement without its trade digest read 32 buffers in 0.36 ms there.

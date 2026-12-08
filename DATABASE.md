@@ -7155,7 +7155,9 @@ reuses its canonical checkpoint. Mainnet and Amoy trade histories keep
 their existing publication.
 
 `shop.land_data` stores the latest parcel Update and the latest valid estate
-document. A malformed parcel Update clears the fields at its log position.
+document, with its log's time and the block that time is for
+(`updated_time`, `updated_time_block`, which the explorer map's names read
+takes: "The names' time"). A malformed parcel Update clears the fields at its log position.
 The Ethereum NFT walk reads estate names at creation and on update. After
 an upgrade, a published cursor can already be past creations that the old
 walk skipped.
@@ -10536,8 +10538,11 @@ builds it from its own indexes.
 - **Shop reads** (`shop/src/market/land_map.rs`): whole, the Ethereum
   `shop.nft_order` rows of the LAND and Estate registries, whatever their
   status (primary-key range), and the `shop.land_data` rows of both
-  registries, with the `shop.nft_event` row their `(updated_block,
-  updated_log)` names, by primary key. Continued (`land_market_since`),
+  registries with their time. A row's time is the `updated_time` stored with
+  it while `updated_time_block` is its `updated_block` and the time is
+  positive; otherwise it is the `block_time` of the `shop.nft_event` row its
+  `(updated_block, updated_log)` names, read by primary key as every row's
+  was before step 0131 (below, "The names' time"). Continued (`land_market_since`),
   while the nft cursor's counters are the held ones: the orders and names
   written past the held positions, one range per registry of
   `nft_order_position_idx` and `land_data_position_idx`, each the token's
@@ -10568,6 +10573,28 @@ builds it from its own indexes.
   depend on the set of rows, not on the order a read returns them. The open, unexpired
   `signatures.rentals` rows of both registries signed for the grid's chain
   and its Rentals contract, with their periods.
+- **The names' time:** step `0131_shop_land_data_time` adds `updated_time`
+  and `updated_time_block` to `shop.land_data`, nullable and without a
+  default, so no row is rewritten and the table's lock lasts only as long as
+  migrate does. The nft fold writes both with each name, from the log it
+  applies. The rows written before the step are filled after it, once per
+  process, after that process's first Ethereum fold commits
+  (`nft_index::fill_land_data_times`): one `UPDATE` joined to
+  `shop.nft_event` by primary key, for the rows whose `updated_time_block`
+  is not their `updated_block` and whose log has a positive time. It takes
+  row locks only, so the map's reads do not wait for it, and no cursor lock,
+  so the names authorization's publication hold does not wait either. On
+  the dev deployment the same join, cold, read 50,170 buffers in 2.25 s
+  (warm, 71 ms); once the rows are filled the statement finds none, a scan
+  of the table. Each row it writes runs `rank_land_name` and
+  `order_long_names`, which return at once for a row whose name and key are
+  unchanged. A fold of another process that moves or deletes a row while
+  the fill runs makes the fill re-read that row and skip it. Until a row is
+  filled, and for a row an older binary folds during a rollout, the reader
+  takes the log's time, so the value read never changes, only whether it
+  costs a probe. The whole names read was 58,306 buffers there, 49,869 of
+  them the probes; with every row filled it is a scan of the table, about
+  0.6k buffers.
 - **Readiness:** the land-authz index published for the configured
   registries; the grid's chain being Ethereum mainnet, the chain this grid reader covers; the nft index published on Ethereum and bound to chain 1
   (`shop.chain_cursor`, `chain_walk::ready_sql`); and `shop.trades`
