@@ -2803,8 +2803,6 @@ pub struct WorldHold;
 
 pub struct StartupScene {
     pub source: String,
-    /// Selected from the host build's bundled portables at startup.
-    pub bundled: bool,
     pub super_user: bool,
     pub preview: bool,
     pub hot_reload: Option<tokio::sync::mpsc::UnboundedSender<PreviewCommand>>,

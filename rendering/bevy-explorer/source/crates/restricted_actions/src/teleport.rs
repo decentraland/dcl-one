@@ -996,7 +996,6 @@ mod tests {
         let scene = app.world_mut().spawn(context).id();
         app.insert_resource(StartupScenes {
             scenes: vec![StartupScene {
-                bundled: false,
                 source: String::new(),
                 super_user,
                 preview: false,

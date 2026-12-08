@@ -55,7 +55,10 @@ use scene_material::{
     SceneMaterial, SCENE_MATERIAL_NO_DITHERING_MESH_TAG,
 };
 #[cfg(feature = "explorer")]
-use scene_runner::{asset_preload::plugin::PreloadedAudio, permissions::Permission};
+use scene_runner::{
+    asset_preload::plugin::{PreloadedAudio, PreloadedGltf},
+    permissions::Permission,
+};
 
 use crate::{
     material_cache::{bounds_bits, PropMatKey},
@@ -1341,7 +1344,7 @@ struct PlayParams<'w, 's> {
     prop_materials: ResMut<'w, AssetCache<PropMatKey, SceneMaterial>>,
     config: Res<'w, AppConfig>,
     #[cfg(feature = "explorer")]
-    scene_preloads: scene_clips::SceneClipPreloads<'w, 's>,
+    preloaded_gltfs: Query<'w, 's, &'static PreloadedGltf>,
     ipfas: IpfsAssetServer<'w, 's>,
     time: Res<'w, Time>,
 }
@@ -1352,7 +1355,6 @@ struct PlayParams<'w, 's> {
 /// through the collectible manager. `Err(Loading)` until everything is in, `Err(Failed)` if it
 /// never will be.
 fn resolve_playback<'a>(
-    #[cfg_attr(not(feature = "explorer"), allow(unused_variables))] avatar: Entity,
     scene_clip: &mut scene_clips::SceneClipLoad,
     playback: &mut EmotePlayback,
     bodyshape: &str,
@@ -1363,7 +1365,7 @@ fn resolve_playback<'a>(
     let PlayParams {
         ipfas,
         #[cfg(feature = "explorer")]
-        scene_preloads,
+        preloaded_gltfs,
         anim_clips,
         ..
     } = params;
@@ -1395,9 +1397,7 @@ fn resolve_playback<'a>(
 
         if emote_loader.get_representation(urn, bodyshape).is_err() {
             #[cfg(feature = "explorer")]
-            let preloaded = scene_preloads
-                .find(avatar, &scene_hash, &hash)
-                .map(|p| p.handle.clone());
+            let preloaded = scene_clips::find_preload(preloaded_gltfs.iter(), &scene_hash, &hash);
             #[cfg(not(feature = "explorer"))]
             let preloaded: Option<Handle<Gltf>> = None;
             let now = bevy::platform::time::Instant::now();
@@ -1935,15 +1935,8 @@ fn play_slot(
     seek: &mut Option<f32>,
     default_mark: Option<f32>,
 ) -> Result<Played, Hold> {
-    let (emote, clip, clip_duration) = resolve_playback(
-        avatar,
-        scene_clip,
-        playback,
-        bodyshape,
-        emote_loader,
-        gltfs,
-        params,
-    )?;
+    let (emote, clip, clip_duration) =
+        resolve_playback(scene_clip, playback, bodyshape, emote_loader, gltfs, params)?;
 
     // extract props and prop anim
     let (prop_fresh, prop_player_and_clip) = match ensure_prop(

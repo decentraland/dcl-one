@@ -1659,6 +1659,33 @@ impl IpfsIo {
         Ok(Some(buffer))
     }
 
+    /// A registered export can supply the same immutable bytes to any scene.
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn read_file_realm_cid(&self, hash: &str) -> Option<Vec<u8>> {
+        if !content_hash::is_content_hash_filename(hash) {
+            return None;
+        }
+        let roots = self.allowed_file_roots.read_ignore_poison().clone();
+        for root in roots {
+            let Ok(path) = async_fs::canonicalize(root.join_relative(hash)?).await else {
+                continue;
+            };
+            if !path.starts_with(&root)
+                || !async_fs::metadata(&path)
+                    .await
+                    .is_ok_and(|entry| entry.is_file())
+            {
+                continue;
+            }
+            if let Ok(bytes) = async_fs::read(path).await {
+                if content_hash::matches_content_hash(hash, &bytes) {
+                    return Some(bytes);
+                }
+            }
+        }
+        None
+    }
+
     /// Drops the native cache entry under `key` and returns whether it existed. Web eviction
     /// goes through `web_cache`.
     #[cfg(not(target_arch = "wasm32"))]
@@ -2314,6 +2341,13 @@ impl IpfsIo {
                 {
                     ipfs_io_read_state.send_cached(cached.len());
                     return Ok(Box::new(VecReader::new(cached)));
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                if let CacheKey::Content(hash) = key {
+                    if let Some(bytes) = self.read_file_realm_cid(hash).await {
+                        ipfs_io_read_state.send_cached(bytes.len());
+                        return Ok(Box::new(VecReader::new(bytes)));
+                    }
                 }
             }
 

@@ -476,7 +476,6 @@ fn main() -> AppExit {
                     .portable_sources()
                     .map(|source| StartupScene {
                         source: source.to_owned(),
-                        bundled: args.launch.uses_bundled_portables(),
                         super_user: false,
                         preview: false,
                         hot_reload: None,

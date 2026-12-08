@@ -2860,7 +2860,6 @@ pub fn add_flagged_portables(
         info!("adding the flagged global portable {source}");
         startup_scenes.scenes.push(StartupScene {
             source,
-            bundled: false,
             super_user: false,
             preview: false,
             hot_reload: None,
