@@ -107,6 +107,19 @@ export function ShopLandAerial({
   // the plan as its tiles: a new object for the same tiles is the same shot
   const identity = shot.tiles.map((tile) => tile.url).join('\n')
   const [darkFor, setDarkFor] = useState<{ identity: string; dark: boolean } | null>(null)
+  // a new plan keeps the answers of the tiles it shares with the last one (their elements stay) and drops the rest: a
+  // tile that leaves and comes back is a new element, which answers again. Set while rendering, so no frame reads them
+  const [answersFor, setAnswersFor] = useState(identity)
+  if (answersFor !== identity) {
+    setAnswersFor(identity)
+    const urls = new Set(shot.tiles.map((tile) => tile.url))
+    const keep = (was: ReadonlySet<string>) => {
+      const next = new Set([...was].filter((url) => urls.has(url)))
+      return next.size === was.size ? was : next
+    }
+    setSettled(keep)
+    setFailed(keep)
+  }
   // whether the card is wide enough for the shot; a box with no size yet (no layout) counts as wide
   const [wide, setWide] = useState(true)
   useEffect(() => {

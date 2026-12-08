@@ -133,6 +133,34 @@ describe('ShopLandAerial', () => {
     expect(layer().dataset.active).toBeUndefined()
   })
 
+  it('lets a tile that leaves the shot and comes back answer again, whatever its first answer was', () => {
+    const only = (url: string): ShopLandAerialShot => ({ ...shot, tiles: [{ url, left: 0, top: 0, size: 10 }] })
+    const inCard = (s: ShopLandAerialShot) => (
+      <article data-testid="card">
+        <a href="/land">LAND</a>
+        <ShopLandAerial shot={s} />
+      </article>
+    )
+    for (const first of ['error', 'load'] as const) {
+      const view = render(inCard(only('/t/a.jpg')))
+      const card = view.getAllByTestId('card').at(-1)!
+      const layer = () => card.querySelector('[data-state]') as HTMLElement
+      const img = () => card.querySelector('img')!
+      fireEvent.pointerEnter(card)
+      act(() => fireEvent[first](img()))
+      expect(layer().dataset.state, first).toBe(first === 'error' ? 'failed' : 'ready')
+      // to B and back to A: a new element for A, which has not answered yet
+      view.rerender(inCard(only('/t/b.jpg')))
+      act(() => fireEvent.load(img()))
+      expect(layer().dataset.state, first).toBe('ready')
+      view.rerender(inCard(only('/t/a.jpg')))
+      expect(layer().dataset.state, first).toBe('loading')
+      act(() => fireEvent.load(img()))
+      expect(layer().dataset.state, first).toBe('ready')
+      view.unmount()
+    }
+  })
+
   it('shows a shot whose pixels it cannot read, and a failed tile does not hold it back', () => {
     const { card, layer, tiles } = renderInCard()
     fireEvent.pointerEnter(card)
