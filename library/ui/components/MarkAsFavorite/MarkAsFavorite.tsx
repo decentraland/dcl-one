@@ -1,4 +1,5 @@
 import type { ButtonHTMLAttributes } from 'react'
+import { GeneralFavoritesBlocked } from '../../foundations/icon-additions'
 import { GeneralFavorites } from '../../foundations/icons/general'
 import styles from './MarkAsFavorite.module.css'
 
@@ -19,7 +20,7 @@ export type MarkAsFavoriteProps = Omit<
    * invisible hit area) and drops the hover look; `responsive` is mobile below 768px or with a coarse pointer.
    */
   viewport?: 'desktop' | 'mobile' | 'responsive'
-  /** The item cannot be favorited (Figma `Blocked`): a crossed heart, and the button is disabled. */
+  /** The item cannot be favorited (Figma `Blocked`): the favorites-blocked glyph, and the button is disabled. */
   blocked?: boolean
   /** A request is running: the button is disabled and keeps showing the state it holds. */
   busy?: boolean
@@ -52,11 +53,10 @@ export function MarkAsFavorite({
       data-state={blocked ? 'blocked' : selected ? 'selected' : 'default'}
     >
       <span className={styles.glyph} aria-hidden="true">
-        <GeneralFavorites size={px} focusable="false" />
-        {blocked && (
-          <svg className={styles.slash} width={px} height={px} viewBox="0 0 24 24" fill="none" focusable="false">
-            <path stroke="currentColor" strokeWidth="2" strokeLinecap="round" d="M21.5 2.5 2.5 21.5" />
-          </svg>
+        {blocked ? (
+          <GeneralFavoritesBlocked size={px} focusable="false" />
+        ) : (
+          <GeneralFavorites size={px} focusable="false" />
         )}
       </span>
     </button>

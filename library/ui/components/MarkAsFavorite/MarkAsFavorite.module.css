@@ -135,9 +135,4 @@
       height: var(--fav-glyph);
     }
   }
-
-  .slash {
-    position: absolute;
-    inset: 0;
-  }
 }
