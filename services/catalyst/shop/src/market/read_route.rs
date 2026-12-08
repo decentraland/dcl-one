@@ -499,6 +499,165 @@ mod tests {
         db.drop().await;
     }
 
+    /// One stalled read, many requests: twelve catalogue reads (two each of
+    /// six routes) wait on the one MANA/USD rate read while
+    /// `economy.price_snapshots` is held under `ACCESS EXCLUSIVE`. The request
+    /// that leads the read is cut at the 10 s bound, and every request that
+    /// waited on it takes that failure instead of reading again in turn: all
+    /// twelve answer the bound's 503 within one bound. The leader is counted
+    /// under `statement_bound`, each waiter once under `shared`, with a warn
+    /// line naming the leader's request.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_stalled_shared_read_answers_every_waiter_within_one_bound() {
+        const URIS: [&str; 6] = [
+            "/v3/catalog/unified",
+            "/v3/catalog/items",
+            "/v3/catalog/related?itemId=1&contractAddress=0x00000000000000000000000000000000000000a1&network=MATIC",
+            "/v3/catalog/trending",
+            "/v3/catalog/suggested",
+            "/v3/catalog/suggest?search=ab",
+        ];
+        let Some(db) = crate::db::scratch::OwnedDatabase::new(
+            "readshared",
+            crate::db::scratch::Schema::Full,
+            8,
+        )
+        .await
+        else {
+            return;
+        };
+        let recorder = dcl_metrics::Registry::new(&[read_scope::FAMILIES])
+            .unwrap()
+            .builder(dcl_metrics::PrometheusBuilder::new())
+            .unwrap()
+            .build_recorder();
+        let metrics = recorder.handle();
+        let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+        let logs = super::super::tests::support::Logs::capture();
+        let state = std::sync::Arc::new(super::super::MarketplaceState::new(
+            db.pool.clone(),
+            crate::http::Outbound::for_tests(),
+            super::super::Settings::for_tests(),
+        ));
+        let mut locker = db.pool.acquire().await.unwrap().detach();
+        let mut tx = sqlx::Connection::begin(&mut locker).await.unwrap();
+        sqlx::query("SET LOCAL idle_in_transaction_session_timeout = 0")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query("LOCK TABLE economy.price_snapshots IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let started = std::time::Instant::now();
+        let answers =
+            futures::future::join_all(URIS.iter().chain(&URIS).enumerate().map(|(n, uri)| {
+                let app = super::super::market_router(state.clone());
+                async move {
+                    let id = format!("census-{n}");
+                    let response = app
+                        .oneshot(
+                            Request::builder()
+                                .uri(*uri)
+                                .header(REQUEST_ID, id.as_str())
+                                .body(Body::empty())
+                                .unwrap(),
+                        )
+                        .await
+                        .unwrap();
+                    let elapsed = started.elapsed();
+                    let status = response.status();
+                    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                        .await
+                        .unwrap();
+                    (*uri, id, status, body, elapsed)
+                }
+            }))
+            .await;
+        tx.rollback().await.unwrap();
+        drop(locker);
+        let bound =
+            axum::body::to_bytes(super::super::nft_reads::timed_out().into_body(), usize::MAX)
+                .await
+                .unwrap();
+        for (uri, id, status, body, elapsed) in &answers {
+            assert_eq!(*status, StatusCode::SERVICE_UNAVAILABLE, "{uri} ({id})");
+            assert_eq!(*body, bound, "{uri} ({id}): the bound's 503");
+            assert!(
+                *elapsed < read_scope::STATEMENT_BOUND + Duration::from_secs(3),
+                "{uri} ({id}) answered after {elapsed:?}: one bound, not one per waiter"
+            );
+        }
+
+        let text = logs.take();
+        let cuts: Vec<_> = text
+            .lines()
+            .filter(|l| l.contains("read statement cancelled"))
+            .collect();
+        assert_eq!(cuts.len(), 12, "one cut line per request:\n{text}");
+        let leads: Vec<_> = cuts
+            .iter()
+            .filter(|l| l.contains("reason=\"statement_bound\""))
+            .collect();
+        assert_eq!(leads.len(), 1, "one request ran the read:\n{text}");
+        let field = |line: &str, name: &str| {
+            let at = line.find(&format!(" {name}=")).unwrap_or_else(|| {
+                panic!("no {name} in {line}");
+            });
+            line[at + name.len() + 2..]
+                .split(' ')
+                .next()
+                .unwrap()
+                .to_owned()
+        };
+        let leader = field(leads[0], "request_id");
+        let leader_route = field(leads[0], "route");
+        let mut waiters: Vec<_> = cuts
+            .iter()
+            .filter(|l| l.contains("reason=\"shared\""))
+            .map(|l| {
+                assert_eq!(field(l, "shared_from"), leader, "{l}");
+                assert_eq!(field(l, "statement"), "\"economy.mana_usd\"", "{l}");
+                assert!(!l.contains("bound_ms="), "{l}");
+                field(l, "request_id")
+            })
+            .collect();
+        waiters.sort_unstable();
+        let mut others: Vec<_> = (0..12)
+            .map(|n| format!("census-{n}"))
+            .filter(|id| *id != leader)
+            .collect();
+        others.sort_unstable();
+        assert_eq!(waiters, others, "every other request waited:\n{text}");
+
+        let rendered = metrics.render();
+        let mut counted: Vec<_> = rendered
+            .lines()
+            .filter(|l| l.starts_with("dcl_read_statements_cancelled_total"))
+            .collect();
+        counted.sort_unstable();
+        let mut expected: Vec<_> = URIS
+            .iter()
+            .map(|uri| uri.split('?').next().unwrap())
+            .flat_map(|route| {
+                let shared = if route == leader_route { 1 } else { 2 };
+                let line = |reason: &str, n: u32| {
+                    format!(
+                        r#"dcl_read_statements_cancelled_total{{route="{route}",statement="economy.mana_usd",reason="{reason}"}} {n}"#
+                    )
+                };
+                let mut lines = vec![line("shared", shared)];
+                if route == leader_route {
+                    lines.push(line("statement_bound", 1));
+                }
+                lines
+            })
+            .collect();
+        expected.sort_unstable();
+        assert_eq!(counted, expected, "{rendered}");
+        db.drop().await;
+    }
+
     /// `text` up to its first inline `#[cfg(test)] mod … {`.
     fn without_test_modules(text: &str) -> &str {
         text.match_indices("\n#[cfg(test)]\nmod ")

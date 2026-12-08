@@ -10,12 +10,10 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::Context;
 use sqlx::PgPool;
 use tokio::sync::{RwLock, watch};
 
 use crate::batch_deployer::{BatchDeployer, BatchDeployerConfig};
-use crate::bloom_filter::BloomFilter;
 use crate::config::Config;
 use crate::failed_deployments_store::LiveFailedDeploymentsStore;
 use crate::jobs::{JobContext, Jobs};
@@ -83,7 +81,6 @@ pub struct SyncSettings {
     pub snapshot_concurrency: usize,
     pub snapshot_scheduling: SnapshotScheduling,
     pub flush_concurrency: usize,
-    pub bloom_expected_elements: usize,
     pub profile_max_age_ms: i64,
     pub retry_failed_enabled: bool,
     pub max_retries: u32,
@@ -174,7 +171,6 @@ impl SyncSettings {
                 scene_concurrency: config.content.sync_scene_concurrency,
             },
             flush_concurrency: config.content.sync_flush_concurrency,
-            bloom_expected_elements: config.content.bloom_filter_expected_elements,
             profile_max_age_ms: match config.content.sync_profile_max_age_days {
                 0 => i64::MAX,
                 days => i64::from(days) * 86_400_000,
@@ -423,9 +419,8 @@ pub(crate) fn spawn_leader_deleter_drain(
 }
 
 /// Everything the process holding the `sync` lease builds and runs: the
-/// deployer and its flush ticker, the bloom filter over the deployed entity
-/// ids, the orchestrator, the failed-deployments retry and prune loops and
-/// the status publisher. Built afresh each time the lease is taken and ended
+/// deployer and its flush ticker, the orchestrator, the failed-deployments
+/// retry and prune loops and the status publisher. Built afresh each time the lease is taken and ended
 /// together when it is lost or the process stops: the helpers are scoped to
 /// the leased job ([`Jobs::spawn_scoped`]). While it runs, this process is
 /// the [`SyncStatus`] authority; every other process mirrors what the
@@ -471,20 +466,6 @@ impl Leader {
             self.status.clone(),
         ));
 
-        let mut bloom = BloomFilter::with_capacity(settings.bloom_expected_elements);
-        let seeding = std::time::Instant::now();
-        let count = repo
-            .seed_deployed_entity_ids(&mut bloom)
-            .await
-            .context("loading deployed entity ids into the bloom filter")?;
-        tracing::info!(
-            count,
-            elapsed_ms = crate::shared::casts::millis(seeding.elapsed()),
-            pool_size = self.pool.size(),
-            pool_idle = self.pool.num_idle(),
-            "Bloom filter populated"
-        );
-
         let batch = Arc::new(BatchDeployer::new(
             BatchDeployerConfig {
                 content_download_concurrency: settings.content_download_concurrency,
@@ -496,7 +477,6 @@ impl Leader {
             self.pool.clone(),
             deployer.clone(),
             failed.clone(),
-            bloom,
         ));
         let orchestrator = Arc::new(SyncOrchestrator::new(
             SyncOrchestratorConfig {

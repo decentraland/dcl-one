@@ -221,13 +221,14 @@ pub fn walks_here(state: &MarketplaceState) -> bool {
     state.settings.walks_catalogue()
 }
 
-/// Why a read did not run.
-#[derive(Debug)]
+/// Why a read did not run. Cloneable, so a memoized read can hand one
+/// failure to every request that waited on it.
+#[derive(Debug, Clone)]
 pub enum ReadError {
     /// The index (or the items mirror, the source named) does not meet the
     /// read's rule.
     NotReady(Source, String),
-    Db(sqlx::Error),
+    Db(std::sync::Arc<sqlx::Error>),
 }
 
 /// A cancelled statement is counted here as the read request's cut
@@ -235,7 +236,7 @@ pub enum ReadError {
 impl From<sqlx::Error> for ReadError {
     fn from(e: sqlx::Error) -> Self {
         crate::db::read_scope::observe(&e);
-        Self::Db(e)
+        Self::Db(std::sync::Arc::new(e))
     }
 }
 
@@ -463,6 +464,9 @@ pub fn sort_copies(copies: &mut [OwnedCopy]) {
     });
 }
 
+/// The copies [`owned_copies`] memoizes, read as the statement
+/// `owned.copies`: a cut is counted where the read fails, so the memoized
+/// read hands it to the requests that waited on it.
 async fn read_copies(
     conn: &mut PgConnection,
     catalogue: Catalogue,
@@ -473,18 +477,21 @@ async fn read_copies(
         .iter()
         .map(|n| n.db_name())
         .collect();
-    let rows = sqlx::query(COPIES_SQL)
-        .bind(owner)
-        .bind(item_types(category))
-        .bind(&nets)
-        .bind(catalogue.registrar())
-        .bind(catalogue == Catalogue::Mainnet)
-        .bind(super::casts::to_i32(catalogue.chain_id(ChainNet::Matic))?)
-        .bind(super::casts::to_i32(
-            catalogue.chain_id(ChainNet::Ethereum),
-        )?)
-        .fetch_all(conn)
-        .await?;
+    let rows = crate::db::read_scope::named(
+        "owned.copies",
+        sqlx::query(COPIES_SQL)
+            .bind(owner)
+            .bind(item_types(category))
+            .bind(&nets)
+            .bind(catalogue.registrar())
+            .bind(catalogue == Catalogue::Mainnet)
+            .bind(super::casts::to_i32(catalogue.chain_id(ChainNet::Matic))?)
+            .bind(super::casts::to_i32(
+                catalogue.chain_id(ChainNet::Ethereum),
+            )?)
+            .fetch_all(conn),
+    )
+    .await?;
     let mut copies: Vec<OwnedCopy> = rows
         .iter()
         .map(|r| OwnedCopy {
@@ -522,11 +529,11 @@ pub async fn owned_copies(
     let copies = state
         .owned_items
         .owned
-        .get_or_fetch(key, || async {
+        .get_or_fetch_shared(key, || async {
             read_copies(&mut tx, state.settings.catalogue(), &owner, category)
                 .await
                 .map(Arc::new)
-                .map_err(ReadError::Db)
+                .map_err(|e| ReadError::Db(std::sync::Arc::new(e)))
         })
         .await?;
     tx.rollback().await.ok();
