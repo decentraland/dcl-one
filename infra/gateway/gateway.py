@@ -850,6 +850,7 @@ http {{
             proxy_set_header True-Client-IP "";
             proxy_set_header Forwarded "";
             proxy_set_header X-Catalyst-Admin-Gate "";
+            proxy_set_header X-Dcl-Site-Error-Document "";
             proxy_set_header x-original-path $request_uri;
             proxy_set_header Upgrade "";
             proxy_set_header Connection "";
