@@ -804,11 +804,21 @@ pub(super) fn social_states(
     }
     communities.referral.set_mailer(notifications.email.clone());
 
+    let badge_asset_base = config.badges_asset_base_url();
+    let badge_asset_risks = config.badges_derived_asset_base_risks();
+    if !badge_asset_risks.is_empty() {
+        tracing::warn!(
+            base = %badge_asset_base,
+            reasons = %badge_asset_risks.join("; "),
+            "badge textures link this node's /badges/assets but may not load: \
+             mirror the art with `migrate.py blobs badges` or set BADGES_PUBLIC_ASSET_BASE_URL"
+        );
+    }
     let badges = Arc::new(badges::State::new(
         pool.clone(),
         badges::Settings {
             admin_token: non_empty(&config.social.catalyrst_badges_admin_token),
-            public_asset_base_url: config.badges_asset_base_url(),
+            public_asset_base_url: badge_asset_base,
             assets_dir: non_empty(&config.social.badges_assets_dir).map(std::path::PathBuf::from),
             commit_hash: config.commit_hash(),
             processor: badges::jobs::ProcessorSettings {

@@ -698,6 +698,40 @@ impl Config {
         Self::BADGES_UPSTREAM_ASSET_BASE_URL.to_string()
     }
 
+    /// Why the badge asset base derived from `BADGES_ASSETS_DIR` (no
+    /// `BADGES_PUBLIC_ASSET_BASE_URL`) may link art clients cannot load: the
+    /// directory is missing or empty, or `PUBLIC_URL` is unset or names a
+    /// loopback host. Empty when the base is set explicitly or not derived.
+    pub fn badges_derived_asset_base_risks(&self) -> Vec<&'static str> {
+        let mut risks = Vec::new();
+        if Self::non_empty(&self.social.badges_public_asset_base_url).is_some() {
+            return risks;
+        }
+        let Some(dir) = Self::non_empty(&self.social.badges_assets_dir) else {
+            return risks;
+        };
+        let holds_art =
+            std::fs::read_dir(dir.trim()).is_ok_and(|mut entries| entries.next().is_some());
+        if !holds_art {
+            risks.push("BADGES_ASSETS_DIR is missing or empty");
+        }
+        match Self::non_empty(&self.node.public_url) {
+            None => risks.push("PUBLIC_URL is unset"),
+            Some(public) => {
+                let loopback = url::Url::parse(public.trim()).is_ok_and(|url| match url.host() {
+                    Some(url::Host::Domain(name)) => name.eq_ignore_ascii_case("localhost"),
+                    Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+                    Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+                    None => false,
+                });
+                if loopback {
+                    risks.push("PUBLIC_URL names a loopback host");
+                }
+            }
+        }
+        risks
+    }
+
     /// The commit `/about` and the `/status` routes report: `COMMIT_HASH` when
     /// set and not blank, else the build's `CATALYST_COMMIT_HASH`.
     pub fn commit_hash(&self) -> Option<String> {
@@ -1469,6 +1503,62 @@ mod tests {
             cdn,
             "a blank directory mounts no art"
         );
+    }
+
+    /// The derived base is flagged when its directory holds no art or its
+    /// links would name an unset or loopback `PUBLIC_URL`; an explicit or
+    /// upstream base never is.
+    #[test]
+    fn derived_badge_asset_base_flags_missing_art_and_loopback_links() {
+        let art = std::env::temp_dir().join(format!("badge-art-{}", std::process::id()));
+        let empty = art.join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        std::fs::write(art.join("normal.png"), b"png").unwrap();
+        let (art_dir, empty_dir) = (art.to_str().unwrap(), empty.to_str().unwrap());
+        let risks = |vars: &[(&str, &str)]| {
+            let mut all = vec![("DATABASE_URL", "postgres:///catalyst")];
+            all.extend_from_slice(vars);
+            Config::parse_env_for_tests(all)
+                .unwrap()
+                .badges_derived_asset_base_risks()
+        };
+        let node = ("PUBLIC_URL", "https://node.example.org");
+        let none: Vec<&str> = Vec::new();
+        assert_eq!(risks(&[node, ("BADGES_ASSETS_DIR", art_dir)]), none);
+        assert_eq!(
+            risks(&[node, ("BADGES_ASSETS_DIR", empty_dir)]),
+            ["BADGES_ASSETS_DIR is missing or empty"]
+        );
+        assert_eq!(
+            risks(&[node, ("BADGES_ASSETS_DIR", "/nonexistent/badge-art")]),
+            ["BADGES_ASSETS_DIR is missing or empty"]
+        );
+        assert_eq!(
+            risks(&[("BADGES_ASSETS_DIR", art_dir)]),
+            ["PUBLIC_URL is unset"]
+        );
+        for loopback in [
+            "http://localhost:5210",
+            "http://127.0.0.1:5210/",
+            "http://[::1]:5210",
+        ] {
+            assert_eq!(
+                risks(&[("PUBLIC_URL", loopback), ("BADGES_ASSETS_DIR", art_dir)]),
+                ["PUBLIC_URL names a loopback host"],
+                "{loopback}"
+            );
+        }
+        assert_eq!(
+            risks(&[("BADGES_ASSETS_DIR", empty_dir)]),
+            [
+                "BADGES_ASSETS_DIR is missing or empty",
+                "PUBLIC_URL is unset"
+            ]
+        );
+        let explicit = ("BADGES_PUBLIC_ASSET_BASE_URL", "https://art.example.org");
+        assert_eq!(risks(&[explicit, ("BADGES_ASSETS_DIR", empty_dir)]), none);
+        assert_eq!(risks(&[]), none, "upstream's CDN");
+        std::fs::remove_dir_all(&art).unwrap();
     }
 
     #[test]
