@@ -76,9 +76,9 @@ the engine execs its scene-runtime sidecar from its own location.
 Set `DCL_BEVY_SERVER_PATH` to an absolute path to use a pre-installed engine instead
 (useful for Electron hosts that bundle their own copy).
 
-Exit code `78` means the engine is permanently unavailable here — unsupported platform,
-missing binary, bad arguments, or required confinement unavailable — so a caller can fall back to another implementation
-instead of retrying.
+Exit code `78` reports a configuration failure, such as an unsupported platform, missing binary,
+invalid arguments or unavailable confinement. A caller that requests `--scene-host-sandbox require`
+must treat exit `78` as a startup failure. Any fallback must enforce the same confinement policy.
 
 ## Linux runtime dependencies
 

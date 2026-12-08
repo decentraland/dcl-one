@@ -9,8 +9,8 @@ const {
   MissingBinaryError
 } = require('../lib/resolve-binary')
 
-// Exit code 78 (EX_CONFIG) means "permanently unavailable here" — callers use it to
-// fall back to another server implementation instead of retrying.
+// Exit code 78 (EX_CONFIG) reports a configuration failure. If the caller requested
+// required confinement, any fallback must enforce the same policy.
 const EXIT_UNAVAILABLE = 78
 
 const USAGE = `
