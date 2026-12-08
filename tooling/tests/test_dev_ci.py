@@ -335,12 +335,6 @@ class DevCiTest(unittest.TestCase):
         self.assertIn('tooling/dev-regressions.py" --bevy-artifacts', engine)
         self.assertFalse(self.covered('rendering/bevy-explorer/source'))
 
-    def test_a_web_file_a_rust_test_reads_is_a_rust_input(self):
-        # The Shop's campaign locales are pinned to the web's language list by a Rust test.
-        path = 'library/ui/apps/sites/chrome/sites-locale.ts'
-        self.assertIn(path, (dev.ROOT / 'services/catalyst/shop/src/campaigns/content.rs').read_text())
-        self.assertEqual(self.dev.matching_paths([path], dev.RUST_INPUTS), [path])
-
     def test_one_name_joined_to_a_path_is_a_rust_input_or_a_scene_folder(self):
         # The scan reads one name alone as a word. A Rust source that joins a top-level folder of this
         # repository to a path must find that folder in RUST_INPUTS; the rest are scene project names.

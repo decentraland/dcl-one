@@ -8,9 +8,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-/// The locales a campaign speaks: the web's language list
-/// (`SITES_LANGUAGES`, `library/ui/apps/sites/chrome/sites-locale.ts`),
-/// which a test pins this to. `en` is required; clients fall back to it.
+/// The locales a campaign speaks: the web's language list (`SITES_LANGUAGES`
+/// in the Sites chrome), which `tooling/tests/test_shop_campaign_locales.py`
+/// pins this to. `en` is required; clients fall back to it.
 pub const LOCALES: &[&str] = &["en", "es", "fr", "zh", "ko", "ja"];
 const FALLBACK_LOCALE: &str = "en";
 
@@ -308,24 +308,10 @@ mod tests {
         })
     }
 
-    /// The locales are the web's language list, so a language added there
-    /// is one a campaign can speak, and none is spelled here alone.
+    /// English first: every client falls back to it. `tooling/tests/test_shop_campaign_locales.py` pins the
+    /// list to the web's.
     #[test]
-    fn the_locales_are_the_web_language_list() {
-        let path = std::path::Path::new(env!("DCL_ONE_ROOT"))
-            .join("library/ui/apps/sites/chrome/sites-locale.ts");
-        let source = std::fs::read_to_string(&path).unwrap();
-        let list = source
-            .split("export const SITES_LANGUAGES = [")
-            .nth(1)
-            .and_then(|rest| rest.split("] as const").next())
-            .expect("SITES_LANGUAGES is declared");
-        let codes: Vec<&str> = list
-            .split("code: '")
-            .skip(1)
-            .filter_map(|s| s.split('\'').next())
-            .collect();
-        assert_eq!(codes, LOCALES);
+    fn english_is_the_first_locale() {
         assert_eq!(LOCALES.first(), Some(&FALLBACK_LOCALE));
     }
 
