@@ -35,7 +35,7 @@
 use crate::shared::routing::{erase, get, put};
 use axum::Json;
 use axum::Router;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use chrono::{NaiveDateTime, Utc};
@@ -323,18 +323,26 @@ pub fn validate_upsert(body: &CampaignUpsert) -> Result<ValidUpsert, ApiError> {
     {
         return Err(ApiError::bad_request("startsAt must be before endsAt"));
     }
-    let label = match &body.label {
-        Some(label) => label.clone(),
-        None => Localized::en(
-            body.tab_name
-                .as_deref()
-                .map(str::trim)
-                .filter(|t| !t.is_empty())
-                .unwrap_or(body.name.trim()),
-        ),
+    // Without a label, the tab name (or the name) is its English text, and an error names the field that was sent.
+    let tab_name = body
+        .tab_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty());
+    let (label, source) = match (&body.label, tab_name) {
+        (Some(label), _) => (label.clone(), None),
+        (None, Some(tab)) => (Localized::en(tab), Some("tabName")),
+        (None, None) => (Localized::en(body.name.trim()), Some("name")),
     };
-    let label = content::localized("label", &label, content::MAX_LABEL_CHARS)
-        .map_err(ApiError::bad_request)?;
+    let label = content::localized("label", &label, content::MAX_LABEL_CHARS).map_err(|e| {
+        ApiError::bad_request(match source {
+            None => e,
+            Some(field) => format!(
+                "{field} is the tab's English text when no label is sent, so it must be at most {} characters; send a label for a longer {field}",
+                content::MAX_LABEL_CHARS
+            ),
+        })
+    })?;
     let theme = body
         .theme
         .as_deref()
@@ -566,11 +574,10 @@ async fn admin(state: &MarketplaceState, headers: &HeaderMap) -> Result<String, 
 pub async fn put_campaign(
     State(state): State<SharedState>,
     Path(id): Path<String>,
-    headers: HeaderMap,
-    body: axum::body::Bytes,
+    request: Request,
 ) -> Response {
-    let actor = match admin(&state, &headers).await {
-        Ok(a) => a,
+    let (actor, body) = match admin_body(&state, request, MAX_CAMPAIGN_BODY_BYTES).await {
+        Ok(read) => read,
         Err(r) => return r,
     };
     if !valid_id(&id) {
@@ -582,7 +589,6 @@ pub async fn put_campaign(
     if body.is_empty() {
         return ApiError::bad_request("a campaign body is required").into_response();
     }
-    // Parsed after the bearer, so a caller without it learns nothing of the shape.
     let body: CampaignUpsert = match serde_json::from_slice(&body) {
         Ok(b) => b,
         Err(e) => return ApiError::bad_request(format!("invalid campaign: {e}")).into_response(),
@@ -591,6 +597,26 @@ pub async fn put_campaign(
         Ok(c) => ok(c),
         Err(e) => e.into_response(),
     }
+}
+
+/// A campaign body: its documents at their caps (the banner's 32 KiB first) and the rest, with room to spare.
+pub const MAX_CAMPAIGN_BODY_BYTES: usize = 64 * 1024;
+/// An items body: at most [`MAX_ITEMS`] ids of about 50 characters.
+pub const MAX_ITEMS_BODY_BYTES: usize = 16 * 1024;
+
+/// The admin bearer first, then the body, read up to `limit`: a caller without the bearer has nothing of its body
+/// buffered or parsed, and one with it cannot make the node hold more than the route takes.
+async fn admin_body(
+    state: &MarketplaceState,
+    request: Request,
+    limit: usize,
+) -> Result<(String, axum::body::Bytes), Response> {
+    let (parts, body) = request.into_parts();
+    let actor = admin(state, &parts.headers).await?;
+    let bytes = axum::body::to_bytes(body, limit).await.map_err(|_| {
+        ApiError::http(413, format!("the body is at most {limit} bytes")).into_response()
+    })?;
+    Ok((actor, bytes))
 }
 
 /// `DELETE /admin/campaigns/{id}`.
@@ -793,18 +819,18 @@ pub async fn replace_campaign_items(
 pub async fn put_items(
     State(state): State<SharedState>,
     Path(id): Path<String>,
-    headers: HeaderMap,
-    body: Option<Json<ItemsBody>>,
+    request: Request,
 ) -> Response {
-    let actor = match admin(&state, &headers).await {
-        Ok(a) => a,
+    let (actor, body) = match admin_body(&state, request, MAX_ITEMS_BODY_BYTES).await {
+        Ok(read) => read,
         Err(r) => return r,
     };
     if !valid_id(&id) {
         return ApiError::not_found("campaign not found").into_response();
     }
-    let Some(Json(body)) = body else {
-        return ApiError::bad_request("items is required").into_response();
+    let body: ItemsBody = match serde_json::from_slice(&body) {
+        Ok(b) => b,
+        Err(_) => return ApiError::bad_request("items is required").into_response(),
     };
     match replace_campaign_items(&state, &id, &body.items, &actor).await {
         Ok(rows) => ok(rows),
@@ -1212,6 +1238,35 @@ mod tests {
             "https URL",
         );
         reject(&|v| v["theme"] = json!("xmas"), "theme");
+    }
+
+    /// Without a label, a name or tab name too long for the tab is refused by the field that was sent.
+    #[test]
+    fn a_derived_label_names_its_source() {
+        let long = "x".repeat(content::MAX_LABEL_CHARS + 1);
+        let err = |v: serde_json::Value| {
+            validate_upsert(&serde_json::from_value::<CampaignUpsert>(v).unwrap())
+                .unwrap_err()
+                .message()
+        };
+        assert!(
+            err(json!({ "name": long, "mainTag": "t" }))
+                .starts_with("name is the tab's English text")
+        );
+        assert!(
+            err(json!({ "name": "Short", "tabName": long, "mainTag": "t" }))
+                .starts_with("tabName is the tab's English text")
+        );
+        assert!(
+            validate_upsert(
+                &serde_json::from_value::<CampaignUpsert>(
+                    json!({ "name": long, "mainTag": "t", "label": { "en": "Short" } })
+                )
+                .unwrap()
+            )
+            .is_ok(),
+            "a label lets the name be longer"
+        );
     }
 
     #[test]

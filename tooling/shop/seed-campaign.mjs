@@ -11,7 +11,7 @@
 // folder by default), in place of its hash. `startsAt` and `endsAt` take an ISO
 // date or epoch milliseconds.
 
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 
 const args = process.argv.slice(2)
@@ -60,11 +60,21 @@ async function call(method, path, body, headers = {}) {
   return text ? JSON.parse(text) : null
 }
 
+// Every art file is checked before anything is written, so a wrong --assets stops the run with the files it lacks.
+const artFiles = Object.values(campaign.banner?.images ?? {}).flatMap((art) => ['desktop', 'mobile', 'inWorld'].map((slot) => art[slot]).filter(Boolean))
+const missing = artFiles.filter((file) => !existsSync(resolve(assets, file)))
+if (missing.length > 0) {
+  const message = `art not found under ${assets} (pass --assets <dir>): ${missing.join(', ')}`
+  if (!dryRun) throw new Error(message)
+  console.log(`warning: ${message}`)
+}
+
 const uploaded = new Map()
 async function upload(file) {
   const path = resolve(assets, file)
   if (!uploaded.has(path)) {
-    const bytes = readFileSync(path)
+    // A dry run prints the request; it reads no file, so it runs without the art at hand.
+    const bytes = dryRun ? new Uint8Array(0) : readFileSync(path)
     const out = await call('POST', '/admin/campaign-images', bytes, { 'content-type': 'application/octet-stream' })
     uploaded.set(path, out.data.hash)
     console.log(`image ${file}: ${out.data.hash}`)
@@ -77,9 +87,13 @@ for (const art of Object.values(campaign.banner?.images ?? {})) {
     if (art[slot]) art[slot] = await upload(art[slot])
   }
 }
-const stored = await call('PUT', `/admin/campaigns/${id}`, campaign, { 'content-type': 'application/json' })
-console.log(`campaign ${id}: ${stored?.data?.active ? 'active now' : 'stored, not active now'}`)
-await call('PUT', `/admin/campaigns/${id}/collections`, { contracts: collections }, { 'content-type': 'application/json' })
+// Stored off first, so a node never shows the campaign before its collections and items are set (or refused).
+const json = { 'content-type': 'application/json' }
+await call('PUT', `/admin/campaigns/${id}`, { ...campaign, enabled: false }, json)
+console.log(`campaign ${id}: stored, off`)
+await call('PUT', `/admin/campaigns/${id}/collections`, { contracts: collections }, json)
 console.log(`collections: ${collections.length}`)
-await call('PUT', `/admin/campaigns/${id}/items`, { items }, { 'content-type': 'application/json' })
+await call('PUT', `/admin/campaigns/${id}/items`, { items }, json)
 console.log(`items: ${items.length}`)
+const stored = await call('PUT', `/admin/campaigns/${id}`, campaign, json)
+console.log(`campaign ${id}: ${stored?.data?.active ? 'active now' : campaign.enabled ? 'on, outside its window now' : 'off'}`)

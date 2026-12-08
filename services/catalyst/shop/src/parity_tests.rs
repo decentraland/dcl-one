@@ -880,6 +880,28 @@ async fn campaigns_are_operator_data_read_publicly_with_the_builder_shape() {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{out}");
     let (status, out) = call(
+        app(),
+        "PUT",
+        &items_path,
+        bearer("campaign-token"),
+        Some(json!({ "items": vec!["x".repeat(64); 400] })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "past the items body cap: {out}"
+    );
+    let (status, out) = call(
+        app(),
+        "PUT",
+        &items_path,
+        bearer("campaign-token"),
+        Some(json!({ "nope": 1 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{out}");
+    let (status, out) = call(
         admin(),
         "PUT",
         &format!("/admin/campaigns/{id}/items"),

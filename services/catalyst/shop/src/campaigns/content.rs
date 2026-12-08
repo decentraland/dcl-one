@@ -196,9 +196,16 @@ pub fn cta_target(value: &str) -> Result<String, String> {
             "banner.cta.target must be at most {MAX_CTA_URL_CHARS} characters"
         ));
     }
+    // What is stored is what was checked: the parsed URL, never the raw text (whose tabs and newlines the parser
+    // drops), and never one with userinfo, whose host is not the one it reads as.
     match url::Url::parse(value) {
-        Ok(u) if u.scheme() == "https" && u.host_str().is_some_and(|h| !h.is_empty()) => {
-            Ok(value.to_string())
+        Ok(u)
+            if u.scheme() == "https"
+                && u.host_str().is_some_and(|h| !h.is_empty())
+                && u.username().is_empty()
+                && u.password().is_none() =>
+        {
+            Ok(u.to_string())
         }
         _ => Err(format!(
             "banner.cta.target must be \"{CTA_EVENT}\" or an https URL"
@@ -391,6 +398,16 @@ mod tests {
     fn an_https_target_passes_and_the_theme_and_accent_are_checked() {
         assert!(cta_target("https://decentraland.org/blog/jollydays").is_ok());
         assert!(cta_target("https://").is_err());
+        assert!(
+            cta_target("https://decentraland.org@evil.example/").is_err(),
+            "userinfo hides the real host"
+        );
+        assert!(cta_target("https://user:pass@decentraland.org/").is_err());
+        assert_eq!(
+            cta_target("https://decentraland.org/bl\tog\n").unwrap(),
+            "https://decentraland.org/blog",
+            "the stored target is the parsed one"
+        );
         assert_eq!(theme(" holidays ").unwrap(), "holidays");
         assert!(theme("christmas").is_err());
         let a = accent(&Accent {
