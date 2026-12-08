@@ -766,6 +766,14 @@
           "kind": "regular"
         },
         {
+          "name": "queryString.test.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "queryString.ts",
+          "kind": "regular"
+        },
+        {
           "name": "realmCheck.ts",
           "kind": "regular"
         },
@@ -12117,7 +12125,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/boot.js",
-      "sha256": "2af7328321b57c653bca7545bbe4cffc3b51e804c2400cb013c011d37c6c4a56"
+      "sha256": "0e424c1b90a383ea26ebfebf57c1790159d74824db53272f863cdf6f707c2df4"
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/content_cache.js",
@@ -12500,6 +12508,10 @@
       "sha256": "7658cbc72d38a223fae4dd947cddbcdb887d8367c873d5da89bb49cac999a2eb"
     },
     {
+      "path": "rendering/bevy-explorer/source/react-web/src/test/bootUrlSync.test.ts",
+      "sha256": "2095ccce21290a5b05a0254733a24dd0584c38e4266dd4c5135918f9328c1d38"
+    },
+    {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bootWatchdog.test.ts",
       "sha256": "b16d26264b805f36607a4641c2759256cb55325e527e7278cf196e8146934a2a"
     },
@@ -12860,6 +12872,7 @@
     "rendering/bevy-explorer/source/react-web/src/test/baseDomain.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/benchmarkSwitches.test.tsx",
     "rendering/bevy-explorer/source/react-web/src/test/bootKeyForwarding.test.ts",
+    "rendering/bevy-explorer/source/react-web/src/test/bootUrlSync.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bootWatchdog.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgeAvatarDraft.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgeAvatarPreviewShop.test.ts",
@@ -13367,7 +13380,7 @@
     },
     {
       "path": "library/explorer-core/lib/analytics.ts",
-      "sha256": "4d786230468f5ea2323c8a53e829933e132396de791b546338d935543bf998cb"
+      "sha256": "849063bc31a9f33c4a403d48c28bd3b597546d2adb0d60208c94721bfecef9f4"
     },
     {
       "path": "library/explorer-core/lib/bugReport.ts",
@@ -13462,6 +13475,14 @@
       "sha256": "de4236eb7ea8399c78cba45c9b1bddab6b4c074b35b5e1815a9e400ad8f3161f"
     },
     {
+      "path": "library/explorer-core/lib/queryString.test.ts",
+      "sha256": "e311b244478d7083461e5fff9bf26b7a6f33f0680a3660f81f451ce2fd511aa6"
+    },
+    {
+      "path": "library/explorer-core/lib/queryString.ts",
+      "sha256": "bc576c8072265068d38133b2ac6ce9d983131f87288707f03ce8c6afc2dc16b1"
+    },
+    {
       "path": "library/explorer-core/lib/realmCheck.ts",
       "sha256": "d2dc9cafc533608ee34756dfef466631eb42bb1e15add1de9bf7689a05bf0529"
     },
@@ -13487,7 +13508,7 @@
     },
     {
       "path": "library/explorer-core/lib/startScreenUrl.ts",
-      "sha256": "73853a6dfe741abc9dc8b5a87d6682d6029b87922c3720b05993c027c528e8a0"
+      "sha256": "46abed2b02d687c1d3d7f1db7021e0e95c0796a1c2d9ecbc3ce72a880d5f75d6"
     },
     {
       "path": "library/explorer-core/lib/utm.ts",
@@ -13523,7 +13544,7 @@
     },
     {
       "path": "library/explorer-core/test/analytics.test.ts",
-      "sha256": "036758076cd3b022ea0c8ad13a66f764fde3a15051a220faf32b368fd70fee3e"
+      "sha256": "d5220274b9b7c01c6045104cc1e904b5bc6efc76fa7897bb76fe4e23b2a56e65"
     },
     {
       "path": "library/explorer-core/test/atlas.test.ts",
@@ -22403,6 +22424,21 @@
     },
     {
       "from": "library/explorer-core/lib/analytics.ts",
+      "to": "library/explorer-core/lib/queryString.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/lib/analytics.ts",
+      "to": "library/explorer-core/lib/queryString.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/lib/analytics.ts",
+      "to": "library/explorer-core/lib/queryString.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/explorer-core/lib/analytics.ts",
       "to": "library/explorer-core/lib/shell.ts",
       "kind": "native:runtime"
     },
@@ -22567,6 +22603,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/explorer-core/lib/queryString.test.ts",
+      "to": "library/explorer-core/lib/queryString.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/lib/queryString.test.ts",
+      "to": "library/explorer-core/lib/queryString.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/lib/queryString.test.ts",
+      "to": "library/explorer-core/lib/queryString.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/explorer-core/lib/shell.ts",
       "to": "library/explorer-core/lib/shellReply.ts",
       "kind": "native:runtime"
@@ -22594,6 +22645,21 @@
     {
       "from": "library/explorer-core/lib/startScreenUrl.test.ts",
       "to": "library/explorer-core/lib/startScreenUrl.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/explorer-core/lib/startScreenUrl.ts",
+      "to": "library/explorer-core/lib/queryString.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/lib/startScreenUrl.ts",
+      "to": "library/explorer-core/lib/queryString.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/lib/startScreenUrl.ts",
+      "to": "library/explorer-core/lib/queryString.ts",
       "kind": "test:runtime"
     },
     {
@@ -82174,6 +82240,16 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/lib/prefs.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/lib/queryString.test.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/lib/queryString.ts",
       "kind": "type"
     },
     {
