@@ -141,7 +141,8 @@ effective configuration rather than assuming an unset variable disables a feed.
 
 **Check the destination before bulk copying.** Record the deployed API and
 importer versions, effective paths, mounts and backing access points for content
-and private `item-files`. The commands below use the existing layout: the blob
+and private `item-files`, plus the badge art directory `BADGES_ASSETS_DIR`.
+The commands below use the existing layout: the blob
 importer appends `contents` to `--to`, giving
 `<STORAGE_ROOT_FOLDER>/contents/<shard>/<cid>`. The
 [proposed shared layout](adr/2026-11-24-node-volume-layout.md#rollout-and-recovery)
@@ -152,12 +153,31 @@ deployment or importer supports it.
 Verify that the importer's resolved content directory and the API's directory
 reach the **same backing content access point**, including its bucket prefix
 and shard layout. Copy one known content identifier (CID) with the deployed
-importer, disable upstream fallback on the target, and fetch it through the
-target content API. Compare the returned bytes with the source checksum; record
+importer, set `READ_THROUGH_ENABLED=false` on the target API and restart it with
+that effective setting, then fetch the file through the target content API.
+Mirror posture otherwise defaults this setting to true. Pause background sync
+downloads during this check so they cannot fill a missing file. Compare the
+returned bytes with the source checksum; record
 the paths, mount identity and result privately. Do not let a peer download hide
 a wrong destination. If the importer cannot address the API's actual mount,
 stop before bulk copying and resolve that mismatch; a successful importer
 verification against its own directory is insufficient.
+
+Apply the same destination check to each independently served file tree:
+
+| Files | Destination and read-back check |
+| --- | --- |
+| Public content | Verify the deployed content mount and shard layout, then read the known CID through the target content API as above. |
+| Private Builder item files | Verify the transfer destination and API both use the same `item-files` backing access point and shard layout. In the isolated rehearsal, copy a known private file and prepare its required ownership/reference rows, then make an authorized `GET /v1/storage/contents/{hash}` and compare the response bytes with the source checksum. An unsigned request must not expose that private file. Do not bypass authorization to test storage. |
+| Badge art | Verify the copier's `--to` and the API's `BADGES_ASSETS_DIR` reach the same backing directory. In the isolated rehearsal, prepare one catalogued asset and copy it at its relative path, then fetch `/badges/assets/{path}` from the target and compare bytes. Verify `BADGES_PUBLIC_ASSET_BASE_URL` points at the target route if the target will serve the art; an upstream CDN URL proves no local copy. |
+
+Use the deployed versions and mounts for these rehearsals before each bulk file
+transfer. Builder and badge reads need their supporting rows; prepare those
+fixtures in the isolated rehearsal without changing the production import order.
+Repeat the checks on the actual target after the corresponding rows and files
+are imported (steps 4 and 5), before enabling writers. Bypass HTTP caches and
+record the target URL, backing mount, source checksum and response checksum for
+each tree. A presence-only check or a response from an old CDN is insufficient.
 
 ```sh
 python3 tooling/migration/migrate.py blobs worlds-content-server --from-dir "$WORLDS_OBJECTS" --to "$STORAGE_ROOT_FOLDER"
@@ -187,9 +207,11 @@ python3 tooling/migration/migrate.py blobs camera-reel-service --from-dir "$CAME
   outfits. Selecting only the outfit steps avoids treasury; a full Shop run
   still needs the separate financial handover.
 
-Keep garbage collection off until rows reference the copied files; otherwise
-the files can be deleted. Do not treat `blob_missing` records or bypass flags
-as evidence of a complete copy.
+Keep scheduled and manual garbage collection and immediate reclaim off throughout
+the copy, including after rows reference the files, until the
+[per-tree cleanup checks](#verify-cleanup-separately-for-each-file-tree) pass.
+Rows alone do not establish safe deletion. Do not treat `blob_missing` records
+or bypass flags as evidence of a complete copy.
 
 ### 3. Copy Genesis content before dependent database imports
 
@@ -297,6 +319,12 @@ failures. This retry is not a full audit of bytes already stored. The other four
 media sources above retain their supported `--verify` checks: Camera rehashes
 stored files; Worlds, badge art and event posters check presence (and poster
 indexing), not a fresh checksum of every stored file.
+
+Repeat the [destination read-back checks](#2-copy-files-that-must-precede-rows)
+for public content, private Builder files and locally served badge art now that
+the supporting rows and files are present. Keep `READ_THROUGH_ENABLED=false` and
+pause sync downloads for these checks; any later re-enabling of production
+fetches is a separate operational choice.
 
 Badge art, community pictures and event posters accept `--from-dir` or
 `--from-url` instead of their default CDN. Worlds accepts `--from-dir` or
@@ -452,8 +480,9 @@ putting their values in the report.
 Restore the database and matching files, including a referenced CID and a badge
 overwritten at the same URL. For the badge, select the version belonging to the
 chosen database recovery time, rather than the newest version. Fetch both from
-the restored target with upstream fallback disabled, account for HTTP caches,
-and compare their bytes with the expected checksums at that time. Record restore
+the restored target with `READ_THROUGH_ENABLED=false` and sync downloads paused,
+account for HTTP caches, and compare their bytes with the expected checksums at
+that time. Record restore
 duration and missing references. Keep writers closed if export coverage,
 retention or either byte check fails. Follow the
 [paired recovery procedure](adr/2026-11-24-node-volume-layout.md#rollout-and-recovery).
@@ -461,6 +490,19 @@ retention or either byte check fails. Follow the
 ### Verify cleanup separately for each file tree
 
 Rows referencing verified files are necessary but do not establish safe cleanup.
+On an isolated rehearsal target using its own database and matching storage
+configuration, the existing non-deleting collector preview is:
+
+```sh
+catalyst storage gc
+```
+
+It defaults to a dry run; do not add `--delete` or
+`--allow-empty-reference-set`. Its report aggregates both CID trees, so a
+successful preview alone cannot prove per-tree correctness. Record each
+fixture's physical copy and expected outcome separately; if the deployed
+collector cannot distinguish the copies, the cleanup gate has failed.
+
 Before enabling deletion, run a dry run for each affected CID tree with a known
 referenced file, an aged orphan, and one CID present in both public content and
 private `item-files` but referenced in only one. Record which **copy** would be
