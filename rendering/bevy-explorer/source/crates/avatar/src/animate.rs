@@ -6,7 +6,6 @@ use std::{
 use bevy::{
     animation::{
         graph::{AnimationMask, AnimationNodeType},
-        transition::AnimationTransition,
         ActiveAnimation, RepeatAnimation,
     },
     app::PropagateStop,
@@ -19,7 +18,6 @@ use bevy::{
     math::Vec3Swizzles,
     platform::collections::{HashMap, HashSet},
     prelude::*,
-    reflect::GetPath,
     render::mesh::MeshTag,
     scene::InstanceId,
 };
@@ -118,16 +116,16 @@ pub const LOWER_BODY_BONES: [&str; 9] = [
     "avatar_righttoebase",
 ];
 
-/// How long a stopped full-body emote takes to hand the body over to locomotion: the reference
-/// avatar animator's stop transition from either emote state (`EmoteStop` to `Movement`), a fixed
-/// 0.25 s with no exit time and no interruption.
+/// How long the player's full-body emote takes to hand the body over to locomotion when movement
+/// input ends it. Fixed, so the blends the scene gives the clips after the input (an idle turned
+/// non-idle, then a walk over 0.1 s) don't cut the emote short.
 const EMOTE_STOP_FADE_SECS: f32 = 0.25;
 /// The evaluator blends every playing clip by weighted average, and the locomotion transitions
 /// always sum to weight 1, so a clip outside them at weight `s / (1 - s)` gets share `s` of the
-/// bones it animates. That holds for one such clip at a time: while an upper-body clip and a
-/// stopped emote (`StoppedEmote`) both run, each gets less than its share of the upper-body bones
-/// they both animate. Capped short of 1 to keep the weight finite; the remaining locomotion share
-/// is invisible.
+/// bones it animates. Stopped emotes take their shares together (see `StoppedEmotes::fade`); an
+/// upper-body clip and stopped emotes don't, so while both run each gets less than its share of
+/// the upper-body bones. Capped short of 1 to keep the weight finite; the remaining locomotion
+/// share is invisible.
 const MASKED_MAX_SHARE: f32 = 0.999;
 
 fn masked_weight(share: f32) -> f32 {
@@ -303,10 +301,10 @@ impl Plugin for AvatarAnimationPlugin {
     }
 }
 
-/// The play of each avatar's emote slots for the frame: the full-body slot, then the upper-body
-/// overlay over it.
+/// The play of each avatar's emote slots for the frame: the full-body slot and the emotes it
+/// stopped, then the upper-body overlay over it.
 pub(crate) fn play_systems() -> ScheduleConfigs<ScheduleSystem> {
-    (play_current_emote, play_masked_emote).chain()
+    (play_current_emote, fade_stopped_emotes, play_masked_emote).chain()
 }
 
 /// File each avatar's emote downloads under the avatar, as its wearables are: the entity hashes
@@ -728,8 +726,9 @@ pub struct ActiveEmote {
     /// `play_current_emote` swaps to it on resolution failure.
     fallback: Option<Box<ActiveEmote>>,
     /// The player's emote that movement input ends: when this clip starts while that emote's clip
-    /// is the main one, the emote leaves the transitions as a [`StoppedEmote`]. Kept across frames
-    /// until a clip starts, so a clip held on the input frame (its prop spawning) still ends it.
+    /// is the main one, the emote leaves the transitions and fades out on its own (see
+    /// [`StoppedEmotes`]). Kept across frames until a clip starts, so a clip held on the input
+    /// frame (its prop spawning) still ends it.
     ends_emote: Option<EmoteUrn>,
 }
 
@@ -1195,11 +1194,12 @@ pub(crate) fn animate(
             // which is empty for requests received over the network.
             let is_new_anim = active_emote.source != ActiveEmoteSource::SceneMovementAnim
                 || active_emote.urn != urn;
-            // The player's emote this looping clip ends fades out over the stop's hand-over to
-            // locomotion, whatever blends the scene gives this clip and the ones after it (see
-            // `StoppedEmote`). A one-shot the scene starts on that frame (a jump take-off, an air
-            // jump, the glide opening) enters from any state, the emote included, over its own
-            // transition. The request waits for a clip to start (see `ActiveEmote::ends_emote`).
+            // The player's emote this looping clip ends fades out over `EMOTE_STOP_FADE_SECS`,
+            // whatever blends the scene gives this clip and the ones after it (see
+            // `StoppedEmotes`). A one-shot the scene starts on that frame (a jump take-off, an air
+            // jump, the glide opening) takes the emote out over its own, shorter transition, so the
+            // action shows at once. The request waits for a clip to start (see
+            // `ActiveEmote::ends_emote`).
             let ends_emote = if scene_stops_emote {
                 Some(active_emote.urn.clone())
             } else if active_emote.source == ActiveEmoteSource::SceneMovementAnim {
@@ -1855,8 +1855,8 @@ enum Slot<'a> {
         /// the player's emote the clip ends on movement input (`ActiveEmote::ends_emote`), spent
         /// once a clip starts
         ends_emote: &'a mut Option<EmoteUrn>,
-        /// the avatar's stopped emote fading out
-        stopped: &'a mut Option<StoppedEmote>,
+        /// the avatar's stopped emotes fading out
+        stopped: &'a mut StoppedEmotes,
     },
     /// The upper-body overlay: the clip is added with the lower body masked out and run outside the
     /// transitions at the weight for its share (see `masked_weight`), replacing any other overlay
@@ -1869,11 +1869,15 @@ enum Slot<'a> {
     },
 }
 
-/// A full-body emote that movement input ended, fading out over `EMOTE_STOP_FADE_SECS` outside the
-/// locomotion transitions at the weight for its share (see `masked_weight`), as the reference
-/// animator's `Emote` to `Movement` transition: the clips the scene changes to while it fades
-/// blend among themselves under it and don't cut it short. A one-shot that starts meanwhile (a jump
-/// take-off) takes it out by the end of its own transition, as it enters from any state.
+/// Full-body emotes that movement input ended, on the avatar's `AnimationPlayer` entity while any
+/// fades. Each fades out outside the locomotion transitions over `EMOTE_STOP_FADE_SECS` from the
+/// share of the pose it had, so the clips the scene changes to meanwhile blend among themselves
+/// under it and don't cut it short. A one-shot that starts meanwhile (a jump take-off) takes them
+/// out by the end of its own transition. `fade_stopped_emotes` removes the component once the last
+/// has gone.
+#[derive(Component, Default, Debug)]
+struct StoppedEmotes(Vec<StoppedEmote>);
+
 #[derive(Clone, Copy, Debug)]
 struct StoppedEmote {
     clip: AnimationNodeIndex,
@@ -1881,11 +1885,39 @@ struct StoppedEmote {
     fade_per_sec: f32,
 }
 
+impl StoppedEmotes {
+    /// The share of the pose they take together.
+    fn share(&self) -> f32 {
+        self.0.iter().map(|stopped| stopped.share).sum()
+    }
+
+    /// Fade each over `seconds` and give it the weight for its share: their shares sum to `s`, so
+    /// together they take `masked_weight(s)`, each in proportion to its share. Those faded out
+    /// stop; `false` once none is left.
+    fn fade(&mut self, player: &mut AnimationPlayer, seconds: f32) -> bool {
+        self.0.retain_mut(|stopped| {
+            stopped.share -= stopped.fade_per_sec * seconds;
+            let playing = stopped.share > 0.0 && player.animation(stopped.clip).is_some();
+            if !playing {
+                player.stop(stopped.clip);
+            }
+            playing
+        });
+        let share = self.share();
+        for stopped in &self.0 {
+            if let Some(animation) = player.animation_mut(stopped.clip) {
+                animation.set_weight(masked_weight(share) * stopped.share / share);
+            }
+        }
+        !self.0.is_empty()
+    }
+}
+
 /// Start the full-body `clip` through the avatar's transitions over `transition_seconds`. When the
 /// main clip it replaces is `ends_emote`, the clip of the emote movement input ended, that clip
-/// leaves the transitions as the `stopped` emote instead of fading out under `clip`; otherwise a
-/// `one_shot` hurries a stopped emote out by the end of its transition. The stopped emote played
-/// again goes back to the transitions at the share it has.
+/// leaves the transitions as a `stopped` emote with the share of the pose it has, instead of
+/// fading out under `clip`; a `one_shot` hurries the stopped emotes out by the end of its
+/// transition. A stopped emote played again goes back to the transitions at the share it has.
 fn start_full_body<'p>(
     transitions: &mut AnimationTransitions,
     player: &'p mut AnimationPlayer,
@@ -1893,9 +1925,10 @@ fn start_full_body<'p>(
     transition_seconds: f32,
     ends_emote: Option<AnimationNodeIndex>,
     one_shot: bool,
-    stopped: &mut Option<StoppedEmote>,
+    stopped: &mut StoppedEmotes,
 ) -> &'p mut ActiveAnimation {
-    let resumed = stopped.take_if(|stopped| stopped.clip == clip);
+    // the transitions' share of the pose: what the stopped emotes leave
+    let blended = 1.0 - stopped.share();
     let ending = transitions
         .get_main_animation()
         .filter(|main| ends_emote == Some(*main) && *main != clip)
@@ -1903,67 +1936,52 @@ fn start_full_body<'p>(
             let emote = player
                 .animation_mut(main)
                 .filter(|emote| !emote.is_paused())?;
-            let share = emote.weight();
+            let share = emote.weight() * blended;
             // a paused main clip leaves the transitions at once (`AnimationTransitions::play`)
             emote.pause();
-            Some((main, share))
+            Some(StoppedEmote {
+                clip: main,
+                share,
+                fade_per_sec: 1.0 / EMOTE_STOP_FADE_SECS,
+            })
         });
-    if let (None, true, Some(stopped)) = (ending, one_shot, stopped.as_mut()) {
-        stopped.fade_per_sec = stopped.fade_per_sec.max(stopped.share / transition_seconds);
-    }
-    transitions.play(player, clip, Duration::from_secs_f32(transition_seconds));
-    if let Some(resumed) = resumed {
-        raise_main_share(transitions, resumed.share);
-    }
-    if let Some((emote, share)) = ending {
-        if let Some(animation) = player.animation_mut(emote) {
-            animation.resume().set_weight(masked_weight(share));
+    let resumed = stopped
+        .0
+        .iter()
+        .position(|stopped| stopped.clip == clip)
+        .map(|index| stopped.0.remove(index));
+    if one_shot {
+        for stopped in &mut stopped.0 {
+            stopped.fade_per_sec = stopped.fade_per_sec.max(stopped.share / transition_seconds);
         }
-        let fading = StoppedEmote {
-            clip: emote,
-            share,
-            fade_per_sec: 1.0 / EMOTE_STOP_FADE_SECS,
-        };
-        // an older stopped emote still fading is cut
-        if let Some(older) = stopped.replace(fading) {
-            player.stop(older.clip);
+    }
+    let duration = Duration::from_secs_f32(transition_seconds);
+    match resumed {
+        // its share of what the other stopped emotes leave
+        Some(resumed) => {
+            let share = resumed.share / (1.0 - stopped.share());
+            transitions.play_from(player, clip, duration, share)
         }
+        None => transitions.play(player, clip, duration),
+    };
+    if let Some(ending) = ending {
+        if let Some(animation) = player.animation_mut(ending.clip) {
+            animation.resume();
+        }
+        stopped.0.push(ending);
     }
     player.play(clip)
 }
 
-/// Raise the share of the pose the main clip takes to at least `share` at once; it rises on from
-/// there over its transition, as a clip the transitions were fading out does when played again.
-/// `AnimationTransitions` has no call for it, so its layers are reached by reflection.
-fn raise_main_share(transitions: &mut AnimationTransitions, share: f32) {
-    let main_share = transitions
-        .path_mut::<Vec<AnimationTransition>>("layers")
-        .ok()
-        .and_then(|layers| layers.last_mut())
-        .and_then(|main| main.path_mut::<f32>("share").ok());
-    match main_share {
-        Some(main_share) => *main_share = main_share.max(share),
-        None => {
-            warn_once!("the transitions' layers can't be reached; the emote restarts from share 0")
-        }
-    }
-}
-
-/// Fade a stopped emote over `seconds`; `false` once it has gone from the player.
-fn fade_stopped_emote(
-    player: &mut AnimationPlayer,
-    stopped: &mut StoppedEmote,
-    seconds: f32,
-) -> bool {
-    stopped.share -= stopped.fade_per_sec * seconds;
-    match player.animation_mut(stopped.clip) {
-        Some(animation) if stopped.share > 0.0 => {
-            animation.set_weight(masked_weight(stopped.share));
-            true
-        }
-        _ => {
-            player.stop(stopped.clip);
-            false
+/// Fade each avatar player's stopped emotes on, whatever the avatar plays now.
+fn fade_stopped_emotes(
+    mut commands: Commands,
+    mut players: Query<(Entity, &mut AnimationPlayer, &mut StoppedEmotes)>,
+    time: Res<Time>,
+) {
+    for (entity, mut player, mut stopped) in &mut players {
+        if !stopped.fade(&mut player, time.delta_secs()) {
+            commands.entity(entity).remove::<StoppedEmotes>();
         }
     }
 }
@@ -2349,12 +2367,11 @@ fn play_current_emote(
     // across a clip change until its replacement is visible (or the new clip has no
     // prop), so a prop carried by both clips (e.g. an embedded glider) doesn't blink out
     // while the new scene loads — (wrapper entity, scene instance) keyed by avatar.
-    // stopped_emotes: each avatar player's stopped emote fading out.
     // Grouped as a tuple to stay within Bevy's per-system param limit.
     (mut spawned_extras, mut retiring_extras, mut stopped_emotes): (
         Local<HashMap<Entity, SpawnedExtras>>,
         Local<HashMap<Entity, (Entity, InstanceId)>>,
-        Local<HashMap<Entity, StoppedEmote>>,
+        Query<&mut StoppedEmotes>,
     ),
     mut params: PlayParams,
     (mut feedback, mut frozen_feedback): (
@@ -2409,7 +2426,10 @@ fn play_current_emote(
             active_emote.speed
         };
 
-        let mut stopped = stopped_emotes.remove(&ent);
+        // the emotes stopped on the avatar's player; the first one stopped brings the component
+        let mut held = stopped_emotes.get_mut(ent).ok();
+        let mut new_stopped = StoppedEmotes::default();
+        let stopped = held.as_deref_mut().unwrap_or(&mut new_stopped);
 
         // Play. On permanent failure, if a fallback is present (populated by `animate` for
         // scene-driven anims with the velocity-based choice), swap to it and retry. The swap
@@ -2431,7 +2451,7 @@ fn play_current_emote(
                 Slot::FullBody {
                     transition_seconds: active_emote.transition_seconds,
                     ends_emote: &mut active_emote.ends_emote,
-                    stopped: &mut stopped,
+                    stopped: &mut *stopped,
                 },
                 speed,
                 &mut active_emote.pending_seek,
@@ -2497,7 +2517,7 @@ fn play_current_emote(
                     Slot::FullBody {
                         transition_seconds: fb.transition_seconds,
                         ends_emote: &mut fb.ends_emote,
-                        stopped: &mut stopped,
+                        stopped: &mut *stopped,
                     },
                     fb.speed,
                     &mut fb.pending_seek,
@@ -2506,8 +2526,8 @@ fn play_current_emote(
                 .ok()
             }),
         };
-        if let Some(stopped) = stopped {
-            stopped_emotes.insert(ent, stopped);
+        if !new_stopped.0.is_empty() {
+            commands.entity(ent).try_insert(new_stopped);
         }
         if let Some(control) = control.as_mut() {
             (control.elapsed, control.duration) = played
@@ -2573,14 +2593,6 @@ fn play_current_emote(
             }
         }
     }
-
-    // stopped emotes fade on, whatever their avatars play; those of players gone go
-    let seconds = params.time.delta_secs();
-    stopped_emotes.retain(|player_ent, stopped| {
-        players
-            .get_mut(*player_ent)
-            .is_ok_and(|(mut player, ..)| fade_stopped_emote(&mut player, stopped, seconds))
-    });
 
     // extras of avatars that weren't handled this frame (despawned, or no longer emoting) go
     for extras in prev_spawned_extras.into_values() {
@@ -2921,6 +2933,13 @@ mod tests {
         let player = app.world().get::<AnimationPlayer>(avatar).unwrap();
         let total: f32 = player.playing_animations().map(|(_, a)| a.weight()).sum();
         assert!((total - 1.0).abs() < 1e-5, "weights sum to {total}");
+        pose_shares(player)
+    }
+
+    /// Each playing clip's share of the pose, by node: its weight over the sum, as the
+    /// evaluator's weighted average gives it.
+    pub(super) fn pose_shares(player: &AnimationPlayer) -> Vec<(usize, f32)> {
+        let total: f32 = player.playing_animations().map(|(_, a)| a.weight()).sum();
         let mut shares: Vec<_> = player
             .playing_animations()
             .map(|(clip, a)| (clip.index(), a.weight() / total))
@@ -3990,19 +4009,26 @@ mod prop_tests {
 
 #[cfg(test)]
 mod emote_exit_tests {
-    use bevy::animation::{
-        graph::AnimationNodeIndex,
-        transition::{advance_transitions, expire_completed_transitions},
+    use bevy::{
+        animation::transition::{advance_transitions, expire_completed_transitions},
+        time::TimeUpdateStrategy,
     };
-    use common::structs::SceneDrivenAnimationRequest;
+    use common::structs::{Clips, SceneDrivenAnimationRequest};
 
     use super::*;
+    use crate::tests::{
+        app_with_emote_player, gltf_with_scene, prop_emote_gltf, register_test_emote_gltf,
+    };
 
     const WAVE: &str = "wave";
+    const CLAP: &str = "clap";
     const IDLE: &str = "idle_male";
     const WALK: &str = "walk";
-    const JUMP: &str = "jump";
     const JOG: &str = "run";
+    const JUMP: &str = "jump";
+    const DOUBLE_JUMP: &str = "double_jump";
+    /// A walk whose glb carries a prop: its clip holds the frame the prop spawns.
+    const PROP_WALK: &str = "urn:decentraland:matic:collections-v2:0xabc:7";
     /// The movement scene's blend into a locomotion clip.
     const WALK_BLEND: f32 = 0.2;
     /// The movement scene's blend into its walk from its idle.
@@ -4010,81 +4036,31 @@ mod emote_exit_tests {
     /// The movement scene's blend into a jump take-off. A step of `FRAME` keeps every share in
     /// these tests exact in `f32`.
     const JUMP_BLEND: f32 = 0.125;
+    /// The engine's own blend into its double jump.
+    const DOUBLE_JUMP_BLEND: f32 = 0.1;
     const FRAME: f32 = 0.03125;
     /// How close a share must be.
     const SHARE_TOLERANCE: f32 = 1e-5;
-    /// How close a share must be on the input frame: a stopped emote starts at
-    /// `MASKED_MAX_SHARE`, not 1, beside the clip that ended it.
-    const INPUT_FRAME_TOLERANCE: f32 = 2e-3;
 
-    /// The urns whose clip doesn't start: still loading, or its prop spawning this frame.
-    #[derive(Resource, Default)]
-    struct Held(HashSet<String>);
-
-    /// What `play_current_emote` does with a loaded full-body clip: start it with
-    /// `start_full_body`, over the `ActiveEmote`'s transition, when it restarts or is not the main
-    /// clip, then fade the stopped emote. Each urn gets its own node on its first start; a `Held`
-    /// urn's clip doesn't start. One avatar.
-    fn start_full_body_clip(
-        mut avatars: Query<(
-            &mut ActiveEmote,
-            &mut AnimationPlayer,
-            &mut AnimationTransitions,
-        )>,
-        mut nodes: Local<HashMap<String, usize>>,
-        mut stopped: Local<Option<StoppedEmote>>,
-        held: Res<Held>,
-        time: Res<Time>,
-    ) {
-        for (mut active, mut player, mut transitions) in &mut avatars {
-            if !held.0.contains(active.urn.as_str()) {
-                let next = nodes.len() + 1;
-                let node = *nodes.entry(active.urn.as_str().to_owned()).or_insert(next);
-                let clip = AnimationNodeIndex::new(node);
-                if active.restart || transitions.get_main_animation() != Some(clip) {
-                    let emote_clip = active
-                        .ends_emote
-                        .take()
-                        .and_then(|urn| nodes.get(urn.as_str()).copied())
-                        .map(AnimationNodeIndex::new);
-                    start_full_body(
-                        &mut transitions,
-                        &mut player,
-                        clip,
-                        active.transition_seconds(),
-                        emote_clip,
-                        !active.repeat,
-                        &mut stopped,
-                    );
-                }
-                active.restart = false;
-                active.duration_ms = Some(1000);
-            }
-            if let Some(fading) = stopped.as_mut() {
-                if !fade_stopped_emote(&mut player, fading, time.delta_secs()) {
-                    *stopped = None;
-                }
-            }
-        }
-    }
-
+    /// The player, with the plugin's animate and play systems and the animation plugin's
+    /// transitions, in their frame order.
     struct Harness {
         app: App,
         player: Entity,
-        nodes: HashMap<&'static str, usize>,
+        body: Entity,
     }
 
     impl Harness {
         /// The player standing under the movement scene's idle clip, then playing a looping
         /// emote that has fully faded in.
         fn emoting() -> Self {
-            Self::emoting_as(PrimaryUser::default())
+            Self::emoting_as(true)
         }
 
-        /// [`Self::emoting`] for the avatar `who` marks: the player or a remote avatar.
-        fn emoting_as(who: impl Bundle) -> Self {
-            let mut harness = Self::standing_as(who);
-            harness.emote(1);
+        /// [`Self::emoting`] for the player when `local`, otherwise for a remote avatar.
+        fn emoting_as(local: bool) -> Self {
+            let mut harness = Self::standing_with(local, &[]);
+            harness.emote(WAVE, 1);
             for _ in 0..16 {
                 harness.step(FRAME);
             }
@@ -4092,136 +4068,151 @@ mod emote_exit_tests {
             harness
         }
 
-        /// The player standing under the movement scene's idle clip.
-        fn standing() -> Self {
-            Self::standing_as(PrimaryUser::default())
-        }
-
-        /// [`Self::standing`] for the avatar `who` marks.
-        fn standing_as(who: impl Bundle) -> Self {
-            let mut app = App::new();
-            app.init_resource::<Time>()
-                .init_resource::<Held>()
-                .add_event::<EmoteLifecycleEvent>()
-                .add_systems(Update, (animate, start_full_body_clip).chain())
+        /// The player standing under the movement scene's idle clip, the clips of `loading`
+        /// still loading.
+        fn standing_with(local: bool, loading: &[&str]) -> Self {
+            let (mut app, player, body) = app_with_emote_player();
+            app.add_event::<EmoteLifecycleEvent>()
+                .add_systems(PreUpdate, animate)
                 .add_systems(
                     PostUpdate,
                     (advance_transitions, expire_completed_transitions).chain(),
                 );
-            let player = app
-                .world_mut()
-                .spawn((
-                    who,
-                    GlobalTransform::default(),
-                    AvatarDynamicState::default(),
-                    AnimationPlayer::default(),
-                    AnimationTransitions::new(),
-                    scene_clip(IDLE, true, true, WALK_BLEND),
-                ))
-                .id();
-            let mut harness = Self {
-                app,
-                player,
-                nodes: HashMap::from_iter([(IDLE, 1), (WAVE, 2)]),
-            };
+            let world = app.world_mut();
+            for urn in [IDLE, WALK, JOG, JUMP, DOUBLE_JUMP, WAVE, CLAP] {
+                register_clip(world, urn, !loading.contains(&urn));
+            }
+            let gltf = prop_emote_gltf(world, "Walk_Avatar");
+            let gltf = world.resource_mut::<Assets<Gltf>>().add(gltf);
+            register_test_emote_gltf(world, PROP_WALK, gltf);
+            world.entity_mut(player).insert((
+                AvatarDynamicState::default(),
+                scene_clip(IDLE, true, true, WALK_BLEND),
+            ));
+            if !local {
+                world
+                    .entity_mut(player)
+                    .remove::<PrimaryUser>()
+                    .insert(ForeignAvatar);
+            }
+            let mut harness = Self { app, player, body };
             harness.step(FRAME);
             harness.step(FRAME);
+            harness.assert_shares(&[(IDLE, 1.0)]);
             harness
         }
 
-        /// The player plays the looping emote, the command stamped `timestamp`.
-        fn emote(&mut self, timestamp: i64) {
+        /// The avatar plays `urn` as a looping emote, the command stamped `timestamp`.
+        fn emote(&mut self, urn: &str, timestamp: i64) {
             self.app
                 .world_mut()
                 .entity_mut(self.player)
                 .insert(EmoteCommand {
-                    urn: WAVE.to_owned(),
+                    urn: urn.to_owned(),
                     timestamp,
                     r#loop: true,
                     mask: EmoteMask::FullBody,
                 });
         }
 
-        /// The clips of `urns` are held (`true`) or start again (`false`).
-        fn hold(&mut self, urns: &[&str], held: bool) {
-            let mut held_urns = self.app.world_mut().resource_mut::<Held>();
-            for urn in urns {
-                let urn = EmoteUrn::new(urn).unwrap().as_str().to_owned();
-                if held {
-                    held_urns.0.insert(urn);
-                } else {
-                    held_urns.0.remove(&urn);
-                }
-            }
-        }
-
         fn step(&mut self, seconds: f32) {
             self.app
-                .world_mut()
-                .resource_mut::<Time>()
-                .advance_by(Duration::from_secs_f32(seconds));
-            self.app.update();
+                .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
+                    seconds,
+                )))
+                .update();
         }
 
-        /// The movement scene publishes `clip`; `node` is the node it gets on its first play.
-        fn scene_plays(&mut self, clip: SceneDrivenAnim, name: &'static str, node: usize) {
-            self.nodes.insert(name, node);
+        /// The movement scene publishes `clip`.
+        fn scene_plays(&mut self, clip: SceneDrivenAnim) {
             self.app.world_mut().entity_mut(self.player).insert(clip);
         }
 
-        /// Each playing clip's share of the pose: its weight over the sum, as the evaluator's
-        /// weighted average gives it. Shares within `tolerance` of 0 are left out.
-        fn shares(&self, tolerance: f32) -> Vec<(usize, f32)> {
-            let player = self
-                .app
-                .world()
-                .get::<AnimationPlayer>(self.player)
-                .unwrap();
-            let total: f32 = player
-                .playing_animations()
-                .map(|(_, animation)| animation.weight())
-                .sum();
-            let mut shares: Vec<(usize, f32)> = player
-                .playing_animations()
-                .map(|(clip, animation)| (clip.index(), animation.weight() / total))
-                .filter(|(_, share)| *share > tolerance)
-                .collect();
-            shares.sort_by_key(|(clip, _)| *clip);
+        /// Whether the body holds an emote that movement input stopped.
+        fn has_stopped(&self) -> bool {
+            self.app.world().get::<StoppedEmotes>(self.body).is_some()
+        }
+
+        /// Each playing clip's share of the pose, by urn; shares within `SHARE_TOLERANCE` of 0
+        /// are left out.
+        fn shares(&self) -> Vec<(String, f32)> {
+            let world = self.app.world();
+            let clips = &world.get::<Clips>(self.body).unwrap().named;
+            let mut shares: Vec<(String, f32)> =
+                super::tests::pose_shares(world.get::<AnimationPlayer>(self.body).unwrap())
+                    .into_iter()
+                    .filter(|(_, share)| *share > SHARE_TOLERANCE)
+                    .map(|(node, share)| {
+                        let urn = clips
+                            .iter()
+                            .find(|(_, (ix, _))| ix.index() == node)
+                            .map(|(urn, _)| urn.clone())
+                            .unwrap_or_else(|| format!("node {node}"));
+                        (urn, share)
+                    })
+                    .collect();
+            shares.sort_by(|(a, _), (b, _)| a.cmp(b));
             shares
         }
 
         /// The share of the pose `name`'s clip has.
         fn share_of(&self, name: &str) -> f32 {
-            let node = self.nodes[name];
-            self.shares(0.0)
+            let urn = urn(name);
+            self.shares()
                 .into_iter()
-                .find(|(clip, _)| *clip == node)
+                .find(|(clip, _)| *clip == urn)
                 .map_or(0.0, |(_, share)| share)
         }
 
         #[track_caller]
-        fn assert_shares(&self, expected: &[(&str, f32)]) {
-            self.assert_shares_within(expected, SHARE_TOLERANCE);
+        fn assert_share(&self, name: &str, expected: f32) {
+            let share = self.share_of(name);
+            assert!(
+                (share - expected).abs() < SHARE_TOLERANCE,
+                "{name} has share {share}, expected {expected}; shares {:?}",
+                self.shares()
+            );
         }
 
         #[track_caller]
-        fn assert_shares_within(&self, expected: &[(&str, f32)], tolerance: f32) {
-            let shares = self.shares(tolerance);
-            let mut expected: Vec<(usize, f32)> = expected
+        fn assert_shares(&self, expected: &[(&str, f32)]) {
+            let shares = self.shares();
+            let mut expected: Vec<(String, f32)> = expected
                 .iter()
-                .map(|(name, share)| (self.nodes[name], *share))
-                .filter(|(_, share)| *share > tolerance)
+                .filter(|(_, share)| *share > SHARE_TOLERANCE)
+                .map(|(name, share)| (urn(name), *share))
                 .collect();
-            expected.sort_by_key(|(clip, _)| *clip);
+            expected.sort_by(|(a, _), (b, _)| a.cmp(b));
             let matches = shares.len() == expected.len()
                 && shares
                     .iter()
                     .zip(&expected)
                     .all(|((clip, share), (want_clip, want))| {
-                        clip == want_clip && (share - want).abs() < tolerance
+                        clip == want_clip && (share - want).abs() < SHARE_TOLERANCE
                     });
             assert!(matches, "shares {shares:?}, expected {expected:?}");
         }
+    }
+
+    fn urn(name: &str) -> String {
+        EmoteUrn::new(name).unwrap().as_str().to_owned()
+    }
+
+    /// Register `urn` as a built-in emote with a one-second clip, loaded when `loaded`.
+    fn register_clip(world: &mut World, urn: &str, loaded: bool) {
+        let mut clips = world.resource_mut::<Assets<AnimationClip>>();
+        let clip = if loaded {
+            let mut clip = AnimationClip::default();
+            clip.set_duration(1.0);
+            clips.add(clip)
+        } else {
+            // a handle with no asset behind it: the clip is still loading
+            clips.reserve_handle()
+        };
+        let mut gltf = gltf_with_scene(None);
+        gltf.named_animations.insert("_Avatar".into(), clip);
+        let gltf = world.resource_mut::<Assets<Gltf>>().add(gltf);
+        register_test_emote_gltf(world, urn, gltf);
     }
 
     fn scene_clip(urn: &str, r#loop: bool, idle: bool, blend: f32) -> SceneDrivenAnim {
@@ -4240,10 +4231,9 @@ mod emote_exit_tests {
     #[test]
     fn movement_input_fades_the_emote_out_over_its_stop_transition() {
         let mut harness = Harness::emoting();
-        // the movement scene's locomotion clip turns non-idle: the engine ends the emote
-        harness.scene_plays(scene_clip(WALK, true, false, WALK_BLEND), WALK, 3);
-        harness.step(0.0);
-        harness.assert_shares_within(&[(WAVE, 1.0)], INPUT_FRAME_TOLERANCE);
+        // the movement scene's locomotion clip turns non-idle: the engine ends the emote, which
+        // fades from the input frame on
+        harness.scene_plays(scene_clip(WALK, true, false, WALK_BLEND));
         for frame in 1..8 {
             harness.step(FRAME);
             let walk = frame as f32 * FRAME / EMOTE_STOP_FADE_SECS;
@@ -4251,82 +4241,142 @@ mod emote_exit_tests {
         }
         harness.step(FRAME);
         harness.assert_shares(&[(WALK, 1.0)]);
+        assert!(!harness.has_stopped(), "the faded emote is gone");
     }
 
     #[test]
     fn a_clip_held_on_the_input_frame_ends_the_emote_when_it_starts() {
         let mut harness = Harness::emoting();
-        // the scene's walk ends the emote, but its clip holds a frame (its prop spawning)
-        harness.hold(&[WALK], true);
-        harness.scene_plays(scene_clip(WALK, true, false, WALK_BLEND), WALK, 3);
-        harness.step(0.0);
+        // the scene's walk ends the emote, but its clip holds the frame its prop spawns
+        harness.scene_plays(scene_clip(PROP_WALK, true, false, WALK_BLEND));
+        harness.step(FRAME);
         harness.assert_shares(&[(WAVE, 1.0)]);
-        harness.hold(&[WALK], false);
-        harness.step(0.0);
-        harness.assert_shares_within(&[(WAVE, 1.0)], INPUT_FRAME_TOLERANCE);
         for frame in 1..8 {
             harness.step(FRAME);
             let walk = frame as f32 * FRAME / EMOTE_STOP_FADE_SECS;
-            harness.assert_shares(&[(WAVE, 1.0 - walk), (WALK, walk)]);
+            harness.assert_shares(&[(WAVE, 1.0 - walk), (PROP_WALK, walk)]);
         }
         harness.step(FRAME);
-        harness.assert_shares(&[(WALK, 1.0)]);
+        harness.assert_shares(&[(PROP_WALK, 1.0)]);
     }
 
     #[test]
     fn movement_input_before_the_emote_loads_keeps_the_scene_clip_s_blend() {
-        let mut harness = Harness::standing();
         // the emote's clip is still loading: the idle stays the main clip
-        harness.hold(&[WAVE], true);
-        harness.emote(1);
+        let mut harness = Harness::standing_with(true, &[WAVE]);
+        harness.emote(WAVE, 1);
         for _ in 0..4 {
             harness.step(FRAME);
         }
         harness.assert_shares(&[(IDLE, 1.0)]);
-        // the walk is the second clip that starts
-        harness.scene_plays(scene_clip(WALK, true, false, WALK_BLEND), WALK, 2);
-        harness.step(0.0);
+        harness.scene_plays(scene_clip(WALK, true, false, WALK_BLEND));
         for frame in 1..6 {
             harness.step(FRAME);
             let walk = frame as f32 * FRAME / WALK_BLEND;
             harness.assert_shares(&[(IDLE, 1.0 - walk), (WALK, walk)]);
         }
+        assert!(!harness.has_stopped());
+    }
+
+    #[test]
+    fn a_one_shot_stand_in_takes_the_emote_out_over_its_own_transition() {
+        let mut harness = Harness::standing_with(true, &[WALK]);
+        harness.emote(WAVE, 1);
+        for _ in 0..16 {
+            harness.step(FRAME);
+        }
+        harness.assert_shares(&[(WAVE, 1.0)]);
+        // the scene's walk is still loading, and the engine's own choice played meanwhile is
+        // its double jump, a one-shot
+        harness
+            .app
+            .world_mut()
+            .get_mut::<AvatarDynamicState>(harness.player)
+            .unwrap()
+            .move_kind = MoveKind::DoubleJump;
+        harness.scene_plays(scene_clip(WALK, true, false, WALK_BLEND));
+        harness.step(FRAME);
+        assert!(!harness.has_stopped(), "the emote stays in the transitions");
+        let jump = FRAME / DOUBLE_JUMP_BLEND;
+        harness.assert_shares(&[(WAVE, 1.0 - jump), (DOUBLE_JUMP, jump)]);
     }
 
     #[test]
     fn the_emote_played_again_while_it_fades_returns_from_its_share() {
         let mut harness = Harness::emoting();
-        harness.scene_plays(scene_clip(WALK, true, false, WALK_BLEND), WALK, 3);
-        harness.step(0.0);
+        harness.scene_plays(scene_clip(WALK, true, false, WALK_BLEND));
         harness.step(FRAME);
         // the input ends: the scene's idle comes back, and the player plays the emote again
-        harness.scene_plays(scene_clip(IDLE, true, true, WALK_BLEND), IDLE, 1);
+        harness.scene_plays(scene_clip(IDLE, true, true, WALK_BLEND));
         harness.step(FRAME);
         let mut wave = 1.0 - 2.0 * FRAME / EMOTE_STOP_FADE_SECS;
-        assert!((harness.share_of(WAVE) - wave).abs() < SHARE_TOLERANCE);
-        harness.emote(2);
+        harness.assert_share(WAVE, wave);
+        harness.emote(WAVE, 2);
         // it rises from the share it faded to, over the emote's transition
         while wave < 1.0 {
             harness.step(FRAME);
             wave = (wave + FRAME / EMOTE_TRANSITION_SECONDS).min(1.0);
-            let share = harness.share_of(WAVE);
-            assert!(
-                (share - wave).abs() < SHARE_TOLERANCE,
-                "the emote has share {share}, expected {wave}"
-            );
+            harness.assert_share(WAVE, wave);
         }
         harness.assert_shares(&[(WAVE, 1.0)]);
+        assert!(!harness.has_stopped());
+    }
+
+    #[test]
+    fn a_different_emote_played_while_one_fades_fades_in_over_it() {
+        let mut harness = Harness::emoting();
+        harness.scene_plays(scene_clip(WALK, true, false, WALK_BLEND));
+        harness.step(FRAME);
+        harness.scene_plays(scene_clip(IDLE, true, true, WALK_BLEND));
+        harness.step(FRAME);
+        // the player plays another emote: it rises in the transitions under the one fading out,
+        // which carries on at its own pace
+        harness.emote(CLAP, 2);
+        for frame in 1..=6 {
+            harness.step(FRAME);
+            let wave = 1.0 - (2 + frame) as f32 * FRAME / EMOTE_STOP_FADE_SECS;
+            let clap = frame as f32 * FRAME / EMOTE_TRANSITION_SECONDS;
+            harness.assert_share(WAVE, wave);
+            harness.assert_share(CLAP, (1.0 - wave) * clap);
+        }
+        harness.step(FRAME);
+        harness.assert_shares(&[(CLAP, 1.0)]);
+    }
+
+    #[test]
+    fn a_second_stop_while_one_fades_hands_over_without_a_jump() {
+        let mut harness = Harness::emoting();
+        harness.scene_plays(scene_clip(WALK, true, false, WALK_BLEND));
+        harness.step(FRAME);
+        harness.scene_plays(scene_clip(IDLE, true, true, WALK_BLEND));
+        harness.step(FRAME);
+        harness.emote(CLAP, 2);
+        harness.step(FRAME);
+        harness.step(FRAME);
+        // the wave has half the pose, and the clap, still fading in, part of the rest
+        let (wave, clap) = (0.5, 0.5 * 2.0 * FRAME / EMOTE_TRANSITION_SECONDS);
+        harness.assert_share(WAVE, wave);
+        harness.assert_share(CLAP, clap);
+
+        // movement input ends the clap too: each fades out from the share it has
+        harness.scene_plays(scene_clip(WALK, true, false, WALK_BLEND));
+        for frame in 1..=4 {
+            harness.step(FRAME);
+            let fade = frame as f32 * FRAME / EMOTE_STOP_FADE_SECS;
+            harness.assert_share(WAVE, (wave - fade).max(0.0));
+            harness.assert_share(CLAP, (clap - fade).max(0.0));
+        }
+        assert!(!harness.has_stopped(), "both have gone");
     }
 
     #[test]
     fn a_clip_change_while_the_emote_fades_keeps_its_stop_transition() {
         let mut harness = Harness::emoting();
         // the input frame: the scene's idle clip turns non-idle, which ends the emote
-        harness.scene_plays(scene_clip(IDLE, true, false, WALK_BLEND), IDLE, 1);
-        harness.step(0.0);
+        harness.scene_plays(scene_clip(IDLE, true, false, WALK_BLEND));
         harness.step(FRAME);
         // a frame later the scene's walk comes in over its own, shorter blend
-        harness.scene_plays(scene_clip(WALK, true, false, WALK_SCENE_BLEND), WALK, 3);
+        harness.scene_plays(scene_clip(WALK, true, false, WALK_SCENE_BLEND));
         let mut seconds = FRAME;
         while seconds < EMOTE_STOP_FADE_SECS - FRAME / 2.0 {
             let wave = harness.share_of(WAVE);
@@ -4334,7 +4384,6 @@ mod emote_exit_tests {
                 (wave - (1.0 - seconds / EMOTE_STOP_FADE_SECS)).abs() < SHARE_TOLERANCE,
                 "the emote has share {wave} {seconds} s after the input"
             );
-            assert!(wave > 0.05, "the emote is gone {seconds} s after the input");
             harness.step(FRAME);
             seconds += FRAME;
         }
@@ -4344,11 +4393,9 @@ mod emote_exit_tests {
 
     #[test]
     fn a_remote_avatar_s_emote_keeps_the_scene_clip_s_blend() {
-        let mut harness = Harness::emoting_as(ForeignAvatar);
+        let mut harness = Harness::emoting_as(false);
         // the remote's locomotion clip, received over the network, turns non-idle
-        harness.scene_plays(scene_clip(WALK, true, false, WALK_BLEND), WALK, 3);
-        harness.step(0.0);
-        harness.assert_shares(&[(WAVE, 1.0)]);
+        harness.scene_plays(scene_clip(WALK, true, false, WALK_BLEND));
         for frame in 1..7 {
             harness.step(FRAME);
             let walk = frame as f32 * FRAME / WALK_BLEND;
@@ -4356,16 +4403,18 @@ mod emote_exit_tests {
         }
         harness.step(FRAME);
         harness.assert_shares(&[(WALK, 1.0)]);
+        assert!(!harness.has_stopped());
     }
 
     #[test]
-    fn a_jump_takes_the_emote_out_over_its_own_transition() {
+    fn a_jump_on_the_input_frame_takes_the_emote_out_over_its_own_transition() {
         let mut harness = Harness::emoting();
-        // the jump take-off, a one-shot, enters from any state, the emote included
-        harness.scene_plays(scene_clip(JUMP, false, false, JUMP_BLEND), JUMP, 3);
-        harness.step(0.0);
+        // the jump take-off, a one-shot, replaces the emote in the transitions: the emote never
+        // fades on its own
+        harness.scene_plays(scene_clip(JUMP, false, false, JUMP_BLEND));
         for frame in 1..4 {
             harness.step(FRAME);
+            assert!(!harness.has_stopped());
             let jump = frame as f32 * FRAME / JUMP_BLEND;
             harness.assert_shares(&[(WAVE, 1.0 - jump), (JUMP, jump)]);
         }
@@ -4376,17 +4425,14 @@ mod emote_exit_tests {
     #[test]
     fn a_gait_change_mid_way_blends_in_under_the_emote_fading_out() {
         let mut harness = Harness::emoting();
-        harness.scene_plays(scene_clip(WALK, true, false, WALK_BLEND), WALK, 3);
-        harness.step(0.0);
+        harness.scene_plays(scene_clip(WALK, true, false, WALK_BLEND));
         for _ in 0..4 {
             harness.step(FRAME);
         }
         harness.assert_shares(&[(WAVE, 0.5), (WALK, 0.5)]);
 
         // walk to jog keeps the scene's blend under the emote, whose fade carries on
-        harness.scene_plays(scene_clip(JOG, true, false, WALK_BLEND), JOG, 4);
-        harness.step(0.0);
-        harness.assert_shares(&[(WAVE, 0.5), (WALK, 0.5)]);
+        harness.scene_plays(scene_clip(JOG, true, false, WALK_BLEND));
         for frame in 1..4 {
             harness.step(FRAME);
             let jog = frame as f32 * FRAME / WALK_BLEND;
@@ -4407,14 +4453,13 @@ mod emote_exit_tests {
     fn a_jump_a_frame_after_the_input_cuts_the_emote_fade_short() {
         let mut harness = Harness::emoting();
         // the input frame: the scene's idle clip turns non-idle before the take-off
-        harness.scene_plays(scene_clip(IDLE, true, false, WALK_BLEND), IDLE, 1);
-        harness.step(0.0);
+        harness.scene_plays(scene_clip(IDLE, true, false, WALK_BLEND));
         harness.step(FRAME);
         let idle = FRAME / EMOTE_STOP_FADE_SECS;
         harness.assert_shares(&[(WAVE, 1.0 - idle), (IDLE, idle)]);
 
         // the take-off enters over the idle and takes the fading emote out by the end of its blend
-        harness.scene_plays(scene_clip(JUMP, false, false, JUMP_BLEND), JUMP, 3);
+        harness.scene_plays(scene_clip(JUMP, false, false, JUMP_BLEND));
         let fading = 1.0 - idle;
         for frame in 1..4 {
             harness.step(FRAME);
@@ -4443,8 +4488,7 @@ mod emote_exit_tests {
         }
         harness.assert_shares(&[(IDLE, 1.0)]);
 
-        harness.scene_plays(scene_clip(WALK, true, false, WALK_BLEND), WALK, 3);
-        harness.step(0.0);
+        harness.scene_plays(scene_clip(WALK, true, false, WALK_BLEND));
         for frame in 1..6 {
             harness.step(FRAME);
             let walk = frame as f32 * FRAME / WALK_BLEND;
