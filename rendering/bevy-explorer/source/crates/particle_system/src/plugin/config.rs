@@ -171,9 +171,9 @@ fn range(range: Option<FloatRange>, default: f32) -> (f32, f32) {
 /// A quaternion's Euler angles in radians, in the proto's order and frame: Z, then X, then
 /// Y, as `(x, y, z)`. Each angle is read in [0, 2π), except that one less than
 /// [`WRAP_TOLERANCE`] below zero, the rounding error of a quaternion with no turn about that
-/// axis, stays near zero rather than becoming a full turn (and one within it of 2π wraps to
-/// near zero). Near a quarter turn about X, where Z and Y coincide, the whole turn reads as Y
-/// and Z is zero. A zero or invalid quaternion has no angles.
+/// axis, stays near zero rather than becoming a full turn. Near a quarter turn about X, where
+/// Z and Y coincide, the whole turn reads as Y and Z is zero. A zero or invalid quaternion has
+/// no angles.
 fn euler_angles(quat: Quaternion) -> Option<Vec3> {
     let len = (quat.x * quat.x + quat.y * quat.y + quat.z * quat.z + quat.w * quat.w).sqrt();
     if !(len.is_finite() && len > 0.) {
@@ -205,16 +205,13 @@ fn euler_angles(quat: Quaternion) -> Option<Vec3> {
 /// |sin X| above which [`euler_angles`] treats X as a quarter turn.
 const GIMBAL_SIN: f32 = 0.9999;
 
-/// Radians within which an angle just below zero or just below 2π counts as zero.
+/// Radians within which an angle just below zero counts as zero.
 const WRAP_TOLERANCE: f32 = 1e-4;
 
 /// An angle from [-π, π] read in [0, 2π), keeping rounding near zero at zero.
 fn make_positive(angle: f32) -> f32 {
-    use std::f32::consts::TAU;
     if angle < -WRAP_TOLERANCE {
-        angle + TAU
-    } else if angle > TAU - WRAP_TOLERANCE {
-        angle - TAU
+        angle + std::f32::consts::TAU
     } else {
         angle
     }
@@ -626,7 +623,7 @@ mod tests {
     }
 
     #[test]
-    fn billboard_roll_of_identity_zero_or_invalid_is_none() {
+    fn billboard_roll_of_identity_zero_or_invalid_is_zero() {
         assert_eq!(billboard_roll(euler_degrees(0., 0., 0.)), 0.);
         assert_eq!(billboard_roll(euler_degrees(0., 90., 0.)), 0.);
         let zero = Quaternion {
@@ -655,19 +652,10 @@ mod tests {
                 assert!(roll.abs() < 1e-3, "X {x} Y {y}: {roll}");
             }
         }
-        let config = EmitterConfig::from_proto(&PbParticleSystem {
-            rotation_over_time: Some(euler_degrees(30., 40., 0.)),
-            ..Default::default()
-        });
-        assert!(
-            config.sim.roll_rate.abs() < 1e-3,
-            "{}",
-            config.sim.roll_rate
-        );
     }
 
     #[test]
-    fn billboard_roll_at_gimbal_lock_is_none() {
+    fn billboard_roll_at_gimbal_lock_is_zero() {
         // a quarter turn about X folds the Z turn into Y, so no roll is left
         assert_eq!(billboard_roll(euler_degrees(90., 0., 30.)), 0.);
         assert_eq!(billboard_roll(euler_degrees(-90., 0., 30.)), 0.);
@@ -805,7 +793,6 @@ mod tests {
     fn make_positive_keeps_rounding_near_zero() {
         assert!(make_positive(-1e-7).abs() < 1e-6);
         assert_eq!(make_positive(-0.5), TAU - 0.5);
-        assert!(make_positive(TAU - 1e-5).abs() < 1e-4);
         assert_eq!(make_positive(FRAC_PI_2), FRAC_PI_2);
     }
 

@@ -1,6 +1,8 @@
 // Shared types for the particle simulation (compute) and render shaders.
 // Layouts must match `SimParams`, `RenderParams` and `Particle` in config.rs.
 
+const TAU: f32 = 6.28318530718;
+
 struct Particle {
     position: vec3<f32>,
     age: f32,

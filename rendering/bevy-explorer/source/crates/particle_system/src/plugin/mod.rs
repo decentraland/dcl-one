@@ -440,7 +440,8 @@ mod tests {
         common::Quaternion, sdk::components::pb_particle_system::SimulationSpace,
     };
     use pipeline_test::{
-        compile_pipelines, fragment_pipelines, headless_app, spawn_prepass_cameras, web_limited_app,
+        compile_pipelines, fragment_pipelines, gpu_errors, headless_app, spawn_prepass_cameras,
+        web_limited_app,
     };
 
     use super::{config::RenderParams, *};
@@ -481,7 +482,7 @@ mod tests {
     }
 
     /// One emitter per orientation path, each with a live step, so its simulate and render
-    /// pipelines are queued.
+    /// pipelines are queued, and frames that run the simulation on them.
     fn compile_orientation_variants(mut app: App) {
         crate::embed_shaders(&mut app);
         app.add_plugins((
@@ -494,7 +495,13 @@ mod tests {
         ));
         app.finish();
         app.cleanup();
+        let errors = gpu_errors(&app);
         spawn_prepass_cameras(&mut app, Vec3::new(0., 0., 5.), Vec3::ZERO);
+        // the sky cube uploads in one frame and reaches the first camera's view key in the
+        // next, so the emitters below are specialized for each camera's final key only
+        for _ in 0..3 {
+            app.update();
+        }
 
         let variants = [
             // camera-facing, no rotation
@@ -577,15 +584,23 @@ mod tests {
         }
 
         compile_pipelines(&mut app);
-        // render keys: BILLBOARD, BILLBOARD | FACE_TRAVEL, none, WORLD_SPACE
-        let render = fragment_pipelines(&app, RENDER_SHADER);
-        assert!(render >= 4, "{render} render pipelines");
+        // every emitter keeps its step, so each frame dispatches the simulation with the
+        // hand-built bind group the pipeline cache never checks
+        for _ in 0..3 {
+            app.update();
+        }
+        let errors = errors.lock().unwrap();
+        assert!(errors.is_empty(), "GPU errors:\n{}", errors.join("\n\n"));
+        // render keys: BILLBOARD, BILLBOARD | FACE_TRAVEL, none, WORLD_SPACE, each for the two
+        // cameras' view keys
+        assert_eq!(fragment_pipelines(&app, RENDER_SHADER), 8);
         // simulate keys: none, ROTATE_OVER_TIME, ROTATE_OVER_TIME | WORLD_SPACE
         assert_eq!(compute_pipelines(&app, SIMULATE_SHADER), 3);
     }
 
-    /// The simulate and render variants of every orientation path compile. Needs a GPU, so
-    /// `#[ignore]`d; CI runs it on Linux with Mesa's Vulkan driver:
+    /// The simulate and render variants of every orientation path compile, and the simulation
+    /// runs on them without a GPU error. Needs a GPU, so `#[ignore]`d; CI runs it on Linux with
+    /// Mesa's Vulkan driver:
     ///
     /// ```text
     /// cargo test -p particle_system orientation_variants_compile -- --ignored --nocapture
