@@ -40,7 +40,11 @@ export type TagVariant =
 export type TagTone = 'updates' | 'communities' | 'about' | 'ruby' | 'violet' | 'orange'
 
 type TagCommon = Omit<HTMLAttributes<HTMLSpanElement>, 'children'> & {
-  appearance?: 'emphasized'
+  /**
+   * `emphasized` is the brand fill in capitals. `overlay` is a 32px pill of 40% black under white body/sm text, for a
+   * tag set over a map or a picture (the LAND preview's coordinates).
+   */
+  appearance?: 'emphasized' | 'overlay'
   /**
    * The text. `live`, `listening`, `voiceStream`, `featured`, `public`, `private` and the age
    * ratings have an English default; pass the localized word. `location`, `role`, `realm` and

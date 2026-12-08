@@ -1,7 +1,7 @@
 // from: shop@32377959:app/src/components/Filters/Filters.tsx (+ Filters.styles.ts),
 //       app/src/components/CategoryFilter/CategoryFilter.tsx (+ CategoryFilter.styles.ts)
 
-import { useId, useState, type ReactNode } from 'react'
+import { Fragment, useId, useState, type ComponentType, type ReactNode } from 'react'
 
 import { t } from '../../../shop/discovery/intl'
 import type { FilterStatus } from '../../../shop/discovery/lib/urlFilters'
@@ -14,35 +14,60 @@ import {
 } from '../../../shop/discovery/lib/price-slider'
 import { RARITIES, rarityLabel } from '../../../shop/discovery/lib/rarity'
 
+import {
+  BackpackBody,
+  BackpackGenderFemale,
+  BackpackGenderMale,
+  BackpackGenderUnisex
+} from '../../foundations/icons/backpack'
+import type { IconProps } from '../../foundations/icons/types'
+
 import { ShopCategoryGlyph as Icon } from './ShopCategoryGlyph'
-import { Tooltip } from '../../components/Tooltip/Tooltip'
-import { CheckboxLabel } from '../../components/CheckboxLabel/CheckboxLabel'
+import type { ShopCardLinkProps } from '../../components/ShopCard/ShopCard'
+import { RadioLabel } from '../../components/RadioLabel/RadioLabel'
+import { Switch } from '../../components/Switch/Switch'
+import { EditorSmartOutline } from '../../foundations/icons/editor'
 import { ShopPriceRange } from './ShopPriceRange'
 import { ShopCategoryFilter, ShopRarityFilter, ShopFilterSection } from './ShopCategoryFilter'
 import styles from './ShopCatalogueFilters.module.css'
 
-function TypeCheckbox({
+/** A bold/menu-item with a trailing sm switch (28x18): an on/off filter such as SMART. */
+function SwitchRow({
+  icon,
   label,
+  upper = false,
   checked,
   onChange,
   testId
 }: {
+  icon?: ReactNode
   label: string
+  /** Shows the label in capitals, as the design writes SMART; its accessible name keeps the label as given. */
+  upper?: boolean
   checked: boolean
   onChange: (v: boolean) => void
   testId: string
 }) {
   return (
-    <CheckboxLabel
-      label={label}
-      checked={checked}
-      onCheckedChange={onChange}
-      data-testid={testId}
-    />
+    <div className={styles.filter_switchrow}>
+      {icon}
+      <span className={styles.filter_switchlabel} data-upper={upper || undefined}>
+        {label}
+      </span>
+      <Switch
+        appearance="hud"
+        className={styles.filter_switch}
+        label={label}
+        labelHidden
+        checked={checked}
+        onCheckedChange={onChange}
+        data-testid={testId}
+      />
+    </div>
   )
 }
 
-type Option<T extends string = string> = readonly [value: T, label: string]
+type Option<T extends string = string> = readonly [value: T, label: string, icon?: ComponentType<IconProps>]
 
 /** One choice of several, in the Status filter's radios. */
 function RadioGroup<T extends string>({
@@ -58,12 +83,22 @@ function RadioGroup<T extends string>({
 }) {
   const name = useId()
   return (
-    <div role="radiogroup" aria-label={label}>
-      {options.map(([v, text]) => (
-        <label key={v} className={styles.filter_radio}>
-          <input type="radio" name={name} checked={value === v} onChange={() => onChange(v)} />
-          <span>{text}</span>
-        </label>
+    <div role="radiogroup" aria-label={label} className={styles.filter_radios}>
+      {options.map(([v, text, OptionIcon]) => (
+        <RadioLabel
+          key={v}
+          className={styles.filter_radio}
+          label={
+            <>
+              {OptionIcon ? <OptionIcon size={20} aria-hidden="true" className={styles.filter_radio_icon} /> : null}
+              {text}
+            </>
+          }
+          name={name}
+          value={v}
+          checked={value === v}
+          onChange={() => onChange(v)}
+        />
       ))}
     </div>
   )
@@ -124,15 +159,15 @@ export type ShopCatalogueFiltersProps = {
   emoteProps?: boolean
   onEmoteProps?: (v: boolean) => void
   hideNames?: boolean
-  hideAll?: boolean
   hideStatus?: boolean
   /** Hides the price range, for a status whose items have no price (Not for sale). */
   hidePrice?: boolean
   collections?: boolean
   onCollections?: () => void
-  creatorPicker?: { content: ReactNode; summary: string; selected: boolean }
-  collectionPicker?: { content: ReactNode; summary: string; selected: boolean }
   collectionsTestId?: string
+  /** The Lands row under Shop All, which leads to the LAND page. */
+  landsHref?: string
+  linkComponent?: ComponentType<ShopCardLinkProps>
 }
 
 export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
@@ -141,11 +176,6 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
   const [openPrice, setOpenPrice] = useState(true)
   const [openRarity, setOpenRarity] = useState(false)
   const [openStatus, setOpenStatus] = useState(true)
-  // The Marketplace's filters start folded, so the sidebar opens as decentraland.org's; one already in use opens.
-  const [openCreators, setOpenCreators] = useState(() => !!props.creatorPicker?.selected)
-  const [openCollection, setOpenCollection] = useState(() => !!props.collectionPicker?.selected)
-  const [openType, setOpenType] = useState(true)
-  const [smartHintOpen, setSmartHintOpen] = useState(false)
   const [openBodyShape, setOpenBodyShape] = useState(
     () => !!props.bodyShape && props.bodyShape !== 'all'
   )
@@ -156,10 +186,10 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
     () => !!props.emotePlayMode && props.emotePlayMode !== 'all'
   )
   const bodyShapeOptions: Option[] = [
-    ['all', t('filter.statusAll')],
-    ['male', t('itemDetail.genderMale')],
-    ['female', t('itemDetail.genderFemale')],
-    ['unisex', t('itemDetail.genderUnisex')]
+    ['all', t('filter.statusAll'), BackpackBody],
+    ['male', t('itemDetail.genderMale'), BackpackGenderMale],
+    ['female', t('itemDetail.genderFemale'), BackpackGenderFemale],
+    ['unisex', t('itemDetail.genderUnisex'), BackpackGenderUnisex]
   ]
   const saleTypeOptions: Option[] = [
     ['all', t('filter.statusAll')],
@@ -198,175 +228,209 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
   const raritySummary = RARITIES.filter((r) => rarities.includes(r))
     .map(rarityLabel)
     .join(', ')
-  const typeSummary = [
-    props.onDeals && deals ? t('filter.deals') : '',
-    smart ? t('filter.smart') : '',
-    props.onEmoteSound && props.emoteSound ? t('filter.emoteWithSound') : '',
-    props.onEmoteProps && props.emoteProps ? t('filter.emoteWithProps') : ''
-  ]
-    .filter(Boolean)
-    .join(', ')
   const statusSummary =
     status === 'on_sale'
       ? t('filter.onSale')
       : status === 'not_for_sale'
         ? t('filter.notForSale')
         : ''
+  // The design's shop-filters: each section a filter-section with its divider; the on/off filters close the panel as
+  // menu items with a switch (On Sale and SMART in the design; Deals and the emote attributes here too).
+  const section = (key: string, node: ReactNode) => (
+    <Fragment key={key}>
+      {node}
+      <hr className={styles.filter_divider} />
+    </Fragment>
+  )
   return (
-    <div className={styles.filters}>
-      <ShopFilterSection
-        title={t('assets.category')}
-        open={openCategory}
-        onToggle={() => setOpenCategory((o) => !o)}
-        summary={categorySummary}
-        desktopStatic
-      >
-        <ShopCategoryFilter
-          category={category}
-          subCategory={subCategory}
-          onCategory={props.onCategory}
-          onSub={props.onSub}
-          hideNames={props.hideNames}
-          hideAll={props.hideAll}
-          collections={props.collections}
-          onCollections={props.onCollections}
-          collectionsTestId={props.collectionsTestId}
-        />
-      </ShopFilterSection>
-
-      <hr className={styles.filter_divider} />
-
-      {props.hidePrice ? null : (
-        <>
-          <ShopFilterSection
-            title={t('filter.price')}
-            open={openPrice}
-            onToggle={() => setOpenPrice((o) => !o)}
-            summary={priceSummary}
-            desktopStatic
-          >
-            <ShopPriceRange
-              min={{
-                label: t('assets.min'),
-                'aria-label': t('assets.minPriceAria'),
-                value: drag.min !== undefined ? minText(drag.min) : priceMin,
-                onChange: props.onPriceMin
-              }}
-              max={{
-                label: t('assets.max'),
-                'aria-label': t('assets.maxPriceAria'),
-                value: drag.max !== undefined ? maxText(drag.max) : priceMax,
-                onChange: props.onPriceMax
-              }}
-              to={t('assets.priceTo')}
-              slider={{
-                low: priceToSliderPos(sliderMin),
-                high: priceToSliderPos(sliderMax),
-                max: PRICE_SLIDER_STEPS,
-                lowLabel: t('assets.minPriceSliderAria'),
-                highLabel: t('assets.maxPriceSliderAria'),
-                lowValueText: sliderMin.toLocaleString('en-US'),
-                highValueText: sliderMax.toLocaleString('en-US'),
-                // A handle that reaches the other one takes its exact price: a typed bound can fall between two
-                // steps of the slider, and rounding it to a step would filter on a price nobody chose.
-                onChange: (handle, position) =>
-                  setDrag((d) => {
-                    if (handle === 'low') {
-                      const ceiling = d.max ?? committedMax
-                      const price = position >= priceToSliderPos(ceiling) ? ceiling : sliderPosToPrice(position)
-                      return { ...d, min: Math.min(price, ceiling) }
-                    }
-                    const floor = d.min ?? committedMin
-                    const price = position <= priceToSliderPos(floor) ? floor : sliderPosToPrice(position)
-                    return { ...d, max: Math.max(price, floor) }
-                  }),
-                onCommit: commitSlide
-              }}
-              ends={[
-                <>
-                  <Icon name="credits" size={16} />
-                  {sliderMin.toLocaleString('en-US')}
-                </>,
-                <>
-                  <Icon name="credits" size={16} />
-                  {sliderMax.toLocaleString('en-US')}
-                </>
-              ]}
-            />
-          </ShopFilterSection>
-
-          <hr className={styles.filter_divider} />
-        </>
-      )}
-
-      <ShopFilterSection
-        title={t('assets.rarity')}
-        open={openRarity}
-        onToggle={() => setOpenRarity((o) => !o)}
-        summary={raritySummary}
-        testId="sidebar-section-toggle"
-      >
-        <ShopRarityFilter rarities={rarities} onToggle={props.onToggleRarity} />
-      </ShopFilterSection>
-
-      <hr className={styles.filter_divider} />
-
-      {props.hideStatus ? null : (
-        <>
-          <ShopFilterSection
-            title={t('filter.status')}
-            open={openStatus}
-            onToggle={() => setOpenStatus((o) => !o)}
-            summary={statusSummary}
-          >
-            <ShopStatusFilter status={status} onChange={props.onStatus} />
-          </ShopFilterSection>
-          <hr className={styles.filter_divider} />
-        </>
-      )}
-
-      <ShopFilterSection
-        title={t('filter.byType')}
-        open={openType}
-        onToggle={() => setOpenType((o) => !o)}
-        summary={typeSummary}
-      >
-        {props.onDeals ? (
-          <div className={styles.filter_typerow} data-testid="deals-row">
-            <CheckboxLabel
-              label={t('filter.deals')}
-              checked={!!deals}
-              onCheckedChange={props.onDeals}
-              data-testid="deals-toggle"
-            />
-          </div>
-        ) : null}
-        <div className={styles.filter_typerow}>
-          <CheckboxLabel
-            checked={smart}
-            onCheckedChange={props.onSmart}
-            label={
-              <span className={styles.filter_typename} data-kind="smart">
-                <Icon name="smart" size={14} className={styles.filter_smart} />
-                {t('filter.smart')}
-              </span>
-            }
+    <div className={styles.filters} data-layout="shop-filters">
+      {section(
+        'category',
+        <ShopFilterSection
+          variant="filterSection"
+          title={t('categories.shopAll')}
+          open={openCategory}
+          onToggle={() => setOpenCategory((o) => !o)}
+          summary={categorySummary}
+        >
+          <ShopCategoryFilter
+            category={category}
+            subCategory={subCategory}
+            onCategory={props.onCategory}
+            onSub={props.onSub}
+            hideNames={props.hideNames}
+            collections={props.collections}
+            onCollections={props.onCollections}
+            collectionsTestId={props.collectionsTestId}
+            lands={props.landsHref ? { href: props.landsHref } : undefined}
+            linkComponent={props.linkComponent}
           />
-          {/* Outside the label, or tapping the hint would tick the box as well. */}
-          <Tooltip label={t('filter.smartHint')} open={smartHintOpen} onOpenChange={setSmartHintOpen} keepInViewport>
-            <button
-              type="button"
-              className={styles.filter_info}
-              aria-label={t('filter.smartHint')}
-              data-testid="smart-hint"
-              onClick={() => setSmartHintOpen(true)}
+        </ShopFilterSection>
+      )}
+
+      {props.hidePrice
+        ? null
+        : section(
+            'price',
+            <ShopFilterSection
+              variant="filterSection"
+              title={t('filter.price')}
+              open={openPrice}
+              onToggle={() => setOpenPrice((o) => !o)}
+              summary={priceSummary}
             >
-              <Icon name="info" size={12} />
-            </button>
-          </Tooltip>
-        </div>
+              <ShopPriceRange
+                min={{
+                  label: t('assets.min'),
+                  'aria-label': t('assets.minPriceAria'),
+                  value: drag.min !== undefined ? minText(drag.min) : priceMin,
+                  onChange: props.onPriceMin
+                }}
+                max={{
+                  label: t('assets.max'),
+                  'aria-label': t('assets.maxPriceAria'),
+                  value: drag.max !== undefined ? maxText(drag.max) : priceMax,
+                  onChange: props.onPriceMax
+                }}
+                to={t('assets.priceTo')}
+                slider={{
+                  low: priceToSliderPos(sliderMin),
+                  high: priceToSliderPos(sliderMax),
+                  max: PRICE_SLIDER_STEPS,
+                  lowLabel: t('assets.minPriceSliderAria'),
+                  highLabel: t('assets.maxPriceSliderAria'),
+                  lowValueText: sliderMin.toLocaleString('en-US'),
+                  highValueText: sliderMax.toLocaleString('en-US'),
+                  // A handle that reaches the other one takes its exact price: a typed bound can fall between two
+                  // steps of the slider, and rounding it to a step would filter on a price nobody chose.
+                  onChange: (handle, position) =>
+                    setDrag((d) => {
+                      if (handle === 'low') {
+                        const ceiling = d.max ?? committedMax
+                        const price = position >= priceToSliderPos(ceiling) ? ceiling : sliderPosToPrice(position)
+                        return { ...d, min: Math.min(price, ceiling) }
+                      }
+                      const floor = d.min ?? committedMin
+                      const price = position <= priceToSliderPos(floor) ? floor : sliderPosToPrice(position)
+                      return { ...d, max: Math.max(price, floor) }
+                    }),
+                  onCommit: commitSlide
+                }}
+                ends={[
+                  <>
+                    <Icon name="credits" size={16} />
+                    {sliderMin.toLocaleString('en-US')}
+                  </>,
+                  <>
+                    <Icon name="credits" size={16} />
+                    {sliderMax.toLocaleString('en-US')}
+                  </>
+                ]}
+              />
+            </ShopFilterSection>
+          )}
+
+      {section(
+        'rarity',
+        <ShopFilterSection
+          variant="filterSection"
+          title={t('assets.rarity')}
+          open={openRarity}
+          onToggle={() => setOpenRarity((o) => !o)}
+          summary={raritySummary}
+          testId="sidebar-section-toggle"
+        >
+          <ShopRarityFilter rarities={rarities} onToggle={props.onToggleRarity} />
+        </ShopFilterSection>
+      )}
+
+      {props.hideStatus
+        ? null
+        : section(
+            'status',
+            <ShopFilterSection
+              variant="filterSection"
+              title={t('filter.status')}
+              open={openStatus}
+              onToggle={() => setOpenStatus((o) => !o)}
+              summary={statusSummary}
+            >
+              <ShopStatusFilter status={status} onChange={props.onStatus} />
+            </ShopFilterSection>
+          )}
+
+      {props.onBodyShape
+        ? section(
+            'body-shape',
+            <ShopFilterSection
+              variant="filterSection"
+              title={t('itemDetail.bodyShape')}
+              open={openBodyShape}
+              onToggle={() => setOpenBodyShape((o) => !o)}
+              summary={optionLabel(bodyShapeOptions, props.bodyShape)}
+            >
+              <RadioGroup
+                label={t('itemDetail.bodyShape')}
+                value={props.bodyShape ?? 'all'}
+                options={bodyShapeOptions}
+                onChange={props.onBodyShape}
+              />
+            </ShopFilterSection>
+          )
+        : null}
+      {props.onListingType
+        ? section(
+            'sale-type',
+            <ShopFilterSection
+              variant="filterSection"
+              title={t('filter.saleType')}
+              open={openSaleType}
+              onToggle={() => setOpenSaleType((o) => !o)}
+              summary={optionLabel(saleTypeOptions, props.listingType)}
+            >
+              <RadioGroup
+                label={t('filter.saleType')}
+                value={props.listingType ?? 'all'}
+                options={saleTypeOptions}
+                onChange={props.onListingType}
+              />
+            </ShopFilterSection>
+          )
+        : null}
+      {props.onEmotePlayMode
+        ? section(
+            'play-mode',
+            <ShopFilterSection
+              variant="filterSection"
+              title={t('filter.emotePlayMode')}
+              open={openPlayMode}
+              onToggle={() => setOpenPlayMode((o) => !o)}
+              summary={optionLabel(playModeOptions, props.emotePlayMode)}
+            >
+              <RadioGroup
+                label={t('filter.emotePlayMode')}
+                value={props.emotePlayMode ?? 'all'}
+                options={playModeOptions}
+                onChange={props.onEmotePlayMode}
+              />
+            </ShopFilterSection>
+          )
+        : null}
+
+      <div className={styles.filter_switches}>
+        {props.onDeals ? (
+          <SwitchRow label={t('filter.deals')} checked={!!deals} onChange={props.onDeals} testId="deals-toggle" />
+        ) : null}
+        <SwitchRow
+          icon={<EditorSmartOutline size={20} aria-hidden="true" />}
+          label={t('filter.smart')}
+          upper
+          checked={smart}
+          onChange={props.onSmart}
+          testId="smart-toggle"
+        />
         {props.onEmoteSound ? (
-          <TypeCheckbox
+          <SwitchRow
             label={t('filter.emoteWithSound')}
             checked={!!props.emoteSound}
             onChange={props.onEmoteSound}
@@ -374,97 +438,14 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
           />
         ) : null}
         {props.onEmoteProps ? (
-          <TypeCheckbox
+          <SwitchRow
             label={t('filter.emoteWithProps')}
             checked={!!props.emoteProps}
             onChange={props.onEmoteProps}
             testId="emote-props"
           />
         ) : null}
-      </ShopFilterSection>
-
-      {/* The Marketplace's filters, which decentraland.org's Shop does not have, after the ones it does. */}
-      {props.creatorPicker ? (
-        <>
-          <hr className={styles.filter_divider} />
-          <ShopFilterSection
-            title={t('picker.creators')}
-            open={openCreators}
-            onToggle={() => setOpenCreators((o) => !o)}
-            summary={props.creatorPicker.summary}
-          >
-            {props.creatorPicker.content}
-          </ShopFilterSection>
-        </>
-      ) : null}
-      {props.collectionPicker ? (
-        <>
-          <hr className={styles.filter_divider} />
-          <ShopFilterSection
-            title={t('picker.collection')}
-            open={openCollection}
-            onToggle={() => setOpenCollection((o) => !o)}
-            summary={props.collectionPicker.summary}
-          >
-            {props.collectionPicker.content}
-          </ShopFilterSection>
-        </>
-      ) : null}
-
-      {props.onBodyShape ? (
-        <>
-          <hr className={styles.filter_divider} />
-          <ShopFilterSection
-            title={t('itemDetail.bodyShape')}
-            open={openBodyShape}
-            onToggle={() => setOpenBodyShape((o) => !o)}
-            summary={optionLabel(bodyShapeOptions, props.bodyShape)}
-          >
-            <RadioGroup
-              label={t('itemDetail.bodyShape')}
-              value={props.bodyShape ?? 'all'}
-              options={bodyShapeOptions}
-              onChange={props.onBodyShape}
-            />
-          </ShopFilterSection>
-        </>
-      ) : null}
-      {props.onListingType ? (
-        <>
-          <hr className={styles.filter_divider} />
-          <ShopFilterSection
-            title={t('filter.saleType')}
-            open={openSaleType}
-            onToggle={() => setOpenSaleType((o) => !o)}
-            summary={optionLabel(saleTypeOptions, props.listingType)}
-          >
-            <RadioGroup
-              label={t('filter.saleType')}
-              value={props.listingType ?? 'all'}
-              options={saleTypeOptions}
-              onChange={props.onListingType}
-            />
-          </ShopFilterSection>
-        </>
-      ) : null}
-      {props.onEmotePlayMode ? (
-        <>
-          <hr className={styles.filter_divider} />
-          <ShopFilterSection
-            title={t('filter.emotePlayMode')}
-            open={openPlayMode}
-            onToggle={() => setOpenPlayMode((o) => !o)}
-            summary={optionLabel(playModeOptions, props.emotePlayMode)}
-          >
-            <RadioGroup
-              label={t('filter.emotePlayMode')}
-              value={props.emotePlayMode ?? 'all'}
-              options={playModeOptions}
-              onChange={props.onEmotePlayMode}
-            />
-          </ShopFilterSection>
-        </>
-      ) : null}
+      </div>
     </div>
   )
 }

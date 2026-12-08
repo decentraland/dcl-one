@@ -500,6 +500,7 @@ export function Submenu({
             // Without the host's cancel, Escape closes the list as Left does.
             if (event.key !== 'Escape' || opened.current != null) return
             closeFromKeyboard()
+            event.preventDefault()
             event.stopPropagation()
           }}
         >

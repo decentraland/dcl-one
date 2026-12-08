@@ -63,10 +63,10 @@ impl StripeClient {
         }
     }
 
-    async fn post_form<T: serde::de::DeserializeOwned>(
+    async fn post_saved_form<T: serde::de::DeserializeOwned>(
         &self,
         path: &str,
-        params: &[(&str, &str)],
+        body: String,
         idempotency_key: &str,
         what: &str,
         gateway: bool,
@@ -92,7 +92,7 @@ impl StripeClient {
                 reqwest::header::CONTENT_TYPE,
                 "application/x-www-form-urlencoded",
             )
-            .body(form_encode(params))
+            .body(body)
             .send()
             .await
             .map_err(|e| fail(format!("stripe request failed: {e}")))?;
@@ -101,12 +101,74 @@ impl StripeClient {
             let status = resp.status().as_u16();
             let body = resp.text().await.unwrap_or_default();
             tracing::error!(status, error = %stripe_error(&body), "stripe {what} create failed");
+            if (400..500).contains(&status) && !matches!(status, 409 | 429) {
+                return Err(ApiError::CardProviderRejected);
+            }
             return Err(fail(format!("stripe returned status {status}")));
         }
 
         resp.json()
             .await
             .map_err(|e| fail(format!("stripe response parse failed: {e}")))
+    }
+
+    pub async fn reserved_intent(&self, body: &str, key: &str) -> Result<PaymentIntent, ApiError> {
+        self.post_saved_form(
+            "/v1/payment_intents",
+            body.to_owned(),
+            key,
+            "payment_intent",
+            false,
+        )
+        .await
+    }
+
+    pub async fn reserved_checkout(
+        &self,
+        body: &str,
+        key: &str,
+    ) -> Result<CheckoutSession, ApiError> {
+        self.post_saved_form(
+            "/v1/checkout/sessions",
+            body.to_owned(),
+            key,
+            "checkout session",
+            true,
+        )
+        .await
+    }
+
+    pub fn intent_body(
+        amount: i64,
+        currency: &str,
+        address: &str,
+        sku: &str,
+        credits: &str,
+    ) -> String {
+        form_encode(&[
+            ("amount", &amount.to_string()),
+            ("currency", currency),
+            ("metadata[address]", address),
+            ("metadata[sku]", sku),
+            ("metadata[credits]", credits),
+            ("automatic_payment_methods[enabled]", "true"),
+        ])
+    }
+
+    pub fn checkout_body(
+        order: &PackOrder<'_>,
+        address: &str,
+        order_id: &str,
+        success: &str,
+        cancel: &str,
+    ) -> String {
+        let params = checkout_session_params(order, address, order_id, success, cancel);
+        form_encode(
+            &params
+                .iter()
+                .map(|(k, v)| (*k, v.as_str()))
+                .collect::<Vec<_>>(),
+        )
     }
 
     pub async fn create_payment_intent(
@@ -118,21 +180,9 @@ impl StripeClient {
         credits: &str,
         idempotency_key: &str,
     ) -> Result<PaymentIntent, ApiError> {
-        let amount = amount_cents.to_string();
-        let params = [
-            ("amount", amount.as_str()),
-            ("currency", currency),
-            ("metadata[address]", address),
-            ("metadata[sku]", sku),
-            ("metadata[credits]", credits),
-            ("automatic_payment_methods[enabled]", "true"),
-        ];
-        self.post_form(
-            "/v1/payment_intents",
-            &params,
+        self.reserved_intent(
+            &Self::intent_body(amount_cents, currency, address, sku, credits),
             idempotency_key,
-            "payment_intent",
-            false,
         )
         .await
     }
@@ -238,14 +288,9 @@ impl StripeClient {
         cancel_url: &str,
         idempotency_key: &str,
     ) -> Result<CheckoutSession, ApiError> {
-        let params = checkout_session_params(order, address, order_id, success_url, cancel_url);
-        let params: Vec<(&str, &str)> = params.iter().map(|(k, v)| (*k, v.as_str())).collect();
-        self.post_form(
-            "/v1/checkout/sessions",
-            &params,
+        self.reserved_checkout(
+            &Self::checkout_body(order, address, order_id, success_url, cancel_url),
             idempotency_key,
-            "checkout session",
-            true,
         )
         .await
     }

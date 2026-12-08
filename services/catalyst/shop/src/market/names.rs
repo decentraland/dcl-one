@@ -92,6 +92,7 @@ fn failed(e: sqlx::Error) -> NamesError {
 }
 
 fn failed_reading(what: &str, e: sqlx::Error) -> NamesError {
+    crate::db::read_scope::observe(&e);
     if crate::chain_index::names::transient_fault(&e) {
         NamesError::Transient(format!("{what}: {e}"))
     } else {
@@ -195,7 +196,7 @@ async fn owned_on(
     purpose: Purpose,
 ) -> Result<Answer<Arc<Vec<OwnedName>>>, NamesError> {
     let now = Utc::now();
-    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+    let read = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {cursor}, x.name, x.name_contract, x.name_token, x.price \
          FROM shop.chain_cursor c \
          LEFT JOIN LATERAL ({OWNED_NAMES_SQL}) x ON true \
@@ -207,9 +208,10 @@ async fn owned_on(
     .bind(catalogue.registrar())
     .bind(now.timestamp_millis())
     .bind(INDEXER_NFT)
-    .fetch_all(conn)
-    .await
-    .map_err(failed)?;
+    .fetch_all(conn);
+    let rows = crate::db::read_scope::named("names.owned", read)
+        .await
+        .map_err(failed)?;
     let observed = checked(catalogue, cursor_of(&rows)?, purpose, now)?;
     Ok(Answer {
         value: Arc::new(rows.iter().filter_map(owned_name).collect()),
@@ -227,7 +229,7 @@ async fn holders_on(
     purpose: Purpose,
 ) -> Result<(Observation, HashMap<String, Vec<String>>), NamesError> {
     let now = Utc::now();
-    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+    let read = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {cursor}, h.label, h.holder \
          FROM shop.chain_cursor c \
          LEFT JOIN LATERAL ( \
@@ -241,9 +243,10 @@ async fn holders_on(
     .bind(labels)
     .bind(catalogue.registrar())
     .bind(INDEXER_NFT)
-    .fetch_all(conn)
-    .await
-    .map_err(failed)?;
+    .fetch_all(conn);
+    let rows = crate::db::read_scope::named("names.holders", read)
+        .await
+        .map_err(failed)?;
     let observed = checked(catalogue, cursor_of(&rows)?, purpose, now)?;
     let mut out: HashMap<String, Vec<String>> = HashMap::new();
     for r in &rows {
@@ -267,14 +270,14 @@ pub(crate) async fn read_owned_names_of(
     owners: &[String],
 ) -> Result<HashMap<String, Vec<OwnedName>>, sqlx::Error> {
     let owners: Vec<String> = owners.iter().map(|o| o.to_lowercase()).collect();
-    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+    let read = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT x.* FROM ({OWNED_NAMES_SQL}) x ORDER BY x.owner, x.sort_key"
     )))
     .bind(&owners)
     .bind(catalogue.registrar())
     .bind(Utc::now().timestamp_millis())
-    .fetch_all(conn)
-    .await?;
+    .fetch_all(conn);
+    let rows = crate::db::read_scope::named("names.owned_for_profiles", read).await?;
     Ok(group_by_owner(&rows))
 }
 
@@ -291,7 +294,7 @@ async fn owned_of_on(
     let mut owners: Vec<String> = owners.iter().map(|o| o.to_lowercase()).collect();
     owners.sort_unstable();
     owners.dedup();
-    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+    let read = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {cursor}, x.owner, x.name, x.name_contract, x.name_token, x.price \
          FROM shop.chain_cursor c \
          LEFT JOIN LATERAL ({OWNED_NAMES_SQL}) x ON true \
@@ -303,9 +306,10 @@ async fn owned_of_on(
     .bind(catalogue.registrar())
     .bind(now.timestamp_millis())
     .bind(INDEXER_NFT)
-    .fetch_all(conn)
-    .await
-    .map_err(failed)?;
+    .fetch_all(conn);
+    let rows = crate::db::read_scope::named("names.owned_many", read)
+        .await
+        .map_err(failed)?;
     let observed = checked(catalogue, cursor_of(&rows)?, purpose, now)?;
     let mut grouped = group_by_owner(&rows);
     Ok(Answer {

@@ -238,6 +238,8 @@ CREATE TABLE shop.collections (
 CREATE INDEX collections_approved_name_idx ON shop.collections (name COLLATE "C") WHERE is_approved;
 -- /v1/collections?creator= and /v3/catalog/creators.
 CREATE INDEX collections_creator_idx ON shop.collections (creator);
+-- /v1/collections?contractAddress= and contract-keyed lookups without network.
+CREATE INDEX collections_contract_idx ON shop.collections (contract_address);
 
 CREATE TABLE shop.items (
     network text NOT NULL,
@@ -310,6 +312,10 @@ CREATE INDEX items_approved_created_idx ON shop.items (created_at DESC) WHERE se
 -- and for /v3/catalog/items approved. An index-only count, as the approved
 -- count was before the chain check.
 CREATE INDEX items_served_idx ON shop.items (search_is_collection_approved, network, chain_id, testnet_verified);
+-- /v1/items, /v1/catalog, /v3/catalog/related, /v3/catalog/suggested, and
+-- credits pricing: contract_address and (contract_address, item_id) lookups
+-- without network.
+CREATE INDEX items_contract_item_idx ON shop.items (contract_address, item_id);
 
 -- One row per (mirror, network): the in-flight keyset (persisted per page so
 -- a kill -9 resumes at that page) and the last complete pass, which a route

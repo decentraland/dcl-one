@@ -829,6 +829,9 @@ pub async fn ready(
 ) -> bool {
     chain_walk::cursor(pool, INDEXER_SALES, net)
         .await
+        .inspect_err(|e| {
+            crate::db::read_scope::observe(e);
+        })
         .ok()
         .flatten()
         .is_some_and(|c| chain_walk::fresh_fold_on(&c, indexes.chain_id(net), now).is_some())
@@ -839,10 +842,13 @@ pub async fn status(pool: &PgPool, indexes: &chain_walk::IndexSettings) -> Value
     let mut out = serde_json::Map::new();
     let now = Utc::now();
     for net in ChainNet::ALL {
-        let cursor = chain_walk::cursor(pool, INDEXER_SALES, net)
-            .await
-            .ok()
-            .flatten();
+        let cursor = crate::db::read_scope::named(
+            "indexes.status",
+            chain_walk::cursor(pool, INDEXER_SALES, net),
+        )
+        .await
+        .ok()
+        .flatten();
         out.insert(net.db_name().into(),json!(cursor.map(|c| json!({
             "lastBlock": c.last_block, "foldedBlock": c.folded_block, "fullHistory": c.full_history,
             "ready": chain_walk::fresh_fold_on(&c, indexes.chain_id(net), now).is_some(), "reorgRewinds": c.reorg_rewinds, "divergedAt": c.diverged_at,

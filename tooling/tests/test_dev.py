@@ -533,13 +533,23 @@ class DevTest(unittest.TestCase):
         with patch.dict(os.environ, {}, clear=False), patch.object(dev, 'AVATAR_RENDER_BIN', self.state / 'missing'):
             os.environ.pop('FOUNDATION_DEV_AVATAR_RENDER_BIN', None)
             env = dev.runtime_env({**self.config, 'profile': 'mirror'})
+            processes = dev.project(self.config)['processes']
         self.assertNotIn('PROFILE_IMAGES_RENDER_ENABLED', env)
+        self.assertNotIn('profile-images', processes, 'no worker without a renderer')
         self.assertEqual(env['PROFILE_IMAGES_ORIGIN_URL'], 'https://profile-images.decentraland.org')
         renderer = self.state / 'avatar_render'
         renderer.write_text('#!/bin/sh\n')
         renderer.chmod(0o755)
         with patch.dict(os.environ, {'FOUNDATION_DEV_AVATAR_RENDER_BIN': str(renderer)}):
             env = dev.runtime_env({**self.config, 'profile': 'mirror'})
+            processes = dev.project(self.config)['processes']
+        # The API starts no renderer: it is told a worker runs, and the stack runs one.
+        self.assertIn('profile-images', processes)
+        self.assertEqual(processes['profile-images']['depends_on']['api-build'],
+                         {'condition': 'process_completed_successfully'})
+        probe = processes['profile-images']['readiness_probe']['http_get']
+        self.assertEqual(probe['path'], '/health/ready')
+        self.assertEqual(f"127.0.0.1:{probe['port']}", env['PROFILE_IMAGES_METRICS_BIND'])
         self.assertEqual(env['PROFILE_IMAGES_RENDER_ENABLED'], 'true')
         self.assertEqual(env['PROFILE_IMAGES_RENDERER'], 'bevy')
         self.assertEqual(env['PROFILE_IMAGES_AVATAR_RENDER_BIN'], str(renderer))
@@ -634,6 +644,7 @@ class DevTest(unittest.TestCase):
         with patch.object(dev, 'settings', return_value=config), \
                 patch.object(dev, 'pc', return_value=listing), \
                 patch.object(dev, 'wait_first_mirror_pass', return_value=0), \
+                patch.object(dev, 'warm_base_wearables'), \
                 patch.object(dev.urllib.request, 'urlopen') as request:
             request.return_value.__enter__.return_value.status = 200
             self.assertEqual(dev.wait_ready(10), 0)
@@ -1083,6 +1094,37 @@ class DevTest(unittest.TestCase):
         # Otherwise the mirror profile's catalogue passes, against the testnet subgraphs.
         self.assertEqual(env['MARKETPLACE_MIRRORS_ENABLED'], 'true')
         self.assertIn('index', dev.project({**self.config, 'profile': 'testnet'})['processes'])
+
+    def test_the_builder_reads_its_profiles_polygon_rpc(self):
+        testnet = dev.runtime_env({**self.config, 'profile': 'testnet'})
+        mirror = dev.runtime_env({**self.config, 'profile': 'mirror'})
+        self.assertTrue(testnet['BUILDER_POLYGON_RPC_URL'].startswith('https://rpc.decentraland.org/amoy'))
+        self.assertTrue(mirror['BUILDER_POLYGON_RPC_URL'].startswith('https://rpc.decentraland.org/polygon'))
+
+    def test_the_base_wearables_are_read_once_from_the_node_after_listing_them_at_the_sync_peer(self):
+        requests = []
+
+        def answer(request, timeout):
+            requests.append(request)
+            body = {'wearables': [{'id': 'urn:a'}, {'id': 'urn:b'}]} if 'lambdas' in request.full_url else []
+            return contextlib.nullcontext(io.BytesIO(json.dumps(body).encode()))
+
+        with patch.object(dev.urllib.request, 'urlopen', side_effect=answer), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            dev.warm_base_wearables({**self.config, 'profile': 'testnet'})
+        peer, local = requests
+        self.assertTrue(peer.full_url.startswith('https://peer.decentraland.zone/lambdas/collections/wearables'))
+        self.assertEqual(peer.get_header('User-agent'), 'dcl-one-dev')
+        self.assertEqual(local.full_url, f"http://127.0.0.1:{self.config['port']}/content/entities/active")
+        self.assertEqual(json.loads(local.data), {'pointers': ['urn:a', 'urn:b']})
+        self.assertIn('Copying the 2 base wearables', out.getvalue())
+
+    def test_a_base_wearables_warm_up_that_fails_only_warns(self):
+        malformed = contextlib.nullcontext(io.BytesIO(b'{"wearables": null}'))
+        with patch.object(dev.urllib.request, 'urlopen', return_value=malformed), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            dev.warm_base_wearables({**self.config, 'profile': 'testnet'})
+        self.assertIn('Could not warm the base wearables', out.getvalue())
 
     def test_the_name_simulation_is_off_unless_asked_and_only_on_the_testnet_profile(self):
         with patch.dict(os.environ, {}, clear=False):

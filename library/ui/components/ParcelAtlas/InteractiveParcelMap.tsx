@@ -12,7 +12,7 @@ import { ParcelAtlasImage, ParcelMapGrid } from "./ParcelAtlas";
 import { GRID_PARCELS } from "../../../shop/land/atlas";
 import { shortAddress } from "../../../shop/model/address";
 import { GRID_MAX, GRID_MID, GRID_MIN, clampView, cssColor, drawLayers, kindLayer, markLayer, parcelPx, placePopup, pointToCoord, stagePan, viewportOf, zoomAt, type MapLayer, type MapPoint, type MapSize, type MapView, type MapViewport } from "./mapView";
-import { coordsId, isTileInSelection, type Coord, type LandTile, type Tiles } from "../../../shop/land/tiles";
+import { coordsId, tilesByEstateId, type Coord, type LandTile, type Tiles } from "../../../shop/land/tiles";
 import styles from "./InteractiveParcelMap.module.css";
 
 const ZOOM_MIN = 1;
@@ -38,6 +38,7 @@ export type LandMapLayers = {
 };
 
 export type InteractiveParcelMapProps = {
+  /** The tile data, or null before it arrives. The map keeps an index for each tiles object, so a host gives a new object for new data and does not change a tiles object in place. */
   tiles: Tiles | null;
   layers?: LandMapLayers;
   selection?: readonly Coord[];
@@ -99,16 +100,115 @@ const cellY = (y: number) => GRID_MAX - y;
 
 type Hover = { tile: LandTile; at: MapPoint };
 type Drag = { id: number; x: number; y: number; from: MapView; moved: boolean };
-type Cells = { mine: { tile: LandTile; rented: boolean }[]; picked: LandTile[] };
+type OwnedCell = { tile: LandTile; rented: boolean };
+
+const NO_OWNED: readonly OwnedCell[] = [];
+const NO_PICKED: readonly LandTile[] = [];
+// The key is a tiles object. The `tiles` prop says that a host does not change one in place, so an index made from it stays correct.
+const estateIndexCache = new WeakMap<Tiles, Record<string, LandTile[]>>();
+
+function getTilesByEstateId(tiles: Tiles): Record<string, LandTile[]> {
+  let cached = estateIndexCache.get(tiles);
+  if (!cached) {
+    cached = tilesByEstateId(tiles);
+    estateIndexCache.set(tiles, cached);
+  }
+  return cached;
+}
+
+function makeSelectionStub(id: string): LandTile {
+  const [x, y] = id.split(",").map(Number) as [number, number];
+  return { id, x, y, kind: "owned", top: false, left: false, topLeft: false, owner: null, name: null, estateId: null, price: null, rentalPricePerDay: null };
+}
+
+export function computeOwnedCells(
+  tiles: Tiles | null,
+  owned: ReadonlySet<string> | null | undefined,
+  rented: ReadonlySet<string> | null | undefined,
+): readonly OwnedCell[] {
+  if (!tiles || !owned?.size) return NO_OWNED;
+  const mine: OwnedCell[] = [];
+  for (const id of owned) {
+    if (!Object.hasOwn(tiles, id)) continue;
+    const tile = tiles[id];
+    if (tile) mine.push({ tile, rented: !!rented?.has(tile.id) });
+  }
+  return mine;
+}
+
+export function computeSelectedCells(
+  tiles: Tiles | null,
+  selectionSet: ReadonlySet<string>,
+  isEstate: boolean,
+  strictSelection: boolean,
+): readonly LandTile[] {
+  if (!selectionSet.size) return NO_PICKED;
+  const picked: LandTile[] = [];
+  const seen = new Set<string>();
+
+  if (!tiles) {
+    for (const id of selectionSet) {
+      const stub = makeSelectionStub(id);
+      const coordKey = coordsId(stub.x, stub.y);
+      if (seen.has(coordKey)) continue;
+      seen.add(coordKey);
+      picked.push(stub);
+    }
+    return picked;
+  }
+
+  const missing: string[] = [];
+  for (const id of selectionSet) {
+    const tile = Object.hasOwn(tiles, id) ? tiles[id] : undefined;
+    if (tile) {
+      const coordKey = coordsId(tile.x, tile.y);
+      if (!seen.has(coordKey)) {
+        seen.add(coordKey);
+        picked.push(tile);
+      }
+    } else if (strictSelection) {
+      missing.push(id);
+    }
+  }
+
+  if (!strictSelection && isEstate) {
+    const first = selectionSet.values().next().value;
+    const center = first !== undefined && Object.hasOwn(tiles, first) ? tiles[first] : undefined;
+    if (center?.estateId) {
+      const byEstate = getTilesByEstateId(tiles);
+      const estateTiles = byEstate[center.estateId];
+      if (estateTiles) {
+        for (const tile of estateTiles) {
+          const coordKey = coordsId(tile.x, tile.y);
+          if (!seen.has(coordKey)) {
+            seen.add(coordKey);
+            picked.push(tile);
+          }
+        }
+      }
+    }
+  }
+
+  // Only a strict selection has missing parcels.
+  for (const id of missing) {
+    const stub = makeSelectionStub(id);
+    const coordKey = coordsId(stub.x, stub.y);
+    if (seen.has(coordKey)) continue;
+    seen.add(coordKey);
+    picked.push(stub);
+  }
+
+  return picked;
+}
 
 /** The account's parcels and the selection, one element each. Memoised: a pan, a zoom or a hover does not touch them. */
-const ShopLayer = memo(function ShopLayer({ cells }: { cells: Cells }) {
+const ShopLayer = memo(function ShopLayer({ mine, picked }: { mine: readonly OwnedCell[]; picked: readonly LandTile[] }) {
   return (
     <svg className="shop-landmap__layer" viewBox={`0 0 ${GRID_PARCELS} ${GRID_PARCELS}`} preserveAspectRatio="none" aria-hidden="true">
-      {cells.mine.map(({ tile, rented }) => (
+      {mine.map(({ tile, rented }) => (
         <rect key={`o${tile.id}`} className={rented ? "shop-landmap__rented" : "shop-landmap__owned"} x={cellX(tile.x)} y={cellY(tile.y)} width={1} height={1} />
       ))}
-      {cells.picked.map((t) => (
+      {picked.map((t) => (
         <rect key={`p${t.id}`} className="shop-landmap__selected" x={cellX(t.x)} y={cellY(t.y)} width={1} height={1} />
       ))}
     </svg>
@@ -335,25 +435,11 @@ export function InteractiveParcelMap({
   }, []);
 
   const selectionSet = useMemo(() => new Set(selection.map((c) => coordsId(c.x, c.y))), [selection]);
-
-  const cells = useMemo<Cells>(() => {
-    const mine: { tile: LandTile; rented: boolean }[] = [];
-    const picked: LandTile[] = [];
-    if (tiles) {
-      for (const tile of Object.values(tiles)) {
-        if (layers.owned?.has(tile.id)) mine.push({ tile, rented: !!layers.rented?.has(tile.id) });
-        if (selectionSet.size && isTileInSelection(selectionSet, tiles, tile.x, tile.y, isEstate, strictSelection)) picked.push(tile);
-      }
-    }
-    if (!tiles || strictSelection) {
-      for (const id of selectionSet) {
-        if (tiles?.[id] && picked.some((t) => t.id === id)) continue;
-        const [x, y] = id.split(",").map(Number) as [number, number];
-        if (!picked.some((t) => t.x === x && t.y === y)) picked.push({ id, x, y, kind: "owned", top: false, left: false, topLeft: false, owner: null, name: null, estateId: null, price: null, rentalPricePerDay: null });
-      }
-    }
-    return { mine, picked };
-  }, [tiles, layers.owned, layers.rented, selectionSet, isEstate, strictSelection]);
+  const mine = useMemo(() => computeOwnedCells(tiles, layers.owned, layers.rented), [tiles, layers.owned, layers.rented]);
+  const picked = useMemo(
+    () => computeSelectedCells(tiles, selectionSet, isEstate, strictSelection),
+    [tiles, selectionSet, isEstate, strictSelection],
+  );
 
   // The map's own layer on the canvas. Over the atlas image: only the LAND on sale or for rent that
   // the layers ask for. With no image: every known parcel in the colour of its kind, and the mark of
@@ -427,7 +513,7 @@ export function InteractiveParcelMap({
         ) : null}
         {base.length ? <canvas ref={canvasRef} className={styles.canvas} aria-hidden="true" /> : null}
         <div className="shop-landmap__stage" style={stage}>
-          <ShopLayer cells={cells} />
+          <ShopLayer mine={mine} picked={picked} />
         </div>
       </div>
 

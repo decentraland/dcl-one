@@ -105,8 +105,8 @@
   mask-image: linear-gradient(90deg, transparent 1px, #000 1px), linear-gradient(transparent 1px, #000 1px);
   -webkit-mask-composite: source-in;
   mask-composite: intersect;
-  -webkit-mask-size: 7px 7px;
-  mask-size: 7px 7px;
+  -webkit-mask-size: var(--atlas-px, 7px) var(--atlas-px, 7px);
+  mask-size: var(--atlas-px, 7px) var(--atlas-px, 7px);
   -webkit-mask-position: var(--atlas-x) var(--atlas-y);
   mask-position: var(--atlas-x) var(--atlas-y);
 }

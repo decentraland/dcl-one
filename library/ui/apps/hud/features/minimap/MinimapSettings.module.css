@@ -1,14 +1,15 @@
-/* The menu of the minimap's menu button: beside the panel, level with its top, so it never covers
-   the map. The button stands one panel padding (--minimap-pad) inside the panel's corner. */
+/* The menu of the minimap's menu button, as unity-explorer opens its context menus: its top-left
+   corner 11px right of the button's centre and 18px above it, 185 wide, 4px above its rows and 8px
+   beside them. */
 
 .menu {
   position: absolute;
-  top: calc(-1 * var(--minimap-pad));
-  left: calc(100% + var(--minimap-pad) + 4px);
+  top: calc(50% - 18px);
+  left: calc(50% + 11px);
   z-index: 1;
   box-sizing: border-box;
   width: 185px;
-  padding: 0 0 5px;
+  padding: 4px 8px 6.5px;
   border: 0;
   border-radius: 12px;
   background: #161616;
@@ -20,25 +21,34 @@
 
 .separator {
   height: 1px;
-  margin: 0 7px 5px;
+  margin: 4.5px 0;
   background: #454545;
 }
 
-/* Icon rows, 37px: a 20px mark, then the label 12px after it. */
+/* Icon rows, 36px and 1px apart: a 22px mark, then the label 11px after it. */
 .entry,
 .more {
   display: flex;
   align-items: center;
   gap: 11px;
   width: 100%;
-  height: 37px;
-  padding: 0 15px;
+  height: 36px;
+  padding: 0 7px;
   border: 0;
   background: transparent;
   color: inherit;
   font: inherit;
   text-align: left;
   cursor: pointer;
+}
+
+.entry + .entry {
+  margin-top: 1px;
+}
+
+/* the link mark draws in 20px of its 22px place */
+.entry > svg:first-child {
+  margin-left: 2px;
 }
 
 .more {
@@ -89,7 +99,15 @@
   color: var(--brand);
 }
 
-/* Set as Home: the label, then the switch at the row's end. */
+/* Set as Home: a 34px row, the label, then a 32x18 switch 22px from the menu's right edge. */
 .toggleEntry {
   justify-content: space-between;
+  height: 34px;
+  padding-right: 14px;
+  --toggle-w: 32px;
+  --toggle-h: 18px;
+  --toggle-pad: 1px;
+  --toggle-off: #403e47;
+  --toggle-knob: #fcfcfc;
+  --toggle-knob-shadow: none;
 }

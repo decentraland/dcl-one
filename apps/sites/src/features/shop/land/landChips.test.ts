@@ -25,6 +25,11 @@ describe("landChips", () => {
     expect(labels).toEqual(["From 100 MANA", "Estate size: up to 10 parcels", "At least 3 parcels from a plaza"]);
   });
 
+  it("says parcel for a single bound of exactly 1", () => {
+    const labels = landChips(filters({ minDistanceToPlaza: "1", maxEstateSize: "1" }), vi.fn()).map((c) => c.label);
+    expect(labels).toEqual(["Estate size: up to 1 parcel", "At least 1 parcel from a plaza"]);
+  });
+
   it("gives Not for Sale no price chip, and Parcels no estate size chip", () => {
     const labels = landChips(filters({ status: "unlisted", category: "parcel", minPrice: "5", minEstateSize: "2" }), vi.fn()).map((c) => c.label);
     expect(labels).toEqual(["Not for sale", "Parcels"]);

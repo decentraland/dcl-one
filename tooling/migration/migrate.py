@@ -1328,7 +1328,7 @@ def dry_run(plans, target_url, log, work_dir=None, timeouts=Timeouts()):
 # guard must accompany any selected financial step, even with --step.
 EXCLUDED_FROM_ALL = {'credits-server', 'shop-server', 'marketplace-server', 'marketplace-favorites-server'}
 CUTOVER_STEPS = {
-    'credits-server': {'cutover_guard', 'wallet', 'wallet_flag', 'purchase', 'ledger'},
+    'credits-server': {'cutover_guard', 'wallet', 'wallet_flag', 'purchase', 'card_dispute', 'ledger'},
     'shop-server': {'treasury_guard', 'treasury_ledger', 'treasury_pending_refill'},
 }
 CUTOVER_GUARDS = {'credits-server': 'cutover_guard', 'shop-server': 'treasury_guard'}

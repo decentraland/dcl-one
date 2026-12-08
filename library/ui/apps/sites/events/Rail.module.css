@@ -24,11 +24,6 @@
   transform: translateY(-50%);
 }
 
-/* The arrow is its button's only content: as a block it sits in the middle, not on a text baseline. */
-.chevronIcon {
-  display: block;
-}
-
 .previous {
   left: var(--dcl-space-8);
 }

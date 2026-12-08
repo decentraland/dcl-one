@@ -268,13 +268,16 @@ describe('place detail', () => {
     expect(like).toHaveAttribute('aria-pressed', 'true')
   })
 
-  it('shows the like rate and favourites the write returns', async () => {
+  it('shows the like rate the catalogue reads after a vote, and the favourites the write returns', async () => {
     vi.mocked(setPlaceLike).mockResolvedValue({ likes: 1, dislikes: 3, user_like: true, user_dislike: false })
     vi.mocked(setPlaceFavorite).mockResolvedValue({ favorites: 7, user_favorite: true })
-    show(fakeSession(), PLAZA)
+    const session = fakeSession()
+    // the detail's own signed read answers nothing; the read after the vote carries the qualifying votes' share
+    vi.mocked(session.places.readSigned).mockResolvedValueOnce(null).mockResolvedValueOnce({ id: PLAZA.id, like_rate: 0.9 })
+    show(session, PLAZA)
     expect(screen.getByLabelText('Like rate')).toHaveTextContent('88%')
     fireEvent.click(screen.getByRole('button', { name: 'Like' }))
-    await waitFor(() => expect(screen.getByLabelText('Like rate')).toHaveTextContent('25%'))
+    await waitFor(() => expect(screen.getByLabelText('Like rate')).toHaveTextContent('90%'))
     fireEvent.click(screen.getByRole('button', { name: 'Favorite' }))
     expect(await screen.findByText('7')).toBeInTheDocument()
   })

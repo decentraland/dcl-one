@@ -854,7 +854,7 @@ describe('in-world shop', () => {
     expect(screen.queryByRole('button', { name: 'TRY ON' })).toBeNull()
   })
 
-  it("marks a MANA price with its network's MANA mark (Ethereum's in Decentraland's red), on the card and in the open item", async () => {
+  it("marks a MANA price with its network's MANA mark, on the card and in the open item", async () => {
     const marks = (root: Element): string[] => [...root.querySelectorAll('[data-network]')].map((mark) => mark.getAttribute('data-network')!)
     // an Ethereum wearable, priced in MANA at checkout, and a Polygon resale priced in MANA
     serve({

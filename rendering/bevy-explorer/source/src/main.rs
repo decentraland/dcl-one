@@ -41,7 +41,155 @@ static SESSION_LOG: OnceLock<String> = OnceLock::new();
 /// where it goes.
 static BENCHMARK_LOG: DeferredSink = DeferredSink::new();
 
+#[cfg(target_os = "linux")]
+static DISPLAY_BACKEND_NOTICE: OnceLock<&'static str> = OnceLock::new();
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, PartialEq, Eq)]
+struct DisplayBackendDecision {
+    remove_wayland_display: bool,
+    notice: Option<&'static str>,
+}
+
+/// Decides whether `WAYLAND_DISPLAY` should be removed and what fallback notice to emit before
+/// threads start, so winit and CEF (`ozone_platform`) always choose the same display server.
+/// (`WAYLAND_SOCKET` is always removed by [`select_display_backend`] before probing.)
+///
+/// `winit` checks `std::env::var("WAYLAND_DISPLAY")` (UTF-8 only), so a non-UTF-8
+/// `WAYLAND_DISPLAY` is removed even if a raw OS socket at that path could be opened.
+#[cfg(target_os = "linux")]
+fn decide_display_backend(
+    wayland_socket: Option<&std::ffi::OsStr>,
+    wayland_display: Option<&std::ffi::OsStr>,
+    x11_display: Option<&std::ffi::OsStr>,
+    can_connect_wayland: impl FnOnce() -> bool,
+) -> DisplayBackendDecision {
+    let had_wayland_socket = wayland_socket.is_some_and(|v| !v.is_empty());
+    // winit reads `DISPLAY` with `std::env::var` too: a value that is not UTF-8 names no display.
+    let has_x11 = x11_display
+        .and_then(|v| v.to_str())
+        .is_some_and(|v| !v.is_empty());
+
+    match wayland_display {
+        Some(raw) => match raw.to_str() {
+            Some(display) if !display.is_empty() => {
+                if can_connect_wayland() {
+                    DisplayBackendDecision {
+                        remove_wayland_display: false,
+                        notice: None,
+                    }
+                } else if has_x11 {
+                    DisplayBackendDecision {
+                        remove_wayland_display: true,
+                        notice: Some(
+                            "the Wayland session cannot be reached, or libwayland-client is missing: starting on X11",
+                        ),
+                    }
+                } else {
+                    DisplayBackendDecision {
+                        remove_wayland_display: false,
+                        notice: Some(
+                            "the Wayland session cannot be reached, or libwayland-client is missing, and DISPLAY names no X11 display",
+                        ),
+                    }
+                }
+            }
+            None => DisplayBackendDecision {
+                remove_wayland_display: true,
+                notice: Some(if has_x11 {
+                    "WAYLAND_DISPLAY is not valid UTF-8: starting on X11"
+                } else {
+                    "WAYLAND_DISPLAY is not valid UTF-8: set a UTF-8 WAYLAND_DISPLAY or DISPLAY"
+                }),
+            },
+            Some(_) => DisplayBackendDecision {
+                remove_wayland_display: false,
+                notice: had_wayland_socket.then_some(if has_x11 {
+                    "WAYLAND_SOCKET without WAYLAND_DISPLAY is not supported with the HUD browser: starting on X11"
+                } else {
+                    "WAYLAND_SOCKET without WAYLAND_DISPLAY is not supported: set WAYLAND_DISPLAY or DISPLAY"
+                }),
+            },
+        },
+        None => DisplayBackendDecision {
+            remove_wayland_display: false,
+            notice: had_wayland_socket.then_some(if has_x11 {
+                "WAYLAND_SOCKET without WAYLAND_DISPLAY is not supported with the HUD browser: starting on X11"
+            } else {
+                "WAYLAND_SOCKET without WAYLAND_DISPLAY is not supported: set WAYLAND_DISPLAY or DISPLAY"
+            }),
+        },
+    }
+}
+
+/// The descriptor that an inherited `WAYLAND_SOCKET` names, when the value is the number of one
+/// above the standard streams.
+#[cfg(target_os = "linux")]
+fn inherited_wayland_socket(value: &std::ffi::OsStr) -> Option<libc::c_int> {
+    let fd = value.to_str().and_then(|v| v.parse::<libc::c_int>().ok());
+    fd.filter(|fd| *fd > libc::STDERR_FILENO)
+}
+
+/// Closes the descriptor that an inherited `WAYLAND_SOCKET` names. `wayland-client` owns that
+/// descriptor when it connects through the variable. With the variable removed nothing else
+/// closes it, and every child process would inherit the connection to the compositor.
+#[cfg(target_os = "linux")]
+fn close_inherited_wayland_socket(value: &std::ffi::OsStr) {
+    if let Some(fd) = inherited_wayland_socket(value) {
+        // SAFETY: the parent process passed this descriptor for this process to own, and no
+        // thread that could use it has started. `close` on a number that is not open fails.
+        unsafe { libc::close(fd) };
+    }
+}
+
+/// Keeps winit and the HUD browser (`cef_offscreen` `ozone_platform`) on one display server, and
+/// avoids multi-threaded environment mutation.
+///
+/// 1. `WAYLAND_SOCKET` is removed, and its descriptor closed, before any thread starts: an
+///    inherited single-client socket cannot be shared with CEF (which connects only via
+///    `WAYLAND_DISPLAY`), and `wayland-client::Connection::connect_to_env` calls
+///    `env::remove_var("WAYLAND_SOCKET")` later when winit builds its event loop after logging
+///    and V8 threads have already started.
+/// 2. When `WAYLAND_DISPLAY` is set, normalize non-UTF-8 values (which winit ignores via
+///    `std::env::var`) and probe the Wayland connection with `wayland-client`. If it cannot be
+///    reached (stale variable, wrong `XDG_RUNTIME_DIR`, or missing `libwayland-client`) and
+///    `DISPLAY` is set, remove `WAYLAND_DISPLAY` so both winit and CEF start on X11.
+///
+/// Must run first in `main` while the process is single-threaded.
+#[cfg(target_os = "linux")]
+fn select_display_backend() {
+    use wayland_client::Connection;
+
+    let wayland_socket = std::env::var_os("WAYLAND_SOCKET");
+    let wayland_display = std::env::var_os("WAYLAND_DISPLAY");
+    let x11_display = std::env::var_os("DISPLAY");
+
+    // Clear WAYLAND_SOCKET before probing WAYLAND_DISPLAY so connect_to_env probes WAYLAND_DISPLAY
+    // instead of consuming WAYLAND_SOCKET.
+    if let Some(socket) = &wayland_socket {
+        std::env::remove_var("WAYLAND_SOCKET");
+        close_inherited_wayland_socket(socket);
+    }
+
+    let decision = decide_display_backend(
+        wayland_socket.as_deref(),
+        wayland_display.as_deref(),
+        x11_display.as_deref(),
+        || Connection::connect_to_env().is_ok(),
+    );
+    if decision.remove_wayland_display {
+        std::env::remove_var("WAYLAND_DISPLAY");
+    }
+    if let Some(notice) = decision.notice {
+        eprintln!("{notice}");
+        let _ = DISPLAY_BACKEND_NOTICE.set(notice);
+    }
+}
+
 fn main() {
+    #[cfg(target_os = "linux")]
+    select_display_backend();
+
     // As the registered `decentraland://` handler (windows/linux) the OS spawns a fresh process
     // per link: a sign-in link belongs to the running explorer, hand it over through the launcher
     // bridge file and stop here. Any other link is a place to boot into (`deep_link` below).
@@ -81,6 +229,11 @@ fn main() {
         },
         ..default()
     });
+
+    #[cfg(target_os = "linux")]
+    if let Some(notice) = DISPLAY_BACKEND_NOTICE.get() {
+        warn!("{notice}");
+    }
 
     // requires local version of `bevy_mod_debugdump` due to once_cell version conflict.
     // probably resolved by updating deno. TODO: add feature flag for this after bumping deno
@@ -734,5 +887,115 @@ mod tests {
                 DecentralandArguments::try_parse_from(["x", flag, "https://example.org"]).is_err()
             );
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_inherited_wayland_socket_is_closed() {
+        use std::io::Read;
+        use std::os::fd::IntoRawFd;
+        use std::os::unix::net::UnixStream;
+
+        let (inherited, mut peer) = UnixStream::pair().unwrap();
+        let fd = inherited.into_raw_fd();
+        close_inherited_wayland_socket(std::ffi::OsStr::new(&fd.to_string()));
+        // The peer reads the end of the stream only when the other end is closed. An end that
+        // stays open fails the read at the timeout.
+        peer.set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .unwrap();
+        assert_eq!(peer.read(&mut [0; 1]).unwrap(), 0);
+
+        // Values that name no descriptor of this kind are left alone.
+        for value in ["", "x", "-1", "0", "2"] {
+            assert_eq!(
+                inherited_wayland_socket(std::ffi::OsStr::new(value)),
+                None,
+                "{value:?}"
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn display_backend_selection_normalizes_wayland_and_falls_back_to_x11() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let w = Some(OsStr::new("wayland-1"));
+        let x = Some(OsStr::new(":0"));
+        let bad_utf8 = Some(OsStr::from_bytes(b"wayland-\xff"));
+
+        // Reachable UTF-8 WAYLAND_DISPLAY stays on Wayland.
+        assert_eq!(
+            decide_display_backend(Some(OsStr::new("7")), w, x, || true),
+            DisplayBackendDecision {
+                remove_wayland_display: false,
+                notice: None,
+            }
+        );
+
+        // Unreachable WAYLAND_DISPLAY with DISPLAY falls back to X11.
+        assert_eq!(
+            decide_display_backend(None, w, x, || false),
+            DisplayBackendDecision {
+                remove_wayland_display: true,
+                notice: Some(
+                    "the Wayland session cannot be reached, or libwayland-client is missing: starting on X11"
+                ),
+            }
+        );
+
+        // Unreachable WAYLAND_DISPLAY without DISPLAY stays intact and reports the missing fallback.
+        let no_fallback = DisplayBackendDecision {
+            remove_wayland_display: false,
+            notice: Some(
+                "the Wayland session cannot be reached, or libwayland-client is missing, and DISPLAY names no X11 display",
+            ),
+        };
+        assert_eq!(decide_display_backend(None, w, None, || false), no_fallback);
+        // winit ignores a DISPLAY that is not UTF-8, so it is no fallback: WAYLAND_DISPLAY stays.
+        assert_eq!(
+            decide_display_backend(None, w, Some(OsStr::from_bytes(b":\xff")), || false),
+            no_fallback
+        );
+
+        // Non-UTF-8 WAYLAND_DISPLAY is removed even if a socket probe would succeed, because winit
+        // uses `std::env::var` (UTF-8 only) and would otherwise split from CEF.
+        assert_eq!(
+            decide_display_backend(None, bad_utf8, x, || true),
+            DisplayBackendDecision {
+                remove_wayland_display: true,
+                notice: Some("WAYLAND_DISPLAY is not valid UTF-8: starting on X11"),
+            }
+        );
+        assert_eq!(
+            decide_display_backend(None, bad_utf8, None, || true),
+            DisplayBackendDecision {
+                remove_wayland_display: true,
+                notice: Some(
+                    "WAYLAND_DISPLAY is not valid UTF-8: set a UTF-8 WAYLAND_DISPLAY or DISPLAY"
+                ),
+            }
+        );
+
+        // WAYLAND_SOCKET without WAYLAND_DISPLAY reports fallback/guidance.
+        assert_eq!(
+            decide_display_backend(Some(OsStr::new("7")), None, x, || true),
+            DisplayBackendDecision {
+                remove_wayland_display: false,
+                notice: Some(
+                    "WAYLAND_SOCKET without WAYLAND_DISPLAY is not supported with the HUD browser: starting on X11"
+                ),
+            }
+        );
+        assert_eq!(
+            decide_display_backend(Some(OsStr::new("7")), Some(OsStr::new("")), None, || true),
+            DisplayBackendDecision {
+                remove_wayland_display: false,
+                notice: Some(
+                    "WAYLAND_SOCKET without WAYLAND_DISPLAY is not supported: set WAYLAND_DISPLAY or DISPLAY"
+                ),
+            }
+        );
     }
 }

@@ -39,6 +39,11 @@
   .mark {
     align-self: center;
   }
+  .coin {
+    display: block;
+    flex: none;
+    object-fit: contain;
+  }
   .price[data-kind='credits-unavailable'] {
     color: var(--dcl-feedback-warning);
     font-size: 13px;

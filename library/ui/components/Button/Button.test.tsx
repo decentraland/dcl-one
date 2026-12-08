@@ -957,6 +957,7 @@ describe('when an icon-only Button is round', () => {
   it.each([
     [24, 'text'],
     [28, 'dark'],
+    [32, 'translucent'],
     [34, 'outline']
   ] as const)('should carry its %ipx diameter and the %s look', (round, variant) => {
     render(

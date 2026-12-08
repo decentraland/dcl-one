@@ -3,13 +3,15 @@
 .root {
   position: fixed;
   left: calc(var(--rail-panel-left) * var(--ui-scale));
-  /* the bottom-left corner beside the rail, 6px off the screen's bottom, as unity-explorer's */
-  bottom: calc(6px * var(--ui-scale));
+  /* the bottom-left corner beside the rail, 10px off the screen's bottom, as unity-explorer's (6px
+     inside a panel root that stops 4px short of the bottom): on a 1080px-tall screen its top meets
+     the minimap's open Night/Day footer, as Unity's does */
+  bottom: calc(10px * var(--ui-scale));
   z-index: var(--z-hud);
   display: flex;
   flex-direction: column;
   width: min(400px, calc(100vw / var(--ui-scale) - var(--rail-panel-left) - 14px));
-  height: min(638px, calc(100vh / var(--ui-scale) - 12px));
+  height: min(638px, calc(100vh / var(--ui-scale) - 20px));
   /* the alphas of the panel's layers over the world */
   --friends-rule: rgba(122, 122, 122, 0.527);
   background: rgba(0, 0, 0, 0.651);

@@ -5,7 +5,7 @@
 import { useEffect, useState, type MouseEvent } from "react";
 import { Link } from "react-router";
 import { rarityDescription, rarityLabel } from "@shop/discovery/lib/rarity";
-import { ShopCard, ShopCardFavorite, ShopCart, ShopCreatorBadge, ShopView, useShopQuery, useThumbnailPublicBase } from "@dcl/one-ui";
+import { ShopCard, ShopCardFavorite, ShopCart, ShopCreatorBadge, ShopView, shopCreditsCoinUrl, useShopQuery, useThumbnailPublicBase } from "@dcl/one-ui";
 
 import { CardLink, DetailItem } from "./CardLink";
 import { shopCartDrawer } from "@shop/cart/drawer";
@@ -34,7 +34,6 @@ import SaleTag from "./SaleTag";
 
 import { publicThumbnail, publicThumbnailSet } from "@web-core/thumbnail";
 import { sameOriginContentUrl } from "@web-core/catalyst/profile";
-import coin from "./assets/credits-coin.svg?url";
 import styles from "./AssetCard.module.css";
 import accessibility from "../../ShopAccessibility.module.css";
 
@@ -198,7 +197,7 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
       showSale && price.compareAt ? (
         <span className={styles.price} data-variant="sale">
           <span className={styles.pricenow} data-testid="card-price-now" title={formatCreditsFull(price.credits)}>
-            <img className={styles.coin} src={coin} alt="" aria-hidden />
+            <img className={styles.coin} src={shopCreditsCoinUrl} alt="" aria-hidden />
             <span aria-hidden>{formatCredits(price.credits)}</span>
             <span className={accessibility.visuallyHidden}>{t("assetCard.credits", { count: price.credits })}</span>
           </span>
@@ -209,7 +208,7 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
         </span>
       ) : (
         <span className={styles.price} data-testid="card-price" title={formatCreditsFull(price.credits)}>
-          <img className={styles.coin} src={coin} alt="" aria-hidden />
+          <img className={styles.coin} src={shopCreditsCoinUrl} alt="" aria-hidden />
           <span aria-hidden>{formatCredits(price.credits)}</span>
           <span className={accessibility.visuallyHidden}>{t("assetCard.credits", { count: price.credits })}</span>
         </span>

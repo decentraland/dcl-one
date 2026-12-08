@@ -23,7 +23,6 @@ import { t } from "@shop/discovery/intl";
 import { localized, shopCampaignQuery, toContentfulLocale } from "@web-core/shop-campaign";
 import { MarketFooter } from "./MarketChrome";
 import { useMarketplace, useMyStoreAccess } from "@dcl/one-ui/apps/shop/capabilities";
-import { useIsCreator } from "@/features/shop/seller/useIsCreator";
 import { ShopHeldCredits } from "./ShopCreditsChip";
 import ShopFooter from "./ShopFooter";
 import "./shoptheme.css";
@@ -69,8 +68,8 @@ export function sectionFor(pathname: string, signedIn = true): ShopSection | und
 
 /**
  * The Shop's sections, as the design's tabs bar: Overview, the running event, Collectibles, LAND (for a visitor with
- * the Marketplace, whose page it is), My Items and My Store (for a creator, as upstream). `set: "marketplace"` is the
- * Marketplace pages' own row.
+ * the Marketplace, whose page it is), My Items and My Store (signed in, while the store dashboard's rollout is on).
+ * `set: "marketplace"` is the Marketplace pages' own row.
  */
 export function shopTabs({
   iap,
@@ -83,7 +82,7 @@ export function shopTabs({
   eventLabel: string | null;
   set?: ShopNavSet;
   marketplace?: boolean;
-  /** The creator's dashboard: signed in, with its rollout on and something published. */
+  /** The store dashboard: signed in, with its rollout on. */
   myStore?: boolean;
 }): ShopNavTab[] {
   const store: ShopNavTab[] = myStore && !iap ? [{ id: "my-store", label: t("nav.myStore"), href: `${SHOP_BASE}/my-store` }] : [];
@@ -182,11 +181,9 @@ export default function ShopChromeHost({ children, topbar, footer }: { children?
   const marketplace = useMarketplace();
   const set = marketplace ? navSetFor(pathname) : "shop";
   const signedIn = wallet.session.kind !== "signedOut";
-  // The creator's own dashboard, behind its rollout and behind having published something: to a buyer the page is
-  // an empty room, and a tab that leads to one is worse than none.
+  // The store dashboard's way in is its tab, as the design's tabs bar draws it: signed in, behind its rollout.
   const storeAccess = useMyStoreAccess(wallet.account, wallet.resolving);
-  const creator = useIsCreator(signedIn && storeAccess === "on" ? wallet.account : null);
-  const myStore = signedIn && storeAccess === "on" && creator;
+  const myStore = signedIn && storeAccess === "on";
   const tabs = useMemo(() => shopTabs({ iap, eventLabel, set, marketplace, myStore }), [iap, eventLabel, set, marketplace, myStore]);
 
   return (

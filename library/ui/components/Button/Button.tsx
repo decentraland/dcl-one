@@ -25,6 +25,7 @@ type Variant =
   | 'inverse'
   | 'iconOnly'
   | 'inline'
+  | 'translucent'
 type NativeProps =
   | (Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'children'> & {
       href?: never
@@ -108,19 +109,20 @@ type DefaultLook = (
   ({ variant?: Exclude<Variant, 'iconOnly'> } | ({ variant: 'iconOnly' } & AccessibleName)) &
   ({ tone?: never } | { tone?: 'danger'; variant?: 'primary' | 'outline'; iconOnly?: false }) &
   (
-    | { round?: never }
+    | { round?: never; variant?: Exclude<Variant, 'translucent'> }
     | {
         /**
          * A small round icon-only button this many pixels across, set beside text or on a picture.
-         * It takes no `size` or `viewport`, and three looks: `text` (no fill, the secondary text
-         * colour), `outline` (the surface fill with a hairline border) and `dark` (the brand surface
-         * fill with a faint 2px ring, for a picture on a dialog). Figma's `button-icon` set draws
-         * round icons at 16, 22, 32, 40, 48 and 56px without a border, so these sizes and looks
-         * follow the Sites controls instead.
+         * It takes no `size` or `viewport`, and four looks: `text` (no fill, the secondary text
+         * colour), `outline` (the surface fill with a hairline border), `dark` (the brand surface
+         * fill with a faint 2px ring, for a picture on a dialog) and `translucent` (40% black under a
+         * white icon, no ring, for a control over a map or a picture, as the LAND preview's map
+         * controls). Figma's `button-icon` set draws round icons at 16, 22, 32, 40, 48 and 56px
+         * without a border, so these sizes and looks follow the Sites controls instead.
          */
         round: ButtonRound
         iconOnly: true
-        variant: 'text' | 'outline' | 'dark'
+        variant: 'text' | 'outline' | 'dark' | 'translucent'
         size?: never
         viewport?: never
         tone?: never
@@ -137,7 +139,7 @@ type DefaultLook = (
   )
 
 /** The diameters of a `round` icon-only Button. */
-export type ButtonRound = 24 | 28 | 34
+export type ButtonRound = 24 | 28 | 32 | 34
 /** The icon sizes an icon-only Button can force. */
 export type ButtonIconSize = 14 | 16 | 20 | 24
 

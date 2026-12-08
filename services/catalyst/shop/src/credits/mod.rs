@@ -30,7 +30,8 @@
 //!   (`pricing::LocalMarket`; a source that is unset or not ready answers 503,
 //!   a quote miss prices to `null`);
 //! - the packs, intents, orders and the Stripe webhook: local
-//!   (`credits.packs`, `purchases`, `payment_reversals`, `stripe_events`,
+//!   (`credits.packs`, `purchases`, `payment_reversals`,
+//!   `dispute_revocations`, `dispute_wins`, `stripe_events`,
 //!   `purchase_receipts`) plus Stripe's API;
 //! - the MANA top-up: the economy module (`mana_payments::EconomyPayments`,
 //!   the old HTTP hop to `/v1/payments/verify` as a handler call with the
@@ -84,6 +85,7 @@ pub mod alerts;
 pub mod authorize;
 pub mod batch;
 pub mod captcha;
+pub mod card_admission;
 pub mod charge;
 pub mod daily_summary;
 pub mod digest;
@@ -124,6 +126,8 @@ pub mod writes;
 mod alerts_tests;
 #[cfg(test)]
 mod daily_summary_tests;
+#[cfg(test)]
+mod dispute_restoration_tests;
 #[cfg(test)]
 mod metrics_tests;
 #[cfg(test)]
@@ -202,6 +206,9 @@ pub struct RawSettings {
     pub stripe_api_base: String,
     /// `CREDITS_CURRENCY` (usd).
     pub credits_currency: String,
+    pub new_account_card_age_days: u32,
+    pub new_account_card_daily_limit_usd_cents: u32,
+    pub new_account_card_weekly_limit_usd_cents: u32,
     /// `MARKETPLACE_MARKUP_BPS` (2500).
     pub marketplace_markup_bps: i64,
     /// `MANA_PRICE_MAX_STALENESS_SECS` (300).
@@ -273,6 +280,8 @@ pub struct RawSettings {
     pub usage_stop_block: Option<u64>,
     /// `CREDITS_TTL_SECONDS` (300): how long a signed credit stays spendable (upstream `USD_CREDIT_TTL_SECONDS`).
     pub credit_ttl_seconds: u64,
+    /// `CREDITS_PUBLICATION_TTL_SECONDS` (1800): how long a publication credit stays spendable, and so the furthest its co-signed call may expire.
+    pub credit_publication_ttl_seconds: u64,
     /// `CREDITS_CAP_HEADROOM_PCT` (100): the signed value over the quoted MANA need, 100..=150 (upstream `USD_CREDIT_CAP_HEADROOM_PCT`).
     pub credit_cap_headroom_pct: u32,
     /// `CREDITS_ORACLE_BUFFER_BPS` (200): the oracle buffer inside the sizing, at most 1000 (upstream `USD_CREDIT_BUFFER_BPS`).
@@ -307,6 +316,9 @@ impl Default for RawSettings {
             stripe_webhook_secret: None,
             stripe_api_base: stripe::DEFAULT_STRIPE_API_BASE.to_string(),
             credits_currency: DEFAULT_CREDITS_CURRENCY.to_string(),
+            new_account_card_age_days: 7,
+            new_account_card_daily_limit_usd_cents: 3000,
+            new_account_card_weekly_limit_usd_cents: 10000,
             marketplace_markup_bps: DEFAULT_MARKETPLACE_MARKUP_BPS,
             mana_price_max_staleness_secs: DEFAULT_MANA_PRICE_MAX_STALENESS_SECS,
             credits_usd_pegged_feed_max_age_secs: 3_600,
@@ -338,6 +350,7 @@ impl Default for RawSettings {
             usage_replay_from_block: None,
             usage_stop_block: None,
             credit_ttl_seconds: batch::DEFAULT_TTL_SECONDS,
+            credit_publication_ttl_seconds: publication::DEFAULT_TTL_SECONDS,
             credit_cap_headroom_pct: batch::DEFAULT_CAP_HEADROOM_PCT,
             credit_buffer_bps: batch::DEFAULT_ORACLE_BUFFER_BPS,
             credits_revoker_key: None,
@@ -373,6 +386,9 @@ pub struct Settings {
     pub stripe_webhook_secret: Option<String>,
     pub stripe_api_base: String,
     pub credits_currency: String,
+    pub new_account_card_age_days: u32,
+    pub new_account_card_daily_limit_usd_cents: u32,
+    pub new_account_card_weekly_limit_usd_cents: u32,
     pub marketplace_markup_bps: i64,
     pub mana_price_max_staleness_secs: i64,
     pub credits_usd_pegged_feed_max_age_secs: u64,
@@ -406,6 +422,7 @@ pub struct Settings {
     /// Which MANA top-up transfers are credited (`handlers::topup`).
     pub topup: handlers::topup::TopupPolicy,
     pub credit_ttl_seconds: u64,
+    pub credit_publication_ttl_seconds: u64,
     pub credit_cap_headroom_pct: u32,
     pub credit_buffer_bps: u32,
     pub credits_revoker_key: Option<String>,
@@ -599,6 +616,9 @@ impl Settings {
         if !(30..=3600).contains(&raw.credit_ttl_seconds) {
             anyhow::bail!("CREDITS_TTL_SECONDS must be between 30 and 3600");
         }
+        if !(30..=3600).contains(&raw.credit_publication_ttl_seconds) {
+            anyhow::bail!("CREDITS_PUBLICATION_TTL_SECONDS must be between 30 and 3600");
+        }
         let credits_revoker_key = non_empty(raw.credits_revoker_key);
         if credits_revoker_key.is_some() && !usage.is_configured() {
             tracing::warn!(
@@ -689,6 +709,9 @@ impl Settings {
             } else {
                 raw.credits_currency.trim().to_string()
             },
+            new_account_card_age_days: raw.new_account_card_age_days,
+            new_account_card_daily_limit_usd_cents: raw.new_account_card_daily_limit_usd_cents,
+            new_account_card_weekly_limit_usd_cents: raw.new_account_card_weekly_limit_usd_cents,
             marketplace_markup_bps: raw.marketplace_markup_bps,
             mana_price_max_staleness_secs: raw.mana_price_max_staleness_secs,
             credits_usd_pegged_feed_max_age_secs: raw.credits_usd_pegged_feed_max_age_secs,
@@ -718,6 +741,7 @@ impl Settings {
                 min_confirmations: raw.topup_min_confirmations,
             },
             credit_ttl_seconds: raw.credit_ttl_seconds,
+            credit_publication_ttl_seconds: raw.credit_publication_ttl_seconds,
             credit_cap_headroom_pct: raw.credit_cap_headroom_pct,
             credit_buffer_bps: raw.credit_buffer_bps,
             credits_revoker_key,
@@ -812,6 +836,7 @@ pub struct State {
     pub mana_payments: Arc<dyn mana_payments::ManaPayments>,
     pub stripe: Option<stripe::StripeClient>,
     pub captcha: Option<captcha::CaptchaProvider>,
+    pub card_profiles: Arc<dyn card_admission::ProfileHistory>,
     pub quote_cache: handlers::prices::QuoteCache,
     pub eip1654: Option<Arc<dyn Eip1654Validator>>,
     /// The CreditUsed index: the authorize lane's readiness and the fold.
@@ -961,6 +986,7 @@ impl State {
                 settings.mana_price_max_staleness_secs,
             ),
         };
+        let card_profiles = Arc::new(card_admission::CanonicalProfiles(http.clone()));
         let goal_flags = goals::flags::Flags::new(settings.goal_flags_source.clone(), http);
         Self {
             goal_flags,
@@ -974,6 +1000,7 @@ impl State {
             mana_payments,
             stripe,
             captcha,
+            card_profiles,
             quote_cache: handlers::prices::QuoteCache::default(),
             eip1654,
             settings,
@@ -1527,6 +1554,39 @@ mod schema_tests {
     }
 
     #[test]
+    fn a_publication_credit_lives_its_own_bounded_ttl() {
+        let defaults = Settings::parse(RawSettings::default()).unwrap();
+        assert_eq!(
+            (
+                defaults.credit_ttl_seconds,
+                defaults.credit_publication_ttl_seconds
+            ),
+            (300, 1800)
+        );
+        for ttl in [29, 3601] {
+            let err = Settings::parse(RawSettings {
+                credit_publication_ttl_seconds: ttl,
+                ..RawSettings::default()
+            })
+            .err()
+            .expect("out of bounds")
+            .to_string();
+            assert!(
+                err.contains("CREDITS_PUBLICATION_TTL_SECONDS"),
+                "{ttl}: {err}"
+            );
+        }
+        for ttl in [30, 3600] {
+            let parsed = Settings::parse(RawSettings {
+                credit_publication_ttl_seconds: ttl,
+                ..RawSettings::default()
+            })
+            .unwrap();
+            assert_eq!(parsed.credit_publication_ttl_seconds, ttl);
+        }
+    }
+
+    #[test]
     fn the_schema_carries_every_credits_table_this_module_names() {
         for table in [
             "wallets",
@@ -1536,6 +1596,8 @@ mod schema_tests {
             "stripe_events",
             "purchases",
             "payment_reversals",
+            "dispute_revocations",
+            "dispute_wins",
             "authorizations",
             "authorization_lines",
             "usage_settlements",

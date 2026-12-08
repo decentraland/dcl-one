@@ -497,7 +497,7 @@ export function crdtSceneSystem(
         if (!transport.filter(message)) continue
 
         // Check if adding this message would exceed the size limit
-        const currentBufferSize = transportBuffer.toBinary().byteLength
+        const currentBufferSize = transportBuffer.currentWriteOffset()
         const messageSize = message.messageBuffer.byteLength
 
         if (isNetworkTransport && (currentBufferSize + messageSize) / 1024 > LIVEKIT_MAX_SIZE) {

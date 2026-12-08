@@ -225,20 +225,52 @@ export async function fetchTradeDisplay(tradeId: string, client: ShopClient): Pr
   return id ? fetchAssetDisplay(contractAddress, { tokenId: id }, client) : { name: "Item", thumbnail: "", contractAddress };
 }
 
-/** POST /shop-api/v1/transak/widget-url: the widget URL for buying MANA (or an asset) by card. */
+/**
+ * POST /shop-api/v1/transak/widget-url: the widget URL for buying MANA (or an asset) by card. The node answers
+ * `{ ok, data: <url> }` (`widget_url` in services/catalyst/shop/src/market/transak.rs); the other shapes are older
+ * servers'.
+ */
 export async function fetchTransakWidgetUrl(params: Record<string, unknown>, client: ShopClient): Promise<string> {
-  const body = await client.onramp.transakWidgetUrl<{ data?: { widgetUrl?: string }; widgetUrl?: string; url?: string }>(params);
-  const url = body?.data?.widgetUrl ?? body?.widgetUrl ?? body?.url;
-  if (!url || !/^https:\/\//.test(url)) throw new Error("The card provider did not return a page to open");
+  const body = await client.onramp.transakWidgetUrl<{ data?: string | { widgetUrl?: string }; widgetUrl?: string; url?: string }>(params);
+  const data = body?.data;
+  const url = (typeof data === "string" ? data : data?.widgetUrl) ?? body?.widgetUrl ?? body?.url;
+  if (!url || !isTransakPage(url)) throw new Error("The card provider did not return a page to open");
   return url;
+}
+
+/**
+ * Whether a widget URL is Transak's own page: https, on transak.com or a subdomain, with no user info. It becomes a
+ * frame allowed the camera and payments, and its origin is the one the dialog trusts for the widget's messages.
+ */
+export function isTransakPage(url: string): boolean {
+  const page = (() => {
+    try {
+      return new URL(url);
+    } catch {
+      return null;
+    }
+  })();
+  if (!page) return false;
+  const host = page.hostname.toLowerCase();
+  return page.protocol === "https:" && !page.username && !page.password && (host === "transak.com" || host.endsWith(".transak.com"));
 }
 
 export type TransakOrderStatus = { status: string; isNFTOrder?: boolean; transactionHash?: string | null; errorMessage?: string | null };
 
-/** GET /shop-api/v1/transak/orders/{id}: a card order's status. */
+/**
+ * GET /shop-api/v1/transak/orders/{id}: a card order's status. The node wraps Transak's own reply in its envelope, so the
+ * order is two `data` layers down: `{ ok, data: { meta: { orderId }, data: { id, status, transactionHash, … } } }`
+ * (`order` in services/catalyst/shop/src/market/transak.rs). A reply with no status is an error, not an order still on
+ * its way.
+ */
 export async function fetchTransakOrder(orderId: string, client: ShopClient): Promise<TransakOrderStatus> {
-  const body = await client.onramp.transakOrder<{ data?: TransakOrderStatus } | TransakOrderStatus>(orderId);
-  return unwrap<TransakOrderStatus>(body);
+  const outer = unwrap<unknown>(await client.onramp.transakOrder<unknown>(orderId));
+  const inner = outer && typeof outer === "object" ? (outer as { data?: unknown }).data : undefined;
+  const order = inner && typeof inner === "object" ? inner : outer;
+  if (!order || typeof order !== "object" || typeof (order as { status?: unknown }).status !== "string") {
+    throw new Error("The order read has no status");
+  }
+  return order as TransakOrderStatus;
 }
 
 /** POST /shop-api/v1/wert/sign: a signed Wert session for a card purchase. */

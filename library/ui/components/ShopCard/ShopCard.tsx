@@ -426,11 +426,7 @@ export function ShopCardPrice(props: ShopCardPriceProps) {
         : GeneralPolygonMana
   return (
     <span title={props.title}>
-      <Mark
-        size={16}
-        aria-hidden="true"
-        className={props.kind === 'mana' && props.network === 'ethereum' ? styles.ethereumMana : undefined}
-      />
+      <Mark size={16} aria-hidden="true" />
       <span className={styles.visuallyHidden}>Price: </span>
       {props.amount}
       <span className={styles.visuallyHidden}>

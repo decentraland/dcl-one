@@ -76,6 +76,24 @@ export const GROUNDED_HEIGHT = 0.05; // distance from surface at which player is
 // Steepest walkable slope in degrees (can jump, will not slide). The half degree absorbs single-precision normals, so
 // 46 degrees is walkable and 47 is not.
 export const GROUNDED_ANGLE = 46.5;
+// On a steeper face the avatar slides down at an acceleration of g along it (src/slope.ts). A face SLIDE_ANGLE (degrees)
+// or steeper sets the slide pose's target.
+export const SLIDE_ANGLE = 80;
+// On a steep face, an avatar that the faces hold is stuck there, which counts as ground: over the last frame it moved
+// at most STUCK_SPEED (m/s), and at most STUCK_HELD of the speed that frame asked of it along the face, if that was at
+// least STUCK_ASK_SPEED (m/s). The top of a jump against a face, or the start of a slide, asks for little, and the
+// avatar moves at what it asks, so it is not stuck. A slide the faces hold asks a frame's gravity, g times the frame,
+// each frame (src/vertical.ts, slideResync): 0.033 m/s at 300 fps, over STUCK_ASK_SPEED. A stuck avatar presses down
+// the face at STUCK_PRESS_SPEED, so it stays stuck while the faces hold it and slides again once they no longer do.
+export const STUCK_SPEED = 0.19;
+export const STUCK_HELD = 0.5;
+export const STUCK_ASK_SPEED = 0.01;
+export const STUCK_PRESS_SPEED = 0.3;
+// A slide that leaves a steep face and reaches one again within SLIDE_CARRY_TIME (s) carries its speed onto it. It is
+// the coyote time, over which a lost contact still counts as the ground for a jump, so a bump or a seam in the face, or
+// a tick the casts miss it, keeps the slide whole. Past it the avatar is falling: the air move does not keep the
+// slide's horizontal speed, so the next face starts from the fall speed alone.
+export const SLIDE_CARRY_TIME = JUMP_COYOTE_TIME;
 // On the ground the gait speed scales by 1 - SLOPE_SPEED_FACTOR * angle / SLOPE_SPEED_MAX_ANGLE. The angle is the
 // slope along the move: positive uphill, clamped to +-SLOPE_SPEED_MAX_ANGLE.
 export const SLOPE_SPEED_FACTOR = 0.35;

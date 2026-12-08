@@ -1404,15 +1404,21 @@ impl ChainIndex for NftIndex {
 pub async fn status(pool: &PgPool, settings: &chain_walk::IndexSettings) -> serde_json::Value {
     let mut out = serde_json::Map::new();
     for net in ChainNet::ALL {
-        let c = chain_walk::cursor(pool, INDEXER_NFT, net)
-            .await
-            .ok()
-            .flatten();
-        let owed: i64 = sqlx::query_scalar(backfills_owed_sql())
-            .bind(net.db_name())
-            .fetch_one(pool)
-            .await
-            .unwrap_or(0);
+        let c = crate::db::read_scope::named(
+            "indexes.status",
+            chain_walk::cursor(pool, INDEXER_NFT, net),
+        )
+        .await
+        .ok()
+        .flatten();
+        let owed: i64 = crate::db::read_scope::named(
+            "indexes.status",
+            sqlx::query_scalar(backfills_owed_sql())
+                .bind(net.db_name())
+                .fetch_one(pool),
+        )
+        .await
+        .unwrap_or(0);
         out.insert(net.db_name().to_string(), json!(c.map(|c| json!({
             "lastBlock": c.last_block, "foldedBlock": c.folded_block, "fullHistory": c.full_history,
             "ready": chain_walk::fresh_fold_on(&c, settings.chain_id(net), chrono::Utc::now()).is_some(), "reorgRewinds": c.reorg_rewinds, "divergedAt": c.diverged_at, "backfillsOwed": owed,

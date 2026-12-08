@@ -8,8 +8,10 @@ import { t } from '../../../shop/discovery/intl'
 import { Button } from '../../components/Button/Button'
 import { Dropdown } from '../../components/Dropdown/Dropdown'
 import { Chip } from '../../components/Chip/Chip'
+import { MaskIcon } from '../../components/MaskIcon/MaskIcon'
 import { Skeleton } from '../../components/Skeleton/Skeleton'
-import { GeneralClose, GeneralFilters } from '../../foundations/icons/general'
+import { GeneralFilters } from '../../foundations/icons/general'
+import closeThick from './assets/results-bar/close-thick.svg'
 import styles from './ShopFilterBar.module.css'
 
 export type ShopFilterChip = { key: string; label: string; onRemove: () => void }
@@ -24,8 +26,7 @@ export function ShopFilterBar({
   onOpenFilters,
   chips,
   onClearChips,
-  search,
-  controls = 'dark'
+  search
 }: {
   sort: string
   onSort: (key: string) => void
@@ -36,18 +37,12 @@ export function ShopFilterBar({
   onOpenFilters?: () => void
   chips?: ShopFilterChip[]
   onClearChips?: () => void
-  /** A page-scoped search field beside Sort By (upstream: count on the left, search then SORT BY on the right). */
+  /** A page-scoped search field before Sort by: the design's show-search, 240px wide on desktop. */
   search?: ReactNode
-  /**
-   * `semiTransparent` draws the design's shop-results-bar: the count in text/secondary, a 240px search and Sort by
-   * as the 48px semi-transparent dropdown-trigger, space/12 apart, space/16 over the grid. `dark` (the default)
-   * keeps the dark Sort by.
-   */
-  controls?: 'dark' | 'semiTransparent'
 }) {
   const selectedSort = sortOptions.find((option) => option.key === sort)?.key ?? sortOptions[0]?.key
   return (
-    <div className={styles.root} data-testid="browse-toolbar" data-controls={controls}>
+    <div className={styles.root} data-testid="browse-toolbar">
       <p
         className={styles.count}
         data-testid="browse-count"
@@ -72,7 +67,7 @@ export function ShopFilterBar({
               key={c.key}
               variant="filter"
               clearOnly
-              clearIcon={<GeneralClose size={16} aria-hidden="true" />}
+              clearIcon={<MaskIcon src={closeThick} size={12} />}
               label={c.label}
               onClear={c.onRemove}
               clearLabel={t('filterBar.removeFilter', { filter: c.label })}
@@ -90,8 +85,7 @@ export function ShopFilterBar({
         <div className={styles.sort}>
           <Dropdown
             label={t('filterBar.sortBy')}
-            labelHidden
-            variant={controls}
+            variant="secondary"
             data-testid="sort-select"
             data-value={sort}
             options={sortOptions.map((option) => ({ value: option.key, label: t(option.label) }))}

@@ -17,9 +17,9 @@ const rows = (): (string | null)[] => within(screen.getByRole('dialog', { name: 
 describe('System panel', () => {
   afterEach(() => vi.restoreAllMocks())
 
-  it('is the dialog "System" with no heading: Settings, one rule, then the four help rows', () => {
+  it('is the dialog "System" under the heading SYSTEM: Settings, one rule, then the four help rows', () => {
     panel({ settingsKey: 'P' })
-    expect(screen.queryByRole('heading')).toBeNull()
+    expect(screen.getByRole('heading', { name: 'SYSTEM' })).toBeInTheDocument()
     expect(rows()).toEqual(['Settings[P]', 'FAQ', 'Report Bug', 'Contact Support', 'Discord'])
     expect(screen.getByRole('button', { name: 'Settings' })).toBeInTheDocument()
     expect(screen.getAllByRole('separator')).toHaveLength(1)

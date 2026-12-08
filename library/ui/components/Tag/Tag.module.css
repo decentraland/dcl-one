@@ -187,6 +187,17 @@
     text-transform: uppercase;
   }
 
+  .root[data-appearance='overlay'] {
+    gap: var(--dcl-space-4);
+    height: 32px;
+    padding: 0 var(--dcl-space-12) 0 var(--dcl-space-8);
+    border-radius: var(--dcl-radius-full);
+    background: var(--dcl-transparencies-black-40);
+    color: var(--dcl-neutrals-white);
+    font-size: var(--dcl-font-size-body-sm);
+    font-weight: 600;
+  }
+
   /* The capture draws the two ends as half circles of 7px. */
   .root[data-variant='realm'] {
     gap: var(--dcl-space-4);

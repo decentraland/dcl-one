@@ -344,7 +344,7 @@ pub async fn owned_via_rpc(
             let reads = state
                 .third_party
                 .owned
-                .get_or_fetch(key.clone(), || async {
+                .get_or_fetch_shared(key.clone(), || async {
                     let reads = Arc::new(
                         owned_on_network(state, &rpc, owner_addr, &network, &contracts).await,
                     );
@@ -1180,7 +1180,7 @@ async fn collection_entity_lists<'a>(
             state
                 .third_party
                 .collection_entities
-                .get_or_fetch(id.clone(), || async {
+                .get_or_fetch_shared(id.clone(), || async {
                     Ok::<_, ()>(Arc::new(fetch_collection_entities(state, &id).await))
                 })
                 .await

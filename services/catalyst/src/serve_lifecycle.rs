@@ -78,6 +78,7 @@ fn registry() -> anyhow::Result<dcl_metrics::Registry> {
         crate::shop::market::activity::FAMILIES,
         crate::shop::market::orders::FAMILIES,
         crate::shop::market::nft_reads::FAMILIES,
+        crate::db::read_scope::FAMILIES,
         crate::shop::market::land_listing::FAMILIES,
         crate::shop::market::item_offer::READ_FAMILIES,
         crate::chain_index::graph::FAMILIES,

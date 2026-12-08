@@ -101,6 +101,7 @@ CREATE INDEX rate_limit_buckets_full_at_idx ON ops.rate_limit_buckets (full_at);
 CREATE TABLE credits.wallets (
     address text NOT NULL,
     has_started_program boolean NOT NULL DEFAULT true,
+    enrolled_at timestamp without time zone,
     available numeric NOT NULL DEFAULT 0,
     earned_available numeric NOT NULL DEFAULT 0,
     is_blocked_for_claiming boolean NOT NULL DEFAULT false,
@@ -475,6 +476,11 @@ CREATE TABLE credits.purchases (
     stripe_payment_intent text,
     stripe_checkout_session text,
     stripe_event_id text,
+    card_request_key text,
+    card_checkout boolean,
+    paid_at timestamp without time zone,
+    card_provider_params text,
+    card_provider_attempts integer,
     refunded_cents bigint NOT NULL DEFAULT 0,
     revoked_credits numeric NOT NULL DEFAULT 0,
     failure_reason text,
@@ -499,6 +505,18 @@ CREATE UNIQUE INDEX purchases_checkout_session_uidx ON credits.purchases (stripe
 CREATE UNIQUE INDEX purchases_order_id_uidx ON credits.purchases (order_id) WHERE order_id IS NOT NULL;
 -- The reconciler's paid-vs-granted sums per wallet and /admin/credits/purchases?address=.
 CREATE INDEX purchases_address_idx ON credits.purchases (address, id DESC);
+CREATE UNIQUE INDEX purchases_card_request_uidx ON credits.purchases (card_request_key)
+    WHERE card_request_key IS NOT NULL;
+
+-- Admission-only imported dispute facts. They never drive ledger reversals.
+CREATE TABLE credits.imported_card_disputes (
+    payment_intent text NOT NULL,
+    dispute_id text NOT NULL,
+    outcome text,
+    inquiry boolean NOT NULL,
+    updated_at timestamp without time zone NOT NULL,
+    PRIMARY KEY (payment_intent, dispute_id)
+);
 
 -- The purchase receipt email: one row per Stripe purchase, written in the
 -- transaction that grants it (`credits/receipts.rs`), so a grant that rolls
@@ -543,9 +561,54 @@ CREATE TABLE credits.payment_reversals (
     payment_intent text NOT NULL,
     refunded_cents bigint NOT NULL DEFAULT 0,
     disputed boolean NOT NULL DEFAULT false,
+    dispute_id text,
     updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     CONSTRAINT payment_reversals_pkey PRIMARY KEY (payment_intent),
     CONSTRAINT payment_reversals_refunded_check CHECK (refunded_cents >= 0)
+);
+
+-- What a dispute's reversal took from a credited purchase, written in the
+-- transaction that moves the purchase to `disputed`: its refund state before
+-- the dispute and the Credits the wallet actually lost, per bucket (a
+-- shortfall the buyer had already spent is not in `removed_*`). A won
+-- dispute (`charge.dispute.closed`, status `won`) puts back exactly that and
+-- stamps `restore_event_id` in the same transaction, so a redelivered or
+-- second closure restores nothing. One row per purchase: a purchase is
+-- disputed only from `paid`, and a restored row is overwritten if it is
+-- disputed again. Read by primary key once per won dispute.
+CREATE TABLE credits.dispute_revocations (
+    purchase_id bigint NOT NULL,
+    dispute_id text,
+    refunded_cents_before bigint NOT NULL,
+    revoked_credits_before numeric NOT NULL,
+    removed_paid numeric NOT NULL,
+    removed_earned numeric NOT NULL,
+    revoke_event_id text NOT NULL,
+    restore_event_id text,
+    created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    restored_at timestamp without time zone,
+    CONSTRAINT dispute_revocations_pkey PRIMARY KEY (purchase_id),
+    CONSTRAINT dispute_revocations_purchase_fkey FOREIGN KEY (purchase_id)
+        REFERENCES credits.purchases (id) ON DELETE CASCADE,
+    CONSTRAINT dispute_revocations_before_check
+        CHECK (refunded_cents_before >= 0 AND revoked_credits_before >= 0),
+    CONSTRAINT dispute_revocations_removed_check CHECK (removed_paid >= 0 AND removed_earned >= 0),
+    CONSTRAINT dispute_revocations_restored_check CHECK ((restore_event_id IS NULL) = (restored_at IS NULL))
+);
+
+-- The dispute Stripe closed as `won` for a PaymentIntent, written under the
+-- PaymentIntent's advisory lock whether or not its purchase is credited yet:
+-- a later `charge.dispute.created` / `funds_withdrawn` of the same dispute
+-- (Stripe does not order deliveries) revokes nothing, and a grant that lands
+-- after it does not apply the dispute `payment_reversals` latched. Stripe
+-- wins are retained separately by dispute identity. No foreign key, for
+-- the same reason as `payment_reversals`.
+CREATE TABLE credits.dispute_wins (
+    payment_intent text NOT NULL,
+    dispute_id text NOT NULL,
+    event_id text NOT NULL,
+    created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    CONSTRAINT dispute_wins_pkey PRIMARY KEY (payment_intent, dispute_id)
 );
 
 -- One open cart per wallet; the address is the natural key.
@@ -991,8 +1054,9 @@ CREATE TABLE credits.usage_index_cursor (
 -- node published itself, handed at least once to the abgen function named by
 -- ABGEN_LAMBDA_FUNCTION and then verified on the asset-bundle CDN. The leased
 -- `abgen-conversion` job inserts the rows (a reconcile over
--- content.local_entities with content.deployments, and worlds.world_scenes;
--- the publish path is untouched), claims one due row at a time and invokes the
+-- content.local_entities with content.deployments, for the scenes, wearables
+-- and emotes deployed against this node, and worlds.world_scenes; the publish
+-- path writes no queue row), claims one due row at a time and invokes the
 -- function; `attempts` fences a late finish. A send that describes the function
 -- or the node's identity rather than the entity (no credentials, any 4xx but
 -- 408 and 429, or a 408, 429, 5xx or a connection that could not be made) leaves a row
@@ -1002,8 +1066,8 @@ CREATE TABLE credits.usage_index_cursor (
 -- sending pauses the same way, but the attempt stays counted. `attempts` so counts
 -- claims whose outcome was never recorded or whose answer was lost: past 12 the row
 -- ends 'failed' unsent. `kind` picks the content address the
--- function receives: 'content' for a Genesis scene, 'world' for a world
--- scene. No FK: the entity lives in the content or worlds schema.
+-- function receives: 'content' for a Genesis scene, a wearable or an emote,
+-- 'world' for a world scene. No FK: the entity lives in the content or worlds schema.
 --
 -- Status 'sent' means the function accepted the event (HTTP 202), not that
 -- the conversion ran: the job then reads the CDN for the entity's manifests.
@@ -1017,10 +1081,12 @@ CREATE TABLE credits.usage_index_cursor (
 -- when no earlier send can still be running: `answered` counts the sends whose
 -- failure manifest was seen, and a manifest is final when `answered = sends - 1`
 -- (a send ended by the window may still run, and the manifest may be its).
--- `owner` is the world's name for a world scene and the deployer's lowercased
--- address for a Genesis scene, set when the row is inserted; at most 10 rows of
+-- `owner` is the world's name for a world scene, the deployer's lowercased
+-- address for a Genesis scene and that address followed by ':items' for a
+-- wearable or an emote, set when the row is inserted; at most 10 rows of
 -- one owner are 'sent' at once, a queued row of an owner at that cap is not
--- claimed. A check that could not tell (a CDN
+-- claimed, and at most 30 'sent' rows are items, a queued item is not claimed
+-- at that cap. A check that could not tell (a CDN
 -- error) is not counted until three hours after the send, when the row ends
 -- 'failed'. Every state change is a conditional UPDATE: the claim's `attempts`
 -- and `sends` fence a send's outcome, `sends` fences a verification.
@@ -1030,7 +1096,8 @@ CREATE TABLE credits.usage_index_cursor (
 -- sends it again; the catch-up reconcile deletes, a bounded batch at a time,
 -- those rows of entities that are no longer active (the queueing predicates,
 -- negated), never a `queued` or `sending` row. The sweep reads the table by a
--- scan, which stays small: the node's active local scenes plus the open rows.
+-- scan, which stays small: the node's active local scenes, wearables and emotes
+-- plus the open rows.
 -- A `failed` row waits for an operator's UPDATE back to 'queued' with attempts,
 -- sends and answered 0 and `queued_at` now. A claimed row whose entity the node would not serve (its id or
 -- one of its pointers on the content denylist, a world an operator blocked or
@@ -1038,7 +1105,10 @@ CREATE TABLE credits.usage_index_cursor (
 -- in `last_error`, and the catch-up reconcile deletes it after an hour so the
 -- entity is queued and checked again. The reconcile does not queue a scene of
 -- an operator-blocked world (worlds.worlds.blocked_since), nor an entity whose
--- id (or, for a Genesis scene, a pointer) the operator's table content.denylist lists.
+-- id (or, for a 'content' row, a pointer) the operator's table content.denylist lists.
+-- The function refuses, with no manifest, an entity a content server on its own
+-- owner list also holds; the node does not see that, so such a row ends 'converted'
+-- if that server's pipeline publishes the manifests and 'failed' if none appears.
 CREATE TABLE ops.abgen_conversion (
     entity_id text NOT NULL,
     kind text NOT NULL,

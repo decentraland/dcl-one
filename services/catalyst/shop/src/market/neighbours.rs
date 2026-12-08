@@ -940,7 +940,7 @@ pub fn spawn_job(state: &Arc<MarketplaceState>, jobs: &Jobs) {
 
 /// The meta row, for `/v1/indexes`.
 pub async fn status(pool: &PgPool) -> Value {
-    match sqlx::query("SELECT built_at, algorithm, wallets, items, rows_written FROM shop.item_neighbors_meta WHERE id = 1").fetch_optional(pool).await {
+    match crate::db::read_scope::named("indexes.status", sqlx::query("SELECT built_at, algorithm, wallets, items, rows_written FROM shop.item_neighbors_meta WHERE id = 1").fetch_optional(pool)).await {
         Ok(Some(r)) => json!({
             "builtAt": r.get::<chrono::NaiveDateTime, _>("built_at").and_utc().timestamp_millis(),
             "algorithm": r.get::<String, _>("algorithm"),

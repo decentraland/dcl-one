@@ -181,7 +181,7 @@ function PriceRange({
   const shown = (n: number) => Math.min(n, NAME_PRICE_SLIDER_MAX).toLocaleString('en-US')
   const end = (n: number) => (
     <>
-      <MaskIcon className={styles.mana} src={manaIcon} size={16} />
+      <MaskIcon src={manaIcon} size={16} />
       {shown(n)}
     </>
   )

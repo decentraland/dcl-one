@@ -2003,6 +2003,7 @@ name = "catalyst-db"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "dcl-metrics",
  "hex",
  "libc",
  "parking_lot",
@@ -2011,6 +2012,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "url",
  "uuid",
 ]
@@ -2346,6 +2348,7 @@ dependencies = [
  "getrandom 0.4.3",
  "hex",
  "hmac 0.13.0",
+ "http-body-util",
  "ipnet",
  "k256 0.13.4",
  "parking_lot",

@@ -1,0 +1,146 @@
+@layer dcl.reset, dcl.foundations, dcl.components;
+
+@layer dcl.components {
+  .root {
+    --radio-target: 32px;
+    --radio-ring: 20px;
+    --radio-dot: 10px;
+    --radio-border: var(--dcl-transparencies-white-40);
+    --radio-fill: transparent;
+    --radio-color: var(--dcl-action-primary);
+    position: relative;
+    display: inline-grid;
+    flex: none;
+    place-items: center;
+    width: var(--radio-target);
+    height: var(--radio-target);
+    vertical-align: middle;
+  }
+
+  .root[data-size='sm'] {
+    --radio-target: 28px;
+    --radio-ring: 16px;
+    --radio-dot: 8px;
+  }
+
+  .root[data-size='lg'] {
+    --radio-target: 36px;
+    --radio-ring: 24px;
+    --radio-dot: 12px;
+  }
+
+  .root[data-variant='filled'] {
+    --radio-border: var(--dcl-neutrals-gray);
+    --radio-fill: var(--dcl-neutrals-snow);
+    --radio-color: var(--dcl-action-secondary);
+  }
+
+  @media (pointer: coarse) {
+    .root {
+      min-width: 44px;
+      min-height: 44px;
+    }
+  }
+
+  .input {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    opacity: 0;
+    cursor: pointer;
+  }
+
+  .input:disabled {
+    cursor: not-allowed;
+  }
+
+  .halo,
+  .ring {
+    grid-area: 1 / 1;
+    border-radius: var(--dcl-radius-full);
+    pointer-events: none;
+  }
+
+  .halo {
+    width: var(--radio-target);
+    height: var(--radio-target);
+  }
+
+  .ring {
+    display: grid;
+    place-items: center;
+    width: var(--radio-ring);
+    height: var(--radio-ring);
+    background: var(--radio-fill);
+    /* An inset shadow keeps the design's 1.5px stroke on low-density displays. */
+    box-shadow: inset 0 0 0 1.5px var(--radio-border);
+  }
+
+  .input:checked ~ .ring::after {
+    content: '';
+    width: var(--radio-dot);
+    height: var(--radio-dot);
+    border-radius: var(--dcl-radius-full);
+    background: var(--radio-color);
+  }
+
+  @media (hover: hover) {
+    .root:hover .input:not(:disabled) ~ .halo {
+      background: var(--dcl-transparencies-white-10);
+    }
+
+    .root:not([data-variant='filled']):hover .input:not(:checked, :disabled) ~ .ring {
+      --radio-border: var(--dcl-transparencies-white-60);
+    }
+
+    .root:hover .input:checked:not(:disabled) ~ .halo {
+      background: var(--dcl-action-primary-subtle);
+    }
+  }
+
+  .input:active:not(:disabled) ~ .halo {
+    background: var(--dcl-transparencies-white-10);
+  }
+
+  .root:not([data-variant='filled']) .input:active:not(:checked, :disabled) ~ .ring {
+    --radio-border: var(--dcl-neutrals-snow);
+  }
+
+  .input:checked:active:not(:disabled) ~ .halo {
+    background: var(--dcl-action-primary-subtle);
+  }
+
+  .input:disabled ~ .ring {
+    --radio-border: var(--dcl-action-disabled);
+    --radio-color: var(--dcl-action-disabled);
+  }
+
+  .root[data-variant='filled'] .input:disabled ~ .ring {
+    --radio-border: var(--dcl-neutrals-gray);
+    --radio-fill: var(--dcl-action-disabled);
+    --radio-color: var(--dcl-neutrals-gray);
+  }
+
+  .input:focus-visible ~ .halo {
+    outline: 2px solid var(--dcl-neutrals-snow);
+    outline-offset: 2px;
+  }
+
+  @media (forced-colors: active) {
+    .ring,
+    .halo {
+      display: none;
+    }
+
+    .input {
+      appearance: auto;
+      position: static;
+      width: var(--radio-ring);
+      height: var(--radio-ring);
+      opacity: 1;
+    }
+  }
+}

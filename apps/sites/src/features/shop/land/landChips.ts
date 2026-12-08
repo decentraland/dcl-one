@@ -6,11 +6,14 @@ const STATUS_CHIP: Record<LandFilters["status"], string | null> = { all: null, s
 
 const n = (v: string) => Number(v).toLocaleString("en-US");
 
-/** "100 to 2,000 MANA", "from 100 MANA", "up to 2,000 MANA"; null without bounds. */
-function rangeText(min: string, max: string, unit: string, from = "from"): string | null {
-  if (min && max) return `${n(min)} to ${n(max)} ${unit}`;
-  if (min) return `${from} ${n(min)} ${unit}`;
-  if (max) return `up to ${n(max)} ${unit}`;
+/** "100 to 2,000 MANA", "from 100 MANA", "up to 2,000 MANA"; null without bounds. `unit` may be a pair, singular
+ * then plural, for a single bound of exactly 1 ("at least 1 parcel from a plaza"). */
+function rangeText(min: string, max: string, unit: string | readonly [string, string], from = "from"): string | null {
+  const [one, many] = typeof unit === "string" ? [unit, unit] : unit;
+  const of = (v: string) => (Number(v) === 1 ? one : many);
+  if (min && max) return `${n(min)} to ${n(max)} ${many}`;
+  if (min) return `${from} ${n(min)} ${of(min)}`;
+  if (max) return `up to ${n(max)} ${of(max)}`;
   return null;
 }
 
@@ -47,10 +50,10 @@ export function landChips(f: LandFilters, remove: (patch: Partial<LandFilters>) 
       if (f.rentalDays.includes(days)) chips.push({ key: `period-${days}`, label: PERIOD_LABEL[p], onRemove: () => remove({ rentalDays: f.rentalDays.filter((d) => d !== days) }) });
     }
   }
-  const size = f.category === "parcel" ? null : rangeText(f.minEstateSize, f.maxEstateSize, "parcels");
+  const size = f.category === "parcel" ? null : rangeText(f.minEstateSize, f.maxEstateSize, ["parcel", "parcels"]);
   if (size) chips.push({ key: "size", label: `Estate size: ${size}`, onRemove: () => remove({ minEstateSize: "", maxEstateSize: "" }) });
   if (f.adjacentToRoad) chips.push({ key: "road", label: "Adjacent to road", onRemove: () => remove({ adjacentToRoad: false }) });
-  const plaza = capitalized(rangeText(f.minDistanceToPlaza, f.maxDistanceToPlaza, "parcels from a plaza", "at least"));
+  const plaza = capitalized(rangeText(f.minDistanceToPlaza, f.maxDistanceToPlaza, ["parcel from a plaza", "parcels from a plaza"], "at least"));
   if (plaza) chips.push({ key: "plaza", label: plaza, onRemove: () => remove({ minDistanceToPlaza: "", maxDistanceToPlaza: "" }) });
   return chips;
 }

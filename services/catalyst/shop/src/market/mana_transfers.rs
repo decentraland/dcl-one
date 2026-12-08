@@ -170,10 +170,13 @@ impl ChainIndex for ManaTransfersIndex {
 pub async fn status(pool: &PgPool) -> Value {
     let mut rows = Vec::new();
     for net in ChainNet::ALL {
-        let c = chain_walk::cursor(pool, INDEXER_MANA, net)
-            .await
-            .ok()
-            .flatten();
+        let c = crate::db::read_scope::named(
+            "indexes.status",
+            chain_walk::cursor(pool, INDEXER_MANA, net),
+        )
+        .await
+        .ok()
+        .flatten();
         rows.push(json!({ "network": net.db_name(), "ready": c.as_ref().is_some_and(|c| chain_walk::is_ready(c, chrono::Utc::now())),
             "lastBlock": c.as_ref().map(|c| c.last_block), "lastBlockTime": c.as_ref().and_then(|c| c.last_block_time),
             "divergedAt": c.as_ref().and_then(|c| c.diverged_at) }));

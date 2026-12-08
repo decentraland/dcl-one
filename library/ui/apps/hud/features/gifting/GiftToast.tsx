@@ -2,6 +2,7 @@
 // toast host (../notifications/NotificationToast) in the gift's turn. It plays the gift sound as it shows. Clicking
 // it opens the gift-received popup; nothing opens on its own, so a gift never covers the world.
 
+import { SpecialNotification } from '@dcl/one-ui'
 import { useEffect } from 'react'
 import { shortAddr } from '@explorer-core/lib/identity'
 import { knownUserColor, useProfile } from '../session/profileStore'
@@ -9,7 +10,6 @@ import { useOptionalSession } from '../session/SessionContext'
 import { GIFT_ON_ITS_WAY, type GiftNotice } from './GiftReceivedPopup'
 import { GIFT_SOUND } from './giftTracking'
 import giftThumbnail from '../../assets/gifting/gift-thumbnail.png'
-import styles from './GiftToast.module.css'
 
 export function GiftToast({
   gift,
@@ -26,20 +26,20 @@ export function GiftToast({
   useEffect(() => playSound?.(GIFT_SOUND), [playSound])
 
   return (
-    <button type="button" className={styles.toast} aria-label={label} onClick={onClick}>
-      <span className={styles.frame}>
-        <img className={styles.picture} src={giftThumbnail} alt="" />
-      </span>
-      <span className={styles.text}>
-        {sender?.name ? (
-          <b className={styles.sender} style={{ color: knownUserColor(gift.senderAddress, sender.name) }}>
-            {sender.name}
-          </b>
-        ) : (
-          <b className={styles.sender}>{shortAddr(gift.senderAddress)}</b>
-        )}{' '}
-        sent you something! {GIFT_ON_ITS_WAY}
-      </span>
-    </button>
+    <SpecialNotification
+      image={giftThumbnail}
+      openLabel={label}
+      onOpen={onClick}
+      title={
+        <>
+          {sender?.name ? (
+            <b style={{ color: knownUserColor(gift.senderAddress, sender.name) }}>{sender.name}</b>
+          ) : (
+            <b>{shortAddr(gift.senderAddress)}</b>
+          )}{' '}
+          sent you something! {GIFT_ON_ITS_WAY}
+        </>
+      }
+    />
   )
 }

@@ -248,6 +248,9 @@
   .root[data-round='28'] {
     --button-round: 28px;
   }
+  .root[data-round='32'] {
+    --button-round: 32px;
+  }
   .root[data-round='34'] {
     --button-round: 34px;
   }
@@ -281,6 +284,13 @@
     --button-hover: var(--dcl-bg-hover);
     --button-pressed: var(--dcl-bg-hover);
     border-width: 2px;
+  }
+  .root[data-icon-only='true'][data-round][data-variant='translucent'] {
+    --button-background: var(--dcl-transparencies-black-40);
+    --button-color: var(--dcl-neutrals-white);
+    --button-hover: var(--dcl-neutrals-black);
+    --button-pressed: var(--dcl-neutrals-black);
+    border-width: 0;
   }
   .root[data-icon-only='true'][data-round]:is(:focus-visible, [data-force-state='focus']) {
     outline-color: var(--dcl-text-primary);

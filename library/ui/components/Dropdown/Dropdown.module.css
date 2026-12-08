@@ -235,49 +235,8 @@
     transform: rotate(180deg);
   }
 
-  /* Figma's dropdown-trigger, theme Semi-transparent (the Shop's results bar): 48px, White 5% in a 2px White 40
-     border at radius/md, space/8 by space/12 insets, body/md in text/primary and a 24px chevron; its list opens
-     space/8 under it. The White 5% fill has no token. */
-  /* The trigger hugs its value: the bar sizes it (at least its design's 140px), not the field's default 344px. */
-  .root[data-variant='semiTransparent'] {
-    width: auto;
-  }
-
-  .root[data-variant='semiTransparent'] .control {
-    height: 48px;
-    padding: var(--dcl-space-8) var(--dcl-space-12);
-    border: 2px solid var(--dcl-transparencies-white-40);
-    border-radius: var(--dcl-radius-md);
-    background: rgba(255, 255, 255, 0.05);
-    color: var(--dcl-text-primary);
-    font-weight: 400;
-    font-size: var(--dcl-font-size-body-md);
-    line-height: 1.5;
-  }
-
-  @media (hover: hover) {
-    .root[data-variant='semiTransparent'] .control:hover:not(:disabled) {
-      background: var(--dcl-bg-hover);
-    }
-  }
-
-  .root[data-variant='semiTransparent'] .value[data-placeholder] {
-    color: var(--dcl-text-primary);
-  }
-
-  .chevron {
-    flex: none;
-    width: 24px;
-    height: 24px;
-    fill: currentColor;
-  }
-
-  .control[aria-expanded='true'] .chevron {
-    transform: rotate(180deg);
-  }
-
   /* At least the field's width; a label longer than a narrow field widens the list instead of breaking mid-word. */
-  .root:is([data-variant='dark'], [data-variant='semiTransparent']) .list {
+  .root[data-variant='dark'] .list {
     top: 100%;
     width: max-content;
     min-width: 100%;
@@ -293,16 +252,12 @@
     scrollbar-color: var(--dcl-transparencies-white-20) transparent;
   }
 
-  .root:is([data-variant='dark'], [data-variant='semiTransparent']) .list[data-side='top'] {
+  .root[data-variant='dark'] .list[data-side='top'] {
     top: auto;
     bottom: 100%;
   }
 
-  .root[data-variant='semiTransparent'] .list {
-    top: calc(100% + var(--dcl-space-8));
-  }
-
-  .root:is([data-variant='dark'], [data-variant='semiTransparent']) .option {
+  .root[data-variant='dark'] .option {
     min-height: 36px;
     padding: 6px var(--dcl-space-16);
     border-radius: 0;
@@ -313,32 +268,147 @@
 
   /* A finger gets the reference's 48px rows. */
   @media (max-width: 767px), (pointer: coarse) {
-    .root:is([data-variant='dark'], [data-variant='semiTransparent']) .option {
+    .root[data-variant='dark'] .option {
       min-height: 48px;
     }
   }
 
-  .root:is([data-variant='dark'], [data-variant='semiTransparent']) .option[data-active] {
+  .root[data-variant='dark'] .option[data-active] {
     background: var(--dcl-transparencies-white-10);
   }
 
-  .root:is([data-variant='dark'], [data-variant='semiTransparent']) .option[aria-selected='true'] {
+  .root[data-variant='dark'] .option[aria-selected='true'] {
     background: color-mix(in srgb, var(--dcl-brand-ruby) 16%, transparent);
   }
 
-  .root:is([data-variant='dark'], [data-variant='semiTransparent']) .option[aria-selected='true'][data-active] {
+  .root[data-variant='dark'] .option[aria-selected='true'][data-active] {
     background: color-mix(in srgb, var(--dcl-brand-ruby) 28%, transparent);
   }
 
-  .root:is([data-variant='dark'], [data-variant='semiTransparent']) .check {
+  .root[data-variant='dark'] .check {
     display: none;
   }
 
   /* Forced colours drop the ruby fill, so the dark list shows the check again. */
   @media (forced-colors: active) {
-    .root:is([data-variant='dark'], [data-variant='semiTransparent']) .check {
+    .root[data-variant='dark'] .check {
       display: block;
     }
+  }
+
+  /* Figma's dropdown-secondary (a secondary filter, such as the Shop's "Sort by Newest"): no container at rest and
+     bg/hover on hover and while open, 40px, space/8 by space/12 at radius/full; its label in text/secondary, then the
+     value and a 16px chevron, space/4 apart, all in body/md. It hugs its content. Its dropdown-panel opens space/8
+     under it from its left edge: bg/surface-overlay behind a 12.5px blur, a 1px border/subtle border, radius/md, the
+     elevation/overlay shadow and space/8 around its 40px dropdown-entry rows (space/2 apart, radius/sm), the chosen
+     one with a 24px check. */
+  .root[data-variant='secondary'] {
+    width: auto;
+  }
+
+  .root[data-variant='secondary'] .control {
+    justify-content: flex-start;
+    gap: var(--dcl-space-8);
+    height: 40px;
+    min-height: 40px;
+    padding: 0 var(--dcl-space-12);
+    border-radius: var(--dcl-radius-full);
+    background: transparent;
+    color: var(--dcl-text-primary);
+    font-weight: 400;
+    font-size: var(--dcl-font-size-body-md);
+    line-height: 1.5;
+  }
+
+  .root[data-variant='secondary'] .control[aria-expanded='true'] {
+    background: var(--dcl-bg-hover);
+  }
+
+  @media (hover: hover) {
+    .root[data-variant='secondary'] .control:hover:not(:disabled) {
+      background: var(--dcl-bg-hover);
+    }
+  }
+
+  .prefix {
+    flex: none;
+    color: var(--dcl-text-secondary);
+    white-space: nowrap;
+  }
+
+  .root[data-variant='secondary'] .value[data-placeholder] {
+    color: var(--dcl-text-primary);
+  }
+
+  .root[data-variant='secondary'] .value {
+    white-space: nowrap;
+  }
+
+  .secondaryChevron {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    margin-inline-start: calc(var(--dcl-space-4) - var(--dcl-space-8));
+    fill: currentColor;
+  }
+
+  .root[data-variant='secondary'] .list {
+    top: calc(100% + var(--dcl-space-8));
+    gap: 2px;
+    width: 320px;
+    min-width: 100%;
+    max-height: min(560px, 70vh);
+    padding: var(--dcl-space-8);
+    border: 1px solid var(--dcl-border-subtle);
+    border-radius: var(--dcl-radius-md);
+    background: var(--dcl-bg-surface-overlay);
+    color: var(--dcl-text-primary);
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+    backdrop-filter: blur(12.5px);
+    scrollbar-color: var(--dcl-transparencies-white-20) transparent;
+  }
+
+  .root[data-variant='secondary'] .list[data-side='top'] {
+    top: auto;
+    bottom: calc(100% + var(--dcl-space-8));
+  }
+
+  .root[data-variant='secondary'] .option {
+    gap: var(--dcl-space-8);
+    height: 40px;
+    min-height: 40px;
+    padding: var(--dcl-space-8) var(--dcl-space-12);
+    border-radius: var(--dcl-radius-sm);
+    font-weight: 400;
+    font-size: var(--dcl-font-size-body-md);
+    line-height: 1.5;
+  }
+
+  .root[data-variant='secondary'] .option[data-active] {
+    background: var(--dcl-bg-hover);
+  }
+
+  .root[data-variant='secondary'] .option[aria-disabled='true'] {
+    color: var(--dcl-text-disabled);
+    opacity: 1;
+  }
+
+  .root[data-variant='secondary'] .optionLabel {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .secondaryCheck {
+    flex: none;
+    width: 24px;
+    height: 24px;
+    fill: currentColor;
+    visibility: hidden;
+  }
+
+  .option[aria-selected='true'] .secondaryCheck {
+    visibility: visible;
   }
 
   /* Not in the design: the open help text, on the raised surface. */

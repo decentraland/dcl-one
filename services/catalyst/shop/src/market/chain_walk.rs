@@ -1281,6 +1281,7 @@ pub async fn ready_cursor_on(
         Ok(Some(c)) if is_ready_on(&c, chain_id, now) => Some(c),
         Ok(_) => None,
         Err(e) => {
+            crate::db::read_scope::observe(&e);
             tracing::warn!(error = %e, indexer, network = net.db_name(), "cannot read shop.chain_cursor; treating the index as not ready");
             None
         }

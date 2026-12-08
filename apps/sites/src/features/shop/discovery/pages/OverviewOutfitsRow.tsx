@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { Link } from "react-router";
 
-import { Button, ShopGlyph as Icon, useShopQuery } from "@dcl/one-ui";
+import { Button, ShopGlyph as Icon, shopCreditsCoinUrl, useShopQuery } from "@dcl/one-ui";
 import { isShopApiError } from "@shop/api/client";
 import { shopCart } from "@dcl/one-ui/apps/shop/wallet-account";
 import { SHOP_BASE } from "@shop/route-aliases";
@@ -18,7 +18,6 @@ import type { CatalogItem } from "@shop/discovery/lib/catalogItem";
 import { railGeometry, railPageFromGeometry, scrollRailToPage } from "@web-core/pagedRail";
 import navChevronLeft from "../icons/nav-chevron-left.svg?url";
 import navChevronRight from "../icons/nav-chevron-right.svg?url";
-import creditsCoin from "../components/assets/credits-coin.svg?url";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import "../components/rail.css";
 import "./overviewoutfits.css";
@@ -146,7 +145,7 @@ function OutfitCard({ outfit, items, resolving }: { outfit: OutfitSummary; items
             </span>
           ) : priced ? (
             <span className="shop-outfit-card__price">
-              <img className="shop-outfit-card__coin" src={creditsCoin} alt="" width={16} height={16} />
+              <img className="shop-outfit-card__coin" src={shopCreditsCoinUrl} alt="" width={16} height={16} />
               <span title={formatCreditsFull(credits)} aria-hidden>{formatCredits(credits)}</span>
               <span className={accessibility.visuallyHidden}>{t("assetCard.credits", { count: credits })}</span>
             </span>

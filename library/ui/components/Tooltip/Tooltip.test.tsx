@@ -65,6 +65,28 @@ describe('Tooltip', () => {
     expect(screen.queryByRole('tooltip')).toBeNull()
   })
 
+  it('keeps an interactive portal tip hidden until the trigger is measured', () => {
+    let visibilityDuringMeasurement: string | undefined
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: Element
+    ) {
+      if (this.querySelector('button')) {
+        visibilityDuringMeasurement =
+          document.querySelector<HTMLElement>('[role="tooltip"]')?.style.visibility
+      }
+      return box(100, 80, 40, 20)
+    })
+
+    render(
+      <Tooltip portal open interactive trigger="manual" content={<button>Select</button>}>
+        <button>Open overlay</button>
+      </Tooltip>
+    )
+
+    expect(visibilityDuringMeasurement).toBe('hidden')
+    expect(screen.getByRole('tooltip')).toHaveStyle({ left: '152px', top: '90px' })
+  })
+
   it('rich content shows in place of the label', async () => {
     const user = userEvent.setup()
     render(

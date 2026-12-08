@@ -1,7 +1,7 @@
 //! The local write path behind `POST /entities` ([`super::create_entity`]):
 //! an uploaded entity file plus its content files become rows in
 //! `content.deployments`, `content.content_files`, `content.active_pointers`
-//! and (for a local scene) `content.local_entities`, all in ONE database
+//! and (for a local scene, wearable or emote) `content.local_entities`, all in ONE database
 //! call, a plpgsql function named after the hash of its own body and defined
 //! in `schemas/00_content.sql` ([`super::land_publish::content_functions_sql`]).
 //!
@@ -1351,9 +1351,9 @@ pub(crate) const REQUEST_TTL_FORWARDS_MS: i64 = 15 * 60 * 1000;
 
 impl WriteDeployer {
     /// `files` are bytes or spooled parts ([`Upload`]). `context` is
-    /// `"LOCAL"` for a deploy against this node's write API (a local scene
-    /// then gets its `local_entities` provenance row); anything else is a
-    /// mirrored write.
+    /// `"LOCAL"` for a deploy against this node's write API (a local scene,
+    /// wearable or emote then gets its `local_entities` provenance row);
+    /// anything else is a mirrored write.
     pub async fn deploy_entity(
         &self,
         files: Vec<impl Into<Upload>>,
@@ -1729,6 +1729,19 @@ struct PersistOutcome {
 /// `now()` the function stored as the deployment's `local_timestamp`.
 const LOCAL_MS_SQL: &str = local_ms_sql!("now()");
 
+/// Whether a deploy of `entity_type` against this node's write API records its
+/// `content.local_entities` row: the types the asset-bundle hand-off converts
+/// (`src/abgen.rs` in the root crate). A scene's row is also what an unpublish
+/// tombstones and what the history prune keeps; a wearable's or an emote's only says
+/// the node accepted the entity itself. A profile, a store and an outfits entity
+/// record none.
+pub(crate) fn records_provenance(entity_type: EntityType) -> bool {
+    matches!(
+        entity_type,
+        EntityType::Scene | EntityType::Wearable | EntityType::Emote
+    )
+}
+
 /// The whole write as one statement off the pointer lock: the newer-entity check and the
 /// overwrite calculation read the locked snapshot, the deployment insert is gated on the former,
 /// and every dependent write (provenance, content files, pointer upsert, pointer clears,
@@ -1934,7 +1947,7 @@ impl WriteDeployer {
         let hashes: Vec<String> = entity.content.iter().map(|c| c.hash.clone()).collect();
         let keys: Vec<String> = entity.content.iter().map(|c| c.file.clone()).collect();
 
-        let local_provenance = context == "LOCAL" && entity.entity_type == EntityType::Scene;
+        let local_provenance = context == "LOCAL" && records_provenance(entity.entity_type);
         // The schema installs the function (the runtime role cannot); the
         // first call checks the name this binary computes is there.
         let deploy_fn = self.deploy_fns[local_provenance as usize]

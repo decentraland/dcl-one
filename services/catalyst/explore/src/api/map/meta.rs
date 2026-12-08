@@ -291,7 +291,7 @@ pub(crate) async fn parcel_nft(
     x: i32,
     y: i32,
 ) -> Option<(NftMetadata, bool)> {
-    let tile = grid.tiles.get(&format!("{x},{y}"))?;
+    let tile = grid.tiles.get_at(x, y)?;
     let token_id = tile
         .token_id
         .clone()
@@ -363,7 +363,7 @@ pub(crate) fn estate_nft(state: &Shared, grid: &Grid, id: &str) -> Option<NftMet
     }
     let name = coords
         .iter()
-        .filter_map(|(x, y)| grid.tiles.get(&format!("{x},{y}")))
+        .filter_map(|&(x, y)| grid.tiles.get_at(x, y))
         .filter_map(|t| t.name.clone())
         .find(|n| !n.is_empty())
         .unwrap_or_default();
@@ -482,7 +482,7 @@ pub async fn get_parcel(
             (StatusCode::FORBIDDEN, "Invalid x or y").into_response()
         });
     };
-    if !grid.tiles.contains_key(&format!("{xi},{yi}")) {
+    if grid.tiles.get_at(xi, yi).is_none() {
         return validated(&headers, last, not_found);
     }
     match parcel_nft(&state, &grid, xi, yi).await {
@@ -538,7 +538,7 @@ pub async fn get_token(
     // ([`get_parcel`]); it keeps the atlas's cache policy.
     if addr == state.settings.land_contract_address
         && let Some((x, y)) = decode_land_token_id(&id)
-        && grid.tiles.contains_key(&format!("{x},{y}"))
+        && grid.tiles.get_at(x, y).is_some()
     {
         return match parcel_nft(&state, &grid, x, y).await {
             Some((nft, true)) => {

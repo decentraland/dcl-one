@@ -218,6 +218,7 @@ pub async fn user_lands(
         {
             Ok(ready) => ready,
             Err(e) => {
+                crate::db::read_scope::observe(&e);
                 tracing::error!(error = %e, "user lands: cannot read the nft index cursor");
                 return lambdas_internal_error();
             }
@@ -250,6 +251,7 @@ pub async fn user_lands(
                 )
             }
             Err(e) => {
+                crate::db::read_scope::observe(&e);
                 tracing::error!(error = %e, "user lands count failed");
                 return lambdas_internal_error();
             }
@@ -266,6 +268,7 @@ pub async fn user_lands(
     {
         Ok(rows) => rows,
         Err(e) => {
+            crate::db::read_scope::observe(&e);
             tracing::error!(error = %e, "user lands query failed");
             return lambdas_internal_error();
         }
@@ -276,6 +279,7 @@ pub async fn user_lands(
         (None, None) => match user_lands_count(&mut land.tx, net, &owner).await {
             Ok(total) => total,
             Err(e) => {
+                crate::db::read_scope::observe(&e);
                 tracing::error!(error = %e, "user lands count failed");
                 return lambdas_internal_error();
             }
@@ -394,6 +398,7 @@ pub async fn user_genesis_parcels(
     {
         Ok(page) => page,
         Err(err) => {
+            crate::db::read_scope::observe(&err);
             tracing::warn!(owner = %owner, error = %err, "owned Genesis parcels lookup failed");
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }

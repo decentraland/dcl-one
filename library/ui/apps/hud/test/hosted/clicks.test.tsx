@@ -32,7 +32,6 @@ describe('sidebar clicks', () => {
 
   // The pages open from a row of the panel a bar button opens (a dialog named as the button).
   const rows: [string, string, (s: EngineSession) => (...args: never[]) => void][] = [
-    ['Me', 'Backpack', (s) => s.backpack.toggle],
     ['Me', 'Profile', (s) => s.profile.toggle],
     ['Discover', 'Events', (s) => s.events.toggle],
     ['Discover', 'Places', (s) => s.places.toggle],
@@ -62,9 +61,16 @@ describe('sidebar clicks', () => {
     await renderSettled(<Sidebar session={fakeSession()} />)
     const labels = screen.getAllByRole('button').map((b) => b.getAttribute('aria-label'))
     expect(labels).toEqual([
-      'Sidebar settings', 'Me', 'Map', 'Discover', 'Shop', 'System', 'Notifications',
-      'Scene permissions', 'Skybox', 'Volume', 'Emotes', 'Friends', 'Camera', 'Nearby Voice', 'Chat'
+      'Sidebar settings', 'Me', 'Backpack', 'Map', 'Discover', 'Shop', 'System', 'Notifications',
+      'Scene permissions', 'Volume', 'Emotes', 'Friends', 'Camera', 'Nearby Voice', 'Chat'
     ])
+  })
+
+  it('the Backpack button toggles the Backpack', async () => {
+    const s = fakeSession()
+    await renderSettled(<Sidebar session={s} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Backpack' }))
+    expect(vi.mocked(s.backpack.toggle)).toHaveBeenCalledTimes(1)
   })
 
   it('the "..." panel closes on an outside click', async () => {
@@ -81,8 +87,8 @@ describe('sidebar clicks', () => {
     const s = fakeSession()
     s.chat = { ...s.chat, open: false }
     await renderSettled(<Sidebar session={s} />)
-    // a hint that says more than the name: Camera names both of its rows
-    const hints: Record<string, string> = { Camera: 'Camera / Gallery' }
+    // unity-explorer's hints where they say other than the name
+    const hints: Record<string, string> = { Me: 'Profile', Volume: 'Audio Settings', Emotes: 'Emotes Wheel', Camera: 'Camera / Gallery' }
     for (const b of screen.getAllByRole('button')) {
       const label = b.getAttribute('aria-label') ?? ''
       if (label === 'Sidebar settings') continue

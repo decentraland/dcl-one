@@ -157,20 +157,59 @@ pub async fn create_intent(
 
     let idempotency_key = intent_idempotency_key(signer.as_str(), &pack, auth_ts);
 
-    let pi = stripe
-        .create_payment_intent(
-            pack.price_cents,
-            &pack.currency,
+    let order = pack
+        .order(1)
+        .ok_or_else(|| ApiError::bad_request("the order total is out of range"))?;
+    let provider_params = super::super::stripe::StripeClient::intent_body(
+        pack.price_cents,
+        &pack.currency,
+        signer.as_str(),
+        &pack.sku,
+        &pack.credits,
+    );
+    let profile_first = if state.settings.new_account_card_age_days == 0 {
+        None
+    } else {
+        state.card_profiles.first_profile_at(signer.as_str()).await
+    };
+    let reservation = state
+        .credits
+        .reserve_card(
             signer.as_str(),
-            &pack.sku,
-            &pack.credits,
-            &idempotency_key,
+            &order,
+            super::super::card_admission::CardRequest {
+                key: &idempotency_key,
+                order_id: None,
+                provider_params: Some(&provider_params),
+            },
+            &state.settings,
+            profile_first,
         )
         .await?;
-
+    let provider_params = reservation
+        .provider_params
+        .as_deref()
+        .ok_or_else(|| ApiError::conflict("This payment has no saved request; contact support"))?;
     state
         .credits
-        .insert_pending_purchase(signer.as_str(), &pack, &pi.id)
+        .begin_card_provider_attempt(reservation.id)
+        .await?;
+    let pi = stripe
+        .reserved_intent(provider_params, &idempotency_key)
+        .await;
+    let pi = match pi {
+        Ok(pi) => pi,
+        Err(error) => {
+            state
+                .credits
+                .retire_card_failure(reservation.id, &error)
+                .await?;
+            return Err(error);
+        }
+    };
+    state
+        .credits
+        .attach_card_provider(reservation.id, &pi.id, false)
         .await?;
 
     Ok(Json(PackIntentOut {

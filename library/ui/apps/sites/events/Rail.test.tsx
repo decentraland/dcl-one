@@ -35,11 +35,11 @@ describe('when a rail is three viewports wide', () => {
     fireEvent.scroll(screen.getByText('One').parentElement!)
   }
 
-  it('should offer only the next page on the first one, as a dark icon-only button', async () => {
+  it('should offer only the next page on the first one, as a filled desktop nav arrow', async () => {
     expect(screen.queryByRole('button', { name: 'Show previous live scenes' })).toBeNull()
     const next = screen.getByRole('button', { name: 'Show next live scenes' })
-    expect(next.getAttribute('data-variant')).toBe('dark')
-    expect(next.getAttribute('data-icon-only')).toBe('true')
+    expect(next.getAttribute('data-appearance')).toBe('filled')
+    expect(next.getAttribute('data-viewport')).toBe('desktop')
     await userEvent.click(next)
     expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ left: 300 }))
   })

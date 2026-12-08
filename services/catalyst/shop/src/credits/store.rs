@@ -148,9 +148,9 @@ impl Credits {
 
     pub async fn mark_started(&self, address: &str) -> Result<(), ApiError> {
         sqlx::query(
-            "INSERT INTO credits.wallets (address, has_started_program) \
-             VALUES ($1, TRUE) \
-             ON CONFLICT (address) DO UPDATE SET has_started_program = TRUE, updated_at = timezone('UTC', now())",
+            "INSERT INTO credits.wallets (address, has_started_program, enrolled_at) \
+             VALUES ($1, TRUE, timezone('UTC', now())) \
+             ON CONFLICT (address) DO UPDATE SET has_started_program = TRUE, enrolled_at = COALESCE(credits.wallets.enrolled_at, EXCLUDED.enrolled_at), updated_at = timezone('UTC', now())",
         )
         .bind(address)
         .execute(&self.pool)

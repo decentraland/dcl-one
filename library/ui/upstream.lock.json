@@ -4431,7 +4431,7 @@
           }
         },
         "library/ui/figma/test/image-metadata.test.ts": {
-          "sha256": "d22b53fcdf285cde112333706ef769c8993e8fe1d26e53fb5e67ae1f3bac749b",
+          "sha256": "33df78511068469d2613bebed18230526a0ba0f6e448507a083ab59733a4c04c",
           "fds": null,
           "deviation": [
             "dcl-one-only",

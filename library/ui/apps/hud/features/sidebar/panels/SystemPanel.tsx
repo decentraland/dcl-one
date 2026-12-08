@@ -44,7 +44,7 @@ export function SystemPanel({ settingsKey, controlsKey, onSettings, onControls, 
     onClose()
   }
   return (
-    <MenuPanel label="System">
+    <MenuPanel label="System" title="SYSTEM">
       <MenuList>
         <MenuRow icon={art(settingsIcon)} label="Settings" hint={settingsKey} onClick={pick(onSettings)} />
         {onControls != null && <MenuRow icon={art(controlsIcon)} label="Mouse / Key Controls" hint={controlsKey} onClick={pick(onControls)} />}
