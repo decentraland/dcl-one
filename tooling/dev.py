@@ -721,6 +721,8 @@ def runtime_env(config, refuse_exposed_relayer=True):
             'PRICE_FALLBACK_SOURCES': 'coinbase=https://api.coinbase.com,binance=https://api.binance.com,'
                                       'kraken=https://api.kraken.com',
             'RPC_ENDPOINT_POLYGON': 'https://rpc.decentraland.org/polygon?project=dcl-one-dev',
+            # The builder's rarities, deployment checks and publication receipts; unset, they answer 503.
+            'BUILDER_POLYGON_RPC_URL': 'https://rpc.decentraland.org/polygon?project=dcl-one-dev',
         })
     if config['profile'] == 'testnet':
         env.update(testnet_env(config, refuse_exposed_relayer))
@@ -747,6 +749,7 @@ def testnet_env(config, refuse_exposed_relayer=True):
         'MARKETPLACE_SUBGRAPH_URL': 'https://subgraph.decentraland.org/marketplace-sepolia',
         'ETH_RPC_URL': 'https://rpc.decentraland.org/sepolia',
         'RPC_ENDPOINT_POLYGON': 'https://rpc.decentraland.org/amoy',
+        'BUILDER_POLYGON_RPC_URL': 'https://rpc.decentraland.org/amoy',
         'TRADE_RPC_URLS': '80002=https://rpc.decentraland.org/amoy,11155111=https://rpc.decentraland.org/sepolia',
         # Gasless approvals, cancels and Credits purchases: the local relay admits Amoy's Decentraland contracts
         # (the contract-addresses list under `amoy`) and pays testnet gas through the .zone transactions API, or
@@ -1604,6 +1607,7 @@ def wait_ready(timeout, postgres_only=False):
                         if any(checks[name]['status'] != 'pass' for name in ('postgres', 'comms')):
                             raise RuntimeError('Waiting for the database and Pulse')
             print('API and Sites are ready.')
+            warm_base_wearables(config)
             return wait_first_mirror_pass(config, deadline)
         except (urllib.error.URLError, TimeoutError, OSError, RuntimeError, ValueError, KeyError, subprocess.CalledProcessError):
             delay = next(delays, None)
@@ -1623,6 +1627,37 @@ def first_pass_pending(status):
     pending = [name for name, source in data['configured_mirrors'].items() if source and name not in done]
     failed = {m['mirror']: m['last_error'] for m in data['mirrors'] if m['mirror'] in pending and m.get('last_error')}
     return pending, failed
+
+
+BASE_AVATARS_COLLECTION = 'urn:decentraland:off-chain:base-avatars'
+
+
+def warm_base_wearables(config):
+    """Asks this stack's node for the base avatar wearables, so content read-through copies them from SYNC_SOURCE.
+
+    An unsynced copy holds none, and /create's base wearable pickers list the node's own. The copy finishes in the
+    background within a few minutes. Best effort: a failure only warns."""
+    try:
+        source = runtime_env(config, refuse_exposed_relayer=False).get('SYNC_SOURCE', '')
+        peer = source.split(',')[0].strip().removesuffix('/content')
+        if not peer:
+            return
+        # The peers refuse urllib's default user agent.
+        listing = urllib.request.Request(
+            f'{peer}/lambdas/collections/wearables?collectionId={BASE_AVATARS_COLLECTION}',
+            headers={'user-agent': 'dcl-one-dev'})
+        with urllib.request.urlopen(listing, timeout=10) as response:
+            pointers = [wearable['id'] for wearable in json.load(response)['wearables']]
+        local = urllib.request.Request(
+            f"http://127.0.0.1:{config['port']}/content/entities/active",
+            data=json.dumps({'pointers': pointers}).encode(), headers={'content-type': 'application/json'})
+        with urllib.request.urlopen(local, timeout=10) as response:
+            held = len(json.load(response))
+    except Exception as error:  # noqa: BLE001 - best effort against a third-party peer; never fails startup.
+        print(f'Could not warm the base wearables ({error}); /create lists none until they are read.')
+        return
+    if held < len(pointers):
+        print(f'Copying the {len(pointers)} base wearables from {peer}; /create lists them within a few minutes.')
 
 
 def wait_first_mirror_pass(config, deadline):

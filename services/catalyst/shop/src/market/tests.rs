@@ -151,6 +151,12 @@ pub(crate) mod support {
     pub struct Logs {
         text: Arc<std::sync::Mutex<Vec<u8>>>,
         _guard: tracing::subscriber::DefaultGuard,
+        /// A second registered dispatcher. While only one is registered,
+        /// tracing decides whether a log line is wanted from the default of
+        /// the thread that reaches that line first, and keeps that answer
+        /// for every thread: a test without a capture that reaches a line
+        /// first would switch it off for this capture.
+        _second: tracing::Dispatch,
     }
 
     #[derive(Clone)]
@@ -180,6 +186,7 @@ pub(crate) mod support {
             Self {
                 text,
                 _guard: tracing::subscriber::set_default(subscriber),
+                _second: tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default()),
             }
         }
 

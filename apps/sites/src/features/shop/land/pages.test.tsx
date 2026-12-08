@@ -1,11 +1,15 @@
 // @vitest-environment jsdom
 import "../test-setup";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useLocation, useNavigate } from "react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { Hex } from "viem";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+// Whether the node sells MANA by card: off unless a test says so, so Buy MANA leads to the wallets by default.
+const byCard = vi.hoisted(() => ({ value: "off" as "pending" | "on" | "off" }));
+vi.mock("../mana/useBuyManaByCard", () => ({ useBuyManaByCard: () => byCard.value }));
 
 import { erc20Abi } from "@dcl/one-ui/apps/shop/land/evm";
 import { estateRegistryAbi } from "@shop/land/estate";
@@ -658,6 +662,23 @@ describe("/shop/lands", () => {
     expect(lead.closest("p")).toHaveTextContent("LAND purchases require MANA. Don't have any? You can buy MANA with a credit or debit card.");
     fireEvent.click(screen.getByRole("button", { name: "Buy MANA" }));
     expect(await screen.findByTestId("elsewhere")).toBeInTheDocument();
+  });
+
+  it("opens the card dialog on Ethereum MANA from Buy MANA while the node sells MANA by card, and leads a signed-out visitor to the wallets", async () => {
+    byCard.value = "on";
+    try {
+      renderLands("web3", "/shop/lands?isMap=false", { "GET /shop-api/v1/nfts": nfts([]) }, () => new Promise(() => {}));
+      fireEvent.click(await screen.findByRole("button", { name: "Buy MANA" }));
+      expect(await screen.findByRole("dialog", { name: "Buy MANA" })).toBeInTheDocument();
+      expect(screen.getByRole("radio", { name: /Ethereum MANA/ })).toBeChecked();
+      expect(screen.queryByTestId("elsewhere")).toBeNull();
+      cleanup();
+      renderLands("signedOut", "/shop/lands?isMap=false", { "GET /shop-api/v1/nfts": nfts([]) }, () => new Promise(() => {}));
+      fireEvent.click(await screen.findByRole("button", { name: "Buy MANA" }));
+      expect(await screen.findByTestId("elsewhere")).toBeInTheDocument();
+    } finally {
+      byCard.value = "off";
+    }
   });
 
   it("shows no wallet notice to a web3 session", async () => {

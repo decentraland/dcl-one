@@ -84,6 +84,7 @@ again with a fresh generation, without limit. A stack started before this policy
 - `WORLDS_READ_THROUGH_TRUST_UPSTREAM_GRANTS` trusts the upstream's deployer list; it is not verification.
 - Deployments answer 503 except profiles (`SERVE_UNSYNCED_DEPLOY_TYPES=profile`); nothing is written upstream.
 - `offline` (`FOUNDATION_DEV_PROFILE=offline`) starts empty for local deployments. It runs no collections mirror, so the `/create` builder's draft routes answer 503 on it; `mirror` and `testnet` serve them once the first Polygon collections pass completes.
+- On `mirror` and `testnet`, `/create`'s builder reads its network's Polygon RPC (`BUILDER_POLYGON_RPC_URL`), and once the stack is up `foundation-dev` asks the node for the base avatar wearables, which read-through copies from `SYNC_SOURCE` within a few minutes; until then `/create`'s base wearable pickers are empty. Browse at `127.0.0.1` or `localhost` alike: the page takes the token metadata base from the node's `/about`.
 - `testnet` (`FOUNDATION_DEV_PROFILE=testnet`) mirrors the Shop's catalogue and order book from Decentraland's testnet (.zone, Amoy and Sepolia) and settles on Amoy, for [`tooling/shop-trade-journey`](../tooling/shop-trade-journey/README.md). Start it in its own worktree: a stack holding data of another profile refuses to switch to it, and a testnet stack refuses `trades-snapshot`. Credits settle through dcl-one's own CreditsManager on Amoy with mock card top-ups (the Shop refuses the shared upstream one); the stack signs them only when `.cache/dev/credits-signer.key` holds a key with that contract's signer role. Without `.cache/dev/relayer.key` the relay forwards to the .zone transactions API and refuses that manager itself (the published contract list doesn't carry it), so a credits purchase is a transaction the wallet pays gas for and in-app wallets can't buy with Credits on this profile. With a testnet-only key there, funded with Amoy POL, the relay admits the bundled list's `amoy` entry, which carries the manager, and the stack signs and pays every relayed transaction itself, on Amoy only (capped at 200 gwei per gas, and at 100 free calls a day: approvals, cancels, anything that is no sale or credits spend, except `createOrder` on the legacy Marketplace contracts, which it refuses). Elsewhere the key does little on Amoy, where the node knows no Decentraland MANA or store contracts: `/v1/payments/config` names it as `payTo` but answers disabled. Sales and credits purchases are bounded only per address, so a testnet stack refuses to start with a relayer key behind `FOUNDATION_DEV_PUBLIC_ORIGIN`: return it to loopback (`foundation-dev origin local`) or remove the key.
 - Never delete `.cache/dev` to fix a migration failure.
 - Keep `settings.json` with the database; without it startup refuses to create credentials.
@@ -263,15 +264,24 @@ publish the scene to the stack as the personal world of a throwaway owner and en
 1. Start the stack with `FOUNDATION_DEV_PROFILE=offline`, set `"personal_worlds": 5` in
    `.cache/dev/settings.json`, then `foundation-dev down` and `up`.
 2. Import a web build of this checkout, as above, so `/play` runs the engine under test.
-3. Build the scene (`npm install`, `npx sdk-commands build`) and publish it:
+3. Build the scene (`npm install`, `npx sdk-commands build`, or a flag below) and publish it:
 
 ```sh
-pnpm --dir apps/sites drive:scene-world --scene <scene folder> [--checkout-sdk] [--drive < commands.txt]
+pnpm --dir apps/sites drive:scene-world --scene <scene folder> [--checkout-sdk | --checkout-builder] [--drive < commands.txt]
 ```
 
+Without a flag the command publishes the bundle already in the scene folder.
 `--checkout-sdk` builds a copy under `.cache/dev/scene-world/` with `library/js-sdk-toolchain`'s
-packages (`make install build` there first). The owner's key stays in `.cache/dev/scene-owner.json`
-for a week. The command waits until the gatekeeper names the owner an admin and prints the world and
+packages (`make install build` there first) and the scene's own `npx sdk-commands build`.
+`--checkout-builder` builds that copy with this checkout's `dcl-scene-cli` instead (`cargo build
+--release --locked -p dcl-scene-cli` in `services/catalyst`, then `init --node-modules-only` when the
+copy's vendored packages are missing or out of date, and `build --built-in`), and prints which binary
+built it; use it to try a change to `apps/dcl-scene-cli`, `library/dcl-scene-build` or
+`library/dcl-scene-authoring` in the game. `DCL_SCENE_CLI` names another binary, which may predate
+the checkout; a `dcl-scene-cli` on the PATH is never used. A scene without `@dcl/sdk-commands` or
+`@dcl/hashing` in its `node_modules` is then published with the checkout's, built by `make install
+build` in `library/js-sdk-toolchain`. The two flags exclude each other. The owner's key stays in
+`.cache/dev/scene-owner.json` for a week. The command waits until the gatekeeper names the owner an admin and prints the world and
 its `/play` URL. A page opened before a new deploy keeps the old scene id, which the admin check
 refuses, so open a new one. `--drive` opens that URL in Chrome through
 `local-harness/web-driver`, signs in as the owner with `/hud_login` and runs the commands on stdin:

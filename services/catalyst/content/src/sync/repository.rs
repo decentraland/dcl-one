@@ -129,10 +129,12 @@ impl LiveDeploymentRepository {
     /// pointers, and the snapshot windows that may still list it are marked for
     /// regeneration, in the same transaction.
     ///
-    /// No production path runs it: the deleter drain ([`super::deleter_drain`])
-    /// applies the same rule to the queued rows and, once per database, to the
-    /// rows held before the queue. It is the rule the drain is tested against,
-    /// and how a test settles its fixture.
+    /// Compiled for tests only (`test-support`): no production path runs it.
+    /// The deleter drain ([`super::deleter_drain`]) applies the same rule to the
+    /// queued rows and, once per database, to the rows held before the queue.
+    /// It is the rule the drain is tested against, and how a test settles its
+    /// fixture.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn resolve_deleter_deployments(&self) -> Result<(), SyncError> {
         let start = std::time::Instant::now();
         let storage = |e: sqlx::Error| SyncError::Storage(e.to_string());
@@ -205,16 +207,12 @@ impl LiveDeploymentRepository {
             .map_err(storage)?;
         }
         // Only ever raised: an older binary never lowers what a newer one recorded.
-        sqlx::query(
-            "INSERT INTO content.system_properties (key, value) VALUES ($1, $2)
-             ON CONFLICT (key) DO UPDATE SET value =
-                 GREATEST(content.system_properties.value::bigint, EXCLUDED.value::bigint)::text",
-        )
-        .bind(super::deleter_drain::DELETER_REPAIR_KEY)
-        .bind(super::deleter_drain::DELETER_REPAIR_VERSION.to_string())
-        .execute(&mut *tx)
-        .await
-        .map_err(storage)?;
+        sqlx::query(crate::system_properties::RAISE_PROPERTY_SQL)
+            .bind(super::deleter_drain::DELETER_REPAIR_KEY)
+            .bind(super::deleter_drain::DELETER_REPAIR_VERSION.to_string())
+            .execute(&mut *tx)
+            .await
+            .map_err(storage)?;
         tx.commit().await.map_err(storage)?;
 
         tracing::info!(

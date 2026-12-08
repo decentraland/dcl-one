@@ -1131,9 +1131,10 @@ pub(crate) fn gate_clauses() -> &'static [&'static str] {
 }
 
 /// The gate of a grouped read on `conn`'s snapshot at the clock `now`
-/// ([`gate_sql`]). Not counted: the caller counts the read's path.
+/// ([`gate_sql`]), the read statement `item_offer.gate`. Not counted: the
+/// caller counts the read's path.
 pub(crate) async fn gate(conn: &mut PgConnection, now: NaiveDateTime) -> sqlx::Result<Gate> {
-    run_gate(conn, gate_sql(), now).await
+    crate::db::read_scope::named("item_offer.gate", run_gate(conn, gate_sql(), now)).await
 }
 
 async fn run_gate(conn: &mut PgConnection, sql: String, now: NaiveDateTime) -> sqlx::Result<Gate> {

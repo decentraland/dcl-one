@@ -7,7 +7,6 @@
 use super::*;
 use crate::market::item_offer::Gate;
 
-/// One request of the grouped read per sort, filter and page.
 /// The items grid's requests (`/v3/catalog/items`): the price sorts on sale
 /// or not, the default pages, the credit and MANA price ranges (the MANA
 /// ones read live), sold out, a category, a search, a creator and one item.
@@ -136,6 +135,7 @@ fn grid_rows(rows: &[sqlx::postgres::PgRow]) -> GridRows {
         .collect()
 }
 
+/// One request of the grouped read per sort, filter and page.
 fn requests() -> Vec<String> {
     let mut requests: Vec<String> = [
         "",
@@ -1019,8 +1019,6 @@ async fn each_mapping_arm_names_the_keys_only_it_can() {
     fx.drop().await;
 }
 
-/// Every reason the gate's statement can name is a label of the reads'
-/// metric.
 /// The items grid winners' family labels every path a read takes: the
 /// offers, each of the gate's reasons, the switch and the MANA price
 /// filters; no reason falls to `unknown`, and no grouped-read-only path
@@ -1066,6 +1064,8 @@ fn every_winners_path_is_a_metric_label() {
     );
 }
 
+/// Every reason the gate's statement can name is a label of the reads'
+/// metric.
 #[test]
 fn every_gate_reason_is_a_metric_label() {
     let sql = item_offer::gate_sql_for_tests();
@@ -1393,5 +1393,61 @@ async fn the_gate_and_the_live_keys_read_the_accepted_legs_through_their_index()
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    fx.drop().await;
+}
+
+/// The items grid winners' family counts each read once, on the path it
+/// took: a price-sorted read the gate serves under `offers`, a MANA price
+/// read under `mana_price`.
+#[tokio::test(flavor = "current_thread")]
+async fn each_items_grid_winners_read_is_counted_on_its_path() {
+    use crate::market::items;
+    let Some(fx) = Fx::new("itemofferwinnersmetric").await else {
+        return;
+    };
+    seed(&fx).await;
+    fx.settle().await;
+    fx.served("settled", vec![]).await;
+    let recorder = dcl_metrics::Registry::new(&[item_offer::READ_FAMILIES])
+        .unwrap()
+        .builder(dcl_metrics::PrometheusBuilder::new())
+        .unwrap()
+        .build_recorder();
+    let metrics = recorder.handle();
+    // Thread-local, held across the awaits: sound on this current-thread
+    // runtime only.
+    let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+    let served = items::ServedItems::mainnets();
+    let feed = fx.feed(fx.now);
+    let mut tx = fx.snapshot().await;
+    for query in ["first=48&sortBy=cheapest", "first=48&minPrice=1"] {
+        let pairs = pairs(query);
+        let f = items::parse_filters(&pairs).unwrap();
+        let catalog = items::parse_catalog_items_params(&pairs);
+        items::items_rows(
+            &mut tx,
+            &f,
+            &served,
+            Some("0.5"),
+            Some(&catalog),
+            feed.now,
+            feed.since,
+        )
+        .await
+        .unwrap();
+    }
+    tx.rollback().await.unwrap();
+    let text = metrics.render();
+    for path in ["offers", "mana_price"] {
+        let line = format!("catalyst_shop_item_winners_reads_total{{path=\"{path}\"}} 1\n");
+        assert!(text.contains(&line), "{path}: {text}");
+    }
+    assert_eq!(
+        text.lines()
+            .filter(|l| l.starts_with("catalyst_shop_item_winners_reads_total{"))
+            .count(),
+        2,
+        "{text}"
+    );
     fx.drop().await;
 }

@@ -506,6 +506,13 @@ Without them, the routes answer 503 naming them. A partial set fails startup.
 Run `catalyst schema migrate` before deploying: it creates
 `shop.transak_access_token`, the one access token the replicas share.
 
+The Sites ask whether a node sells MANA by card with an unsigned
+`GET /shop-api/v1/transak/orders/availability`, once per tab every 10 minutes,
+from the wallets page and the LAND MANA notice. That request expects 503 on an
+unconfigured node and 401 on a configured one, before any Transak call. So a
+steady trickle of 503s or 401s on `/v1/transak/orders/{id}` in
+`dcl_http_requests_total` is that check, not a failure.
+
 **Never configure a node with the Transak partner key marketplace-server is
 serving with.** Transak invalidates the previous token on each refresh, and
 marketplace-server never refreshes on a 401. The node's first refresh would

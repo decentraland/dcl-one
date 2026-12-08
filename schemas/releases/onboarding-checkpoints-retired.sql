@@ -14,7 +14,7 @@ BEGIN
     IF to_regclass('meta.schema_steps') IS NULL THEN
         RAISE EXCEPTION 'not a migrated catalyst database (no meta.schema_steps)';
     END IF;
-    IF NOT EXISTS (SELECT 1 FROM meta.schema_steps WHERE step = '0126_onboarding_checkpoints_retired') THEN
+    IF NOT EXISTS (SELECT 1 FROM meta.schema_steps WHERE step = '0130_onboarding_checkpoints_retired') THEN
         RAISE EXCEPTION 'run catalyst schema migrate with the binary without checkpoint onboarding first';
     END IF;
     IF current_setting('catalyst.onboarding_writers_stopped', true) IS DISTINCT FROM 'on' THEN

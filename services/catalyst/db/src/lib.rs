@@ -1676,7 +1676,7 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        sqlx::raw_sql(r#"INSERT INTO explore_api.onboarding_checkpoints(user_id,checkpoint,email,wallet,reached_at,metadata) VALUES('user@example.com',7,'user@example.com','0x0000000000000000000000000000000000000001',now(),'{"fixture":true}'); DELETE FROM meta.schema_steps WHERE step = '0126_onboarding_checkpoints_retired';"#)
+        sqlx::raw_sql(r#"INSERT INTO explore_api.onboarding_checkpoints(user_id,checkpoint,email,wallet,reached_at,metadata) VALUES('user@example.com',7,'user@example.com','0x0000000000000000000000000000000000000001',now(),'{"fixture":true}'); DELETE FROM meta.schema_steps WHERE step = '0130_onboarding_checkpoints_retired';"#)
             .execute(&pool).await.unwrap();
         let snapshot = "SELECT row_to_json(c)::text FROM explore_api.onboarding_checkpoints c";
         let before: String = sqlx::query_scalar(snapshot).fetch_one(&pool).await.unwrap();
