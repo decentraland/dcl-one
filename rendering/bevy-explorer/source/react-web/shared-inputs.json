@@ -16500,7 +16500,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/settings/KeyBindingsTab.tsx",
-      "sha256": "bb1665b805a67fe4982a2847631567295b7d24ba23438c49e9834998da2521d6"
+      "sha256": "bb4f2a5cb3f7d7f9f64d9faf82e32f091442449a3198895752199063b9b01841"
     },
     {
       "path": "library/ui/apps/hud/features/settings/LobbyStageTab.module.css",
@@ -17456,7 +17456,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/keyBindingsWalk.test.tsx",
-      "sha256": "036a085500f6be2a482632887275ab884e025b88ce6d5ad11ef55f9fb25cfbb6"
+      "sha256": "0d37ce9b55cc12a1820bae2c9bcdf08b13f6bf1cfef168544e7b2342802e7ca0"
     },
     {
       "path": "library/ui/apps/hud/test/loadingScreen.test.tsx",

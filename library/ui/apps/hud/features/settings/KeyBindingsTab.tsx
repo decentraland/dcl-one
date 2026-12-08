@@ -31,8 +31,7 @@ const GAMEPLAY_ACTIONS: [ActionWire, string][] = [
   [{ Scene: 'IaLeft' }, 'Move Left'],
   [{ Scene: 'IaRight' }, 'Move Right'],
   [{ Scene: 'IaJump' }, 'Jump'],
-  // the movement scene toggles walking on the web, where Ctrl+W closes the tab; the native client holds the key
-  [{ Scene: 'IaWalk' }, isNativeHud() ? 'Walk' : 'Toggle Walk'],
+  [{ Scene: 'IaWalk' }, 'Walk'],
   [{ Scene: 'IaModifier' }, 'Sprint / Modifier'],
   [{ Scene: 'IaPointer' }, 'Pointer / Interact'],
   [{ Scene: 'IaPrimary' }, 'Primary Action'],
@@ -113,6 +112,11 @@ const GROUPS: [string, [ActionWire, string][]][] = [
 ]
 
 const ALL_LISTED = GROUPS.flatMap(([, actions]) => actions)
+
+/** The row's name on this host: the movement scene toggles walking on the web, where Ctrl+W
+ *  closes the tab; the native client holds the key. */
+const hostLabel = (action: ActionWire, label: string): string =>
+  sameAction(action, { Scene: 'IaWalk' }) ? (isNativeHud() ? 'Walk' : 'Toggle Walk') : label
 
 type Direction = 'Up' | 'Down' | 'Left' | 'Right'
 
@@ -244,7 +248,7 @@ function buildConflictIndex(table: BindingEntry[]): ConflictIndex {
         list = []
         byInput.set(input, list)
       }
-      list.push({ action, label })
+      list.push({ action, label: hostLabel(action, label) })
     }
   }
 
@@ -266,7 +270,7 @@ export function conflictsFor(table: BindingEntry[], action: ActionWire, input: I
 
 function BindingRow({
   action,
-  label,
+  label: listed,
   onRebind,
   onRemove
 }: {
@@ -278,6 +282,7 @@ function BindingRow({
 }): React.JSX.Element {
   const snap = useBindingsSnapshot()
   const bound = bindingsForAction(snap, action)
+  const label = hostLabel(action, listed)
   return (
     <div className={styles.row}>
       <span className={styles.rowLabel}>{label}</span>
