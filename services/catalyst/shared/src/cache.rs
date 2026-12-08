@@ -8,9 +8,10 @@
 //! Only a value is kept. A failed fetch is its caller's alone, and its
 //! waiters fetch again one after another; the `_shared` forms
 //! ([`TtlMap::get_or_fetch_shared`]) hand it to every waiter of that fetch
-//! instead. A shared failure carries the leader's read-scope cut, through the
-//! two read-scope calls this module makes: [`read_scope::first_cut`] (the
-//! leader's) and [`read_scope::count_shared_cut`] (each waiter's).
+//! instead. A shared failure carries the first read-scope cut its fetch met,
+//! through the two read-scope calls this module makes:
+//! [`read_scope::cut_during`] (around the leader's fetch) and
+//! [`read_scope::count_shared_cut`] (each waiter's).
 //!
 //! [`TtlCache`] is the simpler keyed memo behind a std mutex (no
 //! single-flight), recomputed at most once per TTL.
@@ -72,8 +73,8 @@ impl InFlight {
 struct Failure {
     /// The leader's `E`; each waiter clones its own.
     error: Box<dyn Any + Send + Sync>,
-    /// The leader's cut, when its read scope was cut by the time its fetch
-    /// failed.
+    /// The first cut the leader's fetch met ([`read_scope::cut_during`]),
+    /// if any: a cut its request met before or beside the fetch is not it.
     cut: Option<SharedCut>,
 }
 
@@ -317,9 +318,9 @@ where
     /// [`Self::get_or_fetch`] whose failure every caller that waited on the
     /// fetch receives (a clone), instead of fetching again one after another;
     /// each answers within its leader's fetch. A caller that arrives after
-    /// the fetch ended fetches anew: a failure is never kept. When the
-    /// leader's read scope was cut, each waiter's scope counts that cut
-    /// ([`catalyst_db::read_scope::count_shared_cut`]).
+    /// the fetch ended fetches anew: a failure is never kept. When the fetch
+    /// met a cut of the leader's read scope, each waiter's scope counts that
+    /// cut ([`catalyst_db::read_scope::count_shared_cut`]).
     pub async fn get_or_fetch_shared<F, Fut, E>(&self, key: K, fetch: F) -> Result<V, E>
     where
         F: FnOnce() -> Fut,
@@ -428,8 +429,8 @@ where
                     self.make_room(0);
 
                     let fetch = fetch.take().expect("a leader fetches once");
-                    let result = fetch().await;
-                    self.finish(&key, &flight, &result, sharing.as_ref());
+                    let (result, cut) = Self::lead(sharing.as_ref(), fetch()).await;
+                    self.finish(&key, &flight, &result, sharing.as_ref(), cut);
                     guard.finished = true;
                     flight.notify.notify_waiters();
                     return result;
@@ -477,8 +478,9 @@ where
                         finished: false,
                     };
                     self.make_room(0);
-                    let result = fetch(held.as_mut().expect("a leader holds")).await;
-                    self.finish(&key, &flight, &result, sharing.as_ref());
+                    let held = held.as_mut().expect("a leader holds");
+                    let (result, cut) = Self::lead(sharing.as_ref(), fetch(held)).await;
+                    self.finish(&key, &flight, &result, sharing.as_ref(), cut);
                     guard.finished = true;
                     flight.notify.notify_waiters();
                     return result.map(Some);
@@ -532,7 +534,8 @@ where
 
     /// The failure a waiter takes from the flight it waited on, once that
     /// flight is no longer the slot's: the leader's, when both share it.
-    /// The leader's cut is then counted for the waiter's own read scope.
+    /// The cut that fetch met is then counted for the waiter's own read
+    /// scope.
     fn failure_of<E>(flight: &InFlight, sharing: Option<&Sharing<E>>) -> Option<E> {
         let sharing = sharing?;
         let failure = flight.failure.get()?;
@@ -547,19 +550,33 @@ where
         error
     }
 
+    /// A leader's fetch, run for a sharing leader in
+    /// [`read_scope::cut_during`], so that its failure carries the first cut
+    /// the fetch met; an unsharing leader's runs as it is.
+    async fn lead<E>(
+        sharing: Option<&Sharing<E>>,
+        fetch: impl Future<Output = Result<V, E>>,
+    ) -> (Result<V, E>, Option<SharedCut>) {
+        match sharing {
+            Some(_) => read_scope::cut_during(fetch).await,
+            None => (fetch.await, None),
+        }
+    }
+
     /// Files a leader's result ([`Self::settle`]). A sharing leader's failure
-    /// is set on its flight first, with its read scope's cut, if any.
+    /// is set on its flight first, with the cut its fetch met, if any.
     fn finish<E>(
         &self,
         key: &K,
         flight: &Arc<InFlight>,
         result: &Result<V, E>,
         sharing: Option<&Sharing<E>>,
+        cut: Option<SharedCut>,
     ) {
         if let (Some(sharing), Err(error)) = (sharing, result) {
             let _ = flight.failure.set(Failure {
                 error: (sharing.boxed)(error),
-                cut: read_scope::first_cut(),
+                cut,
             });
         }
         self.settle(key, flight, result);
@@ -1854,5 +1871,319 @@ mod tests {
             ],
             "{rendered}"
         );
+    }
+
+    /// Records the read-scope counters on this thread into `$metrics` (a
+    /// handle to render) while the enclosing block runs.
+    macro_rules! record_cuts {
+        ($metrics:ident) => {
+            let recorder = dcl_metrics::Registry::new(&[read_scope::FAMILIES])
+                .unwrap()
+                .builder(dcl_metrics::PrometheusBuilder::new())
+                .unwrap()
+                .build_recorder();
+            let $metrics = recorder.handle();
+            let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+        };
+    }
+
+    /// The cut counter's lines in `rendered`, sorted.
+    fn cut_lines(rendered: &str) -> Vec<String> {
+        let mut lines: Vec<String> = rendered
+            .lines()
+            .filter(|l| l.starts_with("dcl_read_statements_cancelled_total"))
+            .map(String::from)
+            .collect();
+        lines.sort_unstable();
+        lines
+    }
+
+    /// A request on `route`, named `id`, running `body` in its read scope.
+    fn request<F>(
+        route: &'static str,
+        id: &'static str,
+        body: F,
+    ) -> tokio::task::JoinHandle<F::Output>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        let scope = read_scope::ReadScope::new(route, id, None);
+        tokio::spawn(read_scope::scope(scope, body))
+    }
+
+    /// Once `leader` leads `map`'s shared fetch of `rate` (held at `gate`),
+    /// a waiter request (`/test/wait`) waits on it and the gate opens: the
+    /// leader's answer, the waiter's, and whether the waiter was cut.
+    async fn wait_on_the_leader(
+        map: &Arc<TtlMap<&'static str, u32>>,
+        gate: &Gate,
+        leader: tokio::task::JoinHandle<Result<u32, &'static str>>,
+    ) -> (Result<u32, &'static str>, Result<u32, &'static str>, bool) {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        let scope = read_scope::ReadScope::new("/test/wait", "req-wait", None);
+        let waiter = {
+            let map = map.clone();
+            tokio::spawn(read_scope::scope(scope.clone(), async move {
+                map.get_or_fetch_shared("rate", || async { Ok::<_, &str>(1) })
+                    .await
+            }))
+        };
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert_eq!(gate.reads(), 1, "the waiter waits on the leader's fetch");
+        gate.open();
+        let leader = leader.await.unwrap();
+        (leader, waiter.await.unwrap(), scope.cut())
+    }
+
+    /// T1: the leader's request was cut before its fetch (a read it absorbed,
+    /// say), and the fetch then fails for another reason. The waiter takes
+    /// that failure uncut: the cut was not its read's.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_cut_met_before_the_read_is_not_handed_to_its_waiters() {
+        record_cuts!(metrics);
+        let map = Arc::new(TtlMap::new(Duration::from_secs(60)));
+        let gate = Arc::new(Gate::default());
+        let leader = {
+            let (map, gate) = (map.clone(), gate.clone());
+            request("/test/lead", "req-lead", async move {
+                read_scope::count_cut_as("test.before");
+                map.get_or_fetch_shared("rate", || async move {
+                    gate.pass().await;
+                    Err::<u32, &str>("upstream 502")
+                })
+                .await
+            })
+        };
+        let answers = wait_on_the_leader(&map, &gate, leader).await;
+        assert_eq!(answers, (Err("upstream 502"), Err("upstream 502"), false));
+        assert_eq!(
+            cut_lines(&metrics.render()),
+            [
+                r#"dcl_read_statements_cancelled_total{route="/test/lead",statement="test.before",reason="statement_bound"} 1"#
+            ]
+        );
+    }
+
+    /// T2: the leader's request was counted for a cut under one statement,
+    /// and its fetch is then cut under another. The waiter is counted
+    /// `shared` under the fetch's statement, not the request's first.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_read_cut_after_its_request_was_hands_on_its_own_cut() {
+        record_cuts!(metrics);
+        let map = Arc::new(TtlMap::new(Duration::from_secs(60)));
+        let gate = Arc::new(Gate::default());
+        let leader = {
+            let (map, gate) = (map.clone(), gate.clone());
+            request("/test/lead", "req-lead", async move {
+                read_scope::count_cut_as("test.before");
+                map.get_or_fetch_shared("rate", || async move {
+                    gate.pass().await;
+                    read_scope::count_cut_as("test.read");
+                    Err::<u32, &str>("cut")
+                })
+                .await
+            })
+        };
+        let answers = wait_on_the_leader(&map, &gate, leader).await;
+        assert_eq!(answers, (Err("cut"), Err("cut"), true));
+        assert_eq!(
+            cut_lines(&metrics.render()),
+            [
+                r#"dcl_read_statements_cancelled_total{route="/test/lead",statement="test.before",reason="statement_bound"} 1"#,
+                r#"dcl_read_statements_cancelled_total{route="/test/wait",statement="test.read",reason="shared"} 1"#,
+            ]
+        );
+    }
+
+    /// T3: a sibling future of the leader's request (a `join!`) is cut while
+    /// the fetch is in flight, and the fetch fails for another reason. The
+    /// waiter takes the failure uncut.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_siblings_cut_while_the_read_runs_is_not_handed_on() {
+        record_cuts!(metrics);
+        let map = Arc::new(TtlMap::new(Duration::from_secs(60)));
+        let gate = Arc::new(Gate::default());
+        let leader = {
+            let (map, gate) = (map.clone(), gate.clone());
+            request("/test/lead", "req-lead", async move {
+                // The fetch is polled first, so it is in flight (at the
+                // gate) when the sibling is cut.
+                let (answer, ()) = tokio::join!(
+                    map.get_or_fetch_shared("rate", || async move {
+                        gate.pass().await;
+                        Err::<u32, &str>("upstream 502")
+                    }),
+                    async { read_scope::count_cut_as("test.sibling") },
+                );
+                answer
+            })
+        };
+        let answers = wait_on_the_leader(&map, &gate, leader).await;
+        assert_eq!(answers, (Err("upstream 502"), Err("upstream 502"), false));
+        assert_eq!(
+            cut_lines(&metrics.render()),
+            [
+                r#"dcl_read_statements_cancelled_total{route="/test/lead",statement="test.sibling",reason="statement_bound"} 1"#
+            ]
+        );
+    }
+
+    /// T4: the leader's fetch reads another shared key, which fails after a
+    /// cut, and fails with it: whether the leader led that inner read itself
+    /// or waited on another request's, the outer read's waiter is counted
+    /// `shared` under the inner read's statement.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_nested_reads_cut_reaches_the_outer_reads_waiters() {
+        for inner_led_by_another in [false, true] {
+            record_cuts!(metrics);
+            let map = Arc::new(TtlMap::new(Duration::from_secs(60)));
+            let inner_gate = Arc::new(Gate::default());
+            let inner_read = {
+                let gate = inner_gate.clone();
+                move || async move {
+                    gate.pass().await;
+                    read_scope::count_cut_as("test.inner");
+                    Err::<u32, &str>("cut")
+                }
+            };
+            let other = inner_led_by_another.then(|| {
+                let (map, inner_read) = (map.clone(), inner_read.clone());
+                request("/test/other", "req-other", async move {
+                    map.get_or_fetch_shared("inner", inner_read).await
+                })
+            });
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            let gate = Arc::new(Gate::default());
+            let leader = {
+                let (map, inner, gate) = (map.clone(), map.clone(), gate.clone());
+                request("/test/lead", "req-lead", async move {
+                    map.get_or_fetch_shared("rate", || async move {
+                        gate.pass().await;
+                        inner.get_or_fetch_shared("inner", inner_read).await
+                    })
+                    .await
+                })
+            };
+            // The inner read ends once the leader's fetch has reached it:
+            // as its leader, or as a waiter on the other request's.
+            let opener = tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                inner_gate.open();
+            });
+            let answers = wait_on_the_leader(&map, &gate, leader).await;
+            opener.await.unwrap();
+            assert_eq!(
+                answers,
+                (Err("cut"), Err("cut"), true),
+                "{inner_led_by_another}"
+            );
+            let lead = if let Some(other) = other {
+                assert_eq!(other.await.unwrap(), Err("cut"));
+                [
+                    r#"dcl_read_statements_cancelled_total{route="/test/lead",statement="test.inner",reason="shared"} 1"#,
+                    r#"dcl_read_statements_cancelled_total{route="/test/other",statement="test.inner",reason="statement_bound"} 1"#,
+                ]
+                .to_vec()
+            } else {
+                [r#"dcl_read_statements_cancelled_total{route="/test/lead",statement="test.inner",reason="statement_bound"} 1"#].to_vec()
+            };
+            let mut expected = lead;
+            expected.push(
+                r#"dcl_read_statements_cancelled_total{route="/test/wait",statement="test.inner",reason="shared"} 1"#,
+            );
+            assert_eq!(
+                cut_lines(&metrics.render()),
+                expected,
+                "{inner_led_by_another}"
+            );
+        }
+    }
+
+    /// T5: the leader's fetch is cut in a task it spawned on the read path
+    /// ([`read_scope::spawn`]): the waiter is counted `shared` under it.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_cut_in_a_task_the_read_spawned_is_handed_on() {
+        record_cuts!(metrics);
+        let map = Arc::new(TtlMap::new(Duration::from_secs(60)));
+        let gate = Arc::new(Gate::default());
+        let leader = {
+            let (map, gate) = (map.clone(), gate.clone());
+            request("/test/lead", "req-lead", async move {
+                map.get_or_fetch_shared("rate", || async move {
+                    gate.pass().await;
+                    read_scope::spawn(async { read_scope::count_cut_as("test.spawned") })
+                        .await
+                        .unwrap();
+                    Err::<u32, &str>("cut")
+                })
+                .await
+            })
+        };
+        let answers = wait_on_the_leader(&map, &gate, leader).await;
+        assert_eq!(answers, (Err("cut"), Err("cut"), true));
+        assert_eq!(
+            cut_lines(&metrics.render()),
+            [
+                r#"dcl_read_statements_cancelled_total{route="/test/lead",statement="test.spawned",reason="statement_bound"} 1"#,
+                r#"dcl_read_statements_cancelled_total{route="/test/wait",statement="test.spawned",reason="shared"} 1"#,
+            ]
+        );
+    }
+
+    /// T6, the other boundary from T1: the fetch meets a cut, absorbs it (it
+    /// goes on with a shorter answer) and then fails for another reason.
+    /// That cut was the read's, so its waiter is counted `shared` under it
+    /// and answers as the leader does, whose own request was cut too.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_cut_the_read_absorbed_is_still_handed_on() {
+        record_cuts!(metrics);
+        let map = Arc::new(TtlMap::new(Duration::from_secs(60)));
+        let gate = Arc::new(Gate::default());
+        let leader = {
+            let (map, gate) = (map.clone(), gate.clone());
+            request("/test/lead", "req-lead", async move {
+                map.get_or_fetch_shared("rate", || async move {
+                    gate.pass().await;
+                    read_scope::count_cut_as("test.absorbed");
+                    let shorter: Vec<u32> = Vec::new();
+                    assert!(shorter.is_empty(), "the cut is absorbed");
+                    Err::<u32, &str>("upstream 502")
+                })
+                .await
+            })
+        };
+        let answers = wait_on_the_leader(&map, &gate, leader).await;
+        assert_eq!(answers, (Err("upstream 502"), Err("upstream 502"), true));
+        assert_eq!(
+            cut_lines(&metrics.render()),
+            [
+                r#"dcl_read_statements_cancelled_total{route="/test/lead",statement="test.absorbed",reason="statement_bound"} 1"#,
+                r#"dcl_read_statements_cancelled_total{route="/test/wait",statement="test.absorbed",reason="shared"} 1"#,
+            ]
+        );
+    }
+
+    /// A fetch led outside any read scope (a job warming the memo) records no
+    /// cut, so it hands none to its waiters.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_read_led_outside_a_read_scope_hands_on_no_cut() {
+        record_cuts!(metrics);
+        let map = Arc::new(TtlMap::new(Duration::from_secs(60)));
+        let gate = Arc::new(Gate::default());
+        let leader = {
+            let (map, gate) = (map.clone(), gate.clone());
+            tokio::spawn(async move {
+                map.get_or_fetch_shared("rate", || async move {
+                    gate.pass().await;
+                    read_scope::count_cut_as("test.unscoped");
+                    Err::<u32, &str>("cut")
+                })
+                .await
+            })
+        };
+        let answers = wait_on_the_leader(&map, &gate, leader).await;
+        assert_eq!(answers, (Err("cut"), Err("cut"), false));
+        assert!(cut_lines(&metrics.render()).is_empty());
     }
 }
