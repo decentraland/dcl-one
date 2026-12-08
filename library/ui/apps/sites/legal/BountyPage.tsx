@@ -13,27 +13,14 @@ export function BountyPage() {
             <GeneralDecentraland size={32} aria-hidden="true" /> DECENTRALAND SECURITY
           </div>
           <div className={styles.titleRow}>
-            <h1>Bug bounty</h1>
-            <Tag variant="category" tone="success">
+            <h1>Bug Bounty Program</h1>
+            <Tag className={styles.liveBadge} variant="category" tone="success">
               Live
             </Tag>
           </div>
           <p className={styles.subtitle}>Help protect a world built and owned by its users.</p>
-          <p className={styles.description}>
-            <a
-              className={styles.link}
-              href="https://decentraland.org/"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              Decentraland
-            </a>{' '}
-            is a decentralized virtual social platform powered by the Ethereum blockchain. Within
-            the Decentraland platform, users can create, experience, and monetize content and
-            applications. Decentraland is built, governed, and owned by its users.
-          </p>
           <div className={styles.tags} aria-label="Program categories">
-            {['ETH', 'Polygon', 'Defi', 'Infrastructure', 'Gaming', 'Solidity'].map((category) => (
+            {['ETH', 'Polygon', 'Infrastructure', 'Gaming', 'Solidity'].map((category) => (
               <Tag key={category} variant="category">
                 {category}
               </Tag>

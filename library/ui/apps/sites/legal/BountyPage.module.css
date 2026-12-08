@@ -50,6 +50,10 @@
   font-weight: 700;
 }
 
+.liveBadge {
+  align-self: center;
+}
+
 .subtitle {
   margin: 0 0 var(--dcl-space-16);
   font-size: var(--dcl-font-size-heading-4);

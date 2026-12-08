@@ -22,7 +22,9 @@ describe('BountyPage', () => {
 
   it('shows the live program and updated website rewards', () => {
     render(<BountyPage />)
-    expect(screen.getByRole('heading', { level: 1, name: 'Bug bounty' })).toBeInTheDocument()
+    expect(
+      screen.getByRole('heading', { level: 1, name: 'Bug Bounty Program' })
+    ).toBeInTheDocument()
     expect(screen.getByText('Live')).toBeInTheDocument()
     expect(screen.queryByText('Paused')).not.toBeInTheDocument()
     expect(screen.queryByText('Live Since')).not.toBeInTheDocument()
