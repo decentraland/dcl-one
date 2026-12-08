@@ -277,7 +277,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pulse_departure_and_moderation_take_the_avatar_out_of_picking_and_report_it() {
+    fn pulse_departure_leaves_picking_and_moderation_is_reported_hidden() {
         let mut app = App::new();
         app.insert_resource(NoRenderApp)
             .init_resource::<Time>()
@@ -386,41 +386,28 @@ mod tests {
         join(pulse);
         check(&mut app, true);
 
-        // Blocked either way, or banned from the scene: hidden and reported, out of picking, but
-        // its collider stays for trigger areas.
+        // Blocked either way, or banned from the scene: reported hidden, and its collider stays
+        // for trigger areas (the pointer passing through it is `scene_runner`'s test).
         app.world_mut().entity_mut(player).insert(BlockedOrBanned);
         let (reply, mut response) = RpcResultSender::channel();
         app.world_mut()
             .send_event(SystemApi::GetAvatarModifiers(reply));
         app.update();
-        let origin = Vec3::new(0.0, PLAYER_COLLIDER_HEIGHT * 0.5, -3.0);
-        // what `update_pointer_target` passes through: the colliders of marked players
-        let moderated = app
+        let triggers_see_it = app
             .world_mut()
-            .query_filtered::<Entity, With<BlockedOrBanned>>()
-            .iter(app.world())
-            .collect::<Vec<_>>();
-        let mut colliders = app.world_mut().resource_mut::<AvatarColliders>();
-        let colliders = &mut *colliders;
-        let triggers_see_it = colliders
+            .resource_mut::<AvatarColliders>()
             .collider_data
-            .cast_ray_nearest(origin, Vec3::Z, 6.0, u32::MAX, true, false, None)
+            .cast_ray_nearest(
+                Vec3::new(0.0, PLAYER_COLLIDER_HEIGHT * 0.5, -3.0),
+                Vec3::Z,
+                6.0,
+                u32::MAX,
+                true,
+                false,
+                None,
+            )
             .is_some();
-        let picked = colliders.collider_data.cast_ray_nearest_excluding(
-            origin,
-            Vec3::Z,
-            6.0,
-            u32::MAX,
-            true,
-            false,
-            colliders
-                .lookup
-                .iter()
-                .filter(|(_, entity)| moderated.contains(entity))
-                .map(|(id, _)| id),
-        );
         assert!(triggers_see_it);
-        assert!(picked.is_none());
         let modifiers = response.try_recv().unwrap();
         let [state] = modifiers.as_slice() else {
             panic!("expected one moderated player, got {modifiers:?}")

@@ -750,7 +750,7 @@ impl SceneColliderData {
     /// [`Self::cast_ray_nearest`] that passes through every collider in `exclude`, so what lies
     /// behind one of them can still be hit.
     #[allow(clippy::too_many_arguments)]
-    pub fn cast_ray_nearest_excluding<'a>(
+    pub(crate) fn cast_ray_nearest_excluding<'a>(
         &mut self,
         origin: Vec3,
         direction: Vec3,

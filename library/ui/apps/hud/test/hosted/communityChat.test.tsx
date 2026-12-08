@@ -178,6 +178,12 @@ describe('community chat domain', () => {
     act(() => h.driver.emit({ kind: 'communityOnlineMembers', id: 'c1', members: [member(me(h), 'Me'), member(MOJITO, 'Mojito', 'moderator'), member(BOB, 'Bob')] }))
     expect(chat().communities.find((c) => c.id === 'c1')?.online).toBe(2)
     expect(chat().communities.find((c) => c.id === 'c1')?.members?.map((m) => m.name)).toEqual(['Mojito', 'Bob'])
+    // Bob blocked by the local user and Mojito blocking them: both leave the list, whatever the case
+    act(() => h.driver.emit({ kind: 'friends', available: true, friends: [], received: [], sent: [], blocked: [BOB.toUpperCase()], blockedBy: [MOJITO.toUpperCase()] }))
+    expect(chat().communities.find((c) => c.id === 'c1')?.online).toBe(0)
+    expect(chat().communities.find((c) => c.id === 'c1')?.members).toEqual([])
+    act(() => h.driver.emit({ kind: 'friends', available: true, friends: [], received: [], sent: [], blocked: [], blockedBy: [] }))
+    expect(chat().communities.find((c) => c.id === 'c1')?.members?.map((m) => m.name)).toEqual(['Mojito', 'Bob'])
     // a member leaving and another arriving; a listed member's update (which names them only, so
     // it carries the default role) keeps their listed role
     act(() => h.driver.emit({ kind: 'communityPresence', communityId: 'c1', member: member(BOB, 'Bob'), online: false }))

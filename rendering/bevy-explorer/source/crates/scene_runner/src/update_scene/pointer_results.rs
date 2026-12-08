@@ -2439,6 +2439,54 @@ mod pointer_target_tests {
 
     #[test]
     fn the_pointer_passes_a_scenes_collider_over_another_scenes_parcel() {
+        let (mut world, behind_the_notch) = notch_world();
+
+        world.run_system_once(update_pointer_target).unwrap();
+
+        let hit = world.resource::<WorldPointerTarget>().0.clone().unwrap();
+        assert_eq!(hit.container, behind_the_notch);
+        assert!((hit.camera_distance.0 - 21.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn the_pointer_passes_through_a_player_hidden_by_moderation() {
+        let (mut world, behind_the_notch) = notch_world();
+        // a remote player standing between the camera and the post
+        let player = world.spawn(BlockedOrBanned).id();
+        let id = ColliderId::new(
+            SceneEntityId {
+                id: 600,
+                generation: 0,
+            },
+            None,
+            0,
+        );
+        let mut avatars = world.resource_mut::<AvatarColliders>();
+        avatars.collider_data.set_collider(
+            &id,
+            ColliderBuilder::capsule_y(0.5, 0.4).build(),
+            Some(player),
+        );
+        avatars
+            .collider_data
+            .update_collider_transform(&id, &GlobalTransform::from_xyz(24.0, 2.0, -12.0));
+        avatars.lookup.insert(id, player);
+
+        world.run_system_once(update_pointer_target).unwrap();
+        let hit = world.resource::<WorldPointerTarget>().0.clone().unwrap();
+        assert_eq!(hit.container, behind_the_notch);
+        assert_eq!(hit.ty, PointerTargetType::World);
+
+        world.entity_mut(player).remove::<BlockedOrBanned>();
+        world.run_system_once(update_pointer_target).unwrap();
+        let hit = world.resource::<WorldPointerTarget>().0.clone().unwrap();
+        assert_eq!(hit.container, player);
+        assert_eq!(hit.ty, PointerTargetType::Avatar);
+    }
+
+    /// A scene around a notch, the player in the notch aiming along -z at a post of the scene
+    /// behind it, which the pointer hits 21.5 m away: the world and that post.
+    fn notch_world() -> (World, Entity) {
         // A scene around a notch: parcels (0, 0) and (2, 0), joined by the row (0, 1), (1, 1),
         // (2, 1). The notch at (1, 0), which is not the scene's, spans world x 16 to 32 and z
         // -16 to 0; the scene's row behind it spans z -32 to -16.
@@ -2543,10 +2591,6 @@ mod pointer_target_tests {
             started_frame: 0,
         })));
 
-        world.run_system_once(update_pointer_target).unwrap();
-
-        let hit = world.resource::<WorldPointerTarget>().0.clone().unwrap();
-        assert_eq!(hit.container, behind_the_notch);
-        assert!((hit.camera_distance.0 - 21.5).abs() < 1e-3);
+        (world, behind_the_notch)
     }
 }
