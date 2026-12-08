@@ -9632,6 +9632,10 @@
           "kind": "directory"
         },
         {
+          "name": "CreditsCard",
+          "kind": "directory"
+        },
+        {
           "name": "DateField",
           "kind": "directory"
         },
@@ -10389,6 +10393,27 @@
         },
         {
           "name": "CountBadge.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/CreditsCard",
+      "entries": [
+        {
+          "name": "CreditsCard.figma.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "CreditsCard.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "CreditsCard.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "CreditsCard.tsx",
           "kind": "regular"
         }
       ]
@@ -20319,6 +20344,14 @@
       "sha256": "e4d4e419272750efa3ccecbf741599a644772f1cefeca3dea8fc742bd3c0ba03"
     },
     {
+      "path": "library/ui/components/CreditsCard/CreditsCard.module.css",
+      "sha256": "3a8723a00d596c7442942c2d3e48702cfafcc211b2e667f255f4cd5d89bb2bef"
+    },
+    {
+      "path": "library/ui/components/CreditsCard/CreditsCard.tsx",
+      "sha256": "508f258cd62e7a838113a4ca9e9fc615973d89ff15dc8a6adf71b5820c2970e4"
+    },
+    {
       "path": "library/ui/components/DateField/DateField.module.css",
       "sha256": "a29ae9079a132c16a2392d5fb475c9079622e71ea757d850bc3f2ee422585773"
     },
@@ -20660,7 +20693,7 @@
     },
     {
       "path": "library/ui/components/QuantityButton/QuantityButton.module.css",
-      "sha256": "354d966b7c20071bdb05d4d3f68aa9c7ec52a429e8898cd58bd7f38e9a5e8e32"
+      "sha256": "a27220e698bf0661c8b51fd1394902ff2bd038b146ed0ff5bfb472f1c38243bb"
     },
     {
       "path": "library/ui/components/QuantityButton/QuantityButton.tsx",
@@ -21016,7 +21049,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "c338aff686d2ebd5db596434e9d4e7bebddee87765cb9f4276b4d9aaf7ef8436"
+      "sha256": "f539594e908bb098a38b62b74e6c15169bb29b8d599eafefc68f706c9430845a"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -76966,6 +76999,81 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/CreditsCard/CreditsCard.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsCard/CreditsCard.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsCard/CreditsCard.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsCard/CreditsCard.tsx",
+      "to": "library/ui/components/CreditsCard/CreditsCard.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsCard/CreditsCard.tsx",
+      "to": "library/ui/components/CreditsCard/CreditsCard.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsCard/CreditsCard.tsx",
+      "to": "library/ui/components/CreditsCard/CreditsCard.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsCard/CreditsCard.tsx",
+      "to": "library/ui/components/QuantityStepper/QuantityStepper.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsCard/CreditsCard.tsx",
+      "to": "library/ui/components/QuantityStepper/QuantityStepper.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsCard/CreditsCard.tsx",
+      "to": "library/ui/components/QuantityStepper/QuantityStepper.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsCard/CreditsCard.tsx",
+      "to": "library/ui/components/Tag/Tag.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsCard/CreditsCard.tsx",
+      "to": "library/ui/components/Tag/Tag.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsCard/CreditsCard.tsx",
+      "to": "library/ui/components/Tag/Tag.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsCard/CreditsCard.tsx",
+      "to": "library/ui/foundations/icons/shop.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsCard/CreditsCard.tsx",
+      "to": "library/ui/foundations/icons/shop.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsCard/CreditsCard.tsx",
+      "to": "library/ui/foundations/icons/shop.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/DateField/DateField.tsx",
       "to": "library/ui/components/DateField/DateField.module.css",
       "kind": "native:runtime"
@@ -80218,6 +80326,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/CountBadge/CountBadge.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/CreditsCard/CreditsCard.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/CreditsCard/CreditsCard.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/CreditsCard/CreditsCard.tsx",
       "kind": "test:runtime"
     },
     {
@@ -86863,6 +86986,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/CountBadge/CountBadge.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/CreditsCard/CreditsCard.tsx",
       "kind": "type"
     },
     {
