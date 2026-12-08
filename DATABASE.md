@@ -66,20 +66,24 @@ the data and its operations.
    already there, or when its table is absent under `IF EXISTS`. A step
    statement with nothing to do is skipped and locks nothing: that includes
    `ADD CONSTRAINT` of a constraint already there, `SET UNLOGGED` of an
-   unlogged table, and `DROP CONSTRAINT IF EXISTS` of an absent constraint,
-   for which PostgreSQL would lock the table anyway.
+   unlogged table, and `DROP CONSTRAINT IF EXISTS` of a constraint absent from
+   a table that is there, for which PostgreSQL would lock the table anyway. An
+   absent table is not skipped: the statement fails as PostgreSQL fails it,
+   or does nothing under `ALTER TABLE IF EXISTS`.
    The table locks of the pending steps are taken up front. After the ledger
    is read and before the first pending step, `migrate` locks every table
    that exists and that a pending statement will lock, once, in the
    strongest mode its statements need, in order of first appearance:
-   - ACCESS EXCLUSIVE: a column to add, `SET UNLOGGED`, `ADD CONSTRAINT` other
+   - ACCESS EXCLUSIVE: a column to add (and SHARE ROW EXCLUSIVE on a table an
+     inline `REFERENCES` names), `SET UNLOGGED`, `ADD CONSTRAINT` other
      than a foreign key, `DROP CONSTRAINT IF EXISTS` (and, for a foreign key,
      the table it references), `ALTER COLUMN`'s defaults and `DROP NOT NULL`,
      and the table of an index `DROP INDEX IF EXISTS` drops;
    - SHARE ROW EXCLUSIVE: `CREATE OR REPLACE TRIGGER`'s table, and both tables
      of a foreign key the step adds;
    - SHARE UPDATE EXCLUSIVE: the autovacuum parameters and `COMMENT ON TABLE`
-     or `COLUMN`.
+     or `COLUMN` (a comment on a table's constraint, trigger, policy or rule
+     locks that object, and the table only in ACCESS SHARE).
    A backfill `UPDATE` keeps its own waits, which are on rows, and a view
    stays out (locking one locks its base tables too).
    The locks are taken in attempts, each in a savepoint:
@@ -130,11 +134,17 @@ the data and its operations.
      table that was there before the run (below) waits through its attempts
      with the step tables held. Ship columns and a trigger on a busy table in
      separate deploys.
-   A statement that locks a table the up-front set doesn't hold in its mode
-   (a view, or a table whose state changed after the run's start) waits at
-   most 5 s for it, logged, then puts back the session's own `lock_timeout`;
-   past that wait `migrate` fails with lock_not_available (55P03) and records
-   nothing. Before, each such statement waited on its own, after the earlier
+   Every step statement but a backfill `UPDATE` runs with a 5 s
+   `lock_timeout`, then puts back the session's own. A lock the set holds is
+   granted at once, so the bound only fires on one the set missed: a view's,
+   a table's whose state changed after the run's start (logged), or one a
+   statement takes that its targets don't name. Past that wait `migrate`
+   fails with lock_not_available (55P03) and records nothing, never waiting
+   without a bound. The tests check the targets against the server: in them
+   a predicted miss fails the run, and after each statement every lock above
+   ROW EXCLUSIVE the run holds on a table that was there before it must be
+   one the set covers. The upgrade test applies every step on main that way.
+   Before, each step statement waited on its own, after the earlier
    steps' tables were already locked: a step that added columns to two busy
    tables (`0128_shop_account_listing_legacy_price`, the account listing's
    state and token tables) held the first while it waited up to 5 s for the

@@ -911,9 +911,9 @@ async fn a_view_stays_out_of_the_set() {
     db.drop().await;
 }
 
-/// `conflicting_modes` is PostgreSQL's own conflict table: for each of the
-/// set's modes and each mode a session can hold, a `NOWAIT` request of the
-/// set's mode fails exactly when the held mode is listed.
+/// `mode_conflicts` (and so `conflicting_modes`) is PostgreSQL's own
+/// conflict table: for each mode a request can take and each mode a session
+/// can hold, a `NOWAIT` request fails exactly when the held mode is listed.
 #[tokio::test]
 async fn the_conflicting_modes_are_postgresqls() {
     let Some(db) = fixture("uf-conflicts").await else {
@@ -930,27 +930,339 @@ async fn the_conflicting_modes_are_postgresqls() {
         ("EXCLUSIVE", "ExclusiveLock"),
         ("ACCESS EXCLUSIVE", "AccessExclusiveLock"),
     ];
-    for lock in [SUE, SRE, AE] {
+    for (asked_sql, asked) in modes {
         for (sql, name) in modes {
             let (held, _) = holding(&pool, &format!("LOCK TABLE ul.a IN {sql} MODE")).await;
             let mut asking = pool.begin().await.unwrap();
             let conflicts = sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-                "LOCK TABLE ul.a IN {} MODE NOWAIT",
-                lock.sql()
+                "LOCK TABLE ul.a IN {asked_sql} MODE NOWAIT"
             )))
             .execute(&mut *asking)
             .await
             .is_err();
             assert_eq!(
                 conflicts,
-                lock.conflicting_modes().contains(&name),
-                "{} against a held {name}",
-                lock.sql()
+                mode_conflicts(asked).unwrap().contains(&name),
+                "{asked} against a held {name}"
             );
             asking.rollback().await.unwrap();
             held.rollback().await.unwrap();
         }
     }
+    for lock in [SUE, SRE, AE] {
+        assert_eq!(
+            lock.conflicting_modes(),
+            mode_conflicts(lock.mode()).unwrap()
+        );
+        assert_eq!(
+            lock.sql(),
+            modes.iter().find(|(_, m)| *m == lock.mode()).unwrap().0
+        );
+    }
+    db.drop().await;
+}
+
+/// A set lock covers a held mode when it waits for everyone that mode waits
+/// for: SHARE ROW EXCLUSIVE covers SHARE (`CREATE INDEX`'s), SHARE UPDATE
+/// EXCLUSIVE and itself, and only ACCESS EXCLUSIVE covers EXCLUSIVE.
+#[test]
+fn a_set_lock_covers_the_modes_it_waits_for_everyone_of() {
+    let strong = [
+        "ShareUpdateExclusiveLock",
+        "ShareLock",
+        "ShareRowExclusiveLock",
+        "ExclusiveLock",
+        "AccessExclusiveLock",
+    ];
+    let covered = |lock: TableLock| -> Vec<&str> {
+        strong.iter().copied().filter(|m| lock.covers(m)).collect()
+    };
+    assert_eq!(covered(SUE), ["ShareUpdateExclusiveLock"]);
+    assert_eq!(
+        covered(SRE),
+        [
+            "ShareUpdateExclusiveLock",
+            "ShareLock",
+            "ShareRowExclusiveLock"
+        ]
+    );
+    assert_eq!(covered(AE), strong);
+    for lock in [SUE, SRE, AE] {
+        assert!(lock.covers("AccessShareLock"), "{lock:?}");
+        assert!(!lock.covers("NotALock"), "{lock:?}");
+    }
+}
+
+/// R1's check: the locks above ROW EXCLUSIVE a session holds on tables that
+/// predate the run are each covered by the set, or reported. ROW EXCLUSIVE
+/// and a table the run created are never reported.
+#[tokio::test]
+async fn the_locks_the_set_does_not_cover_are_reported() {
+    let Some(db) = fixture("uf-uncovered").await else {
+        return;
+    };
+    let mut tx = db.pool.begin().await.unwrap();
+    let set = set_of(&mut tx, &[("ul.a", SRE), ("ul.b", SRE), ("ul.t", SUE)]).await;
+    sqlx::raw_sql(
+        "LOCK TABLE ul.a IN SHARE MODE; LOCK TABLE ul.b IN EXCLUSIVE MODE; \
+         LOCK TABLE ul.t IN SHARE UPDATE EXCLUSIVE MODE; LOCK TABLE ul.x IN ROW EXCLUSIVE MODE; \
+         LOCK TABLE ul.c IN SHARE ROW EXCLUSIVE MODE; CREATE TABLE ul.n (id int)",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let made: HashSet<Object> = [Object::Relation("ul.n".into())].into_iter().collect();
+    let missed = uncovered_locks(&mut tx, &set, &made).await.unwrap();
+    assert_eq!(
+        missed,
+        [
+            ("ul.b".to_string(), "ExclusiveLock".to_string()),
+            ("ul.c".to_string(), "ShareRowExclusiveLock".to_string()),
+        ]
+    );
+    let missed = uncovered_locks(&mut tx, &set, &HashSet::new())
+        .await
+        .unwrap();
+    assert!(
+        missed.contains(&("ul.n".to_string(), "AccessExclusiveLock".to_string())),
+        "a table the run didn't create is checked: {missed:?}"
+    );
+    tx.rollback().await.unwrap();
+    db.drop().await;
+}
+
+/// A strict run checks the locks a statement really took: one whose targets
+/// name nothing (here a bare `LOCK TABLE`, taken as a plain statement) but
+/// that locks a table the set doesn't hold fails the test.
+#[tokio::test]
+async fn a_strict_run_fails_on_a_lock_the_targets_miss() {
+    let Some(db) = fixture("uf-strict").await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let outcome = tokio::spawn(async move {
+        let mut tx = pool.begin().await.unwrap();
+        let _ = run_step_statement(
+            &mut tx,
+            "9352_missed",
+            "LOCK TABLE ul.a IN SHARE MODE",
+            &StepStatement::Plain,
+            &[],
+            &HashSet::new(),
+            true,
+        )
+        .await;
+    })
+    .await;
+    let panic = outcome.expect_err("the strict check panics").into_panic();
+    let message = panic.downcast_ref::<String>().cloned().unwrap_or_default();
+    assert!(
+        message.contains("the statement took locks the up-front set doesn't cover")
+            && message.contains("ul.a")
+            && message.contains("ShareLock"),
+        "{message}"
+    );
+    db.drop().await;
+}
+
+/// R2: a statement whose lock the targets miss waits at most the bound in
+/// production too, not the session's own `lock_timeout` (none here).
+#[tokio::test]
+async fn a_lock_the_targets_miss_waits_at_most_the_bound() {
+    let Some(db) = fixture("uf-r2").await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let (holder, _) = holding(&pool, "INSERT INTO ul.a VALUES (2)").await;
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::raw_sql("SET LOCAL lock_timeout = 0")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let started = Instant::now();
+    let err = tokio::time::timeout(
+        Duration::from_secs(30),
+        run_step_statement(
+            &mut tx,
+            "9353_missed",
+            "LOCK TABLE ul.a IN SHARE MODE",
+            &StepStatement::Plain,
+            &[],
+            &HashSet::new(),
+            false,
+        ),
+    )
+    .await
+    .expect("the bound ends the wait")
+    .expect_err("the writer outlasts the bound");
+    assert_eq!(
+        err.as_database_error().and_then(|d| d.code()).as_deref(),
+        Some("55P03"),
+        "{err:?}"
+    );
+    assert!(
+        started.elapsed() >= Duration::from_millis(4_500),
+        "{:?}",
+        started.elapsed()
+    );
+    tx.rollback().await.unwrap();
+    holder.rollback().await.unwrap();
+    db.drop().await;
+}
+
+/// An `UPDATE` keeps the session's own `lock_timeout` (its waits are on
+/// rows): the backfill sees the session's 0, not the bound.
+#[tokio::test]
+async fn an_update_keeps_the_sessions_own_lock_timeout() {
+    let Some(db) = fixture("uf-update").await else {
+        return;
+    };
+    let mut tx = db.pool.begin().await.unwrap();
+    sqlx::raw_sql("SET LOCAL lock_timeout = 0")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let stmt = "UPDATE ul.a SET id = 2 WHERE current_setting('lock_timeout') = '0'";
+    run_step_statement(
+        &mut tx,
+        "9354_backfill",
+        stmt,
+        &classify_step(stmt).unwrap(),
+        &[],
+        &HashSet::new(),
+        true,
+    )
+    .await
+    .unwrap();
+    let id: i32 = sqlx::query_scalar("SELECT id FROM ul.a")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(id, 2);
+    tx.rollback().await.unwrap();
+    db.drop().await;
+}
+
+/// R1 over every form a step may take, main's and the ones main doesn't
+/// use yet: with the set its targets predict held, the statement takes no
+/// lock above ROW EXCLUSIVE the set doesn't cover (checked by the server's
+/// `pg_locks`, not by another reading of the levels). A comment on a
+/// table's constraint, trigger, policy or rule locks that object, and the
+/// table only in ACCESS SHARE, so it needs no set.
+#[tokio::test]
+async fn every_step_form_takes_only_the_locks_its_targets_name() {
+    let Some(db) = fixture("uf-forms").await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    sqlx::raw_sql(
+        "ALTER TABLE ul.b ADD COLUMN a_id int; \
+         ALTER TABLE ul.b ADD CONSTRAINT b_a_fk FOREIGN KEY (a_id) REFERENCES ul.a (id); \
+         CREATE INDEX b_a_idx ON ul.b (a_id); \
+         CREATE FUNCTION ul.trg() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN RETURN NEW; END$$; \
+         CREATE TRIGGER b_trg BEFORE INSERT ON ul.b FOR EACH ROW EXECUTE FUNCTION ul.trg(); \
+         CREATE POLICY b_pol ON ul.b USING (true); \
+         CREATE RULE b_rule AS ON UPDATE TO ul.b DO ALSO NOTHING",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let forms = [
+        ("ALTER TABLE ul.c ADD COLUMN IF NOT EXISTS n int", 1),
+        (
+            "ALTER TABLE ul.c ADD COLUMN IF NOT EXISTS t2 int REFERENCES ul.t (id)",
+            2,
+        ),
+        (
+            "ALTER TABLE ul.c ADD CONSTRAINT c_t_fk FOREIGN KEY (t_id) REFERENCES ul.t(id)",
+            2,
+        ),
+        (
+            "ALTER TABLE ul.x ADD CONSTRAINT x_d_check CHECK (id < 100)",
+            1,
+        ),
+        ("ALTER TABLE ul.x DROP CONSTRAINT IF EXISTS x_c_check", 1),
+        ("ALTER TABLE ul.b DROP CONSTRAINT IF EXISTS b_a_fk", 2),
+        ("ALTER TABLE ul.a ALTER COLUMN id SET DEFAULT 7", 1),
+        ("ALTER TABLE ul.c ALTER COLUMN t_id DROP NOT NULL", 1),
+        (
+            "ALTER TABLE ul.a SET (autovacuum_vacuum_scale_factor = 0)",
+            1,
+        ),
+        ("ALTER TABLE ul.a RESET (autovacuum_vacuum_scale_factor)", 1),
+        (
+            "CREATE OR REPLACE TRIGGER b_trg BEFORE INSERT ON ul.b FOR EACH ROW EXECUTE FUNCTION ul.trg()",
+            1,
+        ),
+        ("COMMENT ON TABLE ul.a IS 'a'", 1),
+        ("COMMENT ON COLUMN ul.a.id IS 'id'", 1),
+        ("COMMENT ON CONSTRAINT x_c_check ON ul.x IS 'c'", 0),
+        ("COMMENT ON TRIGGER b_trg ON ul.b IS 't'", 0),
+        ("COMMENT ON POLICY b_pol ON ul.b IS 'p'", 0),
+        ("COMMENT ON RULE b_rule ON ul.b IS 'r'", 0),
+        ("DROP INDEX IF EXISTS ul.b_a_idx", 1),
+        ("UPDATE ul.a SET id = id", 0),
+    ];
+    for (stmt, tables) in forms {
+        let kind = classify_step(stmt).unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        let set = up_front_set(&mut tx, [(stmt.to_string(), kind.clone())].iter())
+            .await
+            .unwrap();
+        for held in &set {
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                "LOCK TABLE {} IN {} MODE",
+                held.name,
+                held.lock.sql()
+            )))
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        }
+        sqlx::raw_sql(sqlx::AssertSqlSafe(stmt.to_owned()))
+            .execute(&mut *tx)
+            .await
+            .unwrap_or_else(|e| panic!("{stmt}: {e}"));
+        let missed = uncovered_locks(&mut tx, &set, &HashSet::new())
+            .await
+            .unwrap();
+        assert!(missed.is_empty(), "{stmt}: {missed:?} beyond {set:?}");
+        // The server's check comes first; then the count pins the targets.
+        assert_eq!(set.len(), tables, "{stmt}: {set:?}");
+        tx.rollback().await.unwrap();
+    }
+    db.drop().await;
+}
+
+/// N2: a `DROP CONSTRAINT IF EXISTS` on an absent table is not skipped. It
+/// fails as PostgreSQL fails it, and with `ALTER TABLE IF EXISTS` it does
+/// nothing.
+#[tokio::test]
+async fn a_dropped_constraint_on_an_absent_table_fails_unless_the_table_is_optional() {
+    let Some(db) = fixture("uf-n2").await else {
+        return;
+    };
+    let err = migrate(
+        &db.pool,
+        crate::SCHEMA_SQL,
+        &steps(&[(
+            "9355_typo",
+            "ALTER TABLE ul.missing DROP CONSTRAINT IF EXISTS m_check;",
+        )]),
+    )
+    .await
+    .expect_err("PostgreSQL's error");
+    assert!(err.to_string().contains("does not exist"), "{err}");
+    migrate(
+        &db.pool,
+        crate::SCHEMA_SQL,
+        &steps(&[(
+            "9355_optional",
+            "ALTER TABLE IF EXISTS ul.missing DROP CONSTRAINT IF EXISTS m_check;",
+        )]),
+    )
+    .await
+    .unwrap();
     db.drop().await;
 }
 

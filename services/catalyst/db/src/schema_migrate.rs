@@ -523,14 +523,25 @@ pub enum StepStatement {
 /// belongs here.
 const DISPOSABLE: &[&str] = &["ops.rate_limit_buckets"];
 
-/// How long a step statement waits for a table lock the up-front set doesn't
-/// hold ([`run_step_statement`]) before the migration fails, applying and
-/// recording nothing, and can be run again: a view's, or a table's whose
-/// state changed between the run's start and the statement. Every statement
-/// of a running binary on that table queues behind the waiting step, so an
-/// unbounded wait behind one long reader would stall them all. Every other
-/// table lock a step statement takes is taken up front ([`lock_up_front`]).
+/// How long a step statement other than an `UPDATE` waits for any lock
+/// ([`run_step_statement`]) before the migration fails, applying and
+/// recording nothing, and can be run again. A lock the up-front set holds
+/// ([`lock_up_front`]) is granted at once, so the bound only ever fires on
+/// one the set missed: a view's, a table's whose state changed between the
+/// run's start and the statement, or a form whose locks the targets don't
+/// name. Every statement of a running binary on that table queues behind
+/// the waiting step, so an unbounded wait behind one long reader would
+/// stall them all.
 const EXCLUSIVE_LOCK_TIMEOUT: &str = "5s";
+
+/// Whether a run checks its step statements' locks strictly: in this
+/// crate's tests and in the dependents' tests that enable `test-support`
+/// (the catalyst crate's upgrade tests apply every step on main from an old
+/// schema). A statement whose table the set misses then panics instead of
+/// taking the bound, and after each statement every lock above ROW
+/// EXCLUSIVE the run holds on a table that predates it must be one the set
+/// covers ([`uncovered_locks`]).
+const STRICT_LOCKS: bool = cfg!(any(test, feature = "test-support"));
 
 /// The forms a step may take. Additive only: a step adds a column (with `IF
 /// NOT EXISTS`), a constraint, a default, an enum value, drops a constraint,
@@ -819,6 +830,25 @@ async fn constraint_exists(
         .await
 }
 
+/// Whether a `DROP CONSTRAINT IF EXISTS` statement has nothing to drop: its
+/// table is there and holds no constraint of that name. An absent table is
+/// not skipped: the statement then fails as PostgreSQL fails it, or does
+/// nothing and locks nothing when it says `ALTER TABLE IF EXISTS`.
+async fn nothing_to_drop(
+    conn: &mut sqlx::PgConnection,
+    table: &str,
+    name: &str,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT to_regclass($2) IS NOT NULL AND NOT EXISTS (
+             SELECT 1 FROM pg_catalog.pg_constraint WHERE conname = $1 AND conrelid = to_regclass($2))",
+    )
+    .bind(name)
+    .bind(table)
+    .fetch_one(conn)
+    .await
+}
+
 /// Whether an `ADD COLUMN IF NOT EXISTS` statement has nothing to add: its
 /// table is absent and it says `IF EXISTS`, or the table already has every
 /// column it names. One missing column is enough to run it; the others stay
@@ -839,8 +869,8 @@ async fn nothing_to_add(
     Ok(missing_columns(conn, table, columns).await?.is_empty())
 }
 
-/// Runs `stmt`, a step statement that takes its table's ACCESS EXCLUSIVE
-/// lock, waiting at most [`EXCLUSIVE_LOCK_TIMEOUT`] for it, then puts the
+/// Runs `stmt`, a step statement other than an `UPDATE`, waiting at most
+/// [`EXCLUSIVE_LOCK_TIMEOUT`] for any lock it takes, then puts the
 /// transaction's own `lock_timeout` back for the statements after it. Not
 /// `SET LOCAL lock_timeout TO DEFAULT`: that is the value without any `SET` of
 /// the session's (the server's, the database's or the role's), so a session
@@ -925,37 +955,86 @@ impl TableLock {
         }
     }
 
+    /// The mode as `pg_locks.mode` names it.
+    pub fn mode(self) -> &'static str {
+        match self {
+            TableLock::ShareUpdateExclusive => "ShareUpdateExclusiveLock",
+            TableLock::ShareRowExclusive => "ShareRowExclusiveLock",
+            TableLock::AccessExclusive => "AccessExclusiveLock",
+        }
+    }
+
     /// The `pg_locks.mode` of every granted lock this one waits for: the
     /// rows of PostgreSQL's conflict table ("Table-Level Lock Modes").
     pub fn conflicting_modes(self) -> &'static [&'static str] {
-        match self {
-            TableLock::ShareUpdateExclusive => &[
-                "ShareUpdateExclusiveLock",
-                "ShareLock",
-                "ShareRowExclusiveLock",
-                "ExclusiveLock",
-                "AccessExclusiveLock",
-            ],
-            TableLock::ShareRowExclusive => &[
-                "RowExclusiveLock",
-                "ShareUpdateExclusiveLock",
-                "ShareLock",
-                "ShareRowExclusiveLock",
-                "ExclusiveLock",
-                "AccessExclusiveLock",
-            ],
-            TableLock::AccessExclusive => &[
-                "AccessShareLock",
-                "RowShareLock",
-                "RowExclusiveLock",
-                "ShareUpdateExclusiveLock",
-                "ShareLock",
-                "ShareRowExclusiveLock",
-                "ExclusiveLock",
-                "AccessExclusiveLock",
-            ],
-        }
+        mode_conflicts(self.mode()).unwrap_or(&[])
     }
+
+    /// Whether holding this lock covers a lock of `mode` (a `pg_locks.mode`)
+    /// on the same table: every session that `mode` would wait for, this
+    /// one waits for too, so with this one held, `mode` is granted at once.
+    pub fn covers(self, mode: &str) -> bool {
+        mode_conflicts(mode)
+            .is_some_and(|waits| waits.iter().all(|m| self.conflicting_modes().contains(m)))
+    }
+}
+
+/// The `pg_locks.mode` of every granted lock a request of table lock `mode`
+/// waits for: PostgreSQL's conflict table ("Table-Level Lock Modes"). None
+/// for a name that isn't a table lock mode.
+pub fn mode_conflicts(mode: &str) -> Option<&'static [&'static str]> {
+    Some(match mode {
+        "AccessShareLock" => &["AccessExclusiveLock"],
+        "RowShareLock" => &["ExclusiveLock", "AccessExclusiveLock"],
+        "RowExclusiveLock" => &[
+            "ShareLock",
+            "ShareRowExclusiveLock",
+            "ExclusiveLock",
+            "AccessExclusiveLock",
+        ],
+        "ShareUpdateExclusiveLock" => &[
+            "ShareUpdateExclusiveLock",
+            "ShareLock",
+            "ShareRowExclusiveLock",
+            "ExclusiveLock",
+            "AccessExclusiveLock",
+        ],
+        "ShareLock" => &[
+            "RowExclusiveLock",
+            "ShareUpdateExclusiveLock",
+            "ShareRowExclusiveLock",
+            "ExclusiveLock",
+            "AccessExclusiveLock",
+        ],
+        "ShareRowExclusiveLock" => &[
+            "RowExclusiveLock",
+            "ShareUpdateExclusiveLock",
+            "ShareLock",
+            "ShareRowExclusiveLock",
+            "ExclusiveLock",
+            "AccessExclusiveLock",
+        ],
+        "ExclusiveLock" => &[
+            "RowShareLock",
+            "RowExclusiveLock",
+            "ShareUpdateExclusiveLock",
+            "ShareLock",
+            "ShareRowExclusiveLock",
+            "ExclusiveLock",
+            "AccessExclusiveLock",
+        ],
+        "AccessExclusiveLock" => &[
+            "AccessShareLock",
+            "RowShareLock",
+            "RowExclusiveLock",
+            "ShareUpdateExclusiveLock",
+            "ShareLock",
+            "ShareRowExclusiveLock",
+            "ExclusiveLock",
+            "AccessExclusiveLock",
+        ],
+        _ => return None,
+    })
 }
 
 /// A table lock a step statement takes, as its text names it.
@@ -982,9 +1061,17 @@ pub fn lock_targets(stmt: &str, kind: &StepStatement) -> Vec<LockTarget> {
         lock,
     };
     match kind {
-        StepStatement::AddColumns { table: t, .. } | StepStatement::SetUnlogged { table: t } => {
-            vec![table(t, TableLock::AccessExclusive)]
+        // An inline `REFERENCES r` adds a foreign key: SHARE ROW EXCLUSIVE on r.
+        StepStatement::AddColumns { table: t, .. } => {
+            let mut locks = vec![table(t, TableLock::AccessExclusive)];
+            locks.extend(
+                referenced_tables(stmt)
+                    .iter()
+                    .map(|r| table(r, TableLock::ShareRowExclusive)),
+            );
+            locks
         }
+        StepStatement::SetUnlogged { table: t } => vec![table(t, TableLock::AccessExclusive)],
         StepStatement::AddConstraint { table: t, .. } => match foreign_key_reference(stmt) {
             Some(referenced) => vec![
                 table(t, TableLock::ShareRowExclusive),
@@ -1011,6 +1098,23 @@ fn foreign_key_reference(stmt: &str) -> Option<String> {
     // `REFERENCES r (id)` or `REFERENCES r(id)`: the table ends at the `(`.
     let table = w.get(at + 1)?.split('(').next()?.trim_end_matches(';');
     (foreign && !table.is_empty()).then(|| table.to_string())
+}
+
+/// Every table a `REFERENCES r` of `stmt` names, in order.
+fn referenced_tables(stmt: &str) -> Vec<String> {
+    let w = words(stmt);
+    w.iter()
+        .enumerate()
+        .filter(|(_, word)| upper(word) == "REFERENCES")
+        .filter_map(|(at, _)| {
+            let table = w
+                .get(at + 1)?
+                .split('(')
+                .next()?
+                .trim_end_matches([';', ',']);
+            (!table.is_empty()).then(|| table.to_string())
+        })
+        .collect()
 }
 
 /// The locks of a statement [`classify_step`] takes as [`StepStatement::Plain`].
@@ -1055,6 +1159,8 @@ fn plain_lock_targets(stmt: &str) -> Vec<LockTarget> {
                 Some((t, _column)) => table(t.to_string(), TableLock::ShareUpdateExclusive),
                 None => Vec::new(),
             },
+            // `COMMENT ON CONSTRAINT|TRIGGER|POLICY|RULE name ON t` takes its
+            // SHARE UPDATE EXCLUSIVE on the object, and only ACCESS SHARE on t.
             _ => Vec::new(),
         },
         ("DROP", "INDEX") if k(2) == "IF" && k(3) == "EXISTS" => (4..kw.len())
@@ -1566,18 +1672,22 @@ async fn deadlock_timeout_ms(conn: &mut sqlx::PgConnection) -> sqlx::Result<u64>
     Ok(u64::try_from(ms).unwrap_or(0))
 }
 
-/// Runs a step statement that was not skipped. Its table locks are checked,
-/// by oid, against the up-front set: a lock the set holds in its mode or a
-/// stronger one is granted at once, so the statement runs with the
-/// session's own `lock_timeout`. A table the run created (a 0013/0016
-/// prerequisite) is invisible to other sessions, and its lock is granted at
-/// once too. Any other table lock means the set missed it (drift in the skip
-/// checks: a table whose state changed between the run's start and this
-/// statement; target parsing is pinned by a test): the statement is logged
-/// and run with [`run_exclusive`]'s bound, so it waits at most that long,
-/// never without a bound. `strict` (the run's, under test) makes such a miss
-/// a panic instead, so a test whose steps the set misses fails. A view stays
-/// out of the set and takes the bound without a warning.
+/// Runs a step statement that was not skipped. Every one but an `UPDATE`
+/// runs with [`run_exclusive`]'s bound: a lock the up-front set holds in
+/// its mode or a stronger one is granted at once, and so is one on a table
+/// the run created (a 0013/0016 prerequisite, invisible to other sessions),
+/// so the bound only fires on a lock the set missed, and then the statement
+/// waits at most that long, never without a bound. An `UPDATE` keeps the
+/// session's own `lock_timeout`: its waits are on rows.
+///
+/// Its predicted table locks are checked first, by oid, against the set:
+/// one the set doesn't hold means drift in the skip checks (a table whose
+/// state changed between the run's start and this statement) and is logged.
+/// A view stays out of the set without a warning. `strict`
+/// ([`STRICT_LOCKS`]) makes such a miss a panic instead, and after the
+/// statement checks the locks it really took ([`uncovered_locks`]), so a
+/// test whose steps the set misses, or whose targets misread a statement,
+/// fails.
 async fn run_step_statement(
     conn: &mut sqlx::PgConnection,
     step: &str,
@@ -1588,16 +1698,12 @@ async fn run_step_statement(
     strict: bool,
 ) -> sqlx::Result<()> {
     let locks = resolve_locks(conn, &lock_targets(stmt, kind)).await?;
-    let mut bounded = false;
     for lock in &locks {
-        if set
-            .iter()
-            .any(|held| held.oid == lock.oid && held.lock >= lock.lock)
+        if lock.view
+            || set
+                .iter()
+                .any(|held| held.oid == lock.oid && held.lock >= lock.lock)
         {
-            continue;
-        }
-        if lock.view {
-            bounded = true;
             continue;
         }
         let mut created = false;
@@ -1625,16 +1731,64 @@ async fn run_step_statement(
                 lock.lock.sql()
             );
         }
-        bounded = true;
     }
-    if bounded {
-        run_exclusive(conn, stmt).await
-    } else {
+    if words(stmt).first().is_some_and(|w| upper(w) == "UPDATE") {
         sqlx::raw_sql(sqlx::AssertSqlSafe(stmt.to_owned()))
-            .execute(conn)
-            .await
-            .map(|_| ())
+            .execute(&mut *conn)
+            .await?;
+    } else {
+        run_exclusive(conn, stmt).await?;
     }
+    if strict {
+        let missed = uncovered_locks(conn, set, made).await?;
+        assert!(
+            missed.is_empty(),
+            "step {step}: the statement took locks the up-front set doesn't cover: {missed:?}\n{stmt}"
+        );
+    }
+    Ok(())
+}
+
+/// The locks this session holds above ROW EXCLUSIVE on a table (or a
+/// partitioned table) that the run didn't create and that `set` doesn't
+/// cover ([`TableLock::covers`]), as `(table, pg_locks.mode)`. The forms a
+/// step takes reach no other relation kind with such a lock but the index a
+/// `DROP INDEX` drops, whose table the set holds. ROW EXCLUSIVE and weaker
+/// (a backfill's writes and reads) stay outside the set by design.
+pub async fn uncovered_locks(
+    conn: &mut sqlx::PgConnection,
+    set: &[HeldLock],
+    made: &HashSet<Object>,
+) -> sqlx::Result<Vec<(String, String)>> {
+    let created: Vec<String> = made
+        .iter()
+        .filter_map(|object| match object {
+            Object::Relation(r) => Some(r.clone()),
+            _ => None,
+        })
+        .collect();
+    let held: Vec<(i64, String, String)> = sqlx::query_as(
+        "SELECT l.relation::int8, l.relation::regclass::text, l.mode \
+         FROM pg_catalog.pg_locks l JOIN pg_catalog.pg_class c ON c.oid = l.relation \
+         WHERE l.pid = pg_backend_pid() AND l.locktype = 'relation' AND l.granted \
+           AND c.relkind IN ('r', 'p') AND l.relation::int8 >= 16384 \
+           AND l.mode IN ('ShareUpdateExclusiveLock', 'ShareLock', 'ShareRowExclusiveLock', \
+                          'ExclusiveLock', 'AccessExclusiveLock') \
+           AND l.relation NOT IN (SELECT to_regclass(n)::oid FROM unnest($1::text[]) AS n \
+                                  WHERE to_regclass(n) IS NOT NULL) \
+         ORDER BY 2, 3",
+    )
+    .bind(&created)
+    .fetch_all(conn)
+    .await?;
+    Ok(held
+        .into_iter()
+        .filter(|(oid, _, mode)| {
+            !set.iter()
+                .any(|lock| lock.oid == *oid && lock.lock.covers(mode))
+        })
+        .map(|(_, table, mode)| (table, mode))
+        .collect())
 }
 
 /// What a database lacks of the layout: objects absent, and columns absent
@@ -2351,7 +2505,7 @@ async fn migrate_in_one(
                     constraint_exists(&mut tx, table, name).await?
                 }
                 StepStatement::DropConstraint { table, name } => {
-                    !constraint_exists(&mut tx, table, name).await?
+                    nothing_to_drop(&mut tx, table, name).await?
                 }
                 StepStatement::CreateFunction { schema, name } => {
                     exists(
@@ -2374,7 +2528,7 @@ async fn migrate_in_one(
             if skip {
                 continue;
             }
-            run_step_statement(&mut tx, &step.name, stmt, kind, &set, &made, cfg!(test)).await?;
+            run_step_statement(&mut tx, &step.name, stmt, kind, &set, &made, STRICT_LOCKS).await?;
         }
         record_steps(&mut *tx, std::slice::from_ref(step), false).await?;
         done.steps.push(step.name.clone());
