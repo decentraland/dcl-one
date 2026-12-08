@@ -22,7 +22,7 @@ describe('spreadGap', () => {
   })
 
   it('never leaves the columns wider than the row', () => {
-    for (let width = 203; width < 2400; width += 7) {
+    for (let width = 203; width < 2400; width += 7.125) {
       const gap = spreadGap(width, 203)
       const count = Math.max(1, Math.floor((width + gap) / (203 + gap)))
       expect(count * 203 + (count - 1) * gap).toBeLessThanOrEqual(width)
@@ -31,18 +31,35 @@ describe('spreadGap', () => {
 })
 
 describe('the grid beside the item panel', () => {
-  let resized: (() => void) | undefined
+  // The observer of the scroller now observed, which reports its content box (its width less 25px of padding).
+  let report: (() => void) | undefined
   afterEach(() => {
     vi.unstubAllGlobals()
-    resized = undefined
+    report = undefined
   })
+  const stubObserver = (): void =>
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(private readonly callback: (entries: { contentRect: { width: number } }[]) => void) {}
+        observe(el: HTMLElement) {
+          report = () => this.callback([{ contentRect: { width: Number(el.dataset.width ?? 0) - 25 } }])
+          // an observer reports the size once on observing
+          report()
+        }
+        // a disconnected observer tells nothing more
+        disconnect() {
+          report = undefined
+        }
+      }
+    )
 
-  /** A scroller of `width` (12px and 13px of padding inside it) holding a grid of 203px columns. */
+  /** A scroller of `width` holding a grid of 203px columns. */
   function Section({ width, panelOpen }: { width: number; panelOpen: boolean }): React.JSX.Element {
     const scroller = useRef<HTMLDivElement>(null)
     const closed = useClosedWidth(scroller, panelOpen)
     return (
-      <div ref={scroller} data-testid="scroller" data-width={width} style={{ paddingLeft: 12, paddingRight: 13 }}>
+      <div ref={scroller} data-testid="scroller" data-width={width}>
         <ClosedWidth.Provider value={closed}>
           <Grid />
         </ClosedWidth.Provider>
@@ -54,33 +71,17 @@ describe('the grid beside the item panel', () => {
   }
 
   it('keeps the gap it had with the panel closed while the panel is open, so the columns that stay keep their places', () => {
-    vi.stubGlobal(
-      'ResizeObserver',
-      class {
-        constructor(callback: () => void) {
-          resized = callback
-        }
-        observe() {}
-        // a disconnected observer tells nothing more
-        disconnect() {
-          resized = undefined
-        }
-      }
-    )
-    // jsdom lays nothing out: the scroller's width is whatever the test says
-    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) {
-      return Number(this.dataset.width ?? 0)
-    })
+    stubObserver()
     const view = render(<Section width={1343} panelOpen={false} />)
     const grid = view.getByTestId('grid')
-    // 1343px less its 25px of padding: six columns 20px apart, from the left edge
+    // a 1318px content box: six columns 20px apart, from the left edge
     expect(grid.style.columnGap).toBe('20px')
     expect(grid.style.justifyContent).toBe('start')
 
     // the panel opens and the scroller narrows to a width that would spread four columns 37.66px apart: the gap stays
     expect(spreadGap(950 - 25, 203)).toBe(37.66)
     view.rerender(<Section width={950} panelOpen />)
-    act(() => resized?.())
+    act(() => report?.())
     expect(grid.style.columnGap).toBe('20px')
 
     // closed again, it follows the scroller's width
@@ -88,8 +89,22 @@ describe('the grid beside the item panel', () => {
     expect(grid.style.columnGap).toBe(`${spreadGap(1300 - 25, 203)}px`)
   })
 
-  it('leaves the CSS spacing alone until the scroller has a width', () => {
+  it('spaces a fractional row by its fractional width, so every column the CSS fits still fits', () => {
+    stubObserver()
+    // a 1100.625px content box, which a scaled HUD gives: five 203px columns fit 12px apart, and one rounded up to
+    // 1101px would spread them 21.5px apart, too wide by 0.375px, leaving four
+    const view = render(<Section width={1125.625} panelOpen={false} />)
+    const gap = parseFloat(view.getByTestId('grid').style.columnGap)
+    expect(gap).toBe(21.4)
+    expect(5 * 203 + 4 * gap).toBeLessThanOrEqual(1100.625)
+  })
+
+  it('leaves the CSS spacing alone until the scroller has a width, or without an observer', () => {
+    stubObserver()
     const view = render(<Section width={0} panelOpen={false} />)
     expect(view.getByTestId('grid').style.columnGap).toBe('')
+    vi.stubGlobal('ResizeObserver', undefined)
+    const bare = render(<Section width={1343} panelOpen={false} />)
+    expect(bare.getAllByTestId('grid')[1]!.style.columnGap).toBe('')
   })
 })

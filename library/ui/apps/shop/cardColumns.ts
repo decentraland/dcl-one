@@ -21,21 +21,21 @@ export function spreadGap(width: number, column: number): number {
 /** The scroller's content width the last time no item panel was open beside it; null before it was measured. */
 export const ClosedWidth = createContext<number | null>(null)
 
-/** `scroller`'s content width, measured while `panelOpen` is false and kept, unchanged, while it is true. */
+/**
+ * `scroller`'s content width, measured while `panelOpen` is false and kept, unchanged, while it is true. The observer's
+ * content box: fractional and in layout pixels (a scaled HUD's widths are rarely whole, and a width rounded up would
+ * spread one column too few), reported once on observing and then on each change. None without an observer.
+ */
 export function useClosedWidth(scroller: RefObject<HTMLElement | null>, panelOpen: boolean): number | null {
   const [width, setWidth] = useState<number | null>(null)
   useLayoutEffect(() => {
     const el = scroller.current
-    if (el == null || panelOpen) return
-    const measure = (): void => {
-      const style = getComputedStyle(el)
-      const width = el.clientWidth - parseFloat(style.paddingLeft || '0') - parseFloat(style.paddingRight || '0')
+    if (el == null || panelOpen || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver((entries) => {
+      const measured = entries[entries.length - 1]?.contentRect.width ?? 0
       // No width yet (laid out hidden, or not at all): the CSS's own spacing until there is one.
-      setWidth(width > 0 ? width : null)
-    }
-    measure()
-    if (typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(measure)
+      setWidth(measured > 0 ? measured : null)
+    })
     observer.observe(el)
     return () => observer.disconnect()
   }, [scroller, panelOpen])

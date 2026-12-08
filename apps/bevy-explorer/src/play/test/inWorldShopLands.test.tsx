@@ -166,6 +166,20 @@ describe('in-world shop lands', () => {
     expect(await screen.findByText('No LAND on sale matches “genesis”')).toBeInTheDocument()
   })
 
+  it('keeps a section the player picks while a search typed in Lands is still on its way', async () => {
+    serve({ flags: MARKETPLACE_ON, pages: () => ({ data: [], total: 0 }) })
+    renderShop()
+    await openLands()
+    expect(await screen.findByText('No LAND on sale right now', {}, { timeout: 5000 })).toBeInTheDocument()
+    await userEvent.type(screen.getByPlaceholderText('Search LAND'), 'gen')
+    // All, before the search's debounce runs out: the search typed in Lands takes nobody anywhere once it lands
+    await userEvent.click(screen.getByRole('tab', { name: 'All' }))
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 600))
+    })
+    expect(screen.getByRole('tab', { name: 'All' })).toHaveAttribute('aria-selected', 'true')
+  })
+
   it('sends a LAND to its page on the web Shop once the player agrees to leave', async () => {
     serve({ flags: MARKETPLACE_ON })
     const open = vi.spyOn(window, 'open').mockReturnValue(null)

@@ -214,19 +214,21 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   }, [])
   // The search box searches the section it is in (searchable): the catalogue's items, RESALE NAME's NAMEs, the LAND on
   // sale. From the All home a typed search goes into the wearables catalogue, and on Names into RESALE NAME (UNIQUE NAME's
-  // own field is its search); the debounce's first run (an empty box) goes nowhere.
+  // own field is its search), only while the player is still where they typed it: a section picked meanwhile wins. The
+  // debounce's first run (an empty box) goes nowhere.
   const sectionNow = useRef(section)
   sectionNow.current = section
   useEffect(() => {
     const search = draft.trim().toLowerCase()
+    const typedIn = sectionNow.current
     const t = setTimeout(() => {
       setFilters((f) => (f.search === search ? f : { ...f, search }))
       setPage(0)
       setResalePage(0)
       setLandsPage(0)
-      if (search === '') return
-      if (sectionNow.current === 'all') setSection('wearables')
-      if (sectionNow.current === 'names') setNameTab('resale')
+      if (search === '' || sectionNow.current !== typedIn) return
+      if (typedIn === 'all') setSection('wearables')
+      if (typedIn === 'names') setNameTab('resale')
     }, SEARCH_DEBOUNCE_MS)
     return () => clearTimeout(t)
   }, [draft])
