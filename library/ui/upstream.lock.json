@@ -916,16 +916,17 @@
           ]
         },
         "library/ui/figma/review/scripts/capture-browser.d.mts": {
-          "sha256": "b72ded8f482da4a137ddcf77c080c74a4d2da8627c6fc99be2e3d3e6e8790ed7",
+          "sha256": "73ebf6e89242e93000b6e5b08f17d1e3034982ecefab2d3032c44ac1aa58fed9",
           "fds": null,
           "deviation": [
             "capture-removed",
             "navigation-settle",
-            "start-time-limit"
+            "start-time-limit",
+            "shared-browser-candidates"
           ]
         },
         "library/ui/figma/review/scripts/capture-browser.mjs": {
-          "sha256": "6ea566de496ee5b90d88ea27befe10aad27fb8593e9810cd9721635b8bcdf834",
+          "sha256": "0476ad85577d63310d12f02138861289fa6c01ae36ed2edb9577d0be24b3f2ce",
           "fds": null,
           "deviation": [
             "bot-review-279-b",
@@ -934,7 +935,8 @@
             "request-scope-hardening",
             "start-time-limit",
             "startup-diagnostics",
-            "capture-port-readiness"
+            "capture-port-readiness",
+            "shared-browser-candidates"
           ]
         },
         "library/ui/figma/review/scripts/capture-teardown.mjs": {
@@ -951,14 +953,15 @@
           ]
         },
         "library/ui/figma/review/scripts/check-build.mjs": {
-          "sha256": "f903ff082456fcb9893d59b93fd10b4411d8264c070b58273eba7aa7ff89ee8b",
+          "sha256": "de8d6e4b1e2369e15734d6abdd3350bf89ccb27a3a237559658f5893c650a687",
           "fds": null,
           "deviation": [
             "bot-review-279-c",
             "dcl-one-only",
             "navigation-settle",
             "request-scope-hardening",
-            "review-followup-2"
+            "review-followup-2",
+            "shared-browser-candidates"
           ]
         },
         "library/ui/figma/review/src/components/StateMatrix.module.css": {
@@ -2252,7 +2255,7 @@
           }
         },
         "library/ui/figma/review/test/capture-browser.test.ts": {
-          "sha256": "f1e301814d8021c6b9c2ffe8d6b20ac75369795a95fe0387108c5e96780cc74e",
+          "sha256": "657c8e33e13e96e074bd7029d064ceac3398bf4cfa4b630d5c198f27152849c8",
           "fds": null,
           "deviation": [
             "bot-review-279-b",
@@ -2260,7 +2263,8 @@
             "dcl-one-only",
             "headless-desktop-pointer",
             "start-time-limit",
-            "startup-diagnostics"
+            "startup-diagnostics",
+            "shared-browser-candidates"
           ]
         },
         "library/ui/figma/review/test/capture-teardown.test.ts": {
@@ -2327,7 +2331,7 @@
           "deviation": "dcl-one-only"
         },
         "library/ui/figma/review/test/runtime-cascade.test.ts": {
-          "sha256": "be44aa5ba723b62043c515e2fe2bdb9a953989b11df880dc5b15ec303c012ca9",
+          "sha256": "cdcd586c811bf6123c8b6d732071654647e9066d5dae033441a5d7011e7fadea",
           "fds": null,
           "deviation": "dcl-one-only"
         },
@@ -4431,7 +4435,7 @@
           }
         },
         "library/ui/figma/test/image-metadata.test.ts": {
-          "sha256": "d22b53fcdf285cde112333706ef769c8993e8fe1d26e53fb5e67ae1f3bac749b",
+          "sha256": "33df78511068469d2613bebed18230526a0ba0f6e448507a083ab59733a4c04c",
           "fds": null,
           "deviation": [
             "dcl-one-only",
@@ -4521,7 +4525,7 @@
         "generated": "Generated Review output (figma/review/src/generated and figma/review/src/review/catalog.json) is regenerated here by this tree's generator and figma.config.json from the pinned capture: it differs from figma-design-system's committed output wherever the ports above, the keyless context or the imageFills placeholder differ. figma diff against the fetched cache reports no change.",
         "generation-import-closure": "components/generation.json binds the import closure of the install process instead of every tooling module (docs/adr/2026-11-11-generation-binds-installer-import-closure.md). module-graph.mjs computes the closure without dependencies and fails closed on any import it cannot resolve to one tracked file or a sanctioned package; componentModulePaths selects the fixed inputs, that closure and non-code files under figma/src from lock-verified bytes, and the generation record is schema 2. dcl-figma install runs in its own process (src/install-main.ts), so the modules it loads are the closure; createApp moves to src/app-context.ts so that process does not load the sync tooling. The install and offline inventories still require every candidate module to be tracked and pinned.",
         "hand-written-components": "Hand-written public components are plain tracked source in library/ui/components: a top-level directory the public component table does not name. The installer carries them into the published tree byte for byte and refuses a plan that writes into one; the common inspector checks them as tracked, materialized TypeScript and CSS with no Figma URL or key-shaped value, LFS pointer or known generator marker (a mapping header is not one), and the lock never pins them. lock-digests --write regenerates the public foundation and component tables from the staged manifests, keeps a table whose manifest does not validate and then exits 1.",
-        "hand-written-icons": "Hand-written icons are plain tracked source in library/ui/foundations (icon-additions.tsx): foundations/index.ts exports each one in place of the generated icon of the same name, which stays in the generated files, iconComponents and the Review. The public foundation table pins them as dcl-one source, so the materialized foundation count includes them.",
+        "hand-written-icons": "Hand-written icons are plain tracked source in library/ui/foundations (icon-additions.tsx): foundations/index.ts exports each one in place of the generated icon of the same name, which stays in the generated files, iconComponents and the Review, or as an icon the pinned capture predates (GeneralClock, design system node 3846:32331; GeneralCloseThick, 3770:60735), which has no generated counterpart until a capture bump brings it. The public foundation table pins them as dcl-one source, so the materialized foundation count includes them.",
         "hand-written-public-components": "Public library components are written by hand from templates/component/ per docs/ui-standards.md; generation backs the Review previews only. The maintainer skill covers the Figma pipeline (port and Review) and sends a new public component to the template instead of components/promotion.json or promotion.include, the consumer skill attributes a difference to the capture the mappings follow, and MAINTENANCE.md describes components/ as hand-written components and previews as not public components.",
         "headless-desktop-pointer": "Headless captures initialize a desktop pointer independently of physical input devices on the runner; explicit touch emulation overrides it. Browser tests assert the primary and restored input capabilities without changing component styles or hover assertions.",
         "icon-paint-scope": "Local fix, not yet in figma-design-system: paint inside a clipPath or a mask no longer counts as an icon color when the generator decides whether an icon is monochrome. A clip path uses only geometry and a mask only luminance, so a single-color icon drawn through either now follows currentColor instead of keeping a fixed #fcfcfc (17 foundations icons, among them general/secondary-bar-wearables and general/controls, which kept their white fill on a dark-labelled TitleBar section). Paint inside a mask is still written unchanged. The public foundations icons and foundations/source.json are regenerated through the supported installer.",
@@ -4556,6 +4560,7 @@
         "review-followup-2": "Second review follow-up on the capture-free head: retirement cleanup never writes the fetch-source cache (publication skips figma/figma-snapshot, apply-retirements changes only tracked outputs, and the guard treats cache artifacts as identity only, since generation already drops retired items through the committed ledger); runtime propagates every load failure of a configured capture instead of an empty map; the trusted key scan concludes failure when it cannot run on a fork head; check-build rejects a failed server close, closes open connections, and declares its open and createServer test options.",
         "review-followup-3": "Review follow-up after the capture-free port: the fetch-source cache swap moves the old cache into a fresh mkdtemp backup instead of a pid-named one, so a backup left by a killed run never blocks or is reused, and when the move back also fails it throws an FdsCacheError that keeps the original failure as cause and names the backup path; tests: base64 -d instead of base64 --decode, explicit timeouts for the census and the review server path tests, a real 302 redirect chain and an escape after the final audit render in check-build, and an own deviation code named constructor accepted by lock-digests.",
         "seal-removed": "port:9c6dfbe6 installs foundations through the installation subset of promotion/promote.ts. The seal is removed together with promotion manifests, promotion verification and release publication. The shared command generates only from the verified cache, preserves maintained files, stages a complete target, detects concurrent changes and rolls back failed publication. Dev2 extends this same command with components.",
+        "shared-browser-candidates": "The Chromium candidate list lives once in capture-browser.mjs (browserCandidates, the default of findBrowser), and the dcl-one browser tests and check scripts use it instead of their own copies.",
         "single-component-module-pin": "The public component table pins components/generation.json once: output origins name the source and transform and do not repeat the generator module list, and the policy checks every module in that record against the source lock and the index. A table that still carries a per-output module map is refused.",
         "skill-kit-followups": "Consumer skill and kit follow-ups: the skill's plugin script reads boolean and text component properties, skips text layers of nested instances, collects only visible text (a TEXT property only when a visible layer shows it), drops a name two visible texts disagree on and reports it and refuses a node without a main component; design text goes in single quotes, never double quotes; the mapping-only scope and the preflight's expected exit 1 are stated. The kit refuses every conflict (foreign or unreadable skill, newer or unordered version, symlinked .claude or .claude/skills) before it writes, orders versions by semver, hashes paths with / and CRLF as LF with framed entries, and check names install --force for a newer install. resolve --batch reads a relative path from the directory the package's figma script was run in. Figma BOOLEAN properties travel apart from variants as booleanProperties (batch, MCP, --boolean): one the mapping does not read is an unmapped-figma-property warning, one it reads as a variant does not fit, an unread variant still refuses a name match, and usageFor and propTranslation report the booleans given. check reports an install hashed by an earlier kit as stale, not as edited; an unreadable manifest or one from another library's kit is refused without --force.",
         "start-time-limit": "openSession waits for the DevTools port file up to a time limit of 30 seconds, which a caller sets with startTimeoutMs, in place of 100 polls of 100 ms. On a loaded CI runner Chrome was alive after 10 seconds and had not written the file, and the Sites header geometry suite failed. This replaces the polling budget that startup-diagnostics names; the launch flags, the abort behavior and the failure messages are unchanged.",
@@ -4617,7 +4622,7 @@
         }
       },
       "icon-additions.tsx": {
-        "sha256": "fd2b07c18fba223f7fa5009fac0782e3044a7b9f7310805bce572452831aa9b9",
+        "sha256": "296b69e511bc44768eef0e12986bade13cf9cd6e41ba25253f1ea2bf020bc775",
         "origin": {
           "kind": "source",
           "repository": "https://github.com/decentraland/dcl-one"
@@ -4736,7 +4741,7 @@
         }
       },
       "index.ts": {
-        "sha256": "2e10ee4f5058b2fa71a91af6a5da00f8da8fc3e73327dcbbbee37526f6c4fe55",
+        "sha256": "bcacd0dfe81ea68b60350def9afe5ddda3743845e451e906fc8b065add709333",
         "origin": {
           "kind": "source",
           "repository": "https://github.com/decentraland/dcl-one"
