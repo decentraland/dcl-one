@@ -68,12 +68,13 @@ const LEASE_MARGIN: Duration = Duration::from_secs(60);
 /// Profiles whose sync sources are asked at the same time.
 const PEER_QUESTIONS: usize = 4;
 
-/// The longest a claim waits for the sync sources: two requests' limits,
-/// a third of [`LEASE_MARGIN`].
+/// The longest a claim waits for the sync sources: two waves of
+/// [`PEER_QUESTIONS`] at the request limit with room to spare, well inside
+/// [`LEASE_MARGIN`].
 const PEER_WAIT: Duration = if cfg!(test) {
-    Duration::from_secs(2)
+    Duration::from_millis(2500)
 } else {
-    Duration::from_secs(20)
+    Duration::from_secs(25)
 };
 /// How long giving the stopped run's jobs back may take before the lease is
 /// left to do it.
@@ -514,7 +515,21 @@ impl Worker {
                 return None;
             }
         };
-        let held = self.ask_peers(&claimed, &seen).await;
+        // The checks that need no source first, so the sources are asked
+        // only about the profiles that could reach the renderer.
+        let mut screened = HashMap::new();
+        for job in &claimed {
+            if job.attempts <= self.settings.max_attempts {
+                let verdict = self.screen(&job.entity_id, seen.get(&job.entity_id)).await;
+                screened.insert(job.entity_id.clone(), verdict);
+            }
+        }
+        let asked = claimed
+            .iter()
+            .filter(|job| matches!(screened.get(&job.entity_id), Some(Ok(None))))
+            .map(|job| job.entity_id.clone())
+            .collect();
+        let held = self.ask_peers(asked).await;
         let mut entries = Vec::new();
         let mut hashes = HashMap::new();
         for job in &claimed {
@@ -529,10 +544,15 @@ impl Worker {
                 .await;
                 continue;
             }
-            match self
-                .judge(job, seen.get(&job.entity_id), held.get(&job.entity_id))
-                .await
-            {
+            let verdict = match screened.remove(&job.entity_id) {
+                Some(Ok(Some(verdict))) => Ok(verdict),
+                Some(Err(e)) => Err(e),
+                _ => {
+                    self.judge(job, seen.get(&job.entity_id), held.get(&job.entity_id))
+                        .await
+                }
+            };
+            match verdict {
                 Ok(Verdict::Close(closed)) => {
                     self.close_as(&job.entity_id, claim, closed, closed.label())
                         .await
@@ -766,34 +786,16 @@ impl Worker {
         Ok(rows.into_iter().map(|s| (s.entity_id.clone(), s)).collect())
     }
 
-    /// With peers, what the sync sources say of each claimed profile that
-    /// could reach the renderer (a current profile with an avatar, not
-    /// withheld or past its attempts). [`PEER_QUESTIONS`] profiles at a time,
+    /// With peers, what the sync sources say of `asked`, the claimed profiles
+    /// that passed [`Self::screen`]. [`PEER_QUESTIONS`] profiles at a time,
     /// each asking every source at once, so a backfill sends the sources a
     /// bounded load; and for [`PEER_WAIT`] at most, so sources that do not
     /// answer cannot spend the lease's margin before the renderer starts. A
     /// profile not asked by then goes back uncounted.
-    async fn ask_peers(
-        &self,
-        claimed: &[Claimed],
-        seen: &HashMap<String, Seen>,
-    ) -> HashMap<String, Result<bool, String>> {
+    async fn ask_peers(&self, asked: Vec<String>) -> HashMap<String, Result<bool, String>> {
         let Some(peers) = &self.peers else {
             return HashMap::new();
         };
-        let asked: Vec<String> = claimed
-            .iter()
-            .filter(|job| job.attempts <= self.settings.max_attempts)
-            .filter(|job| !self.storage.withholds(&job.entity_id))
-            .filter(|job| {
-                seen.get(&job.entity_id).is_some_and(|s| {
-                    s.entity_type == "profile"
-                        && !s.replaced
-                        && s.avatar.as_ref().is_some_and(|a| a.0.is_object())
-                })
-            })
-            .map(|job| job.entity_id.clone())
-            .collect();
         let deadline = tokio::time::Instant::now() + PEER_WAIT;
         let mut answers = futures::stream::iter(asked)
             .map(|entity| {
@@ -813,34 +815,27 @@ impl Worker {
         held
     }
 
-    /// Whether `job` needs the renderer, in this order: no profile here or a
-    /// replaced one nobody waits for (superseded); withheld, pictures already
-    /// stored, the profile's own snapshot files, no avatar (skipped); with an
-    /// origin, a profile the sync sources hold (the origin's, as `held`
-    /// says); an avatar another entity was drawn with (its pictures are kept
-    /// for this one); otherwise the avatar to draw.
-    async fn judge(
-        &self,
-        job: &Claimed,
-        seen: Option<&Seen>,
-        held: Option<&Result<bool, String>>,
-    ) -> anyhow::Result<Verdict> {
-        let entity = job.entity_id.as_str();
+    /// What closes `entity` without the sync sources, in this order: no
+    /// profile here or a replaced one nobody waits for (superseded); withheld,
+    /// pictures already stored, the profile's own snapshot files, no avatar
+    /// (skipped). `None`: it goes on to [`Self::judge`].
+    async fn screen(&self, entity: &str, seen: Option<&Seen>) -> anyhow::Result<Option<Verdict>> {
+        let close = |closed| Ok(Some(Verdict::Close(closed)));
         let Some(seen) = seen.filter(|s| s.entity_type == "profile") else {
-            return Ok(Verdict::Close(Closed::Superseded));
+            return close(Closed::Superseded);
         };
         if seen.replaced {
-            return Ok(Verdict::Close(Closed::Superseded));
+            return close(Closed::Superseded);
         }
         if self.storage.withholds(entity) {
-            return Ok(Verdict::Close(Closed::Skipped));
+            return close(Closed::Skipped);
         }
         // Stored means readable, as a reader needs them: a row whose blob
         // cannot be read is drawn again.
         if self.cache.get(entity, ImageKind::Face).await.is_some()
             && self.cache.get(entity, ImageKind::Body).await.is_some()
         {
-            return Ok(Verdict::Close(Closed::Skipped));
+            return close(Closed::Skipped);
         }
         let carries = |kind: ImageKind| seen.file_keys.iter().any(|key| key == kind.content_key());
         if carries(ImageKind::Face)
@@ -852,9 +847,30 @@ impl Worker {
                 .await?
                 .is_some()
         {
-            return Ok(Verdict::Close(Closed::Skipped));
+            return close(Closed::Skipped);
         }
-        let Some(avatar) = seen.avatar.as_ref().map(|a| &a.0).filter(|a| a.is_object()) else {
+        if !seen.avatar.as_ref().is_some_and(|a| a.0.is_object()) {
+            return close(Closed::Skipped);
+        }
+        Ok(None)
+    }
+
+    /// Whether `job`, past [`Self::screen`], needs the renderer: with an
+    /// origin, a profile the sync sources hold (the origin's, as `held`
+    /// says); an avatar another entity was drawn with (its pictures are kept
+    /// for this one); otherwise the avatar to draw.
+    async fn judge(
+        &self,
+        job: &Claimed,
+        seen: Option<&Seen>,
+        held: Option<&Result<bool, String>>,
+    ) -> anyhow::Result<Verdict> {
+        let entity = job.entity_id.as_str();
+        let Some(avatar) = seen
+            .and_then(|s| s.avatar.as_ref())
+            .map(|a| &a.0)
+            .filter(|a| a.is_object())
+        else {
             return Ok(Verdict::Close(Closed::Skipped));
         };
         // Before the reuse below too: a profile the origin draws takes no

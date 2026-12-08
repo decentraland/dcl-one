@@ -773,6 +773,15 @@ async fn with_an_origin_a_profile_the_sync_sources_hold_is_left_to_it() {
     drain(&f).await;
     assert_eq!(status(&f.pool, &first).await, "skipped");
     assert_eq!(asked(&first), before);
+
+    // One drawn here, asked for again, closes on its stored pictures with no
+    // question to the sources.
+    let before = asked(&here);
+    ask(&f.pool, &here).await;
+    assert_eq!(status(&f.pool, &here).await, "queued");
+    drain(&f).await;
+    assert_eq!(status(&f.pool, &here).await, "skipped");
+    assert_eq!(asked(&here), before);
 }
 
 #[tokio::test]
