@@ -16,7 +16,7 @@ use bevy::{
 };
 use clap::Parser;
 use console::log_ring::LogRingLayer;
-use dcl_deno_ipc::init_runtime;
+use dcl_deno_ipc::{init_runtime, InvalidSandboxOverride, SandboxRefused};
 use mimalloc::MiMalloc;
 use perf_output::{
     layer::PerfLogLayer,
@@ -252,8 +252,7 @@ fn main() {
                 std::sync::atomic::Ordering::SeqCst,
             );
             if let Err(error) = init_runtime() {
-                startup_error(&format!("failed to start the scene runtime: {error:#}"));
-                1
+                scene_runtime_startup_error(error)
             } else {
                 // the autopilot ends its run with a code, success or failure
                 let exit = decentraland_app.build(decentraland_app_config).run();
@@ -364,6 +363,16 @@ fn check_csv_folder(path: Option<&std::path::Path>, autopilot: bool) -> Result<(
         folder.display()
     ));
     Err(UserError(BENCHMARK_OUTPUT_ERROR))
+}
+
+fn scene_runtime_startup_error(error: anyhow::Error) -> i32 {
+    let message = format!("failed to start the scene runtime: {error:#}");
+    startup_error(&message);
+    if error.is::<InvalidSandboxOverride>() || error.is::<SandboxRefused>() {
+        return 1;
+    }
+    // Preserve the crash marker and panic diagnostics for an unexpected startup failure.
+    panic!("{message}");
 }
 
 /// The reason a launch stops before the app runs. It is logged, and also appended to the session
@@ -594,6 +603,20 @@ mod tests {
     use std::{ffi::OsString, path::Path};
 
     use super::*;
+
+    #[test]
+    fn scene_runtime_configuration_failures_exit_gracefully() {
+        let invalid_override =
+            anyhow::anyhow!("unknown sandbox mode").context(InvalidSandboxOverride);
+        assert_eq!(scene_runtime_startup_error(invalid_override), 1);
+        assert_eq!(scene_runtime_startup_error(SandboxRefused.into()), 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "failed to start the scene runtime: missing sidecar")]
+    fn unexpected_scene_runtime_startup_failures_preserve_the_crash_path() {
+        scene_runtime_startup_error(anyhow::anyhow!("missing sidecar"));
+    }
 
     #[test]
     fn the_first_root_with_an_exported_movement_scene_is_the_default_portable() {

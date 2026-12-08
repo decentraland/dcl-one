@@ -42,7 +42,6 @@ use tokio::{
 pub use scene_host_sandbox::{Landlock, Mode as SandboxMode, Status as SandboxStatus};
 
 /// EX_CONFIG for a startup configuration the process cannot serve, including required confinement.
-/// The headless launcher treats this status as permanently unavailable.
 pub const EXIT_CONFIG: i32 = 78;
 const HOST_START_TIMEOUT: Duration = Duration::from_secs(30);
 const HOST_READY_MAX_BYTES: u64 = 1024;
@@ -168,12 +167,22 @@ impl std::fmt::Display for SandboxRefused {
 
 impl std::error::Error for SandboxRefused {}
 
+/// The desktop sandbox environment override contains an invalid value.
+#[derive(Debug)]
+pub struct InvalidSandboxOverride;
+
+impl std::fmt::Display for InvalidSandboxOverride {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("DCL_SCENE_HOST_SANDBOX")
+    }
+}
+
 /// Starts the desktop scene host. `DCL_SCENE_HOST_SANDBOX` selects its confinement mode.
 pub fn init_runtime() -> anyhow::Result<()> {
     let sandbox = match std::env::var("DCL_SCENE_HOST_SANDBOX") {
         Err(std::env::VarError::NotPresent) => SandboxMode::Off,
-        Ok(value) => value.parse().context("DCL_SCENE_HOST_SANDBOX")?,
-        Err(error) => return Err(error).context("DCL_SCENE_HOST_SANDBOX"),
+        Ok(value) => value.parse().context(InvalidSandboxOverride)?,
+        Err(error) => return Err(error).context(InvalidSandboxOverride),
     };
     init_runtime_with(sandbox).map(|_| ())
 }
