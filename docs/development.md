@@ -263,15 +263,24 @@ publish the scene to the stack as the personal world of a throwaway owner and en
 1. Start the stack with `FOUNDATION_DEV_PROFILE=offline`, set `"personal_worlds": 5` in
    `.cache/dev/settings.json`, then `foundation-dev down` and `up`.
 2. Import a web build of this checkout, as above, so `/play` runs the engine under test.
-3. Build the scene (`npm install`, `npx sdk-commands build`) and publish it:
+3. Build the scene (`npm install`, `npx sdk-commands build`, or a flag below) and publish it:
 
 ```sh
-pnpm --dir apps/sites drive:scene-world --scene <scene folder> [--checkout-sdk] [--drive < commands.txt]
+pnpm --dir apps/sites drive:scene-world --scene <scene folder> [--checkout-sdk | --checkout-builder] [--drive < commands.txt]
 ```
 
+Without a flag the command publishes the bundle already in the scene folder.
 `--checkout-sdk` builds a copy under `.cache/dev/scene-world/` with `library/js-sdk-toolchain`'s
-packages (`make install build` there first). The owner's key stays in `.cache/dev/scene-owner.json`
-for a week. The command waits until the gatekeeper names the owner an admin and prints the world and
+packages (`make install build` there first) and the scene's own `npx sdk-commands build`.
+`--checkout-builder` builds that copy with this checkout's `dcl-scene-cli` instead (`cargo build
+--release --locked -p dcl-scene-cli` in `services/catalyst`, then `init --node-modules-only` when the
+copy's vendored packages are missing or out of date, and `build --built-in`), and prints which binary
+built it; use it to try a change to `apps/dcl-scene-cli`, `library/dcl-scene-build` or
+`library/dcl-scene-authoring` in the game. `DCL_SCENE_CLI` names another binary, which may predate
+the checkout; a `dcl-scene-cli` on the PATH is never used. A scene without `@dcl/sdk-commands` or
+`@dcl/hashing` in its `node_modules` is then published with the checkout's, built by `make install
+build` in `library/js-sdk-toolchain`. The two flags exclude each other. The owner's key stays in
+`.cache/dev/scene-owner.json` for a week. The command waits until the gatekeeper names the owner an admin and prints the world and
 its `/play` URL. A page opened before a new deploy keeps the old scene id, which the admin check
 refuses, so open a new one. `--drive` opens that URL in Chrome through
 `local-harness/web-driver`, signs in as the owner with `/hud_login` and runs the commands on stdin:
