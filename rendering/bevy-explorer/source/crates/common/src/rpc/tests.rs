@@ -419,3 +419,57 @@ fn scene_storage_and_signed_fetch_cross_messagepack_bridge() {
         assert_eq!(rx.try_recv().unwrap(), reply);
     }
 }
+
+// a typed storage operation and its reply cross the bridge as sent
+#[test]
+fn scene_storage_typed_crosses_messagepack_bridge() {
+    let mut bridge = Bridge::new();
+    let _guard = bridge.rt.enter();
+    for reply in [
+        SceneStorageReply {
+            status: Some(200),
+            received: 12,
+            result: Ok(SceneStorageValue::Value(Some("{\"a\":1}".into()))),
+        },
+        SceneStorageReply {
+            status: Some(200),
+            received: 40,
+            result: Ok(SceneStorageValue::Values {
+                values: vec![("k".into(), "null".into())],
+                offset: 2,
+                total: 3,
+            }),
+        },
+        SceneStorageReply {
+            status: Some(429),
+            received: 0,
+            result: Err(SceneStorageFailure::new(
+                SceneStorageError::RateLimited,
+                Some(429),
+                "rate limited",
+            )),
+        },
+    ] {
+        let (response, mut rx) = RpcResultSender::channel();
+        let op = SceneStorageOp::ListValues {
+            prefix: Some("a/b".into()),
+            limit: Some(10),
+            offset: None,
+            player: Some("0xabc".into()),
+        };
+        let call = RpcCall::SceneStorageTyped(SceneStorageCall {
+            op: op.clone(),
+            response,
+        });
+        let bytes = rmp_encode(&call).unwrap();
+        let RpcCall::SceneStorageTyped(request) = rmp_serde::from_slice(&bytes).unwrap() else {
+            panic!("wrong RPC variant");
+        };
+        assert_eq!(request.op, op);
+        request.response.send(reply.clone());
+        bridge.settle();
+        bridge.route_to_scene();
+        bridge.settle();
+        assert_eq!(rx.try_recv().unwrap(), reply);
+    }
+}

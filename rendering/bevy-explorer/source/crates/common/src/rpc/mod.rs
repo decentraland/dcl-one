@@ -390,6 +390,7 @@ pub enum RpcCall {
     },
     GrantCredits(GrantCreditsRequest),
     SceneStorage(SceneStorageRequest),
+    SceneStorageTyped(SceneStorageCall),
 }
 
 /// A scene's request to its world storage service (`~system/SceneStorage.request`). Only a server
@@ -405,6 +406,85 @@ pub struct SceneStorageRequest {
     pub body: Option<Vec<u8>>,
     pub content_type: Option<String>,
     pub response: RpcResultSender<SceneStorageAnswer>,
+}
+
+/// A scene's typed world storage operation (`~system/SceneStorage`'s other methods), answered as
+/// a [`SceneStorageRequest`] is, read into the operation's result.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SceneStorageCall {
+    pub op: SceneStorageOp,
+    pub response: RpcResultSender<SceneStorageReply>,
+}
+
+/// The protocol's typed storage operations. `player` set: that player's storage in the scene.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SceneStorageOp {
+    GetValue {
+        key: String,
+        player: Option<String>,
+    },
+    SetValue {
+        key: String,
+        value_json: String,
+        player: Option<String>,
+    },
+    DeleteValue {
+        key: String,
+        player: Option<String>,
+    },
+    ListValues {
+        prefix: Option<String>,
+        limit: Option<u32>,
+        offset: Option<u32>,
+        player: Option<String>,
+    },
+    GetEnv {
+        key: String,
+    },
+}
+
+/// The engine's answer to a [`SceneStorageCall`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SceneStorageReply {
+    /// The storage service's HTTP status, when it answered.
+    pub status: Option<u32>,
+    /// The response body's size.
+    pub received: u64,
+    pub result: Result<SceneStorageValue, SceneStorageFailure>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SceneStorageValue {
+    /// `GetValue`: the stored value as JSON text, None when not found.
+    Value(Option<String>),
+    /// `SetValue` or `DeleteValue`.
+    Written,
+    /// `ListValues`: `(key, value as JSON text)` pairs, the page's offset and the total.
+    Values {
+        values: Vec<(String, String)>,
+        offset: u32,
+        total: u32,
+    },
+    /// `GetEnv`: the variable, None when not set.
+    Env(Option<String>),
+}
+
+/// The protocol's `SceneStorageFailure`: `error` is a `SceneStorageError` number.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SceneStorageFailure {
+    pub error: i32,
+    pub status: Option<u32>,
+    pub message: Option<String>,
+}
+
+impl SceneStorageFailure {
+    pub fn new(error: SceneStorageError, status: Option<u32>, message: impl Into<String>) -> Self {
+        Self {
+            error: error as i32,
+            status,
+            message: Some(message.into()),
+        }
+    }
 }
 
 /// The storage service's answer, shaped like the protocol's `SceneStorageResponse`
@@ -426,6 +506,7 @@ pub enum SceneStorageError {
     InvalidRequest = 1,
     RateLimited = 2,
     Network = 3,
+    Service = 4,
 }
 
 impl SceneStorageAnswer {

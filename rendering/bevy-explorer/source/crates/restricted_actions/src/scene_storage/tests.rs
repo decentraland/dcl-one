@@ -1,5 +1,5 @@
 use super::*;
-use common::rpc::SceneStorageRequest;
+use common::rpc::{SceneStorageCall, SceneStorageRequest};
 
 fn call(method: &str, path: &str, query: Option<&str>) -> Result<StorageCall, SceneStorageError> {
     validate(method, path, query, None, None)
@@ -690,5 +690,521 @@ fn an_unreachable_storage_service_is_a_network_error() {
     assert_eq!(
         run(remote::send(url, call, delegation(i64::MAX))),
         SceneStorageAnswer::refused(SceneStorageError::Network)
+    );
+}
+
+// ---- typed operations ----
+
+fn routed(op: SceneStorageOp) -> StorageCall {
+    route(&op).unwrap().0
+}
+
+fn get(key: &str, player: Option<&str>) -> SceneStorageOp {
+    SceneStorageOp::GetValue {
+        key: key.into(),
+        player: player.map(str::to_owned),
+    }
+}
+
+fn set(key: &str, value_json: &str, player: Option<&str>) -> SceneStorageOp {
+    SceneStorageOp::SetValue {
+        key: key.into(),
+        value_json: value_json.into(),
+        player: player.map(str::to_owned),
+    }
+}
+
+fn list(
+    prefix: Option<&str>,
+    limit: Option<u32>,
+    offset: Option<u32>,
+    player: Option<&str>,
+) -> SceneStorageOp {
+    SceneStorageOp::ListValues {
+        prefix: prefix.map(str::to_owned),
+        limit,
+        offset,
+        player: player.map(str::to_owned),
+    }
+}
+
+const PLAYER: &str = "0xAbCdEf0123456789aBcDeF0123456789AbCdEf01";
+const PLAYER_PATH: &str = "/players/0xabcdef0123456789abcdef0123456789abcdef01";
+
+#[test]
+fn each_operation_builds_its_storage_route() {
+    let call = routed(get("k", None));
+    assert_eq!(
+        (
+            call.method.as_str(),
+            call.path.as_str(),
+            call.query,
+            call.body
+        ),
+        ("GET", "/values/k", None, None)
+    );
+    let call = routed(get("k", Some(PLAYER)));
+    assert_eq!(call.path, format!("{PLAYER_PATH}/values/k"));
+
+    let call = routed(set("k", r#"{"a": [1, null]}"#, Some(PLAYER)));
+    assert_eq!(
+        (call.method.as_str(), call.path.as_str()),
+        ("PUT", format!("{PLAYER_PATH}/values/k").as_str())
+    );
+    assert_eq!(call.body.unwrap(), br#"{"value":{"a": [1, null]}}"#);
+    assert_eq!(call.content_type.as_deref(), Some("application/json"));
+
+    let call = routed(SceneStorageOp::DeleteValue {
+        key: "k".into(),
+        player: None,
+    });
+    assert_eq!(
+        (call.method.as_str(), call.path.as_str(), call.body),
+        ("DELETE", "/values/k", None)
+    );
+
+    let call = routed(list(Some("a b/'c"), Some(10), Some(20), Some(PLAYER)));
+    assert_eq!(
+        (call.method.as_str(), call.path.as_str()),
+        ("GET", format!("{PLAYER_PATH}/values").as_str())
+    );
+    assert_eq!(
+        call.query.as_deref(),
+        Some("prefix=a%20b%2F%27c&limit=10&offset=20")
+    );
+
+    let call = routed(SceneStorageOp::GetEnv {
+        key: "MY_KEY".into(),
+    });
+    assert_eq!(
+        (call.method.as_str(), call.path.as_str()),
+        ("GET", "/env/MY_KEY")
+    );
+}
+
+#[test]
+fn keys_are_encoded_as_encode_uri_component_and_sent_as_built() {
+    assert_eq!(
+        encode_component("a/b?c%d é😀"),
+        "a%2Fb%3Fc%25d%20%C3%A9%F0%9F%98%80"
+    );
+    assert_eq!(encode_component("-_.!~*'()"), "-_.!~*'()");
+    assert_eq!(encode_component("#&=+:;,@$"), "%23%26%3D%2B%3A%3B%2C%40%24");
+
+    let base = storage_base("https://storage.example/base/").unwrap();
+    for key in [
+        "a/b",
+        "a?b",
+        "100%",
+        "a#b",
+        "ключ",
+        "鍵",
+        "😀",
+        "it's (*)!",
+        "..a",
+        &"鍵".repeat(255),
+        &"😀".repeat(255),
+    ] {
+        for op in [
+            get(key, None),
+            set(key, "1", Some(PLAYER)),
+            SceneStorageOp::GetEnv { key: key.into() },
+            list(Some(key), None, None, None),
+        ] {
+            let call = routed(op);
+            let url = target_url(&base, &call).expect("sent exactly as built");
+            assert_eq!(url.path(), format!("/base{}", call.path));
+            assert_eq!(url.query(), call.query.as_deref());
+        }
+        assert_eq!(
+            routed(get(key, None)).path,
+            format!("/values/{}", encode_component(key))
+        );
+    }
+}
+
+#[test]
+fn a_player_is_a_lowercased_address() {
+    assert_eq!(
+        routed(list(None, None, None, Some(PLAYER))).path,
+        format!("{PLAYER_PATH}/values")
+    );
+    for player in [
+        "",
+        "0x",
+        "abcdef0123456789abcdef0123456789abcdef0123",
+        "0Xabcdef0123456789abcdef0123456789abcdef01",
+        "0xabcdef0123456789abcdef0123456789abcdef0",
+        "0xabcdef0123456789abcdef0123456789abcdef012",
+        "0xgbcdef0123456789abcdef0123456789abcdef01",
+        "0xabcdef0123456789abcdef0123456789abcdef0/",
+    ] {
+        assert!(route(&get("k", Some(player))).is_err(), "{player}");
+        assert!(
+            route(&list(None, None, None, Some(player))).is_err(),
+            "{player}"
+        );
+    }
+}
+
+#[test]
+fn bad_keys_values_and_bounds_are_refused() {
+    let long = "k".repeat(256);
+    for key in ["", ".", "..", "a\0b", long.as_str()] {
+        assert!(route(&get(key, None)).is_err(), "{key}");
+        assert!(route(&set(key, "1", None)).is_err(), "{key}");
+        assert!(route(&SceneStorageOp::GetEnv { key: key.into() }).is_err());
+    }
+    assert!(route(&get(&"k".repeat(255), None)).is_ok());
+
+    for value in [
+        "",
+        " ",
+        "{",
+        "1,\"x\":2",
+        "1 2",
+        "undefined",
+        "{'a':1}",
+        "[1,]",
+    ] {
+        assert!(route(&set("k", value, None)).is_err(), "{value}");
+    }
+    for value in ["null", "0", "false", "\"\"", " [1] ", "{\"a\":{\"b\":[]}}"] {
+        assert!(route(&set("k", value, None)).is_ok(), "{value}");
+    }
+
+    // the storage service decides a value's size limit; only a body past the request's own is
+    // refused here
+    let fits = |n: usize| format!("\"{}\"", "x".repeat(n - 2));
+    let wrapping = r#"{"value":}"#.len();
+    for player in [None, Some(PLAYER)] {
+        assert!(route(&set("k", &fits(1024 * 1024), player)).is_ok());
+        let largest = routed(set("k", &fits(MAX_REQUEST_BYTES - wrapping), player));
+        assert_eq!(largest.body.map(|body| body.len()), Some(MAX_REQUEST_BYTES));
+        assert!(route(&set("k", &fits(MAX_REQUEST_BYTES - wrapping + 1), player)).is_err());
+    }
+
+    // the storage service clamps a list's limit and offset
+    assert_eq!(
+        routed(list(None, Some(101), Some(100_001), None))
+            .query
+            .as_deref(),
+        Some("limit=101&offset=100001")
+    );
+    assert_eq!(
+        routed(list(None, Some(u32::MAX), Some(u32::MAX), Some(PLAYER)))
+            .query
+            .as_deref(),
+        Some("limit=4294967295&offset=4294967295")
+    );
+    assert!(route(&list(Some("a\0"), None, None, None)).is_err());
+    assert!(route(&list(Some(&long), None, None, None)).is_err());
+}
+
+#[test]
+fn a_list_leaves_out_what_the_sdk_leaves_out() {
+    for op in [
+        list(None, None, None, None),
+        list(Some(""), Some(0), Some(0), None),
+    ] {
+        let call = routed(op);
+        assert_eq!((call.path.as_str(), call.query), ("/values", None));
+    }
+    assert_eq!(
+        routed(list(None, None, Some(5), None)).query.as_deref(),
+        Some("offset=5")
+    );
+    assert_eq!(
+        routed(list(Some("p"), Some(3), None, None))
+            .query
+            .as_deref(),
+        Some("prefix=p&limit=3")
+    );
+}
+
+fn reply(expect: Expect, status: u16, body: &str) -> SceneStorageReply {
+    typed_reply(
+        expect,
+        SceneStorageAnswer::answered(status, body.as_bytes().to_vec(), None),
+    )
+}
+
+fn failed(reply: SceneStorageReply) -> (i32, Option<u32>) {
+    let failure = reply.result.unwrap_err();
+    (failure.error, failure.status)
+}
+
+#[test]
+fn a_value_is_its_json_text_and_404_is_absent() {
+    for stored in [
+        "null",
+        "0",
+        "false",
+        "\"\"",
+        "{\"a\": [1, 2]}",
+        "\"a\\\"b\"",
+    ] {
+        let answered = reply(Expect::Value, 200, &format!("{{\"value\":{stored}}}"));
+        assert_eq!(
+            answered.result,
+            Ok(SceneStorageValue::Value(Some(stored.to_owned())))
+        );
+        assert_eq!(answered.status, Some(200));
+    }
+    assert_eq!(
+        reply(Expect::Value, 404, r#"{"message":"Value not found"}"#).result,
+        Ok(SceneStorageValue::Value(None))
+    );
+    assert_eq!(
+        reply(Expect::Env, 404, "").result,
+        Ok(SceneStorageValue::Env(None))
+    );
+    assert_eq!(
+        reply(Expect::Env, 200, r#"{"value":"secret"}"#).result,
+        Ok(SceneStorageValue::Env(Some("secret".into())))
+    );
+    assert_eq!(
+        reply(Expect::Write, 204, "").result,
+        Ok(SceneStorageValue::Written)
+    );
+    assert_eq!(
+        reply(Expect::Write, 200, r#"{"value":1}"#).result,
+        Ok(SceneStorageValue::Written)
+    );
+}
+
+#[test]
+fn statuses_map_to_failures() {
+    let service = SceneStorageError::Service as i32;
+    // a delete's 404 keeps its status, so the scene can tell a missing key apart
+    assert_eq!(failed(reply(Expect::Write, 404, "")), (service, Some(404)));
+    // a value the storage service finds too large
+    assert_eq!(failed(reply(Expect::Write, 413, "")), (service, Some(413)));
+    for expect in [Expect::Value, Expect::Write, Expect::List(0), Expect::Env] {
+        assert_eq!(
+            failed(reply(expect, 429, "")),
+            (SceneStorageError::RateLimited as i32, Some(429))
+        );
+        for status in [302, 400, 401, 403, 413, 500, 502, 503] {
+            assert_eq!(
+                failed(reply(expect, status, "")),
+                (service, Some(status as u32))
+            );
+        }
+    }
+    for error in [
+        SceneStorageError::Unavailable,
+        SceneStorageError::InvalidRequest,
+        SceneStorageError::RateLimited,
+        SceneStorageError::Network,
+    ] {
+        let refused = typed_reply(Expect::Value, SceneStorageAnswer::refused(error));
+        assert_eq!(refused.status, None);
+        assert_eq!(failed(refused), (error as i32, None));
+    }
+}
+
+#[test]
+fn a_2xx_body_not_shaped_as_the_route_answers_is_a_service_failure() {
+    let service = (SceneStorageError::Service as i32, Some(200));
+    for body in ["", "{}", "[]", "{\"value\":", "not json", "{\"data\":1}"] {
+        assert_eq!(failed(reply(Expect::Value, 200, body)), service, "{body}");
+        assert_eq!(failed(reply(Expect::List(0), 200, body)), service, "{body}");
+    }
+    assert_eq!(failed(reply(Expect::Env, 200, r#"{"value":1}"#)), service);
+    assert_eq!(
+        failed(reply(Expect::List(0), 200, r#"{"data":[{"key":"a"}]}"#)),
+        service
+    );
+    assert_eq!(
+        failed(reply(
+            Expect::List(0),
+            200,
+            r#"{"data":[{"key":1,"value":1}]}"#
+        )),
+        service
+    );
+}
+
+#[test]
+fn a_list_is_its_entries_and_pagination() {
+    let body = r#"{"data":[{"key":"a/1","value":{"x": 1}},{"key":"a/2","value":null}],"pagination":{"limit":2,"offset":4,"total":9}}"#;
+    let answered = reply(Expect::List(4), 200, body);
+    assert_eq!(answered.received, body.len() as u64);
+    assert_eq!(
+        answered.result,
+        Ok(SceneStorageValue::Values {
+            values: vec![
+                ("a/1".into(), "{\"x\": 1}".into()),
+                ("a/2".into(), "null".into())
+            ],
+            offset: 4,
+            total: 9,
+        })
+    );
+    // as the SDK: the offset asked for and the page's size when the body leaves them out
+    assert_eq!(
+        reply(Expect::List(7), 200, r#"{"data":[{"key":"k","value":1}]}"#).result,
+        Ok(SceneStorageValue::Values {
+            values: vec![("k".into(), "1".into())],
+            offset: 7,
+            total: 1,
+        })
+    );
+}
+
+#[test]
+fn a_refused_operation_answers_why() {
+    let (sender, mut rx) = RpcResultSender::channel();
+    Reply::Typed(Expect::Write, Some("the key is bad"), sender).send(SceneStorageAnswer::refused(
+        SceneStorageError::InvalidRequest,
+    ));
+    let failure = rx.try_recv().unwrap().result.unwrap_err();
+    assert_eq!(
+        (failure.error, failure.message.as_deref()),
+        (
+            SceneStorageError::InvalidRequest as i32,
+            Some("the key is bad")
+        )
+    );
+}
+
+/// A typed operation as the engine sends it to the storage service at `base`.
+fn typed_target(base: &str, op: SceneStorageOp) -> (url::Url, StorageCall, Expect) {
+    let (call, expect) = route(&op).unwrap();
+    let base = url::Url::parse(base).unwrap();
+    (target_url(&base, &call).unwrap(), call, expect)
+}
+
+#[test]
+fn a_typed_operation_is_sent_signed_through_the_same_client() {
+    let (base, seen) = listener(http_reply("200 OK", "", r#"{"value":{"b":2}}"#));
+    let (url, call, expect) = typed_target(
+        &format!("{base}/world-storage"),
+        set("a/b?c%d é", r#"{"b":2}"#, Some(PLAYER)),
+    );
+    let answer = typed_reply(expect, run(remote::send(url, call, delegation(i64::MAX))));
+    assert_eq!(answer.result, Ok(SceneStorageValue::Written));
+
+    let received = seen.lock().unwrap().pop().expect("the request arrived");
+    let path = format!("/world-storage{PLAYER_PATH}/values/a%2Fb%3Fc%25d%20%C3%A9");
+    assert_eq!(received.line, format!("PUT {path} HTTP/1.1"));
+    assert_eq!(received.body, br#"{"value":{"b":2}}"#);
+    assert_eq!(received.headers["content-type"], "application/json");
+    assert_eq!(received.headers["x-authoritative-scope"], "scope");
+    let link: serde_json::Value =
+        serde_json::from_str(&received.headers["x-identity-auth-chain-1"]).unwrap();
+    let payload = link["payload"].as_str().unwrap();
+    assert!(
+        payload.starts_with(&format!("put:{}:", path.to_lowercase())),
+        "{payload}"
+    );
+
+    let (base, seen) = listener(http_reply(
+        "200 OK",
+        "",
+        r#"{"data":[],"pagination":{"limit":5,"offset":5,"total":5}}"#,
+    ));
+    let (url, call, expect) = typed_target(&base, list(Some("a/"), Some(5), Some(5), None));
+    let answer = typed_reply(expect, run(remote::send(url, call, delegation(i64::MAX))));
+    assert_eq!(
+        answer.result,
+        Ok(SceneStorageValue::Values {
+            values: vec![],
+            offset: 5,
+            total: 5
+        })
+    );
+    let received = seen.lock().unwrap().pop().unwrap();
+    assert_eq!(
+        received.line,
+        "GET /values?prefix=a%2F&limit=5&offset=5 HTTP/1.1"
+    );
+}
+
+#[test]
+fn a_typed_operation_maps_the_services_errors() {
+    let (base, _) = listener(http_reply(
+        "404 Not Found",
+        "",
+        r#"{"message":"Value not found"}"#,
+    ));
+    let (url, call, expect) = typed_target(&base, get("missing", None));
+    let answer = typed_reply(expect, run(remote::send(url, call, delegation(i64::MAX))));
+    assert_eq!(answer.result, Ok(SceneStorageValue::Value(None)));
+    assert_eq!(answer.status, Some(404));
+
+    let (base, _) = listener(http_reply("429 Too Many Requests", "", "{}"));
+    let (url, call, expect) = typed_target(&base, get("k", None));
+    let answer = typed_reply(expect, run(remote::send(url, call, delegation(i64::MAX))));
+    assert_eq!(
+        failed(answer),
+        (SceneStorageError::RateLimited as i32, Some(429))
+    );
+
+    let (base, _) = listener(http_reply("503 Service Unavailable", "", "{}"));
+    let (url, call, expect) = typed_target(&base, SceneStorageOp::GetEnv { key: "K".into() });
+    let answer = typed_reply(expect, run(remote::send(url, call, delegation(i64::MAX))));
+    assert_eq!(
+        failed(answer),
+        (SceneStorageError::Service as i32, Some(503))
+    );
+
+    let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", socket.local_addr().unwrap());
+    drop(socket);
+    let (url, call, expect) = typed_target(&base, get("k", None));
+    let answer = typed_reply(expect, run(remote::send(url, call, delegation(i64::MAX))));
+    assert_eq!(failed(answer), (SceneStorageError::Network as i32, None));
+}
+
+#[test]
+fn a_typed_operation_is_always_a_storage_request() {
+    let typed = RpcCall::SceneStorageTyped(SceneStorageCall {
+        op: SceneStorageOp::GetEnv { key: "K".into() },
+        response: RpcResultSender::channel().0,
+    });
+    assert!(matches!(
+        storage_request(&typed, false),
+        Some((Reply::Typed(Expect::Env, None, _), Ok(_)))
+    ));
+    let refused = RpcCall::SceneStorageTyped(SceneStorageCall {
+        op: SceneStorageOp::GetEnv { key: "".into() },
+        response: RpcResultSender::channel().0,
+    });
+    assert!(matches!(
+        storage_request(&refused, true),
+        Some((
+            Reply::Typed(_, Some(_), _),
+            Err(SceneStorageError::InvalidRequest)
+        ))
+    ));
+}
+
+#[test]
+fn a_client_answers_a_typed_operation_unavailable() {
+    let mut app = app();
+    let scene = app.world_mut().spawn_empty().id();
+    let (response, mut answer) = RpcResultSender::channel();
+    app.world_mut().send_event(RpcCallEvent {
+        origin: RpcOrigin::Scene {
+            entity: scene,
+            hash: "scene".into(),
+        },
+        call: RpcCall::SceneStorageTyped(SceneStorageCall {
+            op: SceneStorageOp::GetValue {
+                key: "k".into(),
+                player: None,
+            },
+            response,
+        }),
+    });
+    app.update();
+
+    let answer = answer.try_recv().unwrap();
+    assert_eq!(answer.status, None);
+    assert_eq!(
+        answer.result.unwrap_err().error,
+        SceneStorageError::Unavailable as i32
     );
 }

@@ -223,24 +223,38 @@ with the SHA-256 of the bytes it receives before it processes the request.
 ## Scene storage
 
 `~system/SceneStorage.request` takes a method, a storage route path (`/values...`,
-`/players...` or `/env...`), a query and a body, and no host. Only a server holding the scene's
-storage delegation answers it (`restricted_actions::scene_storage`): it sends the request to its
-configured storage service, prefixed by that service's base path, signed with the delegation over
-the exact path sent, with the client it also sends Credits requests with
+`/players...` or `/env...`), a query and a body, and no host. `~system/SceneStorage` also offers
+typed operations: `getValue`, `setValue`, `deleteValue` and `listValues` on the scene's storage,
+or on a player's storage in the scene when given a player address, and `getEnv`; with these a
+scene names no route or method either. Only a server holding the scene's storage delegation
+answers them (`restricted_actions::scene_storage`): for a typed operation it builds the storage
+route, percent-encoding keys, prefix and player as `encodeURIComponent` does. It sends the
+request to its configured storage service, prefixed by that service's base path, signed with the
+delegation over the exact path sent, with the client it also sends Credits requests with
 (`restricted_actions::signed_service`): the scene client's base (user agent, TLS, connect
 timeout, public-only resolver) with no redirects and a 15 second timeout. A storage response
 is at most 10 MiB. A storage service that is not an https URL is refused per request with
-`SSE_UNAVAILABLE`, and warned of once. A storage request, and a scene's `signedFetch`
+`SSE_UNAVAILABLE`, and warned of once. A storage operation, and a scene's `signedFetch`
 while the engine signs or sends it, holds one of the scene's five request slots, shared with its
 fetches, from before the engine gets it until the answer; more wait for a slot. The engine also
-refuses a scene's storage requests past 16 in flight.
-Anywhere else the answer is `SSE_UNAVAILABLE`. The path is checked segment by segment and is sent
-exactly as the scene gave it, still percent-encoded.
+refuses a scene's storage operations past 16 in flight. Anywhere else the answer is
+`SSE_UNAVAILABLE`. A `request` path is checked segment by segment and is sent exactly as the
+scene gave it, still percent-encoded.
+
+For a typed operation, before sending, the engine refuses with `SSE_INVALID_REQUEST` an empty,
+`.` or `..` key, a key with a NUL or over 255 characters, a player that is not `0x` and 40 hex digits, a list prefix
+with a NUL or over 255 characters, and a value that is not one JSON value or whose request body
+would pass 10 MiB. It sends a list's limit and offset as given, for the storage service to clamp,
+and leaves a value's size limit to the storage service. It sends a player address lowercased. A
+value or environment variable answered 404 is absent, 429 is `SSE_RATE_LIMITED`, and any other
+status outside 2xx, a delete's 404 and the storage service's refusal of a too large value
+included, is `SSE_SERVICE` with that status.
 
 Compatibility for scenes built before `~system/SceneStorage`: on a server, a scene's
 `signedFetch` to exactly `https://storage.decentraland.org` or `https://storage.decentraland.zone`
-(default port, no credentials) goes through the same path, with its scheme and host dropped, and
-its response is the `signedFetch` result. A path outside the storage routes is answered 404.
+(default port, no credentials) goes through the same path, with its scheme and host dropped and
+its path and query sent as given, after a segment by segment check, and its response is the
+`signedFetch` result. A path outside the storage routes is answered 404.
 Clients sign and send every signed fetch as before. `signedFetch` and `getHeaders` are one
 scene-to-engine call (`RpcCall::SignRequest`), answered with the headers to add or, only to a
 caller that says it can take one, with the response of a request the engine sent. Only the wasm
