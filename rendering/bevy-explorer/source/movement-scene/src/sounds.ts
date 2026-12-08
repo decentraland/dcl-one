@@ -56,8 +56,9 @@ const LAND_DROP = 0.5;
 
 // One tick of the scene as its sounds read it.
 export type SoundTick = {
-  // s, the scene's clock: the engine's previousStepTime summed over the ticks, each up to MAX_TICK_TIME. It stands at
-  // the frame of the `played` report this tick reads, before the frame this tick publishes for.
+  // s, the scene's clock: the engine's previousStepTime summed over the ticks, each up to MAX_TICK_TIME. It stands a
+  // frame ahead of the `played` report this tick reads: the last previousStepTime covers the engine's frame before this
+  // tick, while the report gives the playback from before that frame.
   time: number;
   pose: Pose; // the base layer's pose of this tick
   locomotion: LocomotionClip; // the clip the Movement state plays on this tick
@@ -97,6 +98,8 @@ export class AvatarSounds {
     if (landed) this.topHeight = -Infinity;
 
     const marks = t.pose.scene === 'locomotion' ? STEP_MARKS[t.locomotion.src] : undefined;
+    // a pose with no step marks (idle, a jump) ends the tracked clip: a return to it counts from its start again
+    if (marks === undefined) this.trackedSrc = undefined;
     // An air jump sounds as it starts the Double Jump state, on its press; its launch, still in that state, is silent.
     const airJump = t.pose.state === 'Double Jump';
     return [
@@ -128,12 +131,20 @@ export class AvatarSounds {
   }
 
   // The step of a foot that landed since the last tick: the played clip crossed one of its marks. A clip that starts
-  // part way, at the `start` the tick publishes, counts its marks from there.
+  // part way, at the `start` the tick publishes, counts its marks from there; one published with no start, from its first
+  // frame. Until the engine reports the clip, the ticks that publish no start keep the start it was published at.
   private footstep(t: SoundTick, marks: number[]): string[] {
-    const { locomotion: { src }, start = 0, played } = t;
+    const { locomotion: { src }, start, played } = t;
     if (played === undefined || played.src !== src) {
-      this.trackedSrc = src;
-      this.trackedTime = start;
+      // A tick publishes `start` only on the switch to its clip, so the ticks after it keep that start until the engine
+      // reports the clip, rather than count from 0. A pose without marks ends the tracked clip (update), so a return to
+      // the clip never keeps a time from before it. When the engine reports another clip or none for some ticks while
+      // the clip stays published (an emote, a gap in the reports), the time kept may be stale: once the reports resume,
+      // at most one step is lost, or one is dated from the wrong mark through the loop wrap's guess.
+      if (start !== undefined || this.trackedSrc !== src) {
+        this.trackedSrc = src;
+        this.trackedTime = start ?? 0;
+      }
       return [];
     }
     const cur = played.playbackTime;
