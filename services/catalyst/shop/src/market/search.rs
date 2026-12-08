@@ -659,8 +659,9 @@ pub(crate) fn directory_key(sources: &str) -> String {
 
 /// The directory memo holds the read only in the request that computes it:
 /// one that waits on another's computation drops it first (`held` becomes
-/// `None`). `Ok(None)`: that computation failed, and the caller opens a new
-/// read and asks again.
+/// `None`), and receives that computation's failure. `Ok(None)`: that
+/// computation ended with no outcome (its request went away), and the
+/// caller opens a new read and asks again.
 async fn directory_value(
     state: &MarketplaceState,
     held: &mut Option<CatalogueRead>,
