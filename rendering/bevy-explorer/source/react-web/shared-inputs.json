@@ -5789,6 +5789,10 @@
           "kind": "regular"
         },
         {
+          "name": "keyBindingsWalk.test.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "loadingScreen.test.tsx",
           "kind": "regular"
         },
@@ -17449,6 +17453,10 @@
     {
       "path": "library/ui/apps/hud/test/integratedGpuGuide.test.tsx",
       "sha256": "b3ab483d912470c4f60c17d9c7bc9c492e10c911140a77b299fbc49859fca07b"
+    },
+    {
+      "path": "library/ui/apps/hud/test/keyBindingsWalk.test.tsx",
+      "sha256": "036a085500f6be2a482632887275ab884e025b88ce6d5ad11ef55f9fb25cfbb6"
     },
     {
       "path": "library/ui/apps/hud/test/loadingScreen.test.tsx",
@@ -59326,6 +59334,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/hud/test/keyBindingsWalk.test.tsx",
+      "to": "library/ui/apps/hud/features/settings/KeyBindingsTab.tsx",
+      "kind": "native:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/keyBindingsWalk.test.tsx",
+      "to": "library/ui/apps/hud/features/settings/KeyBindingsTab.tsx",
+      "kind": "production:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/keyBindingsWalk.test.tsx",
+      "to": "library/ui/apps/hud/features/settings/KeyBindingsTab.tsx",
+      "kind": "test:dynamic"
+    },
+    {
       "from": "library/ui/apps/hud/test/loadingScreen.test.tsx",
       "to": "library/explorer-core/lib/launchCount.ts",
       "kind": "native:runtime"
@@ -83773,6 +83796,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/test/integratedGpuGuide.test.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/test/keyBindingsWalk.test.tsx",
       "kind": "type"
     },
     {
