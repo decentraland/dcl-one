@@ -407,8 +407,10 @@ pub fn counted_sql(alias: &str, since_p: &str) -> String {
 pub enum NotReady {
     /// No source, or no recent complete pass: the envelope's message.
     Refused(String),
-    /// The pass marker could not be read.
-    Database(sqlx::Error),
+    /// The pass marker could not be read. Shared, as the memoized marker
+    /// read ([`readiness`]) may hand one failure to every request that
+    /// waited on it.
+    Database(std::sync::Arc<sqlx::Error>),
 }
 
 /// Whether `shop.trades` may be read as the truth, or the envelope to
@@ -427,11 +429,14 @@ pub async fn ready(state: &MarketplaceState) -> Result<Readiness, Response> {
 #[derive(Debug)]
 pub(super) enum CheckError {
     Refused(Source, String),
-    Database(Source, sqlx::Error),
+    Database(Source, std::sync::Arc<sqlx::Error>),
 }
 
 impl CheckError {
-    pub(super) fn into_response(self, read_error: fn(sqlx::Error) -> Response) -> Response {
+    pub(super) fn into_response(
+        self,
+        read_error: fn(std::sync::Arc<sqlx::Error>) -> Response,
+    ) -> Response {
         match self {
             Self::Refused(source, why) => unavailable(source, &why),
             Self::Database(Source::TradeEventsIndex, error)
@@ -502,7 +507,7 @@ pub(super) async fn ready_checked_for_networks_on(
         })?;
     let stale = super::trade_events::stale_networks_on(conn, nets, now)
         .await
-        .map_err(|error| CheckError::Database(Source::TradeEventsIndex, error))?;
+        .map_err(|error| CheckError::Database(Source::TradeEventsIndex, error.into()))?;
     if !stale.is_empty() {
         return Err(CheckError::Refused(
             Source::TradeEventsIndex,
@@ -574,6 +579,7 @@ pub async fn readiness(state: &MarketplaceState) -> Result<Readiness, NotReady> 
                 .fetch_optional(&state.pool)
                 .await
                 .map(Option::flatten)
+                .map_err(std::sync::Arc::new)
         })
         .await
         .map_err(NotReady::Database)?;
@@ -598,7 +604,7 @@ pub async fn readiness_on(
         .fetch_optional(conn)
         .await
         .map(Option::flatten)
-        .map_err(NotReady::Database)?;
+        .map_err(|e| NotReady::Database(e.into()))?;
     marker_verdict(state, completed, now)
 }
 
@@ -1686,6 +1692,80 @@ mod tests {
 
     use super::fixtures::{detail as fixture_detail, list_row as fixture_list_row};
     use super::*;
+
+    /// A pass marker the cached read cannot fetch answers the plain 500
+    /// and logs the database error. On a caller's snapshot, a failed
+    /// trade-events state read answers that index's envelope with its warn
+    /// line, and a failed read of the mirror's marker answers through the
+    /// caller's read error.
+    #[tokio::test]
+    async fn an_unreadable_marker_or_index_state_answers_and_logs_as_it_did() {
+        use crate::market::tests::support::{Logs, state_without_db_settings, status_and_json};
+        use serde_json::json;
+        const POOL: &str = "pool timed out while waiting for an open connection";
+        let state = state_without_db_settings(crate::market::Settings {
+            trades_sync_upstream_url: Some("https://node.example/v1/trades".into()),
+            ..crate::market::Settings::for_tests()
+        });
+        let logs = Logs::capture();
+
+        let Err(response) = ready(&state).await else {
+            panic!("an unreadable pass marker is not ready");
+        };
+        assert_eq!(
+            status_and_json(response).await,
+            (
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                json!({ "error": "Internal Server Error", "message": "Internal Server Error" })
+            )
+        );
+        let logged = logs.take();
+        assert_eq!(logged.lines().count(), 1, "{logged}");
+        assert!(
+            logged.contains(&format!("trades_mirror read failed error={POOL}")),
+            "{logged}"
+        );
+
+        let events =
+            CheckError::Database(Source::TradeEventsIndex, sqlx::Error::PoolTimedOut.into())
+                .into_response(super::super::readers::index_read_error);
+        assert_eq!(
+            status_and_json(events).await,
+            (
+                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                json!({
+                    "error": "Service Unavailable",
+                    "source": "trade-events-index",
+                    "configure": "MARKETPLACE_TRADE_EVENTS_INDEX_ENABLED",
+                    "message": "the trade-events index state cannot be read",
+                })
+            )
+        );
+        let logged = logs.take();
+        assert_eq!(logged.lines().count(), 1, "{logged}");
+        assert!(
+            logged.contains(&format!(
+                "cannot read shop.chain_cursor; treating the trade-events index as not current error={POOL}"
+            )),
+            "{logged}"
+        );
+
+        let marker = CheckError::Database(Source::TradesMirror, sqlx::Error::PoolTimedOut.into())
+            .into_response(super::super::readers::index_read_error);
+        assert_eq!(
+            status_and_json(marker).await,
+            (
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                json!({ "ok": false, "message": "database error" })
+            )
+        );
+        let logged = logs.take();
+        assert_eq!(logged.lines().count(), 1, "{logged}");
+        assert!(
+            logged.contains(&format!("marketplace query failed error={POOL}")),
+            "{logged}"
+        );
+    }
 
     #[tokio::test]
     async fn trades_page_and_exact_total_match_windowed_results() {

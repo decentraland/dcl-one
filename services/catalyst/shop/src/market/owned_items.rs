@@ -221,13 +221,14 @@ pub fn walks_here(state: &MarketplaceState) -> bool {
     state.settings.walks_catalogue()
 }
 
-/// Why a read did not run.
-#[derive(Debug)]
+/// Why a read did not run. Cloneable, so a memoized read can hand one
+/// failure to every request that waited on it.
+#[derive(Debug, Clone)]
 pub enum ReadError {
     /// The index (or the items mirror, the source named) does not meet the
     /// read's rule.
     NotReady(Source, String),
-    Db(sqlx::Error),
+    Db(std::sync::Arc<sqlx::Error>),
 }
 
 /// A cancelled statement is counted here as the read request's cut
@@ -235,7 +236,7 @@ pub enum ReadError {
 impl From<sqlx::Error> for ReadError {
     fn from(e: sqlx::Error) -> Self {
         crate::db::read_scope::observe(&e);
-        Self::Db(e)
+        Self::Db(std::sync::Arc::new(e))
     }
 }
 
@@ -526,7 +527,7 @@ pub async fn owned_copies(
             read_copies(&mut tx, state.settings.catalogue(), &owner, category)
                 .await
                 .map(Arc::new)
-                .map_err(ReadError::Db)
+                .map_err(|e| ReadError::Db(std::sync::Arc::new(e)))
         })
         .await?;
     tx.rollback().await.ok();
