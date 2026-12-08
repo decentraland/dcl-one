@@ -20,7 +20,14 @@ describe('PriceRange', () => {
       expect(screen.getByRole('spinbutton', { name: 'Max price' })).toHaveValue(90)
       expect(screen.getByText('to')).toBeInTheDocument()
       expect(screen.getAllByRole('slider')).toHaveLength(2)
+      expect(screen.getByText('1')).toBeInTheDocument()
       expect(screen.getByText('1,000')).toBeInTheDocument()
+    })
+
+    it('should hide the number fields\' browser arrows', () => {
+      renderRange()
+      for (const name of ['Min price', 'Max price'])
+        expect(screen.getByRole('spinbutton', { name })).toHaveAttribute('data-steppers', 'hidden')
     })
   })
 

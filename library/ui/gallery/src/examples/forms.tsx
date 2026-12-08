@@ -1217,6 +1217,7 @@ function DateFieldExample({
 
 function PriceRangeExample() {
   const [range, setRange] = useState({ low: 100, high: 800 })
+  const [distance, setDistance] = useState({ low: 2, high: 6 })
   const [min, setMin] = useState('100')
   const [max, setMax] = useState('800')
   const lo = Number(min)
@@ -1299,7 +1300,14 @@ function PriceRangeExample() {
           ends={[end(0), end(1000)]}
         />
         <PriceRange
-          slider={{ ...slider, lowLabel: 'Minimum distance', highLabel: 'Maximum distance' }}
+          slider={{
+            low: distance.low,
+            high: distance.high,
+            max: 10,
+            lowLabel: 'Minimum distance',
+            highLabel: 'Maximum distance',
+            onChange: (handle, value) => setDistance((current) => ({ ...current, [handle]: value }))
+          }}
           ends={['0', '10']}
         />
       </div>

@@ -39,6 +39,8 @@ export type InputFieldProps = Omit<
   allowPasswordReveal?: boolean
   revealLabel?: string
   hideLabel?: string
+  /** `false` hides a number field's native increment and decrement arrows, for amounts typed by hand. */
+  steppers?: boolean
 }
 
 export function InputField({
@@ -57,6 +59,7 @@ export function InputField({
   allowPasswordReveal = false,
   revealLabel = 'Show password',
   hideLabel = 'Hide password',
+  steppers = true,
   type = 'text',
   id,
   className,
@@ -142,6 +145,7 @@ export function InputField({
             aria-invalid={errorId ? true : nativeInput['aria-invalid']}
             aria-describedby={ids}
             className={styles.input}
+            data-steppers={steppers ? undefined : 'hidden'}
           />
           {suffixId ? (
             <span id={suffixId} className={styles.suffix}>

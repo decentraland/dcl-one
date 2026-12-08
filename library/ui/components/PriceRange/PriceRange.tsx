@@ -42,6 +42,7 @@ export function PriceRange({ min, max, to, inputType = 'number', inputMode = 'nu
       className={styles.field}
       label={f.label}
       type={inputType}
+      steppers={false}
       min={inputType === 'number' ? '0' : undefined}
       inputMode={inputMode}
       aria-label={f['aria-label']}

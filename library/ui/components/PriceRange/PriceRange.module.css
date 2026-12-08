@@ -18,14 +18,6 @@
     flex: 1;
     gap: var(--dcl-space-12);
   }
-  .field input {
-    -moz-appearance: textfield;
-  }
-  .field input::-webkit-outer-spin-button,
-  .field input::-webkit-inner-spin-button {
-    -webkit-appearance: none;
-    margin: 0;
-  }
   .to {
     composes: text626f64792f736d from '../../foundations/typography/text-styles.module.css';
 
