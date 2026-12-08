@@ -102,7 +102,11 @@ fn manage_audio_sources(
                         bevy_kira_audio::PlaybackState::Playing { .. }
                     ) {
                         // reuse existing only if same source AND still playing
-                        let seek = seek_target(emitter.seek_time, applied_seek);
+                        let seek = seek_target(
+                            emitter.seek_time,
+                            applied_seek,
+                            emitter.replay && emitter.is_changed(),
+                        );
                         instances.insert(ent, (id, h_instance, seek.or(applied_seek)));
                         Some((instance, seek))
                     } else {

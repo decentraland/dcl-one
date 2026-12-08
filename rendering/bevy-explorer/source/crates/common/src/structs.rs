@@ -2885,6 +2885,8 @@ pub struct AudioEmitter {
     pub volume: f32,
     pub global: bool,
     pub seek_time: Option<f32>,
+    /// The scene sent this component again unchanged: it asks to play from `seek_time` again.
+    pub replay: bool,
     pub ty: AudioType,
     /// How the sound fades with its distance to the listener, unless `global`.
     pub rolloff: Rolloff,
@@ -2900,6 +2902,7 @@ impl Default for AudioEmitter {
             volume: 1.0,
             global: false,
             seek_time: None,
+            replay: false,
             ty: AudioType::System,
             rolloff: Rolloff::default(),
         }

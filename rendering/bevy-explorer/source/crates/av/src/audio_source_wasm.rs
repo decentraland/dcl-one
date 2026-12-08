@@ -186,7 +186,12 @@ fn manage_audio_sources(
         let existing = match prev_instances.remove(&ent) {
             Some((id, instance)) => {
                 if id == emitter.handle.id()
-                    && seek_target(emitter.seek_time, instance.seek_time).is_none()
+                    && seek_target(
+                        emitter.seek_time,
+                        instance.seek_time,
+                        emitter.replay && emitter.is_changed(),
+                    )
+                    .is_none()
                     && (emitter.r#loop || instance.elapsed_time < instance.duration)
                 {
                     // reuse existing only if same source AND still playing
