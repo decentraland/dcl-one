@@ -70,8 +70,9 @@ event bus and no separate service for social events.
   old content until the picture budget drops them.
 - **With an origin, only the profiles deployed here are drawn.** A node with
   `PROFILE_IMAGES_ORIGIN_URL` mirrors a network whose pictures that origin draws. Before it
-  draws, and before it reuses another entity's pictures, the worker asks the sync sources
-  (`SYNC_SOURCE`, and the DAO catalyst list when sync reads it) for the entity file
+  draws, and before it reuses another entity's pictures, the worker asks the sync sources,
+  the peers sync and the read-through read (the DAO catalyst list when sync reads one, in
+  place of `SYNC_SOURCE`, which the read-through still reads), for the entity file
   (`GET {source}/contents/{entity}`, with sync's client); a source holds the profile when it
   answers with that file, whose hash is the entity id. A profile a source holds closes
   `skipped` (counted as `origin` in
@@ -80,7 +81,8 @@ event bus and no separate service for social events.
   so a source that is down does not hold back the profiles deployed here; when none answers,
   the job goes back uncounted, as after a failed download. Without an origin, or on a node that
   takes no profile from `SYNC_SOURCE` (neither sync nor the read-through on, or no peer named),
-  every profile is drawn. The sources are asked for a whole claim at once, inside its lease.
+  every profile is drawn. A claim asks about four profiles at a time, each of every source at
+  once, and waits 20 s at most, inside its lease; a profile with no answer by then goes back.
 - **A failure costs the avatar, not the batch.** The renderer writes nothing for a run that
   holds an avatar it refuses, and nothing when it crashes. Each entry of such a shared run
   runs again alone, uncounted. Alone, a job is retried after 60 s, then 120 s, and ends

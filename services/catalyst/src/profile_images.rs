@@ -110,12 +110,19 @@ pub async fn run(mut config: Config) -> anyhow::Result<()> {
             Some(sources) => {
                 let http = content::sync::sync_http_client(&config)
                     .context("building the sync HTTP client")?;
+                // SYNC_SOURCE, sync's peers when it reads no DAO list or
+                // fails to read it at start.
                 let peers = Peers::new(http.clone(), sources.clone());
-                // Sync takes its peers from the DAO catalyst list when it
-                // reads one, so a profile can come from any of them.
                 if let Some(dao) = dao_source(&config)? {
-                    with_dao(&peers, &dao, &http, &sources).await;
-                    refresh = Some((peers.clone(), dao, http, sources));
+                    // Sync reads the DAO list's catalysts in place of
+                    // SYNC_SOURCE; the read-through still reads SYNC_SOURCE.
+                    let fixed = if config.content.read_through_enabled {
+                        sources
+                    } else {
+                        Vec::new()
+                    };
+                    with_dao(&peers, &dao, &http, &fixed).await;
+                    refresh = Some((peers.clone(), dao, http, fixed));
                 }
                 tracing::info!(
                     sources = ?peers.sources(),
@@ -131,7 +138,7 @@ pub async fn run(mut config: Config) -> anyhow::Result<()> {
     let worker = Arc::new(worker);
 
     let cancel = CancellationToken::new();
-    if let Some((peers, dao, http, sources)) = refresh {
+    if let Some((peers, dao, http, fixed)) = refresh {
         let cancel = cancel.clone();
         tokio::spawn(async move {
             loop {
@@ -139,7 +146,7 @@ pub async fn run(mut config: Config) -> anyhow::Result<()> {
                     () = cancel.cancelled() => break,
                     () = tokio::time::sleep(dao::REFRESH) => {}
                 }
-                with_dao(&peers, &dao, &http, &sources).await;
+                with_dao(&peers, &dao, &http, &fixed).await;
             }
         });
     }
@@ -176,18 +183,17 @@ fn dao_source(config: &Config) -> anyhow::Result<Option<DaoSource>> {
     content::sync::worker::dao_source(config, own_urls(config))
 }
 
-/// Sets the peers to the DAO list's catalysts and `sources`. A failed read
-/// keeps the current ones, as sync keeps its set.
+/// Sets the peers to the DAO list's catalysts and `fixed` (the read-through's
+/// `SYNC_SOURCE`, when it runs). A failed read keeps the current ones, as sync
+/// keeps its set.
 async fn with_dao(
     peers: &Peers,
     dao: &DaoSource,
     http: &http::CheckedRedirectClient,
-    sources: &[String],
+    fixed: &[String],
 ) {
     match dao.peers(http).await {
-        Ok(listed) => {
-            peers.set_sources(listed.into_iter().chain(sources.iter().cloned()).collect())
-        }
+        Ok(listed) => peers.set_sources(listed.into_iter().chain(fixed.iter().cloned()).collect()),
         Err(e) => tracing::warn!(
             error = %e,
             sources = ?peers.sources(),

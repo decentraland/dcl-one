@@ -1,5 +1,6 @@
-//! The sync sources (`SYNC_SOURCE`, and the DAO catalyst list when sync reads
-//! it), asked whether they hold a profile by a worker with an origin
+//! The sync sources, the peers this node takes profiles from (sync's: the DAO
+//! catalyst list when it reads one, else `SYNC_SOURCE`; the read-through's:
+//! `SYNC_SOURCE`), asked whether they hold a profile by a worker with an origin
 //! (`PROFILE_IMAGES_ORIGIN_URL`). A profile a source holds came from the
 //! network the origin draws for, so the worker leaves its pictures to the
 //! origin, which `/profile-images` asks before anything is drawn here; it

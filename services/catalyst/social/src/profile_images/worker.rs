@@ -43,7 +43,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 use dcl_metrics::{Descriptor, Unit};
-use futures::FutureExt;
+use futures::{FutureExt, StreamExt};
 use parking_lot::Mutex;
 use serde_json::Value;
 use sqlx::PgPool;
@@ -64,6 +64,17 @@ pub const RENDER_VERSION: u32 = 2;
 
 /// A lease outlasts its run's time limit by this much.
 const LEASE_MARGIN: Duration = Duration::from_secs(60);
+
+/// Profiles whose sync sources are asked at the same time.
+const PEER_QUESTIONS: usize = 4;
+
+/// The longest a claim waits for the sync sources: two requests' limits,
+/// a third of [`LEASE_MARGIN`].
+const PEER_WAIT: Duration = if cfg!(test) {
+    Duration::from_secs(1)
+} else {
+    Duration::from_secs(20)
+};
 /// How long giving the stopped run's jobs back may take before the lease is
 /// left to do it.
 const GIVE_BACK_LIMIT: Duration = Duration::from_secs(5);
@@ -528,10 +539,13 @@ impl Worker {
                         .await
                 }
                 Ok(Verdict::Unsure(error)) => {
-                    finished("unsure");
                     tracing::warn!(entity = %job.entity_id, error, "the sync sources could not say whether they hold a profile");
-                    self.wait_for_downloads(std::slice::from_ref(&job.entity_id), claim, &error)
-                        .await;
+                    let entity = std::slice::from_ref(&job.entity_id);
+                    // Counted once: as gone back, or as failed when it has
+                    // gone back too often.
+                    if self.wait_for_downloads(entity, claim, &error).await > 0 {
+                        finished("unsure");
+                    }
                 }
                 Ok(Verdict::Kept) => finished(Closed::Reused.label()),
                 Ok(Verdict::Draw { avatar, hash }) => {
@@ -674,19 +688,29 @@ impl Worker {
 
     /// Gives back the jobs of a run that ended on a failed download, or whose
     /// sync sources could not be asked, to run later and alone; one that has
-    /// waited so too often is counted instead.
-    async fn wait_for_downloads(&self, entities: &[String], claim: uuid::Uuid, error: &str) {
+    /// waited so too often is counted instead. Answers how many went back.
+    async fn wait_for_downloads(
+        &self,
+        entities: &[String],
+        claim: uuid::Uuid,
+        error: &str,
+    ) -> usize {
         let back = match jobs::retry_download(&self.pool, entities, claim, error, jobs::now()).await
         {
             Ok(back) => back,
             Err(e) => {
                 tracing::warn!(jobs = entities.len(), error = %e, "giving profile image jobs back failed; they return when their lease ends");
-                return;
+                return 0;
             }
         };
         for entity in entities.iter().filter(|entity| !back.contains(entity)) {
             self.failed(entity, claim, error).await;
         }
+        entities.len()
+            - entities
+                .iter()
+                .filter(|entity| !back.contains(entity))
+                .count()
     }
 
     /// Gives jobs back uncounted.
@@ -730,9 +754,11 @@ impl Worker {
 
     /// With peers, what the sync sources say of each claimed profile that
     /// could reach the renderer (a current profile with an avatar, not
-    /// withheld or past its attempts). All at once: one by one, a source that
-    /// does not answer would spend the lease's margin before the renderer
-    /// starts, while at once the claim waits at most one request's limit.
+    /// withheld or past its attempts). [`PEER_QUESTIONS`] profiles at a time,
+    /// each asking every source at once, so a backfill sends the sources a
+    /// bounded load; and for [`PEER_WAIT`] at most, so sources that do not
+    /// answer cannot spend the lease's margin before the renderer starts. A
+    /// profile not answered by then goes back as unsure.
     async fn ask_peers(
         &self,
         claimed: &[Claimed],
@@ -741,7 +767,7 @@ impl Worker {
         let Some(peers) = &self.peers else {
             return HashMap::new();
         };
-        let asked: Vec<&str> = claimed
+        let asked: Vec<String> = claimed
             .iter()
             .filter(|job| job.attempts <= self.settings.max_attempts)
             .filter(|job| !self.storage.withholds(&job.entity_id))
@@ -752,11 +778,25 @@ impl Worker {
                         && s.avatar.as_ref().is_some_and(|a| a.0.is_object())
                 })
             })
-            .map(|job| job.entity_id.as_str())
+            .map(|job| job.entity_id.clone())
             .collect();
-        let answers =
-            futures::future::join_all(asked.iter().map(|entity| peers.hold(entity))).await;
-        asked.into_iter().map(String::from).zip(answers).collect()
+        let deadline = tokio::time::Instant::now() + PEER_WAIT;
+        let mut answers = futures::stream::iter(asked)
+            .map(|entity| {
+                let peers = peers.clone();
+                async move {
+                    let answer = peers.hold(&entity).await;
+                    (entity, answer)
+                }
+            })
+            .buffer_unordered(PEER_QUESTIONS);
+        let mut held = HashMap::new();
+        while let Ok(Some((entity, answer))) =
+            tokio::time::timeout_at(deadline, answers.next()).await
+        {
+            held.insert(entity, answer);
+        }
+        held
     }
 
     /// Whether `job` needs the renderer, in this order: no profile here or a
@@ -816,7 +856,7 @@ impl Worker {
                 }
                 None => {
                     return Ok(Verdict::Unsure(
-                        "the sync sources were not asked".to_string(),
+                        "the sync sources gave no answer in time".to_string(),
                     ));
                 }
             }
