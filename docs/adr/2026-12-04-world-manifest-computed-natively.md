@@ -19,8 +19,10 @@ postures) answered unavailable for good.
 ## Decision
 
 A node computes the manifest from its own rows, in a leased job
-(`explorer-world-manifest`) that recomputes every 15 seconds from one snapshot
-of the database:
+(`explorer-world-manifest`) that runs every 15 seconds on one snapshot of the
+database. A pass recomputes when a digest of its inputs changed, after a pass
+that did not end current, empty or compared, and at least every 5 minutes;
+otherwise it repeats the previous pass's report:
 
 | List | Source |
 | --- | --- |
