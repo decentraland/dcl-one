@@ -17,4 +17,5 @@ mod shop;
 mod social;
 mod storage;
 mod worlds;
+pub use explore::{ImposterRealms, parse_imposter_realms};
 pub use worlds::{parse_ban_sweep_interval_ms, parse_island_changed_dedup_ms};

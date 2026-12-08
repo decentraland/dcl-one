@@ -111,11 +111,16 @@ pub(super) async fn ops_states(
             upstream_realm: non_empty(&Some(config.imposters.bvimposters_upstream_realm.clone())),
             publication_dir: config.imposters.imposters_dir.clone(),
             bake_dir: config.imposters.imposter_bakes_dir.clone(),
+            realms: config.imposters.bvimposters_realms.0.clone(),
+            // Only a set PUBLIC_URL: the bind address is no name requests use.
+            public_url: non_empty(&config.node.public_url),
+            bake_realm: non_empty(&config.imposters.bvimposters_bake_realm),
             bake: imposters_bake_settings(config),
         })
         .context("BVIMPOSTERS_* configuration")?,
         http_client.clone(),
         Arc::new(explore::publication::PgLedger::new(pool.clone())),
+        Arc::new(explore::imposters::bake_rows::PgBakeRows::new(pool.clone())),
     )
     .await
     .context("opening the imposter store")?;

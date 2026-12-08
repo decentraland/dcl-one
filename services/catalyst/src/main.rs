@@ -45,7 +45,8 @@ enum Command {
         command: StorageCommand,
     },
     /// Imposter store operator commands (the old `catalyrst-bvimposters
-    /// seed|quarantine`), on the store at `BVIMPOSTERS_STORE_ROOT`.
+    /// seed|quarantine`), on the store at `BVIMPOSTERS_STORE_ROOT`; with
+    /// `IMPOSTERS_DIR` the seed publishes there and the quarantine refuses.
     Bvimposters {
         #[command(subcommand)]
         command: BvimpostersCommand,
@@ -522,11 +523,27 @@ enum BvimpostersCommand {
         /// the store; needs `--realm`.
         #[arg(long, env = "IMPOSTERS_DIR")]
         imposters_dir: Option<std::path::PathBuf>,
-        /// The realm the cache was rendered for (such as
-        /// `https://realm-provider.decentraland.org/main`); the cache layout
-        /// names none, so a publication import refuses to guess it.
+        /// The realm the cache was rendered for: its name in the realm table
+        /// or one of its spellings (such as
+        /// `https://realm-provider.decentraland.org/main`). The archives are
+        /// published under the realm's name; a realm the table does not have
+        /// is refused. The cache layout names none, so a publication import
+        /// refuses to guess it.
         #[arg(long)]
         realm: Option<String>,
+        /// The realm table, as `serve` reads it: run the import with the
+        /// node's environment.
+        #[arg(long, env = "BVIMPOSTERS_REALMS", default_value = "", value_parser = catalyst_config::parse_imposter_realms)]
+        realms: catalyst_config::ImposterRealms,
+        /// Its about URL is a spelling of the realm `main`, as for `serve`.
+        #[arg(long, env = "PUBLIC_URL")]
+        public_url: Option<String>,
+        /// With an upstream, `BVIMPOSTERS_UPSTREAM_REALM` is a spelling of
+        /// the realm `main`, as for `serve`.
+        #[arg(long, env = "BVIMPOSTERS_UPSTREAM_URL")]
+        upstream_url: Option<String>,
+        #[arg(long, env = "BVIMPOSTERS_UPSTREAM_REALM")]
+        upstream_realm: Option<String>,
         /// The node's database, whose publication ledger records every
         /// imported archive; needed with `IMPOSTERS_DIR`.
         #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
@@ -545,6 +562,10 @@ enum BvimpostersCommand {
         store_root: String,
         #[arg(long, env = "BVIMPOSTERS_QUARANTINE_LIST")]
         default_list: Option<String>,
+        /// The command works on the local store alone and refuses when the
+        /// node serves publications.
+        #[arg(long, env = "IMPOSTERS_DIR")]
+        imposters_dir: Option<std::path::PathBuf>,
     },
 }
 
@@ -1461,6 +1482,10 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     store_root,
                     imposters_dir,
                     realm,
+                    realms,
+                    public_url,
+                    upstream_url,
+                    upstream_realm,
                     database_url,
                 },
         } => {
@@ -1469,6 +1494,23 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 let realm = realm
                     .filter(|r| !r.trim().is_empty())
                     .context("importing into IMPOSTERS_DIR needs --realm: the cache names none")?;
+                let set = |v: Option<String>| v.filter(|s| !s.trim().is_empty());
+                // The upstream's realm counts only with an upstream, as for `serve`.
+                let upstream_realm = set(upstream_url).map(|_| {
+                    set(upstream_realm)
+                        .unwrap_or_else(|| explore::imposters::DEFAULT_UPSTREAM_REALM.to_string())
+                });
+                let table = explore::imposters::key::Realms::build(
+                    &realms.0,
+                    set(public_url).as_deref(),
+                    upstream_realm.as_deref(),
+                )
+                .context("BVIMPOSTERS_REALMS")?;
+                anyhow::ensure!(
+                    table.resolve(&realm).is_some(),
+                    "--realm {realm:?} is no realm of the table (BVIMPOSTERS_REALMS, PUBLIC_URL, \
+                     BVIMPOSTERS_UPSTREAM_REALM): name one or a spelling of one"
+                );
                 let database_url = database_url
                     .as_deref()
                     .filter(|url| !url.trim().is_empty())
@@ -1489,7 +1531,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 )?;
                 let source = Path::new(&realm_cache_dir).to_path_buf();
                 let counts = tokio::task::spawn_blocking(move || {
-                    explore::imposters::seed::seed_published(&published, &realm, &source)
+                    explore::imposters::seed::seed_published(&published, &table, &realm, &source)
                 })
                 .await
                 .context("imposter import task")??;
@@ -1517,9 +1559,14 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     list,
                     store_root,
                     default_list,
+                    imposters_dir,
                 },
         } => {
             tracing_subscriber::fmt().with_target(false).init();
+            anyhow::ensure!(
+                imposters_dir.is_none(),
+                "bvimposters quarantine works on the local store, which a node with IMPOSTERS_DIR does not have"
+            );
             let store =
                 explore::filecache::FileCache::new(Path::new(&store_root).to_path_buf(), u64::MAX);
             store

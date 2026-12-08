@@ -121,9 +121,9 @@ impl MirrorSettings {
                 "WORLDS_CONTENT_MIRROR_SOURCE is empty: the mirror has nothing to do without an upstream"
             );
         }
-        let parsed = url::Url::parse(&source).map_err(|e| {
-            anyhow!("WORLDS_CONTENT_MIRROR_SOURCE {source:?} is not a valid URL: {e}")
-        })?;
+        // The value is not echoed: a hosted source may carry a token.
+        let parsed = url::Url::parse(&source)
+            .map_err(|e| anyhow!("WORLDS_CONTENT_MIRROR_SOURCE is not a valid URL: {e}"))?;
         let host = parsed.host_str().unwrap_or("");
         match parsed.scheme() {
             "https" => {}
@@ -148,7 +148,7 @@ impl MirrorSettings {
         let source_origin = origin_of(&parsed).unwrap_or_default();
         if own_origins.contains(&source_origin) {
             bail!(
-                "WORLDS_CONTENT_MIRROR_SOURCE {source} is this node itself; a node cannot mirror worlds from its own routes"
+                "WORLDS_CONTENT_MIRROR_SOURCE {source_origin} is this node itself; a node cannot mirror worlds from its own routes"
             );
         }
         if concurrency == 0 || blob_concurrency == 0 {
@@ -250,5 +250,43 @@ impl MirrorSettings {
             }
         }
         is_safe_http_url(base)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A refused source is named by its origin or its host: the rest of the
+    /// value may hold a token.
+    #[test]
+    fn a_refused_source_names_no_userinfo_path_or_query() {
+        let own = ["https://node.example.org".to_string()];
+        for (source, shown) in [
+            (
+                "https://user-example:pw-example@node.example.org/path-token?key=query-token",
+                "https://node.example.org:443 is this node itself",
+            ),
+            (
+                "https://user-example:pw-example@10.0.0.5/path-token?key=query-token",
+                "host 10.0.0.5",
+            ),
+            (
+                "//user-example:pw-example@peer.example.org/path-token?key=query-token",
+                "WORLDS_CONTENT_MIRROR_SOURCE",
+            ),
+        ] {
+            let Err(err) =
+                MirrorSettings::parse(source, &own, Duration::from_secs(60), 2, 4, 0, "")
+            else {
+                panic!("{shown}: accepted");
+            };
+            for text in [format!("{err:#}"), format!("{err:?}")] {
+                assert!(text.contains(shown), "{text}");
+                for secret in ["user-example", "pw-example", "path-token", "query-token"] {
+                    assert!(!text.contains(secret), "{secret} in {text}");
+                }
+            }
+        }
     }
 }

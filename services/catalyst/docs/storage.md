@@ -224,6 +224,68 @@ With `ASSET_BUNDLES_DIR` or `IMPOSTERS_DIR` set, the matching pod-local store
 `AB_CDN_CACHE_DIR` is still compared with `ASSET_BUNDLES_DIR`: the node refuses
 to start when one contains the other. `BVIMPOSTERS_STORE_ROOT` is not checked.
 
+`IMPOSTERS_DIR` keeps each archive at
+`realms/<name>/<level>/<x>,<y>.<crc>.zip`, where `<name>` is a realm's
+canonical name in the realm table. `BVIMPOSTERS_REALMS` sets the table as
+`name=spelling[,spelling…];name=…` and must be the same on every replica.
+A request reads only `realms/<name>/` and the directories named after that
+realm's configured spellings, so every spelling archives were published under
+before must be listed: a `realms/*` directory no entry reads is never served
+and its tiles are baked again. At startup the node logs one warning naming
+up to 20 such directories.
+Without any entry, the table still names the node's own main realm `main`:
+every address under `PUBLIC_URL` at which the node answers that realm's about
+document (`<PUBLIC_URL>`, `<PUBLIC_URL>/main`,
+`<PUBLIC_URL>/realm-provider-ea/main`, `<PUBLIC_URL>/realm-provider-ea`),
+which includes the `<origin>/realm-provider-ea/main/about` the web client
+names Genesis by, and the upstream's realm. An entry that names one of the
+node's addresses takes the others into its realm.
+A realm the table does not name, every world included
+(`<origin>/worlds-content-server/world/<name>/about` as its realm), is
+answered as a node without `IMPOSTERS_DIR` answers any realm: the archive is
+read through to the upstream by tile and crc, under the upstream's own realm
+key, and served with the same headers (`x-bvi-source: cdn`, the crc as
+`ETag`, immutable `Cache-Control`). Nothing of it is kept: no file on the
+mount, no ledger row, no copy in the pod's memory and no bake. The fetch shares
+the upstream's 8 slots, 30 s deadline and body cap, a tile outside the bake
+bounds is never fetched, the crc's `ETag` answers 304 before any fetch, and
+no directory under `realms/` is read for it: no realm's archive stands in
+for another. Its spec, which only a kept copy answers, is a 404, and so is every
+such request on a node without an upstream. Only a request whose realm
+resolves to the name of the upstream's realm publishes what the upstream
+serves, under `NODE_POSTURE=mirror` too.
+`BVIMPOSTERS_BAKE_REALM` names the realm whose misses are baked and is
+required to bake. `catalyst bvimposters seed --realm` takes a name or a
+spelling of the table, and `catalyst bvimposters quarantine` refuses to run
+with `IMPOSTERS_DIR`.
+
+With `IMPOSTERS_DIR`, the bake queue is the `ops.imposter_bakes` table, not
+files. Every replica with `BVIMPOSTERS_BAKE_REALM` queues a missed tile of
+that realm there, and the replica with `BVIMPOSTERS_BAKE_ENABLED` that holds
+the `imposters-bake` lease bakes it, one tile at a time. A miss is therefore
+baked whichever replica saw it, provided that replica has the same
+`BVIMPOSTERS_BAKE_REALM` as the baker and some replica can hold the lease: a
+replica with `FLEET_JOBS_ENABLED=false` never takes it, and logs a warning
+at startup when it is configured to bake. A lease lost or a shutdown while
+the renderer runs kills the renderer and gives the tile back; once the
+renderer has ended, the baker publishes what it wrote and records the bake
+before it stops. A tile with no published archive is baked before any
+rebake (a request for another crc of a tile already published), whatever
+the request names: the replica reads which it is from the publications.
+`BVIMPOSTERS_BAKE_QUEUE_DEPTH` (1 or 2) bounds the never-baked tiles of a
+realm queued or baking across the fleet, and the rebakes only while all
+open rows stay under it, so rebakes never keep a never-baked tile out; it
+must be the same on every replica. A miss of a tile that is queued, baking,
+resting or refused does not hold back the other tiles; only a full queue or
+an unreachable database makes a replica stop asking that class, for 5
+seconds. The rows also hold
+each tile's failure count, its 10-minute cooldown after a bake and its
+refusal after `BVIMPOSTERS_BAKE_MAX_FAILURES` failures, which therefore
+survive a restart and a change of lease holder. `IMPOSTER_BAKES_DIR` then
+holds only the renderer's staging, and stays local to the baker.
+`/bvimposters/status` shows the queue on each of those replicas, at most 10 seconds
+old, with the queued rebakes in `bake_queue_rebakes`.
+
 Each caller keeps its existing ownership lock through execution, reading the
 result and publication. The child and its descendants receive write access only
 inside that claimed job directory (plus the selected GPU character devices).

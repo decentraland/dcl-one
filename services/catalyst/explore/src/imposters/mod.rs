@@ -5,8 +5,11 @@
 //! `-spec.json` member of the same zip, served from a crc-keyed,
 //! realm-independent zip store ([`crate::filecache`], its own
 //! bounded directory beside the ONE hash-addressed store because the key is
-//! tile + crc, not a content hash); the crc is the ETag, so a matching
-//! `If-None-Match` costs no store work; `GET /status` reports the store.
+//! tile + crc, not a content hash); the crc is the ETag, so there a matching
+//! `If-None-Match` costs no store work (with publications, 304 answers only a
+//! tile the request's realm is served, and `*` only an existing tile, apart
+//! from a realm the table does not name, below);
+//! `GET /status` reports the store.
 //! A miss in the store is read through to the upstream imposter CDN
 //! (`BVIMPOSTERS_UPSTREAM_URL`: the community CDN under `NODE_POSTURE=mirror`,
 //! none on an island; temporary, until this node bakes its own tiles,
@@ -14,11 +17,12 @@
 //! under (`BVIMPOSTERS_UPSTREAM_REALM`; the crc derives only from scene entity
 //! ids, so it is realm-independent and the realm of the request is ignored):
 //! a fetched zip is checked against the requested key (its own spec must name
-//! the requested crc; that is a consistency check, not authentication of the
-//! content) before it lands in the store, a tile outside the bake bounds is
-//! never fetched, at most [`UPSTREAM_CONCURRENCY`] fetches run at once, an
-//! upstream miss or a zip that fails the check is remembered for a minute and
-//! an upstream failure answers 502 without being cached. Past that, with `BVIMPOSTERS_BAKE_ENABLED` a miss
+//! the requested crc and carry its spec member; that is a consistency check,
+//! not authentication of the content) before any byte is served or lands in
+//! the store, a tile outside the bake bounds is never fetched, at most
+//! [`UPSTREAM_CONCURRENCY`] fetches run at once, an upstream miss (404/403) is
+//! remembered for a minute, and an upstream failure or a zip that fails the
+//! check answers 502 without being remembered. Past that, with `BVIMPOSTERS_BAKE_ENABLED` a miss
 //! queues the tile for the engine's `impost` renderer ([`bake`]), unless its
 //! bakes keep failing ([`quarantine`]), and the zips it writes land in the
 //! store; off, the store holds what the upstream and an operator's seed
@@ -28,35 +32,60 @@
 //!
 //! `IMPOSTERS_DIR` replaces that local store with durable, realm-specific
 //! publications ([`crate::publication`],
-//! `realms/<encoded-realm>/<level>/<x>,<y>.<crc>.zip`), shared by every
-//! replica and never evicted; the local store is then never created, and
-//! the pod keeps archives only in its memory cache. A request is answered
-//! first from the archive of its own realm (no other realm's archive stands
-//! in for it), verified against its key on every read (a corrupt one is
-//! never served, and a verified archive for its key replaces it through the
-//! store's repair, decided under the key's ledger hold; a read changes
-//! nothing). The memory cache and the upstream are keyed without a realm,
-//! so with publications on they answer only requests of the upstream's
-//! configured realm (none without an upstream); every other realm is
-//! answered from its publications alone and is baked only when it is the
-//! realm the renderer loads. A tile read from the upstream is published
-//! under the upstream's realm key, and one that cannot be published is
-//! served without being kept; a baked one is published under the realm
-//! directory the renderer wrote, and a seed only under a realm its operator
-//! names. Bakes then work in `IMPOSTER_BAKES_DIR`,
-//! which holds the queue, staging and quarantine ([`bake`]). Without
+//! `realms/<name>/<level>/<x>,<y>.<crc>.zip`), shared by every replica and
+//! never evicted; the local store is then never created, and the pod keeps
+//! archives only in its memory cache. `<name>` is a realm's canonical name
+//! in the realm table ([`key::Realms`]: `BVIMPOSTERS_REALMS`, plus the
+//! node's own addresses of the main realm under `PUBLIC_URL` and the
+//! upstream's realm under `main` unless an entry names them). A request names a realm by that name or by a configured
+//! spelling, as `<realm>`, `<realm>/` or `<realm>/about`, with any case of
+//! scheme and host and with or without its default port
+//! ([`key::same_realm`]); the table resolves it before anything else. A
+//! realm it does not name (every world) is answered as on a node without
+//! publications, except that nothing is kept: a zip is read through to the
+//! upstream by tile and crc
+//! ([`unknown_realm`]), under the same slots, deadline and body cap, and
+//! nothing of it is kept (no publication, ledger row, memory copy or bake); its
+//! spec, which only a kept copy answers, and every such request without an
+//! upstream are a 404. A known
+//! realm is answered first from its own archive (no other realm's stands in
+//! for it), read from `realms/<name>/` and then from the directories named
+//! after its configured spellings, which are never written, verified
+//! against its key on every read (a corrupt one is never served, and a
+//! verified archive for its key replaces it through the store's repair,
+//! decided under the key's ledger hold; a read changes nothing). The memory
+//! cache and the upstream are keyed without a realm, so with publications on
+//! they answer, of the table's realms, only requests of the upstream's realm
+//! (none without an upstream); every other realm of the table is answered
+//! from its publications alone.
+//! Only a miss of `BVIMPOSTERS_BAKE_REALM` queues a bake, and a bake
+//! publishes under that name the archives the renderer wrote for the realm
+//! it loads, and no other. The upstream, bakes and seeds write only to
+//! `realms/<name>/`. A table that fails its checks refuses startup.
+//! When the ledger records other bytes for an upstream tile's key and its
+//! published archive reads and verifies, the published archive is served
+//! instead of the fetched one; a tile that cannot be published is served
+//! without being kept, and a seed is published only under a realm of the
+//! table that its operator names. The bake queue is then rows of
+//! `ops.imposter_bakes` ([`bake_rows`]): every replica with the bake realm
+//! queues its misses there without waiting, the baker claims them, and the
+//! rows count each tile's failures and hold its cooldown; a bake works in
+//! `IMPOSTER_BAKES_DIR`, which holds only its staging ([`bake`]). Without
 //! `IMPOSTERS_DIR` all of this is as before, and `IMPOSTER_BAKES_DIR` only
 //! moves the bake queue and staging out of the store root.
 //!
-//! The bake queue sits under the store root (or `IMPOSTER_BAKES_DIR`) and
-//! one leased process bakes it: with a root local to each process, the lease holder bakes its own
+//! Without publications the bake queue sits under the store root (or
+//! `IMPOSTER_BAKES_DIR`) and one leased process bakes it: with a root local
+//! to each process, the lease holder bakes its own
 //! misses, and a store root shared between processes lets every replica's
 //! misses reach it ([`bake`]). A local store refills from the upstream when
 //! one is configured. The operator subcommands
 //! `catalyst bvimposters seed <dir>` ([`seed`]) and `catalyst bvimposters
-//! quarantine [list]` ([`quarantine_list::apply`]) work on the local store.
+//! quarantine [list]` ([`quarantine_list::apply`]) work on the local store;
+//! with `IMPOSTERS_DIR` the seed publishes instead and the quarantine refuses.
 
 pub mod bake;
+pub mod bake_rows;
 pub mod key;
 pub mod quarantine;
 pub mod quarantine_list;
@@ -78,7 +107,7 @@ use serde_json::json;
 
 use crate::filecache::{FileCache, Served, Source, Supply};
 use crate::jobs::{Jobs, PeriodicCfg};
-use crate::publication::{IMPOSTERS, Ledger, Outcome, PublishedStore, overlapping};
+use crate::publication::{IMPOSTERS, Ledger, Outcome, PublishedStore, Record, overlapping};
 use key::{ImposterKey, parse_spec_request, parse_zip_request};
 
 pub const DEFAULT_STORE_ROOT: &str = "/var/lib/catalyst/bvimposters";
@@ -106,6 +135,12 @@ pub struct RawSettings {
     pub publication_dir: Option<PathBuf>,
     /// `IMPOSTER_BAKES_DIR`: the bake workspace; unset, under the store root.
     pub bake_dir: Option<PathBuf>,
+    /// `BVIMPOSTERS_REALMS`: each realm's name and spellings.
+    pub realms: Vec<key::RealmEntry>,
+    /// `PUBLIC_URL` when set: its about URL is a spelling of `main`.
+    pub public_url: Option<String>,
+    /// `BVIMPOSTERS_BAKE_REALM`: the canonical name the renderer bakes.
+    pub bake_realm: Option<String>,
     pub bake: RawBakeSettings,
 }
 
@@ -143,12 +178,24 @@ pub struct Settings {
     pub mem_cache_bytes: usize,
     /// Read-through for a missed tile; `None` = no upstream.
     pub upstream: Option<Upstream>,
+    /// One upstream fetch's deadline, once it holds a slot.
+    pub upstream_timeout: Duration,
     /// `IMPOSTERS_DIR`; `None` = the local store alone.
     pub publication_dir: Option<PathBuf>,
     /// `IMPOSTER_BAKES_DIR`; `None` = `bake/` and `tmp/` under the store root.
     pub bake_dir: Option<PathBuf>,
+    /// The realm table's explicit entries; read only with publications.
+    pub realms: Vec<key::RealmEntry>,
+    /// The node's public URL, whose about URL is a spelling of `main`.
+    pub public_url: Option<String>,
+    /// The canonical name whose misses queue a bake and whose archives a
+    /// bake publishes; read only with publications.
+    pub bake_realm: Option<String>,
     /// Bake-on-miss; `None` = off.
     pub bake: Option<bake::BakeConfig>,
+    /// `BVIMPOSTERS_BAKE_QUEUE_DEPTH`, 1 or 2: with publications, the rows
+    /// queued or baking across the fleet, which every replica reads.
+    pub bake_queue_depth: usize,
     pub bake_max_failures: u32,
     pub bake_quarantine_secs: u64,
 }
@@ -199,11 +246,19 @@ impl Settings {
                 );
             }
         }
+        let bake_queue_depth =
+            crate::casts::to_usize(raw.bake.queue_depth.unwrap_or(1).clamp(1, 2));
         // Strict confinement's jobs must be canonical children of the root it verified.
         let mut bake_dir = raw.bake_dir.clone();
         let bake = if raw.bake.enabled {
             let server = non_empty(&raw.bake.impost_server)
                 .context("BVIMPOSTERS_IMPOST_SERVER (the realm the renderer loads) is required with BVIMPOSTERS_BAKE_ENABLED")?;
+            anyhow::ensure!(
+                raw.publication_dir.is_none()
+                    || key::realm_dir_of(&key::renderer_realm(&server)).is_some(),
+                "BVIMPOSTERS_IMPOST_SERVER names no renderer output directory with IMPOSTERS_DIR: \
+                 its about URL must stay within 255 bytes once percent-encoded"
+            );
             let confined = if let Some(protected) = &raw.bake.confine {
                 anyhow::ensure!(
                     non_empty(&raw.bake.wrapper).is_none(),
@@ -240,16 +295,18 @@ impl Settings {
                 content_server: non_empty(&raw.bake.impost_content_server).unwrap_or_default(),
                 sdk6_adaption_layer: non_empty(&raw.bake.impost_sdk6_adaption_layer)
                     .unwrap_or_default(),
-                timeout: Duration::from_secs(
-                    raw.bake.timeout_secs.filter(|s| *s > 0).unwrap_or(1800),
-                ),
-                queue_depth: raw.bake.queue_depth.unwrap_or(1).clamp(1, 2) as usize,
+                timeout: raw
+                    .bake
+                    .timeout_secs
+                    .filter(|s| *s > 0)
+                    .map_or(bake::DEFAULT_TIMEOUT, Duration::from_secs),
+                queue_depth: bake_queue_depth,
                 poll: bake::POLL,
             })
         } else {
             None
         };
-        Ok(Self {
+        let settings = Self {
             store_root,
             store_max_bytes: raw
                 .store_max_bytes
@@ -261,16 +318,50 @@ impl Settings {
                     .unwrap_or(DEFAULT_MEM_CACHE_BYTES),
             ),
             upstream,
+            upstream_timeout: UPSTREAM_TIMEOUT,
             publication_dir: raw.publication_dir,
             bake_dir,
+            realms: raw.realms,
+            public_url: non_empty(&raw.public_url),
+            bake_realm: non_empty(&raw.bake_realm),
             bake,
+            bake_queue_depth,
             bake_max_failures: raw
                 .bake
                 .max_failures
                 .filter(|n| *n > 0)
                 .map_or(3, |n| u32::try_from(n).unwrap_or(u32::MAX)),
             bake_quarantine_secs: raw.bake.quarantine_secs.unwrap_or(86_400),
-        })
+        };
+        settings.realm_table()?;
+        Ok(settings)
+    }
+
+    /// The realm table of the publications, checked: the explicit entries
+    /// with the node's own addresses under `public_url` and the upstream's
+    /// realm. The bake realm
+    /// must be in it, and a baker must have one. Empty without publications,
+    /// where no request is resolved.
+    pub fn realm_table(&self) -> anyhow::Result<key::Realms> {
+        if self.publication_dir.is_none() {
+            return Ok(key::Realms::default());
+        }
+        let table = key::Realms::build(
+            &self.realms,
+            self.public_url.as_deref(),
+            self.upstream.as_ref().map(|up| up.realm.as_str()),
+        )?;
+        match &self.bake_realm {
+            Some(name) => anyhow::ensure!(
+                table.contains(name),
+                "BVIMPOSTERS_BAKE_REALM {name:?} is no realm of BVIMPOSTERS_REALMS"
+            ),
+            None => anyhow::ensure!(
+                self.bake.is_none(),
+                "BVIMPOSTERS_BAKE_ENABLED with IMPOSTERS_DIR requires BVIMPOSTERS_BAKE_REALM"
+            ),
+        }
+        Ok(table)
     }
 
     pub fn for_tests(store_root: PathBuf) -> Self {
@@ -279,13 +370,28 @@ impl Settings {
             store_max_bytes: u64::MAX,
             mem_cache_bytes: 64 << 20,
             upstream: None,
+            upstream_timeout: UPSTREAM_TIMEOUT,
             publication_dir: None,
             bake_dir: None,
+            realms: Vec::new(),
+            public_url: None,
+            bake_realm: None,
             bake: None,
+            bake_queue_depth: 1,
             bake_max_failures: 3,
             bake_quarantine_secs: 86_400,
         }
     }
+}
+
+/// Where missed tiles are queued and who bakes them.
+pub enum Baker {
+    /// Without publications: marker files under the store root or
+    /// `IMPOSTER_BAKES_DIR`, baked by this process ([`bake::BakeQueue`]).
+    Files(Arc<bake::BakeQueue>),
+    /// With publications: rows of `ops.imposter_bakes`, which every replica
+    /// with the bake realm fills and the baker drains ([`bake_rows`]).
+    Rows(Arc<bake_rows::RowBakes>),
 }
 
 pub struct State {
@@ -296,13 +402,15 @@ pub struct State {
     pub supply: Supply<ImposterKey>,
     /// `IMPOSTERS_DIR`: the realm-specific durable publications.
     pub published: Option<PublishedStore>,
-    /// With publications on, the one realm directory the memory cache and
-    /// upstream answer for: the upstream's realm.
+    /// With publications on, the one realm of the table the memory cache and upstream
+    /// answer for: the upstream realm's canonical name.
     store_realm: Option<String>,
-    /// The bake failure quarantine (`quarantine.json` in `IMPOSTER_BAKES_DIR`
-    /// with publications, else in the store root).
+    /// The realm table; empty without publications.
+    realms: key::Realms,
+    /// The bake failure quarantine of the local store (`quarantine.json` in
+    /// its root); with publications the bake rows count failures instead.
     pub quarantine: Arc<quarantine::Quarantine>,
-    pub bake: Option<Arc<bake::BakeQueue>>,
+    pub bake: Option<Baker>,
     /// Asks the upstream imposter CDN: the node's shared guarded client.
     http: crate::http::Outbound,
     /// Bounds the upstream fetches in flight.
@@ -311,12 +419,18 @@ pub struct State {
 
 pub type Shared = Arc<State>;
 
+/// A request named a realm the table does not have.
+struct UnknownRealm;
+
 impl State {
-    /// Creates the store directories and runs the boot sweep.
+    /// Creates the store directories and runs the boot sweep. `bake_rows`
+    /// is the bake queue of the publications; a node without them never
+    /// asks it.
     pub async fn new(
         settings: Settings,
         http: crate::http::Outbound,
         ledger: Arc<dyn Ledger>,
+        bake_rows: Arc<dyn bake_rows::BakeRows>,
     ) -> anyhow::Result<Shared> {
         let published = settings
             .publication_dir
@@ -361,38 +475,88 @@ impl State {
             upstream_realm = settings.upstream.as_ref().map(|u| u.realm.as_str()),
             "imposter supply"
         );
-        let quarantine_dir = match (&published, &settings.bake_dir) {
-            (Some(_), Some(bakes)) => bakes,
-            _ => &settings.store_root,
-        };
         let quarantine = Arc::new(quarantine::Quarantine::load(
-            quarantine_dir.join("quarantine.json"),
+            settings.store_root.join("quarantine.json"),
             settings.bake_max_failures,
             settings.bake_quarantine_secs,
         ));
-        let store_realm = published
-            .as_ref()
-            .and(settings.upstream.as_ref())
-            .and_then(|up| key::realm_dir_of(&up.realm));
-        let bake = match settings.bake.clone() {
-            Some(cfg) => {
-                tracing::info!(bin = %cfg.bin, server = %cfg.server, queue_depth = cfg.queue_depth, "imposter bake-on-miss enabled");
-                let target = match (&store, &published) {
-                    (Some(store), _) => {
-                        bake::BakeTarget::new(store.clone(), settings.bake_dir.clone())
-                    }
-                    (None, Some(published)) => bake::BakeTarget::shared(
-                        settings
-                            .bake_dir
-                            .clone()
-                            .context("imposter bakes with publications need IMPOSTER_BAKES_DIR")?,
-                        published.clone(),
-                    ),
-                    (None, None) => unreachable!("a store exists without publications"),
-                };
-                Some(bake::BakeQueue::new(cfg, target, quarantine.clone()))
+        let realms = settings.realm_table()?;
+        if published.is_some() && realms.is_empty() {
+            tracing::warn!(
+                "the imposter realm table is empty (BVIMPOSTERS_REALMS, PUBLIC_URL): every request is a 404"
+            );
+        }
+        if let Some(root) = settings.publication_dir.clone() {
+            let read = realms.all_read_dirs();
+            let (unread, more) =
+                tokio::task::spawn_blocking(move || unread_realm_dirs(&root, &read))
+                    .await
+                    .context("listing the imposter realm directories")?;
+            if !unread.is_empty() {
+                tracing::warn!(
+                    directories = ?unread,
+                    more,
+                    "IMPOSTERS_DIR holds realm directories no realm of the table reads: their archives are never served (list each spelling used before in BVIMPOSTERS_REALMS)"
+                );
             }
-            None => None,
+        }
+        let store_realm = settings
+            .upstream
+            .as_ref()
+            .and_then(|up| realms.resolve(&up.realm))
+            .map(str::to_string);
+        let bake = match (&store, &published, settings.bake.clone()) {
+            (Some(store), _, Some(cfg)) => {
+                tracing::info!(bin = %cfg.bin, server = %cfg.server, queue_depth = cfg.queue_depth, "imposter bake-on-miss enabled");
+                let target = bake::BakeTarget::new(store.clone(), settings.bake_dir.clone());
+                Some(Baker::Files(bake::BakeQueue::new(
+                    cfg,
+                    target,
+                    quarantine.clone(),
+                )))
+            }
+            (Some(_), _, None) => None,
+            // The table check leaves no baker without a bake realm.
+            (None, Some(published), cfg) => match settings.bake_realm.clone() {
+                Some(name) => {
+                    let baker = match cfg {
+                        Some(cfg) => {
+                            tracing::info!(bin = %cfg.bin, server = %cfg.server, realm = %name, "imposter bake-on-miss enabled");
+                            let target = bake::BakeTarget::shared(
+                                settings.bake_dir.clone().context(
+                                    "imposter bakes with publications need IMPOSTER_BAKES_DIR",
+                                )?,
+                                published.clone(),
+                                bake::BakeRealm {
+                                    renderer: key::renderer_realm(&cfg.server),
+                                    name: name.clone(),
+                                },
+                            );
+                            Some((cfg, target))
+                        }
+                        None => None,
+                    };
+                    let mut policy = bake_rows::Policy::new(
+                        settings.bake_max_failures,
+                        Duration::from_secs(settings.bake_quarantine_secs),
+                        baker
+                            .as_ref()
+                            .map_or(bake::DEFAULT_TIMEOUT, |(cfg, _)| cfg.timeout),
+                    );
+                    if let Some((cfg, _)) = &baker {
+                        policy.poll = cfg.poll;
+                    }
+                    Some(Baker::Rows(bake_rows::RowBakes::new(
+                        bake_rows,
+                        name,
+                        settings.bake_queue_depth,
+                        policy,
+                        baker,
+                    )))
+                }
+                None => None,
+            },
+            (None, None, _) => unreachable!("a store exists without publications"),
         };
         let supply = match (&store, &published) {
             (Some(store), _) => Supply::new(store.clone(), settings.mem_cache_bytes),
@@ -405,6 +569,7 @@ impl State {
             supply,
             published,
             store_realm,
+            realms,
             settings,
             store,
             quarantine,
@@ -423,51 +588,74 @@ impl State {
         }
     }
 
-    /// Whether the supply (memory cache, store or upstream) may answer a
-    /// request of the encoded `realm`: always without publications (the
-    /// legacy behaviour), else only for the upstream's own realm.
-    fn realm_free_serves(&self, realm: &str) -> bool {
-        self.published.is_none()
-            || self
-                .store_realm
-                .as_deref()
-                .is_some_and(|own| key::realm_dir_of_encoded(realm).as_deref() == Some(own))
-    }
-
-    /// Queues a bake of a tile missed in the encoded `realm`. With
-    /// publications on, only a miss of the realm the renderer loads queues
-    /// one: a bake of another realm would never answer it.
-    fn maybe_enqueue_bake_for(&self, realm: &str, tile: key::TileKey) {
-        if self.published.is_some()
-            && let Some(bake) = &self.settings.bake
-            && key::realm_dir_of_encoded(realm) != key::realm_dir_of(&bake.server)
-        {
-            return;
+    /// The canonical name of a request's encoded `realm`: `Ok(None)` without
+    /// publications, where no request is resolved, and `Err` for a realm the
+    /// table does not name.
+    fn resolve(&self, realm: &str) -> Result<Option<&str>, UnknownRealm> {
+        if self.published.is_none() {
+            return Ok(None);
         }
-        self.maybe_enqueue_bake(tile);
+        self.realms
+            .resolve_encoded(realm)
+            .map(Some)
+            .ok_or(UnknownRealm)
     }
 
-    fn maybe_enqueue_bake(&self, tile: key::TileKey) {
-        let Some(bake) = self.bake.as_ref() else {
-            return;
-        };
+    /// Whether the supply (memory cache, store or upstream) may answer a
+    /// request of the resolved `realm`: always without publications (the
+    /// legacy behaviour), else of the table's realms only the upstream's own
+    /// ([`unknown_realm`] reads the upstream for the others).
+    fn realm_free_serves(&self, realm: Option<&str>) -> bool {
+        self.published.is_none() || (realm.is_some() && realm == self.store_realm.as_deref())
+    }
+
+    /// Queues a bake of a tile missed in the resolved `realm`, inside the
+    /// bake bounds, without waiting. With publications, only a miss of the
+    /// bake realm (`BVIMPOSTERS_BAKE_REALM`) asks: a bake publishes under no
+    /// other. The row's class is read from the ledger first, detached
+    /// ([`tile_published`]): a tile with an archive under any crc is a
+    /// rebake, which waits behind every tile never baked.
+    fn maybe_enqueue_bake_for(&self, realm: Option<&str>, tile: key::TileKey) {
         if !key::within_bake_bounds(&tile) {
             return;
         }
-        if self.quarantine.is_quarantined(&tile) {
-            tracing::info!(tile = %tile.label(), "bake suppressed, tile quarantined");
-            return;
-        }
-        if bake.enqueue(tile) {
-            tracing::info!(tile = %tile.label(), "bake enqueued");
+        match &self.bake {
+            None => {}
+            Some(Baker::Rows(rows)) => {
+                let Some(realm) = realm.filter(|r| Some(*r) == self.settings.bake_realm.as_deref())
+                else {
+                    return;
+                };
+                let (published, dirs) = (self.published.clone(), self.realms.read_dirs(realm));
+                rows.enqueue_classified(tile, tile_published(published, dirs, tile));
+            }
+            Some(Baker::Files(queue)) => {
+                if self.quarantine.is_quarantined(&tile) {
+                    tracing::info!(tile = %tile.label(), "bake suppressed, tile quarantined");
+                } else if queue.enqueue(tile) {
+                    tracing::info!(tile = %tile.label(), "bake enqueued");
+                }
+            }
         }
     }
 
     /// The sweep + eviction pass every ten minutes, after the boot pass, and
     /// the publications' hourly staging sweep.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
-        if let Some(bake) = &self.bake {
-            bake.spawn_worker(jobs);
+        let bakes = match &self.bake {
+            Some(Baker::Files(_)) => true,
+            Some(Baker::Rows(rows)) => rows.bakes(),
+            None => false,
+        };
+        if bakes && !jobs.fleet_jobs() {
+            tracing::warn!(
+                "this replica is configured to bake imposters but stands fleet jobs down (FLEET_JOBS_ENABLED=false): it does not take the imposters-bake lease and never bakes"
+            );
+        }
+        match &self.bake {
+            Some(Baker::Files(queue)) => queue.spawn_worker(jobs),
+            Some(Baker::Rows(rows)) => rows.spawn_jobs(jobs),
+            None => {}
         }
         if let Some(published) = self.published.clone() {
             published.spawn_staging_sweep(jobs, "imposters-staging-sweep");
@@ -491,7 +679,76 @@ impl State {
     }
 }
 
+/// How many unread realm directories the startup warning names.
+const UNREAD_DIRS_LISTED: usize = 20;
+
+/// The directories under `<root>/realms` that are not in `read`: at most
+/// [`UNREAD_DIRS_LISTED`] names, sorted, and how many more there are.
+fn unread_realm_dirs(
+    root: &std::path::Path,
+    read: &std::collections::HashSet<String>,
+) -> (Vec<String>, usize) {
+    let Ok(entries) = std::fs::read_dir(root.join("realms")) else {
+        return (Vec::new(), 0);
+    };
+    let mut unread: Vec<String> = entries
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| !read.contains(name))
+        .collect();
+    unread.sort();
+    let more = unread.len().saturating_sub(UNREAD_DIRS_LISTED);
+    unread.truncate(UNREAD_DIRS_LISTED);
+    (unread, more)
+}
+
+#[cfg(test)]
+impl State {
+    /// The queued tiles and the one baking, once this pod's enqueues ended.
+    pub(crate) async fn bake_queue(&self) -> (Vec<key::TileKey>, Option<key::TileKey>) {
+        match &self.bake {
+            Some(Baker::Files(queue)) => queue.snapshot(),
+            Some(Baker::Rows(rows)) => {
+                let snapshot = rows.settled().await;
+                (snapshot.queued, snapshot.baking.first().copied())
+            }
+            None => Default::default(),
+        }
+    }
+
+    pub(crate) fn bake_target(&self) -> &bake::BakeTarget {
+        match &self.bake {
+            Some(Baker::Files(queue)) => queue.target(),
+            Some(Baker::Rows(rows)) => rows.target().expect("this pod bakes"),
+            None => panic!("this pod has no baker"),
+        }
+    }
+}
+
 /// `/status`, `/ping` and the tile route; mounted under `/bvimposters`.
+/// Whether the ledger records an archive of `tile` under any crc in one of
+/// the realm's directories `dirs`: one index probe per directory. Nothing of
+/// the request but its tile is asked.
+async fn tile_published(
+    published: Option<PublishedStore>,
+    dirs: Vec<String>,
+    tile: key::TileKey,
+) -> anyhow::Result<bool> {
+    let Some(published) = published else {
+        return Ok(false);
+    };
+    for dir in dirs {
+        if published
+            .records_under(&tile.published_prefix(&dir))
+            .await?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub fn router(state: Shared) -> Router {
     Router::new()
         .route("/status", get(status))
@@ -502,24 +759,47 @@ pub fn router(state: Shared) -> Router {
 
 async fn status(AxState(state): AxState<Shared>) -> Response {
     let usage = state.store.as_ref().map(|store| store.usage_snapshot());
-    let (bake_queue, bake_inflight) = state
-        .bake
-        .as_ref()
-        .map(|bake| bake.snapshot())
-        .unwrap_or_default();
-    let quarantine: Vec<_> = state
-        .quarantine
-        .entries()
-        .into_iter()
-        .map(|(key, entry)| json!({ "key": key, "until": entry.until, "failures": entry.failures }))
-        .collect();
+    let mut rebakes = Vec::new();
+    let (bake_enabled, bake_queue, bake_inflight, quarantine) = match &state.bake {
+        Some(Baker::Rows(rows)) => {
+            let snapshot = rows.snapshot().await;
+            let refused = snapshot
+                .refused
+                .iter()
+                .map(|r| json!({ "key": r.tile.label(), "until": r.until, "failures": r.failures }))
+                .collect();
+            rebakes = snapshot.rebakes;
+            (
+                rows.bakes(),
+                snapshot.queued,
+                snapshot.baking.first().copied(),
+                refused,
+            )
+        }
+        files => {
+            let (queue, inflight) = match files {
+                Some(Baker::Files(queue)) => queue.snapshot(),
+                _ => Default::default(),
+            };
+            let quarantine: Vec<_> = state
+                .quarantine
+                .entries()
+                .into_iter()
+                .map(|(key, entry)| {
+                    json!({ "key": key, "until": entry.until, "failures": entry.failures })
+                })
+                .collect();
+            (files.is_some(), queue, inflight, quarantine)
+        }
+    };
     axum::Json(json!({
         "store_bytes": usage.as_ref().map(|u| u.bytes),
         "store_entries": usage.as_ref().map(|u| u.entries),
         "budget_bytes": state.store.as_ref().map(|store| store.max_bytes()),
-        "bake_enabled": state.bake.is_some(),
+        "bake_enabled": bake_enabled,
         "publications": state.published.is_some(),
         "bake_queue": bake_queue.iter().map(key::TileKey::label).collect::<Vec<_>>(),
+        "bake_queue_rebakes": rebakes.iter().map(key::TileKey::label).collect::<Vec<_>>(),
         "bake_inflight": bake_inflight.map(|tile| tile.label()),
         "quarantine": quarantine,
     }))
@@ -535,9 +815,10 @@ pub fn upstream_zip_url(up: &Upstream, key: &ImposterKey) -> String {
     format!("{}/imposters/realms/{realm}/{}", up.base, key.rel())
 }
 
-/// `Ok(None)` for an upstream 404/403 and for a zip that fails the check
-/// against the key, both remembered as a miss; `Err` for a failing upstream.
-/// `Outbound::get` runs the SSRF guard on the host and on every redirect hop.
+/// `Ok(None)` for an upstream 404/403, remembered as a miss; `Err` for a
+/// failing upstream and for a zip that fails [`verify_archive`], neither
+/// remembered. `Outbound::get` runs the SSRF guard on the host and on every
+/// redirect hop.
 async fn fetch_upstream(state: &State, key: &ImposterKey) -> anyhow::Result<Option<Vec<u8>>> {
     let Some(up) = &state.settings.upstream else {
         return Ok(None);
@@ -552,7 +833,7 @@ async fn fetch_upstream(state: &State, key: &ImposterKey) -> anyhow::Result<Opti
     let resp = state
         .http
         .get(&url)
-        .timeout(UPSTREAM_TIMEOUT)
+        .timeout(state.settings.upstream_timeout)
         .send()
         .await
         .with_context(|| format!("{shown}: request failed"))?;
@@ -566,11 +847,49 @@ async fn fetch_upstream(state: &State, key: &ImposterKey) -> anyhow::Result<Opti
     let body = crate::http::read_body_capped(resp, UPSTREAM_BODY_CAP)
         .await
         .with_context(|| format!("{shown}: reading the body"))?;
-    if let Err(err) = zips::verify_zip(&body, key) {
-        tracing::warn!(error = %format!("{err:#}"), url = %shown, "imposter upstream zip rejected");
-        return Ok(None);
-    }
+    verify_archive(&body, key).with_context(|| format!("{shown}: archive failed its check"))?;
     Ok(Some(body))
+}
+
+/// The bytes to serve for a verified upstream archive of `key`, and whether
+/// they are the published copy: with publications, when the ledger records
+/// other bytes for the upstream realm's key and the archive published there
+/// verifies, that archive, and an error ([`crate::publication::Unreadable`])
+/// when it could not be read; otherwise the fetched bytes, also when the
+/// ledger cannot be read or the published archive is absent or fails its
+/// check (a repair replaces that one).
+async fn prefer_published(
+    state: &State,
+    key: &ImposterKey,
+    fetched: Vec<u8>,
+) -> anyhow::Result<(Vec<u8>, bool)> {
+    let (Some(published), Some(dir)) = (&state.published, &state.store_realm) else {
+        return Ok((fetched, false));
+    };
+    let rel = key.published_rel(dir);
+    match published.recorded(&rel).await {
+        Ok(Some(record)) if record.sha256 != Record::of(&fetched).sha256 => {}
+        Ok(_) => return Ok((fetched, false)),
+        Err(e) => {
+            tracing::warn!(key = rel, error = %format!("{e:#}"), "imposter ledger unreadable; serving the fetched archive");
+            return Ok((fetched, false));
+        }
+    }
+    let check = *key;
+    match published
+        .read_verified(&rel, move |bytes| verify_archive(bytes, &check))
+        .await
+        .context("the upstream imposter archive differs from the published one")?
+    {
+        Some(kept) => {
+            tracing::error!(
+                key = rel,
+                "upstream imposter archive conflicts with its publication; serving the published copy"
+            );
+            Ok((kept, true))
+        }
+        None => Ok((fetched, false)),
+    }
 }
 
 /// Whether `bytes` are an archive of `key` that may be served: the zip
@@ -581,21 +900,41 @@ pub(crate) fn verify_archive(bytes: &[u8], key: &ImposterKey) -> anyhow::Result<
     Ok(())
 }
 
-/// The archive published for the request's own realm, if any, verified
-/// against its key (a corrupt one is reported absent and left in place for
-/// [`publish_verified`] to repair).
-async fn read_published(state: &State, realm: &str, key: &ImposterKey) -> Option<Bytes> {
-    let published = state.published.as_ref()?;
-    let dir = key::realm_dir_of_encoded(realm)?;
-    let check = *key;
-    published
-        .read_verified(&key.published_rel(&dir), move |bytes| {
-            verify_archive(bytes, &check)
-        })
-        .await
-        .ok()
-        .flatten()
-        .map(Bytes::from)
+/// The archive published for the resolved `realm`, if any: its directory,
+/// then those of its configured spellings ([`key::Realms::read_dirs`]).
+/// Verified against its key (a corrupt one is reported absent and left in
+/// place for [`publish_verified`] to repair). An error when no spelling
+/// holds a readable archive and one of them could not be read
+/// ([`crate::publication::Unreadable`]): the tile may be published.
+async fn read_published(
+    state: &State,
+    realm: Option<&str>,
+    key: &ImposterKey,
+) -> anyhow::Result<Option<Bytes>> {
+    let (Some(published), Some(realm)) = (state.published.as_ref(), realm) else {
+        return Ok(None);
+    };
+    let mut unreadable = None;
+    for dir in state.realms.read_dirs(realm) {
+        let check = *key;
+        let read = published
+            .read_verified(&key.published_rel(&dir), move |bytes| {
+                verify_archive(bytes, &check)
+            })
+            .await;
+        match read {
+            Ok(Some(bytes)) => return Ok(Some(Bytes::from(bytes))),
+            Ok(None) => {}
+            Err(e) => unreadable = Some(e),
+        }
+    }
+    unreadable.map_or(Ok(None), Err)
+}
+
+/// The answer for a tile whose published archive could not be read: the
+/// tile may be published, so no miss and no bake.
+fn unreadable() -> Response {
+    crate::api::map::busy("imposter publication unreadable")
 }
 
 /// Publishes `bytes` under the key once they pass [`verify_archive`]; bytes
@@ -623,7 +962,7 @@ pub(crate) async fn publish_verified(
 }
 
 /// Keeps an upstream zip: in the local store, or with publications on,
-/// published under the upstream's own realm key (never the request's). A
+/// published under the upstream realm's canonical name. A
 /// zip that cannot be kept is still served (see [`Supply::get_into`]).
 async fn land_upstream(state: &State, key: &ImposterKey, bytes: Bytes) -> anyhow::Result<Outcome> {
     match (&state.store, &state.published, &state.store_realm) {
@@ -643,29 +982,54 @@ pub async fn imposter(
     Path((realm, level, file)): Path<(String, String, String)>,
     headers: HeaderMap,
 ) -> Response {
+    let Ok(realm) = state.resolve(&realm) else {
+        return unknown_realm(&state, &level, &file, &headers).await;
+    };
     if file.ends_with("-spec.json") {
-        return spec(&state, &realm, &level, &file).await;
+        return spec(&state, realm, &level, &file).await;
     }
     let Some(key) = parse_zip_request(&level, &file) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    if etag_matches(&headers, key.crc) {
+    // The realm-free store names a crc's bytes by the crc alone; publications
+    // answer 304 only for a tile they serve the request's realm.
+    if state.published.is_none() && etag_matches(&headers, key.crc, false) {
         return not_modified(key.crc);
     }
-    if let Some(bytes) = read_published(&state, &realm, &key).await {
-        return zip_response(bytes, key.crc, Source::Published);
-    }
-    if !state.realm_free_serves(&realm) {
-        state.maybe_enqueue_bake_for(&realm, key.tile);
+    // A published archive that could not be read still asks the upstream, and
+    // never queues a bake: the tile may be published.
+    let stored_unreadable = match read_published(&state, realm, &key).await {
+        Ok(Some(bytes)) => {
+            if etag_matches(&headers, key.crc, true) {
+                return not_modified(key.crc);
+            }
+            return zip_response(bytes, key.crc, Source::Published);
+        }
+        Ok(None) => false,
+        Err(_) => true,
+    };
+    if !state.realm_free_serves(realm) {
+        if stored_unreadable {
+            return unreadable();
+        }
+        state.maybe_enqueue_bake_for(realm, key.tile);
         return StatusCode::NOT_FOUND.into_response();
     }
+    let from_publication = std::sync::atomic::AtomicBool::new(false);
     let served = if state.settings.upstream.is_some() && key::within_bake_bounds(&key.tile) {
         state
             .supply
             .get_into(
                 &key,
                 &state.supply_rel(&key),
-                || fetch_upstream(&state, &key),
+                || async {
+                    let Some(fetched) = fetch_upstream(&state, &key).await? else {
+                        return Ok(None);
+                    };
+                    let (bytes, kept) = prefer_published(&state, &key, fetched).await?;
+                    from_publication.store(kept, std::sync::atomic::Ordering::Relaxed);
+                    Ok(Some(bytes))
+                },
                 |_| Ok(()),
                 {
                     let state = state.clone();
@@ -680,34 +1044,80 @@ pub async fn imposter(
         state.supply.get_stored(&state.supply_rel(&key)).await
     };
     match served {
-        Ok(Served::Hit(bytes, source)) => zip_response(bytes, key.crc, source),
+        Ok(Served::Hit(bytes, source)) => {
+            if etag_matches(&headers, key.crc, true) {
+                return not_modified(key.crc);
+            }
+            let source = if from_publication.load(std::sync::atomic::Ordering::Relaxed) {
+                Source::Published
+            } else {
+                source
+            };
+            zip_response(bytes, key.crc, source)
+        }
+        Ok(Served::Miss) if stored_unreadable => unreadable(),
         Ok(Served::Miss) => {
-            state.maybe_enqueue_bake_for(&realm, key.tile);
+            state.maybe_enqueue_bake_for(realm, key.tile);
             StatusCode::NOT_FOUND.into_response()
+        }
+        Err(err) if stored_unreadable || err.is::<crate::publication::Unreadable>() => {
+            tracing::warn!(error = %format!("{err:#}"), key = %key.rel(), "imposter publication unreadable");
+            unreadable()
         }
         Err(err) => {
             tracing::warn!(error = %format!("{err:#}"), key = %key.rel(), "imposter upstream failed");
-            state.maybe_enqueue_bake_for(&realm, key.tile);
+            state.maybe_enqueue_bake_for(realm, key.tile);
             (StatusCode::BAD_GATEWAY, "imposter upstream failed").into_response()
         }
     }
 }
 
-async fn spec(state: &Shared, realm: &str, level: &str, file: &str) -> Response {
+/// A realm the table does not name: the upstream's archive of the tile and
+/// crc, or a 404, keeping nothing. No publication is read, since no other
+/// realm's archive stands in for one, and none is written. A tile outside the
+/// bake bounds is never fetched; the crc's ETag answers 304 before any fetch.
+async fn unknown_realm(state: &State, level: &str, file: &str, headers: &HeaderMap) -> Response {
+    let Some(key) = parse_zip_request(level, file) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if state.settings.upstream.is_none() || !key::within_bake_bounds(&key.tile) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if etag_matches(headers, key.crc, false) {
+        return not_modified(key.crc);
+    }
+    match fetch_upstream(state, &key).await {
+        Ok(Some(bytes)) => zip_response(Bytes::from(bytes), key.crc, Source::Upstream),
+        Ok(None) => StatusCode::NOT_FOUND.into_response(),
+        Err(err) => {
+            tracing::warn!(error = %format!("{err:#}"), key = %key.rel(), "imposter upstream failed");
+            (StatusCode::BAD_GATEWAY, "imposter upstream failed").into_response()
+        }
+    }
+}
+
+async fn spec(state: &Shared, realm: Option<&str>, level: &str, file: &str) -> Response {
     let Some(key) = parse_spec_request(level, file) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let zip = match read_published(state, realm, &key).await {
-        Some(zip) => Some(zip),
+    let (zip, stored_unreadable) = match read_published(state, realm, &key).await {
+        Ok(Some(zip)) => (Some(zip), false),
+        Ok(None) => (None, false),
+        Err(_) => (None, true),
+    };
+    let zip = match zip {
         None if state.realm_free_serves(realm) => state
             .supply
             .get_local(&key, &state.supply_rel(&key))
             .await
             .ok()
             .flatten(),
-        None => None,
+        zip => zip,
     };
     let Some(zip) = zip else {
+        if stored_unreadable {
+            return unreadable();
+        }
         return StatusCode::NOT_FOUND.into_response();
     };
     match zips::extract_spec(&zip, &key) {
@@ -736,8 +1146,9 @@ fn etag_value(crc: u32) -> Option<HeaderValue> {
     HeaderValue::from_str(&format!("\"{crc}\"")).ok()
 }
 
-/// The crc in the key is the ETag; a matching If-None-Match needs no store work.
-fn etag_matches(headers: &HeaderMap, crc: u32) -> bool {
+/// Whether If-None-Match names the crc, the key's ETag; `*` counts only when
+/// `exists`, as it matches only a current representation.
+fn etag_matches(headers: &HeaderMap, crc: u32, exists: bool) -> bool {
     let Some(raw) = headers
         .get(header::IF_NONE_MATCH)
         .and_then(|v| v.to_str().ok())
@@ -746,7 +1157,9 @@ fn etag_matches(headers: &HeaderMap, crc: u32) -> bool {
     };
     let wanted = format!("\"{crc}\"");
     raw.split(',').map(str::trim).any(|tag| {
-        tag == "*" || tag == wanted || tag.strip_prefix("W/").is_some_and(|t| t == wanted)
+        (exists && tag == "*")
+            || tag == wanted
+            || tag.strip_prefix("W/").is_some_and(|t| t == wanted)
     })
 }
 
@@ -797,6 +1210,36 @@ mod tests {
     use super::*;
     use crate::filecache::tests::{TempDir, tempdir};
 
+    /// The startup warning names the realm directories no table entry
+    /// reads, sorted and bounded, and no file or read directory.
+    #[test]
+    fn unread_realm_directories_are_listed_bounded() {
+        let dir = tempdir("imposters-unread-dirs");
+        let realms = key::Realms::build(
+            &[(
+                "main".to_string(),
+                vec!["https://realm.example.test/main".to_string()],
+            )],
+            None,
+            None,
+        )
+        .unwrap();
+        let read = realms.all_read_dirs();
+        assert_eq!(unread_realm_dirs(&dir.0, &read), (vec![], 0), "no realms/");
+        let root = dir.0.join("realms");
+        for name in &read {
+            std::fs::create_dir_all(root.join(name)).unwrap();
+        }
+        std::fs::write(root.join("a-file"), b"").unwrap();
+        assert_eq!(unread_realm_dirs(&dir.0, &read), (vec![], 0));
+        for i in 0..UNREAD_DIRS_LISTED + 3 {
+            std::fs::create_dir_all(root.join(format!("old-{i:02}"))).unwrap();
+        }
+        let (unread, more) = unread_realm_dirs(&dir.0, &read);
+        assert_eq!(unread.len(), UNREAD_DIRS_LISTED);
+        assert_eq!((unread[0].as_str(), more), ("old-00", 3));
+    }
+
     async fn state_with(dir: &TempDir) -> Shared {
         let settings = Settings::for_tests(dir.0.join("root"));
         std::fs::create_dir_all(&settings.store_root).unwrap();
@@ -804,6 +1247,7 @@ mod tests {
             settings,
             crate::http::Outbound::for_tests(),
             ledger_for(dir),
+            bake_rows::MemoryBakeRows::shared(),
         )
         .await
         .unwrap()
@@ -820,6 +1264,41 @@ mod tests {
             .entry(dir.0.clone())
             .or_insert_with(crate::publication::MemoryLedger::shared)
             .clone()
+    }
+
+    /// Realm table entries from literals.
+    fn table(entries: &[(&str, &[&str])]) -> Vec<key::RealmEntry> {
+        entries
+            .iter()
+            .map(|(name, spellings)| {
+                (
+                    name.to_string(),
+                    spellings.iter().map(|s| s.to_string()).collect(),
+                )
+            })
+            .collect()
+    }
+
+    /// A pod over the publications in `dir` with the realm table `realms`.
+    async fn table_pod(
+        dir: &TempDir,
+        realms: &[(&str, &[&str])],
+        edit: impl FnOnce(&mut Settings),
+    ) -> Shared {
+        let shared = dir.0.join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let mut settings = Settings::for_tests(dir.0.join("local"));
+        settings.publication_dir = Some(shared);
+        settings.realms = table(realms);
+        edit(&mut settings);
+        State::new(
+            settings,
+            crate::http::Outbound::for_tests(),
+            ledger_for(dir),
+            bake_rows::MemoryBakeRows::shared(),
+        )
+        .await
+        .unwrap()
     }
 
     fn put_zip(state: &Shared, key: &ImposterKey) {
@@ -878,6 +1357,7 @@ mod tests {
             settings,
             crate::http::Outbound::for_tests(),
             ledger_for(dir),
+            bake_rows::MemoryBakeRows::shared(),
         )
         .await
         .unwrap();
@@ -926,6 +1406,7 @@ mod tests {
             state.settings.clone(),
             crate::http::Outbound::for_tests(),
             ledger_for(&dir),
+            bake_rows::MemoryBakeRows::shared(),
         )
         .await
         .unwrap();
@@ -954,7 +1435,7 @@ mod tests {
         assert_eq!(status["quarantine"][0]["key"], "0/6,8", "{status}");
         get_zip_with(&poisoned, &tile_key, HeaderMap::new()).await;
         assert_eq!(
-            poisoned.bake.as_ref().unwrap().snapshot().0,
+            poisoned.bake_queue().await.0,
             Vec::<key::TileKey>::new(),
             "a quarantined tile is not queued"
         );
@@ -979,6 +1460,7 @@ mod tests {
             baker.settings.clone(),
             crate::http::Outbound::for_tests(),
             ledger_for(&dir),
+            bake_rows::MemoryBakeRows::shared(),
         )
         .await
         .unwrap();
@@ -1022,7 +1504,23 @@ mod tests {
             StatusCode::NOT_MODIFIED
         );
 
+        let star = || {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::IF_NONE_MATCH, HeaderValue::from_static("*"));
+            headers
+        };
+        assert_eq!(
+            get_zip_with(&state, &key, star()).await.status(),
+            StatusCode::NOT_FOUND,
+            "`*` matches no absent tile"
+        );
+
         put_zip(&state, &key);
+        assert_eq!(
+            get_zip_with(&state, &key, star()).await.status(),
+            StatusCode::NOT_MODIFIED,
+            "`*` matches a stored tile"
+        );
         let mut headers = HeaderMap::new();
         headers.insert(header::IF_NONE_MATCH, HeaderValue::from_static("\"778\""));
         let response = get_zip_with(&state, &key, headers).await;
@@ -1071,6 +1569,7 @@ mod tests {
                 state.settings.clone(),
                 crate::http::Outbound::for_tests(),
                 ledger_for(&dir),
+                bake_rows::MemoryBakeRows::shared(),
             )
         };
         assert_eq!(
@@ -1131,8 +1630,9 @@ mod tests {
     /// A tile the store lacks is read through from the upstream under its
     /// fixed realm key, checked, landed and then served from the store; an
     /// upstream 404 stays a 404, a bad upstream answers 502, a tile outside
-    /// the bake bounds is never fetched and a zip that fails the check is
-    /// remembered as a miss.
+    /// the bake bounds is never fetched, and a zip that fails the check (a
+    /// spec naming another crc, no spec member) answers 502, is never kept
+    /// and is fetched again by the next request.
     #[tokio::test]
     async fn a_miss_reads_through_the_upstream() {
         let dir = tempdir("imp-upstream");
@@ -1141,6 +1641,7 @@ mod tests {
         let broken = ImposterKey::new(0, 10, 12, 5).unwrap();
         let outside = ImposterKey::new(0, 500, 0, 11).unwrap();
         let forged = ImposterKey::new(0, 14, 16, 13).unwrap();
+        let specless = ImposterKey::new(0, 18, 20, 17).unwrap();
         let zip = zips::test_zip_bytes(2, 4, 777);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -1164,6 +1665,11 @@ mod tests {
                             "10,12.5.zip" => (StatusCode::INTERNAL_SERVER_ERROR, Vec::new()),
                             // a zip whose spec names another crc than the key's
                             "14,16.13.zip" => (StatusCode::OK, zips::test_zip_bytes(14, 16, 99)),
+                            "18,20.17.zip" => (
+                                StatusCode::OK,
+                                zips::stored_zip_bytes(&[("18,20.boimp".to_string(), vec![1; 8])])
+                                    .unwrap(),
+                            ),
                             _ => (StatusCode::NOT_FOUND, Vec::new()),
                         }
                     }
@@ -1181,6 +1687,7 @@ mod tests {
             settings,
             crate::http::Outbound::for_tests(),
             ledger_for(&dir),
+            bake_rows::MemoryBakeRows::shared(),
         )
         .await
         .unwrap();
@@ -1225,30 +1732,34 @@ mod tests {
         );
         assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), before);
 
-        assert_eq!(
-            get_zip_with(&state, &forged, HeaderMap::new())
-                .await
-                .status(),
-            StatusCode::NOT_FOUND
-        );
-        let after = hits.load(std::sync::atomic::Ordering::SeqCst);
-        assert_eq!(after, before + 1);
-        assert_eq!(
-            get_zip_with(&state, &forged, HeaderMap::new())
-                .await
-                .status(),
-            StatusCode::NOT_FOUND
-        );
-        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), after);
-        assert!(
-            !state
-                .store
-                .as_ref()
-                .unwrap()
-                .path(&forged.rel())
-                .unwrap()
-                .exists()
-        );
+        for rejected in [forged, specless] {
+            for _ in 0..2 {
+                let before = hits.load(std::sync::atomic::Ordering::SeqCst);
+                assert_eq!(
+                    get_zip_with(&state, &rejected, HeaderMap::new())
+                        .await
+                        .status(),
+                    StatusCode::BAD_GATEWAY,
+                    "{}",
+                    rejected.rel()
+                );
+                assert_eq!(
+                    hits.load(std::sync::atomic::Ordering::SeqCst),
+                    before + 1,
+                    "a rejected zip is not remembered"
+                );
+            }
+            state.supply.landed().await;
+            assert!(
+                !state
+                    .store
+                    .as_ref()
+                    .unwrap()
+                    .path(&rejected.rel())
+                    .unwrap()
+                    .exists()
+            );
+        }
     }
 
     /// A local upstream answering every zip with `zip`, counting its hits.
@@ -1286,13 +1797,18 @@ mod tests {
             base,
             realm: realm.to_string(),
         });
-        State::new(settings, crate::http::Outbound::for_tests(), ledger)
-            .await
-            .unwrap()
+        State::new(
+            settings,
+            crate::http::Outbound::for_tests(),
+            ledger,
+            bake_rows::MemoryBakeRows::shared(),
+        )
+        .await
+        .unwrap()
     }
 
-    /// With publications, an upstream miss is published under the
-    /// upstream's realm and kept nowhere on the pod; the next request,
+    /// With publications, an upstream miss is published under the upstream
+    /// realm's canonical name and kept nowhere on the pod; the next request,
     /// and a replacement pod, read the publication.
     #[tokio::test]
     async fn an_upstream_miss_is_published_not_kept_locally() {
@@ -1313,7 +1829,7 @@ mod tests {
             pod.published
                 .as_ref()
                 .unwrap()
-                .contains(&key.published_rel(&enc))
+                .contains(&key.published_rel("main"))
         );
         assert!(
             !dir.0.join("local").exists(),
@@ -1350,7 +1866,7 @@ mod tests {
         let realm = "https://realm-a.example.test/main";
         let enc = key::realm_dir_of(realm).unwrap();
         let key = ImposterKey::new(0, 2, 4, 777).unwrap();
-        let rel = key.published_rel(&enc);
+        let rel = key.published_rel("main");
         let good = realm_zip(2, 4, 777, 1);
         let (base, hits) = upstream_serving(good.clone()).await;
         let pod = shared_pod(&dir, base, realm, ledger_for(&dir)).await;
@@ -1399,7 +1915,7 @@ mod tests {
             !pod.published
                 .as_ref()
                 .unwrap()
-                .contains(&key.published_rel(&enc))
+                .contains(&key.published_rel("main"))
         );
         assert!(!dir.0.join("local").exists());
     }
@@ -1438,6 +1954,42 @@ mod tests {
     }
 
     #[test]
+    fn a_realm_with_no_publication_directory_is_refused_at_startup() {
+        let long = format!("https://{}.example.test/main/about", "r".repeat(240));
+        let raw = |publications: bool, realm: &str, server: Option<&str>| RawSettings {
+            upstream_url: Some("https://imposters.example.test".into()),
+            upstream_realm: Some(realm.into()),
+            publication_dir: publications.then(|| PathBuf::from("/srv/imposters")),
+            bake_dir: Some(PathBuf::from("/srv/bakes")),
+            bake_realm: server.map(|_| key::MAIN_REALM.to_string()),
+            bake: RawBakeSettings {
+                enabled: server.is_some(),
+                impost_server: server.map(str::to_string),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let refused = Settings::resolve(raw(true, &long, None)).unwrap_err();
+        assert!(
+            format!("{refused:#}").contains("BVIMPOSTERS_UPSTREAM_REALM"),
+            "{refused:#}"
+        );
+        assert!(Settings::resolve(raw(true, ".hidden", None)).is_err());
+        let server = format!("https://{}.example.test", "s".repeat(240));
+        let refused =
+            Settings::resolve(raw(true, DEFAULT_UPSTREAM_REALM, Some(&server))).unwrap_err();
+        assert!(
+            format!("{refused:#}").contains("BVIMPOSTERS_IMPOST_SERVER"),
+            "{refused:#}"
+        );
+        assert!(
+            Settings::resolve(raw(false, &long, Some(&server))).is_ok(),
+            "the realm-free store keys no realm"
+        );
+        assert!(Settings::resolve(raw(true, DEFAULT_UPSTREAM_REALM, None)).is_ok());
+    }
+
+    #[test]
     fn settings_resolve_defaults_and_require_a_realm_to_bake() {
         let s = Settings::resolve(RawSettings::default()).unwrap();
         assert_eq!(s.store_root, PathBuf::from(DEFAULT_STORE_ROOT));
@@ -1460,6 +2012,82 @@ mod tests {
         assert_eq!(bake.server, "http://127.0.0.1:5210");
         assert_eq!(bake.bin, "impost");
         assert_eq!(bake.queue_depth, 1);
+    }
+
+    /// With publications the realm table is checked at startup: a baker
+    /// needs a bake realm, a named bake realm must be a canonical name of
+    /// the table, and an invalid table is refused. The implicit spellings
+    /// make `main`. An empty table and a replica that only names the bake
+    /// realm start. Without publications none of it is read.
+    #[test]
+    fn the_realm_table_is_checked_at_startup() {
+        let play: &[(&str, &[&str])] = &[("main", &["https://play.example.test"])];
+        let raw =
+            |realms: &[(&str, &[&str])], bake_realm: Option<&str>, baking: bool| RawSettings {
+                publication_dir: Some(PathBuf::from("/srv/imposters")),
+                bake_dir: Some(PathBuf::from("/srv/bakes")),
+                realms: table(realms),
+                bake_realm: bake_realm.map(str::to_string),
+                bake: RawBakeSettings {
+                    enabled: baking,
+                    impost_server: Some("http://127.0.0.1:5210".into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+        let baker = Settings::resolve(raw(play, Some("main"), true)).unwrap();
+        assert_eq!(baker.bake_realm.as_deref(), Some("main"));
+        let realms = baker.realm_table().unwrap();
+        assert_eq!(
+            realms.resolve("https://play.example.test/about"),
+            Some("main")
+        );
+        assert_eq!(
+            realms.resolve("http://127.0.0.1:5210/about"),
+            None,
+            "the renderer's address is no spelling"
+        );
+        assert!(Settings::resolve(raw(play, Some("main"), false)).is_ok());
+        assert!(Settings::resolve(raw(play, None, false)).is_ok());
+        assert!(
+            Settings::resolve(raw(&[], None, false)).is_ok(),
+            "an empty table only warns"
+        );
+        for (case, refused) in [
+            ("a baker with no bake realm", raw(play, None, true)),
+            ("a blank bake realm", raw(play, Some(" "), true)),
+            ("an unknown bake realm", raw(play, Some("other"), false)),
+            (
+                "a spelling for the bake realm",
+                raw(play, Some("https://play.example.test"), true),
+            ),
+            ("no table for the bake realm", raw(&[], Some("main"), true)),
+        ] {
+            let err = Settings::resolve(refused).unwrap_err();
+            assert!(
+                format!("{err:#}").contains("BVIMPOSTERS_BAKE_REALM"),
+                "{case}: {err:#}"
+            );
+        }
+        let err = Settings::resolve(raw(&[("Main", &["a.test"])], None, false)).unwrap_err();
+        assert!(format!("{err:#}").contains("BVIMPOSTERS_REALMS"), "{err:#}");
+
+        let mut public = raw(&[], Some("main"), true);
+        public.public_url = Some("https://play.example.test/".into());
+        let realms = Settings::resolve(public).unwrap().realm_table().unwrap();
+        assert_eq!(
+            realms.resolve("https://play.example.test/about"),
+            Some("main")
+        );
+        let mut upstream = raw(&[], Some("main"), true);
+        upstream.upstream_url = Some("https://imposters.example.test".into());
+        let realms = Settings::resolve(upstream).unwrap().realm_table().unwrap();
+        assert_eq!(realms.resolve(DEFAULT_UPSTREAM_REALM), Some("main"));
+
+        let mut legacy = raw(&[("Main", &[""])], Some("other"), true);
+        legacy.publication_dir = None;
+        let legacy = Settings::resolve(legacy).unwrap();
+        assert!(legacy.realm_table().unwrap().is_empty());
     }
 
     fn realm_zip(x: i32, y: i32, crc: u32, fill: u8) -> Vec<u8> {
@@ -1497,72 +2125,76 @@ mod tests {
         .await
     }
 
-    /// Two realms bake the same tile coordinates on pod A, which keeps no
-    /// local store; pod B (a replacement with no upstream and no baker)
-    /// serves each realm its own bytes and spec, and a third realm none of
-    /// them.
+    /// Two realms hold the same tile coordinates: realm A's is baked on pod
+    /// A, which keeps no local store, and realm B's is published under its
+    /// own name. Pod B (a replacement with no upstream and no baker) serves
+    /// each realm its own bytes and spec, by spelling and by name, and a
+    /// realm the table lacks none of them.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn realm_archives_survive_replacement_without_aliasing() {
         let dir = tempdir("imp-publications");
-        let shared = dir.0.join("shared");
-        std::fs::create_dir_all(&shared).unwrap();
         let realm_a = "https://realm-a.example.test/main";
         let realm_b = "https://realm-b.example.test";
+        let realms: &[(&str, &[&str])] = &[("a", &[realm_a]), ("b", &[realm_b])];
         let enc_a = key::realm_dir_of(realm_a).unwrap();
         let enc_b = key::realm_dir_of(realm_b).unwrap();
         let key = ImposterKey::new(0, 2, 4, 777).unwrap();
 
-        let mut settings = Settings::for_tests(dir.0.join("a"));
-        settings.publication_dir = Some(shared.clone());
-        settings.bake_dir = Some(dir.0.join("bakes-a"));
-        let pod_a = State::new(
-            settings,
-            crate::http::Outbound::for_tests(),
-            ledger_for(&dir),
-        )
-        .await
-        .unwrap();
+        let pod_a = table_pod(&dir, realms, |_| {}).await;
         assert!(pod_a.store.is_none());
+        let published = pod_a.published.clone().unwrap();
+        let renderer = key::renderer_realm("http://127.0.0.1:5210");
         let staging = dir.0.join("bakes-a/staging/bake-fixture");
-        for (enc, fill) in [(&enc_a, 1u8), (&enc_b, 2u8)] {
+        // The renderer's own directory, and one of realm B it must not publish.
+        for (enc, fill) in [(&key::realm_dir_of(&renderer).unwrap(), 1u8), (&enc_b, 9u8)] {
             let level = staging.join("imposters/realms").join(enc).join("0");
             std::fs::create_dir_all(&level).unwrap();
             std::fs::write(level.join(key.zip_name()), realm_zip(2, 4, 777, fill)).unwrap();
         }
-        let target =
-            bake::BakeTarget::shared(dir.0.join("bakes-a"), pod_a.published.clone().unwrap());
+        let target = bake::BakeTarget::shared(
+            dir.0.join("bakes-a"),
+            published.clone(),
+            bake::BakeRealm {
+                renderer,
+                name: "a".to_string(),
+            },
+        );
         assert_eq!(
             tokio::task::block_in_place(|| bake::harvest(&target, &staging, 0)).unwrap(),
             bake::Harvested {
-                kept: 2,
-                unpublished: 0
+                kept: 1,
+                unpublished: 0,
+                conflicted: 0
             }
         );
         assert!(
-            !dir.0.join("a").exists(),
+            !dir.0.join("local").exists(),
             "nothing is written to the local store root"
         );
-        let published = pod_a.published.clone().unwrap();
-        for enc in [&enc_a, &enc_b] {
-            assert!(published.contains(&key.published_rel(enc)));
-        }
-        drop(pod_a);
-
-        let mut settings = Settings::for_tests(dir.0.join("b"));
-        settings.publication_dir = Some(shared);
-        let pod_b = State::new(
-            settings,
-            crate::http::Outbound::for_tests(),
-            ledger_for(&dir),
+        assert!(published.contains(&key.published_rel("a")));
+        assert!(!published.contains(&key.published_rel("b")));
+        publish_verified(
+            &published,
+            &key.published_rel("b"),
+            &key,
+            realm_zip(2, 4, 777, 2).into(),
         )
         .await
         .unwrap();
-        for (enc, fill) in [(&enc_a, 1u8), (&enc_b, 2u8)] {
+        drop(pod_a);
+
+        let pod_b = table_pod(&dir, realms, |_| {}).await;
+        for (enc, fill) in [
+            (enc_a.as_str(), 1u8),
+            ("a", 1),
+            (enc_b.as_str(), 2),
+            ("b", 2),
+        ] {
             let (status, source, body) =
                 body_of(get_in_realm(&pod_b, enc, 0, key.zip_name()).await).await;
             assert_eq!(status, StatusCode::OK, "{enc}");
             assert_eq!(source.as_deref(), Some("published"));
-            assert_eq!(body, realm_zip(2, 4, 777, fill));
+            assert_eq!(body, realm_zip(2, 4, 777, fill), "{enc}");
             let (status, _, spec) =
                 body_of(get_in_realm(&pod_b, enc, 0, "2,4.777-spec.json".to_string()).await).await;
             assert_eq!(status, StatusCode::OK);
@@ -1594,45 +2226,41 @@ mod tests {
 
     /// Realm A's archive is published. Realm B, with the same coordinates
     /// and crc but no archive of its own, gets a 404 for the zip and the
-    /// spec and queues no bake of realm A's renderer; realm A, the
-    /// upstream's realm, is served; a bake publishes each realm under its
-    /// own key; and without publications every realm reads the realm-free
-    /// store as before.
+    /// spec and queues no bake; realm A, the upstream's and the bake realm,
+    /// is served and its miss queues a bake; a bake publishes realm A's
+    /// archive and nothing for realm B; and without publications every
+    /// realm reads the realm-free store as before.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_realm_without_its_archive_never_gets_another_realms_bytes() {
         let dir = tempdir("imp-realm-isolation");
-        let shared = dir.0.join("shared");
-        std::fs::create_dir_all(&shared).unwrap();
         let realm_a = "https://realm-a.example.test/main";
         let realm_b = "https://realm-b.example.test";
+        let realms: &[(&str, &[&str])] = &[("a", &[realm_a]), ("b", &[realm_b])];
         let enc_a = key::realm_dir_of(realm_a).unwrap();
         let enc_b = key::realm_dir_of(realm_b).unwrap();
         let key = ImposterKey::new(0, 2, 4, 777).unwrap();
         let zip = "2,4.777.zip".to_string();
         let spec = "2,4.777-spec.json".to_string();
+        let server = "http://127.0.0.1:5210";
 
-        let mut settings = Settings::for_tests(dir.0.join("a"));
-        settings.publication_dir = Some(shared.clone());
-        settings.bake_dir = Some(dir.0.join("bakes"));
-        settings.upstream = Some(Upstream {
-            // Never reached: realm A is answered from the store, realm B
-            // never asks.
-            base: "http://127.0.0.1:9".to_string(),
-            realm: realm_a.to_string(),
-        });
-        settings.bake = Some(test_bake(realm_a));
-        let pod = State::new(
-            settings,
-            crate::http::Outbound::for_tests(),
-            ledger_for(&dir),
-        )
-        .await
-        .unwrap();
+        let pod = table_pod(&dir, realms, |settings| {
+            settings.bake_dir = Some(dir.0.join("bakes"));
+            settings.upstream = Some(Upstream {
+                // Never reached: realm A is answered from the store, realm B
+                // never asks.
+                base: "http://127.0.0.1:9".to_string(),
+                realm: realm_a.to_string(),
+            });
+            settings.bake = Some(test_bake(server));
+            settings.bake_queue_depth = 8;
+            settings.bake_realm = Some("a".to_string());
+        })
+        .await;
         assert!(pod.store.is_none());
         let published = pod.published.clone().unwrap();
         publish_verified(
             &published,
-            &key.published_rel(&enc_a),
+            &key.published_rel("a"),
             &key,
             realm_zip(2, 4, 777, 1).into(),
         )
@@ -1646,52 +2274,61 @@ mod tests {
             (StatusCode::OK, Some("published"))
         );
         assert_eq!(body, realm_zip(2, 4, 777, 1));
-        // Realm A's bytes are now in the memory cache too.
         for file in [zip.clone(), spec.clone()] {
             let (status, _, _) = body_of(get_in_realm(&pod, &enc_b, 0, file.clone()).await).await;
             assert_eq!(status, StatusCode::NOT_FOUND, "{file}");
         }
-        let (queued, _) = pod.bake.as_ref().unwrap().snapshot();
-        assert!(
-            queued.is_empty(),
-            "realm B queues no bake of realm A: {queued:?}"
-        );
+        let (queued, _) = pod.bake_queue().await;
+        assert!(queued.is_empty(), "realm B queues no bake: {queued:?}");
 
-        // A miss of the renderer's own realm still queues its bake.
+        // A miss of the bake realm still queues its bake.
         let missing = ImposterKey::new(0, 3, 5, 9).unwrap();
         let (status, _, _) = body_of(get_in_realm(&pod, &enc_a, 0, missing.zip_name()).await).await;
         assert_ne!(status, StatusCode::OK);
-        let (queued, _) = pod.bake.as_ref().unwrap().snapshot();
+        let (queued, _) = pod.bake_queue().await;
         assert_eq!(queued, vec![missing.tile]);
 
-        // A bake staging both realms publishes each under its own realm.
+        // A bake staging both realms publishes the renderer's under realm A alone.
         let staging = dir.0.join("bakes/staging/bake-fixture");
-        for (enc, fill) in [(&enc_a, 3u8), (&enc_b, 4u8)] {
+        let renderer = key::realm_dir_of(&key::renderer_realm(server)).unwrap();
+        for (enc, fill) in [(&renderer, 3u8), (&enc_b, 4u8)] {
             let level = staging.join("imposters/realms").join(enc).join("0");
             std::fs::create_dir_all(&level).unwrap();
             std::fs::write(level.join(missing.zip_name()), realm_zip(3, 5, 9, fill)).unwrap();
         }
-        let target = bake::BakeTarget::shared(dir.0.join("bakes"), published.clone());
+        let target = pod.bake_target();
         assert_eq!(
-            tokio::task::block_in_place(|| bake::harvest(&target, &staging, 0)).unwrap(),
+            tokio::task::block_in_place(|| bake::harvest(target, &staging, 0)).unwrap(),
             bake::Harvested {
-                kept: 2,
-                unpublished: 0
+                kept: 1,
+                unpublished: 0,
+                conflicted: 0
             }
         );
-        for (enc, fill) in [(&enc_a, 3u8), (&enc_b, 4u8)] {
-            let (status, source, body) =
-                body_of(get_in_realm(&pod, enc, 0, missing.zip_name()).await).await;
-            assert_eq!(
-                (status, source.as_deref()),
-                (StatusCode::OK, Some("published"))
-            );
-            assert_eq!(body, realm_zip(3, 5, 9, fill));
-        }
-        published
-            .retire(&missing.published_rel(&enc_b))
+        let (status, source, body) =
+            body_of(get_in_realm(&pod, &enc_a, 0, missing.zip_name()).await).await;
+        assert_eq!(
+            (status, source.as_deref()),
+            (StatusCode::OK, Some("published"))
+        );
+        assert_eq!(body, realm_zip(3, 5, 9, 3));
+        let (status, _, _) = body_of(get_in_realm(&pod, &enc_b, 0, missing.zip_name()).await).await;
+        assert_eq!(
+            status,
+            StatusCode::NOT_FOUND,
+            "a bake publishes nothing for another realm"
+        );
+
+        // Realm B's own archive is served to it, and once retired is not
+        // refilled from realm A.
+        let rel_b = missing.published_rel("b");
+        publish_verified(&published, &rel_b, &missing, realm_zip(3, 5, 9, 4).into())
             .await
             .unwrap();
+        let (status, _, body) =
+            body_of(get_in_realm(&pod, &enc_b, 0, missing.zip_name()).await).await;
+        assert_eq!((status, body), (StatusCode::OK, realm_zip(3, 5, 9, 4)));
+        published.retire(&rel_b).await.unwrap();
         let (status, _, _) = body_of(get_in_realm(&pod, &enc_b, 0, missing.zip_name()).await).await;
         assert_eq!(
             status,
@@ -1701,15 +2338,7 @@ mod tests {
 
         // Publications on without an upstream: each realm gets its own
         // publication and nothing else.
-        let mut settings = Settings::for_tests(dir.0.join("a"));
-        settings.publication_dir = Some(shared.clone());
-        let no_upstream = State::new(
-            settings,
-            crate::http::Outbound::for_tests(),
-            ledger_for(&dir),
-        )
-        .await
-        .unwrap();
+        let no_upstream = table_pod(&dir, realms, |_| {}).await;
         let (status, _, _) =
             body_of(get_in_realm(&no_upstream, &enc_a, 0, zip.clone()).await).await;
         assert_eq!(status, StatusCode::OK);
@@ -1722,6 +2351,7 @@ mod tests {
             Settings::for_tests(dir.0.join("legacy")),
             crate::http::Outbound::for_tests(),
             ledger_for(&dir),
+            bake_rows::MemoryBakeRows::shared(),
         )
         .await
         .unwrap();
@@ -1754,17 +2384,19 @@ mod tests {
         std::fs::create_dir_all(&shared).unwrap();
         let mut settings = Settings::for_tests(dir.0.join("a"));
         settings.publication_dir = Some(shared);
+        settings.realms = table(&[("a", &["https://realm-a.example.test"])]);
         let pod = State::new(
             settings,
             crate::http::Outbound::for_tests(),
             ledger_for(&dir),
+            bake_rows::MemoryBakeRows::shared(),
         )
         .await
         .unwrap();
         let published = pod.published.clone().unwrap();
         let enc = key::realm_dir_of("https://realm-a.example.test").unwrap();
         let key = ImposterKey::new(0, 2, 4, 777).unwrap();
-        let rel = key.published_rel(&enc);
+        let rel = key.published_rel("a");
         let good = realm_zip(2, 4, 777, 1);
         let no_spec = zips::stored_zip_bytes(&[("2,4.boimp".to_string(), vec![1; 8])]).unwrap();
         for corrupt in [b"truncated".to_vec(), realm_zip(2, 4, 778, 1), no_spec] {
@@ -1828,17 +2460,19 @@ mod tests {
         std::fs::create_dir_all(&shared).unwrap();
         let mut settings = Settings::for_tests(dir.0.join("a"));
         settings.publication_dir = Some(shared);
+        settings.realms = table(&[("a", &["https://realm-a.example.test"])]);
         let pod = State::new(
             settings,
             crate::http::Outbound::for_tests(),
             ledger_for(&dir),
+            bake_rows::MemoryBakeRows::shared(),
         )
         .await
         .unwrap();
         let published = pod.published.clone().unwrap();
         let enc = key::realm_dir_of("https://realm-a.example.test").unwrap();
         let key = ImposterKey::new(0, 2, 4, 777).unwrap();
-        let rel = key.published_rel(&enc);
+        let rel = key.published_rel("a");
         let good = realm_zip(2, 4, 777, 1);
         let no_spec = zips::stored_zip_bytes(&[("2,4.boimp".to_string(), vec![1; 8])]).unwrap();
         let invalid = [b"truncated".to_vec(), realm_zip(2, 4, 778, 1), no_spec];
@@ -1907,6 +2541,837 @@ mod tests {
             (status, source.as_deref(), body),
             (StatusCode::OK, Some("published"), good)
         );
+    }
+
+    /// With publications on, an upstream zip that fails the check answers
+    /// 502, publishes nothing, is fetched again by the next request and
+    /// queues a bake of the bake realm.
+    #[tokio::test]
+    async fn a_rejected_upstream_archive_answers_502_and_queues_a_bake() {
+        let dir = tempdir("imp-upstream-rejected");
+        let realm = "https://realm-a.example.test/main";
+        let enc = key::realm_dir_of(realm).unwrap();
+        let key = ImposterKey::new(0, 2, 4, 777).unwrap();
+        let (base, hits) = upstream_serving(realm_zip(2, 4, 778, 1)).await;
+        let shared = dir.0.join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let mut settings = Settings::for_tests(dir.0.join("local"));
+        settings.publication_dir = Some(shared);
+        settings.bake_dir = Some(dir.0.join("bakes"));
+        settings.upstream = Some(Upstream {
+            base,
+            realm: realm.to_string(),
+        });
+        settings.bake = Some(test_bake("http://127.0.0.1:5210"));
+        settings.bake_queue_depth = 8;
+        settings.bake_realm = Some(key::MAIN_REALM.to_string());
+        let pod = State::new(
+            settings,
+            crate::http::Outbound::for_tests(),
+            ledger_for(&dir),
+            bake_rows::MemoryBakeRows::shared(),
+        )
+        .await
+        .unwrap();
+        for round in 1..=2 {
+            let (status, _, _) = body_of(get_in_realm(&pod, &enc, 0, key.zip_name()).await).await;
+            assert_eq!(status, StatusCode::BAD_GATEWAY);
+            pod.supply.landed().await;
+            assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), round);
+        }
+        assert!(
+            !pod.published
+                .as_ref()
+                .unwrap()
+                .contains(&key.published_rel("main"))
+        );
+        assert_eq!(pod.bake_queue().await.0, vec![key.tile]);
+    }
+
+    /// An upstream archive that differs from the bytes the ledger records
+    /// for the upstream realm's key is not served: the published archive
+    /// is, and stays published.
+    #[tokio::test]
+    async fn a_conflicting_upstream_archive_serves_the_published_copy() {
+        let dir = tempdir("imp-upstream-conflict");
+        let realm = "https://realm-a.example.test/main";
+        let enc = key::realm_dir_of(realm).unwrap();
+        let key = ImposterKey::new(0, 2, 4, 777).unwrap();
+        let rel = key.published_rel("main");
+        let (kept, fetched) = (realm_zip(2, 4, 777, 1), realm_zip(2, 4, 777, 2));
+        let shared = dir.0.join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        // Another replica publishes the key between this pod's read of its
+        // publication and the upstream's answer.
+        let other = PublishedStore::open(shared.clone(), IMPOSTERS, ledger_for(&dir)).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let upstream = Router::new().route(
+            "/imposters/realms/{realm}/{level}/{file}",
+            get({
+                let (other, rel, kept, fetched) =
+                    (other.clone(), rel.clone(), kept.clone(), fetched.clone());
+                move || {
+                    let (other, rel, kept, fetched) =
+                        (other.clone(), rel.clone(), kept.clone(), fetched.clone());
+                    async move {
+                        if !other.contains(&rel) {
+                            other.publish(&rel, kept.into()).await.unwrap();
+                        }
+                        (StatusCode::OK, fetched)
+                    }
+                }
+            }),
+        );
+        tokio::spawn(async move { axum::serve(listener, upstream).await });
+        let pod = shared_pod(&dir, base, realm, ledger_for(&dir)).await;
+
+        let (status, source, body) =
+            body_of(get_in_realm(&pod, &enc, 0, key.zip_name()).await).await;
+        assert_eq!(
+            (status, source.as_deref()),
+            (StatusCode::OK, Some("published"))
+        );
+        assert_eq!(body, kept);
+        pod.supply.landed().await;
+        let published = pod.published.as_ref().unwrap();
+        assert_eq!(published.read(&rel).await.unwrap().unwrap(), kept);
+        assert_eq!(
+            published.recorded(&rel).await.unwrap(),
+            Some(Record::of(&kept))
+        );
+    }
+
+    /// With publications on, a request naming the upstream's realm by its
+    /// about URL is answered through the upstream configured without it.
+    #[tokio::test]
+    async fn the_upstream_realm_answers_under_its_about_url() {
+        let dir = tempdir("imp-upstream-about");
+        let key = ImposterKey::new(0, 2, 4, 777).unwrap();
+        let (base, hits) = upstream_serving(realm_zip(2, 4, 777, 1)).await;
+        let pod = shared_pod(
+            &dir,
+            base,
+            "https://realm-a.example.test/main",
+            ledger_for(&dir),
+        )
+        .await;
+        let enc = key::realm_dir_of("https://realm-a.example.test/main/about").unwrap();
+        let (status, source, body) =
+            body_of(get_in_realm(&pod, &enc, 0, key.zip_name()).await).await;
+        assert_eq!((status, source.as_deref()), (StatusCode::OK, Some("cdn")));
+        assert_eq!(body, realm_zip(2, 4, 777, 1));
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+        pod.supply.landed().await;
+    }
+
+    /// The fetched archive is served as is when the key has no row or its
+    /// row records these very bytes.
+    #[tokio::test]
+    async fn an_upstream_archive_matching_its_row_is_served_as_fetched() {
+        let dir = tempdir("imp-upstream-match");
+        let realm = "https://realm-a.example.test/main";
+        let key = ImposterKey::new(0, 2, 4, 777).unwrap();
+        let zip = realm_zip(2, 4, 777, 1);
+        let pod = shared_pod(&dir, "http://127.0.0.1:9".into(), realm, ledger_for(&dir)).await;
+        assert_eq!(
+            prefer_published(&pod, &key, zip.clone()).await.unwrap(),
+            (zip.clone(), false),
+            "no row"
+        );
+        let published = pod.published.as_ref().unwrap();
+        published
+            .publish(&key.published_rel("main"), zip.clone().into())
+            .await
+            .unwrap();
+        assert_eq!(
+            prefer_published(&pod, &key, zip.clone()).await.unwrap(),
+            (zip, false),
+            "the row records these bytes"
+        );
+    }
+
+    /// With publications on, a miss queues a bake only when its request
+    /// resolves to the bake realm, by any form of a configured spelling or by
+    /// its name. The renderer's own address, which the table does not list,
+    /// another realm of the table and an unknown realm queue none.
+    #[tokio::test]
+    async fn only_a_miss_of_the_bake_realm_queues_a_bake() {
+        let dir = tempdir("imp-bake-gate");
+        let server = "http://127.0.0.1:5210";
+        let pod = table_pod(
+            &dir,
+            &[
+                ("main", &["https://play.example.test"]),
+                ("other", &["https://other.example.test"]),
+            ],
+            |settings| {
+                settings.bake_dir = Some(dir.0.join("bakes"));
+                settings.bake = Some(test_bake(server));
+                settings.bake_queue_depth = 8;
+                settings.bake_realm = Some("main".to_string());
+            },
+        )
+        .await;
+        let queue = async || {
+            let mut tiles = pod.bake_queue().await.0;
+            tiles.sort();
+            tiles
+        };
+        let mut queued = Vec::new();
+        for (x, request) in [
+            (0, "https://play.example.test/about"),
+            (1, "https://play.example.test/"),
+            (2, "HTTPS://Play.Example.TEST:443"),
+            (3, "main"),
+        ] {
+            let key = ImposterKey::new(0, x, 0, 9).unwrap();
+            let enc = key::realm_dir_of(request).unwrap();
+            let (status, _, _) = body_of(get_in_realm(&pod, &enc, 0, key.zip_name()).await).await;
+            assert_eq!(status, StatusCode::NOT_FOUND);
+            queued.push(key.tile);
+            assert_eq!(queue().await, queued, "{request}");
+        }
+        for request in [
+            "http://127.0.0.1:5210/about",
+            server,
+            "https://other.example.test/about",
+            "other",
+            "https://unknown.example.test/about",
+        ] {
+            let key = ImposterKey::new(0, 4, 0, 9).unwrap();
+            let enc = key::realm_dir_of(request).unwrap();
+            let (status, _, _) = body_of(get_in_realm(&pod, &enc, 0, key.zip_name()).await).await;
+            assert_eq!(status, StatusCode::NOT_FOUND);
+            assert_eq!(queue().await, queued, "{request} queues none");
+        }
+    }
+
+    /// A published tile whose archive cannot be read answers 503 for the
+    /// archive and its spec, and queues no bake: the tile may be published.
+    /// One fault is retried within the read.
+    #[tokio::test]
+    async fn an_unreadable_published_tile_answers_503_and_queues_no_bake() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let dir = tempdir("imp-unreadable");
+        let pod = table_pod(
+            &dir,
+            &[("main", &["https://play.example.test"])],
+            |settings| {
+                settings.bake_dir = Some(dir.0.join("bakes"));
+                settings.bake = Some(test_bake("http://127.0.0.1:5210"));
+                settings.bake_queue_depth = 8;
+                settings.bake_realm = Some("main".to_string());
+            },
+        )
+        .await;
+        let key = ImposterKey::new(0, 2, 4, 777).unwrap();
+        let zip = realm_zip(2, 4, 777, 1);
+        let published = pod.published.as_ref().unwrap();
+        published
+            .publish(&key.published_rel("main"), zip.clone().into())
+            .await
+            .unwrap();
+
+        published.faults().read_fails.store(usize::MAX, SeqCst);
+        for file in [key.zip_name(), "2,4.777-spec.json".to_string()] {
+            let response = get_in_realm(&pod, "main", 0, file.clone()).await;
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+            let (status, _, _) = body_of(response).await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{file}");
+        }
+        assert!(pod.bake_queue().await.0.is_empty());
+
+        published.faults().read_fails.store(1, SeqCst);
+        let (status, source, body) =
+            body_of(get_in_realm(&pod, "main", 0, key.zip_name()).await).await;
+        assert_eq!(
+            (status, source.as_deref()),
+            (StatusCode::OK, Some("published"))
+        );
+        assert_eq!(body, zip);
+
+        // The rig queues a real miss.
+        let missing = ImposterKey::new(0, 3, 4, 777).unwrap();
+        let (status, _, _) = body_of(get_in_realm(&pod, "main", 0, missing.zip_name()).await).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(pod.bake_queue().await.0, vec![missing.tile]);
+    }
+
+    /// An upstream archive that differs from the recorded bytes is not served
+    /// while the published archive cannot be read: the answer is 503, and
+    /// the fetched archive is not remembered.
+    #[tokio::test]
+    async fn a_conflicting_upstream_archive_never_stands_in_for_an_unreadable_publication() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let dir = tempdir("imp-upstream-conflict-unreadable");
+        let realm = "https://realm-a.example.test/main";
+        let enc = key::realm_dir_of(realm).unwrap();
+        let key = ImposterKey::new(0, 2, 4, 777).unwrap();
+        let rel = key.published_rel("main");
+        let (kept, fetched) = (realm_zip(2, 4, 777, 1), realm_zip(2, 4, 777, 2));
+        let (base, _) = upstream_serving(fetched.clone()).await;
+        let pod = shared_pod(&dir, base, realm, ledger_for(&dir)).await;
+        let published = pod.published.as_ref().unwrap();
+        published.publish(&rel, kept.clone().into()).await.unwrap();
+
+        published.faults().read_fails.store(usize::MAX, SeqCst);
+        let err = prefer_published(&pod, &key, fetched).await.unwrap_err();
+        assert!(err.is::<crate::publication::Unreadable>(), "{err:#}");
+        let response = get_in_realm(&pod, &enc, 0, key.zip_name()).await;
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let (status, _, _) = body_of(response).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        pod.supply.landed().await;
+
+        published.faults().read_fails.store(0, SeqCst);
+        let (status, source, body) =
+            body_of(get_in_realm(&pod, &enc, 0, key.zip_name()).await).await;
+        assert_eq!(
+            (status, source.as_deref()),
+            (StatusCode::OK, Some("published"))
+        );
+        assert_eq!(body, kept);
+    }
+
+    /// A replica that names the bake realm but runs no baker asks for a
+    /// bake of a miss of it in the rows, and makes no local store or queue
+    /// directory; its status shows the queue and no baker. With the rows
+    /// down the miss is still a plain 404.
+    #[tokio::test]
+    async fn a_replica_without_a_baker_queues_its_misses_in_the_rows() {
+        let dir = tempdir("imp-bake-gate-replica");
+        let rows = bake_rows::MemoryBakeRows::shared();
+        let shared = dir.0.join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let mut settings = Settings::for_tests(dir.0.join("local"));
+        settings.publication_dir = Some(shared);
+        settings.realms = vec![(
+            "main".to_string(),
+            vec!["https://play.example.test".to_string()],
+        )];
+        settings.bake_realm = Some("main".to_string());
+        let pod = State::new(
+            settings,
+            crate::http::Outbound::for_tests(),
+            ledger_for(&dir),
+            rows.clone(),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(&pod.bake, Some(Baker::Rows(rows)) if !rows.bakes()));
+        let key = ImposterKey::new(0, 2, 4, 777).unwrap();
+        let (status, _, _) = body_of(get_in_realm(&pod, "main", 0, key.zip_name()).await).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(pod.bake_queue().await.0, vec![key.tile]);
+        assert_eq!(rows.row("main", key.tile), Some((0, 0)));
+        let status = status_of(&pod).await;
+        assert_eq!(status["bake_enabled"], false, "{status}");
+        assert_eq!(status["bake_queue"], json!(["0/2,4"]), "{status}");
+        assert!(!dir.0.join("local").exists());
+
+        rows.down.store(true, std::sync::atomic::Ordering::Relaxed);
+        let other = ImposterKey::new(0, 3, 5, 778).unwrap();
+        let (status, _, _) = body_of(get_in_realm(&pod, "main", 0, other.zip_name()).await).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        rows.down.store(false, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(pod.bake_queue().await.0, vec![key.tile]);
+    }
+
+    /// With publications on and the upstream down, a request naming the
+    /// upstream's realm in any form of its spelling, or by its name, reads
+    /// the archive published under the name instead of answering 502.
+    #[tokio::test]
+    async fn every_spelling_of_the_upstream_realm_reads_its_publication() {
+        let dir = tempdir("imp-upstream-spellings");
+        let realm = "https://realm-a.example.test/main";
+        let key = ImposterKey::new(0, 2, 4, 777).unwrap();
+        let pod = shared_pod(&dir, "http://127.0.0.1:9".into(), realm, ledger_for(&dir)).await;
+        let published = pod.published.clone().unwrap();
+        let rel = key.published_rel("main");
+        publish_verified(&published, &rel, &key, realm_zip(2, 4, 777, 1).into())
+            .await
+            .unwrap();
+        for request in [
+            realm,
+            "https://realm-a.example.test/main/about",
+            "https://realm-a.example.test/main/",
+            "HTTPS://Realm-A.example.test:443/main",
+            "main",
+        ] {
+            let enc = key::realm_dir_of(request).unwrap();
+            let (status, source, body) =
+                body_of(get_in_realm(&pod, &enc, 0, key.zip_name()).await).await;
+            assert_eq!(
+                (status, source.as_deref()),
+                (StatusCode::OK, Some("published")),
+                "{request}"
+            );
+            assert_eq!(body, realm_zip(2, 4, 777, 1));
+            let (status, _, _) =
+                body_of(get_in_realm(&pod, &enc, 0, "2,4.777-spec.json".to_string()).await).await;
+            assert_eq!(status, StatusCode::OK, "{request}");
+        }
+    }
+
+    /// The node's public URL and the renderer's address share `realms/main`:
+    /// a miss in any spelling of the bake realm queues one bake, whose zip,
+    /// written under the renderer's about URL, is published under the bake
+    /// realm's name and then served to every spelling. The renderer's
+    /// address itself is no name a request may use.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_bake_answers_every_spelling_of_the_bake_realm() {
+        let dir = tempdir("imp-bake-spellings");
+        let server = "http://127.0.0.1:5210";
+        let pod = table_pod(&dir, &[], |settings| {
+            settings.public_url = Some("https://play.example.test".to_string());
+            settings.bake_dir = Some(dir.0.join("bakes"));
+            settings.bake = Some(test_bake(server));
+            settings.bake_queue_depth = 8;
+            settings.bake_realm = Some(key::MAIN_REALM.to_string());
+        })
+        .await;
+        let key = ImposterKey::new(0, 2, 4, 777).unwrap();
+        let spellings = [
+            "https://play.example.test/about",
+            "https://play.example.test",
+            "https://PLAY.example.test:443/about/",
+            "main",
+        ];
+        for request in spellings {
+            let enc = key::realm_dir_of(request).unwrap();
+            let (status, _, _) = body_of(get_in_realm(&pod, &enc, 0, key.zip_name()).await).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{request}");
+        }
+        assert_eq!(pod.bake_queue().await.0, vec![key.tile]);
+
+        let renderer = key::realm_dir_of(&key::renderer_realm(server)).unwrap();
+        assert_eq!(renderer, "http%3A%2F%2F127.0.0.1%3A5210%2Fabout");
+        let staging = dir.0.join("bakes/staging/bake-fixture");
+        let level = staging.join("imposters/realms").join(&renderer).join("0");
+        std::fs::create_dir_all(&level).unwrap();
+        std::fs::write(level.join(key.zip_name()), realm_zip(2, 4, 777, 5)).unwrap();
+        assert_eq!(
+            tokio::task::block_in_place(|| bake::harvest(pod.bake_target(), &staging, 0)).unwrap(),
+            bake::Harvested {
+                kept: 1,
+                unpublished: 0,
+                conflicted: 0
+            }
+        );
+        let published = pod.published.as_ref().unwrap();
+        assert!(published.contains("realms/main/0/2,4.777.zip"));
+        assert_eq!(
+            std::fs::read_dir(published.root().join("realms"))
+                .unwrap()
+                .count(),
+            1
+        );
+        for request in spellings {
+            let enc = key::realm_dir_of(request).unwrap();
+            let (status, source, body) =
+                body_of(get_in_realm(&pod, &enc, 0, key.zip_name()).await).await;
+            assert_eq!(
+                (status, source.as_deref()),
+                (StatusCode::OK, Some("published")),
+                "{request}"
+            );
+            assert_eq!(body, realm_zip(2, 4, 777, 5));
+        }
+        let (status, _, _) = body_of(get_in_realm(&pod, &renderer, 0, key.zip_name()).await).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "the renderer's address");
+    }
+
+    /// When the bake realm is the upstream's, a bake and the upstream publish
+    /// under the one name, which every request of the realm reads.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_bake_of_the_upstream_realm_lands_where_requests_read() {
+        let dir = tempdir("imp-bake-upstream-realm");
+        let realm = "https://realm-a.example.test/main";
+        let server = "http://127.0.0.1:5210";
+        let pod = table_pod(&dir, &[], |settings| {
+            settings.bake_dir = Some(dir.0.join("bakes"));
+            settings.upstream = Some(Upstream {
+                base: "http://127.0.0.1:9".to_string(),
+                realm: realm.to_string(),
+            });
+            settings.bake = Some(test_bake(server));
+            settings.bake_queue_depth = 8;
+            settings.bake_realm = Some(key::MAIN_REALM.to_string());
+        })
+        .await;
+        assert_eq!(pod.store_realm.as_deref(), Some("main"));
+        let key = ImposterKey::new(0, 2, 4, 777).unwrap();
+        let staging = dir.0.join("bakes/staging/bake-fixture");
+        let level = staging
+            .join("imposters/realms")
+            .join(key::realm_dir_of(&key::renderer_realm(server)).unwrap())
+            .join("0");
+        std::fs::create_dir_all(&level).unwrap();
+        std::fs::write(level.join(key.zip_name()), realm_zip(2, 4, 777, 6)).unwrap();
+        tokio::task::block_in_place(|| bake::harvest(pod.bake_target(), &staging, 0)).unwrap();
+        assert!(
+            pod.published
+                .as_ref()
+                .unwrap()
+                .contains(&key.published_rel("main"))
+        );
+        for request in [realm.to_string(), format!("{realm}/about")] {
+            let enc = key::realm_dir_of(&request).unwrap();
+            let (status, source, _) =
+                body_of(get_in_realm(&pod, &enc, 0, key.zip_name()).await).await;
+            assert_eq!(
+                (status, source.as_deref()),
+                (StatusCode::OK, Some("published")),
+                "{request}"
+            );
+        }
+    }
+
+    /// Archives in the directory named after a configured spelling or after
+    /// its about URL are read, though never written there, by every
+    /// spelling and by name; an archive under the canonical name comes first.
+    #[tokio::test]
+    async fn an_archive_under_a_configured_spellings_directory_is_still_read() {
+        let dir = tempdir("imp-legacy-dirs");
+        let realm = "https://Realm-A.example.test/main";
+        let about = "https://realm-a.example.test/main/about";
+        let pod = shared_pod(&dir, "http://127.0.0.1:9".into(), realm, ledger_for(&dir)).await;
+        let published = pod.published.as_ref().unwrap();
+        let spelled = ImposterKey::new(0, 2, 4, 777).unwrap();
+        let normal = ImposterKey::new(0, 3, 5, 9).unwrap();
+        for (key, legacy, fill) in [(&spelled, realm, 7u8), (&normal, about, 8u8)] {
+            let rel = key.published_rel(&key::realm_dir_of(legacy).unwrap());
+            publish_verified(
+                published,
+                &rel,
+                key,
+                realm_zip(key.tile.x, key.tile.y, key.crc, fill).into(),
+            )
+            .await
+            .unwrap();
+        }
+        for request in [realm, about, "main"] {
+            let enc = key::realm_dir_of(request).unwrap();
+            for (key, fill) in [(&spelled, 7u8), (&normal, 8u8)] {
+                let (status, source, body) =
+                    body_of(get_in_realm(&pod, &enc, 0, key.zip_name()).await).await;
+                assert_eq!(
+                    (status, source.as_deref()),
+                    (StatusCode::OK, Some("published")),
+                    "{request}"
+                );
+                assert_eq!(body, realm_zip(key.tile.x, key.tile.y, key.crc, fill));
+            }
+            let (status, _, _) =
+                body_of(get_in_realm(&pod, &enc, 0, "2,4.777-spec.json".to_string()).await).await;
+            assert_eq!(status, StatusCode::OK, "{request}");
+        }
+        publish_verified(
+            published,
+            &spelled.published_rel("main"),
+            &spelled,
+            realm_zip(2, 4, 777, 1).into(),
+        )
+        .await
+        .unwrap();
+        let (_, _, body) = body_of(get_in_realm(&pod, "main", 0, spelled.zip_name()).await).await;
+        assert_eq!(body, realm_zip(2, 4, 777, 1), "the canonical name first");
+    }
+
+    /// A request whose realm the table does not name (a world's about URL
+    /// among them) is served the upstream's archive of the tile and crc with
+    /// main's headers, and keeps nothing: no publication is read (not even
+    /// an archive under the request's own spelling) or written, no row, no
+    /// bake. Its spec is a 404 and the crc's ETag a 304 with no fetch. The
+    /// configured realm afterwards still fetches the tile and publishes it.
+    #[tokio::test]
+    async fn an_unknown_realm_is_read_through_and_keeps_nothing() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let dir = tempdir("imp-unknown-realm");
+        let key = ImposterKey::new(0, 2, 4, 777).unwrap();
+        let zip = realm_zip(2, 4, 777, 1);
+        let (base, hits) = upstream_serving(zip.clone()).await;
+        let pod = table_pod(&dir, &[], |settings| {
+            settings.bake_dir = Some(dir.0.join("bakes"));
+            settings.upstream = Some(Upstream {
+                base,
+                realm: "https://realm-a.example.test/main".to_string(),
+            });
+            settings.bake = Some(test_bake("http://127.0.0.1:5210"));
+            settings.bake_queue_depth = 8;
+            settings.bake_realm = Some(key::MAIN_REALM.to_string());
+        })
+        .await;
+        let published = pod.published.as_ref().unwrap();
+        let unknown = "https://unknown.example.test/main";
+        let about = format!("{unknown}/about");
+        // Where a read of the request's own spelling would find them.
+        for spelling in [unknown, about.as_str()] {
+            let rel = key.published_rel(&key::realm_dir_of(spelling).unwrap());
+            publish_verified(published, &rel, &key, realm_zip(2, 4, 777, 3).into())
+                .await
+                .unwrap();
+        }
+        let requests = [
+            key::realm_dir_of(unknown).unwrap(),
+            key::realm_dir_of(&about).unwrap(),
+            key::realm_dir_of(
+                "https://worlds-content-server.decentraland.org/world/name.dcl.eth/about",
+            )
+            .unwrap(),
+            "unknown".to_string(),
+            "https://realm-a.example.test/other".to_string(),
+            "%FF".to_string(),
+            "..".to_string(),
+        ];
+        let mut fetched = 0;
+        for realm in &requests {
+            let response = get_in_realm(&pod, realm, 0, key.zip_name()).await;
+            let headers = response.headers().clone();
+            let (status, source, body) = body_of(response).await;
+            assert_eq!(
+                (status, source.as_deref()),
+                (StatusCode::OK, Some("cdn")),
+                "{realm}"
+            );
+            assert_eq!(body, zip, "{realm}: the upstream's bytes");
+            assert_eq!(headers[header::CONTENT_TYPE], "application/zip");
+            assert_eq!(
+                headers[header::CACHE_CONTROL],
+                "public, max-age=31536000, immutable"
+            );
+            assert_eq!(headers[header::ETAG], "\"777\"");
+            fetched += 1;
+            assert_eq!(
+                hits.load(SeqCst),
+                fetched,
+                "{realm}: one fetch, no copy kept"
+            );
+            let mut tagged = HeaderMap::new();
+            tagged.insert(header::IF_NONE_MATCH, HeaderValue::from_static("\"777\""));
+            let response = imposter(
+                AxState(pod.clone()),
+                Path((realm.clone(), "0".to_string(), key.zip_name())),
+                tagged,
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::NOT_MODIFIED, "{realm}");
+            let (status, _, _) =
+                body_of(get_in_realm(&pod, realm, 0, "2,4.777-spec.json".to_string()).await).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{realm} spec");
+        }
+        assert_eq!(hits.load(SeqCst), requests.len());
+        pod.supply.landed().await;
+        assert_eq!(pod.bake_queue().await, (Vec::new(), None));
+        assert!(!published.contains(&key.published_rel("main")));
+        assert_eq!(
+            published
+                .recorded(&key.published_rel("main"))
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            std::fs::read_dir(published.root().join("realms"))
+                .unwrap()
+                .count(),
+            2,
+            "only the two planted directories"
+        );
+
+        let (status, source, body) =
+            body_of(get_in_realm(&pod, "main", 0, key.zip_name()).await).await;
+        assert_eq!((status, source.as_deref()), (StatusCode::OK, Some("cdn")));
+        assert_eq!(body, zip);
+        pod.supply.landed().await;
+        assert!(published.contains(&key.published_rel("main")), "published");
+    }
+
+    /// Without an upstream, a realm the table does not name is a 404 that
+    /// reads, bakes and keeps nothing.
+    #[tokio::test]
+    async fn an_unknown_realm_without_an_upstream_is_a_404() {
+        let dir = tempdir("imp-unknown-no-upstream");
+        let key = ImposterKey::new(0, 2, 4, 777).unwrap();
+        let pod = table_pod(
+            &dir,
+            &[("main", &["https://play.example.test"])],
+            |settings| {
+                settings.bake_dir = Some(dir.0.join("bakes"));
+                settings.bake = Some(test_bake("http://127.0.0.1:5210"));
+                settings.bake_queue_depth = 8;
+                settings.bake_realm = Some("main".to_string());
+            },
+        )
+        .await;
+        let world =
+            key::realm_dir_of("https://play.example.test/world/name.dcl.eth/about").unwrap();
+        for file in [key.zip_name(), "2,4.777-spec.json".to_string()] {
+            for tag in [None, Some("\"777\"")] {
+                let mut headers = HeaderMap::new();
+                if let Some(tag) = tag {
+                    headers.insert(header::IF_NONE_MATCH, HeaderValue::from_static(tag));
+                }
+                let response = imposter(
+                    AxState(pod.clone()),
+                    Path((world.clone(), "0".to_string(), file.clone())),
+                    headers,
+                )
+                .await;
+                assert_eq!(response.status(), StatusCode::NOT_FOUND, "{file} {tag:?}");
+            }
+        }
+        assert_eq!(pod.bake_queue().await, (Vec::new(), None));
+        assert!(
+            std::fs::read_dir(pod.published.as_ref().unwrap().root().join("realms"))
+                .map_or(true, |mut d| d.next().is_none())
+        );
+    }
+
+    /// With publications, 304 answers only a tile the request's realm is
+    /// served: an absent key and `*` without a tile get the answer their
+    /// request without If-None-Match would. A realm the table lacks gets
+    /// main's 304 for the crc's tag.
+    #[tokio::test]
+    async fn publications_answer_304_only_for_a_tile_they_serve() {
+        let dir = tempdir("imp-etag-published");
+        let realm = "https://realm-a.example.test/main";
+        let key = ImposterKey::new(0, 2, 4, 777).unwrap();
+        let absent = ImposterKey::new(0, 2, 4, 778).unwrap();
+        let pod = shared_pod(&dir, "http://127.0.0.1:9".into(), realm, ledger_for(&dir)).await;
+        let enc = key::realm_dir_of(realm).unwrap();
+        publish_verified(
+            pod.published.as_ref().unwrap(),
+            &key.published_rel("main"),
+            &key,
+            realm_zip(2, 4, 777, 7).into(),
+        )
+        .await
+        .unwrap();
+        let get = |realm: String, key: ImposterKey, tag: &'static str| {
+            let pod = pod.clone();
+            async move {
+                let mut headers = HeaderMap::new();
+                headers.insert(header::IF_NONE_MATCH, HeaderValue::from_static(tag));
+                imposter(
+                    AxState(pod),
+                    Path((realm, "0".to_string(), key.zip_name())),
+                    headers,
+                )
+                .await
+                .status()
+            }
+        };
+        let other = key::realm_dir_of("https://unknown.example.test").unwrap();
+        assert_eq!(
+            get(enc.clone(), key, "\"777\"").await,
+            StatusCode::NOT_MODIFIED
+        );
+        assert_eq!(get(enc.clone(), key, "*").await, StatusCode::NOT_MODIFIED);
+        // A realm the table lacks is answered as main does: the crc's tag
+        // before any read, `*` by the upstream (down here).
+        assert_eq!(
+            get(other.clone(), key, "\"777\"").await,
+            StatusCode::NOT_MODIFIED
+        );
+        assert_eq!(get(other, key, "*").await, StatusCode::BAD_GATEWAY);
+        // The upstream (refused port) fails, so the absent key is no hit.
+        assert_eq!(
+            get(enc.clone(), absent, "\"778\"").await,
+            StatusCode::BAD_GATEWAY
+        );
+        assert_eq!(get(enc, absent, "*").await, StatusCode::BAD_GATEWAY);
+    }
+
+    /// A seed imported by the realm's name or by a spelling of it lands in
+    /// the one directory, which every spelling of the realm and its name
+    /// read; a realm the table lacks is refused and writes nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_seed_answers_every_spelling_of_its_realm() {
+        let dir = tempdir("imp-seed-spelling");
+        let pod = table_pod(
+            &dir,
+            &[("main", &["https://node.example.test/main"])],
+            |_| {},
+        )
+        .await;
+        let cache = |name: &str, x: i32| {
+            let corpus = dir.0.join(name).join("0");
+            std::fs::create_dir_all(&corpus).unwrap();
+            std::fs::write(
+                corpus.join(format!("{x},4-spec.json")),
+                br#"{"imposters":{},"crc":777}"#,
+            )
+            .unwrap();
+            std::fs::write(corpus.join(format!("{x},4.boimp")), [7u8; 16]).unwrap();
+            std::fs::write(corpus.join(format!("{x},4-floor.boimp")), [8u8; 16]).unwrap();
+            dir.0.join(name)
+        };
+        let seeds = [
+            ("main", cache("by-name", 2)),
+            (
+                "HTTPS://Node.example.test/main/about",
+                cache("by-spelling", 6),
+            ),
+        ];
+        for (realm, source) in seeds.clone() {
+            let (published, realms) = (pod.published.clone().unwrap(), pod.realms.clone());
+            let counts = tokio::task::spawn_blocking(move || {
+                seed::seed_published(&published, &realms, realm, &source)
+            })
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(counts.imported, 1, "{realm}");
+        }
+        let (published, realms) = (pod.published.clone().unwrap(), pod.realms.clone());
+        let source = seeds[0].1.clone();
+        let refused = tokio::task::spawn_blocking(move || {
+            seed::seed_published(
+                &published,
+                &realms,
+                "https://node.example.test/other",
+                &source,
+            )
+        })
+        .await
+        .unwrap();
+        assert!(refused.is_err(), "a realm the table lacks");
+        let published = pod.published.as_ref().unwrap();
+        assert_eq!(
+            std::fs::read_dir(published.root().join("realms"))
+                .unwrap()
+                .count(),
+            1,
+            "one directory"
+        );
+        for x in [2, 6] {
+            let key = ImposterKey::new(0, x, 4, 777).unwrap();
+            assert!(published.contains(&key.published_rel("main")));
+            for spelling in [
+                "https://node.example.test/main/about",
+                "https://node.example.test/main",
+                "https://node.example.test/main/",
+                "HTTPS://Node.Example.TEST:443/main/about",
+                "main",
+            ] {
+                let enc = key::realm_dir_of(spelling).unwrap();
+                let (status, source, _) =
+                    body_of(get_in_realm(&pod, &enc, 0, key.zip_name()).await).await;
+                assert_eq!(
+                    (status, source.as_deref()),
+                    (StatusCode::OK, Some("published")),
+                    "{spelling}"
+                );
+            }
+            let other = key::realm_dir_of("https://node.example.test/other/about").unwrap();
+            assert_eq!(
+                get_in_realm(&pod, &other, 0, key.zip_name()).await.status(),
+                StatusCode::NOT_FOUND,
+                "another path is another realm"
+            );
+        }
     }
 
     #[test]

@@ -141,6 +141,7 @@ explore = [
   "land_authz.token_right",
   "meta.projection_revisions",
   "ops.file_publications",
+  "ops.imposter_bakes",
   "presence.hot_scene_snapshots",
   "presence.scene_occupancy",
   "presence.snapshots",

@@ -264,6 +264,10 @@ pub trait Ledger: Send + Sync + std::fmt::Debug {
     /// replica, until the hold is settled or dropped (dropping it changes
     /// nothing), and reports what was recorded before.
     async fn hold(&self, namespace: &str, key: &str) -> Result<Box<dyn Hold>>;
+    /// The first key of the namespace's committed rows at or after `from`
+    /// in byte order, read without a lock: it starts with `from` exactly
+    /// when some key does.
+    async fn first_from(&self, namespace: &str, from: &str) -> Result<Option<String>>;
 }
 
 /// A held key of a [`Ledger`].
@@ -363,6 +367,21 @@ impl Ledger for PgLedger {
             Some(columns) => row_of(namespace, key, columns),
             None => Ok(None),
         }
+    }
+
+    async fn first_from(&self, namespace: &str, from: &str) -> Result<Option<String>> {
+        // Byte order, whatever the database's collation: one probe of
+        // `file_publications_key_bytes_idx`.
+        sqlx::query_scalar(
+            "SELECT key FROM ops.file_publications \
+             WHERE namespace = $1 AND key COLLATE \"C\" >= $2 AND sha256 IS NOT NULL \
+             ORDER BY key COLLATE \"C\" LIMIT 1",
+        )
+        .bind(namespace)
+        .bind(from)
+        .fetch_optional(&self.pool)
+        .await
+        .with_context(|| format!("reading the publication rows of {namespace} from {from}"))
     }
 
     async fn hold(&self, namespace: &str, key: &str) -> Result<Box<dyn Hold>> {
@@ -1052,6 +1071,13 @@ impl PublishedStore {
             .read(self.namespace, rel)
             .await?
             .map(|row| row.record))
+    }
+
+    /// Whether the ledger records a key that starts with `prefix`: a plain
+    /// read, no lock.
+    pub async fn records_under(&self, prefix: &str) -> Result<bool> {
+        let first = self.ledger.first_from(self.namespace, prefix).await?;
+        Ok(first.is_some_and(|key| key.starts_with(prefix)))
     }
 
     /// Publishes `bytes`, already verified by the caller, under the
@@ -1886,6 +1912,10 @@ impl Ledger for DownLedger {
     async fn hold(&self, _namespace: &str, _key: &str) -> Result<Box<dyn Hold>> {
         anyhow::bail!("the publication ledger is unreachable")
     }
+
+    async fn first_from(&self, _: &str, _: &str) -> Result<Option<String>> {
+        anyhow::bail!("the publication ledger is unreachable")
+    }
 }
 
 #[cfg(test)]
@@ -1912,6 +1942,15 @@ impl Ledger for MemoryLedger {
             generation: self.generation.clone(),
             _guard: guard,
         }))
+    }
+
+    async fn first_from(&self, namespace: &str, from: &str) -> Result<Option<String>> {
+        Ok(self
+            .rows
+            .lock()
+            .keys()
+            .find(|(ns, key)| ns == namespace && key.as_str() >= from)
+            .map(|(_, key)| key.clone()))
     }
 }
 

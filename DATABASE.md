@@ -957,15 +957,38 @@ that cannot be published is served without being kept.
 - **Reads** of a stored file never touch the table. A bundle fetched from the
   upstream on a miss is served as fetched; when its publication finds other
   bytes recorded, the published file stays, the conflict is logged and the
-  body is not remembered. An imposter archive fetched
-  from the upstream is checked against its key before it is served, and is
-  published under the upstream's realm directory; a publication that finds a
-  healthy archive of other bytes under the key keeps it and logs the
-  conflict. With `IMPOSTERS_DIR` set, a request reads only the archive of its
-  own realm (`realms/<realm, percent-encoded>/…`), and the upstream answers
-  only requests of the upstream's realm (`BVIMPOSTERS_UPSTREAM_REALM`); a
-  bake publishes under the realm directory the renderer wrote, and a seed
-  under the realm its operator names.
+  body is not remembered. An imposter archive fetched from the upstream reads
+  the row of its upstream realm's key (primary key, no lock;
+  `prefer_published`) before it is served, and on a digest mismatch serves
+  the published archive when it passes its check and 503 when it could not be
+  read. A ledger that cannot be read leaves the fetched archive. An imposter request's realm is resolved through the realm table
+  (`BVIMPOSTERS_REALMS`, with the node's own addresses of the main realm
+  under `PUBLIC_URL` (`<PUBLIC_URL>`, `<PUBLIC_URL>/main`,
+  `<PUBLIC_URL>/realm-provider-ea/main`, `<PUBLIC_URL>/realm-provider-ea`)
+  and, with an upstream, `BVIMPOSTERS_UPSTREAM_REALM` under `main` unless an
+  entry names them) before any read. A request names a realm by its canonical name or a
+  configured spelling (`<r>`, `<r>/`, `<r>/about`, any case of scheme and
+  host, with or without the default port). A realm the table does not name (a
+  world's unless an entry spells it) is read through to the upstream by tile
+  and crc, under the upstream's slots and deadline, and reads no file and no
+  row, queues no bake and keeps and publishes nothing; without an upstream it
+  is a 404. A known realm reads `realms/<name>/`, then the
+  directories named after its configured spellings (the spelling
+  percent-encoded, and its about URL), which are never written. The upstream,
+  bakes and seeds publish only under `realms/<name>/`: the upstream under its
+  realm's name, a bake under `BVIMPOSTERS_BAKE_REALM` (only the archives the
+  renderer wrote for the realm it loads), a seed under the realm `--realm`
+  names by name or spelling. With `IMPOSTERS_DIR` set, an invalid table, a
+  `BVIMPOSTERS_BAKE_REALM` that is not in it, a baker without one, or a
+  `BVIMPOSTERS_IMPOST_SERVER` whose about URL names no directory refuses
+  startup. A matching `If-None-Match`
+  answers 304 only for a tile served to the request's realm, and `*` only
+  for a tile that exists; for a realm the table does not name, a tag naming
+  the crc answers 304 before any read. A baked archive that conflicts with a healthy one
+  published under its key is dropped and logged; a bake that kept nothing,
+  for that or because nothing could be published, counts neither as the
+  tile's failure nor as its success, and the tile still waits out the bake
+  cooldown.
 - **What the bundle store keeps.** Every fetched bundle, entity file and
   `LOD/…` key, of any entity, is published immutably through the ledger as
   it is fetched; one that cannot be published is still served without being
@@ -1020,6 +1043,187 @@ that cannot be published is served without being kept.
   ops.file_publications SET sha256 = NULL, size = NULL WHERE …`): the next
   publication of the key fills it. A fresh database has the check validated
   from the start.
+
+## Imposter bake queue workload
+
+`ops.imposter_bakes` (`schemas/60_ops.sql`, root-owned; read and written only
+by `explore/src/imposters/bake_rows.rs`) is the bake queue of the imposter
+publications (`IMPOSTERS_DIR`): the tiles of the bake realm
+(`BVIMPOSTERS_BAKE_REALM`) that a replica missed, for the one replica that
+runs the renderer. A node without `IMPOSTERS_DIR` keeps its queue as marker
+files of its local store and never touches the table.
+
+Workload (expected, not measured):
+
+- **Input.** A miss of a tile of the bake realm inside the bake bounds, on
+  any replica that has the bake realm. A replica asks for one tile at most
+  once in 30 seconds and runs at most 2 enqueue transactions at once. It asks
+  for nothing for 5 seconds after an enqueue that found the queue full or
+  failed, so a fleet whose queue is full sends about one enqueue per replica
+  every 5 seconds whatever its request rate. An enqueue that finds the tile
+  resting tells how long, and the replica does not ask for that tile again
+  before then (it remembers at most 10,000 tiles); one that finds the tile
+  queued or baking changes nothing. Neither pauses the replica's other
+  tiles. An enqueue that finds the lock taken is tried once more 50 to 250
+  ms later and then dropped, and the tile's next miss asks again.
+- **The class.** Before it asks, the replica reads whether the tile has an
+  archive published under any crc: one range read of
+  `ops.file_publications` per directory of the realm (`WHERE namespace = $1
+  AND key COLLATE "C" >= $2 AND sha256 IS NOT NULL ORDER BY key COLLATE "C" LIMIT 1`, through
+  `file_publications_key_bytes_idx`), at most 8 at once per replica, one
+  per tile at a time, each cut at 2 s; a miss past either, or a read that
+  fails, asks nothing and the tile's next miss asks again. Nothing removes
+  an archive, so a replica remembers the tiles it read as published (at
+  most 100,000) and reads each of them once: a flood of requests for other
+  crcs of published tiles costs one read per tile and replica (until a
+  restart), and leaves the reads to tiles not yet seen. A tile not published
+  is not remembered: while its class is paused, each of its misses still
+  reads, at most 8 at once per replica, one
+  index probe per directory. An archive only under a spelling directory has
+  no ledger row, so its tile reads as never baked. A tile with an archive is a rebake
+  (a request for another crc of it); one without is never baked. The class
+  comes only from that read, never from the request, and is stored in the
+  row's `rebake`. The pause, the asked tiles and the 2 enqueue slots above
+  are kept per class, so rebake asks spend none of a never-baked tile's.
+- **Rows.** At most `BVIMPOSTERS_BAKE_QUEUE_DEPTH` rows (1 or 2) of a realm
+  that are not rebakes are `queued` or `baking`, and at most twice that
+  many open rows in all. A bake takes minutes, so the `resting` rows are
+  the tiles baked in the last hour (tens) and the tiles whose bakes failed in
+  the last 7 days. Hundreds of rows at most.
+- **The baker.** The process that holds the `imposters-bake` lease runs one
+  reclaim and one claim every 5 seconds while it has nothing to bake, and one
+  write when a bake ends. It bakes one tile at a time: a queued tile is
+  claimed within 5 seconds only while the baker is idle, and otherwise once
+  the bakes before it have ended. A replica that stands fleet jobs down
+  (`FLEET_JOBS_ENABLED=false`) never takes the lease, and warns at startup
+  when it is configured to bake.
+- **Reads.** `/bvimposters/status` reads the open rows and the refused tiles
+  of the bake realm, at most 200 rows, at most once in 10 seconds a replica
+  whether the read succeeds or not. One caller reads; callers that arrive
+  meanwhile, and a failed read, answer the last rows read.
+- **Sweep.** Every replica with the bake realm runs one `DELETE` and one
+  `UPDATE` an hour (`imposters-bake-sweep`) that scan the table.
+
+Invariants:
+
+- **One row per tile.** The primary key is (`realm`, `level`, `x`, `y`).
+  `realm` is the realm's canonical name in the realm table, which is also its
+  publication directory, so the queue, the failure count and the published
+  archive share one key. The writers build every tile from a checked key
+  (level 0 to 5, coordinates multiples of `2^level`); the table checks the
+  level and leaves the alignment to them. A row that names no tile fails its
+  claim, is reclaimed at its expiry and is swept with the failed rows.
+- **States.** `queued`: claimable once `not_before` has passed. `baking`:
+  claimed, and `not_before` is the claim's expiry (the bake timeout plus 300
+  seconds). `resting`: not baked again before `not_before`.
+- **The depth is fleet-wide, per realm.** An enqueue is one transaction of
+  up to four statements. It takes
+  `pg_try_advisory_xact_lock(hashtextextended('ops.imposter_bakes:enqueue:' || realm, 0))`.
+  It reads the tile's own row: one that is `queued`, `baking` or `resting`
+  before its time is left as it is, and the answer says which, with the rest
+  that remains. It counts the realm's `queued` and `baking` rows (through
+  `imposter_bakes_claim_idx`, whose few rows it filters by realm): all of
+  them for a rebake, only those that are not rebakes for a tile never baked
+  (`AND ($2 OR NOT rebake)`), and stops at the depth, so queued rebakes
+  never keep a never-baked tile out. Then it inserts the row with its
+  class, or sets a `resting` row whose `not_before` has passed back to
+  `queued` with the class of this ask and its `failures` kept; that
+  write repeats the row's conditions, because a claim and an outcome take no
+  lock. Without the lock two replicas would both count below the depth and
+  both insert. The claim counts and takes rows of its own realm only, so
+  rows queued under another `BVIMPOSTERS_BAKE_REALM` (a replica configured
+  differently) fill that realm's depth, not this one's.
+- **A miss never waits on the database.** The enqueue runs detached from the
+  request, bounded at 10 seconds; with the database down the miss is still a
+  404, and nothing is queued.
+- **One claim per tile.** The claim takes the due `queued` row of the bake
+  realm first in `ORDER BY rebake, queued_at, level, x, y` (tiles never
+  baked before rebakes, oldest first within each) with `FOR UPDATE SKIP
+  LOCKED`, so a never-baked tile waits at most for the bake in progress,
+  however many rebakes are queued. It sets `baking` and sets `claims`
+  to `nextval('ops.imposter_bake_claims')`. A `baking` row is never claimed.
+  Every later write of that bake (its outcome, or giving the tile back)
+  carries `WHERE status = 'baking' AND claims = $n`, so a write from a claim
+  that expired and was reclaimed changes nothing. A sequence value is never
+  given twice, so this holds for a row that was deleted and inserted again;
+  0 is a row never claimed.
+- **One baker publishes a tile at a time.** A baker gives a tile back only
+  while its renderer runs, and kills the renderer first. Once the harvest has
+  started the baker finishes it and writes its outcome before it stops, also
+  after losing the lease, so the next holder does not render a tile whose
+  archives are still being published. Each bake's staging directory is
+  removed on every way out. A baker that dies leaves its row `baking` until
+  the expiry; the publication ledger decides the bytes of a key whatever
+  process writes them (see "File publication ledger workload").
+- **Outcomes.** A bake that kept an archive rests the row for the cooldown
+  (600 seconds) with `failures = 0`. A bake that kept nothing because its
+  archives could not be published, or conflict with healthy published ones,
+  rests it for the cooldown with `failures` unchanged. Any other failed bake
+  adds one to `failures` and rests the row for the cooldown, or for
+  `BVIMPOSTERS_BAKE_QUARANTINE_SECS` once `failures` reaches
+  `BVIMPOSTERS_BAKE_MAX_FAILURES`. A realm whose `/about` is not a 200 gives
+  the tile back as `queued`, claimable 60 seconds later; a lease lost or a
+  shutdown while the renderer runs gives it back claimable at once. Neither
+  counts, and the row keeps its `queued_at`, so its place.
+- **A dead baker is a counted failure.** The baker's reclaim rests every
+  `baking` row of any realm whose expiry has passed, with `failures + 1`. It
+  covers every realm so that a row claimed under an earlier
+  `BVIMPOSTERS_BAKE_REALM` is rested by the next baker. The reclaim reads
+  the row alone, so it also counts a bake whose archives were published
+  but whose outcome was never written: a harvest that outlasted its claim
+  (the bake timeout plus 300 seconds; the harvest has no bound of its own)
+  under a baker that lost the lease, whose late outcome the fence then
+  refuses; and a harvest cut by a shutdown. The tile's archives are served
+  all the same; its row rests with one failure more than it earned, and
+  `BVIMPOSTERS_BAKE_MAX_FAILURES` such endings in a row refuse it for the
+  quarantine time although it is healthy. Telling the two apart would have
+  the reclaim read `ops.file_publications` for the tile's keys published
+  since the claim, a read outside that table's one module and by key
+  prefix; it is left out.
+- **An outcome that cannot be written is retried** every 5 seconds, and the
+  baker claims no other tile and reclaims nothing meanwhile. The write is
+  fenced by `claims`, so it is as valid after the claim's expiry as before,
+  and a kept bake is not counted as a failure because its write was late.
+  A failure of the connection, the pool or the server's state (a timeout, a
+  shutdown, no resources, a deadlock) is retried for as long as it lasts.
+  Any other failure is the write's own: after 5 of them the outcome is
+  written once more without its error text, and when that is refused too
+  the baker logs an error, leaves the row `baking` for the reclaim at its
+  expiry and goes on to the next tile. Until that expiry the row still
+  counts toward the realm's depth, so with a depth of 1 no other tile of
+  its class, nor any rebake, is queued meanwhile. The stored error text is cut to 500
+  characters and each control character in it (a NUL, which `text` refuses,
+  included) is stored as a space. A baker that stops with the outcome
+  unwritten tries once more; if that fails too the row stays `baking` and
+  the next baker reclaims it at its expiry as a dead baker's.
+- **Failures outlive the lease.** `failures` and `not_before` are in the row,
+  so a tile refused under one lease holder stays refused under the next.
+- **Sweep.** The hourly `DELETE` removes `resting` rows with no failures
+  whose `not_before` has passed, `resting` rows with failures 7 days past
+  their `not_before`, and `queued` rows whose `queued_at` is an hour old (no
+  baker took them, or the bake realm changed). The `UPDATE` that follows
+  sets a `baking` row an hour past its expiry back to `queued` with a new
+  `queued_at`, its `failures` kept: a running baker reclaims at the expiry
+  itself, so such a row has no baker. A baker then claims it under a new
+  `claims`; with no baker the next sweeps delete it as a `queued` row an
+  hour old. A `baking` row is never deleted.
+- **Time.** Every comparison uses the database clock, `timezone('UTC', now())`
+  against `timestamp without time zone` columns; no process clock is stored.
+- **Index.** `imposter_bakes_claim_idx (rebake, queued_at, level, x, y)
+  WHERE status IN ('queued', 'baking')` holds the open rows in claim order
+  for the claim and the depth count. The reclaim, the status read and the
+  sweep scan the table, which stays within hundreds of rows. The class
+  read uses `file_publications_key_bytes_idx` (`namespace`, `key COLLATE
+  "C"`) on the ledger, one probe per directory per enqueue asked.
+- **No foreign key.** A tile is a row of no other table, and the realm's name
+  is configuration.
+
+The table, its index and the sequence `ops.imposter_bake_claims` arrive
+through the additive object pass, also on a database that already holds the
+table (`services/catalyst/db/tests/imposter_bakes_upgrade.rs`). Step
+`0132_imposter_bake_class` adds `rebake` (default false) to such a
+table and drops `imposter_bakes_open_idx` where a database has it; no
+reset.
 
 ## Remote content deny lists
 

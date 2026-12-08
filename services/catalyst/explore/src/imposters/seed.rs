@@ -7,9 +7,12 @@
 //! left alone.
 //!
 //! [`seed_published`] imports the same cache into the durable publications
-//! (`IMPOSTERS_DIR`) instead, under the realm the operator names: the cache
-//! layout carries no realm, so none is guessed. Each zip passes the check a
-//! fetched or baked one does ([`zips::verify_zip`]) and is published as
+//! (`IMPOSTERS_DIR`) instead, under the realm the operator names (the cache
+//! layout carries no realm, so none is guessed) by its canonical name or a
+//! configured spelling; a realm the table does not name is refused, since no
+//! request could read it. Each zip is built with its
+//! spec member and passes [`zips::verify_zip`], so it meets the check a
+//! fetched or baked one does ([`super::verify_archive`]), and is published as
 //! they are ([`crate::publication`]).
 
 use std::path::Path;
@@ -17,7 +20,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 
 use crate::filecache::FileCache;
-use crate::imposters::key::{ImposterKey, MAX_LEVEL, realm_dir_of};
+use crate::imposters::key::{ImposterKey, MAX_LEVEL, Realms};
 use crate::imposters::zips;
 use crate::publication::{Outcome, PublishedStore};
 
@@ -46,20 +49,26 @@ pub fn seed_into(store: &FileCache, source: &Path) -> Result<SeedCounts> {
     )
 }
 
-/// Imports `source` into the publications under `realm` (the realm itself,
-/// such as `https://realm-provider.decentraland.org/main`, not its encoding).
+/// Imports `source` into the publications under `realm`: a canonical name
+/// of `realms`, or one of its spellings (the realm itself, such as
+/// `https://realm-provider.decentraland.org/main`, not its encoding). A
+/// realm the table does not name is refused before anything is written.
 /// Runs on a blocking thread of the runtime: each zip is published through
 /// the store's ledger.
 pub fn seed_published(
     published: &PublishedStore,
+    realms: &Realms,
     realm: &str,
     source: &Path,
 ) -> Result<SeedCounts> {
-    let dir = realm_dir_of(realm)
-        .with_context(|| format!("{realm:?} names no realm to publish imposters under"))?;
+    let dir = realms.resolve(realm).with_context(|| {
+        format!(
+            "{realm:?} is no realm of the table (BVIMPOSTERS_REALMS): name one or a spelling of one"
+        )
+    })?;
     seed_with(
         source,
-        |key| published.path(&key.published_rel(&dir)),
+        |key| published.path(&key.published_rel(dir)),
         |target, bytes| {
             let rel = target
                 .strip_prefix(published.root())
@@ -233,12 +242,14 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn seeds_publications_only_under_a_named_realm() {
+    async fn seeds_publications_only_under_a_realm_of_the_table() {
         // An import publishes from a blocking thread of the runtime.
         tokio::task::spawn_blocking(|| {
             let dir = tempdir("imposters-seed-published");
             let corpus = dir.0.join("corpus");
             write_triple(&corpus.join("0"), 0, 100, 3504527830);
+            let second = dir.0.join("second");
+            write_triple(&second.join("0"), 2, 100, 5);
             std::fs::create_dir_all(dir.0.join("pub")).unwrap();
             let published = PublishedStore::open(
                 dir.0.join("pub"),
@@ -246,25 +257,51 @@ mod tests {
                 crate::publication::MemoryLedger::shared(),
             )
             .unwrap();
-            for ambiguous in ["", "..", ".x"] {
-                assert!(seed_published(&published, ambiguous, &corpus).is_err());
+            let realm = "https://realm-provider.decentraland.org/main";
+            let realms =
+                Realms::build(&[("main".to_string(), vec![realm.to_string()])], None, None)
+                    .unwrap();
+            for unknown in [
+                "",
+                "..",
+                ".x",
+                "https://other.example.test/main",
+                "https://realm-provider.decentraland.org/other",
+            ] {
+                let err = seed_published(&published, &realms, unknown, &corpus).unwrap_err();
+                assert!(format!("{err:#}").contains("BVIMPOSTERS_REALMS"), "{err:#}");
             }
+            assert!(
+                seed_published(&published, &Realms::default(), realm, &corpus).is_err(),
+                "an empty table names no realm"
+            );
             assert!(
                 std::fs::read_dir(published.root())
                     .unwrap()
                     .next()
                     .is_none(),
-                "nothing imported without a realm"
+                "nothing imported without a realm of the table"
             );
-            let realm = "https://realm-provider.decentraland.org/main";
-            let counts = seed_published(&published, realm, &corpus).unwrap();
+            // By a spelling of the realm, in another form than the configured one.
+            let counts =
+                seed_published(&published, &realms, &format!("{realm}/about"), &corpus).unwrap();
             assert_eq!((counts.imported, counts.skipped), (1, 0));
             let key = ImposterKey::new(0, 0, 100, 3504527830).unwrap();
-            let rel = key.published_rel(&realm_dir_of(realm).unwrap());
+            let rel = key.published_rel("main");
+            assert_eq!(rel, "realms/main/0/0,100.3504527830.zip");
             let bytes = std::fs::read(published.path(&rel).unwrap()).unwrap();
             zips::verify_zip(&bytes, &key).unwrap();
-            let again = seed_published(&published, realm, &corpus).unwrap();
+            // By its canonical name: the same directory.
+            let again = seed_published(&published, &realms, "main", &corpus).unwrap();
             assert_eq!((again.imported, again.skipped), (0, 1));
+            let counts = seed_published(&published, &realms, "main", &second).unwrap();
+            assert_eq!((counts.imported, counts.skipped), (1, 0));
+            assert!(published.contains("realms/main/0/2,100.5.zip"));
+            let dirs: Vec<_> = std::fs::read_dir(published.root().join("realms"))
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect();
+            assert_eq!(dirs, ["main"], "one directory per realm");
         })
         .await
         .unwrap();

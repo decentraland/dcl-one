@@ -10,23 +10,28 @@
 //! name must be the spec's) and landed in the store, then the store is
 //! evicted back under its budget.
 //!
-//! With `IMPOSTERS_DIR` set there is no store: each verified zip is
-//! published there under the realm directory the renderer wrote it in
-//! (`realms/<encoded-realm>/<level>/<x>,<y>.<crc>.zip`, [`crate::publication`]),
-//! and a zip under a realm directory that is no valid encoded realm is
-//! dropped. A zip that cannot be published is skipped; a bake none of whose
-//! zips could be published is not counted against the tile. The queue and
-//! staging then live in `IMPOSTER_BAKES_DIR`, which is required. Without
-//! publications, `IMPOSTER_BAKES_DIR` moves them out of the store root into
-//! that local workspace (`wanted/`, `inflight/`, `staging/`). Each bake's staging directory is
+//! With `IMPOSTERS_DIR` set there is no store: each verified zip the
+//! renderer wrote for the realm it loads (its output directory is that
+//! realm's about URL, percent-encoded) is published under the bake realm's
+//! canonical name ([`BakeRealm`], `realms/<name>/<level>/<x>,<y>.<crc>.zip`,
+//! [`crate::publication`]), and a zip under any other realm directory is
+//! dropped. A zip that cannot be published is skipped, and one that conflicts
+//! with a healthy archive published under its key is dropped and logged. A
+//! bake that kept nothing for either reason is not counted against the tile
+//! nor as its success, but still waits out the cooldown. The queue is then
+//! rows of `ops.imposter_bakes` ([`super::bake_rows`]), not the markers
+//! below, and `IMPOSTER_BAKES_DIR`, which is required, holds only each
+//! bake's staging. Without publications, `IMPOSTER_BAKES_DIR` moves the
+//! queue and staging out of the store root into that local workspace
+//! (`wanted/`, `inflight/`, `staging/`). Each bake's staging directory is
 //! made as `.pending-<uuid>`, locked, and only then named `bake-<uuid>`
 //! ([`StagingLock::create`]); the sweep at startup removes only directories
 //! of exactly those names whose lock it can take (or an unlocked, empty
 //! `.pending-` one) and that are a day old, and keeps any other name, link,
 //! file or entry it cannot inspect.
 //!
-//! The queue lives under the store root (`BVIMPOSTERS_STORE_ROOT`), or in
-//! `IMPOSTER_BAKES_DIR` when set: a miss
+//! Without publications the queue lives under the store root
+//! (`BVIMPOSTERS_STORE_ROOT`), or in `IMPOSTER_BAKES_DIR` when set: a miss
 //! leaves a marker `bake/wanted/<level>,<x>,<y>` (at most `queue_depth` of
 //! them, a tile once), and the worker, while its process holds the
 //! `imposters-bake` lease, takes them oldest first, one at a time, holding
@@ -41,8 +46,10 @@
 //! started, and the holder keeps the file locked while it bakes. The worker reclaims a held marker,
 //! counting a failed bake, once no process holds its lock or it is older
 //! than the bake timeout plus a grace; a marker without a record goes by its
-//! age alone. A tile held when the lease ends goes back to the queue, unless
-//! another holder took its marker meanwhile. Failures feed the bake
+//! age alone. A lease that ends while the renderer runs kills it, and the
+//! tile goes back to the queue unless another holder took its marker
+//! meanwhile; a harvest that has started runs to its end and counts. Either
+//! way the bake's staging directory is removed. Failures feed the bake
 //! quarantine (`quarantine`). A bake starts only once the realm
 //! answers `/about` with 200 (a bootstrapping node answers 503, and the
 //! renderer then never loads a scene); until then the tile is dropped
@@ -61,19 +68,21 @@ use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
 use crate::filecache::FileCache;
-use crate::imposters::key::{TileKey, parse_zip_request, realm_dir_of_encoded};
+use crate::imposters::key::{TileKey, parse_zip_request, same_realm};
 use crate::imposters::quarantine::Quarantine;
-use crate::publication::PublishedStore;
+use crate::publication::{Outcome, PublishedStore};
 
 /// How often the baker looks for markers other processes left ([`BakeConfig::poll`]).
 pub const POLL: Duration = Duration::from_secs(5);
-/// A tile baked successfully is not baked again for this long, whatever crc
+/// `BVIMPOSTERS_BAKE_TIMEOUT_SECS` when unset.
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(1800);
+/// A tile baked (or whose bake could not be kept) is not baked again for this long, whatever crc
 /// a later miss asked for; short, so a redeployed scene's imposter follows soon.
-const BAKE_COOLDOWN: Duration = Duration::from_secs(600);
+pub(crate) const BAKE_COOLDOWN: Duration = Duration::from_secs(600);
 const MAX_RECENT_BAKES: usize = 10_000;
 /// How long past the bake timeout a held marker stays its holder's: the realm
 /// check, the harvest and the eviction pass run outside the timeout.
-const HOLD_GRACE: Duration = Duration::from_secs(300);
+pub(crate) const HOLD_GRACE: Duration = Duration::from_secs(300);
 
 #[derive(Clone, Debug)]
 pub struct BakeConfig {
@@ -109,6 +118,19 @@ pub struct BakeTarget {
     /// `IMPOSTERS_DIR`: every harvested zip is published here, and kept
     /// nowhere else.
     pub published: Option<PublishedStore>,
+    /// With publications, what a harvest publishes and under which name.
+    pub realm: Option<BakeRealm>,
+}
+
+/// The one staged realm directory a harvest publishes and the canonical
+/// name it publishes under.
+#[derive(Clone, Debug)]
+pub struct BakeRealm {
+    /// The realm the renderer loads, as it names its output directory
+    /// ([`crate::imposters::key::renderer_realm`]).
+    pub renderer: String,
+    /// `BVIMPOSTERS_BAKE_REALM`.
+    pub name: String,
 }
 
 impl BakeTarget {
@@ -120,6 +142,7 @@ impl BakeTarget {
             staging_dir: store.tmp_dir(),
             store: Some(store),
             published: None,
+            realm: None,
         }
     }
 
@@ -135,9 +158,10 @@ impl BakeTarget {
         target
     }
 
-    /// Queue and staging in `IMPOSTER_BAKES_DIR` (`workspace`), every zip
-    /// published to `IMPOSTERS_DIR` and nothing landed on the pod.
-    pub fn shared(workspace: PathBuf, published: PublishedStore) -> Self {
+    /// Staging in `IMPOSTER_BAKES_DIR` (`workspace`), every zip of `realm`
+    /// published to `IMPOSTERS_DIR` and nothing landed on the pod; the queue
+    /// is rows, so no marker directory is made.
+    pub fn shared(workspace: PathBuf, published: PublishedStore, realm: BakeRealm) -> Self {
         let staging_dir = workspace.join("staging");
         sweep_abandoned_staging(&staging_dir);
         Self {
@@ -145,6 +169,7 @@ impl BakeTarget {
             queue_dir: workspace,
             staging_dir,
             published: Some(published),
+            realm: Some(realm),
         }
     }
 }
@@ -161,6 +186,36 @@ impl std::fmt::Display for PublishUnavailable {
 }
 
 impl std::error::Error for PublishUnavailable {}
+
+/// A bake that kept nothing because each zip it could publish conflicts with
+/// a healthy archive already published under its key: the tile has an
+/// archive, so this is neither its failure nor a new success.
+#[derive(Debug)]
+pub struct BakeConflict(pub usize);
+
+impl std::fmt::Display for BakeConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} baked zips conflict with their publications and were dropped",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for BakeConflict {}
+
+/// A bake stopped while its renderer ran: nothing was harvested.
+#[derive(Debug)]
+pub struct Cancelled;
+
+impl std::fmt::Display for Cancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the bake was cancelled before its harvest")
+    }
+}
+
+impl std::error::Error for Cancelled {}
 
 /// The lock file a bake holds in its staging directory from creation
 /// through harvest.
@@ -261,6 +316,55 @@ impl StagingLock {
             Err(std::fs::TryLockError::Error(e)) => return Err(e),
         }
         Ok(Some(Self(file)))
+    }
+}
+
+/// A bake's staging directory with its lock: however the bake ends, the
+/// directory is removed and only then unlocked.
+struct Staging {
+    path: PathBuf,
+    owner: Option<StagingLock>,
+}
+
+impl Staging {
+    /// Removes the directory now; blocking.
+    fn remove(mut self) {
+        Self::remove_dir(&std::mem::take(&mut self.path));
+    }
+
+    /// A killed renderer's processes may still write for a moment.
+    fn remove_dir(path: &Path) {
+        for _ in 0..20 {
+            match std::fs::remove_dir_all(path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                _ => return,
+            }
+        }
+        tracing::warn!(dir = %path.display(), "bake staging not removed");
+    }
+
+    /// [`Staging::remove`] off the async threads.
+    async fn discard(self) {
+        let _ = tokio::task::spawn_blocking(move || self.remove()).await;
+    }
+}
+
+impl Drop for Staging {
+    fn drop(&mut self) {
+        if self.path.as_os_str().is_empty() {
+            return;
+        }
+        let (path, owner) = (std::mem::take(&mut self.path), self.owner.take());
+        let remove = move || {
+            Self::remove_dir(&path);
+            drop(owner);
+        };
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => drop(runtime.spawn_blocking(remove)),
+            Err(_) => remove(),
+        }
     }
 }
 
@@ -427,6 +531,11 @@ struct Claim {
 }
 
 impl BakeQueue {
+    #[cfg(test)]
+    pub(crate) fn target(&self) -> &BakeTarget {
+        &self.target
+    }
+
     pub fn new(cfg: BakeConfig, target: BakeTarget, quarantine: Arc<Quarantine>) -> Arc<Self> {
         let wanted = target.queue_dir.join("wanted");
         let inflight = target.queue_dir.join("inflight");
@@ -615,6 +724,9 @@ impl BakeQueue {
 
     async fn worker(self: Arc<Self>, cancel: CancellationToken) {
         loop {
+            if cancel.is_cancelled() {
+                return;
+            }
             self.reclaim();
             let Some((tile, wanted, claim)) = self.claim_next() else {
                 tokio::select! {
@@ -631,21 +743,15 @@ impl BakeQueue {
             } else if let Err(reason) = realm_ready(&self.http, &self.cfg.server).await {
                 tracing::info!(tile = %tile.label(), %reason, "bake deferred, realm not ready");
             } else {
-                let outcome = tokio::select! {
-                    result = run_bake(&self.cfg, &self.target, tile) => result,
-                    _ = cancel.cancelled() => {
+                match run_bake(&self.cfg, &self.target, tile, &cancel).await {
+                    Err(e) if e.is::<Cancelled>() => {
                         self.requeue(&tile, &wanted, &claim);
                         return;
                     }
-                };
-                match outcome {
                     Ok(count) => {
                         tracing::info!(tile = %tile.label(), count, "bake harvested");
                         self.quarantine.record_success(&tile);
                         self.record_baked(tile);
-                    }
-                    Err(e) if e.is::<PublishUnavailable>() => {
-                        tracing::warn!(tile = %tile.label(), error = %format!("{e:#}"), "bake not kept, publications unavailable");
                     }
                     Err(e) => {
                         tracing::warn!(tile = %tile.label(), error = %format!("{e:#}"), "bake failed");
@@ -665,7 +771,7 @@ impl BakeQueue {
 /// The client that asks the realm whether it is ready: built as every
 /// upstream client is (`dcl_http::HttpClientCfg`), so a reserved name
 /// such as `realm.localhost` never reaches the system resolver.
-fn realm_client() -> reqwest::Client {
+pub(crate) fn realm_client() -> reqwest::Client {
     dcl_http::http_client(
         "imposters-realm",
         &dcl_http::HttpClientCfg::default()
@@ -675,7 +781,7 @@ fn realm_client() -> reqwest::Client {
 }
 
 /// The renderer gives up on a realm whose `/about` is not a 200.
-async fn realm_ready(http: &reqwest::Client, server: &str) -> Result<(), String> {
+pub(crate) async fn realm_ready(http: &reqwest::Client, server: &str) -> Result<(), String> {
     let url = format!("{}/about", server.trim_end_matches('/'));
     match http.get(&url).send().await {
         Ok(resp) if resp.status() == reqwest::StatusCode::OK => Ok(()),
@@ -716,20 +822,32 @@ pub fn bake_args(tile: TileKey, cfg: &BakeConfig, staging: &Path) -> Vec<String>
     args
 }
 
-pub async fn run_bake(cfg: &BakeConfig, target: &BakeTarget, tile: TileKey) -> Result<usize> {
-    // The lock is held until this function returns: through the bake, the
-    // harvest and the removal of the directory, so no sweep takes it
-    // meanwhile.
-    let (staging, _owner) = {
+/// Runs the renderer for `tile` and harvests what it wrote. `cancel` stops
+/// the bake only while the renderer runs (its process group is killed, the
+/// answer is [`Cancelled`]); a harvest that has started runs to its end, also
+/// when this future is dropped, so what it published is what is answered.
+pub async fn run_bake(
+    cfg: &BakeConfig,
+    target: &BakeTarget,
+    tile: TileKey,
+    cancel: &CancellationToken,
+) -> Result<usize> {
+    let staging = {
         let dir = target.staging_dir.clone();
-        tokio::task::spawn_blocking(move || StagingLock::create(&dir))
+        let (path, owner) = tokio::task::spawn_blocking(move || StagingLock::create(&dir))
             .await
-            .context("staging task")??
+            .context("staging task")??;
+        Staging {
+            path,
+            owner: Some(owner),
+        }
     };
+    let staging_dir = staging.path.clone();
+    let staging_path = staging_dir.as_path();
 
     let mut argv: Vec<String> = cfg.wrapper.split_whitespace().map(String::from).collect();
     argv.push(cfg.bin.clone());
-    argv.extend(bake_args(tile, cfg, &staging));
+    argv.extend(bake_args(tile, cfg, staging_path));
     let program = argv.remove(0);
 
     tracing::info!(tile = %tile.label(), %program, args = ?argv, "bake starting");
@@ -743,7 +861,7 @@ pub async fn run_bake(cfg: &BakeConfig, target: &BakeTarget, tile: TileKey) -> R
         .as_ref()
         .map(|volume| {
             volume.prepare_claimed_job(
-                &staging,
+                staging_path,
                 crate::shared::generator_work::GpuAccess::CharDevices,
             )
         })
@@ -751,7 +869,7 @@ pub async fn run_bake(cfg: &BakeConfig, target: &BakeTarget, tile: TileKey) -> R
     {
         Ok(job) => job,
         Err(e) => {
-            let _ = tokio::fs::remove_dir_all(&staging).await;
+            staging.discard().await;
             return Err(e).context("preparing confined bake");
         }
     };
@@ -760,9 +878,9 @@ pub async fn run_bake(cfg: &BakeConfig, target: &BakeTarget, tile: TileKey) -> R
             .spawn(cmd, crate::shared::generator_work::ChildOutput::Capture)
             .map_err(anyhow::Error::from),
         None => {
-            cmd.env("XDG_DATA_HOME", staging.join("xdg/data"))
-                .env("XDG_CACHE_HOME", staging.join("xdg/cache"))
-                .env("XDG_CONFIG_HOME", staging.join("xdg/config"))
+            cmd.env("XDG_DATA_HOME", staging_path.join("xdg/data"))
+                .env("XDG_CACHE_HOME", staging_path.join("xdg/cache"))
+                .env("XDG_CONFIG_HOME", staging_path.join("xdg/config"))
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
@@ -772,19 +890,25 @@ pub async fn run_bake(cfg: &BakeConfig, target: &BakeTarget, tile: TileKey) -> R
     let child = match spawned {
         Ok(child) => child,
         Err(e) => {
-            let _ = tokio::fs::remove_dir_all(&staging).await;
+            staging.discard().await;
             return Err(e).with_context(|| format!("spawning {program}"));
         }
     };
-    let output = tokio::time::timeout(
-        cfg.timeout,
-        crate::shared::generator_work::wait_bounded(child),
-    )
-    .await;
+    // Dropping the wait kills the renderer's process group.
+    let output = tokio::select! {
+        output = tokio::time::timeout(
+            cfg.timeout,
+            crate::shared::generator_work::wait_bounded(child),
+        ) => output,
+        _ = cancel.cancelled() => {
+            staging.discard().await;
+            return Err(Cancelled.into());
+        }
+    };
     match output {
         Ok(Ok(output)) if output.status.success() => {}
         result => {
-            let _ = tokio::fs::remove_dir_all(&staging).await;
+            staging.discard().await;
             return Err(match result {
                 Ok(Ok(output)) => {
                     let text = format!(
@@ -807,19 +931,29 @@ pub async fn run_bake(cfg: &BakeConfig, target: &BakeTarget, tile: TileKey) -> R
         }
     }
 
+    // The task owns the staging: it ends, removes the directory and only
+    // then unlocks it even when nothing awaits it any more.
     let harvested = {
         let target = target.clone();
-        let staging = staging.clone();
-        tokio::task::spawn_blocking(move || harvest(&target, &staging, tile.level))
-            .await
-            .context("harvest task")
+        tokio::task::spawn_blocking(move || {
+            let harvested = harvest(&target, &staging.path, tile.level);
+            staging.remove();
+            harvested
+        })
+        .await
+        .context("harvest task")??
     };
-    let _ = tokio::fs::remove_dir_all(&staging).await;
-    let harvested = harvested??;
     if let Some(store) = target.store.clone() {
         let _ = tokio::task::spawn_blocking(move || store.evict_pass()).await;
     }
+    if harvested.conflicted > 0 {
+        // Usual when a tile already published is baked again.
+        tracing::warn!(tile = %tile.label(), conflicted = harvested.conflicted, kept = harvested.kept, "baked zips conflict with their publications; the published archives stay");
+    }
     if harvested.kept == 0 {
+        if harvested.conflicted > 0 {
+            return Err(BakeConflict(harvested.conflicted).into());
+        }
         if harvested.unpublished > 0 {
             return Err(PublishUnavailable(harvested.unpublished).into());
         }
@@ -828,15 +962,28 @@ pub async fn run_bake(cfg: &BakeConfig, target: &BakeTarget, tile: TileKey) -> R
     Ok(harvested.kept)
 }
 
-/// What [`harvest`] kept, and how many verified zips it could not publish.
+/// Whether a publication failed on the key's file rather than on the ledger:
+/// an I/O error, or a key that changed under every attempt (which a file
+/// removed or replaced by another host looks like).
+fn file_fault(e: &anyhow::Error) -> bool {
+    e.is::<crate::publication::Busy>()
+        || e.chain()
+            .any(|cause| cause.downcast_ref::<std::io::Error>().is_some())
+}
+
+/// What [`harvest`] kept, how many verified zips it could not publish, and
+/// how many conflict with a healthy archive published under their key.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Harvested {
     pub kept: usize,
     pub unpublished: usize,
+    pub conflicted: usize,
 }
 
 /// Keeps every verified zip under `staging/imposters/realms/*/{0..=max_level}/`:
-/// published under its realm with publications on, else landed in the store.
+/// landed in the store, or with publications on published under the bake
+/// realm's name when it lies in the renderer's own realm directory
+/// ([`BakeRealm`]); any other directory is then skipped.
 pub(crate) fn harvest(target: &BakeTarget, staging: &Path, max_level: u8) -> Result<Harvested> {
     let mut harvested = Harvested::default();
     let realms_root = staging.join("imposters").join("realms");
@@ -847,9 +994,14 @@ pub(crate) fn harvest(target: &BakeTarget, staging: &Path, max_level: u8) -> Res
         if !realm.path().is_dir() {
             continue;
         }
-        let realm_dir = realm_dir_of_encoded(&realm.file_name().to_string_lossy());
+        let staged = realm.file_name().to_string_lossy().into_owned();
+        let realm_dir = target
+            .realm
+            .as_ref()
+            .filter(|bake| same_realm(&staged, &bake.renderer))
+            .map(|bake| bake.name.as_str());
         if target.published.is_some() && realm_dir.is_none() {
-            tracing::warn!(realm = %realm.file_name().to_string_lossy(), "bake realm directory is no encoded realm, not published");
+            tracing::warn!(realm = %staged, "staged directory is not the renderer's realm, not published");
             continue;
         }
         for level in 0..=max_level {
@@ -868,16 +1020,29 @@ pub(crate) fn harvest(target: &BakeTarget, staging: &Path, max_level: u8) -> Res
                     tracing::warn!(file = %name, error = %format!("{e:#}"), "harvest zip failed verification");
                     continue;
                 }
-                if let (Some(published), Some(dir)) = (&target.published, &realm_dir) {
+                if let (Some(published), Some(dir)) = (&target.published, realm_dir) {
                     let rel = key.published_rel(dir);
                     // Harvest runs on a blocking thread of the runtime.
-                    match tokio::runtime::Handle::current().block_on(super::publish_verified(
-                        published,
-                        &rel,
-                        &key,
-                        bytes::Bytes::copy_from_slice(&bytes),
-                    )) {
-                        Ok(_) => harvested.kept += 1,
+                    let body = bytes::Bytes::from(bytes);
+                    let publish = || {
+                        tokio::runtime::Handle::current().block_on(super::publish_verified(
+                            published,
+                            &rel,
+                            &key,
+                            body.clone(),
+                        ))
+                    };
+                    let outcome = match publish() {
+                        // A file fault on the mount costs one more try, not a bake.
+                        Err(e) if file_fault(&e) => {
+                            tracing::debug!(key = %rel, error = %format!("{e:#}"), "publishing a baked zip failed; trying once more");
+                            publish()
+                        }
+                        outcome => outcome,
+                    };
+                    match outcome {
+                        Ok(Outcome::Placed | Outcome::Kept) => harvested.kept += 1,
+                        Ok(Outcome::Conflict(_)) => harvested.conflicted += 1,
                         Err(e) => {
                             tracing::warn!(key = %rel, error = %format!("{e:#}"), "publishing a baked zip failed");
                             harvested.unpublished += 1;
@@ -899,6 +1064,7 @@ pub(crate) fn harvest(target: &BakeTarget, staging: &Path, max_level: u8) -> Res
 mod tests {
     use super::*;
     use crate::filecache::tests::{TempDir, tempdir};
+    use crate::imposters::bake_rows::{BakeRows as _, MemoryBakeRows, Policy, RowBakes};
     use crate::imposters::zips;
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
@@ -1036,14 +1202,34 @@ mod tests {
         );
         let script = write_script(&dir.0, "fake-impost.sh", &body);
         let tile = TileKey::new(1, 2, 4).unwrap();
-        let harvested = run_bake(&test_cfg(&script), &BakeTarget::legacy(store.clone()), tile)
-            .await
-            .unwrap();
+        let harvested = run_bake(
+            &test_cfg(&script),
+            &BakeTarget::legacy(store.clone()),
+            tile,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
         assert_eq!(harvested, 3);
         assert!(store.store_dir().join("1").join("2,4.777.zip").exists());
         assert!(store.store_dir().join("0").join("2,4.888.zip").exists());
         assert!(store.store_dir().join("0").join("3,5.999.zip").exists());
         assert_eq!(staging_entries(&store), 0);
+    }
+
+    /// The realm the fake renderer loads, published as `main`.
+    const RENDERER: &str = "https://catalyst.example";
+
+    fn bake_realm() -> BakeRealm {
+        BakeRealm {
+            renderer: crate::imposters::key::renderer_realm(RENDERER),
+            name: "main".to_string(),
+        }
+    }
+
+    /// The renderer's output directory for [`RENDERER`].
+    fn renderer_dir() -> String {
+        crate::imposters::key::realm_dir_of(&bake_realm().renderer).unwrap()
     }
 
     #[cfg(unix)]
@@ -1068,14 +1254,13 @@ mod tests {
         write_script(&dir.0, "fake-impost.sh", &body)
     }
 
-    /// With publications, a bake publishes each zip under its realm and
-    /// writes nothing outside its workspace.
+    /// With publications, a bake publishes each zip of the renderer's realm
+    /// under the bake realm's name and writes nothing outside its workspace.
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_shared_bake_publishes_and_keeps_nothing_local() {
         let dir = tempdir("bake-shared");
-        let realm = crate::imposters::key::realm_dir_of("https://catalyst.example").unwrap();
-        let script = shared_bake_script(&dir, &realm);
+        let script = shared_bake_script(&dir, &renderer_dir());
         let shared = dir.0.join("shared");
         std::fs::create_dir_all(&shared).unwrap();
         let published = PublishedStore::open(
@@ -1085,16 +1270,23 @@ mod tests {
         )
         .unwrap();
         let workspace = dir.0.join("bakes");
-        let target = BakeTarget::shared(workspace.clone(), published.clone());
+        let target = BakeTarget::shared(workspace.clone(), published.clone(), bake_realm());
         let tile = TileKey::new(0, 2, 4).unwrap();
         assert_eq!(
-            run_bake(&test_cfg(&script), &target, tile).await.unwrap(),
+            run_bake(&test_cfg(&script), &target, tile, &CancellationToken::new())
+                .await
+                .unwrap(),
             2
         );
         for (x, y, crc) in [(2, 4, 777), (3, 5, 999)] {
             let key = crate::imposters::key::ImposterKey::new(0, x, y, crc).unwrap();
-            assert!(published.contains(&key.published_rel(&realm)));
+            assert!(published.contains(&key.published_rel("main")));
         }
+        let realms: Vec<_> = std::fs::read_dir(shared.join("realms"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(realms, ["main"], "under the canonical name alone");
         let mut top: Vec<_> = std::fs::read_dir(&dir.0)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
@@ -1116,8 +1308,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_unpublishable_bake_is_not_the_tiles_failure() {
         let dir = tempdir("bake-shared-down");
-        let realm = crate::imposters::key::realm_dir_of("https://catalyst.example").unwrap();
-        let script = shared_bake_script(&dir, &realm);
+        let script = shared_bake_script(&dir, &renderer_dir());
         let shared = dir.0.join("shared");
         std::fs::create_dir_all(&shared).unwrap();
         let published = PublishedStore::open(
@@ -1127,10 +1318,15 @@ mod tests {
         )
         .unwrap();
         let workspace = dir.0.join("bakes");
-        let target = BakeTarget::shared(workspace.clone(), published);
-        let err = run_bake(&test_cfg(&script), &target, TileKey::new(0, 2, 4).unwrap())
-            .await
-            .unwrap_err();
+        let target = BakeTarget::shared(workspace.clone(), published, bake_realm());
+        let err = run_bake(
+            &test_cfg(&script),
+            &target,
+            TileKey::new(0, 2, 4).unwrap(),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(
             err.downcast_ref::<PublishUnavailable>().map(|e| e.0),
             Some(2)
@@ -1143,12 +1339,595 @@ mod tests {
         );
     }
 
+    /// The bake realm of the row tests.
+    const BAKE_REALM: &str = "main";
+
+    /// Runs one bake of `tile` through the row baker against a realm that
+    /// is ready: queues it, and returns how many times the renderer ran
+    /// once the baker is done with it.
+    #[cfg(unix)]
+    async fn bake_through_the_worker(
+        dir: &TempDir,
+        published: PublishedStore,
+        rows: Arc<MemoryBakeRows>,
+        tile: TileKey,
+    ) -> usize {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server = format!("http://{}", listener.local_addr().unwrap());
+        let realm = axum::Router::new().route("/about", axum::routing::get(|| async { "{}" }));
+        tokio::spawn(async move { axum::serve(listener, realm).await });
+        let inner = shared_bake_script(dir, &renderer_dir());
+        let runs = dir.0.join("runs");
+        let bin = write_script(
+            &dir.0,
+            "counting-impost.sh",
+            &format!(
+                "echo run >> '{}'\nexec /bin/sh '{inner}' \"$@\"",
+                runs.display()
+            ),
+        );
+        let mut cfg = test_cfg(&bin);
+        cfg.server = server;
+        // The realm asked for readiness is not the one the fake renderer names.
+        let target = BakeTarget::shared(dir.0.join("bakes"), published, bake_realm());
+        let mut policy = Policy::new(2, Duration::from_secs(3600), cfg.timeout);
+        policy.poll = Duration::from_millis(50);
+        let bakes = RowBakes::new(
+            rows.clone(),
+            BAKE_REALM.to_string(),
+            1,
+            policy,
+            Some((cfg, target)),
+        );
+        let cancel = CancellationToken::new();
+        let worker = tokio::spawn(bakes.clone().worker(cancel.clone()));
+        assert!(
+            rows.enqueue(BAKE_REALM, tile, false, 1)
+                .await
+                .unwrap()
+                .queued()
+        );
+        let ran = || std::fs::read_to_string(&runs).map_or(0, |text| text.lines().count());
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let open = rows.snapshot(BAKE_REALM, 2).await.unwrap();
+                if ran() > 0 && open.queued.is_empty() && open.baking.is_empty() {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the worker baked the tile");
+        cancel.cancel();
+        worker.await.unwrap();
+        ran()
+    }
+
+    /// A bake the ledger could not record is not the tile's failure, but the
+    /// tile waits out the cooldown: a miss during the outage does not run
+    /// the renderer again.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_unpublishable_bake_waits_out_the_cooldown() {
+        let dir = tempdir("bake-worker-down");
+        let shared = dir.0.join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let published = PublishedStore::open(
+            shared,
+            crate::publication::IMPOSTERS,
+            Arc::new(crate::publication::DownLedger),
+        )
+        .unwrap();
+        let rows = MemoryBakeRows::shared();
+        let tile = TileKey::new(0, 2, 4).unwrap();
+        let runs = bake_through_the_worker(&dir, published, rows.clone(), tile).await;
+        assert_eq!(runs, 1);
+        assert_eq!(
+            rows.row(BAKE_REALM, tile),
+            Some((0, 1)),
+            "not the tile's failure"
+        );
+        assert!(
+            !rows
+                .enqueue(BAKE_REALM, tile, false, 1)
+                .await
+                .unwrap()
+                .queued(),
+            "the next miss waits out the cooldown"
+        );
+        assert!(
+            !dir.0.join("bakes/wanted").exists() && !dir.0.join("bakes/quarantine.json").exists(),
+            "the queue and its failures are rows, not files"
+        );
+    }
+
+    /// A bake whose archives conflict with healthy publications keeps the
+    /// published bytes, waits out the cooldown and counts neither as the
+    /// tile's failure nor as a success that would clear its failures.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_bake_that_conflicts_with_its_publications_is_no_success() {
+        let dir = tempdir("bake-worker-conflict");
+        let shared = dir.0.join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let published = PublishedStore::open(
+            shared,
+            crate::publication::IMPOSTERS,
+            crate::publication::MemoryLedger::shared(),
+        )
+        .unwrap();
+        let mut kept = Vec::new();
+        for (x, y, crc) in [(2, 4, 777), (3, 5, 999)] {
+            let key = crate::imposters::key::ImposterKey::new(0, x, y, crc).unwrap();
+            let other = zips::stored_zip_bytes(&[
+                (
+                    key.spec_member_name(),
+                    format!("{{\"crc\":{crc}}}").into_bytes(),
+                ),
+                (format!("{x},{y}.boimp"), vec![9; 32]),
+            ])
+            .unwrap();
+            let rel = key.published_rel("main");
+            assert!(matches!(
+                crate::imposters::publish_verified(&published, &rel, &key, other.clone().into())
+                    .await
+                    .unwrap(),
+                Outcome::Placed
+            ));
+            kept.push((rel, other));
+        }
+        // The tile failed once before and is due again.
+        let rows = MemoryBakeRows::shared();
+        let tile = TileKey::new(0, 2, 4).unwrap();
+        assert!(
+            rows.enqueue(BAKE_REALM, tile, false, 1)
+                .await
+                .unwrap()
+                .queued()
+        );
+        let failed = rows
+            .claim(BAKE_REALM, Duration::from_secs(60))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            rows.rest(BAKE_REALM, &failed, 1, Duration::ZERO, None)
+                .await
+                .unwrap()
+        );
+        let runs = bake_through_the_worker(&dir, published.clone(), rows.clone(), tile).await;
+        assert_eq!(runs, 1);
+        for (rel, other) in kept {
+            assert_eq!(std::fs::read(published.path(&rel).unwrap()).unwrap(), other);
+        }
+        assert!(
+            !rows
+                .enqueue(BAKE_REALM, tile, false, 1)
+                .await
+                .unwrap()
+                .queued(),
+            "the next miss waits out the cooldown"
+        );
+        assert_eq!(
+            rows.row(BAKE_REALM, tile),
+            Some((1, 2)),
+            "the earlier failure still counts: a conflict is neither a failure nor a success"
+        );
+    }
+
+    /// A bake that fails as the tile's own is counted, rests for the
+    /// cooldown, and at the limit is refused for the refusal time.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_bake_is_counted_and_refused_at_the_limit() {
+        let dir = tempdir("bake-worker-failed");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server = format!("http://{}", listener.local_addr().unwrap());
+        let realm = axum::Router::new().route("/about", axum::routing::get(|| async { "{}" }));
+        tokio::spawn(async move { axum::serve(listener, realm).await });
+        let shared = dir.0.join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let published = PublishedStore::open(
+            shared,
+            crate::publication::IMPOSTERS,
+            crate::publication::MemoryLedger::shared(),
+        )
+        .unwrap();
+        let mut cfg = test_cfg(&write_script(&dir.0, "fail.sh", "exit 1"));
+        cfg.server = server;
+        let target = BakeTarget::shared(dir.0.join("bakes"), published, bake_realm());
+        let mut policy = Policy::new(2, Duration::from_secs(3600), cfg.timeout);
+        policy.poll = Duration::from_millis(20);
+        policy.cooldown = Duration::ZERO;
+        let rows = MemoryBakeRows::shared();
+        let bakes = RowBakes::new(
+            rows.clone(),
+            BAKE_REALM.to_string(),
+            1,
+            policy,
+            Some((cfg, target)),
+        );
+        let cancel = CancellationToken::new();
+        let worker = tokio::spawn(bakes.worker(cancel.clone()));
+        let tile = TileKey::new(0, 2, 4).unwrap();
+        for failures in 1..=2 {
+            assert!(
+                rows.enqueue(BAKE_REALM, tile, false, 1)
+                    .await
+                    .unwrap()
+                    .queued()
+            );
+            assert!(
+                crate::shared::test_wait::until(async || {
+                    rows.row(BAKE_REALM, tile) == Some((failures, i64::from(failures)))
+                        && rows
+                            .snapshot(BAKE_REALM, 2)
+                            .await
+                            .unwrap()
+                            .baking
+                            .is_empty()
+                })
+                .await,
+                "failure {failures} was never recorded"
+            );
+        }
+        let refused = rows.snapshot(BAKE_REALM, 2).await.unwrap().refused;
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        assert!(
+            !rows
+                .enqueue(BAKE_REALM, tile, false, 1)
+                .await
+                .unwrap()
+                .queued()
+        );
+        cancel.cancel();
+        worker.await.unwrap();
+    }
+
+    /// A bake whose outcome cannot be written is written once the store is
+    /// back, and the baker claims nothing else meanwhile; a realm that is
+    /// not ready gives the tile back uncounted.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_unwritten_outcome_is_retried_and_an_unready_realm_gives_the_tile_back() {
+        let dir = tempdir("bake-worker-retry");
+        let ready = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let answer = ready.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server = format!("http://{}", listener.local_addr().unwrap());
+        let realm = axum::Router::new().route(
+            "/about",
+            axum::routing::get(move || {
+                let answer = answer.clone();
+                async move {
+                    if answer.load(std::sync::atomic::Ordering::Relaxed) {
+                        axum::http::StatusCode::OK
+                    } else {
+                        axum::http::StatusCode::SERVICE_UNAVAILABLE
+                    }
+                }
+            }),
+        );
+        tokio::spawn(async move { axum::serve(listener, realm).await });
+        let shared = dir.0.join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let published = PublishedStore::open(
+            shared,
+            crate::publication::IMPOSTERS,
+            crate::publication::MemoryLedger::shared(),
+        )
+        .unwrap();
+        // The renderer marks its run, then waits for the gate before it fails.
+        let marker = dir.0.join("baked");
+        let gate = dir.0.join("gate");
+        let script = write_script(
+            &dir.0,
+            "marking.sh",
+            &format!(
+                "echo run >> '{}'\nwhile [ ! -f '{}' ]; do sleep 0.1; done\nexit 1",
+                marker.display(),
+                gate.display()
+            ),
+        );
+        let mut cfg = test_cfg(&script);
+        cfg.server = server;
+        let target = BakeTarget::shared(dir.0.join("bakes"), published, bake_realm());
+        let mut policy = Policy::new(3, Duration::from_secs(3600), cfg.timeout);
+        policy.poll = Duration::from_millis(20);
+        policy.realm_retry = Duration::ZERO;
+        let rows = MemoryBakeRows::shared();
+        let bakes = RowBakes::new(
+            rows.clone(),
+            BAKE_REALM.to_string(),
+            2,
+            policy,
+            Some((cfg, target)),
+        );
+        let cancel = CancellationToken::new();
+        let worker = tokio::spawn(bakes.worker(cancel.clone()));
+        let (tile, other) = (
+            TileKey::new(0, 2, 4).unwrap(),
+            TileKey::new(0, 3, 5).unwrap(),
+        );
+        assert!(
+            rows.enqueue(BAKE_REALM, tile, false, 2)
+                .await
+                .unwrap()
+                .queued()
+        );
+
+        // Not ready: claimed and given back, again and again, uncounted.
+        assert!(
+            crate::shared::test_wait::until(async || {
+                rows.row(BAKE_REALM, tile)
+                    .is_some_and(|(_, claims)| claims >= 3)
+            })
+            .await
+        );
+        assert_eq!(rows.row(BAKE_REALM, tile).unwrap().0, 0);
+        assert!(!marker.exists(), "the renderer never ran");
+
+        // Ready; once the bake runs its outcome is made unwritable: the
+        // baker keeps to that tile.
+        let ran = || std::fs::read_to_string(&marker).map_or(0, |text| text.lines().count());
+        ready.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(crate::shared::test_wait::until(async || ran() == 1).await);
+        rows.unwritable
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(
+            rows.enqueue(BAKE_REALM, other, false, 2)
+                .await
+                .unwrap()
+                .queued()
+        );
+        std::fs::write(&gate, b"").unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(ran(), 1, "no other tile is claimed meanwhile");
+        assert_eq!(rows.row(BAKE_REALM, other), Some((0, 0)));
+        let claims = rows.row(BAKE_REALM, tile).unwrap().1;
+
+        rows.unwritable
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        assert!(
+            crate::shared::test_wait::until(async || {
+                rows.row(BAKE_REALM, tile) == Some((1, claims))
+                    && rows
+                        .row(BAKE_REALM, other)
+                        .is_some_and(|(failures, later)| failures == 1 && later > claims)
+            })
+            .await,
+            "the outcome was written once the store took it, then the next tile baked"
+        );
+        assert_eq!(ran(), 2);
+        cancel.cancel();
+        worker.await.unwrap();
+    }
+
+    /// A realm that answers `/about`, for the baker's readiness check.
+    #[cfg(unix)]
+    async fn ready_realm() -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server = format!("http://{}", listener.local_addr().unwrap());
+        let realm = axum::Router::new().route("/about", axum::routing::get(|| async { "{}" }));
+        tokio::spawn(async move { axum::serve(listener, realm).await });
+        server
+    }
+
+    fn staged_bakes(workspace: &Path) -> usize {
+        std::fs::read_dir(workspace.join("staging")).map_or(0, |rd| rd.flatten().count())
+    }
+
+    /// A ledger whose holds wait for the gate, to stop a harvest mid-way.
+    #[derive(Debug)]
+    struct GatedLedger {
+        inner: Arc<dyn crate::publication::Ledger>,
+        gate: tokio::sync::Semaphore,
+        entered: std::sync::atomic::AtomicBool,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::publication::Ledger for GatedLedger {
+        async fn first_from(&self, namespace: &str, from: &str) -> Result<Option<String>> {
+            self.inner.first_from(namespace, from).await
+        }
+
+        async fn read(
+            &self,
+            namespace: &str,
+            key: &str,
+        ) -> Result<Option<crate::publication::Row>> {
+            self.inner.read(namespace, key).await
+        }
+
+        async fn hold(
+            &self,
+            namespace: &str,
+            key: &str,
+        ) -> Result<Box<dyn crate::publication::Hold>> {
+            self.entered
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            let _open = self.gate.acquire().await?;
+            self.inner.hold(namespace, key).await
+        }
+    }
+
+    /// A lease lost while the renderer runs kills it and gives the tile back
+    /// uncounted, with nothing published and no staging left; the next
+    /// holder bakes and publishes it once.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_bake_cancelled_during_its_render_goes_back_to_the_queue() {
+        let dir = tempdir("bake-worker-cancel");
+        let server = ready_realm().await;
+        let shared = dir.0.join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let published = PublishedStore::open(
+            shared,
+            crate::publication::IMPOSTERS,
+            crate::publication::MemoryLedger::shared(),
+        )
+        .unwrap();
+        let inner = shared_bake_script(&dir, &renderer_dir());
+        let (runs, gate) = (dir.0.join("runs"), dir.0.join("gate"));
+        let bin = write_script(
+            &dir.0,
+            "gated-impost.sh",
+            &format!(
+                "echo run >> '{}'\nwhile [ ! -f '{}' ]; do sleep 0.1; done\nexec /bin/sh '{inner}' \"$@\"",
+                runs.display(),
+                gate.display()
+            ),
+        );
+        let mut cfg = test_cfg(&bin);
+        cfg.server = server;
+        let workspace = dir.0.join("bakes");
+        let target = BakeTarget::shared(workspace.clone(), published.clone(), bake_realm());
+        let mut policy = Policy::new(2, Duration::from_secs(3600), cfg.timeout);
+        policy.poll = Duration::from_millis(20);
+        let rows = MemoryBakeRows::shared();
+        let bakes = RowBakes::new(
+            rows.clone(),
+            BAKE_REALM.to_string(),
+            1,
+            policy,
+            Some((cfg, target)),
+        );
+        let ran = || std::fs::read_to_string(&runs).map_or(0, |text| text.lines().count());
+        let tile = TileKey::new(0, 2, 4).unwrap();
+        let key = crate::imposters::key::ImposterKey::new(0, 2, 4, 777).unwrap();
+        let archive = published.path(&key.published_rel("main")).unwrap();
+
+        let cancel = CancellationToken::new();
+        let worker = tokio::spawn(bakes.clone().worker(cancel.clone()));
+        assert!(
+            rows.enqueue(BAKE_REALM, tile, false, 1)
+                .await
+                .unwrap()
+                .queued()
+        );
+        assert!(crate::shared::test_wait::until(async || ran() == 1).await);
+        assert_eq!(staged_bakes(&workspace), 1);
+        cancel.cancel();
+        worker.await.unwrap();
+        let open = rows.snapshot(BAKE_REALM, 2).await.unwrap();
+        assert_eq!((open.queued, open.baking), (vec![tile], vec![]));
+        assert_eq!(rows.row(BAKE_REALM, tile).unwrap().0, 0, "uncounted");
+        assert_eq!(staged_bakes(&workspace), 0, "the staging is removed");
+        assert!(!archive.exists(), "a cancelled render publishes nothing");
+
+        // The renderer was killed: opening its gate now publishes nothing.
+        std::fs::write(&gate, b"").unwrap();
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert!(!archive.exists());
+
+        let cancel = CancellationToken::new();
+        let worker = tokio::spawn(bakes.worker(cancel.clone()));
+        assert!(
+            crate::shared::test_wait::until(async || {
+                let open = rows.snapshot(BAKE_REALM, 2).await.unwrap();
+                ran() == 2 && open.queued.is_empty() && open.baking.is_empty()
+            })
+            .await
+        );
+        cancel.cancel();
+        worker.await.unwrap();
+        assert_eq!(ran(), 2, "one render per holder");
+        assert_eq!(
+            std::fs::read(&archive).unwrap(),
+            zips::test_zip_bytes(2, 4, 777)
+        );
+        assert_eq!(rows.row(BAKE_REALM, tile).unwrap().0, 0);
+        assert_eq!(staged_bakes(&workspace), 0);
+    }
+
+    /// A lease lost once the harvest has started does not give the tile
+    /// back: the harvest ends, its real outcome is written and its staging
+    /// removed, so no second holder renders the tile meanwhile.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_bake_cancelled_during_its_harvest_ends_and_records_its_outcome() {
+        let dir = tempdir("bake-worker-cancel-harvest");
+        let server = ready_realm().await;
+        let shared = dir.0.join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let ledger = Arc::new(GatedLedger {
+            inner: crate::publication::MemoryLedger::shared(),
+            gate: tokio::sync::Semaphore::new(0),
+            entered: Default::default(),
+        });
+        let published =
+            PublishedStore::open(shared, crate::publication::IMPOSTERS, ledger.clone()).unwrap();
+        let mut cfg = test_cfg(&shared_bake_script(&dir, &renderer_dir()));
+        cfg.server = server;
+        let workspace = dir.0.join("bakes");
+        let target = BakeTarget::shared(workspace.clone(), published.clone(), bake_realm());
+        let mut policy = Policy::new(2, Duration::from_secs(3600), cfg.timeout);
+        policy.poll = Duration::from_millis(20);
+        let rows = MemoryBakeRows::shared();
+        let bakes = RowBakes::new(
+            rows.clone(),
+            BAKE_REALM.to_string(),
+            1,
+            policy,
+            Some((cfg, target)),
+        );
+        let tile = TileKey::new(0, 2, 4).unwrap();
+        let cancel = CancellationToken::new();
+        let worker = tokio::spawn(bakes.worker(cancel.clone()));
+        assert!(
+            rows.enqueue(BAKE_REALM, tile, false, 1)
+                .await
+                .unwrap()
+                .queued()
+        );
+        assert!(
+            crate::shared::test_wait::until(async || {
+                ledger.entered.load(std::sync::atomic::Ordering::Relaxed)
+            })
+            .await,
+            "the harvest never reached the ledger"
+        );
+        cancel.cancel();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!worker.is_finished(), "the harvest is awaited");
+        let open = rows.snapshot(BAKE_REALM, 2).await.unwrap();
+        assert_eq!(
+            (open.queued, open.baking),
+            (vec![], vec![tile]),
+            "the tile is not given back while its harvest publishes"
+        );
+        assert_eq!(staged_bakes(&workspace), 1);
+
+        ledger.gate.add_permits(64);
+        worker.await.unwrap();
+        let open = rows.snapshot(BAKE_REALM, 2).await.unwrap();
+        assert_eq!((open.queued, open.baking), (vec![], vec![]));
+        assert_eq!(rows.row(BAKE_REALM, tile).unwrap().0, 0);
+        assert!(
+            !rows
+                .enqueue(BAKE_REALM, tile, false, 1)
+                .await
+                .unwrap()
+                .queued(),
+            "recorded as baked: the tile rests"
+        );
+        for (x, y, crc) in [(2, 4, 777), (3, 5, 999)] {
+            let key = crate::imposters::key::ImposterKey::new(0, x, y, crc).unwrap();
+            assert_eq!(
+                std::fs::read(published.path(&key.published_rel("main")).unwrap()).unwrap(),
+                zips::test_zip_bytes(x, y, crc)
+            );
+        }
+        assert_eq!(staged_bakes(&workspace), 0);
+    }
+
     /// A zip without its spec is a bad bake, not an unavailable
     /// publication: it is skipped, so the bake fails as the tile's own.
     #[test]
     fn a_zip_without_its_spec_is_skipped_not_unpublished() {
         let dir = tempdir("bake-shared-nospec");
-        let realm = crate::imposters::key::realm_dir_of("https://catalyst.example").unwrap();
+        let realm = renderer_dir();
         let shared = dir.0.join("shared");
         std::fs::create_dir_all(&shared).unwrap();
         let published = PublishedStore::open(
@@ -1162,8 +1941,104 @@ mod tests {
         std::fs::create_dir_all(&level).unwrap();
         let no_spec = zips::stored_zip_bytes(&[("2,4.boimp".to_string(), vec![1; 8])]).unwrap();
         std::fs::write(level.join("2,4.777.zip"), no_spec).unwrap();
-        let target = BakeTarget::shared(dir.0.join("bakes"), published);
+        let target = BakeTarget::shared(dir.0.join("bakes"), published, bake_realm());
         assert_eq!(harvest(&target, &staging, 0).unwrap(), Harvested::default());
+    }
+
+    /// With publications, a harvest publishes the renderer's own realm
+    /// directory, in whatever form it is written, under the bake realm's
+    /// name; a directory of any other realm, or one named like a canonical
+    /// name, is skipped and counted nowhere.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_harvest_publishes_only_the_renderers_realm_under_the_bake_realm() {
+        let dir = tempdir("bake-harvest-rule");
+        let shared = dir.0.join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let published = PublishedStore::open(
+            shared.clone(),
+            crate::publication::IMPOSTERS,
+            crate::publication::MemoryLedger::shared(),
+        )
+        .unwrap();
+        let staging = dir.0.join("bakes/staging/bake-x");
+        let stage = |realm_dir: &str, x: i32| {
+            let level = staging.join("imposters/realms").join(realm_dir).join("0");
+            std::fs::create_dir_all(&level).unwrap();
+            std::fs::write(
+                level.join(format!("{x},4.777.zip")),
+                zips::test_zip_bytes(x, 4, 777),
+            )
+            .unwrap();
+        };
+        let dir_of = |realm: &str| crate::imposters::key::realm_dir_of(realm).unwrap();
+        stage(&renderer_dir(), 2);
+        stage(&dir_of("HTTPS://Catalyst.Example:443/"), 3);
+        stage(&dir_of("https://other.example/about"), 4);
+        stage(&dir_of("https://catalyst.example/main/about"), 5);
+        stage("main", 6);
+        stage("enc", 7);
+        let target = BakeTarget::shared(dir.0.join("bakes"), published.clone(), bake_realm());
+        let harvested = tokio::task::block_in_place(|| harvest(&target, &staging, 0)).unwrap();
+        assert_eq!(
+            harvested,
+            Harvested {
+                kept: 2,
+                unpublished: 0,
+                conflicted: 0
+            }
+        );
+        let mut files: Vec<_> = std::fs::read_dir(shared.join("realms/main/0"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        files.sort();
+        assert_eq!(files, ["2,4.777.zip", "3,4.777.zip"]);
+        assert_eq!(
+            std::fs::read_dir(shared.join("realms")).unwrap().count(),
+            1,
+            "no other realm directory is written"
+        );
+    }
+
+    /// A publication that fails on the key's file is tried once more before
+    /// its zip counts as unpublished; a second failure counts.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_harvest_retries_a_publication_that_met_a_file_fault_once() {
+        use crate::publication::ATTEMPTS;
+        use std::sync::atomic::Ordering::SeqCst;
+        let dir = tempdir("bake-harvest-retry");
+        let shared = dir.0.join("shared");
+        std::fs::create_dir_all(shared.join("realms/main/0")).unwrap();
+        let published = PublishedStore::open(
+            shared.clone(),
+            crate::publication::IMPOSTERS,
+            crate::publication::MemoryLedger::shared(),
+        )
+        .unwrap();
+        let staging = dir.0.join("bakes/staging/bake-x");
+        let level = staging
+            .join("imposters/realms")
+            .join(renderer_dir())
+            .join("0");
+        std::fs::create_dir_all(&level).unwrap();
+        let zip = zips::test_zip_bytes(2, 4, 777);
+        std::fs::write(level.join("2,4.777.zip"), &zip).unwrap();
+        // The tile's archive is already there: the publication hashes it.
+        std::fs::write(shared.join("realms/main/0/2,4.777.zip"), &zip).unwrap();
+        let target = BakeTarget::shared(dir.0.join("bakes"), published.clone(), bake_realm());
+        let harvest = || tokio::task::block_in_place(|| harvest(&target, &staging, 0)).unwrap();
+
+        published.faults().hash_read_fails.store(ATTEMPTS, SeqCst);
+        let harvested = harvest();
+        assert_eq!((harvested.kept, harvested.unpublished), (1, 0));
+        assert_eq!(published.faults().hash_read_fails.load(SeqCst), 0);
+        published
+            .faults()
+            .hash_read_fails
+            .store(2 * ATTEMPTS, SeqCst);
+        let harvested = harvest();
+        assert_eq!((harvested.kept, harvested.unpublished), (0, 1));
+        assert_eq!(published.faults().hash_read_fails.load(SeqCst), 0);
     }
 
     /// The harvest writes verified bytes through the store instead of
@@ -1215,13 +2090,24 @@ mod tests {
         for path in [&held, &abandoned] {
             age(path, Duration::from_secs(2 * 86_400));
         }
-        BakeTarget::new(store.clone(), Some(workspace.clone()));
+        // Tests that spawn processes run beside this one, and a child keeps
+        // a copy of an open lock descriptor until it execs: a released
+        // directory may still look held, so it is swept again until it goes.
+        let swept = |path: &Path| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                BakeTarget::new(store.clone(), Some(workspace.clone()));
+                if !path.exists() || std::time::Instant::now() > deadline {
+                    return !path.exists();
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        assert!(swept(&abandoned));
         assert!(held.exists(), "a held staging directory is never swept");
-        assert!(!abandoned.exists());
         drop(lock);
         age(&held, Duration::from_secs(2 * 86_400));
-        BakeTarget::new(store, Some(workspace));
-        assert!(!held.exists());
+        assert!(swept(&held));
     }
 
     /// The sweep removes only real directories named exactly as a bake
@@ -1331,6 +2217,7 @@ mod tests {
             &test_cfg(&script),
             &BakeTarget::legacy(store.clone()),
             TileKey::new(0, 0, 0).unwrap(),
+            &CancellationToken::new(),
         )
         .await
         .unwrap_err();
@@ -1347,7 +2234,8 @@ mod tests {
             run_bake(
                 &cfg,
                 &BakeTarget::legacy(store.clone()),
-                TileKey::new(0, 0, 0).unwrap()
+                TileKey::new(0, 0, 0).unwrap(),
+                &CancellationToken::new()
             )
             .await
             .is_err()
@@ -1367,6 +2255,7 @@ mod tests {
             &cfg,
             &BakeTarget::legacy(store.clone()),
             TileKey::new(0, 0, 0).unwrap(),
+            &CancellationToken::new(),
         )
         .await
         .unwrap_err();
@@ -1387,7 +2276,8 @@ mod tests {
             run_bake(
                 &test_cfg(&script),
                 &BakeTarget::legacy(store.clone()),
-                TileKey::new(0, 0, 0).unwrap()
+                TileKey::new(0, 0, 0).unwrap(),
+                &CancellationToken::new()
             )
             .await
             .is_err()
@@ -1756,7 +2646,7 @@ mod tests {
         cfg.confined = Some(Arc::new(volume));
         let target = BakeTarget::new(store.clone(), Some(work.clone()));
         let tile = TileKey::new(1, 2, 4).unwrap();
-        let mut result = run_bake(&cfg, &target, tile).await;
+        let mut result = run_bake(&cfg, &target, tile, &CancellationToken::new()).await;
         for _ in 0..20 {
             if !result
                 .as_ref()
@@ -1765,7 +2655,7 @@ mod tests {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
-            result = run_bake(&cfg, &target, tile).await;
+            result = run_bake(&cfg, &target, tile, &CancellationToken::new()).await;
         }
         let harvested = result.unwrap();
         assert_eq!(harvested, 1);

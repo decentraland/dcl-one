@@ -236,6 +236,19 @@ pub struct Settings {
     pub trusted_proxy_cidrs: Vec<ipnet::IpNet>,
 }
 
+/// How a startup refusal names a setting: the variable with the scheme and
+/// host of its value, never the userinfo, path or query, which may hold a
+/// token. A value that is no URL is not echoed at all.
+fn named(name: &str, value: &str) -> String {
+    match reqwest::Url::parse(value) {
+        Ok(url) => match url.host_str() {
+            Some(host) => format!("{name} ({}://{host})", url.scheme()),
+            None => name.to_string(),
+        },
+        Err(_) => name.to_string(),
+    }
+}
+
 impl Settings {
     pub fn from_config(config: &Config, sources: Sources) -> Self {
         let public_url = config
@@ -425,7 +438,7 @@ impl Settings {
             }
             if name == "EXPLORER_REGISTRY_SOURCE_URL"
                 && matches!(
-                    registry::Backend::parse(source).with_context(|| format!("{name}={source}"))?,
+                    registry::Backend::parse(source).with_context(|| named(name, source))?,
                     registry::Backend::Native(_)
                 )
             {
@@ -435,16 +448,17 @@ impl Settings {
             }
             let parsed = self
                 .guarded_url(source)
-                .with_context(|| format!("{name}={source}"))?;
+                .with_context(|| named(name, source))?;
             let host = parsed
                 .host_str()
                 .map(|h| h.to_ascii_lowercase())
                 .unwrap_or_default();
             if own_hosts.contains(&host) {
                 anyhow::bail!(
-                    "{name}={source} points at this node's own host {host} (PUBLIC_URL, CONTENT_URL, \
+                    "{} points at this node's own host {host} (PUBLIC_URL, CONTENT_URL, \
                      LAMBDAS_URL or the bind address); a mirror source must be an upstream endpoint, \
-                     never a local URL"
+                     never a local URL",
+                    named(name, source)
                 );
             }
         }
@@ -483,7 +497,8 @@ impl Settings {
                     .filter(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some())
                     .with_context(|| format!("{name} is not an http(s) URL"))?
             } else {
-                self.guarded_url(source).with_context(|| name.to_string())?
+                self.guarded_url(source)
+                    .with_context(|| named(name, source))?
             };
             let host = parsed
                 .host_str()
@@ -491,7 +506,8 @@ impl Settings {
                 .unwrap_or_default();
             if own_hosts.contains(&host) {
                 anyhow::bail!(
-                    "{name} points at this node's own host {host}; an upstream must never be a local URL"
+                    "{} points at this node's own host {host}; an upstream must never be a local URL",
+                    named(name, source)
                 );
             }
         }
@@ -833,7 +849,7 @@ const REGISTRY_PREFIX: &str = "asset-bundle-registry";
 pub fn service_routers(state: Shared) -> Vec<(&'static str, Router)> {
     vec![
         (
-            "realm-provider-ea",
+            realm_provider::PREFIX,
             realm_provider::routes().with_state(state.clone()),
         ),
         ("auth-api", auth_api::routes().with_state(state.clone())),

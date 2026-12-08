@@ -40,6 +40,10 @@ impl Faulty {
 
 #[async_trait::async_trait]
 impl Ledger for Faulty {
+    async fn first_from(&self, namespace: &str, from: &str) -> Result<Option<String>> {
+        self.inner.first_from(namespace, from).await
+    }
+
     async fn read(&self, namespace: &str, key: &str) -> Result<Option<Row>> {
         self.inner.read(namespace, key).await
     }

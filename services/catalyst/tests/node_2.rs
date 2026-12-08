@@ -15,6 +15,10 @@ mod db;
 mod comms_v4_assignment_fence;
 #[path = "create_live.rs"]
 mod create_live;
+#[path = "imposters_serve.rs"]
+mod imposters_serve;
+#[path = "imposters_two_pods.rs"]
+mod imposters_two_pods;
 #[path = "social_notifications_fixtures.rs"]
 mod social_notifications_fixtures;
 #[path = "social_provider_bootstrap.rs"]

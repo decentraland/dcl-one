@@ -802,6 +802,56 @@ fn sources_must_be_public_and_not_this_node() {
     );
 }
 
+/// A refused source is named by its variable, scheme and host: the userinfo,
+/// path and query of a hosted source may hold a token.
+#[test]
+fn a_startup_refusal_names_no_userinfo_path_or_query() {
+    let mut settings = Settings::for_tests(Sources::defaults());
+    settings.allow_private_sources = false;
+    settings.public_url = "https://gateway.example.org".into();
+    let refused = |s: &Settings, variable: &str, shown: Option<&str>| {
+        let err = s.validate().unwrap_err();
+        for text in [format!("{err:#}"), format!("{err:?}")] {
+            assert!(text.contains(variable), "{text}");
+            if let Some(shown) = shown {
+                assert!(text.contains(shown), "{text}");
+            }
+            for secret in ["user-example", "pw-example", "path-token", "query-token"] {
+                assert!(!text.contains(secret), "{secret} in {text}");
+            }
+        }
+    };
+    let tail = "path-token/x?key=query-token";
+    // The SSRF guard, another scheme, this node's own host, no URL at all.
+    for (url, shown) in [
+        (
+            format!("https://user-example:pw-example@10.0.0.5/{tail}"),
+            Some("(https://10.0.0.5)"),
+        ),
+        (
+            format!("ftp://user-example:pw-example@cdn.example.com/{tail}"),
+            Some("(ftp://cdn.example.com)"),
+        ),
+        (
+            format!("https://user-example:pw-example@gateway.example.org/{tail}"),
+            Some("(https://gateway.example.org)"),
+        ),
+        (format!("user-example:pw-example@/{tail} x"), None),
+    ] {
+        let mut s = settings.clone();
+        s.sources.ab_cdn = url;
+        refused(&s, "ABGEN_UPSTREAM_AB_CDN", shown);
+    }
+    // The Registry's own rule refuses credentials and a query.
+    let mut s = settings.clone();
+    s.sources.registry = format!("https://user-example:pw-example@registry.example.com/{tail}");
+    refused(
+        &s,
+        "EXPLORER_REGISTRY_SOURCE_URL",
+        Some("(https://registry.example.com)"),
+    );
+}
+
 #[test]
 fn sources_from_env_strip_trailing_slashes() {
     let d = Sources::defaults();

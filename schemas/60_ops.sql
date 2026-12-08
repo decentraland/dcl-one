@@ -1127,6 +1127,59 @@ CREATE TABLE ops.file_publications (
     )
 );
 
+-- The bake queue of the imposter publications (`explore::imposters::bake_rows`):
+-- one row per tile of the bake realm that a replica missed. `queued`: any
+-- replica inserted it, claimable from `not_before`. `baking`: the lease
+-- holder claimed it (`FOR UPDATE SKIP LOCKED`) and `not_before` is the
+-- claim's expiry; the baker rests an expired row as a failed bake, and any
+-- replica's hourly sweep queues again one left an hour past its expiry.
+-- `resting`: not baked again before `not_before` (the cooldown, or the
+-- refusal once `failures` reaches the limit); a miss past it queues the row
+-- again with its failures kept, and a kept bake resets them. `claims` is the
+-- row's latest claim, drawn from `ops.imposter_bake_claims` (0: never
+-- claimed), and every write of a bake names the value it drew, so a late one
+-- writes nothing, also on a row deleted and inserted again. `rebake` is the
+-- row's class, set by the replica that queued it from the publication ledger
+-- (`ops.file_publications`, one probe of `file_publications_key_bytes_idx`
+-- per directory the realm reads): true when an archive of the tile is
+-- published under any crc. The claim takes the oldest row that is no rebake,
+-- and a rebake only when none is due. A rebake is queued while fewer than
+-- `BVIMPOSTERS_BAKE_QUEUE_DEPTH` (1 or 2) rows of the realm are queued or
+-- baking, a tile never baked while fewer than that many such rows are no
+-- rebakes, so at most twice the depth is open across the fleet and rebakes
+-- never keep a tile never baked out; both counts read the partial index
+-- under an advisory lock of the realm. A bake takes minutes, so writes are a
+-- few a minute at most. The hourly sweep scans the table: rested rows of the
+-- last hour plus the failed tiles of the last 7 days. Times are UTC. No FK: a
+-- tile is no row of any other table.
+CREATE SEQUENCE ops.imposter_bake_claims AS bigint;
+CREATE TABLE ops.imposter_bakes (
+    realm text NOT NULL,
+    level smallint NOT NULL,
+    x integer NOT NULL,
+    y integer NOT NULL,
+    status text NOT NULL DEFAULT 'queued',
+    failures integer NOT NULL DEFAULT 0,
+    claims bigint NOT NULL DEFAULT 0,
+    not_before timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    queued_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    last_error text,
+    updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    rebake boolean NOT NULL DEFAULT false,
+    CONSTRAINT imposter_bakes_pkey PRIMARY KEY (realm, level, x, y),
+    CONSTRAINT imposter_bakes_status_check CHECK (status IN ('queued', 'baking', 'resting')),
+    CONSTRAINT imposter_bakes_realm_check CHECK (length(realm) BETWEEN 1 AND 63),
+    CONSTRAINT imposter_bakes_level_check CHECK (level BETWEEN 0 AND 5),
+    CONSTRAINT imposter_bakes_failures_check CHECK (failures >= 0)
+);
+-- The open rows, in claim order: the claim and the depth counts.
+CREATE INDEX imposter_bakes_claim_idx ON ops.imposter_bakes (rebake, queued_at, level, x, y)
+    WHERE status IN ('queued', 'baking');
+-- The keys of `ops.file_publications` in byte order, whatever the database's
+-- collation: the bake queue's probe for any archive of a tile (the first key
+-- at or after `realms/<dir>/<level>/<x>,<y>.`), one per missed tile and
+-- directory. One entry per published file.
+CREATE INDEX file_publications_key_bytes_idx ON ops.file_publications (namespace, (key COLLATE "C"));
 -- ==== end section: ops ====
 
 -- Seasonal goal rewards are MANA wei, independent of the paid USD ledger.
