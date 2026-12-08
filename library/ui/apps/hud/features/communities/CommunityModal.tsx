@@ -630,7 +630,7 @@ export function CommunityModal({
               <Button appearance="hud" size="sm" onClick={() => onJoin(community.id)}>Join</Button>
             )}
             <div className={styles.kebabWrap}>
-              <button type="button" className={styles.kebab} aria-label="More" onClick={() => setMenuOpen((o) => !o)}><Mark name="kebab" /></button>
+              <button type="button" className={styles.kebab} aria-label="More" data-ui-sound="menu" onClick={() => setMenuOpen((o) => !o)}><Mark name="kebab" /></button>
               {menuOpen && (
                 <div className={styles.menu}>
                   <button type="button" className={styles.menuItem} onClick={copyLink}>Copy link</button>
