@@ -704,9 +704,11 @@ database clock.
   twice that. A file whose window would pass 1 hour (about 221 MiB) is not
   handed over: the node streams it under a stream pin. A HEAD pins nothing.
 - **No pin, no stream.** A pin for a body over 256 KiB waits up to 5 s in all
-  for a slot, a connection and the shared lock behind an unlink hold, which
-  ends after 250 ms of re-check and unlinks or 200 files (`UNLINK_HOLD`,
-  `UNLINK_BATCH`). It never waits behind an exclusive taker that is only
+  for a slot, a connection and the shared lock behind an unlink hold. Every
+  taker that unlinks ends its hold after 250 ms of re-check and unlinks or
+  200 files (`UNLINK_HOLD`, `UNLINK_BATCH`, `gc::hold_spent`) and settles the
+  rest in later holds, or keeps the rows naming them for its next run. It
+  never waits behind an exclusive taker that is only
   waiting: every exclusive taker of the store lock (the collector's holds, a
   writer's reclaim of the blobs it staged, the history prune, the eviction of a
   refused or corrupt read-through copy, the replacement of a community's

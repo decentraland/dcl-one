@@ -971,7 +971,7 @@ mod tests {
             .await
             .unwrap();
         lock.commit().await.unwrap();
-        assert!(failed.is_empty());
+        assert!(failed.failed.is_empty() && failed.unsettled.is_empty());
         assert!(
             storage.exist(&key).await.unwrap(),
             "a staged-blob reclaim keeps it"
