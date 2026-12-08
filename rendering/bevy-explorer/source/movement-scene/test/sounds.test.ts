@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { test } from 'node:test'
-import { AnimationParameters, ModelState, PlayedClip } from '../src/animation-parameters'
+import { AnimationParameters, ModelState, PlayedClip, SLIDE_IN } from '../src/animation-parameters'
 import { Animator } from '../src/animator'
 import { CHARACTER_ANIMATOR, LOCOMOTION, SLIDE, SLIDE_LEADS } from '../src/character-animator'
 import { GlideProp } from '../src/glide-prop'
@@ -35,6 +35,12 @@ const scrapes = (h: Heard) => h.sounds.filter((s) => SLIDE_SOUND.test(s))
 // Off the ground at `verticalSpeed` (m/s) on a face of 85 degrees: the slope slides the avatar down it.
 const sliding = (verticalSpeed: number) => model({ grounded: false, verticalSpeed, slope: on(85) })
 const SLIDE_LENGTH = CHARACTER_ANIMATOR.clips[SLIDE].length
+// the slide's marks to a loop
+const MARKS = SLIDE_MARKS.length
+// Vertical speeds (m/s) either side of LONG_FALLING_SPEED (animation-parameters.ts, -8): a fall that stays in Down, and
+// one that turns to Long Fall.
+const DOWN_SPEED = -4
+const LONG_FALL_SPEED = -10
 
 // The scene's animation and sounds over ticks of 1/60 s, with the engine in the loop: each tick the parameters, the base
 // layer and the sounds update as index.ts updates them, reading the engine's report of the last frame, and the engine
@@ -290,8 +296,8 @@ test('every sound the scene lists is a file of the scene', () => {
   }
   assert.ok(listed.size > 0)
   const scene = new Scene()
-  for (let i = 0; i < 30; i++) scene.tick(model({ grounded: false, verticalSpeed: -4 }))
-  for (let i = 0; i < 60; i++) scene.tick(sliding(-4))
+  for (let i = 0; i < 30; i++) scene.tick(model({ grounded: false, verticalSpeed: DOWN_SPEED }))
+  for (let i = 0; i < 60; i++) scene.tick(sliding(DOWN_SPEED))
   for (const h of scene.heard) for (const s of h.sounds) listed.add(s)
   assert.ok([...listed].some((s) => SLIDE_SOUND.test(s)), 'the slide sounds')
   for (const s of listed) assert.ok(existsSync(`assets/sounds/avatar/${s}`), `assets/sounds/avatar/${s}`)
@@ -305,10 +311,10 @@ function slideMark(h: Heard): number {
 }
 
 test('the slide sounds on its four marks, at 0, 1/6, 1/3 and 1/2 s of its 0.667 s loop, four to every loop', () => {
-  assert.ok(Math.abs(SLIDE_LENGTH - 40 / 60) < 1e-9, `the slide is ${SLIDE_LENGTH} s`)
+  assert.ok(Math.abs(SLIDE_LENGTH - frames(40)) < 1e-9, `the slide is ${SLIDE_LENGTH} s`)
   assert.deepEqual(SLIDE_MARKS.map((m) => Math.round(m * 60)), [0, 10, 20, 30])
   // Down plays the slide over its fall loops, Long Fall's tree holds it
-  for (const [state, verticalSpeed, airTicks] of [['Down', -4, 30], ['Long Fall', -10, 60]] as const) {
+  for (const [state, verticalSpeed, airTicks] of [['Down', DOWN_SPEED, 30], ['Long Fall', LONG_FALL_SPEED, 60]] as const) {
     const scene = new Scene()
     for (let i = 0; i < 30; i++) scene.tick(model())
     for (let i = 0; i < airTicks; i++) scene.tick(model({ grounded: false, verticalSpeed }))
@@ -321,11 +327,11 @@ test('the slide sounds on its four marks, at 0, 1/6, 1/3 and 1/2 s of its 0.667 
     const hits = heard.map(slideMark)
     assert.ok(hits.every((i) => i >= 0),
       `${state}: heard at ${heard.map((h) => h.played!.playbackTime.toFixed(3))} s of the slide, marks ${SLIDE_MARKS}`)
-    assert.ok(hits.every((i, k) => k === 0 || i === (hits[k - 1] + 1) % 4), `${state}: marks ${hits}`)
+    assert.ok(hits.every((i, k) => k === 0 || i === (hits[k - 1] + 1) % MARKS), `${state}: marks ${hits}`)
     // from the first loop that starts in the stretch, each loop sounds all four, one loop's length apart
     const first = hits.indexOf(0)
     const loops: Heard[][] = []
-    for (let k = first; k + 4 <= heard.length; k += 4) loops.push(heard.slice(k, k + 4))
+    for (let k = first; k + MARKS <= heard.length; k += MARKS) loops.push(heard.slice(k, k + MARKS))
     assert.ok(loops.length >= 3, `${state}: ${loops.length} whole loops in 3 s`)
     const loopTime = SLIDE_LENGTH / heard[0].played!.speed
     for (let l = 1; l < loops.length; l++) {
@@ -339,11 +345,11 @@ test('no slide sound in a fall loop or any clip other than the slide', () => {
   const scene = new Scene()
   for (let i = 0; i < 60; i++) scene.tick(model({ gait: 'jog', horizontalSpeed: 8 }))
   // Down's fall loop, the slide, Long Fall's loop, the slide in Long Fall, and Long Fall's loop again
-  for (let i = 0; i < 60; i++) scene.tick(model({ grounded: false, verticalSpeed: -4 }))
-  for (let i = 0; i < 60; i++) scene.tick(sliding(-4))
-  for (let i = 0; i < 60; i++) scene.tick(model({ grounded: false, verticalSpeed: -10 }))
-  for (let i = 0; i < 60; i++) scene.tick(sliding(-10))
-  for (let i = 0; i < 60; i++) scene.tick(model({ grounded: false, verticalSpeed: -10 }))
+  for (let i = 0; i < 60; i++) scene.tick(model({ grounded: false, verticalSpeed: DOWN_SPEED }))
+  for (let i = 0; i < 60; i++) scene.tick(sliding(DOWN_SPEED))
+  for (let i = 0; i < 60; i++) scene.tick(model({ grounded: false, verticalSpeed: LONG_FALL_SPEED }))
+  for (let i = 0; i < 60; i++) scene.tick(sliding(LONG_FALL_SPEED))
+  for (let i = 0; i < 60; i++) scene.tick(model({ grounded: false, verticalSpeed: LONG_FALL_SPEED }))
   // stuck on the face, the avatar stands
   for (let i = 0; i < 60; i++) scene.tick(model({ grounded: false, verticalSpeed: 0, slope: on(85, true) }))
   for (let i = 0; i < 60; i++) scene.tick(model({ gait: 'walk', horizontalSpeed: 1.5 }))
@@ -361,11 +367,11 @@ test('the slide counts its marks afresh each time it takes over: silent as it st
   // the first left it, so a count carried over from the first would sound the mark between the two.
   const scene = new Scene()
   for (let i = 0; i < 30; i++) scene.tick(model())
-  for (let i = 0; i < 30; i++) scene.tick(model({ grounded: false, verticalSpeed: -4 }))
-  for (let i = 0; i < 44; i++) scene.tick(sliding(-4))
-  for (let i = 0; i < 12; i++) scene.tick(model({ grounded: false, verticalSpeed: -4 }))
-  for (let i = 0; i < 40; i++) scene.tick(sliding(-4))
-  for (let i = 0; i < 20; i++) scene.tick(model({ grounded: false, verticalSpeed: -4 }))
+  for (let i = 0; i < 30; i++) scene.tick(model({ grounded: false, verticalSpeed: DOWN_SPEED }))
+  for (let i = 0; i < 44; i++) scene.tick(sliding(DOWN_SPEED))
+  for (let i = 0; i < 12; i++) scene.tick(model({ grounded: false, verticalSpeed: DOWN_SPEED }))
+  for (let i = 0; i < 40; i++) scene.tick(sliding(DOWN_SPEED))
+  for (let i = 0; i < 20; i++) scene.tick(model({ grounded: false, verticalSpeed: DOWN_SPEED }))
   assert.equal(scene.animator.state, 'Down')
   const entries = scene.heard.filter((h, k) => h.clip === SLIDE && k > 0 && scene.heard[k - 1].clip !== SLIDE)
   assert.equal(entries.length, 2, 'the slide takes over twice')
@@ -415,7 +421,7 @@ test('a slide that starts on a mark is silent until its next one, and a report e
   // reports that land exactly on frame 10's mark and then leave it: heard on the first, not again on the next
   assert.deepEqual(slide(frame10 - 2 * DT, [frame10 - DT, frame10, frame10 + DT, frame10 + 2 * DT]), [[2]])
   // a report that loops back to exactly 0 lands on frame 0's mark: heard on it, not again on the next
-  assert.equal(sinceMarkCrossed(0.6, 0, CHARACTER_ANIMATOR.clips[SLIDE].length, SLIDE_MARKS), 0)
+  assert.equal(sinceMarkCrossed(0.6, 0, SLIDE_LENGTH, SLIDE_MARKS), 0)
   assert.deepEqual(slide(frame30, [0.6, 0, DT, 2 * DT]), [[2]])
 })
 
@@ -427,10 +433,10 @@ test('a fall that starts with the slide leading plays the slide from the start: 
     for (let i = 0; i < 30; i++) scene.tick(model())
     for (let i = 0; i < stuckTicks; i++) scene.tick(model({ grounded: false, verticalSpeed: 0, slope: on(85, true) }))
     scene.heard = []
-    scene.tick(sliding(-4))
+    scene.tick(sliding(DOWN_SPEED))
     const blend = scene.parameters.slideBlend
-    assert.ok(blend >= SLIDE_LEADS && (stuckTicks > 4 || blend < 0.6), `the slide blend is ${blend}`)
-    for (let i = 1; i < 2 * 60; i++) scene.tick(sliding(-4))
+    assert.ok(blend >= SLIDE_LEADS && (stuckTicks > 4 || blend < SLIDE_IN), `the slide blend is ${blend}`)
+    for (let i = 1; i < 2 * 60; i++) scene.tick(sliding(DOWN_SPEED))
     const [entry] = scene.heard
     assert.equal(entry.state, 'Down')
     assert.ok(scene.heard.every((h) => h.state === 'Down' && h.clip === SLIDE), `at ${blend}: the slide plays from the start`)
@@ -440,8 +446,8 @@ test('a fall that starts with the slide leading plays the slide from the start: 
     const hits = heard.map(slideMark)
     // the first mark after the start, then each in turn: the loops that start in the 2 s sound all four
     const first = SLIDE_MARKS.findIndex((m) => m > entry.start!)
-    assert.deepEqual(hits, Array.from({ length: hits.length }, (_, k) => (first + k) % 4), `at ${blend}: marks ${hits}`)
-    assert.ok(hits.length >= 4 - first + 8, `at ${blend}: ${hits.length} sounds in 2 s`)
+    assert.deepEqual(hits, Array.from({ length: hits.length }, (_, k) => (first + k) % MARKS), `at ${blend}: marks ${hits}`)
+    assert.ok(hits.length >= MARKS - first + 2 * MARKS, `at ${blend}: ${hits.length} sounds in 2 s`)
   }
 })
 
@@ -451,11 +457,11 @@ test('a fall state that restarts the playing slide counts its marks from the res
   for (const slideTicks of [20, 25, 30]) {
     const scene = new Scene()
     for (let i = 0; i < 30; i++) scene.tick(model())
-    for (let i = 0; i < 60; i++) scene.tick(model({ grounded: false, verticalSpeed: -10 }))
-    for (let i = 0; i < slideTicks; i++) scene.tick(sliding(-10))
+    for (let i = 0; i < 60; i++) scene.tick(model({ grounded: false, verticalSpeed: LONG_FALL_SPEED }))
+    for (let i = 0; i < slideTicks; i++) scene.tick(sliding(LONG_FALL_SPEED))
     assert.equal(scene.animator.state, 'Long Fall')
     scene.heard = []
-    for (let i = 0; i < 40; i++) scene.tick(sliding(-4))
+    for (let i = 0; i < 40; i++) scene.tick(sliding(DOWN_SPEED))
     const [entry, next] = scene.heard
     assert.equal(entry.state, 'Down')
     assert.ok(scene.heard.every((h) => h.state === 'Down' && h.clip === SLIDE), `after ${slideTicks}: Down slides`)
@@ -469,7 +475,7 @@ test('a fall state that restarts the playing slide counts its marks from the res
     const heard = scene.heard.filter((h) => scrapes(h).length > 0)
     const hits = heard.map((h) => SLIDE_MARKS.filter((m) => m <= h.played!.playbackTime + 1e-6).length - 1)
     const first = SLIDE_MARKS.findIndex((m) => m > start)
-    assert.deepEqual(hits, Array.from({ length: hits.length }, (_, k) => (first + k) % 4),
+    assert.deepEqual(hits, Array.from({ length: hits.length }, (_, k) => (first + k) % MARKS),
       `after ${slideTicks}: marks ${hits} from the restart at ${start.toFixed(3)} s`)
     assert.ok(heard.every((h, k) => h.played!.playbackTime < SLIDE_MARKS[hits[k]] + 2 * DT),
       `after ${slideTicks}: heard at ${heard.map((h) => h.played!.playbackTime.toFixed(3))} s of the slide`)
@@ -483,12 +489,12 @@ test('on the tick a fall state restarts the playing slide, a mark the old run cr
   for (const [slideTicks, mark] of [[11, 2], [21, 3], [31, 0], [41, 1]]) {
     const scene = new Scene()
     for (let i = 0; i < 30; i++) scene.tick(model())
-    for (let i = 0; i < 60; i++) scene.tick(model({ grounded: false, verticalSpeed: -10 }))
-    for (let i = 0; i < slideTicks; i++) scene.tick(sliding(-10))
+    for (let i = 0; i < 60; i++) scene.tick(model({ grounded: false, verticalSpeed: LONG_FALL_SPEED }))
+    for (let i = 0; i < slideTicks; i++) scene.tick(sliding(LONG_FALL_SPEED))
     assert.equal(scene.animator.state, 'Long Fall')
     const last = scene.heard[scene.heard.length - 1]
     scene.heard = []
-    for (let i = 0; i < 20; i++) scene.tick(sliding(-4))
+    for (let i = 0; i < 20; i++) scene.tick(sliding(DOWN_SPEED))
     const [entry] = scene.heard
     assert.ok(entry.state === 'Down' && entry.clip === SLIDE && entry.start === 0 && last.played?.src === SLIDE &&
       entry.played?.src === SLIDE, `after ${slideTicks}: Down restarts the slide Long Fall played`)
