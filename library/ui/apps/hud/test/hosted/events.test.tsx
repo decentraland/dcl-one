@@ -208,15 +208,40 @@ describe('events: the calendar', () => {
     expect(screen.getByRole('button', { name: 'Event: Back again' })).toBeInTheDocument()
   })
 
-  it('counts a read the bridge never answers as failed, and still takes a late answer', () => {
+  it('counts a read the bridge never answers as failed, and keeps the Retry in place when a late answer arrives', () => {
     vi.useFakeTimers()
     vi.setSystemTime(NOW)
     const hud = renderHud()
     hud.open()
     act(() => void vi.advanceTimersByTime(EVENTS_REPLY_TIMEOUT_MS))
     expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+    // a card swapped in under the pointer would take the click meant for Retry
+    hud.answer('range', [eventAt('a', at(0, 18), { name: 'Late answer' })])
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Event: Late answer' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    hud.answer('highlight', [])
+    hud.answer('live', [])
     hud.answer('range', [eventAt('a', at(0, 18), { name: 'Late answer' })])
     expect(screen.getByRole('button', { name: 'Event: Late answer' })).toBeInTheDocument()
+  })
+
+  it('keeps a day\'s Retry in place when its late answer arrives', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(NOW)
+    const hud = openWith([])
+    fireEvent.click(screen.getByRole('button', { name: 'Thu, Sep 10' }))
+    act(() => void vi.advanceTimersByTime(EVENTS_REPLY_TIMEOUT_MS))
+    const request = hud.driver.sentOf('getEvents').at(-1)!
+    hud.driver.emit({ kind: 'events', request: request.request, events: [eventAt('d', at(2, 18), { name: 'Late day' })] })
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Event: Late day' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    const retried = hud.driver.sentOf('getEvents').at(-1)!
+    expect(retried.request).not.toBe(request.request)
+    expect(retried.from).toBe(request.from)
+    hud.driver.emit({ kind: 'events', request: retried.request, events: [eventAt('d', at(2, 18), { name: 'Late day' })] })
+    expect(screen.getByRole('button', { name: 'Event: Late day' })).toBeInTheDocument()
   })
 
   it('offers an empty slot that opens the create-event page', async () => {

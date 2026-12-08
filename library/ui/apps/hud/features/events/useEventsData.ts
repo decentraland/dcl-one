@@ -10,8 +10,9 @@ import { nextRequestId } from '@explorer-core/engine/requestIds'
 import { calendarRange, dayRange, startOfDay, sameDay } from './eventFormat'
 import { emptyEventsStore, eventsReducer, placeIds, type EventsQuery, type EventsStore } from './eventsStore'
 
-/** How long a request waits for the bridge's answer before it counts as failed. An answer that
- *  arrives later still applies, unless a newer request took its place. */
+/** How long a request waits for the bridge's answer before it counts as failed. A late answer
+ *  still applies, except to the calendar and the day grid: their Retry is on screen by then, and
+ *  cards swapped in under the pointer would take the click meant for it. */
 export const EVENTS_REPLY_TIMEOUT_MS = 10_000
 export const HIGHLIGHTED_EVENTS_LIMIT = 10
 
@@ -66,6 +67,7 @@ export function useEventsData(driverRef: React.RefObject<LoginDriver | null>, on
       const pending: Pending = { request, timer: null }
       pending.timer = setTimeout(() => {
         pending.timer = null
+        if (query === 'range' || query === 'day') delete waiting.current[query]
         fail(query)
       }, EVENTS_REPLY_TIMEOUT_MS)
       waiting.current[query] = pending

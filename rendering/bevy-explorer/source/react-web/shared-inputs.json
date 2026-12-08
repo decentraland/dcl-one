@@ -16112,7 +16112,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/events/useEventsData.ts",
-      "sha256": "952f3dcf2bbac84b91bb79a572f2b513e424343ce29076b28cecde99c5ab5f64"
+      "sha256": "7e20152d78e10599cef083c896a7484d99b6b2897232f4d6f29d2f2e53a10216"
     },
     {
       "path": "library/ui/apps/hud/features/events/useLiveEventCount.ts",
@@ -17452,7 +17452,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/events.test.tsx",
-      "sha256": "f8a5fd8996a1c7d2b20dbaa3784f345464dbf3b41868cd6fedfadd6cc47e7e73"
+      "sha256": "5e5b0ce8d1890f6ef766f85d7223f90994409950a538fadc7d7eee14ad772e26"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/eventsStore.test.ts",
