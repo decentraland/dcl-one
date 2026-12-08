@@ -45,6 +45,36 @@ pub fn storage_layout(settings: &StorageConfig) -> anyhow::Result<storage::Stora
     Ok(layout)
 }
 
+/// Whether new player-report evidence would land in the public content tree, which
+/// `/contents/{cid}` serves: the report intake is on and `STORAGE_REPORT_EVIDENCE_DIR` binds
+/// no restricted tree in the legacy layout.
+pub fn report_evidence_is_public(layout: &storage::StorageLayout, intake_enabled: bool) -> bool {
+    intake_enabled
+        && matches!(
+            layout.report_evidence_placement(),
+            storage::namespace::EvidencePlacement::LegacyContent
+        )
+}
+
+/// Refuses a directory another route serves (`setting`, at `dir`) that contains or lies in a
+/// blob tree, so it never serves another tree's files.
+pub fn refuse_tree_overlap(
+    layout: &storage::StorageLayout,
+    setting: &str,
+    dir: &Path,
+) -> anyhow::Result<()> {
+    if let Some(tree) = layout
+        .tree_overlapping(dir)
+        .with_context(|| format!("resolving {setting} ({})", dir.display()))?
+    {
+        anyhow::bail!(
+            "{setting} ({}) and the {tree} storage directory must not contain each other",
+            dir.display()
+        );
+    }
+    Ok(())
+}
+
 /// Opens the blob store the storage settings name ([`storage_layout`]): `serve` and every
 /// operator command that reads or collects blobs, so none opens another tree.
 pub async fn open_storage(settings: &StorageConfig) -> anyhow::Result<storage::Storage> {
@@ -408,6 +438,60 @@ mod tests {
             bound.report_evidence_placement(),
             EvidencePlacement::Restricted
         );
+    }
+
+    /// Evidence counts as public only while the intake is on and lands in the legacy content
+    /// tree.
+    #[test]
+    fn report_evidence_is_public_only_in_the_legacy_content_tree() {
+        let root = ["--storage-root-folder", "/srv/node"];
+        let legacy = storage_layout(&storage_settings(&root)).unwrap();
+        assert!(report_evidence_is_public(&legacy, true));
+        assert!(!report_evidence_is_public(&legacy, false), "intake off");
+        let bound = storage_layout(&storage_settings(
+            &[
+                &root[..],
+                &["--storage-report-evidence-dir", "/shared/report-evidence"],
+            ]
+            .concat(),
+        ))
+        .unwrap();
+        assert!(!report_evidence_is_public(&bound, true));
+        let moved = storage_layout(&storage_settings(
+            &[&root[..], &["--storage-content-dir", "/shared/content"]].concat(),
+        ))
+        .unwrap();
+        assert!(
+            !report_evidence_is_public(&moved, true),
+            "refused, not public"
+        );
+    }
+
+    /// A served directory that contains or lies in a blob tree is refused; one apart passes.
+    #[test]
+    fn a_served_directory_overlapping_a_blob_tree_is_refused() {
+        let layout = storage_layout(&storage_settings(&[
+            "--storage-root-folder",
+            "/srv/node",
+            "--storage-report-evidence-dir",
+            "/shared/report-evidence",
+        ]))
+        .unwrap();
+        for dir in [
+            "/srv",
+            "/srv/node",
+            "/srv/node/item-files/art",
+            "/shared",
+            "/shared/report-evidence/x",
+        ] {
+            assert!(
+                refuse_tree_overlap(&layout, "BADGES_ASSETS_DIR", Path::new(dir)).is_err(),
+                "{dir}"
+            );
+        }
+        for dir in ["/srv/badges", "/shared/badges", "/srv/node-badges"] {
+            refuse_tree_overlap(&layout, "BADGES_ASSETS_DIR", Path::new(dir)).unwrap();
+        }
     }
 
     /// Overlapping directories would let one tree's routes or collector reach another's files.

@@ -490,6 +490,15 @@ Open:
   collector keeps the file, not that a read on another pod succeeds. Behind an
   unlink hold a pin waits about the hold's 250 ms bound plus one file
   (measured locally at 270 ms with 20 ms unlinks).
+- **The write load of the pins.** Every gateway handoff and every body over
+  256 KiB takes a row of `ops.blob_handoff_pins`, and answers 503 without
+  one; the load this puts on the production database is not measured
+  (DATABASE.md, "Blob handoff pins workload", has the local figures).
+- **Mount enforcement.** `TreeBinding::mounted` and
+  `StorageLayout::shared_mounts` refuse a tree whose directory is not a
+  mount point, but only tests use them: the settings bind every tree with
+  `TreeBinding::any`, so a forgotten mount makes a pod-local tree at the path
+  instead of refusing to start.
 
 ## Rollout and recovery
 
@@ -529,13 +538,15 @@ Open:
    imposter mounts start empty and fill from the upstream CDNs, conversions
    and bakes. The cutover sets `ASSET_BUNDLES_DIR`, `IMPOSTERS_DIR` and
    `IMPOSTER_BAKES_DIR` and removes `AB_CDN_CACHE_DIR` and
-   `BVIMPOSTERS_STORE_ROOT`. Move the imposter bake queue and bake failures to PostgreSQL in
+   `BVIMPOSTERS_STORE_ROOT`, which the catalyst image sets
+   (`infra/containers/images.nix`), so the deployment overrides them. Move the imposter bake queue and bake failures to PostgreSQL in
    the same change; the old markers are lost with the volume.
 6. Pulse moves to `comms-pulse-state` in a change of its own. Its current
    journal is on an `emptyDir` and is lost when the comms pod is replaced.
-   The first start on the new claim creates the journal and its marker and
-   keeps admission closed for one skew window. Every later start requires
-   them.
+   The first start on the new claim runs with `PULSE_REPLAY_STATE_INITIALIZE=true`,
+   which creates the journal and its floor and keeps admission closed for one
+   skew window; without it a missing journal fails startup. Every later start,
+   with the setting unset again, requires them.
 7. Align database recovery with restorable file versions. A successful
    filesystem write can precede its export to S3. A file restore point must
    be at least the database restore point plus the maximum export lag, and
