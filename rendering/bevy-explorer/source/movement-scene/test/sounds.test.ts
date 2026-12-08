@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { test } from 'node:test'
-import { AnimationParameters, ModelState, PlayedClip } from '../src/animation-parameters'
+import {
+  AnimationParameters, JOG_CLIP_SPEED, ModelState, PlayedClip, RUN_CLIP_SPEED, WALK_CLIP_SPEED,
+} from '../src/animation-parameters'
 import { Animator } from '../src/animator'
 import { CHARACTER_ANIMATOR, LOCOMOTION } from '../src/character-animator'
 import { AvatarSounds, sinceMarkCrossed } from '../src/sounds'
@@ -17,6 +19,18 @@ const FOOT_DOWN: Record<string, number[]> = {
   [LOCOMOTION.jog]: [frames(3), frames(23)],
   [LOCOMOTION.run]: [frames(1), frames(17)],
 }
+// Each gait at the ground speed that brings the movement blend to it, and the clip it plays there.
+const GAITS = [
+  ['walk', WALK_CLIP_SPEED, LOCOMOTION.walk],
+  ['jog', JOG_CLIP_SPEED, LOCOMOTION.jog],
+  ['run', RUN_CLIP_SPEED, LOCOMOTION.run],
+] as const
+// s, the float error a playback time summed over ticks may carry
+const SLACK = 1e-6
+// A report at `playbackTime` is the first at or past `mark` when it lies less than a frame of the clip, `frame` s,
+// past it.
+const firstPastMark = (playbackTime: number, mark: number, frame = DT) =>
+  playbackTime >= mark - SLACK && playbackTime < mark + frame + SLACK
 const WALK = /^avatar_footstep_walk0[1-8]\.wav$/
 const LIGHT = /^avatar_footstep_light0[1-4]\.wav$/
 const RUN = /^avatar_footstep_run0[1-8]\.wav$/
@@ -108,14 +122,14 @@ function hold(gait: ModelState['gait'], horizontalSpeed: number, seconds = 3, o:
 }
 
 test('each gait steps as a foot lands, on marks inside its clip, two to a cycle', () => {
-  for (const [gait, speed, clip] of [['walk', 1.5, LOCOMOTION.walk], ['jog', 8, LOCOMOTION.jog], ['run', 10, LOCOMOTION.run]] as const) {
+  for (const [gait, speed, clip] of GAITS) {
     const length = CHARACTER_ANIMATOR.clips[clip].length
     const marks = FOOT_DOWN[clip]
     for (const mark of marks) assert.ok(mark < length, `${name(clip)}: mark ${mark} is past the clip's ${length} s`)
     const steps = hold(gait, speed)
     assert.ok(steps.every((s) => s.played?.src === clip), `${gait} plays ${name(clip)}`)
     // a step is heard on the first report at or past its mark
-    const hit = steps.map((s) => marks.findIndex((m) => s.played!.playbackTime >= m - 1e-6 && s.played!.playbackTime < m + DT + 1e-6))
+    const hit = steps.map((s) => marks.findIndex((m) => firstPastMark(s.played!.playbackTime, m)))
     assert.ok(hit.every((i) => i >= 0), `${gait}: steps at ${steps.map((s) => s.played!.playbackTime.toFixed(3))} s of the clip, marks ${marks}`)
     assert.ok(hit.every((i, k) => k === 0 || i !== hit[k - 1]), `${gait}: the feet alternate`)
     assert.ok(Math.abs(steps.length - 2 * 3 / length) <= 1, `${gait}: ${steps.length} steps in 3 s of a ${length} s cycle`)
@@ -185,7 +199,7 @@ test('a mark crossed by a loop wrap counts from its own time, before or after th
 test('at a low frame rate every foot that lands still steps, at the gait\'s default speed', () => {
   // a tick is late on the mark by up to its length, so two heard steps can be a tick closer than their marks: the
   // minimum interval counts from the marks, not from the ticks that hear them
-  for (const [gait, speed, clip] of [['walk', 1.5, LOCOMOTION.walk], ['jog', 8, LOCOMOTION.jog], ['run', 10, LOCOMOTION.run]] as const) {
+  for (const [gait, speed, clip] of GAITS) {
     const length = CHARACTER_ANIMATOR.clips[clip].length
     // steady rates, and uneven ticks of 8 and 45 ms in turn
     for (const hz of [40, 30, 25, 20, 'uneven'] as const) {
@@ -249,8 +263,7 @@ test('landing into a walk, a jog or a run steps on the first mark its clip cross
   // the Grounded state's landing clip, then the Movement state's clip from part way into it: the walk's first mark lies
   // before that start, the jog's and the run's after it. With the engine's report a tick late, the tick after the start
   // still reads the landing clip.
-  const gaits = [['walk', 1.5, LOCOMOTION.walk], ['jog', 8, LOCOMOTION.jog], ['run', 10, LOCOMOTION.run]] as const
-  for (const lag of [0, 1]) for (const [gait, speed, clip] of gaits) {
+  for (const lag of [0, 1]) for (const [gait, speed, clip] of GAITS) {
     const at = lag === 0 ? gait : `${gait}, the report a tick late`
     const player = new Player()
     const scene = new Scene(lag)
@@ -275,7 +288,7 @@ test('landing into a walk, a jog or a run steps on the first mark its clip cross
     assert.ok(first !== undefined && first.played?.src === clip, `${at}: steps on ${name(clip)}`)
     const mark = FOOT_DOWN[clip].find((m) => m > start)!
     // a step is heard on the first report at or past the mark, not before it
-    assert.ok(first.played!.playbackTime >= mark - 1e-6 && first.played!.playbackTime < mark + DT + 1e-6,
+    assert.ok(firstPastMark(first.played!.playbackTime, mark),
       `${at}: from ${start.toFixed(3)} s the first step is heard at ${first.played!.playbackTime.toFixed(3)} s of the clip, ` +
       `its first mark after the start ${mark.toFixed(3)} s`)
   }
@@ -290,7 +303,7 @@ test('a switch of gait clip steps only once the new clip crosses a mark, while t
     const scene = new Scene(1)
     for (let i = 0; i < walked; i++) scene.tick(model({ gait: 'walk', horizontalSpeed: 2.5 }))
     scene.heard = []
-    for (let i = 0; i < 60; i++) scene.tick(model({ gait: 'jog', horizontalSpeed: 8 }))
+    for (let i = 0; i < 60; i++) scene.tick(model({ gait: 'jog', horizontalSpeed: JOG_CLIP_SPEED }))
     const at = `after ${walked} ticks of the walk`
     const switched = scene.heard.findIndex((h) => h.start !== undefined)
     assert.ok(switched >= 0, `${at}: the jog starts part way`)
@@ -300,7 +313,7 @@ test('a switch of gait clip steps only once the new clip crosses a mark, while t
     assert.ok(steps.length > 0 && steps.every((h) => h.played?.src === LOCOMOTION.jog), `${at}: steps on the jog`)
     for (const { played } of steps) {
       const { playbackTime, speed } = played!
-      assert.ok(marks.some((m) => playbackTime >= m - 1e-6 && playbackTime < m + speed * DT + 1e-6),
+      assert.ok(marks.some((m) => firstPastMark(playbackTime, m, speed * DT)),
         `${at}: from ${start.toFixed(3)} s a step is heard at ${playbackTime.toFixed(3)} s of the jog, ` +
         `marks ${marks.map((m) => m.toFixed(3))} s`)
     }
