@@ -797,16 +797,7 @@ mod tests {
             app.update();
         }
         let errors = errors.lock().unwrap();
-        assert!(
-            errors.is_empty(),
-            "GPU errors:
-{}",
-            errors.join(
-                "
-
-"
-            )
-        );
+        assert!(errors.is_empty(), "GPU errors:\n{}", errors.join("\n\n"));
         // render keys: BILLBOARD, BILLBOARD | FACE_TRAVEL, none, WORLD_SPACE, each for the two
         // cameras' view keys
         assert_eq!(fragment_pipelines(&app, RENDER_SHADER), 8);
