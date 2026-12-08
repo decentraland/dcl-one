@@ -5477,6 +5477,657 @@
       ]
     },
     {
+      "setId": "15772:654",
+      "name": "segmented-switch-icon",
+      "page": "",
+      "kind": "set",
+      "properties": {
+        "icon-first#17857:0": {
+          "type": "INSTANCE_SWAP",
+          "default": "8727:4673"
+        },
+        "icon-second#17857:43": {
+          "type": "INSTANCE_SWAP",
+          "default": "17857:55"
+        },
+        "label-first#17857:86": {
+          "type": "TEXT",
+          "default": "MANA"
+        },
+        "label-second#17857:129": {
+          "type": "TEXT",
+          "default": "USD"
+        },
+        "selected": {
+          "type": "VARIANT",
+          "default": "first",
+          "options": [
+            "first",
+            "second"
+          ]
+        },
+        "show-icons#17857:172": {
+          "type": "BOOLEAN",
+          "default": true
+        },
+        "show-labels#17857:215": {
+          "type": "BOOLEAN",
+          "default": false
+        },
+        "size": {
+          "type": "VARIANT",
+          "default": "lg",
+          "options": [
+            "lg",
+            "md",
+            "sm",
+            "xs",
+            "xxs"
+          ]
+        },
+        "state": {
+          "type": "VARIANT",
+          "default": "default",
+          "options": [
+            "default",
+            "hover",
+            "pressed",
+            "disabled"
+          ]
+        },
+        "viewport": {
+          "type": "VARIANT",
+          "default": "desktop",
+          "options": [
+            "desktop",
+            "mobile"
+          ]
+        }
+      },
+      "variants": [
+        {
+          "id": "15772:638",
+          "name": "selected=first, size=md, state=default, viewport=desktop",
+          "props": {
+            "selected": "first",
+            "size": "md",
+            "state": "default",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "15772:646",
+          "name": "selected=second, size=md, state=default, viewport=desktop",
+          "props": {
+            "selected": "second",
+            "size": "md",
+            "state": "default",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16746:671",
+          "name": "selected=first, size=sm, state=default, viewport=desktop",
+          "props": {
+            "selected": "first",
+            "size": "sm",
+            "state": "default",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16746:679",
+          "name": "selected=first, size=sm, state=hover, viewport=desktop",
+          "props": {
+            "selected": "first",
+            "size": "sm",
+            "state": "hover",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16746:687",
+          "name": "selected=first, size=sm, state=pressed, viewport=desktop",
+          "props": {
+            "selected": "first",
+            "size": "sm",
+            "state": "pressed",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16746:695",
+          "name": "selected=first, size=sm, state=disabled, viewport=desktop",
+          "props": {
+            "selected": "first",
+            "size": "sm",
+            "state": "disabled",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16746:703",
+          "name": "selected=first, size=md, state=hover, viewport=desktop",
+          "props": {
+            "selected": "first",
+            "size": "md",
+            "state": "hover",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16746:711",
+          "name": "selected=first, size=md, state=pressed, viewport=desktop",
+          "props": {
+            "selected": "first",
+            "size": "md",
+            "state": "pressed",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16746:719",
+          "name": "selected=first, size=md, state=disabled, viewport=desktop",
+          "props": {
+            "selected": "first",
+            "size": "md",
+            "state": "disabled",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16746:727",
+          "name": "selected=first, size=lg, state=default, viewport=desktop",
+          "props": {
+            "selected": "first",
+            "size": "lg",
+            "state": "default",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16746:735",
+          "name": "selected=first, size=lg, state=hover, viewport=desktop",
+          "props": {
+            "selected": "first",
+            "size": "lg",
+            "state": "hover",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16746:743",
+          "name": "selected=first, size=lg, state=pressed, viewport=desktop",
+          "props": {
+            "selected": "first",
+            "size": "lg",
+            "state": "pressed",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16746:751",
+          "name": "selected=first, size=lg, state=disabled, viewport=desktop",
+          "props": {
+            "selected": "first",
+            "size": "lg",
+            "state": "disabled",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16746:759",
+          "name": "selected=first, size=sm, state=default, viewport=mobile",
+          "props": {
+            "selected": "first",
+            "size": "sm",
+            "state": "default",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "16746:767",
+          "name": "selected=first, size=sm, state=pressed, viewport=mobile",
+          "props": {
+            "selected": "first",
+            "size": "sm",
+            "state": "pressed",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "16746:775",
+          "name": "selected=first, size=sm, state=disabled, viewport=mobile",
+          "props": {
+            "selected": "first",
+            "size": "sm",
+            "state": "disabled",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "16746:783",
+          "name": "selected=first, size=md, state=default, viewport=mobile",
+          "props": {
+            "selected": "first",
+            "size": "md",
+            "state": "default",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "16746:791",
+          "name": "selected=first, size=md, state=pressed, viewport=mobile",
+          "props": {
+            "selected": "first",
+            "size": "md",
+            "state": "pressed",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "16746:799",
+          "name": "selected=first, size=md, state=disabled, viewport=mobile",
+          "props": {
+            "selected": "first",
+            "size": "md",
+            "state": "disabled",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "16746:807",
+          "name": "selected=first, size=lg, state=default, viewport=mobile",
+          "props": {
+            "selected": "first",
+            "size": "lg",
+            "state": "default",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "16746:815",
+          "name": "selected=first, size=lg, state=pressed, viewport=mobile",
+          "props": {
+            "selected": "first",
+            "size": "lg",
+            "state": "pressed",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "16746:823",
+          "name": "selected=first, size=lg, state=disabled, viewport=mobile",
+          "props": {
+            "selected": "first",
+            "size": "lg",
+            "state": "disabled",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "16746:831",
+          "name": "selected=second, size=sm, state=default, viewport=desktop",
+          "props": {
+            "selected": "second",
+            "size": "sm",
+            "state": "default",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16746:839",
+          "name": "selected=second, size=sm, state=hover, viewport=desktop",
+          "props": {
+            "selected": "second",
+            "size": "sm",
+            "state": "hover",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16746:847",
+          "name": "selected=second, size=sm, state=pressed, viewport=desktop",
+          "props": {
+            "selected": "second",
+            "size": "sm",
+            "state": "pressed",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16746:855",
+          "name": "selected=second, size=sm, state=disabled, viewport=desktop",
+          "props": {
+            "selected": "second",
+            "size": "sm",
+            "state": "disabled",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16746:863",
+          "name": "selected=second, size=md, state=hover, viewport=desktop",
+          "props": {
+            "selected": "second",
+            "size": "md",
+            "state": "hover",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16746:871",
+          "name": "selected=second, size=md, state=pressed, viewport=desktop",
+          "props": {
+            "selected": "second",
+            "size": "md",
+            "state": "pressed",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16746:879",
+          "name": "selected=second, size=md, state=disabled, viewport=desktop",
+          "props": {
+            "selected": "second",
+            "size": "md",
+            "state": "disabled",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16746:887",
+          "name": "selected=second, size=lg, state=default, viewport=desktop",
+          "props": {
+            "selected": "second",
+            "size": "lg",
+            "state": "default",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16746:895",
+          "name": "selected=second, size=lg, state=hover, viewport=desktop",
+          "props": {
+            "selected": "second",
+            "size": "lg",
+            "state": "hover",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16746:903",
+          "name": "selected=second, size=lg, state=pressed, viewport=desktop",
+          "props": {
+            "selected": "second",
+            "size": "lg",
+            "state": "pressed",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16746:911",
+          "name": "selected=second, size=lg, state=disabled, viewport=desktop",
+          "props": {
+            "selected": "second",
+            "size": "lg",
+            "state": "disabled",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16746:919",
+          "name": "selected=second, size=sm, state=default, viewport=mobile",
+          "props": {
+            "selected": "second",
+            "size": "sm",
+            "state": "default",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "16746:927",
+          "name": "selected=second, size=sm, state=pressed, viewport=mobile",
+          "props": {
+            "selected": "second",
+            "size": "sm",
+            "state": "pressed",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "16746:935",
+          "name": "selected=second, size=sm, state=disabled, viewport=mobile",
+          "props": {
+            "selected": "second",
+            "size": "sm",
+            "state": "disabled",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "16746:943",
+          "name": "selected=second, size=md, state=default, viewport=mobile",
+          "props": {
+            "selected": "second",
+            "size": "md",
+            "state": "default",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "16746:951",
+          "name": "selected=second, size=md, state=pressed, viewport=mobile",
+          "props": {
+            "selected": "second",
+            "size": "md",
+            "state": "pressed",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "16746:959",
+          "name": "selected=second, size=md, state=disabled, viewport=mobile",
+          "props": {
+            "selected": "second",
+            "size": "md",
+            "state": "disabled",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "16746:967",
+          "name": "selected=second, size=lg, state=default, viewport=mobile",
+          "props": {
+            "selected": "second",
+            "size": "lg",
+            "state": "default",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "16746:975",
+          "name": "selected=second, size=lg, state=pressed, viewport=mobile",
+          "props": {
+            "selected": "second",
+            "size": "lg",
+            "state": "pressed",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "16746:983",
+          "name": "selected=second, size=lg, state=disabled, viewport=mobile",
+          "props": {
+            "selected": "second",
+            "size": "lg",
+            "state": "disabled",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "18715:384",
+          "name": "selected=first, size=xs, state=default, viewport=desktop",
+          "props": {
+            "selected": "first",
+            "size": "xs",
+            "state": "default",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18715:393",
+          "name": "selected=first, size=xs, state=hover, viewport=desktop",
+          "props": {
+            "selected": "first",
+            "size": "xs",
+            "state": "hover",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18715:402",
+          "name": "selected=first, size=xs, state=pressed, viewport=desktop",
+          "props": {
+            "selected": "first",
+            "size": "xs",
+            "state": "pressed",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18715:411",
+          "name": "selected=first, size=xs, state=disabled, viewport=desktop",
+          "props": {
+            "selected": "first",
+            "size": "xs",
+            "state": "disabled",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18715:420",
+          "name": "selected=second, size=xs, state=default, viewport=desktop",
+          "props": {
+            "selected": "second",
+            "size": "xs",
+            "state": "default",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18715:429",
+          "name": "selected=second, size=xs, state=hover, viewport=desktop",
+          "props": {
+            "selected": "second",
+            "size": "xs",
+            "state": "hover",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18715:438",
+          "name": "selected=second, size=xs, state=pressed, viewport=desktop",
+          "props": {
+            "selected": "second",
+            "size": "xs",
+            "state": "pressed",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18715:447",
+          "name": "selected=second, size=xs, state=disabled, viewport=desktop",
+          "props": {
+            "selected": "second",
+            "size": "xs",
+            "state": "disabled",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18715:456",
+          "name": "selected=first, size=xxs, state=default, viewport=desktop",
+          "props": {
+            "selected": "first",
+            "size": "xxs",
+            "state": "default",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18715:465",
+          "name": "selected=first, size=xxs, state=hover, viewport=desktop",
+          "props": {
+            "selected": "first",
+            "size": "xxs",
+            "state": "hover",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18715:474",
+          "name": "selected=first, size=xxs, state=pressed, viewport=desktop",
+          "props": {
+            "selected": "first",
+            "size": "xxs",
+            "state": "pressed",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18715:483",
+          "name": "selected=first, size=xxs, state=disabled, viewport=desktop",
+          "props": {
+            "selected": "first",
+            "size": "xxs",
+            "state": "disabled",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18715:492",
+          "name": "selected=second, size=xxs, state=default, viewport=desktop",
+          "props": {
+            "selected": "second",
+            "size": "xxs",
+            "state": "default",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18715:501",
+          "name": "selected=second, size=xxs, state=hover, viewport=desktop",
+          "props": {
+            "selected": "second",
+            "size": "xxs",
+            "state": "hover",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18715:510",
+          "name": "selected=second, size=xxs, state=pressed, viewport=desktop",
+          "props": {
+            "selected": "second",
+            "size": "xxs",
+            "state": "pressed",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18715:519",
+          "name": "selected=second, size=xxs, state=disabled, viewport=desktop",
+          "props": {
+            "selected": "second",
+            "size": "xxs",
+            "state": "disabled",
+            "viewport": "desktop"
+          }
+        }
+      ]
+    },
+    {
       "setId": "15785:43185",
       "name": "Close Button",
       "page": "",
@@ -10847,6 +11498,641 @@
           "props": {
             "size": "md/mobile",
             "state": "filled"
+          }
+        }
+      ]
+    },
+    {
+      "setId": "16810:199",
+      "name": "segmented-switch-text",
+      "page": "",
+      "kind": "set",
+      "properties": {
+        "first label#16810:0": {
+          "type": "TEXT",
+          "default": "x2"
+        },
+        "second label#16810:43": {
+          "type": "TEXT",
+          "default": "x3"
+        },
+        "selected": {
+          "type": "VARIANT",
+          "default": "first",
+          "options": [
+            "first",
+            "second"
+          ]
+        },
+        "size": {
+          "type": "VARIANT",
+          "default": "lg",
+          "options": [
+            "lg",
+            "md",
+            "sm",
+            "xs",
+            "xxs"
+          ]
+        },
+        "state": {
+          "type": "VARIANT",
+          "default": "default",
+          "options": [
+            "default",
+            "hover",
+            "pressed",
+            "disabled"
+          ]
+        },
+        "viewport": {
+          "type": "VARIANT",
+          "default": "desktop",
+          "options": [
+            "desktop",
+            "mobile"
+          ]
+        }
+      },
+      "variants": [
+        {
+          "id": "16810:200",
+          "name": "selected=first, size=md, state=default, viewport=desktop",
+          "props": {
+            "selected": "first",
+            "size": "md",
+            "state": "default",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16810:205",
+          "name": "selected=second, size=md, state=default, viewport=desktop",
+          "props": {
+            "selected": "second",
+            "size": "md",
+            "state": "default",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16810:210",
+          "name": "selected=first, size=sm, state=default, viewport=desktop",
+          "props": {
+            "selected": "first",
+            "size": "sm",
+            "state": "default",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16810:215",
+          "name": "selected=first, size=sm, state=hover, viewport=desktop",
+          "props": {
+            "selected": "first",
+            "size": "sm",
+            "state": "hover",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16810:220",
+          "name": "selected=first, size=sm, state=pressed, viewport=desktop",
+          "props": {
+            "selected": "first",
+            "size": "sm",
+            "state": "pressed",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16810:225",
+          "name": "selected=first, size=sm, state=disabled, viewport=desktop",
+          "props": {
+            "selected": "first",
+            "size": "sm",
+            "state": "disabled",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16810:230",
+          "name": "selected=first, size=md, state=hover, viewport=desktop",
+          "props": {
+            "selected": "first",
+            "size": "md",
+            "state": "hover",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16810:235",
+          "name": "selected=first, size=md, state=pressed, viewport=desktop",
+          "props": {
+            "selected": "first",
+            "size": "md",
+            "state": "pressed",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16810:240",
+          "name": "selected=first, size=md, state=disabled, viewport=desktop",
+          "props": {
+            "selected": "first",
+            "size": "md",
+            "state": "disabled",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16810:245",
+          "name": "selected=first, size=lg, state=default, viewport=desktop",
+          "props": {
+            "selected": "first",
+            "size": "lg",
+            "state": "default",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16810:250",
+          "name": "selected=first, size=lg, state=hover, viewport=desktop",
+          "props": {
+            "selected": "first",
+            "size": "lg",
+            "state": "hover",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16810:255",
+          "name": "selected=first, size=lg, state=pressed, viewport=desktop",
+          "props": {
+            "selected": "first",
+            "size": "lg",
+            "state": "pressed",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16810:260",
+          "name": "selected=first, size=lg, state=disabled, viewport=desktop",
+          "props": {
+            "selected": "first",
+            "size": "lg",
+            "state": "disabled",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16810:265",
+          "name": "selected=first, size=sm, state=default, viewport=mobile",
+          "props": {
+            "selected": "first",
+            "size": "sm",
+            "state": "default",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "16810:270",
+          "name": "selected=first, size=sm, state=pressed, viewport=mobile",
+          "props": {
+            "selected": "first",
+            "size": "sm",
+            "state": "pressed",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "16810:275",
+          "name": "selected=first, size=sm, state=disabled, viewport=mobile",
+          "props": {
+            "selected": "first",
+            "size": "sm",
+            "state": "disabled",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "16810:280",
+          "name": "selected=first, size=md, state=default, viewport=mobile",
+          "props": {
+            "selected": "first",
+            "size": "md",
+            "state": "default",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "16810:285",
+          "name": "selected=first, size=md, state=pressed, viewport=mobile",
+          "props": {
+            "selected": "first",
+            "size": "md",
+            "state": "pressed",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "16810:290",
+          "name": "selected=first, size=md, state=disabled, viewport=mobile",
+          "props": {
+            "selected": "first",
+            "size": "md",
+            "state": "disabled",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "16810:295",
+          "name": "selected=first, size=lg, state=default, viewport=mobile",
+          "props": {
+            "selected": "first",
+            "size": "lg",
+            "state": "default",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "16810:300",
+          "name": "selected=first, size=lg, state=pressed, viewport=mobile",
+          "props": {
+            "selected": "first",
+            "size": "lg",
+            "state": "pressed",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "16810:305",
+          "name": "selected=first, size=lg, state=disabled, viewport=mobile",
+          "props": {
+            "selected": "first",
+            "size": "lg",
+            "state": "disabled",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "16810:310",
+          "name": "selected=second, size=sm, state=default, viewport=desktop",
+          "props": {
+            "selected": "second",
+            "size": "sm",
+            "state": "default",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16810:315",
+          "name": "selected=second, size=sm, state=hover, viewport=desktop",
+          "props": {
+            "selected": "second",
+            "size": "sm",
+            "state": "hover",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16810:320",
+          "name": "selected=second, size=sm, state=pressed, viewport=desktop",
+          "props": {
+            "selected": "second",
+            "size": "sm",
+            "state": "pressed",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16810:325",
+          "name": "selected=second, size=sm, state=disabled, viewport=desktop",
+          "props": {
+            "selected": "second",
+            "size": "sm",
+            "state": "disabled",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16810:330",
+          "name": "selected=second, size=md, state=hover, viewport=desktop",
+          "props": {
+            "selected": "second",
+            "size": "md",
+            "state": "hover",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16810:335",
+          "name": "selected=second, size=md, state=pressed, viewport=desktop",
+          "props": {
+            "selected": "second",
+            "size": "md",
+            "state": "pressed",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16810:340",
+          "name": "selected=second, size=md, state=disabled, viewport=desktop",
+          "props": {
+            "selected": "second",
+            "size": "md",
+            "state": "disabled",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16810:345",
+          "name": "selected=second, size=lg, state=default, viewport=desktop",
+          "props": {
+            "selected": "second",
+            "size": "lg",
+            "state": "default",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16810:350",
+          "name": "selected=second, size=lg, state=hover, viewport=desktop",
+          "props": {
+            "selected": "second",
+            "size": "lg",
+            "state": "hover",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16810:355",
+          "name": "selected=second, size=lg, state=pressed, viewport=desktop",
+          "props": {
+            "selected": "second",
+            "size": "lg",
+            "state": "pressed",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16810:360",
+          "name": "selected=second, size=lg, state=disabled, viewport=desktop",
+          "props": {
+            "selected": "second",
+            "size": "lg",
+            "state": "disabled",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16810:365",
+          "name": "selected=second, size=sm, state=default, viewport=mobile",
+          "props": {
+            "selected": "second",
+            "size": "sm",
+            "state": "default",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "16810:370",
+          "name": "selected=second, size=sm, state=pressed, viewport=mobile",
+          "props": {
+            "selected": "second",
+            "size": "sm",
+            "state": "pressed",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "16810:375",
+          "name": "selected=second, size=sm, state=disabled, viewport=mobile",
+          "props": {
+            "selected": "second",
+            "size": "sm",
+            "state": "disabled",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "16810:380",
+          "name": "selected=second, size=md, state=default, viewport=mobile",
+          "props": {
+            "selected": "second",
+            "size": "md",
+            "state": "default",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "16810:385",
+          "name": "selected=second, size=md, state=pressed, viewport=mobile",
+          "props": {
+            "selected": "second",
+            "size": "md",
+            "state": "pressed",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "16810:390",
+          "name": "selected=second, size=md, state=disabled, viewport=mobile",
+          "props": {
+            "selected": "second",
+            "size": "md",
+            "state": "disabled",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "16810:395",
+          "name": "selected=second, size=lg, state=default, viewport=mobile",
+          "props": {
+            "selected": "second",
+            "size": "lg",
+            "state": "default",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "16810:400",
+          "name": "selected=second, size=lg, state=pressed, viewport=mobile",
+          "props": {
+            "selected": "second",
+            "size": "lg",
+            "state": "pressed",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "16810:405",
+          "name": "selected=second, size=lg, state=disabled, viewport=mobile",
+          "props": {
+            "selected": "second",
+            "size": "lg",
+            "state": "disabled",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "18693:388",
+          "name": "selected=first, size=xs, state=default, viewport=desktop",
+          "props": {
+            "selected": "first",
+            "size": "xs",
+            "state": "default",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18693:393",
+          "name": "selected=first, size=xs, state=hover, viewport=desktop",
+          "props": {
+            "selected": "first",
+            "size": "xs",
+            "state": "hover",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18693:398",
+          "name": "selected=first, size=xs, state=pressed, viewport=desktop",
+          "props": {
+            "selected": "first",
+            "size": "xs",
+            "state": "pressed",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18693:403",
+          "name": "selected=first, size=xs, state=disabled, viewport=desktop",
+          "props": {
+            "selected": "first",
+            "size": "xs",
+            "state": "disabled",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18693:408",
+          "name": "selected=second, size=xs, state=default, viewport=desktop",
+          "props": {
+            "selected": "second",
+            "size": "xs",
+            "state": "default",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18693:413",
+          "name": "selected=second, size=xs, state=hover, viewport=desktop",
+          "props": {
+            "selected": "second",
+            "size": "xs",
+            "state": "hover",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18693:418",
+          "name": "selected=second, size=xs, state=pressed, viewport=desktop",
+          "props": {
+            "selected": "second",
+            "size": "xs",
+            "state": "pressed",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18693:423",
+          "name": "selected=second, size=xs, state=disabled, viewport=desktop",
+          "props": {
+            "selected": "second",
+            "size": "xs",
+            "state": "disabled",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18715:344",
+          "name": "selected=first, size=xxs, state=default, viewport=desktop",
+          "props": {
+            "selected": "first",
+            "size": "xxs",
+            "state": "default",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18715:349",
+          "name": "selected=first, size=xxs, state=hover, viewport=desktop",
+          "props": {
+            "selected": "first",
+            "size": "xxs",
+            "state": "hover",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18715:354",
+          "name": "selected=first, size=xxs, state=pressed, viewport=desktop",
+          "props": {
+            "selected": "first",
+            "size": "xxs",
+            "state": "pressed",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18715:359",
+          "name": "selected=first, size=xxs, state=disabled, viewport=desktop",
+          "props": {
+            "selected": "first",
+            "size": "xxs",
+            "state": "disabled",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18715:364",
+          "name": "selected=second, size=xxs, state=default, viewport=desktop",
+          "props": {
+            "selected": "second",
+            "size": "xxs",
+            "state": "default",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18715:369",
+          "name": "selected=second, size=xxs, state=hover, viewport=desktop",
+          "props": {
+            "selected": "second",
+            "size": "xxs",
+            "state": "hover",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18715:374",
+          "name": "selected=second, size=xxs, state=pressed, viewport=desktop",
+          "props": {
+            "selected": "second",
+            "size": "xxs",
+            "state": "pressed",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18715:379",
+          "name": "selected=second, size=xxs, state=disabled, viewport=desktop",
+          "props": {
+            "selected": "second",
+            "size": "xxs",
+            "state": "disabled",
+            "viewport": "desktop"
           }
         }
       ]

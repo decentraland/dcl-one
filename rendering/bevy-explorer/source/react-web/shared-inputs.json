@@ -9840,6 +9840,10 @@
           "kind": "directory"
         },
         {
+          "name": "SegmentedSwitch",
+          "kind": "directory"
+        },
+        {
           "name": "ShopCard",
           "kind": "directory"
         },
@@ -11469,6 +11473,31 @@
         },
         {
           "name": "SearchBarSemiTransparent.figma.ts",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/SegmentedSwitch",
+      "entries": [
+        {
+          "name": "SegmentedSwitch.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "SegmentedSwitch.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "SegmentedSwitch.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "SegmentedSwitchIcon.figma.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "SegmentedSwitchText.figma.ts",
           "kind": "regular"
         }
       ]
@@ -20853,6 +20882,14 @@
       "sha256": "a9b0f6084949d968cd2fc466f77d6028b3b55cd5f38f6d11f3404cc79fa98037"
     },
     {
+      "path": "library/ui/components/SegmentedSwitch/SegmentedSwitch.module.css",
+      "sha256": "4bf5d37bdad38ac57d1c8515f8a984f2e1607012c5eee87cd79bf0c9ed720705"
+    },
+    {
+      "path": "library/ui/components/SegmentedSwitch/SegmentedSwitch.tsx",
+      "sha256": "54c4226ad921ae49787f841fa6ca10f36fb9b6b3a71b06e72166d14fc1cad037"
+    },
+    {
       "path": "library/ui/components/ShopCard/ShopCard.module.css",
       "sha256": "bd0a21b674b3b6b12c025e48b2b1ff31a9533536bd522d85c3de970a7a22190e"
     },
@@ -21150,7 +21187,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "0b661067064b8277540c1baea8e1935deb9607b55592030af19f2b76e0449946"
+      "sha256": "a49baf92e6e336a77203c186c7e474309fe75327240ff768e017d8f08d229e36"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -79470,6 +79507,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/SegmentedSwitch/SegmentedSwitch.tsx",
+      "to": "library/ui/components/SegmentedSwitch/SegmentedSwitch.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/SegmentedSwitch/SegmentedSwitch.tsx",
+      "to": "library/ui/components/SegmentedSwitch/SegmentedSwitch.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/SegmentedSwitch/SegmentedSwitch.tsx",
+      "to": "library/ui/components/SegmentedSwitch/SegmentedSwitch.module.css",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/ShopCard/ShopCard.module.css",
       "to": "library/ui/foundations/typography/text-styles.module.css",
       "kind": "native:composes"
@@ -81732,6 +81784,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/SearchBar/SearchBar.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/SegmentedSwitch/SegmentedSwitch.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/SegmentedSwitch/SegmentedSwitch.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/SegmentedSwitch/SegmentedSwitch.tsx",
       "kind": "test:runtime"
     },
     {
@@ -87962,6 +88029,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/SearchBar/SearchBar.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/SegmentedSwitch/SegmentedSwitch.tsx",
       "kind": "type"
     },
     {
