@@ -224,7 +224,10 @@ async fn prune_batch(
         .execute(&mut *tx)
         .await?
         .rows_affected();
-    let entity_ids: Vec<&str> = rows.iter().map(|(_, entity_id)| entity_id.as_str()).collect();
+    let entity_ids: Vec<&str> = rows
+        .iter()
+        .map(|(_, entity_id)| entity_id.as_str())
+        .collect();
     sqlx::query("DELETE FROM content.local_entities WHERE entity_id = ANY($1)")
         .bind(&entity_ids)
         .execute(&mut *tx)

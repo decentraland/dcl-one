@@ -97,7 +97,13 @@ async fn the_reconcile_queues_only_active_local_entities_once() {
     deployment(&pool, "emote", &id("bafysyncedemote"), None).await;
     let newer_wearable = deployment(&pool, "wearable", &id("bafynewerwearable"), None).await;
     let overwritten_wearable = id("bafyoverwrittenwearable");
-    deployment(&pool, "wearable", &overwritten_wearable, Some(newer_wearable)).await;
+    deployment(
+        &pool,
+        "wearable",
+        &overwritten_wearable,
+        Some(newer_wearable),
+    )
+    .await;
     local(&pool, &overwritten_wearable, false).await;
     let profile = id("bafyprofile");
     deployment(&pool, "profile", &profile, None).await;
