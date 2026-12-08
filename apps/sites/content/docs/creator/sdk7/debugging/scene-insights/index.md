@@ -183,6 +183,7 @@ npx sdk-commands scene-insights metrics mem.heap_used --from 2h --step 60 --json
 | `fetch.status_4xx`, `fetch.status_5xx` | HTTP error responses; these are not counted as `fetch.failed` |
 | `logs.dropped` | Lines discarded by the engine's per-tick log budget |
 | `comms.msgs_out`, `comms.bytes_out` | Messages and bytes sent to players |
+| `comms.msgs_dropped` | Binary messages not sent: over the size limit or past the per-tick send budget |
 
 CPU metrics do not measure the entire server, and memory metrics are not the process's total memory or container limit. Compare the same execution, time window, and workload before diagnosing a leak or performance problem.
 

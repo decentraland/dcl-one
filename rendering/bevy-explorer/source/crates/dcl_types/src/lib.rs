@@ -309,6 +309,8 @@ pub struct SceneResourceCounters {
     pub ws_opened: u64,
     pub comms_msgs_out: u64,
     pub comms_bytes_out: u64,
+    /// Binary bus sends dropped: over the size limit or past the per-tick send budget.
+    pub comms_msgs_dropped: u64,
     pub log_lines: u64,
     pub log_bytes: u64,
     pub log_dropped: u64,

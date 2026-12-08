@@ -113,4 +113,38 @@ mod tests {
             [expected]
         );
     }
+
+    #[test]
+    fn messages_past_the_send_budget_drop_only_themselves_and_the_tick_still_receives() {
+        let mut state = TestState::default();
+        state.put(RpcCalls::default());
+        state.put(SceneResourceCounters::default());
+        let state = Rc::new(RefCell::new(state));
+        let max = comms::MAX_SEND_MESSAGES_PER_TICK;
+
+        send_binary(
+            &state,
+            proto::SendBinaryRequest {
+                data: vec![vec![1]; max + 2],
+                peer_data: vec![],
+            },
+        )
+        .unwrap();
+        let calls = std::mem::take(&mut **state.borrow_mut().borrow_mut::<RpcCalls>());
+        let sent = calls
+            .iter()
+            .filter(|call| matches!(call, RpcCall::SendMessageBus { .. }))
+            .count();
+        assert_eq!(sent, max);
+        assert!(calls
+            .iter()
+            .any(|call| matches!(call, RpcCall::SubscribeBinaryBus { .. })));
+        assert_eq!(
+            state
+                .borrow()
+                .borrow::<SceneResourceCounters>()
+                .comms_msgs_dropped,
+            2
+        );
+    }
 }

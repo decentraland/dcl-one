@@ -38,29 +38,29 @@ pub(crate) fn try_spend_budget(state: &mut impl State) -> bool {
     true
 }
 
-// Set once a scene has been told it sent an oversized binary message.
+// Set once a scene has been told a binary message was dropped, one per reason.
 struct OversizedBinaryWarned;
+struct OverBudgetBinaryWarned;
 
-/// Refuses only this message: an error would end the scene's send loop, losing the rest of the
-/// batch and the tick's receive.
-fn refuse_oversized_binary(state: &mut impl State, len: usize) {
-    if state.has::<OversizedBinaryWarned>() {
-        debug!("scene binary message dropped ({len} > {MAX_BINARY_MESSAGE_BYTES} bytes)");
+/// Drops only this message: an error would end the scene's send loop, losing the rest of the
+/// batch and the tick's receive. Counted, and warned once per scene and reason.
+fn drop_binary<Warned: 'static>(state: &mut impl State, warned: Warned, reason: String) {
+    let counters = state.borrow_mut::<SceneResourceCounters>();
+    counters.comms_msgs_dropped += 1;
+    let dropped = counters.comms_msgs_dropped;
+    if state.has::<Warned>() {
+        debug!("scene binary message dropped: {reason} ({dropped} dropped so far)");
         return;
     }
-    state.put(OversizedBinaryWarned);
+    state.put(warned);
     let scene = state
         .try_borrow::<CrdtContext>()
         .map(|context| context.hash.clone())
         .unwrap_or_default();
-    let message = format!(
-        "binary message of {len} bytes not sent: the limit is {MAX_BINARY_MESSAGE_BYTES} bytes \
-         (warned once per scene)"
-    );
+    let message = format!("binary message not sent: {reason} (warned once per scene)");
     warn!("scene {scene}: {message}");
     let time = state.try_borrow::<SceneElapsedTime>().map(|time| time.0);
-    let has_log = state.has::<Vec<SceneLogMessage>>() && state.has::<SceneResourceCounters>();
-    if let Some(time) = time.filter(|_| has_log) {
+    if let Some(time) = time.filter(|_| state.has::<Vec<SceneLogMessage>>()) {
         super::push_scene_log(state, SceneLogLevel::SceneError, message, time);
     }
 }
@@ -109,11 +109,15 @@ pub async fn op_comms_send_binary_single(
     debug!("op_comms_send_binary_single");
     let mut state = state.borrow_mut();
     if message.as_ref().len() > MAX_BINARY_MESSAGE_BYTES {
-        refuse_oversized_binary(&mut *state, message.as_ref().len());
+        let len = message.as_ref().len();
+        let reason = format!("{len} bytes, the limit is {MAX_BINARY_MESSAGE_BYTES} bytes");
+        drop_binary(&mut *state, OversizedBinaryWarned, reason);
         return Ok(());
     }
     if !try_spend_budget(&mut *state) {
-        anyhow::bail!("per-tick message budget exhausted ({MAX_SEND_MESSAGES_PER_TICK})");
+        let reason = format!("the scene sent {MAX_SEND_MESSAGES_PER_TICK} messages this tick");
+        drop_binary(&mut *state, OverBudgetBinaryWarned, reason);
+        return Ok(());
     }
 
     let mut data = vec![CommsMessageType::Binary as u8];
@@ -222,5 +226,40 @@ mod tests {
         assert!(logs[0]
             .message
             .contains(&format!("{MAX_BINARY_MESSAGE_BYTES} bytes")));
+        assert_eq!(
+            state.borrow::<SceneResourceCounters>().comms_msgs_dropped,
+            3
+        );
+    }
+
+    #[test]
+    fn a_binary_message_past_the_send_budget_is_dropped_counted_and_reported_once() {
+        let mut state = TestState::default();
+        state.put(RpcCalls::default());
+        state.put(SceneResourceCounters::default());
+        state.put(SceneElapsedTime(1.0));
+        state.put(Vec::<SceneLogMessage>::default());
+        state.put(CommsSendBudget {
+            sent: MAX_SEND_MESSAGES_PER_TICK,
+        });
+        let state = Rc::new(RefCell::new(state));
+        for _ in 0..3 {
+            futures_lite::future::block_on(op_comms_send_binary_single(
+                state.clone(),
+                vec![1],
+                None,
+            ))
+            .unwrap();
+        }
+        let state = state.borrow();
+        assert!(state.borrow::<RpcCalls>().is_empty());
+        let counters = state.borrow::<SceneResourceCounters>();
+        assert_eq!(counters.comms_msgs_dropped, 3);
+        assert_eq!(counters.comms_msgs_out, 0);
+        let logs = state.borrow::<Vec<SceneLogMessage>>();
+        assert_eq!(logs.len(), 1);
+        assert!(logs[0]
+            .message
+            .contains(&format!("{MAX_SEND_MESSAGES_PER_TICK} messages this tick")));
     }
 }
