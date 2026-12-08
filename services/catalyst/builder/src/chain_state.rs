@@ -338,7 +338,7 @@ fn note(clock: &Clock, condition: Condition<'_>) {
         ),
         Condition::Stale => tracing::warn!(
             "builder chain state: the collections mirror serves the Polygon catalogue and its last complete pass on \
-             matic is older than 30 minutes; builder writes answer 503 until the next pass. Check the collections \
+             matic is older than 30 minutes; builder writes and access-deciding reads (but an owner's own draft) answer 503 until the next pass. Check the collections \
              mirror (MARKETPLACE_MIRRORS_ENABLED, MATIC_COLLECTIONS_SUBGRAPH_URL, MARKETPLACE_MIRROR_INTERVAL_SECS) \
              and shop.mirror_state.last_error"
         ),

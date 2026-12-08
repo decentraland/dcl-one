@@ -44,6 +44,7 @@ it("hands the page no Intercom workspace when the deployment turned the chat off
 });
 
 describe("when the root loader reads the node's network", () => {
+  const LAMBDAS = "http://127.0.0.1:5212/lambdas/";
   const loadFrom = (url: string) => {
     const context = new RouterContextProvider();
     markPublicResponse(context);
@@ -57,7 +58,7 @@ describe("when the root loader reads the node's network", () => {
       "fetch",
       vi.fn(async (input: RequestInfo | URL) => {
         reads.push(String(input instanceof Request ? input.url : input));
-        return new Response(JSON.stringify({ configurations: { networkId: 11155111 } }), {
+        return new Response(JSON.stringify({ configurations: { networkId: 11155111 }, lambdas: { publicUrl: LAMBDAS } }), {
           headers: { "content-type": "application/json" },
         });
       }),
@@ -65,11 +66,17 @@ describe("when the root loader reads the node's network", () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
-  it.each(["https://decentraland.org/create", "http://localhost:5212/create", "http://127.0.0.1:5212/create"])(
-    "should neither ask the node nor hand a network to a page on %s",
+  it("should neither ask the node nor hand a network to a page on a Decentraland host", async () => {
+    expect((await loadFrom("https://decentraland.org/create")).nodeNetworkId).toBeUndefined();
+    expect(reads).toEqual([]);
+  });
+
+  it.each(["http://localhost:5212/create", "http://127.0.0.1:5212/create"])(
+    "should hand a page on %s the node's lambdas address, its token metadata base, and no network",
     async (url) => {
-      expect((await loadFrom(url)).nodeNetworkId).toBeUndefined();
-      expect(reads).toEqual([]);
+      const data = await loadFrom(url);
+      expect(data.nodeNetworkId).toBeUndefined();
+      expect(data.nodeLambdasUrl).toBe(LAMBDAS);
     },
   );
 
