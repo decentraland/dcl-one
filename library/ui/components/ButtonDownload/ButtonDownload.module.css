@@ -1,31 +1,21 @@
-/* Buttons / button-download. A 4px frame around a face with JumpInCTA's metrics (Figma: xl 56, lg 48, md 40,
-   sm 32; mobile 56, 52, 48, 44). The white ring on hover and press is drawn inside the frame, so the size never
-   changes. A consumer sets only layout (width, placement) on top. */
+/* Buttons / button-download: the shared CTA frame (4px, white ring inside on hover and press) around the
+   shared CTA face (../CtaButton), at Figma's metrics, which taller faces below 768px. A consumer sets only layout
+   (width, placement) on top. */
 @layer dcl.reset, dcl.foundations, dcl.components;
 
 @layer dcl.components {
   .root {
+    composes: frame from '../CtaButton/CtaButton.module.css';
     --download-background: var(--dcl-primary-primary);
     --download-hover: var(--dcl-primary-primary-light-1);
     --download-pressed: var(--dcl-primary-primary-dark-1);
-    --download-color: var(--dcl-neutrals-white);
-    display: inline-flex;
-    box-sizing: border-box;
     margin: 0;
-    padding: var(--dcl-space-4);
     border: none;
-    border-radius: calc(var(--download-radius) + var(--dcl-space-4));
     background: transparent;
-    color: var(--download-color);
+    color: var(--dcl-neutrals-white);
     text-decoration: none;
-    white-space: nowrap;
     cursor: pointer;
     -webkit-tap-highlight-color: transparent;
-
-    &:hover:not(:disabled, [data-disabled], [data-loading]),
-    &:active:not(:disabled, [data-disabled], [data-loading]) {
-      box-shadow: inset 0 0 0 2px var(--dcl-neutrals-white);
-    }
 
     &:hover:not(:disabled, [data-disabled], [data-loading]) .face {
       background-color: var(--download-hover);
@@ -55,83 +45,55 @@
     --download-background: var(--dcl-neutrals-white);
     --download-hover: var(--dcl-neutrals-pearl);
     --download-pressed: var(--dcl-neutrals-gray);
-    --download-color: var(--dcl-neutrals-charcoal);
+    color: var(--dcl-neutrals-charcoal);
   }
 
   .face {
-    display: flex;
-    flex: 1;
-    box-sizing: border-box;
-    justify-content: center;
-    align-items: center;
-    gap: var(--download-gap);
-    height: var(--download-height);
-    padding: var(--dcl-space-0) var(--download-padding);
-    border-radius: var(--download-radius);
+    composes: face from '../CtaButton/CtaButton.module.css';
     background-color: var(--download-background);
   }
 
   .xl {
-    composes: text627574746f6e2f786c from '../../foundations/typography/text-styles.module.css';
-    --download-height: 56px;
-    --download-gap: var(--dcl-space-12);
-    --download-padding: var(--dcl-space-48);
-    --download-radius: var(--dcl-radius-lg);
-    --download-mark: 32px;
+    composes: xl from '../CtaButton/CtaButton.module.css';
+  }
+
+  .lg {
+    composes: lg from '../CtaButton/CtaButton.module.css';
+  }
+
+  .md {
+    composes: md from '../CtaButton/CtaButton.module.css';
+  }
+
+  .sm {
+    composes: sm from '../CtaButton/CtaButton.module.css';
   }
 
   /* Figma draws the Epic Games mark at 24px in xl; every other size matches the primary marks. */
   .root[data-variant='secondary'].xl {
-    --download-mark: 24px;
-  }
-
-  .lg {
-    composes: text627574746f6e2f6c67 from '../../foundations/typography/text-styles.module.css';
-    --download-height: 48px;
-    --download-gap: var(--dcl-space-8);
-    --download-padding: var(--dcl-space-32);
-    --download-radius: var(--dcl-radius-md);
-    --download-mark: 20px;
-  }
-
-  .md {
-    composes: text627574746f6e2f6d64 from '../../foundations/typography/text-styles.module.css';
-    --download-height: 40px;
-    --download-gap: var(--dcl-space-8);
-    --download-padding: var(--dcl-space-24);
-    --download-radius: var(--dcl-radius-md);
-    --download-mark: 20px;
-  }
-
-  .sm {
-    composes: text627574746f6e2f736d from '../../foundations/typography/text-styles.module.css';
-    --download-height: 32px;
-    --download-gap: var(--dcl-space-4);
-    --download-padding: var(--dcl-space-16);
-    --download-radius: var(--dcl-radius-sm);
-    --download-mark: 16px;
+    --cta-icon: 24px;
   }
 
   /* Figma's mobile viewport: taller faces for touch. A phone button fills its column with its content centred,
      so its side padding only sets the narrowest it can be: 16px lets a full-width xl fit a 320px screen. */
   @media (max-width: 767px) {
-    .xl,
-    .lg,
-    .md,
-    .sm {
-      --download-padding: var(--dcl-space-16);
+    .root.xl,
+    .root.lg,
+    .root.md,
+    .root.sm {
+      --cta-padding: var(--dcl-space-16);
     }
 
-    .lg {
-      --download-height: 52px;
+    .root.lg {
+      --cta-height: 52px;
     }
 
-    .md {
-      --download-height: 48px;
+    .root.md {
+      --cta-height: 48px;
     }
 
-    .sm {
-      --download-height: 44px;
+    .root.sm {
+      --cta-height: 44px;
     }
   }
 
@@ -142,31 +104,7 @@
 
   .mark {
     display: block;
-    width: var(--download-mark);
-    height: var(--download-mark);
-  }
-
-  /* Button's loading ring (800 ms a turn, still under reduced motion), sized to the mark it replaces. */
-  .spinner {
-    flex-shrink: 0;
-    box-sizing: border-box;
-    width: var(--download-mark);
-    height: var(--download-mark);
-    border: calc(var(--download-mark) * 0.133) solid var(--dcl-transparencies-black-20);
-    border-top-color: currentColor;
-    border-radius: var(--dcl-radius-full);
-    animation: dcl-download-spin 0.8s linear infinite;
-  }
-
-  @keyframes dcl-download-spin {
-    to {
-      transform: rotate(360deg);
-    }
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .spinner {
-      animation: none;
-    }
+    width: var(--cta-icon);
+    height: var(--cta-icon);
   }
 }
