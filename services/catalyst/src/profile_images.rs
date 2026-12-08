@@ -186,9 +186,14 @@ fn dao_source(config: &Config) -> anyhow::Result<Option<DaoSource>> {
         return Ok(None);
     }
     let Some(rpc_url) = config.content.eth_rpc_url()? else {
+        tracing::warn!("SYNC_FROM_DAO=true without ETH_RPC_URL: asking SYNC_SOURCE only");
         return Ok(None);
     };
     let Some(registry) = dao::registry_address(&config.node.eth_network) else {
+        tracing::warn!(
+            eth_network = %config.node.eth_network,
+            "SYNC_FROM_DAO=true on a network with no catalyst registry: asking SYNC_SOURCE only"
+        );
         return Ok(None);
     };
     Ok(Some(DaoSource {
