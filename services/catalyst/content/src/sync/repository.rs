@@ -12,20 +12,6 @@ use std::sync::Arc;
 use sqlx::PgPool;
 
 use super::{SyncError, SyncStatus, Timestamp};
-use crate::bloom_filter::BloomFilter;
-
-/// One page of deployed entity ids after a key, on the `deployments_entity_id_key` unique index.
-const DEPLOYED_ENTITY_IDS_PAGE_SQL: &str = "SELECT entity_id FROM content.deployments \
-     WHERE entity_id > $1 ORDER BY entity_id LIMIT $2";
-/// Ids per seeding statement: each page is its own statement, so the pool's statement timeout
-/// bounds a page, never the whole table.
-const SEED_PAGE: i64 = 20_000;
-/// Tries per page before the seed fails the sync job. A slow database (another workload holding
-/// the disk) can push one page past the statement timeout; retrying that page, halved each time,
-/// keeps the ids already seeded instead of restarting the job from the first page.
-const SEED_PAGE_ATTEMPTS: u32 = 4;
-const SEED_PAGE_MIN: i64 = 1_000;
-const SEED_RETRY_BASE: std::time::Duration = std::time::Duration::from_secs(2);
 
 pub struct LiveDeploymentRepository {
     pool: PgPool,
@@ -35,49 +21,6 @@ pub struct LiveDeploymentRepository {
 impl LiveDeploymentRepository {
     pub fn new(pool: PgPool, status: Arc<SyncStatus>) -> Self {
         Self { pool, status }
-    }
-
-    /// Seeds the batch deployer's bloom filter at startup: every deployed
-    /// entity id, read in keyset pages of [`SEED_PAGE`] ids on the unique
-    /// `entity_id` index. One statement over the whole table outlives the
-    /// pool's statement timeout once the table holds a full sync (a million
-    /// rows on a slow volume), and the sync worker then never starts. A bloom
-    /// hit still verifies against the table (`is_entity_deployed`). Returns the
-    /// number of ids seeded.
-    pub async fn seed_deployed_entity_ids(
-        &self,
-        bloom: &mut BloomFilter,
-    ) -> Result<u64, SyncError> {
-        self.seed_in_pages(bloom, SEED_PAGE).await
-    }
-
-    async fn seed_in_pages(
-        &self,
-        bloom: &mut BloomFilter,
-        page_size: i64,
-    ) -> Result<u64, SyncError> {
-        let mut count = 0u64;
-        let mut after = String::new();
-        loop {
-            let (page, requested) = retry_page(page_size, SEED_RETRY_BASE, |size| {
-                sqlx::query_scalar::<_, String>(DEPLOYED_ENTITY_IDS_PAGE_SQL)
-                    .bind(after.clone())
-                    .bind(size)
-                    .fetch_all(&self.pool)
-            })
-            .await?;
-            let Some(last) = page.last() else {
-                return Ok(count);
-            };
-            after = last.clone();
-            for id in &page {
-                bloom.add(id);
-            }
-            count += page.len() as u64;
-            if (crate::shared::casts::len_i64(page.len())) < requested {
-                return Ok(count);
-            }
-        }
     }
 
     pub async fn is_entity_deployed(
@@ -403,36 +346,6 @@ impl LiveProcessedSnapshotStore {
     }
 }
 
-/// Runs one seed page, retrying a failed page up to [`SEED_PAGE_ATTEMPTS`] times with half the
-/// size (not below [`SEED_PAGE_MIN`]) after a doubling pause. Returns the rows and the size that
-/// produced them, so the caller knows whether a short page was the last one.
-async fn retry_page<T, F, Fut>(
-    page_size: i64,
-    base: std::time::Duration,
-    mut fetch: F,
-) -> Result<(Vec<T>, i64), SyncError>
-where
-    F: FnMut(i64) -> Fut,
-    Fut: std::future::Future<Output = Result<Vec<T>, sqlx::Error>>,
-{
-    let mut size = page_size;
-    let mut pause = base;
-    let mut attempt = 1;
-    loop {
-        match fetch(size).await {
-            Ok(rows) => return Ok((rows, size)),
-            Err(e) if attempt < SEED_PAGE_ATTEMPTS => {
-                tracing::warn!(attempt, page_size = size, error = %e, "bloom seed page failed; retrying");
-                tokio::time::sleep(pause).await;
-                pause *= 2;
-                size = (size / 2).max(SEED_PAGE_MIN.min(page_size));
-                attempt += 1;
-            }
-            Err(e) => return Err(SyncError::Storage(e.to_string())),
-        }
-    }
-}
-
 #[allow(
     clippy::cast_sign_loss,
     reason = "test fixtures use small literal values"
@@ -441,38 +354,6 @@ where
 mod tests {
     use super::*;
     use crate::sync_test_support::{test_pool, unique};
-
-    #[tokio::test(start_paused = true)]
-    async fn a_failed_seed_page_is_retried_smaller() {
-        let mut sizes = Vec::new();
-        let (rows, requested) = retry_page(20_000, SEED_RETRY_BASE, |size| {
-            sizes.push(size);
-            let failing = sizes.len() <= 2;
-            async move {
-                if failing {
-                    Err(sqlx::Error::PoolTimedOut)
-                } else {
-                    Ok(vec![size])
-                }
-            }
-        })
-        .await
-        .expect("third attempt succeeds");
-        assert_eq!(sizes, vec![20_000, 10_000, 5_000]);
-        assert_eq!((rows, requested), (vec![5_000], 5_000));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_seed_page_fails_after_its_last_attempt() {
-        let mut sizes = Vec::new();
-        let result = retry_page::<i64, _, _>(2_000, SEED_RETRY_BASE, |size| {
-            sizes.push(size);
-            async { Err(sqlx::Error::PoolTimedOut) }
-        })
-        .await;
-        assert!(matches!(result, Err(SyncError::Storage(_))));
-        assert_eq!(sizes, vec![2_000, 1_000, 1_000, 1_000]);
-    }
 
     #[test]
     fn sync_frontier_upsert_is_greatest_monotonic() {
@@ -813,54 +694,6 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-    }
-
-    #[tokio::test]
-    async fn the_bloom_seed_streams_every_deployed_entity_id() {
-        let Some((admin, pool, name)) = repair_database().await else {
-            return;
-        };
-        let repo = LiveDeploymentRepository::new(pool.clone(), Arc::new(SyncStatus::default()));
-        let tag = unique();
-        let ids: Vec<String> = (0..3).map(|i| format!("bafk-seed-{tag}-{i}")).collect();
-        for id in &ids {
-            sqlx::query(
-                "INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id,
-                    entity_metadata, entity_timestamp, entity_pointers, local_timestamp, auth_chain)
-                 VALUES ($1, 'v3', 'profile', $2, '{}', now(), ARRAY[$1], now(), '[]')",
-            )
-            .bind(format!("0x{tag:0>40}"))
-            .bind(id)
-            .execute(&pool)
-            .await
-            .unwrap();
-        }
-
-        // Pages of two cross a page boundary and end on a short page.
-        let mut paged = BloomFilter::with_capacity(100_000);
-        assert_eq!(
-            repo.seed_in_pages(&mut paged, 2).await.unwrap(),
-            ids.len() as u64
-        );
-        assert!(ids.iter().all(|id| paged.maybe_contains(id)));
-
-        let mut bloom = BloomFilter::with_capacity(100_000);
-        let seeded = repo.seed_deployed_entity_ids(&mut bloom).await.unwrap();
-        let in_table: i64 = sqlx::query_scalar("SELECT count(*) FROM content.deployments")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        assert_eq!(seeded, ids.len() as u64);
-        assert_eq!(seeded, in_table as u64);
-        for id in &ids {
-            assert!(
-                bloom.maybe_contains(id),
-                "{id} was streamed into the filter"
-            );
-        }
-        assert!(!bloom.maybe_contains(&format!("bafk-seed-{tag}-missing")));
-
-        drop_repair_database(admin, pool, &name).await;
     }
 
     #[tokio::test]
