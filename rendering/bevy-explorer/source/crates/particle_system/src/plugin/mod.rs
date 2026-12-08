@@ -477,7 +477,7 @@ mod tests {
         spawn_prepass_cameras, web_limited_app,
     };
 
-    use super::{config::RenderParams, *};
+    use super::*;
 
     const RENDER_SHADER: &str = "embedded://particle_system/shaders/render.wgsl";
     const SIMULATE_SHADER: &str = "embedded://particle_system/shaders/simulate.wgsl";
@@ -632,10 +632,25 @@ mod tests {
         assert_eq!((step.spawn_count, step.spread_count), (1, 1));
     }
 
-    /// The renderer with the particle material and simulation as `ParticleSystemPlugin` adds
-    /// them, `tick_emitters`, and a camera. Each frame lasts what `TimeUpdateStrategy` says.
+    /// `gpu_renderer` on `headless_app`, with a camera.
     fn gpu_app() -> App {
-        let mut app = headless_app();
+        let mut app = gpu_renderer(headless_app());
+        let target = render_target(&mut app);
+        app.world_mut().spawn((
+            Camera3d::default(),
+            Camera {
+                target: RenderTarget::Image(target.into()),
+                ..default()
+            },
+            Transform::from_xyz(0., 0., 5.).looking_at(Vec3::ZERO, Vec3::Y),
+        ));
+        app
+    }
+
+    /// `app`, a `pipeline_test` app, with the particle material and simulation as
+    /// `ParticleSystemPlugin` adds them and `tick_emitters`, finished, with no camera. Each
+    /// frame lasts what `TimeUpdateStrategy` says.
+    fn gpu_renderer(mut app: App) -> App {
         crate::embed_shaders(&mut app);
         app.add_plugins((
             MaterialPlugin::<ParticleMaterial> {
@@ -656,15 +671,6 @@ mod tests {
         );
         app.finish();
         app.cleanup();
-        let target = render_target(&mut app);
-        app.world_mut().spawn((
-            Camera3d::default(),
-            Camera {
-                target: RenderTarget::Image(target.into()),
-                ..default()
-            },
-            Transform::from_xyz(0., 0., 5.).looking_at(Vec3::ZERO, Vec3::Y),
-        ));
         app
     }
 
@@ -737,20 +743,10 @@ mod tests {
             .count()
     }
 
-    /// One emitter per orientation path, each with a live step, so its simulate and render
-    /// pipelines are queued, and frames that run the simulation on them.
-    fn compile_orientation_variants(mut app: App) {
-        crate::embed_shaders(&mut app);
-        app.add_plugins((
-            MaterialPlugin::<ParticleMaterial> {
-                prepass_enabled: false,
-                shadows_enabled: false,
-                ..default()
-            },
-            ParticleSimulatePlugin,
-        ));
-        app.finish();
-        app.cleanup();
+    /// One emitter per orientation path, seen by both cameras of `spawn_prepass_cameras` so
+    /// its simulate and render pipelines are queued, and frames that run the simulation on them.
+    fn compile_orientation_variants(app: App) {
+        let mut app = gpu_renderer(app);
         let errors = gpu_errors(&app);
         spawn_prepass_cameras(&mut app, Vec3::new(0., 0., 5.), Vec3::ZERO);
         // the sky cube uploads in one frame and reaches the first camera's view key in the
@@ -787,67 +783,30 @@ mod tests {
                 ..default()
             },
         ];
-
-        let capacity = 4;
-        let mut quads = ParticleMeshes::default();
-        for proto in &variants {
-            let config = EmitterConfig::from_proto(proto);
-            let world = app.world_mut();
-            let buffer = world
-                .resource_mut::<Assets<ShaderStorageBuffer>>()
-                .add(particle_buffer(capacity));
-            let material = world
-                .resource_mut::<Assets<ParticleMaterial>>()
-                .add(ParticleMaterial {
-                    params: RenderParams {
-                        capacity,
-                        ..config.render
-                    },
-                    particles: buffer.clone(),
-                    texture: None,
-                    features: config.features,
-                    alpha_mode: config.alpha_mode,
-                });
-            let mesh = quads.get(capacity, &mut world.resource_mut::<Assets<Mesh>>());
-            let step = SimParams {
-                dt: 1. / 60.,
-                first_slot: 0,
-                slot_count: capacity,
-                spawn_count: capacity,
-                capacity,
-                ..config.sim
-            };
-            world.spawn((
-                Transform::default(),
-                Visibility::Visible,
-                NoFrustumCulling,
-                Mesh3d(mesh),
-                MeshMaterial3d(material.clone()),
-                MeshTag(capacity << 16),
-                ParticleEmitter {
-                    buffer,
-                    capacity,
-                    features: config.features,
-                    steps: vec![step],
-                    spawner: Spawner::new(&config),
-                    ring: ParticleRing::default(),
-                    scene_root: Entity::PLACEHOLDER,
-                    material,
-                    pending_prewarm: false,
-                    emitted_from: None,
-                    config,
-                },
-            ));
+        for proto in variants {
+            let config = EmitterConfig::from_proto(&PbParticleSystem {
+                rate: Some(RATE),
+                max_particles: Some(64),
+                ..proto
+            });
+            gpu_emitter(&mut app, config, false);
         }
 
         compile_pipelines(&mut app);
-        // every emitter keeps its step, so each frame dispatches the simulation with the
-        // hand-built bind group the pipeline cache never checks
         for _ in 0..3 {
             app.update();
         }
         let errors = errors.lock().unwrap();
-        assert!(errors.is_empty(), "GPU errors:\n{}", errors.join("\n\n"));
+        assert!(
+            errors.is_empty(),
+            "GPU errors:
+{}",
+            errors.join(
+                "
+
+"
+            )
+        );
         // render keys: BILLBOARD, BILLBOARD | FACE_TRAVEL, none, WORLD_SPACE, each for the two
         // cameras' view keys
         assert_eq!(fragment_pipelines(&app, RENDER_SHADER), 8);
