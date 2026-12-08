@@ -11067,6 +11067,14 @@
       "path": "library/ui/components/Pager",
       "entries": [
         {
+          "name": "PageNumber.figma.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "Pager.figma.ts",
+          "kind": "regular"
+        },
+        {
           "name": "Pager.module.css",
           "kind": "regular"
         },
@@ -15608,7 +15616,7 @@
     },
     {
       "path": "library/ui/apps/hud/design/Pager.tsx",
-      "sha256": "3e71317234cdfc2681e4e8bf91169ec3adcd8c891181ff1f70755b0b03f2af08"
+      "sha256": "9418f7abffcfd1b240947c92d2997852fd678eaa5f073f2d18f2ebaa8cae9591"
     },
     {
       "path": "library/ui/apps/hud/design/Rail.tsx",
@@ -20600,11 +20608,11 @@
     },
     {
       "path": "library/ui/components/Pager/Pager.module.css",
-      "sha256": "17cd6b1431c474d7f568e8b4745ba75d3e986a01924c3e3d2065dbd38fea4482"
+      "sha256": "8b591f5cbeffb9ec2287d62a2a89013c61dd591a087f613db80976c1119a3a7b"
     },
     {
       "path": "library/ui/components/Pager/Pager.tsx",
-      "sha256": "86efdcee39e753b122b6ab22a1fc437d2ab7f5378ea4fe67870c283f8a192b6b"
+      "sha256": "1a4d4681e38f93e8ea1b0bc2b433e7149e9614cda52de8ff478257d8cc4b2dff"
     },
     {
       "path": "library/ui/components/PaginationDots/PaginationDots.module.css",
@@ -21080,7 +21088,7 @@
     },
     {
       "path": "library/web-core/pageWindow.ts",
-      "sha256": "d03754098ac71147f14c76947a56bbcfa34fc607964d7553eaf5f9e21a4321bf"
+      "sha256": "98d811b035ff9e8bc812522f2927e2e15a57fbefb5f02df90e2ccdaf7d5e091c"
     },
     {
       "path": "library/web-core/status-copy.ts",
@@ -78281,6 +78289,21 @@
     {
       "from": "library/ui/components/PagedRail/PagedRail.tsx",
       "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/Pager/Pager.tsx",
+      "to": "library/ui/components/NavArrow/NavArrow.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/Pager/Pager.tsx",
+      "to": "library/ui/components/NavArrow/NavArrow.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/Pager/Pager.tsx",
+      "to": "library/ui/components/NavArrow/NavArrow.tsx",
       "kind": "test:runtime"
     },
     {

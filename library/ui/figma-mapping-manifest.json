@@ -10384,6 +10384,143 @@
       ]
     },
     {
+      "setId": "16727:57",
+      "name": "page-number",
+      "page": "",
+      "kind": "set",
+      "properties": {
+        "label#16727:0": {
+          "type": "TEXT",
+          "default": "1"
+        },
+        "product": {
+          "type": "VARIANT",
+          "default": "explorer",
+          "options": [
+            "explorer",
+            "web"
+          ]
+        },
+        "state": {
+          "type": "VARIANT",
+          "default": "default",
+          "options": [
+            "default",
+            "hover",
+            "selected"
+          ]
+        }
+      },
+      "variants": [
+        {
+          "id": "16727:51",
+          "name": "product=explorer, state=default",
+          "props": {
+            "product": "explorer",
+            "state": "default"
+          }
+        },
+        {
+          "id": "16727:53",
+          "name": "product=explorer, state=hover",
+          "props": {
+            "product": "explorer",
+            "state": "hover"
+          }
+        },
+        {
+          "id": "16727:55",
+          "name": "product=explorer, state=selected",
+          "props": {
+            "product": "explorer",
+            "state": "selected"
+          }
+        },
+        {
+          "id": "17862:292687",
+          "name": "product=web, state=default",
+          "props": {
+            "product": "web",
+            "state": "default"
+          }
+        },
+        {
+          "id": "17862:292689",
+          "name": "product=web, state=hover",
+          "props": {
+            "product": "web",
+            "state": "hover"
+          }
+        },
+        {
+          "id": "17862:292691",
+          "name": "product=web, state=selected",
+          "props": {
+            "product": "web",
+            "state": "selected"
+          }
+        }
+      ]
+    },
+    {
+      "setId": "16727:89",
+      "name": "pagination",
+      "page": "",
+      "kind": "set",
+      "properties": {
+        "product": {
+          "type": "VARIANT",
+          "default": "explorer",
+          "options": [
+            "explorer",
+            "web"
+          ]
+        },
+        "viewport": {
+          "type": "VARIANT",
+          "default": "desktop",
+          "options": [
+            "desktop",
+            "mobile"
+          ]
+        }
+      },
+      "variants": [
+        {
+          "id": "16727:58",
+          "name": "product=explorer, viewport=desktop",
+          "props": {
+            "product": "explorer",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "16727:81",
+          "name": "product=explorer, viewport=mobile",
+          "props": {
+            "product": "explorer",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "17862:292693",
+          "name": "product=web, viewport=desktop",
+          "props": {
+            "product": "web",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "17862:292723",
+          "name": "product=web, viewport=mobile",
+          "props": {
+            "product": "web",
+            "viewport": "mobile"
+          }
+        }
+      ]
+    },
+    {
       "setId": "16809:46167",
       "name": "searchbar-semi-transparent",
       "page": "",
