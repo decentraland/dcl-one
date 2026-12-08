@@ -1,3 +1,5 @@
+mod scene_clips;
+
 use std::{
     ops::{Deref, DerefMut},
     time::Duration,
@@ -55,6 +57,7 @@ use scene_material::{
 #[cfg(feature = "explorer")]
 use scene_runner::{
     asset_preload::plugin::{PreloadedAudio, PreloadedGltf},
+    initialize_scene::PortableScenes,
     permissions::Permission,
 };
 
@@ -1342,7 +1345,11 @@ struct PlayParams<'w, 's> {
     #[cfg(feature = "explorer")]
     preloaded_gltfs: Query<'w, 's, &'static PreloadedGltf>,
     ipfas: IpfsAssetServer<'w, 's>,
-    cached_gltf_handles: Local<'s, HashSet<Handle<Gltf>>>,
+    scene_clip_loads: Local<'s, scene_clips::SceneClipLoads>,
+    #[cfg(feature = "explorer")]
+    remote_scene_anims: Query<'w, 's, &'static SceneDrivenAnim, With<ForeignAvatar>>,
+    #[cfg(feature = "explorer")]
+    portables: Option<Res<'w, PortableScenes>>,
     time: Res<'w, Time>,
 }
 
@@ -1352,6 +1359,7 @@ struct PlayParams<'w, 's> {
 /// through the collectible manager. `Err(Loading)` until everything is in, `Err(Failed)` if it
 /// never will be.
 fn resolve_playback<'a>(
+    _avatar: Entity,
     playback: &mut EmotePlayback,
     bodyshape: &str,
     emote_loader: &'a mut CollectibleManager<Emote>,
@@ -1362,7 +1370,11 @@ fn resolve_playback<'a>(
         ipfas,
         #[cfg(feature = "explorer")]
         preloaded_gltfs,
-        cached_gltf_handles,
+        #[cfg(feature = "explorer")]
+        remote_scene_anims,
+        #[cfg(feature = "explorer")]
+        portables,
+        scene_clip_loads,
         anim_clips,
         ..
     } = params;
@@ -1393,35 +1405,39 @@ fn resolve_playback<'a>(
         };
 
         if emote_loader.get_representation(urn, bodyshape).is_err() {
-            // play the scene's preloaded copy (`AssetLoad`) if it has one. Otherwise load the
-            // gltf through the scene's modifier context so b64 hashes (local preview /
-            // portable) resolve to the scene's origin rather than the realm content URL.
-            // A by-hash load started before the preload showed up is dropped.
             #[cfg(feature = "explorer")]
-            let preloaded = preloaded_gltfs
-                .iter()
-                .find(|p| p.scene_hash == scene_hash && p.content_hash == hash)
-                .map(|p| p.handle.clone());
+            let preloaded = {
+                let remote_movement = remote_scene_anims
+                    .get(_avatar)
+                    .ok()
+                    .and_then(|anim| anim.active.as_ref())
+                    .is_some_and(|req| req.scene_hash == scene_hash && req.content_hash == hash);
+                scene_clips::preload(preloaded_gltfs.iter(), &scene_hash, &hash, |scene| {
+                    remote_movement
+                        && portables
+                            .as_ref()
+                            .and_then(|p| p.get(scene))
+                            .is_some_and(|source| {
+                                source.is_startup()
+                                    && source.realm_name.as_deref() == Some("MovementScene")
+                            })
+                })
+                .map(|clip| clip.handle.clone())
+            };
             #[cfg(not(feature = "explorer"))]
             let preloaded: Option<Handle<Gltf>> = None;
-            let handle = match preloaded {
-                Some(preloaded) => {
-                    let by_hash =
-                        IpfsAssetServer::scene_content_hash_path::<Gltf>(&scene_hash, &hash);
-                    cached_gltf_handles.retain(|h| h.path() != Some(&by_hash));
-                    preloaded
-                }
-                None => ipfas.load_scene_content_hash::<Gltf>(&scene_hash, &hash),
-            };
-            let gltf = match gltfs.get_mut(handle.id()) {
-                Some(gltf) => {
-                    cached_gltf_handles.remove(&handle);
-                    gltf
-                }
-                None => {
-                    cached_gltf_handles.insert(handle);
-                    return Err(Hold::Loading);
-                }
+            let handle = preloaded.unwrap_or_else(|| {
+                let path = IpfsAssetServer::scene_content_hash_path::<Gltf>(&scene_hash, &hash);
+                scene_clip_loads.request(path, |path| ipfas.asset_server().load(path))
+            });
+            let Some(gltf) = gltfs.get_mut(handle.id()) else {
+                return Err(
+                    if matches!(ipfas.load_state(handle.id()), LoadState::Failed(_)) {
+                        Hold::Failed
+                    } else {
+                        Hold::Loading
+                    },
+                );
             };
 
             // fix up the gltf if possible/required
@@ -1949,7 +1965,7 @@ fn play_slot(
     default_mark: Option<f32>,
 ) -> Result<Played, Hold> {
     let (emote, clip, clip_duration) =
-        resolve_playback(playback, bodyshape, emote_loader, gltfs, params)?;
+        resolve_playback(avatar, playback, bodyshape, emote_loader, gltfs, params)?;
 
     // extract props and prop anim
     let (prop_fresh, prop_player_and_clip) = match ensure_prop(
@@ -2197,6 +2213,7 @@ fn play_current_emote(
         Local<Option<SceneDrivenAnimationFeedbackState>>,
     ),
 ) {
+    params.scene_clip_loads.begin_frame();
     let mut prev_spawned_extras = std::mem::take(&mut *spawned_extras);
 
     for (entity, mut active_emote, target_entity, children, maybe_primary, mut control) in
@@ -2432,6 +2449,7 @@ fn play_masked_emote(
     // prop/audio for each avatar's rendered request
     mut spawned_extras: Local<HashMap<Entity, SpawnedExtras>>,
 ) {
+    params.scene_clip_loads.begin_frame();
     let mut prev_spawned_extras = std::mem::take(&mut *spawned_extras);
 
     for (entity, mut masked, target_entity, children) in q.iter_mut() {
