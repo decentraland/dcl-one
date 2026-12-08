@@ -7663,6 +7663,9 @@ mod tests {
                         .unwrap();
                     assert_eq!(page().await, exact);
                     assert_eq!(read(&newest).await, exact);
+                    // Served from the rows: no reason moved.
+                    assert_eq!(counted("pre_cutover"), 1);
+                    assert_eq!(counted("not_activated"), 2);
                     // Signer bumps past the Polygon trade cursor (folded at
                     // block 10), one signer a block.
                     let bump = |signers: usize| {
@@ -7684,6 +7687,8 @@ mod tests {
                     bump(cap).await;
                     assert_eq!(page().await, exact);
                     assert_eq!(counted("signers"), 0);
+                    assert_eq!(counted("pre_cutover"), 1);
+                    assert_eq!(counted("not_activated"), 2);
                     sqlx::query("DELETE FROM shop.trade_event WHERE network = 'matic'")
                         .execute(&pool)
                         .await
@@ -7691,6 +7696,8 @@ mod tests {
                     bump(cap + 1).await;
                     assert_eq!(page().await, exact);
                     assert_eq!(counted("signers"), 1);
+                    assert_eq!(counted("pre_cutover"), 1);
+                    assert_eq!(counted("not_activated"), 2);
                     let reasons: Vec<_> = handle
                         .render()
                         .lines()
