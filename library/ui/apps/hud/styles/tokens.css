@@ -133,11 +133,6 @@
   --connection-modal-radius: 48px;
   /* The NAME upsell panel at the foot of the name editor. */
   --promo-bg: linear-gradient(105deg, #7b2ea8 0%, #a92e93 100%);
-  /* The toast of a gift that arrived: the pill, and its picture's round frame and rim. */
-  --gift-toast-bg: linear-gradient(180deg, #c63bd4 0%, #7a2bc6 100%);
-  --gift-toast-frame: radial-gradient(circle, #a23ad6 0%, #5c1f9e 100%);
-  --gift-toast-ring: var(--dcl-primary-alt-primary-alt);
-
   /* ---- radii ---- */
   --r-control: 10px;
   --r-card: 14px;
@@ -365,8 +360,6 @@
   --lobby-status-away: var(--dcl-brand-melon); /* design assigned the brand melon to the away status */
   --lobby-friend-hover: var(--dcl-neutrals-charcoal);
   --lobby-menu-border: rgb(34, 33, 36);
-  --lobby-menu-separator: rgb(42, 41, 44);
-  --lobby-menu-pressed: var(--dcl-neutrals-onix-dark-1);
   --lobby-remove-hover: rgb(43, 42, 46);
   --lobby-drop-valid: var(--dcl-system-green);
   --lobby-drop-valid-edge: rgba(52, 206, 119, 0.5);

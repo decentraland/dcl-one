@@ -21,9 +21,58 @@ use crate::shared::cache::TtlMap;
 use super::graph::{self, Network};
 use super::{MarketplaceState, Source, unavailable};
 
+/// An error answer a memoized read hands to every request that waited on it
+/// ([`TtlMap::get_or_fetch_shared`]), each request answering its own copy:
+/// the leader's status, version, headers and extensions, and its body's
+/// bytes, so the copies and the leader's own answer are what the leader's
+/// answer was. A body that is not read whole, past [`SHARED_BODY_MAX`]
+/// (error envelopes are small) or cut off by its stream, is not shared: the
+/// answer is the plain 500.
+#[derive(Clone, Debug)]
+struct SharedResponse {
+    parts: axum::http::response::Parts,
+    body: bytes::Bytes,
+}
+
+/// The largest error body a [`SharedResponse`] keeps.
+pub(crate) const SHARED_BODY_MAX: usize = 64 * 1024;
+
+impl SharedResponse {
+    async fn read(response: Response) -> Self {
+        let (parts, body) = response.into_parts();
+        match axum::body::to_bytes(body, SHARED_BODY_MAX).await {
+            Ok(body) => Self { parts, body },
+            Err(error) => {
+                let error = error.into_inner();
+                if error.is::<http_body_util::LengthLimitError>() {
+                    tracing::error!(%error, status = %parts.status, "an error answer too large to share");
+                } else {
+                    tracing::error!(%error, status = %parts.status, "an error answer whose body could not be read");
+                }
+                Box::pin(Self::read(super::internal_server_error())).await
+            }
+        }
+    }
+
+    /// `result`'s error as a [`SharedResponse`].
+    async fn of<T>(result: Result<T, Response>) -> Result<T, Self> {
+        match result {
+            Ok(value) => Ok(value),
+            Err(response) => Err(Self::read(response).await),
+        }
+    }
+}
+
+impl IntoResponse for SharedResponse {
+    fn into_response(self) -> Response {
+        Response::from_parts(self.parts, axum::body::Body::from(self.body))
+    }
+}
+
 /// Index snapshot SQL errors use the statement-bound 503 (counted as the
 /// read request's cut) or a sanitized 500.
-pub(super) fn index_read_error(e: sqlx::Error) -> Response {
+pub(super) fn index_read_error(e: impl Into<std::sync::Arc<sqlx::Error>>) -> Response {
+    let e = e.into();
     if crate::db::read_scope::observe(&e) {
         super::nft_reads::timed_out()
     } else {
@@ -255,7 +304,10 @@ where
     memoized(state, ttl, key, fetch).await
 }
 
-/// [`cached`] for a fetch whose failure is the route's own answer; a failure is not kept.
+/// [`cached`] for a fetch whose failure is the route's own answer. A failure
+/// is not kept: the requests that waited on the fetch receive it
+/// ([`TtlMap::get_or_fetch_shared`]), and a later request fetches anew. A
+/// fetch whose error is a `Response` goes through [`memoized_response`].
 pub async fn memoized<F, Fut, E>(
     state: &MarketplaceState,
     ttl: Ttl,
@@ -265,19 +317,21 @@ pub async fn memoized<F, Fut, E>(
 where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = Result<Value, E>>,
+    E: Clone + Send + Sync + 'static,
 {
     state
         .readers
         .map(ttl)
-        .get_or_fetch(key, || async { fetch().await.map(Arc::new) })
+        .get_or_fetch_shared(key, || async { fetch().await.map(Arc::new) })
         .await
 }
 
 /// [`memoized`] for a fetch that reads through what the caller holds (its
 /// catalogue read), which only the fetching request keeps
-/// ([`crate::shared::cache::TtlMap::get_or_fetch_holding`]): a request that
-/// waits on another's fetch drops it first. `Ok(None)`: that fetch failed
-/// and the caller, its read gone, opens a new one and asks again.
+/// ([`TtlMap::get_or_fetch_holding_shared`]): a request that waits on
+/// another's fetch drops it first, and receives that fetch's failure.
+/// `Ok(None)`: the fetch it waited on ended with no outcome (its request
+/// went away), and the caller, its read gone, opens a new one and asks again.
 pub async fn memoized_holding<G, F, E>(
     state: &MarketplaceState,
     ttl: Ttl,
@@ -287,14 +341,89 @@ pub async fn memoized_holding<G, F, E>(
 ) -> Result<Option<Arc<Value>>, E>
 where
     F: AsyncFnOnce(&mut G) -> Result<Value, E>,
+    E: Clone + Send + Sync + 'static,
 {
     state
         .readers
         .map(ttl)
-        .get_or_fetch_holding(key, held, async move |g: &mut G| {
+        .get_or_fetch_holding_shared(key, held, async move |g: &mut G| {
             fetch(g).await.map(Arc::new)
         })
         .await
+}
+
+/// [`TtlMap::get_or_fetch_shared`] for a fetch whose error is an answer: the
+/// requests that waited on a failed fetch answer copies of its error answer
+/// ([`SharedResponse`]), as its leader does.
+pub(crate) async fn shared_response<K, V, F, Fut>(
+    map: &TtlMap<K, V>,
+    key: K,
+    fetch: F,
+) -> Result<V, Response>
+where
+    K: Eq + std::hash::Hash + Clone + Send + Sync + 'static,
+    V: Clone + Send + Sync + 'static,
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<V, Response>>,
+{
+    map.get_or_fetch_shared(key, || async { SharedResponse::of(fetch().await).await })
+        .await
+        .map_err(IntoResponse::into_response)
+}
+
+/// [`shared_response`] for a fetch that reads through what the caller holds
+/// ([`TtlMap::get_or_fetch_holding_shared`]).
+pub(crate) async fn shared_response_holding<K, V, G, F>(
+    map: &TtlMap<K, V>,
+    key: K,
+    held: &mut Option<G>,
+    fetch: F,
+) -> Result<Option<V>, Response>
+where
+    K: Eq + std::hash::Hash + Clone + Send + Sync + 'static,
+    V: Clone + Send + Sync + 'static,
+    F: AsyncFnOnce(&mut G) -> Result<V, Response>,
+{
+    map.get_or_fetch_holding_shared(key, held, async move |g: &mut G| {
+        SharedResponse::of(fetch(g).await).await
+    })
+    .await
+    .map_err(IntoResponse::into_response)
+}
+
+/// [`memoized`] for a fetch whose error is an answer ([`shared_response`]).
+pub(crate) async fn memoized_response<F, Fut>(
+    state: &MarketplaceState,
+    ttl: Ttl,
+    key: String,
+    fetch: F,
+) -> Result<Arc<Value>, Response>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<Value, Response>>,
+{
+    shared_response(state.readers.map(ttl), key, || async {
+        fetch().await.map(Arc::new)
+    })
+    .await
+}
+
+/// [`memoized_holding`] for a fetch whose error is an answer
+/// ([`shared_response_holding`]).
+pub(crate) async fn memoized_holding_response<G, F>(
+    state: &MarketplaceState,
+    ttl: Ttl,
+    key: String,
+    held: &mut Option<G>,
+    fetch: F,
+) -> Result<Option<Arc<Value>>, Response>
+where
+    F: AsyncFnOnce(&mut G) -> Result<Value, Response>,
+{
+    shared_response_holding(state.readers.map(ttl), key, held, async move |g: &mut G| {
+        fetch(g).await.map(Arc::new)
+    })
+    .await
 }
 
 /// The collections subgraph of `network`, or the envelope naming its variable.
@@ -535,6 +664,308 @@ pub fn deferred(label: &'static str, message: &str) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn protocol_error() -> sqlx::Error {
+        sqlx::Error::Protocol("unexpected message".into())
+    }
+
+    /// A database error a reader returns answers the sanitized 500 and logs
+    /// the error once, whether it arrives bare, in the marketplace's
+    /// `ApiError` or in the index check's `ReadError`.
+    #[tokio::test]
+    async fn a_database_error_answers_the_500_and_logs_it_in_every_wrapper() {
+        use crate::market::tests::support::{Logs, status_and_json};
+        use axum::http::StatusCode;
+        use serde_json::json;
+        let logs = Logs::capture();
+        let answers: [fn() -> Response; 4] = [
+            || index_read_error(protocol_error()),
+            || index_api_error(super::super::wire::ApiError::from(protocol_error())),
+            || index_source_error(super::super::owned_items::ReadError::from(protocol_error())),
+            || super::super::wire::ApiError::from(protocol_error()).into_response(),
+        ];
+        for answer in answers {
+            assert_eq!(
+                status_and_json(answer()).await,
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    json!({ "ok": false, "message": "database error" })
+                )
+            );
+            let logged = logs.take();
+            assert_eq!(logged.lines().count(), 1, "{logged}");
+            assert!(
+                logged.contains(
+                    "marketplace query failed error=encountered unexpected or invalid data: unexpected message"
+                ),
+                "{logged}"
+            );
+        }
+    }
+
+    /// A failure handed to more than one request answers and logs, for each
+    /// copy, what the original does; the copies share one database error.
+    #[tokio::test]
+    async fn a_cloned_failure_answers_and_logs_as_the_original() {
+        use super::super::owned_items::ReadError;
+        use super::super::wire::ApiError;
+        use crate::market::tests::support::{Logs, status_and_json};
+        let logs = Logs::capture();
+        let api = ApiError::from(protocol_error());
+        let copy = api.clone();
+        let (ApiError::Database(a), ApiError::Database(b)) = (&api, &copy) else {
+            panic!("a database error stays one");
+        };
+        assert!(std::sync::Arc::ptr_eq(a, b), "the copy shares the error");
+        assert_eq!(
+            format!("{copy:?}"),
+            r#"Database(Protocol("unexpected message"))"#
+        );
+        let original = status_and_json(api.into_response()).await;
+        let original_log = logs.take();
+        assert_eq!(status_and_json(copy.into_response()).await, original);
+        assert_eq!(logs.take(), original_log);
+
+        let read = ReadError::from(protocol_error());
+        let copy = read.clone();
+        let original = status_and_json(index_source_error(read)).await;
+        let original_log = logs.take();
+        assert_eq!(status_and_json(index_source_error(copy)).await, original);
+        assert_eq!(logs.take(), original_log);
+        assert!(
+            original_log.contains("marketplace query failed"),
+            "{original_log}"
+        );
+    }
+
+    /// What a client receives of an answer: its status, version, every
+    /// header in order, and its body's bytes.
+    async fn on_the_wire(
+        response: Response,
+    ) -> (
+        axum::http::StatusCode,
+        axum::http::Version,
+        Vec<(String, Vec<u8>)>,
+        bytes::Bytes,
+    ) {
+        let (parts, body) = response.into_parts();
+        let headers = parts
+            .headers
+            .iter()
+            .map(|(name, value)| (name.as_str().to_owned(), value.as_bytes().to_vec()))
+            .collect();
+        let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+        (parts.status, parts.version, headers, body)
+    }
+
+    #[derive(Clone, Debug, PartialEq)]
+    struct Marker(u32);
+
+    /// An answer with a bit of everything a response carries: a status, a
+    /// version, a header with two values, an extension and a JSON body.
+    fn teapot() -> Response {
+        use axum::http::{HeaderValue, StatusCode, Version, header};
+        let mut response =
+            axum::Json(serde_json::json!({ "ok": false, "message": "short" })).into_response();
+        *response.status_mut() = StatusCode::IM_A_TEAPOT;
+        *response.version_mut() = Version::HTTP_10;
+        let headers = response.headers_mut();
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        headers.append(header::VARY, HeaderValue::from_static("origin"));
+        headers.append(header::VARY, HeaderValue::from_static("accept-encoding"));
+        response.extensions_mut().insert(Marker(7));
+        response
+    }
+
+    /// A shared error answer is the answer it was read from: the leader's own
+    /// answer and each copy keep its status, version, headers (every value,
+    /// in order), extensions and body.
+    #[tokio::test]
+    async fn a_shared_answer_is_the_answer_it_was_read_from() {
+        let shared = SharedResponse::read(teapot()).await;
+        let expected = on_the_wire(teapot()).await;
+        for copy in [shared.clone(), shared.clone(), shared] {
+            let response = copy.into_response();
+            assert_eq!(response.extensions().get::<Marker>(), Some(&Marker(7)));
+            assert_eq!(on_the_wire(response).await, expected);
+        }
+        assert_eq!(SharedResponse::of(Ok::<_, Response>(5)).await.unwrap(), 5);
+    }
+
+    /// The five switched sites answer, shared, what they answered before:
+    /// each error answer their fetches build comes back from a
+    /// [`SharedResponse`] unchanged.
+    #[tokio::test]
+    async fn every_switched_sites_error_answer_is_shared_unchanged() {
+        use super::super::wire::ApiError;
+        /// A site's error answer, named, and how the site builds it.
+        type Answer = (&'static str, fn() -> Response);
+        let _quiet = crate::market::tests::support::Logs::capture();
+        let answers: [Answer; 9] = [
+            ("sales analytics: an expired publication", || {
+                super::super::sale_reads::ensure_fresh(chrono::DateTime::<chrono::Utc>::MIN_UTC)
+                    .unwrap_err()
+            }),
+            ("sales analytics: busy", || {
+                unavailable(Source::SalesIndex, "sales analytics is busy")
+            }),
+            ("sales analytics: a database error", || {
+                ApiError::internal("database error").into_response()
+            }),
+            (
+                "sales analytics, catalogue pages, creators: the statement bound",
+                super::super::nft_reads::timed_out,
+            ),
+            ("creators: a database error", || {
+                index_read_error(protocol_error())
+            }),
+            ("creators: a failed read", || {
+                upstream_failed("/v3/catalog/creators", "unexpected message")
+            }),
+            ("catalogue pages: a failed query", || {
+                ApiError::bad_request("Couldn't fetch the catalog with the filters provided")
+                    .into_response()
+            }),
+            (
+                "lambdas catalogue, owned items: a failed read",
+                super::super::lambdas_internal_error,
+            ),
+            (
+                "the size cap's fallback",
+                super::super::internal_server_error,
+            ),
+        ];
+        for (site, answer) in answers {
+            let shared = SharedResponse::read(answer()).await;
+            assert_eq!(
+                on_the_wire(shared.into_response()).await,
+                on_the_wire(answer()).await,
+                "{site}"
+            );
+        }
+    }
+
+    async fn never_fetched() -> Result<Value, Response> {
+        unreachable!("a waiter takes the leader's failure")
+    }
+
+    /// Through the memo the sites share by, the request that led a failed
+    /// fetch answers its own error unchanged, and so does each request that
+    /// waited on it: the plain form (`memoized_response`) and the holding one
+    /// (`memoized_holding_response`), which the sites answer through.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_failed_memoized_fetch_answers_its_leader_and_waiters_unchanged() {
+        let state = crate::market::tests::support::state_without_db();
+        let expected = on_the_wire(teapot()).await;
+        let (release, released) = tokio::sync::oneshot::channel::<()>();
+        let (lead, wait, ()) = tokio::join!(
+            memoized_response(&state, Ttl::M5, "teapot".into(), || async {
+                released.await.unwrap();
+                Err::<Value, _>(teapot())
+            }),
+            memoized_response(&state, Ttl::M5, "teapot".into(), never_fetched),
+            async { release.send(()).unwrap() },
+        );
+        for answer in [lead, wait] {
+            let response = answer.unwrap_err();
+            assert_eq!(response.extensions().get::<Marker>(), Some(&Marker(7)));
+            assert_eq!(on_the_wire(response).await, expected);
+        }
+
+        let (release, released) = tokio::sync::oneshot::channel::<()>();
+        let (mut lead_held, mut wait_held) = (Some(()), Some(()));
+        let (lead, wait, ()) = tokio::join!(
+            memoized_holding_response(
+                &state,
+                Ttl::M5,
+                "teapot-held".into(),
+                &mut lead_held,
+                async |(): &mut ()| {
+                    released.await.unwrap();
+                    Err::<Value, _>(teapot())
+                },
+            ),
+            memoized_holding_response(
+                &state,
+                Ttl::M5,
+                "teapot-held".into(),
+                &mut wait_held,
+                async |(): &mut ()| -> Result<Value, Response> {
+                    unreachable!("a waiter takes the leader's failure")
+                },
+            ),
+            async { release.send(()).unwrap() },
+        );
+        assert_eq!(
+            (lead_held, wait_held),
+            (Some(()), None),
+            "the waiter let go"
+        );
+        for answer in [lead, wait] {
+            let response = answer.unwrap_err();
+            assert_eq!(on_the_wire(response).await, expected);
+        }
+    }
+
+    /// An error answer whose body is over [`SHARED_BODY_MAX`] is not shared:
+    /// the leader and its waiters answer the plain 500, with one error line.
+    /// A body of exactly the cap is kept.
+    #[tokio::test]
+    async fn an_error_answer_over_the_cap_is_shared_as_the_plain_500() {
+        let logs = crate::market::tests::support::Logs::capture();
+        let sized = |len: usize| {
+            let mut response = axum::body::Body::from(vec![b'x'; len]).into_response();
+            *response.status_mut() = axum::http::StatusCode::BAD_GATEWAY;
+            response
+        };
+        let kept = SharedResponse::read(sized(SHARED_BODY_MAX)).await;
+        assert_eq!(
+            on_the_wire(kept.into_response()).await,
+            on_the_wire(sized(SHARED_BODY_MAX)).await
+        );
+        assert_eq!(logs.take(), "");
+
+        let over = SharedResponse::read(sized(SHARED_BODY_MAX + 1)).await;
+        assert_eq!(
+            on_the_wire(over.into_response()).await,
+            on_the_wire(super::super::internal_server_error()).await
+        );
+        let logged = logs.take();
+        assert_eq!(logged.lines().count(), 1, "{logged}");
+        assert!(
+            logged.contains("an error answer too large to share")
+                && logged.contains("status=502 Bad Gateway"),
+            "{logged}"
+        );
+    }
+
+    /// An error answer whose body stream fails is not shared either, and its
+    /// line says the body could not be read, not that it was too large.
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_error_answer_whose_body_fails_is_the_plain_500_and_not_too_large() {
+        let logs = crate::market::tests::support::Logs::capture();
+        let chunks = [
+            Ok(bytes::Bytes::from_static(b"{\"error\":")),
+            Err(std::io::Error::other("connection reset")),
+        ];
+        let mut response =
+            axum::body::Body::from_stream(futures::stream::iter(chunks)).into_response();
+        *response.status_mut() = axum::http::StatusCode::BAD_GATEWAY;
+        let shared = SharedResponse::read(response).await;
+        assert_eq!(
+            on_the_wire(shared.into_response()).await,
+            on_the_wire(super::super::internal_server_error()).await
+        );
+        let logged = logs.take();
+        assert_eq!(logged.lines().count(), 1, "{logged}");
+        assert!(
+            logged.contains("an error answer whose body could not be read")
+                && logged.contains("connection reset")
+                && logged.contains("status=502 Bad Gateway"),
+            "{logged}"
+        );
+        assert!(!logged.contains("too large"), "{logged}");
+    }
 
     #[test]
     fn reader_pages_stay_inside_the_graph_bounds() {

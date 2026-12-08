@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { test } from 'node:test'
-import { AnimationParameters, ModelState, PlayedClip, SLIDE_IN } from '../src/animation-parameters'
+import {
+  AnimationParameters, JOG_CLIP_SPEED, ModelState, PlayedClip, RUN_CLIP_SPEED, SLIDE_IN, WALK_CLIP_SPEED,
+} from '../src/animation-parameters'
 import { Animator } from '../src/animator'
 import { CHARACTER_ANIMATOR, LOCOMOTION, SLIDE, SLIDE_LEADS } from '../src/character-animator'
 import { GlideProp } from '../src/glide-prop'
@@ -17,6 +19,18 @@ const FOOT_DOWN: Record<string, number[]> = {
   [LOCOMOTION.jog]: [frames(3), frames(23)],
   [LOCOMOTION.run]: [frames(1), frames(17)],
 }
+// Each gait at the ground speed that brings the movement blend to it, and the clip it plays there.
+const GAITS = [
+  ['walk', WALK_CLIP_SPEED, LOCOMOTION.walk],
+  ['jog', JOG_CLIP_SPEED, LOCOMOTION.jog],
+  ['run', RUN_CLIP_SPEED, LOCOMOTION.run],
+] as const
+// s, the float error a playback time summed over ticks may carry
+const SLACK = 1e-6
+// A report at `playbackTime` is the first at or past `mark` when it lies less than a frame of the clip, `frame` s,
+// past it.
+const firstPastMark = (playbackTime: number, mark: number, frame = DT) =>
+  playbackTime >= mark - SLACK && playbackTime < mark + frame + SLACK
 const WALK = /^avatar_footstep_walk0[1-8]\.wav$/
 const LIGHT = /^avatar_footstep_light0[1-4]\.wav$/
 const RUN = /^avatar_footstep_run0[1-8]\.wav$/
@@ -24,7 +38,8 @@ const STEP = /^avatar_footstep_(walk|light|run)\d\d\.wav$/
 const DOUBLE_JUMP = 'avatar_double_jump.mp3'
 const SLIDE_SOUND = /^avatar_footstep_slide0[1-3]\.wav$/
 
-// `clock`: the scene's clock the sounds read on the tick, that of the report in `played`.
+// `clock`: the scene's clock the sounds read on the tick, the time before it: at a lag of 0 that of the report in
+// `played`, at 1 a frame ahead of it, as in the engine.
 // `clip`: the clip the tick published. `start`: the playback time it published for that clip, when it started the clip
 // part way.
 type Heard = {
@@ -43,15 +58,27 @@ const DOWN_SPEED = -4
 const LONG_FALL_SPEED = -10
 
 // The scene's animation and sounds over ticks of 1/60 s, with the engine in the loop: each tick the parameters, the base
-// layer and the sounds update as index.ts updates them, reading the engine's report of the last frame, and the engine
-// then plays the published clip for a frame.
+// layer and the sounds update as index.ts updates them, reading the engine's report, and the engine then plays the
+// published clip for a frame. `lag`: the ticks by which the engine's report reaches the scene late. At 0 a tick reads
+// the report of the frame the last tick published for; at 1, the one before, so the tick after a switch of clip still
+// reads the old clip, as the engine reports it. The scene's clock stays on the time before the tick at any lag, so at
+// 1 it runs a frame ahead of the report, as in the engine: the previousStepTime the scene sums (index.ts) covers the
+// frame before the tick, while the clip report it reads with it is the engine's playback before that frame.
 class Scene {
   readonly parameters = new AnimationParameters(() => 0)
   readonly animator = new Animator(CHARACTER_ANIMATOR)
   readonly sounds = new AvatarSounds()
+  // the report the next tick reads
   played: PlayedClip | undefined = undefined
+  // the clip the engine plays, and its reports the scene has yet to read, oldest first
+  private playing: PlayedClip | undefined = undefined
+  private readonly reports: (PlayedClip | undefined)[]
   time = 0
   heard: Heard[] = []
+
+  constructor(lag = 0) {
+    this.reports = Array.from({ length: lag }, () => undefined)
+  }
 
   tick(m: ModelState, height = 0, dt = DT) {
     this.time += dt
@@ -63,7 +90,7 @@ class Scene {
     // the start the scene publishes for the clip, as index.ts does
     const start = src !== undefined && pose.entered && pose.seek !== undefined ? pose.seek * CHARACTER_ANIMATOR.clips[src].length
       : pose.scene === 'locomotion' ? tick.locomotion.playbackTime : fall?.playbackTime
-    // the sounds' clock is that of the engine's report they read, as the scene's is: the time before this tick
+    // the sounds' clock is the scene's: the time before this tick, whatever the report's lag
     const sounds = this.sounds.update({
       time: this.time - dt, pose, locomotion: tick.locomotion, fall, start, played: this.played, gait: tick.gait,
       moveBlend: this.parameters.moveBlend, jumpingOrFalling: tick.jumpingOrFalling, newJump: tick.newJump, height,
@@ -73,15 +100,19 @@ class Scene {
       time: this.time, clock: this.time - dt, sounds: sounds.map(name), played: this.played, state: pose.state, clip: src,
       start,
     })
-    if (src === undefined) {
-      this.played = undefined
-      return
-    }
-    const clip = CHARACTER_ANIMATOR.clips[src]
     const speed = pose.scene === 'locomotion' ? tick.locomotion.speed : (fall?.speed ?? 1) * pose.speed
-    const from = start ?? (this.played?.src === src ? this.played.playbackTime : 0)
+    this.playing = src === undefined ? undefined : this.play(src, speed, start, dt)
+    this.reports.push(this.playing)
+    this.played = this.reports.shift()
+  }
+
+  // The engine's frame of `dt` s on the published clip: from the start published for it, else on from where the
+  // engine plays it, else from its first frame.
+  private play(src: string, speed: number, start: number | undefined, dt: number): PlayedClip {
+    const clip = CHARACTER_ANIMATOR.clips[src]
+    const from = start ?? (this.playing?.src === src ? this.playing.playbackTime : 0)
     const t = from + dt * speed
-    this.played = { src, speed, playbackTime: clip.loop ? t % clip.length : Math.min(t, clip.length), duration: clip.length }
+    return { src, speed, playbackTime: clip.loop ? t % clip.length : Math.min(t, clip.length), duration: clip.length }
   }
 
   // The steps heard: the ticks with a footstep, with the playback time of the report they read.
@@ -107,14 +138,14 @@ function hold(gait: ModelState['gait'], horizontalSpeed: number, seconds = 3, o:
 }
 
 test('each gait steps as a foot lands, on marks inside its clip, two to a cycle', () => {
-  for (const [gait, speed, clip] of [['walk', 1.5, LOCOMOTION.walk], ['jog', 8, LOCOMOTION.jog], ['run', 10, LOCOMOTION.run]] as const) {
+  for (const [gait, speed, clip] of GAITS) {
     const length = CHARACTER_ANIMATOR.clips[clip].length
     const marks = FOOT_DOWN[clip]
     for (const mark of marks) assert.ok(mark < length, `${name(clip)}: mark ${mark} is past the clip's ${length} s`)
     const steps = hold(gait, speed)
     assert.ok(steps.every((s) => s.played?.src === clip), `${gait} plays ${name(clip)}`)
     // a step is heard on the first report at or past its mark
-    const hit = steps.map((s) => marks.findIndex((m) => s.played!.playbackTime >= m - 1e-6 && s.played!.playbackTime < m + DT + 1e-6))
+    const hit = steps.map((s) => marks.findIndex((m) => firstPastMark(s.played!.playbackTime, m)))
     assert.ok(hit.every((i) => i >= 0), `${gait}: steps at ${steps.map((s) => s.played!.playbackTime.toFixed(3))} s of the clip, marks ${marks}`)
     assert.ok(hit.every((i, k) => k === 0 || i !== hit[k - 1]), `${gait}: the feet alternate`)
     assert.ok(Math.abs(steps.length - 2 * 3 / length) <= 1, `${gait}: ${steps.length} steps in 3 s of a ${length} s cycle`)
@@ -184,7 +215,7 @@ test('a mark crossed by a loop wrap counts from its own time, before or after th
 test('at a low frame rate every foot that lands still steps, at the gait\'s default speed', () => {
   // a tick is late on the mark by up to its length, so two heard steps can be a tick closer than their marks: the
   // minimum interval counts from the marks, not from the ticks that hear them
-  for (const [gait, speed, clip] of [['walk', 1.5, LOCOMOTION.walk], ['jog', 8, LOCOMOTION.jog], ['run', 10, LOCOMOTION.run]] as const) {
+  for (const [gait, speed, clip] of GAITS) {
     const length = CHARACTER_ANIMATOR.clips[clip].length
     // steady rates, and uneven ticks of 8 and 45 ms in turn
     for (const hz of [40, 30, 25, 20, 'uneven'] as const) {
@@ -246,10 +277,12 @@ test('an air jump sounds the double jump once, as it starts; the ground jump sou
 
 test('landing into a walk, a jog or a run steps on the first mark its clip crosses after the start it is published at', () => {
   // the Grounded state's landing clip, then the Movement state's clip from part way into it: the walk's first mark lies
-  // before that start, the jog's and the run's after it
-  for (const [gait, speed, clip] of [['walk', 1.5, LOCOMOTION.walk], ['jog', 8, LOCOMOTION.jog], ['run', 10, LOCOMOTION.run]] as const) {
+  // before that start, the jog's and the run's after it. With the engine's report a tick late, the tick after the start
+  // still reads the landing clip.
+  for (const lag of [0, 1]) for (const [gait, speed, clip] of GAITS) {
+    const at = lag === 0 ? gait : `${gait}, the report a tick late`
     const player = new Player()
-    const scene = new Scene()
+    const scene = new Scene(lag)
     const tick = (onGround: boolean) => {
       player.tick(onGround)
       scene.tick(player.model(onGround, { gait, horizontalSpeed: speed }), player.s.y)
@@ -264,17 +297,79 @@ test('landing into a walk, a jog or a run steps on the first mark its clip cross
     for (let i = 0; i < 60; i++) tick(true)
 
     const entered = scene.heard.find((h) => h.state === 'Movement' && h.start !== undefined)
-    assert.ok(entered !== undefined, `${gait}: the Movement state starts its clip part way`)
+    assert.ok(entered !== undefined, `${at}: the Movement state starts its clip part way`)
     const start = entered.start!
     const after = scene.heard.slice(scene.heard.indexOf(entered) + 1)
     const first = after.find((h) => h.sounds.some((s) => STEP.test(s)))
-    assert.ok(first !== undefined && first.played?.src === clip, `${gait}: steps on ${name(clip)}`)
+    assert.ok(first !== undefined && first.played?.src === clip, `${at}: steps on ${name(clip)}`)
     const mark = FOOT_DOWN[clip].find((m) => m > start)!
     // a step is heard on the first report at or past the mark, not before it
-    assert.ok(first.played!.playbackTime >= mark - 1e-6 && first.played!.playbackTime < mark + DT + 1e-6,
-      `${gait}: from ${start.toFixed(3)} s the first step is heard at ${first.played!.playbackTime.toFixed(3)} s of the clip, ` +
+    assert.ok(firstPastMark(first.played!.playbackTime, mark),
+      `${at}: from ${start.toFixed(3)} s the first step is heard at ${first.played!.playbackTime.toFixed(3)} s of the clip, ` +
       `its first mark after the start ${mark.toFixed(3)} s`)
   }
+})
+
+test('a switch of gait clip steps only once the new clip crosses a mark, while the engine still reports the old one', () => {
+  // walk to jog from each tick of a walk's cycle in turn, with the engine's report a tick late: the switch tick
+  // publishes the jog's start, at the walk's normalized time, and the next tick, which publishes no start, still reads
+  // the walk. Every step after the switch is heard on the jog's first report at or past one of its marks.
+  const marks = FOOT_DOWN[LOCOMOTION.jog]
+  for (let walked = 60; walked < 120; walked++) {
+    const scene = new Scene(1)
+    for (let i = 0; i < walked; i++) scene.tick(model({ gait: 'walk', horizontalSpeed: 2.5 }))
+    scene.heard = []
+    for (let i = 0; i < 60; i++) scene.tick(model({ gait: 'jog', horizontalSpeed: JOG_CLIP_SPEED }))
+    const at = `after ${walked} ticks of the walk`
+    const switched = scene.heard.findIndex((h) => h.start !== undefined)
+    assert.ok(switched >= 0, `${at}: the jog starts part way`)
+    const start = scene.heard[switched].start!
+    assert.equal(scene.heard[switched + 1].played?.src, LOCOMOTION.walk, `${at}: the next tick reads the walk`)
+    const steps = scene.heard.slice(switched + 1).filter((h) => h.sounds.some((s) => STEP.test(s)))
+    assert.ok(steps.length > 0 && steps.every((h) => h.played?.src === LOCOMOTION.jog), `${at}: steps on the jog`)
+    for (const { played } of steps) {
+      const { playbackTime, speed } = played!
+      assert.ok(marks.some((m) => firstPastMark(playbackTime, m, speed * DT)),
+        `${at}: from ${start.toFixed(3)} s a step is heard at ${playbackTime.toFixed(3)} s of the jog, ` +
+        `marks ${marks.map((m) => m.toFixed(3))} s`)
+    }
+  }
+})
+
+test('a gait clip resumed after a pose without marks counts from its start, not from where it was left', () => {
+  // the walk is tracked from clearly past its second mark (the first report is past it, so no step is heard), left for
+  // an idle, then resumed with no start; the engine's first report of it comes late (a low frame rate), past both
+  // marks: the steps are those crossed from the clip's start, not from the old time
+  const walk = CHARACTER_ANIMATOR.clips[LOCOMOTION.walk].length
+  const [first, second] = FOOT_DOWN[LOCOMOTION.walk]
+  const left = second + 2 * DT
+  const late = second + 3 * DT
+  const sounds = new AvatarSounds()
+  const gaitPose = { state: 'Movement', scene: 'locomotion', speed: 1, loop: true, blend: 0, entered: false }
+  const idlePose = { state: 'Idle', scene: 'clip', speed: 1, loop: true, blend: 0, entered: false }
+  let time = 0
+  const tick = (pose: typeof gaitPose, played: PlayedClip | undefined) => {
+    time += DT
+    return sounds.update({
+      time, pose, locomotion: { src: LOCOMOTION.walk, speed: 1, playbackTime: undefined, transitionSeconds: 0 },
+      fall: undefined, start: undefined, played, gait: 'walk', moveBlend: 1.5, jumpingOrFalling: false, newJump: false, height: 0,
+      glideProp: GlideProp.CLOSED,
+    }).map(name)
+  }
+  const report = (playbackTime: number): PlayedClip => ({ src: LOCOMOTION.walk, speed: 1, playbackTime, duration: walk })
+  const idle = (playbackTime: number): PlayedClip =>
+    ({ src: LOCOMOTION.idle, speed: 1, playbackTime, duration: CHARACTER_ANIMATOR.clips[LOCOMOTION.idle].length })
+  // the walk tracked past its second mark, then an idle, then the walk again while the engine still reports the idle
+  tick(gaitPose, report(second + DT))
+  tick(gaitPose, report(left))
+  tick(idlePose, idle(DT))
+  assert.deepEqual(tick(gaitPose, idle(2 * DT)), [])
+  // the first report of the resumed walk is already past both marks: one step, for the mark it crossed last
+  const heard = tick(gaitPose, report(late))
+  assert.equal(heard.length, 1, `heard ${JSON.stringify(heard)} at ${late.toFixed(3)} s of the walk, from its start past ${first.toFixed(3)} and ${second.toFixed(3)} s`)
+  assert.match(heard[0], STEP)
+  // and no more until the clip crosses its next mark
+  assert.deepEqual(tick(gaitPose, report(late + DT)), [])
 })
 
 test('a landing sounds after a drop of more than half a metre, not after a smaller one', () => {

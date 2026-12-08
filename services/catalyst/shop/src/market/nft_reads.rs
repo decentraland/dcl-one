@@ -366,7 +366,7 @@ enum ReadConnError {
     LandUnavailable,
     /// The nft index (or the items mirror) stopped meeting its rule.
     NftUnavailable(Source, String),
-    Pool(sqlx::Error),
+    Pool(std::sync::Arc<sqlx::Error>),
 }
 
 /// The connection a read of `sources` for `f` runs on: the snapshot of the
@@ -388,17 +388,20 @@ async fn open_read_conn(
             .map(ReadConn::Land)
             .ok_or(ReadConnError::LandUnavailable)?
     } else {
-        let mut tx = pool.begin().await.map_err(ReadConnError::Pool)?;
+        let mut tx = pool
+            .begin()
+            .await
+            .map_err(|e| ReadConnError::Pool(e.into()))?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             .execute(&mut *tx)
             .await
-            .map_err(ReadConnError::Pool)?;
+            .map_err(|e| ReadConnError::Pool(e.into()))?;
         ReadConn::Pool(tx)
     };
     // Transaction-local: the bound ends with the read.
     set_read_timeout(&mut conn)
         .await
-        .map_err(ReadConnError::Pool)?;
+        .map_err(|e| ReadConnError::Pool(e.into()))?;
     check_nft(
         &mut conn,
         land.map(Catalogue::from_land).unwrap_or(Catalogue::Mainnet),
@@ -1672,9 +1675,12 @@ enum Candidates<'a> {
 /// once through the signer's trades, as a membership set for the
 /// per-candidate v3 lookup. Every `unified_trades` row, composed live or
 /// copied into the listing legs, takes its signer, kind, expiry, network,
-/// contract and token id from one such trade and its sent asset (insert
-/// only), so a candidate the owner holds whose key is outside the set has
-/// no listing signed by its holder and skips the lookup; a candidate held by
+/// contract and token id from one such trade and its sent asset as they
+/// stand: a trade inserted, updated or deleted since the legs were built is
+/// marked in `shop.trade_listing_dirty` (the `trades_listing_*` triggers) and
+/// read live from `shop.trades`, never from its copy. So a candidate the
+/// owner holds whose key is outside the set has no listing signed by its
+/// holder and skips the lookup; a candidate held by
 /// anyone else (a lessor's LAND, which the rentals venue holds) is looked up
 /// as before. Only ever read by `IN`: a MATERIALIZED CTE is estimated at one
 /// row, and joined it would drive a nested loop over the candidates.
@@ -1690,7 +1696,8 @@ const OWNER_V3: &str = "owner_v3 AS MATERIALIZED (SELECT lower(t.network) AS net
         WHERE sent.trade_id = t.id AND sent.direction = 'sent' OFFSET 0) s \
     WHERE t.signer = {owner} AND t.type = 'public_nft_order' AND t.expires_at > {now}), ";
 
-/// How [`OWNER_V3`]'s CTE starts in a prefix.
+/// How [`OWNER_V3`]'s CTE starts in a statement.
+#[cfg(test)]
 const OWNER_V3_CTE: &str = "owner_v3 AS MATERIALIZED (";
 
 /// The owner whose listings gate the per-candidate lookups of a read whose
@@ -1741,9 +1748,9 @@ pub(crate) mod owner_gate {
 /// (collections or NAMEs; the LAND source is read as before). Its page
 /// statement is unnamed, so each request is planned for its owner: a
 /// generic plan takes any owner for about a hundred tokens and probes each
-/// token's item, latest sale and order in turn (1.9 to 4.5 s for owners of
-/// 95,000 to 144,000 tokens), where the owner's own plan hashes them (0.4 to
-/// 0.7 s). Planning takes about 6 ms.
+/// token's item, latest sale and order in turn (about 2.5 s and 3.8 to 4.6 s
+/// for owners of 95,000 and 144,000 tokens), where the owner's own plan
+/// hashes them (0.4 to 0.7 s). Planning takes about 6 ms.
 fn reads_owner_first(f: &NftFilters, sources: Sources) -> bool {
     #[cfg(test)]
     if !owner_tokens_first::ON.with(std::cell::Cell::get) {
@@ -1819,6 +1826,32 @@ fn candidate_legs(
     last_sale: LastSale,
     part: SoldPart,
 ) -> (String, Vec<String>, Vec<Option<ChainNet>>) {
+    let (mut prefix, owner_v3, legs, walked) = candidate_legs_apart(
+        b, f, sources, land, now_ms, since, from, orders, last_sale, part,
+    );
+    prefix.extend(owner_v3);
+    (prefix, legs, walked)
+}
+
+/// [`candidate_legs`], with the owner's listings ([`OWNER_V3`], when the
+/// legs read them) apart from the rest of the prefix: a statement that
+/// joins two calls' legs (a large owner's split page) defines it once.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one argument per input of the candidate SQL"
+)]
+fn candidate_legs_apart(
+    b: &mut Builder,
+    f: &NftFilters,
+    sources: Sources,
+    land: Option<LandNetwork>,
+    now_ms: i64,
+    since: Option<chrono::NaiveDateTime>,
+    from: Candidates<'_>,
+    orders: bool,
+    last_sale: LastSale,
+    part: SoldPart,
+) -> (String, Option<String>, Vec<String>, Vec<Option<ChainNet>>) {
     let catalogue = land.map(Catalogue::from_land).unwrap_or(Catalogue::Mainnet);
     let restricted = orders
         && match from {
@@ -1849,7 +1882,7 @@ fn candidate_legs(
         )
     };
     let ethereum = part.reads(last_sale.on(ChainNet::Ethereum));
-    // An owner's page sorted by mint or name reads the owner's tokens of
+    // An owner's page sorted by mint, name or latest sale reads the owner's tokens of
     // each `shop.nft` leg first: the owner equality inside the leg, behind
     // `OFFSET 0`, keeps a plan from walking a whole network's tokens in the
     // sort's order (`nft_mint_order_idx`) and filtering them by owner, which
@@ -1947,6 +1980,7 @@ fn candidate_legs(
             fence = if fence { " OFFSET 0" } else { "" }
         )
     };
+    let mut owner_v3 = None;
     let (prefix, columns, v3, restrict) = if orders && projected {
         (
             String::new(),
@@ -1997,7 +2031,7 @@ fn candidate_legs(
         let gate = match owner_listings {
             Some(owner) => {
                 let p = b.bind_string(owner);
-                prefix.push_str(&OWNER_V3.replace("{owner}", &p).replace("{now}", &now_p));
+                owner_v3 = Some(OWNER_V3.replace("{owner}", &p).replace("{now}", &now_p));
                 format!(
                     "(b.owner <> {p} OR (b.network, b.contract_address, b.token_id::text) \
                      IN (SELECT w.network, w.contract_address, w.token_id FROM owner_v3 w)) AND "
@@ -2046,7 +2080,7 @@ fn candidate_legs(
             )
         })
         .collect();
-    (prefix, legs, walked)
+    (prefix, owner_v3, legs, walked)
 }
 
 /// The candidate set with its order legs as `listed` (a CTE chain), for
@@ -2229,9 +2263,9 @@ pub fn build_nfts_page(
     // parts of [`SoldPart`], and its unsold rows by contract and token.
     let lane = walk.is_some() && walks_sold(f);
     let whole = SoldPart::Whole;
-    let (mut prefix, mut legs, walked) = if split && f.is_on_sale != Some(false) {
+    let (mut prefix, owner_v3, mut legs, walked) = if split && f.is_on_sale != Some(false) {
         let from = Candidates::Listed;
-        candidate_legs(
+        candidate_legs_apart(
             &mut b, f, sources, land, now_ms, since, from, orders, last_sale, whole,
         )
     } else {
@@ -2249,31 +2283,20 @@ pub fn build_nfts_page(
         } else {
             Candidates::ListedWhenFiltered
         };
-        candidate_legs(
+        candidate_legs_apart(
             &mut b, f, sources, land, now_ms, since, from, orders, last_sale, part,
         )
     };
+    // The owner's listings ([`OWNER_V3`]): the first part's, or the
+    // unlisted part's, which a restricted listed part never reads. The
+    // other CTEs of the unlisted part are the listed part's.
+    let mut owner_v3 = owner_v3;
     let unlisted = if split {
         let from = Candidates::Every;
-        let (every_prefix, every, _) = candidate_legs(
+        let (_, every_owner_v3, every, _) = candidate_legs_apart(
             &mut b, f, sources, land, now_ms, since, from, orders, last_sale, whole,
         );
-        // The unlisted part of an owner's page reads the owner's listings
-        // ([`OWNER_V3`], last in its prefix), which a restricted listed
-        // part never builds. Its other CTEs are the listed part's.
-        if let Some(at) = every_prefix.find(OWNER_V3_CTE)
-            && !prefix.contains(OWNER_V3_CTE)
-        {
-            let owner_v3 = &every_prefix[at..];
-            // The tail is that one CTE: as many items (` AS `) as the
-            // template, and nothing after its closing `), `.
-            debug_assert!(
-                owner_v3.matches(" AS ").count() == OWNER_V3.matches(" AS ").count()
-                    && owner_v3.ends_with("), "),
-                "{owner_v3}"
-            );
-            prefix.push_str(owner_v3);
-        }
+        owner_v3 = owner_v3.or(every_owner_v3);
         if f.is_on_sale == Some(false) {
             // No listed row passes the filter.
             legs.clear();
@@ -2282,6 +2305,7 @@ pub fn build_nfts_page(
     } else {
         Vec::new()
     };
+    prefix.extend(owner_v3);
     let ((legacy, legacy_walked), unsold) = if lane {
         let from = Candidates::ListedWhenFiltered;
         let mut part = |part| {
@@ -3718,7 +3742,9 @@ pub(super) async fn list_page_at(
                     None,
                 );
                 // An owner-first page is planned for its owner on every
-                // request ([`reads_owner_first`]).
+                // request ([`reads_owner_first`]). The page is fenced exactly
+                // when that predicate holds: pinned over the route's shapes by
+                // `an_owners_page_by_mint_name_or_latest_sale_reads_the_owners_tokens_first`.
                 crate::db::read_scope::named(
                     "nfts.page",
                     sqlx::query_with(sqlx::AssertSqlSafe(page_sql), page_args)
@@ -4124,7 +4150,9 @@ mod tests {
             .await
             .unwrap_err();
         tx.rollback().await.unwrap();
-        let response = index_read_error(cancelled);
+        // One cut handed to two requests: each answers the same 503.
+        let shared = std::sync::Arc::new(cancelled);
+        let response = index_read_error(shared.clone());
         assert_eq!(
             response.status(),
             axum::http::StatusCode::SERVICE_UNAVAILABLE
@@ -4136,6 +4164,12 @@ mod tests {
             String::from_utf8_lossy(&body).contains("statement bound"),
             "{body:?}"
         );
+        let again = index_read_error(shared);
+        assert_eq!(again.status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
+        let again = axum::body::to_bytes(again.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(again, body);
         let failed = sqlx::query("SELECT 1 / 0")
             .execute(&pool)
             .await
@@ -4176,6 +4210,72 @@ mod tests {
         assert!(large().await, "one past the bound is large");
         drop(conn);
         own.drop().await;
+    }
+
+    /// A pool that never hands out a connection fails each read the same
+    /// way through every error that carries the failure: the read's
+    /// sanitized 500 and its error line (`ReadConnError`), the readiness
+    /// check's not-ready envelope and its warn line (`owned_items::ReadError`),
+    /// and the price leg's message. Each names the pool's own error.
+    #[tokio::test]
+    async fn a_pool_failure_answers_and_logs_alike_through_each_error_it_travels_in() {
+        use crate::market::tests::support::{Logs, state_without_db, status_and_json};
+        use axum::http::StatusCode;
+        use serde_json::json;
+        const POOL: &str = "pool timed out while waiting for an open connection";
+        let state = state_without_db();
+        let emotes = parse_filters(&pairs(&[("category", "emote")])).unwrap();
+        let logs = Logs::capture();
+
+        let Err(response) = read_conn(&state, &emotes, sources_for(&emotes)).await else {
+            panic!("a pool that never connects opens no read");
+        };
+        assert_eq!(
+            status_and_json(response).await,
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({ "ok": false, "message": "database error" })
+            )
+        );
+        let logged = logs.take();
+        assert_eq!(logged.lines().count(), 1, "{logged}");
+        assert!(
+            logged.contains(&format!("marketplace query failed error={POOL}")),
+            "{logged}"
+        );
+
+        let Err(response) = require_ready(&state, &emotes, sources_for(&emotes)).await else {
+            panic!("a pool that never connects is not ready");
+        };
+        assert_eq!(
+            status_and_json(response).await,
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({
+                    "error": "Service Unavailable",
+                    "source": "nft-index",
+                    "configure": "MARKETPLACE_NFT_INDEX_ENABLED",
+                    "message": "the nft index state cannot be read",
+                })
+            )
+        );
+        let logged = logs.take();
+        assert_eq!(logged.lines().count(), 1, "{logged}");
+        assert!(
+            logged.contains(&format!(
+                "cannot read shop.chain_cursor; treating the nft index as not ready error={POOL}"
+            )),
+            "{logged}"
+        );
+
+        let Err(message) = prices_read(&state, &emotes).await else {
+            panic!("a pool that never connects reads no prices");
+        };
+        assert_eq!(
+            message,
+            format!("acquiring a connection for the nft prices: {POOL}")
+        );
+        assert_eq!(logs.take(), "");
     }
 
     fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -4466,6 +4566,33 @@ mod tests {
         let [_, total_off, ..] = not_for_sale(false);
         assert!(total.contains(GATE) && total.contains(FENCE), "{total}");
         assert!(!total_off.contains(GATE), "{total_off}");
+        // The route's on-sale read of a small owner's own Polygon tokens
+        // looks each token's listing up, so it is gated; the read of the
+        // listed tokens isn't.
+        let f = parse_filters(&pairs(&[
+            ("owner", owner),
+            ("network", "MATIC"),
+            ("isOnSale", "true"),
+        ]))
+        .unwrap();
+        let s = sources_for(&f);
+        assert!(reads_own_tokens(&f, s));
+        for own in [true, false] {
+            let on_sale = |gated| {
+                let _gate = owner_gate::gated(gated);
+                build_nfts_on_sale(&f, s, None, 24, 0, 1, None, LastSale::default(), own).0
+            };
+            let (on, off) = (on_sale(true), on_sale(false));
+            assert_eq!(
+                on.contains(GATE) && on.contains(FENCE),
+                own,
+                "own tokens {own}: {on}"
+            );
+            assert!(!off.contains(GATE), "{off}");
+            if !own {
+                assert_eq!(on, off);
+            }
+        }
     }
 
     /// Each row's columns as raw bytes, with its column name and type.
@@ -4631,7 +4758,7 @@ mod tests {
             format!("{LAND_REGISTRY_MAINNET}-6"),
         ];
         let (mut compared, mut gated_reads, mut v3_priced, mut legacy_priced) = (0, 0, 0, 0);
-        let (mut venue_listed, mut not_yet_effective) = (0, 0);
+        let (mut venue_listed, mut not_yet_effective, mut own_tokens_compared) = (0, 0, 0);
         for legs in [false, true] {
             let _legs = crate::market::trade_listing::test_support::reads_on(legs);
             for since in [None, floor] {
@@ -4648,6 +4775,8 @@ mod tests {
                     (vec![("category", "ens")], false),
                     (vec![("isLand", "true")], false),
                     (vec![("isLand", "true")], true),
+                    (vec![("network", "MATIC")], false),
+                    (vec![("network", "MATIC"), ("category", "wearable")], false),
                 ] {
                     for on_sale in [None, Some("false"), Some("true")] {
                         for sort in [
@@ -4673,6 +4802,43 @@ mod tests {
                                 s.land = true;
                             }
                             for (first, skip) in [(2, 0), (3, 2), (50, 0)] {
+                                // The route's on-sale statement of a small
+                                // owner's own Polygon tokens, and of the
+                                // listed tokens.
+                                if reads_own_tokens(&f, s) {
+                                    for own in [true, false] {
+                                        let mut on_sale_read = async |gated: bool| {
+                                            let _gate = owner_gate::gated(gated);
+                                            let (sql, args) = build_nfts_on_sale(
+                                                &f,
+                                                s,
+                                                land,
+                                                first,
+                                                skip,
+                                                now,
+                                                since,
+                                                LastSale::default(),
+                                                own,
+                                            );
+                                            let gate = sql.contains(OWNER_V3_CTE);
+                                            let rows =
+                                                sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
+                                                    .fetch_all(&mut *tx)
+                                                    .await
+                                                    .unwrap();
+                                            (raw_rows(&rows), gate)
+                                        };
+                                        let (rows, gate) = on_sale_read(true).await;
+                                        let (expected, _) = on_sale_read(false).await;
+                                        assert_eq!(
+                                            rows, expected,
+                                            "{q:?}, own tokens {own}, legs {legs}, \
+                                             floor {since:?}, window ({first}, {skip})"
+                                        );
+                                        assert_eq!(gate, own, "{q:?}, own tokens {own}");
+                                        own_tokens_compared += usize::from(own);
+                                    }
+                                }
                                 for large in [false, true] {
                                     let mut read = async |gated: bool| {
                                         let _gate = owner_gate::gated(gated);
@@ -4776,6 +4942,10 @@ mod tests {
         assert!(
             not_yet_effective > 0,
             "token 10 never shown as not for sale"
+        );
+        assert!(
+            own_tokens_compared > 0,
+            "no own-tokens on-sale read compared"
         );
         own.drop().await;
     }
@@ -4976,15 +5146,22 @@ mod tests {
     /// The owner-first fence of a `shop.nft` leg.
     const OWNER_FIRST: &str = " OFFSET 0) b ";
 
+    /// `q`'s filters as [`owner_first_reads`] routes them: a lessor's when
+    /// `lessor`.
+    fn f_routed(q: &[(&str, &str)], lessor: bool) -> NftFilters {
+        let mut f = parse_filters(&pairs(q)).unwrap();
+        if lessor {
+            f.unclaimed_land = vec![format!("{LAND_REGISTRY_MAINNET}-5")];
+        }
+        f
+    }
+
     /// Builds `q`'s page (small and large owner) and total with the
     /// owner-first switch `on` or off, as `sources_for` and the LAND merge
     /// route them; a lessor's page when `lessor`.
     fn owner_first_reads(q: &[(&str, &str)], lessor: bool, on: bool) -> ([String; 3], Sources) {
         let _switch = owner_tokens_first::on(on);
-        let mut f = parse_filters(&pairs(q)).unwrap();
-        if lessor {
-            f.unclaimed_land = vec![format!("{LAND_REGISTRY_MAINNET}-5")];
-        }
+        let f = f_routed(q, lessor);
         let mut s = sources_for(&f);
         if crate::market::nfts::merges_land(&f) {
             s.names = true;
@@ -5015,7 +5192,7 @@ mod tests {
     /// leg, which also reads the rights the venue holds for a lessor; its
     /// total, and every other read, are built byte for byte as before.
     #[test]
-    fn an_owners_page_by_mint_or_name_reads_the_owners_tokens_first() {
+    fn an_owners_page_by_mint_name_or_latest_sale_reads_the_owners_tokens_first() {
         let owner = "0xAbCdEfAbCdEfAbCdEfAbCdEfAbCdEfAbCdEfAbCd";
         let changed: &[(&[(&str, &str)], bool)] = &[
             (&[("owner", owner)], false),
@@ -5048,9 +5225,15 @@ mod tests {
                     nft_legs,
                     "{q:?}, lessor {lessor}: {page}"
                 );
-                // The owner bound lowercased, like the owner filter.
-                assert!(!page.contains("0xAbCd"), "{q:?}");
             }
+            // The fence binds the owner lowercased, like the owner filter. A
+            // bound value isn't in the text, so
+            // `an_owners_tokens_first_page_reads_the_same_rows` reads with a
+            // mixed-case owner and compares the rows.
+            //
+            // The route marks the page unnamed when `reads_owner_first`
+            // holds, which is exactly when the builder fences it.
+            assert!(reads_owner_first(&f_routed(q, lessor), s), "{q:?}");
             for page in [&small_off, &large_off] {
                 assert_eq!(page.matches(OWNER_FIRST).count(), 0, "{q:?}: {page}");
             }
@@ -5075,9 +5258,10 @@ mod tests {
             (&[("owner", owner), ("minPrice", "1")], false),
         ];
         for &(q, lessor) in unchanged {
-            let (on, _) = owner_first_reads(q, lessor, true);
+            let (on, s) = owner_first_reads(q, lessor, true);
             let (off, _) = owner_first_reads(q, lessor, false);
             assert_eq!(on, off, "{q:?}, lessor {lessor}");
+            assert!(!reads_owner_first(&f_routed(q, lessor), s), "{q:?}");
             for sql in &on {
                 assert_eq!(sql.matches(OWNER_FIRST).count(), 0, "{q:?}: {sql}");
             }
@@ -5227,6 +5411,8 @@ mod tests {
                 for (first, skip) in [(2, 0), (3, 2), (50, 0)] {
                     for large in [false, true] {
                         let mut read = async |on: bool| {
+                            // Thread-local, held across the await: sound on
+                            // `#[tokio::test]`'s current-thread runtime only.
                             let _switch = owner_tokens_first::on(on);
                             let (page, args) = build_nfts_page(
                                 &f,
@@ -5296,6 +5482,21 @@ mod tests {
         );
         let mut tx = pool.begin().await.unwrap();
         let f = parse_filters(&pairs(&[("owner", a), ("sortBy", "newest")])).unwrap();
+        // The route's page is the owner-first one (the switch is on by
+        // default), so the check below exercises the fence.
+        let (routed, _) = build_nfts_page(
+            &f,
+            sources_for(&f),
+            None,
+            24,
+            0,
+            now,
+            None,
+            false,
+            LastSale::default(),
+            None,
+        );
+        assert!(routed.contains(OWNER_FIRST), "{routed}");
         let (page, total) = list_page_at(
             &state,
             &f,
@@ -5363,6 +5564,8 @@ mod tests {
             let f = parse_filters(&pairs(&[("owner", a), ("sortBy", sort)])).unwrap();
             let s = sources_for(&f);
             for on in [true, false] {
+                // Thread-local, held across the await: sound on
+                // `#[tokio::test]`'s current-thread runtime only.
                 let _switch = owner_tokens_first::on(on);
                 let (page, args) = build_nfts_page(
                     &f,
@@ -5376,6 +5579,7 @@ mod tests {
                     LastSale::default(),
                     None,
                 );
+                let fenced = page.contains(OWNER_FIRST);
                 let plan: serde_json::Value = sqlx::query_scalar_with(
                     sqlx::AssertSqlSafe(format!("EXPLAIN (FORMAT JSON) {page}")),
                     args,
@@ -5390,6 +5594,7 @@ mod tests {
                     .iter()
                     .any(|(node, _, _)| node["Index Name"] == "nft_mint_order_idx");
                 if on {
+                    assert!(fenced, "{sort}: the owner-first page isn't fenced");
                     assert!(!walks, "{sort}, owner first: {plan:#}");
                 } else {
                     walked_without += usize::from(walks);
@@ -6994,6 +7199,121 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(listed(24, 0).await, (24, 30));
+        // Past the lookup's limit the page joins the signers. Each case bumps
+        // `eth` signers on Ethereum and `matic` on Polygon: fillers that match
+        // no seller, `b` on Polygon (no listing of `b`'s), and `a`, who lists
+        // on both networks, on one or both, so a bump read from the wrong
+        // network moves other rows. On each snapshot the joined statement and
+        // today's lookup give the same keys and total; through the route,
+        // the shape the counts pick gives the exact reader's page.
+        let since = super::super::trades::mirrored_since(&state.settings, utc.naive_utc());
+        let keys_of = |keys: &[super::super::account_listing::Key]| -> Vec<String> {
+            keys.iter()
+                .map(|k| {
+                    format!(
+                        "{}-{}-{}-{}",
+                        k.chain_id, k.contract, k.token_id, k.minted_at
+                    )
+                })
+                .collect()
+        };
+        let mut shapes = Vec::new();
+        for (eth, matic, a_on, total) in [
+            (17, 2, [true, false], 28),
+            (2, 17, [false, true], 28),
+            (16, 16, [false, true], 28),
+            (17, 17, [true, true], 26),
+        ] {
+            let fillers = |n: usize, from: usize| -> Vec<String> {
+                (from..from + n)
+                    .map(|i| format!("0x{:040x}", 4096 + i))
+                    .collect()
+            };
+            let mut eth_callers = fillers(eth - usize::from(a_on[0]), 0);
+            let mut matic_callers = fillers(matic - 1 - usize::from(a_on[1]), 1000);
+            matic_callers.push(b.to_owned());
+            for (on, callers) in a_on.into_iter().zip([&mut eth_callers, &mut matic_callers]) {
+                if on {
+                    callers.push(a.to_owned());
+                }
+            }
+            for (net, callers) in [
+                (ChainNet::Ethereum, &eth_callers),
+                (ChainNet::Matic, &matic_callers),
+            ] {
+                assert_eq!(
+                    callers.len(),
+                    if net == ChainNet::Ethereum {
+                        eth
+                    } else {
+                        matic
+                    }
+                );
+                sqlx::query(
+                    "INSERT INTO shop.trade_event (network, block_number, log_index, block_time, marketplace_address, kind, caller, new_index, tx_hash)
+                     SELECT $1, 10 + g.i, 0, 1, $2, 'signer_index_increased', g.caller, 1, '0x1'
+                     FROM unnest($3::text[]) WITH ORDINALITY g(caller, i)",
+                )
+                .bind(net.db_name())
+                .bind(crate::market::trade_events::marketplaces(net)[0].0)
+                .bind(callers)
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+            shapes.push(super::super::account_listing::listed_shape(eth, matic));
+            let rows = usize::try_from(total).unwrap();
+            assert_eq!(listed(100, 0).await, (rows, total), "{eth}, {matic}");
+            assert_eq!(listed(24, 0).await, (24, total), "{eth}, {matic}");
+            let mut snapshot = pool.begin().await.unwrap();
+            let mut pages = Vec::new();
+            for joined in [false, true] {
+                let (keys, total) = super::super::account_listing::listed_page_keys_shaped(
+                    &mut snapshot,
+                    sources,
+                    (100, 0),
+                    utc,
+                    since,
+                    joined,
+                )
+                .await
+                .unwrap();
+                pages.push((keys_of(&keys), total));
+            }
+            snapshot.rollback().await.unwrap();
+            assert_eq!(pages[0], pages[1], "{eth}, {matic}");
+            assert_eq!(pages[0].1, total, "{eth}, {matic}");
+            // `a`'s v3-only listings leave on the bumped networks only:
+            // Ethereum's tokens 1 and 3 (token 2 keeps its legacy order),
+            // Polygon's 1 and 2.
+            let listed_on = |chain: i64, token: &str| {
+                pages[0]
+                    .0
+                    .iter()
+                    .any(|k| k.starts_with(&format!("{chain}-{c}-{token}-")))
+            };
+            for (on, chain, tokens) in [(a_on[0], 1, ["1", "3"]), (a_on[1], 137, ["1", "2"])] {
+                for token in tokens {
+                    assert_eq!(
+                        listed_on(chain, token),
+                        !on,
+                        "{eth}, {matic}: {chain}-{token}"
+                    );
+                }
+            }
+            assert!(listed_on(1, "2"), "{eth}, {matic}");
+            sqlx::query(
+                "DELETE FROM shop.trade_event WHERE kind = 'signer_index_increased' AND block_number > 10",
+            )
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        {
+            use super::super::account_listing::ListedShape::{Joined, Lookup};
+            assert_eq!(shapes, [Joined, Joined, Lookup, Joined]);
+        }
+        assert_eq!(listed(24, 0).await, (24, 30));
         // A contract index raised past the trade fold voids every v3 listing
         // on that venue and network, whoever signed it: Polygon's tokens 1
         // and 2, through the contract bits.
@@ -7285,6 +7605,11 @@ mod tests {
     /// tie the same way, so the next page starts with Polygon's and the tied
     /// row is read once. The window before the edge is not empty and both
     /// readers answer it alike.
+    ///
+    /// Not a guard for the order itself: the legs already emit the twins in
+    /// chain order, so this passes under an order without the identity
+    /// columns too. `every_page_of_the_account_filters_sorts_in_the_account_order`
+    /// pins the order; keep both.
     #[tokio::test]
     async fn a_full_tie_at_the_listed_window_edge_is_read_once() {
         for eth_first in [false, true] {
@@ -7367,9 +7692,10 @@ mod tests {
     /// Through the route, every seller's page counts each exact read by its
     /// reason with `page="listed"`: before a build, before its activation,
     /// and while more signers than `LISTED_SIGNER_CAP` have an index bump
-    /// past a trade cursor. Served from the rows it counts nothing, and every
-    /// answer is the exact reader's. An explicit `sortBy=newest` is the same
-    /// page.
+    /// past a trade cursor. Served from the rows it counts nothing, with
+    /// the signers looked up or, past `LISTED_SIGNER_LOOKUP`, joined, and
+    /// every answer is the exact reader's. An explicit `sortBy=newest` is
+    /// the same page.
     #[test]
     fn every_sellers_page_counts_its_exact_reads_by_reason() {
         let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
@@ -7453,6 +7779,9 @@ mod tests {
                         .unwrap();
                     assert_eq!(page().await, exact);
                     assert_eq!(read(&newest).await, exact);
+                    // Served from the rows: no reason moved.
+                    assert_eq!(counted("pre_cutover"), 1);
+                    assert_eq!(counted("not_activated"), 2);
                     // Signer bumps past the Polygon trade cursor (folded at
                     // block 10), one signer a block.
                     let bump = |signers: usize| {
@@ -7470,17 +7799,27 @@ mod tests {
                             .unwrap();
                         }
                     };
+                    let clear = async || {
+                        sqlx::query("DELETE FROM shop.trade_event WHERE network = 'matic'")
+                            .execute(&pool)
+                            .await
+                            .unwrap();
+                    };
+                    let lookup = super::super::account_listing::LISTED_SIGNER_LOOKUP;
                     let cap = super::super::account_listing::LISTED_SIGNER_CAP;
-                    bump(cap).await;
-                    assert_eq!(page().await, exact);
-                    assert_eq!(counted("signers"), 0);
-                    sqlx::query("DELETE FROM shop.trade_event WHERE network = 'matic'")
-                        .execute(&pool)
-                        .await
-                        .unwrap();
+                    for signers in [lookup, lookup + 1, cap] {
+                        bump(signers).await;
+                        assert_eq!(page().await, exact, "{signers} signers");
+                        assert_eq!(counted("signers"), 0, "{signers} signers");
+                        clear().await;
+                    }
+                    assert_eq!(counted("pre_cutover"), 1);
+                    assert_eq!(counted("not_activated"), 2);
                     bump(cap + 1).await;
                     assert_eq!(page().await, exact);
                     assert_eq!(counted("signers"), 1);
+                    assert_eq!(counted("pre_cutover"), 1);
+                    assert_eq!(counted("not_activated"), 2);
                     let reasons: Vec<_> = handle
                         .render()
                         .lines()

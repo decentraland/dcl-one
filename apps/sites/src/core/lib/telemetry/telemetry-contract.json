@@ -2771,6 +2771,10 @@
     "cast_went_live": {
       "loose": false,
       "props": {
+        "rejoin": {
+          "kind": "boolean",
+          "optional": false
+        },
         "room_id": {
           "kind": "string",
           "optional": true

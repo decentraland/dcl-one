@@ -1,18 +1,37 @@
 # Measured query workloads
 
+## Shared failures of cached reads (2026-12-07)
+
+The market read routes memoize some reads (`cache::TtlMap`): one request runs the read and the requests that arrive meanwhile wait for it. When that read failed, each waiter used to run it again, one after another, so under a stalled table request k answered at about k × the 10 s statement bound. Now the waiters of a failed read take its failure (DATABASE.md, "Read request statement bound").
+
+**Before,** in a local census with every table held under `ACCESS EXCLUSIVE` and every read route called at once: the catalogue routes that wait on the MANA/USD rate read answered one after another.
+
+| Route | Answered at |
+| --- | ---: |
+| `/v3/catalog/unified` | 10.0 s |
+| `/v3/catalog/items` | 20.0 s |
+| `/v3/catalog/related` | 30.0 s |
+| `/v3/catalog/trending` | 40.0 s |
+| `/v3/catalog/suggested` | 50.0 s |
+| `/v3/catalog/suggest` | over 60 s (the census's limit) |
+
+**After,** in the test `a_stalled_shared_read_answers_every_waiter_within_one_bound` (`economy.price_snapshots` held, two requests to each of those six routes at once): all twelve answer the bound's 503 within the bound plus 3 s, about 11 s for the whole test. The cut counter has 1 `statement_bound` (the request that ran the read) and 11 `shared`.
+
+**To measure after the deploy:** `sum by (route, reason) (rate(dcl_read_statements_cancelled_total[1h]))`. Each `shared` warn line names the request that led the read (`shared_from`), and that request has a line of its own in the same 5 minutes: under the same `statement` when the read's cut was the request's first, else under the request's earlier cut, which is the only one it is counted for. Look for leaders whose own line shows `bound_ms` near the 100 ms floor: that is the trade-off DATABASE.md describes.
+
 ## Read route statement bound (2026-12-07)
 
 Every statement a market read route runs is bounded at min(10 s, the time the request has left), on every connection the route takes (DATABASE.md, "Read request statement bound").
 
 **Series.**
 
-- `dcl_read_statements_cancelled_total{route, statement, reason}` counts **read requests with at least one cancelled statement** (SQLSTATE 57014).
-  - A request cut twice counts once, under its first cancelled statement. That keeps it comparable with the requests counted below.
+- `dcl_read_statements_cancelled_total{route, statement, reason}` counts **read requests with at least one cancelled statement** (SQLSTATE 57014), **or answered with another request's cut read**.
+  - A request cut twice counts once, under its first cut, whichever kind. That keeps it comparable with the requests counted below.
   - `route` is the matched template, as in `dcl_http_requests_total`.
-  - `statement` is a fixed name, or `unnamed`. The names: `profiles.tokens_v2`, `profiles.tokens_v1`, `names.owned`, `names.owned_many`, `names.owned_for_profiles`, `names.holders`, `nfts.total`, `nfts.page`, `catalogue.gate`, `publications.current`, `indexes.status` (the reads of `/v1/indexes`).
-  - `reason` is `statement_bound`.
+  - `statement` is a fixed name, or `unnamed`. The names: `profiles.tokens_v2`, `profiles.tokens_v1`, `names.owned`, `names.owned_many`, `names.owned_for_profiles`, `names.holders`, `nfts.total`, `nfts.page`, `catalogue.gate`, `item_offer.gate` (the grouped reads' and the items grid's gate), `items.stored_winners` (the items grid's winners from the stored item offers), `publications.current`, `indexes.status` (the reads of `/v1/indexes`), `economy.mana_usd` (the MANA/USD rate the catalogue routes price with), `owned.copies` (the wearable and emote copies a wallet holds, which the owned-items routes read), `trades.pass` (the trades mirror's last complete pass, checked before a route reads `shop.trades`).
+  - `reason` is `statement_bound` when the request's own statement was cancelled. It is `shared` when the request waited on a cached read another request led and that read met a cut before it failed; `statement` is then that cut's, not a cut the leading request met before or beside the read.
 - `dcl_read_requests_total{route}` counts the requests served inside a read scope: the denominator of the cut ratio. It holds the same population as the counter above. `dcl_http_requests_total` also counts write POSTs on templates a GET shares.
-- One warn line per counted request: `read statement cancelled`, with `route`, `statement`, `reason`, `elapsed_ms` (since the request started), `bound_ms` (the session bound the request's last acquire set) and `request_id`. No SQL and no parameters.
+- One warn line per counted request: `read statement cancelled`, with `route`, `statement`, `reason`, `elapsed_ms` (since the request started), `bound_ms` (the session bound the request's last acquire set) and `request_id`. A `shared` line has `shared_from`, the leading request's id, in place of `bound_ms`. No SQL and no parameters.
 - Read responses echo `x-request-id`: the client's when it is 1 to 64 letters, digits and dashes, else `cf-ray`, else a generated id.
 
 **Before,** on the dev deployment's `pg_stat_statements` (reset 2026-10-19, read 2026-12-07 14:27Z, role `catalyst`). These are the statements read routes ran past about 5 s:
@@ -620,13 +639,238 @@ index had moved past the trade cursors, so the signer arrays were empty.
 | 3,000 | 7,637 ms | 8.0–8.4 s |
 
 - About 2.7 ms a signer on this table. The trade events hold no signer index bump on either network, in all history, so the list has been empty.
-- Past 16 signers on either network (`LISTED_SIGNER_CAP`: at that rate, about 43 ms more), the page reads exactly instead, counted with reason `signers`.
+- Past 16 signers on either network (`LISTED_SIGNER_LOOKUP`: at that rate, about 43 ms more), the page joins the signers instead (below).
+
+**Past 16 signers (2026-12-08).** The same method on 75,799 rows (3,585 pages), PostgreSQL 18.6, `random_page_cost` 4,
+`work_mem` 4 MB. Each cell is one `EXPLAIN (ANALYZE, BUFFERS)`'s execution time, then three client-timed runs. First, at
+about 11:20Z, three shapes: the lookup, a binary search, and a hash join of the table's rows with
+`unnest(callers, bits)` below the `OFFSET 0` fence:
+
+| Signers per network | Lookup: `array_position` | Binary search: `width_bucket` | Joined below the fence |
+| ---: | ---: | ---: | ---: |
+| 0 | 134 ms (205–209) | 143 ms (208–228) | 170 ms (230–356) |
+| 16 | 182 ms (253–281) | 162 ms (225–227) | 174 ms (230–231) |
+| 100 | 407 ms (466–487) | 204 ms (288–290) | 166 ms (237–238) |
+| 1,000 | 2,631 ms (2.80–3.11 s) | 692 ms (873–889) | 318 ms (407–456) |
+| 3,000 | 7,637 ms (2026-12-07) | 1,775 ms (2.15–2.19 s) | 266 ms (653–656) |
+| 10,000 | not run | 5,418 ms (6.7–7.1 s) | 384 ms (1.39–1.49 s) |
+
+- `width_bucket` is still linear. `bytea[]` elements have variable length, so PostgreSQL walks the array element by
+  element to each midpoint, and so do the subscripts.
+- The joined shape is flat. Below the fence it cost 25–35 ms more than the lookup with no signer.
+
+The shipped joined shape joins the rows that pass the fence, above it. It was measured at 14:19Z under both plan
+cache modes: the runtime's prepared statements may turn generic after five executions, and a generic plan estimates an
+`unnest` of a parameter at 10 rows whatever its length.
+
+| Signers per network | Statement | Plan cache mode | Execution | Client-timed |
+| ---: | --- | --- | ---: | --- |
+| 0 | lookup | custom | 147 ms | 202–203 ms |
+| 16 | lookup | custom | 190 ms | 244–249 ms |
+| 17 | joined | custom | 155 ms | 206–210 ms |
+| 17 | joined | generic | 164 ms | 210–211 ms |
+| 1,000 | joined | custom | 234 ms | 410–538 ms |
+| 1,000 | joined | generic | 164 ms | 336–350 ms |
+| 10,000 | joined | custom | 296 ms | 1.56–1.76 s |
+| 10,000 | joined | generic | 178 ms | 1.41–1.51 s |
+
+- **Plans.** Every plan reads the table by its sequential scan. The generic ones hash both lists (hash left joins).
+  The custom ones hash both lists at 17, hash the fenced rows at 1,000 (hash right joins), and at 10,000 merge on
+  the seller, after a sort of the 73,672 fenced rows that goes to disk (8.9 MB). None joins a list by a nested loop.
+- **Parity.** 144 real sellers with rows on sale by v3 only, plus 1,000 synthetic signers, sorted together, every
+  venue bit set. The lookup and the joined shape, under each plan cache mode, gave byte-identical rows on the windows
+  24/0 and 100/900 and the same total, 70,777. With no bit set the total is 73,672 on both shapes, so the bumps do
+  change the answer. No seller value was printed: the rows were compared by checksum.
+- **What the tables cover.** The page statement alone, fed synthetic arrays as text literals. The client-timed runs
+  grow past the execution with the arrays: psql sends about 1 MB of text at 10,000, which the server parses, where
+  the runtime binds them binary. They leave out the scalars statement, whose grouped read of the bumps grows with the
+  trade events. Through the code path (the scalars, then the page, bound binary), on a local PostgreSQL 17.6 with
+  the plan test's 30,000 rows and that many signer events per network, eight calls each: 12–21 ms with no signer,
+  14–19 ms at 17, 22–34 ms at 1,000 (the scalars alone 7.9 ms) and 96–150 ms at 10,000 (the scalars alone 76 ms).
+- **So** the page statement stays under 1 s client-timed up to 1,000 signers per network. At 10,000 it took 1.4–1.8 s
+  through psql: past the 1 s goal, and far under the 10 s bound at which the exact reader answers 503.
+- **Shapes.** The larger network's count picks one. Up to 16 (`LISTED_SIGNER_LOOKUP`), the lookup: the common case,
+  none, keeps its statement and plan. Up to 10,000 (`LISTED_SIGNER_CAP`, the largest measured), the joined shape for
+  both networks. Past that, the exact reader, counted with reason `signers`.
 
 **Known limits.** These shapes still take the exact reader:
 - `first=0`, and any window with `first + skip` past 1,000. `first=24&skip=1000` took 5.6–6.7 s warm (24.3 s cold), and `skip=5000` 5.8–6.5 s. Ordering those pages like the projection (the chain and kind after the token) cost the same within noise.
 - Any explicit sort but the default. Through the route, one call each: `sortBy=cheapest` answered 503 at the 10 s bound (10.4 s), and `sortBy=recently_listed` answered 503 at 10.2 s (an earlier call: 200 in 9.9 s). `name` and `recently_sold` read exactly too. `sortBy=newest` is the default sort and reads the rows.
 
 No Shop page sends these unscoped shapes: each of its `/v1/nfts` reads is scoped by an owner or tenant, a category, a LAND filter or a contract.
+
+### Catalog legacy listings from the Account rows (2026-12-07)
+
+**The writers' cost of pricing the rows.** The row trigger
+`account_listing_token_legacy_order` reads the token's `shop.nft_order` row
+by its primary key whenever the refresh writes `legacy_expires_ms`: once on
+an insert and twice on the upsert's update path (its `BEFORE INSERT`, then
+its `BEFORE UPDATE`). It was measured on a local PostgreSQL 17 database:
+- 20,000 tokens of one seller, each with its open legacy order;
+- 300,000 other orders, so the primary key has a realistic depth;
+- each statement run as `EXPLAIN (ANALYZE, BUFFERS)` in a transaction then
+  rolled back, three rounds with the trigger and three with it disabled.
+
+| Writer | With the trigger | Without | Per row |
+| --- | ---: | ---: | ---: |
+| A build page: 1,024 keys whose rows are written again (the capture, then the commit phase that writes) | 130.5–132.4k buffers | 125.8–127.8k | about 4 buffers, one read |
+| A busy commit phase: 1,024 orders' expiry changed in one transaction | 93.4–93.7k buffers | 82.4–83.3k | about 10.5 buffers, two reads |
+
+- The build page costs about 3% more buffers and the busy commit phase about
+  13% more. Each is a constant factor per row the refresh writes, so the bound
+  per change holds. Times varied run to run on that machine by more than the
+  difference (a page took 145–192 ms with the trigger and 128–161 ms without),
+  so the buffers are the measure.
+- A full build of the 20,000 rows took 3.0–4.5 s with the trigger and
+  3.0–4.2 s without it.
+- A row without a legacy order reads nothing: the trigger skips the lookup
+  when `legacy_expires_ms` is NULL.
+
+**The migration.** On a local copy at the layout before this change (its
+columns, trigger and functions removed, its step unrecorded) with 75,800
+token rows,
+`schema migrate` took 227 ms in all: the step, the object pass (the trigger
+function, the trigger and four reshape functions) and the views replaced. A
+second run, with nothing to do, took 237 ms: the transaction's own checks are
+most of it. The token table's ACCESS EXCLUSIVE lock is held from its `ALTER`
+to that commit. Each `ADD COLUMN IF NOT EXISTS` waits at most 5 s for it
+(`EXCLUSIVE_LOCK_TIMEOUT`) and takes none once its columns are there.
+
+**The probe's plan.** The statements were rendered from this change and run
+on the dev database, read-only. That table had 2,912 pages and 69,948 live
+collection rows in 2,113 catalogue groups (78 Ethereum, 2,035 Polygon). It
+has no legacy price or creation time until the deploy, so
+`legacy_expires_ms::numeric` and `minted` stand in for them: the same
+widths, rows and scan. Each was run twice in a row, warm, under
+`EXPLAIN (ANALYZE, BUFFERS)`:
+
+| Probe variant | Shared buffers | Emote, cheapest | Wearable, cheapest |
+| --- | ---: | ---: | ---: |
+| Refold and backfill checked per group, collections probed by key | 20,355 | 128.6–140.2 ms | 165.8–176.4 ms |
+| One flagged-contract list per statement | 14,013 | 117.3–117.7 ms | 153.2–155.1 ms |
+| The list, and Polygon's collections behind `OFFSET 0` (kept) | 8,620 | 110.1–114.3 ms | 145.6–145.9 ms |
+| The list, with nested loops off for the statement | 8,620 | 99.6–100.1 ms | 136.8–139.6 ms |
+
+- **Where the kept plan's buffers go:**
+  - the table's sequential scan: 2,912;
+  - the items side: 2,965 (`shop.items` 2,253, `shop.collections` 712);
+  - the 78 Ethereum groups: about 2,030, nearly all of it their items looked
+    up by URN (1,866);
+  - the 2,035 Polygon groups: 717. One pass over `shop.collections` feeds a
+    hash join. Probed by key, they read about 3 buffers a group.
+- Nested loops off reads the same buffers and ran about 10 ms faster. But it
+  is a setting for the whole statement, so it would also decide every other
+  join there. The fence changes the Polygon join only.
+- On a later, busier run the kept probe took 112.8–113.6 ms for emotes on
+  sale, 132.1–141.3 ms for wearables on sale and 156.4–187.0 ms for
+  recently listed, all at 8,620 buffers. The table's scan and aggregate had
+  slowed to 88 ms from about 70 ms. The resolution was unchanged, at about
+  23 ms.
+- **The page after the probe** binds the window's 24 keys and their values:
+  264 buffers, 9.7 ms the first time (11 reads), then about 1 ms.
+
+**An item-ordered page** (wearables, newest), back to back on the same
+database:
+
+| Statement | First run | Then |
+| --- | ---: | ---: |
+| From the Account rows (`account_listing_token_item` and `_key`) | 128 ms, 3,211 buffers (33 read) | 23.5 ms, 3,202 buffers |
+| From the book (`shop.legacy_order`) | 740 ms, 8,750 buffers (1,325 read) | 36.7 ms, 8,750 buffers |
+
+**The source, checked both ways.** At this change's head, every live open
+`shop.nft_order` row matched an open `shop.legacy_order` row on token, price,
+seller, expiry and creation time, and the reverse: 1,226 Ethereum and 71,650
+Polygon orders, no difference either way. No token had two live orders.
+Every Account collection row whose legacy expiry was still ahead (183
+Ethereum, 71,650 Polygon) had its seller's live open `shop.nft_order` row.
+
+### After the reshape (2026-12-08)
+
+This is the dev database once the build job had reshaped the rows written before the legacy price existed. The
+shape is recorded (`rows_version` 1), no key is left to reshape, and all 72,868 legacy rows carry a price and a
+creation time.
+
+**The reshape.** 73 pages of up to 1,024 keys, measured with `pg_stat_statements` over the window that held it:
+- the page statements took 123 ms each, 9.0 s in all;
+- the window's 89 commit phases took 134.1 s. 73 of them are the reshape's, one per page, plus one for any commit
+  retried after a serialization failure; the rest are the indexer's. Each page's commit phase recomputed its keys in
+  1.5 s or more (134.1 s over 89 calls) if the indexer's took no longer on average than the reshape's, which was not
+  measured (a busy indexer commit phase is not cheap: see the trigger table above). It took at most 1.8 s (134.1 s
+  over 73), with the whole time the reshape's;
+- about 2.0–2.4 minutes in all, estimated: from 9.0 s plus 73 × 1.5 s (under the same assumption), up to 9.0 s plus
+  the whole 134.1 s. The catalogue read the legacy book until it ended.
+
+**Sizes.** "Before" is 2026-12-07, after the Account rows existed and before the legacy price. "After" is 2026-12-08,
+after the reshape and an autovacuum.
+
+| Relation | Before (pages) | After (pages) |
+| --- | ---: | ---: |
+| `shop.account_listing_token` | 2,904 | 3,585 (28 MB) |
+| `account_listing_token_page` | 2,610 | 3,547 |
+| `account_listing_token_pkey` | 2,494 | 3,317 |
+| `account_listing_token_total` | 2,358 | 3,389 |
+| `account_listing_token_wide` | 4,391 | 6,308 |
+| `account_listing_token_key` | not measured | 3,715 |
+| `account_listing_token_item` | not measured | 326 |
+
+The wider rows alone would give about 3,050–3,150 table pages. The rest is free space left by the updates that gave
+the legacy rows their new columns. Most of them were not HOT, so each added a row version to the table and an entry to
+every index:
+- `pg_stat_user_tables` counts from the table's creation: its 78,429 inserts less its 2,630 deletes are exactly its
+  75,799 live rows. In all it counts 227,313 updates and 6,961 HOT updates.
+- On 2026-12-07 at 18:09Z, before the columns existed, the table had 75,819 live rows (`n_live_tup`). So at most
+  2,610 rows were inserted after that. `n_live_tup` is an estimate that VACUUM and ANALYZE overwrite, so this bound,
+  and the 70,258 and 90% below, are as exact as it was at 18:09Z. They also assume the statistics were never reset:
+  the exact match above supports both, without proving them.
+- All 72,868 legacy rows now have a legacy price. The columns were added without a default, so a row older than them
+  got its price only from an update. At least 70,258 of them existed before the columns did, so each was updated at
+  least once since. At most 6,961 of those updates were HOT: at least 63,297, 90%, were not.
+- After the autovacuum, 127 rows were dead.
+- Later writes reuse the free space, but the files keep their size.
+
+**Rows on sale.** 73,672: the every-seller page statement's total with no signer bump, run by hand as a prepared
+statement at 11:19Z and again at 14:19Z (see "Past 16 signers" above), the same both times.
+
+**The reads, measured again.** `pg_stat_statements` times are server-side, with the pages in shared buffers. End-to-end
+times are from a client outside the cluster.
+
+The on-sale page of every seller (`first=24`) is the same statement on both days, read the same way: three calls of
+the route, then `pg_stat_statements`. Before is 2026-12-07 at 18:09Z, after is 2026-12-08 at 10:22Z. The 124–134 ms
+and 2,904 hits of [On-sale page of every seller](#on-sale-page-of-every-seller-2026-12-07) came from the statement
+run by hand as a prepared statement, so they are not compared here.
+
+| On-sale page of every seller | Before | After |
+| --- | --- | --- |
+| Statement | 94.1 ms (93.2–94.7), 2,907 hits, 0 reads, 808 temp blocks | 93.3 ms (91.7–94.6), 3,585 hits, 0 reads, 808 temp blocks |
+| End to end, three calls | 0.65 / 0.54 / 0.57 s | 0.36 / 0.29 / 0.27 s |
+
+The page still reads the table with its sequential scan: about one hit per table page. Its time did not change. The
+end-to-end difference is outside the statement (the route and the network), not an effect of the reshape.
+
+The catalogue's legacy-listing probe was measured differently on each side. Before is the 2026-12-07 probe above:
+run by hand under `EXPLAIN (ANALYZE, BUFFERS)`, with stand-in columns, on a table of 2,912 pages; three of its shapes
+come from its later, busier run. After is `pg_stat_statements` of the route's own calls: two calls per shape ran
+the statement once (twice for recently listed).
+
+| Probe shape (`first=24`) | Before | After |
+| --- | ---: | ---: |
+| Emotes, cheapest | 110.1–114.3 ms | 109.8 ms |
+| Emotes on sale | 112.8–113.6 ms (busier run) | 107.3 ms |
+| Wearables, cheapest | 145.6–145.9 ms | 143.6 ms |
+| Wearables on sale | 132.1–141.3 ms (busier run) | 128.8 ms |
+| Recently listed | 156.4–187.0 ms (busier run) | 133.9–136.1 ms |
+| Default order | not measured | 144.6 ms |
+| Shared buffers | 8,620 | 9,311–9,313, 0 reads, no temp |
+
+End to end, the six shapes took 0.31–0.57 s on the first call and 0.15–0.44 s on the repeat. The methods differ, so
+only the buffers compare, if `EXPLAIN (ANALYZE, BUFFERS)` and `pg_stat_statements` count this statement's shared
+buffers the same way (the stand-in columns aside): 691–693 more, about the table's 673 new pages.
+
+**Fallbacks.** The serving process scraped was up from 08:30Z to 10:23Z on 2026-12-08, about 7 hours after the
+reshape ended. It answered 13 catalogue and 29 `/v1/nfts` requests, and `catalyst_account_listing_exact_reads_total`
+had no series at all. The counter appears on its first increment, so in that window no read of any reason, `signers`
+included, fell back to the exact reader. The processes that served from 01:31Z to 08:30Z took their counters with
+them, so earlier counts are not available.
 
 ### LAND "all" page (2026-12-04)
 
@@ -1505,11 +1749,11 @@ The API process exports the reads' paths:
 
 | Family | Kind | What it counts |
 | --- | --- | --- |
-| `catalyst_shop_item_offer_reads_total{path}` | counter | grouped item reads (`groupBy=item`): `offers` when the gate served them from the offers; otherwise the clause that sent them live (`state`, `trade_events`, `legs_state`, `over_journal`, `owed_rebuild`, `owed_collection`, `over_keys`, `over_rows`, `clock`), `legacy_secondary` for a read of MANA resales, or `off` while `ITEM_OFFER_READS` is off |
+| `catalyst_shop_item_offer_reads_total{path}` | counter | grouped item reads (`groupBy=item`) that answered: `offers` when the gate served them from the offers; otherwise the clause that sent them live (`state`, `trade_events`, `legs_state`, `over_journal`, `owed_rebuild`, `owed_collection`, `over_keys`, `over_rows`, `clock`), `gate_error` when the gate failed, `legacy_secondary` for a read of MANA resales, or `off` while `ITEM_OFFER_READS` is off |
 
 **The reads' bar.** The offers should serve at least 99% of grouped reads over a day: `sum(rate(catalyst_shop_item_offer_reads_total{path="offers"}[1d])) / sum(rate(catalyst_shop_item_offer_reads_total{path!~"off|legacy_secondary"}[1d]))`. Each other path is today's statement, past a second cold. If `owed_collection` passes 0.5% of grouped reads, map collections at the gate in statements of their own (DATABASE.md, "A collection's change owes the read").
 
-**Revisit thresholds; alert on both gauges.** 294 heap pages and 0 stored NFT offers on the dev database (2026-12), where a read takes about 1,950 buffers and 65 ms warm. Revisit the design when the heap passes 1,000 pages (about 6,600 buffers and 0.26 s of CPU a read; DATABASE.md, "Known limit", gives the per-page and per-offer costs) or the stored NFT offers pass 16: each costs every grouped read up to four random touches of its token's checks. At 1,000 pages and 16 stored NFT offers, the worst read the gate admits is about 0.69 s cold in DATABASE.md's model, at 0.54 ms a cold read. `CatalystItemOfferHeapLarge` and `CatalystItemOfferNftOffersHigh` (`infra/monitoring/index.rules.yml`) warn the operators once either gauge stays past its threshold for 15 minutes, on the instance that holds the refresh's lease: its `dcl_job_last_success_timestamp_seconds{worker="item-offer-refresh"}` within 120 s. An instance that lost the lease keeps exporting the gauges of its last pass, frozen; it stops warning within 120 s, and the new holder's own gauges take over (`index.test.yml`).
+**Revisit thresholds; alert on both gauges.** 294 heap pages and 0 stored NFT offers on the dev database (2026-12), where a read takes about 1,950 buffers and 65 ms warm. Revisit the design when the heap passes 1,000 pages (about 6,600 buffers and 0.26 s of CPU a read; DATABASE.md, "Known limit", gives the per-page and per-offer costs) or the stored NFT offers pass 16: each costs every grouped read up to four random touches of its token's checks. At 1,000 pages and 16 stored NFT offers, the worst read the gate admits is about 0.69 s cold in DATABASE.md's model, at 0.54 ms a cold read. `CatalystItemOfferHeapLarge` and `CatalystItemOfferNftOffersHigh` (`infra/monitoring/index.rules.yml`) warn the operators once either gauge stays past its threshold for 15 minutes, on the instance that holds the refresh's lease: its `dcl_job_last_success_timestamp_seconds{worker="item-offer-refresh"}` within 120 s, matched within its cluster. An instance that lost the lease keeps exporting the gauges of its last pass, frozen; it stops warning within 120 s, and the new holder's own gauges take over (`index.test.yml`). When no instance of a cluster has finished a refresh for 10 minutes, both go quiet and `CatalystItemOfferRefreshStale` warns after 5 more. It also warns when a cluster's index targets are up and none exports a finished refresh for 5 minutes. Only the lease holder exports one, so that's a holder that died with nobody taking over, or a deploy whose first refresh never finished. A new process takes the lease within about 30 s and refreshes in under a second, so a deploy stays inside the 5 minutes. Meanwhile the gated reads go live as the journal grows past the gate's budget.
 
 **The journal's input rate, on the dev database.** In three snapshots of every item and collection 76 s apart, 0 changed a column the offers decide on or store, 438 items and 42 collections changed other columns only (which journal nothing), and 9 items and 1 collection were inserted. In 119 of 120 one-second samples the legs journal held no visible entry.
 
@@ -2713,6 +2957,8 @@ Their index probes add about 2,080 leaf pages, at most 2,640. At this deployment
 
 **Method.** Each statement was rendered from the route's builders in two forms: before (each candidate's v3 listing looked up in `unified_trades`) and with the owner's listings read once (`owner_v3`, the gate and the legacy lookup's fence). Both ran on one `REPEATABLE READ` snapshot at one clock, under `EXPLAIN (ANALYZE, BUFFERS)` with the custom plan and again with `force_generic_plan`. Seven shapes (wearables newest, name, recently sold and recently listed; emotes; no category; NAMEs) × four owners × page and total: 56 of 56 outputs identical.
 
+The renders had the listing-legs reads on, the tests' default; the development deployment runs them off. After the deploy, the 1,409-order owner's page and total, matched to the deployment's own statements in `pg_stat_statements`, read 46.8 ms and 21,093 buffers and 35.2 ms and 15,608: the same as below within the legs CTEs' 20 buffers.
+
 Wearables, newest (ms and shared buffers, custom plan; generic in brackets where it differs):
 
 | Owner | Total before | Total after | Page before | Page after |
@@ -2725,6 +2971,19 @@ Wearables, newest (ms and shared buffers, custom plan; generic in brackets where
 **First load** (total and page), worst of the four owners per shape, over the six collection shapes: before 0.34–1.86 s, after 0.10–0.41 s (custom) and 0.17–0.44 s (generic). The NAMEs page of the v3 signer went from 4 ms to 6–13 ms (`owner_v3` reads its 5,713 signed trades through the signer index, 2 k buffers).
 
 **Where the time goes now:** the owner's tokens and their own live listings. The 8,219-token holder's 170–245 ms is per-token item, collection and latest-sale work, not orders.
+
+**On sale, owners of at most 1,000 tokens on Polygon** (`network=MATIC&isOnSale=true`, `first=24`). These are read from the owner's own tokens, each looking its listing up, so they take the same gate. Measured after the deploy with listing-legs reads off, as the development deployment runs them; the rendered statement equals the deployment's own in `pg_stat_statements`. Before and after on one snapshot per owner, six shapes (newest, cheapest and recently listed; wearables newest and cheapest; emotes newest), 12 of 12 identical. The five shapes other than emotes, ms and shared buffers:
+
+| Owner | Before, custom | After, custom | Before, generic | After, generic |
+| --- | ---: | ---: | ---: | ---: |
+| 400 tokens, no listing | 997–1,045 ms, 284–285 k | 20–98 ms, 8.7–10.2 k | 1,013–1,070 ms | 20–64 ms |
+| 923 tokens, 825 live listings | 989–1,142 ms, 401–436 k | 665–722 ms, 271–291 k | 964–1,019 ms | 657–762 ms |
+
+Emotes, newest: 8.2 ms either way for the first owner, 82 ms and 36 k before and 59 ms and 28 k after for the second.
+
+**Where the time goes:** most of the second owner's tokens are in `owner_v3`, so each still runs its own v3 lookup, about 64 `trade_assets_id_contract_key` probes and 300 buffers a token. The endpoint answered that owner's newest page in 0.89–1.19 s.
+
+Owners of more than 1,000 tokens, and every on-sale read naming no network, read the listed tokens and are unchanged.
 
 **Large owners' split pages** (more than 1,000 tokens, sorted by price or listing time, read in two parts). The listed part is the on-sale read, unchanged; the unlisted part goes through the gate. Owners of 5,138 (with 124 LAND parcels), 8,219, 95,158 and 143,870 tokens; before and after on one snapshot: 13 of 13 pages identical, including the parcels' cheapest page. Wearables unless noted, ms:
 
@@ -2778,7 +3037,9 @@ The request was a 503 for both before and answers after, but slowly: improved, n
 
 Before, the custom plan walked `nft_mint_order_idx` (or the name order) across a network's tokens filtered by owner. Its cost was set by the age of the owner's tokens, so past the 10 s statement bound the page answered 503. The generic plan read the owner's tokens with per-token probes.
 
-**Latest sale** (`sortBy=recently_sold`): before, 9–536 ms custom with no walk, but 1.9–3.5 s under the generic plan for the owners of 95,158 and 143,870 tokens. After: 11–609 ms.
+Named, the owner-first page would take a generic plan from its sixth run: about 2.5 s for the 95,158-token owner and 3.8–4.6 s for the 143,870-token owner, against 0.46–0.70 s with each request's own plan. So it runs unnamed.
+
+**Latest sale** (`sortBy=recently_sold`): before, 9–535 ms custom with no walk, but 1.9–3.5 s under the generic plan for the owners of 95,158 and 143,870 tokens. After: 11–609 ms.
 
 **Totals** are unchanged: at most 310 ms for every owner but two. See known open, below.
 
@@ -2811,36 +3072,28 @@ after the catch-up. The dev deployment's apis pod, 2026-12-07:
 queue (at most 500 entries and 1,000 pointers) through the primary key and the
 GIN pointer index.
 
-Measured on dev, read-only, as EXPLAIN ANALYZE of the chain read, the same id
-sets for each column, execution ms custom / generic. The column "chain of
-active rows" is the first design. The chain now takes rows of any status, and
-leaves out the ones older than the oldest active row it found.
+Measured on dev, read-only, as EXPLAIN ANALYZE of the chain read, execution
+ms custom / generic:
 
-| Chunk | Keys | Chain of active rows | The chain read as shipped |
-| --- | ---: | ---: | ---: |
-| 500 recent profiles | 500 | 428 / 414 | 471–480 / 474–485 |
-| Recent scenes up to the key cap | 996 | 541 / 537–543 | 625–629 / 623 |
-| 500 recent superseded scenes | 1,010 | 558–568 / 583–586 | 688–697 / 755–779 |
-| 500 recent active scenes (four chunks' worth of keys) | 3,999 | 2,287–2,290 / 2,342–2,407 | 2,549–2,662 / 2,611–2,679 |
-| 50 largest scenes (ten chunks' worth) | 10,013 | 6,298–6,530 / 6,203–6,225 | 6,586–7,009 / 6,640–6,947 |
+| Chunk | Keys | Chain read |
+| --- | ---: | ---: |
+| 500 recent profiles | 500 | 471–480 / 474–485 |
+| Recent scenes up to the key cap | 996 | 625–629 / 623 |
+| 500 recent superseded scenes | 1,010 | 688–697 / 755–779 |
+| 500 recent active scenes (four chunks' worth of keys) | 3,999 | 2,549–2,662 / 2,611–2,679 |
+| 50 largest scenes (ten chunks' worth) | 10,013 | 6,586–7,009 / 6,640–6,947 |
 
 - Nearly all the time is the GIN scan of the chunk's pointers: about 0.55 ms
   a key for scenes and 0.8 for profiles.
 - No plan reads `content.deployments` by a sequential scan.
 - No set found a row to supersede, so each chunk was the read alone,
   without a lock.
-- The window over a pointer's superseded versions is what the shipped read
-  adds. Leaving out the rows older than the oldest active row cut a profile
-  chunk's window from 13,894 rows to 1,117.
+- The read takes a pointer's rows of any status (the rule, DATABASE.md "The
+  deleter queue"), from the oldest active row it found: that bound cut a
+  profile chunk's window from 13,894 rows to 1,117.
 - History per (type, pointer) on dev:
   - profiles: 1.02 rows on average, 806 at most;
   - scenes: 1.33 on average, 21 at p99, 84 at most.
-
-The chain of active rows was dropped: it depends on the order chunks run in.
-Once the newer of two rows on a pointer is superseded on another
-pointer, the older one finds no active successor and stays active. A test
-pins the case. On dev, no active row has a newer row on a shared pointer
-under either rule, so the change supersedes nothing there today.
 
 **Catch-up.** The drain sleeps as long as each chunk took, so it works at
 most half the wall time. The 60 s tick applies once the queue is empty.
@@ -2856,8 +3109,8 @@ most half the wall time. The 60 s tick applies once the queue is empty.
   in every pass.
 
 The write side adds one queue insert per insert statement (a
-statement-level trigger over the inserted rows) and one queue row per row
-inserted active. That is about 2,000 rows a day, deleted by the drain.
+statement-level trigger over the inserted rows) and one queue row per
+inserted row. That is about 2,000 rows a day, deleted by the drain.
 
 **Series** (`content/src/metrics.rs`, listed in
 [sync metrics](services/catalyst/docs/metrics/sync.md)):
@@ -2869,8 +3122,10 @@ inserted active. That is about 2,000 rows a day, deleted by the drain.
   left active;
 - `content_deleter_pending_rows` and
   `content_deleter_pending_oldest_age_seconds`: the queue, as read by the
-  process draining it before and after every pass. They are `NaN` in a
-  process that does not drain.
+  process draining it before and after every pass, and once per tick during
+  a pass that runs longer (the repair of older rows runs for about 45 minutes
+  on dev, and before this the gauges kept their value from before the pass
+  for all of it). They are `NaN` in a process that does not drain.
 
 **Job progress** (`deleter-drain`):
 - each chunk shows "queue: last chunk R rows, D dirty keys, E extra keys,
@@ -2880,24 +3135,29 @@ inserted active. That is about 2,000 rows a day, deleted by the drain.
 - a process without a sync worker shows "skipped: a sync leader holds the
   sync lease", or "drained while no sync leader held the sync lease".
 
-**Alert.** The queue's oldest entry is more than 10 minutes old, and no chunk
-was read for 10 minutes. The age alone would fire while a bootstrapping node
-works through its queue. The alert is silent while no process drains, because
-the gauges are `NaN` then: a leader that never finishes its bootstrap (the
-sync status stays `Bootstrapping`), or a rollback to a binary without the
-drain.
+**Alert.** The queue's oldest entry is more than 10 minutes old, and no queue
+chunk was read for 10 minutes. The age alone would fire while a bootstrapping
+node works through its queue. Only `source="queue"` counts: the repair's
+chunks run between queue chunks, so counting them would keep the alert silent
+for a stuck queue during a repair. The alert is silent while no process
+drains, because the gauges are `NaN` then: a leader that never finishes its
+bootstrap (the sync status stays `Bootstrapping`), or a rollback to a binary
+without the drain.
 
 ```yaml
 - alert: ContentDeleterQueueStuck
   expr: |
     (content_deleter_pending_oldest_age_seconds{job="catalyst-serve"} > 600)
     unless on(instance)
-    (sum by (instance) (increase(content_deleter_checked_total{job="catalyst-serve"}[10m])) > 0)
+    (sum by (instance) (increase(content_deleter_checked_total{job="catalyst-serve", source="queue"}[10m])) > 0)
   for: 10m
   labels: {severity: warning}
   annotations:
-    summary: 'The deleter queue on {{ $labels.instance }} has an entry over 10 minutes old and no chunk was read for 10 minutes'
+    summary: 'The deleter queue on {{ $labels.instance }} has an entry over 10 minutes old and no queue chunk was read for 10 minutes'
 ```
+
+No deployment loads this rule yet: it is written here for whoever wires the
+nodes' alerting.
 
 **After the deploy, on dev:**
 - The migrate log creates both triggers (`trigger created`) and reports how
@@ -2925,9 +3185,27 @@ drain.
 - The slow first calls after a deploy no longer line up with a whole-table
   pass.
 
+**The gauges during a long pass (2026-12-08).** On dev, the deploy above ran
+the repair of older rows as one pass of about 45 minutes (1.9M ids at
+40–50k ids a minute). From its start, `content_deleter_pending_rows` read 7 and
+`content_deleter_pending_oldest_age_seconds` 53.4, the values from before the
+pass, while the table held 0: queue chunks still ran between the repair's,
+but nothing exported the gauges until the pass ended. The alert's `unless`
+counted the repair's chunks, so a stuck queue could not fire it either. Now
+the pass exports the gauges once per tick and the alert counts queue chunks
+only. The refresh shows only during a long pass. Dev's repair is done by the
+time this deploys, so the check waits for production's first repair (or any
+database whose marker is below 3), or a long catch-up pass, such as a node
+bootstrapping from empty that drains its queue:
+- the pending gauges change during the pass, with at most a tick, one chunk,
+  its pause and the queue read between two exports, and follow
+  `SELECT count(*) FROM content.deleter_pending`;
+- during a repair, `content_deleter_pending_oldest_age_seconds` stays near 0
+  while the queue drains between repair chunks.
+
 ## Items grid winners from the stored offers (2026-12-07)
 
-`/v3/catalog/items`' winners read from `shop.item_offer` (W′) instead of the live item orders (W), on the development deployment (PostgreSQL 18.6), read-only and warm, rate 0.1, one `REPEATABLE READ` snapshot. Listing-legs reads were off, as the deployment runs: W's rendered text equals the deployment's own statement in `pg_stat_statements`, whose mean over 295 calls was 60.7 ms with the same 24,446 buffers. The store held 4,831 offers (293 pages), 685 of them item orders over 685 items; 2,324 of 12,594 items were sold out, and 8 of them had an open item order.
+`/v3/catalog/items`' winners read from `shop.item_offer` (W′) instead of the live item orders (W), on the development deployment (PostgreSQL 18.6), read-only and warm, rate 0.1, one `REPEATABLE READ` snapshot. Listing-legs reads were off, as the deployment runs: W's rendered text equals the deployment's own statement in `pg_stat_statements`, whose mean over 295 calls was 60.7 ms with the same 24,446 buffers. The store held 4,831 offers (298 pages), 685 of them item orders over 685 items; 2,324 of 12,594 items were sold out, and 8 of them had an open item order.
 
 **Same winners.** W′ returned 685 rows; W returned 693. W less the 8 sold-out items' winners is W′, row for row.
 
@@ -2953,4 +3231,61 @@ The live winners of the sold-out keys plan in 7–9 ms. Their first run read 300
 - **The rows read again:** at most 62 pages here. Reading all 1,000 sold-out rows again would have added 644 + 466 heap pages and their leaves.
 - **A request sent live** (`mana_price`, a gate clause) pays W. W reads the same tables as the cold bound in "Items grid winners (2026-12-07)", less `trade_chain_state`, which only the listing-legs reads use: about 1.5–1.75 s cold once the grouped reads no longer keep its pages cached.
 
-**After the flip:** `catalyst_shop_item_winners_reads_total{path}` gives the share of winners' reads served by the offers. Its denominator is only the requests that read winners. Bracket the grid's price sorts and not-for-sale pages, and report the latency of the requests that fell back.
+**The gate** (`item_offer::gate`, 2026-12-08) runs first on every winners' read the switch serves. Its rendered statement ran read-only on the deployment, one `REPEATABLE READ` snapshot, with the live journals and with journals of real rows put in their place:
+
+| Journals | Answer | Time | Shared buffers |
+| --- | --- | ---: | ---: |
+| Empty (the deployment's, at the time) | serve, no live key | 0.7–1.0 ms | 27 |
+| One new item order (3 entries) | serve, 1 live key | 1.0–1.2 ms | 94 |
+| 8 distinct entries (`GATE_BUDGET`), or 64 rows of them (`JOURNAL_SCAN`) | serve, 2 live keys | 1.1–1.5 ms | 168 |
+| 65 rows | `over_journal` | 0.7–1.5 ms | 24 |
+
+Planning takes about 4.5 ms under a custom plan and 0.08 ms under a generic one. Cold, at most its buffers' pages: about 55 ms at the budgets. Its budgets bound it, and every mapping arm reads by an index. A read it sends live pays it and then W: 1–1.5 ms on W's 60 ms warm, at most about 55 ms on W's 1.5–1.75 s cold.
+
+**After the flip:** `catalyst_shop_item_winners_reads_total{path}` gives the share of winners' reads served by the offers. It counts the winners' reads that answered, as the grouped reads' counter does, so its denominator is only the requests whose winners' read answered. Bracket the grid's price sorts and not-for-sale pages, and report the latency of the requests that fell back.
+
+## Sync start without the deployed-entity seed (2026-12-07)
+
+Before, the process taking the `sync` lease read every deployed entity id into an in-memory filter before it built the orchestrator: 62 keyset pages of 20,000 ids on the development deployment (1.18M rows). A filter miss scheduled the record with no database probe; a hit was probed anyway. Now the filter and its seed are gone, and every record in scope is probed against `content.deployments`. Duplicate rows are still refused by `ON CONFLICT (entity_id) DO NOTHING` in the flush.
+
+**Before** (`pg_stat_statements` on the development deployment, read-only):
+
+- The seed page: 25,047 calls since 10-19, 584.5 ms and about 19 k buffers each, 13.6 M blocks read in total. About 36 s of database time per start, spent before the orchestrator existed. In one 6 h window: 744 calls (12 starts × 62 pages), 270 s, 443 k blocks read.
+- The per-record probe (`is_entity_deployed`): 203,796 calls, 0.4 ms each. The batched probe (`deployed_entity_ids`): 12,664 calls, 762 ms each. Both ran only for the filter's hits: a record that missed ran no probe, and a snapshot batch whose records all missed ran no batched probe.
+- A probe of an id the table does not hold, the only probe the filter saved: 0.04 ms and 4 buffers for one id; 6.6 ms for 1,000 ids in one batched probe.
+
+**What a node now probes that it did not before:** one absent-key probe per new entity, the first time any peer offers it. On the development deployment that is the rows landing a day: 1,580–2,342 a day since 11-18.
+
+- **Snapshot batches** run one batched probe per batch with a record in scope, including the batches whose records all used to miss the filter and ran none. Bootstrapping from empty, about 1.18 M absent-key probes in batches of about 1,000: about 1,200 more `deployed_entity_ids` calls, 1,200 × 6.6 ms ≈ 8 s across the whole bootstrap. On a running node a new snapshot window mostly lists entities that already arrived through pointer-changes, so its batches had hits before, and the added calls are few.
+- **Pointer-changes** probe one record at a time, so a new entity now takes a pool connection for its probe. If none frees up within the pool's acquire timeout, the error ends that peer's stream, which reconnects and replays from its cursor: nothing is lost, and this path already probed every filter hit through the pool before. Bootstrapping, each peer replays from 20 min before the end of its newest snapshot window, a UTC day boundary in the development deployment's own snapshots: at 22:42Z on 12-07, 2,220 entities (2,106 profiles); in the worst two days since 11-18, 4,577. Each peer replays its own copy, and every copy after the first was already probed before.
+- That window's ids a minute later (2,221), one probe statement each in a read-only server-side loop: 1,408 ms on the first pass, which read the index leaf pages cold, and 44–45 ms on later passes, whether the ids were absent or present. Each also costs one pooled round trip. As one batched probe, warm: 2,221 index lookups, 8,884 buffers, about 24 ms.
+
+**`dcl_deployed_entities_bloom_filter_checks_total`** keeps its upstream name. `hit="false"` now means the table does not hold the entity at that timestamp; it used to also mean "not in the filter, not probed". For the same traffic the counts per label do not move, except for an entity another writer committed after the filter was filled: it counted `false` and now counts `true`.
+
+**After the deploy:**
+
+- The seed page statement (`SELECT entity_id FROM content.deployments WHERE entity_id > $1 ORDER BY entity_id LIMIT $2`) gets no new calls.
+- The time from the leader's "Sync memory limits" log to "Sync orchestrator ready" drops from the seed's duration to milliseconds.
+- `is_entity_deployed` calls grow by about the new entities offered.
+- `deployed_entity_ids` calls grow by the snapshot batches whose records all used to miss the filter, at most one call per in-scope batch, each about one index descent per record. More calls than in-scope batches, or a mean per call well above that, is a regression.
+- `dcl_deployments_stream_failure_count{remote_server}` counts every stream error and starts from 0 with each process, so compare its increase per day for each `remote_server`, over a window before the deploy and the same span after, never raw values. Each failure logs "Sync stream failed" with its error text, which tells a pool acquire timeout on the probe from other errors. That line is only in the serving process's log, not in /metrics, so the after-deploy check is read by whoever runs the post-deploy guard with access to that log; the series alone shows how many, not why. A rise from those timeouts would call for one bounded retry of the probe: on the acquire timeout only, with a bound on its wait, and a second failure still ending the stream.
+- `BLOOM_FILTER_EXPECTED_ELEMENTS`, if an environment still sets it, is ignored.
+
+## Snapshot pass at a restart (2026-12-07)
+
+Before, the snapshot generator's schedule lived in one process's memory, so every new process (each deploy, each lease takeover) ran a full pass at its first tick. On the development deployment (19 saved windows, 1,181,129 entity lines), that pass ran for each window:
+
+- leg 1 of the outdated probe: 228 calls and 129 s in one 6 h window with 12 starts; 323 calls at 574 ms each since 10-19 under the current query id. For the oldest-generation window (28 days), 397 ms and 2,886 buffers (956 read);
+- the inactive-entities count, for windows generated over a month ago;
+- a re-read and re-hash of every reused file: all 19, because a new process had verified none.
+
+None of those passes found a late arrival: 0 in all 19 windows. A high-water mark (`max(local_timestamp)` against a generation) cannot answer instead, because rows land every hour; one combined read of every window cost 1.8 s and 70 k buffers, no real saving.
+
+Now a pass that saw windows writes `snapshot_pass_completed_at` (DATABASE.md), and a new process whose last completed pass is under one interval old, with every saved window's file in the store, waits out the rest of the interval. What a start costs instead: one primary key read and one stat per saved window. A window marked outdated, a requested pass, a missing file or an aged mark still runs a pass at the first tick. A process reads the mark once, before its first pass: one that held the lease before and takes it back keeps its own schedule.
+
+**After the deploy:**
+
+- The deploy that ships this finds no mark: it passes at its start as before and writes the mark. The checks below are for the starts after it.
+- Read `snapshot_pass_completed_at` before and after a deploy: the deploy does not change it, unless the interval ran out in between.
+- The first tick logs "Snapshot pass deferred" with the seconds left. The job's progress line reads `pass N ok in X ms` at every tick, and carries a pass's detail (`W windows: R reused, G generated, P pruned`) only when a pass runs, at the interval.
+- Leg-1 calls in `pg_stat_statements`: none from the deploy, then at most one per saved window and pass (19 windows when this was written, 20 on 2026-12-08), four passes a day at the default 6 h interval.

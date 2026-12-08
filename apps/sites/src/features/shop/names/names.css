@@ -49,18 +49,6 @@
   flex-direction: column;
   gap: var(--dcl-space-48);
 }
-/* MAKE OFFER under a taken NAME: body/sm-strong, underlined, with the open-external-link icon. */
-.shop-names__offer {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--dcl-space-4);
-  color: var(--dcl-text-primary);
-  font-size: var(--dcl-font-size-body-sm-strong);
-  font-weight: 600;
-  line-height: 1.5;
-  text-decoration: underline;
-  text-transform: uppercase;
-}
 /* The NAMEs shop-card's second line: body/xs in text/secondary. */
 .shop-name-card__kind {
   color: var(--dcl-text-secondary);
