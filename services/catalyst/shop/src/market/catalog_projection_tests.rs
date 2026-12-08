@@ -13,6 +13,8 @@ const ETH: &str = "0x00000000000000000000000000000000000000e1";
 const POLY: &str = "0x00000000000000000000000000000000000000c1";
 /// A Polygon collection whose fold owes a refold.
 const OWED: &str = "0x00000000000000000000000000000000000000c2";
+/// A Polygon collection whose NFT backfill is pending.
+const BACK: &str = "0x00000000000000000000000000000000000000c3";
 const VENUE: &str = "0x00000000000000000000000000000000000000f1";
 const OTHER_VENUE: &str = "0x00000000000000000000000000000000000000f2";
 const FAR: i64 = 4_102_444_800_000;
@@ -28,7 +30,9 @@ fn state(pool: &PgPool) -> MarketplaceState {
 /// Two collections on each mainnet with listed and unlisted items, a
 /// minting one, and every kind of order the live clauses refuse: a seller
 /// who no longer owns the token, a transfer past the fold, an expired open
-/// order, a contract owing a refold. Prices in MANA (wei).
+/// order, a contract owing a refold, a contract waiting on its backfill, a
+/// Polygon token with no item (its key's item part is empty). Prices in
+/// MANA (wei).
 async fn seed(pool: &PgPool) {
     let s = ITEM_ID_SHIFT;
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
@@ -37,7 +41,8 @@ async fn seed(pool: &PgPool) {
              is_approved, is_editable, created_at, updated_at, reviewed_at, mirrored_at)
          VALUES ('ethereum', '{ETH}', 1, 'e', '{OWNER}', '{OWNER}', 'urn:fx:eth', true, true, false, 1, 1, 1, now()),
                 ('matic', '{POLY}', 137, 'p', '{OWNER}', '{OWNER}', 'urn:fx:poly', true, true, false, 1, 1, 1, now()),
-                ('matic', '{OWED}', 137, 'o', '{OWNER}', '{OWNER}', 'urn:fx:owed', true, true, false, 1, 1, 1, now());
+                ('matic', '{OWED}', 137, 'o', '{OWNER}', '{OWNER}', 'urn:fx:owed', true, true, false, 1, 1, 1, now()),
+                ('matic', '{BACK}', 137, 'b', '{OWNER}', '{OWNER}', 'urn:fx:back', true, true, false, 1, 1, 1, now());
          INSERT INTO shop.items
             (network, contract_address, item_id, chain_id, item_type, urn, creator, rarity,
              total_supply, max_supply, available, price, name, category, first_listed_at, sold_at,
@@ -53,7 +58,8 @@ async fn seed(pool: &PgPool) {
              ('matic', '{POLY}', 3, 137, 'emote_v1', 'urn:fx:poly:3', 90, 'emote', 14, 3, false),
              ('matic', '{POLY}', 4, 137, 'wearable_v2', 'urn:fx:poly:4', 90, 'hat', 15, 0, false),
              ('matic', '{POLY}', 5, 137, 'wearable_v2', 'urn:fx:poly:5', 4, 'hat', 16, 9, true),
-             ('matic', '{OWED}', 1, 137, 'wearable_v2', 'urn:fx:owed:1', 90, 'hat', 17, 0, false))
+             ('matic', '{OWED}', 1, 137, 'wearable_v2', 'urn:fx:owed:1', 90, 'hat', 17, 0, false),
+             ('matic', '{BACK}', 1, 137, 'wearable_v2', 'urn:fx:back:1', 90, 'hat', 18, 0, false))
              AS i(network, contract, id, chain, kind, urn, price, category, listed, sold, mint);
          INSERT INTO shop.nft
             (network, contract_address, token_id, owner, item_id, wearable_id, minted_block, minted_at,
@@ -69,7 +75,9 @@ async fn seed(pool: &PgPool) {
                 ('matic', '{POLY}', 3 * {s}::numeric + 1, '{OWNER}', 3, NULL, 1, 1, 1, 0, 1),
                 ('matic', '{POLY}', 4 * {s}::numeric + 1, '{OWNER}', 4, NULL, 1, 1, 1, 0, 1),
                 ('matic', '{POLY}', 5 * {s}::numeric + 1, '{OWNER}', 5, NULL, 1, 1, 1, 0, 1),
-                ('matic', '{OWED}', {s}::numeric + 1, '{OWNER}', 1, NULL, 1, 1, 1, 0, 1);
+                ('matic', '{OWED}', {s}::numeric + 1, '{OWNER}', 1, NULL, 1, 1, 1, 0, 1),
+                ('matic', '{BACK}', {s}::numeric + 1, '{OWNER}', 1, NULL, 1, 1, 1, 0, 1),
+                ('matic', '{POLY}', 6 * {s}::numeric + 1, '{OWNER}', NULL, NULL, 1, 1, 1, 0, 1);
          CREATE TEMP TABLE fixture_order AS
          SELECT network, contract, token, price * 1000000000000000000::numeric AS price, expires, created
          FROM (VALUES
@@ -91,7 +99,11 @@ async fn seed(pool: &PgPool) {
              -- A minting item, listed above its mint price.
              ('matic', '{POLY}', 5 * {s}::numeric + 1, 30, {FAR}, 370),
              -- A contract owing a refold.
-             ('matic', '{OWED}', {s}::numeric + 1, 1, {FAR}, 380))
+             ('matic', '{OWED}', {s}::numeric + 1, 1, {FAR}, 380),
+             -- A contract waiting on its backfill.
+             ('matic', '{BACK}', {s}::numeric + 1, 1, {FAR}, 390),
+             -- A token with no item.
+             ('matic', '{POLY}', 6 * {s}::numeric + 1, 1, {FAR}, 395))
              AS o(network, contract, token, price, expires, created);
          INSERT INTO shop.nft_order
             (network, contract_address, token_id, order_id, marketplace_address, status, seller, price,
@@ -104,7 +116,9 @@ async fn seed(pool: &PgPool) {
          SELECT network, '{VENUE}', contract || ':' || token, contract, token, '{OWNER}', price, expires, 'open', 1, 0, created, 1, 0, created
          FROM fixture_order;
          INSERT INTO shop.nft_contract (network, contract_address, walked_from_block, refold_owed)
-         VALUES ('matic', '{OWED}', 1, true);"
+         VALUES ('matic', '{OWED}', 1, true);
+         INSERT INTO shop.nft_contract (network, contract_address, walked_from_block, backfill_from_block)
+         VALUES ('matic', '{BACK}', 100, 5);"
     )))
     .execute(pool)
     .await
@@ -311,7 +325,8 @@ async fn the_projected_catalog_pages_equal_the_books() {
     assert!(shapes > 40, "too few non-empty pages: {shapes}");
     // The fixture's live listings, by item: ETH-1 (two), POLY-1 (two of
     // three), the emote and POLY-4. The minting POLY-5 is listed too, but
-    // `onlyListing` leaves minting items out.
+    // `onlyListing` leaves minting items out. The backfill's contract and
+    // the token with no item are refused, as the refold's contract is.
     let (page, total) = fetch_page(
         &state,
         &mut read,
@@ -332,6 +347,61 @@ async fn the_projected_catalog_pages_equal_the_books() {
         counts.contains(&(format!("{POLY}-1"), Some(2))),
         "{counts:?}"
     );
+    drop(read);
+    db.drop().await;
+}
+
+/// A fold published for another chain than the catalogue's (a testnet
+/// cursor on a mainnet node) gives no listing from the rows, as none from
+/// the book: the rows check the fold's chain (`nft_fold.chain_id`) as the
+/// book's live clause does. Only Ethereum's listing is left.
+#[tokio::test]
+async fn a_fold_of_another_chain_lists_nothing_from_the_rows() {
+    let Some(db) = OwnDb::create("catalog_projection_chain").await else {
+        return;
+    };
+    let pool = &db.pool;
+    seed(pool).await;
+    serve_rows(pool).await;
+    sqlx::query(
+        "UPDATE shop.chain_cursor SET chain_id = 80002 WHERE indexer = 'nft' AND network = 'matic'",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let state = state(pool);
+    let (exact, projected) = scopes();
+    let mut read = catalogue::begin_unchecked(&state).await;
+    for raw in [
+        vec![("onlyListing", "true")],
+        vec![("sortBy", "cheapest")],
+        vec![("isOnSale", "true"), ("network", "MATIC")],
+    ] {
+        let mut raw = raw;
+        raw.push(("first", "20"));
+        let f = filters(&raw);
+        let (page, total) = fetch_page(&state, &mut read, &f, false, Some(&projected))
+            .await
+            .unwrap();
+        let (book, book_total) = book_page(&mut read, &f, &exact).await;
+        assert_eq!(total, book_total, "{raw:?}");
+        assert_eq!(
+            serde_json::to_value(&page).unwrap(),
+            serde_json::to_value(&book).unwrap(),
+            "{raw:?}"
+        );
+    }
+    let (page, total) = fetch_page(
+        &state,
+        &mut read,
+        &filters(&[("onlyListing", "true"), ("first", "20")]),
+        false,
+        Some(&projected),
+    )
+    .await
+    .unwrap();
+    assert_eq!(total, 1);
+    assert_eq!(page[0].id, format!("{ETH}-1"));
     drop(read);
     db.drop().await;
 }
@@ -509,7 +579,7 @@ fn only_the_gated_catalogue_reads_read_the_shaped_columns() {
         1
     );
     // Only `project_listings` makes a scope projected, from `catalog_mode`,
-    // and `catalog_scope` runs it for every `/v1` read.
+    // and `catalog_scope` runs it for every read (it answers `/v2` itself).
     assert_eq!(catalog.matches("scope.projected = true").count(), 1);
     let gate = body(catalog, "project_listings");
     let mode = gate.find("catalog_mode(").expect("the gate");
@@ -517,10 +587,10 @@ fn only_the_gated_catalogue_reads_read_the_shaped_columns() {
         gate.find("scope.projected = true")
             .is_some_and(|at| at > mode)
     );
-    assert!(body(catalog, "catalog_scope").contains(
-        "if !is_v2 {
-        project_listings(read, &mut scope).await?;"
-    ));
+    assert!(
+        body(catalog, "catalog_scope")
+            .contains("project_listings(read, &mut scope, is_v2).await?;")
+    );
     // The schema: the table, the trigger that writes them, the reshape.
     let schema = include_str!("../../../../../schemas/35_shop_account_listing.sql");
     let named: Vec<&str> = schema
@@ -541,10 +611,13 @@ fn only_the_gated_catalogue_reads_read_the_shaped_columns() {
 }
 
 /// A `/v1` page reads the rows only while they serve with this binary's
-/// shape (`project_listings`, which `catalog_scope` runs): with rows of an older shape it reads the
-/// book and counts `{reason="rows_version", page="catalog"}`; once the
-/// reshape has finished it reads the rows, counts nothing, and answers the
-/// same page.
+/// shape (`project_listings`, which `catalog_scope` runs): with rows of an
+/// older shape it reads the book and counts `{reason="rows_version",
+/// page="catalog"}` once per page fetch, not per gate (a page the cache
+/// answers runs the gate and no fetch); once the reshape has finished it
+/// reads the rows, counts nothing, and answers the same page. `/v2`, a
+/// testnet catalogue and a read without the book never take the rows and
+/// count nothing.
 #[test]
 fn the_catalogue_reads_the_rows_once_they_have_this_shape() {
     let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
@@ -588,7 +661,7 @@ fn the_catalogue_reads_the_rows_once_they_have_this_shape() {
                 let page = async || {
                     let mut read = catalogue::begin_unchecked(&state).await;
                     let (mut scope, _) = scopes();
-                    if project_listings(&mut read, &mut scope).await.is_err() {
+                    if project_listings(&mut read, &mut scope, false).await.is_err() {
                         panic!("the gate's read");
                     }
                     let projected = scope.projected;
@@ -598,9 +671,33 @@ fn the_catalogue_reads_the_rows_once_they_have_this_shape() {
                     };
                     (projected, serde_json::to_value(&page).unwrap())
                 };
+                // The gate alone, as on a cache hit or a retried read,
+                // counts nothing.
+                let mut read = catalogue::begin_unchecked(&state).await;
+                let (mut scope, _) = scopes();
+                if project_listings(&mut read, &mut scope, false).await.is_err() {
+                    panic!("the gate's read");
+                }
+                assert_eq!(scope.fallback, Some("rows_version"));
+                drop(scope);
+                drop(read);
+                assert_eq!(counted("rows_version"), 0);
                 let (projected, exact) = page().await;
                 assert!(!projected);
                 assert_eq!(counted("rows_version"), 1);
+                // Two fetches on one gate read the book twice.
+                let mut read = catalogue::begin_unchecked(&state).await;
+                let (mut scope, _) = scopes();
+                if project_listings(&mut read, &mut scope, false).await.is_err() {
+                    panic!("the gate's read");
+                }
+                for _ in 0..2 {
+                    if fetch_page(&state, &mut read, &f, false, Some(&scope)).await.is_err() {
+                        panic!("the catalogue page");
+                    }
+                }
+                drop(read);
+                assert_eq!(counted("rows_version"), 3);
                 // The reshape, as the build job runs it.
                 let keys: i64 =
                     sqlx::query_scalar("SELECT shop.account_listing_reshape_enumerate($1)")
@@ -627,7 +724,24 @@ fn the_catalogue_reads_the_rows_once_they_have_this_shape() {
                 let (projected, served) = page().await;
                 assert!(projected);
                 assert_eq!(served, exact);
-                assert_eq!(counted("rows_version"), 1);
+                assert_eq!(counted("rows_version"), 3);
+                // Never the rows, and never counted: `/v2`, the testnet
+                // catalogue, a read without the book.
+                let (exact_scope, _) = scopes();
+                let testnet = CatalogScope {
+                    reads_book: true,
+                    ..CatalogScope::new(Catalogue::Testnet, ChainNet::ALL.to_vec())
+                };
+                let bookless = CatalogScope::new(Catalogue::Mainnet, ChainNet::ALL.to_vec());
+                for (mut scope, is_v2) in [(exact_scope, true), (testnet, false), (bookless, false)] {
+                    let mut read = catalogue::begin_unchecked(&state).await;
+                    if project_listings(&mut read, &mut scope, is_v2).await.is_err() {
+                        panic!("the gate's read");
+                    }
+                    assert!(!scope.projected, "{:?} v2={is_v2}", scope.catalogue);
+                    assert_eq!(scope.fallback, None);
+                }
+                assert_eq!(counted("rows_version"), 3);
                 db.drop().await;
             });
     });

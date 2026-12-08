@@ -12,7 +12,10 @@
 //! upstream of its own `/ab-cdn` route, which is another CDN, and not through
 //! that route, whose cache would keep an absent or failed answer. The address
 //! must be a passive store: a GET of a missing manifest must start no work. The
-//! layout is the same for a Genesis scene and a world scene. The Bevy lane's
+//! layout is the same for a Genesis scene, a world scene, a wearable and an emote: the
+//! converter's wearable lane writes the same two manifests at the same keys (its
+//! `lambda/src/output.rs`, read at commit `2ffe978`, not checked against a published
+//! wearable manifest). The Bevy lane's
 //! manifest is not read: its failure does not fail the conversion. A failure tombstone
 //! whose `Last-Modified` is later than the send being verified ends that send's wait
 //! ([`Seen::Failed`]); one with no readable date, or an older one, is [`Seen::Absent`].
