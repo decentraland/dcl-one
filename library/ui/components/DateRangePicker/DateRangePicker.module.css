@@ -220,6 +220,10 @@
     flex-basis: 100%;
   }
 
+  .picker[data-compact] .footer {
+    padding-inline: var(--dcl-space-16);
+  }
+
   .picker[data-compact] .footer > button {
     flex: 1;
   }

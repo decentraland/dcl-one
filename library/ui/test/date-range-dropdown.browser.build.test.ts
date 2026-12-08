@@ -117,6 +117,21 @@ describe('when the date range dropdown opens', () => {
     }
   )
 
+  it('should size the compact calendar actions as the mobile medium Button at 390px', async () => {
+    await open(390, 'start')
+    await b.evaluate(
+      '[...document.querySelectorAll("button")].find(b => /custom/i.test(b.textContent)).click()'
+    )
+    await frames()
+    const actions = await b.evaluate<{ width: number; height: number }[]>(
+      '[...document.querySelectorAll("button")].filter(b => /^(Cancel|Apply)$/.test(b.textContent.trim())).map(b => { const r = b.getBoundingClientRect(); return { width: Math.round(r.width), height: Math.round(r.height) } })'
+    )
+    expect(actions).toEqual([
+      { width: 157, height: 48 },
+      { width: 157, height: 48 }
+    ])
+  })
+
   it('should open from the keyboard, move between days with the arrows and give the focus back on Escape', async () => {
     await open(1440, 'end')
     await press('Escape', 'Escape', 27)
