@@ -47,7 +47,7 @@ use scene_runner::{
     LoadSceneEvent,
 };
 use serde::Deserialize;
-use webgpu_build::{headless::setup_runtime_entities, offline_app::offline_app};
+use webgpu_build::{headless::setup_runtime_entities, offline_app::offline_app_with_comms};
 
 #[derive(Parser)]
 struct Args {
@@ -198,6 +198,26 @@ fn prepare_output(output: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Scene and rendering systems consume these local resources even without other players.
+/// No multiplayer transport, account service or room connector is installed.
+fn capture_comms(app: &mut App) {
+    app.add_plugins((
+        comms::global_crdt::GlobalCrdtPlugin,
+        comms::scene_topics::SceneTopicsPlugin,
+    ))
+    .add_event::<comms::chat_reaction::ChatReactionEvent>()
+    .add_event::<comms::SetCurrentScene>()
+    .add_event::<common::structs::PlayerTeleported>()
+    .add_event::<common::runtime_analytics::RuntimeAnalytics>()
+    .init_resource::<comms::SceneRoomConnection>()
+    .init_resource::<comms::SceneAdmission>()
+    .init_resource::<comms::ServerSceneRooms>()
+    .init_resource::<comms::nearby_mutes::NearbyMutes>()
+    .init_resource::<comms::global_crdt::NearbyPanning>()
+    .init_resource::<comms::profile::CurrentUserProfile>()
+    .init_resource::<common::structs::MicState>();
+}
+
 fn run(args: Args) -> Result<AppExit> {
     let job: Job = serde_json::from_slice(
         &fs::read(&args.job).with_context(|| args.job.display().to_string())?,
@@ -240,10 +260,11 @@ fn run(args: Args) -> Result<AppExit> {
     ] {
         config.default_permissions.insert(ty, PermissionValue::Deny);
     }
-    let mut app = offline_app(
+    let mut app = offline_app_with_comms(
         config,
         &job.realm,
         content_root(&job.content_server).to_owned(),
+        capture_comms,
     );
     app.world()
         .resource::<ipfs::IpfsResource>()
@@ -558,6 +579,21 @@ fn save_jpeg(image: Image, path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capture_keeps_scene_state_without_installing_online_services() {
+        let mut app = App::new();
+        app.add_plugins(console::ConsolePlugin {
+            add_bevy_console: false,
+        });
+        capture_comms(&mut app);
+        assert!(app
+            .world()
+            .contains_resource::<comms::global_crdt::CrdtContexts>());
+        assert!(!app.is_plugin_added::<comms::pulse::plugin::PulsePlugin>());
+        assert!(!app.is_plugin_added::<comms::profile::UserProfilePlugin>());
+        assert!(!app.is_plugin_added::<comms::nearby_mutes::NearbyMutesPlugin>());
+    }
     #[test]
     fn gateway_prefix_is_preserved_when_ipfs_appends_the_content_path() {
         assert_eq!(

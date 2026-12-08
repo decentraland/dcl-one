@@ -29,9 +29,12 @@ def run(binary, root, job, name, *, missing=False):
         result = subprocess.run([binary, "--job", path, "--output", tiles], env=env, cwd=root,
                                 stdout=stream, stderr=subprocess.STDOUT, timeout=270)
     print(f"{name}: exit {result.returncode} after {monotonic() - start:.1f}s", flush=True)
+    text = log.read_text(encoding="utf-8", errors="replace")
+    for marker in ("pulse: configured", "pulse: session created", "nearby mutes:"):
+        assert marker not in text, f"{name} started an online service: {marker}"
     if missing:
         assert result.returncode and not list(tiles.rglob("*.jpg")), log
-        assert "missing.glb" in log.read_text(encoding="utf-8", errors="replace"), log
+        assert "missing.glb" in text, log
     else:
         assert result.returncode == 0, log
         assert sorted(p.name for p in tiles.rglob("*.jpg")) == ["128,120.jpg", "128,121.jpg"]
