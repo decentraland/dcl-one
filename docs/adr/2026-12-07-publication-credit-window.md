@@ -37,23 +37,17 @@ Costs accepted:
 
 - an abandoned attempt keeps the fee held for up to 30 minutes, until its
   credit expires and the sweep releases it;
-- the credit carries MANA sized at the node's rate when it was issued, so the
-  treasury is exposed to MANA price drift over the credit's whole life, six
-  times the purchase default.
+- a longer window makes a revert more likely: the credit's MANA is capped at
+  the node's rate when it was issued, and the manager pulls the fee at the
+  oracle's rate when the transaction runs, so a MANA drop past the cap's
+  buffer reverts the transaction. The treasury never pays more than the cap.
 
 ## Rejected options
 
 - **Raising `CREDITS_TTL_SECONDS`.** It would lengthen every purchase
-  credit's hold and drift exposure to fix one flow.
+  credit's hold to fix one flow.
 - **A 24-hour credit.** It keeps a fee held for a day after an abandoned
-  attempt and exposes the treasury to a day of MANA drift.
+  attempt, and a day of MANA movement would often outrun the cap's buffer.
 - **Letting the call outlive the credit.** A co-signature that cannot be
   revoked would stay valid after its credit expired, available to pair with
   any later credit the node issues to the same wallet.
-
-## Rollout
-
-The node and the web app deploy independently. Until every node runs this
-setting, the app answers the older node's "outlives the credit" 400 by asking
-once more with a 4-minute call; that fallback is removed after the node
-release.

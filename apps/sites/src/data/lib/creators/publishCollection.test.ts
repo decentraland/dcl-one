@@ -748,44 +748,6 @@ describe('publishCollection', () => {
     })
   })
 
-  describe('when a node whose credits outlive no 15-minute call refuses the call', () => {
-    const outlives = () => new CreditsServerError('The external call outlives the credit it is co-signed with', 400)
-
-    beforeEach(() => {
-      vi.useFakeTimers({ now: 1_700_000_000_000, toFake: ['Date'] })
-    })
-
-    afterEach(() => {
-      vi.useRealTimers()
-    })
-
-    it('should ask once more with a 4-minute call and send that one', async () => {
-      const authorize = vi.fn().mockRejectedValueOnce(outlives()).mockResolvedValue(authorization)
-      const send = vi.fn().mockResolvedValue('0xtx')
-      const deps = makeDeps({ authorizePublication: authorize, sendTransaction: send })
-      await publishCollection(params, deps)
-      expect(authorize.mock.calls.map(([request]) => request.externalCall.expiresAt)).toEqual([
-        1_700_000_000 + 15 * 60,
-        1_700_000_000 + 4 * 60
-      ])
-      expect(send).toHaveBeenCalledTimes(1)
-    })
-
-    it('should give up when the 4-minute call is refused too', async () => {
-      const authorize = vi.fn().mockRejectedValue(outlives())
-      const deps = makeDeps({ authorizePublication: authorize })
-      await expect(publishCollection(params, deps)).rejects.toMatchObject({ reason: 'generic' })
-      expect(authorize).toHaveBeenCalledTimes(2)
-    })
-
-    it('should not ask again for any other refusal', async () => {
-      const authorize = vi.fn().mockRejectedValue(new CreditsServerError('The external call has expired', 400))
-      const deps = makeDeps({ authorizePublication: authorize })
-      await expect(publishCollection(params, deps)).rejects.toThrow()
-      expect(authorize).toHaveBeenCalledTimes(1)
-    })
-  })
-
   describe("when the node cannot authorize a credit for the fee, and the terms are already recorded", () => {
     let deps: ReturnType<typeof makeDeps>
 

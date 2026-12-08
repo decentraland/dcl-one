@@ -156,14 +156,6 @@ export function buildCreateCollectionCall(chainId: number, args: CreateCollectio
 
 const EXTERNAL_CALL_TTL_MS = 15 * 60 * 1000
 
-// TODO: remove once every node co-signs a 15-minute call. A node before CREDITS_PUBLICATION_TTL_SECONDS
-// refuses a call outliving its 5-minute credit with this 400, and takes a 4-minute one.
-const OUTLIVES_CREDIT = 'The external call outlives the credit it is co-signed with'
-const OLDER_NODE_CALL_TTL_MS = 4 * 60 * 1000
-
-const outlivesCredit = (error: unknown) =>
-  error instanceof CreditsServerError && error.status === 400 && error.message === OUTLIVES_CREDIT
-
 const randomSalt = () => toHex(crypto.getRandomValues(new Uint8Array(32)))
 
 /**
@@ -177,8 +169,7 @@ export function buildCollectionManagerExternalCall(
   chainId: number,
   args: CreateCollectionArgs,
   now = Date.now(),
-  salt: string = randomSalt(),
-  ttlMs = EXTERNAL_CALL_TTL_MS
+  salt: string = randomSalt()
 ): ExternalCall {
   const manager = getContract(ContractName.CollectionManager, chainId)
   const createCollection = getAbiItem({ abi: manager.abi, name: 'createCollection' }) as AbiFunction
@@ -186,7 +177,7 @@ export function buildCollectionManagerExternalCall(
     target: manager.address,
     selector: toFunctionSelector(createCollection),
     data: encodeAbiParameters(createCollection.inputs, args),
-    expiresAt: Math.floor((now + ttlMs) / 1000),
+    expiresAt: Math.floor((now + EXTERNAL_CALL_TTL_MS) / 1000),
     salt
   }
 }
@@ -374,14 +365,12 @@ export async function publishCollection(params: PublishParams, deps: PublishDeps
 
     let txHash: string
     if (paymentMethod === 'credits') {
-      let callTtlMs = EXTERNAL_CALL_TTL_MS
-      const ask = async () => {
+      const authorize = async () => {
         const externalCall = buildCollectionManagerExternalCall(
           chainId,
           args,
           serverNow(),
-          (deps.randomSalt ?? randomSalt)(),
-          callTtlMs
+          (deps.randomSalt ?? randomSalt)()
         )
         const authorization = await deps.authorizePublication({
           usdPriceCents: weiToUsdCents(fee.total.usdWei),
@@ -390,15 +379,6 @@ export async function publishCollection(params: PublishParams, deps: PublishDeps
           externalCall
         })
         return { externalCall, authorization }
-      }
-      const authorize = async () => {
-        try {
-          return await ask()
-        } catch (error) {
-          if (!outlivesCredit(error) || callTtlMs === OLDER_NODE_CALL_TTL_MS) throw error
-          callTtlMs = OLDER_NODE_CALL_TTL_MS
-          return ask()
-        }
       }
       let signed = await authorize()
       if (!hasSigningWindow(signed.externalCall)) signed = await authorize()
