@@ -13333,6 +13333,133 @@ ID sorts in either direction, with an incremental sort for order ID ties.
 when the caller asks for every status. See the
 [order-book read measurements](METRICS.md#marketplace-order-book-reads).
 
+An item filter (`/v1/orders?itemId=`) also reads `legacy_order_token_idx`. A
+Polygon token ID is the item ID times 2^216 plus the issued ID, so an item's
+orders are one `token_id` range of its contract. An Ethereum order has no such
+range: its item is the wearable of its `shop.nft` row, so that arm reads the
+contract's orders, and only when the contract is an Ethereum collection.
+
+The route takes the network from the request. Without one it takes the
+networks of `contractAddress`: a collection of the served catalogue is on its
+network, the LAND, Estate and names registries are on Ethereum, and on the
+mainnet chains a contract is also on the network of its live v3 listings. A
+composite `itemId` (`<contract>-<item id>`) with no network names its own
+contract. The legacy leg then reads that contract's networks with the same
+statement, on the read's snapshot, and takes them for itself only
+(`legacy_scope`): the v3 leg matches an item ID on every contract, so the
+read's networks and its readiness checks do not change. A read on one network
+is one arm: the Polygon range, or the Ethereum check. A contract with no
+network proven (no catalogue row) or on both networks reads each network as
+its own `UNION ALL` leg, because one `OR` over both networks filters every
+order of the contract. A leg runs only when the contract is a collection of
+its network: the token IDs of an Ethereum collection are below 2^216, so
+without that check the Polygon leg of item 0 reads them. The count of each
+network (`book_total`) adds `o.network`, which removes the other leg. The legs
+give no order, so there a token ID sort reads the item's range at any page
+size.
+
+An item read sorts a time or a price on `<column> + 0`, the same order on a
+key no index holds. Each of these sorts has an index over the whole book
+(`legacy_order_created_idx`, `legacy_order_updated_idx`,
+`legacy_order_price_idx`), and for a small page the planner walks it until
+enough orders of the item pass, in place of the item's range. In the book
+measured below, the oldest order of a populous item then reads 26 times more
+buffers. The token ID order keeps its column, because the item's range holds
+it: on one network a page of 1 walks the range in that order and stops. An
+Ethereum item read compares the network as `o.network COLLATE "C"`, the same
+comparison on a key no index holds. With the plain column a custom plan also
+reads every Ethereum order from the primary key and ANDs the two bitmaps, 1.3
+times more buffers in that book. A read of open or transferred orders keeps
+the plain column, because `legacy_order_open_expiry_idx` holds the network.
+The count of an item read on one network does not repeat the network as a
+constant, which brings that bitmap back. An item read joins no land rights: a
+LAND or Estate token has no `shop.nft` row, and the Ethereum item check reads
+the wearable of that row.
+
+Workload: the web Shop reads the open orders of one item of a contract,
+cheapest first (`contractAddress`, a plain `itemId`, `status=open`, a page of
+100). The Marketplace web client reads the same with a page of 1, and a page
+of 5 in the order that the user selects (the token ID order is one), with a
+plain `itemId` on Polygon and a composite `itemId` on Ethereum. Each of these
+requests names `contractAddress`, so each is one arm with `status=open`. The
+other shapes (no status, `sold`, `transferred`, a composite `itemId` with no
+`contractAddress`) are valid requests that none of these callers sends.
+Invariants: the rows and their order are those of one predicate over both
+networks that computes `div(token_id, 2^216)` for a Polygon order. An order is
+on the network of its collection, so the two arms are the two arms of that
+predicate's `OR`. A token ID is not negative: the index writes it from a
+`uint256` log field, and for a negative one `div()`, which truncates toward
+zero, and the range give different items.
+
+Shared buffers of the `/v1/orders` rows statement on PostgreSQL 18, for a
+Polygon contract with 20,887 of 1.2 million orders, as ratios against a
+statement with that `div()` predicate, with no `status` and the default page
+of 1,000. The server prepares a statement one time on each connection, so each
+figure has two plan states (`plan_cache_mode = auto`): the first five
+executions of a statement text on a connection, each with a custom plan for
+its values, and a repeated statement, which from the sixth execution of the
+same text on one connection can use the generic plan. Each of the 17
+statements that the measurement ran eight times on one connection did. The
+first figure is that of the first executions, the second that of a repeated
+statement. With `network=MATIC`: an item with no order 4,177 times fewer in
+both states, the contract's smallest item (870 orders) 9.4 and 6.9 times
+fewer, and a populous item (4,197 orders) 1.5 and 1.2 times fewer, at a page
+of 1 in either time order too. A composite `itemId` with no network, with its
+networks statement (5 buffers): 1,856 times fewer in both states, 9.4 and 7.1
+times fewer, and 1.5 and 1.4 times fewer. In token ID order a page of 1 of the
+contract's first item reads the same in both states (799 buffers against 798,
+and 52 against 55), and of a later populous item 16.5 and 263 times fewer. An
+Ethereum collection of 8,635 orders, an item with no order: with
+`network=ETHEREUM` 1.3 times fewer and then the same (8,315 buffers against
+8,312, because the generic plan of the older statement does not AND the
+primary key), with a composite `itemId` the same in both states (8,339 against
+8,328, and 8,320 against 8,312, with the networks statement), and that request
+with its counts 1.4 and 1.3 times fewer.
+
+These shapes read more than that older statement. The measurement has 1,888
+cases in each plan state (items with no order, with few and with many orders;
+no status, `open`, `sold` and `transferred`; six sorts; pages of 1, 5, 24 and
+1,000; the counts), and this list holds each case that reads more than 11
+buffers above the older statement in one of the two states. The older plan
+walked an index in the order of the sort and stopped at the page, or sorted
+before its joins. None of these shapes is in the workload above. On the
+Polygon contract: a composite `itemId` of a populous item with `status=open`
+in token ID order at a page of 1 reads 1.7 to 2.0 times more in the first
+executions and 94 to 121 times fewer as a repeated statement (the same read
+with `network=MATIC` reads fewer in both states). `status=transferred`,
+cheapest first, reads 1.4 times more for the smallest item and 10 to 26 times
+more for a populous item at a page of 1 in the first executions; as a repeated
+statement it reads up to 295 times more with `network=MATIC` at a page of 1
+and 5, and up to 257 times more with a composite `itemId` at each page size.
+There the older plan walked the contract's open orders by price to the first
+transferred one. A composite `itemId` of a populous item with
+`status=transferred` in token ID order reads 1.4 to 2.6 times more at a page
+of 1 in the first executions, and 1.03 to 1.04 times more at a page of 24 and
+1,000 as a repeated statement. A composite `itemId` of a populous item with
+`status=open` or `status=transferred` in a time or price order reads fewer in
+the first executions and 1.02 to 1.04 times more at each page size as a
+repeated statement. On the Ethereum collection: in token ID order with no
+status the planner walks the contract's tokens, and the read is 1.04 to 1.12
+times more with `network=ETHEREUM` at a page of 1 to 24 and 1.4 to 1.5 times
+more with a composite `itemId` at a page of 24 in the first executions, and
+1.2 to 1.5 times more at a page of 5 as a repeated statement. In token ID
+order with `status=sold`, an item with no order reads 1.02 to 1.05 times more
+at a page up to 24 in the first executions, and 1.05 times more at a page of 5
+as a repeated statement. `status=transferred`, cheapest first, an item with
+orders: 2.1 to 11 times more with a composite `itemId` at a page of 1 in the
+first executions, and 1.2 to 50 times more at a page of 1 to 24 as a repeated
+statement. `status=transferred` in token ID order at a page of 1, an item with
+orders: 1.9 to 6.2 times more in the first executions, fewer as a repeated
+statement. A composite `itemId` of an item with orders reads 1.01 times more
+with no status, and 1.03 times more (545 buffers against 530) with
+`status=open` in token ID order at a page of 1, in the first executions only.
+Each other case reads fewer buffers, the same, or at most 11 more: the
+networks statement of a composite `itemId` (5 buffers) and the collection
+check of the Ethereum arm (3 buffers). `item_filter_plans_benchmark` in
+`market/orders.rs` prints the buffers and the indexes of both statements over
+a seeded book, and compares their rows in their order. Its figures are those
+of the seeded book in the first plan state, not the ratios above.
+
 The object pass builds missing indexes in its migration transaction and
 blocks writes to the book until that transaction commits. On a large live
 book, an operator can build these indexes before the migration, outside a
