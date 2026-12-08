@@ -18414,11 +18414,11 @@
     },
     {
       "path": "library/ui/apps/shop/ui/ShopModal.module.css",
-      "sha256": "61cd058d69babd2db94d36bac6e40ea9430587a5c5302f009b781dfccc7ee119"
+      "sha256": "4f03a506eb085c4f9d30c3fea17a4635dde9e9f4f594f75cda66eb2c0b3accd7"
     },
     {
       "path": "library/ui/apps/shop/ui/ShopModal.tsx",
-      "sha256": "66cb399631e6d4ce7b318cc5952821563d223e88b8df22560643fa294aadc224"
+      "sha256": "71731b5d720d29e983458bb211c1c04bb17397fe0f95979b0969394c0de710af"
     },
     {
       "path": "library/ui/apps/shop/ui/ShopNameArt.module.css",

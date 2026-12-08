@@ -2,7 +2,9 @@
 // a 600px Brand/Purple Dark card with a pink glow off its top-right corner and another under its bottom edge, a centred
 // 472px column whose sections stand 32px apart, and its CTA row last (`wide`: an 800px card around a 672px column, for
 // content laid out across, such as the Credits packs). With `onClose`, the design's close-button (filled, 40px) stands
-// 16px in from its top-right corner. Presentational: the host draws the scrim, places the card and owns focus and Escape.
+// 16px in from its top-right corner. The card is at most its container's height less 40px; content past it scrolls inside
+// the card's padding while the close-button stays put. Presentational: the host draws the scrim, places the card and owns
+// focus and Escape.
 
 import { CloseButton } from '@dcl/one-ui'
 import styles from './ShopModal.module.css'
@@ -27,9 +29,11 @@ export function ShopModal({ label, children, actions, busy = false, size = 'md',
   return (
     <div className={styles.modal} data-size={size} role="dialog" aria-modal="true" aria-label={label} aria-busy={busy || undefined}>
       {onClose != null && <CloseButton variant="filled" className={styles.close} aria-label={closeLabel} onClick={onClose} />}
-      <div className={styles.content}>
-        {children}
-        {actions != null && <div className={styles.actions}>{actions}</div>}
+      <div className={styles.scroll}>
+        <div className={styles.content}>
+          {children}
+          {actions != null && <div className={styles.actions}>{actions}</div>}
+        </div>
       </div>
     </div>
   )
