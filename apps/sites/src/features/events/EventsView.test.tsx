@@ -974,11 +974,11 @@ describe("when /events is linked with a date range", () => {
     expect(button("Navigate to next dates").disabled).toBe(true);
   });
 
-  it("should read the undated calendar the server read, the same in every zone, when it ends today", async () => {
+  it("should still bound the read when the range ends today", async () => {
     setup("/events?from=2026-11-19&to=2026-11-19");
     expect(await dayLabels()).toHaveLength(1);
     await waitFor(() => expect(calendarReads().length).toBeGreaterThan(0));
-    expect(calendarReads().every((params) => params?.to === undefined)).toBe(true);
+    expect(calendarReads()).toContainEqual(expect.objectContaining({ to: "2026-11-21T00:00:00.000Z" }));
   });
 
   describe("and the range is invalid", () => {
@@ -1006,11 +1006,12 @@ describe("when /events is linked with a date range", () => {
       );
     });
 
-    it("should list only the member's events whose next occurrence falls in it, and keep the views as they were", async () => {
+    it("should list every one of the member's events, offer no date control and keep the views as they were", async () => {
       setup("/events?tab=my&from=2026-11-22&to=2026-11-23");
       const panel = await screen.findByRole("tabpanel", { name: "My Events" });
       expect(await within(panel).findByRole("link", { name: "mine3" })).toBeTruthy();
-      expect(within(panel).queryByRole("link", { name: "mine1" })).toBeNull();
+      expect(within(panel).getByRole("link", { name: "mine1" })).toBeTruthy();
+      expect(screen.queryByRole("group", { name: "Event dates" })).toBeNull();
       expect(screen.getByRole("tab", { name: "My Events" }).getAttribute("href")).toBe("/events?tab=my");
       expect(screen.getByRole("tab", { name: "All Events" }).getAttribute("href")).toBe("/events");
     });
@@ -1031,6 +1032,26 @@ describe("when the All Events date control is used", () => {
     expect(router.state.location.search).toBe("?day=4");
     expect(button.getAttribute("aria-expanded")).toBe("false");
     expect(document.activeElement).toBe(button);
+  });
+
+  it("should keep no range when Apply is pressed without a choice", async () => {
+    const { router, user } = setup("/events");
+    const button = await trigger();
+    await user.click(button);
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByRole("button", { name: "Any date" }).getAttribute("aria-pressed")).toBe("true");
+    expect(within(dialog).getByRole("button", { name: "Today" }).getAttribute("aria-pressed")).toBe("false");
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+    expect(router.state.location.search).toBe("");
+    expect(document.activeElement).toBe(await trigger());
+  });
+
+  it("should give the focus back to the trigger after a range is applied", async () => {
+    const { user } = setup("/events");
+    await user.click(await trigger());
+    await user.click(screen.getByRole("button", { name: "Next 7 days" }));
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+    expect(document.activeElement).toBe(await trigger());
   });
 
   it("should close with Escape, give the focus back and change nothing", async () => {
@@ -1074,7 +1095,7 @@ describe("when the All Events date control is used", () => {
     const button = await trigger();
     expect(button.textContent).toMatch(/^Nov 21\s*–\s*22, 2026$/);
     await user.click(button);
-    await user.click(screen.getByRole("button", { name: "Any date" }));
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Any date" }));
     await user.click(screen.getByRole("button", { name: "Apply" }));
     expect(router.state.location.search).toBe("?minUsers=3");
     expect((await trigger()).textContent).toBe("Any date");

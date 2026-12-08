@@ -50,13 +50,16 @@ export function dayBounds(range: DateRange | null, today: string): { min: number
 
 /**
  * The calendar read's upper bound for the URL's range, the same in every zone, so the server's read is the one
- * the page asks for after hydration. A range that ends before UTC's tomorrow reads the undated calendar, whose
- * soonest events cover those days in every zone. Undefined for no range.
+ * the page asks for after hydration. The range is fitted to the widest days any zone offers: from UTC's
+ * yesterday (the earliest today of any zone) to a year after UTC's tomorrow (the latest). Undefined for no range.
  */
 export function calendarBound(params: URLSearchParams, now: number): string | undefined {
-  // Fitted to UTC's tomorrow, the latest today of any zone: its last day is past every zone's.
-  const range = readDateRange(params, addDays(new Date(now).toISOString().slice(0, 10), 1));
-  return range ? rangeUpperBound(range) : undefined;
+  const utcToday = new Date(now).toISOString().slice(0, 10);
+  const from = calendarDate(params.get(FROM_PARAM));
+  const to = calendarDate(params.get(TO_PARAM));
+  const last = addDays(utcToday, MAX_DAY_OFFSET + 1);
+  if (!from || !to || from > to || to < addDays(utcToday, -1) || from > last) return undefined;
+  return rangeUpperBound({ start: from, end: to > last ? last : to });
 }
 
 /**

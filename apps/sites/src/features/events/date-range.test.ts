@@ -79,10 +79,16 @@ describe("calendarBound", () => {
   const NOW = Date.parse("2026-12-07T23:30:00Z");
   const bound = (query: string) => calendarBound(new URLSearchParams(query), NOW);
 
-  describe("when the range ends on UTC's today or earlier", () => {
-    it("should read the undated calendar, which the viewers who still see that day get too", () => {
-      expect(bound("from=2026-12-07&to=2026-12-07")).toBeUndefined();
-      expect(bound("from=2026-12-01&to=2026-12-06")).toBeUndefined();
+  describe("when the range ends on UTC's today or yesterday, still a today in some zone", () => {
+    it("should bound the read past that day, not fall back to the capped undated calendar", () => {
+      expect(bound("from=2026-12-07&to=2026-12-07")).toBe("2026-12-09T00:00:00.000Z");
+      expect(bound("from=2026-12-01&to=2026-12-06")).toBe("2026-12-08T00:00:00.000Z");
+    });
+  });
+
+  describe("when the range ended before any zone's today", () => {
+    it("should read the undated calendar", () => {
+      expect(bound("from=2026-12-01&to=2026-12-05")).toBeUndefined();
     });
   });
 
@@ -102,6 +108,9 @@ describe("calendarBound", () => {
     it("should read the undated calendar", () => {
       expect(bound("")).toBeUndefined();
       expect(bound("from=2026-12-20&to=2026-12-10")).toBeUndefined();
+      expect(bound("from=2026-12-10")).toBeUndefined();
+      expect(bound("from=2026-02-30&to=2026-03-02")).toBeUndefined();
+      expect(bound("from=2027-12-10&to=2027-12-12")).toBeUndefined();
     });
   });
 });

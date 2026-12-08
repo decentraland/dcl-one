@@ -317,14 +317,16 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
 
   const myCards = useMemo(
     () =>
-      identity && mine.events
-        ? myEventCards(mine.events, { signer: identity.signer, now, zone, pageOrigin, profiles, locale, range })
-        : [],
-    // The range is read from the URL on every render: its bounds, not its object, are the dependency.
-    [identity, mine.events, now, zone, pageOrigin, profiles, locale, range?.start, range?.end],
+      identity && mine.events ? myEventCards(mine.events, { signer: identity.signer, now, zone, pageOrigin, profiles, locale }) : [],
+    [identity, mine.events, now, zone, pageOrigin, profiles, locale],
   );
 
-  const calendarStatus = calendar.data ? "ready" : calendar.isError || initial?.unavailable ? "unavailable" : "loading";
+  // The loader's failure stands for its own read only: a range chosen later is loading until its read settles.
+  const calendarStatus = calendar.data
+    ? "ready"
+    : calendar.isError || (initial?.unavailable && !calendar.isFetching)
+      ? "unavailable"
+      : "loading";
 
   return (
     <EventsPage
@@ -393,7 +395,9 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
         }}
         status={calendarStatus}
         onRetry={() => void calendar.refetch()}
+        // The range filters All Events only: My Events lists all of the member's events.
         controls={
+          mine.active ? undefined : (
           <EventsDateRange
             today={today}
             range={range}
@@ -401,6 +405,7 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
               setParams((prev) => withDateRange(prev, next, today), { preventScrollReset: true })
             }
           />
+          )
         }
       />
       <HostBanner createHref={CREATE_HREF} learnMoreHref={siteUrl(LEARN_MORE_PATH)} />

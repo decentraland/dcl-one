@@ -29,11 +29,11 @@ export function EventsDateRange({ today, range, onChange }: EventsDateRangeProps
   return (
     <div role="group" aria-label={text("Event dates")}>
       <DateRangeDropdown
-        // A new range or a new today opens the calendar on it, not on the last draft.
-        key={`${today}:${range?.start ?? ""}:${range?.end ?? ""}`}
         triggerLabel={label}
-        // With no range the calendar opens on today: the whole year would open it a year ahead.
-        value={range ?? { start: today, end: today }}
+        // No range is every day the page offers, so "Any date" is the choice shown and Apply keeps it.
+        value={range ?? full}
+        // The whole year ends a year ahead: the calendar opens on the range's first day, today with none.
+        openOn={range?.start ?? today}
         min={full.start}
         max={full.end}
         presets={presets}
@@ -44,6 +44,9 @@ export function EventsDateRange({ today, range, onChange }: EventsDateRangeProps
           custom: text("Custom"),
           apply: text("Apply"),
           cancel: text("Cancel"),
+          keyboardHint: text(
+            "Arrow keys move between days, Home and End to the start and end of the week, Page Up and Page Down between months.",
+          ),
         }}
         onApply={(next) => onChange(next.start === full.start && next.end === full.end ? null : next)}
         onCancel={() => {}}

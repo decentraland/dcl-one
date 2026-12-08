@@ -1264,6 +1264,14 @@ const messages = {
   'Previous month': ['Mes anterior', 'Mois précédent', '上个月', '이전 달', '前の月'],
   'Next month': ['Mes siguiente', 'Mois suivant', '下个月', '다음 달', '次の月'],
   Custom: ['Personalizado', 'Personnalisé', '自定义', '사용자 지정', 'カスタム'],
+  'Arrow keys move between days, Home and End to the start and end of the week, Page Up and Page Down between months.':
+    [
+      'Las flechas mueven entre días, Inicio y Fin al comienzo y al final de la semana, Re Pág y Av Pág entre meses.',
+      'Les flèches passent d’un jour à l’autre, Début et Fin au début et à la fin de la semaine, Page précédente et Page suivante d’un mois à l’autre.',
+      '方向键在日期间移动，Home 和 End 移到一周的开始和结束，Page Up 和 Page Down 在月份间切换。',
+      '화살표 키로 날짜 사이를 이동하고, Home과 End로 주의 시작과 끝으로, Page Up과 Page Down으로 달 사이를 이동합니다.',
+      '矢印キーで日付間を移動し、Home と End で週の始めと終わりへ、Page Up と Page Down で月の間を移動します。'
+    ],
   Apply: ['Aplicar', 'Appliquer', '应用', '적용', '適用'],
   Reject: ['Rechazar', 'Refuser', '拒绝', '거부', '却下する']
 } as const
