@@ -1981,7 +1981,7 @@ fn fade_stopped_emotes(
 ) {
     for (entity, mut player, mut stopped) in &mut players {
         if !stopped.fade(&mut player, time.delta_secs()) {
-            commands.entity(entity).remove::<StoppedEmotes>();
+            commands.entity(entity).try_remove::<StoppedEmotes>();
         }
     }
 }
