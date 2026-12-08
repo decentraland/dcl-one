@@ -108,7 +108,7 @@ pub const FAMILIES: &[Descriptor] = &[
     ),
     Descriptor::counter(
         "profile_images_jobs_total",
-        "Profile image jobs the worker finished, by outcome; `unsure` counts a job given back because the sync sources gave no answer, so one job can count there more than once.",
+        "Profile image jobs the worker finished, by outcome; `unsure` counts a job given back because the sync sources gave no answer, `not_asked` one the claim had no time to ask them about, so one job can count there more than once.",
         Some(Unit::Count),
         &["outcome"],
     ),
@@ -571,7 +571,7 @@ impl Worker {
                     }
                 }
                 Ok(Verdict::NotAsked) => {
-                    finished("unsure");
+                    finished("not_asked");
                     self.give_back(
                         std::slice::from_ref(&job.entity_id),
                         claim,

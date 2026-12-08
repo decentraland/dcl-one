@@ -85,7 +85,7 @@ event bus and no separate service for social events.
   every profile is drawn. A claim asks only about profiles the checks that need no source
   left open, four at a time, each of every source at once, and waits 25 s at most, inside its
   lease; a profile not asked by then goes back
-  uncounted, to the next claim.
+  uncounted, to the next claim (metric outcome `not_asked`).
 - **A failure costs the avatar, not the batch.** The renderer writes nothing for a run that
   holds an avatar it refuses, and nothing when it crashes. Each entry of such a shared run
   runs again alone, uncounted. Alone, a job is retried after 60 s, then 120 s, and ends
