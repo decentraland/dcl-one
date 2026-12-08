@@ -210,7 +210,8 @@ describe("fetchCalendar", () => {
     ["recurring", true, RECURRING_MAX_READS],
   ])("when the %s events fill every page the read may take", (_kind, recurrent, reads) => {
     it("should stop at its page cap and fail instead of answering a truncated calendar", async () => {
-      const read = serve(100_000, 100_000);
+      // Only the list under test is full: the other answers one short page, so its read never rejects first.
+      const read = serve(recurrent ? 1 : 100_000, recurrent ? 100_000 : 1);
       await expect(fetchCalendar({}, BEFORE)).rejects.toBeInstanceOf(CatalystError);
       expect(read.mock.calls.filter(([params]) => params?.recurrent === recurrent)).toHaveLength(reads);
     });
