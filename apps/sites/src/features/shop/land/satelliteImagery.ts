@@ -6,10 +6,12 @@ import { useQuery } from "@tanstack/react-query";
 import {
   DETAIL_BASE_LEVEL,
   levelFor,
+  ORIGIN_X,
+  ORIGIN_Y,
   parseSatelliteManifest,
   planDetail,
   satelliteTilePath,
-  tileKey,
+  SPAN,
   tileParcels,
   tileRange,
   tileRect,
@@ -44,7 +46,6 @@ export function tileImage(manifest: SatelliteManifest, base: string, tile: TileI
   if (path === null) return null;
   const rect = tileRect(tile);
   return {
-    key: tileKey(tile),
     url: `${base}/${path.replace(/\.ktx2$/, ".jpg")}`,
     left: rect.xMin + 1 - GRID_MIN,
     top: GRID_MAX - rect.yMax,
@@ -78,10 +79,14 @@ export function satelliteImages(manifest: SatelliteManifest, base: string, view:
   return images;
 }
 
-/** The capture versions the node serves, or null when it serves no satellite tiles (a 404, or no section). */
+/**
+ * The capture versions the node serves, or null when it serves no satellite tiles (a 404, or no section). Any other
+ * failure throws, so a manifest already read stays in use (TanStack Query keeps its data) until the next read.
+ */
 export async function readSatelliteManifest(base: string, signal?: AbortSignal): Promise<SatelliteManifest | null> {
   const res = await fetch(`${base}/manifest.json`, { signal });
-  if (!res.ok) return null;
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`${base}/manifest.json answered ${res.status}`);
   const manifest = parseSatelliteManifest(await res.json());
   return manifest && manifest.size > 0 ? manifest : null;
 }
@@ -108,8 +113,9 @@ export function useSatelliteImagery(): ((view: MapViewport, devicePxPerParcel: n
   return useMemo(() => (source ? (view: MapViewport, px: number) => satelliteImages(source.manifest, source.base, view, px) : undefined), [source]);
 }
 
-// The drone shot over a LAND card (`ShopLandAerial`). A card's artwork is 188px tall and 220 to 420px wide: the shot is
-// planned as wide as the widest, and its middle, where the LAND is, fits the narrowest.
+// The drone shot over a LAND card (`ShopLandAerial`). A card's artwork is 188px tall and 220 to 420px wide (a narrower
+// card keeps its map): the shot is planned as wide as the widest, and its middle, where the LAND is, fits the
+// narrowest even once the shot has pushed in.
 const CARD_HEIGHT_PX = 188;
 const SHOT_ASPECT = 420 / 188;
 const NARROWEST_ASPECT = 220 / 188;
@@ -130,19 +136,26 @@ export function landAerial(manifest: SatelliteManifest, base: string, parcels: r
   const xs = parcels.map((p) => p.x);
   const ys = parcels.map((p) => p.y);
   const [minX, maxX, minY, maxY] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
-  const height = Math.max(SHOT_MIN_HEIGHT, maxY - minY + 1 + 2 * SHOT_MARGIN, (maxX - minX + 1 + 2 * SHOT_MARGIN) / NARROWEST_ASPECT);
+  // the push in shows 1 / SHOT_ZOOM of the shot each way at its end
+  const height = Math.max(
+    SHOT_MIN_HEIGHT,
+    (maxY - minY + 1 + 2 * SHOT_MARGIN) * SHOT_ZOOM,
+    ((maxX - minX + 1 + 2 * SHOT_MARGIN) * SHOT_ZOOM) / NARROWEST_ASPECT,
+  );
   const width = height * SHOT_ASPECT;
   // parcel space: parcel (x, y) spans [x - 1, x] × [y - 1, y]
   const cx = (minX - 1 + maxX) / 2;
   const cy = (minY - 1 + maxY) / 2;
   const rect = { xMin: cx - width / 2, xMax: cx + width / 2, yMin: cy - height / 2, yMax: cy + height / 2 };
+  // a shot reaching past the captured city would show a strip of map: a LAND that close to the edge keeps its map
+  if (rect.xMin < ORIGIN_X || rect.xMax > ORIGIN_X + SPAN || rect.yMax > ORIGIN_Y || rect.yMin < ORIGIN_Y - SPAN) return null;
   const level = Math.min(SHOT_MAX_LEVEL, levelFor((CARD_HEIGHT_PX / height) * devicePixelRatio * SHOT_ZOOM * SHARPEN));
   const tiles: ShopLandAerialShot["tiles"][number][] = [];
   for (const tile of tilesOf(rect, level)) {
     const path = satelliteTilePath(manifest, tile);
     if (path === null) return null;
     const r = tileRect(tile);
-    tiles.push({ key: tileKey(tile), url: `${base}/${path.replace(/\.ktx2$/, ".jpg")}`, left: r.xMin - rect.xMin, top: rect.yMax - r.yMax, size: tileParcels(tile.level) });
+    tiles.push({ url: `${base}/${path.replace(/\.ktx2$/, ".jpg")}`, left: r.xMin - rect.xMin, top: rect.yMax - r.yMax, size: tileParcels(tile.level) });
   }
   if (!tiles.length) return null;
   return { width, height, tiles, parcels: parcels.map((p) => ({ left: p.x - 1 - rect.xMin, top: rect.yMax - p.y })) };

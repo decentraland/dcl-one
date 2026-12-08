@@ -6,13 +6,16 @@
   z-index: 1;
   overflow: hidden;
   container-type: size;
-  opacity: 0;
   pointer-events: none;
-  transition: opacity 0.22s ease;
 }
 
-.root[data-active] {
-  opacity: 1;
+/* While hovered, in turn: the photo fades in over the map, the outline is drawn, the shot pushes in slowly, and the
+   coordinates and the call to buy come in. Leaving, all of it goes at once. */
+.frame {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  transition: opacity 0.15s ease;
 }
 
 .shot {
@@ -23,12 +26,6 @@
   aspect-ratio: var(--shot-aspect);
   transform: translate(-50%, -50%) scale(1);
   transition: transform 0.3s ease;
-}
-
-/* The slow push in while the card is hovered. */
-.root[data-active] .shot {
-  transform: translate(-50%, -50%) scale(1.12);
-  transition: transform 3.2s cubic-bezier(0.2, 0.6, 0.3, 1);
 }
 
 .tile {
@@ -49,6 +46,8 @@
   stroke-width: 3px;
   stroke-linecap: square;
   filter: drop-shadow(0 0 4px var(--dcl-brand-ruby));
+  opacity: 0;
+  transition: opacity 0.15s ease;
 }
 
 /* vector-effect is not inherited: on the path, the line stays 3px whatever the shot's scale. */
@@ -64,6 +63,11 @@
   font-size: var(--dcl-font-size-body-xs);
   font-weight: 600;
   line-height: 1.5;
+  opacity: 0;
+  transform: translateY(4px);
+  transition:
+    opacity 0.15s ease,
+    transform 0.15s ease;
 }
 
 .label {
@@ -83,10 +87,49 @@
   text-transform: uppercase;
 }
 
+.root[data-active] .frame {
+  opacity: 1;
+  transition: opacity 0.22s ease;
+}
+
+.root[data-active] .outline {
+  opacity: 1;
+  transition: opacity 0.2s ease 0.25s;
+}
+
+.root[data-active] .shot {
+  transform: translate(-50%, -50%) scale(1.12);
+  transition: transform 3.2s cubic-bezier(0.2, 0.6, 0.3, 1) 0.4s;
+}
+
+.root[data-active] .label,
+.root[data-active] .buy {
+  opacity: 1;
+  transform: none;
+  transition:
+    opacity 0.2s ease 0.6s,
+    transform 0.2s ease 0.6s;
+}
+
+/* A card narrower than the design's 220px (two to a phone's row) keeps its map: the shot is framed for 220px and up. */
+@container (max-width: 219px) {
+  .frame {
+    display: none;
+  }
+}
+
+/* Without motion the shot shows as it ends, all at once, and does not push in. */
 @media (prefers-reduced-motion: reduce) {
-  .root,
+  .frame,
+  .outline,
   .shot,
-  .root[data-active] .shot {
+  .label,
+  .buy,
+  .root[data-active] .frame,
+  .root[data-active] .outline,
+  .root[data-active] .shot,
+  .root[data-active] .label,
+  .root[data-active] .buy {
     transition: none;
   }
 

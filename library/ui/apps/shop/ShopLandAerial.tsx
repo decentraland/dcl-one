@@ -1,9 +1,10 @@
 // A drone shot over a LAND card's map: while the card is hovered or focused, photo tiles around the LAND
-// fade in over the map with the LAND outlined, and the shot zooms in slowly. The host plans the shot (which
-// tiles, where); the card loads them on its first hover only. A shot that comes out mostly black (an area the
-// capture missed) is never shown, and the map stays.
+// fade in over the map, the LAND's outline is drawn, the shot zooms in slowly, and the coordinates and a call
+// to buy come in. The host plans the shot (which tiles, where); the card loads them on its first hover only.
+// A shot that comes out mostly black (an area the capture missed) is never shown, and the map stays. A card
+// narrower than the design's 220px keeps its map (ShopLandAerial.module.css).
 
-import { useEffect, useRef, useState, type CSSProperties } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 
 import styles from './ShopLandAerial.module.css'
 
@@ -12,9 +13,9 @@ export type ShopLandAerialShot = {
   /** The shot's width and height in parcels. A card shows its middle, as wide as the card allows. */
   width: number
   height: number
-  /** Photo tiles, each a square of `size` parcels. */
-  tiles: readonly { key: string; url: string; left: number; top: number; size: number }[]
-  /** The LAND's parcels, each one parcel square; any shape, an estate's included. */
+  /** Photo tiles, each a square of `size` parcels; a tile is its URL. */
+  tiles: readonly { url: string; left: number; top: number; size: number }[]
+  /** The LAND's parcels, each one parcel square, all a whole number of parcels apart; any shape, an estate's included. */
   parcels: readonly { left: number; top: number }[]
 }
 
@@ -23,22 +24,30 @@ const DARK_SHARE = 0.7
 /** Sample pixels across the shot's width for that check. */
 const SAMPLE_WIDTH = 96
 
-/** The outline of a set of unit cells: one segment per side a cell does not share with another cell. */
+/**
+ * The outline of a set of unit cells: one segment per side a cell does not share with another cell. Neighbours are
+ * found on the whole-parcel grid the cells sit on, from the first cell, so fractional positions never split a side.
+ */
 export function outlineSegments(parcels: readonly { left: number; top: number }[]): string {
-  const cells = new Set(parcels.map((p) => `${p.left},${p.top}`))
+  const base = parcels[0]
+  if (!base) return ''
+  const cell = (p: { left: number; top: number }) => [Math.round(p.left - base.left), Math.round(p.top - base.top)] as const
+  const cells = new Set(parcels.map((p) => cell(p).join(',')))
   const has = (x: number, y: number) => cells.has(`${x},${y}`)
   const d: string[] = []
-  for (const { left: x, top: y } of parcels) {
-    if (!has(x, y - 1)) d.push(`M${x} ${y}h1`)
-    if (!has(x, y + 1)) d.push(`M${x} ${y + 1}h1`)
-    if (!has(x - 1, y)) d.push(`M${x} ${y}v1`)
-    if (!has(x + 1, y)) d.push(`M${x + 1} ${y}v1`)
+  for (const p of parcels) {
+    const [x, y] = cell(p)
+    const [left, top] = [base.left + x, base.top + y]
+    if (!has(x, y - 1)) d.push(`M${left} ${top}h1`)
+    if (!has(x, y + 1)) d.push(`M${left} ${top + 1}h1`)
+    if (!has(x - 1, y)) d.push(`M${left} ${top}v1`)
+    if (!has(x + 1, y)) d.push(`M${left + 1} ${top}v1`)
   }
   return d.join('')
 }
 
 /** Whether most of the LAND's pixels in the loaded tiles are black; false when the pixels cannot be read. */
-function mostlyDark(shot: ShopLandAerialShot, images: HTMLImageElement[]): boolean {
+function mostlyDark(shot: ShopLandAerialShot, images: ReadonlyMap<string, HTMLImageElement>): boolean {
   try {
     const scale = SAMPLE_WIDTH / shot.width
     const canvas = document.createElement('canvas')
@@ -46,17 +55,15 @@ function mostlyDark(shot: ShopLandAerialShot, images: HTMLImageElement[]): boole
     canvas.height = Math.max(1, Math.round(shot.height * scale))
     const ctx = canvas.getContext('2d', { willReadFrequently: true })
     if (!ctx) return false
-    shot.tiles.forEach((tile, i) => {
-      const img = images[i]
+    for (const tile of shot.tiles) {
+      const img = images.get(tile.url)
       if (img?.naturalWidth) ctx.drawImage(img, tile.left * scale, tile.top * scale, tile.size * scale, tile.size * scale)
-    })
+    }
     let dark = 0
     let all = 0
     for (const p of shot.parcels) {
-      const x = Math.floor(p.left * scale)
-      const y = Math.floor(p.top * scale)
       const side = Math.max(1, Math.floor(scale))
-      const data = ctx.getImageData(x, y, side, side).data
+      const data = ctx.getImageData(Math.floor(p.left * scale), Math.floor(p.top * scale), side, side).data
       for (let i = 0; i < data.length; i += 4) {
         all++
         if ((data[i] ?? 0) + (data[i + 1] ?? 0) + (data[i + 2] ?? 0) < 60) dark++
@@ -85,24 +92,30 @@ export function ShopLandAerial({
   const [active, setActive] = useState(false)
   // loaded on the first hover or focus, then kept, so a second hover shows the shot at once
   const [armed, setArmed] = useState(false)
-  const [state, setState] = useState<'loading' | 'ready' | 'dark'>('loading')
-  const images = useRef<HTMLImageElement[]>([])
-  const settled = useRef(0)
+  // each tile's answer by URL: a new plan with the same tiles keeps them, a tile with a new URL waits for its own
+  const [settled, setSettled] = useState<ReadonlySet<string>>(() => new Set())
+  const images = useRef(new Map<string, HTMLImageElement>())
+  // the plan as its tiles: a new object for the same tiles is the same shot
+  const identity = shot.tiles.map((tile) => tile.url).join('\n')
+  const [darkFor, setDarkFor] = useState<{ identity: string; dark: boolean } | null>(null)
 
   useEffect(() => {
     const card = root.current?.closest('article')
     if (!card) return
+    const engaged = () => card.matches(':hover') || card.contains(document.activeElement)
     const on = () => {
       setArmed(true)
       setActive(true)
     }
-    const off = () => setActive(card.matches(':hover') || card.contains(document.activeElement))
+    const off = () => setActive(engaged())
     // focus moves out of the card after focusout: look once it has landed
     const blur = () => queueMicrotask(off)
     card.addEventListener('pointerenter', on)
     card.addEventListener('pointerleave', off)
     card.addEventListener('focusin', on)
     card.addEventListener('focusout', blur)
+    // the shot can arrive while the card is already hovered or focused
+    if (engaged()) on()
     return () => {
       card.removeEventListener('pointerenter', on)
       card.removeEventListener('pointerleave', off)
@@ -111,18 +124,24 @@ export function ShopLandAerial({
     }
   }, [])
 
-  // a new shot (another LAND, another capture) loads again
+  const allIn = shot.tiles.length > 0 && shot.tiles.every((tile) => settled.has(tile.url))
+  // once per shot: whether the capture over the LAND came out black
   useEffect(() => {
-    settled.current = 0
-    images.current = []
-    setState('loading')
-  }, [shot])
+    if (!allIn || darkFor?.identity === identity) return
+    setDarkFor({ identity, dark: mostlyDark(shot, images.current) })
+  }, [allIn, identity, darkFor, shot])
+  const checked = darkFor?.identity === identity
+  const dark = checked && darkFor.dark
+  const state = !allIn || !checked ? 'loading' : dark ? 'dark' : 'ready'
+  const outline = useMemo(() => outlineSegments(shot.parcels), [shot.parcels])
 
-  const settle = () => {
-    settled.current++
-    if (settled.current < shot.tiles.length) return
-    setState(mostlyDark(shot, images.current) ? 'dark' : 'ready')
-  }
+  const settle = (url: string) =>
+    setSettled((was) => {
+      if (was.has(url)) return was
+      const next = new Set(was)
+      next.add(url)
+      return next
+    })
 
   if (!shot.tiles.length) return null
   return (
@@ -134,37 +153,40 @@ export function ShopLandAerial({
       aria-hidden="true"
       style={{ '--shot-aspect': `${shot.width} / ${shot.height}`, '--shot-ratio': shot.width / shot.height } as CSSProperties}
     >
-      {armed && state !== 'dark' ? (
-        <span className={styles.shot}>
-          {shot.tiles.map((tile, i) => (
-            <img
-              key={tile.key}
-              ref={(img) => {
-                if (img) images.current[i] = img
-              }}
-              className={styles.tile}
-              src={tile.url}
-              alt=""
-              draggable={false}
-              decoding="async"
-              crossOrigin="anonymous"
-              onLoad={settle}
-              onError={settle}
-              style={{
-                left: `${(tile.left / shot.width) * 100}%`,
-                top: `${(tile.top / shot.height) * 100}%`,
-                width: `${(tile.size / shot.width) * 100}%`,
-                height: `${(tile.size / shot.height) * 100}%`
-              }}
-            />
-          ))}
-          <svg className={styles.outline} viewBox={`0 0 ${shot.width} ${shot.height}`} preserveAspectRatio="none">
-            <path d={outlineSegments(shot.parcels)} />
-          </svg>
-        </span>
-      ) : null}
-      {label ? <span className={styles.label}>{label}</span> : null}
-      {buy ? <span className={styles.buy}>Buy</span> : null}
+      <span className={styles.frame}>
+        {armed && !dark ? (
+          <span className={styles.shot}>
+            {shot.tiles.map((tile) => (
+              <img
+                key={tile.url}
+                ref={(img) => {
+                  if (img) images.current.set(tile.url, img)
+                  else images.current.delete(tile.url)
+                }}
+                className={styles.tile}
+                src={tile.url}
+                alt=""
+                draggable={false}
+                decoding="async"
+                crossOrigin="anonymous"
+                onLoad={() => settle(tile.url)}
+                onError={() => settle(tile.url)}
+                style={{
+                  left: `${(tile.left / shot.width) * 100}%`,
+                  top: `${(tile.top / shot.height) * 100}%`,
+                  width: `${(tile.size / shot.width) * 100}%`,
+                  height: `${(tile.size / shot.height) * 100}%`
+                }}
+              />
+            ))}
+            <svg className={styles.outline} viewBox={`0 0 ${shot.width} ${shot.height}`} preserveAspectRatio="none">
+              <path d={outline} />
+            </svg>
+          </span>
+        ) : null}
+        {label ? <span className={styles.label}>{label}</span> : null}
+        {buy ? <span className={styles.buy}>Buy</span> : null}
+      </span>
     </span>
   )
 }

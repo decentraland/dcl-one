@@ -8,8 +8,8 @@ const shot: ShopLandAerialShot = {
   width: 10,
   height: 4,
   tiles: [
-    { key: '7/1,1', url: '/t/a.jpg', left: -1, top: -0.5, size: 5 },
-    { key: '7/2,1', url: '/t/b.jpg', left: 4, top: -0.5, size: 5 }
+    { url: '/t/a.jpg', left: -1, top: -0.5, size: 5 },
+    { url: '/t/b.jpg', left: 4, top: -0.5, size: 5 }
   ],
   parcels: [
     { left: 4, top: 1.5 },
@@ -113,6 +113,91 @@ describe('ShopLandAerial', () => {
       fireEvent.error(tiles()[1]!)
     })
     expect(layer().dataset.state).toBe('ready')
+  })
+
+  it('keeps a shot that a new plan repeats, and waits only for a tile whose capture changed', () => {
+    const { card, layer, tiles, loadAll, rerender } = renderInCard()
+    fireEvent.pointerEnter(card)
+    loadAll()
+    expect(layer().dataset.state).toBe('ready')
+    const a = tiles()[0]
+    // the same tiles in a new plan (a manifest read with no change)
+    const same = { ...shot, tiles: shot.tiles.map((t) => ({ ...t })) }
+    rerender(
+      <article data-testid="card">
+        <a href="/land">LAND</a>
+        <ShopLandAerial shot={same} />
+      </article>
+    )
+    expect(layer().dataset.state).toBe('ready')
+    expect(tiles()[0]).toBe(a)
+    // a new capture of one tile: that one is a new image, the other keeps its element and its answer
+    const recaptured = { ...shot, tiles: [{ ...shot.tiles[0]!, url: '/t/a2.jpg' }, shot.tiles[1]!] }
+    rerender(
+      <article data-testid="card">
+        <a href="/land">LAND</a>
+        <ShopLandAerial shot={recaptured} />
+      </article>
+    )
+    expect(layer().dataset.state).toBe('loading')
+    expect(tiles().map((img) => img.getAttribute('src'))).toEqual(['/t/a2.jpg', '/t/b.jpg'])
+    act(() => fireEvent.load(tiles()[0]!))
+    expect(layer().dataset.state).toBe('ready')
+  })
+
+  it('checks the new capture for black too', () => {
+    const { card, layer, tiles, loadAll, rerender } = renderInCard()
+    fireEvent.pointerEnter(card)
+    loadAll()
+    expect(layer().dataset.state).toBe('ready')
+    const black = { data: new Uint8ClampedArray(4 * 64).fill(0) }
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      drawImage: vi.fn(),
+      getImageData: vi.fn(() => black)
+    } as unknown as CanvasRenderingContext2D)
+    vi.spyOn(HTMLImageElement.prototype, 'naturalWidth', 'get').mockReturnValue(1024)
+    rerender(
+      <article data-testid="card">
+        <a href="/land">LAND</a>
+        <ShopLandAerial shot={{ ...shot, tiles: [{ ...shot.tiles[0]!, url: '/t/a2.jpg' }, shot.tiles[1]!] }} />
+      </article>
+    )
+    act(() => fireEvent.load(tiles()[0]!))
+    expect(layer().dataset.state).toBe('dark')
+  })
+
+  it('arms at once when the shot arrives on a card already focused or hovered, and loads nothing on an idle card', () => {
+    const view = render(
+      <article data-testid="card">
+        <a href="/land">LAND</a>
+      </article>
+    )
+    act(() => view.getByText('LAND').focus())
+    view.rerender(
+      <article data-testid="card">
+        <a href="/land">LAND</a>
+        <ShopLandAerial shot={shot} />
+      </article>
+    )
+    expect(view.getByTestId('card').querySelectorAll('img')).toHaveLength(2)
+    view.unmount()
+
+    const matches = Element.prototype.matches
+    vi.spyOn(Element.prototype, 'matches').mockImplementation(function (this: Element, selector: string) {
+      return selector === ':hover' ? this.getAttribute('data-testid') === 'hovered' : matches.call(this, selector)
+    })
+    const hovered = render(
+      <article data-testid="hovered">
+        <ShopLandAerial shot={shot} />
+      </article>
+    )
+    expect(hovered.getByTestId('hovered').querySelectorAll('img')).toHaveLength(2)
+    const idle = render(
+      <article data-testid="idle">
+        <ShopLandAerial shot={shot} />
+      </article>
+    )
+    expect(idle.getByTestId('idle').querySelectorAll('img')).toHaveLength(0)
   })
 
   it('writes the coordinates and a call to buy when asked', () => {

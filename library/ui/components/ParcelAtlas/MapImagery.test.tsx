@@ -2,10 +2,10 @@
 import { act, fireEvent, render, renderHook } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
-import { MapImagery, useStableImages, type MapImage } from "./MapImagery";
+import { MapImagery, RETRY_MS, useStableImages, type MapImage } from "./MapImagery";
 import { InteractiveParcelMap } from "./InteractiveParcelMap";
 
-const image = (key: string, left = 0, top = 0, size = 40): MapImage => ({ key, url: `/tiles/${key}.jpg`, left, top, size });
+const image = (name: string, left = 0, top = 0, size = 40): MapImage => ({ url: `/tiles/${name}.jpg`, left, top, size });
 const shown = (container: HTMLElement) => [...container.querySelectorAll("img")].map((img) => img.getAttribute("src"));
 const settle = (container: HTMLElement, keys: string[], how: "load" | "error" = "load") =>
   act(() => {
@@ -42,6 +42,57 @@ describe("MapImagery", () => {
     expect(shown(container)).toEqual(["/tiles/c.jpg", "/tiles/d.jpg"]);
   });
 
+  it("shows a new capture of a tile at once, and keeps the element of a tile whose capture stayed", () => {
+    const { container, rerender } = render(<MapImagery images={[image("v1/A"), image("v1/B", 40)]} />);
+    settle(container, ["v1/A", "v1/B"]);
+    const b = container.querySelector('img[src="/tiles/v1/B.jpg"]');
+    // the same view, section A captured again
+    rerender(<MapImagery images={[image("v2/A"), image("v1/B", 40)]} />);
+    expect(shown(container)).toEqual(["/tiles/v1/A.jpg", "/tiles/v2/A.jpg", "/tiles/v1/B.jpg"]);
+    expect(container.querySelector('img[src="/tiles/v1/B.jpg"]')).toBe(b);
+    settle(container, ["v2/A"]);
+    expect(shown(container)).toEqual(["/tiles/v2/A.jpg", "/tiles/v1/B.jpg"]);
+  });
+
+  it("keeps the last view under an image that comes back until it has loaded again", () => {
+    const { container, rerender } = render(<MapImagery images={[image("A")]} />);
+    settle(container, ["A"]);
+    rerender(<MapImagery images={[image("B")]} />);
+    settle(container, ["B"]);
+    expect(shown(container)).toEqual(["/tiles/B.jpg"]);
+    // back to A: it is a new element, which has not loaded yet, so B stays under it
+    rerender(<MapImagery images={[image("A")]} />);
+    expect(shown(container)).toEqual(["/tiles/B.jpg", "/tiles/A.jpg"]);
+    settle(container, ["A"]);
+    expect(shown(container)).toEqual(["/tiles/A.jpg"]);
+  });
+
+  it("asks for a failed image again, further apart each time, then leaves it", () => {
+    vi.useFakeTimers();
+    try {
+      const { container } = render(<MapImagery images={[image("A")]} />);
+      const first = container.querySelector("img");
+      settle(container, ["A"], "error");
+      act(() => vi.advanceTimersByTime(RETRY_MS[0] - 1));
+      expect(container.querySelector("img")).toBe(first);
+      act(() => vi.advanceTimersByTime(1));
+      // a new element: a new request, with no pan or zoom
+      const second = container.querySelector("img");
+      expect(second).not.toBe(first);
+      expect(second?.getAttribute("src")).toBe("/tiles/A.jpg");
+      settle(container, ["A"], "error");
+      act(() => vi.advanceTimersByTime(RETRY_MS[1]));
+      settle(container, ["A"], "error");
+      act(() => vi.advanceTimersByTime(RETRY_MS[2]));
+      const last = container.querySelector("img");
+      settle(container, ["A"], "error");
+      act(() => vi.advanceTimersByTime(10 * RETRY_MS[2]));
+      expect(container.querySelector("img")).toBe(last);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps the same element for an image that goes from the new view to the kept ones", () => {
     const { container, rerender } = render(<MapImagery images={[image("a")]} />);
     settle(container, ["a"]);
@@ -52,7 +103,7 @@ describe("MapImagery", () => {
 });
 
 describe("useStableImages", () => {
-  it("answers the same array while the keys stay the same, and the new one when they change", () => {
+  it("answers the same array while the URLs stay the same, and the new one when they change", () => {
     const first = [image("a"), image("b")];
     const { result, rerender } = renderHook(({ images }) => useStableImages(images), { initialProps: { images: first } });
     rerender({ images: [image("a"), image("b")] });

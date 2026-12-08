@@ -714,6 +714,25 @@ describe("LandMap satellite", () => {
     expect(container.querySelector('.shop-landmap__stage img[src*="/v1/map.png"]')).not.toBeNull();
   });
 
+  it("keeps the photos it has when a later manifest read fails", async () => {
+    stubBrowser();
+    const fetchMock = serve(200, { sections: { "3,3": "2026-11-12-notch", "4,4": "2026-11-12-notch" } });
+    const client = new QueryClient();
+    const { container } = render(
+      <QueryClientProvider client={client}>
+        <LandMap tiles={null} satellite initialZoom={10} center={{ x: 0, y: 0 }} />
+      </QueryClientProvider>,
+    );
+    await vi.waitFor(() => expect(photos(container).length).toBeGreaterThan(0));
+    const before = photos(container);
+    fetchMock.mockImplementation(async () => new Response("satellite map manifest upstream failed", { status: 502 }));
+    await act(async () => {
+      await client.refetchQueries({ queryKey: ["satellite-maps"] });
+    });
+    expect(fetchMock.mock.calls.length).toBeGreaterThan(1);
+    expect(photos(container)).toEqual(before);
+  });
+
   it("shows the atlas alone where the node serves no satellite tiles, and asks nothing without `satellite`", async () => {
     stubBrowser();
     const fetchMock = serve(404, "satellite map tiles off on this node");

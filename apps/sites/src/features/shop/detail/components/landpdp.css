@@ -343,6 +343,12 @@
 .shop-landpdp__nearby [data-testid="land-card"] {
   width: 305px;
 }
+/* Where the page's margin is 16px, the arrows come inside the row, so the next one is not cut at the page's edge. */
+@media (max-width: 768px) {
+  .shop-landpdp__nearby {
+    --paged-rail-arrow-outset: 0px;
+  }
+}
 .shop-landpdp__section-head {
   display: flex;
   align-items: center;

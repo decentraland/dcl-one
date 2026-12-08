@@ -33,9 +33,11 @@
   scroll-snap-align: start;
   flex: none;
 }
+/* The arrows stand `--paged-rail-arrow-outset` (20px by default) outside the row; a host with a narrow page margin
+   brings them in. */
 .arrows {
   position: absolute;
-  inset: 0 -40px var(--dcl-space-16);
+  inset: 0 calc(-20px - var(--paged-rail-arrow-outset, 20px)) var(--dcl-space-16);
   pointer-events: none;
   opacity: 0;
 }
