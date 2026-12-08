@@ -5477,6 +5477,119 @@
       ]
     },
     {
+      "setId": "15724:581",
+      "name": "button-credits",
+      "page": "",
+      "kind": "set",
+      "properties": {
+        "label#15724:33": {
+          "type": "TEXT",
+          "default": "Buy credits"
+        },
+        "state": {
+          "type": "VARIANT",
+          "default": "default",
+          "options": [
+            "default",
+            "hover",
+            "pressed",
+            "disabled",
+            "loading"
+          ]
+        },
+        "viewport": {
+          "type": "VARIANT",
+          "default": "desktop",
+          "options": [
+            "desktop",
+            "mobile"
+          ]
+        }
+      },
+      "variants": [
+        {
+          "id": "15724:537",
+          "name": "state=default, viewport=desktop",
+          "props": {
+            "state": "default",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "15724:542",
+          "name": "state=hover, viewport=desktop",
+          "props": {
+            "state": "hover",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "15724:548",
+          "name": "state=pressed, viewport=desktop",
+          "props": {
+            "state": "pressed",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "15724:554",
+          "name": "state=disabled, viewport=desktop",
+          "props": {
+            "state": "disabled",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "15724:559",
+          "name": "state=default, viewport=mobile",
+          "props": {
+            "state": "default",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "15724:564",
+          "name": "state=hover, viewport=mobile",
+          "props": {
+            "state": "hover",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "15724:570",
+          "name": "state=pressed, viewport=mobile",
+          "props": {
+            "state": "pressed",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "15724:576",
+          "name": "state=disabled, viewport=mobile",
+          "props": {
+            "state": "disabled",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "15840:395",
+          "name": "state=loading, viewport=desktop",
+          "props": {
+            "state": "loading",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "15840:403",
+          "name": "state=loading, viewport=mobile",
+          "props": {
+            "state": "loading",
+            "viewport": "mobile"
+          }
+        }
+      ]
+    },
+    {
       "setId": "15785:43185",
       "name": "Close Button",
       "page": "",
