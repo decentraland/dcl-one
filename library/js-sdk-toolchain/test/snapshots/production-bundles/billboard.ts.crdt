@@ -1,4 +1,4 @@
-SCENE_COMPILED_JS_SIZE_PROD=358.5k bytes
+SCENE_COMPILED_JS_SIZE_PROD=358.7k bytes
 (start empty vm 0.21.0-3680274614.commit-1808aa1)
   OPCODES ~= 0k
   MALLOC_COUNT = 1005
@@ -10,7 +10,7 @@ EVAL test/snapshots/production-bundles/billboard.js
   REQUIRE: ~system/Runtime
   REQUIRE: ~system/Runtime
   OPCODES ~= 95k
-  MALLOC_COUNT = 22116
+  MALLOC_COUNT = 22128
   ALIVE_OBJS_DELTA ~= 4.81k
 CALL onStart()
   OPCODES ~= 1k
@@ -53,7 +53,7 @@ CALL onUpdate(0)
   Scene: PUT_COMPONENT e=0x205 c=1018 t=1 data={"mesh":{"$case":"plane","plane":{"uvs":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,1,1,0,0,0]}}}
   Scene: PUT_COMPONENT e=0x0 c=1218 t=1 data={"touchInputs":[{"inputAction":2,"hide":true},{"inputAction":10,"hide":true},{"inputAction":11,"hide":true},{"inputAction":12,"hide":true},{"inputAction":13,"hide":true}],"hideJoystick":false,"hideCrosshair":false}
   OPCODES ~= 119k
-  MALLOC_COUNT = 430
+  MALLOC_COUNT = 428
   ALIVE_OBJS_DELTA ~= 0.12k
 CALL onUpdate(0.1)
   Scene: PUT_COMPONENT e=0x200 c=1 t=2 data={"position":{"x":8,"y":3.0420734882354736,"z":1},"rotation":{"x":0,"y":0,"z":0,"w":1},"scale":{"x":2,"y":2,"z":2},"parent":0}
@@ -79,4 +79,4 @@ CALL onUpdate(0.1)
   OPCODES ~= 14k
   MALLOC_COUNT = 0
   ALIVE_OBJS_DELTA ~= 0.00k
-  MEMORY_USAGE_COUNT ~= 1528.55k bytes
+  MEMORY_USAGE_COUNT ~= 1529.65k bytes

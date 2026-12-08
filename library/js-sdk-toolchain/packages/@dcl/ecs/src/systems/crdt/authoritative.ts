@@ -51,6 +51,8 @@ export function authoritativeCrdtSceneSystem(
   builtWith: BuiltWith
 ) {
   const transports: Transport[] = []
+  // The renderer answers on its next frame: sending to it last keeps the other transports from waiting for that frame
+  const sendOrder: { transport: Transport; id: number }[] = []
   // the native core of the transport that brought one, when this engine takes it
   let core: NativeCore | undefined
   let coreTransport: Transport | undefined
@@ -451,12 +453,12 @@ export function authoritativeCrdtSceneSystem(
     }
 
     // Simple transport broadcasting - no network-specific transforms
-    for (const transport of transports) {
+    for (const { transport, id: transportId } of sendOrder) {
       const transportBuffer = new ReadWriteByteBuffer()
 
       for (const message of crdtMessages) {
         // Avoid echo messages
-        if (message.transportId === transports.indexOf(transport)) continue
+        if (message.transportId === transportId) continue
 
         // Check if transport wants this message
         if (transport.filter(message)) {
@@ -464,14 +466,19 @@ export function authoritativeCrdtSceneSystem(
         }
       }
 
-      if (shared && core && transport === coreTransport) {
-        // what was written here goes after what the core writes for every other entity
-        const { received, written } = core.flush([], transportBuffer.toBinary())
-        reportWrittenByCore(written)
-        const reply = await received
-        if (reply.byteLength && transport.onmessage) transport.onmessage(reply)
-      } else {
-        await transport.send(transportBuffer.toBinary())
+      // A failing transport must not skip the ones after it: the renderer, last, closes the host's tick
+      try {
+        if (shared && core && transport === coreTransport) {
+          // what was written here goes after what the core writes for every other entity
+          const { received, written } = core.flush([], transportBuffer.toBinary())
+          reportWrittenByCore(written)
+          const reply = await received
+          if (reply.byteLength && transport.onmessage) transport.onmessage(reply)
+        } else {
+          await transport.send(transportBuffer.toBinary())
+        }
+      } catch (error) {
+        console.error(`[ecs] ${transport.type} transport failed to send:`, error)
       }
     }
   }
@@ -482,6 +489,9 @@ export function authoritativeCrdtSceneSystem(
    */
   function addTransport(transport: Transport) {
     const id = transports.push(transport) - 1
+    const firstRenderer = sendOrder.findIndex((entry) => entry.transport.type === 'renderer')
+    if (transport.type === 'renderer' || firstRenderer === -1) sendOrder.push({ transport, id })
+    else sendOrder.splice(firstRenderer, 0, { transport, id })
     transport.onmessage = parseChunkMessage(id)
     // (a core that cannot be told what the bundle's SDK does, or cannot take an authoritative
     // put, is from before there were bundles of this SDK and is not taken: the engine then
