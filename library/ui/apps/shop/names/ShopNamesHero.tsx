@@ -19,11 +19,24 @@ import styles from './ShopNamesHero.module.css'
 /** What the nametag reads while no NAME is typed. */
 export const SHOP_NAMETAG_PLACEHOLDER = 'YourName'
 
+/**
+ * The wearable-preview camera (Babylon) that frames the live avatar as the full-body snapshot frames it, in the
+ * snapshot's box: the head at the same height and the same size whatever the outfit, so the swap from the snapshot
+ * to the live avatar doesn't jump. Without it Babylon fits its camera to each outfit.
+ */
+export const SHOP_NAMES_HERO_CAMERA = { disableAutoCenter: true, offsetY: 0.93, zoomScale: 0.69 } as const
+
 export type ShopNamesHeroProps = {
   title?: string
   subtitle?: string
   /** The visitor's full-body render; without it (signed out, or no snapshot) Decentraland's default avatar. */
   avatar?: string
+  /**
+   * The visitor's live avatar in the snapshot's place: given the snapshot image, returns what the avatar's box draws
+   * (the image until the live avatar has drawn, and again if it can't). The box is decorative and takes no pointer,
+   * touch or focus. Without it the box draws the image.
+   */
+  live?: (snapshot: ReactNode) => ReactNode
   /** The typed NAME, already cleaned. */
   value: string
   onChange: (value: string) => void
@@ -64,6 +77,7 @@ export function ShopNamesHero({
   title = 'Get your unique NAME!',
   subtitle = 'Activate the full potential of Decentraland citizenship with a unique NAME & your own World!',
   avatar,
+  live,
   value,
   onChange,
   clean = (raw) => raw,
@@ -86,17 +100,22 @@ export function ShopNamesHero({
   const [focused, setFocused] = useState(false)
   const [brokenAvatar, setBrokenAvatar] = useState<string | null>(null)
   const body = avatar && brokenAvatar !== avatar ? avatar : defaultAvatar
+  const snapshot = (
+    <img
+      className={styles.body}
+      src={body}
+      alt=""
+      onError={body === avatar ? () => setBrokenAvatar(avatar) : undefined}
+    />
+  )
   return (
     <section className={styles.hero} aria-labelledby={titleId} data-testid="names-hero">
       <div className={styles.avatar}>
         <ShopNametagPreview name={value} typing={focused} />
         <div className={styles.crop}>
-          <img
-            className={styles.body}
-            src={body}
-            alt=""
-            onError={body === avatar ? () => setBrokenAvatar(avatar) : undefined}
-          />
+          <div className={styles.stage} inert aria-hidden="true" data-testid="names-hero-stage">
+            {live ? live(snapshot) : snapshot}
+          </div>
         </div>
       </div>
       <div className={styles.content}>

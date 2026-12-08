@@ -74,16 +74,28 @@
     overflow: hidden;
   }
 
-  /* The profile's full-body snapshot (256x512, the avatar from about 10% to 89% of its height) scaled so the avatar
-     stands as tall as the design's 747px figure, its head at the top of the crop, which cuts it at the waist. */
-  .body {
+  /* The avatar's box: the profile's full-body snapshot's (256x512, the avatar from about 10% to 89% of its height)
+     scaled so the avatar stands as tall as the design's 747px figure, its head at the top of the crop, which cuts it
+     at the waist. The live avatar's preview fills the same box, framed as the snapshot is. Decorative: it takes no
+     pointer or touch, so the page scrolls through it. */
+  .stage {
     position: absolute;
     top: -100px;
     left: 50%;
+    width: 473px;
     height: 946px;
-    max-width: none;
     transform: translateX(-50%);
     pointer-events: none;
+  }
+
+  /* The snapshot at the box's height, centred: a render that isn't 1:2 keeps its own width. */
+  .body {
+    position: absolute;
+    top: 0;
+    left: 50%;
+    height: 100%;
+    max-width: none;
+    transform: translateX(-50%);
   }
 
   .content {
@@ -433,8 +445,9 @@
       width: 260px;
     }
 
-    .body {
+    .stage {
       top: -61px;
+      width: 288px;
       height: 576px;
     }
 

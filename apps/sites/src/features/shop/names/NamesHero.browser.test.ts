@@ -106,3 +106,55 @@ describe.each([
     }
   }, 60_000);
 });
+
+type Stage = {
+  /** The avatar column's width, and the crop's box. */
+  column: number;
+  crop: { width: number; height: number; centre: number };
+  /** The avatar's box (the live avatar's stage), in the crop: its size, its top and its centre's offset. */
+  stage: { width: number; height: number; top: number; centre: number };
+  /** The picture, in the avatar's box. */
+  picture: { left: number; top: number; width: number; height: number };
+  pointer: string;
+  /** Whether a press on the crop's middle lands on the avatar's box. */
+  hitsStage: boolean;
+};
+
+const MEASURE_STAGE = `(() => {
+  const stage = document.querySelector('[data-testid="names-hero-stage"]');
+  const crop = stage.parentElement;
+  const r = (e) => e.getBoundingClientRect();
+  const s = r(stage), c = r(crop), p = r(stage.querySelector("img")), col = r(crop.parentElement);
+  const hit = document.elementFromPoint(c.left + c.width / 2, c.top + c.height / 2);
+  return {
+    column: col.width,
+    crop: { width: c.width, height: c.height, centre: c.left + c.width / 2 - (col.left + col.width / 2) },
+    stage: { width: s.width, height: s.height, top: s.top - c.top, centre: s.left + s.width / 2 - (c.left + c.width / 2) },
+    picture: { left: p.left - s.left, top: p.top - s.top, width: p.width, height: p.height },
+    pointer: getComputedStyle(stage).pointerEvents,
+    hitsStage: !!hit && stage.contains(hit),
+  };
+})()`;
+
+describe.each([
+  // [viewport, width, height, the crop's widest and its height, the avatar box's width, height and top in the crop]
+  ["large desktop", 1920, 1080, null, 383, 473, 946, -100],
+  ["desktop", 1280, 800, null, 233, 288, 576, -61],
+  ["phone", 390, 844, null, 233, 288, 576, -61],
+  ["narrowest phone", 320, 640, null, 233, 288, 576, -61],
+] as const)("the avatar at %s (%i px)", (_, width, height, cropMax, cropHeight, stageWidth, stageHeight, stageTop) => {
+  it("stands in the snapshot's box, which the live avatar fills, and lets presses through", async () => {
+    await page.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+    await page.load();
+    await until(`document.querySelector('[data-state="idle"] img[src*="default-avatar-body"]')?.complete`);
+    const m = await evaluate<Stage>(MEASURE_STAGE);
+    expect(m.crop.width).toBeCloseTo(cropMax === null ? m.column : Math.min(cropMax, m.column), 1);
+    expect(m.crop.height).toBe(cropHeight);
+    expect(m.crop.centre).toBeCloseTo(0, 1);
+    expect(m.stage).toEqual({ width: stageWidth, height: stageHeight, top: stageTop, centre: 0 });
+    // The picture fills the box: the default avatar is 1:2, as the profile snapshots are.
+    expect(m.picture).toEqual({ left: 0, top: 0, width: stageWidth, height: stageHeight });
+    expect(m.pointer).toBe("none");
+    expect(m.hitsStage).toBe(false);
+  }, 60_000);
+});

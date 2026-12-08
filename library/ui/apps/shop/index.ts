@@ -71,6 +71,7 @@ export { ShopLandCard } from './ShopPropertyCards'
 export { ShopNameCard } from './ui/ShopNameCard'
 export { ShopNamesTabs, type ShopNamesSection, type ShopNamesTabsProps } from './names/ShopNamesTabs'
 export {
+  SHOP_NAMES_HERO_CAMERA,
   SHOP_NAMETAG_PLACEHOLDER,
   ShopNamesHero,
   ShopNametagPreview,
