@@ -90,7 +90,7 @@
 
 .metrics {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--dcl-space-16);
   margin: 0;
 }
@@ -144,10 +144,6 @@
   background: var(--dcl-neutrals-shadow);
   font-size: var(--dcl-font-size-body-sm);
   color: var(--dcl-text-secondary);
-}
-
-.snapshot strong {
-  color: var(--dcl-brand-yellow);
 }
 
 .snapshot p {

@@ -15,7 +15,7 @@ export function BountyPage() {
           <div className={styles.titleRow}>
             <h1>Bug bounty</h1>
             <Tag variant="category" tone="orange">
-              Paused
+              Live
             </Tag>
           </div>
           <p className={styles.subtitle}>Help protect a world built and owned by its users.</p>
@@ -44,18 +44,6 @@ export function BountyPage() {
               <dt>Maximum Bounty</dt>
               <dd>$250,000</dd>
             </div>
-            <div className={styles.metric}>
-              <dt>Live Since</dt>
-              <dd>
-                <time dateTime="2022-07-05">05 July 2022</time>
-              </dd>
-            </div>
-            <div className={styles.metric}>
-              <dt>Last Updated</dt>
-              <dd>
-                <time dateTime="2026-09-09">09 September 2026</time>
-              </dd>
-            </div>
           </dl>
           <div className={styles.requirements}>
             <ul>
@@ -67,11 +55,6 @@ export function BountyPage() {
             </Button>
           </div>
           <div className={styles.snapshot}>
-            <strong>Internal reference · Saved program snapshot</strong>
-            <p>
-              Saved snapshot for internal review. Dates, rewards and status are not updated
-              automatically.
-            </p>
             <p>
               Reward figures differ between the table and the narrative.{' '}
               <a className={styles.link} href="#severity">
@@ -129,7 +112,7 @@ export function BountyPage() {
                   <div className={styles['amounts']}>
                     {' '}
                     <strong>Max: $3,000</strong>
-                    <span>Min: $1,500</span>
+                    <span>Min: $100</span>
                   </div>
                   <p>Primacy of Rules</p>
                 </div>
@@ -137,15 +120,16 @@ export function BountyPage() {
                   <h4>High</h4>
                   <div className={styles['amounts']}>
                     {' '}
-                    <strong>Max: $1,500</strong>
-                    <span>Min: $1,000</span>
+                    <strong>Max: $1,000</strong>
+                    <span>Min: $500</span>
                   </div>
                   <p>Primacy of Rules</p>
                 </div>
                 <div className={[styles['reward'], styles['medium']].join(' ')}>
                   <h4>Medium</h4>
                   <div className={styles['amounts']}>
-                    <span>Flat: $1,000</span>
+                    <strong>Max: $500</strong>
+                    <span>Min: $100</span>
                   </div>
                   <p>Primacy of Rules</p>
                 </div>
@@ -1735,7 +1719,7 @@ export function BountyPage() {
                   High; no separate Critical contract tier is configured.
                 </p>
                 <h4>Websites and applications</h4>
-                <p className={styles['tier-reward']}>Reward: $1,500–$3,000.</p>
+                <p className={styles['tier-reward']}>Reward: $100–$3,000.</p>
                 <ul>
                   <li data-impact-id="2895">
                     Retrieve sensitive data/files from a running server such as /etc/shadow,
@@ -1778,7 +1762,7 @@ export function BountyPage() {
                   <li data-impact-id="2883">Minting assets from unauthorized addresses</li>
                 </ul>
                 <h4>Websites and applications</h4>
-                <p className={styles['tier-reward']}>Reward: $1,000–$1,500.</p>
+                <p className={styles['tier-reward']}>Reward: $500–$1,000.</p>
                 <ul>
                   <li data-impact-id="2884">
                     Improperly disclosing confidential user information such as email address, phone
@@ -1807,7 +1791,7 @@ export function BountyPage() {
                   <li data-impact-id="2890">Controlled loss of user assets</li>
                 </ul>
                 <h4>Websites and applications</h4>
-                <p className={styles['tier-reward']}>Reward: $1,000 flat.</p>
+                <p className={styles['tier-reward']}>Reward: $100–$500.</p>
                 <ul>
                   <li data-impact-id="6316">
                     Changing sensitive details of other users (including modifying browser
@@ -2215,12 +2199,11 @@ export function BountyPage() {
             <h2 id="reporting-heading">Reporting guidance</h2>
             <div className={[styles['plain-panel'], styles['prose']].join(' ')}>
               <p>
-                This page is an internal reference to a saved program snapshot. The snapshot marks
-                the program as <strong>Paused</strong>.
+                The bug bounty program is <strong>Live</strong>.
               </p>
               <p>
-                No report submission channel is configured here. Ask the internal program team for
-                the current status, scope and reporting process.
+                No report submission channel is configured here. Ask the program team for the
+                reporting process.
               </p>
             </div>
           </section>

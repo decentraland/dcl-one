@@ -20,13 +20,17 @@ describe('BountyPage', () => {
     ).toHaveAttribute('href', 'https://rpc-social-service-ea.decentraland.org')
   })
 
-  it('shows the paused snapshot and preserves the conflicting reward figures', () => {
+  it('shows the live program and updated website rewards', () => {
     render(<BountyPage />)
     expect(screen.getByRole('heading', { level: 1, name: 'Bug bounty' })).toBeInTheDocument()
-    expect(screen.getAllByText('Paused').length).toBeGreaterThan(0)
-    expect(
-      screen.getByText(/Dates, rewards and status are not updated automatically/)
-    ).toBeInTheDocument()
+    expect(screen.getAllByText('Live')).toHaveLength(2)
+    expect(screen.queryByText('Paused')).not.toBeInTheDocument()
+    expect(screen.queryByText('Live Since')).not.toBeInTheDocument()
+    expect(screen.queryByText('Last Updated')).not.toBeInTheDocument()
+    expect(screen.queryByText(/snapshot/i)).not.toBeInTheDocument()
+    expect(screen.getByText('Reward: $100–$3,000.')).toBeInTheDocument()
+    expect(screen.getByText('Reward: $500–$1,000.')).toBeInTheDocument()
+    expect(screen.getByText('Reward: $100–$500.')).toBeInTheDocument()
     expect(screen.getByText(/USD 500,000 cap and a USD 20,000 minimum/)).toHaveTextContent(
       '$5,000–$250,000'
     )

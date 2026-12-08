@@ -19607,11 +19607,11 @@
     },
     {
       "path": "library/ui/apps/sites/legal/BountyPage.module.css",
-      "sha256": "3c489d016096c88833d23968f5e697f16234bc42c41215b44d51ddbee2abc69f"
+      "sha256": "6dfd06a7c35d0861d12c792aad27818913a3fda2314ab9aaf7e8fd43c6354b93"
     },
     {
       "path": "library/ui/apps/sites/legal/BountyPage.tsx",
-      "sha256": "e5c6a63c5c68a7dff0f0f9f345975f1ed4592a75dd5d461adadfbd1780477a34"
+      "sha256": "00677900fc6d23ca6b707a78c142b3a4c35476bca4c4382a17fc5d372b600dda"
     },
     {
       "path": "library/ui/apps/sites/legal/LegalIcon.tsx",
