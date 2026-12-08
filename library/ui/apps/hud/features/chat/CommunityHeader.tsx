@@ -7,7 +7,8 @@ import { createPortal } from 'react-dom'
 import type { CommunityConversation } from '../session/useEngineSession'
 import { Avatar, ContextMenu, ControlButton } from '../../design'
 import { openCommunityModal } from '../communities/CommunityModal'
-import { ConversationMenu, MENU_LAYER, useAnchoredMenu } from './ConversationMenu'
+import { trackCommunityProfileClick } from '@explorer-core/features/communities/analytics'
+import { CHAT_MENU_WIDTH, ConversationMenu, MENU_LAYER, useAnchoredMenu } from './ConversationMenu'
 import playersIcon from '../../assets/chat/players.png'
 import styles from './Chat.module.css'
 import { Button, MaskIcon } from '@dcl/one-ui'
@@ -45,7 +46,7 @@ export function CommunityHeader({
         <ConversationMenu
           channel={community.key}
           entries={[
-            { label: VIEW_COMMUNITY, onClick: () => openCommunityModal(community.id, () => undefined) },
+            { label: VIEW_COMMUNITY, onClick: () => viewCommunity(community.id) },
             { label: 'Delete Chat History', danger: true, onClick: onDelete },
             { label: 'Close conversation', onClick: onClose }
           ]}
@@ -57,6 +58,11 @@ export function CommunityHeader({
 
 const VIEW_COMMUNITY = 'View Community'
 const underTitle = (r: DOMRect): { left: number; top: number } => ({ left: r.left, top: r.bottom })
+
+function viewCommunity(communityId: string): void {
+  trackCommunityProfileClick(communityId)
+  openCommunityModal(communityId, () => undefined)
+}
 
 /** The thumbnail and name: a press opens a menu under them with View Community. */
 function CommunityTitle({ community }: { community: CommunityConversation }): React.JSX.Element {
@@ -80,13 +86,13 @@ function CommunityTitle({ community }: { community: CommunityConversation }): Re
         createPortal(
           <div ref={menu} className={styles.menuLayer} style={at} {...{ [MENU_LAYER]: '' }}>
             <ContextMenu
-              variant="sheet"
+              width={CHAT_MENU_WIDTH}
               items={[
                 {
                   label: VIEW_COMMUNITY,
                   onClick: () => {
                     close()
-                    openCommunityModal(community.id, () => undefined)
+                    viewCommunity(community.id)
                   }
                 }
               ]}

@@ -22,7 +22,7 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use sqlx::postgres::PgPoolOptions;
 use tower::ServiceExt;
 
 use super::listings::RpcEndpoints;
@@ -34,54 +34,35 @@ const OWNER: &str = "0xaaaa000000000000000000000000000000000001";
 const COFFEE: &str = "0xc0ffee0000000000000000000000000000000000";
 const TP_CONTRACT: &str = "0x7700000000000000000000000000000000000077";
 const TP_URN: &str = "urn:decentraland:matic:collections-thirdparty:tp:c1:hat";
+const TP_PROVIDER: &str = "urn:decentraland:matic:collections-thirdparty:tp";
 
+/// A schema-applied database of its own
+/// ([`crate::db::scratch::OwnedDatabase`], `catalyst_test_lib_<pid>_lmb_*`):
+/// a test that panics or is killed before [`ScratchDb::drop`] leaves it to
+/// the next test process's sweep.
 struct ScratchDb {
-    name: String,
     pool: PgPool,
-    admin: PgPool,
+    db: crate::db::scratch::OwnedDatabase,
 }
 
 impl ScratchDb {
     async fn create() -> Option<Self> {
-        let Ok(base) = std::env::var("CATALYST_TEST_DATABASE_URL") else {
+        let Some(db) =
+            crate::db::scratch::OwnedDatabase::new("lmb", crate::db::scratch::Schema::Full, 4)
+                .await
+        else {
             eprintln!("skipping: CATALYST_TEST_DATABASE_URL not set");
             return None;
         };
-        let opts: PgConnectOptions = base
-            .parse()
-            .expect("CATALYST_TEST_DATABASE_URL must be a postgres DSN");
-        let admin = PgPoolOptions::new()
-            .max_connections(1)
-            .connect_with(opts.clone().database("postgres"))
-            .await
-            .unwrap();
-        let name = format!(
-            "catalyst_z_lmb_{}",
-            &uuid::Uuid::new_v4().simple().to_string()[..12]
-        );
-        crate::db::scratch::create_database_with_schema(&admin, &name).await;
-        let mut url = url::Url::parse(&base).unwrap();
-        url.set_path(&format!("/{name}"));
-        let pool = crate::db::connect_pool(
-            url.as_str(),
-            &crate::db::PoolSettings {
-                max_connections: 4,
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-        Some(Self { name, pool, admin })
+        Some(Self {
+            pool: db.pool.clone(),
+            db,
+        })
     }
 
+    /// Closes the pool, every clone of it included, and drops the database.
     async fn drop(self) {
-        self.pool.close().await;
-        let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "DROP DATABASE \"{}\" WITH (FORCE)",
-            self.name
-        )))
-        .execute(&self.admin)
-        .await;
+        self.db.drop().await;
     }
 }
 
@@ -209,11 +190,38 @@ fn marketplace_reader(query: &str, vars: &Value) -> Value {
 
 const UPDATE_OP: &str = "0xbbbb000000000000000000000000000000000002";
 
-fn registry_graph(_: &str) -> Value {
-    json!({ "thirdParties": [{
-        "id": "urn:decentraland:matic:collections-thirdparty:tp",
-        "metadata": { "thirdParty": { "name": "TP", "description": "A provider", "contracts": [{ "network": "matic", "address": TP_CONTRACT }] } }
-    }] })
+/// The one approved provider of the registry index publication `seed_indexes`
+/// writes: `TP_CONTRACT` on `matic`.
+async fn seed_third_party_registry(pool: &PgPool) {
+    sqlx::query(
+        "INSERT INTO shop.third_party_registry_event \
+         (block_number, log_index, block_time, provider_id, state, is_review) \
+         VALUES (1, 0, 1, $1, $2, false)",
+    )
+    .bind(TP_PROVIDER)
+    .bind(sqlx::types::Json(json!({
+        "id": TP_PROVIDER,
+        "approved": true,
+        "root": null,
+        "resolver": null,
+        "raw_metadata": format!("tp:1:TP:A provider:MATIC-{TP_CONTRACT}"),
+        "metadata": { "name": "TP", "description": "A provider",
+                      "contracts": [{ "network": "matic", "address": TP_CONTRACT }] },
+        "managers": [],
+        "programmatic": false,
+        "max_items": "10",
+        "consumed_slots": "0",
+    })))
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO shop.chain_cursor (indexer, network, start_block, last_block, folded_block, folded_at, full_history, chain_id) \
+         VALUES ('third_party_registry', 'matic', 0, 1, 1, timezone('UTC', now()), true, 137)",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
 }
 
 fn word_string(s: &str) -> String {
@@ -603,6 +611,7 @@ async fn seed_indexes(pool: &PgPool) {
         .await
         .unwrap();
     }
+    seed_third_party_registry(pool).await;
     super::owned_items::test_support::publish(
         pool,
         &super::chain_walk::ChainNet::ALL,
@@ -622,11 +631,14 @@ async fn the_g1_lambdas_answer_from_the_mirrors_indexes_and_readers() {
         eth_collections_subgraph_url: Some(serve_graph(eth_collections).await),
         matic_collections_subgraph_url: Some(serve_graph(matic_collections).await),
         marketplace_subgraph_url: Some(serve_graph(marketplace_graph).await),
-        third_party_registry_subgraph_url: Some(serve_graph(registry_graph).await),
         eth_rpc_url: Some(rpc.clone()),
         polygon_rpc_url: Some(rpc.clone()),
         market: MarketSettings {
             trade_rpc_urls: RpcEndpoints::from_env(Some(&format!("137={rpc}"))),
+            indexes: super::chain_walk::IndexSettings {
+                third_party_registry_enabled: true,
+                ..super::chain_walk::IndexSettings::default()
+            },
             ..MarketSettings::default()
         },
         ..Settings::for_tests()
@@ -1235,45 +1247,65 @@ async fn the_g1_lambdas_answer_from_the_mirrors_indexes_and_readers() {
         ),
         "{uri}"
     );
-    // An active escrow grant joins the explorer's on-chain copies only where
-    // `EXPLORER_ESCROW_GRANTS_ENABLED` is on (off unless the operator opts
-    // in, as lamb2 lists chain-owned tokens only).
+    // A row left in `shop.usage_grants` never joins the explorer's on-chain
+    // copies: the backpack lists chain-owned tokens only, as lamb2 does.
     sqlx::query("INSERT INTO shop.usage_grants (grantee_address, urn, token_id, category, unlock_at) VALUES ($1, $2, '99', 'wearable', timezone('UTC', now()) + interval '2 days')")
         .bind(OWNER)
         .bind(format!("urn:decentraland:matic:collections-v2:{COFFEE}:1"))
         .execute(&db.pool)
         .await
         .unwrap();
-    for (grants, amount) in [(false, 2), (true, 3)] {
-        let mut settings = state.settings.clone();
-        settings.explorer_escrow_grants = grants;
-        let s = Arc::new(MarketplaceState::new(
-            db.pool.clone(),
-            crate::http::Outbound::for_tests(),
-            settings,
-        ));
-        s.test_allow_loopback
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        let (status, body) = get(
-            &s,
-            &format!("/explorer/{OWNER}/wearables?collectionType=on-chain"),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(
-            body["elements"][0]["amount"], amount,
-            "grants={grants}: {body}"
-        );
-    }
+    let (status, body) = get(
+        &state,
+        &format!("/explorer/{OWNER}/wearables?collectionType=on-chain"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["elements"][0]["amount"], 2, "{body}");
     sqlx::query("DELETE FROM shop.usage_grants WHERE token_id = '99'")
         .execute(&db.pool)
         .await
         .unwrap();
 
-    // The registry and the collections subgraphs down: the third-party
-    // reads answer lamb2's 502 FetcherError, never an empty list or a 503.
+    let mut off = state.settings.clone();
+    off.market.indexes.third_party_registry_enabled = false;
+    let registry_off = Arc::new(MarketplaceState::new(
+        db.pool.clone(),
+        crate::http::Outbound::for_tests(),
+        off,
+    ));
+    registry_off
+        .test_allow_loopback
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let (status, body) = get(
+        &registry_off,
+        &format!("/explorer/{OWNER}/wearables?pageSize=10"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let kinds: Vec<&str> = body["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["type"].as_str().unwrap())
+        .collect();
+    assert!(kinds.contains(&"on-chain"), "{kinds:?}");
+    assert!(kinds.contains(&"base-wearable"), "{kinds:?}");
+    assert!(!kinds.contains(&"third-party"), "{kinds:?}");
+    for uri in [
+        format!("/explorer/{OWNER}/wearables?thirdPartyCollectionId={TP_PROVIDER}"),
+        format!("/lambdas/users/{OWNER}/third-party-wearables"),
+        format!("/lambdas/users/{OWNER}/third-party-wearables/{TP_PROVIDER}"),
+    ] {
+        let (status, body) = get(&registry_off, &uri).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{uri}: {body}");
+        assert_eq!(
+            body["source"], "third-party-registry-index",
+            "{uri}: {body}"
+        );
+    }
+
     let mut dark_settings = state.settings.clone();
-    dark_settings.third_party_registry_subgraph_url = Some(down.clone());
     dark_settings.eth_collections_subgraph_url = Some(down.clone());
     dark_settings.matic_collections_subgraph_url = Some(down.clone());
     let dark_state = Arc::new(MarketplaceState::new(
@@ -1293,16 +1325,6 @@ async fn the_g1_lambdas_answer_from_the_mirrors_indexes_and_readers() {
             "/lambdas/collections/wearables-by-owner/{OWNER}?collectionId=urn:decentraland:matic:collections-thirdparty:tp"
         ),
         format!("/explorer/{OWNER}/wearables?collectionType=third-party"),
-    ] {
-        let (status, body) = get(&dark_state, &uri).await;
-        assert_eq!(
-            (status, body),
-            (StatusCode::BAD_GATEWAY, fetcher_error.clone()),
-            "{uri}"
-        );
-    }
-    // Wearable and emote ownership never asks the collections subgraphs.
-    for uri in [
         format!("/lambdas/users/{OWNER}/wearables"),
         format!("/lambdas/users/{OWNER}/emotes"),
         format!("/lambdas/collections/wearables-by-owner/{OWNER}"),
@@ -1310,15 +1332,16 @@ async fn the_g1_lambdas_answer_from_the_mirrors_indexes_and_readers() {
         format!("/explorer/{OWNER}/wearables?collectionType=on-chain"),
     ] {
         let (status, body) = get(&dark_state, &uri).await;
-        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "the collections subgraphs are down: {uri}: {body}"
+        );
     }
-    let (status, body) = get(&dark_state, "/lambdas/third-party-integrations").await;
     assert_eq!(
-        (status, body),
-        (
-            StatusCode::BAD_GATEWAY,
-            json!({ "error": "The requested items cannot be fetched right now", "message": "Cannot fetch third party providers" })
-        )
+        get(&dark_state, "/lambdas/third-party-integrations").await,
+        get(&state, "/lambdas/third-party-integrations").await,
+        "the registry index answers while the collections subgraphs are down"
     );
 
     let (status, body) = get(&down_state, &format!("/lambdas/profiles/{OWNER}")).await;
@@ -2567,7 +2590,6 @@ async fn ownership_fixture() -> Option<OwnershipFixture> {
         eth_collections_subgraph_url: Some(graph.clone()),
         matic_collections_subgraph_url: Some(graph),
         marketplace_subgraph_url: Some(serve_graph(marketplace_graph).await),
-        third_party_registry_subgraph_url: Some(serve_graph(registry_graph).await),
         eth_rpc_url: Some(rpc.clone()),
         polygon_rpc_url: Some(rpc.clone()),
         market: MarketSettings {
@@ -3072,7 +3094,7 @@ async fn a_fill_is_filed_under_the_publication_its_read_observed() {
     .await
     .unwrap();
     assert!(filled[0].1.to_string().contains(&hat), "{filled:?}");
-    let outfits = super::lambdas_catalog::fill_outfits(state, OWNER, looked_up)
+    let (outfits, _) = super::lambdas_catalog::fill_outfits(state, OWNER, looked_up)
         .await
         .unwrap_or_else(|_| panic!("the outfits fill reads"));
     assert!(outfits.to_string().contains(&hat), "{outfits}");
@@ -3096,6 +3118,321 @@ async fn a_fill_is_filed_under_the_publication_its_read_observed() {
         (status, body["source"].as_str()),
         (StatusCode::SERVICE_UNAVAILABLE, Some("nft-index")),
         "{body}"
+    );
+    db.drop().await;
+}
+
+async fn post_profiles(state: &SharedState, ids: &[&str]) -> (StatusCode, Value) {
+    let resp = router(state.clone())
+        .oneshot(
+            Request::post("/lambdas/profiles")
+                .body(Body::from(json!({ "ids": ids }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = resp.status();
+    let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+}
+
+/// Polygon published `secs` ago (Ethereum two minutes ago).
+async fn publish_polygon_secs_ago(pool: &PgPool, secs: i64) {
+    set_nft_cursor(pool, "ethereum", Some(2)).await;
+    sqlx::query(
+        "INSERT INTO shop.chain_cursor (indexer, network, start_block, last_block, folded_block, folded_at, full_history, chain_id) \
+         VALUES ('nft', 'matic', 1, 100, 100, timezone('UTC', now()) - make_interval(secs => $1), true, 137) \
+         ON CONFLICT (indexer, network) DO UPDATE SET folded_block = 100, folded_at = EXCLUDED.folded_at",
+    )
+    .bind(secs as f64)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// A read in flight answers a joined outfits request only as the memo
+/// would (#2219): a request that arrives after the networks the read
+/// needed stop being fresh joins it under the same publications, but is
+/// not given its ownership; it reads again and fails closed. The read's
+/// own request is answered as before.
+#[tokio::test]
+async fn a_joined_outfits_read_is_not_served_past_its_freshness() {
+    let Some(OwnershipFixture {
+        db, walking, hat, ..
+    }) = ownership_fixture().await
+    else {
+        return;
+    };
+    let state = &walking;
+    let window = super::chain_walk::READY_WINDOW.num_seconds();
+    publish_polygon_secs_ago(&db.pool, window - 3).await;
+    let outfits = format!("/lambdas/outfits/{OWNER}");
+    state.test_hold_reads();
+    let leader = tokio::spawn({
+        let (state, uri) = (state.clone(), outfits.clone());
+        async move { get(&state, &uri).await }
+    });
+    state.test_held.notified().await;
+    tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+    let follower = tokio::spawn({
+        let (state, uri) = (state.clone(), outfits.clone());
+        async move { get(&state, &uri).await }
+    });
+    // The follower joins the read in flight before it answers.
+    state.lambdas.outfit_flights.until(|c| c.joins() >= 1).await;
+    assert_eq!(state.lambdas.outfit_flights.reads_started(), 1);
+    state.test_release();
+    let (status, body) = leader.await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.to_string().contains(&hat), "{body}");
+    let (status, body) = follower.await.unwrap();
+    assert_eq!(
+        (status, body["source"].as_str()),
+        (StatusCode::SERVICE_UNAVAILABLE, Some("nft-index")),
+        "a joined answer past the freshness window: {body}"
+    );
+    assert_eq!(state.lambdas.outfit_flights.reads_started(), 2);
+    db.drop().await;
+}
+
+/// A read in flight answers a joined request only under the publications
+/// that request looked up: the reads look up Polygon withdrawn, Polygon
+/// publishes before their ownership queries, and is withdrawn again while
+/// they are held (the same key as their lookup). Requests that join them
+/// then read again, and neither the outfits nor the profile come back from
+/// the withdrawn publication; the reads' own callers are answered as before.
+#[tokio::test]
+async fn a_joined_read_under_another_publication_is_read_again() {
+    let Some(OwnershipFixture {
+        db, walking, hat, ..
+    }) = ownership_fixture().await
+    else {
+        return;
+    };
+    let state = &walking;
+    set_nft_cursor(&db.pool, "ethereum", Some(2)).await;
+    set_nft_cursor(&db.pool, "matic", None).await;
+    let looked_up = super::owned_items::Publications::current(state)
+        .await
+        .unwrap();
+    assert_eq!(looked_up.matic, None);
+    set_nft_cursor(&db.pool, "matic", Some(2)).await;
+    state.test_hold_reads();
+    let outfits_leader = tokio::spawn({
+        let state = state.clone();
+        async move {
+            let resp = super::lambdas_catalog::outfits_under(&state, OWNER, looked_up).await;
+            let status = resp.status();
+            let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            (status, String::from_utf8_lossy(&body).to_string())
+        }
+    });
+    state.test_held.notified().await;
+    let profile_leader = tokio::spawn({
+        let state = state.clone();
+        async move {
+            super::profiles::profiles_under(&state, &[OWNER.to_string()], looked_up)
+                .await
+                .map_err(|e| format!("{e:?}"))
+        }
+    });
+    state.test_held.notified().await;
+    set_nft_cursor(&db.pool, "matic", None).await;
+    assert_eq!(
+        super::owned_items::Publications::current(state)
+            .await
+            .unwrap(),
+        looked_up,
+        "the lookup key recurs"
+    );
+    let outfits_follower = tokio::spawn({
+        let state = state.clone();
+        async move { get(&state, &format!("/lambdas/outfits/{OWNER}")).await }
+    });
+    let profile_follower = tokio::spawn({
+        let state = state.clone();
+        async move { get(&state, &format!("/lambdas/profiles/{OWNER}")).await }
+    });
+    state.lambdas.outfit_flights.until(|c| c.joins() >= 1).await;
+    state.profile_flights.until(|c| c.joins() >= 1).await;
+    assert_eq!(state.lambdas.outfit_flights.reads_started(), 1);
+    assert_eq!(state.profile_flights.reads_started(), 1);
+    state.test_release();
+
+    let (status, body) = outfits_leader.await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains(&hat), "{body}");
+    let profile = profile_leader.await.unwrap().unwrap();
+    assert!(profile[0].1.to_string().contains(&hat), "{profile:?}");
+    let (status, body) = outfits_follower.await.unwrap();
+    assert_eq!(
+        (status, body["source"].as_str()),
+        (StatusCode::SERVICE_UNAVAILABLE, Some("nft-index")),
+        "{body}"
+    );
+    let (status, body) = profile_follower.await.unwrap();
+    assert_eq!(
+        (status, body["message"].as_str()),
+        (StatusCode::NOT_FOUND, Some("Profile not found")),
+        "{body}"
+    );
+    db.drop().await;
+}
+
+/// A profile request that joins a wider read keeps its own answer when
+/// another wallet fails that read: with Polygon withdrawn, the wallet's
+/// ownership cannot be read, so `[default1, wallet]` answers `[]`, while
+/// `[default1]`, held on the same read, reads default1 alone (a default
+/// profile needs no ownership) and answers it.
+#[tokio::test]
+async fn a_narrow_profile_request_survives_a_wider_failing_read() {
+    let Some(OwnershipFixture { db, walking, .. }) = ownership_fixture().await else {
+        return;
+    };
+    let state = &walking;
+    deploy(
+        &db.pool,
+        "bafydefault1",
+        "profile",
+        "default1",
+        json!({ "avatars": [{ "name": "default-one", "avatar": { "bodyShape": "urn:decentraland:off-chain:base-avatars:BaseMale",
+            "wearables": ["urn:decentraland:off-chain:base-avatars:eyes_00"] } }] }),
+        &[],
+    )
+    .await;
+    set_nft_cursor(&db.pool, "ethereum", Some(2)).await;
+    set_nft_cursor(&db.pool, "matic", None).await;
+    state.test_hold_reads();
+    let wide = tokio::spawn({
+        let state = state.clone();
+        async move { post_profiles(&state, &["default1", OWNER]).await }
+    });
+    state.test_held.notified().await;
+    let narrow = tokio::spawn({
+        let state = state.clone();
+        async move { post_profiles(&state, &["default1"]).await }
+    });
+    state.profile_flights.until(|c| c.joins() >= 1).await;
+    assert_eq!(
+        state.profile_flights.reads_started(),
+        1,
+        "the narrow request joined"
+    );
+    state.test_release();
+    assert_eq!(wide.await.unwrap(), (StatusCode::OK, json!([])));
+    let (status, body) = narrow.await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body.as_array().map(Vec::len), Some(1), "{body}");
+    assert!(body.to_string().contains("default-one"), "{body}");
+    db.drop().await;
+}
+
+/// One profile page answers from one publication: a cold `[A, B]` request
+/// joins a read of A held after its ownership query (under the publication
+/// where A holds the NAME alice), then reads B after one transaction moved
+/// alice to B and published that fold. The two profiles were read under
+/// different publications, so the page is read again in one snapshot and
+/// exactly one of them claims alice.
+#[tokio::test]
+async fn a_profile_page_shows_one_holder_of_a_name() {
+    let Some(OwnershipFixture { db, walking, .. }) = ownership_fixture().await else {
+        return;
+    };
+    let other = "0xbbbb000000000000000000000000000000000002";
+    deploy(
+        &db.pool,
+        "bafyreceiver",
+        "profile",
+        other,
+        json!({ "avatars": [{ "name": "alice", "avatar": { "bodyShape": "urn:decentraland:off-chain:base-avatars:BaseFemale", "wearables": [] } }] }),
+        &[],
+    )
+    .await;
+    let registrar = super::nft_index::DCL_REGISTRAR;
+    sqlx::query(
+        "INSERT INTO shop.nft (network, contract_address, token_id, owner, ens_subdomain, minted_block, minted_at, transferred_block, transferred_log, transferred_at) \
+         VALUES ('ethereum', $1, 77, $2, 'alice', 1, 1, 1, 0, 1)",
+    )
+    .bind(registrar)
+    .bind(OWNER)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    set_nft_cursor(&db.pool, "ethereum", Some(0)).await;
+    set_nft_cursor(&db.pool, "matic", Some(0)).await;
+    walking.test_hold_reads();
+    let leader = tokio::spawn({
+        let state = walking.clone();
+        async move { post_profiles(&state, &[OWNER]).await }
+    });
+    walking.test_held.notified().await;
+    // The pair's own read of B waits on its entities until the transfer
+    // and its fold are published together.
+    let mut change = db.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE content.deployments IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *change)
+        .await
+        .unwrap();
+    let pair = tokio::spawn({
+        let state = walking.clone();
+        async move { post_profiles(&state, &[OWNER, other]).await }
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(8), async {
+        while walking.profile_flights.reads_started() != 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the pair joined A's read and started its own for B");
+    sqlx::query(
+        "UPDATE shop.nft SET owner = $1 WHERE network = 'ethereum' AND contract_address = $2 AND token_id = 77",
+    )
+    .bind(other)
+    .bind(registrar)
+    .execute(&mut *change)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE shop.chain_cursor SET last_block = 101, folded_block = 101, folded_at = timezone('UTC', now()) \
+         WHERE network = 'ethereum' AND indexer = 'nft'",
+    )
+    .execute(&mut *change)
+    .await
+    .unwrap();
+    change.commit().await.unwrap();
+    walking.test_held.notified().await;
+    walking.test_release();
+    let (status, alone) = leader.await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{alone}");
+    assert_eq!(alone[0]["avatars"][0]["hasClaimedName"], true, "{alone}");
+    let (status, page) = pair.await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let claims: Vec<(String, bool)> = page
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| {
+            (
+                p["avatars"][0]["ethAddress"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_lowercase(),
+                p["avatars"][0]["hasClaimedName"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(claims.len(), 2, "{page}");
+    assert_eq!(
+        claims
+            .iter()
+            .filter(|(_, claimed)| *claimed)
+            .collect::<Vec<_>>(),
+        vec![&(other.to_string(), true)],
+        "only the published holder claims alice: {page}"
     );
     db.drop().await;
 }
@@ -3140,5 +3477,254 @@ async fn a_warm_outfit_expires_with_the_freshness_of_its_networks() {
     let (status, body) = get(state, &format!("/lambdas/profiles/{OWNER}")).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(body.to_string().contains(&hat), "{body}");
+    db.drop().await;
+}
+
+/// `POST /v1/profiles/faces` with `body`, through the market router under
+/// both prefixes the binary mounts it at (`/shop-api`, `/marketplace-api`),
+/// with data writes off (the read is one of the open paths).
+async fn post_faces(state: &SharedState, body: &Value) -> (StatusCode, Value) {
+    assert!(
+        !state.settings.data_writes_enabled,
+        "the route answers while writes are off"
+    );
+    let mut answers = Vec::new();
+    for prefix in ["/shop-api", "/marketplace-api"] {
+        let app = Router::new().nest(prefix, super::market_router(state.clone()));
+        answers.push(post_json(app, &format!("{prefix}/v1/profiles/faces"), body).await);
+    }
+    let marketplace_api = answers.pop().unwrap();
+    let shop_api = answers.pop().unwrap();
+    assert_eq!(shop_api, marketplace_api, "both prefixes answer alike");
+    shop_api
+}
+
+/// `POST /lambdas/profiles` with `body`, as [`post_faces`] posts it.
+async fn post_lambdas_profiles(state: &SharedState, body: &Value) -> (StatusCode, Value) {
+    post_json(router(state.clone()), "/lambdas/profiles", body).await
+}
+
+async fn post_json(app: Router, path: &str, body: &Value) -> (StatusCode, Value) {
+    let resp = app
+        .oneshot(
+            Request::post(path)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = resp.status();
+    let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+}
+
+/// `/lambdas/profiles`' answer with every avatar's items left out, as the
+/// faces route answers it.
+fn without_items(mut profiles: Value) -> Value {
+    for profile in profiles.as_array_mut().unwrap() {
+        for avatar in profile["avatars"].as_array_mut().unwrap() {
+            avatar["avatar"]["wearables"] = json!([]);
+            avatar["avatar"]["emotes"] = json!([]);
+        }
+    }
+    profiles
+}
+
+/// A profile of `address` named `name`, wearing nothing on chain.
+async fn deploy_named_profile(pool: &PgPool, entity_id: &str, address: &str, name: &str) {
+    deploy(
+        pool,
+        entity_id,
+        "profile",
+        address,
+        json!({ "avatars": [{ "name": name, "hasClaimedName": true,
+            "avatar": { "bodyShape": "urn:decentraland:off-chain:base-avatars:BaseMale",
+                "wearables": ["urn:decentraland:off-chain:base-avatars:eyes_00"],
+                "snapshots": { "face256": "bafyface", "body": "bafybody" } } }] }),
+        &[],
+    )
+    .await;
+}
+
+const NAMED_ELSEWHERE: &str = "0xaaaa000000000000000000000000000000000003";
+
+/// The profile, inventory and outfits fixture with two more profiles: one
+/// whose NAME (`bob`) the owner holds on another contract than the
+/// registrar, and a curated default look; and the owner's NAME `alice` on the
+/// registrar.
+async fn faces_fixture() -> Option<OwnershipFixture> {
+    let fixture = ownership_fixture().await?;
+    let pool = &fixture.db.pool;
+    deploy_named_profile(pool, "bafybob", NAMED_ELSEWHERE, "bob").await;
+    deploy_named_profile(pool, "bafydefault", "default7", "default").await;
+    for (contract, token, owner, name) in [
+        (super::nft_index::DCL_REGISTRAR, 77i64, OWNER, "alice"),
+        (
+            "0x00000000000000000000000000000000000000e5",
+            78,
+            NAMED_ELSEWHERE,
+            "bob",
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO shop.nft (network, contract_address, token_id, owner, ens_subdomain, minted_block, minted_at, transferred_block, transferred_log, transferred_at) \
+             VALUES ('ethereum', $1, $2, $3, $4, 1, 1, 1, 0, 1)",
+        )
+        .bind(contract)
+        .bind(token)
+        .bind(owner)
+        .bind(name)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+    Some(fixture)
+}
+
+/// The faces route answers what `/lambdas/profiles` answers, the items left
+/// out, on a node that reads NAMEs from the nft index and on one that asks
+/// the NAME authority beside the deployed items: the registrar's NAME is
+/// claimed, one held on another contract is not, a default look claims none,
+/// a missing pointer is left out, and the ids are answered in request order,
+/// each once. The body is checked as `/lambdas/profiles` checks it.
+#[tokio::test]
+async fn the_faces_route_answers_the_profiles_without_their_items() {
+    let Some(OwnershipFixture {
+        db, off, walking, ..
+    }) = faces_fixture().await
+    else {
+        return;
+    };
+    set_nft_cursor(&db.pool, "ethereum", Some(0)).await;
+    set_nft_cursor(&db.pool, "matic", Some(0)).await;
+    let missing = "0xaaaa0000000000000000000000000000000000ff";
+    let ids = json!({ "ids": [NAMED_ELSEWHERE, OWNER.to_uppercase().replace("0X", "0x"), "default7", missing, OWNER] });
+    for (node, state) in [("walking", &walking), ("off", &off)] {
+        let (status, profiles) = post_lambdas_profiles(state, &ids).await;
+        assert_eq!(status, StatusCode::OK, "{node}: {profiles}");
+        let (status, faces) = post_faces(state, &ids).await;
+        assert_eq!(status, StatusCode::OK, "{node}: {faces}");
+        assert_eq!(faces, without_items(profiles.clone()), "{node}");
+        let claimed: Vec<(&str, bool)> = faces
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| {
+                let avatar = &p["avatars"][0];
+                (
+                    avatar["ethAddress"].as_str().unwrap_or("default"),
+                    avatar["hasClaimedName"].as_bool().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            claimed,
+            [(NAMED_ELSEWHERE, false), (OWNER, true), ("default", false)],
+            "{node}: {faces}"
+        );
+        if node == "walking" {
+            assert!(
+                profiles.to_string().contains(&format!("{COFFEE}:1")),
+                "the profile route keeps the owned hat: {profiles}"
+            );
+        }
+        assert!(
+            !faces.to_string().contains(COFFEE),
+            "{node}: no item: {faces}"
+        );
+    }
+    for body in [
+        json!({}),
+        json!({ "ids": [] }),
+        json!({ "ids": vec![OWNER; 1001] }),
+        json!({ "ids": [1] }),
+        json!(null),
+    ] {
+        assert_eq!(
+            post_faces(&walking, &body).await,
+            post_lambdas_profiles(&walking, &body).await,
+            "{body}"
+        );
+    }
+    db.drop().await;
+}
+
+/// The faces route reads Ethereum's publication only. Without it, it gives
+/// `/lambdas/profiles`' gate answer (`[]`); without Polygon's, the profile
+/// route still fails closed for a profile wearing a Polygon item, while the
+/// faces route answers the name and face.
+#[tokio::test]
+async fn the_faces_route_needs_the_ethereum_names_publication_only() {
+    let Some(OwnershipFixture { db, walking, .. }) = faces_fixture().await else {
+        return;
+    };
+    let ids = json!({ "ids": [OWNER] });
+    set_nft_cursor(&db.pool, "ethereum", None).await;
+    set_nft_cursor(&db.pool, "matic", Some(0)).await;
+    walking.profile_cache.clear();
+    assert_eq!(
+        post_lambdas_profiles(&walking, &ids).await,
+        (StatusCode::OK, json!([]))
+    );
+    assert_eq!(
+        post_faces(&walking, &ids).await,
+        (StatusCode::OK, json!([]))
+    );
+
+    set_nft_cursor(&db.pool, "ethereum", Some(0)).await;
+    set_nft_cursor(&db.pool, "matic", None).await;
+    walking.profile_cache.clear();
+    assert_eq!(
+        post_lambdas_profiles(&walking, &ids).await,
+        (StatusCode::OK, json!([]))
+    );
+    let (status, faces) = post_faces(&walking, &ids).await;
+    assert_eq!(status, StatusCode::OK, "{faces}");
+    assert_eq!(faces[0]["avatars"][0]["name"], "alice", "{faces}");
+    assert_eq!(faces[0]["avatars"][0]["hasClaimedName"], true, "{faces}");
+    db.drop().await;
+}
+
+/// Nothing is cached: an entity the denylist names is left out of the next
+/// call, and served again on the call after it is lifted.
+#[tokio::test]
+async fn the_faces_route_applies_the_current_denylist_on_every_call() {
+    let Some(OwnershipFixture { db, walking, .. }) = faces_fixture().await else {
+        return;
+    };
+    set_nft_cursor(&db.pool, "ethereum", Some(0)).await;
+    set_nft_cursor(&db.pool, "matic", Some(0)).await;
+    let denylist = Arc::new(crate::content::Denylist::default());
+    let listed = Arc::new(
+        MarketplaceState::new(
+            db.pool.clone(),
+            crate::http::Outbound::for_tests(),
+            walking.settings.clone(),
+        )
+        .with_denylist(denylist.clone()),
+    );
+    let ids = json!({ "ids": [OWNER, NAMED_ELSEWHERE] });
+    let addresses = |faces: &Value| -> Vec<String> {
+        faces
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["avatars"][0]["ethAddress"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let (_, faces) = post_faces(&listed, &ids).await;
+    assert_eq!(addresses(&faces), [OWNER, NAMED_ELSEWHERE], "{faces}");
+    denylist.set_remote(
+        "https://registry.example/denylist",
+        ["bafyprofile".to_string()],
+    );
+    let (_, faces) = post_faces(&listed, &ids).await;
+    assert_eq!(addresses(&faces), [NAMED_ELSEWHERE], "{faces}");
+    denylist.set_remote("https://registry.example/denylist", Vec::<String>::new());
+    let (_, faces) = post_faces(&listed, &ids).await;
+    assert_eq!(addresses(&faces), [OWNER, NAMED_ELSEWHERE], "{faces}");
     db.drop().await;
 }

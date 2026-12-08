@@ -34,10 +34,12 @@
 //!   Transak; upstream reads the order first.
 //! - The order read returns only the fields its clients read: `meta.orderId`
 //!   and `data` with `id`, `status`, `transactionHash`, `walletAddress`,
-//!   `errorMessage` and `isNFTOrder`. That's the union of decentraland-dapps'
-//!   gateway saga (`status`, `transactionHash`, `errorMessage`), the Shop UI's
-//!   `TransakOrderStatus`, and upstream's declared `OrderResponse`. Upstream
-//!   passes Transak's whole order, with its payment and personal fields.
+//!   `errorMessage`, `isNFTOrder`, `cryptoAmount` and `network`. That's the
+//!   union of decentraland-dapps' gateway saga (`status`, `transactionHash`,
+//!   `errorMessage`), the Shop UI's `TransakOrderStatus` (which also shows the
+//!   MANA bought and the network it lands on), and upstream's declared
+//!   `OrderResponse`. Upstream passes Transak's whole order, with its payment
+//!   and personal fields.
 //! - An order id that is not `[A-Za-z0-9-]{1,64}` is 400. A Transak 404 is 404,
 //!   and any other failure 502. Upstream answers 500.
 //! - `x-user-ip` is the client address the server pinned (`client_ip`), never a
@@ -481,7 +483,7 @@ fn expiry(value: Option<&Value>) -> chrono::NaiveDateTime {
     .filter(|s| s.is_finite() && *s > 0.0)
     .map(|s| if s > 1e11 { s / 1000.0 } else { s });
     seconds
-        .and_then(|s| chrono::DateTime::from_timestamp(super::casts::saturating_i64(s.floor()), 0))
+        .and_then(|s| chrono::DateTime::from_timestamp(super::casts::f64_to_i64(s.floor()), 0))
         .filter(|at| *at > now)
         .unwrap_or(now + chrono::Duration::hours(1))
         .naive_utc()
@@ -598,6 +600,8 @@ pub async fn order(
             "walletAddress": field("walletAddress"),
             "errorMessage": field("errorMessage"),
             "isNFTOrder": field("isNFTOrder"),
+            "cryptoAmount": field("cryptoAmount"),
+            "network": field("network"),
         },
     });
     (

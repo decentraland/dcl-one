@@ -16,26 +16,18 @@ use axum::response::{IntoResponse, Response};
 use parking_lot::Mutex;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
-use std::hash::{Hash, Hasher};
 
 use crate::protocol::bus::room_events::MAX_PARTICIPANT_SID_BYTES;
 
 use super::bus::PublishOutcome;
 use super::errors::{ApiError, unauthorized};
 use super::livekit::{address_from_identity, verify_webhook_token};
-use super::voice::{
-    DisconnectReason, handle_community_participant_joined, handle_community_participant_left,
-    handle_private_participant_joined, handle_private_participant_left, require_livekit,
-};
+use super::voice::{DisconnectReason, require_livekit};
 use super::{CommsState, SharedState};
-use crate::rooms::{community_id_from_room_name, private_call_id_from_room_name};
 
-// A rolling history bounds memory without imposing a global event quota.
-// At overload the oldest protection is lost; lifecycle application still runs.
-// IDs expire at their authenticated JWT acceptance deadline. Active identities
-// are kept independently until displaced/evicted, never expired by the join JWT.
+// Metadata cooldowns only reduce redundant provider reads. Their eviction never
+// discards event ordering or required work, which are retained in PostgreSQL.
 const MAX_ENTRIES: usize = 100_000;
-const LOCK_STRIPES: usize = 64;
 const METADATA_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(60);
 
 struct History<V> {
@@ -73,68 +65,58 @@ impl<V> History<V> {
         self.order.insert(self.sequence, key.clone());
         self.values.insert(key, (value, self.sequence));
     }
-    fn remove(&mut self, key: &str) -> bool {
-        let Some((_, order)) = self.values.remove(key) else {
-            return false;
-        };
-        self.order.remove(&order);
-        true
-    }
-}
-
-/// What the webhook does with a verified event.
-#[derive(Debug, PartialEq, Eq)]
-enum Prepared {
-    Apply,
-    /// A redelivery of an applied event.
-    Duplicate,
-    /// A participant event an ordered session supersedes for comms.
-    Superseded,
 }
 
 #[derive(Default)]
 struct WebhookState {
-    applied: History<u64>,
-    participants: History<(i64, bool)>,
-    current: History<(String, i64, bool)>,
     metadata: History<(String, tokio::time::Instant)>,
-    /// Event IDs whose store failed before the sink observed them.
-    unobserved: History<()>,
 }
 
+#[derive(Default)]
 pub(super) struct WebhookCoordinator {
+    // This cooldown only avoids redundant metadata repair calls. Event/session
+    // authority and required progress are always read from PostgreSQL.
     state: Mutex<WebhookState>,
-    locks: [tokio::sync::Mutex<()>; LOCK_STRIPES],
 }
 
-impl Default for WebhookCoordinator {
-    fn default() -> Self {
-        Self {
-            state: Mutex::new(WebhookState::default()),
-            locks: std::array::from_fn(|_| tokio::sync::Mutex::new(())),
-        }
-    }
-}
+pub(crate) mod durable;
 
-fn stripe(key: &str) -> usize {
-    let mut hash = std::collections::hash_map::DefaultHasher::new();
-    key.hash(&mut hash);
-    hash.finish() as usize % LOCK_STRIPES
-}
-
-#[derive(Debug)]
-struct ParticipantEvent {
-    sid: String,
-    identity: String,
-    room: String,
-    current_key: String,
-    voice_address: String,
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(in crate::gatekeeper) struct ParticipantEvent {
+    pub(in crate::gatekeeper) sid: String,
+    #[serde(default)]
+    pub(in crate::gatekeeper) joined_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::gatekeeper) world_admission_grant: Option<uuid::Uuid>,
+    pub(in crate::gatekeeper) identity: String,
+    pub(in crate::gatekeeper) room: String,
+    pub(in crate::gatekeeper) current_key: String,
+    pub(in crate::gatekeeper) voice_address: String,
     /// A Cast watcher's wallet, from the attribute its token set.
-    watcher: Option<crate::Address>,
+    #[serde(
+        serialize_with = "serialize_watcher",
+        deserialize_with = "deserialize_watcher"
+    )]
+    pub(in crate::gatekeeper) watcher: Option<crate::Address>,
 }
 
-#[derive(Debug)]
-enum EventKind {
+fn serialize_watcher<S: serde::Serializer>(
+    watcher: &Option<crate::Address>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serde::Serialize::serialize(&watcher.as_ref().map(crate::Address::as_str), serializer)
+}
+fn deserialize_watcher<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<crate::Address>, D::Error> {
+    let watcher: Option<String> = serde::Deserialize::deserialize(deserializer)?;
+    watcher
+        .map(|address| crate::Address::parse(&address).map_err(serde::de::Error::custom))
+        .transpose()
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(in crate::gatekeeper) enum EventKind {
     RoomStarted,
     RoomFinished,
     ParticipantJoined(ParticipantEvent),
@@ -144,19 +126,21 @@ enum EventKind {
     Ignored,
 }
 
-#[derive(Debug)]
-struct ValidatedEvent {
-    id: String,
-    at: i64,
-    name: String,
-    kind: EventKind,
-    room: Option<String>,
-    room_sid: Option<String>,
-    ingress_id: Option<String>,
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(in crate::gatekeeper) struct ValidatedEvent {
+    pub(in crate::gatekeeper) id: String,
+    pub(in crate::gatekeeper) at: i64,
+    pub(in crate::gatekeeper) name: String,
+    pub(in crate::gatekeeper) kind: EventKind,
+    pub(in crate::gatekeeper) room: Option<String>,
+    pub(in crate::gatekeeper) room_sid: Option<String>,
+    #[serde(default)]
+    pub(in crate::gatekeeper) room_created_at_ms: Option<i64>,
+    pub(in crate::gatekeeper) ingress_id: Option<String>,
 }
 
 impl ValidatedEvent {
-    fn parse(event: &Value) -> Result<Self, ApiError> {
+    pub(in crate::gatekeeper) fn parse(event: &Value) -> Result<Self, ApiError> {
         let (Some(id), Some(at)) = (
             event_id(event).filter(|id| id.len() <= 128),
             event_time_ms(event),
@@ -171,6 +155,9 @@ impl ValidatedEvent {
             .unwrap_or("unknown");
         let room = room_name(event);
         let room_sid = room_sid(event).map(str::to_owned);
+        if room_sid.as_ref().is_some_and(|sid| sid.len() > 128) {
+            return Err(ApiError::bad_request("invalid livekit room session id"));
+        }
         let kind = match name {
             "participant_joined" | "participant_left" => {
                 let (Some(sid), Some(room), Some(identity)) = (
@@ -183,6 +170,14 @@ impl ValidatedEvent {
                     ));
                 };
                 let participant = ParticipantEvent {
+                    world_admission_grant: event
+                        .get("participant")
+                        .and_then(crate::shared::livekit::world_admission_grant),
+                    joined_at_ms: lifecycle_ms(
+                        event.get("participant"),
+                        "joined_at_ms",
+                        "joinedAtMs",
+                    )?,
                     watcher: identity
                         .starts_with("watch:")
                         .then(|| {
@@ -235,6 +230,11 @@ impl ValidatedEvent {
             kind,
             room,
             room_sid,
+            room_created_at_ms: lifecycle_ms(
+                event.get("room"),
+                "creation_time_ms",
+                "creationTimeMs",
+            )?,
             ingress_id: event
                 .get("ingressInfo")
                 .and_then(|i| i.get("ingressId"))
@@ -243,7 +243,7 @@ impl ValidatedEvent {
         })
     }
 
-    fn participant(&self) -> Option<&ParticipantEvent> {
+    pub(in crate::gatekeeper) fn participant(&self) -> Option<&ParticipantEvent> {
         match &self.kind {
             EventKind::ParticipantJoined(participant)
             | EventKind::ParticipantLeft(participant, _) => Some(participant),
@@ -251,30 +251,22 @@ impl ValidatedEvent {
         }
     }
 
-    fn joined(&self) -> bool {
+    pub(in crate::gatekeeper) fn joined(&self) -> bool {
         matches!(self.kind, EventKind::ParticipantJoined(_))
     }
-    fn left(&self) -> bool {
+    pub(in crate::gatekeeper) fn left(&self) -> bool {
         matches!(self.kind, EventKind::ParticipantLeft(_, _))
     }
 }
 
 // Host identities and counted players retain separate case-insensitive session keys.
-fn identity_key(room: &str, identity: &str) -> String {
+pub(super) fn identity_key(room: &str, identity: &str) -> String {
     let class = if crate::presence::counts_as_player(identity) {
         "player"
     } else {
         "server"
     };
     format!("{}:{room}{class}:{}", room.len(), identity.to_lowercase())
-}
-
-#[cfg(test)]
-fn current_key(event: &Value) -> Option<String> {
-    Some(identity_key(
-        &room_name(event)?,
-        &participant_identity(event)?,
-    ))
 }
 
 impl WebhookState {
@@ -284,56 +276,6 @@ impl WebhookState {
                 current == sid && completed.elapsed() < METADATA_COOLDOWN
             })
         })
-    }
-
-    fn prepare(&mut self, event: &ValidatedEvent, deadline: u64, now: u64) -> Prepared {
-        if let Some(previous) = self.applied.get(&event.id).copied() {
-            if now <= previous {
-                self.applied
-                    .insert(event.id.clone(), deadline.max(previous));
-                return Prepared::Duplicate;
-            }
-            self.applied.remove(&event.id);
-        }
-        if let Some(participant) = event.participant() {
-            let sid = &participant.sid;
-            let at = event.at;
-            if self
-                .participants
-                .get(sid)
-                .is_some_and(|(latest, left)| at < *latest || (at == *latest && *left))
-            {
-                return Prepared::Superseded;
-            }
-            if let Some((current_sid, joined, left)) = self.current.get(&participant.current_key) {
-                if event.left() && current_sid != sid {
-                    // Preserve the old session tombstone against delayed equal-second joins.
-                    self.participants.insert(sid.clone(), (at, true));
-                    return Prepared::Superseded;
-                }
-                if event.joined()
-                    && (at < *joined
-                        || (at == *joined && (sid < current_sid || (sid == current_sid && *left))))
-                {
-                    return Prepared::Superseded;
-                }
-            }
-        }
-        Prepared::Apply
-    }
-
-    fn applied(&mut self, event: &ValidatedEvent, deadline: u64) {
-        self.unobserved.remove(&event.id);
-        self.applied.insert(event.id.clone(), deadline);
-        if let Some(participant) = event.participant() {
-            let left = event.left();
-            self.participants
-                .insert(participant.sid.clone(), (event.at, left));
-            self.current.insert(
-                participant.current_key.clone(),
-                (participant.sid.clone(), event.at, left),
-            );
-        }
     }
 }
 
@@ -366,95 +308,135 @@ pub async fn livekit_webhook(
     let event: Value = serde_json::from_slice(&body)
         .map_err(|_| ApiError::bad_request("invalid livekit webhook JSON"))?;
     let event = ValidatedEvent::parse(&event)?;
-    tracing::info!(event = event.name, "livekit webhook received");
-    if matches!(event.kind, EventKind::RoomStarted | EventKind::RoomFinished)
-        && let Some(room) = &event.room
-    {
-        state.presence.invalidate_room(room);
-    }
-    if matches!(event.kind, EventKind::RoomFinished)
-        && let (Some(room), Some(sid)) = (&event.room, &event.room_sid)
-    {
-        super::removal::room_closed(&state.pool, room, sid).await?;
-    }
-    // Room completion effects precede ignored-event acknowledgement.
-    if matches!(event.kind, EventKind::RoomFinished | EventKind::Ignored) {
-        return Ok(axum::http::StatusCode::OK.into_response());
-    }
-    let resource = event
-        .room
-        .as_deref()
-        .or(event.ingress_id.as_deref())
-        .unwrap_or_default();
-    let id = &event.id;
-    let (a, b) = (stripe(id), stripe(resource));
-    let (Some(first), Some(second)) = (
-        state.webhooks.locks.get(a.min(b)),
-        state.webhooks.locks.get(a.max(b)),
-    ) else {
-        return Err(ApiError::internal("webhook lock stripe out of range"));
-    };
-    let _first = first.lock().await;
-    let _second = if a != b {
-        Some(second.lock().await)
-    } else {
-        None
-    };
-    let now = chrono::Utc::now().timestamp().max(0) as u64;
-    if now > deadline {
+    if crate::casts::unix_secs() > deadline {
         return Err(unauthorized("expired livekit webhook signature"));
     }
-    let prepared = state.webhooks.state.lock().prepare(&event, deadline, now);
-    if prepared != Prepared::Apply {
-        // Equal-second sessions are ordered by id, not by which one LiveKit
-        // kept: a superseded join still passes the Cast join guard.
-        if prepared == Prepared::Superseded
-            && let EventKind::ParticipantJoined(p) = &event.kind
-        {
-            let watcher = p.watcher.as_ref();
-            super::streaming::cast::refuse_on_join(&state, &p.room, &p.identity, watcher).await?;
-        }
-        if prepared != Prepared::Superseded {
-            return Ok(axum::http::StatusCode::OK.into_response());
-        }
-        // The store and World presence order sessions themselves: a superseded
-        // event (an old session's late leave) still counts there.
-        let room_event = match room_event(&state, &event).await {
-            Ok(room_event) => room_event,
-            Err(error) if state.room_event_store.is_some() => return Err(error),
-            Err(_) => None,
-        };
-        if let Some((room_event, _)) = &room_event
-            && state.room_event_store.is_some()
-        {
-            store_room_event(&state, room_event).await?;
-            // A failed store's redelivery can be superseded by then; the sink still gets it once.
-            let owed = state.webhooks.state.lock().unobserved.remove(id);
-            if owed && let Some(sink) = state.room_events.as_ref() {
-                sink.observe_room_event(room_event);
-            }
-        }
-        drop((_first, _second));
-        if let Some((room_event, true)) = &room_event {
-            share_room_event(&state, room_event).await;
-        }
+    if matches!(event.kind, EventKind::RoomStarted)
+        && event
+            .room
+            .as_deref()
+            .is_some_and(|room| !super::moderation::maintenance::metadata_room_applicable(room))
+    {
         return Ok(axum::http::StatusCode::OK.into_response());
     }
-    // Invalidate before any awaited side effect/resolution. Even a handler
-    // retry cannot let a concurrent read certify a room whose event is known.
-    if let Some(participant) = event.participant() {
-        state.presence.invalidate_room(&participant.room);
+    if matches!(event.kind, EventKind::Ignored) {
+        return Ok(axum::http::StatusCode::OK.into_response());
+    }
+    tokio::time::timeout(
+        std::time::Duration::from_secs(8),
+        durable::admit(&state, &event, deadline),
+    )
+    .await
+    .map_err(|_| ApiError::http(503, "Webhook admission timed out"))?
+    .map_err(|error| {
+        if error.code >= 500 {
+            ApiError::http(503, "Webhook authority unavailable")
+        } else {
+            error
+        }
+    })?;
+    let mut result = process_event(&state, &event.id).await;
+    for _ in 0..10 {
+        if !matches!(&result,Err(error) if error.message=="Webhook is being processed") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        result = process_event(&state, &event.id).await;
+    }
+    result?;
+    Ok(axum::http::StatusCode::OK.into_response())
+}
+
+async fn process_event(state: &CommsState, id: &str) -> Result<(), ApiError> {
+    let Some(receipt) = durable::claim(&state.pool, id).await? else {
+        return Err(ApiError::http(503, "Webhook is being processed"));
+    };
+    process_receipt(state, &receipt).await
+}
+
+async fn process_receipt(state: &CommsState, receipt: &durable::Receipt) -> Result<(), ApiError> {
+    if receipt.completed {
+        return Ok(());
+    }
+    let result = tokio::time::timeout(durable::PROCESS_DEADLINE, async {
+        let effects = process_effects(state, receipt).await;
+        // Required independent stores can progress even while media is down.
+        let handoff = handoff_event(state, receipt).await;
+        effects?;
+        handoff
+    })
+    .await
+    .map_err(|_| ApiError::http(503, "Webhook effects timed out"))
+    .and_then(|r| r);
+    durable::release(&state.pool, receipt, result.is_ok()).await?;
+    result
+}
+
+async fn process_effects(state: &CommsState, receipt: &durable::Receipt) -> Result<(), ApiError> {
+    let event = &receipt.event;
+    if let Some(room) = &event.room {
+        state.presence.invalidate_room(room);
+    }
+    // A signed join or leave records a matching World session after the grant
+    // was issued. The room, wallet, grant id and session start fence replay.
+    if let Some(p) = event.participant()
+        && let (Some(grant), Some(joined)) = (p.world_admission_grant, p.joined_at_ms)
+    {
+        super::admission::world_capacity::observe(
+            &state.pool,
+            &[(p.room.as_str(), p.identity.as_str(), grant, joined)],
+        )
+        .await?;
+    }
+    if receipt.superseded {
+        if let EventKind::ParticipantJoined(p) = &event.kind
+            && let Some(attempt) =
+                durable::start_effect(&state.pool, receipt, "cast_guard", false).await?
+        {
+            super::streaming::cast::refuse_on_join(state, &p.room, &p.identity, p.watcher.as_ref())
+                .await?;
+            durable::finish_effect(&state.pool, &event.id, "cast_guard", attempt).await?;
+        }
+        return Ok(());
     }
     if (matches!(event.kind, EventKind::RoomStarted) || event.joined())
         && let Some(room) = &event.room
     {
-        let sid = event.room_sid.as_deref().filter(|sid| sid.len() <= 128);
+        let sid = event.room_sid.as_deref();
         let due = state.webhooks.state.lock().metadata_due(room, sid);
-        if due {
-            // Already serialized by this room's webhook stripe. Record only a
-            // confirmed same-incarnation write; failures remain retryable.
-            let updated =
-                super::moderation::maintenance::initialize_room(state.as_ref(), room, sid).await?;
+        if due
+            && let Some(attempt) =
+                durable::start_effect(&state.pool, receipt, "metadata", false).await?
+        {
+            let joined = event
+                .participant()
+                .filter(|_| event.joined())
+                .and_then(|p| {
+                    receipt
+                        .session
+                        .as_ref()
+                        .map(|proof| (proof, p.identity.as_str()))
+                });
+            // A start hint has no participant proof with which to replace an
+            // established incarnation. Its metadata effect is not applicable.
+            let unrelated_start = if matches!(event.kind, EventKind::RoomStarted)
+                && receipt.session.is_none()
+                && let Some(sid) = sid.filter(|sid| !sid.is_empty())
+            {
+                let mut tx = durable::begin(&state.pool).await?;
+                durable::lock_room(&mut tx, room).await?;
+                let different: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM social.room_metadata_projection WHERE room_name=$1 AND room_sid<>$2)")
+                    .bind(room).bind(sid).fetch_one(&mut *tx).await?;
+                tx.commit().await?;
+                different
+            } else {
+                false
+            };
+            let updated = if unrelated_start {
+                None
+            } else {
+                super::moderation::maintenance::initialize_room(state, room, sid, joined).await?
+            };
             if let Some(updated) = updated.filter(|updated| sid == Some(updated.as_str())) {
                 state
                     .webhooks
@@ -463,31 +445,168 @@ pub async fn livekit_webhook(
                     .metadata
                     .insert(room.clone(), (updated, tokio::time::Instant::now()));
             }
+            durable::finish_effect(&state.pool, &event.id, "metadata", attempt).await?;
         }
     }
-    dispatch(&state, &event).await?;
-    let room_event = room_event(&state, &event).await?;
-    if let Some((room_event, _)) = &room_event {
-        if let Err(error) = store_room_event(&state, room_event).await {
-            state
-                .webhooks
-                .state
-                .lock()
-                .unobserved
-                .insert(id.to_owned(), ());
-            return Err(error);
+    match &event.kind {
+        EventKind::ParticipantJoined(p) => {
+            if let Some(attempt) =
+                durable::start_effect(&state.pool, receipt, "cast_join", false).await?
+            {
+                super::streaming::cast::on_publisher_joined(
+                    state,
+                    &p.room,
+                    &p.identity,
+                    p.watcher.as_ref(),
+                    receipt
+                        .session
+                        .as_ref()
+                        .ok_or_else(|| ApiError::internal("missing webhook session"))?,
+                    attempt,
+                )
+                .await?;
+                durable::finish_effect(&state.pool, &event.id, "cast_join", attempt).await?;
+            }
+            super::voice::apply_webhook_plan(state, receipt).await?;
         }
-        if let Some(sink) = state.room_events.as_ref() {
-            sink.observe_room_event(room_event);
+        EventKind::ParticipantLeft(p, reason) => {
+            if !matches!(reason, DisconnectReason::DuplicateIdentity)
+                && let Some(attempt) =
+                    durable::start_effect(&state.pool, receipt, "cast_leave", false).await?
+            {
+                super::streaming::cast::forget_departed_streamer(
+                    state,
+                    &p.room,
+                    &p.identity,
+                    receipt
+                        .session
+                        .as_ref()
+                        .ok_or_else(|| ApiError::internal("missing webhook session"))?,
+                    attempt,
+                )
+                .await?;
+                durable::finish_effect(&state.pool, &event.id, "cast_leave", attempt).await?;
+            }
+            super::voice::apply_webhook_plan(state, receipt).await?;
+        }
+        EventKind::RoomFinished => {
+            if let (Some(room), Some(sid)) = (&event.room, &event.room_sid) {
+                super::removal::room_closed(&state.pool, room, sid).await?;
+            }
+        }
+        EventKind::IngressEnded => durable::ingress_end(state, receipt).await?,
+        _ => {}
+    }
+    Ok(())
+}
+
+async fn handoff_event(state: &CommsState, receipt: &durable::Receipt) -> Result<(), ApiError> {
+    use crate::protocol::bus::room_events::RoomEvent;
+    if receipt.event.participant().is_none() {
+        return Ok(());
+    }
+    let saved =
+        durable::effect_payload(&state.pool, &receipt.event.id, "room_event", false).await?;
+    let resolved = if let Some(saved) = saved {
+        let (bytes, canonical): (Vec<u8>, bool) = serde_json::from_value(saved)
+            .map_err(|_| ApiError::internal("invalid stored room event"))?;
+        if bytes.is_empty() {
+            None
+        } else {
+            Some((
+                RoomEvent::decode(&bytes)
+                    .map_err(|_| ApiError::internal("invalid stored room event bytes"))?,
+                canonical,
+            ))
+        }
+    } else {
+        let resolved = room_event(state, &receipt.event).await?;
+        let saved = match &resolved {
+            Some((event, canonical)) => serde_json::json!([
+                event
+                    .encode()
+                    .map_err(|_| ApiError::internal("room event encoding failed"))?,
+                canonical
+            ]),
+            None => serde_json::json!([[], false]),
+        };
+        let mut tx = durable::begin(&state.pool).await?;
+        durable::ensure_owned_on(&mut tx, receipt).await?;
+        durable::put_effect(&mut tx, &receipt.event.id, "room_event", &saved).await?;
+        tx.commit().await?;
+        resolved
+    };
+    let Some((event, canonical)) = resolved else {
+        return Ok(());
+    };
+    let mut independent = receipt.clone();
+    independent.session = None;
+    if let Some(attempt) =
+        durable::start_effect(&state.pool, &independent, "room_handoff", false).await?
+    {
+        store_room_event(state, receipt, attempt, &event).await?;
+        durable::finish_handoff(&state.pool, receipt, attempt).await?;
+        if !receipt.superseded
+            && let Some(sink) = state.room_events.as_ref()
+        {
+            sink.observe_room_event(&event);
         }
     }
-    state.webhooks.state.lock().applied(&event, deadline);
-    // Applied and unlocked first: a slow publish cannot get the event redelivered.
-    drop((_first, _second));
-    if let Some((room_event, true)) = &room_event {
-        share_room_event(&state, room_event).await;
+    if canonical {
+        share_room_event(state, &event).await;
     }
-    Ok(axum::http::StatusCode::OK.into_response())
+    Ok(())
+}
+
+pub(super) fn spawn_recovery(state: &SharedState, jobs: &crate::jobs::Jobs) {
+    let pool = state.pool.clone();
+    let cadence = crate::jobs::PeriodicCfg::every(std::time::Duration::from_secs(5));
+    let compact = move |ctx: crate::jobs::JobContext| {
+        let pool = pool.clone();
+        async move { durable::compact_pass(&pool, ctx.fence()).await }
+    };
+    if jobs.leases().is_some() {
+        jobs.spawn_periodic_leased_with_delay(
+            super::WEBHOOK_COMPACTION_JOB,
+            cadence.clone(),
+            compact,
+        );
+    } else {
+        // Unleased reader-only deployments still need to reclaim their admission budget.
+        jobs.spawn_periodic(super::WEBHOOK_COMPACTION_JOB, cadence.clone(), move |ctx| {
+            let pass = compact(ctx);
+            async move { pass.await.map(drop) }
+        });
+    }
+    let pool = state.pool.clone();
+    jobs.spawn_periodic(
+        "comms-webhook-budget-sample",
+        cadence.clone(),
+        move |_ctx| {
+            let pool = pool.clone();
+            async move { Ok(durable::sample_budget(&pool).await?) }
+        },
+    );
+    let state = state.clone();
+    jobs.spawn_periodic(
+        "comms-webhook-recovery",
+        cadence,
+        move |_ctx| {
+            let state = state.clone();
+            async move {
+                let mut failures = 0;
+                for _ in 0..8 {
+                    let Some(receipt) = durable::claim_due(&state.pool).await? else { break };
+                    if let Err(error) = process_receipt(&state, &receipt).await {
+                        failures += 1;
+                        tracing::warn!(event_id=receipt.event.id,%error,"webhook recovery remains pending");
+                    }
+                }
+                anyhow::ensure!(failures == 0, "{failures} webhook deliveries remain pending");
+                Ok(())
+            }
+        },
+    );
 }
 
 /// The participant event the store and the sink consume, with one resolved
@@ -540,7 +659,7 @@ async fn room_event(
                 .to_owned(),
             identity: participant.identity.clone(),
             participant_sid: participant.sid.clone(),
-            event_time_ms: event.at as u64,
+            event_time_ms: crate::casts::non_negative(event.at),
             event_id: event.id.clone(),
         },
         canonical,
@@ -583,99 +702,68 @@ async fn share_room_event(
 /// Stores the event before the webhook is acknowledged; a failure is a 503.
 async fn store_room_event(
     state: &CommsState,
+    receipt: &durable::Receipt,
+    attempt: uuid::Uuid,
     event: &crate::protocol::bus::room_events::RoomEvent,
 ) -> Result<(), ApiError> {
-    let Some(store) = state.room_event_store.as_ref() else {
-        return Ok(());
-    };
-    store.store_room_event(event).await.map_err(|error| {
-        tracing::warn!(%error, event_id = event.event_id, "room event not stored");
-        ApiError::http(503, "Room event not stored")
-    })
+    let mut failure = None;
+    for receiver in receipt.required_receivers.iter() {
+        if receipt.accepted_receivers.contains(receiver) {
+            continue;
+        }
+        let Some(store) = state
+            .room_event_store
+            .as_ref()
+            .filter(|store| store.receivers().contains(receiver))
+        else {
+            failure = Some(ApiError::http(
+                503,
+                "Required room event receiver is disabled",
+            ));
+            continue;
+        };
+        match store.store_room_event(event, receiver).await {
+            Ok(()) => durable::accept_receiver(&state.pool, receipt, attempt, receiver).await?,
+            Err(error) => {
+                tracing::warn!(%error,?receiver,event_id=event.event_id,"room event not stored");
+                failure = Some(ApiError::http(503, "Room event not stored"));
+            }
+        }
+    }
+    failure.map_or(Ok(()), Err)
 }
 
 /// `dispatch` of an already authenticated webhook body, for tests.
 #[cfg(test)]
 pub(crate) async fn dispatch_for_tests(state: &CommsState, event: &Value) -> Result<(), ApiError> {
-    dispatch(state, &ValidatedEvent::parse(event)?).await
+    let event = ValidatedEvent::parse(event)?;
+    durable::admit(state, &event, crate::casts::unix_secs() + 300).await?;
+    process_event(state, &event.id).await
 }
 
-async fn dispatch(state: &CommsState, event: &ValidatedEvent) -> Result<(), ApiError> {
-    match &event.kind {
-        EventKind::IngressStarted | EventKind::IngressEnded => {
-            super::streaming::ingress_event(
-                state,
-                if matches!(event.kind, EventKind::IngressStarted) {
-                    super::streaming::IngressEvent::Started
-                } else {
-                    super::streaming::IngressEvent::Ended
-                },
-                event.ingress_id.as_deref(),
-            )
-            .await?;
-        }
-        EventKind::ParticipantJoined(participant) => {
-            // A revoked Cast key's publisher token stays valid for its TTL:
-            // refuse it on join. A failed guard fails the webhook, so LiveKit
-            // delivers the join again.
-            super::streaming::cast::on_publisher_joined(
-                state,
-                &participant.room,
-                &participant.identity,
-                participant.watcher.as_ref(),
-            )
-            .await?;
-            if let Some(call_id) = private_call_id_from_room_name(&participant.room) {
-                handle_private_participant_joined(state, &participant.voice_address, call_id)
-                    .await?;
-            } else if let Some(community_id) = community_id_from_room_name(&participant.room) {
-                handle_community_participant_joined(
-                    state,
-                    &participant.voice_address,
-                    community_id,
-                    Some(&participant.sid),
-                )
-                .await?;
-            }
-        }
-        EventKind::ParticipantLeft(participant, reason) => {
-            // A Cast streamer that left drops out of the room's presenters,
-            // unless this is the old session of a full reconnect (the same
-            // identity joined again). Logged, never a webhook failure.
-            if !matches!(reason, DisconnectReason::DuplicateIdentity)
-                && let Err(error) = super::streaming::cast::forget_departed_streamer(
-                    state,
-                    &participant.room,
-                    &participant.identity,
-                )
-                .await
-            {
-                tracing::warn!(room = %participant.room, ?error, "cast presenter cleanup failed");
-            }
-            if let Some(call_id) = private_call_id_from_room_name(&participant.room) {
-                handle_private_participant_left(
-                    state,
-                    &participant.voice_address,
-                    call_id,
-                    *reason,
-                )
-                .await?;
-            } else if let Some(community_id) = community_id_from_room_name(&participant.room) {
-                handle_community_participant_left(
-                    state,
-                    &participant.voice_address,
-                    community_id,
-                    *reason,
-                    Some(&participant.sid),
-                    Some(event.at),
-                    &event.id,
-                )
-                .await?;
-            }
-        }
-        _ => {}
+fn lifecycle_ms(value: Option<&Value>, snake: &str, camel: &str) -> Result<Option<i64>, ApiError> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let parse = |v: &Value| {
+        v.as_i64()
+            .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+    };
+    let a = value.get(snake);
+    let b = value.get(camel);
+    if let (Some(a), Some(b)) = (a, b)
+        && parse(a) != parse(b)
+    {
+        return Err(ApiError::bad_request("inconsistent livekit lifecycle time"));
     }
-    Ok(())
+    match a.or(b) {
+        None => Ok(None),
+        Some(v) => match parse(v) {
+            Some(0) => Ok(None),
+            Some(ms) if ms > 0 => Ok(Some(ms)),
+            _ => Err(ApiError::bad_request("invalid livekit lifecycle time")),
+        },
+    }
 }
 
 fn room_name(event: &Value) -> Option<String> {
@@ -756,11 +844,46 @@ pub mod test_support {
     use hmac::{Hmac, KeyInit, Mac};
     use sha2::{Digest, Sha256};
 
+    /// Test-owned live roster, updated when the fixture connects a physical session.
+    #[cfg(test)]
+    pub(crate) async fn live_participants(
+        state: &mut super::CommsState,
+    ) -> std::sync::Arc<parking_lot::Mutex<std::collections::HashMap<String, serde_json::Value>>>
+    {
+        let roster = std::sync::Arc::new(parking_lot::Mutex::new(std::collections::HashMap::<
+            String,
+            serde_json::Value,
+        >::new()));
+        let current = roster.clone();
+        let app = axum::Router::new().route(
+            "/twirp/livekit.RoomService/ListParticipants",
+            axum::routing::post(move |axum::Json(body): axum::Json<serde_json::Value>| {
+                let values: Vec<_> = current
+                    .lock()
+                    .get(
+                        body.get("room")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap(),
+                    )
+                    .cloned()
+                    .into_iter()
+                    .collect();
+                async move { axum::Json(serde_json::json!({"participants":values})) }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        state.livekit.api_url = url.clone();
+        state.settings.livekit_live_participants_api_url = Some(url);
+        roster
+    }
+
     /// Mints what LiveKit actually sends: an HS256 JWT over the body digest,
     /// bounded by `exp`/`nbf`. Sign with the wrong `secret` to mint the
     /// token a 401 needs.
     pub fn webhook_jwt(body: &[u8], key: &str, secret: &str) -> String {
-        let now = chrono::Utc::now().timestamp() as u64;
+        let now = crate::casts::unix_secs();
         let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"HS256","typ":"JWT"}"#);
         let claims = serde_json::json!({ "iss": key, "nbf": now, "exp": now + 300, "sha256": B64_STANDARD.encode(Sha256::digest(body)) });
         let payload = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap());
@@ -847,151 +970,6 @@ mod tests {
         sid.push('a');
         let event = participant_event("join", "participant_joined", &sid, 100);
         assert_eq!(ValidatedEvent::parse(&event).unwrap_err().code, 400);
-    }
-
-    #[test]
-    fn retries_ordering_and_equal_second_leave_precedence() {
-        let mut state = WebhookState::default();
-        let join = participant_event("j", "participant_joined", "PA_1", 100);
-        assert_eq!(
-            state.prepare(&ValidatedEvent::parse(&join).unwrap(), 500, 100),
-            Prepared::Apply
-        );
-        assert_eq!(
-            state.prepare(&ValidatedEvent::parse(&join).unwrap(), 500, 100),
-            Prepared::Apply
-        );
-        state.applied(&ValidatedEvent::parse(&join).unwrap(), 500);
-        assert_eq!(
-            state.prepare(&ValidatedEvent::parse(&join).unwrap(), 600, 100),
-            Prepared::Duplicate
-        );
-        assert_eq!(state.applied.get("j"), Some(&600));
-        let old_leave = participant_event("old", "participant_left", "PA_1", 99);
-        assert_eq!(
-            state.prepare(&ValidatedEvent::parse(&old_leave).unwrap(), 500, 100),
-            Prepared::Superseded
-        );
-        let leave = participant_event("l", "participant_left", "PA_1", 100);
-        assert_eq!(
-            state.prepare(&ValidatedEvent::parse(&leave).unwrap(), 500, 100),
-            Prepared::Apply
-        );
-        state.applied(&ValidatedEvent::parse(&leave).unwrap(), 500);
-        let same_second_join = participant_event("j2", "participant_joined", "PA_1", 100);
-        assert_eq!(
-            state.prepare(&ValidatedEvent::parse(&same_second_join).unwrap(), 500, 100),
-            Prepared::Superseded
-        );
-        let newer = participant_event("newer", "participant_joined", "PA_2", 101);
-        assert_eq!(
-            state.prepare(&ValidatedEvent::parse(&newer).unwrap(), 500, 100),
-            Prepared::Apply
-        );
-        state.applied(&ValidatedEvent::parse(&newer).unwrap(), 500);
-        let delayed_old = participant_event("old-sid", "participant_left", "PA_1", 102);
-        assert_eq!(
-            state.prepare(&ValidatedEvent::parse(&delayed_old).unwrap(), 500, 100),
-            Prepared::Superseded
-        );
-    }
-
-    #[test]
-    fn equal_second_same_sid_leave_wins_both_delivery_orders() {
-        for reverse in [false, true] {
-            let mut state = WebhookState::default();
-            let mut events = [
-                participant_event("join", "participant_joined", "PA_same", 100),
-                participant_event("leave", "participant_left", "PA_same", 100),
-            ];
-            if reverse {
-                events.reverse();
-            }
-            for event in events {
-                if state.prepare(&ValidatedEvent::parse(&event).unwrap(), 500, 100)
-                    == Prepared::Apply
-                {
-                    state.applied(&ValidatedEvent::parse(&event).unwrap(), 500);
-                }
-            }
-            assert_eq!(state.participants.get("PA_same"), Some(&(100_000, true)));
-        }
-    }
-
-    #[test]
-    fn equal_second_session_choice_is_deterministic_in_both_orders() {
-        for reverse in [false, true] {
-            let mut state = WebhookState::default();
-            let mut events = [
-                participant_event("a", "participant_joined", "PA_A", 100),
-                participant_event("b", "participant_joined", "PA_B", 100),
-            ];
-            if reverse {
-                events.reverse();
-            }
-            for event in events {
-                if state.prepare(&ValidatedEvent::parse(&event).unwrap(), 500, 100)
-                    == Prepared::Apply
-                {
-                    state.applied(&ValidatedEvent::parse(&event).unwrap(), 500);
-                }
-            }
-            let key =
-                current_key(&participant_event("a", "participant_joined", "PA_A", 100)).unwrap();
-            assert_eq!(state.current.get(&key).unwrap().0, "PA_B");
-            let old_leave = participant_event("left-a", "participant_left", "PA_A", 100);
-            assert_eq!(
-                state.prepare(&ValidatedEvent::parse(&old_leave).unwrap(), 500, 100),
-                Prepared::Superseded
-            );
-        }
-    }
-
-    #[test]
-    fn bounded_rolling_history_keeps_unrelated_lifecycle_events_progressing() {
-        let mut state = WebhookState::default();
-        state.applied.capacity = 8;
-        state.participants.capacity = 8;
-        state.current.capacity = 8;
-        for n in 0..1000 {
-            let mut event = participant_event(
-                &format!("j{n}"),
-                "participant_joined",
-                &format!("PA_{n}"),
-                100 + n,
-            );
-            event["participant"]["identity"] = Value::String(format!("wallet{n}"));
-            assert_eq!(
-                state.prepare(&ValidatedEvent::parse(&event).unwrap(), 1000, 100),
-                Prepared::Apply
-            );
-            state.applied(&ValidatedEvent::parse(&event).unwrap(), 1000);
-            let leave = serde_json::json!({"id": format!("l{n}"), "event": "participant_left", "createdAt": 101+n,
-                "room": event["room"], "participant": event["participant"]});
-            assert_eq!(
-                state.prepare(&ValidatedEvent::parse(&leave).unwrap(), 1000, 100),
-                Prepared::Apply
-            );
-            state.applied(&ValidatedEvent::parse(&leave).unwrap(), 1000);
-            assert!(state.applied.values.len() <= 8);
-            assert!(state.participants.values.len() <= 8);
-            assert!(state.current.values.len() <= 8);
-        }
-        let ingress =
-            serde_json::json!({"id": "ingress", "event": "ingress_started", "createdAt": 100});
-        assert_eq!(
-            state.prepare(&ValidatedEvent::parse(&ingress).unwrap(), 2000, 1001),
-            Prepared::Apply
-        );
-        state.applied(&ValidatedEvent::parse(&ingress).unwrap(), 2000);
-        assert_eq!(
-            state.prepare(&ValidatedEvent::parse(&ingress).unwrap(), 2000, 2000),
-            Prepared::Duplicate
-        );
-        assert_eq!(
-            state.prepare(&ValidatedEvent::parse(&ingress).unwrap(), 3000, 2001),
-            Prepared::Apply
-        );
     }
 
     #[test]

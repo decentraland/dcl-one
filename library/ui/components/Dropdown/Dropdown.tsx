@@ -33,6 +33,14 @@ type DropdownCommon<T extends string> = Omit<
   helpLabel?: string
   /** Submits the choice with a form: one hidden field for each chosen value. */
   name?: string
+  /**
+   * `light` (the default) is the Figma Dropdown. `dark` is not in Figma: a translucent black field and a
+   * raised dark list that marks the chosen option with a ruby fill, as the Places filters draw it.
+   * `secondary` is Figma's dropdown-secondary, a secondary filter such as the Shop's "Sort by Newest": the label
+   * inside the trigger before the value, no container until hovered or open, and its dropdown-panel (a blurred dark
+   * panel whose chosen option has a check) under it.
+   */
+  variant?: 'light' | 'dark' | 'secondary'
 }
 
 export type DropdownSingleProps<T extends string> = DropdownCommon<T> & {
@@ -186,6 +194,7 @@ function FigmaDropdown<T extends string = string>(props: WithoutAppearance<Dropd
     help,
     helpLabel = 'More information',
     name,
+    variant = 'light',
     multiple,
     value,
     onChange,
@@ -302,8 +311,10 @@ function FigmaDropdown<T extends string = string>(props: WithoutAppearance<Dropd
       ref={root}
       className={[styles.root, className].filter(Boolean).join(' ')}
       data-disabled={disabled || undefined}
+      data-variant={variant}
     >
-      <span className={labelHidden && !help ? styles.hidden : styles.header}>
+      {/* A secondary dropdown shows its label inside the trigger, so the one above it only names the field. */}
+      <span className={(labelHidden || variant === 'secondary') && !help ? styles.hidden : styles.header}>
         <span id={labelId} className={labelHidden ? styles.hidden : styles.label} onClick={() => trigger.current?.focus()}>
           {label}
         </span>
@@ -334,12 +345,27 @@ function FigmaDropdown<T extends string = string>(props: WithoutAppearance<Dropd
         onBlur={close}
         onKeyDown={keyDown}
       >
+        {variant === 'secondary' && (
+          <span className={styles.prefix} aria-hidden="true">
+            {label}
+          </span>
+        )}
         <span className={styles.value} data-placeholder={text === '' || undefined}>
           {text === '' ? placeholder : text}
         </span>
-        <svg className={styles.arrow} viewBox="0 0 12 6" aria-hidden="true" focusable="false">
-          <path d="M1 0.75 6 5.25 11 0.75" />
-        </svg>
+        {variant === 'dark' ? (
+          <svg className={styles.caret} viewBox="0 0 10 5" aria-hidden="true" focusable="false">
+            <path d="M0 0h10L5 5z" />
+          </svg>
+        ) : variant === 'secondary' ? (
+          <svg className={styles.secondaryChevron} viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+            <path d="M4.10929 5.98338L4.69217 5.43597C4.83789 5.29912 5.07104 5.29912 5.21676 5.43597L7.73771 7.80352C7.88342 7.94037 8.11658 7.94037 8.26229 7.80352L10.7832 5.44966C10.929 5.31281 11.1621 5.31281 11.3078 5.44966L11.8907 5.99707C12.0364 6.13392 12.0364 6.35288 11.8907 6.48974L8.26229 9.89736C8.11658 10.0342 7.88342 10.0342 7.73771 9.89736L4.10929 6.48974C3.96357 6.35288 3.96357 6.13392 4.10929 5.98338Z" />
+          </svg>
+        ) : (
+          <svg className={styles.arrow} viewBox="0 0 12 6" aria-hidden="true" focusable="false">
+            <path d="M1 0.75 6 5.25 11 0.75" />
+          </svg>
+        )}
       </button>
       <div
         ref={list}
@@ -367,9 +393,19 @@ function FigmaDropdown<T extends string = string>(props: WithoutAppearance<Dropd
             onClick={() => choose(index)}
           >
             <span className={styles.optionLabel}>{option.label}</span>
-            <svg className={styles.check} viewBox="0 0 14 10" aria-hidden="true" focusable="false">
-              <path d="M1.5 5.2 5 8.5 12.5 1.5" />
-            </svg>
+            {variant === 'secondary' ? (
+              <svg className={styles.secondaryCheck} viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                <path
+                  fillRule="evenodd"
+                  clipRule="evenodd"
+                  d="M19.4442 6.25109C19.7533 6.55583 19.7631 7.05155 19.466 7.36817L9.12714 18.3901C8.81534 18.7225 8.28927 18.7276 7.97102 18.4014L3.54499 13.8645C3.24184 13.5537 3.24184 13.0579 3.54499 12.7472L4.21778 12.0575C4.53172 11.7357 5.04912 11.7357 5.36306 12.0575L8.51955 15.2931L17.6138 5.59808C17.9214 5.27019 18.4387 5.26005 18.7589 5.57564L19.4442 6.25109Z"
+                />
+              </svg>
+            ) : (
+              <svg className={styles.check} viewBox="0 0 14 10" aria-hidden="true" focusable="false">
+                <path d="M1.5 5.2 5 8.5 12.5 1.5" />
+              </svg>
+            )}
           </div>
         ))}
       </div>

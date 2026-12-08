@@ -5,6 +5,10 @@
 //! run by name; a refused deployment, or a stay the deadline cannot hold, fails it before anyone
 //! enters; a run that does not name it leaves it out.
 #![allow(clippy::unwrap_used, reason = "test support")]
+#![allow(
+    clippy::cast_possible_truncation,
+    reason = "test fixtures use small literal values"
+)]
 
 mod support;
 
@@ -12,7 +16,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use catalyst_comms_e2e::engine::{
-    CrowdSize, Ctx, Outcome, RunOptions, ScenarioResult, Transport, VisitPlan, run_scenarios,
+    CrowdSize, Ctx, Outcome, RunOptions, ScenarioResult, Transport, VisitPlan, expect_or,
+    run_scenarios,
 };
 use catalyst_comms_e2e::identity::{Identity, now_ms};
 use catalyst_comms_e2e::profile::{self, PROFILE_VERSION};
@@ -446,7 +451,22 @@ async fn the_crowd_deploys_its_profiles_meets_a_client_already_there_and_the_cli
     assert!(!note(&result, "held_samples").as_array().unwrap().is_empty());
 
     // the client, from its own connection: one join and one leave for every player of the
-    // crowd, each join announcing the profile the crowd deployed
+    // crowd, each join announcing the profile the crowd deployed. The crowd's leaves can still
+    // be on their way to the client when the scenario returns.
+    expect_or(
+        &client_ctx,
+        "the client saw every player of the crowd leave",
+        Duration::from_secs(10),
+        || {
+            let view = client.view();
+            match wallets.iter().find(|wallet| view.leaves_of(wallet) == 0) {
+                Some(wallet) => Err(format!("no leave of {wallet} yet")),
+                None => Ok(()),
+            }
+        },
+    )
+    .await
+    .unwrap();
     let seen = client.view();
     for wallet in &wallets {
         assert_eq!(seen.joins_of(wallet), 1, "{wallet}");

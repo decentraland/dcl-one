@@ -79,7 +79,7 @@
   },
   "scripts": {
     "build": "pnpm run build:main && pnpm run build:preload && pnpm run build:renderer",
-    "build:main": "cd ./main && node ../../../scripts/rolldown.js vite build && node ../../../scripts/rolldown.js vite build --config vite.worker.config.js && node ../../../scripts/rolldown.js vite build --config vite.transcribe-worker.config.js",
+    "build:main": "cd ./main && node ../../../scripts/rolldown.js vite build && node ../../../scripts/rolldown.js vite build --config vite.worker.config.js && node ../../../scripts/rolldown.js vite build --config vite.transcribe-worker.config.js && node ../../../scripts/rolldown.js vite build --config vite.deploy-runner.config.js",
     "build:preload": "cd ./preload && node ../../../scripts/rolldown.js vite build",
     "build:renderer": "cd ./renderer && node ../../../scripts/rolldown.js vite build",
     "check:optimizer-tools": "node scripts/lock-optimizer-tools.js --check",
@@ -93,7 +93,7 @@
     "test": "pnpm run test:unit",
     "test:e2e": "pnpm run compile && playwright test --project=electron-offline --project=electron-live",
     "test:e2e:ci": "electron-builder build --config electron-builder.cjs --dir && playwright test --project=electron-offline",
-    "test:e2e:ci:live": "playwright test --project=electron-live",
+    "test:e2e:ci:live": "electron-builder build --config electron-builder.cjs --dir && playwright test --project=electron-live --global-timeout=2400000",
     "test:e2e:live": "pnpm run compile && playwright test --project=electron-live",
     "test:e2e:scene": "pnpm run compile && playwright test --project=electron-scene",
     "test:main": "node ../../scripts/rolldown.js vitest run -r main --passWithNoTests",
@@ -105,7 +105,7 @@
     "typecheck:e2e": "tsc --noEmit -p e2e/tsconfig.json",
     "typecheck:main": "tsc --noEmit -p main/tsconfig.json",
     "typecheck:preload": "tsc --noEmit -p preload/tsconfig.json",
-    "typecheck:renderer": "tsc -p renderer/tsconfig.ui3.json && tsc --noEmit -p renderer/tsconfig.json",
+    "typecheck:renderer": "tsc -p renderer/tsconfig.library.json && tsc --noEmit -p renderer/tsconfig.json",
     "typecheck:scripts": "tsc -p scripts/assistant-manifest/tsconfig.json",
     "watch": "node scripts/watch.js"
   },

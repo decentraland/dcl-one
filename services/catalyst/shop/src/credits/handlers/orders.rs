@@ -22,7 +22,7 @@ use crate::credits::packs::{MAX_PACK_QUANTITY, PackRow, parse_marketplace_source
 use crate::shared::signed_fetch::AUTH_TIMESTAMP_HEADER;
 
 /// What an order lookup answers when the order has no record for this signer. The shop UI tells "no such order" from
-/// any other 404 (a gateway's route) by it (apps/ui3 `credits/payments-stripe.ts`, `isOrderNotFound`), so the two
+/// any other 404 (a gateway's route) by it (library/ui/apps/shop `credits/payments-stripe.ts`, `isOrderNotFound`), so the two
 /// must change together; `order_not_found_wire_body` pins it.
 const ORDER_NOT_FOUND: &str = "order not found";
 
@@ -170,20 +170,59 @@ pub async fn create_checkout(
     );
 
     let (success_url, cancel_url) = state.settings.checkout_session_urls(source, &order_id);
-    let session = stripe
-        .create_checkout_session(
-            &order,
+    let provider_params = super::super::stripe::StripeClient::checkout_body(
+        &order,
+        signer.as_str(),
+        &order_id,
+        &success_url,
+        &cancel_url,
+    );
+    let profile_first = if state.settings.new_account_card_age_days == 0 {
+        None
+    } else {
+        state.card_profiles.first_profile_at(signer.as_str()).await
+    };
+    let reservation = state
+        .credits
+        .reserve_card(
             signer.as_str(),
-            &order_id,
-            &success_url,
-            &cancel_url,
-            &idempotency_key,
+            &order,
+            super::super::card_admission::CardRequest {
+                key: &idempotency_key,
+                order_id: Some(&order_id),
+                provider_params: Some(&provider_params),
+            },
+            &state.settings,
+            profile_first,
         )
         .await?;
-
+    let order_id = reservation
+        .order_id
+        .ok_or_else(|| ApiError::Internal("checkout reservation has no order id".into()))?;
+    let provider_params = reservation
+        .provider_params
+        .as_deref()
+        .ok_or_else(|| ApiError::conflict("This payment has no saved request; contact support"))?;
     state
         .credits
-        .insert_pending_order(&order_id, signer.as_str(), &order, &session.id)
+        .begin_card_provider_attempt(reservation.id)
+        .await?;
+    let session = stripe
+        .reserved_checkout(provider_params, &idempotency_key)
+        .await;
+    let session = match session {
+        Ok(session) => session,
+        Err(error) => {
+            state
+                .credits
+                .retire_card_failure(reservation.id, &error)
+                .await?;
+            return Err(error);
+        }
+    };
+    state
+        .credits
+        .attach_card_provider(reservation.id, &session.id, true)
         .await?;
 
     Ok(Json(CheckoutSessionOut {
@@ -283,31 +322,35 @@ pub async fn cancel_order(
         .get_order_with_session(&order_id, signer.as_str())
         .await?
         .ok_or_else(|| ApiError::not_found(ORDER_NOT_FOUND))?;
-    if order.status == "pending" {
-        if let (Some(stripe), Some(session)) = (state.stripe.as_ref(), session.as_deref()) {
-            let key = format!("expire:{session}");
-            match stripe.expire_checkout_session(session, &key).await? {
-                Some(s) if s.is_paid() => {
-                    tracing::info!(order_id = %order_id, "cancel found a paid session; leaving the order to the webhook");
-                    return Ok(Json(
-                        order_status_out(&state, &order_id, signer.as_str()).await?,
-                    ));
-                }
-                _ => {}
-            }
-        }
+    if order.status == "pending"
+        && let (Some(stripe), Some(session)) = (state.stripe.as_ref(), session.as_deref())
+        && let Some(s) = expire_or_retrieve(stripe, session).await?
+        && s.is_expired_unpaid()
+    {
         state
             .credits
-            .mark_order_status_by_session(
-                session.as_deref().unwrap_or(""),
-                "abandoned",
-                Some("cancelled by the buyer"),
-            )
+            .mark_order_status_by_session(session, "abandoned", Some("cancelled by the buyer"))
             .await?;
     }
+
     Ok(Json(
         order_status_out(&state, &order_id, signer.as_str()).await?,
     ))
+}
+
+/// A rejected or failed expiry request supplies no evidence that the checkout
+/// cannot charge. Read its current state before deciding whether to retire it.
+async fn expire_or_retrieve(
+    stripe: &crate::credits::stripe::StripeClient,
+    session: &str,
+) -> Result<Option<crate::credits::orders::SessionState>, ApiError> {
+    match stripe
+        .expire_checkout_session(session, &format!("expire:{session}"))
+        .await
+    {
+        Ok(Some(state)) => Ok(Some(state)),
+        Ok(None) | Err(_) => stripe.retrieve_checkout_session(session).await,
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -368,7 +411,7 @@ async fn resume(
     match stripe.retrieve_checkout_session(session).await? {
         Some(s) if s.is_payable() => Ok(Resume::Url(s.url.unwrap_or_default())),
         Some(s) if s.is_paid() => Ok(Resume::Paid("processing")),
-        _ => {
+        Some(s) if s.is_expired_unpaid() => {
             state
                 .credits
                 .mark_order_status_by_session(
@@ -379,6 +422,9 @@ async fn resume(
                 .await?;
             Ok(Resume::NoLongerPayable("abandoned"))
         }
+        _ => Err(ApiError::bad_gateway(
+            "unable to confirm checkout session state",
+        )),
     }
 }
 
@@ -388,8 +434,8 @@ async fn resume(
 /// first, as `cancel` does: leaving the hosted page through its cancel link
 /// ends that checkout, whoever follows the link (the order id is 128-bit
 /// random). The session is then read back (also when the expire fails), and
-/// the order retired only when Stripe says it is not paid and no longer
-/// open (Stripe leaves a paid or already closed session as it is). An order
+/// the order retired only when Stripe explicitly reports it expired and unpaid.
+/// A complete session may still be processing its payment. An order
 /// that is no longer pending costs no Stripe call. The buyer is then sent
 /// to the cancel page of the surface that opened the checkout with
 /// `order=<id>&canceled=1`, as credits-server sends it; an unknown order to
@@ -416,20 +462,8 @@ pub async fn cancel_return(
         && let Some(order) = order.as_ref()
         && order.status == "pending"
         && let Some(session) = order.session.as_deref()
-        && let Some(s) = match stripe
-            .expire_checkout_session(session, &format!("expire:{session}"))
-            .await
-        {
-            Ok(Some(s)) => Some(s),
-            // Already closed (400/404), or the expire failed: Stripe's current state decides.
-            Ok(None) | Err(_) => stripe
-                .retrieve_checkout_session(session)
-                .await
-                .ok()
-                .flatten(),
-        }
-        && !s.is_paid()
-        && !s.is_payable()
+        && let Some(s) = expire_or_retrieve(stripe, session).await.ok().flatten()
+        && s.is_expired_unpaid()
     {
         let _ = state
             .credits

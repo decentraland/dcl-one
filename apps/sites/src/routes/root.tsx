@@ -11,12 +11,14 @@ import {
   useMatches,
 } from "react-router";
 
-// The shared tokens, not foundations.css: the Inter faces are the app's own (@ui/atoms/inter.css, through primitives.css).
+// The shared tokens, not foundations.css: the Inter faces are the app's own (the Sites Inter sheet, the faces the
+// Shop's text is set in, served from /fonts), and app.css holds the document's base rules.
 import "@dcl/one-ui/foundations/colors/colors.css";
 import "@dcl/one-ui/foundations/spacing/spacing.css";
 import "@dcl/one-ui/foundations/layout/layout.css";
 import "@dcl/one-ui/apps/sites/profile-tokens.css";
-import "@ui/atoms/primitives.css";
+import "@dcl/one-ui/apps/sites/inter.css";
+import "./app.css";
 import {
   dclLogoUrl as logo,
   StatusPage,
@@ -36,7 +38,7 @@ import { reloadingForAccount } from "@/features/components/chrome/explorer-host"
 import { sessionChangePending, useSessionChangeRevalidation } from "@/data/lib/auth/session-change";
 import NotFoundPage from "@/features/not-found/NotFoundPage";
 import { EMBED_BOOT_SCRIPT } from "@/core/lib/embed";
-import { isShopPath } from "@ui/shop/native-contract";
+import { isShopPath } from "./shop/native-contract";
 import type { ShouldRevalidateFunctionArgs } from "react-router";
 import { isPublicResponsePath, pageSid, parseCookies, publicResponseContext, readVerifiedWallet, sessionMiddleware } from "@/core/lib/telemetry/session";
 import { useNotFoundPageView, useRoutePageView } from "@/core/lib/telemetry/page-view";
@@ -44,6 +46,9 @@ import { sitesSegmentPublicConfig } from "@/core/lib/telemetry/public-config.ser
 import { readWallet } from "@/data/lib/auth/wallet-cookie";
 import { browserCatalystBase } from "@/data/lib/catalyst/bases";
 import { isCommitteeMember } from "@/data/lib/catalyst/creator-hub/committee-membership.server";
+import { nodeAbout } from "@/data/lib/catalyst/node-network.server";
+import { followsNodeNetwork, isDecentralandHost } from "@/data/lib/creators/config/env";
+import { intercomAppId } from "@/data/lib/help/config.server";
 import { serverShopApiMode } from "@/data/lib/shop/mode";
 import { homeMeta, notFoundMeta } from "./lib/social-meta";
 import type { Route } from "./+types/root";
@@ -61,6 +66,8 @@ export async function loader({ request, context }: Route.LoaderArgs) {
   const { segmentWriteKey, segmentApiHost } = sitesSegmentPublicConfig();
   // The Shop's own public write key (no fallback to Sites'); unset, Shop events are a no-op.
   const shopSegmentWriteKey = process.env.SHOP_SEGMENT_WRITE_KEY || process.env.VITE_SHOP_SEGMENT_WRITE_KEY || "";
+  // The sign-in pages' own public write key, the auth dapp's Segment source (no fallback); unset, they send nothing.
+  const authSegmentWriteKey = process.env.AUTH_SEGMENT_WRITE_KEY || process.env.VITE_AUTH_SEGMENT_WRITE_KEY || "";
   const docsBase = (typeof process !== "undefined" && process.env.DOCS_BASE) || "";
   const commitHash = (typeof process !== "undefined" && process.env.COMMIT_HASH) || "";
   const pulseServer = (typeof process !== "undefined" && process.env.PUBLIC_PULSE_SERVER) || "";
@@ -72,10 +79,13 @@ export async function loader({ request, context }: Route.LoaderArgs) {
   // A response a shared cache may store names no visitor: the nav reads the account on the client after hydration.
   const shared = context.get(publicResponseContext);
   const wallet = shared ? null : readWallet(request);
-  // Only the Creator Hub reads the committee seat: other pages do not ask the node for the curation committee.
-  const committee = wallet && isCreatorPath(requestUrl.pathname)
-    ? await isCommitteeMember(wallet, request.signal).catch(() => false)
-    : false;
+  const [about, committee] = await Promise.all([
+    // A local node's lambdas address is the token metadata base its builder accepts, so it is read there too.
+    isDecentralandHost(requestUrl.host) ? undefined : nodeAbout(),
+    wallet && isCreatorPath(requestUrl.pathname)
+      ? isCommitteeMember(wallet, request.signal).catch(() => false)
+      : false
+  ]);
   return {
     thirdwebClientId,
     walletConnectProjectId,
@@ -83,9 +93,16 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     segmentWriteKey,
     segmentApiHost,
     shopSegmentWriteKey,
+    authSegmentWriteKey,
     docsBase,
     commitHash,
     pulseServer,
+    /** The Intercom workspace of the Create pages' help chat; empty when the deployment turned it off. */
+    intercomAppId: intercomAppId(),
+    /** The node's Ethereum network id, where the Creator Hub's environment follows it. */
+    nodeNetworkId: followsNodeNetwork(requestUrl.host) ? about?.networkId : undefined,
+    /** The address the node serves lambdas at, which a collection it publishes names as its token metadata base. */
+    nodeLambdasUrl: about?.lambdasUrl,
     catalystBase,
     publicPageBase: catalystBase || requestUrl.origin,
     shopApiMode,
@@ -192,7 +209,7 @@ export function RouteHeadScripts() {
 
 export function Layout({ children }: { children: React.ReactNode }) {
   const data = useRouteLoaderData("root") as
-    | { thirdwebClientId?: string; walletConnectProjectId?: string; magicApiKey?: string; segmentWriteKey?: string; segmentApiHost?: string; shopSegmentWriteKey?: string; docsBase?: string; commitHash?: string; pulseServer?: string; catalystBase?: string; publicPageBase?: string; shopApiMode?: string; locale?: SitesLocale }
+    | { thirdwebClientId?: string; walletConnectProjectId?: string; magicApiKey?: string; segmentWriteKey?: string; segmentApiHost?: string; shopSegmentWriteKey?: string; authSegmentWriteKey?: string; docsBase?: string; commitHash?: string; pulseServer?: string; nodeNetworkId?: number; nodeLambdasUrl?: string; catalystBase?: string; publicPageBase?: string; shopApiMode?: string; locale?: SitesLocale }
     | undefined;
   const [selectedLocale, setLocale] = useState<SitesLocale>();
   const homeData = useRouteLoaderData("routes/_index") as { locale?: SitesLocale } | undefined;
@@ -205,14 +222,17 @@ export function Layout({ children }: { children: React.ReactNode }) {
     SEGMENT_WRITE_KEY: data?.segmentWriteKey ?? "",
     SEGMENT_API_HOST: data?.segmentApiHost ?? "",
     SHOP_SEGMENT_WRITE_KEY: data?.shopSegmentWriteKey ?? "",
+    AUTH_SEGMENT_WRITE_KEY: data?.authSegmentWriteKey ?? "",
     docsBase: data?.docsBase ?? "",
     commitHash: data?.commitHash ?? "",
     pulseServer: data?.pulseServer ?? "",
+    nodeNetworkId: data?.nodeNetworkId,
+    nodeLambdasUrl: data?.nodeLambdasUrl,
   }).replace(/</g, "\\u003c");
   const catalystBase = data?.catalystBase
     ? `;window.__CATALYST_BASE__=${JSON.stringify(data.catalystBase).replace(/</g, "\\u003c")}`
     : "";
-  // The Shop client's legacy-alias fallback (ui3/src/shop/api) while the node has not mounted /shop-api.
+  // The Shop client's legacy-alias fallback (library/shop/api) while the node has not mounted /shop-api.
   const shopApiMode = data?.shopApiMode === "legacy" ? `;window.__SHOP_API_MODE__="legacy"` : "";
 
   return (
@@ -370,9 +390,8 @@ function installClientErrorReporter(): () => void {
 let appHydrated = false;
 
 export default function App() {
-  // The @ui components read profiles and the like through react-query hooks
-  // (ui3/src/data/hooks); one client per request on the server, one per page
-  // in the browser, so SSR never shares a cache between visitors.
+  // The Shop and /play components read profiles and the like through react-query hooks; one client per
+  // request on the server, one per page in the browser, so SSR never shares a cache between visitors.
   const [queryClient] = useState(() => new QueryClient(QUERY_CLIENT_CONFIG));
   useRoutePageView();
   useSessionChangeRevalidation();

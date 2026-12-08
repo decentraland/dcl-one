@@ -9,6 +9,8 @@ import {
   GeneralAdd,
   GeneralBell,
   GeneralCopy,
+  GeneralEdit,
+  GeneralZoomIn,
   GeneralRightArrow,
   HintsButton,
   KeyCap,
@@ -21,6 +23,7 @@ import {
   JumpInIcon,
   ProfilePic,
   RailButton,
+  SocialLink,
   type FriendCTAStatus
 } from '@dcl/one-ui'
 import type { GalleryEntry } from '../registry'
@@ -77,6 +80,16 @@ export const actionEntries: GalleryEntry[] = [
         )
       },
       {
+        id: 'inline',
+        title: 'Inline in running text',
+        note: 'inline takes the surrounding font and colour, keeps its case and underlines on hover.',
+        render: () => (
+          <p style={{ margin: 0 }}>
+            Created by <Button variant="inline">AudioHotLab</Button> on Genesis City.
+          </p>
+        )
+      },
+      {
         id: 'sizes',
         title: 'Sizes, desktop and mobile',
         render: () => (
@@ -115,6 +128,30 @@ export const actionEntries: GalleryEntry[] = [
             </Button>
             <Button size="md" loading>
               Loading
+            </Button>
+          </div>
+        )
+      },
+      {
+        id: 'round',
+        title: 'Round icon-only and icon size',
+        note: 'round is 24, 28, 32 or 34px across, in the text, outline, dark or translucent look; iconSize forces the icon of an icon-only Button to 14, 16, 20 or 24px.',
+        render: () => (
+          <div className={layout.row}>
+            <Button variant="text" iconOnly round={24} iconSize={16} aria-label="Copy address">
+              <GeneralCopy />
+            </Button>
+            <Button variant="dark" iconOnly round={28} iconSize={14} aria-label="Edit picture">
+              <GeneralEdit />
+            </Button>
+            <Button variant="outline" iconOnly round={34} iconSize={16} aria-label="Copy link">
+              <SocialLink />
+            </Button>
+            <Button variant="translucent" iconOnly round={32} iconSize={20} aria-label="Zoom in">
+              <GeneralZoomIn />
+            </Button>
+            <Button variant="text" size="sm" iconOnly iconSize={20} aria-label="Copy">
+              <GeneralCopy />
             </Button>
           </div>
         )
@@ -501,6 +538,7 @@ export const actionEntries: GalleryEntry[] = [
             <CloseButton variant="solid" />
             <CloseButton variant="filled" />
             <CloseButton variant="plain" aria-label="Dismiss" />
+            <CloseButton variant="thick" />
           </div>
         )
       },
@@ -513,6 +551,7 @@ export const actionEntries: GalleryEntry[] = [
             <CloseButton variant="solid" />
             <CloseButton variant="filled" />
             <CloseButton variant="plain" />
+            <CloseButton variant="thick" />
           </div>
         )
       }

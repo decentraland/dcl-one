@@ -14,7 +14,7 @@ use common::{
     structs::{
         AudioDecoderError, EmoteCommand, EmoteLifecycle, EmoteLifecycleEvent, EmoteLifecycleSource,
         EmoteMask, GlobalCrdtStateUpdate, HeadSync, MoveKind, PlayerAddress, PlayerLanguage,
-        PointAtSync, SceneDrivenAnimationRequest, TimeOfDay,
+        PointAtSync, SceneDrivenAnimationRequest, TimeOfDay, EMOTE_TRANSITION_SECONDS,
     },
     util::{AsH160, ModifyComponentExt},
 };
@@ -1241,6 +1241,7 @@ pub fn process_transport_updates(
                                 ),
                             ) {
                                 reaction_events.write(ChatReactionEvent {
+                                    origin: crate::chat_reaction::ReactionOrigin::Received,
                                     channel: "Nearby".to_owned(),
                                     message_id,
                                     emoji,
@@ -1414,7 +1415,7 @@ fn resolve_remote_anim(
 
     let speed = anim.speed?;
     let r#loop = anim.r#loop.unwrap_or(false);
-    let transition_seconds = anim.transition_seconds.unwrap_or(0.2);
+    let transition_seconds = anim.transition_seconds.unwrap_or(EMOTE_TRANSITION_SECONDS);
 
     Some(SceneDrivenAnimationRequest {
         src: String::new(),

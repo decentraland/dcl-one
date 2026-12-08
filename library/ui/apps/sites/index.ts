@@ -49,6 +49,7 @@ export { default as StCastNotFound } from './cast/StCastNotFound'
 export { default as StCastStreamer } from './cast/StCastStreamer'
 export { default as StCastWatcher } from './cast/StCastWatcher'
 export { type FooterCopy, default as SitesFooter } from './chrome/SitesFooter'
+export { NavManaBalance, type NavManaBalanceProps } from './chrome/NavManaBalance'
 export {
   default as SitesNotificationsDialog,
   notificationMedia
@@ -82,7 +83,6 @@ export { type AdminTab, AdminTabsBar } from './events/AdminTabsBar'
 export { AllEvents, type AllEventsDay } from './events/AllEvents'
 export { Busy } from './events/Busy'
 export { EventDetailModal, PlaceDetailModal } from './events/DetailModal'
-export { Dialog } from './events/Dialog'
 export { EventsPage } from './events/EventsPage'
 export { HostBanner } from './events/HostBanner'
 export { LiveNow as EventsLiveNow } from './events/LiveNow'
@@ -109,6 +109,7 @@ export {
   type ExperienceCardProps,
   type JumpIn,
   type LiveEventCardProps,
+  type LivePlaceCardProps,
   type MyEventCardProps,
   type RemindControl,
   type UpcomingEventCardProps
@@ -154,7 +155,7 @@ export { PlaceCardSlot } from './places/cards/PlaceCardSlot'
 export { type PlaceCardData, type PlaceCardLabels } from './places/cards/types'
 export { PressKit } from './press/PressKit'
 export { EmptyMessage } from './profile/EmptyMessage'
-export { PhotoTile, PrivatePhotosNotice } from './profile/PhotoTile'
+export { PrivatePhotosNotice } from './profile/PrivatePhotosNotice'
 export {
   PhotoViewer,
   type PhotoViewerActions,
@@ -208,9 +209,7 @@ export {
   CommunityPrivateNotice,
   CommunitySections
 } from './social/CommunityDetail'
-export { default as CommunityCreate, type CommunityCreateInput } from './social/CommunityCreate'
 export { CommunityError } from './social/CommunityError'
-export { default as LdCreateCommunityView } from './social/LdCreateCommunityView'
 export {
   CommunityEventsList,
   type CommunityListMore,

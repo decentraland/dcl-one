@@ -24,6 +24,7 @@
 
 # social
 /services/catalyst/social/ @decentraland/apis
+/.github/workflows/profile-images-benchmark.yml @decentraland/apis
 /tooling/social-*.cjs @decentraland/apis
 /tooling/social-captures.json @decentraland/apis
 /tooling/tests/social-*.test.cjs @decentraland/apis
@@ -54,6 +55,8 @@
 
 # protocol
 /library/protocol/ @decentraland/client @decentraland/apis
+/.github/workflows/protocol.yml @decentraland/client @decentraland/apis
+/.github/workflows/protocol-release.yml @decentraland/client @decentraland/apis
 
 # sdk
 # UNASSIGNED /library/js-sdk-toolchain/
@@ -74,10 +77,16 @@
 /library/dcl-scene-build/ @decentraland/client
 /library/dcl-preview-tunnel/ @decentraland/client
 /library/dcl-preview-tunnel-protocol/ @decentraland/client
+/.github/workflows/dcl-scene-cli.yml @decentraland/client
 
 # comms
 /services/catalyst/comms/ @decentraland/apis
 /services/catalyst/message-router/ @decentraland/apis
+/services/catalyst/multiplayer/ @decentraland/apis
+/services/catalyst/scene-supervisor/ @decentraland/apis
+/.github/workflows/scene-supervisor-images.yml @decentraland/apis
+/services/catalyst/scene-insights/ @decentraland/apis
+/.github/workflows/scene-insights-images.yml @decentraland/apis
 /services/catalyst/cast-bot/ @decentraland/apis
 /.github/workflows/cast-presenter.yml @decentraland/apis
 /library/vendor/rusty_enet/ @decentraland/apis
@@ -89,7 +98,6 @@
 
 # web
 /apps/sites/ @decentraland/web-applications
-/apps/ui3/ @decentraland/web-applications
 /library/ui/ @decentraland/web-applications
 /library/web-core/ @decentraland/web-applications
 /tooling/creators-e2e/ @decentraland/web-applications
@@ -100,7 +108,7 @@
 /library/async/ @decentraland/web-applications @decentraland/apis
 
 # shop-ui
-/apps/ui3/src/shop/ @decentraland/web-applications
+/apps/sites/src/features/shop/ @decentraland/web-applications
 /library/shop/ @decentraland/web-applications
 /library/ui/apps/shop/ @decentraland/web-applications
 /apps/sites/src/routes/shop/ @decentraland/web-applications
@@ -108,13 +116,14 @@
 /tooling/shop-trade-journey/ @decentraland/web-applications
 
 # explore-ui
-/apps/ui3/src/explorer/ @decentraland/web-applications
+/apps/sites/src/features/explorer/ @decentraland/web-applications
 
 # creator-ui
-/apps/ui3/editor-scene/ @decentraland/web-applications
 /apps/creator-hub/ @decentraland/web-applications
 /.github/workflows/creator-hub-*.yml @decentraland/web-applications
 /.github/actions/creator-hub-*/ @decentraland/web-applications
+/tooling/creator-hub-ci.py @decentraland/web-applications
+/tooling/tests/test_creator_hub_ci.py @decentraland/web-applications
 
 # explorer-client
 /rendering/bevy-explorer/ @decentraland/client
@@ -124,12 +133,17 @@
 /.github/workflows/bevy-explorer-*.yml @decentraland/client
 /.github/actions/bevy-explorer-*/ @decentraland/client
 /tooling/bevy-*.py @decentraland/client
+/tooling/benchmark-dispatch.py @decentraland/client
 /tooling/patched-sources.py @decentraland/client
 /tooling/vendor-provenance.py @decentraland/client
 /tooling/tests/test_bevy_*.py @decentraland/client
+/tooling/tests/test_benchmark_dispatch.py @decentraland/client
 /infra/dev/explorer-shell-hook.sh @decentraland/client
 /infra/packages/bevy-explorer-native.nix @decentraland/client
 /infra/packages/bevy-explorer.nix @decentraland/client
+
+# play-host
+/apps/bevy-explorer/src/play/ @decentraland/web-applications
 
 # explorer-rust
 /rendering/bevy-explorer/source/crates/ @robtfm
@@ -147,9 +161,8 @@
 # uuav-native
 /library/uuav/ @decentraland/client
 /tooling/uuav/ @decentraland/client
-/tooling/native-lock/ @decentraland/client
-/.github/workflows/uuav-native.yml @decentraland/client
-/.github/workflows/uuav-verify.yml @decentraland/client
+/infra/packages/uuav.nix @decentraland/client
+/.github/workflows/uuav.yml @decentraland/client
 
 # avatar-preview
 /rendering/avatar-preview/ @decentraland/client

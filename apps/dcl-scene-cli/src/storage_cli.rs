@@ -296,9 +296,10 @@ fn print(outcome: Outcome, as_json: bool) -> Result<()> {
                     None => println!("{key}={value}"),
                 }
             }
-            if total as usize > rows.len() {
+            if crate::casts::to_usize(total) > rows.len() {
                 let offset =
-                    page["pagination"]["offset"].as_u64().unwrap_or(0) as usize + rows.len();
+                    crate::casts::to_usize(page["pagination"]["offset"].as_u64().unwrap_or(0))
+                        .saturating_add(rows.len());
                 println!(
                     "({} of {total} keys; --offset {offset} continues)",
                     rows.len()
@@ -419,9 +420,6 @@ async fn value_action(mode: &Mode, scope: Scope<'_>, action: ValueAction) -> Res
                 ValueAction::Set { key, value, json } => {
                     storage::check_key(&key).map_err(|w| anyhow::anyhow!(w))?;
                     let value = parse_value(&value, json)?;
-                    storage::check_value(scope, &value).map_err(|w| anyhow::anyhow!(w))?;
-                    db.check_fits(scope, &key, storage::value_size(&value))?
-                        .map_err(|w| anyhow::anyhow!(w))?;
                     db.set(scope, &key, &value, "cli")?;
                     Outcome::Done(format!("set {key}"))
                 }

@@ -36,6 +36,7 @@ struct Stub {
     /// "cx/cy.png" / "cx/cy.t.png" -> (bytes, last-modified)
     regions: Mutex<HashMap<String, (Vec<u8>, String)>>,
     failing: Mutex<HashSet<String>>,
+    forbidden: Mutex<HashSet<String>>,
     world: Mutex<Option<(Vec<u8>, String)>>,
     /// "poster/<file>" -> (bytes, content-type)
     posters: Mutex<HashMap<String, (Vec<u8>, String)>>,
@@ -83,6 +84,9 @@ async fn stub_handler(AxState(stub): AxState<Arc<Stub>>, req: Request) -> Respon
         .await
         .unwrap_or_default();
     stub.hit(path.clone());
+    if stub.forbidden.lock().contains(&path) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     if stub.failing.lock().contains(&path) {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
@@ -498,6 +502,101 @@ async fn satellite_pass_mirrors_the_listed_regions_rechecks_conditionally_and_se
     let (_, _, png) = call(&router(restarted), "/satellite/9/273/255", &[]).await;
     assert_eq!(pixel(&png, 128, 128), [10, 10, 200, 255]);
 
+    let thumb_path = "/sat/0/0.t.png";
+    let confirmed: chrono::NaiveDateTime = sqlx::query_scalar(
+        "SELECT checked_at FROM explore.satellite_region WHERE cx=0 AND cy=0 AND variant='thumb'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    stub.forbidden.lock().insert(thumb_path.into());
+    *stub.manifest.lock() = json!([[0, 0]]);
+    let grace = chrono::Duration::from_std(
+        node.settings
+            .satellite_interval
+            .max(Duration::from_secs(60))
+            * 4,
+    )
+    .unwrap();
+    satellite::run_pass(
+        &node,
+        &ctx,
+        confirmed + grace - chrono::Duration::seconds(1),
+    )
+    .await
+    .unwrap();
+    let retained: chrono::NaiveDateTime = sqlx::query_scalar(
+        "SELECT checked_at FROM explore.satellite_region WHERE cx=0 AND cy=0 AND variant='thumb'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        retained, confirmed,
+        "a 403 keeps the copy without renewing its stamp"
+    );
+    assert_eq!(
+        node.satellite.region_count(),
+        1,
+        "the omitted region is still pruned"
+    );
+    satellite::run_pass(&node, &ctx, confirmed + grace)
+        .await
+        .unwrap();
+    let variants: Vec<String> = sqlx::query_scalar("SELECT variant FROM explore.satellite_region")
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        variants,
+        ["full"],
+        "an expired denial drops only the optional thumbnail"
+    );
+    stub.forbidden.lock().remove(thumb_path);
+    satellite::run_pass(
+        &node,
+        &ctx,
+        confirmed + grace + chrono::Duration::seconds(1),
+    )
+    .await
+    .unwrap();
+    let restored: bool = sqlx::query_scalar("SELECT EXISTS(SELECT FROM explore.satellite_region WHERE cx=0 AND cy=0 AND variant='thumb')").fetch_one(&db.pool).await.unwrap();
+    assert!(restored, "a recovered thumbnail is fetched again");
+
+    let (thumb_cid, restored_at): (String, chrono::NaiveDateTime) = sqlx::query_as(
+        "SELECT blob_cid, checked_at FROM explore.satellite_region WHERE cx=0 AND cy=0 AND variant='thumb'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    let path = node
+        .content
+        .storage
+        .file_path(&thumb_cid)
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::fs::remove_file(path).await.unwrap();
+    stub.forbidden.lock().insert(thumb_path.into());
+    satellite::run_pass(&node, &ctx, restored_at + chrono::Duration::seconds(1))
+        .await
+        .unwrap();
+    let variants: Vec<String> = sqlx::query_scalar("SELECT variant FROM explore.satellite_region")
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        variants,
+        ["full"],
+        "a lost thumbnail has no usable grace period"
+    );
+    let (_, _, low) = call(&app, "/satellite/4/8/7", &[]).await;
+    assert_eq!(
+        pixel(&low, 0, 255),
+        [250, 250, 0, 255],
+        "low zoom falls back to the full render"
+    );
+
     jobs.shutdown(Duration::from_secs(1)).await;
     db.teardown().await;
 }
@@ -704,6 +803,17 @@ async fn world_manifest_is_mirrored_verbatim_revalidated_and_never_replaced_by_a
 
     // A restarted node serves the persisted copy before its first pass.
     let restarted = node_at(settings_at(addr), db.pool.clone(), &dir.0).await;
+    let (status, _, body) = call(&router(restarted), "/world-manifest.json", &[]).await;
+    assert_eq!((status, body.as_ref()), (StatusCode::OK, good.as_slice()));
+
+    // A lost persisted blob leaves startup available for an unconditional repair.
+    let cid = crate::auth::hash::hash_bytes_v1(&good);
+    let path = node.content.storage.file_path(&cid).await.unwrap().unwrap();
+    tokio::fs::remove_file(path).await.unwrap();
+    let restarted = node_at(settings_at(addr), db.pool.clone(), &dir.0).await;
+    assert!(restarted.world_manifest.snapshot().is_none());
+    *stub.world.lock() = Some((good.clone(), "\"v1\"".into()));
+    world_manifest::run_pass(&restarted, &ctx).await.unwrap();
     let (status, _, body) = call(&router(restarted), "/world-manifest.json", &[]).await;
     assert_eq!((status, body.as_ref()), (StatusCode::OK, good.as_slice()));
 
@@ -956,7 +1066,7 @@ async fn poster_read_through_validates_avif_brands_and_persists_detected_headers
             stored,
             (
                 (*expected_type).into(),
-                bytes.len() as i64,
+                i64::try_from(bytes.len()).unwrap(),
                 "upstream".into()
             )
         );
@@ -1212,10 +1322,32 @@ async fn opensea_answers_land_estates_and_items_from_this_node_first() {
         1,
         now(),
     ));
+    let land_id = map::meta::encode_land_token_id(-3, 7);
+    // A LAND is named by its own data document, read through Shop's reader.
+    assert!(
+        node.attach_land_authz(Arc::new(crate::land_authz::LandAuthzState::new(
+            db.pool.clone(),
+            crate::http::Outbound::for_tests(),
+            crate::land_authz::Settings::for_tests(),
+        )))
+    );
+    assert!(
+        node.attach_land_market(crate::api::tests::ParcelDataStub::new(
+            crate::api::tests::ParcelAnswers::Docs(
+                [(
+                    land_id.clone(),
+                    map::ParcelData {
+                        name: Some("Own corner".into()),
+                        description: Some("By the plaza".into()),
+                    },
+                )]
+                .into(),
+            )
+        ))
+    );
     let app = router(node.clone());
     let land = node.settings.land_contract_address.clone();
     let estate = node.settings.estate_contract_address.clone();
-    let land_id = map::meta::encode_land_token_id(-3, 7);
 
     let (status, _, body) = call(
         &app,
@@ -1225,7 +1357,11 @@ async fn opensea_answers_land_estates_and_items_from_this_node_first() {
     .await;
     assert_eq!(status, StatusCode::OK);
     let v: Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(v["nft"]["name"], "Corner");
+    assert_eq!(
+        v["nft"]["name"], "Own corner",
+        "the LAND's own data document"
+    );
+    assert_eq!(v["nft"]["description"], "By the plaza");
     assert!(
         v["nft"]["image_url"]
             .as_str()
@@ -1289,5 +1425,75 @@ async fn opensea_answers_land_estates_and_items_from_this_node_first() {
             .unwrap();
     assert_eq!(sources, vec!["local".to_string()]);
 
+    db.teardown().await;
+}
+
+/// A LAND whose data document cannot be read (the nft index not published)
+/// is answered from the tile's name but never stored: the next request
+/// resolves again, and a stored answer, even stale, is preferred to it.
+#[tokio::test]
+async fn opensea_serves_an_unread_land_document_without_storing_it() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let stub = Arc::new(Stub::default());
+    let addr = serve_stub(stub.clone()).await;
+    let dir = tmp_dir();
+    let node = node_at(settings_at(addr), db.pool.clone(), &dir.0).await;
+    let tile: map::tiles::Tile = serde_json::from_value(json!({
+        "id": "-3,7", "x": -3, "y": 7, "type": "owned", "top": false, "left": false,
+        "topLeft": false, "updatedAt": 1, "name": "Corner"
+    }))
+    .unwrap();
+    node.map.set(map::Grid::from_tiles(
+        [("-3,7".to_string(), tile)].into_iter().collect(),
+        1,
+        now(),
+    ));
+    assert!(
+        node.attach_land_authz(Arc::new(crate::land_authz::LandAuthzState::new(
+            db.pool.clone(),
+            crate::http::Outbound::for_tests(),
+            crate::land_authz::Settings::for_tests(),
+        )))
+    );
+    assert!(
+        node.attach_land_market(crate::api::tests::ParcelDataStub::new(
+            crate::api::tests::ParcelAnswers::Unready
+        ))
+    );
+    let app = router(node.clone());
+    let land = node.settings.land_contract_address.clone();
+    let land_id = map::meta::encode_land_token_id(-3, 7);
+    let path = format!("/opensea/api/v2/chain/ethereum/contract/{land}/nfts/{land_id}");
+    let stored = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM explore.opensea_nft")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap()
+    };
+
+    let (status, _, body) = call(&app, &path, &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["nft"]["name"], "Corner", "the tile's name");
+    assert_eq!(stored().await, 0, "nothing stored");
+    assert_eq!(stub.hits("/rpc"), 0, "no other leg asked");
+
+    // A stored answer is served instead of the unread one.
+    sqlx::query(
+        "INSERT INTO explore.opensea_nft (chain, contract_address, token_id, document, source, resolved_at) \
+         VALUES ('ethereum', $1, $2, '{\"nft\":{\"name\":\"Stored\"}}', 'local', \
+                 timezone('UTC', now()) - interval '60 days')",
+    )
+    .bind(&land)
+    .bind(&land_id)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let (status, _, body) = call(&app, &path, &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["nft"]["name"], "Stored");
     db.teardown().await;
 }

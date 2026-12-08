@@ -105,6 +105,10 @@ pub struct CatalogueRead {
     /// The gate's clock: the trades check and the reads' trade cutoff use it
     /// too, so one instant decides them all.
     pub now: DateTime<Utc>,
+    copies: AdmittedCatalogue,
+}
+
+struct AdmittedCatalogue {
     /// The mirrors' copy, when the read may return rows of a network they
     /// serve.
     mirror: Option<MirrorCopy>,
@@ -116,22 +120,34 @@ pub struct CatalogueRead {
 impl CatalogueRead {
     /// Whether the index owns `network` in this read's snapshot.
     pub fn owns(&self, network: Network) -> bool {
-        self.owned.iter().any(|(n, _)| *n == network)
+        self.copies.owned.iter().any(|(n, _)| *n == network)
     }
 
     /// Whether this read admitted item metadata on this network.
     pub(super) fn covers_items(&self, net: ChainNet) -> bool {
-        self.owned.iter().any(|(n, _)| n.db_name() == net.db_name())
-            || self.mirror.as_ref().is_some_and(|copy| {
+        self.copies
+            .owned
+            .iter()
+            .any(|(n, _)| n.db_name() == net.db_name())
+            || self.copies.mirror.as_ref().is_some_and(|copy| {
                 copy.passes.iter().any(|(mirror, network, _)| {
                     *mirror == Mirror::Items && network == net.db_name()
                 })
             })
     }
 
+    /// Whether the read takes any network's catalogue from the mirrors. A
+    /// mirror commits its pages one by one, while [`Self::key`] names only
+    /// its completed passes, so such a read names no exact copy of its rows.
+    /// An owned network's rows commit with the publication the key names.
+    pub(super) fn reads_mirrors(&self) -> bool {
+        self.copies.mirror.is_some()
+    }
+
     /// Include the collection copy the order leg uses in the answer's stamp.
     pub(super) fn note_collection_copy(&mut self, net: ChainNet, at: NaiveDateTime) {
-        self.mirror
+        self.copies
+            .mirror
             .get_or_insert_with(MirrorCopy::default)
             .passes
             .push((Mirror::Collections, net.db_name().to_string(), at));
@@ -143,7 +159,7 @@ impl CatalogueRead {
     /// publication and generation.
     pub fn key(&self) -> String {
         let mut parts = Vec::new();
-        if let Some(mirror) = &self.mirror {
+        if let Some(mirror) = &self.copies.mirror {
             let passes: Vec<String> = mirror
                 .passes
                 .iter()
@@ -153,7 +169,7 @@ impl CatalogueRead {
                 .collect();
             parts.push(format!("mirror[{}]", passes.join(",")));
         }
-        for (network, p) in &self.owned {
+        for (network, p) in &self.copies.owned {
             parts.push(format!(
                 "{}:index@{}#{}",
                 network.db_name(),
@@ -169,23 +185,17 @@ impl CatalogueRead {
     /// tolerates its own staleness (as the creator directory states it) but
     /// never answers across an ownership change.
     pub fn sources(&self) -> String {
-        let mut parts = Vec::new();
-        if self.mirror.is_some() {
-            parts.push("mirror".to_string());
-        }
-        for (network, _) in &self.owned {
-            parts.push(format!("index:{}", network.db_name()));
-        }
-        parts.join("|")
+        self.copies.sources()
     }
 
     /// The oldest copy the read covers, for the answer's `as_of`.
     pub fn as_of(&self) -> Option<NaiveDateTime> {
-        self.mirror
+        self.copies
+            .mirror
             .as_ref()
             .and_then(|m| m.oldest(None))
             .into_iter()
-            .chain(self.owned.iter().map(|(_, p)| p.folded_at))
+            .chain(self.copies.owned.iter().map(|(_, p)| p.folded_at))
             .min()
     }
 
@@ -215,18 +225,7 @@ impl CatalogueRead {
     /// ([`super::readers::memoized_holding`]) may lose it there, and records
     /// the stamp once the page it answers with is known to be this copy's.
     pub fn stamp(&self) -> Stamp {
-        let mut mirror = Vec::new();
-        if let Some(copy) = &self.mirror {
-            for m in [Mirror::Collections, Mirror::Items] {
-                if let Some(at) = copy.oldest(Some(m)) {
-                    mirror.push((m, at));
-                }
-            }
-        }
-        Stamp {
-            mirror,
-            index: self.owned.iter().map(|(_, p)| p.folded_at).collect(),
-        }
+        self.copies.stamp()
     }
 
     /// [`Self::trades_ready`], typed ([`super::trades::ready_checked_on`]):
@@ -239,6 +238,34 @@ impl CatalogueRead {
             .await
             .map(|_| ())
             .map_err(super::trades::CheckError::refusal)
+    }
+}
+
+impl AdmittedCatalogue {
+    fn sources(&self) -> String {
+        let mut parts = Vec::new();
+        if self.mirror.is_some() {
+            parts.push("mirror".to_string());
+        }
+        for (network, _) in &self.owned {
+            parts.push(format!("index:{}", network.db_name()));
+        }
+        parts.join("|")
+    }
+
+    fn stamp(&self) -> Stamp {
+        let mut mirror = Vec::new();
+        if let Some(copy) = &self.mirror {
+            for m in [Mirror::Collections, Mirror::Items] {
+                if let Some(at) = copy.oldest(Some(m)) {
+                    mirror.push((m, at));
+                }
+            }
+        }
+        Stamp {
+            mirror,
+            index: self.owned.iter().map(|(_, p)| p.folded_at).collect(),
+        }
     }
 }
 
@@ -431,14 +458,65 @@ fn mirror_verdict(
 }
 
 /// Whether this process expects to publish the requested network natively.
-fn expects_projection(state: &MarketplaceState, net: ChainNet) -> bool {
+/// Until the index publishes such a network, every mirror pass a read of it
+/// takes must pass [`takeover_proof`]: the catalogue's own reads and the
+/// reads that name their items ([`super::owned_items::check`]) alike. Each
+/// read asks it of the state it runs on, so no caller hands the rule a
+/// network list of its own.
+pub(super) fn expects_projection(state: &MarketplaceState, net: ChainNet) -> bool {
     let indexes = &state.settings.market.indexes;
+    let walked = net == ChainNet::Matic || indexes.serves_mainnet(net);
     indexes.collections_enabled
         && indexes.collections_owned.contains(&net)
-        && indexes.serves_mainnet(net)
-        && state.settings.catalogue_chain(net) == Some(net.chain_id())
+        && walked
+        && state.settings.catalogue_chain(net) == Some(indexes.chain_id(net))
 }
 
+/// The chain this node's catalogue of `net` is bound to, mainnet's where
+/// `ETH_NETWORK` names no pair.
+fn catalogue_chain(state: &MarketplaceState, net: ChainNet) -> i64 {
+    state
+        .settings
+        .catalogue_chain(net)
+        .unwrap_or_else(|| net.chain_id())
+}
+
+/// `Err` unless `mirror`'s pass of `net` (completed at `pass`, proven on
+/// `pass_chain`) is complete and proven on `net`'s chain, as a network this
+/// process takes from the mirror needs until the index publishes it. A
+/// legacy pass that names no chain does not count here, though
+/// [`mirrors::bound`] takes one elsewhere; the mirror's next complete pass
+/// of the network records its chain. The index's first publication ends the
+/// wait too, so the refusal names `collections-index`.
+pub(super) fn takeover_proof(
+    net: ChainNet,
+    chain: i64,
+    mirror: Mirror,
+    pass: Option<NaiveDateTime>,
+    pass_chain: Option<i64>,
+) -> Result<(), (Source, String)> {
+    let missing = match (pass, pass_chain) {
+        (Some(_), Some(id)) if id == chain => return Ok(()),
+        (None, _) => "has no complete pass".to_string(),
+        (Some(_), None) => format!(
+            "holds only a legacy pass that names no chain; its next complete pass records chain {chain}"
+        ),
+        (Some(_), Some(id)) => format!("holds a pass read from chain {id}"),
+    };
+    Err((
+        Source::CollectionsIndex,
+        format!(
+            "the collections index has not published {net} yet and the {} mirror {missing}: reads of {net} need a complete mirror pass on chain {chain} until the index publishes",
+            mirror.name(),
+            net = net.db_name(),
+        ),
+    ))
+}
+
+/// The mirror's verdict on a network this process will project but the
+/// index has not published yet: each mirror the read needs passes
+/// [`takeover_proof`]. A proven pass that cannot serve this read keeps its
+/// own source: an items pass past its money budget names the items mirror.
 fn require_mirror_during_takeover(
     state: &MarketplaceState,
     network: Network,
@@ -446,18 +524,11 @@ fn require_mirror_during_takeover(
     needs: &[Mirror],
     purpose: Purpose,
     now: DateTime<Utc>,
-) -> Result<MirrorCopy, String> {
-    let chain = ChainNet::from(network).chain_id();
-    let absent = needs.iter().find(|mirror| {
-        let (_, pass, pass_chain) = pass_row(snapshot, **mirror);
-        pass.is_none() || pass_chain != Some(chain)
-    });
-    if let Some(mirror) = absent {
-        return Err(format!(
-            "the collections index has not published {} yet and the {} mirror has no complete pass on chain {chain}",
-            network.db_name(),
-            mirror.name(),
-        ));
+) -> Result<MirrorCopy, (Source, String)> {
+    let net = ChainNet::from(network);
+    for mirror in needs {
+        let (_, pass, pass_chain) = pass_row(snapshot, *mirror);
+        takeover_proof(net, catalogue_chain(state, net), *mirror, pass, pass_chain)?;
     }
     mirror_verdict(
         state,
@@ -475,10 +546,15 @@ fn require_mirror_during_takeover(
         purpose,
         now,
     )
-    .map_err(|(_, reason)| format!(
-        "the collections index has not published {} yet and its mirror cannot serve this read: {reason}",
-        network.db_name(),
-    ))
+    .map_err(|(source, reason)| {
+        (
+            source,
+            format!(
+                "the collections index has not published {} yet and its mirror cannot serve this read: {reason}",
+                network.db_name(),
+            ),
+        )
+    })
 }
 
 /// The copy a network's catalogue rows come from: the index's projection,
@@ -578,7 +654,7 @@ pub(super) async fn require_collections_on(
             now,
         )
         .map(|copy| copy.oldest(Some(Mirror::Collections)))
-        .map_err(|why| super::owned_items::ReadError::NotReady(Source::CollectionsIndex, why));
+        .map_err(|(source, why)| super::owned_items::ReadError::NotReady(source, why));
     }
     let configured = state.settings.collection_networks().contains(&network);
     let served = if configured { &[network][..] } else { &[] };
@@ -645,6 +721,7 @@ async fn open(
     access: Access,
 ) -> Result<CatalogueRead, Refusal> {
     let failed = |e: sqlx::Error| {
+        crate::db::read_scope::observe(&e);
         tracing::error!(error = %e, "catalogue snapshot read failed");
         Refusal {
             refused: None,
@@ -659,8 +736,22 @@ async fn open(
     .execute(&mut *tx)
     .await
     .map_err(failed)?;
-    let states = read_states(&mut tx).await.map_err(failed)?;
+    let states = crate::db::read_scope::named("catalogue.gate", read_states(&mut tx))
+        .await
+        .map_err(failed)?;
     let now = Utc::now();
+    let copies = admit(state, purpose, needs, scope, &states, now)?;
+    Ok(CatalogueRead { tx, now, copies })
+}
+
+fn admit(
+    state: &MarketplaceState,
+    purpose: Purpose,
+    needs: &[Mirror],
+    scope: Option<Network>,
+    states: &[NetworkState],
+    now: DateTime<Utc>,
+) -> Result<AdmittedCatalogue, Refusal> {
     let configured = state.settings.collection_networks();
     let owned_networks: Vec<Network> = states
         .iter()
@@ -715,7 +806,7 @@ async fn open(
                 Network::parse_db(&snapshot.network).expect("every catalogue network is known");
             if preparing.contains(&network) {
                 require_mirror_during_takeover(state, network, snapshot, needs, purpose, now)
-                    .map_err(|why| refused(Source::CollectionsIndex, why))?;
+                    .map_err(|(source, why)| refused(source, why))?;
             }
         }
         // Polygon first, as a missing subgraph is named.
@@ -750,12 +841,7 @@ async fn open(
             .map_err(|(source, why)| refused(source, why))?,
         )
     };
-    Ok(CatalogueRead {
-        tx,
-        now,
-        mirror,
-        owned,
-    })
+    Ok(AdmittedCatalogue { mirror, owned })
 }
 
 /// A read opened only to check the gate (and a page memo) before a route
@@ -772,12 +858,54 @@ pub async fn preflight(
         .map_err(Refusal::into_response)
 }
 
+/// The catalogue refuses a profile read ([`profile_preflight`]).
+#[derive(Debug, thiserror::Error)]
+#[error("profile catalogue unavailable: {0}")]
+pub(super) struct ProfileCatalogueUnavailable(String);
+
+/// A short optional description read shares one deadline with the enrichment query.
+pub(super) async fn profile_preflight(
+    state: &MarketplaceState,
+    tx: &mut PgConnection,
+    deadline: tokio::time::Instant,
+) -> anyhow::Result<(String, Stamp)> {
+    limit_statement_to(tx, deadline).await?;
+    let states = read_states(tx).await?;
+    let copies = admit(
+        state,
+        Purpose::Describe,
+        &[Mirror::Items],
+        None,
+        &states,
+        Utc::now(),
+    )
+    .map_err(|why| ProfileCatalogueUnavailable(format!("{why:?}")))?;
+    Ok((copies.sources(), copies.stamp()))
+}
+
+pub(super) async fn limit_statement_to(
+    c: &mut PgConnection,
+    deadline: tokio::time::Instant,
+) -> sqlx::Result<()> {
+    // PostgreSQL treats 0 as unlimited. The client's deadline also bounds pool acquisition.
+    let millis = deadline
+        .saturating_duration_since(tokio::time::Instant::now())
+        .as_millis()
+        .max(1);
+    sqlx::query("SELECT set_config('statement_timeout',$1,true)")
+        .bind(format!("{millis}ms"))
+        .execute(c)
+        .await?;
+    Ok(())
+}
+
 /// The fixtures that hand a network to the collections index.
 #[cfg(test)]
 pub(crate) use crate::chain_index::catalogue::owning;
 
 /// A read of the mirrors' copy that skips readiness, for a test of what a
-/// route reads rather than whether it may.
+/// route reads rather than whether it may: it admits every network's items
+/// ([`CatalogueRead::covers_items`]).
 #[cfg(test)]
 pub(crate) async fn begin_unchecked(state: &MarketplaceState) -> CatalogueRead {
     let mut tx = state.pool.begin().await.unwrap();
@@ -785,11 +913,19 @@ pub(crate) async fn begin_unchecked(state: &MarketplaceState) -> CatalogueRead {
         .execute(&mut *tx)
         .await
         .unwrap();
+    let now = Utc::now();
     CatalogueRead {
         tx,
-        now: Utc::now(),
-        mirror: Some(MirrorCopy::default()),
-        owned: Vec::new(),
+        now,
+        copies: AdmittedCatalogue {
+            mirror: Some(MirrorCopy {
+                passes: ChainNet::ALL
+                    .into_iter()
+                    .map(|net| (Mirror::Items, net.db_name().to_string(), now.naive_utc()))
+                    .collect(),
+            }),
+            owned: Vec::new(),
+        },
     }
 }
 
@@ -953,12 +1089,50 @@ mod tests {
         let pool = crate::db::scratch::isolated_pool(4).await?;
         let state =
             crate::market::tests::support::state_with_empty_readers(Some(pool.clone())).await;
+        seed_catalogue(&pool, (1, 137)).await;
+        Some((pool, state))
+    }
+
+    /// The same catalogue on a Sepolia node: Sepolia and Amoy rows, with the
+    /// index's publication bound to Amoy's chain and Polygon handed to it.
+    async fn owned_amoy() -> Option<(PgPool, crate::market::SharedState)> {
+        let pool = crate::db::scratch::isolated_pool(4).await?;
+        let node =
+            crate::market::tests::support::state_with_empty_readers(Some(pool.clone())).await;
+        let market = crate::market::MarketSettings {
+            indexes: crate::market::chain_walk::IndexSettings {
+                collections_enabled: true,
+                collections_owned: vec![ChainNet::Matic],
+                chain_id_ethereum: ChainNet::Ethereum.testnet_chain_id(),
+                chain_id_matic: ChainNet::Matic.testnet_chain_id(),
+                ..node.settings.market.indexes.clone()
+            },
+            ..node.settings.market.clone()
+        };
+        let settings = crate::market::Settings {
+            eth_network: "sepolia".to_string(),
+            ..node.settings.clone()
+        }
+        .with_market(market);
+        let state = std::sync::Arc::new(MarketplaceState::new(
+            pool.clone(),
+            crate::http::Outbound::for_tests(),
+            settings,
+        ));
+        state
+            .test_allow_loopback
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        seed_catalogue(&pool, (11_155_111, 80_002)).await;
+        Some((pool, state))
+    }
+
+    async fn seed_catalogue(pool: &PgPool, (ethereum, matic): (i32, i32)) {
         for (network, chain, contract) in [
-            (Network::Ethereum, 1, ETHEREUM_CONTRACT),
-            (Network::Matic, 137, POLYGON_CONTRACT),
+            (Network::Ethereum, ethereum, ETHEREUM_CONTRACT),
+            (Network::Matic, matic, POLYGON_CONTRACT),
         ] {
             mirrors::collections::upsert(
-                &pool,
+                pool,
                 network,
                 chain,
                 false,
@@ -972,25 +1146,25 @@ mod tests {
              SELECT m, n, 'test', timezone('UTC', now()) \
              FROM unnest(ARRAY['collections', 'items']) m CROSS JOIN unnest(ARRAY['ethereum', 'matic']) n",
         )
-        .execute(&pool)
+        .execute(pool)
         .await
         .unwrap();
         sqlx::query(
             "INSERT INTO shop.chain_cursor (indexer, network, start_block, last_block, last_block_hash, \
                     full_history, chain_id, folded_block, folded_at) \
-             VALUES ('collections', 'matic', 1, 100, '0xabababababababababababababababababababababababababababababababab', true, 137, 100, timezone('UTC', now()))",
+             VALUES ('collections', 'matic', 1, 100, '0xabababababababababababababababababababababababababababababababab', true, $1, 100, timezone('UTC', now()))",
         )
-        .execute(&pool)
+        .bind(i64::from(matic))
+        .execute(pool)
         .await
         .unwrap();
         sqlx::query(
             "INSERT INTO shop.collection_projection (network, owned_at, projected_through, pending, generation) \
              VALUES ('matic', timezone('UTC', now()), 100, 0, 3)",
         )
-        .execute(&pool)
+        .execute(pool)
         .await
         .unwrap();
-        Some((pool, state))
     }
 
     async fn open(
@@ -1048,6 +1222,38 @@ mod tests {
         age("ethereum", 0).await;
         age("matic", 72).await;
         assert!(open(&state, Purpose::Priced).await.is_ok());
+    }
+
+    /// A Sepolia node's Polygon rows are Amoy's, and the collections index
+    /// that owns them publishes bound to Amoy's chain: the read takes that
+    /// publication as a mainnet node takes chain 137's, and the node expects
+    /// the projection there. A publication bound to another chain serves
+    /// nothing.
+    #[tokio::test]
+    async fn an_amoy_publication_serves_the_catalogue() {
+        let Some((pool, state)) = owned_amoy().await else {
+            return;
+        };
+        assert!(
+            expects_projection(&state, ChainNet::Matic),
+            "the walk of the node's Polygon chain fills the catalogue"
+        );
+        {
+            let mut read = open(&state, Purpose::Describe).await.unwrap();
+            assert!(read.owns(Network::Matic) && !read.owns(Network::Ethereum));
+            assert_eq!(read.sources(), "mirror|index:matic");
+            assert_eq!(networks_read(&mut read).await, ["ethereum", "matic"]);
+        }
+        for purpose in PURPOSES {
+            assert!(open(&state, purpose).await.is_ok(), "{purpose:?}");
+        }
+
+        sqlx::query("UPDATE shop.chain_cursor SET chain_id = 137 WHERE indexer = 'collections'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let refused = open(&state, Purpose::Describe).await.err().unwrap();
+        assert_eq!(source_of(refused).await, "collections-index");
     }
 
     /// Every pass commits its walk before it folds and publishes: a read in
@@ -1418,6 +1624,53 @@ mod tests {
         .err()
         .unwrap();
         assert_eq!(source_of(refused).await, "collections-index");
+    }
+
+    /// The takeover proof without a database: only a complete pass proven on
+    /// the node's chain for the network passes, Amoy's as much as mainnet's.
+    /// No pass, a legacy pass that names no chain, and another chain's pass
+    /// each refuse with `collections-index`, naming the network, the mirror
+    /// and the case.
+    #[test]
+    fn the_takeover_proof_takes_only_a_pass_proven_on_the_nodes_chain() {
+        let at = Some(Utc::now().naive_utc());
+        for (net, chain, mirror) in [
+            (ChainNet::Matic, 137, Mirror::Items),
+            (ChainNet::Matic, 80_002, Mirror::Collections),
+            (ChainNet::Ethereum, 1, Mirror::Collections),
+        ] {
+            let other = if chain == 80_002 { 137 } else { 80_002 };
+            assert_eq!(takeover_proof(net, chain, mirror, at, Some(chain)), Ok(()));
+            for (pass, pass_chain, case) in [
+                (None, Some(chain), "has no complete pass".to_string()),
+                (None, None, "has no complete pass".to_string()),
+                (
+                    at,
+                    None,
+                    format!(
+                        "holds only a legacy pass that names no chain; its next complete pass records chain {chain}"
+                    ),
+                ),
+                (
+                    at,
+                    Some(other),
+                    format!("holds a pass read from chain {other}"),
+                ),
+            ] {
+                assert_eq!(
+                    takeover_proof(net, chain, mirror, pass, pass_chain),
+                    Err((
+                        Source::CollectionsIndex,
+                        format!(
+                            "the collections index has not published {net} yet and the {} mirror {case}: reads of {net} need a complete mirror pass on chain {chain} until the index publishes",
+                            mirror.name(),
+                            net = net.db_name(),
+                        )
+                    )),
+                    "{net:?} {mirror:?} {pass:?} {pass_chain:?}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -6,7 +6,21 @@ import {
   GeneralSearch,
   InputExplorerNames,
   InputWebCreatorTools,
+  DateCalendarDay,
+  DatePresetItem,
+  DateRangeDropdown,
+  DateRangePicker,
+  DateRangePickerMobile,
+  DateRangeTrigger,
+  NotificationsPanel,
+  SpecialNotification,
+  Radio,
+  RadioLabel,
   SearchBar,
+  Step,
+  StepConnector,
+  StepIndicator,
+  Stepper,
   Switch,
   WebSelect,
   WebTextarea,
@@ -15,18 +29,28 @@ import {
   CodeInput,
   ColorPicker,
   DateField,
+  FieldError,
   FieldLabel,
   SubmitField,
+  RangeSlider,
   Slider
 } from '@dcl/one-ui'
 import type { GalleryEntry } from '../registry'
 import layout from './layout.module.css'
 
-function SearchBarDemo({ initial }: { initial: string }) {
+function SearchBarDemo({
+  initial,
+  semiTransparent = false
+}: {
+  initial: string
+  semiTransparent?: boolean
+}) {
   const [value, setValue] = useState(initial)
   return (
     <div className={layout.field}>
       <SearchBar
+        appearance={semiTransparent ? 'semiTransparent' : undefined}
+        leading={semiTransparent ? <GeneralSearch size={30} aria-hidden="true" /> : undefined}
         label="Search places"
         placeholder="Search places"
         value={value}
@@ -85,11 +109,18 @@ const networks = [
 ] as const
 type Network = (typeof networks)[number]['value']
 
-function SingleDropdownDemo({ initial }: { initial: Network | null }) {
+function SingleDropdownDemo({
+  initial,
+  variant
+}: {
+  initial: Network | null
+  variant?: 'light' | 'dark' | 'secondary'
+}) {
   const [value, setValue] = useState<Network | null>(initial)
   return (
     <div className={layout.field}>
       <Dropdown
+        variant={variant}
         label="Network"
         placeholder="Choose a network"
         options={networks}
@@ -202,6 +233,30 @@ function inputExamples(Input: InputComponent): GalleryEntry['examples'] {
   ]
 }
 
+const sampleDateRange = { start: '2026-09-27', end: '2026-10-26' }
+const rangePresets = [
+  { id: 'last-week', label: 'Last 7 days', range: { start: '2026-10-20', end: '2026-10-26' } },
+  { id: 'last-month', label: 'Last 30 days', range: sampleDateRange },
+  { id: 'this-year', label: 'This year', range: { start: '2026-01-01', end: '2026-10-26' } }
+]
+
+function DateRangeDemo() {
+  const [range, setRange] = useState(sampleDateRange)
+  const selected = rangePresets.find(
+    ({ range: preset }) => preset.start === range.start && preset.end === range.end
+  )
+  return (
+    <DateRangeDropdown
+      triggerLabel={selected?.label ?? 'Custom'}
+      value={range}
+      max="2026-10-26"
+      presets={rangePresets}
+      onApply={setRange}
+      onCancel={() => undefined}
+    />
+  )
+}
+
 export const formEntries: GalleryEntry[] = [
   {
     name: 'Checkbox',
@@ -275,6 +330,199 @@ export const formEntries: GalleryEntry[] = [
             help="Friends see the parcel you are in."
             helpLabel="About location sharing"
           />
+        )
+      }
+    ]
+  },
+  {
+    name: 'Radio',
+    group: 'Forms',
+    summary: 'A native, single-choice control.',
+    components: ['Radio'],
+    examples: [
+      {
+        id: 'variants',
+        title: 'Outline, filled and disabled',
+        render: () => (
+          <div className={layout.row}>
+            <Radio aria-label="Outline" variant="outline" size="sm" />
+            <Radio aria-label="Filled" variant="filled" defaultChecked />
+            <Radio aria-label="Unavailable" size="lg" disabled />
+          </div>
+        )
+      }
+    ]
+  },
+  {
+    name: 'RadioLabel',
+    group: 'Forms',
+    summary: 'A radio with a label before or after the control.',
+    components: ['RadioLabel'],
+    examples: [
+      {
+        id: 'positions',
+        title: 'Label positions',
+        render: () => (
+          <div aria-label="Visibility" role="radiogroup" className={layout.stack}>
+            <RadioLabel name="visibility-gallery" value="public" label="Public" defaultChecked />
+            <RadioLabel
+              name="visibility-gallery"
+              value="private"
+              label="Private"
+              labelPosition="start"
+            />
+          </div>
+        )
+      }
+    ]
+  },
+  {
+    name: 'Stepper',
+    group: 'Forms',
+    summary: 'Shows completion and the current step of a multi-step activity.',
+    components: ['Step', 'StepConnector', 'StepIndicator', 'Stepper'],
+    examples: [
+      {
+        id: 'progress',
+        title: 'Current step',
+        render: () => (
+          <Stepper
+            steps={['Details', 'Media', 'Budget', 'Review']}
+            current={2}
+            label="Step 2 of 4"
+            summary="Step 2 of 4 · Media"
+          />
+        )
+      },
+      {
+        id: 'parts',
+        title: 'Steps, markers and connectors',
+        render: () => (
+          <div className={layout.stack}>
+            <ol
+              aria-label="Step 2 of 3"
+              style={{ display: 'flex', gap: 8, margin: 0, padding: 0, listStyle: 'none' }}
+            >
+              <Step number={1} state="done" label="Details" connector />
+              <Step number={2} state="current" label="Media" connector />
+              <Step number={3} state="todo" label="Review" />
+            </ol>
+            <div className={layout.row}>
+              <StepIndicator number={1} state="done" />
+              <StepConnector reached />
+              <StepIndicator number={2} state="current" />
+              <StepConnector />
+              <StepIndicator number={3} state="todo" />
+            </div>
+          </div>
+        )
+      }
+    ]
+  },
+  {
+    name: 'DateRangeDropdown',
+    group: 'Forms',
+    summary: 'Selects an inclusive date interval or a preset, with a compact calendar on phones.',
+    components: [
+      'DateRangeDropdown',
+      'DateRangeTrigger',
+      'DateRangePicker',
+      'DateRangePickerMobile',
+      'DateCalendarDay',
+      'DatePresetItem'
+    ],
+    minHeight: 600,
+    examples: [
+      { id: 'choose', title: 'Pick an interval', render: () => <DateRangeDemo /> },
+      {
+        id: 'parts',
+        title: 'Trigger, preset, day and the open pickers',
+        render: () => (
+          <div className={layout.stack}>
+            <div className={layout.row}>
+              <DateRangeTrigger
+                expanded={false}
+                controls="gallery-date-range"
+                onClick={() => undefined}
+              >
+                Last 30 days
+              </DateRangeTrigger>
+              <DatePresetItem selected onClick={() => undefined}>
+                Last 30 days
+              </DatePresetItem>
+              <DateCalendarDay
+                date="2026-10-12"
+                name="Monday, October 12, 2026"
+                selected
+                endpoint="start"
+                inRange
+                onPick={() => undefined}
+              />
+            </div>
+            <div className={layout.strip}>
+              <DateRangePicker
+                value={sampleDateRange}
+                max="2026-10-26"
+                presets={rangePresets}
+                onApply={() => undefined}
+                onCancel={() => undefined}
+              />
+            </div>
+            <DateRangePickerMobile
+              value={sampleDateRange}
+              max="2026-10-26"
+              presets={rangePresets}
+              onApply={() => undefined}
+              onCancel={() => undefined}
+            />
+          </div>
+        )
+      }
+    ]
+  },
+  {
+    name: 'NotificationsPanel',
+    group: 'Forms',
+    summary: 'The shared heading and content structure for the notification inbox.',
+    components: ['NotificationsPanel'],
+    examples: [
+      {
+        id: 'empty',
+        title: 'Web and Explorer',
+        render: () => (
+          <div className={layout.stack}>
+            <NotificationsPanel product="web" title="Notifications">
+              <p>No notifications yet.</p>
+            </NotificationsPanel>
+            <NotificationsPanel product="explorer" title="Notifications">
+              <p>No notifications yet.</p>
+            </NotificationsPanel>
+          </div>
+        )
+      }
+    ]
+  },
+  {
+    name: 'SpecialNotification',
+    group: 'Forms',
+    summary: 'A celebration message with optional artwork and action.',
+    components: ['SpecialNotification'],
+    examples: [
+      {
+        id: 'copy',
+        title: 'Badge, gift and credits messages',
+        render: () => (
+          <div className={layout.stack}>
+            <SpecialNotification
+              title="New badge unlocked!"
+              description="Welcome to Decentraland"
+            />
+            <SpecialNotification title="A friend sent you a gift!" />
+            <SpecialNotification
+              title="Weekly goal completed!"
+              description="Claim your Credits to unlock them"
+            />
+          </div>
         )
       }
     ]
@@ -390,6 +638,37 @@ export const formEntries: GalleryEntry[] = [
             </WebSelect>
           </div>
         )
+      },
+      {
+        id: 'labelled',
+        title: 'Label, description and error',
+        render: () => (
+          <div className={layout.stack}>
+            <WebSelect
+              label="Network"
+              description="Where the item is minted."
+              defaultValue="polygon"
+            >
+              <option value="ethereum">Ethereum</option>
+              <option value="polygon">Polygon</option>
+            </WebSelect>
+            <WebSelect
+              label={
+                <span>
+                  Reason <span aria-hidden="true">*</span>
+                </span>
+              }
+              error="Choose a reason"
+              defaultValue=""
+              required
+            >
+              <option value="" disabled>
+                Choose a reason
+              </option>
+              <option value="spam">Spam</option>
+            </WebSelect>
+          </div>
+        )
       }
     ]
   },
@@ -413,6 +692,56 @@ export const formEntries: GalleryEntry[] = [
             <WebTextarea aria-label="Description (disabled)" disabled rows={2} />
           </div>
         )
+      },
+      {
+        id: 'labelled',
+        title: 'Label, hint and error',
+        render: () => (
+          <div className={layout.stack}>
+            <WebTextarea label="Description" hint="Up to 500 characters." rows={3} />
+            <WebTextarea label="Details" error="Add a few words" rows={3} />
+          </div>
+        )
+      }
+    ]
+  },
+  {
+    name: 'FieldError',
+    group: 'Forms',
+    summary: 'The shared fields’ error line, for a control without a shared field around it.',
+    components: ['FieldError'],
+    examples: [
+      {
+        id: 'surfaces',
+        title: 'Web and Explorer, on one line and wrapping',
+        render: () => (
+          <div className={`${layout.stack} ${layout.narrow}`}>
+            <FieldError>Please upload the evidence of your issue</FieldError>
+            <FieldError>
+              You must confirm this information is accurate before you submit the report
+            </FieldError>
+            <FieldError surface="explorer">Name taken</FieldError>
+            <FieldError surface="explorer">
+              This name is already claimed by another player in this world
+            </FieldError>
+          </div>
+        )
+      },
+      {
+        id: 'checkbox',
+        title: 'Under a checkbox that it describes',
+        render: () => (
+          <div className={`${layout.stack} ${layout.narrow}`}>
+            <CheckboxLabel
+              label="I confirm this report is accurate."
+              aria-invalid
+              aria-describedby="gallery-confirm-error"
+            />
+            <FieldError id="gallery-confirm-error">
+              You must confirm this information is accurate
+            </FieldError>
+          </div>
+        )
       }
     ]
   },
@@ -432,6 +761,17 @@ export const formEntries: GalleryEntry[] = [
         id: 'chosen',
         title: 'Single, chosen',
         render: () => <SingleDropdownDemo initial="ethereum" />
+      },
+      {
+        id: 'dark',
+        title: 'Dark, chosen (the Places filters)',
+        render: () => <SingleDropdownDemo initial="ethereum" variant="dark" />
+      },
+      {
+        id: 'secondary',
+        title: 'Secondary (the Shop results bar)',
+        note: "Figma's dropdown-secondary: the label inside the trigger, no container until hovered or open, and its dropdown-panel.",
+        render: () => <SingleDropdownDemo initial="ethereum" variant="secondary" />
       },
       { id: 'multiple', title: 'Multiple', render: () => <MultipleDropdownDemo /> },
       {
@@ -487,6 +827,11 @@ export const formEntries: GalleryEntry[] = [
         id: 'value',
         title: 'With a value and the clear button',
         render: () => <SearchBarDemo initial="Genesis" />
+      },
+      {
+        id: 'semi-transparent',
+        title: 'Semi-transparent (the Shop results bar)',
+        render: () => <SearchBarDemo initial="" semiTransparent />
       },
       {
         id: 'hud',
@@ -609,6 +954,20 @@ export const formEntries: GalleryEntry[] = [
         id: 'variants',
         title: 'Thin, thick with steppers, pin with steppers, rail, and disabled',
         render: () => <SliderExample />
+      }
+    ]
+  },
+  {
+    name: 'RangeSlider',
+    group: 'Forms',
+    summary:
+      "Figma's slider-range-bar: two handles over one track, the range between them in action/primary.",
+    components: ['RangeSlider'],
+    examples: [
+      {
+        id: 'range',
+        title: 'A range, and disabled',
+        render: () => <RangeSliderExample />
       }
     ]
   },
@@ -751,6 +1110,31 @@ function DateFieldExample({
         disabled={disabled}
       />
       <p>{date === '' ? 'No date yet' : date}</p>
+    </div>
+  )
+}
+
+function RangeSliderExample() {
+  const [range, setRange] = useState({ low: 20, high: 70 })
+  return (
+    <div className={layout.narrow}>
+      <div className={layout.stack}>
+        <RangeSlider
+          low={range.low}
+          high={range.high}
+          lowLabel="Minimum"
+          highLabel="Maximum"
+          onChange={(handle, value) => setRange((current) => ({ ...current, [handle]: value }))}
+        />
+        <RangeSlider
+          low={20}
+          high={70}
+          disabled
+          lowLabel="Minimum, disabled"
+          highLabel="Maximum, disabled"
+          onChange={() => {}}
+        />
+      </div>
     </div>
   )
 }

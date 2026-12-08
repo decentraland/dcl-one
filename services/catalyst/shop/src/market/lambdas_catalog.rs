@@ -24,7 +24,7 @@ use axum::extract::{Path, Request, State};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Map, Value, json};
 
-use crate::shared::cache::TtlMap;
+use crate::shared::cache::{Coalesce, TtlMap};
 use crate::shared::http_util::lambdas_internal_error;
 use crate::shared::query_params::{parse_int_js, parse_query_string, qs_get_array, qs_get_string};
 
@@ -61,7 +61,15 @@ pub struct Caches {
     /// networks it needed stop being fresh (a hit past it reads again).
     outfits:
         TtlMap<(String, super::owned_items::Publications), (Value, Option<chrono::NaiveDateTime>)>,
+    /// `(address, publications)` -> the outfits read in flight: concurrent
+    /// misses of one address under one publication share it.
+    pub(super) outfit_flights: Coalesce<(String, super::owned_items::Publications), OutfitsRead>,
 }
+
+/// What one outfits read answers the callers that joined it: the outfits
+/// entity and what its ownership read observed, or `None` when it failed
+/// (a joiner then reads again; the failure answers only the read's caller).
+pub(super) type OutfitsRead = Option<(Value, Option<super::owned_items::Observed>)>;
 
 impl Default for Caches {
     fn default() -> Self {
@@ -71,25 +79,34 @@ impl Default for Caches {
             catalog_urns: TtlMap::bounded(CATALOG_TTL, 4096),
             base_wearables: TtlMap::bounded(BASE_WEARABLES_TTL, 1),
             outfits: TtlMap::bounded(OUTFITS_TTL, 50_000),
+            outfit_flights: Coalesce::new(),
         }
     }
 }
 
-/// The parsed base wearables, memoized; an empty answer is not kept.
+/// The parsed base wearables, memoized while not empty: an empty answer is
+/// never served from the memo (`current`), so the next request reads again,
+/// and so does each request that waited on it, as before. A failed read
+/// answers empty, and reaches the requests that waited on it (with its cut,
+/// if a cut ended it) instead of each reading again.
 pub(crate) async fn cached_base_wearables(state: &MarketplaceState) -> Arc<Vec<BaseWearable>> {
     state
         .lambdas
         .base_wearables
-        .get_or_fetch((), || async {
-            match base_wearables::fetch_base_wearables(&state.pool, &state.denylist).await {
-                Ok(base) if !base.is_empty() => Ok(Arc::new(base)),
-                Ok(_) => Err(()),
-                Err(e) => {
-                    tracing::warn!(error = %e, "base wearables lookup failed");
-                    Err(())
+        .get_or_fetch_shared_if(
+            (),
+            |base| !base.is_empty(),
+            || async {
+                match base_wearables::fetch_base_wearables(&state.pool, &state.denylist).await {
+                    Ok(base) => Ok(Arc::new(base)),
+                    Err(e) => {
+                        crate::db::read_scope::observe(&e);
+                        tracing::warn!(error = %e, "base wearables lookup failed");
+                        Err(())
+                    }
                 }
-            }
-        })
+            },
+        )
         .await
         .unwrap_or_default()
 }
@@ -595,6 +612,7 @@ async fn item_urns(
             fetch_item_urns(&mut read.tx, item_type_prefix, filters, limit, last_id)
                 .await
                 .map_err(|e| {
+                    crate::db::read_scope::observe(&e);
                     tracing::error!(error = %e, "lambdas catalogue query failed");
                     lambdas_internal_error()
                 })
@@ -778,7 +796,7 @@ async fn subgraph_item_urns(
     state
         .lambdas
         .catalog_urns
-        .get_or_fetch(key, || async {
+        .get_or_fetch_shared(key, || async {
             let ext = &filters.extended;
             let page = limit + 1;
             let first = if ext.name.is_some() { THE_GRAPH_PAGE_SIZE } else { page };
@@ -1053,18 +1071,16 @@ async fn catalog(
             };
             drop(source);
             let q = &query;
-            state
-                .lambdas
-                .catalog
-                .get_or_fetch(key, || async move {
-                    let pointers = urns.iter().map(|u| u.to_lowercase()).collect();
-                    let definitions = definitions_for(state, pointers, extract)
-                        .await
-                        .map_err(|()| lambdas_internal_error())?;
-                    let (items, next_last_id) = paginate(definitions, q.limit);
-                    Ok::<Value, Response>(json!({ "items": items, "next": next_last_id }))
-                })
-                .await
+            super::readers::shared_response(&state.lambdas.catalog, key, || async move {
+                let pointers = urns.iter().map(|u| u.to_lowercase()).collect();
+                let definitions = definitions_for(state, pointers, extract).await;
+                let Ok(definitions) = definitions else {
+                    return Err(lambdas_internal_error());
+                };
+                let (items, next_last_id) = paginate(definitions, q.limit);
+                Ok::<Value, Response>(json!({ "items": items, "next": next_last_id }))
+            })
+            .await
         }
     };
     let page = match page {
@@ -1180,6 +1196,7 @@ pub async fn nfts_collections(State(state): State<SharedState>) -> Response {
     let items = match mirrored_collections(&mut read.tx).await {
         Ok(items) => items,
         Err(e) => {
+            crate::db::read_scope::observe(&e);
             tracing::error!(error = %e, "lambdas collections query failed");
             return lambdas_internal_error();
         }
@@ -1212,6 +1229,17 @@ pub async fn outfits(State(state): State<SharedState>, Path(id): Path<String>) -
             return super::lambdas_internal_error();
         }
     };
+    outfits_under(&state, &address, looked_up).await
+}
+
+/// [`outfits`] for a request that looked up `looked_up`: the memo, else a
+/// read in flight under those publications, else a read of its own.
+pub(super) async fn outfits_under(
+    state: &MarketplaceState,
+    address: &str,
+    looked_up: super::owned_items::Publications,
+) -> Response {
+    let address = address.to_string();
     let answer = |v: Value| {
         if v.is_null() {
             not_found("Outfits not found")
@@ -1228,10 +1256,47 @@ pub async fn outfits(State(state): State<SharedState>, Path(id): Path<String>) -
     {
         return answer(v);
     }
-    match fill_outfits(&state, &address, looked_up).await {
-        Ok(v) => answer(v),
-        Err(resp) => resp,
+    // A miss another request is reading under the same publications joins
+    // that read, and takes its answer only as a memo hit would; a joined
+    // failure (perhaps transient) is read again rather than spread.
+    let mut failure = None;
+    let read = state
+        .lambdas
+        .outfit_flights
+        .run_accepting(
+            (address.clone(), looked_up),
+            || async {
+                fill_outfits(state, &address, looked_up)
+                    .await
+                    .map_err(|resp| failure = Some(resp))
+                    .ok()
+            },
+            |read| async move {
+                read.is_some_and(|(_, observed)| {
+                    serves_lookup(observed, looked_up, chrono::Utc::now().naive_utc())
+                })
+            },
+        )
+        .await;
+    match read {
+        Some((v, _)) => answer(v),
+        // Only this caller's own read answers a failure.
+        None => failure.unwrap_or_else(super::lambdas_internal_error),
     }
+}
+
+/// Whether an outfits answer whose ownership read observed `observed` may
+/// answer a request that looked up `looked_up` at `now`, as a memo hit
+/// would: read under those publications (or depending on none) and within
+/// the freshness of the networks it needed.
+fn serves_lookup(
+    observed: Option<super::owned_items::Observed>,
+    looked_up: super::owned_items::Publications,
+    now: chrono::NaiveDateTime,
+) -> bool {
+    observed.is_none_or(|observed| {
+        observed.publications == looked_up && observed.fresh_until.is_none_or(|until| now <= until)
+    })
 }
 
 /// Reads the address's outfits and files them under what the ownership
@@ -1242,7 +1307,7 @@ pub(super) async fn fill_outfits(
     state: &MarketplaceState,
     address: &str,
     looked_up: super::owned_items::Publications,
-) -> Result<Value, Response> {
+) -> Result<(Value, Option<super::owned_items::Observed>), Response> {
     let (v, observed) = read_outfits(state, address).await?;
     let key = observed.map_or(looked_up, |o| o.publications);
     let fresh_until = observed.and_then(|o| o.fresh_until);
@@ -1250,7 +1315,7 @@ pub(super) async fn fill_outfits(
         .lambdas
         .outfits
         .insert((address.to_string(), key), (v.clone(), fresh_until));
-    Ok(v)
+    Ok((v, observed))
 }
 
 /// The address's outfits entity, sanitized and named (`Null`: none), and
@@ -1297,6 +1362,8 @@ async fn read_outfits(
         )
         .await
         .map_err(|e| e.into_response(|m| super::third_party::fetch_error(address, m)))?;
+        #[cfg(test)]
+        state.test_hold_after_ownership().await;
         sanitize_outfits(state, address, &mut entity, Some(owned)).await?;
         let owned_names: Vec<String> = names
             .remove(&owner)
@@ -1969,5 +2036,89 @@ mod tests {
             serde_json::from_slice::<Value>(&body).unwrap(),
             json!({ "error": "Internal Server Error" })
         );
+    }
+
+    /// The base wearables memo keeps neither an empty answer nor a failure,
+    /// and a failed read reaches the request that waited on it: under a
+    /// stalled table, two requests at once make one read, cut within their
+    /// bound, and both are cut; a later request reads again.
+    #[tokio::test(flavor = "current_thread")]
+    async fn base_wearables_share_a_failed_read_and_keep_no_empty_answer() {
+        use crate::db::read_scope::{self, ReadScope};
+        use std::time::{Duration, Instant};
+        let Some(db) = crate::db::scratch::OwnedDatabase::new(
+            "basewearables",
+            crate::db::scratch::Schema::Full,
+            4,
+        )
+        .await
+        else {
+            return;
+        };
+        let state = Arc::new(MarketplaceState::new(
+            db.pool.clone(),
+            crate::http::Outbound::for_tests(),
+            super::super::Settings::for_tests(),
+        ));
+        let logs = crate::market::tests::support::Logs::capture();
+        let reads_failed = || logs.take().matches("base wearables lookup failed").count();
+        assert!(
+            cached_base_wearables(&state).await.is_empty(),
+            "none synced"
+        );
+        assert_eq!(reads_failed(), 0);
+
+        let mut locker = db.pool.acquire().await.unwrap().detach();
+        let mut tx = sqlx::Connection::begin(&mut locker).await.unwrap();
+        sqlx::query("SET LOCAL idle_in_transaction_session_timeout = 0")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let tables: String = sqlx::query_scalar(
+            "SELECT string_agg(format('%I.%I', n.nspname, c.relname), ', ') FROM pg_class c \
+             JOIN pg_namespace n ON n.oid = c.relnamespace \
+             WHERE c.relkind IN ('r', 'p') \
+               AND n.nspname NOT IN ('pg_catalog', 'information_schema') \
+               AND n.nspname NOT LIKE 'pg_toast%'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "LOCK TABLE {tables} IN ACCESS EXCLUSIVE MODE"
+        )))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        let request = |id: &str| ReadScope::new("/test/base", id, Some(Duration::from_secs(1)));
+        let (lead, wait) = (request("lead"), request("wait"));
+        let started = Instant::now();
+        let (a, b) = tokio::join!(
+            read_scope::scope(lead.clone(), cached_base_wearables(&state)),
+            read_scope::scope(wait.clone(), cached_base_wearables(&state)),
+        );
+        let both = started.elapsed();
+        assert!(a.is_empty() && b.is_empty());
+        assert_eq!(
+            reads_failed(),
+            1,
+            "the empty answer was not kept, and one read served both"
+        );
+        assert!(
+            both < Duration::from_millis(1800),
+            "one bound, not two: {both:?}"
+        );
+        assert!(
+            lead.cut() && wait.cut(),
+            "the waiter takes the leader's cut"
+        );
+
+        let later = request("later");
+        let c = read_scope::scope(later.clone(), cached_base_wearables(&state)).await;
+        assert!(c.is_empty() && later.cut());
+        assert_eq!(reads_failed(), 1, "the failure was not kept");
+        tx.rollback().await.unwrap();
+        drop(locker);
+        db.drop().await;
     }
 }

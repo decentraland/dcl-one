@@ -178,7 +178,7 @@ index of every ordering point around the avatar, camera and collider transform p
 | `EarlyBillboard` | Re-applies billboard rotations a scene transform write replaced, facing the previous frame's camera, so local transforms read below (a virtual camera parented to a billboard) are billboarded. Globals keep the scene's write until `TransformPropagate` |
 | `ColliderUpdate` | Collider transforms and the scene qbvh |
 | `PlayerUpdate` | Player movement and ground resolution |
-| `CameraUpdate` | Camera follow and modes |
+| `CameraUpdate` | Camera follow and modes. The camera's tween (`update_system_tween`) runs after it and before `InverseKinematics`: a scene camera's pose is written to the tween's target here, and the tween copies it to the camera in the same frame |
 | `InverseKinematics` | Foot and head IK, plus a propagate of the avatar subtree |
 | `SpringBones` | Spring-bone simulation of wearables' own bones, from post-IK poses computed from local transforms |
 | `Nametag` | Nametag positioning from post-IK globals |
@@ -227,7 +227,7 @@ well, or its writes land a frame late. `crates/avatar/src/point_at_marker.rs` is
     `PostUpdate`.
 - **`Last`**: CEF command drain, livekit room close on app exit, the web engine heartbeat, the
   profiler's frame fold and the benchmark summary.
-- **`OnEnter`/`OnExit`**: a few states (transmitter, receiver, microphone, parcel grass).
+- **`OnEnter`/`OnExit`**: a few states (transmitter, receiver, microphone).
 
 Other named sets: `RealmLifecycle` for systems that react to a realm change, `TerrainSet` in
 `visuals`, `GltfLinkSet` for gltf instance linking, `ConsoleSet` (`ConsoleUI`, `Commands`,

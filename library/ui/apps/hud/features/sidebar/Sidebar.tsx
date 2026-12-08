@@ -1,12 +1,14 @@
-// The HUD's navigation column: loose 42px circles down the left edge. The top group holds the
-// "..." handle, Me, Map, Discover, Shop, System and the notifications bell; the bottom group holds
-// the world tools (scene permissions, portable experiences, skybox), Volume, Emotes, Friends,
-// Camera, Nearby Voice and Chat. Me, Discover, Shop, System, Volume and Camera each open a panel
-// beside the column, one at a time; Map shows and hides the minimap.
+// The HUD's navigation column: loose 42px circles down the left edge, as unity-explorer's sidebar.
+// The top group holds the "..." handle, Me, Backpack, Map, Discover, Shop, System and the
+// notifications bell; the bottom group holds the world tools (scene permissions, portable
+// experiences), Volume, Emotes, Friends, Camera, Nearby Voice and Chat. Me, Discover, System, Volume
+// and Camera each open a panel beside the column, one at a time; Map shows and hides the minimap
+// (whose footer holds the skybox time), and Backpack and Shop open their pages.
 
-import { MaskIcon, MenuList, MenuPanel, MenuRow, Panel, Slider, Switch } from '@dcl/one-ui'
+import { MaskIcon, MenuList, MenuPanel, MenuRow, Panel, Switch } from '@dcl/one-ui'
 import { useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { ControlButton, IconButton } from '../../design'
+import { openSettingsTab } from '../settings/SettingsPanel'
 import { toggleDebugPanel, useDebugPanelState } from '../debug/useDebugPanel'
 import { debugPanelLauncherEnabled } from '@explorer-core/lib/debugPanelLauncher'
 import { keyHintFor, useBindingsSnapshot } from '../../lib/bindingLabels'
@@ -28,8 +30,10 @@ import { MePanel } from './panels/MePanel'
 import { inviteLink } from './inviteLink'
 import { MapPanel } from './panels/MapPanel'
 import { DiscoverPanel } from './panels/DiscoverPanel'
-import { ShopPanel } from './panels/ShopPanel'
 import { SystemPanel } from './panels/SystemPanel'
+import { AudioPanel } from './panels/AudioPanel'
+import backpackArt from '../../assets/sidebar-rail/backpack.svg?no-inline'
+import backpackOnArt from '../../assets/sidebar-rail/backpack-on.svg?no-inline'
 import mapArt from '../../assets/sidebar-rail/map.svg?no-inline'
 import mapOnArt from '../../assets/sidebar-rail/map-on.svg?no-inline'
 import discoverArt from '../../assets/sidebar-rail/discover.svg?no-inline'
@@ -51,7 +55,6 @@ import voiceArt from '../../assets/sidebar-rail/voice.svg?no-inline'
 import voiceFaceArt from '../../assets/sidebar-rail/voice-face.svg?no-inline'
 import chatArt from '../../assets/sidebar-rail/chat.svg?no-inline'
 import chatOnArt from '../../assets/sidebar-rail/chat-on.svg?no-inline'
-import skyboxArt from '../../assets/sidebar-rail/skybox.webp'
 import emotesArt from '../../assets/sidebar-rail/emotes.webp'
 import debugIcon from '../../assets/sidebar-icons/debug.png'
 import { registerCancelLayer } from '@explorer-core/lib/cancelLayers'
@@ -59,28 +62,21 @@ import { NearbyVoiceWidget } from '../voice/NearbyVoiceWidget'
 import { PermissionsPopover } from '../permissions/PermissionsPopover'
 import { PortablesPopover, portablesTooltip, showPortables } from '../portables/PortablesPopover'
 import { useNearbyVoice } from '../voice/useNearbyVoice'
-import { withUtm } from '@explorer-core/lib/utm'
-import { IN_WORLD_SHOP, isNativeHud, siteUrl } from '@hud-host'
+import { isNativeHud } from '@hud-host'
+import { openWebShop, shopInWorld } from '../shop/whereShopOpens'
 
 /** A glyph of the design, drawn as it is in the 32px box inside the circle. */
 const glyph = (src: string): { src: string; size: number; color: true } => ({ src, size: 32, color: true })
 
 /** The panels the column opens beside itself, one at a time. */
-type PanelId = 'me' | 'discover' | 'shop' | 'system' | 'volume' | 'camera'
+type PanelId = 'me' | 'discover' | 'system' | 'volume' | 'camera'
 
-/** How far above its button's top a panel's top lies, in reference px (the design's frames).
- *  Volume has none: its popover is centred on the button. */
-const PANEL_RISE: Record<PanelId, number | undefined> = { me: 13, discover: 3, shop: 151, system: 3, volume: undefined, camera: 1 }
+/** Where a panel lies beside its button, as unity-explorer anchors its menus: the top group's panels
+ *  start level with the button's top, the bottom group's end level with its bottom. */
+const PANEL_RISE: Record<PanelId, number | 'bottom'> = { me: 0, discover: 0, system: 0, volume: 'bottom', camera: 'bottom' }
 
 /** The panels that open over the place the minimap takes. */
-const OVER_MAP: ReadonlySet<PanelId> = new Set<PanelId>(['me', 'discover', 'shop', 'system'])
-
-/** The mock HUD (`?mock=1`: no engine, no session to shop with) draws the Shop panel on a host
- *  without the in-world Shop too, so the panel can be seen beside the bar. */
-const mockHud = (): boolean => new URLSearchParams(location.search).get('mock') === '1'
-
-/** The engine's name for the setting the Volume popover moves (`volume_settings.rs`: "<name> Volume"). */
-const MASTER_VOLUME = 'Master Volume'
+const OVER_MAP: ReadonlySet<PanelId> = new Set<PanelId>(['me', 'discover', 'system'])
 
 // A raster glyph's strokes are antialiased thin: a second copy laid over the first brings them up
 // to solid white. The design's own glyphs are vectors and need none.
@@ -96,35 +92,12 @@ function RasterButton({ src, size, ...props }: Omit<React.ComponentProps<typeof 
 const MAP_BUTTON = '[data-rail-map]'
 
 /** Places what a button opens beside the column, and closes it on an outside press or Cancel. */
-function PanelHost({ anchor, rise, onClose, children }: { anchor: HTMLElement; rise?: number; onClose: () => void; children: React.ReactNode }): React.JSX.Element {
+function PanelHost({ anchor, rise, onClose, children }: { anchor: HTMLElement; rise: number | 'bottom'; onClose: () => void; children: React.ReactNode }): React.JSX.Element {
   const { ref, style } = useRailPopover(anchor, onClose, rise, MAP_BUTTON)
   return (
-    <div ref={ref} className={`${styles.panelHost} ${rise == null ? styles.centred : ''}`.trim()} style={style}>
+    <div ref={ref} className={styles.panelHost} style={style}>
       {children}
     </div>
-  )
-}
-
-/** The Volume popover: the engine's master volume, when the engine lists it. */
-function VolumePanel({ settings }: { settings: EngineSession['settings'] }): React.JSX.Element {
-  const master = settings.list.find((s) => s.name === MASTER_VOLUME)
-  return (
-    <Panel role="dialog" aria-label="Volume" className={styles.volume}>
-      <span className={styles.volumeLabel}>Master</span>
-      {master != null && (
-        <div className={styles.volumeSlider}>
-          <Slider
-            variant="rail"
-            value={master.value}
-            min={master.minValue}
-            max={master.maxValue}
-            step={master.stepSize || 1}
-            onChange={(v) => settings.set(MASTER_VOLUME, v)}
-            aria-label="Master"
-          />
-        </div>
-      )}
-    </Panel>
   )
 }
 
@@ -132,12 +105,19 @@ const rowArt = (src: string): React.JSX.Element => <img src={src} alt="" width={
 
 function DotsGlyph(): React.JSX.Element {
   return (
-    <svg viewBox="0 0 22.48 4.42" width="22.48" height="4.42" fill="currentColor" aria-hidden="true">
-      <ellipse cx="2.3" cy="2.21" rx="2.3" ry="2.21" />
-      <ellipse cx="11.24" cy="2.21" rx="2.3" ry="2.21" />
-      <ellipse cx="20.18" cy="2.21" rx="2.3" ry="2.21" />
+    <svg viewBox="0 0 18.4 4.2" width="18.4" height="4.2" fill="currentColor" aria-hidden="true">
+      <circle cx="2.1" cy="2.1" r="2.1" />
+      <circle cx="9.2" cy="2.1" r="2.1" />
+      <circle cx="16.3" cy="2.1" r="2.1" />
     </svg>
   )
+}
+
+/** The players around but the player, as unity-explorer's minimap counts them: the remote participants
+ *  of the rooms the player is in. The engine's nearby list holds the player too. */
+function onlineOthers(members: readonly { address: string }[], own: string | undefined): number {
+  const me = own?.toLowerCase()
+  return members.reduce((n, m) => (m.address.toLowerCase() === me ? n : n + 1), 0)
 }
 
 export function Sidebar({
@@ -177,7 +157,7 @@ export function Sidebar({
   }, [permissionsScene, loadPermissionRules])
   const closePortables = useCallback(() => setPortablesAnchor(null), [])
   const isOpen = (id: PanelId): boolean => panel?.id === id
-  const [shopPanel] = useState(() => IN_WORLD_SHOP || mockHud())
+  const [shopHere] = useState(shopInWorld)
   // The notifications lie where the top panels and the minimap open, and no outside press closes
   // them: whichever of those opens next takes their place.
   const closeNotifications = (): void => {
@@ -187,6 +167,16 @@ export function Sidebar({
     const anchor = e.currentTarget
     if (panel?.id !== id && OVER_MAP.has(id)) closeNotifications()
     setPanel((p) => (p?.id === id ? null : { id, anchor }))
+  }
+  // The Backpack opens over everything, as the Shop does, so a panel open beside the column closes first.
+  const openBackpack = (): void => {
+    setPanel(null)
+    session.backpack.toggle()
+  }
+  // The Shop opens over everything, so a panel open beside the column closes first.
+  const toggleShop = (): void => {
+    setPanel(null)
+    session.shop.toggle()
   }
   // The minimap gives its place to a panel that opens over it, and to the notifications.
   const mapVisible = mapShown && !(panel != null && OVER_MAP.has(panel.id)) && !session.notifications.open
@@ -256,13 +246,24 @@ export function Sidebar({
               <DotsGlyph />
             </span>
           </ControlButton>
+          {/* unity-explorer draws no ring on its profile button, open or not */}
           <IconButton
             icon="profile"
             avatar={profile ? { src: profile.picture, name: profile.name, color: userColor(profile.address, profile.name, profile.hasClaimedName, profile.nameColor) } : undefined}
             label="Me"
+            tooltip="Profile"
+            ring="none"
             active={isOpen('me')}
             quiet={isOpen('me')}
             onClick={togglePanel('me')}
+          />
+          <IconButton
+            icon="profile"
+            art={glyph(session.backpack.open ? backpackOnArt : backpackArt)}
+            label="Backpack"
+            active={session.backpack.open}
+            quiet={session.backpack.open}
+            onClick={openBackpack}
           />
           <IconButton icon="map" art={glyph(mapVisible ? mapOnArt : mapArt)} label="Map" active={mapVisible} quiet={mapVisible} onClick={toggleMap} data-rail-map="" />
           <IconButton
@@ -273,11 +274,11 @@ export function Sidebar({
             quiet={isOpen('discover')}
             onClick={togglePanel('discover')}
           />
-          {/* The Shop panel where this HUD runs the in-world Shop (always, unless `?shop=old`) and in the mock HUD; otherwise the web Shop in a new tab. */}
-          {shopPanel ? (
-            <IconButton icon="marketplace" art={glyph(isOpen('shop') ? shopOnArt : shopArt)} label="Shop" active={isOpen('shop')} quiet={isOpen('shop')} onClick={togglePanel('shop')} />
+          {/* The in-world Shop where this HUD runs it (always, unless `?shop=old`) and in the mock HUD, pressed while it is open; otherwise the web Shop in a new tab. */}
+          {shopHere ? (
+            <IconButton icon="marketplace" art={glyph(session.shop.open ? shopOnArt : shopArt)} label="Shop" active={session.shop.open} quiet={session.shop.open} onClick={toggleShop} />
           ) : (
-            <IconButton icon="marketplace" art={glyph(shopArt)} label="Shop" onClick={() => window.open(withUtm(siteUrl('/shop')), '_blank', 'noopener')} />
+            <IconButton icon="marketplace" art={glyph(shopArt)} label="Shop" onClick={openWebShop} />
           )}
           <IconButton
             icon="settings"
@@ -327,11 +328,11 @@ export function Sidebar({
               }}
             />
           )}
-          <RasterButton icon="skybox" src={skyboxArt} size={30} label="Skybox" active={session.skybox.open} quiet={session.skybox.open} onClick={session.skybox.toggle} />
           <IconButton
             icon="settings"
             art={glyph(volumeArt)}
             label="Volume"
+            tooltip="Audio Settings"
             active={isOpen('volume')}
             quiet={isOpen('volume')}
             onClick={(e) => {
@@ -340,7 +341,7 @@ export function Sidebar({
               togglePanel('volume')(e)
             }}
           />
-          <RasterButton icon="emotes" src={emotesArt} size={32} label="Emotes" shortcut={keyHintFor(snap, 'Emote')} active={session.emotes.open} onClick={session.emotes.toggle} />
+          <RasterButton icon="emotes" src={emotesArt} size={32} label="Emotes" tooltip="Emotes Wheel" shortcut={keyHintFor(snap, 'Emote')} active={session.emotes.open} onClick={session.emotes.toggle} />
           <IconButton
             icon="friends"
             art={glyph(session.friends.open ? friendsOnArt : friendsArt)}
@@ -351,6 +352,7 @@ export function Sidebar({
             active={session.friends.open}
             quiet={session.friends.open}
             onClick={session.friends.toggle}
+            data-rail-friends=""
           />
           <IconButton
             icon="camera"
@@ -364,6 +366,8 @@ export function Sidebar({
           <IconButton
             icon="mic"
             art={glyph(voiceState === 'speaking' ? voiceFaceArt : voiceArt)}
+            // Nearby Voice while on: unity-explorer's grey ring, open or not; off, no ring and a dimmed glyph
+            ring={voiceOn ? 'voice' : 'none'}
             className={voiceOn ? undefined : styles.voiceOff}
             label="Nearby Voice"
             data-voice={voiceState}
@@ -396,15 +400,22 @@ export function Sidebar({
           />
         </div>
       </nav>
-      {mapVisible && <MapPanel minimap={session.minimap} map={session.map} referrer={profile?.address} setEngineViewport={session.setEngineViewport} />}
+      {mapVisible && (
+        <MapPanel
+          minimap={session.minimap}
+          map={session.map}
+          referrer={profile?.address}
+          skybox={session.skybox}
+          online={onlineOthers(session.chat.members, profile?.address)}
+          setEngineViewport={session.setEngineViewport}
+        />
+      )}
       {panel != null && (
         <PanelHost key={panel.id} anchor={panel.anchor} rise={PANEL_RISE[panel.id]} onClose={closePanel}>
           {panel.id === 'me' && (
             <MePanel
               profile={profile}
-              backpackKey={keyHintFor(snap, 'Backpack')}
               inviteLink={inviteLink(profile)}
-              onBackpack={session.backpack.toggle}
               onProfile={onViewProfile != null ? () => onViewProfile() : session.profile.toggle}
               onBadges={onViewProfile != null ? () => onViewProfile('badges') : undefined}
               onSignOut={signOutOffered ? signOutOfWorld : undefined}
@@ -418,23 +429,26 @@ export function Sidebar({
               placesKey={keyHintFor(snap, 'Places')}
               communitiesKey={keyHintFor(snap, 'Communities')}
               liveEvents={liveEvents}
-              communityStreamLive={session.voiceChat.active.some((c) => c.isMember)}
+              liveCommunities={session.voiceChat.active.filter((c) => c.isMember).length}
               onEvents={() => session.events.toggle('sidebar')}
-              onPlaces={session.places.toggle}
+              onPlaces={() => session.places.toggle('sidebar')}
               onCommunities={session.communities.toggle}
               onClose={closePanel}
             />
           )}
-          {panel.id === 'shop' && <ShopPanel explore={{ wearables: session.shop.toggle }} onClose={closePanel} />}
           {panel.id === 'system' && (
             <SystemPanel
               settingsKey={keyHintFor(snap, 'Settings')}
               onSettings={session.settings.toggle}
+              onControls={() => {
+                openSettingsTab('Controls')
+                if (!session.settings.open) session.settings.toggle()
+              }}
               onCreate={EDITOR_BUILD && create ? session.create.toggle : undefined}
               onClose={closePanel}
             />
           )}
-          {panel.id === 'volume' && <VolumePanel settings={session.settings} />}
+          {panel.id === 'volume' && <AudioPanel settings={session.settings} />}
           {panel.id === 'camera' && (
             <MenuPanel label="Camera" title="CAMERA">
               <MenuList>
@@ -472,6 +486,7 @@ export function Sidebar({
           volume={nearby.volume}
           onVolumeChange={nearby.setVolume}
           speaking={nearby.speaking}
+          keyHeld={nearby.keyHeld}
           talking={nearby.talking}
           micAvailable={nearby.micAvailable}
           blocked={nearby.blocked}

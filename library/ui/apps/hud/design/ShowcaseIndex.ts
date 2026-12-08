@@ -36,7 +36,7 @@ export const SHOWCASE_INDEX = [
   { name: 'IconButton', title: 'IconButton (navigation bar)', components: ['IconButton'] },
   { name: 'Chip', title: 'Chip (breadcrumb filter)', components: ['Chip'] },
   { name: 'OptionMenu', title: 'OptionMenu', components: ['OptionMenu'] },
-  { name: 'ContextMenu', title: 'ContextMenu (items · submenu · exclusive options)', components: ['ContextMenu'] },
+  { name: 'ContextMenu', title: 'ContextMenu (icons · submenu · switch · exclusive options)', components: ['ContextMenu'] },
   { name: 'Submenu', title: 'Submenu (a menu row that opens a list beside it: hover or press it)', components: ['Submenu'] },
   { name: 'AnchoredMenu', title: 'AnchoredMenu (a ContextMenu opened from a button, as the photo options use it)', components: ['AnchoredMenu'] },
   { name: 'KebabMenu', title: 'KebabMenu (md · sm)', components: ['KebabMenu'] },
@@ -71,6 +71,7 @@ export const SHOWCASE_NOT_COMPONENTS: Readonly<Record<string, string>> = {
   dismissToast: 'the toast queue API, which ToastHost draws',
   hasOpenPopup: 'the popup layer API, which PopupHost draws',
   openPopup: 'the popup layer API, which PopupHost draws',
+  preloadRarityPanels: 'fetches the rarity art ahead; it draws nothing',
   rarityOf: 'a rarity art lookup the cards use',
   rarityPanel: 'a rarity art lookup the cards use',
   rarityTile: 'a rarity art lookup the cards use',
@@ -79,5 +80,6 @@ export const SHOWCASE_NOT_COMPONENTS: Readonly<Record<string, string>> = {
   showDialog: 'opens a dialog on the popup layer: the Dialogs section calls it',
   showToast: 'shows a toast: the Toast section calls it',
   subscribePopups: 'the popup layer API, which PopupHost draws',
-  topPopupOrder: 'the popup layer API, which PopupHost draws'
+  topPopupOrder: 'the popup layer API, which PopupHost draws',
+  useArmed: 'a hook: whether ArmedButton’s wait has passed, for a confirm pressed on more than its button'
 }

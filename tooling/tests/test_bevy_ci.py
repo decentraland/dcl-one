@@ -28,6 +28,10 @@ def producers(outcome='success'):
     return [{'name': name, 'status': 'completed', 'conclusion': outcome} for name in ci.PRODUCERS.values()]
 
 
+def headless_arm64(outcome='success'):
+    return {'name': ci.HEADLESS_ARM64_JOB, 'status': 'completed', 'conclusion': outcome}
+
+
 def path_packages(source):
     """{package name: directory} of each manifest the workspace at `source` reaches: its members and
     every path that a dependency, a workspace dependency or a patch names, followed in turn."""
@@ -97,6 +101,18 @@ class WorkflowTest(unittest.TestCase):
             source,
         )
 
+    def test_the_play_web_host_starts_the_image_build_but_not_the_suite_or_the_scenes(self):
+        local = load_tool('ci-local')
+        host, sibling, suite = (ci.PLAY_HOST + 'App.tsx', 'apps/bevy-explorer/src/other.ts',
+                                'apps/bevy-explorer/e2e/specs/chat.test.ts')
+        for workflow, event, expected in (('bevy-explorer-e2e.yml', 'pull_request', [sibling, suite]),
+                                          ('bevy-explorer-scenes.yml', 'push', [sibling, suite]),
+                                          ('bevy-explorer-ci.yml', 'push', [host, sibling, suite]),
+                                          ('development.yml', 'push', [host])):
+            with self.subTest(workflow=workflow):
+                paths = local.workflow_paths(workflow, event, source=ci.ROOT)
+                self.assertEqual(local.matching_paths([host, sibling, suite], paths), expected)
+
     def test_preview_patches_match_the_explorer_pins(self):
         preview = tomllib.loads((ci.ROOT / 'rendering/avatar-preview/Cargo.toml').read_text())
         explorer = tomllib.loads((ci.ROOT / 'rendering/bevy-explorer/source/Cargo.toml').read_text())
@@ -127,6 +143,18 @@ class WorkflowTest(unittest.TestCase):
         for path in paths:
             with self.subTest(path=path):
                 self.assertTrue(any(fnmatch.fnmatchcase(path.lstrip('/'), pattern) for pattern in ci.IMAGES_INPUTS))
+
+    def test_every_path_the_play_contract_reads_is_watched_by_image_selection(self):
+        # The Sites image carries the Explorer build play.nix verifies, the avatar preview among it: a change
+        # to any path that build is checked against has to rebuild the image, or the old build keeps serving.
+        contract = (ci.ROOT / 'infra/packages/play.nix').read_text()
+        listed = contract.split('lib.fileset.maybeMissing (root + p)) [', 1)[1].split(']', 1)[0]
+        paths = re.findall(r'(?<![\w.-])/([\w.-][\w./-]*)', listed)
+        self.assertIn('rendering/avatar-preview', paths)
+        for path in paths:
+            with self.subTest(path=path):
+                self.assertTrue(any(fnmatch.fnmatchcase(candidate, pattern)
+                                    for candidate in (path, path + '/file') for pattern in ci.IMAGES_INPUTS))
 
     def test_workflow_filters_watch_the_in_tree_crates_and_only_this_workflow_watches_the_patch_tool(self):
         def watched(name, path):
@@ -362,14 +390,15 @@ class WorkflowTest(unittest.TestCase):
             block = workflow.split('  ' + event + ':', 1)[1].split('  ' + end + ':', 1)[0]
             patterns = [line.strip()[2:] for line in block.splitlines() if line.strip().startswith('- ')]
             for name in ('tooling/hud_shared_inputs.py', 'tooling/tests/test_hud_shared_inputs.py',
-                         'tooling/tests/hud_manifest_fixture.py', 'tooling/tests/hud_manifest_invalid_cases.json', 'tooling/tests/check_hud_manifest_nix.py'):
+                         'tooling/tests/hud_manifest_fixture.py', 'tooling/tests/hud_manifest_invalid_cases.json',
+                         'tooling/tests/check_hud_manifest_nix.py'):
                 with self.subTest(event=event, path=name):
                     self.assertTrue(any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns))
         self.assertIn("-p 'test_hud_shared_inputs.py' -v", workflow)
 
     def test_pure_nix_hud_corpus_runs_after_nix_install_and_before_heavy_builds(self):
         workflow = (ci.ROOT / '.github/workflows/apis-sites-images.yml').read_text()
-        install = workflow.index('cachix/install-nix-action@')
+        install = workflow.index('uses: ./.github/actions/install-nix\n')
         corpus = workflow.index('run: python3 tooling/tests/check_hud_manifest_nix.py')
         build = workflow.index('run: nix build')
         self.assertLess(install, corpus)
@@ -407,8 +436,14 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn('run: python3 tooling/patched-sources.py pins\n', jobs['source'])
         self.assertIn('run: python3 tooling/patched-sources.py verify\n', jobs['source'])
         self.assertNotIn('secrets.', jobs['source'])
-        self.assertIn('    needs: source\n', jobs['build'])
+        self.assertIn('    needs: [source, scene-runtime]\n', jobs['build'])
         self.assertIn('cargo build --release --locked', jobs['build'])
+        # A packaged sidecar carries what scenes run in: every system's build takes it from the one
+        # job that builds it, before it compiles.
+        take = jobs['build'].index('uses: ./.github/actions/bevy-explorer-scene-runtime\n')
+        self.assertLess(take, jobs['build'].index('cargo build --release --locked'))
+        self.assertEqual(jobs['build'].count('--package dcl_deno_ipc --features embed-scene-runtime &&'), 3)
+        self.assertIn("          build: 'true'\n", jobs['scene-runtime'])
 
     def test_the_build_jobs_start_beside_the_guards_and_a_failed_check_stops_them(self):
         workflow = (ci.ROOT / ci.WORKFLOW).read_text(encoding='utf-8')
@@ -428,8 +463,14 @@ class WorkflowTest(unittest.TestCase):
         for name in readers:
             self.assertIn('changes', needs(name), name)
         # The build jobs do not wait for the guards; the jobs that package or publish still do.
-        for name in ('test', 'headless-smoke', 'clippy', 'build-deploy-web'):
+        for name in ('test', 'clippy', 'scene-runtime'):
             self.assertEqual(needs(name), {'changes'}, name)
+        # The two that run or carry what scenes run in wait for the one job that builds it.
+        for name in ('headless-smoke', 'build-deploy-web'):
+            self.assertEqual(needs(name), {'changes', 'scene-runtime'}, name)
+            self.assertIn('uses: ./.github/actions/bevy-explorer-scene-runtime\n', jobs[name], name)
+        self.assertIn("          build: 'true'\n", jobs['scene-runtime'])
+        self.assertEqual(workflow.count("build: 'true'"), 1)
         for name in ('headless-packages', 'images', 'publish-web'):
             self.assertIn('source', needs(name), name)
         # The packages compile beside the web build; only the image assembly waits for it.
@@ -444,6 +485,16 @@ class WorkflowTest(unittest.TestCase):
         self.assertFalse((compile_name + ' / packages (amd64, ubuntu-26.04)').startswith('APIs + Sites / build ('))
         # The rollout reads the published package and waits for the guards itself.
         self.assertEqual(needs('rollout-web'), {'source', 'publish-web'})
+        rollout = jobs['rollout-web']
+        self.assertIn("    if: github.event_name == 'push' && github.ref == 'refs/heads/main'\n", rollout)
+        self.assertIn('registry.npmjs.org/-/package/@dcl-regenesislabs%2Fbevy-explorer-web/dist-tags', rollout)
+        self.assertIn('if [ "$newest" -gt "$own" ]; then', rollout)
+        self.assertEqual(rollout.count("        if: steps.newest.outputs.rollout == 'true'\n"), 2)
+        self.assertLess(rollout.index('id: newest'), rollout.index('decentraland/actions/cdn-deploy@'))
+        queued = 'group: bevy-explorer-cdn-rollout\n{}queue: max\n'
+        self.assertIn(queued.format(' ' * 6), rollout)
+        manual = (ci.ROOT / '.github/workflows/bevy-explorer-rollout-manual.yml').read_text(encoding='utf-8')
+        self.assertIn(queued.format(' ' * 2), manual)
         stop = jobs['stop-builds']
         self.assertEqual(needs('stop-builds'), {'source', 'fmt', 'toml'})
         self.assertIn("    if: failure() && github.event_name == 'pull_request' && "
@@ -453,6 +504,46 @@ class WorkflowTest(unittest.TestCase):
         # No other job may cancel a run.
         self.assertEqual(workflow.count('actions: write'), 1)
         self.assertEqual(workflow.count('gh run cancel'), 1)
+
+    def test_the_rollout_rolls_out_nothing_older_than_next(self):
+        workflow = (ci.ROOT / ci.WORKFLOW).read_text(encoding='utf-8')
+        step = workflow.split('      - name: Roll out nothing older than the next dist-tag\n', 1)[1]
+        body = re.split(r'\n {6}(?=\S)', step.split('        run: |\n', 1)[1], maxsplit=1)[0]
+        script = re.sub(r'(?m)^ {10}', '', body)
+        self.assertNotIn('${{', script)
+        own = '0.1.0-102.commit-bbbbbbb'
+
+        def run(next_tag, version=own, reachable=True, body=None):
+            with tempfile.TemporaryDirectory() as directory:
+                stub, output = Path(directory, 'curl'), Path(directory, 'output')
+                stub.write_text('#!/bin/sh\n[ "$REACHABLE" = 1 ] || exit 22\nprintf %s "$TAGS"\n')
+                stub.chmod(0o755)
+                output.write_text('')
+                tags = {'latest': '0.1.0-1.commit-0000000', **({'next': next_tag} if next_tag else {})}
+                env = {**os.environ, 'PATH': directory + os.pathsep + os.environ['PATH'], 'VERSION': version,
+                       'TAGS': json.dumps(tags) if body is None else body, 'REACHABLE': '1' if reachable else '0',
+                       'GITHUB_OUTPUT': str(output)}
+                result = subprocess.run(['bash', '-e', '-c', script], env=env, capture_output=True, text=True,
+                                        timeout=30)
+                return result.returncode, output.read_text(), result.stdout
+
+        self.assertEqual(run('0.1.0-100.commit-aaaaaaa')[:2], (0, 'rollout=true\n'))
+        self.assertEqual(run('0.1.0-99.commit-aaaaaaa')[:2], (0, 'rollout=true\n'))
+        self.assertEqual(run('0.1.0-1000.commit-ccccccc')[:2], (0, 'rollout=false\n'))
+        self.assertEqual(run(own)[:2], (0, 'rollout=true\n'))
+        code, output, log = run('0.1.0-103.commit-ccccccc')
+        self.assertEqual((code, output), (0, 'rollout=false\n'))
+        self.assertIn('::warning::', log)
+        for case in ({'next_tag': '0.2.0'}, {'next_tag': '1.0.0-rc.1'}, {'next_tag': None},
+                     {'next_tag': None, 'body': 'not json'},
+                     {'next_tag': '0.1.0-100.commit-aaaaaaa', 'version': '0.2.0'},
+                     {'next_tag': '0.1.0-100.commit-aaaaaaa', 'reachable': False}):
+            with self.subTest(**case):
+                code, output, log = run(**case)
+                self.assertNotEqual(code, 0)
+                self.assertEqual(output, '')
+                self.assertIn('::error::', log)
+                self.assertIn('bevy-explorer-rollout-manual.yml', log)
 
     def test_the_gate_requires_every_check_build_and_test(self):
         workflow = (ci.ROOT / ci.WORKFLOW).read_text(encoding='utf-8')
@@ -496,6 +587,9 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("      - name: Upload the stamped package for publication\n"
                       "        if: needs.build-deploy-web.outputs.publish == 'true'\n", job)
         self.assertIn("\n  publish-web:\n    if: needs.build-deploy-web.outputs.publish == 'true'\n", workflow)
+        self.assertIn("(github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' ||\n"
+                      "          !startsWith(github.ref, 'refs/heads/') ||\n"
+                      "          inputs.publish-tag == 'next' || inputs.publish-tag == 'latest')\n", workflow)
         # No label gates the preview or its removal.
         self.assertNotIn('ci:preview', workflow)
         cleanup = workflow.split('\n  preview-cleanup:\n', 1)[1].split('\n    name:', 1)[0]
@@ -508,14 +602,17 @@ class WorkflowTest(unittest.TestCase):
                       '          echo "key=$key" >> "$GITHUB_OUTPUT"\n', job)
         self.assertIn("      - name: Save tested compiled engine\n"
                       "        if: steps.engine-cache.outputs.cache-matched-key == ''\n", job)
-        self.assertIn("      BEVY_WEB_OPT: ${{ github.event_name == 'pull_request' && "
-                      "vars.BENCHMARK_ENABLED_RUNNERS == 'none' && 'unoptimized' || 'optimized' }}\n", job)
+        opt = ' '.join(re.search(r'(?m)^      BEVY_WEB_OPT: (?:>-\n)?(.*(?:\n        .*)*)', job)[1].split())
+        self.assertEqual(opt, "${{ github.event_name == 'pull_request' && !(vars.BEVY_PERF_REMOTE_ENABLED == 'true' && "
+                         "contains(github.event.pull_request.labels.*.name, 'performance-suite')) && "
+                         "'unoptimized' || 'optimized' }}")
         self.assertIn('          key: bevy-engine-v1-${{ env.BEVY_WEB_OPT }}-${{ steps.engine-inputs.outputs.key }}\n'
                       '          restore-keys: bevy-engine-v1-optimized-${{ steps.engine-inputs.outputs.key }}\n',
                       job)
         self.assertIn("verify-engine .cache/bevy-engine ${{ env.BEVY_WEB_OPT == 'optimized' && '--production' || '' }}\n",
                       job)
         self.assertIn("build-web.py --engine-cache ../../../.cache/bevy-engine --preview-cache ../../../.cache/avatar-preview "
+                      "--scene-runtime-cache ../../../.cache/scene-runtime "
                       "${{ env.BEVY_WEB_OPT == 'unoptimized' && '--no-opt' || '' }} --shared-build\n", job)
         self.assertIn('          path: .cache/bevy-engine\n'
                       '          key: ${{ steps.engine-cache.outputs.cache-primary-key }}\n', job)
@@ -539,7 +636,14 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn(f"      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master 2026-10-16\n"
                       f"        if: {either}\n", job)
         restore = job.index('Restore the avatar preview target cache')
-        times = job.index("bevy-mtimes.py\" restore ../../avatar-preview/target")
+        # One restore for the engine and the preview targets: a manifest of one cannot rewind an input that the
+        # other target's build compiled with different bytes.
+        times = job.index('bevy-mtimes.py" restore target ../../avatar-preview/target')
+        self.assertEqual(job.count('bevy-mtimes.py" restore'), 1)
+        for cache in ('Restore the pull request wasm target cache', 'Restore wasm target cache'):
+            self.assertLess(job.index(f'      - name: {cache}\n'), times)
+        # Main saves timed manifests under v2, starting from a v1 entry rather than a cold build.
+        self.assertIn('          restore-keys: |\n            avatar-preview-target-v2-\n            avatar-preview-target-v1-\n', job)
         build = job.index('      - name: Build and test the local web app')
         record = job.index("bevy-mtimes.py\" record ../../avatar-preview/target")
         save = job.index('      - name: Save the avatar preview target cache\n'
@@ -564,11 +668,14 @@ class WorkflowTest(unittest.TestCase):
         hashes = [re.search(r'echo "hash=(\$\{\{ hashFiles\(.*?\) \}\})"', step(job, 'Identify the wasm dependencies'),
                             re.S).group(1) for job in (web, main)]
         self.assertEqual(hashes[0], hashes[1])
-        optimised = re.search(r'key: bevy-explorer-web-(\$\{\{ hashFiles\(.*?\) \}\})',
+        optimised = re.search(r'key: bevy-explorer-web-v2-(\$\{\{ hashFiles\(.*?\) \}\})',
                               step(web, 'Restore wasm target cache'), re.S).group(1)
         self.assertEqual(hashes[0], optimised)
         # The new family must not start with the optimised cache's restore prefix.
-        self.assertTrue(step(web, 'Restore wasm target cache').endswith('          restore-keys: bevy-explorer-web-'))
+        # Main saves timed manifests under v2, starting from a v1 entry rather than a cold build.
+        self.assertTrue(step(web, 'Restore wasm target cache').endswith(
+            '          # v1 entries hold manifests without a record time: main restores one once and saves it under v2.\n'
+            '          restore-keys: |\n            bevy-explorer-web-v2-\n            bevy-explorer-web-'))
         self.assertNotIn('bevy-explorer-web-unopt', workflow)
 
         main_key = ('bevy-web-unopt-v1-main-${{ steps.wasm-deps.outputs.hash }}-'
@@ -593,10 +700,12 @@ class WorkflowTest(unittest.TestCase):
                       "          github.event.pull_request.head.repo.full_name == github.repository\n", save)
         self.assertIn('          key: ${{ steps.wasm-own-cache.outputs.cache-primary-key }}', save)
         # Cargo compares file times in both modes.
-        for name, verb in (("Restore the path dependencies' cached file times", 'restore'),
-                           ("Record the path dependencies' file times for the cache", 'record')):
-            self.assertEqual(step(web, name), "        if: steps.engine-cache.outputs.cache-matched-key == ''\n"
-                             f'        run: python3 "$GITHUB_WORKSPACE/tooling/bevy-mtimes.py" {verb} target')
+        self.assertTrue(step(web, "Restore the path dependencies' cached file times").startswith(
+            "        if: (steps.engine-cache.outputs.cache-matched-key == '' || steps.preview-cache.outputs.cache-matched-key == '')\n"
+            '        run: python3 "$GITHUB_WORKSPACE/tooling/bevy-mtimes.py" restore target ../../avatar-preview/target'))
+        self.assertEqual(step(web, "Record the path dependencies' file times for the cache"),
+                         "        if: steps.engine-cache.outputs.cache-matched-key == ''\n"
+                         '        run: python3 "$GITHUB_WORKSPACE/tooling/bevy-mtimes.py" record target')
         order = [web.index(f'      - name: {name}\n') for name in (
             'Identify the wasm dependencies', 'Restore the pull request wasm target cache',
             "Restore the pull request's own wasm target cache",
@@ -607,9 +716,10 @@ class WorkflowTest(unittest.TestCase):
         # Main fills the cache in a job that no job waits for, as the web job would compile it. Only a
         # first attempt runs: the cleanup keeps the newest entry, and a later attempt of an older run
         # would save a newer one.
-        self.assertIn("    if: >-\n      needs.changes.outputs.web == 'true' && github.event_name == 'push' && "
-                      "github.ref == 'refs/heads/main' &&\n      vars.BENCHMARK_ENABLED_RUNNERS == 'none' && "
-                      "github.run_attempt == '1'\n", main)
+        condition = ' '.join(re.search(r'(?m)^    if: >-\n((?:^      .*\n)+)', main)[1].split())
+        # Not behind the remote benchmark flag: a PR without the benchmark label builds this way either way.
+        self.assertEqual(condition, "needs.changes.outputs.web == 'true' && github.event_name == 'push' && "
+                         "github.ref == 'refs/heads/main' && github.run_attempt == '1'")
         self.assertTrue(main.rstrip().endswith('    timeout-minutes: 45\n    needs:\n      - changes'))
         self.assertFalse([name for name, body in jobs.items() if re.search(r'^\s+- web-pr-target$', body, re.M)])
         for line in ('runs-on', 'BEVY_SEGMENT_WRITE_KEY', 'toolchain', 'targets', 'components', 'working-directory: rendering'):
@@ -649,6 +759,32 @@ class WorkflowTest(unittest.TestCase):
             ' "$RUNNER_TEMP/explorer-gateway-routes.log"',
             step,
         )
+
+    def test_the_avatar_renderer_binary_is_tested_and_linted_with_the_feature_the_node_build_ships(self):
+        workflow = (ci.ROOT / ci.WORKFLOW).read_text(encoding='utf-8')
+        # The bin needs its feature, so neither `cargo test --all` nor `cargo clippy --workspace` builds it.
+        manifest = tomllib.loads((ci.ROOT / 'rendering/bevy-explorer/source/Cargo.toml').read_text(encoding='utf-8'))
+        binary = next(bin for bin in manifest['bin'] if bin['name'] == 'avatar_render')
+        self.assertEqual(binary['required-features'], ['avatar_render'])
+        self.assertNotIn('avatar_render', manifest['features']['default'])
+        build = (ci.ROOT / 'apps/bevy-explorer/build-avatar-render.py').read_text(encoding='utf-8')
+        self.assertIn("FEATURES = 'avatar_render'", build)
+        self.assertIn("'--no-default-features', f'--features={FEATURES}'", build)
+        flags = '-p decentra-bevy --no-default-features --features=avatar_render --bin avatar_render'
+        _, _, after = workflow.partition('      - name: Test the avatar renderer binary\n')
+        step = after.split('      - name:', 1)[0]
+        self.assertIn("if: runner.os == 'Linux'", step)
+        self.assertIn(f'cargo test {flags} --profile ci-test --locked --no-run --message-format=json-render-diagnostics', step)
+        self.assertIn('> target/cargo-messages/avatar-render.jsonl', step)
+        self.assertIn(f'cargo test {flags} --profile ci-test --locked\n', step)
+        _, _, after = workflow.partition('      - name: Avatar renderer binary with its feature\n')
+        step = after.split('      - ', 1)[0]
+        self.assertIn(f'cargo clippy --locked {flags} --message-format=json-render-diagnostics -- -D warnings'
+                      ' > target/cargo-messages/avatar-render.jsonl', step)
+        # The tests are in the job and the lint in the job that the gate requires.
+        jobs = dict(re.findall(r'(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)', workflow.split('\njobs:\n', 1)[1]))
+        self.assertIn('Test the avatar renderer binary', jobs['test'])
+        self.assertIn('Avatar renderer binary with its feature', jobs['clippy'])
 
 
 class SelectionTest(unittest.TestCase):
@@ -742,7 +878,8 @@ class SelectionTest(unittest.TestCase):
                      'rendering/bevy-explorer/source/crates/example/Cargo.toml',
                      'rendering/bevy-explorer/source/crates/platform/src/wasm.rs',
                      'rendering/bevy-explorer/source/crates/platform/src/native_util.rs',
-                     'library/protocol/proto/decentraland/common/vectors.proto'):
+                     'library/protocol/proto/decentraland/common/vectors.proto',
+                     ci._artifact.COMMERCE_WIRE):
             with self.subTest(path=name):
                 before = self.git('rev-parse', 'HEAD')
                 self.write(name, 'changed')
@@ -794,6 +931,17 @@ class SelectionTest(unittest.TestCase):
                 self.assertEqual({lane for lane in (*ci.LANES, 'native-matrix', 'scenes')
                                   if selected[lane]}, {'web'})
 
+    def test_movement_scene_changes_rebuild_the_web_app_that_carries_it_not_the_engines(self):
+        # The web app exports the scene beside the engine; no Rust lane compiles it.
+        for name in ('movement-scene/src/index.ts', 'movement-scene/assets/clip.glb',
+                     'scripts/scene-export.mjs'):
+            with self.subTest(path=name):
+                before = self.git('rev-parse', 'HEAD')
+                self.write('rendering/bevy-explorer/source/' + name, 'changed')
+                selected = ci.select(before, self.commit())
+                self.assertEqual({lane for lane in (*ci.LANES, 'native-matrix', 'scenes')
+                                  if selected[lane]}, {'web'})
+
     def test_avatar_preview_changes_build_and_publish_it_with_the_web_app(self):
         # The web lane compiles, packages and publishes the preview (play-artifact.py); the native
         # lanes never build it. Its prose selects nothing.
@@ -811,6 +959,9 @@ class SelectionTest(unittest.TestCase):
 
     def test_shared_hud_sources_validate_web_only(self):
         for name in SHARED:
+            if name in ci.GATEWAY_HUD_INPUTS:
+                # the route contract also reads it (test_the_web_hud_gateway_resolvers_select_...)
+                continue
             with self.subTest(path=name):
                 before = self.git('rev-parse', 'HEAD')
                 self.write(name, 'changed')
@@ -857,6 +1008,54 @@ class SelectionTest(unittest.TestCase):
                 selected = ci.select(before, self.commit())
                 self.assertEqual({lane for lane in (*ci.LANES, 'native-matrix', 'scenes')
                                   if selected[lane]}, set())
+
+    def test_what_scenes_run_in_selects_the_linux_lanes_that_build_or_run_it(self):
+        # The web package carries the scene runtime, the headless engine and the scene tests run
+        # scenes in it and the Test Suite holds it to V8; it is wasm and text, so no other system.
+        for name in ('rendering/bevy-explorer/scene-runtime/js-guest/src/lib.rs',
+                     'rendering/bevy-explorer/scene-runtime/scene_rewrite/tables/7.31.0/Engine',
+                     'rendering/bevy-explorer/scene-runtime/scenes/ui-compare/src/index.ts',
+                     'library/js-sdk-toolchain/packages/@dcl/ecs/src/engine/index.ts',
+                     'library/js-sdk-toolchain/pnpm-lock.yaml',
+                     'apps/bevy-explorer/build-scene-runtime.py'):
+            with self.subTest(path=name):
+                before = self.git('rev-parse', 'HEAD')
+                self.write(name, 'changed')
+                selected = ci.select(before, self.commit())
+                self.assertEqual({lane for lane in (*ci.LANES, 'native-matrix', 'scenes')
+                                  if selected[lane]}, {'test', 'headless', 'web', 'scenes'})
+        # The SDK's other packages are no input of it.
+        before = self.git('rev-parse', 'HEAD')
+        self.write('library/js-sdk-toolchain/packages/@dcl/sdk-commands/src/index.ts', 'changed')
+        selected = ci.select(before, self.commit())
+        self.assertFalse(any(selected[lane] for lane in (*ci.LANES, 'native-matrix', 'scenes')))
+
+    def test_the_play_web_host_selects_images_but_no_lane_or_scene(self):
+        # Sites compiles the /play web host into its image; no Explorer lane, its web artifact or the scenes read it.
+        for name, packaging in (('App.tsx', False), ('shell/shop/purchase.ts', False), ('test/host.test.ts', False),
+                                ('package.json', True), ('pnpm-lock.yaml', True)):
+            with self.subTest(path=name):
+                before = self.git('rev-parse', 'HEAD')
+                self.write(ci.PLAY_HOST + name, 'changed')
+                head = self.commit()
+                selected = ci.select(before, head)
+                self.assertEqual({lane for lane in (*ci.LANES, 'native-matrix', 'scenes', 'relay-wake')
+                                  if selected[lane]}, set())
+                self.assertFalse(ci.scenes_plan('pull_request', before, head)['scenes'])
+                self.assertTrue(ci.consumer_changed(before, head, 'images'))
+                self.assertEqual(ci.consumer_plan('pull_request', before, head, '')['images'], packaging)
+
+    def test_paths_beside_the_play_web_host_still_select_every_job(self):
+        # Only the host folder narrows: a sibling, a name that shares its prefix and an unknown app file stay
+        # conservative, and a host change cannot hide one of them.
+        for name in ('apps/bevy-explorer/src/other.ts', 'apps/bevy-explorer/src/playground/App.tsx',
+                     'apps/bevy-explorer/src/play.ts', 'apps/bevy-explorer/new-tool.py'):
+            with self.subTest(path=name):
+                before = self.git('rev-parse', 'HEAD')
+                self.write(ci.PLAY_HOST + 'App.tsx', 'host ' + name)
+                self.write(name, 'changed')
+                selected = ci.select(before, self.commit())
+                self.assertTrue(all(selected[lane] for lane in (*ci.LANES, 'native-matrix', 'scenes')))
 
     def test_web_change_cannot_hide_a_native_or_shared_input_change(self):
         self.write('rendering/bevy-explorer/source/react-web/src/App.tsx', 'web edit')
@@ -1020,7 +1219,7 @@ class SelectionTest(unittest.TestCase):
 
     def test_gateway_contract_inputs_select_only_the_linux_test_lane_on_prs(self):
         for name in ('infra/gateway/gateway.py', 'infra/gateway/routes.nix',
-                     'apps/ui3/src/play/lib/baseDomain.ts',
+                     ci.PLAY_HOST + 'lib/baseDomain.ts',
                      'library/explorer-core/engine/generated/serviceTable.ts'):
             with self.subTest(path=name):
                 before = self.git('rev-parse', 'HEAD')
@@ -1028,6 +1227,17 @@ class SelectionTest(unittest.TestCase):
                 selected = ci.plan('pull_request', before, self.commit(), '')
                 self.assertEqual({lane for lane in (*ci.LANES, 'native-matrix', 'scenes')
                                   if selected[lane]}, {'test'})
+
+    def test_the_web_hud_gateway_resolvers_select_the_route_contract_and_the_web_lane(self):
+        for name in ('rendering/bevy-explorer/source/react-web/src/lib/baseDomain.ts',
+                     'rendering/bevy-explorer/source/react-web/src/lib/bootMode.ts',
+                     'library/explorer-core/lib/gateway.ts'):
+            with self.subTest(path=name):
+                before = self.git('rev-parse', 'HEAD')
+                self.write(name, 'changed')
+                selected = ci.plan('pull_request', before, self.commit(), '')
+                self.assertEqual({lane for lane in (*ci.LANES, 'native-matrix', 'scenes') if selected[lane]},
+                                 {'test', 'web'})
 
     def test_upstream_watch_and_manual_packaging_are_not_ci_build_inputs(self):
         for name in ('upstream', 'desktop', 'rollout-manual'):
@@ -1051,6 +1261,14 @@ class SelectionTest(unittest.TestCase):
             self.assertTrue(selected['headless'])
             self.assertFalse(selected['web'])
             self.assertFalse(selected['test'])
+
+    def test_avatar_preview_page_change_rebuilds_images(self):
+        # The page Sites serves at /avatar-preview/ comes from this tree: changing only it must still
+        # build the images, or dcl.dev keeps the previous page.
+        self.write('rendering/avatar-preview/web/index.html', 'changed')
+        head = self.commit()
+        self.assertTrue(ci.consumer_changed(self.base, head, 'images'))
+        self.assertTrue(ci.select(self.base, head)['web'])
 
     def test_image_only_change_selects_consumer_without_engine(self):
         self.write('apps/sites/server.ts', 'changed')
@@ -1209,6 +1427,26 @@ class SelectionTest(unittest.TestCase):
         with patch.object(ci, 'main_baselines', return_value=dict.fromkeys(ci.LANES, self.base)):
             self.assertTrue(ci.plan('push', canceled, self.commit(), 'example/project')['test'])
 
+    def test_benchmark_requires_a_changed_bevy_web_input(self):
+        for path, eligible in (
+                ('docs/development.md', False),
+                ('services/catalyst/src/main.rs', False),
+                ('apps/sites/src/routes/home.tsx', False),
+                ('rendering/bevy-explorer/source/deploy/headless/package.json', False),
+                ('rendering/bevy-explorer/source/src/lib.rs', True),
+                ('rendering/bevy-explorer/source/react-web/src/App.tsx', True),
+                ('library/shop/model/money.ts', True)):
+            with self.subTest(path=path):
+                before = self.git('rev-parse', 'HEAD')
+                self.write(path, 'change for selection test')
+                result = ci.plan('pull_request', before, self.commit(), '')
+                self.assertIs(result['benchmark'], eligible)
+
+        before = self.git('rev-parse', 'HEAD')
+        self.write('services/catalyst/src/main.rs', 'mixed PR')
+        self.write('rendering/bevy-explorer/source/src/lib.rs', 'mixed PR')
+        self.assertTrue(ci.select(before, self.commit())['benchmark'])
+
     def test_manual_missing_history_and_api_errors_run_full(self):
         with patch.object(ci, 'api', side_effect=OSError('unavailable')):
             for event, base in (('workflow_dispatch', self.base), ('push', self.base),
@@ -1217,6 +1455,7 @@ class SelectionTest(unittest.TestCase):
                     result = ci.plan(event, base, self.base, 'example/project')
                     self.assertTrue(all(result[lane] for lane in ci.LANES))
                     self.assertTrue(result['native-matrix'])
+                    self.assertFalse(result['benchmark'])
 
     def test_known_integration_inputs_select_only_their_consumers(self):
         cases = {
@@ -1291,6 +1530,35 @@ class SelectionTest(unittest.TestCase):
                 baselines = {**dict.fromkeys(ci.LANES, self.base), 'web': web}
                 with patch.object(ci, 'main_baselines', return_value=baselines):
                     self.assertEqual(ci.plan('push', self.base, head, 'example/project')['relay-wake'], expected)
+
+    def test_the_movement_scene_checks_follow_the_scene_and_the_workflow(self):
+        cases = {
+            'rendering/bevy-explorer/source/movement-scene/src/vertical.ts': True,
+            'rendering/bevy-explorer/source/movement-scene/test/run.mjs': True,
+            'rendering/bevy-explorer/source/movement-scene/package.json': True,
+            'rendering/bevy-explorer/source/movement-scene/pnpm-lock.yaml': True,
+            ci.WORKFLOW: True,
+            'rendering/bevy-explorer/source/movement-scene/README.md': False,
+            'rendering/bevy-explorer/source/crates/avatar/src/animate.rs': False,
+            'rendering/bevy-explorer/source/react-web/bridge-scene/src/index.ts': False,
+        }
+        for path, expected in cases.items():
+            with self.subTest(path=path):
+                before = self.git('rev-parse', 'HEAD')
+                self.write(path, 'changed')
+                self.assertEqual(ci.select(before, self.commit())['movement-scene'], expected)
+        self.assertTrue(ci.full_selection('Manual full run')['movement-scene'])
+
+    def test_on_main_the_movement_scene_checks_follow_the_web_baseline(self):
+        self.write('rendering/bevy-explorer/source/movement-scene/src/index.ts', 'scene change')
+        changed = self.commit()
+        self.write('apps/bevy-explorer/nginx.conf', 'web change')
+        head = self.commit()
+        for web, expected in ((self.base, True), (changed, False)):
+            with self.subTest(web=web):
+                baselines = {**dict.fromkeys(ci.LANES, self.base), 'web': web}
+                with patch.object(ci, 'main_baselines', return_value=baselines):
+                    self.assertEqual(ci.plan('push', self.base, head, 'example/project')['movement-scene'], expected)
 
     def test_unknown_inputs_and_shared_protoc_changes_run_all_platforms_and_scenes(self):
         for path in ('apps/bevy-explorer/future-build-input', 'apps/bevy-explorer/install-protoc.py',
@@ -1602,15 +1870,77 @@ class PublicationTest(unittest.TestCase):
 
     def test_products_are_selected_independently_from_successful_producers(self):
         self.assertEqual(ci.produced_artifacts(producers('skipped')), [])
-        self.assertEqual(ci.produced_artifacts(producers()), ['web', 'headless'])
+        self.assertEqual(ci.produced_artifacts(producers() + [headless_arm64()]), ['web', 'headless'])
         for product in ci.PRODUCERS:
-            jobs = producers('skipped')
+            jobs = producers('skipped') + [headless_arm64()]
             next(job for job in jobs if job['name'] == ci.PRODUCERS[product])['conclusion'] = 'success'
             self.assertEqual(ci.produced_artifacts(jobs), [product])
-            entries = ci.image_matrix([product])['include']
+            entries = ci.image_matrix([product], ci.headless_arm64(jobs))['include']
             self.assertEqual({row['product'] for row in entries}, {product})
-            self.assertEqual({row['arch'] for row in entries},
-                             {'amd64', 'arm64'} if product == 'web' else {'amd64'})
+            self.assertEqual({row['arch'] for row in entries}, {'amd64', 'arm64'})
+
+    def test_the_headless_arm64_image_needs_its_package_but_never_holds_back_amd64(self):
+        for extra in ([], [headless_arm64('skipped')], [headless_arm64('failure')]):
+            with self.subTest(extra=extra):
+                jobs = producers() + extra
+                self.assertEqual(ci.produced_artifacts(jobs), ['web', 'headless'])
+                self.assertFalse(ci.headless_arm64(jobs))
+                entries = ci.image_matrix(['web', 'headless'], ci.headless_arm64(jobs))['include']
+                self.assertEqual({row['arch'] for row in entries if row['product'] == 'headless'}, {'amd64'})
+                self.assertEqual({row['arch'] for row in entries if row['product'] == 'web'}, {'amd64', 'arm64'})
+        with self.assertRaises(ValueError):
+            ci.headless_arm64(producers() + [headless_arm64(), headless_arm64()])
+
+    def test_the_arm64_flag_adds_a_row_to_headless_only(self):
+        rows = lambda product, flag: [row['arch'] for row in ci.image_matrix([product], flag)['include']]
+        self.assertEqual(rows('headless', True), ['amd64', 'arm64'])
+        self.assertEqual(rows('headless', False), ['amd64'])
+        self.assertEqual(rows('benchmark', True), ['amd64'])
+
+    def test_the_package_job_names_are_the_ci_matrix_rows(self):
+        # GitHub names a called matrix job "<caller> / <job> (<row values in key order>)".
+        text = (ci.ROOT / ci.WORKFLOW).read_text()
+        caller = re.search(r'\n  headless-packages:\n    name: (.+)\n(?:    .*\n)*?      build-matrix: >-\n((?:        .*\n)+)', text)
+        self.assertIn('\njobs:\n  build:\n', (ci.ROOT / '.github/workflows/bevy-explorer-headless-build.yml').read_text())
+        names = {f'{caller[1]} / build ({", ".join(row.values())})' for row in json.loads(caller[2])['include']}
+        self.assertEqual(names, ci.HEADLESS_JOBS | ci.HEADLESS_OPTIONAL_JOBS)
+        self.assertEqual(ci.HEADLESS_OPTIONAL_JOBS, {ci.HEADLESS_ARM64_JOB})
+
+    def test_the_arm64_headless_lane_stays_optional_in_the_workflows(self):
+        workflows = ci.ROOT / '.github/workflows'
+        build = (workflows / 'bevy-explorer-headless-build.yml').read_text()
+        self.assertIn("\n    continue-on-error: ${{ matrix.platform == 'linux-arm64' }}\n", build)
+        # a step limit fails the job, which continue-on-error covers; the job limit cancels it
+        self.assertIn("\n        timeout-minutes: ${{ matrix.platform == 'linux-arm64' && 130 || 100 }}\n", build)
+        # the optional package publishes after the required ones and never stops the launcher
+        publish = (workflows / 'bevy-explorer-headless.yml').read_text()
+        required, optional, pin = (publish.index(line) for line in (
+            '            publish "$tgz"\n', '            publish "$tgz" || publish "$tgz" || [ "$(integrity_of "$(spec_of "$tgz")")" = "$(local_integrity "$tgz")" ] ||\n              leave_out ', '--revision "$REVISION" "${unpublished[@]}"'))
+        self.assertLess(required, optional)
+        self.assertLess(optional, pin)
+        self.assertIn('            elif [[ "$spec" != *-linux-arm64@* ]]; then\n              pending+=("$tgz")\n', publish)
+        # a launcher published without the optional package never gains it, whether the package exists or not
+        self.assertIn(' optionalDependencies --json 2>/dev/null) || launcher_pins=\'\'\n', publish)
+        self.assertIn('            elif [[ "$spec" == *-linux-arm64@* ]] && [ -n "$launcher_pins" ] && '
+                      '! grep -qF "${spec%@*}" <<< "$launcher_pins"; then\n              leave_out ', publish)
+        images = (workflows / 'bevy-explorer-images.yml').read_text()
+        self.assertIn("\n    continue-on-error: ${{ matrix.product == 'headless' && matrix.arch == 'arm64' }}\n", images)
+        self.assertIn("\n        timeout-minutes: ${{ matrix.product == 'headless' && matrix.arch == 'arm64' && 25 || 30 }}\n", images)
+        self.assertIn("\n      - name: Download the ARM64 image\n        id: arm64\n", images)
+        self.assertIn('''
+        # headless gets its ARM64 variant only when that package lane passed
+        if: env.DESTINATION != '' && (matrix.product == 'web' || needs.source.outputs.headless-arm64 == 'true')
+        # a missing optional image publishes AMD64 alone
+        continue-on-error: ${{ matrix.product == 'headless' }}
+''', images)
+        self.assertIn('''
+        if: env.DESTINATION != '' && steps.arm64.outcome == 'failure'
+        env:
+          PRODUCT: ${{ matrix.product }}
+        run: |
+          echo "::warning::The $PRODUCT ARM64 image is unavailable (its image build or its download failed): this run publishes AMD64 only."
+          echo "The $PRODUCT ARM64 image is unavailable (its image build or its download failed): published AMD64 only." >> "$GITHUB_STEP_SUMMARY"
+''', images)
 
     def test_missing_failed_duplicate_or_running_producer_never_allows_publication(self):
         invalid = [[], producers()[:1], producers() * 2, producers('failure'), producers('cancelled')]
@@ -1669,7 +1999,8 @@ class PublicationTest(unittest.TestCase):
             self.assertNotIn('b' * 40, text)
 
     def test_source_command_exports_only_the_successful_product_and_exact_source_sha(self):
-        jobs = producers('skipped')
+        # a passed ARM64 package job gives no ARM64 headless image when the headless producer skipped
+        jobs = producers('skipped') + [headless_arm64()]
         jobs[0]['conclusion'] = 'success'
         with tempfile.TemporaryDirectory() as temporary:
             output = Path(temporary) / 'output'
@@ -1684,6 +2015,20 @@ class PublicationTest(unittest.TestCase):
             self.assertEqual(values['build'], 'true')
             self.assertEqual(json.loads(values['products']), ['web'])
             self.assertEqual(json.loads(values['build-matrix']), ci.image_matrix(['web']))
+            self.assertEqual(values['headless-arm64'], 'false')
+
+    def test_source_command_adds_the_arm64_headless_image_when_its_package_passed(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary) / 'output'
+            env = {'GH_REPO': 'example/project', 'SOURCE_RUN': '42',
+                   'GITHUB_OUTPUT': str(output), 'GITHUB_STEP_SUMMARY': ''}
+            with patch.dict(os.environ, env), patch('sys.argv', ['bevy-ci.py', 'source']), \
+                    patch.object(ci, 'api', return_value=source_run()), \
+                    patch.object(ci, 'run_jobs', return_value=producers() + [headless_arm64()]):
+                ci.main()
+            values = dict(line.split('=', 1) for line in output.read_text().splitlines())
+            self.assertEqual(values['headless-arm64'], 'true')
+            self.assertEqual(json.loads(values['build-matrix']), ci.image_matrix(['web', 'headless'], True))
 
 
 def load_tool(name):
@@ -1733,10 +2078,12 @@ class PathListTest(unittest.TestCase):
                 found[path.relative_to(ci.ROOT).as_posix()] = patterns
         artifact, local = load_tool('play-artifact'), load_tool('ci-local')
         found['tooling/bevy-ci.py'] = {*ci.INPUTS, *ci.IMAGES_INPUTS, *ci.TOOLS_INPUTS, *ci.GATEWAY_HUD_INPUTS,
-                                       *ci.HARNESS_WEB_READS, *ci.PROVENANCE_INPUTS, ci.PATCHES, ci.SOURCE,
+                                       *ci.HARNESS_WEB_READS,
+                                       *ci.PROVENANCE_INPUTS, ci.PATCHES, ci.SOURCE,
                                        *('apps/bevy-explorer/' + name for name in ci.APP_INPUTS)}
         found['tooling/play-artifact.py'] = {*artifact.INPUTS, artifact.SOURCE, artifact.VENDOR,
-                                             artifact.PROTO, artifact.HUD, artifact.BINDINGS}
+                                             artifact.PROTO, artifact.HUD, artifact.BINDINGS,
+                                             *artifact.SCENE_RUNTIME}
         found['tooling/ci-local.py'] = set(local.workflow_paths('bevy-explorer-headless.yml', source=ci.ROOT))
         return found
 

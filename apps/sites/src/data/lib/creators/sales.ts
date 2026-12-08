@@ -178,7 +178,7 @@ export function buildEnableSalesCall(collection: Collection, chainId: number): C
   return { contract, method: 'setMinters', args: [[getOffchainMarketplaceContract(chainId).address], [true]] }
 }
 
-/** The collection as builder-server will report it once the subgraph catches up with the minters change. */
+/** The collection as the builder will report it once its chain copy catches up with the minters change. */
 export function withSalesEnabled(collection: Collection, chainId: number): Collection {
   const minter = getOffchainMarketplaceContract(chainId).address.toLowerCase()
   if (isSalesEnabled(collection, chainId)) return collection

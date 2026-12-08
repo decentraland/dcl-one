@@ -1,0 +1,165 @@
+/* The NAMEs page (Figma names page, large-desktop): the breadcrumb 28px under the tabs bar, aligned with it; then the
+   1721px content frame, centred: the UNIQUE NAME / RESALE NAME pills, and under them the hero and "Why buy a NAME?"
+   (space/24 and space/48 apart) or the resale browse (space/32). */
+.shop-names {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: calc(1721px + 2 * var(--shop-gutter, 54px));
+  box-sizing: border-box;
+  margin: 0 auto;
+  padding: 28px var(--shop-gutter, 54px) var(--dcl-space-48);
+  color: var(--dcl-neutrals-snow);
+}
+.shop-names__crumbs {
+  display: flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 0;
+  /* Out to the tabs bar's gutter: the frame is centred in the Shop's body (a size container, so 100cqw is its width). */
+  margin: 0 0 26px calc((100% + 2 * var(--shop-gutter, 54px) - 100cqw) / 2);
+  font-size: var(--dcl-font-size-body-sm);
+  line-height: 20px;
+  white-space: pre;
+  color: var(--dcl-text-secondary-on-brand);
+}
+.shop-names__crumbs a {
+  color: inherit;
+  text-decoration: none;
+}
+.shop-names__crumbs a:hover {
+  color: var(--dcl-neutrals-snow);
+  text-decoration: underline;
+}
+.shop-names__crumbs [aria-current] {
+  color: var(--dcl-text-primary);
+  font-weight: 600;
+  line-height: 1.5;
+}
+.shop-names__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-24);
+}
+.shop-names__body[data-section="resale"] {
+  gap: var(--dcl-space-32);
+}
+.shop-names__claim {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-48);
+}
+/* MAKE OFFER under a taken NAME: body/sm-strong, underlined, with the open-external-link icon. */
+.shop-names__offer {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--dcl-space-4);
+  color: var(--dcl-text-primary);
+  font-size: var(--dcl-font-size-body-sm-strong);
+  font-weight: 600;
+  line-height: 1.5;
+  text-decoration: underline;
+  text-transform: uppercase;
+}
+/* The NAMEs shop-card's second line: body/xs in text/secondary. */
+.shop-name-card__kind {
+  color: var(--dcl-text-secondary);
+  font-size: var(--dcl-font-size-body-xs);
+  font-weight: 400;
+  line-height: 1.5;
+}
+.shop-names-browse__search {
+  display: contents;
+}
+@media (max-width: 720px) {
+  .shop-names {
+    padding: 16px var(--shop-gutter, 16px) var(--dcl-space-32);
+  }
+}
+
+.shop-namebuy {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--dcl-space-16);
+  color: var(--dcl-neutrals-snow);
+}
+.shop-namebuy p {
+  margin: 0;
+  color: rgba(255,255,255,.85);
+  font-size: var(--dcl-font-size-body-sm);
+  line-height: 1.45;
+}
+.shop-namebuy__balance {
+  color: var(--dcl-transparencies-white-60);
+  font-size: 13px;
+}
+.shop-namebuy__row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  border-radius: 10px;
+  background: rgba(255,255,255,.06);
+}
+.shop-namebuy__thumb {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  background: #982de2;
+  font-weight: 700;
+}
+.shop-namebuy__meta {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.shop-namebuy__meta strong {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.shop-namebuy__meta span {
+  color: var(--dcl-transparencies-white-60);
+  font-size: var(--dcl-font-size-body-xs);
+}
+.shop-namebuy__options {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.shop-namebuy__options legend {
+  margin-bottom: 6px;
+  color: var(--dcl-transparencies-white-60);
+  font-size: var(--dcl-font-size-body-xs);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.shop-namebuy__reenter {
+  display: flex;
+  align-items: baseline;
+  gap: 2px;
+  padding: 10px 12px;
+  border: 1px solid rgba(255,255,255,.08);
+  border-radius: 10px;
+  background: rgba(255,255,255,.04);
+  font-size: var(--dcl-font-size-body-md);
+}
+.shop-namebuy__reenter input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--dcl-neutrals-snow);
+  font: inherit;
+  outline: none;
+}
+.shop-namebuy__progress {
+  display: grid;
+  gap: 6px;
+}
+.shop-namebuy__progress progress {
+  width: 100%;
+}

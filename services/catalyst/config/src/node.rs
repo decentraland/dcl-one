@@ -20,7 +20,9 @@ pub struct NodeConfig {
     pub database_url: String,
 
     /// The ONE pool: the old content pool (20) plus the old sync pool (40)
-    /// served the same database from one process, so 60 is their sum.
+    /// served the same database from one process, so 60 is their sum. Every
+    /// `serve` and `index` process opens its own, so the server must admit
+    /// their sum (`infra/containers/README.md`, "PostgreSQL connections").
     #[arg(long, env = "PG_POOL_SIZE", default_value_t = 60)]
     pub pg_pool_size: u32,
 
@@ -39,8 +41,10 @@ pub struct NodeConfig {
 
     /// Direct backend proxies allowed to supply a single, overwritten X-Real-IP
     /// for referral quotas, the `/contents` rate limit and the per-source budget
-    /// of contract-wallet signature checks. Empty trusts only the socket peer.
-    /// These are the backend proxy networks, not the proxy's own upstream CDN
+    /// of contract-wallet signature checks, and the `x-original-path` signed
+    /// requests are verified against. Empty trusts only a loopback peer; behind
+    /// an unlisted proxy, signed requests on paths it rewrote are refused. These
+    /// are the backend proxy networks, not the proxy's own upstream CDN
     /// networks.
     #[arg(long, env = "HTTP_TRUSTED_PROXY_CIDRS", value_delimiter = ',')]
     pub http_trusted_proxy_cidrs: Vec<ipnet::IpNet>,
@@ -56,6 +60,17 @@ pub struct NodeConfig {
     /// Operator-local scrape listener used by the standalone index process.
     #[arg(long, env = "INDEX_METRICS_BIND", default_value = "127.0.0.1:5008")]
     pub index_metrics_bind: String,
+
+    /// The standalone profile-images process's listener: `/metrics` and its
+    /// health checks (`/health`, `/health/live`, `/health/ready`). Loopback by
+    /// default; it also accepts another address, for a cluster that probes or
+    /// scrapes the worker from outside its pod and restricts access to it.
+    #[arg(
+        long,
+        env = "PROFILE_IMAGES_METRICS_BIND",
+        default_value = "127.0.0.1:5009"
+    )]
+    pub profile_images_metrics_bind: String,
 
     #[arg(
         long,
@@ -184,15 +199,23 @@ pub struct NodeConfig {
     /// it false: a process with it true also serves comms' /ws, /ws/v4 and the
     /// socket-reading connector routes and runs the island subscriber, which
     /// mints every cluster change. False, the process runs only the
-    /// per-process jobs (projection reloads, cache sweeps, its own buffers)
-    /// and mounts none of those routes.
+    /// per-process jobs and explicitly enabled Comms cleanup leases.
     #[arg(long, env = "FLEET_JOBS_ENABLED", default_value_t = true, action = clap::ArgAction::Set)]
     pub fleet_jobs_enabled: bool,
 
+    /// Allow this serve to take the durable Comms cleanup leases even when
+    /// FLEET_JOBS_ENABLED=false. Enable job leases on the primary and standby.
+    /// Match their database, lease namespace, NATS broker, LiveKit deployment
+    /// and voice expiry settings.
+    #[arg(long, env = "COMMS_CLEANUP_STANDBY", default_value_t = false, action = clap::ArgAction::Set)]
+    pub comms_cleanup_standby: bool,
+
     /// Hold a Postgres session advisory lock per fleet-wide job, so several
     /// processes on one database run each of them in one process at a time
-    /// (`jobs::Leases`). Off, they run unconditionally: a node that never
-    /// runs a second process.
+    /// (`jobs::Leases`). The locks belong to one backend: `DATABASE_URL` must
+    /// be a direct connection or a pooler in session mode, never transaction
+    /// mode. Off, they run unconditionally: a node that never runs a second
+    /// process.
     #[arg(long, env = "JOB_LEASES_ENABLED", default_value_t = true, action = clap::ArgAction::Set)]
     pub job_leases_enabled: bool,
 
@@ -201,6 +224,39 @@ pub struct NodeConfig {
     #[arg(long, env = "JOB_LEASE_NAMESPACE", default_value = "catalyst")]
     pub job_lease_namespace: String,
 
+    /// How often the lease session is checked, in milliseconds (at least
+    /// 3000). A check that fails or takes longer loses every lease of this
+    /// process, so this bounds how long a process that lost its session keeps
+    /// believing it holds a lease. `catalyst pulse` reads the same variable
+    /// for its generation lease.
+    #[arg(long, env = "JOB_LEASE_KEEPALIVE_MS", default_value_t = 5000)]
+    pub job_lease_keepalive_ms: u64,
+
+    /// How often a standby job asks for its lease again, in milliseconds (at
+    /// least `JOB_LEASE_KEEPALIVE_MS`), plus up to a quarter of jitter: the
+    /// longest a fleet-wide job waits for a new runner after its holder ends.
+    #[arg(long, env = "JOB_LEASE_POLL_MS", default_value_t = 15000)]
+    pub job_lease_poll_ms: u64,
+
+    /// How many API processes (`catalyst serve`, the primary included) the
+    /// node runs behind its gateway. The limits on one identity that stay in
+    /// process memory are divided by it, rounded up and never below 1, so the
+    /// node's total is about the configured value: charge lookups per wallet,
+    /// and uploads and upload bytes in flight per client address. The byte
+    /// share is never below one maximum-size upload, so the default byte
+    /// budgets are not divided and the node's total for them is this count
+    /// times the budget. The gateway does not pin a client to a process, so a
+    /// divided limit is a ceiling, and a process that is down takes its share
+    /// with it. Every process of the node sets the same value; change it
+    /// together with the process count.
+    #[arg(
+        long,
+        env = "FLEET_API_PROCESSES",
+        default_value_t = 1,
+        value_parser = clap::value_parser!(u32).range(1..=1024)
+    )]
+    pub fleet_api_processes: u32,
+
     /// Run every periodic job's first pass at startup, without jitter or a
     /// first interval. For tests that must see each job's first pass (and
     /// what it sends) within seconds; a fleet keeps the spread.
@@ -208,7 +264,52 @@ pub struct NodeConfig {
     pub jobs_first_pass_now: bool,
 }
 
+/// The connections a `serve` or `index` process opens beside its pools: the
+/// job lease session, the credits balance listener (two while a stalled one
+/// closes) and the lock session of one index build.
+pub const PG_CONNECTIONS_BESIDE_POOLS: u32 = 4;
+
 impl NodeConfig {
+    /// Whether this `serve` opens the sync pool: only a process that can hold
+    /// the `sync` lease runs the worker, so an API replica never uses one.
+    pub fn opens_sync_pool(&self) -> bool {
+        self.sync_enabled && self.fleet_jobs_enabled
+    }
+
+    /// The most PostgreSQL connections this `serve` holds at once.
+    pub fn serve_pg_connections(&self) -> u32 {
+        let sync = if self.opens_sync_pool() {
+            self.sync_pool_size()
+        } else {
+            0
+        };
+        self.pg_pool_size + sync + PG_CONNECTIONS_BESIDE_POOLS
+    }
+
+    /// The most PostgreSQL connections a `catalyst index` holds at once.
+    pub fn index_pg_connections(&self) -> u32 {
+        self.pg_pool_size + PG_CONNECTIONS_BESIDE_POOLS
+    }
+
+    /// What to log when the API processes of the node can ask PostgreSQL for
+    /// more connections than it admits: `own` for this process and a replica's
+    /// share for each of the other `FLEET_API_PROCESSES`, which are taken to
+    /// set the same `PG_POOL_SIZE`. `admitted` is `db::connection_limit`.
+    pub fn pg_budget_warning(&self, own: u32, admitted: u32) -> Option<String> {
+        let replica = self.pg_pool_size + PG_CONNECTIONS_BESIDE_POOLS;
+        let others = self.fleet_api_processes.saturating_sub(1);
+        let needed = u64::from(own) + u64::from(others) * u64::from(replica);
+        (needed > u64::from(admitted)).then(|| {
+            format!(
+                "the node's API processes can open {needed} PostgreSQL connections \
+                 ({own} here, {replica} in each of {others} more) and the server admits \
+                 {admitted}: past that a connection is refused and the request waits out \
+                 the pool's acquire timeout. Lower PG_POOL_SIZE or raise max_connections; \
+                 the index, Pulse and the message router need theirs too"
+            )
+        })
+    }
+
     pub fn sync_pool_size(&self) -> u32 {
         let cap = self.pg_pool_size.saturating_sub(1).max(1);
         match self.sync_pg_pool_size {
@@ -321,6 +422,26 @@ mod tests {
     }
 
     #[test]
+    fn the_api_process_count_defaults_to_one_and_is_bounded() {
+        let with = |count: &str| {
+            parse(&[
+                "x",
+                "--database-url",
+                "postgres:///catalyst",
+                "--fleet-api-processes",
+                count,
+            ])
+        };
+        let cli = parse(&["x", "--database-url", "postgres:///catalyst"]).unwrap();
+        assert_eq!(cli.node.fleet_api_processes, 1);
+        assert_eq!(with("3").unwrap().node.fleet_api_processes, 3);
+        assert_eq!(with("1024").unwrap().node.fleet_api_processes, 1024);
+        for refused in ["0", "1025", "-1", "two"] {
+            assert!(with(refused).is_err(), "{refused} is refused");
+        }
+    }
+
+    #[test]
     fn defaults_and_flags() {
         let cli = parse(&["x", "--database-url", "postgres:///catalyst"]).unwrap();
         assert_eq!(cli.node.http_server_port, 5210);
@@ -342,6 +463,34 @@ mod tests {
                 "PG_POOL_SIZE={pg} SYNC_PG_POOL_SIZE={sync}"
             );
         }
+        // The primary adds its sync pool; a replica, which never holds the
+        // sync lease, does not.
+        let primary = super::NodeConfig {
+            sync_enabled: true,
+            ..cli.node.clone()
+        };
+        let replica = super::NodeConfig {
+            fleet_jobs_enabled: false,
+            fleet_api_processes: 4,
+            ..primary.clone()
+        };
+        assert_eq!(cli.node.serve_pg_connections(), 64);
+        assert_eq!(primary.serve_pg_connections(), 80);
+        assert!(!replica.opens_sync_pool());
+        assert_eq!(replica.serve_pg_connections(), 64);
+        assert_eq!(replica.index_pg_connections(), 64);
+        // One primary and three replicas: 80 + 3 * 64.
+        let primary = super::NodeConfig {
+            fleet_api_processes: 4,
+            ..primary
+        };
+        assert_eq!(primary.pg_budget_warning(80, 272), None);
+        let warning = primary.pg_budget_warning(80, 97).unwrap();
+        assert!(warning.contains("can open 272") && warning.contains("admits 97"));
+        assert_eq!(cli.node.pg_budget_warning(64, 97), None);
+        assert_eq!(cli.node.job_lease_namespace, "catalyst");
+        assert_eq!(cli.node.job_lease_keepalive_ms, 5000);
+        assert_eq!(cli.node.job_lease_poll_ms, 15000);
         assert_eq!(cli.node.eth_network, "mainnet");
         assert_eq!(cli.node.request_timeout_secs, 60);
         assert!(cli.node.public_url.is_none());

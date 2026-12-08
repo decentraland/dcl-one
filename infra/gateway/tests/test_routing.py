@@ -70,9 +70,9 @@ class HostAliasTest(unittest.TestCase):
 
     def test_credits_host_serves_credits_servers_own_paths(self):
         # credits-server's /credits/... paths are served at the same subpaths
-        # of the node's /credits mount: the pack list, the pack purchase (not
-        # the merchandise checkout at the mount's /checkout), its orders and
-        # the credit authorizations, as the rest of credits-server's surface.
+        # of the node's /credits mount: the pack list, the pack purchase, its
+        # orders and the credit authorizations, as the rest of credits-server's
+        # surface.
         for path in ["/credits", "/credits/packs", "/credits/checkout", "/credits/orders/ord_1",
                      "/credits/orders/ord_1/cancel-return", "/credits/orders/ord_1/resume",
                      "/credits/authorize", "/credits/authorize/batch",
@@ -84,8 +84,9 @@ class HostAliasTest(unittest.TestCase):
     def test_credits_host_keeps_other_prefixed_paths(self):
         # Stripe's webhook for credits-server is /credits/webhook, the node's
         # mount's /webhook; a path already written for the node passes as sent.
-        # The node's own /packs/... and /checkout/{id} keep their prefixed form:
-        # credits-server's pack list and pack purchase are the bare paths alone.
+        # The node's own /packs/... keep their prefixed form: credits-server's
+        # pack list and pack purchase are the bare paths alone, so a deeper
+        # /checkout/... path passes as sent too.
         for path in ["/credits/webhook", "/credits/credits/packs", "/credits/users/0xab/credits",
                      "/credits/checkout-other", "/credits/packs/sku_1/intent",
                      "/credits/packs/sku_1/mock-purchase", "/credits/checkout/chk_1"]:
@@ -154,7 +155,8 @@ class HostAliasTest(unittest.TestCase):
         ]:
             with self.subTest(host=host, path=path):
                 uri, _ = nginx_map.route(config, host, path)
-                request = nginx_map.Request(maps, uri=uri, upstream_http_access_control_allow_origin="")
+                request = nginx_map.Request(maps, uri=uri, upstream_status="200",
+                                            upstream_http_access_control_allow_origin="")
                 self.assertEqual(request["cors_fallback"], expected)
 
     def test_auth_relay_socket_uses_the_affinity_upstream_for_both_mounts(self):
@@ -168,7 +170,77 @@ class HostAliasTest(unittest.TestCase):
                 uri, _ = nginx_map.route(config, host, path + "?EIO=4&transport=polling")
                 match = max((prefix for prefix in prefixes if uri.startswith(prefix)), key=len)
                 self.assertEqual(match, "/auth-api/socket.io/")
-                self.assertEqual(prefixes[match], "auth_socket")
+                self.assertEqual(prefixes[match], "apis_by_client")
+
+    def test_social_sockets_use_the_affinity_upstream_for_both_hosts(self):
+        cfg = gateway.settings({"GATEWAY_RESOLVERS": "127.0.0.1", "GATEWAY_DOMAIN": "example.test"})
+        config = gateway.render(TABLE, cfg, "/mime.types")
+        targets = dict(re.findall(r"^location (?:= |\^~ )?(/\S*) \{\nproxy_pass http://(\w+);", config, re.M))
+        self.assertIn("location = /social-rpc {", config)
+        for host, path, location in [("example.test", "/social-rpc", "/social-rpc"),
+                                     ("example.test", "/social-rpc/v1/stream", "/social-rpc/"),
+                                     ("rpc-social-service-ea.example.test", "/", "/social-rpc/"),
+                                     ("rpc-social-service-ea.example.test", "/v1/stream", "/social-rpc/")]:
+            with self.subTest(host=host, path=path):
+                uri, _ = nginx_map.route(config, host, path)
+                match = uri if uri in targets else max(
+                    (prefix for prefix in targets if prefix.endswith("/") and uri.startswith(prefix)), key=len)
+                self.assertEqual(match, location)
+                self.assertEqual(targets[match], "apis_by_client")
+
+
+class PrimaryUpstreamTest(unittest.TestCase):
+    PRIMARY_ONLY = ["/ws", "/ws/", "/cast-presenter-service", "/cast-presenter-service/",
+                    "/archipelago-ea-ws-connector/ws", "/archipelago-ea-ws-connector/ws/",
+                    "/archipelago-ea-stats/ws", "/archipelago-ea-stats/ws/"]
+
+    def targets(self, extra):
+        cfg = gateway.settings({"GATEWAY_RESOLVERS": "127.0.0.1", "GATEWAY_DOMAIN": "example.test", **extra})
+        config = gateway.render(TABLE, cfg, "/mime.types")
+        named = dict(re.findall(r"^location (?:= |\^~ )?(/\S*) \{\nproxy_pass http://(\w+);", config, re.M))
+        presentations = re.search(
+            r'^location ~ "\^/cast-presenter-service/presentations/\*\$" \{\nproxy_pass http://(\w+);',
+            config, re.M)[1]
+        return config, named, presentations
+
+    def test_connector_sockets_and_cast_reach_the_primary_when_one_is_named(self):
+        config, named, presentations = self.targets({"GATEWAY_PRIMARY_UPSTREAMS": "primary-api:5210"})
+        self.assertIn("upstream primary { zone primary 64k; server primary-api:5210 resolve", config)
+        for path in self.PRIMARY_ONLY:
+            with self.subTest(path=path):
+                self.assertEqual(named[path], "primary")
+        self.assertEqual(presentations, "primary")
+        # A realm host's Cast path arrives unprefixed and takes the same location.
+        uri, _ = nginx_map.route(config, "worlds-content-server.example.test",
+                                 "/cast-presenter-service/presentations/p/slides/s.png")
+        self.assertTrue(uri.startswith("/cast-presenter-service/"), uri)
+        # The connector hosts' socket arrives under their prefixes.
+        for host in ("archipelago-ea-ws-connector", "archipelago-ea-stats"):
+            uri, _ = nginx_map.route(config, host + ".example.test", "/ws")
+            self.assertEqual(uri, "/" + host + "/ws")
+        # Nothing else is pinned.
+        self.assertEqual({path for path, target in named.items() if target == "primary"},
+                         set(self.PRIMARY_ONLY))
+
+    def test_a_second_primary_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "GATEWAY_PRIMARY_UPSTREAMS names one upstream"):
+            self.targets({"GATEWAY_PRIMARY_UPSTREAMS": "a:1 b:2"})
+
+    def test_several_api_servers_without_a_primary_warn(self):
+        def warning(extra):
+            return gateway.primary_warning(gateway.settings(
+                {"GATEWAY_RESOLVERS": "127.0.0.1", "GATEWAY_DOMAIN": "example.test", **extra}))
+        self.assertIn("GATEWAY_PRIMARY_UPSTREAMS is unset", warning({"GATEWAY_APIS_UPSTREAMS": "a:1 b:2"}))
+        self.assertIsNone(warning({"GATEWAY_APIS_UPSTREAMS": "a:1 b:2", "GATEWAY_PRIMARY_UPSTREAMS": "a:1"}))
+        self.assertIsNone(warning({}))
+
+    def test_without_a_primary_they_take_the_api_upstream(self):
+        config, named, presentations = self.targets({})
+        self.assertNotIn("upstream primary", config)
+        for path in self.PRIMARY_ONLY:
+            with self.subTest(path=path):
+                self.assertEqual(named[path], "apis")
+        self.assertEqual(presentations, "apis")
 
 
 class AccountHostTest(unittest.TestCase):
@@ -184,3 +256,82 @@ class AccountHostTest(unittest.TestCase):
         # The confirm request itself stays the node's on the apex host.
         self.assertEqual(nginx_map.route(config, "example.test", "/notifications/confirm-email")[0],
                          "/notifications/confirm-email")
+
+
+class CorsFallbackTest(unittest.TestCase):
+    """An answer without an allow-origin gets `*` from the gateway, except the builder's,
+    whose allow-list (`CORS_ORIGIN`) withholds it from an unlisted origin on purpose."""
+
+    def fallback(self, host, request_uri, upstream="", upstream_status="200"):
+        cfg = gateway.settings({"GATEWAY_RESOLVERS": "127.0.0.1", "GATEWAY_DOMAIN": "example.test"})
+        text = gateway.render(TABLE, cfg, "/mime.types")
+        uri, _ = nginx_map.route(text, host, request_uri)
+        request = nginx_map.Request(nginx_map.parse(text), uri=uri,
+                                    upstream_status=upstream_status,
+                                    upstream_http_access_control_allow_origin=upstream)
+        return request["cors_fallback"]
+
+    @staticmethod
+    def builder_root_routes():
+        """Every route of the builder's root mount (`api_routes` in builder/src/lib.rs), with sample parameters."""
+        source = (Path(__file__).parents[3] / "services/catalyst/builder/src/lib.rs").read_text()
+        table = source[source.index("fn api_routes()"):source.index("fn finish(")]
+        return sorted({re.sub(r"\{[^}]+\}", "x", path.replace("{address}", "0x" + "Ab" * 20))
+                       for path in re.findall(r'"(/v1/[^"]*)"', table)})
+
+    def test_the_builder_answers_keep_the_origins_the_node_decided(self):
+        routes = self.builder_root_routes()
+        self.assertIn("/v1/thirdParties/x/slots", routes)
+        self.assertIn("/v1/items/x/videos", routes)
+        for host, path in [("builder-api.example.test", "/v1/collections/x"),
+                           ("example.test", "/builder-api/v1/storage/contents/x"),
+                           *(("example.test", route) for route in routes)]:
+            with self.subTest(host=host, path=path):
+                self.assertEqual(self.fallback(host, path), "")
+                self.assertEqual(self.fallback(host, path, "https://create.example.test"), "")
+
+    def test_every_other_answer_without_an_origin_gets_the_wildcard(self):
+        for host, path in [("example.test", "/shop-api/v1/x"), ("example.test", "/v1/communities/x"),
+                           ("example.test", "/v1/collectionsx"),
+                           ("example.test", "/v1/cart/items"),
+                           ("places.example.test", "/api/places"), ("example.test", "/builder-apix/v1")]:
+            with self.subTest(host=host, path=path):
+                self.assertEqual(self.fallback(host, path), "*")
+                self.assertEqual(self.fallback(host, path, "https://a.example.test"), "")
+
+    def test_an_answer_the_gateway_wrote_itself_allows_every_origin(self):
+        """A 413, 429 or 503 nginx answers never reached the API, so no allow-list decided it:
+        without the wildcard a browser would read an opaque error instead of the refusal."""
+        for host, path in [("example.test", "/v1/collections/x"),
+                           ("example.test", "/v1/items/x/videos"),
+                           ("builder-api.example.test", "/v1/collections/x"),
+                           ("example.test", "/shop-api/v1/x")]:
+            with self.subTest(host=host, path=path):
+                self.assertEqual(self.fallback(host, path, upstream_status=""), "*")
+
+
+class SceneInsightsTest(unittest.TestCase):
+    def render(self, upstreams):
+        env = {"GATEWAY_RESOLVERS": "127.0.0.1", "GATEWAY_DOMAIN": "example.test"}
+        if upstreams:
+            env["GATEWAY_SCENE_INSIGHTS_UPSTREAMS"] = upstreams
+        return gateway.render(TABLE, gateway.settings(env), "/mime.types")
+
+    def test_both_forms_reach_the_insights_api_with_the_prefix_stripped(self):
+        config = self.render("scene-insights:5000")
+        self.assertIn("upstream scene_insights { zone scene_insights 64k; "
+                      "server scene-insights:5000 resolve", config)
+        # The trailing URI in proxy_pass replaces the prefix: the API sees /v1/..., the path the
+        # CLI signs whichever form its --target names.
+        self.assertIn("location ^~ /multiplayer-scenes-insights-service/ {\n"
+                      "proxy_pass http://scene_insights/;", config)
+        prefix = "/multiplayer-scenes-insights-service"
+        for host, uri in [("multiplayer-scenes-insights-service.example.test", "/v1/realms/main/scenes/-12,80/logs?limit=5"),
+                          ("example.test", prefix + "/v1/realms/main/scenes/-12,80/logs?limit=5"),
+                          ("gateway.example.test", prefix + "/v1/realms/main/scenes/-12,80/logs?limit=5")]:
+            with self.subTest(host=host):
+                self.assertEqual(nginx_map.route(config, host, uri)[0], prefix + "/v1/realms/main/scenes/-12,80/logs")
+
+    def test_unset_upstreams_route_nothing(self):
+        config = self.render("")
+        self.assertNotIn("scene_insights", config)

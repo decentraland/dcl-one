@@ -5,7 +5,8 @@
 .root {
   position: fixed;
   left: calc(56px * var(--ui-scale));
-  bottom: calc(5px * var(--ui-scale));
+  /* 12px off the screen's bottom, as unity-explorer's main UI places the chat */
+  bottom: calc(12px * var(--ui-scale));
   z-index: var(--z-hud);
   display: flex;
   flex-direction: column;
@@ -34,9 +35,10 @@
 }
 
 .open {
-  /* The 738px shared area less the voice chat panel above it (46px by default; the panel
-     publishes its height as --voice-dock, VoiceChatPanel.tsx) and a 3px gap. */
-  height: calc(735px - var(--voice-dock, 46px));
+  /* The 643px shared area less the voice chat panel above it (46px by default; the panel
+     publishes its height as --voice-dock, VoiceChatPanel.tsx) and a 3px gap. Its top stays under
+     the minimap's Night/Day footer on a 1080px-tall screen, as unity-explorer's. */
+  height: calc(640px - var(--voice-dock, 46px));
 }
 /* With DM tabs the conversation rail sits on the panel's right, inside its outline: the column
    keeps its width and place, so the collapsed input does not move, and squares its corners
@@ -73,16 +75,13 @@
   /* the title bar runs over the rail's head; under it the strip is lighter than the column */
   background: linear-gradient(var(--chat-head) 0 46px, var(--chat-strip) 46px);
   border-radius: 0 var(--r-md) var(--r-md) 0;
-  transition:
-    opacity var(--chat-dur-chrome) var(--ease-outquad),
-    visibility 0s;
+  transition: opacity var(--chat-dur-chrome) var(--ease-outquad);
 }
+/* Idle, the chat's chrome is transparent but stays in the Tab order: focus on one of its controls
+   makes the chat active, which shows it (hidden, the keyboard would pass the title bar's buttons). */
 .open:not(.active) .rail {
   opacity: 0;
-  visibility: hidden;
-  transition:
-    opacity var(--chat-dur-chrome) var(--ease-outquad),
-    visibility 0s var(--chat-dur-chrome);
+  pointer-events: none;
 }
 /* The close button, in the title bar's height, behind the bar's divider. */
 .railHead {
@@ -289,16 +288,11 @@
   flex: none;
 }
 .nav {
-  transition:
-    opacity var(--chat-dur-chrome) var(--ease-outquad),
-    visibility 0s;
+  transition: opacity var(--chat-dur-chrome) var(--ease-outquad);
 }
 .open:not(.active) .nav {
   opacity: 0;
-  visibility: hidden;
-  transition:
-    opacity var(--chat-dur-chrome) var(--ease-outquad),
-    visibility 0s var(--chat-dur-chrome);
+  pointer-events: none;
 }
 .navLeft {
   display: flex;
@@ -395,8 +389,7 @@
   cursor: pointer;
   transition:
     box-shadow var(--dur-fast) ease,
-    opacity var(--chat-dur-chrome) var(--ease-outquad),
-    visibility 0s;
+    opacity var(--chat-dur-chrome) var(--ease-outquad);
 }
 .streamBanner:hover,
 .streamBanner:focus-visible {
@@ -405,10 +398,7 @@
 }
 .open:not(.active) .streamBanner {
   opacity: 0;
-  visibility: hidden;
-  transition:
-    opacity var(--chat-dur-chrome) var(--ease-outquad),
-    visibility 0s var(--chat-dur-chrome);
+  pointer-events: none;
 }
 .focused .streamBanner {
   transition: none;
