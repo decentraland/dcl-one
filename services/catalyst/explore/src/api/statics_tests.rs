@@ -2093,3 +2093,436 @@ async fn a_node_whose_last_genesis_scene_is_unpublished_withdraws_its_world_mani
     jobs.shutdown(Duration::from_secs(1)).await;
     db.teardown().await;
 }
+
+#[tokio::test]
+async fn a_weak_or_listed_if_none_match_gets_the_world_manifests_304() {
+    use world_manifest::native::Watcher;
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let dir = tmp_dir();
+    let node = node_at(
+        Settings::for_tests(Sources::defaults()),
+        db.pool.clone(),
+        &dir.0,
+    )
+    .await;
+    let app = router(node.clone());
+    let (jobs, ctx) = job_ctx().await;
+    deploy_scene(&db.pool, "bafy-a", &["0,0"]).await;
+    Watcher::default()
+        .tick(&node, &ctx, std::time::Instant::now())
+        .await
+        .unwrap();
+    let (etag, ..) = served_manifest(&app).await;
+
+    // A CDN that compresses on the fly weakens the tag it revalidates with.
+    let weak = format!("W/{etag}");
+    let listed = format!("\"other\", {weak}");
+    for inm in [etag.as_str(), &weak, &listed, "*"] {
+        let (status, headers, body) =
+            call(&app, "/world-manifest.json", &[("if-none-match", inm)]).await;
+        assert_eq!(status, StatusCode::NOT_MODIFIED, "{inm}");
+        assert!(body.is_empty(), "{inm}");
+        assert_eq!(headers["etag"], etag.as_str());
+        assert_eq!(headers["cache-control"], "no-cache");
+    }
+    for inm in ["W/\"other\"", "\"other\", W/\"another\""] {
+        assert_eq!(
+            call(&app, "/world-manifest.json", &[("if-none-match", inm)])
+                .await
+                .0,
+            StatusCode::OK,
+            "{inm}"
+        );
+    }
+
+    jobs.shutdown(Duration::from_secs(1)).await;
+    db.teardown().await;
+}
+
+#[tokio::test]
+async fn an_unchanged_city_repeats_the_last_world_manifest_pass_until_the_recompute_interval() {
+    use world_manifest::native::{Outcome, RECOMPUTE_INTERVAL, WATCH_INTERVAL, Watcher};
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let dir = tmp_dir();
+    let node = node_at(
+        Settings::for_tests(Sources::defaults()),
+        db.pool.clone(),
+        &dir.0,
+    )
+    .await;
+    let app = router(node.clone());
+    let (jobs, ctx) = job_ctx().await;
+    let mut watcher = Watcher::default();
+    let t0 = std::time::Instant::now();
+    deploy_scene(&db.pool, "bafy-a", &["0,0", "0,1"]).await;
+
+    // A published manifest is checked once more, then left alone.
+    assert_eq!(
+        watcher.tick(&node, &ctx, t0).await.unwrap().state,
+        Outcome::Published
+    );
+    let current = watcher.tick(&node, &ctx, t0).await.unwrap();
+    assert_eq!(current.state, Outcome::Current);
+    assert_eq!(watcher.computations(), 2);
+    let mut at = t0;
+    for _ in 0..3 {
+        at += WATCH_INTERVAL;
+        assert_eq!(watcher.tick(&node, &ctx, at).await.unwrap(), current);
+    }
+    // Pointers of other entity types are not inputs.
+    sqlx::query("INSERT INTO content.active_pointers (pointer, entity_id, entity_type) VALUES ('0xabc', 'bafy-profile', 'profile')")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    at += WATCH_INTERVAL;
+    assert_eq!(watcher.tick(&node, &ctx, at).await.unwrap(), current);
+    assert_eq!(
+        watcher.computations(),
+        2,
+        "nothing changed: nothing composed"
+    );
+
+    // Each input, however it changes, is picked up on the next pass: a
+    // deployment, an unpublish (no deployment row), a pointer rewritten in
+    // place, the road list.
+    let changes: [&str; 4] = [
+        "INSERT INTO content.active_pointers (pointer, entity_id, entity_type) VALUES ('5,5', 'bafy-b', 'scene')",
+        "DELETE FROM content.active_pointers WHERE entity_id = 'bafy-b'",
+        "UPDATE content.active_pointers SET pointer = '0,2' WHERE pointer = '0,1'",
+        "DELETE FROM explore.road_positions WHERE position = '-150,62'",
+    ];
+    for (i, change) in changes.into_iter().enumerate() {
+        let before = served_manifest(&app).await.0;
+        sqlx::query(change).execute(&db.pool).await.unwrap();
+        at += WATCH_INTERVAL;
+        let report = watcher.tick(&node, &ctx, at).await.unwrap();
+        assert_eq!(report.state, Outcome::Published, "{change}");
+        assert_ne!(served_manifest(&app).await.0, before, "{change}");
+        assert_eq!(watcher.computations(), 3 + 2 * i as u64, "{change}");
+        assert_eq!(
+            watcher.tick(&node, &ctx, at).await.unwrap().state,
+            Outcome::Current
+        );
+    }
+    let (_, occupied, roads, _) = served_manifest(&app).await;
+    assert_eq!((occupied, roads), (vec!["0,0".into(), "0,2".into()], 9_433));
+
+    // A row written by someone else is a changed input too.
+    let computed = watcher.computations();
+    sqlx::query("UPDATE explore.world_manifest SET blob_cid = 'bafy-elsewhere'")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    at += WATCH_INTERVAL;
+    assert_eq!(
+        watcher.tick(&node, &ctx, at).await.unwrap().state,
+        Outcome::Published
+    );
+    assert_eq!(watcher.computations(), computed + 1);
+
+    // Unchanged for the recompute interval, it is computed again anyway.
+    let steady_at = at + WATCH_INTERVAL;
+    watcher.tick(&node, &ctx, steady_at).await.unwrap();
+    let computed = watcher.computations();
+    watcher
+        .tick(
+            &node,
+            &ctx,
+            steady_at + RECOMPUTE_INTERVAL - Duration::from_secs(1),
+        )
+        .await
+        .unwrap();
+    assert_eq!(watcher.computations(), computed);
+    let report = watcher
+        .tick(&node, &ctx, steady_at + RECOMPUTE_INTERVAL)
+        .await
+        .unwrap();
+    assert_eq!(report.state, Outcome::Current);
+    assert_eq!(watcher.computations(), computed + 1);
+
+    jobs.shutdown(Duration::from_secs(1)).await;
+    db.teardown().await;
+}
+
+#[tokio::test]
+async fn a_held_world_manifest_shrink_over_an_unchanged_city_is_still_accepted_after_the_hold() {
+    use world_manifest::native::{Outcome, RECOMPUTE_INTERVAL, WATCH_INTERVAL, Watcher};
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let dir = tmp_dir();
+    // Shorter than the recompute interval, so a repeated pass could not
+    // reach the end of the hold by recomputing.
+    let hold = Duration::from_secs(120);
+    assert!(hold < RECOMPUTE_INTERVAL);
+    let mut settings = Settings::for_tests(Sources::defaults());
+    settings.world_manifest_shrink_hold = hold;
+    let node = node_at(settings, db.pool.clone(), &dir.0).await;
+    let app = router(node.clone());
+    let (jobs, ctx) = job_ctx().await;
+    let mut watcher = Watcher::default();
+    let t0 = std::time::Instant::now();
+    for i in 0..10 {
+        deploy_scene(&db.pool, &format!("bafy-{i}"), &[&format!("20,{}", 20 + i)]).await;
+    }
+    watcher.tick(&node, &ctx, t0).await.unwrap();
+    watcher.tick(&node, &ctx, t0).await.unwrap();
+    let etag_ten = served_manifest(&app).await.0;
+    for i in 0..6 {
+        unpublish_scene(&db.pool, &format!("bafy-{i}")).await;
+    }
+
+    // Nothing changes during the hold; every pass computes and counts.
+    let mut at = t0;
+    while at < t0 + hold {
+        let computed = watcher.computations();
+        let report = watcher.tick(&node, &ctx, at).await.unwrap();
+        assert_eq!(report.state, Outcome::ShrinkHeld);
+        assert_eq!(watcher.computations(), computed + 1);
+        assert_eq!(served_manifest(&app).await.0, etag_ten);
+        at += WATCH_INTERVAL;
+    }
+    let report = watcher.tick(&node, &ctx, t0 + hold).await.unwrap();
+    assert_eq!(report.state, Outcome::Published);
+    assert_eq!(served_manifest(&app).await.1.len(), 4);
+
+    jobs.shutdown(Duration::from_secs(1)).await;
+    db.teardown().await;
+}
+
+#[tokio::test]
+async fn a_comparing_node_repeats_its_world_manifest_comparison_until_an_input_changes() {
+    use world_manifest::native::{Outcome, WATCH_INTERVAL, Watcher};
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let stub = Arc::new(Stub::default());
+    // The copy's entries as `[x, y]` pairs, one of them not a parcel.
+    *stub.world.lock() = Some((
+        br#"{"roads":[[-150,62]],"occupied":[[0,0],[9,9],[1]],"empty":[[3,3]]}"#.to_vec(),
+        "\"v1\"".into(),
+    ));
+    let addr = serve_stub(stub.clone()).await;
+    let dir = tmp_dir();
+    let node = node_at(settings_at(addr), db.pool.clone(), &dir.0).await;
+    let (jobs, ctx) = job_ctx().await;
+    let mut watcher = Watcher::default();
+    let t0 = std::time::Instant::now();
+    deploy_scene(&db.pool, "bafy-a", &["0,0", "1,1"]).await;
+    world_manifest::run_pass(&node, &ctx).await.unwrap();
+
+    // Pairs read as the parcels the database holds: 0,0 on both sides.
+    let report = watcher.tick(&node, &ctx, t0).await.unwrap();
+    assert_eq!(report.state, Outcome::Compared);
+    let compared = report.copy.clone().unwrap();
+    assert_eq!(
+        (
+            compared.only_native.occupied,
+            compared.only_copy.occupied,
+            compared.only_copy.roads,
+            compared.only_copy.empty,
+            compared.unparsed
+        ),
+        (1, 1, 0, 0, 1),
+        "1,1 only here, 9,9 only in the copy, [1] not a parcel"
+    );
+    assert_eq!(compared.only_native.roads, 9_433);
+    assert_eq!(watcher.computations(), 1);
+    assert_eq!(
+        watcher
+            .tick(&node, &ctx, t0 + WATCH_INTERVAL)
+            .await
+            .unwrap(),
+        report
+    );
+    assert_eq!(watcher.computations(), 1);
+
+    // An upstream change is compared on the next pass, the city unchanged.
+    *stub.world.lock() = Some((
+        br#"{"roads":[[-150,62]],"occupied":[[0,0],[1,1]],"empty":[]}"#.to_vec(),
+        "\"v2\"".into(),
+    ));
+    world_manifest::run_pass(&node, &ctx).await.unwrap();
+    let report = watcher
+        .tick(&node, &ctx, t0 + 2 * WATCH_INTERVAL)
+        .await
+        .unwrap();
+    let compared = report.copy.unwrap();
+    assert_eq!(compared.blob, node.world_manifest.snapshot().unwrap().cid);
+    assert_eq!(
+        (
+            compared.only_native.occupied,
+            compared.only_copy.occupied,
+            compared.unparsed
+        ),
+        (0, 0, 0)
+    );
+    assert_eq!(watcher.computations(), 2);
+
+    jobs.shutdown(Duration::from_secs(1)).await;
+    db.teardown().await;
+}
+
+/// Starts a pass while another writer holds the manifest row with another
+/// blob id, waits until the pass's guarded `write` waits on that row, then
+/// commits it: the write meets a row its snapshot never saw. Returns the
+/// other blob id and the pass.
+async fn a_pass_overtaken_at(
+    node: &Shared,
+    ctx: &crate::jobs::JobContext,
+    write: &str,
+) -> (String, anyhow::Result<world_manifest::native::Report>) {
+    let other = br#"{"roads":[],"occupied":["40,40"],"empty":[]}"#;
+    let cid = crate::auth::hash::hash_bytes_v1(other);
+    node.content
+        .storage
+        .store(&cid, Bytes::from_static(other))
+        .await
+        .unwrap();
+    let mut locker = node.pool.begin().await.unwrap();
+    sqlx::query("UPDATE explore.world_manifest SET blob_cid = $1, occupied_count = 1 WHERE id = 1")
+        .bind(&cid)
+        .execute(&mut *locker)
+        .await
+        .unwrap();
+    let pass = {
+        let (node, ctx) = (node.clone(), ctx.clone());
+        tokio::spawn(async move {
+            world_manifest::native::Watcher::default()
+                .tick(&node, &ctx, std::time::Instant::now())
+                .await
+        })
+    };
+    let pattern = format!("{write}%");
+    let mut waiting = false;
+    for _ in 0..600 {
+        waiting = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+             WHERE datname = current_database() AND wait_event_type = 'Lock'
+               AND ltrim(query) LIKE $1)",
+        )
+        .bind(&pattern)
+        .fetch_one(&node.pool)
+        .await
+        .unwrap();
+        if waiting {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(waiting, "the pass's {write} waits on the row");
+    locker.commit().await.unwrap();
+    (cid, pass.await.unwrap())
+}
+
+#[tokio::test]
+async fn a_world_manifest_pass_whose_row_changed_after_its_snapshot_is_overtaken() {
+    use world_manifest::native::{Outcome, Watcher};
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let dir = tmp_dir();
+    let mut settings = Settings::for_tests(Sources::defaults());
+    // The withdrawal below is not held back.
+    settings.world_manifest_shrink_hold = Duration::ZERO;
+    let node = node_at(settings, db.pool.clone(), &dir.0).await;
+    let app = router(node.clone());
+    let (jobs, ctx) = job_ctx().await;
+    let now = std::time::Instant::now();
+    deploy_scene(&db.pool, "bafy-a", &["0,0", "0,1"]).await;
+    Watcher::default().tick(&node, &ctx, now).await.unwrap();
+
+    // A replacement: the upsert is guarded on the row the snapshot saw.
+    deploy_scene(&db.pool, "bafy-b", &["0,2"]).await;
+    let (other, report) =
+        a_pass_overtaken_at(&node, &ctx, "INSERT INTO explore.world_manifest").await;
+    let report = report.unwrap();
+    assert_eq!(report.state, Outcome::Overtaken);
+    assert_eq!(manifest_row(&db.pool).await.unwrap().0, other);
+    assert_eq!(served_manifest(&app).await.0, format!("\"{other}\""));
+
+    // A withdrawal: the delete is guarded the same way.
+    Watcher::default().tick(&node, &ctx, now).await.unwrap();
+    let published = manifest_row(&db.pool).await.unwrap().0;
+    assert_ne!(published, other);
+    for entity in ["bafy-a", "bafy-b"] {
+        unpublish_scene(&db.pool, entity).await;
+    }
+    let (other, report) =
+        a_pass_overtaken_at(&node, &ctx, "DELETE FROM explore.world_manifest").await;
+    let report = report.unwrap();
+    assert_eq!(report.state, Outcome::Overtaken);
+    assert_eq!(manifest_row(&db.pool).await.unwrap().0, other);
+    assert_eq!(served_manifest(&app).await.0, format!("\"{other}\""));
+
+    jobs.shutdown(Duration::from_secs(1)).await;
+    db.teardown().await;
+}
+
+#[tokio::test]
+async fn a_world_manifest_pass_that_lost_its_lease_writes_nothing_and_fails() {
+    use world_manifest::native::{JOB, Watcher};
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let dir = tmp_dir();
+    let node = node_at(
+        Settings::for_tests(Sources::defaults()),
+        db.pool.clone(),
+        &dir.0,
+    )
+    .await;
+    let namespace = format!("world-manifest-fence-{}", std::process::id());
+    let leased = Jobs::with_leases(
+        db.pool.clone(),
+        crate::jobs::LeaseSettings {
+            namespace: namespace.clone(),
+            ..Default::default()
+        },
+    );
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let tx = Arc::new(Mutex::new(Some(tx)));
+    leased.spawn_leased(JOB, move |ctx| {
+        let tx = tx.lock().take();
+        async move {
+            if let Some(tx) = tx {
+                let _ = tx.send(ctx.clone());
+            }
+            ctx.cancel.cancelled().await;
+            Ok(())
+        }
+    });
+    let ctx = tokio::time::timeout(Duration::from_secs(30), rx)
+        .await
+        .expect("the lease is taken")
+        .unwrap();
+    assert!(ctx.fence().is_some());
+    let now = std::time::Instant::now();
+    deploy_scene(&db.pool, "bafy-a", &["0,0"]).await;
+    Watcher::default().tick(&node, &ctx, now).await.unwrap();
+    let held = manifest_row(&db.pool).await.unwrap();
+
+    // Another acquisition claims the lease; this one's next write is refused.
+    sqlx::query(
+        "UPDATE ops.job_lease_fence SET generation = generation + 1 WHERE namespace = $1 AND name = $2",
+    )
+    .bind(&namespace)
+    .bind(JOB)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    deploy_scene(&db.pool, "bafy-b", &["0,1"]).await;
+    let refused = Watcher::default().tick(&node, &ctx, now).await.unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("was taken again"),
+        "{refused:#}"
+    );
+    assert_eq!(manifest_row(&db.pool).await.unwrap(), held);
+
+    leased.shutdown(Duration::from_secs(2)).await;
+    db.teardown().await;
+}

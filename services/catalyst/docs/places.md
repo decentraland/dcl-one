@@ -111,8 +111,8 @@ Both catalogue legs (`explore.place`, `explore.place_world_local`) store the gua
 
 Which document a node serves follows `WORLD_MANIFEST_UPSTREAM_URL` ([decision](../../../docs/adr/2026-12-04-world-manifest-computed-natively.md), which also records who reads the manifest from somewhere other than a node):
 
-- **Unset** (the island and journey postures, or a mirror whose operator cleared it): the node computes the manifest from its own active scenes and its road list (`explorer-world-manifest`, a leased job that recomputes every 15 seconds). A deployment, an overwrite or an unpublish reaches the route at the next pass, or a minute after the previous change when that is later.
-- **Set** (the mirror posture): the node keeps copying the upstream document once a day and serves the copy. It also computes its own and compares the two without serving it.
+- **Unset** (the island and journey postures, or a mirror whose operator cleared it): the node computes the manifest from its own active scenes and its road list (`explorer-world-manifest`, a leased job that passes every 15 seconds). A deployment, an overwrite or an unpublish reaches the route at the next pass, or a minute after the previous change when that is later. A pass whose scene pointers, road list and held manifest are unchanged since the last one that had nothing to do repeats that result without composing the document again; it composes it at least every 5 minutes.
+- **Set** (the mirror posture): the node keeps copying the upstream document once a day and serves the copy. It also computes its own and compares the two without serving it. The copy is fetched with the explorer mirrors: with `EXPLORER_MIRRORS_ENABLED=false` the route serves a copy an earlier pass stored, or answers 503 without one, and `serve` warns about that combination at startup.
 
 The computed document follows the old places service (`decentraland/places@2269acb`, `calculateGenesisCityManifestPositions`) with one difference:
 
@@ -156,4 +156,4 @@ On a computing node `mode` is `serve` and `state` says what the last pass did: `
 
 ### Caching
 
-A copy is served `Cache-Control: max-age=86400`, as it changes once a day. A computed manifest is served `Cache-Control: no-cache` with the blob id as its `ETag`: a client asks before each use and an unchanged manifest costs a 304 with no body. A `max-age` would hide a newly occupied parcel from a client for as long as it lasted.
+A copy is served `Cache-Control: max-age=86400`, as it changes once a day. A computed manifest is served `Cache-Control: no-cache` with the blob id as its `ETag`: a client asks before each use and an unchanged manifest costs a 304 with no body. The `If-None-Match` comparison is weak, so a tag a CDN weakened (`W/"…"`) still gets the 304. A `max-age` would hide a newly occupied parcel from a client for as long as it lasted.

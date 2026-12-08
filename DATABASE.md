@@ -10781,9 +10781,20 @@ document and two stamps
   `roads` and `occupied`, and an occupied parcel outside the city is listed.
   Each list is ascending by `x`, then `y`, so equal sets give equal bytes
   and one blob id.
-- **Job:** a full recompute every 15 s. Nothing notifies it, so an unpublish
-  or a pointer repair is seen like a deployment. A failed pass doubles the
-  wait up to 5 minutes.
+- **Job:** a pass every 15 s. Nothing notifies it, so an unpublish or a
+  pointer repair is seen like a deployment. A failed pass doubles the wait
+  up to 5 minutes.
+  - Each pass first reads its input digest in the same snapshot: the count
+    and an md5 of the sorted scene pointers (the predicate above) and of the
+    road positions, computed in the database, with the row's `blob_cid` and
+    the blob id the process serves. After a pass that left nothing to do
+    (current, empty, or compared), a pass with the same digest repeats that
+    report without reading the lists or composing a document, until 5
+    minutes after the last computation (`RECOMPUTE_INTERVAL`). Any other
+    outcome, a waiting pass and a failure compute again on the next pass,
+    so the shrink guard below always counts computed passes. The digest
+    reads the same rows as the lists, so any writer of them (a deployment,
+    an unpublish, a repair) changes it.
   - An unchanged document (the row's `blob_cid` is the computed one) writes
     no blob and no manifest row. If the process holds no bytes for it, the
     blob is stored again and reloaded.
@@ -10827,7 +10838,9 @@ document and two stamps
   projections and blob authority") and reads the marker for `GET /mirrors`
   (`worldManifestNative`). A copy is served `max-age=86400`; a computed
   document `no-cache` with the blob id as its ETag, so a client asks before
-  each use and an unchanged document costs a 304.
+  each use and an unchanged document costs a 304. `If-None-Match` is
+  compared weakly (`W/"<blob id>"` matches, as does `*` or any entry of a
+  list), since a CDN that compresses on the fly weakens the tag.
 - **Deploy:** no schema step. `explorer-world-manifest` is a new lease
   name; a process of an older binary never runs it and keeps following the
   row. A node whose environment still names the upstream is unchanged but

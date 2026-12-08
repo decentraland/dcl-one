@@ -10,10 +10,18 @@
 //! list is sorted, which the places server does not do, so equal sets give
 //! equal bytes and one blob id.
 //!
-//! The leased `explorer-world-manifest` job ([`watch`]) recomputes every
-//! [`WATCH_INTERVAL`] from one snapshot of the database: nothing notifies
-//! it, so an unpublish or a pointer repair is seen like a deployment. What a
-//! pass does with the result depends on who owns the one row of
+//! The leased `explorer-world-manifest` job ([`watch`]) passes every
+//! [`WATCH_INTERVAL`] over one snapshot of the database: nothing notifies
+//! it, so an unpublish or a pointer repair is seen like a deployment. A pass
+//! first reads an [`InputDigest`]: a digest, taken in the database, of exactly the
+//! rows it would read (the scene pointers and the road list), with the held
+//! row's and the served document's blob ids. After a pass that left nothing
+//! to do (`current`, `empty`, `compared`), the next ones whose digest is the
+//! same repeat its report without reading or composing anything, up to
+//! [`RECOMPUTE_INTERVAL`] after that computation. Any other outcome, a
+//! waiting pass or a failure computes again on the next pass, so no pass is
+//! skipped while the shrink guard holds and its count is not affected. What
+//! a pass does with the result depends on who owns the one row of
 //! `explore.world_manifest`:
 //!
 //! - **No `WORLD_MANIFEST_UPSTREAM_URL`**: this job owns the row. A document
@@ -79,6 +87,9 @@ pub const MIN_PUBLISH_INTERVAL: Duration = Duration::from_secs(60);
 pub const SHRINK_HOLD: Duration = Duration::from_secs(3600);
 /// The least time between two records of an unchanged report.
 pub const RECORD_INTERVAL: Duration = Duration::from_secs(60);
+/// The longest a pass repeats the last computation over an unchanged
+/// [`InputDigest`] before it computes again.
+pub const RECOMPUTE_INTERVAL: Duration = Duration::from_secs(300);
 /// The longest wait after failed passes, doubling from [`WATCH_INTERVAL`].
 pub const RETRY_MAX: Duration = Duration::from_secs(300);
 /// The shrink guard's ratio: a manifest holds back when its occupied count
@@ -289,11 +300,49 @@ struct Inputs {
     now: NaiveDateTime,
 }
 
+/// The rows a pass reads as scene pointers: the type index, as the active
+/// scenes list reads them. The input digest covers the same rows.
+macro_rules! scene_pointers {
+    () => {
+        "FROM content.active_pointers WHERE entity_type = 'scene' AND pointer ~ '^-?[0-9]+,-?[0-9]+$'"
+    };
+}
+
+/// A list's count and the md5 of its sorted entries.
+macro_rules! digest {
+    ($column:literal) => {
+        concat!(
+            "count(*) || ':' || coalesce(md5(string_agg(",
+            $column,
+            ", ';' ORDER BY ",
+            $column,
+            " COLLATE \"C\")), '')"
+        )
+    };
+}
+
+/// Everything a computation depends on: the count and an md5 of the sorted
+/// scene pointers and road positions (each entry holds one comma, so `;`
+/// joins them unambiguously), the held row's blob id and the blob id this
+/// process serves. Equal digests compute the same manifest and meet the same
+/// row, whoever wrote the pointers (a deployment, an unpublish, a repair).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InputDigest {
+    scenes: String,
+    roads: String,
+    row: Option<String>,
+    served: Option<String>,
+}
+
 /// Every input in one REPEATABLE READ, READ ONLY snapshot, the held row
 /// included: a deployment that commits meanwhile is in all of them or none.
-/// The scene pointers come from the type index, as the active scenes list
-/// reads them.
-async fn read_inputs(pool: &PgPool) -> anyhow::Result<Inputs> {
+/// When the snapshot's digest is `unchanged`, the inputs themselves are not
+/// read.
+async fn read_inputs(
+    pool: &PgPool,
+    served: Option<String>,
+    unchanged: Option<&InputDigest>,
+) -> anyhow::Result<(InputDigest, Option<Inputs>)> {
     let mut tx = pool
         .begin()
         .await
@@ -312,13 +361,31 @@ async fn read_inputs(pool: &PgPool) -> anyhow::Result<Inputs> {
     .fetch_optional(&mut *tx)
     .await
     .context("reading explore.world_manifest")?;
-    let pointers: Vec<String> = sqlx::query_scalar(
-        "SELECT pointer FROM content.active_pointers
-         WHERE entity_type = 'scene' AND pointer ~ '^-?[0-9]+,-?[0-9]+$'",
-    )
-    .fetch_all(&mut *tx)
+    let (scenes, roads): (String, String) = sqlx::query_as(concat!(
+        "SELECT (SELECT ",
+        digest!("pointer"),
+        " ",
+        scene_pointers!(),
+        "), (SELECT ",
+        digest!("position"),
+        " FROM explore.road_positions)"
+    ))
+    .fetch_one(&mut *tx)
     .await
-    .context("reading the active scene pointers")?;
+    .context("reading the world manifest's input digest")?;
+    let digest = InputDigest {
+        scenes,
+        roads,
+        row: row.as_ref().map(|(cid, ..)| cid.clone()),
+        served,
+    };
+    if unchanged == Some(&digest) {
+        return Ok((digest, None));
+    }
+    let pointers: Vec<String> = sqlx::query_scalar(concat!("SELECT pointer ", scene_pointers!()))
+        .fetch_all(&mut *tx)
+        .await
+        .context("reading the active scene pointers")?;
     let roads: Vec<String> = sqlx::query_scalar("SELECT position FROM explore.road_positions")
         .fetch_all(&mut *tx)
         .await
@@ -326,7 +393,7 @@ async fn read_inputs(pool: &PgPool) -> anyhow::Result<Inputs> {
     // A read-only snapshot: nothing to commit.
     drop(tx);
     let parcels = |list: &[String]| list.iter().filter_map(|p| parse_parcel(p)).collect();
-    Ok(Inputs {
+    let inputs = Inputs {
         occupied: parcels(&pointers),
         roads: parcels(&roads),
         row: row.map(|(cid, occupied, fetched_at)| HeldRow {
@@ -335,7 +402,8 @@ async fn read_inputs(pool: &PgPool) -> anyhow::Result<Inputs> {
             fetched_at,
         }),
         now,
-    })
+    };
+    Ok((digest, Some(inputs)))
 }
 
 /// Why a pass computes nothing yet. A node that syncs content waits for its
@@ -373,6 +441,11 @@ pub struct Watcher {
     logged: Option<Compared>,
     /// The report last recorded on the marker, and when.
     recorded: Option<(Instant, String)>,
+    /// The last pass that left nothing to do: its input digest, its report
+    /// and when it computed. Passes over the same digest repeat it.
+    steady: Option<(InputDigest, Report, Instant)>,
+    /// How many passes composed a manifest.
+    computations: u64,
 }
 
 impl Watcher {
@@ -393,6 +466,7 @@ impl Watcher {
                 self.recorded = None;
                 // The hold counts unbroken computation: a failed pass ends it.
                 self.shrink_since = None;
+                self.steady = None;
                 if let Err(e) = record_failure(&state.pool, &format!("{error:#}")).await {
                     tracing::warn!(error = %e, "recording the world manifest pass failure failed");
                 }
@@ -415,6 +489,7 @@ impl Watcher {
         if let Some(why) = waiting_for_content(state) {
             // Nothing was computed: the shrink hold starts again.
             self.shrink_since = None;
+            self.steady = None;
             return Ok(Report {
                 mode,
                 state: Outcome::Waiting,
@@ -423,12 +498,30 @@ impl Watcher {
                 copy: None,
             });
         }
-        let Inputs {
+        let served = state.world_manifest.snapshot().map(|held| held.cid.clone());
+        let unchanged = self
+            .steady
+            .as_ref()
+            .filter(|(_, _, at)| now.saturating_duration_since(*at) < RECOMPUTE_INTERVAL)
+            .map(|(digest, ..)| digest);
+        let (digest, inputs) = read_inputs(&state.pool, served, unchanged).await?;
+        let Some(Inputs {
             occupied,
             roads,
             row,
             now: clock,
-        } = read_inputs(&state.pool).await?;
+        }) = inputs
+        else {
+            // The inputs, the row and the served document are the ones the
+            // steady pass met: it would end the same way.
+            return self
+                .steady
+                .as_ref()
+                .map(|(_, report, _)| report.clone())
+                .context("an unchanged world manifest digest with no pass to repeat");
+        };
+        self.steady = None;
+        self.computations += 1;
         let (sets, body, cid) = tokio::task::spawn_blocking(move || {
             let sets = Sets::compose(occupied, roads);
             let body = Bytes::from(sets.body());
@@ -448,13 +541,28 @@ impl Watcher {
             roads: counts.roads,
             empty: counts.empty,
         };
-        match mode {
-            Mode::Compare => self.compare(state, sets, native).await,
+        let report = match mode {
+            Mode::Compare => self.compare(state, sets, native).await?,
             Mode::Serve => {
                 self.publish(state, ctx, row, clock, body, native, now)
-                    .await
+                    .await?
             }
+        };
+        // Only an outcome that neither the clock nor a write of this pass
+        // moves is repeated: a published manifest is checked once more as
+        // current, and a held one keeps being computed for its hold.
+        if matches!(
+            report.state,
+            Outcome::Current | Outcome::Empty | Outcome::Compared
+        ) {
+            self.steady = Some((digest, report.clone(), now));
         }
+        Ok(report)
+    }
+
+    /// How many passes composed a manifest rather than repeating one.
+    pub fn computations(&self) -> u64 {
+        self.computations
     }
 
     /// The copy owns the row: nothing is written. The held copy is parsed
