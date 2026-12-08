@@ -9596,6 +9596,10 @@
           "kind": "directory"
         },
         {
+          "name": "ButtonSplit",
+          "kind": "directory"
+        },
+        {
           "name": "CardActionButton",
           "kind": "directory"
         },
@@ -10116,6 +10120,27 @@
         },
         {
           "name": "Button.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/ButtonSplit",
+      "entries": [
+        {
+          "name": "ButtonSplit.figma.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "ButtonSplit.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "ButtonSplit.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "ButtonSplit.tsx",
           "kind": "regular"
         }
       ]
@@ -20301,6 +20326,14 @@
       "sha256": "59dd5a3a5105e124a3a2331502592681163fb876d70837c5f5a46a6aa6bc5b1f"
     },
     {
+      "path": "library/ui/components/ButtonSplit/ButtonSplit.module.css",
+      "sha256": "e0a9c1d62841904a0e67fe0158d5acd777523177db7cd12a0f5d8775c79cc142"
+    },
+    {
+      "path": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
+      "sha256": "920e925a3bfe999c91ed815bb9d320016e43d0ad8b9a1f8ca9d2f4ed60b19837"
+    },
+    {
       "path": "library/ui/components/CardActionButton/CardActionButton.module.css",
       "sha256": "6ff3b061d8d4677b9b44749b1846f5f3f73ad3792ec8115132af53b6003b1e39"
     },
@@ -21150,7 +21183,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "0b661067064b8277540c1baea8e1935deb9607b55592030af19f2b76e0449946"
+      "sha256": "3367226bd79313fac2a3293ad15205ff161f0d1025caa50291d48da82a3e1c31"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -76830,6 +76863,51 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
+      "to": "library/ui/components/ButtonSplit/ButtonSplit.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
+      "to": "library/ui/components/ButtonSplit/ButtonSplit.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
+      "to": "library/ui/components/ButtonSplit/ButtonSplit.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
+      "to": "library/ui/components/ContextMenu/KebabMenu.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
+      "to": "library/ui/components/ContextMenu/KebabMenu.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
+      "to": "library/ui/components/ContextMenu/KebabMenu.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/CardActionButton/CardActionButton.tsx",
       "to": "library/ui/components/CardActionButton/CardActionButton.module.css",
       "kind": "native:runtime"
@@ -80727,6 +80805,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/Button/Button.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
       "kind": "test:runtime"
     },
     {
@@ -87587,6 +87680,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/Button/Button.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/ButtonSplit/ButtonSplit.tsx",
       "kind": "type"
     },
     {
