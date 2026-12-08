@@ -20,8 +20,12 @@ HIERARCHY_SPECS = ['test/e2e/Hierarchy.spec.ts', 'test/e2e/HierarchyAutoScroll.s
 ALL_SPECS = sorted('test/e2e/' + path.name for path in (ROOT / E2E).glob('*.spec.ts'))
 
 
-def resolve(*changed, impact=None):
-    return ci.resolve(list(changed), ci.load_selection(), impact, ci.e2e_importers())
+def selection(live=True):
+    return {**ci.load_selection(), 'live': live}
+
+
+def resolve(*changed, impact=None, live=True):
+    return ci.resolve(list(changed), selection(live), impact, ci.e2e_importers())
 
 
 PUSHED_AT = '2026-11-24T12:00:00Z'
@@ -30,7 +34,7 @@ PUSHED_AT = '2026-11-24T12:00:00Z'
 def pull_request(*changed, labels=(), action='opened', labelled_at=None, event_at=PUSHED_AT, impact=None,
                  read_labels=None):
     return ci.plan('pull_request', action, list(changed), read_labels or (lambda: (list(labels), labelled_at)),
-                   ci.load_selection(), impact, ci.e2e_importers(), event_at=event_at)
+                   selection(), impact, ci.e2e_importers(), event_at=event_at)
 
 
 def unreadable_labels():
@@ -115,6 +119,12 @@ class SelectionTest(unittest.TestCase):
             with self.subTest(path=path):
                 got = resolve(path)
                 self.assertEqual((got.inspector, got.offline, got.live), (set(), True, True))
+
+    def test_with_live_off_deploy_changes_require_only_the_offline_suite(self):
+        for path in (CH + 'renderer/src/modules/store/deployment/slice.ts', 'apps/creator-hub/pnpm-lock.yaml'):
+            with self.subTest(path=path):
+                got = resolve(path, live=False)
+                self.assertEqual((got.offline, got.live), (True, False))
 
     def test_the_app_build_scripts_require_the_offline_suite(self):
         for path in ('apps/creator-hub/scripts/rolldown.js', 'apps/creator-hub/scripts/rolldown-env.js'):
@@ -215,7 +225,7 @@ class PlanTest(unittest.TestCase):
             with self.subTest(name=name):
                 path = E2E + name.removeprefix('test/e2e/')
                 out = ci.plan('pull_request', 'opened', [path], lambda: (['ci:creator-hub-e2e'], None),
-                              ci.load_selection(), None, {path: {name}})
+                              selection(), None, {path: {name}})
                 self.assertEqual((out['inspector'], out['inspector-specs']), ('true', ''))
 
     def test_no_output_carries_a_newline_from_a_file_name(self):
@@ -235,10 +245,15 @@ class PlanTest(unittest.TestCase):
     def test_main_runs_everything(self):
         for event in ('push', 'workflow_dispatch'):
             with self.subTest(event=event):
-                out = ci.plan(event, '', [], labels_never_read, ci.load_selection(), None, ci.e2e_importers())
+                out = ci.plan(event, '', [], labels_never_read, selection(), None, ci.e2e_importers())
                 self.assertEqual((out['creator-hub'], out['run'], out['inspector'], out['inspector-specs'],
                                   out['creator-hub-offline'], out['creator-hub-live']),
                                  ('true', 'true', 'true', '', 'true', 'true'))
+
+    def test_with_live_off_main_runs_every_suite_but_live(self):
+        out = ci.plan('push', '', [], labels_never_read, selection(live=False), None, ci.e2e_importers())
+        self.assertEqual((out['inspector'], out['creator-hub-offline'], out['creator-hub-live']),
+                         ('true', 'true', 'false'))
 
     def test_outside_the_creator_hub_the_status_passes_without_reading_the_labels(self):
         out = pull_request('services/catalyst/src/main.rs', read_labels=labels_never_read)

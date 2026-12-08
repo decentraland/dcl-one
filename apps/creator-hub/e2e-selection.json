@@ -1,5 +1,6 @@
 {
   "label": "ci:creator-hub-e2e",
+  "live": false,
   "creator-hub": [
     "apps/creator-hub/**",
     "library/ui/apps/creatorHub.ts",

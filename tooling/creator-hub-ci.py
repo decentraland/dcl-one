@@ -110,6 +110,7 @@ def resolve(changed, selection, impact, importers):
             inspector, reason = _inspector(path, selection, impact, importers)
             live = matches(path, selection['creator-hub-live'])
             offline = live or reason == 'inspector bundle input' or matches(path, selection['creator-hub-offline'])
+        live = live and selection['live']
         if inspector:
             outcomes.append(f"inspector {'all' if inspector == ALL else ', '.join(sorted(inspector))} ({reason})")
             required.inspector = ALL if ALL in (inspector, required.inspector) else required.inspector | inspector
@@ -163,7 +164,8 @@ def plan(event, action, changed, read_labels, selection, impact, importers, even
     label = selection['label']
     if event != 'pull_request':
         return {'creator-hub': 'true', 'required': 'true', 'run': 'true', 'inspector': 'true',
-                'inspector-specs': '', 'creator-hub-offline': 'true', 'creator-hub-live': 'true',
+                'inspector-specs': '', 'creator-hub-offline': 'true',
+                'creator-hub-live': 'true' if selection['live'] else 'false',
                 'remove-label': 'false', 'state': 'pending', 'description': 'Running every suite', 'rows': []}
     required = resolve(changed, selection, impact, importers)
     labels, labelled_at = _read(read_labels) if required.creator_hub else ([], None)

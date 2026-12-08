@@ -241,7 +241,8 @@ at all. The live step reads the repository secrets `CREATOR_HUB_E2E_PRIVATE_KEY`
 `main` and pull requests share that wallet, world and LAND, so every live job deploys one at a time
 (concurrency group `creator-hub-e2e-live`). The group holds only that job, its packaging and the
 deploys, while the `@offline` job runs beside it; a third job waiting on the group cancels the
-pending one, which a re-run recovers.
+pending one, which a re-run recovers. `"live": false` in `e2e-selection.json` turns the live job off
+on every run while the `.zone` testnet is down, and its deploy paths then require only `@offline`.
 `test:e2e:live` runs only `@live` locally. **`@scene` is
 deliberately not in those scripts** — creating a scene runs a live `npm install`, so it can fail on
 registry outages rather than real regressions, which would make it a flaky PR gate. Run it on demand
