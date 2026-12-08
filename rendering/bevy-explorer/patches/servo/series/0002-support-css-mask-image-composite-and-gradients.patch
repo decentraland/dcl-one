@@ -1,0 +1,1189 @@
+From 0000000000000000000000000000000000000000
+Subject: Support CSS mask-image (url, linear/radial gradient) and mask-composite exclude
+Date: 2026-12-08T05:46:00Z
+
+Lower CSS Masking Level 1 (`mask-image`, `mask-origin`, `mask-clip`, `mask-size`,
+`mask-position`, `mask-composite`) in `servo-layout` to WebRender display-list
+clips:
+
+- Elements with a non-none `mask-image` establish a stacking context and apply
+  masks via `display_list/mask.rs`.
+- Two-layer solid-rect `mask-composite: exclude` / `subtract` patterns (used for
+  gradient borders and transparent cutouts) lower directly to native WebRender
+  `ClipMode::ClipOut` rounded-rect clips with zero texture allocation.
+- `url(...)` SVG/raster masks lower to `define_clip_image_mask`.
+- `linear-gradient(...)` and `radial-gradient(...)` fade masks rasterize into
+  compact BGRA8 textures cached per `LayoutThread` (`GradientMaskCache`), with
+  per-frame pruning and cleanup on `Drop`.
+---
+diff --git a/components/layout/display_list/gradient.rs b/components/layout/display_list/gradient.rs
+--- a/components/layout/display_list/gradient.rs
++++ b/components/layout/display_list/gradient.rs
+@@ -4,8 +4,7 @@
+ 
+ use app_units::Au;
+ use euclid::Size2D;
+-use style::Zero;
+-use style::color::mix::{ColorInterpolationMethod, ColorMixItem, HueInterpolationMethod, mix_many};
++use style::color::mix::{mix_many, ColorInterpolationMethod, ColorMixItem, HueInterpolationMethod};
+ use style::color::{AbsoluteColor, ColorSpace};
+ use style::properties::ComputedValues;
+ use style::values::computed::image::{EndingShape, Gradient, LineDirection};
+@@ -14,10 +13,11 @@
+ use style::values::generics::image::{
+     Circle, ColorStop, Ellipse, GradientFlags, GradientItem, ShapeExtent,
+ };
++use style::Zero;
+ use webrender_api::units::LayoutPixel;
+ use webrender_api::{
+-    self as wr, ConicGradient as WebRenderConicGradient, ExtendMode,
+-    Gradient as WebRenderLinearGradient, RadialGradient as WebRenderRadialGradient, units,
++    self as wr, units, ConicGradient as WebRenderConicGradient, ExtendMode,
++    Gradient as WebRenderLinearGradient, RadialGradient as WebRenderRadialGradient,
+ };
+ 
+ pub(super) enum WebRenderGradient {
+@@ -84,56 +84,28 @@
+     }
+ }
+ 
+-/// <https://drafts.csswg.org/css-images-3/#linear-gradients>
+-pub(super) fn build_linear(
+-    style: &ComputedValues,
+-    items: &[GradientItem<Color, LengthPercentage>],
++/// Compute the unit direction vector along a CSS linear gradient line.
++fn linear_direction_vector(
+     line_direction: &LineDirection,
+-    color_interpolation_method: &ColorInterpolationMethod,
+-    flags: GradientFlags,
+     gradient_box: Size2D<f32, LayoutPixel>,
+-    builder: &mut super::DisplayListBuilder,
+-) -> WebRenderGradient {
++) -> units::LayoutVector2D {
+     use style::values::specified::position::HorizontalPositionKeyword::*;
+     use style::values::specified::position::VerticalPositionKeyword::*;
+     use units::LayoutVector2D as Vec2;
+ 
+-    // A vector of length 1.0 in the direction of the gradient line
+-    let direction = match line_direction {
++    match line_direction {
+         LineDirection::Horizontal(Right) => Vec2::new(1., 0.),
+         LineDirection::Vertical(Top) => Vec2::new(0., -1.),
+         LineDirection::Horizontal(Left) => Vec2::new(-1., 0.),
+         LineDirection::Vertical(Bottom) => Vec2::new(0., 1.),
+-
+         LineDirection::Angle(angle) => {
+             let radians = angle.radians();
+             // “`0deg` points upward,
+             //  and positive angles represent clockwise rotation,
+             //  so `90deg` point toward the right.”
+             Vec2::new(radians.sin(), -radians.cos())
+-        },
+-
++        }
+         LineDirection::Corner(horizontal, vertical) => {
+-            // “If the argument instead specifies a corner of the box such as `to top left`,
+-            //  the gradient line must be angled such that it points
+-            //  into the same quadrant as the specified corner,
+-            //  and is perpendicular to a line intersecting
+-            //  the two neighboring corners of the gradient box.”
+-
+-            // Note that that last line is a diagonal of the gradient box rectangle,
+-            // since two neighboring corners of a third corner
+-            // are necessarily opposite to each other.
+-
+-            // `{ x: gradient_box.width, y: gradient_box.height }` is such a diagonal vector,
+-            // from the bottom left corner to the top right corner of the gradient box.
+-            // (Both coordinates are positive.)
+-            // Changing either or both signs produces the other three (oriented) diagonals.
+-
+-            // Swapping the coordinates `{ x: gradient_box.height, y: gradient_box.height }`
+-            // produces a vector perpendicular to some diagonal of the rectangle.
+-            // Finally, we choose the sign of each cartesian coordinate
+-            // such that our vector points to the desired quadrant.
+-
+             let x = match horizontal {
+                 Right => gradient_box.height,
+                 Left => -gradient_box.height,
+@@ -142,13 +114,88 @@
+                 Top => -gradient_box.width,
+                 Bottom => gradient_box.width,
+             };
+-
+-            // `{ x, y }` is now a vector of arbitrary length
+-            // with the same direction as the gradient line.
+-            // This normalizes the length to 1.0:
+             Vec2::new(x, y).normalize()
++        }
++    }
++}
++
++/// Resolve center point and ending-shape radii for a CSS radial gradient.
++fn radial_center_and_radii(
++    shape: &EndingShape,
++    center: &Position,
++    gradient_box: Size2D<f32, LayoutPixel>,
++) -> (units::LayoutPoint, units::LayoutSize) {
++    let center = units::LayoutPoint::new(
++        center
++            .horizontal
++            .to_used_value(Au::from_f32_px(gradient_box.width))
++            .to_f32_px(),
++        center
++            .vertical
++            .to_used_value(Au::from_f32_px(gradient_box.height))
++            .to_f32_px(),
++    );
++    let abs_vector_to_corner = |select: fn(f32, f32) -> f32| -> units::LayoutVector2D {
++        let left = center.x.abs();
++        let top = center.y.abs();
++        let right = (gradient_box.width - center.x).abs();
++        let bottom = (gradient_box.height - center.y).abs();
++        units::LayoutVector2D::new(select(left, right), select(top, bottom))
++    };
++    let radii = match shape {
++        EndingShape::Circle(circle) => {
++            let radius = match circle {
++                Circle::Radius(r) => r.0.px(),
++                Circle::Extent(extent) => match extent {
++                    ShapeExtent::ClosestSide | ShapeExtent::Contain => {
++                        let vec = abs_vector_to_corner(f32::min);
++                        vec.x.min(vec.y)
++                    }
++                    ShapeExtent::FarthestSide => {
++                        let vec = abs_vector_to_corner(f32::max);
++                        vec.x.max(vec.y)
++                    }
++                    ShapeExtent::ClosestCorner => abs_vector_to_corner(f32::min).length(),
++                    ShapeExtent::FarthestCorner | ShapeExtent::Cover => {
++                        abs_vector_to_corner(f32::max).length()
++                    }
++                },
++            };
++            units::LayoutSize::new(radius, radius)
++        }
++        EndingShape::Ellipse(Ellipse::Radii(rx, ry)) => units::LayoutSize::new(
++            rx.0.to_used_value(Au::from_f32_px(gradient_box.width))
++                .to_f32_px(),
++            ry.0.to_used_value(Au::from_f32_px(gradient_box.height))
++                .to_f32_px(),
++        ),
++        EndingShape::Ellipse(Ellipse::Extent(extent)) => match extent {
++            ShapeExtent::ClosestSide | ShapeExtent::Contain => {
++                abs_vector_to_corner(f32::min).to_size()
++            }
++            ShapeExtent::FarthestSide => abs_vector_to_corner(f32::max).to_size(),
++            ShapeExtent::ClosestCorner => {
++                abs_vector_to_corner(f32::min).to_size() * (std::f32::consts::FRAC_1_SQRT_2 * 2.0)
++            }
++            ShapeExtent::FarthestCorner | ShapeExtent::Cover => {
++                abs_vector_to_corner(f32::max).to_size() * (std::f32::consts::FRAC_1_SQRT_2 * 2.0)
++            }
+         },
+     };
++    (center, radii)
++}
++
++/// <https://drafts.csswg.org/css-images-3/#linear-gradients>
++pub(super) fn build_linear(
++    style: &ComputedValues,
++    items: &[GradientItem<Color, LengthPercentage>],
++    line_direction: &LineDirection,
++    color_interpolation_method: &ColorInterpolationMethod,
++    flags: GradientFlags,
++    gradient_box: Size2D<f32, LayoutPixel>,
++    builder: &mut super::DisplayListBuilder,
++) -> WebRenderGradient {
++    let direction = linear_direction_vector(line_direction, gradient_box);
+ 
+     // This formula is given as `abs(W * sin(A)) + abs(H * cos(A))` in a note in the spec, under
+     // https://drafts.csswg.org/css-images-3/#linear-gradient-syntax
+@@ -201,76 +248,7 @@
+     gradient_box: Size2D<f32, LayoutPixel>,
+     builder: &mut super::DisplayListBuilder,
+ ) -> WebRenderGradient {
+-    let center = units::LayoutPoint::new(
+-        center
+-            .horizontal
+-            .to_used_value(Au::from_f32_px(gradient_box.width))
+-            .to_f32_px(),
+-        center
+-            .vertical
+-            .to_used_value(Au::from_f32_px(gradient_box.height))
+-            .to_f32_px(),
+-    );
+-    let radii = match shape {
+-        EndingShape::Circle(circle) => {
+-            let radius = match circle {
+-                Circle::Radius(r) => r.0.px(),
+-                Circle::Extent(extent) => match extent {
+-                    ShapeExtent::ClosestSide | ShapeExtent::Contain => {
+-                        let vec = abs_vector_to_corner(gradient_box, center, f32::min);
+-                        vec.x.min(vec.y)
+-                    },
+-                    ShapeExtent::FarthestSide => {
+-                        let vec = abs_vector_to_corner(gradient_box, center, f32::max);
+-                        vec.x.max(vec.y)
+-                    },
+-                    ShapeExtent::ClosestCorner => {
+-                        abs_vector_to_corner(gradient_box, center, f32::min).length()
+-                    },
+-                    ShapeExtent::FarthestCorner | ShapeExtent::Cover => {
+-                        abs_vector_to_corner(gradient_box, center, f32::max).length()
+-                    },
+-                },
+-            };
+-            units::LayoutSize::new(radius, radius)
+-        },
+-        EndingShape::Ellipse(Ellipse::Radii(rx, ry)) => units::LayoutSize::new(
+-            rx.0.to_used_value(Au::from_f32_px(gradient_box.width))
+-                .to_f32_px(),
+-            ry.0.to_used_value(Au::from_f32_px(gradient_box.height))
+-                .to_f32_px(),
+-        ),
+-        EndingShape::Ellipse(Ellipse::Extent(extent)) => match extent {
+-            ShapeExtent::ClosestSide | ShapeExtent::Contain => {
+-                abs_vector_to_corner(gradient_box, center, f32::min).to_size()
+-            },
+-            ShapeExtent::FarthestSide => {
+-                abs_vector_to_corner(gradient_box, center, f32::max).to_size()
+-            },
+-            ShapeExtent::ClosestCorner => {
+-                abs_vector_to_corner(gradient_box, center, f32::min).to_size() *
+-                    (std::f32::consts::FRAC_1_SQRT_2 * 2.0)
+-            },
+-            ShapeExtent::FarthestCorner | ShapeExtent::Cover => {
+-                abs_vector_to_corner(gradient_box, center, f32::max).to_size() *
+-                    (std::f32::consts::FRAC_1_SQRT_2 * 2.0)
+-            },
+-        },
+-    };
+-
+-    /// Returns the distance to the nearest or farthest sides in the respective dimension,
+-    /// depending on `select`.
+-    fn abs_vector_to_corner(
+-        gradient_box: units::LayoutSize,
+-        center: units::LayoutPoint,
+-        select: impl Fn(f32, f32) -> f32,
+-    ) -> units::LayoutVector2D {
+-        let left = center.x.abs();
+-        let top = center.y.abs();
+-        let right = (gradient_box.width - center.x).abs();
+-        let bottom = (gradient_box.height - center.y).abs();
+-        units::LayoutVector2D::new(select(left, right), select(top, bottom))
+-    }
++    let (center, radii) = radial_center_and_radii(shape, center, gradient_box);
+ 
+     // “The gradient line’s starting point is at the center of the gradient,
+     //  and it extends toward the right, with the ending point on the point
+@@ -400,8 +378,8 @@
+                     position: Some(if gradient_line_length.is_zero() {
+                         0.
+                     } else {
+-                        position.to_used_value(gradient_line_length).to_f32_px() /
+-                            gradient_line_length.to_f32_px()
++                        position.to_used_value(gradient_line_length).to_f32_px()
++                            / gradient_line_length.to_f32_px()
+                     }),
+                 }),
+                 // FIXME: approximate like in:
+@@ -523,8 +501,8 @@
+     // gradient, we have to pretend there is another stop at position=1.0 that
+     // duplicates the last stop, this is probably only used for things like a
+     // color wheel.  No such problem for SVG as it doesn't have that complexity.
+-    let extend = extend_mode == wr::ExtendMode::Clamp &&
+-        interpolation_method.hue == HueInterpolationMethod::Longer;
++    let extend = extend_mode == wr::ExtendMode::Clamp
++        && interpolation_method.hue == HueInterpolationMethod::Longer;
+ 
+     // We always emit at least two stops (start and end) for each input stop,
+     // which avoids ambiguity with incomplete oklch/lch/hsv/hsb color stops for
+@@ -611,3 +589,225 @@
+ 
+     output
+ }
++
++/// Returns true if every color stop of `gradient` resolves to a fully opaque color (alpha >= 0.995).
++/// Used to detect solid-rect `mask-composite: exclude` patterns (e.g. `linear-gradient(#000 0 0)`).
++pub(super) fn is_solid_opaque_gradient(style: &ComputedValues, gradient: &Gradient) -> bool {
++    let check_items = |items: &[GradientItem<Color, LengthPercentage>]| -> bool {
++        let mut saw_color = false;
++        for item in items {
++            let color = match item {
++                GradientItem::SimpleColorStop(c) => c,
++                GradientItem::ComplexColorStop { color, .. } => color,
++                GradientItem::InterpolationHint(_) => continue,
++            };
++            saw_color = true;
++            if super::rgba(style.resolve_color(color)).a < 0.995 {
++                return false;
++            }
++        }
++        saw_color
++    };
++    match gradient {
++        Gradient::Linear { items, .. } | Gradient::Radial { items, .. } => check_items(items),
++        Gradient::Conic { items, .. } => {
++            let mut saw_color = false;
++            for item in items.iter() {
++                let color = match item {
++                    GradientItem::SimpleColorStop(c) => c,
++                    GradientItem::ComplexColorStop { color, .. } => color,
++                    GradientItem::InterpolationHint(_) => continue,
++                };
++                saw_color = true;
++                if super::rgba(style.resolve_color(color)).a < 0.995 {
++                    return false;
++                }
++            }
++            saw_color
++        }
++    }
++}
++
++fn sample_stops_alpha(stops: &[wr::GradientStop], mut t: f32, repeating: bool) -> f32 {
++    if stops.is_empty() {
++        return 1.0;
++    }
++    if stops.len() == 1 {
++        return stops[0].color.a;
++    }
++    let first = stops[0].offset;
++    let last = stops[stops.len() - 1].offset;
++    if repeating && last > first {
++        let span = last - first;
++        t = first + (t - first).rem_euclid(span);
++    }
++    if t <= first {
++        return stops[0].color.a;
++    }
++    if t >= last {
++        return stops[stops.len() - 1].color.a;
++    }
++    for win in stops.windows(2) {
++        let (a, b) = (win[0], win[1]);
++        if t <= b.offset {
++            let span = b.offset - a.offset;
++            if span <= 1e-6 {
++                return b.color.a;
++            }
++            let frac = ((t - a.offset) / span).clamp(0.0, 1.0);
++            return a.color.a + (b.color.a - a.color.a) * frac;
++        }
++    }
++    stops[stops.len() - 1].color.a
++}
++
++/// Rasterize a CSS linear or radial gradient's alpha channel into a compact BGRA8 buffer
++/// suitable for WebRender's `define_clip_image_mask`. Returns `(width, height, bgra_bytes)`.
++pub(super) fn rasterize_gradient_alpha_mask(
++    style: &ComputedValues,
++    gradient: &Gradient,
++    gradient_box: Size2D<f32, LayoutPixel>,
++) -> Option<(i32, i32, Vec<u8>)> {
++    if gradient_box.width <= 0.0 || gradient_box.height <= 0.0 {
++        return None;
++    }
++    match gradient {
++        Gradient::Linear {
++            items,
++            direction,
++            color_interpolation_method,
++            flags,
++            ..
++        } => {
++            use units::LayoutVector2D as Vec2;
++
++            let dir = linear_direction_vector(direction, gradient_box);
++            let line_len = (gradient_box.width * dir.x).abs() + (gradient_box.height * dir.y).abs();
++            if line_len <= 1e-4 {
++                return None;
++            }
++            let repeating = flags.contains(GradientFlags::REPEATING);
++            let extend_mode = if repeating {
++                wr::ExtendMode::Repeat
++            } else {
++                wr::ExtendMode::Clamp
++            };
++            let mut color_stops =
++                gradient_items_to_color_stops(style, items, Au::from_f32_px(line_len));
++            if color_stops.is_empty() {
++                return None;
++            }
++            let stops =
++                create_webrender_stops(&mut color_stops, color_interpolation_method, extend_mode);
++
++            // Use compact 1D textures for axis-aligned linear masks, 2D for diagonal masks.
++            let (tex_w, tex_h) = if dir.x.abs() < 1e-4 {
++                (1i32, (gradient_box.height.ceil() as i32).clamp(2, 256))
++            } else if dir.y.abs() < 1e-4 {
++                ((gradient_box.width.ceil() as i32).clamp(2, 256), 1i32)
++            } else {
++                (
++                    (gradient_box.width.ceil() as i32).clamp(2, 128),
++                    (gradient_box.height.ceil() as i32).clamp(2, 128),
++                )
++            };
++
++            let half_line = dir * (line_len * 0.5);
++            let center = Vec2::new(gradient_box.width * 0.5, gradient_box.height * 0.5);
++            let start = center - half_line;
++
++            let mut buf = vec![0u8; (tex_w * tex_h * 4) as usize];
++            for y in 0..tex_h {
++                let py = ((y as f32) + 0.5) / (tex_h as f32) * gradient_box.height;
++                for x in 0..tex_w {
++                    let px = ((x as f32) + 0.5) / (tex_w as f32) * gradient_box.width;
++                    let proj = ((px - start.x) * dir.x + (py - start.y) * dir.y) / line_len;
++                    let a = (sample_stops_alpha(&stops, proj, repeating).clamp(0.0, 1.0) * 255.0)
++                        .round() as u8;
++                    let idx = ((y * tex_w + x) * 4) as usize;
++                    buf[idx] = a;
++                    buf[idx + 1] = a;
++                    buf[idx + 2] = a;
++                    buf[idx + 3] = a;
++                }
++            }
++            Some((tex_w, tex_h, buf))
++        }
++        Gradient::Radial {
++            shape,
++            position,
++            color_interpolation_method,
++            items,
++            flags,
++            ..
++        } => {
++            let (center, radii) = radial_center_and_radii(shape, position, gradient_box);
++            if radii.width <= 1e-4 || radii.height <= 1e-4 {
++                return None;
++            }
++            let repeating = flags.contains(GradientFlags::REPEATING);
++            let extend_mode = if repeating {
++                wr::ExtendMode::Repeat
++            } else {
++                wr::ExtendMode::Clamp
++            };
++            let mut color_stops =
++                gradient_items_to_color_stops(style, items, Au::from_f32_px(radii.width));
++            if color_stops.is_empty() {
++                return None;
++            }
++            let stops =
++                create_webrender_stops(&mut color_stops, color_interpolation_method, extend_mode);
++
++            let tex_w = (gradient_box.width.ceil() as i32).clamp(2, 256);
++            let tex_h = (gradient_box.height.ceil() as i32).clamp(2, 256);
++            let mut buf = vec![0u8; (tex_w * tex_h * 4) as usize];
++            for y in 0..tex_h {
++                let py = ((y as f32) + 0.5) / (tex_h as f32) * gradient_box.height;
++                let dy = (py - center.y) / radii.height;
++                for x in 0..tex_w {
++                    let px = ((x as f32) + 0.5) / (tex_w as f32) * gradient_box.width;
++                    let dx = (px - center.x) / radii.width;
++                    let dist = (dx * dx + dy * dy).sqrt();
++                    let a = (sample_stops_alpha(&stops, dist, repeating).clamp(0.0, 1.0) * 255.0)
++                        .round() as u8;
++                    let idx = ((y * tex_w + x) * 4) as usize;
++                    buf[idx] = a;
++                    buf[idx + 1] = a;
++                    buf[idx + 2] = a;
++                    buf[idx + 3] = a;
++                }
++            }
++            Some((tex_w, tex_h, buf))
++        }
++        Gradient::Conic { .. } => None,
++    }
++}
++
++#[cfg(test)]
++mod mask_tests {
++    use super::*;
++
++    fn stop(offset: f32, alpha: f32) -> wr::GradientStop {
++        wr::GradientStop {
++            offset,
++            color: wr::ColorF::new(0.0, 0.0, 0.0, alpha),
++        }
++    }
++
++    #[test]
++    fn sample_stops_alpha_clamps_and_interpolates() {
++        let stops = [stop(0.2, 1.0), stop(0.6, 0.0)];
++        assert_eq!(sample_stops_alpha(&stops, 0.0, false), 1.0);
++        assert_eq!(sample_stops_alpha(&stops, 0.2, false), 1.0);
++        assert!((sample_stops_alpha(&stops, 0.4, false) - 0.5).abs() < 1e-5);
++        assert_eq!(sample_stops_alpha(&stops, 0.6, false), 0.0);
++        assert_eq!(sample_stops_alpha(&stops, 1.0, false), 0.0);
++    }
++
++    #[test]
++    fn sample_stops_alpha_repeats_when_enabled() {
++        let stops = [stop(0.0, 0.0), stop(0.5, 1.0)];
++        assert!((sample_stops_alpha(&stops, 0.75, true) - 0.5).abs() < 1e-5);
++    }
++}
+diff --git a/components/layout/display_list/mask.rs b/components/layout/display_list/mask.rs
+new file mode 100644
+--- /dev/null
++++ b/components/layout/display_list/mask.rs
+@@ -0,0 +1,457 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! CSS Masking Level 1 (`mask-image`, `mask-origin`, `mask-clip`, `mask-size`,
++//! `mask-position`, `mask-composite`) display-list lowering for WebRender.
++
++use std::hash::{Hash, Hasher};
++
++use app_units::Au;
++use euclid::Size2D;
++use paint_api::{CrossProcessPaintApi, SerializableImageData};
++use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
++use servo_base::generic_channel::GenericSharedMemory;
++use style::properties::longhands::mask_clip::single_value::computed_value::T as MaskClip;
++use style::properties::longhands::mask_origin::single_value::computed_value::T as MaskOrigin;
++use style::values::computed::background::BackgroundSize as MaskSize;
++use style::values::specified::svg::MaskComposite;
++use webrender_api::units::DeviceIntSize;
++use webrender_api::{
++    self as wr, BorderRadius, ClipChainId, ClipMode, ComplexClipRegion, SpatialId, units,
++};
++
++use crate::context::ResolvedImage;
++use crate::display_list::{DisplayListBuilder, ToWebRender, gradient, offset_radii};
++use crate::fragment_tree::BoxFragment;
++use crate::geom::PhysicalPoint;
++
++/// Per-document cache of WebRender [`wr::ImageKey`]s allocated for rasterized CSS gradient
++/// `mask-image` layers.
++///
++/// Tracks which keys were referenced during each display-list build so unused masks are
++/// evicted cleanly via [`CrossProcessPaintApi::delete_image`] instead of leaking GPU memory.
++#[derive(Default)]
++pub(crate) struct GradientMaskCache {
++    entries: FxHashMap<u64, wr::ImageKey>,
++    used_this_frame: FxHashSet<u64>,
++}
++
++impl GradientMaskCache {
++    /// Mark the start of a new display-list build.
++    pub(crate) fn begin_frame(&mut self) {
++        self.used_this_frame.clear();
++    }
++
++    /// Look up or upload a rasterized BGRA8 gradient mask texture.
++    fn get_or_upload(
++        &mut self,
++        paint_api: &CrossProcessPaintApi,
++        webview_id: servo_base::id::WebViewId,
++        width: i32,
++        height: i32,
++        bgra: &[u8],
++    ) -> Option<wr::ImageKey> {
++        let mut hasher = FxHasher::default();
++        width.hash(&mut hasher);
++        height.hash(&mut hasher);
++        bgra.hash(&mut hasher);
++        let cache_key = hasher.finish();
++
++        self.used_this_frame.insert(cache_key);
++        if let Some(&existing) = self.entries.get(&cache_key) {
++            return Some(existing);
++        }
++
++        let image_key = paint_api.generate_image_key_blocking(webview_id)?;
++        let descriptor = wr::ImageDescriptor::new(
++            width,
++            height,
++            wr::ImageFormat::BGRA8,
++            wr::ImageDescriptorFlags::empty(),
++        );
++        paint_api.add_image(
++            image_key,
++            descriptor,
++            SerializableImageData::Raw(GenericSharedMemory::from_bytes(bgra)),
++            false,
++        );
++        self.entries.insert(cache_key, image_key);
++        Some(image_key)
++    }
++
++    /// Delete any cached gradient masks that were not referenced in the latest display list.
++    pub(crate) fn prune_unused(&mut self, paint_api: &CrossProcessPaintApi) {
++        let used = &self.used_this_frame;
++        self.entries.retain(|hash, image_key| {
++            if used.contains(hash) {
++                true
++            } else {
++                paint_api.delete_image(*image_key);
++                false
++            }
++        });
++    }
++
++    /// Delete all cached gradient masks (called when the owning `LayoutThread` is dropped).
++    pub(crate) fn clear(&mut self, paint_api: &CrossProcessPaintApi) {
++        for (_, image_key) in self.entries.drain() {
++            paint_api.delete_image(image_key);
++        }
++        self.used_this_frame.clear();
++    }
++}
++
++/// Apply all CSS `mask-*` layers on `fragment`, returning an updated WebRender clip chain.
++///
++/// Supports:
++/// - 2-layer solid-rect `mask-composite: exclude` / `subtract` lowered directly to GPU
++///   [`ClipMode::ClipOut`] rounded-rect clips (gradient borders and transparent cutouts).
++/// - `mask-image: url(...)` SVG and raster images lowered to `define_clip_image_mask`.
++/// - `mask-image: linear-gradient(...)` / `radial-gradient(...)` rasterized into cached
++///   WebRender `ImageMask` textures.
++pub(super) fn apply_css_masks(
++    builder: &mut DisplayListBuilder<'_>,
++    fragment: &BoxFragment,
++    containing_block_origin: PhysicalPoint<Au>,
++    spatial_id: SpatialId,
++    mut clip_chain_id: Option<ClipChainId>,
++) -> Option<ClipChainId> {
++    let style = fragment.style();
++    let svg = style.get_svg();
++    let origin_vec = containing_block_origin.to_vector();
++
++    let border_rect = fragment.border_rect().translate(origin_vec).to_webrender();
++    if border_rect.width() <= 0.0 || border_rect.height() <= 0.0 {
++        return clip_chain_id;
++    }
++    let padding_rect = fragment.padding_rect().translate(origin_vec).to_webrender();
++    let content_rect = fragment.content_rect().translate(origin_vec).to_webrender();
++
++    let border_radii = fragment.border_radius();
++    let border_offsets = fragment.border.to_webrender();
++    let padding_offsets = fragment.padding.to_webrender();
++    let padding_radii = offset_radii(border_radii, -border_offsets);
++    let content_radii = offset_radii(border_radii, -(border_offsets + padding_offsets));
++
++    let origin_box_for = |layer_index: usize| -> units::LayoutRect {
++        if svg.mask_origin.0.is_empty() {
++            return border_rect;
++        }
++        match svg.mask_origin.0[layer_index % svg.mask_origin.0.len()] {
++            MaskOrigin::BorderBox => border_rect,
++            MaskOrigin::PaddingBox => padding_rect,
++            MaskOrigin::ContentBox => content_rect,
++        }
++    };
++
++    let clip_box_for = |layer_index: usize| -> (units::LayoutRect, BorderRadius) {
++        if svg.mask_clip.0.is_empty() {
++            return (border_rect, border_radii);
++        }
++        match svg.mask_clip.0[layer_index % svg.mask_clip.0.len()] {
++            MaskClip::BorderBox => (border_rect, border_radii),
++            MaskClip::PaddingBox => (padding_rect, padding_radii),
++            MaskClip::ContentBox => (content_rect, content_radii),
++            _ => (border_rect, border_radii),
++        }
++    };
++
++    let compute_mask_rect = |layer_index: usize,
++                             origin_rect: units::LayoutRect,
++                             nat_size: Option<(f32, f32)>|
++     -> Option<units::LayoutRect> {
++        let area_size = origin_rect.size();
++        if area_size.width <= 0.0 || area_size.height <= 0.0 {
++            return None;
++        }
++        let nat_ratio = nat_size.and_then(|(w, h)| (w > 0.0 && h > 0.0).then_some(w / h));
++        let fit_box = |is_contain: bool| -> units::LayoutSize {
++            let mut s = area_size;
++            if let Some(nr) = nat_ratio {
++                let pr = area_size.width / area_size.height;
++                let fit_width = if is_contain { pr <= nr } else { pr > nr };
++                if fit_width {
++                    s.height = s.width / nr;
++                } else {
++                    s.width = s.height * nr;
++                }
++            }
++            s
++        };
++        let mask_size = if svg.mask_size.0.is_empty() {
++            area_size
++        } else {
++            match &svg.mask_size.0[layer_index % svg.mask_size.0.len()] {
++                MaskSize::Contain => fit_box(true),
++                MaskSize::Cover => fit_box(false),
++                MaskSize::ExplicitSize { width, height } => {
++                    let w = width.non_auto().map(|lp| {
++                        lp.0.to_used_value(Au::from_f32_px(area_size.width))
++                            .to_f32_px()
++                    });
++                    let h = height.non_auto().map(|lp| {
++                        lp.0.to_used_value(Au::from_f32_px(area_size.height))
++                            .to_f32_px()
++                    });
++                    match (w, h) {
++                        (Some(w), Some(h)) => units::LayoutSize::new(w, h),
++                        (Some(w), None) => {
++                            units::LayoutSize::new(w, nat_ratio.map_or(area_size.height, |r| w / r))
++                        }
++                        (None, Some(h)) => {
++                            units::LayoutSize::new(nat_ratio.map_or(area_size.width, |r| h * r), h)
++                        }
++                        (None, None) => {
++                            if let Some((nw, nh)) = nat_size {
++                                if nw > 0.0 && nh > 0.0 {
++                                    units::LayoutSize::new(nw, nh)
++                                } else {
++                                    fit_box(true)
++                                }
++                            } else {
++                                area_size
++                            }
++                        }
++                    }
++                }
++            }
++        };
++        if mask_size.width <= 0.0 || mask_size.height <= 0.0 {
++            return None;
++        }
++        let pos_x = if svg.mask_position_x.0.is_empty() {
++            0.0
++        } else {
++            svg.mask_position_x.0[layer_index % svg.mask_position_x.0.len()]
++                .to_used_value(Au::from_f32_px(area_size.width - mask_size.width))
++                .to_f32_px()
++        };
++        let pos_y = if svg.mask_position_y.0.is_empty() {
++            0.0
++        } else {
++            svg.mask_position_y.0[layer_index % svg.mask_position_y.0.len()]
++                .to_used_value(Au::from_f32_px(area_size.height - mask_size.height))
++                .to_f32_px()
++        };
++        Some(units::LayoutRect::from_origin_and_size(
++            units::LayoutPoint::new(origin_rect.min.x + pos_x, origin_rect.min.y + pos_y),
++            mask_size,
++        ))
++    };
++
++    let node = fragment.base.tag.map(|tag| tag.node);
++
++    // Fast GPU path for 2-layer solid-rect `mask-composite: exclude` / `subtract`.
++    let has_exclude = svg
++        .mask_composite
++        .0
++        .iter()
++        .any(|c| matches!(c, MaskComposite::Exclude | MaskComposite::Subtract));
++    if svg.mask_image.0.len() == 2 && has_exclude {
++        let r0 = builder
++            .image_resolver
++            .resolve_image(node, &svg.mask_image.0[0]);
++        let r1 = builder
++            .image_resolver
++            .resolve_image(node, &svg.mask_image.0[1]);
++        if let (Ok(ResolvedImage::Gradient(g0)), Ok(ResolvedImage::Gradient(g1))) = (r0, r1) {
++            if gradient::is_solid_opaque_gradient(&style, g0)
++                && gradient::is_solid_opaque_gradient(&style, g1)
++            {
++                let layer_shape = |idx: usize| -> Option<(units::LayoutRect, BorderRadius)> {
++                    let origin_rect = origin_box_for(idx);
++                    let mask_rect = compute_mask_rect(idx, origin_rect, None)?;
++                    let (clip_rect, clip_radii) = clip_box_for(idx);
++                    let covers_clip = mask_rect.min.x <= clip_rect.min.x + 0.5
++                        && mask_rect.min.y <= clip_rect.min.y + 0.5
++                        && mask_rect.max.x >= clip_rect.max.x - 0.5
++                        && mask_rect.max.y >= clip_rect.max.y - 0.5;
++                    if covers_clip {
++                        Some((clip_rect, clip_radii))
++                    } else {
++                        Some((mask_rect, BorderRadius::zero()))
++                    }
++                };
++                if let (Some((rect0, radii0)), Some((rect1, radii1))) =
++                    (layer_shape(0), layer_shape(1))
++                {
++                    let (outer_rect, outer_radii, hole_rect, hole_radii) =
++                        select_outer_and_hole(border_rect, rect0, radii0, rect1, radii1);
++                    let mut clips = Vec::with_capacity(2);
++                    if outer_rect != border_rect || !outer_radii.is_zero() {
++                        clips.push(builder.wr().define_clip_rounded_rect(
++                            spatial_id,
++                            ComplexClipRegion {
++                                rect: outer_rect,
++                                radii: outer_radii,
++                                mode: ClipMode::Clip,
++                            },
++                        ));
++                    }
++                    if hole_rect.width() > 0.0 && hole_rect.height() > 0.0 {
++                        clips.push(builder.wr().define_clip_rounded_rect(
++                            spatial_id,
++                            ComplexClipRegion {
++                                rect: hole_rect,
++                                radii: hole_radii,
++                                mode: ClipMode::ClipOut,
++                            },
++                        ));
++                    }
++                    if !clips.is_empty() {
++                        clip_chain_id = Some(builder.wr().define_clip_chain(clip_chain_id, clips));
++                    }
++                    return clip_chain_id;
++                }
++            }
++        }
++    }
++
++    // Per-layer mask application: `url(...)` images and CSS linear/radial gradient fades.
++    let scale = builder.device_pixel_ratio.get();
++    for (layer_index, image) in svg.mask_image.0.iter().enumerate() {
++        let origin_rect = origin_box_for(layer_index);
++        match builder.image_resolver.resolve_image(node, image) {
++            Ok(ResolvedImage::Image { image, size, .. }) => {
++                let Some(mask_rect) =
++                    compute_mask_rect(layer_index, origin_rect, Some((size.width, size.height)))
++                else {
++                    continue;
++                };
++                let preferred_size: DeviceIntSize = Size2D::new(
++                    (mask_rect.width() * scale).ceil().max(1.0),
++                    (mask_rect.height() * scale).ceil().max(1.0),
++                )
++                .to_i32();
++                let Some(image_key) = builder.image_resolver.image_key_from_cached_image(
++                    &image,
++                    preferred_size,
++                    node,
++                ) else {
++                    continue;
++                };
++                let mask_clip_id = builder.wr().define_clip_image_mask(
++                    spatial_id,
++                    wr::ImageMask {
++                        image: image_key,
++                        rect: mask_rect,
++                    },
++                    &[],
++                    wr::FillRule::Nonzero,
++                );
++                clip_chain_id = Some(
++                    builder
++                        .wr()
++                        .define_clip_chain(clip_chain_id, [mask_clip_id]),
++                );
++            }
++            Ok(ResolvedImage::Gradient(gradient)) => {
++                if gradient::is_solid_opaque_gradient(&style, gradient) {
++                    continue;
++                }
++                let Some(mask_rect) = compute_mask_rect(layer_index, origin_rect, None) else {
++                    continue;
++                };
++                let Some((tex_w, tex_h, bgra)) =
++                    gradient::rasterize_gradient_alpha_mask(&style, gradient, mask_rect.size())
++                else {
++                    continue;
++                };
++                let Some(image_key) = builder.gradient_mask_cache.get_or_upload(
++                    builder.paint_api,
++                    builder.webview_id,
++                    tex_w,
++                    tex_h,
++                    &bgra,
++                ) else {
++                    continue;
++                };
++                let mask_clip_id = builder.wr().define_clip_image_mask(
++                    spatial_id,
++                    wr::ImageMask {
++                        image: image_key,
++                        rect: mask_rect,
++                    },
++                    &[],
++                    wr::FillRule::Nonzero,
++                );
++                clip_chain_id = Some(
++                    builder
++                        .wr()
++                        .define_clip_chain(clip_chain_id, [mask_clip_id]),
++                );
++            }
++            _ => {}
++        }
++    }
++
++    clip_chain_id
++}
++
++/// Given two solid mask shapes under `mask-composite: exclude`, pick the shape with the larger
++/// visible area inside `border_rect` as the outer clip and the smaller shape as the `ClipOut` hole.
++fn select_outer_and_hole(
++    border_rect: units::LayoutRect,
++    rect0: units::LayoutRect,
++    radii0: BorderRadius,
++    rect1: units::LayoutRect,
++    radii1: BorderRadius,
++) -> (
++    units::LayoutRect,
++    BorderRadius,
++    units::LayoutRect,
++    BorderRadius,
++) {
++    let visible_area = |r: units::LayoutRect| -> f32 {
++        r.intersection(&border_rect)
++            .map_or(0.0, |i| i.width().max(0.0) * i.height().max(0.0))
++    };
++    if visible_area(rect0) >= visible_area(rect1) {
++        (rect0, radii0, rect1, radii1)
++    } else {
++        (rect1, radii1, rect0, radii0)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn rect(x: f32, y: f32, w: f32, h: f32) -> units::LayoutRect {
++        units::LayoutRect::from_origin_and_size(
++            units::LayoutPoint::new(x, y),
++            units::LayoutSize::new(w, h),
++        )
++    }
++
++    #[test]
++    fn exclude_selects_border_box_as_outer_and_content_box_as_hole() {
++        let border = rect(0.0, 0.0, 200.0, 80.0);
++        let content = rect(3.0, 3.0, 194.0, 74.0);
++        let r_outer = BorderRadius::uniform(12.0);
++        let r_inner = BorderRadius::uniform(9.0);
++
++        let (outer, outer_r, hole, hole_r) =
++            select_outer_and_hole(border, content, r_inner, border, r_outer);
++        assert_eq!(outer, border);
++        assert_eq!(outer_r, r_outer);
++        assert_eq!(hole, content);
++        assert_eq!(hole_r, r_inner);
++    }
++
++    #[test]
++    fn exclude_handles_partially_offscreen_cutout_rect() {
++        let border = rect(0.0, 0.0, 1280.0, 720.0);
++        let hole_in = rect(-200.0, 80.0, 560.0, 640.0);
++        let (outer, _, hole, _) = select_outer_and_hole(
++            border,
++            border,
++            BorderRadius::zero(),
++            hole_in,
++            BorderRadius::zero(),
++        );
++        assert_eq!(outer, border);
++        assert_eq!(hole, hole_in);
++    }
++}
+diff --git a/components/layout/display_list/mod.rs b/components/layout/display_list/mod.rs
+--- a/components/layout/display_list/mod.rs
++++ b/components/layout/display_list/mod.rs
+@@ -13,10 +13,11 @@
+ use fonts::{FontMetrics, ShapedTextSlice};
+ use gradient::WebRenderGradient;
+ use layout_api::ReflowStatistics;
++use paint_api::CrossProcessPaintApi;
+ use paint_api::display_list::{PaintDisplayListInfo, SpatialTreeNodeInfo};
+ use servo_arc::Arc as ServoArc;
+ use servo_base::cross_process_instant::CrossProcessInstant;
+-use servo_base::id::{PipelineId, ScrollTreeNodeId};
++use servo_base::id::{PipelineId, ScrollTreeNodeId, WebViewId};
+ use servo_config::opts::{DiagnosticsLogging, DiagnosticsLoggingOption};
+ use servo_config::{pref, prefs};
+ use servo_url::ServoUrl;
+@@ -75,12 +76,14 @@
+ mod conversions;
+ mod gradient;
+ mod hit_test;
++mod mask;
+ mod paint_timing_handler;
+ mod paint_traversal;
+ mod painted_region;
+ mod stacking_context;
+ 
+ pub(crate) use hit_test::{ClosestFragmentSearch, HitTest};
++pub(crate) use mask::GradientMaskCache;
+ pub(crate) use paint_timing_handler::{
+     ContainerTimingRootChain, ContainerTimingRoots, PaintTimingHandler,
+ };
+@@ -154,6 +157,11 @@
+     /// Glyphs of the text fragment being built, reused across fragments to avoid
+     /// an allocation per fragment.
+     glyph_buffer: Vec<GlyphInstance>,
++
++    /// Paint API + WebView ID + cache for uploading rasterized CSS gradient `mask-image` textures.
++    paint_api: &'a CrossProcessPaintApi,
++    webview_id: WebViewId,
++    gradient_mask_cache: &'a mut GradientMaskCache,
+ }
+ 
+ struct InspectorHighlight {
+@@ -206,7 +214,11 @@
+         paint_timing_handler: &mut PaintTimingHandler,
+         reflow_statistics: &mut ReflowStatistics,
+         frame_focused: bool,
++        paint_api: &CrossProcessPaintApi,
++        webview_id: WebViewId,
++        gradient_mask_cache: &mut GradientMaskCache,
+     ) -> BuiltDisplayList {
++        gradient_mask_cache.begin_frame();
+         // Build the rest of the display list which inclues all of the WebRender primitives.
+         let paint_info = &mut stacking_context_tree.paint_info;
+         let pipeline_id = paint_info.pipeline_id;
+@@ -252,6 +264,9 @@
+             shell_background_color,
+             frame_focused,
+             glyph_buffer: Vec::new(),
++            paint_api,
++            webview_id,
++            gradient_mask_cache,
+         };
+ 
+         // Clear any caret color from previous display list constructions.
+@@ -278,6 +293,7 @@
+ 
+         PaintTraversal::traverse(&stacking_context_tree.root_stacking_context, &mut builder);
+         builder.paint_dom_inspector_highlight();
++        builder.gradient_mask_cache.prune_unused(builder.paint_api);
+ 
+         webrender_display_list_builder.end().1
+     }
+@@ -521,7 +537,8 @@
+                     effects.backdrop_filter.0.is_empty() &&
+                     effects.opacity == 1.0 &&
+                     effects.mix_blend_mode == ComputedMixBlendMode::Normal &&
+-                    style.get_svg().clip_path == ComputedClipPath::None
++                    style.get_svg().clip_path == ComputedClipPath::None &&
++                    !style.has_mask_image()
+                 {
+                     return false;
+                 }
+@@ -558,12 +575,25 @@
+         // should be used for primitives, but `None` is used for stacking contexts and
+         // clip chains. We convert to the `Option<ClipChainId>` representation here. Just
+         // passing Some(ClipChainId::INVALID) causes a panic.
+-        let clip_chain_id = match stacking_context.clip_id {
++        let mut clip_chain_id = match stacking_context.clip_id {
+             ClipId::INVALID => None,
+             clip_id => Some(self.clip_chain_id(clip_id)),
+         };
+         let spatial_id = self.spatial_id(stacking_context.scroll_tree_node_id);
+ 
++        if let StackingContextFragments::Fragment(fragment) = &stacking_context.fragment {
++            let style = fragment.style();
++            if style.has_mask_image() {
++                clip_chain_id = mask::apply_css_masks(
++                    self,
++                    fragment,
++                    stacking_context.containing_block_origin,
++                    spatial_id,
++                    clip_chain_id,
++                );
++            }
++        }
++
+         self.wr().push_stacking_context(
+             spatial_id,
+             PrimitiveFlags::default(),
+diff --git a/components/layout/layout_impl.rs b/components/layout/layout_impl.rs
+--- a/components/layout/layout_impl.rs
++++ b/components/layout/layout_impl.rs
+@@ -214,6 +214,10 @@
+     /// Cross-process access to the `Paint` API.
+     paint_api: CrossProcessPaintApi,
+ 
++    /// Cache of rasterized CSS gradient `mask-image` WebRender keys, pruned per frame
++    /// and cleared on drop so unused GPU textures are never leaked.
++    gradient_mask_cache: RefCell<crate::display_list::GradientMaskCache>,
++
+     /// Debug options, copied from configuration to this `LayoutThread` in order
+     /// to avoid having to constantly access the thread-safe global options.
+     debug: DiagnosticsLogging,
+@@ -263,6 +267,7 @@
+ 
+ impl Drop for LayoutThread {
+     fn drop(&mut self) {
++        self.gradient_mask_cache.borrow_mut().clear(&self.paint_api);
+         let (keys, instance_keys) = self
+             .font_context
+             .collect_unused_webrender_resources(true /* all */);
+@@ -909,6 +914,7 @@
+             fragment_tree: Default::default(),
+             stacking_context_tree: Default::default(),
+             paint_api: config.paint_api,
++            gradient_mask_cache: Default::default(),
+             stylist: Stylist::new(device, QuirksMode::NoQuirks),
+             resolved_images_cache: Default::default(),
+             debug: opts::get().debug.clone(),
+@@ -1633,6 +1639,7 @@
+             },
+         };
+ 
++        let mut gradient_mask_cache = self.gradient_mask_cache.borrow_mut();
+         let built_display_list = DisplayListBuilder::build(
+             stacking_context_tree,
+             fragment_tree,
+@@ -1643,6 +1650,9 @@
+             paint_timing_handler,
+             reflow_statistics,
+             reflow_request.frame_focused,
++            &self.paint_api,
++            self.webview_id,
++            &mut gradient_mask_cache,
+         );
+ 
+         stacking_context_tree.paint_info.paint_timing_info = reflow_request.paint_timing_info;
+diff --git a/components/layout/style_ext.rs b/components/layout/style_ext.rs
+--- a/components/layout/style_ext.rs
++++ b/components/layout/style_ext.rs
+@@ -352,6 +352,7 @@
+     fn effective_overflow(&self, fragment_flags: FragmentFlags) -> AxesOverflow;
+     fn used_transform_style(&self, fragment_flags: FragmentFlags) -> ComputedTransformStyle;
+     fn establishes_block_formatting_context(&self, fragment_flags: FragmentFlags) -> bool;
++    fn has_mask_image(&self) -> bool;
+     fn establishes_stacking_context(&self, fragment_flags: FragmentFlags) -> bool;
+     fn establishes_scroll_container(&self, fragment_flags: FragmentFlags) -> bool;
+     fn establishes_or_extends_3d_rendering_context(&self, fragment_flags: FragmentFlags) -> bool;
+@@ -721,6 +722,7 @@
+             !effects.filter.0.is_empty() ||
+             !effects.clip.is_auto() ||
+             self.get_svg().clip_path != ClipPath::None ||
++            self.has_mask_image() ||
+             self.get_box().isolation == ComputedIsolation::Isolate ||
+             effects.mix_blend_mode != ComputedMixBlendMode::Normal
+         {
+@@ -779,6 +781,14 @@
+             self.used_transform_style(fragment_flags) == ComputedTransformStyle::Preserve3d
+     }
+ 
++    fn has_mask_image(&self) -> bool {
++        self.get_svg()
++            .mask_image
++            .0
++            .iter()
++            .any(|img| !matches!(img, style::values::computed::image::Image::None))
++    }
++
+     /// Returns true if this fragment establishes a new stacking context and false otherwise.
+     fn establishes_stacking_context(&self, fragment_flags: FragmentFlags) -> bool {
+         // From <https://www.w3.org/TR/css-will-change/#valdef-will-change-custom-ident>:
+@@ -872,7 +882,7 @@
+         // From <https://www.w3.org/TR/css-masking-1/#the-clip-path>
+         // > A computed value of other than `none` results in the creation of a stacking context.
+         // Note `will-change: clip-path` is handled above by `STACKING_CONTEXT_UNCONDITIONAL`.
+-        if self.get_svg().clip_path != ClipPath::None {
++        if self.get_svg().clip_path != ClipPath::None || self.has_mask_image() {
+             return true;
+         }
+ 

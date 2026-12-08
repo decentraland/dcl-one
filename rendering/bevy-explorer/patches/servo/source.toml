@@ -1,0 +1,17 @@
+name       = "servo"
+upstream   = "https://github.com/servo/servo"
+commit     = "4e136d8ef31b7c4748fbfac606ca463f3efd7537"
+ref        = "v0.8.0"
+origin     = "https://github.com/servo/servo"
+origin_rev = "4e136d8ef31b7c4748fbfac606ca463f3efd7537"
+license    = "MPL-2.0"
+paths      = [
+    "Cargo.toml",
+    "LICENSE",
+    "components/layout",
+]
+exclude    = []
+base_tree  = "63c1c6f47935d5be528bf7522d4e3b77a1cbeee9"
+tree       = "272ea4924a799ac8cadbac45b53d7b48a4fc486e"
+rev        = "145abad16418cd902c1e85a62599316576c229ab"
+nix_hash   = "sha256-SnYaq8VWydJSFfafVrLSrdEl7wYI53vLu+nsaOa8YZY="
