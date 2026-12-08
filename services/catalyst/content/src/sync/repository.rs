@@ -61,8 +61,10 @@ impl LiveDeploymentRepository {
         Ok(())
     }
 
+    /// Raises the persisted frontier and never lowers it: a stale offer can never rewind it.
     pub async fn advance_sync_frontier(&self, timestamp: Timestamp) -> Result<(), SyncError> {
-        sqlx::query(ADVANCE_SYNC_FRONTIER_SQL)
+        sqlx::query(crate::system_properties::RAISE_PROPERTY_SQL)
+            .bind(super::status_mirror::FRONTIER_KEY)
             .bind(timestamp.to_string())
             .execute(&self.pool)
             .await
@@ -226,9 +228,6 @@ impl LiveDeploymentRepository {
     }
 }
 
-/// GREATEST-monotonic upsert: a stale offer can never rewind the persisted frontier.
-const ADVANCE_SYNC_FRONTIER_SQL: &str = "INSERT INTO content.system_properties (key, value) VALUES ('sync_frontier', $1) ON CONFLICT (key) DO UPDATE SET value = GREATEST(content.system_properties.value::bigint, EXCLUDED.value::bigint)::text";
-
 /// GREATEST-monotonic upsert of one server's own cursor: the per-server resume state has the
 /// same never-rewinds guarantee as the global frontier.
 const ADVANCE_SERVER_SYNC_CURSOR_SQL: &str = "INSERT INTO content.server_sync_cursors (server_url, cursor_ms, updated_at) VALUES ($1, $2, timezone('UTC', now())) ON CONFLICT (server_url) DO UPDATE SET cursor_ms = GREATEST(content.server_sync_cursors.cursor_ms, EXCLUDED.cursor_ms), updated_at = timezone('UTC', now())";
@@ -354,16 +353,6 @@ mod tests {
     use crate::sync_test_support::{test_pool, unique};
 
     #[test]
-    fn sync_frontier_upsert_is_greatest_monotonic() {
-        assert!(
-            ADVANCE_SYNC_FRONTIER_SQL.contains(
-                "GREATEST(content.system_properties.value::bigint, EXCLUDED.value::bigint)"
-            )
-        );
-        assert!(ADVANCE_SYNC_FRONTIER_SQL.contains("ON CONFLICT (key) DO UPDATE"));
-    }
-
-    #[test]
     fn server_sync_cursor_upsert_is_greatest_monotonic() {
         assert!(
             ADVANCE_SERVER_SYNC_CURSOR_SQL
@@ -372,8 +361,8 @@ mod tests {
         assert!(ADVANCE_SERVER_SYNC_CURSOR_SQL.contains("ON CONFLICT (server_url) DO UPDATE"));
     }
 
-    /// A database of its own for a repair test (the repair rewrites the whole table), with the
-    /// admin pool that drops it.
+    /// A database of its own for a test that rewrites the whole table (the repair) or a
+    /// node-wide key (the sync frontier), with the admin pool that drops it.
     async fn repair_database() -> Option<(PgPool, PgPool, String)> {
         let base_url = std::env::var("CATALYST_TEST_DATABASE_URL").ok()?;
         let opts: sqlx::postgres::PgConnectOptions = base_url.parse().unwrap();
@@ -400,6 +389,38 @@ mod tests {
         .execute(&admin)
         .await
         .unwrap();
+    }
+
+    /// The frontier goes through the shared raise: an older offer leaves the row as it is, a
+    /// newer one raises it, and the status follows the row.
+    #[tokio::test]
+    async fn the_sync_frontier_is_only_ever_raised() {
+        let Some((admin, pool, name)) = repair_database().await else {
+            return;
+        };
+        let repo = LiveDeploymentRepository::new(pool.clone(), Arc::new(SyncStatus::default()));
+        let row = || async {
+            sqlx::query_scalar::<_, String>(
+                "SELECT value FROM content.system_properties WHERE key = $1",
+            )
+            .bind(super::super::status_mirror::FRONTIER_KEY)
+            .fetch_optional(&pool)
+            .await
+            .unwrap()
+        };
+        let at: Timestamp = 1_700_000_000_000;
+        repo.advance_sync_frontier(at).await.unwrap();
+        assert_eq!(row().await.as_deref(), Some("1700000000000"));
+        repo.advance_sync_frontier(at - 1).await.unwrap();
+        assert_eq!(
+            row().await.as_deref(),
+            Some("1700000000000"),
+            "an older offer never lowers the frontier"
+        );
+        repo.advance_sync_frontier(at + 1).await.unwrap();
+        assert_eq!(row().await.as_deref(), Some("1700000000001"));
+        assert_eq!(repo.get_sync_frontier().await.unwrap(), at + 1);
+        drop_repair_database(admin, pool, &name).await;
     }
 
     async fn insert_scene(pool: &PgPool, id: &str, ts: f64, pointer: &str) {
