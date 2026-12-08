@@ -115,7 +115,7 @@ pub async fn run(mut config: Config) -> anyhow::Result<()> {
                 worker = worker.with_peers(peers);
             }
             None => tracing::warn!(
-                "PROFILE_IMAGES_ORIGIN_URL is set but SYNC_SOURCE names no peer: every profile is drawn here"
+                "PROFILE_IMAGES_ORIGIN_URL is set, but this node takes no profile from SYNC_SOURCE (sync and the read-through are off, or it names no peer): every profile is drawn here"
             ),
         }
     }
@@ -134,8 +134,12 @@ pub async fn run(mut config: Config) -> anyhow::Result<()> {
 
 /// The peers a worker with an origin asks before it draws: `SYNC_SOURCE`, read
 /// as sync and the read-through read it (this node's own URLs refused). `None`
-/// when it names none.
+/// when it names none, or when neither sync nor the read-through is on: then
+/// no profile came from it, and its loopback default names no real peer.
 fn sync_sources(config: &Config) -> anyhow::Result<Option<Vec<String>>> {
+    if !config.node.sync_enabled && !config.content.read_through_enabled {
+        return Ok(None);
+    }
     let own: Vec<String> = [
         config.node.public_url.clone(),
         config.node.content_url.clone(),
@@ -207,7 +211,35 @@ mod tests {
     use axum::http::{Request, StatusCode};
     use tower::ServiceExt;
 
+    use crate::config::Config;
     use crate::social::profile_images::worker::Health;
+
+    #[test]
+    fn the_sync_sources_are_asked_only_on_a_node_that_takes_profiles_from_them() {
+        let sources = |env: &[(&str, &str)]| {
+            let mut env = env.to_vec();
+            env.push(("DATABASE_URL", "postgres:///catalyst"));
+            super::sync_sources(&Config::parse_env_for_tests(env).unwrap()).unwrap()
+        };
+        // SYNC_SOURCE's loopback default, with sync and the read-through off.
+        assert_eq!(sources(&[]), None);
+        assert_eq!(
+            sources(&[("SYNC_SOURCE", "https://peer.example/content")]),
+            None
+        );
+        let peer = Some(vec!["https://peer.example/content".to_string()]);
+        for on in [("SYNC_ENABLED", "true"), ("READ_THROUGH_ENABLED", "true")] {
+            assert_eq!(
+                sources(&[on, ("SYNC_SOURCE", "https://peer.example/content")]),
+                peer,
+                "{on:?}"
+            );
+        }
+        assert_eq!(
+            sources(&[("SYNC_ENABLED", "true"), ("SYNC_SOURCE", "")]),
+            None
+        );
+    }
 
     async fn ask(app: &axum::Router, path: &str) -> (StatusCode, String) {
         let response = app

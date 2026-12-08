@@ -8,14 +8,20 @@
 //! A source holds an entity when `GET {source}/contents/{entity}` (its entity
 //! file, a few kilobytes) answers 2xx. Sources are read as sync downloads a
 //! file: with the sync client, which trusts the `SYNC_SOURCE` hosts, following
-//! at most two checked redirects. When none holds it, one 404 is enough to draw
-//! it here: a source that answers anything else, or not at all, does not hold
-//! back the profiles deployed here while another answers. With no source
-//! answering, the question stays open.
+//! at most two checked redirects. All are asked at once, and the first 2xx
+//! settles it, so a question takes at most one request's limit. When none
+//! holds it, one 404 is enough to draw it here: a source that answers anything
+//! else, or not at all, does not hold back the profiles deployed here while
+//! another answers. With no source answering, the question stays open.
 
 use std::time::Duration;
 
-use crate::http::{CheckedRedirectClient, get_following_checked_redirects, read_body_capped};
+use futures::StreamExt;
+use futures::stream::FuturesUnordered;
+
+use crate::http::{
+    CheckedRedirectClient, SendError, get_following_checked_redirects, read_body_capped,
+};
 
 /// One request's limit, its body included.
 const TIMEOUT: Duration = if cfg!(test) {
@@ -56,18 +62,26 @@ impl Peers {
     /// Whether a source holds `entity`, a deployment's id. `Err` names a
     /// source that could not answer, when no source answered at all.
     pub async fn hold(&self, entity: &str) -> Result<bool, String> {
+        let mut answers: FuturesUnordered<_> = self
+            .sources
+            .iter()
+            .map(|source| async move {
+                let url = format!("{source}/contents/{entity}");
+                let got = tokio::time::timeout(TIMEOUT, async {
+                    let resp =
+                        get_following_checked_redirects(&self.http, &url, MAX_REDIRECTS).await?;
+                    let status = resp.status();
+                    // A body past the cap only costs the connection.
+                    let _ = read_body_capped(resp, BODY_MAX).await;
+                    Ok::<_, SendError>(status)
+                })
+                .await;
+                (source, got)
+            })
+            .collect();
         let mut missing = false;
         let mut unanswered = None;
-        for source in &self.sources {
-            let url = format!("{source}/contents/{entity}");
-            let got = tokio::time::timeout(TIMEOUT, async {
-                let resp = get_following_checked_redirects(&self.http, &url, MAX_REDIRECTS).await?;
-                let status = resp.status();
-                // A body past the cap only costs the connection.
-                let _ = read_body_capped(resp, BODY_MAX).await;
-                Ok::<_, crate::http::SendError>(status)
-            })
-            .await;
+        while let Some((source, got)) = answers.next().await {
             match got {
                 Ok(Ok(status)) if status.is_success() => return Ok(true),
                 Ok(Ok(reqwest::StatusCode::NOT_FOUND)) => missing = true,

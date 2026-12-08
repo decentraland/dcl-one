@@ -76,8 +76,9 @@ event bus and no separate service for social events.
   `profile_images_jobs_total`), and `/profile-images` serves the origin's picture, or none
   while the origin has none. A profile no source holds is drawn once one source answered 404,
   so a source that is down does not hold back the profiles deployed here; when none answers,
-  the job goes back uncounted, as after a failed download. Without an origin, or with no
-  `SYNC_SOURCE`, every profile is drawn.
+  the job goes back uncounted, as after a failed download. Without an origin, or on a node that
+  takes no profile from `SYNC_SOURCE` (neither sync nor the read-through on, or no peer named),
+  every profile is drawn. The sources are asked for a whole claim at once, inside its lease.
 - **A failure costs the avatar, not the batch.** The renderer writes nothing for a run that
   holds an avatar it refuses, and nothing when it crashes. Each entry of such a shared run
   runs again alone, uncounted. Alone, a job is retried after 60 s, then 120 s, and ends
@@ -118,7 +119,7 @@ event bus and no separate service for social events.
 - Where a worker runs, a sync writes a job for every profile entity it stores, replaced
   ones included; the worker closes those `superseded` without a render, and `serve`'s hourly
   retention pass drops them a day later. With an origin, each current one costs the worker
-  a request to the sync sources (one when the first holds it) instead of a render. While a
+  a request to each sync source (about 3.6 KB each) instead of a render. While a
   source is down, a profile only it holds yet (the others behind it) is drawn here, and its
   stored pictures then win over the origin's. While no source answers, the profiles deployed
   here go back as after a failed download; after about two hours of that their runs count,

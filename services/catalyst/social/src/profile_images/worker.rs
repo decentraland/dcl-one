@@ -728,10 +728,10 @@ impl Worker {
     }
 
     /// With peers, what the sync sources say of each claimed profile that
-    /// could reach the renderer (a current profile with an avatar, not past
-    /// its attempts). All at once: one by one, a source that does not answer
-    /// would spend the lease's margin before the renderer starts, while at
-    /// once the claim waits at most a request's limit per source.
+    /// could reach the renderer (a current profile with an avatar, not
+    /// withheld or past its attempts). All at once: one by one, a source that
+    /// does not answer would spend the lease's margin before the renderer
+    /// starts, while at once the claim waits at most one request's limit.
     async fn ask_peers(
         &self,
         claimed: &[Claimed],
@@ -743,6 +743,7 @@ impl Worker {
         let asked: Vec<&str> = claimed
             .iter()
             .filter(|job| job.attempts <= self.settings.max_attempts)
+            .filter(|job| !self.storage.withholds(&job.entity_id))
             .filter(|job| {
                 seen.get(&job.entity_id).is_some_and(|s| {
                     s.entity_type == "profile"
