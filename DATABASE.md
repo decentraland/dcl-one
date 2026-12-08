@@ -45,7 +45,9 @@ the data and its operations.
    deployment ordering and must change atomically with accepted deployments; a
    rebuild must reproduce tie-breaking and deletion semantics. Peer cursors,
    failed retries and `local_entities` provenance are durable: a cache rebuild
-   must not discard them or infer local authority from peer data.
+   must not discard them or infer local authority from peer data. The one
+   exception is the history prune, which deletes the provenance row of a
+   superseded wearable or emote with its deployment.
 6. Keep frequently scanned keys and state small; fetch auth chains, metadata
    and blobs only where needed. Split out a payload relation only after
    measuring row width, updates and joins (TOAST already stores large values
