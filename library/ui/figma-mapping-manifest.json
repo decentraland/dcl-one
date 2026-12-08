@@ -10477,6 +10477,212 @@
       ]
     },
     {
+      "setId": "16809:46167",
+      "name": "searchbar-semi-transparent",
+      "page": "",
+      "kind": "set",
+      "properties": {
+        "List#16809:71": {
+          "type": "SLOT"
+        },
+        "size": {
+          "type": "VARIANT",
+          "default": "lg",
+          "options": [
+            "lg",
+            "sm",
+            "xs",
+            "md/mobile"
+          ]
+        },
+        "state": {
+          "type": "VARIANT",
+          "default": "idle",
+          "options": [
+            "idle",
+            "hover",
+            "history",
+            "predictive",
+            "not-found",
+            "results-shop",
+            "results-blog",
+            "focused",
+            "filled"
+          ]
+        }
+      },
+      "variants": [
+        {
+          "id": "16809:46168",
+          "name": "state=idle, size=lg",
+          "props": {
+            "size": "lg",
+            "state": "idle"
+          }
+        },
+        {
+          "id": "16809:46177",
+          "name": "state=hover, size=lg",
+          "props": {
+            "size": "lg",
+            "state": "hover"
+          }
+        },
+        {
+          "id": "19059:304",
+          "name": "state=focused, size=lg",
+          "props": {
+            "size": "lg",
+            "state": "focused"
+          }
+        },
+        {
+          "id": "19059:314",
+          "name": "state=filled, size=lg",
+          "props": {
+            "size": "lg",
+            "state": "filled"
+          }
+        },
+        {
+          "id": "16809:46186",
+          "name": "state=history, size=lg",
+          "props": {
+            "size": "lg",
+            "state": "history"
+          }
+        },
+        {
+          "id": "16809:46205",
+          "name": "state=predictive, size=lg",
+          "props": {
+            "size": "lg",
+            "state": "predictive"
+          }
+        },
+        {
+          "id": "16809:46247",
+          "name": "state=not-found, size=lg",
+          "props": {
+            "size": "lg",
+            "state": "not-found"
+          }
+        },
+        {
+          "id": "16809:46251",
+          "name": "state=results-shop, size=lg",
+          "props": {
+            "size": "lg",
+            "state": "results-shop"
+          }
+        },
+        {
+          "id": "16809:46278",
+          "name": "state=results-blog, size=lg",
+          "props": {
+            "size": "lg",
+            "state": "results-blog"
+          }
+        },
+        {
+          "id": "19059:324",
+          "name": "state=idle, size=sm",
+          "props": {
+            "size": "sm",
+            "state": "idle"
+          }
+        },
+        {
+          "id": "19059:334",
+          "name": "state=hover, size=sm",
+          "props": {
+            "size": "sm",
+            "state": "hover"
+          }
+        },
+        {
+          "id": "19059:344",
+          "name": "state=focused, size=sm",
+          "props": {
+            "size": "sm",
+            "state": "focused"
+          }
+        },
+        {
+          "id": "19059:354",
+          "name": "state=filled, size=sm",
+          "props": {
+            "size": "sm",
+            "state": "filled"
+          }
+        },
+        {
+          "id": "19059:364",
+          "name": "state=idle, size=xs",
+          "props": {
+            "size": "xs",
+            "state": "idle"
+          }
+        },
+        {
+          "id": "19059:374",
+          "name": "state=hover, size=xs",
+          "props": {
+            "size": "xs",
+            "state": "hover"
+          }
+        },
+        {
+          "id": "19059:384",
+          "name": "state=focused, size=xs",
+          "props": {
+            "size": "xs",
+            "state": "focused"
+          }
+        },
+        {
+          "id": "19059:394",
+          "name": "state=filled, size=xs",
+          "props": {
+            "size": "xs",
+            "state": "filled"
+          }
+        },
+        {
+          "id": "19160:7",
+          "name": "state=idle, size=md/mobile",
+          "props": {
+            "size": "md/mobile",
+            "state": "idle"
+          }
+        },
+        {
+          "id": "19163:3",
+          "name": "state=hover, size=md/mobile",
+          "props": {
+            "size": "md/mobile",
+            "state": "hover"
+          }
+        },
+        {
+          "id": "19160:17",
+          "name": "state=focused, size=md/mobile",
+          "props": {
+            "size": "md/mobile",
+            "state": "focused"
+          }
+        },
+        {
+          "id": "19160:27",
+          "name": "state=filled, size=md/mobile",
+          "props": {
+            "size": "md/mobile",
+            "state": "filled"
+          }
+        }
+      ]
+    },
+    {
       "setId": "16822:113",
       "name": "input-white",
       "page": "",

@@ -81,6 +81,13 @@ describe('FriendEntry', () => {
         onChat.mock.calls.length
       ]).toEqual([0, 1, 1])
     })
+
+    it('should give the portrait the HUD menu sound', () => {
+      expect(screen.getByRole('button', { name: 'Open menu' })).toHaveAttribute(
+        'data-ui-sound',
+        'menu'
+      )
+    })
   })
 
   describe('when the HUD row has its menu open', () => {

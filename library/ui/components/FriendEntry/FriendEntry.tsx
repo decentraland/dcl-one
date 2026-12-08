@@ -71,6 +71,7 @@ export function FriendEntry(props: FriendEntryProps) {
         type="button"
         className={styles.avatar}
         aria-label="Open menu"
+        data-ui-sound="menu"
         onClick={props.onAvatarMenu}
       >
         {props.avatar}
