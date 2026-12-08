@@ -10,7 +10,7 @@
     padding-inline: var(--dcl-space-8);
     border-radius: var(--dcl-radius-sm);
     background: var(--rarity-fill);
-    /* Figma keeps the white label on solid fills; design accepted the low contrast as decorative because the label text carries the rarity. */
+    /* Figma's white label on solid fills: named exception `raritytag-contrast` in docs/ui-standards.md. */
     color: var(--dcl-neutrals-white);
     overflow-wrap: anywhere;
   }
@@ -38,6 +38,7 @@
     margin: -1px;
     overflow: hidden;
     clip-path: inset(50%);
+    white-space: nowrap;
   }
 
   @media (forced-colors: active) {

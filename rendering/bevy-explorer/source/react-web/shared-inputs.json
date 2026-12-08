@@ -20651,7 +20651,7 @@
     },
     {
       "path": "library/ui/components/RarityTag/RarityTag.module.css",
-      "sha256": "9f4458be64ecb02f9e29456e81be0e6e48babf8049a538cfd9da5c11313bd8b7"
+      "sha256": "4265f7825b4357d31b7d0b958473cff9c95964381a627d7c0a33381ad99dfd95"
     },
     {
       "path": "library/ui/components/RarityTag/RarityTag.tsx",
