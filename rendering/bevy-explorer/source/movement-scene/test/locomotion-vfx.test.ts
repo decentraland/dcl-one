@@ -8,8 +8,8 @@ import { Color4, Quaternion, Vector3 } from '@dcl/sdk/math'
 import { ModelState } from '../src/animation-parameters'
 import {
   ANKLE_HEIGHT, BurstEmitters, BurstPool, DUST, DUST_FRAMES, DUST_INTERVAL, DUST_SHEET, DUST_SIDES, DUST_TICK, dustSheet,
-  Emitter, FOOT_DUST, FootDust, Glide, GLIDER_WIND, GliderWind, JOG_DUST, LEAD_FRAME, LocomotionVfx, MovementEvents, RING,
-  RING_SIDES, ringSheet, ROLL_ARC, RUN_DUST, slotsFor, STEP_LEAD, StepGait, StepsAhead, Wind, WIND_PARTICLES,
+  Emitter, FOOT_DUST, FootDust, JOG_DUST, LEAD_FRAME, LocomotionVfx, MovementEvents, RING, RING_SIDES, ringSheet, ROLL_ARC,
+  RUN_DUST, slotsFor, STEP_LEAD, StepGait, StepsAhead,
 } from '../src/locomotion-vfx'
 import { CHARACTER_ANIMATOR, LOCOMOTION } from '../src/character-animator'
 import { AIR_JUMP_SOUND, Foot, Footstep, SoundTick, STEP_MARKS, STEPS } from '../src/sounds'
@@ -26,7 +26,6 @@ import { seeded } from './random'
 import { Heard, name, Scene, STEP } from './scene'
 
 const NONE: MovementEvents = { jump: false, airJump: false, landing: false }
-const GROUND: Glide = { gliding: false, horizontalSpeed: 0 }
 // a tick on which the `src` clip plays the `foot`'s footstep sound
 const step = (src: string, foot: Foot = 'right'): Footstep => ({ src, foot })
 
@@ -256,24 +255,18 @@ class Recorder implements Emitter {
   }
 }
 
-// A wind that records the glide of each tick.
-class WindRecorder implements Wind {
-  updates: [boolean, number][] = []
-  update(gliding: boolean, horizontalSpeed: number) { this.updates.push([gliding, horizontalSpeed]) }
-}
-
 test('dust puffs at most once a DUST_INTERVAL for jumps and for landings apart; the ring every air jump', () => {
   const dust = new Recorder()
   const ring = new Recorder()
   const feet = new Recorder()
-  const vfx = new LocomotionVfx(dust, ring, feet, new WindRecorder())
-  vfx.update(1, { ...NONE, jump: true }, [], GROUND)
-  vfx.update(1.1, { ...NONE, landing: true }, [], GROUND) // a landing does not wait for the jump's puff
-  vfx.update(1.2, { ...NONE, jump: true }, [], GROUND) // too soon after the last jump puff
-  vfx.update(1.25, { ...NONE, jump: true }, [], GROUND)
-  vfx.update(1.3, { ...NONE, landing: true }, [], GROUND) // too soon after the last landing puff
-  vfx.update(1.3, { ...NONE, airJump: true }, [], GROUND)
-  vfx.update(1.31, { ...NONE, airJump: true }, [], GROUND)
+  const vfx = new LocomotionVfx(dust, ring, feet)
+  vfx.update(1, { ...NONE, jump: true }, [])
+  vfx.update(1.1, { ...NONE, landing: true }, []) // a landing does not wait for the jump's puff
+  vfx.update(1.2, { ...NONE, jump: true }, []) // too soon after the last jump puff
+  vfx.update(1.25, { ...NONE, jump: true }, [])
+  vfx.update(1.3, { ...NONE, landing: true }, []) // too soon after the last landing puff
+  vfx.update(1.3, { ...NONE, airJump: true }, [])
+  vfx.update(1.31, { ...NONE, airJump: true }, [])
   assert.deepEqual(dust.bursts, [1, 1.1, 1 + DUST_INTERVAL])
   assert.deepEqual(ring.bursts, [1.3, 1.31])
   assert.equal(dust.ticks, 7, 'the pools advance on every tick, with or without an event')
@@ -284,11 +277,11 @@ test('dust puffs at most once a DUST_INTERVAL for jumps and for landings apart; 
 
 test('a puff the pool drops does not hold the next one back', () => {
   const dust = new Recorder()
-  const vfx = new LocomotionVfx(dust, new Recorder(), new Recorder(), new WindRecorder())
+  const vfx = new LocomotionVfx(dust, new Recorder(), new Recorder())
   dust.accepting = false
-  vfx.update(1, { ...NONE, jump: true }, [], GROUND)
+  vfx.update(1, { ...NONE, jump: true }, [])
   dust.accepting = true
-  vfx.update(1.1, { ...NONE, jump: true }, [], GROUND)
+  vfx.update(1.1, { ...NONE, jump: true }, [])
   assert.deepEqual(dust.bursts, [1.1])
 })
 
@@ -590,12 +583,12 @@ test("a pool's emitters show the lump from their own sides in turn, so one puff 
 
 test('footstep dust puffs on each tick its step sounds, at any gap the sounds leave, and on no other', () => {
   const feet = new Recorder()
-  const vfx = new LocomotionVfx(new Recorder(), new Recorder(), feet, new WindRecorder())
-  vfx.update(1, NONE, [], GROUND) // no step this tick
-  vfx.update(2, NONE, [step(LOCOMOTION.walk, 'right')], GROUND)
-  vfx.update(2.1, NONE, [step(LOCOMOTION.jog, 'left')], GROUND)
-  vfx.update(2.2, NONE, [step(LOCOMOTION.run, 'left')], GROUND)
-  vfx.update(2.25, NONE, [], GROUND)
+  const vfx = new LocomotionVfx(new Recorder(), new Recorder(), feet)
+  vfx.update(1, NONE, []) // no step this tick
+  vfx.update(2, NONE, [step(LOCOMOTION.walk, 'right')])
+  vfx.update(2.1, NONE, [step(LOCOMOTION.jog, 'left')])
+  vfx.update(2.2, NONE, [step(LOCOMOTION.run, 'left')])
+  vfx.update(2.25, NONE, [])
   assert.deepEqual(feet.bursts, [2, 2.1, 2.2])
   assert.deepEqual(feet.gaits, ['walk', 'jog', 'run'], "each gait's puff on its step")
   assert.deepEqual(feet.feet, ['right', 'left', 'left'], 'at the foot the step names')
@@ -608,7 +601,7 @@ const TICK = 1 / 30, JITTER = 0.033
 // (scene.ts), wired as index.ts wires them. The ticks that sound a step, and the feet's puffs.
 function stepDust(gait: ModelState['gait'], speed: number, dt: () => number, seconds = 20) {
   const feet = new Recorder()
-  const scene = new Scene(new LocomotionVfx(new Recorder(), new Recorder(), feet, new WindRecorder()))
+  const scene = new Scene(new LocomotionVfx(new Recorder(), new Recorder(), feet))
   for (let t = 0; t < seconds;) {
     const d = dt()
     scene.tick(model({ gait, horizontalSpeed: speed }), 0, d)
@@ -899,11 +892,11 @@ test('a tick whose report reaches past two marks takes both, and takes neither a
   assert.deepEqual(puffs.flat(), [], 'the left foot heard, and the clip short of the next right foot')
 })
 
-// The effects of each tick as the scene's tick hands them: its time, events, step and glide.
+// The effects of each tick as the scene's tick hands them: its time, events and steps.
 class TickRecorder {
-  ticks: { now: number; events: MovementEvents; steps: readonly Footstep[]; glide: Glide }[] = []
-  update(now: number, events: MovementEvents, steps: readonly Footstep[], glide: Glide) {
-    this.ticks.push({ now, events, steps, glide })
+  ticks: { now: number; events: MovementEvents; steps: readonly Footstep[] }[] = []
+  update(now: number, events: MovementEvents, steps: readonly Footstep[]) {
+    this.ticks.push({ now, events, steps })
   }
 }
 
@@ -924,20 +917,12 @@ test("each tick hands the effects the step the dust takes on that tick, at the s
 
 test("a footstep puff the foot's emitter drops does not hold the next step's back", () => {
   const feet = new Recorder()
-  const vfx = new LocomotionVfx(new Recorder(), new Recorder(), feet, new WindRecorder())
+  const vfx = new LocomotionVfx(new Recorder(), new Recorder(), feet)
   feet.accepting = false
-  vfx.update(1, NONE, [step(LOCOMOTION.run)], GROUND)
+  vfx.update(1, NONE, [step(LOCOMOTION.run)])
   feet.accepting = true
-  vfx.update(1.1, NONE, [step(LOCOMOTION.run)], GROUND)
+  vfx.update(1.1, NONE, [step(LOCOMOTION.run)])
   assert.deepEqual(feet.bursts, [1.1])
-})
-
-test("the effects hand each tick's glide to the glider wind", () => {
-  const wind = new WindRecorder()
-  const vfx = new LocomotionVfx(new Recorder(), new Recorder(), new Recorder(), wind)
-  vfx.update(1, NONE, [], GROUND)
-  vfx.update(1.1, NONE, [], { gliding: true, horizontalSpeed: 6 })
-  assert.deepEqual(wind.updates, [[false, 0], [true, 6]])
 })
 
 // The pose the engine writes back to a foot's attached entity: its position from the player's, not turned into the
@@ -1076,9 +1061,6 @@ test("a jogging and a running step's puffs: lumps kicked back low along the grou
   assert.ok(footDust.burst(1.5, 'run', 'left'), "the run's emitters play again once their puffs are gone")
 })
 
-const isPlaying = (e: Entity) => ParticleSystem.get(e).playbackState === PBParticleSystem_PlaybackState.PS_PLAYING
-const emitting = (e: Entity) => isPlaying(e) && ParticleSystem.get(e).active !== false
-
 // degrees clockwise on screen: the roll the engine gives a camera-facing particle of `entity` at its start, the Euler Z
 // angle of its start rotation, in (-180, 180]
 function rollOf(entity: Entity): number {
@@ -1161,90 +1143,6 @@ test("each emitter rolls its lumps its own way, apart from the emitters before a
   }
 })
 
-test("the glider's wind waits stopped in two emitters by the glider's wing, 2.6 m up, facing back and turned out to each side", () => {
-  const wind = new GliderWind()
-  wind.init()
-  assert.equal(wind.emitters.length, 2)
-  const sides = wind.emitters.map((entity) => {
-    const { parent, position, rotation, scale } = Transform.get(entity)
-    assert.equal(AvatarAttach.get(parent!).anchorPointId, AvatarAnchorPointType.AAPT_POSITION, 'it moves with the avatar')
-    assert.equal(position.y, GLIDER_WIND.wing)
-    assert.ok(position.z < 0, 'behind the avatar')
-    const axis = Vector3.rotate(Vector3.Forward(), rotation)
-    assert.ok(Math.abs(axis.y) < 1e-6, 'level')
-    assert.ok(axis.z < 0, 'back')
-    assert.ok(Math.sign(axis.x) === Math.sign(position.x), 'out to its side')
-    const out = (Math.atan2(Math.abs(axis.x), -axis.z) * 180) / Math.PI
-    assert.ok(Math.abs(out - GLIDER_WIND.out) < 1e-6, `turned out ${out} degrees`)
-    assert.ok(scale.y < 1 && scale.x === 1 && scale.z === 1, 'its disc flattened up and down')
-    const particles = ParticleSystem.get(entity)
-    assert.equal(particles.playbackState, PBParticleSystem_PlaybackState.PS_STOPPED)
-    assert.equal(particles.simulationSpace, PBParticleSystem_SimulationSpace.PSS_LOCAL, 'its streaks move with the avatar')
-    assert.equal(particles.faceTravelDirection, true, 'each streak along its travel')
-    assert.equal(particles.texture?.src, 'assets/textures/streak.png')
-    return position.x
-  })
-  assert.deepEqual(sides, [-GLIDER_WIND.side, GLIDER_WIND.side])
-})
-
-test("the glider's wind blows its rate from both sides, the first streak as it starts, and holds every streak it blows", () => {
-  const { rate, bursts, lifetime, maxParticles, loop } = WIND_PARTICLES
-  assert.equal(2 * rate!, GLIDER_WIND.rate)
-  assert.deepEqual(bursts?.values, [{ time: 0, count: 1 }], 'the first streak as the wind starts')
-  assert.equal(loop, true)
-  assert.ok(maxParticles! >= Math.ceil(rate! * lifetime!) + 1, 'room for every streak of its life and the first')
-})
-
-test("each streak of the glider's wind fades from its start to clear at its end", () => {
-  const { start, end } = WIND_PARTICLES.colorOverTime!
-  assert.ok(start!.a >= 0.9, `${start!.a} opaque at its start`)
-  assert.equal(end!.a, 0, 'clear at its end')
-  assert.deepEqual([start!.r, start!.g, start!.b, end!.r, end!.g, end!.b], [1, 1, 1, 1, 1, 1], 'white: the texture is the streak')
-})
-
-test("the glider's wind plays while the avatar glides, blows only faster than 1 m/s across the ground, and stops at once when the glider closes", () => {
-  const wind = new GliderWind()
-  wind.init()
-  const states = () => wind.emitters.map((e) => [isPlaying(e), emitting(e)])
-  wind.update(false, 8)
-  assert.deepEqual(states(), [[false, false], [false, false]], 'not gliding')
-  wind.update(true, 1)
-  assert.deepEqual(states(), [[true, false], [true, false]], 'gliding, too slow for the wind')
-  wind.update(true, 6)
-  assert.deepEqual(states(), [[true, true], [true, true]], 'the wind blows')
-  wind.update(true, 0.5)
-  assert.deepEqual(states(), [[true, false], [true, false]], 'too slow: no more streaks, those blown live on')
-  wind.update(false, 6)
-  assert.deepEqual(states(), [[false, false], [false, false]], 'the glider closes: stopped, which clears the streaks')
-})
-
-test('a glide whose speed dips under 1 m/s on every other tick keeps its emitters playing: the first streak plays once', () => {
-  const wind = new GliderWind()
-  wind.init()
-  wind.update(true, 6)
-  for (let i = 1; i < 120; i++) {
-    wind.update(true, i % 2 === 0 ? 0.99 : 1.01)
-    // a restart from stopped would play the first streak's burst again
-    for (const entity of wind.emitters) assert.ok(isPlaying(entity), `stopped on tick ${i}`)
-  }
-})
-
-// Where a streak shows next to the glider's wing depends on the avatar and the glide clip it plays, which only the
-// running client shows; here, the streak in its emitter's own terms.
-test("a streak's front end stays where its emitter starts it as it grows back and drifts, at every length", () => {
-  const { initialSize, sizeOverTime, initialVelocitySpeed, lifetime } = WIND_PARTICLES
-  for (const length of [initialSize!.start, initialSize!.end]) {
-    // the streak's middle travels from the emitter along its axis; its front end is half its length ahead
-    const { start: grow, end: grown } = sizeOverTime!
-    const sizeAt = (t: number) => length * (grow + ((grown - grow) * t) / lifetime!)
-    const frontAt = (t: number) => initialVelocitySpeed!.start * t - sizeAt(t) / 2
-    for (let t = 0; t <= lifetime!; t += lifetime! / 10) {
-      const moved = frontAt(t) - frontAt(0)
-      assert.ok(Math.abs(moved) < 0.05, `${moved} m from where it started at ${t} s, ${length} m long`)
-    }
-  }
-})
-
 // The effects on a steep face follow its sounds: a slide puffs no footstep dust; reaching the ground at its foot is a
 // landing, with its dust, after a drop of more than the landing sound's 0.5 m only; a jump pressed on the slide is an
 // air jump, with its ring, and one pressed stuck on the face a ground jump, with its dust; getting stuck on the face
@@ -1254,7 +1152,7 @@ test("a slide down a steep face puffs no footstep dust, and its foot, a jump on 
   // and 0.51 m either side of the landing sound's, and a long one
   for (const ticks of [19, 20, 80]) {
     const feet = new Recorder()
-    const player = new EventPlayer(new LocomotionVfx(new Recorder(), new Recorder(), feet, new WindRecorder()))
+    const player = new EventPlayer(new LocomotionVfx(new Recorder(), new Recorder(), feet))
     player.moving = { gait: 'run', horizontalSpeed: 6 }
     player.ticks(120, true)
     const running = feet.bursts.length

@@ -45,13 +45,4 @@ export const REFERENCE = {
     seen: { goneBy: 0.243 }, // s after the air jump
     measured: MEASURED.airJumpRing,
   },
-  gliderWind: {
-    // emits only while gliding faster than 1 m/s; a streak is a trail that lives `lifetime`
-    code: { lifetime: 1.6 },
-    seen: {
-      streaks: [3, 4] as Range, // seen at once, both sides
-      width: 0.02,
-      length: [2, 4] as Range,
-    },
-  },
 } as const

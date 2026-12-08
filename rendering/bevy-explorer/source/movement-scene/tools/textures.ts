@@ -234,47 +234,11 @@ export function dust(mesh: Mesh, side: number, melt: Melt = DUST_MELT): Image {
   return { width, height, rgba }
 }
 
-// ---------------------------------------------------------------- the wind's streak
-
-// The glider's wind: a particle turned along its travel, drawn as a thin white streak down the middle of its square,
-// clear at its edges, fading in and out over a short way at each end and as opaque as its middle between them: a
-// particle's square is as long as its streak, so a streak that shows over most of its length keeps the square small.
-// Every texel is white, the clear ones too, so the filtered streak has no dark fringe. STREAK_WIDTH texels across the
-// particle, STREAK_LENGTH along it.
-export const STREAK_WIDTH = 256
-export const STREAK_LENGTH = 512
-// texels: the streak's half width
-export const STREAK_HALF_WIDTH = 1.5
-// its opacity in its middle
-export const STREAK_OPACITY = 0.45
-// of its length: each end's fade
-export const STREAK_END = 0.1
-// of its length: the streak at least half as opaque as its middle, from the middle of one end's fade to the other's
-export const STREAK_SEEN_LENGTH = 1 - STREAK_END
-
-// The streak's opacity at texel (x, y).
-export function streakAlpha(x: number, y: number): number {
-  const across = Math.abs(x + 0.5 - STREAK_WIDTH / 2) / STREAK_HALF_WIDTH
-  const v = (y + 0.5) / STREAK_LENGTH
-  const end = Math.min(Math.min(v, 1 - v) / STREAK_END, 1)
-  return across >= 1 ? 0 : STREAK_OPACITY * (1 - across * across) ** 2 * end * end * (3 - 2 * end)
-}
-
-export function streak(): Image {
-  const rgba = new Uint8Array(STREAK_WIDTH * STREAK_LENGTH * 4)
-  for (let y = 0; y < STREAK_LENGTH; y++) {
-    for (let x = 0; x < STREAK_WIDTH; x++) {
-      rgba.set([255, 255, 255, Math.round(255 * streakAlpha(x, y))], (y * STREAK_WIDTH + x) * 4)
-    }
-  }
-  return { width: STREAK_WIDTH, height: STREAK_LENGTH, rgba }
-}
-
-// The textures by file name, the dust's and the ring's baked from the lump's mesh.
+// The textures by file name, the dust's and the ring's, baked from the lump's mesh.
 export function textures(mesh: Mesh): Record<string, () => Image> {
   const sheets = Array.from({ length: DUST_SIDES }, (_, side) => [dustFile(side), () => dust(mesh, side)])
   const rings = Array.from({ length: RING_SIDES }, (_, side) => [ringFile(side), () => dust(mesh, side, RING_MELT)])
-  return { ...Object.fromEntries(sheets), ...Object.fromEntries(rings), 'streak.png': streak }
+  return { ...Object.fromEntries(sheets), ...Object.fromEntries(rings) }
 }
 
 function chunk(type: string, data: Uint8Array): Buffer {

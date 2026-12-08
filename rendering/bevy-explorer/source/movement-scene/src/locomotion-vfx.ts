@@ -1,8 +1,8 @@
 // The local player's locomotion effects: dust where a jump leaves the ground and where a fall lands, a ring where an
-// air jump starts, dust at the foot of each footstep, and the glider's wind. The dust and the ring play on the jumps,
-// air jumps and landings the scene's sounds hear (sounds.ts), and the footstep dust on the steps they hear, each taken
-// up to a few frames sooner (StepsAhead). The scene draws them all with the SDK's ParticleSystem, from a fixed set of
-// emitters that cost nothing while they wait.
+// air jump starts, and dust at the foot of each footstep. The dust and the ring play on the jumps, air jumps and
+// landings the scene's sounds hear (sounds.ts), and the footstep dust on the steps they hear, each taken up to a few
+// frames sooner (StepsAhead). The scene draws them all with the SDK's ParticleSystem, from a fixed set of emitters that
+// cost nothing while they wait.
 import {
   AvatarAnchorPointType, AvatarAttach, engine, Entity, ParticleSystem, PBParticleSystem, PBParticleSystem_BlendMode,
   PBParticleSystem_PlaybackState, PBParticleSystem_SimulationSpace, Transform,
@@ -383,13 +383,6 @@ function underFoot(bone: Place, rotation: Quaternion.ReadonlyQuaternion): Place 
   };
 }
 
-export type Wind = {
-  update(gliding: boolean, horizontalSpeed: number): void;
-};
-
-// The glide on a tick: whether the avatar glides, and its speed across the ground in m/s.
-export type Glide = { gliding: boolean; horizontalSpeed: number };
-
 // The gait of a step's clip.
 const stepGait = (src: string): StepGait => (src === LOCOMOTION.run ? 'run' : src === LOCOMOTION.jog ? 'jog' : 'walk');
 
@@ -397,17 +390,13 @@ export class LocomotionVfx {
   private lastJumpDust = -Infinity;
   private lastLandingDust = -Infinity;
 
-  constructor(
-    private readonly dust: Emitter, private readonly ring: Emitter, private readonly feet: FeetEmitter,
-    private readonly wind: Wind,
-  ) {}
+  constructor(private readonly dust: Emitter, private readonly ring: Emitter, private readonly feet: FeetEmitter) {}
 
-  // A tick at `now` s: its events, the steps the footstep dust takes on it (StepsAhead) and the glide.
-  update(now: number, events: MovementEvents, steps: readonly Footstep[], glide: Glide) {
+  // A tick at `now` s: its events and the steps the footstep dust takes on it (StepsAhead).
+  update(now: number, events: MovementEvents, steps: readonly Footstep[]) {
     this.dust.tick(now);
     this.ring.tick(now);
     this.feet.tick(now);
-    this.wind.update(glide.gliding, glide.horizontalSpeed);
     // every step taken puffs: StepsAhead holds them apart
     for (const step of steps) this.feet.burst(now, stepGait(step.src), step.foot);
     if (events.jump && now - this.lastJumpDust >= DUST_INTERVAL && this.dust.burst(now)) {
@@ -537,101 +526,10 @@ function marksBetween(from: number, to: number, duration: number, marks: number[
 // the landing the sounds heard on this tick, so they play with their sounds, and the footstep dust the steps `steps`
 // takes. The clips the sounds play on the tick.
 export function soundsThenEffects(
-  sounds: AvatarSounds, steps: StepsAhead, vfx: Pick<LocomotionVfx, 'update'>, t: SoundTick, glide: Glide,
+  sounds: AvatarSounds, steps: StepsAhead, vfx: Pick<LocomotionVfx, 'update'>, t: SoundTick,
 ): string[] {
   const clips = sounds.update(t);
   const events = { jump: sounds.heardJump, airJump: sounds.heardAirJump, landing: sounds.heardLanding };
-  vfx.update(t.time, events, steps.update(t, sounds.heardStep, sounds.stepTime), glide);
+  vfx.update(t.time, events, steps.update(t, sounds.heardStep, sounds.stepTime));
   return clips;
-}
-
-// ---------------------------------------------------------------- glider wind
-
-// m/s: the glider throws wind while it glides faster than this across the ground.
-const GLIDER_WIND_SPEED = 1;
-
-// The glider's wind: thin streaks behind its wing, each a particle turned along its travel (`faceTravelDirection`)
-// with a streak texture that tools/textures.ts bakes. Two emitters, one each side, throw them back and out from the
-// wing's line, so they fan out to the sides. The emitters hang under an entity attached to the avatar and simulate
-// there (local space), so the streaks move with it. A streak grows back from its front end as it drifts back, and
-// fades as it goes.
-export const GLIDER_WIND = {
-  // streaks a second, both sides together
-  rate: 4,
-  // s: a streak's life
-  life: 1.6,
-  // m: the wing's height above the feet in the glide clips
-  wing: 2.6,
-  // m: each side's emitter out from the middle, and behind the wing
-  side: 1,
-  behind: 0.75,
-  // m: across an emitter's disc, which the emitter flattens to `flat` of it up and down
-  spread: 0.75,
-  flat: 0.6,
-  // degrees: each side's turn out, and the spread of its streaks about it
-  out: 30,
-  fan: 12,
-  // m: a streak's length at its end, which it grows to from `grow` of it
-  length: [2.9, 3.3],
-  grow: 0.75,
-} as const;
-// m/s: a streak drifts back as far as it grows, so its front end stays where it started
-const WIND_DRIFT = ((1 - GLIDER_WIND.grow) * (GLIDER_WIND.length[0] + GLIDER_WIND.length[1])) / 4 / GLIDER_WIND.life;
-const STREAK = { src: 'assets/textures/streak.png' };
-
-// A side's streaks: the first as the wind starts, then at the side's share of the rate.
-export const WIND_PARTICLES: PBParticleSystem = {
-  loop: true,
-  rate: GLIDER_WIND.rate / 2,
-  bursts: { values: [{ time: 0, count: 1 }] },
-  maxParticles: Math.ceil((GLIDER_WIND.rate / 2) * GLIDER_WIND.life) + 1,
-  lifetime: GLIDER_WIND.life,
-  initialSize: { start: GLIDER_WIND.length[0], end: GLIDER_WIND.length[1] },
-  sizeOverTime: { start: GLIDER_WIND.grow, end: 1 },
-  initialVelocitySpeed: { start: WIND_DRIFT, end: WIND_DRIFT },
-  colorOverTime: { start: Color4.White(), end: Color4.create(1, 1, 1, 0) },
-  texture: STREAK,
-  faceTravelDirection: true,
-  blendMode: PBParticleSystem_BlendMode.PSB_ALPHA,
-  simulationSpace: PBParticleSystem_SimulationSpace.PSS_LOCAL,
-  shape: { $case: 'cone', cone: { angle: GLIDER_WIND.fan, radius: GLIDER_WIND.spread } },
-};
-
-// The emitters wait stopped and play while the avatar glides; they emit while it glides faster than
-// GLIDER_WIND_SPEED across the ground, so a glide too slow for the wind starts no streak but lets those started live
-// on. When the glider closes they stop, and the engine clears their streaks at once.
-export class GliderWind implements Wind {
-  readonly emitters: Entity[] = [];
-  private gliding = false;
-  private blowing = false;
-
-  init() {
-    const avatar = engine.addEntity();
-    AvatarAttach.create(avatar, { anchorPointId: AvatarAnchorPointType.AAPT_POSITION });
-    const { wing, side, behind, out, flat } = GLIDER_WIND;
-    for (const x of [-1, 1]) {
-      const entity = engine.addEntity();
-      // the avatar faces its forward: the emitter faces back, turned out to its side
-      Transform.create(entity, {
-        parent: avatar,
-        position: Vector3.create(x * side, wing, -behind),
-        rotation: Quaternion.fromEulerDegrees(0, 180 - x * out, 0),
-        scale: Vector3.create(1, flat, 1),
-      });
-      ParticleSystem.create(entity, { ...WIND_PARTICLES, playbackState: PBParticleSystem_PlaybackState.PS_STOPPED, active: false });
-      this.emitters.push(entity);
-    }
-  }
-
-  update(gliding: boolean, horizontalSpeed: number) {
-    const blowing = gliding && horizontalSpeed > GLIDER_WIND_SPEED;
-    if (gliding === this.gliding && blowing === this.blowing) return;
-    this.gliding = gliding;
-    this.blowing = blowing;
-    for (const entity of this.emitters) {
-      const particles = ParticleSystem.getMutable(entity);
-      particles.playbackState = gliding ? PBParticleSystem_PlaybackState.PS_PLAYING : PBParticleSystem_PlaybackState.PS_STOPPED;
-      particles.active = blowing;
-    }
-  }
 }

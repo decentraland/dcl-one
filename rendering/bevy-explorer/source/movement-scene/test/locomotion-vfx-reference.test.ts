@@ -1,18 +1,16 @@
 // The movement effects' configs against the reference client's numbers (fixtures/reference-vfx.ts), through the model
 // of the engine's particles (particle-model.ts). Only what a model without pixels can answer: how big the particles'
-// quads are and how much of a quad the texture draws, how long they live and show, which sprite frame each engine
-// frame shows, and for the glider's wind how many streaks show at once. Where a puff shows next to the avatar, how high
-// it rises, the ring's width over time, colour and brightness need a render and are checked there.
+// quads are and how much of a quad the texture draws, how long they live and show, and which sprite frame each engine
+// frame shows. Where a puff shows next to the avatar, how high it rises, the ring's width over time, colour and
+// brightness need a render and are checked there.
 //
 // A check the current effects miss is listed by name in KNOWN_GAPS and runs inverted: it fails once the gap closes, so
 // the name comes off the list and the check holds from then on.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { Quaternion, Vector3 } from '@dcl/sdk/math'
-import {
-  DUST, DUST_FRAMES, DUST_INTERVAL, FOOT_DUST, GLIDER_WIND, JOG_DUST, RING, ringSheet, RUN_DUST, WIND_PARTICLES,
-} from '../src/locomotion-vfx'
-import { DUST_MELT, LUMP_EXTENT, Melt, RING_MELT, STREAK_HALF_WIDTH, STREAK_SEEN_LENGTH, STREAK_WIDTH } from '../tools/textures'
+import { DUST, DUST_FRAMES, DUST_INTERVAL, FOOT_DUST, JOG_DUST, RING, ringSheet, RUN_DUST } from '../src/locomotion-vfx'
+import { DUST_MELT, LUMP_EXTENT, Melt, RING_MELT } from '../tools/textures'
 import { FRAME_SPACING_MS, Range, REFERENCE, Stat } from './fixtures/reference-vfx'
 import { colourAt, Draws, Emitter, emitterOf, frameAt, GRAVITY, Particle, run, sizeAt, spawn, step } from './particle-model'
 import { seeded } from './random'
@@ -107,13 +105,13 @@ test('the model colours a particle as the engine does: its initial colour, drawn
 test('the model knows only a cone; every effect is one', () => {
   assert.throws(() => emitterOf({ lifetime: 1 } as any), /only a cone/, 'a point emitter')
   assert.throws(() => emitterOf({ lifetime: 1, shape: { $case: 'sphere', sphere: {} } } as any), /only a cone/)
-  for (const ps of [DUST.particles, RING.particles, FOOT_DUST.particles, JOG_DUST.particles, RUN_DUST.particles, WIND_PARTICLES]) {
+  for (const ps of [DUST.particles, RING.particles, FOOT_DUST.particles, JOG_DUST.particles, RUN_DUST.particles]) {
     assert.equal(ps.shape?.$case, 'cone')
   }
 })
 
 test("the movement effects use no forces and no velocity limit: their particles' paths are straight lines the model gives exactly", () => {
-  for (const ps of [DUST.particles, RING.particles, FOOT_DUST.particles, JOG_DUST.particles, RUN_DUST.particles, WIND_PARTICLES]) {
+  for (const ps of [DUST.particles, RING.particles, FOOT_DUST.particles, JOG_DUST.particles, RUN_DUST.particles]) {
     assert.equal(ps.gravity ?? 0, 0)
     assert.equal(ps.additionalForce, undefined)
     assert.equal(ps.limitVelocity, undefined)
@@ -207,47 +205,6 @@ for (const [name, effect, range, stat] of [
   const tol = Math.max(0.03, 2 * stat.se)
   check(`${name}: lumps first seen as large as the reference's`, Math.abs(m - stat.median) <= tol,
     `${f3(m)} m (median) vs the reference's ${f3(stat.median)} m, ${f3(tol)} m either way`)
-}
-
-// ---------------------------------------------------------------- the glider's wind
-
-// m: a streak's half-opaque length and width at its quad's size (tools/textures.ts streakAlpha): along it
-// STREAK_SEEN_LENGTH of the quad (textures.test.ts measures the baked streak), across it (1 - a²)² of
-// STREAK_HALF_WIDTH texels of STREAK_WIDTH. The emitter's scale squashes its streaks' places and travel up and down
-// only (locomotion-vfx.test.ts checks it); the quad is unscaled.
-const STREAK_LENGTH_SHARE = STREAK_SEEN_LENGTH
-const STREAK_WIDTH_SHARE = (2 * STREAK_HALF_WIDTH * Math.sqrt(1 - Math.SQRT1_2)) / STREAK_WIDTH
-
-// A streak's states over its life, in the emitter's own space, and those at least half as opaque as at its start: the
-// streaks a frame shows.
-function windStreaks() {
-  const em = emitterOf(WIND_PARTICLES)
-  const draw = seeded(3)
-  const states: Particle[] = []
-  for (let i = 0; i < 400; i++) {
-    const d: Draws = { radius: draw(), around: draw(), speed: draw(), size: draw(), colour: draw() }
-    states.push(...run(spawn(em, Vector3.Zero(), Quaternion.Identity(), d), em, frames(em.lifetime)))
-  }
-  const opacity = (p: Particle) => colourAt(p, em)[3]
-  const seen = states.filter((p) => opacity(p) >= 0.5 * opacity({ ...p, age: 0 }))
-  return { em, states, seen }
-}
-
-{
-  const { em, states, seen } = windStreaks()
-  const w = median(seen.map((p) => sizeAt(p, em) * STREAK_WIDTH_SHARE))
-  const l = median(seen.map((p) => sizeAt(p, em) * STREAK_LENGTH_SHARE))
-  // both sides' streaks a second, times how long each shows
-  const showing = 2 * WIND_PARTICLES.rate! * em.lifetime * (seen.length / states.length)
-  const ref = REFERENCE.gliderWind
-  check('the wind: a streak is as thin as the reference\'s', Math.abs(w - ref.seen.width) <= 0.01,
-    `${f3(w)} m wide (median while it shows, half opaque) vs ${ref.seen.width} m`)
-  check('the wind: a streak is as long as the reference\'s', within(l, ref.seen.length),
-    `${f2(l)} m long (median while it shows, half opaque) vs ${ref.seen.length[0]} to ${ref.seen.length[1]} m`)
-  check('the wind: a streak lives as long as the reference\'s', Math.abs(em.lifetime - ref.code.lifetime) <= 0.1,
-    `${em.lifetime} s vs ${ref.code.lifetime} s`)
-  check('the wind: as many streaks show at once as the reference\'s', within(showing, ref.seen.streaks),
-    `${f2(showing)} at once (both sides) vs ${ref.seen.streaks[0]} to ${ref.seen.streaks[1]}`)
 }
 
 test('every known gap names a check', () => {

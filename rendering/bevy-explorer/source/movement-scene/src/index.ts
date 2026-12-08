@@ -16,7 +16,7 @@ import { AnimationParameters, emoteWaits, LocomotionClip } from './animation-par
 import { GLIDER_LOOPS, GliderLoop, GliderLoopName, GliderLoopSource, GliderSound, gliderLoopSources, writeGliderLoops } from './glider-sound';
 import { AvatarSounds, SOUND_FILES } from './sounds';
 import {
-  BurstEmitters, DUST, FootDust, GliderWind, LocomotionVfx, RING, soundsThenEffects, StepsAhead,
+  BurstEmitters, DUST, FootDust, LocomotionVfx, RING, soundsThenEffects, StepsAhead,
 } from './locomotion-vfx';
 
 // Every GLB clip the scene can drive and every sound it plays, pre-loaded by a single AssetLoad entity in main(). The
@@ -44,7 +44,6 @@ export function main() {
   dust.init(engine.PlayerEntity);
   ring.init(engine.PlayerEntity);
   footDust.init();
-  gliderWind.init();
 
   engine.addSystem(initFrame, 100000 + 1);
   engine.addSystem(applyMovement, 100000 - 3);
@@ -126,8 +125,7 @@ function initFrame() {
 const dust = new BurstEmitters(DUST);
 const ring = new BurstEmitters(RING);
 const footDust = new FootDust();
-const gliderWind = new GliderWind();
-const vfx = new LocomotionVfx(dust, ring, footDust, gliderWind);
+const vfx = new LocomotionVfx(dust, ring, footDust);
 // the steps the footstep dust takes before the sounds hear them, by up to STEP_LEAD frames of at most LEAD_FRAME each
 const dustSteps = new StepsAhead();
 // The engine's report of the scene animation it plays, read in initFrame: the glide pose swap and the footsteps read
@@ -205,7 +203,7 @@ function selectAnimation(): MovementAnimation {
   animation.sounds = soundsThenEffects(avatarSounds, dustSteps, vfx, {
     time, pose, locomotion, fall, start: animation.playbackTime, played: activeAnimationState, gait: animatedGait,
     moveBlend: animationParameters.moveBlend, jumpingOrFalling, newJump, height: playerPosition.y, glideProp,
-  }, { gliding: isGliding, horizontalSpeed });
+  });
   return animation;
 }
 

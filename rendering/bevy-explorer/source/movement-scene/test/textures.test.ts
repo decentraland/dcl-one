@@ -5,8 +5,7 @@ import { test } from 'node:test'
 import { type Mesh, readMesh } from '../tools/fbx'
 import {
   decodePng, dust, DUST_FRAMES, DUST_SIDES, DUST_TILES, dustFile, encodePng, Image, isLfsPointer, LUMP_EXTENT,
-  LUMP_OPACITY, LUMP_SIZE, LUMP_TILE, RING_SIDES, ringFile, srgb, streak, STREAK_HALF_WIDTH, STREAK_LENGTH, STREAK_OPACITY, STREAK_SEEN_LENGTH,
-  STREAK_WIDTH, textures,
+  LUMP_OPACITY, LUMP_SIZE, LUMP_TILE, RING_SIDES, ringFile, srgb, textures,
 } from '../tools/textures'
 
 const texel = ({ width, rgba }: Image, x: number, y: number) => rgba.subarray((y * width + x) * 4, (y * width + x) * 4 + 4)
@@ -136,31 +135,12 @@ test("the dust's clear texels carry the lump's colour, so its filtered edge has 
   })
 })
 
-test("the wind's streak: white, thin down the middle of its square, most opaque at its middle and clear at its ends", () => {
-  const image = streak()
-  assert.deepEqual([image.width, image.height], [STREAK_WIDTH, STREAK_LENGTH])
-  const alpha = (x: number, y: number) => texel(image, x, y)[3] / 255
-  const middle = STREAK_WIDTH / 2
-  assert.ok(Math.abs(alpha(middle, STREAK_LENGTH / 2) - STREAK_OPACITY * (1 - (0.5 / STREAK_HALF_WIDTH) ** 2) ** 2) < 0.01)
-  const across = Array.from({ length: STREAK_WIDTH }, (_, x) => alpha(x, STREAK_LENGTH / 2)).filter((a) => a > 0).length
-  assert.ok(across <= 2 * STREAK_HALF_WIDTH, `${across} texels across of ${STREAK_WIDTH}`)
-  assert.ok(alpha(middle, 0) < 0.01 && alpha(middle, STREAK_LENGTH - 1) < 0.01, 'clear at its ends')
-  for (let y = 1; y <= STREAK_LENGTH / 2; y++) assert.ok(alpha(middle, y) >= alpha(middle, y - 1), 'rising to its middle')
-  // at least half as opaque as its middle over STREAK_SEEN_LENGTH of its length, which the tests read its length by
-  const half = alpha(middle, STREAK_LENGTH / 2) / 2
-  const seen = Array.from({ length: STREAK_LENGTH }, (_, y) => alpha(middle, y)).filter((a) => a >= half).length / STREAK_LENGTH
-  assert.ok(Math.abs(seen - STREAK_SEEN_LENGTH) <= 0.01, `${seen} of its length half opaque`)
-  for (let i = 0; i < image.width * image.height; i++) {
-    assert.deepEqual([...image.rgba.subarray(4 * i, 4 * i + 3)], [255, 255, 255], 'white throughout, the clear texels too: no dark fringe')
-  }
-})
-
 // A Git LFS pointer file, which a checkout without Git LFS has in place of a texture.
 const POINTER = `version https://git-lfs.github.com/spec/v1\noid sha256:${'0'.repeat(64)}\nsize 703\n`
 
 test('a Git LFS pointer is told apart from a texture and from any other file', () => {
   assert.equal(isLfsPointer(Buffer.from(POINTER)), true)
-  assert.equal(isLfsPointer(encodePng(streak())), false)
+  assert.equal(isLfsPointer(encodePng({ width: 1, height: 1, rgba: new Uint8Array([255, 255, 255, 0]) })), false)
   assert.equal(isLfsPointer(Buffer.from('not a texture')), false)
   assert.equal(isLfsPointer(Buffer.from(POINTER.replace('spec/v1', 'spec/v9'))), false)
 })
@@ -187,13 +167,12 @@ function checkTextures(dir: string, ci: boolean, bake: Record<string, () => Imag
 }
 
 test("the textures in assets/textures are the ones tools/textures.ts bakes, the dust's from the lump's mesh", (t) => {
-  // without the mesh, the textures that need none
-  const bake = mesh === undefined ? { 'streak.png': streak }
+  // without the mesh, none: every texture is baked from it
+  const bake = mesh === undefined ? {}
     : { ...textures(mesh), ...Object.fromEntries(sheets.map((sheet, side) => [dustFile(side), () => sheet])) }
   const dir = join(process.cwd(), 'assets', 'textures')
   const names = [
     ...Array.from({ length: DUST_SIDES }, (_, side) => dustFile(side)), ...Array.from({ length: RING_SIDES }, (_, side) => ringFile(side)),
-    'streak.png',
   ].sort()
   assert.deepEqual(readdirSync(dir).sort(), names, 'no texture but the ones the tool bakes')
   const skipped = [...(noMesh === undefined ? [] : [noMesh]), ...checkTextures(dir, CI, bake)]

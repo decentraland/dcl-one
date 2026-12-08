@@ -1666,25 +1666,6 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     lumps are no larger than a walk's and a run's are larger, as unity-explorer's are.
   - The puff starts under the foot's bone, set down to the sole and not below the player's feet,
     where unity-explorer's starts at the ground a cast finds under the animated foot.
-- **The glider's wind is particles turned along their travel, not trails.** The SDK particle
-  system has no trails, so the movement scene draws the local player's glider wind
-  (`movement-scene/src/locomotion-vfx.ts`) as particles that face their travel
-  (`faceTravelDirection`), each a thin streak drawn down the middle of its square. On web, from
-  the side and from behind the avatar, they show as thin lines, as unity-explorer's trails do.
-  Their emitters hang under an entity attached to the avatar and simulate there, as
-  unity-explorer's local-space trails do. Differences:
-  - Two emitters, one each side, each turned out to its side, with a cone spreading its streaks
-    above and below the wing. unity-explorer turns every particle out by the same angle from one
-    edge emitter, and its noise spreads its streaks. The streaks start 0.75 m behind the wing, in
-    unity-explorer's 0.5 to 1 m, so the default camera behind the glider sees them end before they
-    reach it, and are drawn fainter, as its low-alpha trails are.
-  - Each streak is straight and grows back from where it starts as it drifts back and fades,
-    where unity-explorer's trails follow their particles' noise.
-  - A streak's width grows with its length, from its texture.
-  - The wind blows above its speed across the ground, not in any direction, so a glider sinking
-    straight down throws none.
-  - When the glider closes, the emitters stop and the engine clears the streaks at once, as
-    unity-explorer's trails go with the glider prop.
 - **A requested emote waits at most 1.5 s for the player to stand.** `animate` holds the
   local player's full-body emote while the movement scene's animation is not idle (moving, in
   the air, landing) and plays it once the animation is idle; a request not taken within 1.5 s

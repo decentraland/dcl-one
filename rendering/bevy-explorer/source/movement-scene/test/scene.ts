@@ -3,7 +3,6 @@
 import { AnimationParameters, ModelState, PlayedClip } from '../src/animation-parameters'
 import { Animator } from '../src/animator'
 import { CHARACTER_ANIMATOR } from '../src/character-animator'
-import { GlideProp } from '../src/glide-prop'
 import { LocomotionVfx, MovementEvents, soundsThenEffects, StepsAhead } from '../src/locomotion-vfx'
 import { AvatarSounds, Footstep } from '../src/sounds'
 import { DT, model } from './player'
@@ -52,10 +51,10 @@ export class Scene {
   constructor(vfx: Pick<LocomotionVfx, 'update'> = { update() {} }, lag = 0) {
     this.reports = Array.from({ length: lag }, () => undefined)
     this.effects = {
-      update: (now, events, steps, glide) => {
+      update: (now, events, steps) => {
         this.events = events
         this.dust = [...steps]
-        vfx.update(now, events, steps, glide)
+        vfx.update(now, events, steps)
       },
     }
   }
@@ -75,7 +74,7 @@ export class Scene {
       time: this.time - dt, pose, locomotion: tick.locomotion, fall, start, played: this.played, gait: tick.gait,
       moveBlend: this.parameters.moveBlend, jumpingOrFalling: tick.jumpingOrFalling, newJump: tick.newJump, height,
       glideProp: m.glideProp,
-    }, { gliding: m.glideProp === GlideProp.GLIDING, horizontalSpeed: m.horizontalSpeed })
+    })
     this.heard.push({
       time: this.time, clock: this.time - dt, sounds: sounds.map(name), played: this.played, state: pose.state, clip: src,
       start,
