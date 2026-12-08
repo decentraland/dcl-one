@@ -66,7 +66,8 @@ const REALM_RETRY: Duration = Duration::from_secs(60);
 const SWEEP_INTERVAL: Duration = Duration::from_secs(3600);
 /// A failed tile's row is kept this long past its `not_before`.
 const FAILURE_RETENTION: Duration = Duration::from_secs(7 * 24 * 3600);
-/// A queued row no baker took is dropped at this age.
+/// A queued row with no failures that no baker took is dropped at this
+/// age; one with failures is kept [`FAILURE_RETENTION`], so its count holds.
 const QUEUED_RETENTION: Duration = Duration::from_secs(3600);
 /// A `baking` row no baker reclaimed is queued again this long past its
 /// expiry: a live baker reclaims at the expiry itself.
@@ -211,8 +212,9 @@ pub trait BakeRows: Send + Sync + std::fmt::Debug {
     /// the row's.
     async fn release(&self, realm: &str, claim: &Claim, after: Duration) -> Result<bool>;
     /// Deletes rested rows without failures, failed rows
-    /// [`FAILURE_RETENTION`] past their time and queued rows older than
-    /// [`QUEUED_RETENTION`], then queues again, as new, the `baking` rows
+    /// [`FAILURE_RETENTION`] past their time, queued rows without failures
+    /// older than [`QUEUED_RETENTION`] and queued rows with failures older
+    /// than [`FAILURE_RETENTION`], then queues again, as new, the `baking` rows
     /// [`BAKING_RETENTION`] past their expiry.
     async fn sweep(&self) -> Result<Swept>;
     /// The open rows of `realm` and its tiles refused at `max_failures`.
@@ -502,8 +504,10 @@ impl BakeRows for PgBakeRows {
                      AND not_before <= timezone('UTC', now())) \
                  OR (status = 'resting' AND failures > 0 \
                      AND not_before <= timezone('UTC', now()) - make_interval(secs => $1)) \
-                 OR (status = 'queued' \
-                     AND queued_at <= timezone('UTC', now()) - make_interval(secs => $2))",
+                 OR (status = 'queued' AND failures = 0 \
+                     AND queued_at <= timezone('UTC', now()) - make_interval(secs => $2)) \
+                 OR (status = 'queued' AND failures > 0 \
+                     AND queued_at <= timezone('UTC', now()) - make_interval(secs => $1))",
         )
         .bind(FAILURE_RETENTION.as_secs_f64())
         .bind(QUEUED_RETENTION.as_secs_f64())
@@ -1073,11 +1077,24 @@ mod memory {
         pub(crate) slow_reads: AtomicBool,
         /// Status reads asked for.
         pub(crate) reads: AtomicUsize,
+        /// How far this table's clock runs ahead of the process's.
+        ahead: parking_lot::Mutex<Duration>,
     }
 
     impl MemoryBakeRows {
         pub(crate) fn shared() -> Arc<Self> {
             Arc::new(Self::default())
+        }
+
+        /// The table's clock: the process's, moved on by [`Self::advance`].
+        fn now(&self) -> Instant {
+            Instant::now() + *self.ahead.lock()
+        }
+
+        /// Moves the table's clock `by` into the future, as waiting would,
+        /// however long the process has run.
+        pub(crate) fn advance(&self, by: Duration) {
+            *self.ahead.lock() += by;
         }
 
         /// An outage, as the pool reports one.
@@ -1135,7 +1152,7 @@ mod memory {
             {
                 return Ok(Enqueued::Busy);
             }
-            let now = Instant::now();
+            let now = self.now();
             let mut guard = self.rows.lock();
             let (rows, order, _) = &mut *guard;
             let key = (realm.to_string(), tile);
@@ -1175,7 +1192,7 @@ mod memory {
 
         async fn reclaim(&self, policy: &Policy) -> Result<u64> {
             self.up()?;
-            let now = Instant::now();
+            let now = self.now();
             let mut reclaimed = 0;
             for row in self.rows.lock().0.values_mut() {
                 if row.status == Status::Baking && row.not_before <= now {
@@ -1195,7 +1212,7 @@ mod memory {
 
         async fn claim(&self, realm: &str, lease: Duration) -> Result<Option<Claim>> {
             self.up()?;
-            let now = Instant::now();
+            let now = self.now();
             let mut guard = self.rows.lock();
             let (rows, _, fence) = &mut *guard;
             let next = rows
@@ -1231,7 +1248,7 @@ mod memory {
                 Some(row) if row.status == Status::Baking && row.claims == claim.claims => {
                     row.status = Status::Resting;
                     row.failures = failures;
-                    row.not_before = Instant::now() + rest;
+                    row.not_before = self.now() + rest;
                     Ok(true)
                 }
                 _ => Ok(false),
@@ -1244,7 +1261,7 @@ mod memory {
             match guard.0.get_mut(&(realm.to_string(), claim.tile)) {
                 Some(row) if row.status == Status::Baking && row.claims == claim.claims => {
                     row.status = Status::Queued;
-                    row.not_before = Instant::now() + after;
+                    row.not_before = self.now() + after;
                     Ok(true)
                 }
                 _ => Ok(false),
@@ -1253,14 +1270,15 @@ mod memory {
 
         async fn sweep(&self) -> Result<Swept> {
             self.up()?;
-            let now = Instant::now();
+            let now = self.now();
             let mut guard = self.rows.lock();
             let (rows, order, _) = &mut *guard;
             let before = rows.len();
             rows.retain(|_, row| match row.status {
                 Status::Resting if row.failures == 0 => row.not_before > now,
                 Status::Resting => row.not_before + FAILURE_RETENTION > now,
-                Status::Queued => row.queued_at + QUEUED_RETENTION > now,
+                Status::Queued if row.failures == 0 => row.queued_at + QUEUED_RETENTION > now,
+                Status::Queued => row.queued_at + FAILURE_RETENTION > now,
                 Status::Baking => true,
             });
             let deleted = u64::try_from(before - rows.len()).unwrap_or(u64::MAX);
@@ -1284,7 +1302,7 @@ mod memory {
             if self.slow_reads.load(Ordering::Relaxed) {
                 tokio::time::sleep(Duration::from_millis(300)).await;
             }
-            let now = Instant::now();
+            let now = self.now();
             let guard = self.rows.lock();
             let mut rows: Vec<_> = guard.0.iter().filter(|((r, _), _)| r == realm).collect();
             rows.sort_by_key(|(_, row)| (row.rebake, row.queued_at, row.order));

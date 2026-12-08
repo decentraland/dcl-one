@@ -972,9 +972,10 @@ that cannot be published is served without being kept.
   configured spelling (`<r>`, `<r>/`, `<r>/about`, any case of scheme and
   host, with or without the default port). A realm the table does not name (a
   world's unless an entry spells it) is read through to the upstream by tile
-  and crc, under the upstream's slots and deadline, and reads no file and no
-  row, queues no bake and keeps and publishes nothing; without an upstream it
-  is a 404. A known realm reads `realms/<name>/`, then the
+  and crc, under the upstream's deadline and 2 slots of its own, and reads no
+  file and no row, queues no bake and publishes nothing (a memory copy of its
+  own, apart from the upstream realm's, is all it keeps); without an
+  upstream it is a 404. A known realm reads `realms/<name>/`, then the
   directories named after its configured spellings (the spelling
   percent-encoded, and its about URL), which are never written. The upstream,
   bakes and seeds publish only under `realms/<name>/`: the upstream under its
@@ -1502,13 +1503,20 @@ Invariants:
   so a tile refused under one lease holder stays refused under the next.
 - **Sweep.** The hourly `DELETE` removes `resting` rows with no failures
   whose `not_before` has passed, `resting` rows with failures 7 days past
-  their `not_before`, and `queued` rows whose `queued_at` is an hour old (no
-  baker took them, or the bake realm changed). The `UPDATE` that follows
+  their `not_before`, `queued` rows with no failures whose `queued_at` is an
+  hour old (no baker took them, or the bake realm changed), and `queued`
+  rows with failures whose `queued_at` is 7 days old: a tile that keeps
+  failing keeps its count while it waits, so its refusal still comes at
+  `BVIMPOSTERS_BAKE_MAX_FAILURES`. The `UPDATE` that follows
   sets a `baking` row an hour past its expiry back to `queued` with a new
   `queued_at`, its `failures` kept: a running baker reclaims at the expiry
   itself, so such a row has no baker. A baker then claims it under a new
-  `claims`; with no baker the next sweeps delete it as a `queued` row an
-  hour old. A `baking` row is never deleted.
+  `claims`; with no baker the next sweeps delete it as a `queued` row, an
+  hour old without failures or 7 days old with them. A `baking` row is
+  never deleted. The table stays bounded: an enqueue counts a realm's
+  `queued` and `baking` rows against its depth, so the `queued` rows kept up
+  to 7 days are at most twice `BVIMPOSTERS_BAKE_QUEUE_DEPTH` per realm (the
+  bake realm, and any realm a replica was configured to bake in that time).
 - **Time.** Every comparison uses the database clock, `timezone('UTC', now())`
   against `timestamp without time zone` columns; no process clock is stored.
 - **Index.** `imposter_bakes_claim_idx (rebake, queued_at, level, x, y)

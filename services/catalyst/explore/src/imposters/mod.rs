@@ -42,12 +42,14 @@
 //! scheme and host and with or without its default port
 //! ([`key::same_realm`]); the table resolves it before anything else. A
 //! realm it does not name (every world) is answered as on a node without
-//! publications, except that nothing is kept: a zip is read through to the
-//! upstream by tile and crc
-//! ([`unknown_realm`]), under the same slots, deadline and body cap, and
-//! nothing of it is kept (no publication, ledger row, memory copy or bake); its
-//! spec, which only a kept copy answers, and every such request without an
-//! upstream are a 404. A known
+//! publications, except that nothing durable is kept: a zip is read through
+//! to the upstream by tile and crc ([`unknown_realm`]) under the same
+//! deadline and body cap, in [`UNKNOWN_REALM_CONCURRENCY`] slots of its own
+//! (a request that waits past [`UNKNOWN_REALM_SLOT_WAIT`] for one answers
+//! 503), once per key at a time, with its miss remembered for a minute, and
+//! kept only in a memory cache of its own, apart from the one of the
+//! upstream's realm (no publication, ledger row or bake); its spec and every
+//! such request without an upstream are a 404. A known
 //! realm is answered first from its own archive (no other realm's stands in
 //! for it), read from `realms/<name>/` and then from the directories named
 //! after its configured spellings, which are never written, verified
@@ -116,10 +118,19 @@ pub const DEFAULT_MEM_CACHE_BYTES: u64 = 268_435_456;
 const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(600);
 pub const DEFAULT_UPSTREAM_REALM: &str = "https://realm-provider-ea.decentraland.org/main/about";
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(30);
-/// A tile zip is a few MiB at most; anything past this is not one.
-const UPSTREAM_BODY_CAP: usize = 64 << 20;
-/// Upstream fetches in flight at once, across every tile.
+/// A tile zip is a few MiB at most; anything past this is not one, whether
+/// the upstream sends it or a bake leaves it.
+pub(crate) const MAX_ARCHIVE_BYTES: usize = 64 << 20;
+const UPSTREAM_BODY_CAP: usize = MAX_ARCHIVE_BYTES;
+/// Upstream fetches in flight at once, across every tile of the table's realms.
 const UPSTREAM_CONCURRENCY: usize = 8;
+/// Upstream fetches in flight at once for the realms the table does not
+/// name: slots of their own, so those requests never hold one of the
+/// table's.
+const UNKNOWN_REALM_CONCURRENCY: usize = 2;
+/// How long a request of a realm the table does not name waits for one of
+/// its slots before it answers 503.
+const UNKNOWN_REALM_SLOT_WAIT: Duration = Duration::from_secs(5);
 
 /// The old `BVIMPOSTERS_*` variables as `Config` carries them.
 #[derive(Clone, Debug, Default)]
@@ -180,6 +191,9 @@ pub struct Settings {
     pub upstream: Option<Upstream>,
     /// One upstream fetch's deadline, once it holds a slot.
     pub upstream_timeout: Duration,
+    /// How long a request of a realm the table does not name waits for an
+    /// upstream slot.
+    pub unknown_realm_slot_wait: Duration,
     /// `IMPOSTERS_DIR`; `None` = the local store alone.
     pub publication_dir: Option<PathBuf>,
     /// `IMPOSTER_BAKES_DIR`; `None` = `bake/` and `tmp/` under the store root.
@@ -319,6 +333,7 @@ impl Settings {
             ),
             upstream,
             upstream_timeout: UPSTREAM_TIMEOUT,
+            unknown_realm_slot_wait: UNKNOWN_REALM_SLOT_WAIT,
             publication_dir: raw.publication_dir,
             bake_dir,
             realms: raw.realms,
@@ -371,6 +386,7 @@ impl Settings {
             mem_cache_bytes: 64 << 20,
             upstream: None,
             upstream_timeout: UPSTREAM_TIMEOUT,
+            unknown_realm_slot_wait: UNKNOWN_REALM_SLOT_WAIT,
             publication_dir: None,
             bake_dir: None,
             realms: Vec::new(),
@@ -413,9 +429,28 @@ pub struct State {
     pub bake: Option<Baker>,
     /// Asks the upstream imposter CDN: the node's shared guarded client.
     http: crate::http::Outbound,
-    /// Bounds the upstream fetches in flight.
+    /// Bounds the upstream fetches in flight for the table's realms.
     upstream_slots: tokio::sync::Semaphore,
+    /// With publications, what the realms the table does not name are
+    /// served from: the upstream's archives by tile and crc, in memory only,
+    /// apart from `supply` so that no copy of it stands in for a
+    /// publication of the upstream's realm.
+    unknown_supply: Supply<ImposterKey>,
+    /// Bounds the upstream fetches in flight for those realms.
+    unknown_slots: tokio::sync::Semaphore,
 }
+
+/// Every upstream slot of a request's class stayed taken past its wait.
+#[derive(Debug)]
+struct UpstreamBusy;
+
+impl std::fmt::Display for UpstreamBusy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("every imposter upstream slot stayed taken")
+    }
+}
+
+impl std::error::Error for UpstreamBusy {}
 
 pub type Shared = Arc<State>;
 
@@ -572,8 +607,10 @@ impl State {
             (None, Some(_)) => Supply::memory(settings.mem_cache_bytes),
             (None, None) => unreachable!("a store exists without publications"),
         };
+        let unknown_supply = Supply::memory(settings.mem_cache_bytes);
         Ok(Arc::new(Self {
             supply,
+            unknown_supply,
             published,
             store_realm,
             realms,
@@ -583,6 +620,7 @@ impl State {
             bake,
             http,
             upstream_slots: tokio::sync::Semaphore::new(UPSTREAM_CONCURRENCY),
+            unknown_slots: tokio::sync::Semaphore::new(UNKNOWN_REALM_CONCURRENCY),
         }))
     }
 
@@ -827,16 +865,29 @@ pub fn upstream_zip_url(up: &Upstream, key: &ImposterKey) -> String {
 /// remembered. `Outbound::get` runs the SSRF guard on the host and on every
 /// redirect hop.
 async fn fetch_upstream(state: &State, key: &ImposterKey) -> anyhow::Result<Option<Vec<u8>>> {
+    fetch_upstream_in(state, key, &state.upstream_slots, None).await
+}
+
+/// [`fetch_upstream`] under one of `slots`, waiting for it until `deadline`
+/// at most ([`UpstreamBusy`] past it).
+async fn fetch_upstream_in(
+    state: &State,
+    key: &ImposterKey,
+    slots: &tokio::sync::Semaphore,
+    deadline: Option<tokio::time::Instant>,
+) -> anyhow::Result<Option<Vec<u8>>> {
     let Some(up) = &state.settings.upstream else {
         return Ok(None);
     };
     let url = upstream_zip_url(up, key);
     let shown = crate::api::mirror::shown(&url);
-    let _slot = state
-        .upstream_slots
-        .acquire()
-        .await
-        .context("imposter upstream slots closed")?;
+    let _slot = match deadline {
+        Some(deadline) => tokio::time::timeout_at(deadline, slots.acquire())
+            .await
+            .map_err(|_| UpstreamBusy)?,
+        None => slots.acquire().await,
+    }
+    .context("imposter upstream slots closed")?;
     let resp = state
         .http
         .get(&url)
@@ -1080,9 +1131,14 @@ pub async fn imposter(
 }
 
 /// A realm the table does not name: the upstream's archive of the tile and
-/// crc, or a 404, keeping nothing. No publication is read, since no other
-/// realm's archive stands in for one, and none is written. A tile outside the
-/// bake bounds is never fetched; the crc's ETag answers 304 before any fetch.
+/// crc, or a 404, from [`State::unknown_supply`] (a memory copy, one fetch
+/// per key at a time, an upstream miss remembered for a minute), never
+/// published, recorded or baked. No publication is read, since no other
+/// realm's archive stands in for one. The fetch takes one of
+/// [`UNKNOWN_REALM_CONCURRENCY`] slots of its own, and a request that cannot
+/// have one within [`Settings::unknown_realm_slot_wait`] of its arrival
+/// answers 503. A tile outside the bake bounds is never fetched; the crc's
+/// ETag answers 304 before any fetch.
 async fn unknown_realm(state: &State, level: &str, file: &str, headers: &HeaderMap) -> Response {
     let Some(key) = parse_zip_request(level, file) else {
         return StatusCode::NOT_FOUND.into_response();
@@ -1093,9 +1149,20 @@ async fn unknown_realm(state: &State, level: &str, file: &str, headers: &HeaderM
     if etag_matches(headers, key.crc, false) {
         return not_modified(key.crc);
     }
-    match fetch_upstream(state, &key).await {
-        Ok(Some(bytes)) => zip_response(Bytes::from(bytes), key.crc, Source::Upstream),
-        Ok(None) => StatusCode::NOT_FOUND.into_response(),
+    let deadline = tokio::time::Instant::now() + state.settings.unknown_realm_slot_wait;
+    let served = state
+        .unknown_supply
+        .get(
+            &key,
+            &key.rel(),
+            || fetch_upstream_in(state, &key, &state.unknown_slots, Some(deadline)),
+            |_| Ok(()),
+        )
+        .await;
+    match served {
+        Ok(Served::Hit(bytes, source)) => zip_response(bytes, key.crc, source),
+        Ok(Served::Miss) => StatusCode::NOT_FOUND.into_response(),
+        Err(err) if err.is::<UpstreamBusy>() => crate::api::map::busy("imposter upstream busy"),
         Err(err) => {
             tracing::warn!(error = %format!("{err:#}"), key = %key.rel(), "imposter upstream failed");
             (StatusCode::BAD_GATEWAY, "imposter upstream failed").into_response()
@@ -2171,7 +2238,8 @@ mod tests {
             bake::Harvested {
                 kept: 1,
                 unpublished: 0,
-                conflicted: 0
+                conflicted: 0,
+                refused: 0
             }
         );
         assert!(
@@ -2309,7 +2377,8 @@ mod tests {
             bake::Harvested {
                 kept: 1,
                 unpublished: 0,
-                conflicted: 0
+                conflicted: 0,
+                refused: 0
             }
         );
         let (status, source, body) =
@@ -2963,7 +3032,8 @@ mod tests {
             bake::Harvested {
                 kept: 1,
                 unpublished: 0,
-                conflicted: 0
+                conflicted: 0,
+                refused: 0
             }
         );
         let published = pod.published.as_ref().unwrap();
@@ -3088,10 +3158,12 @@ mod tests {
 
     /// A request whose realm the table does not name (a world's about URL
     /// among them) is served the upstream's archive of the tile and crc with
-    /// main's headers, and keeps nothing: no publication is read (not even
-    /// an archive under the request's own spelling) or written, no row, no
-    /// bake. Its spec is a 404 and the crc's ETag a 304 with no fetch. The
-    /// configured realm afterwards still fetches the tile and publishes it.
+    /// main's headers, fetched once for every such realm and then served
+    /// from memory, and keeps nothing durable: no publication is read (not
+    /// even an archive under the request's own spelling) or written, no row,
+    /// no bake. Its spec is a 404 and the crc's ETag a 304 with no fetch.
+    /// The configured realm afterwards still fetches the tile and publishes
+    /// it: the memory copy of the unknown realms never stands in for it.
     #[tokio::test]
     async fn an_unknown_realm_is_read_through_and_keeps_nothing() {
         use std::sync::atomic::Ordering::SeqCst;
@@ -3132,14 +3204,14 @@ mod tests {
             "%FF".to_string(),
             "..".to_string(),
         ];
-        let mut fetched = 0;
-        for realm in &requests {
+        for (n, realm) in requests.iter().enumerate() {
             let response = get_in_realm(&pod, realm, 0, key.zip_name()).await;
             let headers = response.headers().clone();
             let (status, source, body) = body_of(response).await;
+            let from = if n == 0 { "cdn" } else { "store" };
             assert_eq!(
                 (status, source.as_deref()),
-                (StatusCode::OK, Some("cdn")),
+                (StatusCode::OK, Some(from)),
                 "{realm}"
             );
             assert_eq!(body, zip, "{realm}: the upstream's bytes");
@@ -3149,12 +3221,8 @@ mod tests {
                 "public, max-age=31536000, immutable"
             );
             assert_eq!(headers[header::ETAG], "\"777\"");
-            fetched += 1;
-            assert_eq!(
-                hits.load(SeqCst),
-                fetched,
-                "{realm}: one fetch, no copy kept"
-            );
+            pod.unknown_supply.landed().await;
+            assert_eq!(hits.load(SeqCst), 1, "{realm}: one fetch for every realm");
             let mut tagged = HeaderMap::new();
             tagged.insert(header::IF_NONE_MATCH, HeaderValue::from_static("\"777\""));
             let response = imposter(
@@ -3168,7 +3236,7 @@ mod tests {
                 body_of(get_in_realm(&pod, realm, 0, "2,4.777-spec.json".to_string()).await).await;
             assert_eq!(status, StatusCode::NOT_FOUND, "{realm} spec");
         }
-        assert_eq!(hits.load(SeqCst), requests.len());
+        assert_eq!(hits.load(SeqCst), 1);
         pod.supply.landed().await;
         assert_eq!(pod.bake_queue().await, (Vec::new(), None));
         assert!(!published.contains(&key.published_rel("main")));
@@ -3191,8 +3259,158 @@ mod tests {
             body_of(get_in_realm(&pod, "main", 0, key.zip_name()).await).await;
         assert_eq!((status, source.as_deref()), (StatusCode::OK, Some("cdn")));
         assert_eq!(body, zip);
+        assert_eq!(hits.load(SeqCst), 2);
         pod.supply.landed().await;
         assert!(published.contains(&key.published_rel("main")), "published");
+    }
+
+    /// A local upstream answering each zip request with what `answer` gives
+    /// for its file name, counting its requests.
+    async fn upstream_answering<F, Fut>(answer: F) -> (String, Arc<std::sync::atomic::AtomicUsize>)
+    where
+        F: Fn(String) -> Fut + Clone + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Response> + Send + 'static,
+    {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = hits.clone();
+        let upstream = Router::new().route(
+            "/imposters/realms/{realm}/{level}/{file}",
+            get(move |Path((_, _, file)): Path<(String, String, String)>| {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                answer(file)
+            }),
+        );
+        tokio::spawn(async move { axum::serve(listener, upstream).await });
+        (base, hits)
+    }
+
+    /// A pod over publications whose upstream is `base`, whose realm the
+    /// table names `main`.
+    async fn unknown_realm_pod(dir: &TempDir, base: String, slot_wait: Duration) -> Shared {
+        table_pod(dir, &[], |settings| {
+            settings.upstream = Some(Upstream {
+                base,
+                realm: "https://realm-a.example.test/main".to_string(),
+            });
+            settings.unknown_realm_slot_wait = slot_wait;
+        })
+        .await
+    }
+
+    fn world_realm(n: usize) -> String {
+        key::realm_dir_of(&format!(
+            "https://worlds.example.test/world/w{n}.dcl.eth/about"
+        ))
+        .unwrap()
+    }
+
+    /// Requests of realms the table does not name for one tile, arriving
+    /// together, fetch it once; a tile the upstream lacks is asked once and
+    /// then answered from the remembered miss. Nothing reaches the mount or
+    /// the ledger.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn unknown_realm_requests_for_a_tile_fetch_it_once() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let dir = tempdir("imp-unknown-once");
+        let key = ImposterKey::new(0, 2, 4, 777).unwrap();
+        let absent = ImposterKey::new(0, 2, 4, 778).unwrap();
+        let zip = realm_zip(2, 4, 777, 1);
+        let served = zip.clone();
+        let (base, hits) = upstream_answering(move |file: String| {
+            let zip = served.clone();
+            async move {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                if file == "2,4.777.zip" {
+                    (StatusCode::OK, zip).into_response()
+                } else {
+                    StatusCode::NOT_FOUND.into_response()
+                }
+            }
+        })
+        .await;
+        let pod = unknown_realm_pod(&dir, base, UNKNOWN_REALM_SLOT_WAIT).await;
+        let requests: Vec<_> = (0..8)
+            .map(|n| {
+                let (pod, realm) = (pod.clone(), world_realm(n));
+                tokio::spawn(async move {
+                    body_of(get_in_realm(&pod, &realm, 0, key.zip_name()).await).await
+                })
+            })
+            .collect();
+        for request in requests {
+            let (status, _, body) = request.await.unwrap();
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body, zip);
+        }
+        assert_eq!(hits.load(SeqCst), 1, "one fetch for the eight requests");
+        for n in 0..3 {
+            let (status, _, _) =
+                body_of(get_in_realm(&pod, &world_realm(n), 0, absent.zip_name()).await).await;
+            assert_eq!(status, StatusCode::NOT_FOUND);
+        }
+        assert_eq!(hits.load(SeqCst), 2, "the miss is asked once");
+        pod.unknown_supply.landed().await;
+        let published = pod.published.as_ref().unwrap();
+        assert!(
+            std::fs::read_dir(published.root().join("realms"))
+                .map_or(true, |mut d| d.next().is_none()),
+            "no file"
+        );
+        for rel in [key.published_rel("main"), absent.published_rel("main")] {
+            assert_eq!(published.recorded(&rel).await.unwrap(), None, "no row");
+        }
+    }
+
+    /// With every slot of the realms the table does not name held by a
+    /// fetch that does not end, another such request answers 503 once its
+    /// wait is out, and a miss of the upstream's realm is still fetched and
+    /// served: the two never share a slot.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn held_unknown_realm_slots_leave_the_upstream_realm_served() {
+        let dir = tempdir("imp-unknown-slots");
+        let known = ImposterKey::new(0, 3, 5, 9).unwrap();
+        let waiting = ImposterKey::new(0, 2, 4, 777).unwrap();
+        let (base, _) = upstream_answering(|file: String| async move {
+            if file == "3,5.9.zip" {
+                (StatusCode::OK, realm_zip(3, 5, 9, 1)).into_response()
+            } else {
+                std::future::pending::<Response>().await
+            }
+        })
+        .await;
+        let wait = Duration::from_millis(300);
+        let pod = unknown_realm_pod(&dir, base, wait).await;
+        let holding: Vec<_> = (0..UNKNOWN_REALM_CONCURRENCY)
+            .map(|n| {
+                let (pod, realm) = (pod.clone(), world_realm(n));
+                let key = ImposterKey::new(0, 0, 0, u32::try_from(n).unwrap() + 1).unwrap();
+                tokio::spawn(async move { get_in_realm(&pod, &realm, 0, key.zip_name()).await })
+            })
+            .collect();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while pod.unknown_slots.available_permits() > 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the slots are taken");
+        assert_eq!(pod.upstream_slots.available_permits(), UPSTREAM_CONCURRENCY);
+
+        let started = tokio::time::Instant::now();
+        let response = get_in_realm(&pod, &world_realm(9), 0, waiting.zip_name()).await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(started.elapsed() >= wait);
+        assert!(started.elapsed() < Duration::from_secs(5));
+
+        let (status, source, body) =
+            body_of(get_in_realm(&pod, "main", 0, known.zip_name()).await).await;
+        assert_eq!((status, source.as_deref()), (StatusCode::OK, Some("cdn")));
+        assert_eq!(body, realm_zip(3, 5, 9, 1));
+        for request in holding {
+            request.abort();
+        }
     }
 
     /// Without an upstream, a realm the table does not name is a 404 that

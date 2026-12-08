@@ -250,13 +250,18 @@ A realm the table does not name, every world included
 answered as a node without `IMPOSTERS_DIR` answers any realm: the archive is
 read through to the upstream by tile and crc, under the upstream's own realm
 key, and served with the same headers (`x-bvi-source: cdn`, the crc as
-`ETag`, immutable `Cache-Control`). Nothing of it is kept: no file on the
-mount, no ledger row, no copy in the pod's memory and no bake. The fetch shares
-the upstream's 8 slots, 30 s deadline and body cap, a tile outside the bake
-bounds is never fetched, the crc's `ETag` answers 304 before any fetch, and
-no directory under `realms/` is read for it: no realm's archive stands in
-for another. Its spec, which only a kept copy answers, is a 404, and so is every
-such request on a node without an upstream. Only a request whose realm
+`ETag`, immutable `Cache-Control`). Nothing of it is kept on the mount, in
+the ledger or in the bake queue: only a copy in a memory cache of its own
+(keyed by tile and crc, bounded by `BVIMPOSTERS_MEM_CACHE_BYTES`, apart from
+the upstream realm's, whose publication it never shadows), with one fetch
+per key at a time and an upstream miss remembered for a minute. The fetch
+takes one of 2 upstream slots of its own, never one of the 8 of the table's
+realms, and a request that waits 5 s for one answers 503; it keeps the
+upstream's 30 s deadline and body cap, a tile outside the bake bounds is
+never fetched, the crc's `ETag` answers 304 before any fetch, and no
+directory under `realms/` is read for it: no realm's archive stands in for
+another. Its spec is a 404, and so is every such request on a node without
+an upstream. Only a request whose realm
 resolves to the name of the upstream's realm publishes what the upstream
 serves, under `NODE_POSTURE=mirror` too.
 `BVIMPOSTERS_BAKE_REALM` names the realm whose misses are baked and is
