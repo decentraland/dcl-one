@@ -389,6 +389,7 @@ impl DecentralandArguments {
             .portable_sources()
             .map(|source| StartupScene {
                 source: source.to_owned(),
+                bundled: self.launch.portables.is_none() && self.launch.bundled_portables.is_some(),
                 super_user: false,
                 preview: self.startup_scenes_preview,
                 hot_reload: None,
@@ -591,6 +592,7 @@ impl DecentralandApp {
                 0,
                 StartupScene {
                     source: source.to_owned(),
+                    bundled: false,
                     super_user: true,
                     preview: decentraland_app_config.arguments.startup_scenes_preview,
                     hot_reload: None,

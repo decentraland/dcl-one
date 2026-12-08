@@ -57,7 +57,6 @@ use scene_material::{
 #[cfg(feature = "explorer")]
 use scene_runner::{
     asset_preload::plugin::{PreloadedAudio, PreloadedGltf},
-    initialize_scene::PortableScenes,
     permissions::Permission,
 };
 
@@ -1349,7 +1348,7 @@ struct PlayParams<'w, 's> {
     #[cfg(feature = "explorer")]
     remote_scene_anims: Query<'w, 's, &'static SceneDrivenAnim, With<ForeignAvatar>>,
     #[cfg(feature = "explorer")]
-    portables: Option<Res<'w, PortableScenes>>,
+    startup_scenes: Option<Res<'w, common::structs::StartupScenes>>,
     time: Res<'w, Time>,
 }
 
@@ -1359,7 +1358,7 @@ struct PlayParams<'w, 's> {
 /// through the collectible manager. `Err(Loading)` until everything is in, `Err(Failed)` if it
 /// never will be.
 fn resolve_playback<'a>(
-    _avatar: Entity,
+    avatar: Entity,
     playback: &mut EmotePlayback,
     bodyshape: &str,
     emote_loader: &'a mut CollectibleManager<Emote>,
@@ -1373,7 +1372,7 @@ fn resolve_playback<'a>(
         #[cfg(feature = "explorer")]
         remote_scene_anims,
         #[cfg(feature = "explorer")]
-        portables,
+        startup_scenes,
         scene_clip_loads,
         anim_clips,
         ..
@@ -1408,19 +1407,18 @@ fn resolve_playback<'a>(
             #[cfg(feature = "explorer")]
             let preloaded = {
                 let remote_movement = remote_scene_anims
-                    .get(_avatar)
+                    .get(avatar)
                     .ok()
                     .and_then(|anim| anim.active.as_ref())
                     .is_some_and(|req| req.scene_hash == scene_hash && req.content_hash == hash);
-                scene_clips::preload(preloaded_gltfs.iter(), &scene_hash, &hash, |scene| {
+                scene_clips::preload(preloaded_gltfs.iter(), &scene_hash, &hash, |hash| {
                     remote_movement
-                        && portables
-                            .as_ref()
-                            .and_then(|p| p.get(scene))
-                            .is_some_and(|source| {
-                                source.is_startup()
-                                    && source.realm_name.as_deref() == Some("MovementScene")
-                            })
+                        && startup_scenes.as_ref().is_some_and(|startup| {
+                            startup
+                                .scenes
+                                .iter()
+                                .any(|scene| scene.bundled && scene.hash.as_deref() == Some(hash))
+                        })
                 })
                 .map(|clip| clip.handle.clone())
             };
@@ -1428,7 +1426,7 @@ fn resolve_playback<'a>(
             let preloaded: Option<Handle<Gltf>> = None;
             let handle = preloaded.unwrap_or_else(|| {
                 let path = IpfsAssetServer::scene_content_hash_path::<Gltf>(&scene_hash, &hash);
-                scene_clip_loads.request(path, |path| ipfas.asset_server().load(path))
+                scene_clip_loads.request(avatar, path, |path| ipfas.asset_server().load(path))
             });
             let Some(gltf) = gltfs.get_mut(handle.id()) else {
                 return Err(
@@ -2255,11 +2253,7 @@ fn play_current_emote(
         if let Some(seek) = control.as_mut().and_then(|control| control.seek.take()) {
             active_emote.pending_seek = Some(seek);
         }
-        let speed = if control.as_ref().is_some_and(|control| control.paused) {
-            0.0
-        } else {
-            active_emote.speed
-        };
+        let paused = control.as_ref().is_some_and(|control| control.paused);
 
         // Play. On permanent failure, if a fallback is present (populated by `animate` for
         // scene-driven anims with the velocity-based choice), swap to it and retry. The swap
@@ -2281,7 +2275,7 @@ fn play_current_emote(
                 Slot::FullBody {
                     transition_seconds: active_emote.transition_seconds,
                 },
-                speed,
+                if paused { 0.0 } else { active_emote.speed },
                 &mut active_emote.pending_seek,
                 active_emote.initial_audio_mark,
             ) {

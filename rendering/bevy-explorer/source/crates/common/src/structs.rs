@@ -2803,6 +2803,8 @@ pub struct WorldHold;
 
 pub struct StartupScene {
     pub source: String,
+    /// A movement portable selected from the host build's bundled sources.
+    pub bundled: bool,
     pub super_user: bool,
     pub preview: bool,
     pub hot_reload: Option<tokio::sync::mpsc::UnboundedSender<PreviewCommand>>,
