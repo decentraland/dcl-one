@@ -10,6 +10,7 @@ import { dclLogoUrl as logo, DesktopLogin, Button, Tooltip } from "@dcl/one-ui";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 
 
+import { readStoredReferrer, storeReferrer } from "@/core/lib/referrer";
 import { checkClockSync } from "@/data/lib/auth/clock-sync";
 import { useAuth } from "@/data/lib/auth/context";
 import { isIdentityExpired } from "@/data/lib/auth/expiry";
@@ -18,6 +19,7 @@ import { getIdentity, getSuspendedWalletSigner, setBrowserWalletIdentity } from 
 import { browserWalletRdnsFor } from "@/data/lib/auth/signin-kind";
 import type { AuthIdentity } from "@/data/lib/auth/types";
 import { browserWalletProvider, getConnectedAddress, selectWallet } from "@/data/lib/auth/wallet";
+import { attributeInvitedSignIn } from "@/data/lib/catalyst/social/referrals";
 
 import type { MobileSignIn } from "../mobile/mobile-flow";
 import { isTestAuthEmail, sendTestAuthCode, verifyTestAuthCode, type TestAuthConfig } from "../mobile/test-auth";
@@ -242,6 +244,8 @@ export type LoginPageProps = {
   walletSwitch?: boolean;
   /** A link for someone without an account yet: the title asks them to create one, until they say they have one. */
   newUser?: boolean;
+  /** Valid invite referrer carried from `/invite/:referrer` or `/play?referrer=`. */
+  referrer?: string | null;
   /**
    * The mobile app's sign-in (/auth/mobile): the page signs the player in as usual, with a session of `sessionMs`, then
    * hands it to `onSignedIn` instead of going on to the site. A signed-in visitor is not sent on, and a social sign-in
@@ -274,6 +278,7 @@ export default function LoginPage({
   loginMethod = null,
   walletSwitch = false,
   newUser = false,
+  referrer = null,
   handoff,
   authApiUrl = null,
 }: LoginPageProps) {
@@ -321,6 +326,9 @@ export default function LoginPage({
     attempt.current++;
     walletConnect.current?.abort();
   }, []);
+  useEffect(() => {
+    if (referrer) storeReferrer(referrer);
+  }, [referrer]);
   // A reader who is already signed in goes straight on, as upstream sends them.
   // The store is read directly: during hydration `useAuth` still reports the server's empty session.
   useEffect(() => {
@@ -362,9 +370,12 @@ export default function LoginPage({
         return;
       }
       setModal({ state: "redirecting", detail: null, pairing: null });
-      returnToSite();
+      const active = identity ?? getIdentity();
+      const inviter = referrer ?? readStoredReferrer();
+      if (inviter && active) void attributeInvitedSignIn(active, inviter).finally(returnToSite);
+      else returnToSite();
     },
-    [handoff, returnToSite],
+    [handoff, referrer, returnToSite],
   );
 
   // As upstream's sign-in does once a session is made: a clock the relay would disagree with is said before going on,
@@ -416,7 +427,12 @@ export default function LoginPage({
         }
         setModal({ state: "redirecting", detail: null, pairing: null });
         try {
-          await startMagicSignIn(magicApiKey, option, target(), handoff?.mobile ?? null);
+          const inviter = !handoff ? (referrer ?? readStoredReferrer()) : null;
+          if (inviter) {
+            await startMagicSignIn(magicApiKey, option, target(), null, inviter);
+          } else {
+            await startMagicSignIn(magicApiKey, option, target(), handoff?.mobile ?? null);
+          }
         } catch (err) {
           tracker.loginError(err, "Social sign-in");
           if (live()) setModal({ state: "error-generic", detail: err instanceof Error ? err.message : null, pairing: null });
@@ -495,7 +511,7 @@ export default function LoginPage({
         }
       }
     },
-    [auth, finish, handoff, magicApiKey, sessionMs, signedIn, target, tracker],
+    [auth, finish, handoff, magicApiKey, referrer, sessionMs, signedIn, target, tracker],
   );
 
   // The method picked in the Explorer, started once, as its button would; one the layout doesn't offer, or
@@ -601,7 +617,7 @@ export default function LoginPage({
               <div className={styles.content}>
                 <h1 className={styles.title}>{t(isNewUser ? "connection.title_new_user" : "connection.title")}</h1>
                 {client?.desktopShell ? (
-                  <DesktopLogin beginSignIn={beginShellBrowserSignIn} onSignedIn={returnToSite} />
+                  <DesktopLogin beginSignIn={beginShellBrowserSignIn} onSignedIn={() => goOn(getIdentity())} />
                 ) : (
                   <>
                     <EmailInput busy={emailBusy} error={emailError} onSubmit={(email) => void sendCode(email)} onChange={() => setEmailError(null)} />
