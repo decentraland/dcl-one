@@ -5,7 +5,8 @@
 //! variable), never a route or a host. Only a server holding a valid storage delegation for the
 //! scene answers: it builds the storage route (`/values...`, `/players...`, `/env...`), sends it to
 //! the storage service it is configured with (`Service::Storage`), signed with that delegation,
-//! with its own client (no redirects, a timeout), and answers with the result. Anywhere else the
+//! with the client it also sends Credits requests with (no redirects, a timeout), and answers with
+//! the result. Anywhere else the
 //! answer is `Unavailable`.
 //!
 //! Compatibility for scenes built before `~system/SceneStorage`, removable once they are rebuilt:
@@ -44,13 +45,6 @@ const ROUTES: [&str; 3] = ["values", "players", "env"];
 
 /// The storage service's key limit, in characters.
 const MAX_KEY_CHARS: usize = 255;
-/// The storage service's default per-value limits (`WORLD_STORAGE_MAX_VALUE_SIZE_BYTES`,
-/// `PLAYER_STORAGE_MAX_VALUE_SIZE_BYTES`).
-pub(crate) const MAX_SCENE_VALUE_BYTES: usize = 512 * 1024;
-pub(crate) const MAX_PLAYER_VALUE_BYTES: usize = 100 * 1024;
-/// The storage service's list bounds.
-pub(crate) const MAX_LIST_LIMIT: u32 = 100;
-pub(crate) const MAX_LIST_OFFSET: u32 = 100_000;
 
 /// What the scene sent, checked before anything is signed or sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -173,6 +167,10 @@ fn player_address(player: &str) -> Option<String> {
         .then(|| player.to_ascii_lowercase())
 }
 
+/// What wraps a value in a write's body.
+const BODY_OPEN: &str = "{\"value\":";
+const BODY_CLOSE: &str = "}";
+
 /// What a typed operation's answer is read as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Expect {
@@ -223,18 +221,15 @@ pub(crate) fn route(op: &SceneStorageOp) -> Result<(StorageCall, Expect), &'stat
             value_json,
             player,
         } => {
-            let max = match player {
-                None => MAX_SCENE_VALUE_BYTES,
-                Some(_) => MAX_PLAYER_VALUE_BYTES,
-            };
-            if value_json.len() > max {
-                return Err("the value is too large");
+            // the storage service decides a value's size limit; this is the request's own
+            if BODY_OPEN.len() + value_json.len() + BODY_CLOSE.len() > MAX_REQUEST_BYTES {
+                return Err("the value is too large to send");
             }
             if serde_json::from_str::<serde::de::IgnoredAny>(value_json).is_err() {
                 return Err("the value is not one JSON value");
             }
             let mut call = call("PUT", value_path(key, player)?);
-            call.body = Some(format!("{{\"value\":{value_json}}}").into_bytes());
+            call.body = Some(format!("{BODY_OPEN}{value_json}{BODY_CLOSE}").into_bytes());
             call.content_type = Some("application/json".to_owned());
             (call, Expect::Write)
         }
@@ -244,18 +239,13 @@ pub(crate) fn route(op: &SceneStorageOp) -> Result<(StorageCall, Expect), &'stat
             offset,
             player,
         } => {
-            if limit.is_some_and(|limit| limit > MAX_LIST_LIMIT) {
-                return Err("the limit is above 100");
-            }
-            if offset.is_some_and(|offset| offset > MAX_LIST_OFFSET) {
-                return Err("the offset is above 100000");
-            }
             if prefix.as_deref().is_some_and(|prefix| {
                 prefix.contains('\0') || prefix.chars().count() > MAX_KEY_CHARS
             }) {
                 return Err("the prefix has a NUL or is too long");
             }
-            // as the SDK: an empty prefix and a zero limit or offset are left out
+            // as the SDK: an empty prefix and a zero limit or offset are left out; the storage
+            // service clamps the rest
             let mut query = Vec::new();
             if let Some(prefix) = prefix.as_deref().filter(|prefix| !prefix.is_empty()) {
                 query.push(format!("prefix={}", encode_query_value(prefix)));
@@ -330,7 +320,7 @@ fn refusal_message(error: i32) -> &'static str {
     match error {
         e if e == SceneStorageError::Unavailable as i32 => "scene storage is not available here",
         e if e == SceneStorageError::InvalidRequest as i32 => {
-            "invalid key, player, prefix, limit, offset or value"
+            "invalid key, player, prefix or value"
         }
         e if e == SceneStorageError::RateLimited as i32 => "too many storage requests in flight",
         _ => "the storage service could not be reached",
@@ -418,6 +408,19 @@ pub(crate) fn hardcoded_storage_route(uri: &str) -> Option<(String, Option<Strin
     exact.then(|| (url.path().to_owned(), url.query().map(str::to_owned)))
 }
 
+/// Whether this process sends its scenes' storage requests: a server holding storage delegations.
+pub(crate) fn serves(delegations: Option<&StorageDelegations>) -> bool {
+    delegations.is_some() && server_mode()
+}
+
+/// Whether the engine sends a scene's signed fetch itself instead of signing it: only where it
+/// serves storage (`server`, from [`serves`]), and only one to a hardcoded storage host. The one
+/// rule for both the system that signs and the one that sends, so each signed fetch is answered
+/// exactly once.
+pub(crate) fn diverts(request: &SignedFetchRequest, server: bool) -> bool {
+    server && hardcoded_storage_route(&request.uri).is_some()
+}
+
 /// A scene's signed fetch the engine sends itself: one to a hardcoded storage host. Its body
 /// crosses only from a server's scenes, and a signed body that did not cross is refused.
 pub(crate) fn diverted_signed_fetch(
@@ -439,7 +442,7 @@ pub(crate) fn diverted_signed_fetch(
 /// The storage service a server sends its scenes' storage requests to: an https URL with a host
 /// and no credentials, query or fragment; its path, if any, prefixes every request's. Why not,
 /// otherwise.
-pub fn storage_base(storage: &str) -> Result<url::Url, &'static str> {
+pub(crate) fn storage_base(storage: &str) -> Result<url::Url, &'static str> {
     let url = url::Url::parse(storage).map_err(|_| "the storage service is not a url")?;
     if url.scheme() != "https" || url.host_str().is_none() {
         return Err("the storage service must be an https url");
@@ -493,7 +496,9 @@ pub(crate) fn admit(
         return Err(SceneStorageError::RateLimited);
     }
     let base = storage_base(storage).map_err(|why| {
-        warn!("scene storage: {why}; not sending");
+        // once: every request to a refused storage service ends here
+        static WARNED: std::sync::Once = std::sync::Once::new();
+        WARNED.call_once(|| warn!("scene storage: {why}; not sending"));
         SceneStorageError::Unavailable
     })?;
     let url = target_url(&base, &call).ok_or(SceneStorageError::InvalidRequest)?;
@@ -560,36 +565,6 @@ pub(crate) mod remote {
 
     /// As much as a scene server lets a scene's own fetch receive.
     pub(crate) const MAX_RESPONSE_BYTES: usize = 10 * 1024 * 1024;
-    /// As long as a scene server lets a scene's own fetch take.
-    const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
-
-    /// The client for the storage service: no redirects, since a redirect would carry the signed
-    /// headers wherever it points, and [`REQUEST_TIMEOUT`]. None if it cannot be built.
-    pub(crate) fn http_client() -> Option<&'static reqwest::Client> {
-        static CLIENT: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
-        CLIENT
-            .get_or_init(|| {
-                platform::http_client_builder()
-                    .redirect(reqwest::redirect::Policy::none())
-                    .timeout(REQUEST_TIMEOUT)
-                    .build()
-                    .map_err(|error| error!("scene storage: cannot build the HTTP client: {error}"))
-                    .ok()
-            })
-            .as_ref()
-    }
-
-    /// The response body, or None past [`MAX_RESPONSE_BYTES`].
-    async fn capped_body(mut response: reqwest::Response) -> Option<Vec<u8>> {
-        let mut body = Vec::new();
-        while let Some(chunk) = response.chunk().await.ok()? {
-            if body.len() + chunk.len() > MAX_RESPONSE_BYTES {
-                return None;
-            }
-            body.extend_from_slice(&chunk);
-        }
-        Some(body)
-    }
 
     /// Sign `call` for `url`'s path with the delegation, send it, and answer the response.
     pub(crate) async fn send(
@@ -600,7 +575,7 @@ pub(crate) mod remote {
         use sha2::{Digest, Sha256};
 
         let network = || SceneStorageAnswer::refused(SceneStorageError::Network);
-        let Some(client) = http_client() else {
+        let Some(client) = crate::signed_service::http_client() else {
             return network();
         };
         let Ok(method) = reqwest::Method::from_bytes(call.method.as_bytes()) else {
@@ -652,7 +627,7 @@ pub(crate) mod remote {
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned);
-        match capped_body(response).await {
+        match crate::signed_service::capped_body(response, MAX_RESPONSE_BYTES).await {
             Some(body) => SceneStorageAnswer::answered(status, body, content_type),
             None => network(),
         }
@@ -699,7 +674,7 @@ pub(crate) fn storage_request(
                 Err(SceneStorageError::InvalidRequest),
             ),
         }),
-        RpcCall::SignedFetch(request) if server => Some((
+        RpcCall::SignedFetch(request) if diverts(request, server) => Some((
             Reply::SignedFetch(request.response.clone()),
             diverted_signed_fetch(request)?,
         )),
@@ -722,8 +697,7 @@ pub(crate) fn handle_scene_storage(
     let storage = common::base_domain::service(common::base_domain::Service::Storage);
 
     for ev in events.read() {
-        let Some((reply, call)) = storage_request(&ev.call, delegations.is_some() && server_mode())
-        else {
+        let Some((reply, call)) = storage_request(&ev.call, serves(delegations.as_deref())) else {
             continue;
         };
         if reply.is_cancelled() {

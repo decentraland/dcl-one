@@ -214,7 +214,8 @@ launch domains `decentraland.org`, `decentraland.zone` and `decentraland.today` 
 
 Body-bearing calls require a signer that returns a valid body hash in its signed metadata. If a
 new scene runtime is paired with an older engine that does not supply one, the call is rejected
-before `signedFetch` sends a request. Bodyless calls retain their existing compatibility. The
+before `signedFetch` sends a request. Bodyless `getHeaders` calls retain their existing
+compatibility. The
 signature binds the normalized request path. Callers using `getHeaders` must send the same method,
 URL and body they supplied for signing.
 
@@ -229,20 +230,24 @@ address, and `getEnv`. A scene names no route, method or host. Only a server hol
 storage delegation answers them (`restricted_actions::scene_storage`): it builds the storage
 route, percent-encoding keys, prefix and player as `encodeURIComponent` does, sends it to its
 configured storage service, prefixed by that service's base path, signed with the delegation over
-the exact path sent, with its own client. That client follows no redirects, stops after 15
-seconds and accepts at most 10 MiB of response. A storage operation, and a scene's `signedFetch`
+the exact path sent, with the client it also sends Credits requests with
+(`restricted_actions::signed_service`): the scene client's base (user agent, TLS, connect
+timeout, public-only resolver) with no redirects and a 15 second timeout. A storage response
+is at most 10 MiB. A storage service that is not an https URL is refused per request with
+`SSE_UNAVAILABLE`, and warned of once. A storage operation, and a scene's `signedFetch`
 while the engine signs or sends it, holds one of the scene's five request slots, shared with its
 fetches, from before the engine gets it until the answer; more wait for a slot. The engine also
 refuses a scene's storage operations past 16 in flight. Anywhere else the answer is
 `SSE_UNAVAILABLE`.
 
 Before sending, the engine refuses with `SSE_INVALID_REQUEST` an empty, `.` or `..` key, a key
-with a NUL or over 255 characters, a player that is not `0x` and 40 hex digits, a list limit over
-100 or offset over 100000, and a value that is not one JSON value or is over the storage
-service's default per-value limit (512 KiB for the scene, 100 KiB for a player). It sends a player
-address lowercased. A value or environment variable answered 404 is absent, 429 is
-`SSE_RATE_LIMITED`, and any other status outside 2xx, a delete's 404 included, is `SSE_SERVICE`
-with that status.
+with a NUL or over 255 characters, a player that is not `0x` and 40 hex digits, a list prefix
+with a NUL or over 255 characters, and a value that is not one JSON value or whose request body
+would pass 10 MiB. It sends a list's limit and offset as given, for the storage service to clamp,
+and leaves a value's size limit to the storage service. It sends a player address lowercased. A
+value or environment variable answered 404 is absent, 429 is `SSE_RATE_LIMITED`, and any other
+status outside 2xx, a delete's 404 and the storage service's refusal of a too large value
+included, is `SSE_SERVICE` with that status.
 
 Compatibility for scenes built before `~system/SceneStorage`: on a server, a scene's
 `signedFetch` to exactly `https://storage.decentraland.org` or `https://storage.decentraland.zone`

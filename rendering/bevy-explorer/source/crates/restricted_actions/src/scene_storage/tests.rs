@@ -875,22 +875,30 @@ fn bad_keys_values_and_bounds_are_refused() {
         assert!(route(&set("k", value, None)).is_ok(), "{value}");
     }
 
-    // the storage service's default per-value limits
+    // the storage service decides a value's size limit; only a body past the request's own is
+    // refused here
     let fits = |n: usize| format!("\"{}\"", "x".repeat(n - 2));
-    assert!(route(&set("k", &fits(MAX_SCENE_VALUE_BYTES), None)).is_ok());
-    assert!(route(&set("k", &fits(MAX_SCENE_VALUE_BYTES + 1), None)).is_err());
-    assert!(route(&set("k", &fits(MAX_PLAYER_VALUE_BYTES), Some(PLAYER))).is_ok());
-    assert!(route(&set("k", &fits(MAX_PLAYER_VALUE_BYTES + 1), Some(PLAYER))).is_err());
+    let wrapping = r#"{"value":}"#.len();
+    for player in [None, Some(PLAYER)] {
+        assert!(route(&set("k", &fits(1024 * 1024), player)).is_ok());
+        let largest = routed(set("k", &fits(MAX_REQUEST_BYTES - wrapping), player));
+        assert_eq!(largest.body.map(|body| body.len()), Some(MAX_REQUEST_BYTES));
+        assert!(route(&set("k", &fits(MAX_REQUEST_BYTES - wrapping + 1), player)).is_err());
+    }
 
-    assert!(route(&list(
-        None,
-        Some(MAX_LIST_LIMIT),
-        Some(MAX_LIST_OFFSET),
-        None
-    ))
-    .is_ok());
-    assert!(route(&list(None, Some(MAX_LIST_LIMIT + 1), None, None)).is_err());
-    assert!(route(&list(None, None, Some(MAX_LIST_OFFSET + 1), None)).is_err());
+    // the storage service clamps a list's limit and offset
+    assert_eq!(
+        routed(list(None, Some(101), Some(100_001), None))
+            .query
+            .as_deref(),
+        Some("limit=101&offset=100001")
+    );
+    assert_eq!(
+        routed(list(None, Some(u32::MAX), Some(u32::MAX), Some(PLAYER)))
+            .query
+            .as_deref(),
+        Some("limit=4294967295&offset=4294967295")
+    );
     assert!(route(&list(Some("a\0"), None, None, None)).is_err());
     assert!(route(&list(Some(&long), None, None, None)).is_err());
 }
@@ -972,6 +980,8 @@ fn statuses_map_to_failures() {
     let service = SceneStorageError::Service as i32;
     // a delete's 404 keeps its status, so the scene can tell a missing key apart
     assert_eq!(failed(reply(Expect::Write, 404, "")), (service, Some(404)));
+    // a value the storage service finds too large
+    assert_eq!(failed(reply(Expect::Write, 413, "")), (service, Some(413)));
     for expect in [Expect::Value, Expect::Write, Expect::List(0), Expect::Env] {
         assert_eq!(
             failed(reply(expect, 429, "")),
