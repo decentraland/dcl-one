@@ -253,7 +253,7 @@ const ItemEditorPage = () => {
       : items
     return pickDressedItems(withDraft, dressedItemIds, bodyShape)
   }, [items, previewSelected, form.draft.category, dressedItemIds, bodyShape])
-  const draftReads = useDraftPreviewFiles(previewItems)
+  const draftReads = useDraftPreviewFiles(previewItems, bodyShape)
   const draftPreview = (previewSelected && draftReads[previewSelected.id]) || NO_DRAFT_READ
   const draftFiles = draftPreview.files
   const source = useMemo<AvatarPreviewSource>(() => {

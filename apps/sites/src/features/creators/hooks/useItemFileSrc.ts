@@ -8,8 +8,8 @@ import { useObjectURL } from './useObjectURL'
 
 const readDraftFile = createLimiter(4)
 
-function isClientError(error: Error): boolean {
-  return error instanceof BuilderServerError && error.status >= 400 && error.status < 500
+function isTransient(error: Error): boolean {
+  return !(error instanceof BuilderServerError) || error.status >= 500 || error.status === 429
 }
 
 /** The query of an item's stored file `hash`, read by the session `address` and kept under its account. */
@@ -19,8 +19,9 @@ export function itemFileQuery(address: string | undefined, hash: string | null |
     queryFn: ({ signal }: { signal: AbortSignal }) => readDraftFile(() => fetchContent(hash!, signal), signal),
     enabled: enabled && !!hash,
     staleTime: Infinity,
-    // A dropped connection or a busy node is worth asking again; a refusal or a missing file is not.
-    retry: (failures: number, error: Error) => failures < 2 && !isClientError(error)
+    // A dropped connection, a busy node or a rate limit is worth asking again; a refusal, a missing file or a bad
+    // hash (status 0, refused before any request) is not.
+    retry: (failures: number, error: Error) => failures < 2 && isTransient(error)
   }
 }
 
