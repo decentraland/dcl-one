@@ -193,6 +193,11 @@ export { SwapLabel } from './components/SwapLabel/SwapLabel'
 export type { SwapLabelProps } from './components/SwapLabel/SwapLabel'
 export { RarityTag } from './components/RarityTag/RarityTag'
 export type { RarityTagProps, RarityTagRarity } from './components/RarityTag/RarityTag'
+export { MarkAsFavorite } from './components/MarkAsFavorite/MarkAsFavorite'
+export type {
+  MarkAsFavoriteProps,
+  MarkAsFavoriteSize
+} from './components/MarkAsFavorite/MarkAsFavorite'
 export { Tag } from './components/Tag/Tag'
 export type { TagProps, TagTone, TagVariant } from './components/Tag/Tag'
 

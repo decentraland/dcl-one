@@ -9716,6 +9716,10 @@
           "kind": "directory"
         },
         {
+          "name": "MarkAsFavorite",
+          "kind": "directory"
+        },
+        {
           "name": "MaskIcon",
           "kind": "directory"
         },
@@ -10790,6 +10794,27 @@
         },
         {
           "name": "JumpInCTA.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/MarkAsFavorite",
+      "entries": [
+        {
+          "name": "MarkAsFavorite.figma.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "MarkAsFavorite.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "MarkAsFavorite.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "MarkAsFavorite.tsx",
           "kind": "regular"
         }
       ]
@@ -20577,6 +20602,14 @@
       "sha256": "2bd2412a9b981213019edf80fc96e985ec1bc7c095b03ab59fa39bc48102ef6c"
     },
     {
+      "path": "library/ui/components/MarkAsFavorite/MarkAsFavorite.module.css",
+      "sha256": "7903a287e693dc279fdae1d6a48b72bd920aa51c4d9016530ce8ed1169389e9a"
+    },
+    {
+      "path": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
+      "sha256": "1ffeae90dde2e9569b4f4a488f31d357f0ef3bbd1855577732080e7bd10b35ca"
+    },
+    {
       "path": "library/ui/components/MaskIcon/MaskIcon.module.css",
       "sha256": "914ee80cfd96c49e1e9ab6ea6f599a55b58be8d8328708d8b72982c4c6c6ddd5"
     },
@@ -21150,7 +21183,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "0b661067064b8277540c1baea8e1935deb9607b55592030af19f2b76e0449946"
+      "sha256": "28e92efdf43b7cb478753b7ddd5686bce1223cfc3ab0b7c4f049b051dbb3638d"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -78285,6 +78318,36 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
+      "to": "library/ui/components/MarkAsFavorite/MarkAsFavorite.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
+      "to": "library/ui/components/MarkAsFavorite/MarkAsFavorite.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
+      "to": "library/ui/components/MarkAsFavorite/MarkAsFavorite.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/MaskIcon/MaskIcon.tsx",
       "to": "library/ui/components/MaskIcon/MaskIcon.module.css",
       "kind": "native:runtime"
@@ -81222,6 +81285,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/JumpInCTA/JumpInCTA.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
       "kind": "test:runtime"
     },
     {
@@ -87787,6 +87865,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/JumpInCTA/JumpInCTA.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
       "kind": "type"
     },
     {
