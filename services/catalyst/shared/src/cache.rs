@@ -363,31 +363,15 @@ where
             .await
     }
 
-    /// [`Self::get_or_fetch`] for a fetch that needs what the caller holds
-    /// in `held` (a pooled connection, say), which only the fetching caller
-    /// keeps: a hit leaves it with the caller, the leader's fetch borrows it
-    /// and the caller keeps it, and a caller that waits on another's fetch
-    /// drops it first (`held` becomes `None`), so no waiter holds one.
-    /// `Ok(None)`: the fetch it waited on failed, and with `held` gone this
-    /// caller must start again (open what it holds anew and call again).
-    /// A failure is not shared ([`Self::get_or_fetch_holding_shared`]).
-    pub async fn get_or_fetch_holding<G, F, E>(
-        &self,
-        key: K,
-        held: &mut Option<G>,
-        fetch: F,
-    ) -> Result<Option<V>, E>
-    where
-        F: AsyncFnOnce(&mut G) -> Result<V, E>,
-    {
-        self.fetch_holding(key, held, fetch, None).await
-    }
-
-    /// [`Self::get_or_fetch_holding`] that shares a failure as
-    /// [`Self::get_or_fetch_shared`] does: a waiter receives the `Err` of the
-    /// fetch it waited on. `Ok(None)` then means only that the fetch it waited
-    /// on ended with no outcome (its caller went away), and with `held` gone
-    /// this caller must start again.
+    /// [`Self::get_or_fetch_shared`] for a fetch that needs what the caller
+    /// holds in `held` (a pooled connection, say), which only the fetching
+    /// caller keeps: a hit leaves it with the caller, the leader's fetch
+    /// borrows it and the caller keeps it, and a caller that waits on
+    /// another's fetch drops it first (`held` becomes `None`), so no waiter
+    /// holds one. A waiter receives the `Err` of the fetch it waited on.
+    /// `Ok(None)`: the fetch it waited on ended with no outcome (its caller
+    /// went away), and with `held` gone this caller must start again (open
+    /// what it holds anew and call again). There is no unshared form.
     pub async fn get_or_fetch_holding_shared<G, F, E>(
         &self,
         key: K,
@@ -398,8 +382,7 @@ where
         F: AsyncFnOnce(&mut G) -> Result<V, E>,
         E: Clone + Send + Sync + 'static,
     {
-        self.fetch_holding(key, held, fetch, Some(Sharing::new()))
-            .await
+        self.fetch_holding(key, held, fetch, Sharing::new()).await
     }
 
     async fn fetch_if<F, Fut, E>(
@@ -460,11 +443,12 @@ where
         key: K,
         held: &mut Option<G>,
         fetch: F,
-        sharing: Option<Sharing<E>>,
+        sharing: Sharing<E>,
     ) -> Result<Option<V>, E>
     where
         F: AsyncFnOnce(&mut G) -> Result<V, E>,
     {
+        let sharing = Some(&sharing);
         let mut joined: Option<Arc<InFlight>> = None;
         loop {
             #[cfg(test)]
@@ -475,7 +459,7 @@ where
                 Decision::Hit(value) => return Ok(Some(value)),
                 Decision::Ended(flight) => {
                     joined = None;
-                    if let Some(error) = Self::failure_of(&flight, sharing.as_ref()) {
+                    if let Some(error) = Self::failure_of(&flight, sharing) {
                         return Err(error);
                     }
                 }
@@ -494,8 +478,8 @@ where
                     };
                     self.make_room(0);
                     let held = held.as_mut().expect("a leader holds");
-                    let (result, cut) = Self::lead(sharing.as_ref(), fetch(held)).await;
-                    self.finish(&key, &flight, &result, sharing.as_ref(), cut);
+                    let (result, cut) = Self::lead(sharing, fetch(held)).await;
+                    self.finish(&key, &flight, &result, sharing, cut);
                     guard.finished = true;
                     flight.notify.notify_waiters();
                     return result.map(Some);
@@ -1501,7 +1485,7 @@ mod tests {
             let mut held = Some(connection.clone());
             tokio::spawn(async move {
                 let value = map
-                    .get_or_fetch_holding("page", &mut held, async |_: &mut Arc<()>| {
+                    .get_or_fetch_holding_shared("page", &mut held, async |_: &mut Arc<()>| {
                         release.notified().await;
                         Ok::<u32, ()>(7)
                     })
@@ -1515,7 +1499,7 @@ mod tests {
             let mut held = Some(connection.clone());
             tokio::spawn(async move {
                 let value = map
-                    .get_or_fetch_holding("page", &mut held, async |_: &mut Arc<()>| {
+                    .get_or_fetch_holding_shared("page", &mut held, async |_: &mut Arc<()>| {
                         Ok::<u32, ()>(0)
                     })
                     .await;
@@ -1534,42 +1518,11 @@ mod tests {
         // A hit leaves what the caller holds with it.
         let mut held = Some(connection.clone());
         let hit = map
-            .get_or_fetch_holding("page", &mut held, async |_: &mut Arc<()>| Ok::<u32, ()>(0))
+            .get_or_fetch_holding_shared("page", &mut held, async |_: &mut Arc<()>| {
+                Ok::<u32, ()>(0)
+            })
             .await;
         assert_eq!((hit, held.is_some()), (Ok(Some(7)), true));
-    }
-
-    /// When the fetch a caller waited on fails, the caller, its holding gone,
-    /// is told to start again rather than lead without it.
-    #[tokio::test]
-    async fn a_waiter_whose_leader_failed_starts_again() {
-        let map: Arc<TtlMap<&'static str, u32>> = Arc::new(TtlMap::new(Duration::from_secs(60)));
-        let release = Arc::new(tokio::sync::Notify::new());
-        let leader = {
-            let (map, release) = (map.clone(), release.clone());
-            tokio::spawn(async move {
-                map.get_or_fetch_holding("page", &mut Some(()), async |_: &mut ()| {
-                    release.notified().await;
-                    Err::<u32, &str>("down")
-                })
-                .await
-            })
-        };
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        let waiter = {
-            let map = map.clone();
-            tokio::spawn(async move {
-                let mut held = Some(());
-                let value = map
-                    .get_or_fetch_holding("page", &mut held, async |_: &mut ()| Ok::<u32, &str>(1))
-                    .await;
-                (value, held.is_some())
-            })
-        };
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        release.notify_one();
-        assert_eq!(leader.await.unwrap(), Err("down"));
-        assert_eq!(waiter.await.unwrap(), (Ok(None), false));
     }
 
     /// A caller of `map` sharing failures, fetching through `gate` an `Err`.
