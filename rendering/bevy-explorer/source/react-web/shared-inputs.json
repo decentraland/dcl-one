@@ -11241,6 +11241,10 @@
         {
           "name": "SearchBar.tsx",
           "kind": "regular"
+        },
+        {
+          "name": "SearchBarSemiTransparent.figma.ts",
+          "kind": "regular"
         }
       ]
     },
@@ -19554,7 +19558,7 @@
     },
     {
       "path": "library/ui/apps/sites/places/ExploreBand.tsx",
-      "sha256": "5fd6df83472c2a5fc11d0fd97dce27c575d17558251f123db11e63b09c020b59"
+      "sha256": "853def88c516327164a1df9a327e5c7128edd15cc26575e1b86aa7806a3cab9d"
     },
     {
       "path": "library/ui/apps/sites/places/JumpInModal.module.css",
@@ -20458,11 +20462,11 @@
     },
     {
       "path": "library/ui/components/SearchBar/SearchBar.module.css",
-      "sha256": "1332f24bbca26d401e9e115841e56552c7385cf04bb8842987f6288eaa8ef12c"
+      "sha256": "6b86f178c5f8262d4b857bf0215dec14a70418da906e6d743ccf30fa674c6d25"
     },
     {
       "path": "library/ui/components/SearchBar/SearchBar.tsx",
-      "sha256": "c1f57dec9135fb7d7c554035bbb300ca2deee7b51f32d76211dd7450dad86504"
+      "sha256": "77803ef906f2d911e14b402912fb7025e373b9e41f3e31cfd38d62cd45e5a906"
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.module.css",

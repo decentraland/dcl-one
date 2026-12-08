@@ -599,6 +599,12 @@ describe("NAMEs being resold", () => {
       return { client, url, field };
     };
 
+    it("draws the search at Figma's lg on a desktop and md/mobile on a phone", async () => {
+      const { field } = await browse();
+      const box = field.closest("label")!.parentElement!;
+      expect([box.getAttribute("data-size"), box.getAttribute("data-viewport")]).toEqual(["lg", "responsive"]);
+    });
+
     it("keeps the applied search and its page when Escape is pressed in an edited box", async () => {
       const user = userEvent.setup();
       const { client, url, field } = await browse();

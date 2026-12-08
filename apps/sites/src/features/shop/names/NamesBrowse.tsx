@@ -135,6 +135,7 @@ export default function NamesBrowse({ client }: { client?: ShopClient }) {
                   if (query.search) update({ search: "" });
                 }}
                 appearance="semiTransparent"
+                viewport="responsive"
                 leading={<GeneralSearch />}
               />
             </form>

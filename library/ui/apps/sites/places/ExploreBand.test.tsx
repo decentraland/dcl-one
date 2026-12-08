@@ -64,6 +64,14 @@ describe('ExploreBand', () => {
     it('should hand the text to the host', () => {
       expect(onSearch).toHaveBeenCalledWith('plaza')
     })
+
+    it("should draw the search at Figma's lg on a desktop and md/mobile on a phone", () => {
+      const box = screen
+        .getByRole('searchbox', { name: 'Search places' })
+        .closest('label')!.parentElement!
+      expect(box).toHaveAttribute('data-size', 'lg')
+      expect(box).toHaveAttribute('data-viewport', 'responsive')
+    })
   })
 
   describe('when the visitor presses Escape in a search with text', () => {

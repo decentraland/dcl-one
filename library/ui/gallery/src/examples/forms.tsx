@@ -60,7 +60,7 @@ function SemiTransparentSearchBarDemo({
   fieldSize
 }: {
   initial: string
-  fieldSize?: 'md' | 'sm' | 'xs'
+  fieldSize?: 'lg' | 'md' | 'sm' | 'xs'
 }) {
   const [value, setValue] = useState(initial)
   return (
@@ -847,11 +847,12 @@ export const formEntries: GalleryEntry[] = [
       {
         id: 'semi-transparent',
         title:
-          'Semi-transparent (Figma searchbar-semi-transparent): md empty and with a value, then sm and xs with a value',
+          'Semi-transparent (Figma searchbar-semi-transparent): lg empty and with a value, then md/mobile, sm and xs with a value',
         render: () => (
           <div className={`${layout.stack} ${layout.field}`}>
             <SemiTransparentSearchBarDemo initial="" />
             <SemiTransparentSearchBarDemo initial="Genesis" />
+            <SemiTransparentSearchBarDemo initial="Genesis" fieldSize="md" />
             <SemiTransparentSearchBarDemo initial="Genesis" fieldSize="sm" />
             <SemiTransparentSearchBarDemo initial="Genesis" fieldSize="xs" />
           </div>

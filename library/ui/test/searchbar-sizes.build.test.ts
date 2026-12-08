@@ -84,11 +84,23 @@ function measure(size: string) {
 describe("when the semi-transparent SearchBar takes Figma's sizes", () => {
   it.each([
     [
-      'md',
+      'lg',
       {
         height: 42,
         radius: '12px',
         icon: 24,
+        iconLeft: 12,
+        clear: 24,
+        clearRight: 12,
+        fontSize: '16px'
+      }
+    ],
+    [
+      'md',
+      {
+        height: 40,
+        radius: '12px',
+        icon: 22,
         iconLeft: 12,
         clear: 24,
         clearRight: 12,
@@ -131,18 +143,41 @@ describe("when the semi-transparent SearchBar takes Figma's sizes", () => {
   it('should draw a focused field exactly as a filled one, with no ring: focus only means typing goes there', async () => {
     const look = () =>
       evaluate<string>(`(() => {
-        const box = document.querySelector('[aria-label="Search md"]').closest('label').parentElement
+        const box = document.querySelector('[aria-label="Search lg"]').closest('label').parentElement
         const style = getComputedStyle(box)
         return [style.boxShadow, style.outlineStyle, style.borderTopWidth].join(' | ')
       })()`)
     const filled = await look()
-    await evaluate(`document.querySelector('[aria-label="Search md"]').focus()`)
+    await evaluate(`document.querySelector('[aria-label="Search lg"]').focus()`)
     expect(
       await evaluate<boolean>(
-        `document.querySelector('[aria-label="Search md"]').matches(':focus-visible')`
+        `document.querySelector('[aria-label="Search lg"]').matches(':focus-visible')`
       )
     ).toBe(true)
     expect(await look()).toBe(filled)
     expect(filled).toMatch(/1\.5px inset \| none \| 0px$/)
   })
+})
+
+describe('when a responsive semi-transparent SearchBar is drawn at a desktop and at a phone width', () => {
+  it.each([
+    [1440, { height: 42, icon: 24 }],
+    [390, { height: 40, icon: 22 }]
+  ])(
+    'at %ipx should draw Figma lg (42px) on a desktop and md/mobile (40px) on a phone',
+    async (width, expected) => {
+      await session.send('Emulation.setDeviceMetricsOverride', {
+        width,
+        height: 900,
+        deviceScaleFactor: 1,
+        // A mobile emulation without a viewport meta lays the page out at 980px: the width alone is the phone here.
+        mobile: false
+      })
+      await evaluate(
+        `new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`
+      )
+      const box = await measure('responsive')
+      expect({ height: box.height, icon: box.icon }).toEqual(expected)
+    }
+  )
 })

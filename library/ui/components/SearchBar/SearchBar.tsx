@@ -31,16 +31,30 @@ export type SearchBarProps = {
       appearance?: 'default' | 'hud' | 'pill'
       /** `hud` only. `sm` is a 36px field as wide as its container. */
       fieldSize?: 'md' | 'sm'
+      viewport?: never
     }
-  | {
+  | ({
       /**
        * Figma's searchbar-semi-transparent (product=web): a box whose whole area but its clear button focuses the
        * input, the leading visual and Figma's clear disc drawn at the size's own dimensions.
        */
       appearance: 'semiTransparent'
-      /** Figma's size: `md` 42px (the default), `sm` 32px, `xs` 26px. */
-      fieldSize?: 'md' | 'sm' | 'xs'
-    }
+    } & (
+      | {
+          /** Figma's `lg`, 42px: the default. */
+          fieldSize?: 'lg'
+          /**
+           * `responsive`: Figma's `md/mobile` (40px) on a phone, as Button's responsive viewport decides it (below
+           * 768px or with a coarse pointer), and `lg` otherwise. `desktop`, the default, keeps `lg` everywhere.
+           */
+          viewport?: 'desktop' | 'responsive'
+        }
+      | {
+          /** Figma's `md/mobile` 40px, `sm` 32px or `xs` 26px, at every width. */
+          fieldSize: 'md' | 'sm' | 'xs'
+          viewport?: never
+        }
+    ))
 ) &
   Omit<InputHTMLAttributes<HTMLInputElement>, 'value' | 'onChange' | 'type' | 'aria-label'>
 
@@ -68,7 +82,8 @@ export function SearchBar({
   clearIcon,
   appearance = 'default',
   variant = 'dark',
-  fieldSize = 'md',
+  fieldSize,
+  viewport,
   onKeyDown,
   ...input
 }: SearchBarProps) {
@@ -126,7 +141,8 @@ export function SearchBar({
     return (
       <div
         className={[styles.semi, className].filter(Boolean).join(' ')}
-        data-size={fieldSize}
+        data-size={fieldSize ?? 'lg'}
+        data-viewport={viewport}
         data-filled={value ? '' : undefined}
       >
         <label className={styles.semiField}>
@@ -143,7 +159,7 @@ export function SearchBar({
       <div
         className={[styles.hud, className].filter(Boolean).join(' ')}
         data-variant={variant}
-        data-size={fieldSize}
+        data-size={fieldSize ?? 'md'}
         onPointerDown={(event) => {
           if (event.target instanceof Element && event.target.closest('input, button')) return
           event.preventDefault()

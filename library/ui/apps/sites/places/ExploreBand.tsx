@@ -209,6 +209,7 @@ const ExploreBand = forwardRef<HTMLDivElement, ExploreBandProps>(function Explor
             <div className={styles.controls}>
               <SearchBar
                 appearance="semiTransparent"
+                viewport="responsive"
                 className={styles.search}
                 role="searchbox"
                 label={labels.search}

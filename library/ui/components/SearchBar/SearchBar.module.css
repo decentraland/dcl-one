@@ -207,10 +207,12 @@
   }
 }
 
-/* Figma: searchbar-semi-transparent (product=web), set 16809:46167: idle, hover, focused and filled in its three sizes,
-   md 42px (12/8 padding, 10px gap, 24px search and clear, body/md), sm 32px (10/6, 8px, 18px and 20px, body/sm) and
-   xs 26px (8/4, 6px, 14px and 16px, body/xs), each with a 1.5px stroke: white-40, white-60 on hover, Snow while focused
-   or filled. The stroke is a shadow, so it takes no room. Its 5% white fill, its 10px and 6px spacing and its icon sizes have no token. */
+/* Figma: searchbar-semi-transparent (product=web), set 16809:46167: idle, hover, focused and filled in its four sizes,
+   lg 42px (12/8 padding, 10px gap, 24px search and clear, body/md), md/mobile 40px (lg's padding, gap, clear and type,
+   its search glyph scaled with the bar to 22px), sm 32px (10/6, 8px, 18px and 20px, body/sm) and xs 26px (8/4, 6px,
+   14px and 16px, body/xs), each with a 1.5px stroke: white-40, white-60 on hover, Snow while focused or filled. The
+   stroke is a shadow, so it takes no room. Its 5% white fill, its 10px and 6px spacing and its icon sizes have no
+   token. */
 @layer dcl.components {
   .semi {
     --semi-pad-inline: var(--dcl-space-12);
@@ -235,6 +237,21 @@
     font-size: var(--dcl-font-size-body-md);
     line-height: normal;
     transition: box-shadow 200ms ease;
+  }
+
+  .semi[data-size='md'] {
+    --semi-icon: 22px;
+
+    height: 40px;
+  }
+
+  /* A responsive lg field is Figma's md/mobile where Button's responsive viewport takes its mobile size. */
+  @media (max-width: 767px), (pointer: coarse) {
+    .semi[data-size='lg'][data-viewport='responsive'] {
+      --semi-icon: 22px;
+
+      height: 40px;
+    }
   }
 
   .semi[data-size='sm'] {
