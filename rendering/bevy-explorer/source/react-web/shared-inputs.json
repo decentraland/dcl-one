@@ -20365,7 +20365,7 @@
     },
     {
       "path": "library/ui/components/CreditsCard/CreditsCard.module.css",
-      "sha256": "7055f47912f746c0362fd8dad6064280247af02bee335eef5cf155f60de0be3f"
+      "sha256": "786d5fd5d43aca1f6dfea9654af33314e970e5c329ebc63205efef456a3e0002"
     },
     {
       "path": "library/ui/components/CreditsCard/CreditsCard.tsx",

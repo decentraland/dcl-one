@@ -12,6 +12,9 @@
     --credits-button-height: 40px;
     --credits-card-fill: var(--dcl-neutrals-onix);
     --credits-card-border: var(--dcl-gradient-light-rainbow);
+    /* How much wider the border is than the default 1px; the badge sits against the
+       padding box, so it moves back by this much to stay put. */
+    --credits-border-extra: 0px;
     position: relative;
     isolation: isolate;
     box-sizing: border-box;
@@ -58,8 +61,9 @@
   .root:has(.input:checked) {
     --credits-card-fill: var(--dcl-brand-purple);
     --credits-card-border: linear-gradient(var(--dcl-brand-orange), var(--dcl-brand-ruby));
-    border-width: 4px;
-    padding: calc(var(--credits-card-padding) - 3px);
+    --credits-border-extra: 3px;
+    border-width: calc(1px + var(--credits-border-extra));
+    padding: calc(var(--credits-card-padding) - var(--credits-border-extra));
   }
 
   .root:has(.input:focus-visible) {
@@ -83,7 +87,7 @@
 
   .recommended {
     position: absolute;
-    inset-block-start: 0;
+    inset-block-start: calc(-1 * var(--credits-border-extra));
     inset-inline-start: 50%;
     translate: -50% -50%;
     pointer-events: none;
@@ -190,7 +194,7 @@
   }
 
   .root[data-viewport='mobile'] .recommended {
-    inset-inline-start: 12px;
+    inset-inline-start: calc(12px - var(--credits-border-extra));
     translate: 0 -50%;
     height: 24px;
     border-radius: var(--dcl-radius-xs);
@@ -224,7 +228,7 @@
     }
 
     .root[data-viewport='responsive'] .recommended {
-      inset-inline-start: 12px;
+      inset-inline-start: calc(12px - var(--credits-border-extra));
       translate: 0 -50%;
       height: 24px;
       border-radius: var(--dcl-radius-xs);
