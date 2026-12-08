@@ -38,7 +38,10 @@ export type TransferReview = SignedCall &
       amount: string;
       recipient: `0x${string}`;
       chainId: number;
-      /** The one place the recipient deployed, when there is exactly one and something locates it. */
+      /**
+       * The one place served with the recipient as its creator, when there is exactly one and something locates it:
+       * a place whose scene names the recipient, or one the recipient deployed (fetchCreatorPlace).
+       */
       place: TipPlace | null;
     }
   | {
