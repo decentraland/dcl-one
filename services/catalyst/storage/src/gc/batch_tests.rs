@@ -376,3 +376,78 @@ async fn a_pin_asked_for_mid_hold_on_a_slow_disk_waits_one_short_hold() {
     assert!(storage.exist(&last).await.unwrap(), "the pinned blob stays");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A writer's reclaim ([`super::unlink_orphans_on`]) on the same slow disk ends its hold as a
+/// pass does and answers the rest unsettled: its caller settles them in further holds, and a
+/// pin asked for meanwhile is taken within [`PIN_WAIT`].
+#[tokio::test]
+async fn a_reclaim_on_a_slow_disk_settles_in_short_holds_and_a_pin_gets_in() {
+    use super::handoff::HANDOFF_WINDOW;
+    use super::{Pins, lock_store_exclusive, scan_scenes, unlink_orphans_on};
+    const SLOW: usize = 100;
+    let Some(pool) = crate::db::scratch::isolated_pool(10).await else {
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("gc-reclaim-{}", uuid::Uuid::new_v4().simple()));
+    let storage = Arc::new(
+        Storage::from_config(&dir)
+            .await
+            .unwrap()
+            .with_unlink(slow_unlink),
+    );
+    let mut keys = Vec::new();
+    for i in 0..SLOW {
+        let body = Bytes::from(format!("reclaim {i} {}", uuid::Uuid::new_v4()));
+        let key = dcl_auth::hash_bytes_v1(&body);
+        storage.store(&key, body).await.unwrap();
+        keys.push(key);
+    }
+    keys.sort();
+    let last = keys[SLOW - 1].clone();
+    let reclaim = {
+        let (pool, storage, keys) = (pool.clone(), storage.clone(), keys.clone());
+        tokio::spawn(async move {
+            let (mut rest, mut holds) = (keys, 0);
+            while !rest.is_empty() {
+                let scan = scan_scenes(&pool, &rest).await.unwrap();
+                let mut lock = lock_store_exclusive(&pool).await.unwrap();
+                let unlinked = unlink_orphans_on(&mut lock, Pins::new(&storage, &[]), &rest, &scan)
+                    .await
+                    .unwrap();
+                lock.commit().await.unwrap();
+                assert!(unlinked.failed.is_empty(), "{unlinked:?}");
+                assert!(
+                    unlinked.unsettled.len() < rest.len(),
+                    "every hold settles one"
+                );
+                rest = unlinked.unsettled;
+                holds += 1;
+            }
+            holds
+        })
+    };
+    // A hold has the lock.
+    let deadline = Instant::now() + STEP;
+    while on_the_lock(&pool, "ExclusiveLock", true).await != 1 {
+        assert!(!reclaim.is_finished() && Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    let asked = Instant::now();
+    let pinned = HandoffPins::default()
+        .pin(&pool, &storage, &last, HANDOFF_WINDOW, false)
+        .await;
+    let waited = asked.elapsed();
+    assert!(matches!(pinned, Ok(true)), "{pinned:?}");
+    assert!(waited < PIN_WAIT, "waited {waited:?}");
+    assert!(!reclaim.is_finished(), "the reclaim goes on after the pin");
+
+    let holds = tokio::time::timeout(STEP * 3, reclaim)
+        .await
+        .unwrap()
+        .unwrap();
+    // 100 unlinks of 20 ms are 2 s; a hold ends after about 250 ms.
+    assert!(holds > 2, "{holds} holds");
+    assert_eq!(stored(&storage, &keys).await, 1);
+    assert!(storage.exist(&last).await.unwrap(), "the pinned blob stays");
+    let _ = std::fs::remove_dir_all(&dir);
+}
