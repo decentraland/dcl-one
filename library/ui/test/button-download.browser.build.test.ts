@@ -10,7 +10,7 @@ type Measured = { name: string; mark: [number, number]; face: number; frame: num
 // Figma button-download, default state: the mark's box per variant and size, the same on mobile.
 const MARK: Record<string, number> = { xl: 32, lg: 20, md: 20, sm: 16 }
 const EPIC_MARK: Record<string, number> = { xl: 24, lg: 20, md: 20, sm: 16 }
-const FACE: Record<number, Record<string, number>> = {
+const FACE: Record<number, Record<string, number> | undefined> = {
   1440: { xl: 56, lg: 48, md: 40, sm: 32 },
   390: { xl: 56, lg: 52, md: 48, sm: 44 }
 }
@@ -65,8 +65,9 @@ describe('when ButtonDownload renders each variant and size', () => {
       const size = m.name.split('-').at(-1)!
       const mark = (m.name.startsWith('secondary') ? EPIC_MARK : MARK)[size]
       expect(m.mark, m.name).toEqual([mark, mark])
-      expect(m.face, m.name).toBe(FACE[width][size])
-      expect(m.frame, m.name).toBe(FACE[width][size] + 8)
+      const face = FACE[width]?.[size]
+      expect(m.face, m.name).toBe(face)
+      expect(m.frame, m.name).toBe((face ?? Number.NaN) + 8)
     }
   })
 })

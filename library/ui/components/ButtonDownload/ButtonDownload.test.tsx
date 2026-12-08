@@ -44,6 +44,7 @@ describe('ButtonDownload', () => {
       const link = screen.getByRole('link', { name: 'Download for Windows' })
       expect(link).toHaveAttribute('href', '/download.exe')
       expect(link).toHaveAttribute('target', '_blank')
+      expect(link).toHaveAttribute('rel', 'noopener noreferrer')
       expect(link).toHaveClass('extra')
       fireEvent.click(link)
       expect(onClick).toHaveBeenCalledTimes(1)

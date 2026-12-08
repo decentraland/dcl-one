@@ -20331,7 +20331,7 @@
     },
     {
       "path": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
-      "sha256": "f8b74508f1fa3764e442c649593e064549b81e392da0b86a1708d920a39278bb"
+      "sha256": "02d659b382e207cab6946490ce7b4ac5bdb92e6cd99c7e357ac919eb09522bdd"
     },
     {
       "path": "library/ui/components/CardActionButton/CardActionButton.module.css",
@@ -76905,6 +76905,21 @@
     {
       "from": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
       "to": "library/ui/foundations/icons/index.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
+      "to": "library/ui/link.helpers.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
+      "to": "library/ui/link.helpers.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
+      "to": "library/ui/link.helpers.ts",
       "kind": "test:runtime"
     },
     {

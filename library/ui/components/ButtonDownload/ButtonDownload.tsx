@@ -1,5 +1,6 @@
 import type { AnchorHTMLAttributes, ButtonHTMLAttributes, MouseEvent, ReactNode } from 'react'
 import { GeneralApple, GeneralWindows } from '../../foundations/icons'
+import { secureRel } from '../../link.helpers'
 import styles from './ButtonDownload.module.css'
 
 export type ButtonDownloadPlatform = 'apple' | 'windows' | 'google-play'
@@ -113,12 +114,14 @@ export function ButtonDownload(props: ButtonDownloadProps) {
   )
 
   if (rest.href !== undefined) {
-    const { href, onClick, ...link } = rest as NativeLink
+    const { href, target, rel, onClick, ...link } = rest as NativeLink
     return (
       <a
         {...link}
         {...shared}
         href={inert ? undefined : href}
+        target={target}
+        rel={secureRel(target, rel)}
         // Without its href an anchor loses the link role; keep it so the unavailable link stays listed.
         role={inert ? 'link' : link.role}
         aria-disabled={inert || undefined}
