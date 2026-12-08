@@ -6,17 +6,21 @@ use bevy::log::error;
 /// As long as a scene server lets a scene's own fetch take.
 pub(crate) const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
+/// What every signed-service client adds to the scene client's base: no redirects, since a
+/// redirect would carry the signed headers wherever it points, and [`REQUEST_TIMEOUT`].
+pub(crate) fn build(base: reqwest::ClientBuilder) -> reqwest::Result<reqwest::Client> {
+    base.redirect(reqwest::redirect::Policy::none())
+        .timeout(REQUEST_TIMEOUT)
+        .build()
+}
+
 /// The scene client's base (user agent, TLS, connect timeout, public-only resolver) with no
-/// redirects, since a redirect would carry the signed headers wherever it points, and
-/// [`REQUEST_TIMEOUT`]. None if it cannot be built, which only refuses.
+/// redirects and [`REQUEST_TIMEOUT`]. None if it cannot be built, which only refuses.
 pub(crate) fn http_client() -> Option<&'static reqwest::Client> {
     static CLIENT: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
     CLIENT
         .get_or_init(|| {
-            common::scene_http::scene_client_builder(false)
-                .redirect(reqwest::redirect::Policy::none())
-                .timeout(REQUEST_TIMEOUT)
-                .build()
+            build(common::scene_http::scene_client_builder(false))
                 .map_err(|error| error!("signed service: cannot build the HTTP client: {error}"))
                 .ok()
         })

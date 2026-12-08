@@ -5,8 +5,11 @@
 //! server holding a valid storage delegation for the scene answers: it sends the request to the
 //! storage service it is configured with (`Service::Storage`), signed with that delegation, with
 //! the client it also sends Credits requests with (no redirects, a timeout), and answers with the
-//! response. Anywhere else the
-//! answer is `Unavailable`.
+//! response. Anywhere else the answer is `Unavailable`.
+//!
+//! The storage service is https, or an in-cluster service over http
+//! (`http://<name>.<namespace>.svc.cluster.local[:port]`), sent with the same client settings
+//! built on the scene client's base with the private network allowed.
 //!
 //! Compatibility for scenes built before `~system/SceneStorage`, removable once they are rebuilt:
 //! on a server, a scene's `signedFetch` to `https://storage.decentraland.org` or
@@ -179,11 +182,51 @@ pub(crate) fn diverted_signed_fetch(
     ))
 }
 
+/// One RFC 1123 DNS label: lowercase letters, digits and `-`, 1-63 long, no `-` at either end.
+fn dns_label(label: &str) -> bool {
+    (1..=63).contains(&label.len())
+        && label
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+}
+
+/// `<name>.<namespace>.svc.cluster.local`, each of name and namespace one DNS label.
+pub(crate) fn in_cluster_host(host: &str) -> bool {
+    match host.split('.').collect::<Vec<_>>()[..] {
+        [name, namespace, "svc", "cluster", "local"] => dns_label(name) && dns_label(namespace),
+        _ => false,
+    }
+}
+
+/// `http://<name>.<namespace>.svc.cluster.local[:port][/]`: a cluster service name, an
+/// optional non-zero port and nothing else: the rule of `in_cluster_http_origin` in
+/// `services/catalyst/multiplayer/src/config.rs`, applied to the parsed url.
+pub(crate) fn in_cluster_http_origin(url: &url::Url) -> bool {
+    url.scheme() == "http"
+        && matches!(url.host(), Some(url::Host::Domain(host)) if in_cluster_host(host))
+        && url.port() != Some(0)
+        && matches!(url.path(), "" | "/")
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
+}
+
 /// The storage service a server sends its scenes' storage requests to: an https URL with a host
-/// and no credentials, query or fragment; its path, if any, prefixes every request's. Why not,
-/// otherwise.
+/// and no credentials, query or fragment, whose path, if any, prefixes every request's; or an
+/// in-cluster service over http ([`in_cluster_http_origin`]), which only the in-cluster client
+/// reaches (`remote`). Why not, otherwise.
 pub(crate) fn storage_base(storage: &str) -> Result<url::Url, &'static str> {
     let url = url::Url::parse(storage).map_err(|_| "the storage service is not a url")?;
+    if url.scheme() == "http" {
+        return if in_cluster_http_origin(&url) {
+            Ok(url)
+        } else {
+            Err("an http storage service must be http://<name>.<namespace>.svc.cluster.local[:port]")
+        };
+    }
     if url.scheme() != "https" || url.host_str().is_none() {
         return Err("the storage service must be an https url");
     }
@@ -292,8 +335,49 @@ pub(crate) mod remote {
 
     /// As much as a scene server lets a scene's own fetch receive.
     pub(crate) const MAX_RESPONSE_BYTES: usize = 10 * 1024 * 1024;
+
+    /// The client for an in-cluster storage service: the signed-service client's settings on the
+    /// scene client's base with the private network allowed. None if it cannot be built.
+    fn in_cluster_client() -> Option<&'static reqwest::Client> {
+        static CLIENT: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
+        CLIENT
+            .get_or_init(|| {
+                crate::signed_service::build(common::scene_http::scene_client_builder(true))
+                    .map_err(|error| error!("scene storage: cannot build the HTTP client: {error}"))
+                    .ok()
+            })
+            .as_ref()
+    }
+
+    /// Whether `url` goes to an in-cluster storage service, through [`in_cluster_client`].
+    pub(crate) fn is_in_cluster(url: &url::Url) -> bool {
+        url.scheme() == "http" && url.host_str().is_some_and(super::in_cluster_host)
+    }
+
+    /// The client [`send`] uses for `url`.
+    pub(crate) fn client_for(url: &url::Url) -> Option<&'static reqwest::Client> {
+        if is_in_cluster(url) {
+            in_cluster_client()
+        } else {
+            crate::signed_service::http_client()
+        }
+    }
+
     /// Sign `call` for `url`'s path with the delegation, send it, and answer the response.
     pub(crate) async fn send(
+        url: url::Url,
+        call: StorageCall,
+        delegation: StorageDelegation,
+    ) -> SceneStorageAnswer {
+        let Some(client) = client_for(&url) else {
+            return SceneStorageAnswer::refused(SceneStorageError::Network);
+        };
+        send_with(client, url, call, delegation).await
+    }
+
+    /// [`send`] with `client`.
+    pub(crate) async fn send_with(
+        client: &reqwest::Client,
         url: url::Url,
         call: StorageCall,
         delegation: StorageDelegation,
@@ -301,9 +385,6 @@ pub(crate) mod remote {
         use sha2::{Digest, Sha256};
 
         let network = || SceneStorageAnswer::refused(SceneStorageError::Network);
-        let Some(client) = crate::signed_service::http_client() else {
-            return network();
-        };
         let Ok(method) = reqwest::Method::from_bytes(call.method.as_bytes()) else {
             return SceneStorageAnswer::refused(SceneStorageError::InvalidRequest);
         };

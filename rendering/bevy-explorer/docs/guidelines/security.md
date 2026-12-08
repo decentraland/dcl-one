@@ -229,13 +229,26 @@ configured storage service, prefixed by that service's base path, signed with th
 the exact path sent, with the client it also sends Credits requests with
 (`restricted_actions::signed_service`): the scene client's base (user agent, TLS, connect
 timeout, public-only resolver) with no redirects and a 15 second timeout. A storage response
-is at most 10 MiB. A storage service that is not an https URL is refused per request with
-`SSE_UNAVAILABLE`, and warned of once. A storage request, and a scene's `signedFetch`
+is at most 10 MiB. A storage service that is neither an https URL nor the in-cluster form below
+is refused per request with `SSE_UNAVAILABLE`, and warned of once. A storage request, and a scene's `signedFetch`
 while the engine signs or sends it, holds one of the scene's five request slots, shared with its
 fetches, from before the engine gets it until the answer; more wait for a slot. The engine also
 refuses a scene's storage requests past 16 in flight.
 Anywhere else the answer is `SSE_UNAVAILABLE`. The path is checked segment by segment and is sent
 exactly as the scene gave it, still percent-encoded.
+
+The storage service is HTTPS, without credentials, query or fragment, or exactly
+`http://<name>.<namespace>.svc.cluster.local[:port]`: name and namespace are each one lowercase
+RFC 1123 label, the port is 1-65535, and there is no path, credentials, query, fragment,
+trailing dot, IP literal or short form. A server with any other storage value runs and refuses
+each storage request. The rule applies to the URL the engine parses from `--storage`, so another
+spelling of one such origin (uppercase letters, a zero-padded or default port, surrounding
+whitespace, a percent-encoded host character) is that origin, and nothing else passes. An
+in-cluster service is reached over plain HTTP inside the cluster network by a client with the
+same settings as the one above, built on the scene client's base with the private network
+allowed (`scene_client_builder(true)`: still no link-local or metadata address). Only storage
+requests to that exact in-cluster URL use it: Credits requests, https storage and scene requests
+never do.
 
 Compatibility for scenes built before `~system/SceneStorage`: on a server, a scene's
 `signedFetch` to exactly `https://storage.decentraland.org` or `https://storage.decentraland.zone`

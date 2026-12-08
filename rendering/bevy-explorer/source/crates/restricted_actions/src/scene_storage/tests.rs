@@ -249,10 +249,9 @@ fn a_signed_fetch_sees_refused_routes_as_the_service_would_answer_them() {
 }
 
 #[test]
-fn only_an_https_storage_service_without_credentials_is_sent_to() {
+fn only_an_https_or_in_cluster_storage_service_without_credentials_is_sent_to() {
     for storage in [
         "http://storage.example",
-        "http://gateway-storage.catalyst.svc.cluster.local:8081",
         "https://user:pw@storage.example",
         "https://storage.example/?x=1",
         "storage.example",
@@ -261,6 +260,78 @@ fn only_an_https_storage_service_without_credentials_is_sent_to() {
     }
     assert!(storage_base("https://storage.example").is_ok());
     assert!(storage_base("https://storage.example:8443/world-storage").is_ok());
+    let in_cluster =
+        storage_base("http://gateway-storage.catalyst.svc.cluster.local:8081").unwrap();
+    assert_eq!(
+        in_cluster.as_str(),
+        "http://gateway-storage.catalyst.svc.cluster.local:8081/"
+    );
+}
+
+#[test]
+fn an_http_storage_service_is_only_the_exact_in_cluster_form() {
+    const ORIGIN: &str = "http://gateway-storage.catalyst.svc.cluster.local:8081/";
+    for good in [
+        "http://gateway-storage.catalyst.svc.cluster.local:8081",
+        "http://gateway-storage.catalyst.svc.cluster.local:8081/",
+        // other spellings of that origin, as the url parser writes them
+        " http://gateway-storage.catalyst.svc.cluster.local:8081 ",
+        "HTTP://Gateway-Storage.Catalyst.SVC.cluster.local:8081",
+        "http://gateway-storage.catalyst.svc.cluster.local:08081",
+        "http://%67ateway-storage.catalyst.svc.cluster.local:8081",
+    ] {
+        assert_eq!(storage_base(good).unwrap().as_str(), ORIGIN, "{good}");
+    }
+    for good in [
+        "http://gateway-storage.catalyst.svc.cluster.local",
+        "http://gateway-storage.catalyst.svc.cluster.local:80",
+        "http://a.b.svc.cluster.local:65535",
+        "http://s3.ns-1.svc.cluster.local:1",
+    ] {
+        assert!(storage_base(good).is_ok(), "{good}");
+    }
+    let long = "a".repeat(64);
+    for bad in [
+        // short forms
+        "http://gateway-storage.catalyst",
+        "http://gateway-storage.catalyst.svc",
+        "http://gateway-storage.catalyst.svc.cluster",
+        "http://catalyst.svc.cluster.local",
+        "http://x.gateway-storage.catalyst.svc.cluster.local",
+        // trailing dot, labels
+        "http://gateway-storage.catalyst.svc.cluster.local.",
+        "http://gateway-storage.catalyst.svc.cluster.local.:8081",
+        "http://-gw.catalyst.svc.cluster.local",
+        "http://gw-.catalyst.svc.cluster.local",
+        "http://gw_storage.catalyst.svc.cluster.local",
+        "http://.catalyst.svc.cluster.local",
+        &format!("http://{long}.catalyst.svc.cluster.local"),
+        // IP literals
+        "http://10.0.0.1:8081",
+        "http://[fd00::1]:8081",
+        // ports
+        "http://gateway-storage.catalyst.svc.cluster.local:0",
+        "http://gateway-storage.catalyst.svc.cluster.local:65536",
+        "http://gateway-storage.catalyst.svc.cluster.local:+8081",
+        // path, credentials, query, fragment
+        "http://gateway-storage.catalyst.svc.cluster.local:8081/world-storage",
+        "http://gateway-storage.catalyst.svc.cluster.local:8081//",
+        "http://user:pw@gateway-storage.catalyst.svc.cluster.local:8081",
+        "http://user@gateway-storage.catalyst.svc.cluster.local:8081",
+        "http://gateway-storage.catalyst.svc.cluster.local:8081?x=1",
+        "http://gateway-storage.catalyst.svc.cluster.local:8081/?x=1",
+        "http://gateway-storage.catalyst.svc.cluster.local:8081#x",
+        // http to any other host
+        "http://storage.example.com",
+        "HTTP://STORAGE.EXAMPLE.COM",
+        "http://localhost:8081",
+        "gateway-storage.catalyst.svc.cluster.local:8081",
+    ] {
+        assert!(storage_base(bad).is_err(), "{bad}");
+    }
+    // the in-cluster form is http only
+    let https = url::Url::parse("https://gateway-storage.catalyst.svc.cluster.local:8081").unwrap();
+    assert!(!in_cluster_http_origin(&https));
 }
 
 #[test]
@@ -337,6 +408,21 @@ fn storage_is_unavailable_unless_a_server_holds_the_scenes_delegation() {
             .unwrap(),
         SceneStorageError::Unavailable
     );
+    // an http storage service is refused per request unless it is the in-cluster form
+    for refused in [
+        "http://gateway-storage.catalyst.svc.cluster.local:8081/world-storage",
+        "http://gateway-storage.catalyst.svc.cluster.local.:8081",
+        "http://10.0.0.1:8081",
+    ] {
+        assert_eq!(
+            admit(valid(), Some(&held), 0, refused).err().unwrap(),
+            SceneStorageError::Unavailable,
+            "{refused}"
+        );
+    }
+    let in_cluster = "http://gateway-storage.catalyst.svc.cluster.local:8081";
+    let (url, _, _) = admit(valid(), Some(&held), 0, in_cluster).unwrap();
+    assert_eq!(url.as_str(), format!("{in_cluster}/values/k"));
     let (url, _, _) = admit(valid(), Some(&held), MAX_IN_FLIGHT_PER_SCENE - 1, storage).unwrap();
     assert_eq!(url.as_str(), "https://storage.example/values/k");
     assert_eq!(
@@ -598,7 +684,7 @@ fn shim_target(base: &str, uri: &str, body: Option<&str>) -> (url::Url, StorageC
     else {
         panic!("not a storage request")
     };
-    // `storage_base` takes https only: a loopback listener is reached through `target_url` alone
+    // `storage_base` refuses a loopback listener, so it is reached through `target_url` alone
     let base = url::Url::parse(base).unwrap();
     (target_url(&base, &call).unwrap(), call)
 }
@@ -691,4 +777,104 @@ fn an_unreachable_storage_service_is_a_network_error() {
         run(remote::send(url, call, delegation(i64::MAX))),
         SceneStorageAnswer::refused(SceneStorageError::Network)
     );
+}
+
+// ---- the in-cluster storage service, through its own client ----
+// What is not exercised: resolving a real `svc.cluster.local` name, and the client's refusal of a
+// link-local or metadata address (both `common::scene_http`'s resolver).
+
+const IN_CLUSTER: &str = "gateway-storage.catalyst.svc.cluster.local";
+
+fn in_cluster_client() -> &'static reqwest::Client {
+    let url = url::Url::parse(&format!("http://{IN_CLUSTER}:8081/values/k")).unwrap();
+    remote::client_for(&url).unwrap()
+}
+
+#[test]
+fn only_an_in_cluster_url_takes_the_in_cluster_client() {
+    let url = |u: &str| url::Url::parse(u).unwrap();
+    assert!(remote::is_in_cluster(&url(&format!(
+        "http://{IN_CLUSTER}:8081/values/k"
+    ))));
+    for other in [
+        format!("https://{IN_CLUSTER}:8081/values/k"),
+        "https://storage.example/values/k".to_owned(),
+        "http://10.0.0.5:8081/values/k".to_owned(),
+        "http://localhost:8081/values/k".to_owned(),
+    ] {
+        assert!(!remote::is_in_cluster(&url(&other)), "{other}");
+    }
+    // `send` picks the client by the same rule
+    let picked = |u: &str| remote::client_for(&url(u)).unwrap() as *const reqwest::Client;
+    let https = crate::signed_service::http_client().unwrap() as *const reqwest::Client;
+    assert_eq!(picked("https://storage.example/values/k"), https);
+    assert_eq!(picked("http://localhost:8081/values/k"), https);
+    assert_ne!(picked(&format!("http://{IN_CLUSTER}:8081/values/k")), https);
+    assert_eq!(
+        picked(&format!("http://{IN_CLUSTER}:8081/values/k")),
+        picked(&format!("http://{IN_CLUSTER}/env/k"))
+    );
+}
+
+/// A server scene's storage request, sent to the listener at `base` through `client`, by name
+/// (`localhost`) so the client's resolver decides.
+fn send_by_name(client: &reqwest::Client, base: &str, uri: &str) -> SceneStorageAnswer {
+    let port = url::Url::parse(base).unwrap().port().unwrap();
+    let (url, call) = shim_target(&format!("http://localhost:{port}"), uri, None);
+    run(remote::send_with(client, url, call, delegation(i64::MAX)))
+}
+
+#[test]
+fn the_in_cluster_client_reaches_a_private_address_signed_over_http() {
+    let (base, seen) = listener(http_reply("200 OK", "", r#"{"v":1}"#));
+    let answer = send_by_name(
+        in_cluster_client(),
+        &base,
+        "https://storage.decentraland.org/players/0xAB/values/k?x=1",
+    );
+    assert_eq!(
+        answer,
+        SceneStorageAnswer::answered(200, br#"{"v":1}"#.to_vec(), Some("application/json".into()))
+    );
+    let received = seen.lock().unwrap().pop().expect("the request arrived");
+    assert_eq!(received.line, "PUT /players/0xAB/values/k?x=1 HTTP/1.1");
+    // the scene client's base
+    assert_eq!(received.headers["user-agent"], common::util::USER_AGENT);
+    assert_eq!(received.headers["x-authoritative-scope"], "scope");
+    let link: serde_json::Value =
+        serde_json::from_str(&received.headers["x-identity-auth-chain-1"]).unwrap();
+    let payload = link["payload"].as_str().unwrap();
+    assert!(
+        payload.starts_with("put:/players/0xab/values/k:"),
+        "{payload}"
+    );
+}
+
+#[test]
+fn the_https_client_never_dials_a_private_address() {
+    let (base, seen) = listener(http_reply("200 OK", "", "{}"));
+    let client = crate::signed_service::http_client().unwrap();
+    assert_eq!(
+        send_by_name(client, &base, "https://storage.decentraland.org/values"),
+        SceneStorageAnswer::refused(SceneStorageError::Network)
+    );
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+#[test]
+fn the_in_cluster_client_never_follows_a_redirect() {
+    let (elsewhere, stolen) = listener(http_reply("200 OK", "", "{}"));
+    let (base, seen) = listener(http_reply(
+        "302 Found",
+        &format!("location: {elsewhere}/steal\r\n"),
+        "",
+    ));
+    let answer = send_by_name(
+        in_cluster_client(),
+        &base,
+        "https://storage.decentraland.zone/env/K",
+    );
+    assert_eq!(answer.status, Some(302));
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    assert!(stolen.lock().unwrap().is_empty());
 }
