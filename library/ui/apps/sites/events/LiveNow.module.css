@@ -46,32 +46,36 @@
   }
 }
 
-/* Room for the hover lift and glow inside the scroller. */
-/* Cards keep their own height (cover plus body), as source; stretching them to the tallest leaves
-   empty space under the by-line. */
-.track {
-  align-items: stretch;
-  justify-content: safe center;
-  gap: var(--dcl-space-16);
-  margin: calc(-1 * var(--dcl-space-24)) calc(-1 * var(--dcl-space-16))
-    calc(-1 * var(--dcl-space-16));
-  padding: var(--dcl-space-24) var(--dcl-space-16) var(--dcl-space-16);
-  scroll-padding-inline: var(--dcl-space-16);
+/* The rail is the container its cards size from. */
+.rail {
+  container-type: inline-size;
 }
 
-/* Four cards share a desktop row, each at least 300px and at most 850px (source). */
-.slide {
+/* Four cards share a desktop row, each at least 300px and at most 629px, the design's large event card
+   (629 by 450 with its 16:9 cover), so one or two cards never grow a taller cover than the design's. Cards keep
+   their own height (cover plus body), as source; stretching them to the tallest leaves empty space under the
+   by-line. A row shorter than the rail is centred. The rail's own track rules are matched by class, so these
+   name the section too. */
+.root .slide {
   container-type: inline-size;
-  flex: 1 1 0;
-  min-width: max(300px, calc((100% - 48px) / 4));
-  max-width: 850px;
-  scroll-snap-align: start;
+  flex: 1 0 auto;
+  /* The fluid width never passes the cap: on ultrawide screens a quarter row is wider than 629px. */
+  width: min(629px, max(300px, calc((100cqi - 48px) / 4)));
+  max-width: 629px;
+}
+
+.root .slide:first-child {
+  margin-left: auto;
+}
+
+.root .slide:last-child {
+  margin-right: auto;
 }
 
 @media (max-width: 767px) {
-  .slide {
-    flex: 0 0 100%;
-    min-width: 0;
+  .root .slide {
+    flex: 0 0 auto;
+    width: 100cqi;
     max-width: none;
   }
 }

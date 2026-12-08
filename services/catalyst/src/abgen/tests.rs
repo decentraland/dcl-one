@@ -11,7 +11,12 @@ fn id(prefix: &str) -> String {
 }
 
 /// A deployment row of `entity_type`; `deleter` is the row that overwrote it.
-async fn deployment(pool: &PgPool, entity_type: &str, entity_id: &str, deleter: Option<i32>) -> i32 {
+async fn deployment(
+    pool: &PgPool,
+    entity_type: &str,
+    entity_id: &str,
+    deleter: Option<i32>,
+) -> i32 {
     sqlx::query_scalar(
         "INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, \
          entity_timestamp, entity_pointers, local_timestamp, auth_chain, deleter_deployment) \
@@ -62,12 +67,10 @@ async fn world_scene(pool: &PgPool, world: &str, entity_id: &str, mirror_source:
 }
 
 async fn queued(pool: &PgPool) -> Vec<(String, String, String)> {
-    sqlx::query_as(
-        "SELECT entity_id, kind, status FROM ops.abgen_conversion ORDER BY entity_id",
-    )
-    .fetch_all(pool)
-    .await
-    .unwrap()
+    sqlx::query_as("SELECT entity_id, kind, status FROM ops.abgen_conversion ORDER BY entity_id")
+        .fetch_all(pool)
+        .await
+        .unwrap()
 }
 
 #[tokio::test]
@@ -78,15 +81,31 @@ async fn the_reconcile_queues_only_active_local_entities_once() {
     let scene = id("bafyscene");
     deployment(&pool, "scene", &scene, None).await;
     local(&pool, &scene, false).await;
-    // A wearable with provenance is not a scene: not queued.
+    // A wearable and an emote this node accepted are queued as a scene is.
     let wearable = id("bafywearable");
     deployment(&pool, "wearable", &wearable, None).await;
     local(&pool, &wearable, false).await;
+    let emote = id("bafyemote");
+    deployment(&pool, "emote", &emote, None).await;
+    local(&pool, &emote, false).await;
 
-    // Never queued: synced from a peer (no provenance row), a profile this
-    // node accepted, a local scene a newer deployment overwrote, and one
-    // that was unpublished.
+    // Never queued: synced from a peer (no provenance row; a scene, a wearable
+    // and an emote), a profile with a provenance row (a type the hand-off does
+    // not convert, whatever records provenance), a local scene and a local
+    // wearable a newer deployment overwrote, and a scene that was unpublished.
     deployment(&pool, "scene", &id("bafysynced"), None).await;
+    deployment(&pool, "wearable", &id("bafysyncedwearable"), None).await;
+    deployment(&pool, "emote", &id("bafysyncedemote"), None).await;
+    let newer_wearable = deployment(&pool, "wearable", &id("bafynewerwearable"), None).await;
+    let overwritten_wearable = id("bafyoverwrittenwearable");
+    deployment(
+        &pool,
+        "wearable",
+        &overwritten_wearable,
+        Some(newer_wearable),
+    )
+    .await;
+    local(&pool, &overwritten_wearable, false).await;
     let profile = id("bafyprofile");
     deployment(&pool, "profile", &profile, None).await;
     local(&pool, &profile, false).await;
@@ -102,18 +121,26 @@ async fn the_reconcile_queues_only_active_local_entities_once() {
     let world_entity = id("bafyworld");
     world_scene(&pool, &world, &world_entity, None).await;
     let mirrored_world = id("mirror-") + ".dcl.eth";
-    world_scene(&pool, &mirrored_world, &id("bafymirrored"), Some("https://up.example")).await;
+    world_scene(
+        &pool,
+        &mirrored_world,
+        &id("bafymirrored"),
+        Some("https://up.example"),
+    )
+    .await;
 
     let first = reconcile(&pool, 100).await.unwrap();
     assert_eq!(
         first,
         Reconciled {
-            content: 1,
+            content: 3,
             worlds: 1
         }
     );
     let mut expected = vec![
         (scene, "content".to_string(), "queued".to_string()),
+        (wearable, "content".to_string(), "queued".to_string()),
+        (emote, "content".to_string(), "queued".to_string()),
         (world_entity, "world".to_string(), "queued".to_string()),
     ];
     expected.sort();
@@ -187,11 +214,13 @@ fn worker_holding(pool: &PgPool, origin: &str, blocked_names: &str, denylist: De
 }
 
 async fn row(pool: &PgPool, entity_id: &str) -> (String, i32, Option<String>) {
-    sqlx::query_as("SELECT status, attempts, last_error FROM ops.abgen_conversion WHERE entity_id = $1")
-        .bind(entity_id)
-        .fetch_one(pool)
-        .await
-        .unwrap()
+    sqlx::query_as(
+        "SELECT status, attempts, last_error FROM ops.abgen_conversion WHERE entity_id = $1",
+    )
+    .bind(entity_id)
+    .fetch_one(pool)
+    .await
+    .unwrap()
 }
 
 async fn queue(pool: &PgPool, entity_id: &str, kind: &str) {
@@ -220,7 +249,10 @@ async fn a_row_is_claimed_once_retried_with_a_delay_then_ends() {
     queue(&pool, &entity, "content").await;
 
     let claimed = worker.claim().await.unwrap().unwrap();
-    assert_eq!((claimed.entity_id.as_str(), claimed.attempts), (entity.as_str(), 1));
+    assert_eq!(
+        (claimed.entity_id.as_str(), claimed.attempts),
+        (entity.as_str(), 1)
+    );
     assert_eq!(row(&pool, &entity).await.0, "sending");
     assert!(
         worker.claim().await.unwrap().is_none(),
@@ -414,7 +446,8 @@ async fn a_retryable_answer_pauses_sending_and_counts_no_attempt() {
 }
 
 #[tokio::test]
-async fn a_lost_answer_counts_its_attempt_and_ends_the_row_at_the_bound_but_a_refusal_counts_none() {
+async fn a_lost_answer_counts_its_attempt_and_ends_the_row_at_the_bound_but_a_refusal_counts_none()
+{
     let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
         return;
     };
@@ -446,7 +479,10 @@ async fn a_lost_answer_counts_its_attempt_and_ends_the_row_at_the_bound_but_a_re
     let refused_worker = worker(&pool, "http://127.0.0.1:1");
     let refused = id("bafyrefusedconnection");
     queue_active(&pool, &refused).await;
-    refused_worker.send_due(&CancellationToken::new()).await.unwrap();
+    refused_worker
+        .send_due(&CancellationToken::new())
+        .await
+        .unwrap();
     assert_eq!(row(&pool, &refused).await.0, "queued");
     assert_eq!(row(&pool, &refused).await.1, 0);
 }
@@ -514,7 +550,13 @@ async fn the_sweep_deletes_only_terminal_rows_of_inactive_entities() {
     // A removed world scene and one mirrored over.
     let removed = id("bafyremoved");
     let mirrored = id("bafymirrored");
-    world_scene(&pool, &(id("mirror-") + ".dcl.eth"), &mirrored, Some("https://up.example")).await;
+    world_scene(
+        &pool,
+        &(id("mirror-") + ".dcl.eth"),
+        &mirrored,
+        Some("https://up.example"),
+    )
+    .await;
     // An inactive entity whose row is still open.
     let open = id("bafyopen");
     deployment(&pool, "scene", &open, Some(newer)).await;
@@ -586,7 +628,12 @@ async fn a_world_an_operator_blocked_is_not_queued_until_it_is_unblocked() {
             worlds: 1
         }
     );
-    assert!(queued(&pool).await.iter().any(|(entity, _, _)| *entity == blocked_entity));
+    assert!(
+        queued(&pool)
+            .await
+            .iter()
+            .any(|(entity, _, _)| *entity == blocked_entity)
+    );
 }
 
 #[tokio::test]
@@ -727,8 +774,18 @@ async fn an_entity_with_a_denied_pointer_is_skipped_and_the_operator_denylist_is
             worlds: 0
         }
     );
-    assert!(queued(&pool).await.iter().any(|(entity, _, _)| *entity == free));
-    assert!(!queued(&pool).await.iter().any(|(entity, _, _)| *entity == by_id || *entity == by_pointer));
+    assert!(
+        queued(&pool)
+            .await
+            .iter()
+            .any(|(entity, _, _)| *entity == free)
+    );
+    assert!(
+        !queued(&pool)
+            .await
+            .iter()
+            .any(|(entity, _, _)| *entity == by_id || *entity == by_pointer)
+    );
 }
 
 #[tokio::test]
@@ -768,7 +825,10 @@ async fn the_hand_off_does_not_start_with_a_missing_or_bad_setting() {
     // Off while the function is unset.
     assert!(attempt(&[]).is_ok());
     let error = attempt(&["--abgen-lambda-function", "not-an-arn"]).unwrap_err();
-    assert!(error.to_string().contains("not a Lambda function ARN"), "{error}");
+    assert!(
+        error.to_string().contains("not a Lambda function ARN"),
+        "{error}"
+    );
     let error = attempt(&["--abgen-lambda-function", arn]).unwrap_err();
     assert!(error.to_string().contains("PUBLIC_URL"), "{error}");
     let error = attempt(&[
@@ -828,10 +888,15 @@ async fn a_skipped_row_is_swept_after_its_window_and_queued_again() {
 
 #[test]
 fn only_a_notice_of_a_local_kind_wakes_the_job() {
-    for wakes_it in ["scene:bafy", "world:name.dcl.eth"] {
+    for wakes_it in [
+        "scene:bafy",
+        "wearable:bafy",
+        "emote:bafy",
+        "world:name.dcl.eth",
+    ] {
         assert!(wakes(wakes_it), "{wakes_it}");
     }
-    for ignored in ["profile:bafy", "wearable:bafy", "emote:bafy", "store:bafy", "bafy", ""] {
+    for ignored in ["profile:bafy", "store:bafy", "outfits:bafy", "bafy", ""] {
         assert!(!wakes(ignored), "{ignored}");
     }
 }
@@ -944,7 +1009,11 @@ async fn no_result_inside_the_window_keeps_waiting_without_counting() {
     let entity = id("bafyslow");
     sent(&pool, &entity, 1, 10).await;
     worker.verify_due(&CancellationToken::new()).await.unwrap();
-    assert_eq!(cdn.hits(), 1, "one request while the first manifest is absent");
+    assert_eq!(
+        cdn.hits(),
+        1,
+        "one request while the first manifest is absent"
+    );
     assert_eq!(
         verification(&pool, &entity).await,
         ("sent".into(), 1, 1, true, None)
@@ -961,10 +1030,12 @@ async fn no_result_after_the_window_sends_again_until_the_sends_are_spent() {
     let worker = with_cdn(worker(&pool, &fake.origin), &cdn.origin);
     let entity = id("bafylost");
     sent(&pool, &entity, 1, 61).await;
-    sqlx::query("UPDATE ops.abgen_conversion SET created_at = timezone('UTC', now()) - interval '3 hours'")
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::query(
+        "UPDATE ops.abgen_conversion SET created_at = timezone('UTC', now()) - interval '3 hours'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
 
     // The window passed with the CDN answering "absent": queued for a second
     // send, its attempts started over.
@@ -990,7 +1061,10 @@ async fn no_result_after_the_window_sends_again_until_the_sends_are_spent() {
     worker.send_due(&CancellationToken::new()).await.unwrap();
     assert_eq!(fake.hits(), 1);
     let (status, attempts, sends, later, error) = verification(&pool, &entity).await;
-    assert_eq!((status.as_str(), attempts, sends, later, error), ("sent", 1, 2, true, None));
+    assert_eq!(
+        (status.as_str(), attempts, sends, later, error),
+        ("sent", 1, 2, true, None)
+    );
 
     // The third send is the last: a window with no result ends the row failed.
     sqlx::query(
@@ -1079,7 +1153,10 @@ async fn a_late_failure_tombstone_is_final_only_when_every_earlier_send_was_answ
 
     worker.verify_due(&CancellationToken::new()).await.unwrap();
     let (status, _, sends, later, error) = verification(&pool, &by_window).await;
-    assert_eq!((status.as_str(), sends, later, error), ("sent", 2, true, None));
+    assert_eq!(
+        (status.as_str(), sends, later, error),
+        ("sent", 2, true, None)
+    );
     assert_eq!(answered(&pool, &by_window).await, 0);
     let (status, attempts, sends, _, error) = verification(&pool, &by_failure).await;
     assert_eq!((status.as_str(), attempts, sends), ("queued", 0, 2));
@@ -1101,7 +1178,12 @@ async fn a_failure_tombstone_newer_than_the_send_is_a_final_answer_for_it() {
         id("bafyheaderless"),
         id("bafylast"),
     );
-    for (entity, sends) in [(&newer, 1), (&older, 1), (&headerless, 1), (&last, MAX_SENDS)] {
+    for (entity, sends) in [
+        (&newer, 1),
+        (&older, 1),
+        (&headerless, 1),
+        (&last, MAX_SENDS),
+    ] {
         sent(&pool, entity, sends, 10).await;
     }
     // Every earlier send of the last row was answered by a failure manifest too.
@@ -1115,14 +1197,24 @@ async fn a_failure_tombstone_newer_than_the_send_is_a_final_answer_for_it() {
 
     worker.verify_due(&CancellationToken::new()).await.unwrap();
     let (status, attempts, sends, later, error) = verification(&pool, &newer).await;
-    assert_eq!((status.as_str(), attempts, sends, later), ("queued", 0, 1, false));
+    assert_eq!(
+        (status.as_str(), attempts, sends, later),
+        ("queued", 0, 1, false)
+    );
     assert_eq!(error.as_deref(), Some("the conversion failed after send 1"));
     let (status, _, sends, _, error) = verification(&pool, &last).await;
     assert_eq!((status.as_str(), sends), ("failed", MAX_SENDS));
-    assert_eq!(error.as_deref(), Some("the conversion failed after 3 sends"));
+    assert_eq!(
+        error.as_deref(),
+        Some("the conversion failed after 3 sends")
+    );
     for entity in [&older, &headerless] {
         let (status, _, sends, later, error) = verification(&pool, entity).await;
-        assert_eq!((status.as_str(), sends, later, error), ("sent", 1, true, None), "{entity}");
+        assert_eq!(
+            (status.as_str(), sends, later, error),
+            ("sent", 1, true, None),
+            "{entity}"
+        );
     }
     // The resend is due at once, without the verification window.
     worker.send_due(&CancellationToken::new()).await.unwrap();
@@ -1147,7 +1239,10 @@ async fn a_cdn_that_cannot_answer_counts_for_nothing_and_ends_the_pass() {
     let mut checked = 0;
     for entity in [&first, &second] {
         let (status, attempts, sends, later, error) = verification(&pool, entity).await;
-        assert_eq!((status.as_str(), attempts, sends, error), ("sent", 1, MAX_SENDS, None));
+        assert_eq!(
+            (status.as_str(), attempts, sends, error),
+            ("sent", 1, MAX_SENDS, None)
+        );
         checked += i32::from(later);
     }
     assert_eq!(checked, 1, "the row asked about waits for its next check");
@@ -1193,7 +1288,11 @@ async fn exactly_the_awaiting_cap_holds_back_sends_and_one_fewer_does_not() {
     let waiting = id("bafywaiting");
     queue_active(&pool, &waiting).await;
     worker.send_due(&CancellationToken::new()).await.unwrap();
-    assert_eq!(fake.hits(), 0, "{MAX_AWAITING} rows awaiting hold the send back");
+    assert_eq!(
+        fake.hits(),
+        0,
+        "{MAX_AWAITING} rows awaiting hold the send back"
+    );
     assert_eq!(row(&pool, &waiting).await.0, "queued");
 
     set_status(&pool, &awaiting[0], "converted").await;
@@ -1249,6 +1348,116 @@ async fn an_owner_at_its_awaiting_cap_is_skipped_and_another_owners_row_is_sent(
     assert_eq!(row(&pool, &busy).await.0, "sent");
 }
 
+/// Wearables and emotes hold at most `MAX_AWAITING_ITEMS` of the awaiting slots, whoever their
+/// owners: at that many a queued item waits and a scene and a world scene are still claimed.
+#[tokio::test]
+async fn items_at_their_awaiting_cap_hold_back_items_and_not_scenes() {
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    let fake = lambda::fake::Fake::start(202).await;
+    let worker = worker(&pool, &fake.origin);
+    let set_owner = async |entity: &str, owner: &str| {
+        sqlx::query("UPDATE ops.abgen_conversion SET owner = $2 WHERE entity_id = $1")
+            .bind(entity)
+            .bind(owner)
+            .execute(&pool)
+            .await
+            .unwrap();
+    };
+    let mut awaiting = Vec::new();
+    for n in 0..MAX_AWAITING_ITEMS {
+        let entity = id("bafyitem");
+        sent(&pool, &entity, 1, 10).await;
+        // One row an owner, so no owner is at its own cap.
+        set_owner(&entity, &format!("0x{n:x}{ITEMS_OWNER_SUFFIX}")).await;
+        awaiting.push(entity);
+    }
+    // The item is the older, so it would be claimed first without the cap.
+    let (item, scene) = (id("bafynextitem"), id("bafyscene"));
+    queue_active(&pool, &item).await;
+    queue_active(&pool, &scene).await;
+    set_owner(&item, &format!("0xfresh{ITEMS_OWNER_SUFFIX}")).await;
+    set_owner(&scene, "0xfresh").await;
+    let (world, world_entity) = (id("items-cap-") + ".dcl.eth", id("bafyworld"));
+    world_scene(&pool, &world, &world_entity, None).await;
+    queue(&pool, &world_entity, "world").await;
+    set_owner(&world_entity, &world).await;
+    sqlx::query(
+        "UPDATE ops.abgen_conversion \
+         SET next_attempt_at = timezone('UTC', now()) - interval '1 minute' WHERE entity_id = $1",
+    )
+    .bind(&item)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    worker.send_due(&CancellationToken::new()).await.unwrap();
+    assert_eq!(fake.hits(), 2, "the scene and the world scene are sent");
+    assert_eq!(row(&pool, &scene).await.0, "sent");
+    assert_eq!(row(&pool, &world_entity).await.0, "sent");
+    assert_eq!(row(&pool, &item).await, ("queued".into(), 0, None));
+
+    // An item slot freed lets the item go.
+    set_status(&pool, &awaiting[0], "converted").await;
+    worker.send_due(&CancellationToken::new()).await.unwrap();
+    assert_eq!(fake.hits(), 3);
+    assert_eq!(row(&pool, &item).await.0, "sent");
+}
+
+/// A deployer's wearables and emotes count toward a per-owner cap of their own: with
+/// `MAX_AWAITING_PER_OWNER` of its items awaiting, its next item waits, and its scene and
+/// another deployer's item are sent.
+#[tokio::test]
+async fn a_deployers_items_at_their_cap_do_not_hold_back_its_scenes() {
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    let fake = lambda::fake::Fake::start(202).await;
+    let worker = worker(&pool, &fake.origin);
+    let items_owner = format!("0xabc{ITEMS_OWNER_SUFFIX}");
+    let set_owner = async |entity: &str, owner: &str| {
+        sqlx::query("UPDATE ops.abgen_conversion SET owner = $2 WHERE entity_id = $1")
+            .bind(entity)
+            .bind(owner)
+            .execute(&pool)
+            .await
+            .unwrap();
+    };
+    for _ in 0..MAX_AWAITING_PER_OWNER {
+        let entity = id("bafycollectionitem");
+        sent(&pool, &entity, 1, 10).await;
+        set_owner(&entity, &items_owner).await;
+    }
+    // The item is the older, so it would be claimed first without its owner's cap.
+    let (item, scene) = (id("bafynextitem"), id("bafyscene"));
+    queue_active(&pool, &item).await;
+    queue_active(&pool, &scene).await;
+    set_owner(&item, &items_owner).await;
+    set_owner(&scene, "0xabc").await;
+    let other_item = id("bafyotheritem");
+    queue_active(&pool, &other_item).await;
+    set_owner(&other_item, &format!("0xdef{ITEMS_OWNER_SUFFIX}")).await;
+    sqlx::query(
+        "UPDATE ops.abgen_conversion \
+         SET next_attempt_at = timezone('UTC', now()) - interval '1 minute' WHERE entity_id = $1",
+    )
+    .bind(&item)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    worker.send_due(&CancellationToken::new()).await.unwrap();
+    assert_eq!(
+        fake.hits(),
+        2,
+        "the deployer's scene and the other deployer's item are sent"
+    );
+    assert_eq!(row(&pool, &scene).await.0, "sent");
+    assert_eq!(row(&pool, &other_item).await.0, "sent");
+    assert_eq!(row(&pool, &item).await, ("queued".into(), 0, None));
+}
+
 #[tokio::test]
 async fn the_reconcile_records_the_owner_of_each_entity() {
     let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
@@ -1257,11 +1466,24 @@ async fn the_reconcile_records_the_owner_of_each_entity() {
     let scene = id("bafyownedscene");
     deployment(&pool, "scene", &scene, None).await;
     local(&pool, &scene, false).await;
-    sqlx::query("UPDATE content.deployments SET deployer_address = '0xABCDEF' WHERE entity_id = $1")
-        .bind(&scene)
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::query(
+        "UPDATE content.deployments SET deployer_address = '0xABCDEF' WHERE entity_id = $1",
+    )
+    .bind(&scene)
+    .execute(&pool)
+    .await
+    .unwrap();
+    // The same deployer's wearable has an owner of its own, so its cap is apart from the scene's.
+    let wearable = id("bafyownedwearable");
+    deployment(&pool, "wearable", &wearable, None).await;
+    local(&pool, &wearable, false).await;
+    sqlx::query(
+        "UPDATE content.deployments SET deployer_address = '0xABCDEF' WHERE entity_id = $1",
+    )
+    .bind(&wearable)
+    .execute(&pool)
+    .await
+    .unwrap();
     let world = id("owned-") + ".dcl.eth";
     let world_entity = id("bafyownedworld");
     world_scene(&pool, &world, &world_entity, None).await;
@@ -1273,6 +1495,7 @@ async fn the_reconcile_records_the_owner_of_each_entity() {
             .unwrap();
     let mut expected = vec![
         (scene, Some("0xabcdef".to_string())),
+        (wearable, Some("0xabcdef:items".to_string())),
         (world_entity, Some(world)),
     ];
     expected.sort();
@@ -1351,7 +1574,11 @@ async fn an_unreadable_result_waits_inside_the_limit_and_fails_past_it() {
         .unwrap();
     worker.verify_due(&CancellationToken::new()).await.unwrap();
     let (status, _, sends, _, _) = verification(&pool, &inside).await;
-    assert_eq!((status.as_str(), sends), ("sent", 1), "an unknown inside the limit waits");
+    assert_eq!(
+        (status.as_str(), sends),
+        ("sent", 1),
+        "an unknown inside the limit waits"
+    );
     let (status, _, sends, _, error) = verification(&pool, &past).await;
     assert_eq!((status.as_str(), sends), ("failed", 1));
     assert_eq!(
@@ -1381,17 +1608,90 @@ async fn a_resend_of_an_entity_no_longer_active_is_skipped_not_sent() {
     for entity in [&overwritten, &unpublished] {
         assert_eq!(
             row(&pool, entity).await,
-            ("skipped".into(), 0, Some("the entity is no longer active".into()))
+            (
+                "skipped".into(),
+                0,
+                Some("the entity is no longer active".into())
+            )
         );
     }
     // The skipped row blocks a new row, and once swept the reconcile does not queue it again.
-    sqlx::query("UPDATE ops.abgen_conversion SET updated_at = timezone('UTC', now()) - interval '2 hours'")
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::query(
+        "UPDATE ops.abgen_conversion SET updated_at = timezone('UTC', now()) - interval '2 hours'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     assert_eq!(sweep(&pool, 100).await.unwrap(), 2);
     assert_eq!(reconcile(&pool, 100).await.unwrap(), Reconciled::default());
     assert!(queued(&pool).await.is_empty());
+}
+
+/// A wearable and an emote this node accepted go the way a Genesis scene does: queued with the
+/// deployer as owner, sent, verified on the CDN, and swept once a newer entity overwrote them.
+#[tokio::test]
+async fn a_local_wearable_and_emote_are_sent_verified_and_swept_once_overwritten() {
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    let fake = lambda::fake::Fake::start(202).await;
+    let cdn = cdn::fake::Fake::start().await;
+    let worker = with_cdn(worker(&pool, &fake.origin), &cdn.origin);
+    let (wearable, emote) = (id("bafywearable"), id("bafyemote"));
+    deployment(&pool, "wearable", &wearable, None).await;
+    local(&pool, &wearable, false).await;
+    deployment(&pool, "emote", &emote, None).await;
+    local(&pool, &emote, false).await;
+    assert_eq!(
+        reconcile(&pool, 100).await.unwrap(),
+        Reconciled {
+            content: 2,
+            worlds: 0
+        }
+    );
+    let owners: Vec<Option<String>> =
+        sqlx::query_scalar("SELECT owner FROM ops.abgen_conversion ORDER BY entity_id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(owners, vec![Some("0xabc:items".to_string()); 2]);
+
+    worker.send_due(&CancellationToken::new()).await.unwrap();
+    assert_eq!(fake.hits(), 2);
+    for entity in [&wearable, &emote] {
+        assert_eq!(row(&pool, entity).await.0, "sent", "{entity}");
+    }
+
+    // The wearable's result is published; the emote's is not.
+    sqlx::query(
+        "UPDATE ops.abgen_conversion \
+         SET sent_at = timezone('UTC', now()) - interval '10 minutes', \
+             next_attempt_at = timezone('UTC', now()) - interval '1 second'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    cdn.publish(&wearable, "mac", 0);
+    cdn.publish(&wearable, "windows", 0);
+    worker.verify_due(&CancellationToken::new()).await.unwrap();
+    assert_eq!(row(&pool, &wearable).await.0, "converted");
+    assert_eq!(row(&pool, &emote).await.0, "sent");
+
+    // A newer emote from a peer overwrites the local one: its row is swept and the
+    // newer one, which has no provenance, is not queued.
+    let newer = deployment(&pool, "emote", &id("bafyneweremote"), None).await;
+    sqlx::query("UPDATE content.deployments SET deleter_deployment = $2 WHERE entity_id = $1")
+        .bind(&emote)
+        .bind(newer)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(sweep(&pool, 100).await.unwrap(), 1);
+    assert_eq!(reconcile(&pool, 100).await.unwrap(), Reconciled::default());
+    assert_eq!(
+        queued(&pool).await,
+        vec![(wearable, "content".to_string(), "converted".to_string())]
+    );
 }
 
 #[tokio::test]
@@ -1414,7 +1714,10 @@ async fn the_sweep_deletes_a_converted_row_of_an_inactive_entity_only() {
     );
 }
 
-async fn status_document(pool: &PgPool, enabled: bool) -> (axum::http::StatusCode, String, serde_json::Value) {
+async fn status_document(
+    pool: &PgPool,
+    enabled: bool,
+) -> (axum::http::StatusCode, String, serde_json::Value) {
     use tower::ServiceExt;
     let response = status_router_for(enabled, pool.clone())
         .oneshot(
@@ -1429,7 +1732,9 @@ async fn status_document(pool: &PgPool, enabled: bool) -> (axum::http::StatusCod
         .to_str()
         .unwrap()
         .to_string();
-    let body = axum::body::to_bytes(response.into_body(), 1 << 16).await.unwrap();
+    let body = axum::body::to_bytes(response.into_body(), 1 << 16)
+        .await
+        .unwrap();
     (status, cache, serde_json::from_slice(&body).unwrap())
 }
 
@@ -1438,8 +1743,7 @@ async fn the_status_document_holds_only_counts() {
     let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
         return;
     };
-    let (open, waiting, failed, converted) =
-        (id("bafyo"), id("bafyw"), id("bafyf"), id("bafyc"));
+    let (open, waiting, failed, converted) = (id("bafyo"), id("bafyw"), id("bafyf"), id("bafyc"));
     for (entity, status) in [
         (&open, "queued"),
         (&waiting, "sent"),
@@ -1495,8 +1799,16 @@ async fn a_manifest_without_an_exit_code_is_no_answer_and_the_address_is_checked
     let cdn = cdn::fake::Fake::start().await;
     let reader = cdn::Cdn::with_client(crate::http::Outbound::for_tests(), &cdn.origin);
     // The converter always writes `exitCode`; a body without it is not read as a result.
-    cdn.answer("bafynocode", "mac", 200, r#"{"version":"v1","files":["dcl"]}"#);
-    assert!(matches!(reader.seen("bafynocode", now()).await, Seen::Unknown(_)));
+    cdn.answer(
+        "bafynocode",
+        "mac",
+        200,
+        r#"{"version":"v1","files":["dcl"]}"#,
+    );
+    assert!(matches!(
+        reader.seen("bafynocode", now()).await,
+        Seen::Unknown(_)
+    ));
     cdn.publish("bafynocode", "mac", 0);
     cdn.publish("bafynocode", "windows", 0);
     assert_eq!(reader.seen("bafynocode", now()).await, Seen::Converted);
@@ -1523,9 +1835,15 @@ async fn an_oversized_body_and_a_redirect_are_no_answer() {
     let cdn = cdn::fake::Fake::start().await;
     let reader = cdn::Cdn::with_client(crate::http::Outbound::for_tests(), &cdn.origin);
     cdn.answer("bafybig", "mac", 200, &"x".repeat((4 << 20) + 1));
-    assert!(matches!(reader.seen("bafybig", now()).await, Seen::Unknown(_)));
+    assert!(matches!(
+        reader.seen("bafybig", now()).await,
+        Seen::Unknown(_)
+    ));
     cdn.answer("bafymoved", "mac", 302, "");
-    assert!(matches!(reader.seen("bafymoved", now()).await, Seen::Unknown(_)));
+    assert!(matches!(
+        reader.seen("bafymoved", now()).await,
+        Seen::Unknown(_)
+    ));
 }
 
 #[tokio::test]
@@ -1573,7 +1891,10 @@ async fn a_status_query_that_fails_answers_503_without_caching() {
 #[tokio::test]
 async fn the_cdn_reader_asks_for_the_last_platform_first_and_for_both_when_it_is_there() {
     let cdn = cdn::fake::Fake::start().await;
-    let reader = cdn::Cdn::with_client(crate::http::Outbound::for_tests(), &format!("{}/", cdn.origin));
+    let reader = cdn::Cdn::with_client(
+        crate::http::Outbound::for_tests(),
+        &format!("{}/", cdn.origin),
+    );
     assert_eq!(reader.seen("bafyreader", now()).await, Seen::Absent);
     assert_eq!(cdn.hits(), 1);
     cdn.publish("bafyreader", "mac", 0);
@@ -1583,6 +1904,12 @@ async fn the_cdn_reader_asks_for_the_last_platform_first_and_for_both_when_it_is
     cdn.fall_back_to(403);
     assert_eq!(reader.seen("bafyother", now()).await, Seen::Absent);
     cdn.fall_back_to(500);
-    assert!(matches!(reader.seen("bafyother", now()).await, Seen::Unknown(_)));
-    assert!(matches!(reader.seen("../etc", now()).await, Seen::Unknown(_)));
+    assert!(matches!(
+        reader.seen("bafyother", now()).await,
+        Seen::Unknown(_)
+    ));
+    assert!(matches!(
+        reader.seen("../etc", now()).await,
+        Seen::Unknown(_)
+    ));
 }

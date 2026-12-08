@@ -1,5 +1,6 @@
 import { useContext, useRef, useState } from 'react'
 import {
+  GeneralEthereum,
   Button,
   ConnectionStatus,
   CountBadge,
@@ -14,6 +15,8 @@ import {
   ModalTitle,
   ProfilePic,
   ProgressBar,
+  RarityTag,
+  type RarityTagRarity,
   Skeleton,
   Spinner,
   Tag,
@@ -40,6 +43,18 @@ import { covers, people } from './data'
 import layout from './layout.module.css'
 
 const picSizes: ProfilePicSize[] = [76, 72, 60, 48, 40, 32, 28, 24, 20]
+const rarityTagRarities: RarityTagRarity[] = [
+  'base',
+  'common',
+  'uncommon',
+  'rare',
+  'epic',
+  'legendary',
+  'exotic',
+  'mythic',
+  'unique'
+]
+
 const tagVariants: TagVariant[] = [
   'live',
   'online',
@@ -380,6 +395,40 @@ export const feedbackEntries: GalleryEntry[] = [
         )
       },
       {
+        id: 'titled',
+        title: 'Titled layout: the web modal with its title bar (Figma web-modal)',
+        render: () => (
+          <ModalDemo
+            trigger="Open titled dialog"
+            layout="titled"
+            title="Buy MANA"
+            actions={['Close', 'Continue']}
+          >
+            <p className={textClasses.bodyMd} style={{ margin: 0 }}>
+              MANA is Decentraland&apos;s cryptocurrency, used to purchase LAND, NAMEs and other
+              items in the Shop.
+            </p>
+          </ModalDemo>
+        )
+      },
+      {
+        id: 'titled-subtitle',
+        title: 'Titled layout with a subtitle line in the bar (the balance)',
+        render: () => (
+          <ModalDemo
+            trigger="Open titled dialog with a subtitle"
+            layout="titled"
+            title="Buy pepeargento.dcl.eth"
+            subtitle="My Credits Balance: 9 Credits"
+            actions={['Cancel', 'Continue']}
+          >
+            <p className={textClasses.bodyMd} style={{ margin: 0 }}>
+              Please confirm your NAME.
+            </p>
+          </ModalDemo>
+        )
+      },
+      {
         id: 'detail',
         title: 'Detail layout: an 880px card under an edge-to-edge cover',
         render: () => (
@@ -604,6 +653,11 @@ export const feedbackEntries: GalleryEntry[] = [
     components: ['Spinner'],
     examples: [
       { id: 'light', title: 'Light (dark surface)', render: () => <Spinner variant="light" /> },
+      {
+        id: 'light-64',
+        title: 'Light, 64px (a processing modal)',
+        render: () => <Spinner variant="light" size={64} />
+      },
       {
         id: 'thin',
         title: 'Thin, sized (Explorer HUD)',
@@ -861,11 +915,56 @@ export const feedbackEntries: GalleryEntry[] = [
     ]
   },
   {
+    name: 'RarityTag',
+    group: 'Feedback',
+    summary: 'A static rarity label with optional minted and total supply.',
+    components: ['RarityTag'],
+    examples: (['desktop', 'mobile'] as const).flatMap((viewport) =>
+      (['solid', 'semi-transparent'] as const).map((appearance) => ({
+        id: `${viewport}-${appearance}`,
+        title: `${viewport === 'desktop' ? 'Desktop' : 'Mobile'} · ${appearance}`,
+        render: () => (
+          <div className={layout.stack}>
+            {[false, true].map((withCount) => (
+              <div key={String(withCount)} className={layout.row}>
+                {rarityTagRarities.map((rarity) => (
+                  <RarityTag
+                    key={rarity}
+                    rarity={rarity}
+                    label={rarity}
+                    viewport={viewport}
+                    appearance={appearance}
+                    count={withCount ? { minted: 35, total: 1000 } : undefined}
+                  />
+                ))}
+              </div>
+            ))}
+          </div>
+        )
+      }))
+    )
+  },
+  {
     name: 'Tag',
     group: 'Feedback',
     summary: 'A short status or attribute label; some variants take a count.',
     components: ['Tag'],
     examples: [
+      {
+        id: 'label',
+        title: 'Label: the generic tag on the light, dark and no surface',
+        render: () => (
+          <div className={layout.row}>
+            <Tag variant="label">Processing</Tag>
+            <Tag variant="label" container="dark">
+              Processing
+            </Tag>
+            <Tag variant="label" container="none" emphasis="secondary">
+              Pending
+            </Tag>
+          </div>
+        )
+      },
       {
         id: 'defaults',
         title: 'Variants with their default text',
@@ -888,6 +987,12 @@ export const feedbackEntries: GalleryEntry[] = [
               main
             </Tag>
             <Tag variant="location">Genesis Plaza</Tag>
+            <Tag variant="location" appearance="overlay">
+              134, -95
+            </Tag>
+            <Tag variant="item" icon={<GeneralEthereum />}>
+              Ethereum
+            </Tag>
             <Tag variant="role">Member</Tag>
             <Tag variant="role" appearance="emphasized">
               Owner
