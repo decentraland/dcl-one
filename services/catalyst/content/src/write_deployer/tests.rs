@@ -1131,6 +1131,21 @@ fn rate_limiter_per_type_defaults() {
 }
 
 #[test]
+fn a_local_scene_wearable_and_emote_record_provenance_and_no_other_type_does() {
+    for (entity_type, records) in [
+        (EntityType::Scene, true),
+        (EntityType::Wearable, true),
+        (EntityType::Emote, true),
+        (EntityType::Profile, false),
+        (EntityType::Store, false),
+        (EntityType::Outfits, false),
+    ] {
+        let name = entity_type.as_str();
+        assert_eq!(records_provenance(entity_type), records, "{name}");
+    }
+}
+
+#[test]
 fn the_deploy_function_is_named_by_its_body_and_lives_in_content() {
     let with = deploy_function_name(true);
     let without = deploy_function_name(false);

@@ -331,10 +331,6 @@
     "primitives": 0,
     "tokens": 21
   },
-  "apps/sites/src/features/creators/components/StepIndicator/StepIndicator.module.css": {
-    "primitives": 0,
-    "tokens": 10
-  },
   "apps/sites/src/features/creators/components/SuccessModal/SuccessModal.module.css": {
     "primitives": 0,
     "tokens": 2
@@ -562,10 +558,6 @@
   "library/ui/apps/sites/profile/ProfileMemberActionControls.module.css": {
     "primitives": 0,
     "tokens": 5
-  },
-  "library/ui/apps/sites/profile/ProfileMoreActions.module.css": {
-    "primitives": 0,
-    "tokens": 12
   },
   "library/ui/apps/sites/profile/ProfileOverview.module.css": {
     "primitives": 0,
@@ -853,7 +845,7 @@
   },
   "library/ui/components/Switch/Switch.module.css": {
     "primitives": 0,
-    "tokens": 27
+    "tokens": 20
   },
   "library/ui/components/Tabs/Tabs.module.css": {
     "primitives": 0,

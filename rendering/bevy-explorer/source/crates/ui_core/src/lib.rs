@@ -66,8 +66,13 @@ pub struct EmojiFont(pub Handle<Font>);
 #[derive(PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Clone, Copy)]
 pub enum FontName {
     Mono,
+    /// Noto Sans: the engine's own UI.
     Sans,
     Serif,
+    /// The sans-serif family of scene text: Inter at its 24 pt optical size. `Regular` is
+    /// Inter SemiBold, a step heavier than its name, and `Bold` is Inter Bold, with their
+    /// italics.
+    SceneSans,
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Clone, Copy)]
@@ -142,6 +147,26 @@ pub fn init_fonts(fonts: &mut Assets<Font>, font_system: &mut CosmicFontSystem) 
         (
             (Serif, BoldItalic),
             load(include_bytes!("fonts/NotoSerif-BoldItalic.ttf")),
+        ),
+        // after the Noto faces. For a glyph a text's own face lacks, cosmic-text tries the faces
+        // nearest the asked weight first, and by face id among those: Inter comes after the Noto
+        // faces at its weight distance and before every face further off. In bold text of any
+        // family, Inter Bold so fills a gap before a regular face or the colour emoji face does
+        (
+            (SceneSans, Regular),
+            load(include_bytes!("fonts/Inter_24pt-SemiBold.ttf")),
+        ),
+        (
+            (SceneSans, Bold),
+            load(include_bytes!("fonts/Inter_24pt-Bold.ttf")),
+        ),
+        (
+            (SceneSans, Italic),
+            load(include_bytes!("fonts/Inter_24pt-SemiBoldItalic.ttf")),
+        ),
+        (
+            (SceneSans, BoldItalic),
+            load(include_bytes!("fonts/Inter_24pt-BoldItalic.ttf")),
         ),
     ]));
 }
