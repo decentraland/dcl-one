@@ -153,6 +153,34 @@ describe('KebabMenu', () => {
     expect(document.activeElement).toBe(hosted)
   })
 
+  it('scrolls the row it focuses into view only in a page menu, not in a host menu', () => {
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+    try {
+      const view = render(<KebabMenu label="Options" items={() => [{ label: 'A' }]} />)
+      fireEvent.keyDown(screen.getByRole('button', { name: 'Options' }), { key: 'ArrowDown' })
+      expect(focus).toHaveBeenLastCalledWith({ preventScroll: false })
+      view.unmount()
+      render(<KebabMenu label="Hosted" items={() => [{ label: 'A' }]} whileOpen={() => () => undefined} />)
+      fireEvent.click(screen.getByRole('button', { name: 'Hosted' }))
+      expect(focus).toHaveBeenLastCalledWith({ preventScroll: true })
+    } finally {
+      focus.mockRestore()
+    }
+  })
+
+  it('without a host cancel and with no enabled row, closes on Escape and Tab from its button', () => {
+    render(<KebabMenu label="Options" items={() => [{ label: 'Off', disabled: true }]} />)
+    const button = screen.getByRole('button', { name: 'Options' })
+    button.focus()
+    fireEvent.click(button, { detail: 1 })
+    expect(document.activeElement).toBe(button)
+    fireEvent.keyDown(button, { key: 'Escape' })
+    expect(screen.queryByRole('menu')).toBeNull()
+    fireEvent.click(button, { detail: 1 })
+    fireEvent.keyDown(button, { key: 'Tab' })
+    expect(screen.queryByRole('menu')).toBeNull()
+  })
+
   it('without a host cancel, stops Shift+Tab from its menu on its button', () => {
     render(<KebabMenu label="Options" items={() => [{ label: 'A' }]} />)
     const button = screen.getByRole('button', { name: 'Options' })

@@ -90,7 +90,8 @@ export function KebabMenu({ label, items, size = 'md', onClosed, whileOpen, trig
     const row = which === 'first' ? rows?.[0] : rows?.[rows.length - 1]
     if (!row) return false
     returnFocus.current = true
-    row.focus({ preventScroll: true })
+    // An inline page menu scrolls its row into view; a dialog's is placed first, and a host's (the HUD's) clips.
+    row.focus({ preventScroll: hosted || portal != null })
     return true
   }
 
@@ -165,6 +166,13 @@ export function KebabMenu({ label, items, size = 'md', onClosed, whileOpen, trig
         event.stopPropagation()
       } else if (portal && open && event.key === 'Tab' && !event.shiftKey && focusFirstRow()) {
         event.preventDefault()
+      } else if (!hosted && !portal && open && (event.key === 'Escape' || event.key === 'Tab')) {
+        // A menu with no enabled row leaves the focus here: the button closes it as the menu would.
+        close()
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          event.stopPropagation()
+        }
       }
     }
   }
