@@ -98,6 +98,32 @@ describe("MapImagery", () => {
     }
   });
 
+  it("drops the retry of an element that has left, while the image's new element is still waiting", () => {
+    vi.useFakeTimers();
+    try {
+      const { container, rerender } = render(<MapImagery images={[image("A")]} />);
+      settle(container, ["A"], "error");
+      rerender(<MapImagery images={[image("B", 40)]} />);
+      settle(container, ["B"]);
+      act(() => vi.advanceTimersByTime(RETRY_MS[0] - 1000));
+      // A comes back as a new element, which has not answered yet
+      rerender(<MapImagery images={[image("A")]} />);
+      const waiting = container.querySelector('img[src="/tiles/A.jpg"]');
+      act(() => vi.advanceTimersByTime(1000));
+      expect(container.querySelector('img[src="/tiles/A.jpg"]')).toBe(waiting);
+      expect(container.querySelectorAll('img[src="/tiles/A.jpg"]')).toHaveLength(1);
+      // a real failure of that element keeps a retry of its own
+      settle(container, ["A"], "error");
+      act(() => vi.advanceTimersByTime(RETRY_MS[0] - 1));
+      expect(container.querySelector('img[src="/tiles/A.jpg"]')).toBe(waiting);
+      act(() => vi.advanceTimersByTime(1));
+      expect(container.querySelector('img[src="/tiles/A.jpg"]')).not.toBe(waiting);
+      expect(container.querySelectorAll('img[src="/tiles/A.jpg"]')).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("asks for a failed image again, further apart each time, then leaves it", () => {
     vi.useFakeTimers();
     try {

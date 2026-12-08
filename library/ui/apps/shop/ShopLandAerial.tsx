@@ -141,16 +141,18 @@ export function ShopLandAerial({
   }, [])
 
   const allIn = shot.tiles.length > 0 && shot.tiles.every((tile) => settled.has(tile.url))
-  // once per shot: whether the capture over the LAND came out black. A black one unmounts its tiles, so their answers
-  // go too: a later capture mounts them again and waits for every one before it is measured
+  // once per shot: whether the capture over the LAND came out black
   useEffect(() => {
     if (!allIn || darkFor?.identity === identity) return
-    const dark = mostlyDark(shot, images.current)
-    setDarkFor({ identity, dark })
-    if (dark) setSettled(new Set())
+    setDarkFor({ identity, dark: mostlyDark(shot, images.current) })
   }, [allIn, identity, darkFor, shot])
   const checked = darkFor?.identity === identity
   const dark = checked && darkFor.dark
+  const mounted = armed && wide && !dark
+  // unmounted tiles take their answers with them (a black shot, a card gone narrow): tiles mounted again load again,
+  // and the shot waits for every one of them before it is measured or shown. Set while rendering, so no frame reads
+  // the old answers
+  if (!mounted && settled.size > 0) setSettled(new Set())
   // a black shot stays black once its tiles are gone; another one waits for all of its tiles
   const state = dark ? 'dark' : !allIn || !checked ? 'loading' : 'ready'
   const outline = useMemo(() => outlineSegments(shot.parcels), [shot.parcels])
@@ -174,7 +176,7 @@ export function ShopLandAerial({
       style={{ '--shot-aspect': `${shot.width} / ${shot.height}`, '--shot-ratio': shot.width / shot.height } as CSSProperties}
     >
       <span className={styles.frame}>
-        {armed && wide && !dark ? (
+        {mounted ? (
           <span className={styles.shot}>
             {shot.tiles.map((tile) => (
               <img

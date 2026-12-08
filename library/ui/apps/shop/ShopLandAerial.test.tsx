@@ -260,6 +260,71 @@ describe('ShopLandAerial', () => {
     }
   })
 
+  it('waits for the tiles mounted again when a card that went narrow grows back', () => {
+    let width = 300
+    let resized: (() => void) | undefined
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: () => void) {
+          resized = callback
+        }
+        observe() {}
+        disconnect() {}
+      }
+    )
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => ({ width, height: 188 }) as DOMRect)
+    // bright where the LAND is (tile a) once a has drawn, black where only b2 has
+    let aDrawn = true
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      drawImage: vi.fn(),
+      getImageData: vi.fn(() => ({ data: new Uint8ClampedArray(4 * 64).fill(aDrawn ? 255 : 0) }))
+    } as unknown as CanvasRenderingContext2D)
+    vi.spyOn(HTMLImageElement.prototype, 'naturalWidth', 'get').mockReturnValue(1024)
+    const resize = (to: number) => {
+      width = to
+      act(() => resized?.())
+    }
+    const inCard = (tiles: ShopLandAerialShot['tiles']) => (
+      <article data-testid="card">
+        <a href="/land">LAND</a>
+        <ShopLandAerial shot={{ ...shot, tiles }} />
+      </article>
+    )
+    try {
+      const { card, layer, tiles, loadAll, rerender } = renderInCard()
+      fireEvent.pointerEnter(card)
+      loadAll()
+      expect(layer().dataset.state).toBe('ready')
+      expect(layer().dataset.active).toBe('true')
+
+      // narrow, then the same tiles again: they are new elements, so nothing shows before they answer
+      resize(173)
+      expect(tiles()).toHaveLength(0)
+      resize(300)
+      expect(tiles()).toHaveLength(2)
+      expect(layer().dataset.state).toBe('loading')
+      expect(layer().dataset.active).toBeUndefined()
+      loadAll()
+      expect(layer().dataset.active).toBe('true')
+
+      // narrow, and b is captured again meanwhile: back at full width, b2 answering first measures nothing
+      resize(173)
+      rerender(inCard([shot.tiles[0]!, { ...shot.tiles[1]!, url: '/t/b2.jpg' }]))
+      resize(300)
+      expect(tiles().map((img) => img.getAttribute('src'))).toEqual(['/t/a.jpg', '/t/b2.jpg'])
+      aDrawn = false
+      act(() => fireEvent.load(tiles()[1]!))
+      expect(layer().dataset.state).toBe('loading')
+      aDrawn = true
+      act(() => fireEvent.load(tiles()[0]!))
+      expect(layer().dataset.state).toBe('ready')
+      expect(layer().dataset.active).toBe('true')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('writes the coordinates and a call to buy when asked', () => {
     const { getByText } = renderInCard({ label: '-37, -108', buy: true })
     expect(getByText('-37, -108')).toBeTruthy()

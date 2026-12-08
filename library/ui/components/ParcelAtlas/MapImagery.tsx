@@ -75,8 +75,6 @@ export const MapImagery = memo(function MapImagery({ images, crossOrigin }: { im
   const [attempts, setAttempts] = useState<ReadonlyMap<string, number>>(() => new Map());
   const attemptsNow = useRef(attempts);
   attemptsNow.current = attempts;
-  // the images whose last element failed and has not loaded since; a retry is for these only
-  const failed = useRef(new Set<string>());
   const timers = useRef(new Set<ReturnType<typeof setTimeout>>());
   useEffect(() => {
     const pending = timers.current;
@@ -92,21 +90,16 @@ export const MapImagery = memo(function MapImagery({ images, crossOrigin }: { im
       return was.images.every((image) => settled.has(image.url)) ? withoutKept(next) : next;
     });
 
-  const load = (url: string) => {
-    failed.current.delete(url);
-    settle(url);
-  };
-
-  const fail = (url: string) => {
-    failed.current.add(url);
+  const fail = (url: string, img: HTMLImageElement) => {
     settle(url);
     const attempt = attempts.get(url) ?? 0;
     const wait = RETRY_MS[attempt];
     if (wait === undefined) return;
     const timer = setTimeout(() => {
       timers.current.delete(timer);
-      // an element of this image that loaded since, or a later attempt, makes this retry stale
-      if (!failed.current.has(url) || (attemptsNow.current.get(url) ?? 0) !== attempt) return;
+      // the retry belongs to the element that failed: once that element has left (its view moved on, or the image
+      // came back as a new element with a request of its own), there is nothing for it to replace
+      if (!img.isConnected) return;
       const next = new Map(attemptsNow.current).set(url, attempt + 1);
       attemptsNow.current = next;
       setAttempts(next);
@@ -130,8 +123,8 @@ export const MapImagery = memo(function MapImagery({ images, crossOrigin }: { im
       draggable={false}
       decoding="async"
       crossOrigin={crossOrigin}
-      onLoad={() => load(image.url)}
-      onError={() => fail(image.url)}
+      onLoad={() => settle(image.url)}
+      onError={(event) => fail(image.url, event.currentTarget)}
       style={{ left: pct(image.left - BLEED), top: pct(image.top - BLEED), width: pct(image.size + 2 * BLEED), height: pct(image.size + 2 * BLEED) }}
     />
   );
