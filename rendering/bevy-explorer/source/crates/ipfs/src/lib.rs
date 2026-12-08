@@ -11,6 +11,7 @@ use common::sync::MutexExt;
 #[cfg(not(target_arch = "wasm32"))]
 use common::sync::RwLockExt;
 use download::{InFlightDownloads, RequestMetrics};
+pub use failed_remotes::{may_pass_on_retry, DownloadFailed};
 use failed_remotes::{FailedRemotes, Repeat};
 mod priority_gate;
 pub use priority_gate::{PriorityGate, Ticket};
@@ -2305,6 +2306,14 @@ impl IpfsIo {
             }
 
             let cache_key = ipfs_path.cache_key(&*self.context.read().await);
+            // a prefix load takes the first bytes of a whole file already held
+            let prefix_len = ipfs_path.prefix_len();
+            let prefix = |mut bytes: Vec<u8>| {
+                if let Some(len) = prefix_len {
+                    bytes.truncate(len);
+                }
+                bytes
+            };
 
             if let Some(key) = &cache_key {
                 debug!("hash: {}", key.name());
@@ -2312,7 +2321,7 @@ impl IpfsIo {
                     ipfs_io_read_state.send_failure(self.read_disk_cache(key).await)?
                 {
                     ipfs_io_read_state.send_cached(cached.len());
-                    return Ok(Box::new(VecReader::new(cached)));
+                    return Ok(Box::new(VecReader::new(prefix(cached))));
                 }
             }
 
@@ -2398,7 +2407,7 @@ impl IpfsIo {
             if sw_caches {
                 if let Some(cached) = web_cache::read(&remote).await {
                     ipfs_io_read_state.send_cached(cached.len());
-                    return Ok(Box::new(VecReader::new(cached)));
+                    return Ok(Box::new(VecReader::new(prefix(cached))));
                 }
             }
 
@@ -2418,6 +2427,14 @@ impl IpfsIo {
                 };
             }
 
+            // a prefix is fetched alone: never cached, and never shared with a whole-file download
+            if let Some(len) = prefix_len {
+                let scene = ipfs_path.scene_hash().map(str::to_owned);
+                let data = self.clone().fetch_prefix(&remote, len, scene).await;
+                let data = ipfs_io_read_state.send_failure(data)?;
+                return Ok(Box::new(VecReader::new(data)));
+            }
+
             // a failure is answered from memory for the retry window, or for the session when the
             // server said a content hash's url is wrong; preview always asks again
             let repeat = {
@@ -2428,23 +2445,25 @@ impl IpfsIo {
                     failed.forget(&remote);
                     None
                 } else {
-                    failed.repeat(
-                        &remote,
-                        Instant::now(),
-                        matches!(cache_key, Some(CacheKey::Content(_))),
-                    )
+                    // the answer may pass when the failure it repeats may
+                    failed
+                        .repeat(
+                            &remote,
+                            Instant::now(),
+                            matches!(cache_key, Some(CacheKey::Content(_))),
+                        )
+                        .map(|repeat| (repeat, failed.may_pass(&remote)))
                 }
             };
-            if let Some(repeat) = repeat {
+            if let Some((repeat, may_pass)) = repeat {
                 let message = match repeat {
                     Repeat::Recent => format!("(repeat request for failed `{remote}`)"),
                     Repeat::Session(status) => format!(
                         "(repeat request for `{remote}`, which answered {status} earlier this session)"
                     ),
                 };
-                return ipfs_io_read_state.send_failure(Err(AssetReaderError::Io(Arc::new(
-                    std::io::Error::other(message),
-                ))));
+                return ipfs_io_read_state
+                    .send_failure(Err(DownloadFailed::reader_error(message, may_pass)));
             }
 
             // the scene the file belongs to decides its place in the request slot queue

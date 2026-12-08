@@ -30,7 +30,8 @@
 //!   (`pricing::LocalMarket`; a source that is unset or not ready answers 503,
 //!   a quote miss prices to `null`);
 //! - the packs, intents, orders and the Stripe webhook: local
-//!   (`credits.packs`, `purchases`, `payment_reversals`, `stripe_events`,
+//!   (`credits.packs`, `purchases`, `payment_reversals`,
+//!   `dispute_revocations`, `dispute_wins`, `stripe_events`,
 //!   `purchase_receipts`) plus Stripe's API;
 //! - the MANA top-up: the economy module (`mana_payments::EconomyPayments`,
 //!   the old HTTP hop to `/v1/payments/verify` as a handler call with the
@@ -84,6 +85,7 @@ pub mod alerts;
 pub mod authorize;
 pub mod batch;
 pub mod captcha;
+pub mod card_admission;
 pub mod charge;
 pub mod daily_summary;
 pub mod digest;
@@ -107,6 +109,7 @@ pub mod purchase_audit;
 pub mod receipts;
 pub mod reconcile;
 pub mod reports;
+pub mod scene_rewards;
 pub mod settlement;
 pub mod store;
 pub mod stream;
@@ -124,6 +127,8 @@ mod alerts_tests;
 #[cfg(test)]
 mod daily_summary_tests;
 #[cfg(test)]
+mod dispute_restoration_tests;
+#[cfg(test)]
 mod metrics_tests;
 #[cfg(test)]
 mod publication_tests;
@@ -133,6 +138,8 @@ mod receipts_tests;
 mod reports_tests;
 #[cfg(test)]
 mod revocation_tests;
+#[cfg(test)]
+mod scene_rewards_tests;
 #[cfg(test)]
 mod studio_grants_tests;
 #[cfg(test)]
@@ -199,6 +206,9 @@ pub struct RawSettings {
     pub stripe_api_base: String,
     /// `CREDITS_CURRENCY` (usd).
     pub credits_currency: String,
+    pub new_account_card_age_days: u32,
+    pub new_account_card_daily_limit_usd_cents: u32,
+    pub new_account_card_weekly_limit_usd_cents: u32,
     /// `MARKETPLACE_MARKUP_BPS` (2500).
     pub marketplace_markup_bps: i64,
     /// `MANA_PRICE_MAX_STALENESS_SECS` (300).
@@ -240,6 +250,12 @@ pub struct RawSettings {
     /// `CREDITS_STUDIO_GRANT_MAX_CENTS` (credits-server's `STUDIO_GRANT_MAX_CENTS`):
     /// the most one studio grant may give; unset or negative refuses grants.
     pub studio_grant_max_cents: Option<i64>,
+    /// `CREDITS_SCENE_REWARDS_ENABLED` (false): scene reward programs pay
+    /// new rewards; receipts already paid are answered either way.
+    pub scene_rewards_enabled: bool,
+    /// `AUTHORITATIVE_SERVER_ADDRESS`: the root a scene's `credits` claim must
+    /// be signed by; unset refuses every scene reward.
+    pub scene_rewards_trusted_root: Option<String>,
     /// `CREDITS_USAGE_INDEX_ENABLED` (false): attach the CreditUsed index.
     pub usage_index_enabled: bool,
     /// `RPC_ENDPOINT_POLYGON` (or `_FILE`): the collections chain's JSON-RPC the index reads.
@@ -264,6 +280,8 @@ pub struct RawSettings {
     pub usage_stop_block: Option<u64>,
     /// `CREDITS_TTL_SECONDS` (300): how long a signed credit stays spendable (upstream `USD_CREDIT_TTL_SECONDS`).
     pub credit_ttl_seconds: u64,
+    /// `CREDITS_PUBLICATION_TTL_SECONDS` (1800): how long a publication credit stays spendable, and so the furthest its co-signed call may expire.
+    pub credit_publication_ttl_seconds: u64,
     /// `CREDITS_CAP_HEADROOM_PCT` (100): the signed value over the quoted MANA need, 100..=150 (upstream `USD_CREDIT_CAP_HEADROOM_PCT`).
     pub credit_cap_headroom_pct: u32,
     /// `CREDITS_ORACLE_BUFFER_BPS` (200): the oracle buffer inside the sizing, at most 1000 (upstream `USD_CREDIT_BUFFER_BPS`).
@@ -298,6 +316,9 @@ impl Default for RawSettings {
             stripe_webhook_secret: None,
             stripe_api_base: stripe::DEFAULT_STRIPE_API_BASE.to_string(),
             credits_currency: DEFAULT_CREDITS_CURRENCY.to_string(),
+            new_account_card_age_days: 7,
+            new_account_card_daily_limit_usd_cents: 3000,
+            new_account_card_weekly_limit_usd_cents: 10000,
             marketplace_markup_bps: DEFAULT_MARKETPLACE_MARKUP_BPS,
             mana_price_max_staleness_secs: DEFAULT_MANA_PRICE_MAX_STALENESS_SECS,
             credits_usd_pegged_feed_max_age_secs: 3_600,
@@ -315,6 +336,8 @@ impl Default for RawSettings {
             public_url: None,
             daily_studio_deposit_limit_cents: None,
             studio_grant_max_cents: None,
+            scene_rewards_enabled: false,
+            scene_rewards_trusted_root: None,
             usage_index_enabled: false,
             usage_rpc_url: None,
             usage_chain_id: usage::CHAIN_POLYGON,
@@ -327,6 +350,7 @@ impl Default for RawSettings {
             usage_replay_from_block: None,
             usage_stop_block: None,
             credit_ttl_seconds: batch::DEFAULT_TTL_SECONDS,
+            credit_publication_ttl_seconds: publication::DEFAULT_TTL_SECONDS,
             credit_cap_headroom_pct: batch::DEFAULT_CAP_HEADROOM_PCT,
             credit_buffer_bps: batch::DEFAULT_ORACLE_BUFFER_BPS,
             credits_revoker_key: None,
@@ -362,6 +386,9 @@ pub struct Settings {
     pub stripe_webhook_secret: Option<String>,
     pub stripe_api_base: String,
     pub credits_currency: String,
+    pub new_account_card_age_days: u32,
+    pub new_account_card_daily_limit_usd_cents: u32,
+    pub new_account_card_weekly_limit_usd_cents: u32,
     pub marketplace_markup_bps: i64,
     pub mana_price_max_staleness_secs: i64,
     pub credits_usd_pegged_feed_max_age_secs: u64,
@@ -385,11 +412,17 @@ pub struct Settings {
     /// The ceiling on one studio grant, in cents; `None` (unset or negative)
     /// refuses studio grants (`studio_grants.rs`).
     pub studio_grant_max_cents: Option<i64>,
+    /// Whether scene reward programs pay new rewards (`scene_rewards.rs`).
+    pub scene_rewards_enabled: bool,
+    /// The roots a scene's `credits` claim may be signed by, lowercased;
+    /// empty refuses every scene reward.
+    pub scene_rewards_trusted_roots: Vec<String>,
     /// The CreditUsed index (`usage.rs`); its contract is `credits_manager_contract`.
     pub usage: usage::Settings,
     /// Which MANA top-up transfers are credited (`handlers::topup`).
     pub topup: handlers::topup::TopupPolicy,
     pub credit_ttl_seconds: u64,
+    pub credit_publication_ttl_seconds: u64,
     pub credit_cap_headroom_pct: u32,
     pub credit_buffer_bps: u32,
     pub credits_revoker_key: Option<String>,
@@ -583,6 +616,9 @@ impl Settings {
         if !(30..=3600).contains(&raw.credit_ttl_seconds) {
             anyhow::bail!("CREDITS_TTL_SECONDS must be between 30 and 3600");
         }
+        if !(30..=3600).contains(&raw.credit_publication_ttl_seconds) {
+            anyhow::bail!("CREDITS_PUBLICATION_TTL_SECONDS must be between 30 and 3600");
+        }
         let credits_revoker_key = non_empty(raw.credits_revoker_key);
         if credits_revoker_key.is_some() && !usage.is_configured() {
             tracing::warn!(
@@ -673,6 +709,9 @@ impl Settings {
             } else {
                 raw.credits_currency.trim().to_string()
             },
+            new_account_card_age_days: raw.new_account_card_age_days,
+            new_account_card_daily_limit_usd_cents: raw.new_account_card_daily_limit_usd_cents,
+            new_account_card_weekly_limit_usd_cents: raw.new_account_card_weekly_limit_usd_cents,
             marketplace_markup_bps: raw.marketplace_markup_bps,
             mana_price_max_staleness_secs: raw.mana_price_max_staleness_secs,
             credits_usd_pegged_feed_max_age_secs: raw.credits_usd_pegged_feed_max_age_secs,
@@ -692,12 +731,17 @@ impl Settings {
                 .daily_studio_deposit_limit_cents
                 .filter(|c| *c >= 0),
             studio_grant_max_cents: raw.studio_grant_max_cents.filter(|c| *c >= 0),
+            scene_rewards_enabled: raw.scene_rewards_enabled,
+            scene_rewards_trusted_roots: non_empty(raw.scene_rewards_trusted_root)
+                .map(|root| vec![root.trim().to_ascii_lowercase()])
+                .unwrap_or_default(),
             usage,
             topup: handlers::topup::TopupPolicy {
                 start_block: raw.topup_start_block,
                 min_confirmations: raw.topup_min_confirmations,
             },
             credit_ttl_seconds: raw.credit_ttl_seconds,
+            credit_publication_ttl_seconds: raw.credit_publication_ttl_seconds,
             credit_cap_headroom_pct: raw.credit_cap_headroom_pct,
             credit_buffer_bps: raw.credit_buffer_bps,
             credits_revoker_key,
@@ -792,6 +836,7 @@ pub struct State {
     pub mana_payments: Arc<dyn mana_payments::ManaPayments>,
     pub stripe: Option<stripe::StripeClient>,
     pub captcha: Option<captcha::CaptchaProvider>,
+    pub card_profiles: Arc<dyn card_admission::ProfileHistory>,
     pub quote_cache: handlers::prices::QuoteCache,
     pub eip1654: Option<Arc<dyn Eip1654Validator>>,
     /// The CreditUsed index: the authorize lane's readiness and the fold.
@@ -941,6 +986,7 @@ impl State {
                 settings.mana_price_max_staleness_secs,
             ),
         };
+        let card_profiles = Arc::new(card_admission::CanonicalProfiles(http.clone()));
         let goal_flags = goals::flags::Flags::new(settings.goal_flags_source.clone(), http);
         Self {
             goal_flags,
@@ -954,6 +1000,7 @@ impl State {
             mana_payments,
             stripe,
             captcha,
+            card_profiles,
             quote_cache: handlers::prices::QuoteCache::default(),
             eip1654,
             settings,
@@ -1276,6 +1323,7 @@ pub fn router(state: SharedState) -> Router {
         .merge(handlers::admin::router())
         .merge(handlers::studios::router())
         .merge(handlers::studio_operators::router())
+        .merge(handlers::scene_rewards::router())
         .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
         .layer(axum::middleware::from_fn(
             crate::shared::cors::cors_middleware,
@@ -1404,6 +1452,7 @@ pub fn shop_router(state: SharedState) -> Router {
         .merge(handlers::admin::shop_router())
         .merge(handlers::studios::router())
         .merge(handlers::studio_operators::router())
+        .merge(handlers::scene_rewards::router())
         .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
         .layer(axum::middleware::from_fn(
             crate::shared::cors::cors_middleware,
@@ -1505,6 +1554,39 @@ mod schema_tests {
     }
 
     #[test]
+    fn a_publication_credit_lives_its_own_bounded_ttl() {
+        let defaults = Settings::parse(RawSettings::default()).unwrap();
+        assert_eq!(
+            (
+                defaults.credit_ttl_seconds,
+                defaults.credit_publication_ttl_seconds
+            ),
+            (300, 1800)
+        );
+        for ttl in [29, 3601] {
+            let err = Settings::parse(RawSettings {
+                credit_publication_ttl_seconds: ttl,
+                ..RawSettings::default()
+            })
+            .err()
+            .expect("out of bounds")
+            .to_string();
+            assert!(
+                err.contains("CREDITS_PUBLICATION_TTL_SECONDS"),
+                "{ttl}: {err}"
+            );
+        }
+        for ttl in [30, 3600] {
+            let parsed = Settings::parse(RawSettings {
+                credit_publication_ttl_seconds: ttl,
+                ..RawSettings::default()
+            })
+            .unwrap();
+            assert_eq!(parsed.credit_publication_ttl_seconds, ttl);
+        }
+    }
+
+    #[test]
     fn the_schema_carries_every_credits_table_this_module_names() {
         for table in [
             "wallets",
@@ -1514,6 +1596,8 @@ mod schema_tests {
             "stripe_events",
             "purchases",
             "payment_reversals",
+            "dispute_revocations",
+            "dispute_wins",
             "authorizations",
             "authorization_lines",
             "usage_settlements",

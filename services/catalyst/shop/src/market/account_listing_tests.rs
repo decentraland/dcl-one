@@ -74,13 +74,14 @@ async fn exec(conn: impl sqlx::PgExecutor<'_>, sql: &str) {
         .unwrap();
 }
 
-/// The rows as text: token rows without the bounds, offers, and the missing
-/// entries some row references.
+/// The rows as text: token rows without the bounds (with the legacy order's
+/// price and creation time), offers, and the missing entries some row
+/// references.
 async fn rows(pool: &PgPool) -> (Vec<String>, Vec<String>, Vec<String>) {
     let tokens = sqlx::query_scalar(
-        "SELECT format('%s %s %s %s %s %s %s %s %s %s %s %s %s %s', encode(seller, 'hex'), network, contract, token_id,
-                kind, chain_id, owner_match, minted, item_key, transferred_block, max_transfer_block,
-                backing_owner_match, legacy_expires_ms, v3_max_expires)
+        "SELECT format('%s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s', encode(seller, 'hex'), network, contract,
+                token_id, kind, chain_id, owner_match, minted, item_key, transferred_block, max_transfer_block,
+                backing_owner_match, legacy_expires_ms, v3_max_expires, legacy_price, legacy_created_at)
          FROM shop.account_listing_token ORDER BY 1",
     )
     .fetch_all(pool)
@@ -298,6 +299,10 @@ async fn maintained_rows_equal_a_rebuild_after_source_writes() {
     build(pool).await.unwrap();
     for sql in [
         order(1, SELLER, 4102444800000),
+        // Re-listed at the same expiry: the commit phase rewrites the row
+        // with an unchanged `legacy_expires_ms`, and the token row trigger
+        // reprices it all the same.
+        "UPDATE shop.nft_order SET price = 5, created_at = 2 WHERE token_id = 1".to_owned(),
         trade(1, SELLER, 2),
         trade(2, SELLER, 2),
         trade(3, OTHER, 3),
@@ -647,26 +652,36 @@ async fn the_off_switch_stops_capture_and_turning_it_on_rebuilds() {
     db.drop().await;
 }
 
-/// The fast reader takes only the default Account page: an owner, on sale,
-/// 24 from 0, social emotes not excluded, on a mainnet catalogue. Any other
-/// filter, page or catalogue goes to the exact reader.
+/// The fast reader takes the default Account page (an owner, on sale, 24
+/// from 0) and every seller's on-sale page up to `first + skip` = 1,000,
+/// social emotes not excluded, on a mainnet catalogue. Any other filter,
+/// page or catalogue goes to the exact reader. Every page of those filters,
+/// in or past the window, keeps the account order.
 #[test]
-fn only_the_default_account_page_takes_the_rows() {
+fn only_the_account_pages_take_the_rows() {
     use crate::land_authz::{LAND_MAINNET, LAND_SEPOLIA};
-    use crate::market::nft_reads::account_on_sale_page;
+    use crate::market::nft_reads::{account_on_sale_filters, account_on_sale_page};
     let base = format!("owner={SELLER}&isOnSale=true&first=24&skip=0");
-    let gate = |query: &str, land| {
+    let parse = |query: &str| {
         let pairs: Vec<(String, String)> = url::form_urlencoded::parse(query.as_bytes())
             .into_owned()
             .collect();
-        let f = crate::market::nfts::parse_filters(&pairs)
-            .unwrap_or_else(|_| panic!("{query} does not parse"));
+        crate::market::nfts::parse_filters(&pairs)
+            .unwrap_or_else(|_| panic!("{query} does not parse"))
+    };
+    let gate = |query: &str, land| {
+        let f = parse(query);
         let (first, skip) = crate::market::nfts::index_page(&f);
         account_on_sale_page(&f, first, skip, land)
     };
+    let ordered = |query: &str| account_on_sale_filters(&parse(query), None);
     assert!(gate(&base, None));
     assert!(gate(&base, Some(LAND_MAINNET)));
     assert!(gate(&format!("{base}&includeSocialEmotes=true"), None));
+    // `newest` is the default sort, named or not.
+    assert!(gate(&format!("{base}&sortBy=newest"), None));
+    assert!(gate("isOnSale=true&first=24&skip=0&sortBy=newest", None));
+    assert!(ordered("isOnSale=true&first=24&skip=1000&sortBy=newest"));
     // `skip` defaults to 0; `first` defaults to 100.
     assert!(gate(
         &format!("owner={SELLER}&isOnSale=true&first=24"),
@@ -680,14 +695,57 @@ fn only_the_default_account_page_takes_the_rows() {
         format!("owner={SELLER}&isOnSale=true&first=24&skip=24"),
         format!("owner={SELLER}&isOnSale=false&first=24&skip=0"),
         format!("owner={SELLER}&first=24&skip=0"),
-        "isOnSale=true&first=24&skip=0".to_owned(),
     ] {
         assert!(!gate(&query, None), "{query}");
     }
+    // Every seller's page: any window up to first + skip = 1,000, `first`
+    // capped at 100 as every read caps it.
+    for query in [
+        "isOnSale=true",
+        "isOnSale=true&first=24&skip=0",
+        "isOnSale=true&first=1&skip=999",
+        "isOnSale=true&first=100&skip=900",
+        "isOnSale=true&first=500&skip=900",
+        "isOnSale=true&first=24&skip=48&includeSocialEmotes=true",
+    ] {
+        assert!(gate(query, None), "{query}");
+        assert!(gate(query, Some(LAND_MAINNET)), "{query}");
+        assert!(!gate(query, Some(LAND_SEPOLIA)), "{query}");
+    }
+    for query in [
+        "isOnSale=true&first=0&skip=0",
+        "isOnSale=true&first=2&skip=999",
+        "isOnSale=true&first=100&skip=901",
+        "isOnSale=false&first=24&skip=0",
+        "first=24&skip=0",
+    ] {
+        assert!(!gate(query, None), "{query}");
+    }
+    // Past the window the exact reader keeps the account order, so paging
+    // across the edge reads one order.
+    for query in [
+        "isOnSale=true&first=2&skip=999",
+        "isOnSale=true&first=24&skip=5000",
+        "isOnSale=true&first=0&skip=0",
+        &format!("owner={SELLER}&isOnSale=true&first=24&skip=24"),
+        &format!("owner={SELLER}&isOnSale=true"),
+    ] {
+        assert!(ordered(query), "{query}");
+    }
+    for query in [
+        "isOnSale=false&first=24&skip=1000",
+        "first=24&skip=1000",
+        "isOnSale=true&first=24&skip=1000&sortBy=recently_listed",
+        "isOnSale=true&first=24&skip=1000&includeSocialEmotes=false",
+    ] {
+        assert!(!ordered(query), "{query}");
+    }
     for extra in [
         "includeSocialEmotes=false",
-        "sortBy=newest",
         "sortBy=recently_listed",
+        "sortBy=cheapest",
+        "sortBy=name",
+        "sortBy=recently_sold",
         "category=wearable",
         "category=parcel",
         "network=MATIC",
@@ -723,6 +781,14 @@ fn only_the_default_account_page_takes_the_rows() {
         "id=0x00000000000000000000000000000000000000c1-1",
     ] {
         assert!(!gate(&format!("{base}&{extra}"), None), "{extra}");
+        assert!(
+            !gate(&format!("isOnSale=true&first=24&skip=0&{extra}"), None),
+            "{extra}"
+        );
+        assert!(
+            !ordered(&format!("isOnSale=true&first=24&skip=1000&{extra}")),
+            "{extra}"
+        );
     }
 }
 
@@ -1878,6 +1944,287 @@ async fn a_second_runner_supersedes_the_first_pass() {
     assert!(pass_finish(pool, "matic", b_pass, dirty).await);
     assert_eq!(networks(pool).await, net_state((0, 0), (1, 1)));
     assert_eq!(owner_match(pool, COLLECTION, 1).await, Some(false));
+    assert_rebuilds(pool).await;
+    db.drop().await;
+}
+
+/// The node types under the CTE `listed` of the every-seller page's plan that
+/// read `shop.account_listing_token`, for the narrow and wide statements under
+/// both plan cache modes, at the default `random_page_cost` (4, as on the
+/// dev database) and at an SSD-tuned 1.1, where a full index-only scan of a
+/// covering index would cost less than the table's scan.
+async fn listed_token_reads(pool: &PgPool) -> Vec<(String, String)> {
+    fn walk(node: &serde_json::Value, under: bool, out: &mut Vec<String>) {
+        let under = under || node["Subplan Name"].as_str() == Some("CTE listed");
+        if under && node["Relation Name"].as_str() == Some("account_listing_token") {
+            out.push(node["Node Type"].as_str().unwrap_or_default().to_owned());
+        }
+        for child in node["Plans"].as_array().into_iter().flatten() {
+            walk(child, under, out);
+        }
+    }
+    let types: Vec<&str> = LISTED_SCALARS.iter().map(|(_, ty)| *ty).collect();
+    let scalars = "100, 100, 100, 100, true, true, 100, 0, 0, '{}', '{}', '{}', '{}', '{}', '{}'";
+    let mut reads = Vec::new();
+    for wide in [false, true] {
+        for mode in ["force_custom_plan", "force_generic_plan"] {
+            for page_cost in ["4", "1.1"] {
+                let mut conn = pool.acquire().await.unwrap();
+                sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                    "SET plan_cache_mode = {mode}; SET random_page_cost = {page_cost};
+                     PREPARE listed_plan(bigint, timestamp, timestamp, smallint[], bigint, bigint, {}) AS {}",
+                    types.join(", "),
+                    listed_page_sql(wide, TOTAL_CAP)
+                )))
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+                let plan: serde_json::Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                    "EXPLAIN (FORMAT JSON) EXECUTE listed_plan(4102444800000 - 1, '2026-01-01', NULL, '{{0,1,2}}', 24, 0, {scalars})"
+                )))
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap();
+                sqlx::raw_sql(
+                    "DEALLOCATE listed_plan; RESET plan_cache_mode; RESET random_page_cost",
+                )
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+                let mut nodes = Vec::new();
+                walk(&plan[0]["Plan"], false, &mut nodes);
+                reads.push((
+                    format!("wide={wide} {mode} random_page_cost={page_cost}"),
+                    nodes.join(", "),
+                ));
+            }
+        }
+    }
+    reads
+}
+
+/// The every-seller page reads the table once under `listed`, by its
+/// sequential scan, which reads ahead: a full scan of a page index reads its
+/// pages one at a time (about 1.2 s cold on a production-sized table). The
+/// plan holds while the CTE selects `kind`, which no index covers, not by a
+/// cost margin: with a covering index, or `kind_code` in its place, the
+/// narrow statement turns to an index-only scan at `random_page_cost` 1.1.
+/// It doesn't guard the `OFFSET 0` fence: with the fence removed, these rows
+/// (the probe-decided ones included) still plan as the sequential scan, where
+/// the dev database's rows didn't.
+#[tokio::test]
+async fn every_sellers_page_reads_the_table_by_one_sequential_scan() {
+    let Some(db) = OwnDb::create("account_listed_plan").await else {
+        return;
+    };
+    let pool = &db.pool;
+    // Production-shaped rows, written directly (the plan is the subject):
+    // 2,000 sellers, nearly every row on sale by a live legacy order. The
+    // others are on sale by a v3 offer that only the probe decides: its
+    // bounds don't witness it (`v3_max_effective` is past the page's clock),
+    // and the offer row passes.
+    exec(
+        pool,
+        "INSERT INTO shop.account_listing_token (seller, network, contract, token_id, kind, chain_id, owner_match,
+             minted, item_key, transferred_block, backing_owner_match, legacy_expires_ms, v3_max_expires,
+             v3_max_effective, v3_max_verdict)
+         SELECT decode(lpad(to_hex(g % 2000), 40, '0'), 'hex'), 'matic', '0x' || lpad(to_hex(g % 300), 40, '0'), g,
+             'collection', 137, true, 1000000 + g, 'matic:0x' || lpad(to_hex(g % 300), 40, '0') || ':0', 1, true,
+             CASE WHEN g % 33 = 0 THEN NULL ELSE 4102444800000 END,
+             CASE WHEN g % 33 = 0 THEN timestamp '2100-01-01' END,
+             CASE WHEN g % 33 = 0 THEN timestamp '2100-01-01' END,
+             CASE WHEN g % 33 = 0 THEN 0 END
+         FROM generate_series(1, 30000) g;
+         INSERT INTO shop.account_listing_offer (seller, network, contract, token_id, trade_id, recv_id, sent_id,
+             hashed_signature, chain_id, marketplace, venue_bit, created_at, expires_at, effective_since,
+             verdict_block, amount)
+         SELECT decode(lpad(to_hex(g % 2000), 40, '0'), 'hex'), 'matic', '0x' || lpad(to_hex(g % 300), 40, '0'), g,
+             gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), 'sig-' || g, 137,
+             '0x' || lpad('ab', 40, '0'), 1, timestamp '2025-01-01', timestamp '2100-01-01',
+             timestamp '2025-01-01', 0, 1
+         FROM generate_series(33, 30000, 33) g",
+    )
+    .await;
+    // One statement each: VACUUM refuses a multi-statement string.
+    exec(pool, "VACUUM ANALYZE shop.account_listing_token").await;
+    exec(pool, "VACUUM ANALYZE shop.account_listing_offer").await;
+    let reads = listed_token_reads(pool).await;
+    let wrong: Vec<_> = reads
+        .iter()
+        .filter(|(_, nodes)| nodes != "Seq Scan")
+        .collect();
+    assert!(wrong.is_empty(), "{reads:#?}");
+    db.drop().await;
+}
+
+/// The older rows' price, standing in for rows written before the token row
+/// trigger existed: an UPDATE that does not name `legacy_expires_ms` fires
+/// no trigger, so the price stays NULL.
+async fn unshape(pool: &PgPool) {
+    exec(
+        pool,
+        "UPDATE shop.account_listing_token SET legacy_price = NULL, legacy_created_at = NULL;
+         UPDATE shop.account_listing_state SET rows_version = NULL",
+    )
+    .await;
+}
+
+/// The rows of an older shape (a legacy order without its price).
+async fn unshaped(pool: &PgPool) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM shop.account_listing_token WHERE legacy_expires_ms IS NOT NULL AND legacy_price IS NULL",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// (mode, catalog_mode) now: `Serving` or the exact reason.
+async fn modes(pool: &PgPool) -> (String, String) {
+    let mut conn = connect(pool).await;
+    let name = |m: Mode| match m {
+        Mode::Serving(_) => "serving".to_owned(),
+        Mode::Exact(reason) => reason.to_owned(),
+    };
+    (
+        name(mode(&mut conn, Utc::now()).await.unwrap()),
+        name(catalog_mode(&mut conn, Utc::now()).await.unwrap()),
+    )
+}
+
+/// A build prices every legacy row (the order's price and creation time,
+/// the token row trigger) and records the shape when it finishes. Rows of
+/// an older shape are priced by the build job's reshape exactly as a build
+/// prices them, and the whole table then equals a rebuild. Throughout,
+/// interrupted or not, the account pages keep serving and no network goes
+/// dirty: only the catalogue reads live (`rows_version`) until the finish,
+/// which refuses while an older row or a key of its list is left, or once
+/// the epoch is superseded. A reshape skips rows already shaped, and yields
+/// to a running build.
+#[tokio::test]
+async fn a_reshape_prices_older_rows_as_a_build_while_the_pages_serve() {
+    let Some(db) = OwnDb::create("account_reshape").await else {
+        return;
+    };
+    let pool = &db.pool;
+    seed(pool).await;
+    for sql in [
+        order(1, SELLER, 4102444800000),
+        order(3, SELLER, 4102444800000),
+        order(4, OTHER, 4102444800000),
+        trade(1, SELLER, 2),
+        "UPDATE shop.nft_order SET price = token_id * 10, created_at = 100 + token_id".to_owned(),
+    ] {
+        exec(pool, &sql).await;
+    }
+    let epoch = build(pool).await.unwrap();
+    activate(pool, epoch).await.unwrap();
+    let shaped: Vec<(String, Option<String>, Option<i64>)> = sqlx::query_as(
+        "SELECT token_id::text, legacy_price::text, legacy_created_at FROM shop.account_listing_token ORDER BY token_id",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        shaped,
+        vec![
+            ("1".to_owned(), Some("10".to_owned()), Some(101)),
+            ("2".to_owned(), None, None),
+            ("3".to_owned(), Some("30".to_owned()), Some(103)),
+            ("4".to_owned(), Some("40".to_owned()), Some(104)),
+        ]
+    );
+    let version: Option<i32> =
+        sqlx::query_scalar("SELECT rows_version FROM shop.account_listing_state")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(version, Some(ROWS_VERSION));
+    assert_eq!(
+        modes(pool).await,
+        ("serving".to_owned(), "serving".to_owned())
+    );
+    let fresh = rows(pool).await;
+
+    unshape(pool).await;
+    assert_eq!(unshaped(pool).await, 3);
+    assert_eq!(
+        modes(pool).await,
+        ("serving".to_owned(), "rows_version".to_owned())
+    );
+    // Interrupted after one page: the pages serve, the finish refuses.
+    let keys: i64 = sqlx::query_scalar("SELECT shop.account_listing_reshape_enumerate($1)")
+        .bind(epoch)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(keys, 3);
+    let mut tx = pool.begin().await.unwrap();
+    let taken: i32 = sqlx::query_scalar("SELECT shop.account_listing_reshape_page($1, 1)")
+        .bind(epoch)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(taken, 1);
+    tx.commit().await.unwrap();
+    assert_eq!(unshaped(pool).await, 2);
+    assert_eq!(
+        modes(pool).await,
+        ("serving".to_owned(), "rows_version".to_owned())
+    );
+    assert_eq!(networks(pool).await, net_state((0, 0), (0, 0)));
+    let finish = |epoch: i64| async move {
+        sqlx::query_scalar::<_, bool>("SELECT shop.account_listing_reshape_finish($1, $2)")
+            .bind(epoch)
+            .bind(ROWS_VERSION)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    };
+    assert!(!finish(epoch).await, "keys of its list are left");
+    exec(
+        pool,
+        "DELETE FROM shop.account_listing_todo WHERE scope = 'reshape'",
+    )
+    .await;
+    assert!(!finish(epoch).await, "older rows are left");
+    // A running build holds the lock: the reshape waits for a later run.
+    let mut holder = connect(pool).await;
+    sqlx::query("SELECT pg_advisory_lock(hashtextextended('shop.account_listing_build', 0))")
+        .execute(&mut holder)
+        .await
+        .unwrap();
+    assert_eq!(reshape(pool, epoch).await.unwrap(), None);
+    // Released here: a dropped connection frees its session lock only once
+    // the server sees it close, which the next reshape could race.
+    let released: bool = sqlx::query_scalar(
+        "SELECT pg_advisory_unlock(hashtextextended('shop.account_listing_build', 0))",
+    )
+    .fetch_one(&mut holder)
+    .await
+    .unwrap();
+    assert!(released, "the holder held the build lock");
+    drop(holder);
+    // The job's reshape: enumerates again, then finishes.
+    let pages = reshape(pool, epoch).await.unwrap().expect("a reshape ran");
+    assert!(pages >= 1);
+    assert_eq!(unshaped(pool).await, 0);
+    assert_eq!(
+        modes(pool).await,
+        ("serving".to_owned(), "serving".to_owned())
+    );
+    assert_eq!(networks(pool).await, net_state((0, 0), (0, 0)));
+    assert_eq!(rows(pool).await, fresh);
+    assert_eq!(reshape(pool, epoch).await.unwrap(), None, "already shaped");
+    // A superseded epoch is refused.
+    assert!(!finish(epoch - 1).await);
+    assert!(
+        sqlx::query("SELECT shop.account_listing_reshape_enumerate($1)")
+            .bind(epoch - 1)
+            .execute(pool)
+            .await
+            .is_err()
+    );
     assert_rebuilds(pool).await;
     db.drop().await;
 }

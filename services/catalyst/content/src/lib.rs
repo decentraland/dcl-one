@@ -63,7 +63,6 @@ pub mod wire_types;
 // The write path peer sync drives: remote entity fetch + hash proof, auth-chain
 // verification, batched persist, failure records; and the local deploy function.
 pub mod batch_deployer;
-pub mod bloom_filter;
 pub mod deploy_remote_entity;
 pub mod sync_deployer;
 pub mod write_deployer;
@@ -88,6 +87,8 @@ pub mod sync;
 
 // The other direction: the time-windowed snapshots peers sync from this node.
 pub mod snapshot_gen;
+// Statements shared by the writers of `content.system_properties`.
+pub(crate) mod system_properties;
 // The instant a read of deployments by `local_timestamp` is complete as of.
 pub mod read_horizon;
 pub mod time_range;

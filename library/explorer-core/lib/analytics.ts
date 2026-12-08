@@ -6,6 +6,7 @@
 // waits in prefs, so the sign-in screen's events survive the auth redirect.
 
 import { getPref, PREF, setPref } from './prefs'
+import { queryString } from './queryString'
 import { onShellMessage } from './shell'
 
 export interface QueuedEvent {
@@ -161,7 +162,7 @@ export function isAttributionParam(name: string): boolean {
 export function dropAttributionParams(also: string[] = []): void {
   const q = new URLSearchParams(location.search)
   for (const name of [...q.keys()]) if (isAttributionParam(name) || name === ANALYTICS_SESSION_PARAM || also.includes(name)) q.delete(name)
-  const search = q.size > 0 ? '?' + q.toString() : ''
+  const search = q.size > 0 ? '?' + queryString(q) : ''
   if (search !== location.search) history.replaceState(null, '', location.pathname + search + location.hash)
 }
 
