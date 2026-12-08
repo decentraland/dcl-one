@@ -279,11 +279,15 @@ export function Tooltip({
   }, [disabled, enter])
   const leave = useCallback(() => {
     hovered.current = false
+    // A tip that keyboard focus opened stays while that focus remains, as `:focus-within` kept it.
+    const focused = document.activeElement
+    if (focused?.matches(':focus-visible') && (anchored ? anchor : ref.current)?.contains(focused))
+      return
     if (!interactive) return request(false)
     clearTimeout(closeTimer.current)
     clearTimeout(openTimer.current)
     closeTimer.current = setTimeout(() => request(false), CLOSE_DELAY)
-  }, [interactive, request])
+  }, [interactive, request, anchored, anchor])
   const focus = useCallback(
     (target: EventTarget | null) => {
       if (

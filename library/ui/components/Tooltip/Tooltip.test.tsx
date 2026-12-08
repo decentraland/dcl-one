@@ -932,6 +932,41 @@ describe('when a portal tip is open', () => {
     expect(wrapper).not.toHaveAttribute('aria-describedby')
   })
 
+  it('keeps a keyboard-focused tip open when the pointer leaves, and closes it on blur', async () => {
+    const user = userEvent.setup()
+    render(
+      <>
+        <Tooltip label="Move" portal>
+          <button>Tool</button>
+        </Tooltip>
+        <button>Next</button>
+      </>
+    )
+    // jsdom does not track keyboard modality: the focused element is the keyboard-focused one.
+    const matches = Element.prototype.matches
+    const keyboardFocus = vi.spyOn(Element.prototype, 'matches').mockImplementation(function (
+      this: Element,
+      selector: string
+    ) {
+      return selector === ':focus-visible'
+        ? this === document.activeElement
+        : matches.call(this, selector)
+    })
+    try {
+      await user.tab()
+      await user.hover(screen.getByRole('button', { name: 'Tool' }))
+      await user.unhover(screen.getByRole('button', { name: 'Tool' }))
+
+      expect(screen.getByRole('tooltip')).toHaveTextContent('Move')
+
+      await user.tab()
+
+      expect(screen.queryByRole('tooltip')).toBeNull()
+    } finally {
+      keyboardFocus.mockRestore()
+    }
+  })
+
   it('closes on a press outside the anchor and the tip', async () => {
     const user = userEvent.setup()
     render(
