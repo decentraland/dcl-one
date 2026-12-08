@@ -16,7 +16,7 @@ const EMOTE_FROZEN_TICKS = 2;
 // movePlayerTo): until that mark, every looping clip the scene starts gets a transition that ends there, or its own
 // when that is longer. A one-shot keeps its own transition and ends the stop, so a jump's take-off takes the emote out
 // over its own blend. The transitions go out with the animation, so a remote avatar shows this exit only when the
-// animation reaches it before the emote's stop: a looping emote's stop goes out over comms the same frame and applies
+// animation reaches it before the emote's stop: a looping emote's stop goes out over Pulse within a frame or two and applies
 // at once, while a receiver holds the animation about a packet interval. When the stop comes first, the remote emote
 // fades over the transition of the clip the avatar already holds.
 // The scene tells an emote plays from the engine's report of the scene's clip (`activeAnimationState`): its playback

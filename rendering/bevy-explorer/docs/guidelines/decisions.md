@@ -1625,7 +1625,7 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   past two ticks, the next turn to non-idle takes the 0.25 s too, so idle blends into a walk
   over 0.25 s instead of the walk's 0.1 s. Remote avatars get this exit only when the animation
   reaches them before the emote's stop. The sender ends a looping emote with an explicit stop
-  over comms on the same frame, which the receiver applies at once, while the receiver holds a
+  over Pulse within a frame or two, which the receiver applies at once, while the receiver holds a
   scene animation about one packet interval so it lands with the interpolated body. When the
   stop arrives first, the remote emote fades out over the transition of the clip the avatar
   already holds, as before.
