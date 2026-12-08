@@ -862,8 +862,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   reports the key as pressed and released, so scenes that read `IA_WALK` see the key itself; the
   toggle lives in `movement-scene`. Key bindings name the action Toggle Walk in the web HUD and
   Walk in the native one. One debug exception: with the `/mobile_ui` emulation on in the web
-  client, scenes loaded afterwards see the `mobile` platform, so the movement scene holds the key
-  while the web HUD still says Toggle Walk. No indicator shows the state beyond the avatar's pace.
+  client, scenes loaded afterwards see the `mobile` platform, so the movement scene, once
+  reloaded, holds the key while the web HUD still says Toggle Walk. No indicator shows the state
+  beyond the avatar's pace.
   Left Ctrl stays a bound action, so on the web the engine hands its press to scenes even when it
   starts a chord meant for something else: Ctrl+wheel, Ctrl+=, Ctrl+click, Ctrl+Tab and Ctrl+T
   toggle walking too and leave it toggled, so a player who comes back to the tab can find the
