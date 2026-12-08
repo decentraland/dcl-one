@@ -59,14 +59,11 @@ pub(super) fn engine(signed: Rc<RefCell<Vec<String>>>) -> Engine {
             RpcCall::RequestGenericPermission {
                 message, response, ..
             } => response.send(!message.unwrap_or_default().contains("denied.example")),
-            RpcCall::SignRequest(request) => {
-                let headers = sign(&signed, &request.method, &request.uri, &request.body_hash);
-                request.response.send(Ok(headers));
-            }
             // as a server's engine: a request to a hardcoded storage host is sent to the storage
             // service, which answers with what it received
-            RpcCall::SignedFetch(request)
-                if request.uri.starts_with("https://storage.decentraland.org/") =>
+            RpcCall::SignRequest(request)
+                if request.takes_performed
+                    && request.uri.starts_with("https://storage.decentraland.org/") =>
             {
                 let path = request
                     .uri
@@ -89,13 +86,13 @@ pub(super) fn engine(signed: Rc<RefCell<Vec<String>>>) -> Engine {
                 };
                 request
                     .response
-                    .send(Ok(common::rpc::SignedFetchReply::Performed(answer)));
+                    .send(Ok(common::rpc::SignReply::Performed(answer)));
             }
-            RpcCall::SignedFetch(request) => {
+            RpcCall::SignRequest(request) => {
                 let headers = sign(&signed, &request.method, &request.uri, &request.body_hash);
                 request
                     .response
-                    .send(Ok(common::rpc::SignedFetchReply::Headers(headers)));
+                    .send(Ok(common::rpc::SignReply::Headers(headers)));
             }
             _ => (),
         })),

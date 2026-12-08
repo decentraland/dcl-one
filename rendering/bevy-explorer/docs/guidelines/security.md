@@ -212,10 +212,8 @@ digest only if it is exactly 64 lowercase hexadecimal characters. It places the 
 launch domains `decentraland.org`, `decentraland.zone` and `decentraland.today` select
 `org`, `zone` and `today` respectively. Other domains use `org`.
 
-Body-bearing calls require a signer that returns a valid body hash in its signed metadata. If a
-new scene runtime is paired with an older engine that does not supply one, the call is rejected
-before `signedFetch` sends a request. Bodyless `getHeaders` calls retain their existing
-compatibility. The
+Body-bearing calls require a signer that returns a valid body hash in its signed metadata;
+without one the call is rejected before `signedFetch` sends a request. The
 signature binds the normalized request path. Callers using `getHeaders` must send the same method,
 URL and body they supplied for signing.
 
@@ -243,8 +241,12 @@ Compatibility for scenes built before `~system/SceneStorage`: on a server, a sce
 `signedFetch` to exactly `https://storage.decentraland.org` or `https://storage.decentraland.zone`
 (default port, no credentials) goes through the same path, with its scheme and host dropped, and
 its response is the `signedFetch` result. A path outside the storage routes is answered 404.
-Clients sign and send every signed fetch as before. The V8 debugging runtime signs through the
-signing request only, so a server run with `--v8` does not reach storage through those hosts.
+Clients sign and send every signed fetch as before. `signedFetch` and `getHeaders` are one
+scene-to-engine call (`RpcCall::SignRequest`), answered with the headers to add or, only to a
+caller that says it can take one, with the response of a request the engine sent. Only the wasm
+runtime's `signedFetch` says so: `getHeaders`, the V8 debugging runtime and the web runtime are
+always answered with headers, so a server's `getHeaders` to those hosts is signed as for any
+other host and a server run with `--v8` does not reach storage through them.
 This path can be removed once those scenes are rebuilt.
 
 Scenes reach storage only through the engine: `~system/SceneStorage`, and on a server this

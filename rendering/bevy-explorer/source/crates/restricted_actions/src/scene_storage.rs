@@ -21,7 +21,7 @@ use bevy::{
 use common::{
     rpc::{
         RpcCall, RpcCallEvent, RpcOrigin, RpcResultSender, SceneStorageAnswer, SceneStorageError,
-        SignedFetchReply, SignedFetchRequest,
+        SignReply, SignRequest,
     },
     sets::SceneSets,
     structs::server_mode,
@@ -153,18 +153,18 @@ pub(crate) fn serves(delegations: Option<&StorageDelegations>) -> bool {
     delegations.is_some() && server_mode()
 }
 
-/// Whether the engine sends a scene's signed fetch itself instead of signing it: only where it
-/// serves storage (`server`, from [`serves`]), and only one to a hardcoded storage host. The one
-/// rule for both the system that signs and the one that sends, so each signed fetch is answered
-/// exactly once.
-pub(crate) fn diverts(request: &SignedFetchRequest, server: bool) -> bool {
-    server && hardcoded_storage_route(&request.uri).is_some()
+/// Whether the engine sends a scene's signing request itself instead of signing it: only where it
+/// serves storage (`server`, from [`serves`]), only for a caller that takes the response
+/// (`signedFetch`, not `getHeaders`), and only one to a hardcoded storage host. The one rule for
+/// both the system that signs and the one that sends, so each request is answered exactly once.
+pub(crate) fn diverts(request: &SignRequest, server: bool) -> bool {
+    server && request.takes_performed && hardcoded_storage_route(&request.uri).is_some()
 }
 
 /// A scene's signed fetch the engine sends itself: one to a hardcoded storage host. Its body
 /// crosses only from a server's scenes, and a signed body that did not cross is refused.
 pub(crate) fn diverted_signed_fetch(
-    request: &SignedFetchRequest,
+    request: &SignRequest,
 ) -> Option<Result<StorageCall, SceneStorageError>> {
     let (path, query) = hardcoded_storage_route(&request.uri)?;
     if request.body_hash.is_some() != request.body.is_some() {
@@ -249,7 +249,7 @@ pub(crate) fn admit(
 #[derive(Debug, Clone)]
 pub(crate) enum Reply {
     SceneStorage(RpcResultSender<SceneStorageAnswer>),
-    SignedFetch(RpcResultSender<Result<SignedFetchReply, String>>),
+    SignedFetch(RpcResultSender<Result<SignReply, String>>),
 }
 
 impl Reply {
@@ -264,7 +264,7 @@ impl Reply {
         match self {
             Reply::SceneStorage(sender) => sender.send(answer),
             Reply::SignedFetch(sender) => {
-                sender.send(Ok(SignedFetchReply::Performed(as_fetch_answer(answer))))
+                sender.send(Ok(SignReply::Performed(as_fetch_answer(answer))))
             }
         }
     }
@@ -382,9 +382,9 @@ pub(crate) struct PendingSceneStorage {
     task: Task<SceneStorageAnswer>,
 }
 
-/// A scene's storage request in `call`, if any, and who waits for its answer. A signed fetch is
-/// one only on a server (`server`: server mode, holding storage delegations) and only to a
-/// hardcoded storage host; any other is signed by `handle_sign_request`.
+/// A scene's storage request in `call`, if any, and who waits for its answer. A signing request
+/// is one only where [`diverts`] says so (`server`: server mode, holding storage delegations);
+/// any other is signed by `handle_sign_request`.
 pub(crate) fn storage_request(
     call: &RpcCall,
     server: bool,
@@ -400,7 +400,7 @@ pub(crate) fn storage_request(
                 request.content_type.clone(),
             ),
         )),
-        RpcCall::SignedFetch(request) if diverts(request, server) => Some((
+        RpcCall::SignRequest(request) if diverts(request, server) => Some((
             Reply::SignedFetch(request.response.clone()),
             diverted_signed_fetch(request)?,
         )),

@@ -2516,47 +2516,35 @@ fn signed_fetch_is_guest(server: bool, profile: Option<&UserProfile>) -> Result<
         .ok_or_else(|| "no player identity!".to_owned())
 }
 
-/// Who waits for a signature: a signing request (`getHeaders`) or a signed fetch the scene
-/// runtime sends itself.
+/// Who waits for a signature: a scene's signing request or the system scene's.
 enum SignatureReply {
-    Headers(RpcResultSender<Result<Vec<(String, String)>, String>>),
-    SignedFetch(RpcResultSender<Result<common::rpc::SignedFetchReply, String>>),
+    Scene(RpcResultSender<Result<common::rpc::SignReply, String>>),
+    System(RpcResultSender<Result<Vec<(String, String)>, String>>),
 }
 
 impl SignatureReply {
     fn send(&self, result: Result<Vec<(String, String)>, String>) {
         match self {
-            SignatureReply::Headers(sender) => sender.send(result),
-            SignatureReply::SignedFetch(sender) => {
-                sender.send(result.map(common::rpc::SignedFetchReply::Headers))
+            SignatureReply::Scene(sender) => {
+                sender.send(result.map(common::rpc::SignReply::Headers))
             }
+            SignatureReply::System(sender) => sender.send(result),
         }
     }
 }
 
-/// A scene's request to sign: its method, URI, body hash and who waits for the headers. A server's
-/// signed fetch to a hardcoded storage host is not one: `scene_storage` sends it.
+/// A scene's request to sign: its method, URI, body hash and who waits for the headers. One
+/// `scene_storage` sends itself (`scene_storage::diverts`) is not one.
 fn signature_request(
     call: &RpcCall,
     server: bool,
 ) -> Option<(&String, &String, &Option<String>, SignatureReply)> {
     match call {
-        RpcCall::SignRequest(common::rpc::SignRequest {
-            method,
-            uri,
-            body_hash,
-            response,
-        }) => Some((
-            method,
-            uri,
-            body_hash,
-            SignatureReply::Headers(response.clone()),
-        )),
-        RpcCall::SignedFetch(request) if !scene_storage::diverts(request, server) => Some((
+        RpcCall::SignRequest(request) if !scene_storage::diverts(request, server) => Some((
             &request.method,
             &request.uri,
             &request.body_hash,
-            SignatureReply::SignedFetch(request.response.clone()),
+            SignatureReply::Scene(request.response.clone()),
         )),
         _ => None,
     }
@@ -2666,7 +2654,7 @@ fn handle_sign_request(
             let task = IoTaskPool::get().spawn_compat(async move {
                 wallet::sign_service_request(&method, &uri, &wallet, meta).await
             });
-            tasks.push((SignatureReply::Headers(response.clone()), task));
+            tasks.push((SignatureReply::System(response.clone()), task));
         }
     }
 
@@ -3613,29 +3601,27 @@ mod signed_fetch_body_tests {
     #[test]
     fn a_servers_signed_fetch_to_a_hardcoded_storage_host_is_sent_not_signed() {
         let storage = "https://storage.decentraland.org/values/k";
-        let signed_fetch = |uri: &str| {
-            RpcCall::SignedFetch(common::rpc::SignedFetchRequest {
+        let request = |uri: &str, takes_performed: bool| {
+            RpcCall::SignRequest(common::rpc::SignRequest {
                 method: "GET".into(),
                 uri: uri.into(),
                 body_hash: None,
                 body: None,
                 content_type: None,
+                takes_performed,
                 response: RpcResultSender::channel().0,
             })
         };
-        let get_headers = RpcCall::SignRequest(common::rpc::SignRequest {
-            method: "GET".into(),
-            uri: storage.into(),
-            body_hash: None,
-            response: RpcResultSender::channel().0,
-        });
+        let signed_fetch = |uri: &str| request(uri, true);
+        let get_headers = |uri: &str| request(uri, false);
         assert!(signature_request(&signed_fetch(storage), true).is_none());
         // a client's, and any other host's, are signed as before
         assert!(signature_request(&signed_fetch(storage), false).is_some());
         assert!(signature_request(&signed_fetch("https://api.example/values/k"), true).is_some());
-        // getHeaders is signed
-        assert!(signature_request(&get_headers, true).is_some());
-        // every signed fetch is taken by exactly one of the signing and the sending systems
+        // getHeaders is signed, never sent
+        assert!(signature_request(&get_headers(storage), true).is_some());
+        assert!(scene_storage::storage_request(&get_headers(storage), true).is_none());
+        // every request is taken by exactly one of the signing and the sending systems
         for uri in [
             storage,
             "https://STORAGE.decentraland.zone/env",
@@ -3643,10 +3629,14 @@ mod signed_fetch_body_tests {
             "https://api.example/values/k",
         ] {
             for server in [true, false] {
-                let call = signed_fetch(uri);
-                let signed = signature_request(&call, server).is_some();
-                let sent = scene_storage::storage_request(&call, server).is_some();
-                assert!(signed != sent, "{uri} server={server}");
+                for takes_performed in [true, false] {
+                    let call = request(uri, takes_performed);
+                    let signed = signature_request(&call, server).is_some();
+                    let sent = scene_storage::storage_request(&call, server).is_some();
+                    assert!(signed != sent, "{uri} server={server} {takes_performed}");
+                    // only a signed fetch is ever sent
+                    assert!(takes_performed || signed, "{uri} server={server}");
+                }
             }
         }
     }

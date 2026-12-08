@@ -1,5 +1,5 @@
 use super::*;
-use common::rpc::{SceneStorageRequest, SignedFetchRequest};
+use common::rpc::SceneStorageRequest;
 
 fn call(method: &str, path: &str, query: Option<&str>) -> Result<StorageCall, SceneStorageError> {
     validate(method, path, query, None, None)
@@ -154,20 +154,30 @@ fn matches_exactly_the_two_hardcoded_https_hosts() {
     }
 }
 
-fn signed_fetch(uri: &str, body: Option<&str>) -> SignedFetchRequest {
-    SignedFetchRequest {
+fn signed_fetch(uri: &str, body: Option<&str>) -> SignRequest {
+    SignRequest {
         method: "PUT".into(),
         uri: uri.into(),
         body_hash: body.map(|_| "a".repeat(64)),
         body: body.map(str::to_owned),
         content_type: Some("application/json".into()),
+        takes_performed: true,
         response: RpcResultSender::channel().0,
+    }
+}
+
+fn get_headers(uri: &str, body: Option<&str>) -> SignRequest {
+    SignRequest {
+        body: None,
+        content_type: None,
+        takes_performed: false,
+        ..signed_fetch(uri, body)
     }
 }
 
 #[test]
 fn only_a_servers_signed_fetch_to_a_hardcoded_host_is_a_storage_request() {
-    let to_storage = RpcCall::SignedFetch(signed_fetch(
+    let to_storage = RpcCall::SignRequest(signed_fetch(
         "https://storage.decentraland.org/values/k?x=1",
         Some("{}"),
     ));
@@ -186,11 +196,17 @@ fn only_a_servers_signed_fetch_to_a_hardcoded_host_is_a_storage_request() {
     );
     // clients sign it as any other
     assert!(storage_request(&to_storage, false).is_none());
+    // getHeaders is signed, never sent
+    let headers_only = RpcCall::SignRequest(get_headers(
+        "https://storage.decentraland.org/values/k?x=1",
+        Some("{}"),
+    ));
+    assert!(storage_request(&headers_only, true).is_none());
     // other hosts are signed as before
-    let elsewhere = RpcCall::SignedFetch(signed_fetch("https://storage.example/values/k", None));
+    let elsewhere = RpcCall::SignRequest(signed_fetch("https://storage.example/values/k", None));
     assert!(storage_request(&elsewhere, true).is_none());
     // a path that is no storage route is the engine's to answer
-    let other = RpcCall::SignedFetch(signed_fetch(
+    let other = RpcCall::SignRequest(signed_fetch(
         "https://storage.decentraland.zone/content",
         None,
     ));
@@ -202,7 +218,7 @@ fn only_a_servers_signed_fetch_to_a_hardcoded_host_is_a_storage_request() {
     let mut unsent = signed_fetch("https://storage.decentraland.org/values/k", Some("{}"));
     unsent.body = None;
     assert!(matches!(
-        storage_request(&RpcCall::SignedFetch(unsent), true),
+        storage_request(&RpcCall::SignRequest(unsent), true),
         Some((_, Err(SceneStorageError::InvalidRequest)))
     ));
     // SceneStorage is always a storage request
@@ -374,7 +390,7 @@ fn a_client_answers_scene_storage_unavailable_and_leaves_signed_fetches_alone() 
     request.response = response;
     app.world_mut().send_event(RpcCallEvent {
         origin,
-        call: RpcCall::SignedFetch(request),
+        call: RpcCall::SignRequest(request),
     });
     app.update();
 
@@ -445,41 +461,31 @@ fn signing_requests_to_the_configured_storage_service_get_no_delegation() {
         hash: "scene".into(),
     };
     let uri = format!("{STORAGE}/values/k");
-    let (response, get_headers) = RpcResultSender::channel();
-    app.world_mut().send_event(RpcCallEvent {
-        origin: origin.clone(),
-        call: RpcCall::SignRequest(common::rpc::SignRequest {
-            method: "GET".into(),
-            uri: uri.clone(),
-            body_hash: None,
-            response,
-        }),
-    });
-    let (response, signed_fetch_reply) = RpcResultSender::channel();
-    let mut request = signed_fetch(&uri, None);
-    request.response = response;
-    app.world_mut().send_event(RpcCallEvent {
-        origin,
-        call: RpcCall::SignedFetch(request),
-    });
+    let mut waiting = Vec::new();
+    for mut request in [get_headers(&uri, None), signed_fetch(&uri, None)] {
+        let (response, answer) = RpcResultSender::channel();
+        request.response = response;
+        app.world_mut().send_event(RpcCallEvent {
+            origin: origin.clone(),
+            call: RpcCall::SignRequest(request),
+        });
+        waiting.push(answer);
+    }
 
-    let mut get_headers = Some(get_headers);
-    let mut signed_fetch_reply = Some(signed_fetch_reply);
     let mut signed = Vec::new();
     for _ in 0..500 {
         app.update();
-        if let Some(Ok(answer)) = get_headers.as_mut().map(|rx| rx.try_recv()) {
-            signed.push(answer.unwrap());
-            get_headers = None;
-        }
-        if let Some(Ok(answer)) = signed_fetch_reply.as_mut().map(|rx| rx.try_recv()) {
-            let Ok(SignedFetchReply::Headers(headers)) = answer else {
+        waiting.retain_mut(|rx| {
+            let Ok(answer) = rx.try_recv() else {
+                return true;
+            };
+            let Ok(SignReply::Headers(headers)) = answer else {
                 panic!("signed, not sent: {answer:?}");
             };
             signed.push(headers);
-            signed_fetch_reply = None;
-        }
-        if get_headers.is_none() && signed_fetch_reply.is_none() {
+            false
+        });
+        if waiting.is_empty() {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(2));
@@ -588,7 +594,7 @@ fn run<F: std::future::Future>(future: F) -> F::Output {
 /// A server's signed fetch to a hardcoded host, as the engine sends it to the storage service at
 /// `base`: what it builds is what it sends.
 fn shim_target(base: &str, uri: &str, body: Option<&str>) -> (url::Url, StorageCall) {
-    let Some((_, Ok(call))) = storage_request(&RpcCall::SignedFetch(signed_fetch(uri, body)), true)
+    let Some((_, Ok(call))) = storage_request(&RpcCall::SignRequest(signed_fetch(uri, body)), true)
     else {
         panic!("not a storage request")
     };
