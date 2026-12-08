@@ -9776,6 +9776,10 @@
           "kind": "directory"
         },
         {
+          "name": "PaginationCarrousel",
+          "kind": "directory"
+        },
+        {
           "name": "PaginationDots",
           "kind": "directory"
         },
@@ -11091,10 +11095,6 @@
       "path": "library/ui/components/PagedRail",
       "entries": [
         {
-          "name": "PagedRail.figma.ts",
-          "kind": "regular"
-        },
-        {
           "name": "PagedRail.module.css",
           "kind": "regular"
         },
@@ -11129,6 +11129,27 @@
         },
         {
           "name": "Pager.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/PaginationCarrousel",
+      "entries": [
+        {
+          "name": "PaginationCarrousel.figma.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "PaginationCarrousel.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "PaginationCarrousel.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "PaginationCarrousel.tsx",
           "kind": "regular"
         }
       ]
@@ -19794,7 +19815,7 @@
     },
     {
       "path": "library/ui/apps/sites/home/CatchTheVibe.tsx",
-      "sha256": "a1aa6073030fd5b104cc2216e00ca184f510cd8a29f2dbb3fe8fea50ca495f84"
+      "sha256": "0ddf81dea695e8ce05abfe5ed6939b9905b7b0adddc8f7442bc0179a96694ad4"
     },
     {
       "path": "library/ui/apps/sites/home/ComeHangOut.module.css",
@@ -20086,7 +20107,7 @@
     },
     {
       "path": "library/ui/apps/sites/shared/Carousel.tsx",
-      "sha256": "d62066f4c9e20e83f067d480db11db7f84668843dd7d42382859039247599f71"
+      "sha256": "1fe990ed8e226ef02ce5164b9d23f947c0941440331f195e8769ad61bf0070eb"
     },
     {
       "path": "library/ui/apps/sites/shared/a11y.module.css",
@@ -20690,11 +20711,11 @@
     },
     {
       "path": "library/ui/components/PagedRail/PagedRail.module.css",
-      "sha256": "67b7352883a21f69b1f8846f7383478ee48cf5bc0994f3a6b35434f9b2ab47ec"
+      "sha256": "57f45f974d973c333476f46096882bf7becc4ba4df6cb2798aa161f48e8eac78"
     },
     {
       "path": "library/ui/components/PagedRail/PagedRail.tsx",
-      "sha256": "aa0675f71c4a97cd2927905561f23129e9b95df87642233c571c44605b2a0e1c"
+      "sha256": "7b13badaf9d8daaa28bb0fdc2e1b32ff700aad9bf3d17ed2431d8ca19ebc62bc"
     },
     {
       "path": "library/ui/components/Pager/Pager.module.css",
@@ -20703,6 +20724,14 @@
     {
       "path": "library/ui/components/Pager/Pager.tsx",
       "sha256": "1a4d4681e38f93e8ea1b0bc2b433e7149e9614cda52de8ff478257d8cc4b2dff"
+    },
+    {
+      "path": "library/ui/components/PaginationCarrousel/PaginationCarrousel.module.css",
+      "sha256": "59d309eca2e6d1f148b073f1b736e3aab5fc3a9ebbeb08d8fcd8d1b3948f76a4"
+    },
+    {
+      "path": "library/ui/components/PaginationCarrousel/PaginationCarrousel.tsx",
+      "sha256": "bc89002becaa683bcf66ec83a42ffb0704207df43e8cd97e2e9e5fcdff066f7f"
     },
     {
       "path": "library/ui/components/PaginationDots/PaginationDots.module.css",
@@ -21150,7 +21179,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "0b661067064b8277540c1baea8e1935deb9607b55592030af19f2b76e0449946"
+      "sha256": "5cbbdaed1823ea3981ca69a7e214647e37f123e29dc771cdb6d2e2c09f5913d2"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -76186,6 +76215,21 @@
     },
     {
       "from": "library/ui/apps/sites/shared/Carousel.tsx",
+      "to": "library/ui/components/PaginationCarrousel/PaginationCarrousel.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/shared/Carousel.tsx",
+      "to": "library/ui/components/PaginationCarrousel/PaginationCarrousel.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/shared/Carousel.tsx",
+      "to": "library/ui/components/PaginationCarrousel/PaginationCarrousel.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/shared/Carousel.tsx",
       "to": "library/ui/components/PaginationDots/PaginationDots.tsx",
       "kind": "native:runtime"
     },
@@ -78781,6 +78825,21 @@
     },
     {
       "from": "library/ui/components/PagedRail/PagedRail.tsx",
+      "to": "library/ui/components/PaginationCarrousel/PaginationCarrousel.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/PagedRail/PagedRail.tsx",
+      "to": "library/ui/components/PaginationCarrousel/PaginationCarrousel.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/PagedRail/PagedRail.tsx",
+      "to": "library/ui/components/PaginationCarrousel/PaginationCarrousel.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/PagedRail/PagedRail.tsx",
       "to": "library/ui/components/PaginationDots/PaginationDots.tsx",
       "kind": "native:runtime"
     },
@@ -78852,6 +78911,51 @@
     {
       "from": "library/ui/components/Pager/Pager.tsx",
       "to": "library/web-core/pageWindow.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/PaginationCarrousel/PaginationCarrousel.tsx",
+      "to": "library/ui/components/NavArrow/NavArrow.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/PaginationCarrousel/PaginationCarrousel.tsx",
+      "to": "library/ui/components/NavArrow/NavArrow.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/PaginationCarrousel/PaginationCarrousel.tsx",
+      "to": "library/ui/components/NavArrow/NavArrow.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/PaginationCarrousel/PaginationCarrousel.tsx",
+      "to": "library/ui/components/PaginationCarrousel/PaginationCarrousel.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/PaginationCarrousel/PaginationCarrousel.tsx",
+      "to": "library/ui/components/PaginationCarrousel/PaginationCarrousel.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/PaginationCarrousel/PaginationCarrousel.tsx",
+      "to": "library/ui/components/PaginationCarrousel/PaginationCarrousel.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/PaginationCarrousel/PaginationCarrousel.tsx",
+      "to": "library/ui/components/PaginationDots/PaginationDots.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/PaginationCarrousel/PaginationCarrousel.tsx",
+      "to": "library/ui/components/PaginationDots/PaginationDots.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/PaginationCarrousel/PaginationCarrousel.tsx",
+      "to": "library/ui/components/PaginationDots/PaginationDots.tsx",
       "kind": "test:runtime"
     },
     {
@@ -81462,6 +81566,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/Pager/Pager.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/PaginationCarrousel/PaginationCarrousel.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/PaginationCarrousel/PaginationCarrousel.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/PaginationCarrousel/PaginationCarrousel.tsx",
       "kind": "test:runtime"
     },
     {
@@ -87867,6 +87986,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/Pager/Pager.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/PaginationCarrousel/PaginationCarrousel.tsx",
       "kind": "type"
     },
     {

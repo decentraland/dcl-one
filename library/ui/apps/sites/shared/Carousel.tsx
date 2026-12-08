@@ -10,6 +10,7 @@ import {
   type ReactNode
 } from 'react'
 import { Button } from '../../../components/Button/Button'
+import { PaginationCarrousel } from '../../../components/PaginationCarrousel/PaginationCarrousel'
 import { PaginationDots } from '../../../components/PaginationDots/PaginationDots'
 import { GeneralLeftArrow, GeneralRightArrow } from '../../../foundations/icons'
 import styles from './Carousel.module.css'
@@ -30,6 +31,11 @@ type CarouselProps<T> = {
   slideClassName?: string
   /** Source's weekly carousel uses 4000ms; video clips stay manual. */
   autoplayDelay?: number
+  /**
+   * `plain` (default) is decentraland.org's dots. `controls` is Figma's pagination-carrousel pill, its arrows
+   * beside the dots, for a carousel whose design draws it.
+   */
+  pagination?: 'plain' | 'controls'
 }
 const SWIPE_THRESHOLD_PX = 50
 const TRANSITION_MS = 400
@@ -44,7 +50,8 @@ function Carousel<T>({
   labels,
   className,
   slideClassName,
-  autoplayDelay = 0
+  autoplayDelay = 0,
+  pagination = 'plain'
 }: CarouselProps<T>) {
   const total = items.length
   const [position, setPosition] = useState(total)
@@ -300,29 +307,53 @@ function Carousel<T>({
       </div>
       {total > 1 ? (
         <>
-          <div className={`${styles.arrow} ${styles.arrowStart}`}>
-            <Button
-              size="lg"
-              variant="quaternary"
-              aria-label={labels.previous}
-              onClick={() => move(-1)}
-            >
-              <GeneralLeftArrow size={24} aria-hidden="true" />
-            </Button>
-          </div>
-          <div className={`${styles.arrow} ${styles.arrowEnd}`}>
-            <Button size="lg" variant="quaternary" aria-label={labels.next} onClick={() => move(1)}>
-              <GeneralRightArrow size={24} aria-hidden="true" />
-            </Button>
-          </div>
+          {pagination === 'plain' ? (
+            <>
+              <div className={`${styles.arrow} ${styles.arrowStart}`}>
+                <Button
+                  size="lg"
+                  variant="quaternary"
+                  aria-label={labels.previous}
+                  onClick={() => move(-1)}
+                >
+                  <GeneralLeftArrow size={24} aria-hidden="true" />
+                </Button>
+              </div>
+              <div className={`${styles.arrow} ${styles.arrowEnd}`}>
+                <Button
+                  size="lg"
+                  variant="quaternary"
+                  aria-label={labels.next}
+                  onClick={() => move(1)}
+                >
+                  <GeneralRightArrow size={24} aria-hidden="true" />
+                </Button>
+              </div>
+            </>
+          ) : null}
           <div className={styles.dots}>
-            <PaginationDots
-              appearance="plain"
-              count={total}
-              current={current}
-              onSelect={go}
-              pageLabel={labels.goTo}
-            />
+            {pagination === 'controls' ? (
+              <PaginationCarrousel
+                type="controls"
+                loop
+                count={total}
+                current={current}
+                onSelect={go}
+                pageLabel={labels.goTo}
+                previousLabel={labels.previous}
+                nextLabel={labels.next}
+                onPrevious={() => move(-1)}
+                onNext={() => move(1)}
+              />
+            ) : (
+              <PaginationDots
+                appearance="plain"
+                count={total}
+                current={current}
+                onSelect={go}
+                pageLabel={labels.goTo}
+              />
+            )}
           </div>
         </>
       ) : null}

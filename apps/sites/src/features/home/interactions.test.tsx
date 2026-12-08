@@ -340,6 +340,67 @@ describe("carousel pointer lifecycle", () => {
     });
   });
 
+  describe("when the carousel pages with the controls pill", () => {
+    function renderControls(items: string[]) {
+      return render(
+        <Carousel
+          labelledBy="rituals"
+          items={items}
+          getKey={(s) => s}
+          labels={labels}
+          pagination="controls"
+          renderSlide={(s) => <a href={`/${s}`}>{s}</a>}
+        />,
+      );
+    }
+    const pill = (container: HTMLElement) =>
+      container.querySelector<HTMLElement>('[data-type="controls"]');
+
+    it("should draw the pill in place of the plain dots", () => {
+      const { container } = renderControls(["one", "two"]);
+      expect(pill(container)).not.toBeNull();
+      expect(container.querySelector('[data-appearance="plain"]')).toBeNull();
+    });
+
+    it("should wrap from the first slide to the last with the pill's previous arrow, which stays enabled", () => {
+      const { container } = renderControls(["one", "two"]);
+      const previous = pill(container)!.querySelector<HTMLButtonElement>(
+        'button[aria-label="Previous"]',
+      )!;
+      expect(previous.disabled).toBe(false);
+      fireEvent.click(previous);
+      expect(
+        screen.getByRole("button", { name: "Slide 2" }).getAttribute("aria-current"),
+      ).toBe("true");
+    });
+
+    it("should advance with the pill's next arrow", () => {
+      const { container } = renderControls(["one", "two", "three"]);
+      fireEvent.click(
+        pill(container)!.querySelector<HTMLButtonElement>('button[aria-label="Next"]')!,
+      );
+      expect(
+        screen.getByRole("button", { name: "Slide 2" }).getAttribute("aria-current"),
+      ).toBe("true");
+    });
+
+    it("should page Catch the Vibe's clips with the pill and no overlay arrows", () => {
+      clips = [...clips, { ...clips[0]!, id: "b", creator: { name: "B" } }];
+      wide = false;
+      const { container } = renderVibe();
+      const controlsPill = pill(container);
+      expect(controlsPill).not.toBeNull();
+      expect(screen.getAllByRole("button", { name: "Previous" })).toEqual([
+        controlsPill!.querySelector('button[aria-label="Previous"]'),
+      ]);
+    });
+
+    it("should draw no pill for a single slide", () => {
+      const { container } = renderControls(["one"]);
+      expect(pill(container)).toBeNull();
+    });
+  });
+
   describe("when the carousel has a single slide", () => {
     it("should render no page dots", () => {
       render(

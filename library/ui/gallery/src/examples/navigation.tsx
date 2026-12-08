@@ -30,6 +30,7 @@ import {
   type TitleBarSection,
   PagedRail,
   Pager,
+  PaginationCarrousel,
   PaginationDots,
   BrowseControl,
   BrowseLoading,
@@ -932,6 +933,21 @@ export const navigationEntries: GalleryEntry[] = [
     ]
   },
   {
+    name: 'PaginationCarrousel',
+    group: 'Navigation',
+    summary:
+      "Figma's pagination-carrousel: the dots, or the dots with an arrow each side in one pill.",
+    components: ['PaginationCarrousel'],
+    examples: [
+      {
+        id: 'types',
+        title: 'The dots and controls types, on the second of four pages, and controls that loop',
+        note: 'Press a dot or an arrow to move the current page. Without loop the arrows turn disabled at their ends.',
+        render: () => <PaginationCarrouselExample />
+      }
+    ]
+  },
+  {
     name: 'PaginationDots',
     group: 'Navigation',
     summary: 'A dot per page under a carousel or a rail; the current page is marked.',
@@ -954,6 +970,52 @@ function railCards(count: number) {
       Card {index + 1}
     </div>
   ))
+}
+
+function PaginationCarrouselExample() {
+  const [page, setPage] = useState(1)
+  const [looped, setLooped] = useState(0)
+  const count = 4
+  return (
+    <div className={layout.rows}>
+      <div className={layout.strip}>
+        <PaginationCarrousel
+          type="dots"
+          count={count}
+          current={page}
+          onSelect={setPage}
+          label="Dots pages"
+        />
+      </div>
+      <div className={layout.strip}>
+        <PaginationCarrousel
+          type="controls"
+          count={count}
+          current={page}
+          onSelect={setPage}
+          label="Controls pages"
+          previousLabel="Previous"
+          nextLabel="Next"
+          onPrevious={() => setPage((value) => Math.max(0, value - 1))}
+          onNext={() => setPage((value) => Math.min(count - 1, value + 1))}
+        />
+      </div>
+      <div className={layout.strip}>
+        <PaginationCarrousel
+          type="controls"
+          loop
+          count={count}
+          current={looped}
+          onSelect={setLooped}
+          label="Looping pages"
+          previousLabel="Previous, looping"
+          nextLabel="Next, looping"
+          onPrevious={() => setLooped((value) => (value + count - 1) % count)}
+          onNext={() => setLooped((value) => (value + 1) % count)}
+        />
+      </div>
+    </div>
+  )
 }
 
 function PaginationDotsExample() {

@@ -283,13 +283,15 @@ function CatchTheVibe({ title, items, labels, carouselLabels, hangOut }: CatchTh
           <VibeCard key={item.id} item={item} labels={labels} enabled={layout === 'wide'} />
         ))}
       </ul>
-      {/* Below 991px (source's useDesktopMediaQuery) the clips are source's carousel instead of a row. */}
+      {/* Below 991px (source's useDesktopMediaQuery) the clips are a carousel instead of a row, paged by Figma's
+          pagination-carrousel pill. */}
       <Carousel
         className={styles.carousel}
         items={items}
         getKey={(item) => item.id}
         labelledBy={titleId}
         labels={carouselLabels}
+        pagination="controls"
         renderSlide={(item, peek) => (
           <VibeCard
             key={item.id}

@@ -11,6 +11,7 @@ import {
 } from 'react'
 import { GeneralLeftArrow, GeneralRightArrow } from '../../foundations/icons/general'
 import { NavArrow } from '../NavArrow/NavArrow'
+import { PaginationCarrousel } from '../PaginationCarrousel/PaginationCarrousel'
 import { PaginationDots } from '../PaginationDots/PaginationDots'
 import styles from './PagedRail.module.css'
 
@@ -296,29 +297,16 @@ export function PagedRail({
   )
 
   if (pagination != null) {
-    const carrouselDots = (
-      <PaginationDots
-        appearance="lobby"
-        count={pages}
-        current={page}
-        label={dotsLabel}
-        onSelect={goTo}
-        pageLabel={pageLabel}
-      />
-    )
-    const arrow = (direction: 'left' | 'right') => {
+    const sideArrow = (direction: 'left' | 'right') => {
       const previous = direction === 'left'
       const atEnd = previous ? page === 0 : page === pages - 1
       return (
         <NavArrow
           ref={previous ? previousArrow : nextArrow}
           direction={direction}
-          className={
-            pagination === 'dots' ? (previous ? styles.side : `${styles.side} ${styles.sideNext}`) : undefined
-          }
+          className={previous ? styles.side : `${styles.side} ${styles.sideNext}`}
           aria-label={previous ? previousLabel : nextLabel}
-          hidden={pagination === 'dots' && atEnd}
-          disabled={pagination === 'controls' && atEnd}
+          hidden={atEnd}
           onClick={() => goTo(page + (previous ? -1 : 1))}
         />
       )
@@ -330,23 +318,38 @@ export function PagedRail({
           {rowOfCards}
           {pagination === 'dots' && pages > 1 && (
             <>
-              {arrow('left')}
-              {arrow('right')}
+              {sideArrow('left')}
+              {sideArrow('right')}
             </>
           )}
         </div>
-        {pages > 1 &&
-          (pagination === 'dots' ? (
-            <div className={styles.pager}>{carrouselDots}</div>
-          ) : (
-            <div className={styles.pager}>
-              <div className={styles.pill}>
-                {arrow('left')}
-                <div className={styles.pillDots}>{carrouselDots}</div>
-                {arrow('right')}
-              </div>
-            </div>
-          ))}
+        {pagination === 'dots' ? (
+          <PaginationCarrousel
+            type="dots"
+            className={styles.pager}
+            count={pages}
+            current={page}
+            label={dotsLabel}
+            onSelect={goTo}
+            pageLabel={pageLabel}
+          />
+        ) : (
+          <PaginationCarrousel
+            type="controls"
+            className={styles.pager}
+            count={pages}
+            current={page}
+            label={dotsLabel}
+            onSelect={goTo}
+            pageLabel={pageLabel}
+            previousLabel={previousLabel}
+            nextLabel={nextLabel}
+            onPrevious={() => goTo(page - 1)}
+            onNext={() => goTo(page + 1)}
+            previousRef={previousArrow}
+            nextRef={nextArrow}
+          />
+        )}
       </div>
     )
   }

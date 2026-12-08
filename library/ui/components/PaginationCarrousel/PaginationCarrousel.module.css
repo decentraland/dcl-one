@@ -1,0 +1,28 @@
+@layer dcl.reset, dcl.foundations, dcl.components;
+/* Figma `pagination-carrousel` (Navigation). `controls`: the NavArrows and the dots in one 32px pill,
+ * Transparencies/Black 60; its 2px and 10px insides are Figma's space/2 and space/10, which have no token. */
+@layer dcl.components {
+  .root {
+    display: flex;
+    justify-content: center;
+  }
+
+  .pill {
+    display: flex;
+    align-items: center;
+    height: 32px;
+    padding: 0 2px;
+    border-radius: var(--dcl-radius-full);
+    background: var(--dcl-transparencies-black-60);
+  }
+
+  .dots {
+    padding: 0 10px;
+  }
+
+  @media (forced-colors: active) {
+    .pill {
+      border: 1px solid CanvasText;
+    }
+  }
+}

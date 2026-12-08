@@ -134,8 +134,7 @@
 /* Figma's pagination-carrousel (the pagination prop). The track spans the viewport at least, so cards sized from
    the rail's width can grow into a row shorter than it. `dots`: PaginationDots 24px under the cards with 8px
    below, and a NavArrow 8px inside each edge of the cards, centred on them, from 768px up (below that a swipe
-   and the dots page). `controls`: the NavArrows and the dots in one 32px pill, Transparencies/Black 60; its 2px
-   and 10px insides are Figma's space/2 and space/10, which have no token. */
+   and the dots page). `controls` is PaginationCarrousel's pill under the cards. */
 .carrousel {
   padding-bottom: 0;
 }
@@ -171,15 +170,4 @@
   justify-content: center;
   margin-top: var(--dcl-space-24);
   margin-bottom: var(--dcl-space-8);
-}
-.pill {
-  display: flex;
-  align-items: center;
-  height: 32px;
-  padding: 0 2px;
-  border-radius: var(--dcl-radius-full);
-  background: var(--dcl-transparencies-black-60);
-}
-.pillDots {
-  padding: 0 10px;
 }
