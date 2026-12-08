@@ -91,6 +91,12 @@ type CastContext = {
   joinError?: string;
   /** The room went away while live (closed, removed, or reconnection gave up). */
   connectionLost: boolean;
+  /** The room ended the streamer on purpose: the Cast was closed or its link replaced. */
+  removed: boolean;
+  /** Joining again by itself after a lost room, until the cast is live again. */
+  rejoining: boolean;
+  /** Automatic rejoins since the cast was last live for `STABLE_LIVE_MS`. */
+  rejoins: number;
   invalidReason?: string;
 };
 
@@ -103,7 +109,8 @@ type CastEvent =
   | { type: "BACK" }
   | { type: "TOGGLE_SCREENSHARE" }
   | { type: "SHARE_ENDED" }
-  | { type: "CONNECTION_LOST" }
+  /** `removed`: the room ended the streamer on purpose, so the page does not join again. */
+  | { type: "CONNECTION_LOST"; removed?: boolean }
   | { type: "LEAVE" }
   | { type: "RETRY" };
 
@@ -149,6 +156,11 @@ export const SLUG_TO_STATE: Record<CastStepSlug, CastStateId> = stepSlugs.slugTo
 export const stateToSlug: (value: string) => CastStepSlug = stepSlugs.toSlug;
 
 export const slugToState: (slug: string | null | undefined) => CastStateId = stepSlugs.toState;
+
+/** Lost rooms the page joins again by itself before it stops and offers the reload. */
+export const MAX_AUTO_REJOINS = 3;
+/** How long a cast is live before earlier automatic rejoins stop counting. */
+const STABLE_LIVE_MS = 60_000;
 
 export const DEFAULT_DEVICES: DeviceSelection = {
   mic: "Default - Microphone",
@@ -347,6 +359,7 @@ export const castMachine = setup({
       credentials: ({ context, event }) =>
         "output" in event ? (event.output as StreamerCredentials) : context.credentials,
       joinError: undefined,
+      rejoining: false,
     }),
     setJoinError: assign({
       joinError: ({ event }) =>
@@ -356,7 +369,20 @@ export const castMachine = setup({
       context.track(CAST_EVENTS.joinFailed, { reason: context.joinError }, context.trackCtx),
     stopShare: ({ context }) => context.stopShare(),
     clearJoinError: assign({ joinError: undefined }),
-    setConnectionLost: assign({ connectionLost: true, screenSharing: false }),
+    clearRejoining: assign({ rejoining: false }),
+    clearRejoins: assign({ rejoins: 0 }),
+    setRejoining: assign({
+      rejoining: true,
+      rejoins: ({ context }) => context.rejoins + 1,
+      screenSharing: false,
+      screenShareFailed: false,
+    }),
+    setConnectionLost: assign({
+      connectionLost: true,
+      screenSharing: false,
+      rejoining: false,
+      removed: ({ event }) => event.type === "CONNECTION_LOST" && event.removed === true,
+    }),
     trackConnectionLost: ({ context }) =>
       context.track(
         CAST_EVENTS.connectionLost,
@@ -393,6 +419,10 @@ export const castMachine = setup({
     granted: ({ event }) =>
       "output" in event && (event.output as { granted: boolean }).granted === true,
     joinOnGrant: ({ context }) => context.joinOnGrant,
+    canRejoin: ({ context, event }) =>
+      event.type === "CONNECTION_LOST" &&
+      event.removed !== true &&
+      context.rejoins < MAX_AUTO_REJOINS,
     published: ({ event }) =>
       "output" in event && (event.output as { published: boolean }).published === true,
   },
@@ -415,6 +445,9 @@ export const castMachine = setup({
     screenSharing: false,
     screenShareFailed: false,
     connectionLost: false,
+    removed: false,
+    rejoining: false,
+    rejoins: 0,
   }),
   initial: "tokenCheck",
   states: {
@@ -440,7 +473,7 @@ export const castMachine = setup({
     },
 
     deviceSelect: {
-      entry: "clearJoinError",
+      entry: ["clearJoinError", "clearRejoining"],
       on: {
         SELECT_DEVICES: {
           target: "permissions",
@@ -514,7 +547,18 @@ export const castMachine = setup({
       initial: "idle",
       on: {
         LEAVE: { target: "ending", actions: "trackEnding" },
-        CONNECTION_LOST: { target: "ended", actions: ["setConnectionLost", "trackConnectionLost"] },
+        CONNECTION_LOST: [
+          // A lost room is joined again as it was; a failed join lands on preview with its reason.
+          {
+            guard: "canRejoin",
+            target: "joining",
+            actions: ["trackConnectionLost", "setRejoining"],
+          },
+          { target: "ended", actions: ["setConnectionLost", "trackConnectionLost"] },
+        ],
+      },
+      after: {
+        [STABLE_LIVE_MS]: { actions: "clearRejoins" },
       },
       states: {
         idle: {
@@ -623,6 +667,9 @@ export function resolveCastSnapshot(args: {
     screenSharing: false,
     screenShareFailed: false,
     connectionLost: false,
+    removed: false,
+    rejoining: false,
+    rejoins: 0,
     info: SIM_STREAM_INFO,
     credentials: {
       url: "wss://livekit.decentraland.org",

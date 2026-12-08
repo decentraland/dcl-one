@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Room, RoomEvent as RoomEventEnum } from "livekit-client";
 
-import { sessionOf } from "./session";
+import { sessionOf, withRetries } from "./session";
 
 // The string values of livekit-client's RoomEvent members this module listens to.
 const RoomEvent = {
@@ -17,12 +17,13 @@ const RoomEvent = {
   ParticipantDisconnected: "participantDisconnected",
   AudioPlaybackStatusChanged: "audioPlaybackChanged",
   Disconnected: "disconnected",
+  ConnectionStateChanged: "connectionStateChanged",
 } as unknown as typeof RoomEventEnum;
 
 type Pub = { source: string; trackSid: string; isMuted: boolean; track: object | undefined };
 
 function standInRoom() {
-  const handlers = new Map<string, Array<() => void>>();
+  const handlers = new Map<string, Array<(arg?: unknown) => void>>();
   const local = { identity: "stream:p:1", trackPublications: new Map<string, Pub>() } as {
     identity: string;
     trackPublications: Map<string, Pub>;
@@ -32,11 +33,11 @@ function standInRoom() {
     canPlaybackAudio: true,
     localParticipant: local,
     remoteParticipants: new Map<string, { identity: string; trackPublications: Map<string, Pub> }>(),
-    on: (ev: string, fn: () => void) => {
+    on: (ev: string, fn: (arg?: unknown) => void) => {
       handlers.set(ev, [...(handlers.get(ev) ?? []), fn]);
       return room;
     },
-    emit: (ev: string) => handlers.get(ev)?.forEach((fn) => fn()),
+    emit: (ev: string, arg?: unknown) => handlers.get(ev)?.forEach((fn) => fn(arg)),
     disconnect: vi.fn(async () => {}),
     startAudio: vi.fn(async () => {
       room.canPlaybackAudio = true;
@@ -78,6 +79,32 @@ describe("sessionOf", () => {
     expect(room.disconnect).not.toHaveBeenCalled();
   });
 
+  it("is removed only when the room closed for one of the given reasons", () => {
+    const REMOVED = 4;
+    const lost = standInRoom();
+    const a = sessionOf(lost as unknown as Room, RoomEvent, new Set([REMOVED]));
+    lost.emit("disconnected", 1);
+    expect([a.disconnected(), a.removed()]).toEqual([true, false]);
+
+    const closed = standInRoom();
+    const b = sessionOf(closed as unknown as Room, RoomEvent, new Set([REMOVED]));
+    closed.emit("disconnected", REMOVED);
+    expect([b.disconnected(), b.removed()]).toEqual([true, true]);
+  });
+
+  it("is reconnecting from the room losing its connection until it is back or gone", () => {
+    const room = standInRoom();
+    const s = sessionOf(room as unknown as Room, RoomEvent);
+    const seen: boolean[] = [];
+    s.subscribe(() => seen.push(s.reconnecting()));
+    room.emit("connectionStateChanged", "signalReconnecting");
+    room.emit("connectionStateChanged", "reconnecting");
+    room.emit("connectionStateChanged", "connected");
+    room.emit("connectionStateChanged", "reconnecting");
+    room.emit("disconnected");
+    expect(seen).toEqual([true, true, false, true, false]);
+  });
+
   it("reports blocked audio and unblocks it on request", async () => {
     const room = standInRoom();
     room.canPlaybackAudio = false;
@@ -99,5 +126,32 @@ describe("sessionOf", () => {
     expect(await s.setScreenShare(true)).toBe(true);
     room.localParticipant.setScreenShareEnabled.mockResolvedValueOnce(undefined);
     expect(await s.setScreenShare(false)).toBe(true);
+  });
+});
+
+describe("withRetries", () => {
+  it("runs again after each failure, waiting in between, and answers the first success", async () => {
+    const run = vi.fn<() => Promise<string>>().mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce("joined");
+    const wait = vi.fn(async () => {});
+    expect(await withRetries(run, { retries: 2, wait })).toBe("joined");
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(wait).toHaveBeenCalledTimes(1);
+  });
+
+  it("throws the last failure once the retries are used up, and at once with none", async () => {
+    const run = vi.fn<() => Promise<string>>().mockRejectedValue(new Error("refused"));
+    await expect(withRetries(run, { retries: 2, wait: async () => {} })).rejects.toThrow("refused");
+    expect(run).toHaveBeenCalledTimes(3);
+    run.mockClear();
+    await expect(withRetries(run, { retries: 0, wait: async () => {} })).rejects.toThrow("refused");
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops retrying when aborted during the wait", async () => {
+    const abort = new AbortController();
+    const run = vi.fn<() => Promise<string>>().mockRejectedValue(new Error("offline"));
+    const wait = vi.fn(async () => abort.abort());
+    await expect(withRetries(run, { retries: 5, wait, signal: abort.signal })).rejects.toThrow("offline");
+    expect(run).toHaveBeenCalledTimes(1);
   });
 });

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getStreamInfo, getStreamerToken } from "@/data/lib/catalyst/cast";
 import type { TrackContext } from "@/core/lib/telemetry/track";
 import { usePageView } from "@/core/lib/telemetry/page-view";
+import { delay } from "@/core/lib/stories/index";
 
 import CastConsole, { type LiveBindings } from "../cast-stream/CastConsole";
 import type {
@@ -14,10 +15,37 @@ import type {
 } from "../cast-stream/machine";
 import { StreamerStage, useCastTracks } from "./CastStage";
 import { CAST_STREAMER_TITLE, castPageView, type CastPageInfo } from "./page-view";
-import { joinCast, probeDevices, type CastSession, type Publish } from "./session";
+import { joinCast, probeDevices, withRetries, type CastSession, type Publish } from "./session";
+
+/** A rejoin after a lost room is tried again this many times, this far apart: the network that
+ * dropped the room is often still coming back. */
+const REJOIN_RETRIES = 4;
+const REJOIN_RETRY_MS = 5_000;
 
 /** The name a streamer who typed none is shown with. */
 const DEFAULT_STREAMER_NAME = "Speaker";
+
+type DeviceError = { title: string; message: string };
+
+/** Why the browser would not open `source`, in words a streamer can act on. */
+function deviceError(source: "microphone" | "camera", error: unknown): DeviceError {
+  const name = error instanceof Error ? error.name : "";
+  const message =
+    name === "NotAllowedError" || name === "SecurityError"
+      ? `Your browser is blocking the ${source}. Allow it in the site settings, then try again.`
+      : name === "NotFoundError" || name === "OverconstrainedError"
+        ? `No ${source} was found on this device.`
+        : name === "NotReadableError" || name === "AbortError"
+          ? `The ${source} is in use by another application, or could not be started.`
+          : `The ${source} could not be turned on.`;
+  return { title: source === "microphone" ? "Microphone unavailable" : "Camera unavailable", message };
+}
+
+const NOTHING_GRANTED: DeviceError = {
+  title: "Camera & microphone blocked",
+  message:
+    "You are in the cast without a camera or microphone. Allow them in your browser's site settings and turn them on, or share your screen.",
+};
 
 /** A session's change feed as a binding: `onChange(session)` on every room event. */
 function bindSession(session: CastSession | null, onChange: (s: CastSession) => void): () => void {
@@ -35,6 +63,9 @@ export default function LiveCastStream({
   const [session, setSession] = useState<CastSession | null>(null);
   const sessionRef = useRef<CastSession | null>(null);
   const devices = useRef<Publish>({ microphone: true, camera: true });
+  /** The microphone and camera as last published, which a rejoin restores; null before a join. */
+  const published = useRef<Publish | null>(null);
+  const [deviceProblem, setDeviceProblem] = useState<DeviceError | null>(null);
   const busy = useRef(false);
   const [toggling, setToggling] = useState(false);
   const tracks = useCastTracks(session);
@@ -58,20 +89,39 @@ export default function LiveCastStream({
   /** Each device on its own: either one, or neither with a screen share, is enough to cast. */
   const requestPermissions = useCallback<RequestPermissionsFn>(async () => {
     devices.current = await probeDevices();
+    // Devices chosen again: the next join is a first join, not a rejoin.
+    published.current = null;
     const md = typeof navigator !== "undefined" ? navigator.mediaDevices : undefined;
     const canShare = typeof md?.getDisplayMedia === "function";
     return { granted: devices.current.microphone || devices.current.camera || canShare };
   }, []);
 
   const goLive = useCallback<GoLiveFn>(async ({ token, identity, signal }) => {
-    const credentials = await getStreamerToken(token, identity.trim() || DEFAULT_STREAMER_NAME, {
+    // A rejoin publishes what was on when the room was lost, not a camera turned off since.
+    const rejoin = published.current !== null;
+    const publish = published.current ?? devices.current;
+    const join = async () => {
+      const credentials = await getStreamerToken(token, identity.trim() || DEFAULT_STREAMER_NAME, {
+        signal,
+      });
+      return { credentials, next: await joinCast(credentials, { publish, signal }) };
+    };
+    const { credentials, next } = await withRetries(join, {
+      retries: rejoin ? REJOIN_RETRIES : 0,
+      wait: () => delay(REJOIN_RETRY_MS, signal).catch(() => {}),
       signal,
     });
-    const next = await joinCast(credentials, { publish: devices.current, signal });
     if (signal?.aborted) {
       await next.disconnect();
       throw new DOMException("Join cancelled", "AbortError");
     }
+    if (!rejoin && !publish.microphone && !publish.camera) {
+      setDeviceProblem(NOTHING_GRANTED);
+    }
+    published.current = {
+      microphone: next.isPublishing("microphone"),
+      camera: next.isPublishing("camera"),
+    };
     sessionRef.current = next;
     setSession(next);
     return credentials;
@@ -85,6 +135,7 @@ export default function LiveCastStream({
   const endCast = useCallback<EndCastFn>(async () => {
     const s = sessionRef.current;
     sessionRef.current = null;
+    published.current = null;
     await s?.disconnect();
   }, []);
 
@@ -105,12 +156,12 @@ export default function LiveCastStream({
   );
 
   const bindConnectionLost = useCallback(
-    (onLost: () => void) =>
+    (onLost: (removed: boolean) => void) =>
       bindSession(session, (s) => {
         // Our own leave clears the ref first; anything else is a lost room.
         if (s.disconnected() && sessionRef.current === s) {
           sessionRef.current = null;
-          onLost();
+          onLost(s.removed());
         }
       }),
     [session],
@@ -125,6 +176,11 @@ export default function LiveCastStream({
       const on = !s.isPublishing(source);
       if (source === "microphone") await s.setMicrophone(on);
       else await s.setCamera(on);
+      setDeviceProblem(null);
+      if (published.current) published.current = { ...published.current, [source]: on };
+    } catch (error) {
+      // The browser refused the device: say so, the button alone shows nothing.
+      setDeviceProblem(deviceError(source, error));
     } finally {
       busy.current = false;
       setToggling(false);
@@ -134,6 +190,8 @@ export default function LiveCastStream({
   const micOn = tracks.some((t) => t.local && t.source === "microphone" && !t.muted);
   const camOn = tracks.some((t) => t.local && t.source === "camera" && !t.muted);
   const audioBlocked = session ? !session.canPlaybackAudio() : false;
+  // `tracks` changes on every room event, so this is read again on each of them.
+  const reconnecting = session ? session.reconnecting() : false;
 
   const live = useMemo<LiveBindings>(
     () => ({
@@ -150,6 +208,9 @@ export default function LiveCastStream({
       devicesBusy: toggling,
       audioBlocked,
       enableAudio: () => void session?.startAudio(),
+      reconnecting,
+      deviceError: deviceProblem ?? undefined,
+      dismissDeviceError: () => setDeviceProblem(null),
     }),
     [
       goLive,
@@ -163,6 +224,8 @@ export default function LiveCastStream({
       toggling,
       toggle,
       audioBlocked,
+      reconnecting,
+      deviceProblem,
     ],
   );
 

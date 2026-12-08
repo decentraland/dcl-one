@@ -16,8 +16,14 @@ export type LiveBindings = {
   stopShare: StopShareFn;
   /** Calls `onEnded` when the browser ends the screen capture; answers the unsubscribe. */
   bindShareEnded: (onEnded: () => void) => () => void;
-  /** Calls `onLost` when the room goes away while live; answers the unsubscribe. */
-  bindConnectionLost: (onLost: () => void) => () => void;
+  /** Calls `onLost` when the room goes away while live (`removed`: on purpose, so joining again
+   * is pointless); answers the unsubscribe. */
+  bindConnectionLost: (onLost: (removed: boolean) => void) => () => void;
+  /** The room is getting its connection back: nothing published arrives meanwhile. */
+  reconnecting?: boolean;
+  /** The microphone or camera could not be used; `dismissDeviceError` closes the notice. */
+  deviceError?: { title: string; message: string };
+  dismissDeviceError?: () => void;
   /** The published media and the room's audio, shown in the live view; `muted` mutes the audio. */
   stage?: (muted: boolean) => ReactNode;
   /** The microphone and camera as published, and their toggles. */
@@ -145,7 +151,7 @@ function CastConsoleInner({
   useEffect(() => bindShareEnded?.(() => send({ type: "SHARE_ENDED" })), [bindShareEnded, send]);
   const bindConnectionLost = live?.bindConnectionLost;
   useEffect(
-    () => bindConnectionLost?.(() => send({ type: "CONNECTION_LOST" })),
+    () => bindConnectionLost?.((removed) => send({ type: "CONNECTION_LOST", removed })),
     [bindConnectionLost, send],
   );
 
@@ -228,7 +234,9 @@ function CastConsoleInner({
               ? [
                   {
                     id: "join",
-                    title: "Could not join the cast",
+                    title: state.context.rejoining
+                      ? "Your cast was disconnected"
+                      : "Could not join the cast",
                     message: state.context.joinError,
                     action: { label: "Retry", onClick: () => send({ type: "JOIN", name }) },
                   },
@@ -239,7 +247,22 @@ function CastConsoleInner({
       )}
 
       {value === "joining" && (
-        <StCastStreamer state="joining" streamName={placeName} toasts={[]} />
+        <StCastStreamer
+          state="joining"
+          streamName={placeName}
+          toasts={
+            state.context.rejoining
+              ? [
+                  {
+                    id: "rejoin",
+                    title: "Reconnecting your cast\u{2026}",
+                    message:
+                      "The connection to the scene was lost. Joining again with your microphone and camera as they were.",
+                  },
+                ]
+              : []
+          }
+        />
       )}
 
       {value === "live" && (
@@ -261,6 +284,25 @@ function CastConsoleInner({
           tabMuted={tabMuted}
           onToggleTabMute={() => setTabMuted((muted) => !muted)}
           toasts={[
+            ...(live?.reconnecting
+              ? [
+                  {
+                    id: "reconnecting",
+                    title: "Reconnecting\u{2026}",
+                    message: "Viewers cannot see or hear you until the connection is back.",
+                  },
+                ]
+              : []),
+            ...(live?.deviceError
+              ? [
+                  {
+                    id: "device",
+                    title: live.deviceError.title,
+                    message: live.deviceError.message,
+                    onDismiss: live.dismissDeviceError,
+                  },
+                ]
+              : []),
             ...(state.context.screenShareFailed
               ? [
                   {
@@ -304,16 +346,24 @@ function CastConsoleInner({
           state="error"
           streamName={placeName}
           errorTitle={
-            state.context.connectionLost ? "Your cast was disconnected" : "Your cast has ended"
+            state.context.removed
+              ? "Your cast was closed"
+              : state.context.connectionLost
+                ? "Your cast was disconnected"
+                : "Your cast has ended"
           }
           errorMessage={
-            state.context.connectionLost
-              ? "The connection to the scene was lost. Open the stream link again to rejoin."
-              : "Thanks for casting. Start a new cast from the Admin Smart Item in your scene."
+            state.context.removed
+              ? "The cast was closed from the scene, or its stream link was replaced. Ask the scene's admin for the current link."
+              : state.context.connectionLost
+                ? "The connection to the scene was lost. Open the stream link again to rejoin."
+                : "Thanks for casting. Start a new cast from the Admin Smart Item in your scene."
           }
-          // Opening the stream link again is a reload of this page.
+          // Opening the stream link again is a reload of this page; a replaced link would not load.
           onRetry={
-            live && state.context.connectionLost ? () => window.location.reload() : undefined
+            live && state.context.connectionLost && !state.context.removed
+              ? () => window.location.reload()
+              : undefined
           }
           retryLabel="Rejoin"
           toasts={[]}
