@@ -96,8 +96,18 @@
   max-width: 420px;
 }
 
+/* A full-width column for rows that fill their container (search results). */
+.entries {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-16);
+  width: 100%;
+  max-width: 464px;
+}
+
 /* The Explorer's light surface, for components drawn on it. */
 .lightRoom {
+  box-sizing: border-box;
   padding: var(--dcl-space-8);
   border-radius: var(--dcl-radius-md);
   background: var(--dcl-neutrals-snow);

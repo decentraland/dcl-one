@@ -944,7 +944,7 @@ export const formEntries: GalleryEntry[] = [
         id: 'web',
         title: 'Web (dark background): default, hover (keyboard selection), no picture, long text',
         render: () => (
-          <div className={`${layout.stack} ${layout.field}`}>
+          <div className={layout.entries}>
             <ResultsBlogEntry
               product="web"
               title="Spot Scams & Stay Safe in Decentraland"
@@ -980,7 +980,7 @@ export const formEntries: GalleryEntry[] = [
         id: 'explorer',
         title: 'Explorer (light background): default and hover',
         render: () => (
-          <div className={`${layout.stack} ${layout.field} ${layout.lightRoom}`}>
+          <div className={`${layout.entries} ${layout.lightRoom}`}>
             <ResultsBlogEntry
               title="Spot Scams & Stay Safe in Decentraland"
               summary="Learn how to spot scams in Decentraland. Protect your wallet, NAMEs, and assets with tips on impersonation, phishing, fake giveaways and more."

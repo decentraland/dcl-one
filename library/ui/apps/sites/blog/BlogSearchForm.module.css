@@ -124,7 +124,7 @@
 }
 
 .option.entry {
-  padding: var(--dcl-space-4);
+  padding: 0;
 }
 
 .option.entry:hover,
