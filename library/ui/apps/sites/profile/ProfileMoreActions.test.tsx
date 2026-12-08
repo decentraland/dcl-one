@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { createRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ProfileMoreActions } from './ProfileMoreActions'
@@ -48,6 +49,48 @@ describe('ProfileMoreActions', () => {
       await user.keyboard('{Escape}')
       expect(screen.queryByRole('menu')).toBeNull()
       expect(document.activeElement).toBe(trigger)
+    })
+
+    it('should open on the last enabled item with ArrowUp', async () => {
+      await user.tab()
+      await user.keyboard('{ArrowUp}')
+      expect(screen.getByRole('menu', { name: 'More actions' })).toBeTruthy()
+      expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: 'Share' }))
+    })
+
+    it('should close when Tab moves on from the menu', async () => {
+      await user.tab()
+      await user.keyboard('{ArrowDown}')
+      await user.tab()
+      expect(screen.queryByRole('menu')).toBeNull()
+    })
+
+    it('should run a chosen action once and close, and run nothing for a disabled one', async () => {
+      await user.click(screen.getByRole('button', { name: 'More actions' }))
+      await user.click(screen.getByRole('menuitem', { name: 'Unavailable' }))
+      expect(actions[1].onSelect).not.toHaveBeenCalled()
+      expect(screen.getByRole('menu')).toBeTruthy()
+      await user.click(screen.getByRole('menuitem', { name: 'Share' }))
+      expect(actions[2].onSelect).toHaveBeenCalledTimes(1)
+      expect(screen.queryByRole('menu')).toBeNull()
+    })
+  })
+
+  describe('when it has a label and a trigger ref', () => {
+    it('should draw a button with the label, name the menu after it and hand the button to the ref', async () => {
+      const triggerRef = createRef<HTMLButtonElement>()
+      render(
+        <ProfileMoreActions
+          label="Share"
+          triggerRef={triggerRef}
+          actions={[{ label: 'Copy link', icon: null, onSelect: vi.fn() }]}
+        />
+      )
+      const trigger = screen.getByRole('button', { name: 'Share' })
+      expect(trigger.textContent).toContain('Share')
+      expect(triggerRef.current).toBe(trigger)
+      await user.click(trigger)
+      expect(screen.getByRole('menu', { name: 'Share' })).toBeTruthy()
     })
   })
 

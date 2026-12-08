@@ -9265,10 +9265,6 @@
           "kind": "regular"
         },
         {
-          "name": "ProfileMoreActions.module.css",
-          "kind": "regular"
-        },
-        {
           "name": "ProfileMoreActions.test.tsx",
           "kind": "regular"
         },
@@ -19685,12 +19681,8 @@
       "sha256": "5b060c50fce9c3e341ac88df5e43ba6cd6a139c47721f8e90869bfc177e92bb0"
     },
     {
-      "path": "library/ui/apps/sites/profile/ProfileMoreActions.module.css",
-      "sha256": "705dd6c5c17a25ddba747d3afc60c059c836366d6ef20a96de6d479716860758"
-    },
-    {
       "path": "library/ui/apps/sites/profile/ProfileMoreActions.tsx",
-      "sha256": "338b9689f2c0ccc699fdb43b7b896a38f829222ab88d89f7109e416ebe0bee6e"
+      "sha256": "582bb13fbaa2d3abf6c1667b708ea601d54e9af301b9c06df777b311fbc50640"
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileOverview.module.css",
@@ -20054,7 +20046,7 @@
     },
     {
       "path": "library/ui/components/ContextMenu/KebabMenu.tsx",
-      "sha256": "5bb64c5e0408b9287ccecbe05637f31284682839e7997952b2a3065de9da551f"
+      "sha256": "4f962658662d9c1798d1bdf5a769ca2dee62527661a15fd25fe941866f278bd6"
     },
     {
       "path": "library/ui/components/ContextMenu/pressedWith.ts",
@@ -20758,7 +20750,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "8cdcd38a7fc6f9c54cbedae8f05112a1a7f366dc5ceae3facbc1a1ac52a0e60c"
+      "sha256": "5ede335a5930c42cfc53a3f7b611459102a07706359bdb785ae47f6b19e67c7c"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -73975,21 +73967,6 @@
     {
       "from": "library/ui/apps/sites/profile/ProfileMemberActionControls.tsx",
       "to": "library/ui/index.ts",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/profile/ProfileMoreActions.tsx",
-      "to": "library/ui/apps/sites/profile/ProfileMoreActions.module.css",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/profile/ProfileMoreActions.tsx",
-      "to": "library/ui/apps/sites/profile/ProfileMoreActions.module.css",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/profile/ProfileMoreActions.tsx",
-      "to": "library/ui/apps/sites/profile/ProfileMoreActions.module.css",
       "kind": "test:runtime"
     },
     {

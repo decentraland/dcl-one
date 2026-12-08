@@ -81,4 +81,60 @@ describe('KebabMenu', () => {
     view.rerender(<KebabMenu label="Options" size="sm" items={() => []} />)
     expect(view.container.querySelector('svg')).toHaveAttribute('width', '16')
   })
+
+  it('opens from the keyboard on its first row with Down and its last with Up', () => {
+    render(<KebabMenu label="Options" items={() => [{ label: 'First' }, { label: 'Off', disabled: true }, { label: 'Last' }]} />)
+    const button = screen.getByRole('button', { name: 'Options' })
+    fireEvent.keyDown(button, { key: 'ArrowDown' })
+    expect(screen.getByRole('menu', { name: 'Options' })).toBeInTheDocument()
+    expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: 'First' }))
+    fireEvent.click(button)
+    fireEvent.keyDown(button, { key: 'ArrowUp' })
+    expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: 'Last' }))
+  })
+
+  it('without a host cancel, closes on Escape with the focus back on its button, and on Tab', () => {
+    render(<KebabMenu label="Options" items={() => [{ label: 'A' }]} />)
+    const button = screen.getByRole('button', { name: 'Options' })
+    const outer = vi.fn()
+    document.addEventListener('keydown', outer)
+    fireEvent.keyDown(button, { key: 'ArrowDown' })
+    fireEvent.keyDown(screen.getByRole('menuitem', { name: 'A' }), { key: 'Escape' })
+    document.removeEventListener('keydown', outer)
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(document.activeElement).toBe(button)
+    expect(outer).not.toHaveBeenCalled()
+    fireEvent.keyDown(button, { key: 'ArrowDown' })
+    fireEvent.keyDown(screen.getByRole('menuitem', { name: 'A' }), { key: 'Tab' })
+    expect(screen.queryByRole('menu')).toBeNull()
+  })
+
+  it("with a host cancel, leaves Escape and Tab to the host", () => {
+    render(<KebabMenu label="Options" items={() => [{ label: 'A' }]} whileOpen={() => () => undefined} />)
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Options' }), { key: 'ArrowDown' })
+    fireEvent.keyDown(screen.getByRole('menuitem', { name: 'A' }), { key: 'Escape' })
+    fireEvent.keyDown(screen.getByRole('menuitem', { name: 'A' }), { key: 'Tab' })
+    expect(screen.getByRole('menu')).toBeInTheDocument()
+  })
+
+  it('draws the caller trigger with the props that open and name the menu', () => {
+    render(
+      <KebabMenu
+        label="Share"
+        items={() => [{ label: 'Copy link' }]}
+        trigger={(props, open) => (
+          <button type="button" {...props} data-open={open}>
+            Share
+          </button>
+        )}
+      />
+    )
+    const button = screen.getByRole('button', { name: 'Share' })
+    expect(button).toHaveAttribute('aria-haspopup', 'menu')
+    expect(button.querySelector('svg')).toBeNull()
+    fireEvent.click(button)
+    expect(button).toHaveAttribute('aria-expanded', 'true')
+    expect(button).toHaveAttribute('data-open', 'true')
+    expect(screen.getByRole('menuitem', { name: 'Copy link' })).toBeInTheDocument()
+  })
 })

@@ -1,4 +1,14 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEventHandler,
+  type MouseEventHandler,
+  type ReactNode,
+  type Ref
+} from 'react'
 import { createPortal } from 'react-dom'
 import { useModalEscape } from '../Tooltip/ModalPortalContext'
 import { Button } from '../Button/Button'
@@ -6,24 +16,43 @@ import { ContextMenu, FIRST_ROW, type ContextMenuItem, type MenuWhileOpen } from
 import { pressedWith } from './pressedWith'
 import styles from './ContextMenu.module.css'
 
+/** What a caller's own trigger spreads on its button, so it opens and names the menu as the kebab does. */
+export interface MenuTriggerProps {
+  ref: Ref<HTMLButtonElement>
+  'aria-label': string
+  'aria-haspopup': 'menu'
+  'aria-expanded': boolean
+  onClick: MouseEventHandler<HTMLButtonElement>
+  onKeyDown: KeyboardEventHandler<HTMLButtonElement>
+}
+
 export interface KebabMenuProps {
-  /** The button's accessible name. */
+  /** The button's accessible name, and the menu's. */
   label: string
   /** `close` shuts the menu; an entry calls it before its action. */
   items: (close: () => void) => ContextMenuItem[]
   size?: 'sm' | 'md'
   /** However the menu closed. */
   onClosed?: () => void
+  /**
+   * Registers the open menu with the host's cancel, which closes it. Without one, Escape in the menu closes it and
+   * Tab moves on from the button, as the menu closes.
+   */
   whileOpen?: MenuWhileOpen
+  /** The button that opens the menu, in place of the kebab: it spreads `props` on a native button. */
+  trigger?: (props: MenuTriggerProps, open: boolean) => ReactNode
 }
 
-/** A kebab button that opens a ContextMenu below it, right-aligned. It closes on a press outside. */
-export function KebabMenu({ label, items, size = 'md', onClosed, whileOpen }: KebabMenuProps) {
+/**
+ * A kebab button that opens a ContextMenu below it, right-aligned. It closes on a press outside. Down or Up on the
+ * button opens it on its first or last row.
+ */
+export function KebabMenu({ label, items, size = 'md', onClosed, whileOpen, trigger: drawTrigger }: KebabMenuProps) {
   const [open, setOpen] = useState(false)
   const root = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
   const surface = useRef<HTMLDivElement>(null)
-  const focusOnOpen = useRef(false)
+  const focusOnOpen = useRef<'first' | 'last' | false>(false)
   const returnFocus = useRef(false)
   const [position, setPosition] = useState<{ top: number; right: number } | null>(null)
   const closed = useRef(onClosed)
@@ -50,8 +79,9 @@ export function KebabMenu({ label, items, size = 'md', onClosed, whileOpen }: Ke
   })
   // Inside a dialog the menu joins the dialog's top layer, so the dialog's overflow does not clip it.
   const portal = modal?.portal
-  const focusFirstRow = () => {
-    const row = surface.current?.querySelector<HTMLElement>(FIRST_ROW)
+  const focusFirstRow = (which: 'first' | 'last' = 'first') => {
+    const rows = surface.current?.querySelectorAll<HTMLElement>(FIRST_ROW)
+    const row = which === 'first' ? rows?.[0] : rows?.[rows.length - 1]
     if (!row) return false
     returnFocus.current = true
     row.focus({ preventScroll: true })
@@ -76,9 +106,11 @@ export function KebabMenu({ label, items, size = 'md', onClosed, whileOpen }: Ke
   }, [open, portal])
 
   useLayoutEffect(() => {
-    if (!open || !portal || !position || !focusOnOpen.current) return
+    // Inline, the menu is placed as it renders; in a dialog's portal, once it is measured.
+    if (!open || (portal && !position) || !focusOnOpen.current) return
+    const which = focusOnOpen.current
     focusOnOpen.current = false
-    focusFirstRow()
+    focusFirstRow(which)
   }, [open, portal, position])
 
   useEffect(() => {
@@ -94,6 +126,29 @@ export function KebabMenu({ label, items, size = 'md', onClosed, whileOpen }: Ke
       off?.()
     }
   }, [open, close])
+  const triggerProps: MenuTriggerProps = {
+    ref: trigger,
+    'aria-label': label,
+    'aria-haspopup': 'menu',
+    'aria-expanded': open,
+    onClick: (event) => {
+      if (open) close()
+      else {
+        focusOnOpen.current = pressedWith(event) === 'keyboard' ? 'first' : false
+        setOpen(true)
+      }
+    },
+    onKeyDown: (event) => {
+      if (!open && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+        focusOnOpen.current = event.key === 'ArrowDown' ? 'first' : 'last'
+        setOpen(true)
+        event.preventDefault()
+        event.stopPropagation()
+      } else if (portal && open && event.key === 'Tab' && !event.shiftKey && focusFirstRow()) {
+        event.preventDefault()
+      }
+    }
+  }
   const dots = size === 'sm' ? 16 : 18
   const menu = open && (
     <div
@@ -101,6 +156,15 @@ export function KebabMenu({ label, items, size = 'md', onClosed, whileOpen }: Ke
       className={portal ? styles.kebabPortal : styles.kebabMenu}
       style={portal ? (position ?? { visibility: 'hidden' }) : undefined}
       onKeyDown={(event) => {
+        // Without the host's cancel or a dialog's, Escape and Tab close the menu here.
+        if (!portal && opened.current == null && !event.defaultPrevented) {
+          if (event.key === 'Escape') {
+            close()
+            event.preventDefault()
+            event.stopPropagation()
+          } else if (event.key === 'Tab') close()
+          return
+        }
         if (!portal || event.key !== 'Tab' || event.defaultPrevented) return
         // Resume Tab order from the trigger, since the portal follows the dialog's other controls:
         // Tab moves on from it, and Shift+Tab stops on it, as it does from an inline menu.
@@ -109,40 +173,22 @@ export function KebabMenu({ label, items, size = 'md', onClosed, whileOpen }: Ke
         close()
       }}
     >
-      <ContextMenu items={items(close)} whileSubmenuOpen={whileOpen} />
+      <ContextMenu items={items(close)} aria-label={label} whileSubmenuOpen={whileOpen} />
     </div>
   )
   return (
     <div ref={root} className={styles.kebabWrap}>
-      <Button
-        ref={trigger}
-        appearance="hud"
-        control="square"
-        variant="faint"
-        size={size}
-        aria-label={label}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        active={open}
-        onClick={(event) => {
-          if (open) close()
-          else {
-            focusOnOpen.current = pressedWith(event) === 'keyboard'
-            setOpen(true)
-          }
-        }}
-        onKeyDown={(event) => {
-          if (portal && open && event.key === 'Tab' && !event.shiftKey && focusFirstRow()) {
-            event.preventDefault()
-          }
-        }}
-      >
-        <svg viewBox="0 0 24 24" width={dots} height={dots} fill="currentColor" aria-hidden="true">
-          <circle cx="12" cy="5" r="2" />
-          <circle cx="12" cy="12" r="2" />
-          <circle cx="12" cy="19" r="2" />
-        </svg>
-      </Button>
+      {drawTrigger ? (
+        drawTrigger(triggerProps, open)
+      ) : (
+        <Button appearance="hud" control="square" variant="faint" size={size} active={open} {...triggerProps}>
+          <svg viewBox="0 0 24 24" width={dots} height={dots} fill="currentColor" aria-hidden="true">
+            <circle cx="12" cy="5" r="2" />
+            <circle cx="12" cy="12" r="2" />
+            <circle cx="12" cy="19" r="2" />
+          </svg>
+        </Button>
+      )}
       {portal ? createPortal(menu, portal) : menu}
     </div>
   )
