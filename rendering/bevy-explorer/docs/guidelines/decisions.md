@@ -856,6 +856,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 - **A scene that forces first person on a drone camera keeps the player's aim.** unity-explorer's
   first-person camera then comes back with the aim it had when the player last left first person.
   Here the camera has one aim, so first person looks along the heading and pitch the drone had.
+- **A scene camera transition takes at most 60 s.** A virtual camera's `defaultTransition` time,
+  or the time its speed gives over the distance, is capped at 60 s; a time or speed of 0, a
+  negative or a value that is not a finite number is instant. Unity applies neither. Without the
+  cap an infinite or very long time kept the camera and its post-processing blend from ever
+  reaching the virtual camera; a scene that wants a slower move animates the virtual camera's
+  entity.
 - **The Camera Zoom sensitivity setting scales photo mode only.** The player camera reads which
   way the wheel turned, not how far, so the setting has nothing to scale there.
 - **Photo mode follows the engine's cursor convention.** unity-explorer's in-world camera has its

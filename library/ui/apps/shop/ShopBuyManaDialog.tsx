@@ -215,10 +215,11 @@ function statusActions(step: Extract<ShopBuyManaStep, { kind: 'status' }>, onClo
       </>
     )
   }
+  // "Done", not "Close": the title bar's close already has that name, and two controls named alike can't be told apart.
   return step.onRetry ? (
     <>
       <Button size="lg" variant="secondary" onClick={onClose}>
-        Close
+        Done
       </Button>
       <Button size="lg" onClick={step.onRetry}>
         Try again
@@ -226,7 +227,7 @@ function statusActions(step: Extract<ShopBuyManaStep, { kind: 'status' }>, onClo
     </>
   ) : (
     <Button size="lg" onClick={onClose}>
-      Close
+      Done
     </Button>
   )
 }
