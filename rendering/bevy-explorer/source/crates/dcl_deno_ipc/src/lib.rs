@@ -48,7 +48,7 @@ pub const KILL_GRACE_PERIOD: Duration = Duration::from_secs(5);
 const FRAME_PREALLOCATION_BYTES: u64 = 1024 * 1024;
 const STARTUP_STDERR_DRAIN: Duration = Duration::from_secs(1);
 
-// Diagnostic comparison points for the proposed shared and total channel budgets.
+// Thresholds for aggregate open RPC reply channels on one host connection.
 static REPLY_PRESSURE: [ReplyPressure; 2] =
     [ReplyPressure::new(61_440), ReplyPressure::new(65_536)];
 
@@ -62,6 +62,7 @@ impl ReplyPressure {
     const REPORTED: usize = 1;
 
     const fn new(threshold: usize) -> Self {
+        assert!(threshold > Self::REPORTED);
         Self {
             threshold,
             first_open_count: AtomicUsize::new(Self::UNSEEN),
@@ -83,7 +84,7 @@ impl ReplyPressure {
 
     fn take(&self) -> Option<usize> {
         self.first_open_count
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
                 (count >= self.threshold).then_some(Self::REPORTED)
             })
             .ok()
@@ -382,6 +383,7 @@ async fn run_host_connection(
 mod endpoint_tests {
     use super::*;
     use common::rpc::{RequestContext, RpcStreamSender, SCENE_IPC_CONTEXT};
+    use std::collections::HashSet;
 
     #[test]
     fn reply_pressure_keeps_the_first_crossing_until_reported() {
@@ -397,7 +399,6 @@ mod endpoint_tests {
         pressure.observe(65_536);
         assert_eq!(pressure.take(), None);
     }
-    use std::collections::HashSet;
 
     #[tokio::test]
     async fn decoded_reply_registrations_count_until_the_host_closes_them() {

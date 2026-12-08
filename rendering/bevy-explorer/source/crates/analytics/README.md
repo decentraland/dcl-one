@@ -3,9 +3,10 @@
 [Unity parity event map, consumer contracts and intentional differences](parity.md)
 
 The explorer's Segment events, one sender: the engine. Its own events (Performance Metrics,
-Explorer Error, Explorer Scene Load Times, Explorer Move To Parcel, system_info_report, Chat
-Message Sent, First Move In World, time_spent_in_world, Feature Flags Resolved, Settings
-Snapshot; `data_definition.rs`) and, on the web, the page's screens and clicks, which reach it
+Explorer Error, Explorer Scene Load Times, Explorer Scene Host RPC Reply Pressure, Explorer
+Move To Parcel, system_info_report, Chat Message Sent, First Move In World, time_spent_in_world,
+Feature Flags Resolved, Settings Snapshot; `data_definition.rs`) and, on the web, the page's
+screens and clicks, which reach it
 through the `/track` console command (`page_events.rs`: a base64 JSON array of
 `{event, properties, timestamp, messageId}`, queued as sent). The sender posts batches through
 Decentraland's Segment domain (`api.e.decentraland.org`) because browser ad blockers and DNS
@@ -133,6 +134,7 @@ standalone and interactive apps.
 | `loading_error` | One delivery per terminal scene landing failure or a current realm change that fails while loading destination or admission data. Access-list refusals, password cancellation, platform bans and superseded requests do not emit it. `type` identifies startup or teleportation. `message` is a bounded reason. |
 | `teleport_operation_duration` | Wall-clock seconds from the first permitted teleport or active realm request in an uninterrupted landing through final player placement. Overlapping requests preserve the original source parcel and start time. `source` and `destination` are parcel strings. Initial spawns and instant script movement have no travel measurement. |
 | `Explorer Scene Load Times` | Seconds after each nonportable content-addressed scene spawns until its last startup tick, halt with an error, or failed load. Inspected and intentionally frozen scenes may end without a timing. Analytics rejects identifiers that are not shaped like content hashes. |
+| `Explorer Scene Host RPC Reply Pressure` | Native desktop only. Once per engine process at each threshold (61,440 and 65,536). `open_reply_channels` is the first count on one native host connection at or above `threshold` after a successful frame decode, including system-scene channels. The event has no scene identifier specific to the diagnostic. |
 | `scene_entities_retrieved` | Summary of completed parcel-pointer requests by request outcome (`success`). `count` is the total requested pointers and `failed_count` is the total without usable scene metadata, including empty parcels. Full scene lists and explicit URN loads have separate diagnostic paths. |
 | `avatar_attachment_retrieved` | Summary of completed wearable and emote pointer requests by request outcome (`success`). Counts refer to requested and unresolved server pointers. Cached resolutions make no request. |
 | `profile_retrieved`, `profile_retrieval_failed` | Completed Catalyst profile resolution for the Explorer's current wallet only, with `tier` and elapsed `duration` in milliseconds. Errors initiating a transparent compact-to-full fallback are excluded from the compact outcomes. The target address is omitted. |

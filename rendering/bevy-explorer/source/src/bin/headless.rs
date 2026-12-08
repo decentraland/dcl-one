@@ -332,23 +332,26 @@ enum RoomCredential {
 }
 
 fn ctl_emit(event: &serde_json::Value) {
-    println!("@bevy-ctl {event}");
+    try_ctl_emit(event).expect("write engine control event");
 }
 
-fn report_scene_host_rpc_reply_pressure(control: Option<Res<ControlChannel>>) {
+fn try_ctl_emit(event: &serde_json::Value) -> std::io::Result<()> {
+    writeln!(std::io::stdout().lock(), "@bevy-ctl {event}")
+}
+
+fn report_scene_host_rpc_reply_pressure(orchestrated: bool) {
     for (threshold, open_reply_channels) in dcl_deno_ipc::take_rpc_reply_pressure() {
         // Legacy workers send engine stderr to the service logger.
         let _ = writeln!(
             std::io::stderr().lock(),
             "[headless] scene host RPC reply pressure: threshold={threshold} open_reply_channels={open_reply_channels}"
         );
-        if control.is_some() {
-            let event = serde_json::json!({
+        if orchestrated {
+            let _ = try_ctl_emit(&serde_json::json!({
                 "type": "rpc-reply-pressure",
                 "threshold": threshold,
                 "openReplyChannels": open_reply_channels,
-            });
-            let _ = writeln!(std::io::stdout().lock(), "@bevy-ctl {event}");
+            }));
         }
     }
 }
@@ -523,8 +526,11 @@ fn main() -> AppExit {
         app.insert_resource(comms::pulse::plugin::PulseRealmOverride(realm));
     }
 
+    let orchestrated = args.orchestrated;
     app.add_systems(PreUpdate, supervisor)
-        .add_systems(PostUpdate, report_scene_host_rpc_reply_pressure);
+        .add_systems(PostUpdate, move || {
+            report_scene_host_rpc_reply_pressure(orchestrated)
+        });
     #[cfg(unix)]
     {
         shutdown_signal::install();
