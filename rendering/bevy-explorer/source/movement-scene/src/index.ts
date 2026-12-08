@@ -190,10 +190,11 @@ function selectAnimation(): MovementAnimation {
   }, tickTime, activeAnimationState, stepTime);
 
   const pose = animator.update(params, tickTime);
+  const fall = pose.scene === 'fall'
+    ? animationParameters.fallClip(pose.state, pose.entered, params, activeAnimationState, stepTime) : undefined;
   const animation: MovementAnimation = pose.scene === 'locomotion' ? locomotionAnimation(locomotion)
     : pose.scene === 'glidePose' ? glidePoseAnimation(horizontalSpeed, pose.entered)
-    : pose.scene === 'fall'
-      ? fallAnimation(animationParameters.fallClip(pose.state, pose.entered, params, activeAnimationState, stepTime), pose.speed)
+    : fall !== undefined ? fallAnimation(fall, pose.speed)
     : { src: pose.clip!, speed: pose.speed, loop: pose.loop, idle: true, transitionSeconds: pose.blend, sounds: [] };
   if (pose.entered) {
     animation.transitionSeconds = pose.blend;
@@ -202,7 +203,7 @@ function selectAnimation(): MovementAnimation {
   // A published animation that is not idle holds a requested emote back.
   if (emoteWaits(animator, jumpingOrFalling, animationParameters.moveBlend)) animation.idle = false;
   animation.sounds = soundsThenEffects(avatarSounds, dustSteps, vfx, {
-    time, pose, locomotion, start: animation.playbackTime, played: activeAnimationState, gait: animatedGait,
+    time, pose, locomotion, fall, start: animation.playbackTime, played: activeAnimationState, gait: animatedGait,
     moveBlend: animationParameters.moveBlend, jumpingOrFalling, newJump, height: playerPosition.y, glideProp,
   }, { gliding: isGliding, horizontalSpeed });
   return animation;

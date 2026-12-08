@@ -1775,6 +1775,41 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   - An avatar the engine animates itself, with no scene animation, keeps the engine's marks
     (`crates/collectibles/src/emotes.rs`: walk 0.41 and 0.91 s of its 1 s clip, run 0.21 and
     0.54 s of its 0.667 s clip), so such an avatar steps at other times than the local player.
+  - No movement sound varies its pitch. unity-explorer plays each step, jump, landing and slide
+    sound up to 5 % higher or lower at random; `MovementAnimation.sounds` names only the file.
+- **The local player's slide sounds on Slide's four marks.** While a fall state plays Slide, the
+  movement scene (`movement-scene/src/sounds.ts`) plays one of the three slide sounds at random
+  on the clip's frames 0, 10, 20 and 30 (0, 1/6, 1/3 and 1/2 s of its 0.667 s loop), the times of
+  unity-explorer's slide events, with no least interval and off the ground. The marks count from
+  where the clip starts, as the steps' do: Slide takes over part way, from the fall loop's
+  normalized time, so its first sound is the next mark after that start, and the mark at frame 0
+  sounds as the clip loops. A fall state plays Slide (see "Sliding down a steep face plays one
+  clip instead of weights" above) from its start when it starts at a slide blend of 0.5 or more,
+  as after the avatar stuck on a face slips; otherwise once the blend reaches 0.6 while it falls.
+  Slide gives way to the fall loop once the blend drops below 0.4. Kept differences:
+  - unity-explorer's Down and Long Fall trees hold Slide at a `SlideBlend` of 1, and its
+    animator is expected to fire Slide's events at any weight above 0 (not checked in a running
+    client). Its slide sounds would then start as the blend leaves 0 and stop as it returns to
+    0. The blend moves 7 a second in both clients, so here the sounds stop about 0.06 s sooner
+    (the fall from 0.4). In a fall that meets the face they also start about 0.09 s later (the
+    climb to 0.6), about 0.14 s less in all, and a touch of the face too short for the blend to
+    reach 0.6 sounds nothing. When the avatar stuck on a face slips at a blend of 0.5 or more,
+    both clients start Slide as the fall state starts, so the start matches. After a shorter
+    stick the fall state starts on the fall loop here and turns to Slide once the blend reaches
+    0.6, up to about 0.09 s later, while unity-explorer weighs Slide in from the start. For
+    unity-explorer this is read from its animator controller, not checked in a running client.
+  - While Long Fall's tree weighs Slide in part, unity-explorer plays the tree at a pace between
+    the long fall loop's 48 frames and Slide's 40, so its marks come further apart. Here Slide
+    always plays at its own pace.
+  - A Slide that starts at frame 0 (the avatar stuck on a face slips at a blend of 0.5 or more,
+    or Down restarts the Slide that Long Fall played) does not sound the mark it starts on: its
+    first sound comes 1/6 s later, at frame 10, as a step does not sound on the mark its clip
+    starts on. unity-explorer's animator is expected to fire the frame-0 event as the state
+    starts (not checked in a running client), so its first sound would come at once.
+  - On the tick the scene turns back to the fall loop, the engine's report is still of the last
+    engine frame in which Slide played, and a mark Slide crossed in that frame does not sound, as
+    a step's mark does not on the tick its clip gives way. The same holds on the tick the fall
+    state gives way to Grounded or Hard Landing: only a fall state's Slide sounds.
 - **A timed `movePlayerTo` is the engine's move, and the movement scene animates it (#3353).**
   With a `duration` the engine carries the avatar along a straight line at a constant speed
   (`crates/restricted_actions/src/lib.rs`). The avatar faces its horizontal travel for the
@@ -1966,11 +2001,11 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     one-shots keep playing under an area: the movement scene can't tell that an area hides the
     avatar. Blocking and banning don't reach the loops either way: they play for the local player
     only, whom neither hides.
-- **The glider's opening and closing sounds play 8 dB under Unity's.** Every sound a scene lists
-  in `MovementAnimation.sounds` plays at volume 0.4, Unity's level for steps, jumps and
-  landings; Unity plays the glider's at 1.0. The engine knows a movement sound only by its file,
-  so it cannot tell a glider sound from a step. This holds until the volume is a protocol field
-  beside `MovementAnimation.sounds`, which the scene sets per sound.
+- **The glider's opening and closing sounds and the slide's play 8 dB under Unity's.** Every sound
+  a scene lists in `MovementAnimation.sounds` plays at volume 0.4, Unity's level for steps, jumps
+  and landings; Unity plays the glider's and the slide's at 1.0. The engine knows a movement sound
+  only by its file, so it cannot tell a glider or slide sound from a step. This holds until the
+  volume is a protocol field beside `MovementAnimation.sounds`, which the scene sets per sound.
 - **Movement sounds fall as exact `1 / d` to 32 m, then fade to silence at 50 m.**
   unity-explorer keys the movement sounds' rolloff at each doubling of distance from 1 m to
   32 m, gain halving from 1 to 1/32, and interpolates between the keys. Those keys sample the

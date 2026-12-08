@@ -800,7 +800,7 @@ test('a frame of 100, 150 or 200 ms as the gait changes: a step taken ahead on t
 function soundTick(time: number, src: string, played: string, at: number, start?: number): SoundTick {
   return {
     time, pose: { state: 'Movement', scene: 'locomotion', speed: 1, loop: true, blend: 0, entered: false },
-    locomotion: { src, speed: 1, transitionSeconds: 0 }, start,
+    locomotion: { src, speed: 1, transitionSeconds: 0 }, fall: undefined, start,
     played: { src: played, speed: 1, playbackTime: at, duration: CHARACTER_ANIMATOR.clips[played].length },
     gait: src === LOCOMOTION.run ? 'run' : src === LOCOMOTION.jog ? 'jog' : 'walk', moveBlend: 2, jumpingOrFalling: false, newJump: false, height: 0, glideProp: GlideProp.CLOSED,
   }

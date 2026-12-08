@@ -13,11 +13,13 @@ export const STEP = /^avatar_footstep_(walk|light|run)\d\d\.wav$/
 
 // `clock`: the scene's clock the sounds read on the tick, the time before it: at a lag of 0 that of the report in
 // `played`, at 1 a frame ahead of it, as in the engine.
-// `start`: the playback time the tick published for its clip, when it started the clip part way.
+// `clip`: the clip the tick published. `start`: the playback time it published for that clip, when it started the clip
+// part way.
 // `step`: the footstep the sounds heard on the tick. `dust`, `events`: the footsteps and the events the tick hands the
 // effects.
 export type Heard = {
-  time: number; clock: number; sounds: string[]; played: PlayedClip | undefined; state: string; start: number | undefined;
+  time: number; clock: number; sounds: string[]; played: PlayedClip | undefined; state: string; clip: string | undefined;
+  start: number | undefined;
   step: Footstep | undefined; dust: Footstep[]; events: MovementEvents;
 }
 
@@ -62,21 +64,24 @@ export class Scene {
     this.time += dt
     const tick = this.parameters.update(m, dt, this.played, dt)
     const pose = this.animator.update(tick.params, dt)
-    const src = pose.scene === 'locomotion' ? tick.locomotion.src : pose.clip
+    // the clip a fall state plays, its loop or the slide
+    const fall = pose.scene === 'fall' ? this.parameters.fallClip(pose.state, pose.entered, tick.params, this.played, dt) : undefined
+    const src = pose.scene === 'locomotion' ? tick.locomotion.src : fall?.src ?? pose.clip
     // the start the scene publishes for the clip, as index.ts does
     const start = src !== undefined && pose.entered && pose.seek !== undefined ? pose.seek * CHARACTER_ANIMATOR.clips[src].length
-      : pose.scene === 'locomotion' ? tick.locomotion.playbackTime : undefined
+      : pose.scene === 'locomotion' ? tick.locomotion.playbackTime : fall?.playbackTime
     // the sounds' clock is the scene's: the time before this tick, whatever the report's lag
     const sounds = soundsThenEffects(this.sounds, this.dustSteps, this.effects, {
-      time: this.time - dt, pose, locomotion: tick.locomotion, start, played: this.played, gait: tick.gait,
+      time: this.time - dt, pose, locomotion: tick.locomotion, fall, start, played: this.played, gait: tick.gait,
       moveBlend: this.parameters.moveBlend, jumpingOrFalling: tick.jumpingOrFalling, newJump: tick.newJump, height,
       glideProp: m.glideProp,
     }, { gliding: m.glideProp === GlideProp.GLIDING, horizontalSpeed: m.horizontalSpeed })
     this.heard.push({
-      time: this.time, clock: this.time - dt, sounds: sounds.map(name), played: this.played, state: pose.state, start,
+      time: this.time, clock: this.time - dt, sounds: sounds.map(name), played: this.played, state: pose.state, clip: src,
+      start,
       step: this.sounds.heardStep, dust: this.dust, events: this.events,
     })
-    const speed = pose.scene === 'locomotion' ? tick.locomotion.speed : pose.speed
+    const speed = pose.scene === 'locomotion' ? tick.locomotion.speed : (fall?.speed ?? 1) * pose.speed
     this.playing = src === undefined ? undefined : this.play(src, speed, start, dt)
     this.reports.push(this.playing)
     this.played = this.reports.shift()
