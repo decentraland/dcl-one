@@ -48,8 +48,8 @@ The Decentraland Creator Hub Monorepo is a comprehensive ecosystem for creating,
 ### Frameworks & Libraries
 
 - **Desktop Framework**: Electron 45.3.1
-- **UI Framework**: React 18.3.1
-- **State Management**: Redux Toolkit 2.2.6, Redux Saga 1.2.3
+- **UI Framework**: React 19.3.1
+- **State Management**: Redux Toolkit 2.5.0, Redux Saga 1.2.3
 - **3D Engine**: Babylon.js 8.7.0 (core, GUI, inspector, loaders, materials)
 - **UI Components**: Decentraland UI 2 (0.23.1), VSCode Webview UI Toolkit
 

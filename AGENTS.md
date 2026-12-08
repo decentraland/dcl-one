@@ -167,7 +167,7 @@ shared foundations and components, accessibility, migration and verification.
 In the library-first paths its
 [Composition](docs/ui-standards.md#composition) section lists, use the
 components `@dcl/one-ui` exports before building or importing another; the
-Explorer HUD and Creator Hub keep their own kits for now. The same section says
+Explorer HUD keeps its own kit for now. The same section says
 what to do when a component is missing, and the standard's
 [review checklist](docs/ui-standards.md#review-checklist) is what a review of
 UI changes checks.
