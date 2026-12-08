@@ -18415,11 +18415,11 @@
     },
     {
       "path": "library/ui/apps/shop/names/ShopNamesHero.module.css",
-      "sha256": "5498775947c50ebad34662461cb6ebab50014c79101ad0cf038e49d7686b808e"
+      "sha256": "a6f507a12407959485adf2ce70ce7cf10c112c01dd0c1280c87018f2331267cb"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNamesHero.tsx",
-      "sha256": "2f7ec5a40cea30cc916fa9f499e83bd0e7afb9d9e780306d88887d11d038e016"
+      "sha256": "7b5ce1181d86130b041132f6685086bc516d6371d7b7c548e9224a78239796c5"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNamesTabs.tsx",
@@ -65957,6 +65957,21 @@
     {
       "from": "library/ui/apps/shop/names/ShopNamesHero.tsx",
       "to": "library/ui/components/Button/Button.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/names/ShopNamesHero.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/names/ShopNamesHero.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/names/ShopNamesHero.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
       "kind": "test:runtime"
     },
     {
