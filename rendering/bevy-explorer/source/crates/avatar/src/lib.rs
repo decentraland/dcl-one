@@ -56,6 +56,8 @@ pub mod colliders;
 #[cfg(feature = "explorer")]
 mod debug_avatars;
 #[cfg(feature = "explorer")]
+mod debug_own_emote;
+#[cfg(feature = "explorer")]
 mod debug_wear;
 #[cfg(feature = "explorer")]
 pub mod dynamic_nametag;

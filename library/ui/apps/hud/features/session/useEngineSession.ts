@@ -51,7 +51,7 @@ import { beginProfileSave, finishProfileSave, profileChanged, profileReadFailed,
 import { useWindowKeyDown } from '../../lib/useWindowKeyDown'
 import { getCursor } from '@explorer-core/features/pointer/cursorStore'
 import { openProfileCard } from '../profileCard/ProfileCard'
-import { formatConsoleReply, parseChatCommand, resolveGoto, type GotoHere } from '@explorer-core/features/chat/chatCommands'
+import { changesOwnedEmotes, formatConsoleReply, parseChatCommand, resolveGoto, type GotoHere } from '@explorer-core/features/chat/chatCommands'
 import { applyLanguageSetting, clearAutoTranslate } from '@explorer-core/features/chat/translation'
 import { clearPingMode, sendSoundEnabled, shouldPing } from '../chat/ping'
 import { useAskBeforeLeaving } from '../settings/askBeforeLeaving'
@@ -3425,7 +3425,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           }
           const reply = (output: unknown) =>
             pushSystemMessage(formatConsoleReply(cmd.command, cmd.hasArgs ? [cmd.line] : [], output instanceof Error ? output.message : String(output)))
-          run(cmd.line).then(reply, reply)
+          run(cmd.line).then((output) => {
+            if (changesOwnedEmotes(cmd.line)) driverRef.current?.send({ kind: 'getEmotes', debugOwned: true })
+            reply(output)
+          }, reply)
           break
         }
         case 'system':
@@ -3797,8 +3800,13 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   }, [shopOpen])
   const toggleCreate = useCallback(() => exclusive(setCreateOpen), [exclusive])
   const showCreate = useCallback((open: boolean) => showOnly(open ? setCreateOpen : null), [showOnly])
-  const runDebugCommand = useCallback((line: string) =>
-    driverRef.current?.command?.(line) ?? Promise.reject(new Error('Engine console unavailable')), [])
+  const runDebugCommand = useCallback((line: string) => {
+    const reply = driverRef.current?.command?.(line) ?? Promise.reject(new Error('Engine console unavailable'))
+    if (changesOwnedEmotes(line)) {
+      void reply.then(() => driverRef.current?.send({ kind: 'getEmotes', debugOwned: true }), () => {})
+    }
+    return reply
+  }, [])
 
   const setClock = useCallback((hours: number, speed: number) => {
     skyboxSentAt.current = Date.now()

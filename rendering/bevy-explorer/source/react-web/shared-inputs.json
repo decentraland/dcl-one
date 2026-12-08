@@ -11779,6 +11779,10 @@
       "sha256": "d832aca2994c91a66eb4295c047b435163948cc987a42c169cc0122dbd56588c"
     },
     {
+      "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/debugEmotes.ts",
+      "sha256": "f6329bdc2fbc1b6f083a16936f3edc445ab8ab87bedbcf17516770a5891911e3"
+    },
+    {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/editor.ts",
       "sha256": "7fdc86ebf5a3970823e089a131c5e4656a78ba8ed3ca2f0c744017ab42362a68"
     },
@@ -11788,7 +11792,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/emotes.ts",
-      "sha256": "01e71a509637cc48ee2fa2fb73b4082946a3d7608b5cf2d014b0ccbef7b3533b"
+      "sha256": "b3f60b61c08fd854a0c41afce5d790cc1d3715b70ba0e4fc16115506c8ebe1bb"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/events.ts",
@@ -12085,6 +12089,10 @@
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeConnectivity.test.tsx",
       "sha256": "feac2ace9ea505be34ef1f168a89ae499a8d2fc42b47e2c8d77684b27cec4c78"
+    },
+    {
+      "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeDebugEmotes.test.ts",
+      "sha256": "9c8ab048f8d0225fdd61a67fc20c4a6e950eb5157f92ad6245ab54b99759045c"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeEditor.test.ts",
@@ -12418,6 +12426,7 @@
     "rendering/bevy-explorer/source/react-web/src/test/bridgeChat.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgeCommunities.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgeConnectivity.test.tsx",
+    "rendering/bevy-explorer/source/react-web/src/test/bridgeDebugEmotes.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgeEditor.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgeEmoteSlots.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgeEvents.test.ts",
@@ -12592,7 +12601,7 @@
     },
     {
       "path": "library/explorer-core/engine/protocol.ts",
-      "sha256": "8941d77f6d1cd87e53d1bb2366eb21346355b64f750f3c20a7341b8aff3e34bf"
+      "sha256": "a968239166f817a1b7581e6d2bafc1919011175010347b389ec69415876501bb"
     },
     {
       "path": "library/explorer-core/engine/requestIds.ts",
@@ -12636,11 +12645,11 @@
     },
     {
       "path": "library/explorer-core/features/chat/chatCommands.test.ts",
-      "sha256": "6a71c142ca7e7da6adb1e4021cf5ac74062badadf31f702ae573ed4ced24d530"
+      "sha256": "90554b1b3c3676ffb44e48799b59936ff6da22218472eb8a47d3b52e0f801d8b"
     },
     {
       "path": "library/explorer-core/features/chat/chatCommands.ts",
-      "sha256": "3ed4363ce6c915ad4a34012881161ce69ee38f8bb1fe9059dfa211dc21c33515"
+      "sha256": "3da08d3e3fe2fe2b52f13433a14ec6d59679487a76364c9a4f19a6177484e6dc"
     },
     {
       "path": "library/explorer-core/features/chat/chatParse.ts",
@@ -16156,7 +16165,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "ccd86010700dcbd81d303a68e5f5412a2bd844a5c5a18b2f1a0600f80e7ac563"
+      "sha256": "51440c98cc730058ff8f49341d4de4f8b10605eedf5722ccd02c9deacf8b0fd9"
     },
     {
       "path": "library/ui/apps/hud/features/settings/KeyBindingsTab.module.css",

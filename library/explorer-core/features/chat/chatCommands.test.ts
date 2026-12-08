@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatConsoleReply, HUD_HIDDEN_COMMANDS, parseChatCommand, resolveGoto, HELP_TEXT, type GotoHere } from './chatCommands'
+import { changesOwnedEmotes, formatConsoleReply, HUD_HIDDEN_COMMANDS, parseChatCommand, resolveGoto, HELP_TEXT, type GotoHere } from './chatCommands'
 import { parseGotoTarget } from '../lobby/goto'
 
 describe('parseChatCommand', () => {
@@ -108,6 +108,20 @@ describe('parseChatCommand', () => {
     expect(parseChatCommand('/help teleport')).toEqual({ kind: 'console', command: 'help', hasArgs: true, line: '/help /teleport' })
     expect(parseChatCommand('/help /teleport')).toEqual({ kind: 'console', command: 'help', hasArgs: true, line: '/help /teleport' })
     expect(parseChatCommand('/help').kind).toBe('system')
+  })
+})
+
+describe('changesOwnedEmotes', () => {
+  it('is true for an /own_emote line that names emotes or clears them', () => {
+    expect(changesOwnedEmotes('/own_emote urn:decentraland:matic:collections-v2:0x01:0')).toBe(true)
+    expect(changesOwnedEmotes('/own_emote clear')).toBe(true)
+  })
+
+  it('is false for the report and for other commands', () => {
+    expect(changesOwnedEmotes('/own_emote')).toBe(false)
+    expect(changesOwnedEmotes('/own_emote ')).toBe(false)
+    expect(changesOwnedEmotes('/emote 3')).toBe(false)
+    expect(changesOwnedEmotes('/own_emotes clear')).toBe(false)
   })
 })
 

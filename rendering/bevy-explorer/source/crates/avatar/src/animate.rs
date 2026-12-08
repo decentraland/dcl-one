@@ -545,6 +545,7 @@ fn broadcast_emote(
     time: Res<Time>,
     mut senders: Local<Vec<RpcEventSender>>,
     mut subscribe_events: EventReader<RpcCallEvent>,
+    local_only: Option<Res<crate::debug_own_emote::DebugOwnedEmotes>>,
 ) {
     // gather any event receivers
     for sender in subscribe_events.read().filter_map(|ev| match &ev.call {
@@ -564,6 +565,13 @@ fn broadcast_emote(
     let current = q.single().ok().and_then(|(active, masked)| {
         playing(active, masked)
             .filter(|playback| !playback.finished && playback.duration_ms.is_some())
+            // an emote owned through `/own_emote` plays on this client only: to the wire nothing
+            // is playing, so it gets no start or stop and a loop it replaces is stopped
+            .filter(|playback| {
+                !local_only
+                    .as_ref()
+                    .is_some_and(|owned| owned.contains(&playback.urn))
+            })
             .cloned()
     });
 
