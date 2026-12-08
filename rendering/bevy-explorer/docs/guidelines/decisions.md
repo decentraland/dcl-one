@@ -1920,6 +1920,22 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   `alfa-temporal-loading-screen-tip`. Neither of those flags is read, and the older tips are not
   ported. The tips are asked once the bridge scene is up and answered once the flags are read, so
   a loading screen that opens before then shows the built-in tips.
+- **An NFT frame animates a GIF or WebP.** Unity tells an NFT's `image_url` apart by its
+  `Content-Type` and plays a video, but has no GIF decoder of its own. The engine tells the
+  media by the file's first bytes, read through the `ipfs` reader, and decodes an animated GIF or
+  WebP (OpenSea's image CDN serves a GIF token as an animated WebP), on desktop and on the web,
+  showing each frame for its delay (100 ms for 10 ms or less, as browsers do). The frames are
+  downscaled under a memory budget; past it the token shows its first frame
+  ([NFT frames play their media](../../../../docs/adr/2026-12-03-nft-frames-play-their-media.md)).
+- **An NFT's video never takes a scene screen's slot.** Unity plays every NFT video it finds. Here
+  NFT videos play under their own cap of two, nearest first, beside the scenes' `max_videos`, and
+  never report state to the scene. As in Unity, they loop at full volume and are silent outside
+  their scene.
+- **A file Unity can't type is drawn as a still.** A file whose first bytes are neither an
+  animation nor a video, or whose first bytes can't be read, is drawn through the image loader;
+  Unity shows the frame empty when its `HEAD` request fails or names neither an image nor a
+  video. Unity's 8 MiB limit on a still NFT image, which applies only with its texture converter
+  off, is not applied.
 
 ## Deliberate choices that look like mistakes
 
