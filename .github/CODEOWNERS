@@ -63,6 +63,8 @@
 # UNASSIGNED /library/hashing/
 # UNASSIGNED /.github/workflows/sdk.yml
 # UNASSIGNED /.github/workflows/sdk-release.yml
+# UNASSIGNED /.github/workflows/sdk-sync-auth-server.yml
+# UNASSIGNED /tooling/sdk-sync-auth-server-merge.sh
 
 # database
 /schemas/ @decentraland/apis

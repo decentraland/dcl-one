@@ -1,0 +1,282 @@
+name: SDK / Sync main into auth-server
+on:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: sdk-sync-auth-server
+  cancel-in-progress: false
+env:
+  BRANCH: chore/sync-main-into-auth-server
+  MERGE: tooling/sdk-sync-auth-server-merge.sh
+  CONFLICT_TITLE: 'chore: sync main into auth-server has conflicts'
+  GIT_LFS_SKIP_SMUDGE: 1
+jobs:
+  plan:
+    name: Plan the sync
+    runs-on: ${{ vars.RUNNER_LINUX_X86 || 'ubuntu-26.04' }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      base: ${{ steps.plan.outputs.base }}
+      auth: ${{ steps.plan.outputs.auth }}
+      main: ${{ steps.plan.outputs.main }}
+      outcome: ${{ steps.plan.outputs.outcome }}
+      conflicts: ${{ steps.plan.outputs.conflicts }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Pick the commits and try the merge
+        id: plan
+        run: |
+          set -euo pipefail
+          auth=$(git rev-parse origin/auth-server)
+          main=$(git rev-parse origin/main)
+          base=$(git rev-parse --verify --quiet "origin/$BRANCH" || echo "$auth")
+          if git diff --quiet "$(git merge-base "$base" "$main")" "$main" -- library/js-sdk-toolchain library/protocol; then
+            echo "main has no SDK or protocol change the sync does not already hold"
+            exit 0
+          fi
+          { echo "base=$base"; echo "auth=$auth"; echo "main=$main"; } >> "$GITHUB_OUTPUT"
+          if bash "$MERGE" "$base" "$auth" "$main" "$RUNNER_TEMP/conflicts.txt" > /dev/null; then
+            echo "outcome=clean" >> "$GITHUB_OUTPUT"
+          else
+            delimiter="CONFLICTS_$(openssl rand -hex 16)"
+            { echo "outcome=conflict"; echo "conflicts<<$delimiter"; cat "$RUNNER_TEMP/conflicts.txt"; echo "$delimiter"; } >> "$GITHUB_OUTPUT"
+          fi
+  conflict:
+    name: Ask the SDK team to resolve the conflict
+    needs: plan
+    if: needs.plan.outputs.outcome == 'conflict'
+    runs-on: ${{ vars.RUNNER_LINUX_X86 || 'ubuntu-26.04' }}
+    timeout-minutes: 5
+    permissions:
+      issues: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      MAIN: ${{ needs.plan.outputs.main }}
+      CONFLICTS: ${{ needs.plan.outputs.conflicts }}
+      SDK_TEAM: '@decentraland/sdk-team'
+    steps:
+      - name: Tag the SDK team
+        run: |
+          set -euo pipefail
+          files=$(awk -v q='\140' 'NF { print "- " q $0 q }' <<< "$CONFLICTS")
+          fence='```'
+          body="$SDK_TEAM \`main\` (${MAIN:0:10}) does not merge cleanly into \`$BRANCH\`. Nothing was pushed; these files conflict:
+
+          $files
+
+          To resolve, from a checkout of this repository:
+
+          ${fence}sh
+          git fetch origin
+          git switch $BRANCH 2> /dev/null || git switch -c $BRANCH origin/auth-server
+          git merge origin/main
+          git commit -S
+          git push origin $BRANCH
+          ${fence}
+
+          The next run of **SDK / Sync main into auth-server** continues from your resolution."
+          body=${body//$'\n'          /$'\n'}
+          pr=$(gh pr list --base auth-server --head "$BRANCH" --state open \
+                 --json number,isCrossRepository --jq 'map(select(.isCrossRepository | not)) | .[0].number // empty')
+          if [ -n "$pr" ]; then
+            gh pr comment "$pr" --body "$body"
+            exit 0
+          fi
+          issue=$(gh issue list --state open --search "\"$CONFLICT_TITLE\" in:title" --json number,title \
+                    --jq "map(select(.title == \"$CONFLICT_TITLE\")) | .[0].number // empty")
+          if [ -n "$issue" ]; then
+            gh issue comment "$issue" --body "$body"
+          else
+            gh issue create --title "$CONFLICT_TITLE" --body "$body"
+          fi
+  regenerate:
+    name: Regenerate and test the merged SDK
+    needs: plan
+    if: needs.plan.outputs.outcome == 'clean'
+    runs-on: ${{ vars.RUNNER_LINUX_X86 || 'ubuntu-26.04' }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      CI: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Merge
+        env:
+          BASE: ${{ needs.plan.outputs.base }}
+          AUTH: ${{ needs.plan.outputs.auth }}
+          MAIN: ${{ needs.plan.outputs.main }}
+        run: |
+          set -euo pipefail
+          cp "$MERGE" "$RUNNER_TEMP/merge.sh"
+          git checkout -q --detach "$(bash "$RUNNER_TEMP/merge.sh" "$BASE" "$AUTH" "$MAIN" "$RUNNER_TEMP/conflicts.txt")"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.16.0
+      - name: Regenerate the API report and snapshots
+        working-directory: library/js-sdk-toolchain
+        run: |
+          corepack enable
+          make install
+          env -u GITHUB_STEP_SUMMARY make build || echo "::warning::make build failed on the merged SDK"
+          out="$RUNNER_TEMP/regen"
+          mkdir -p "$out/files"
+          if UPDATE_SNAPSHOTS=true make test; then echo passed > "$out/tests"; else echo failed > "$out/tests"; fi
+          git add -A 'test/snapshots/*.crdt' packages/@dcl/playground-assets/etc/playground-assets.api.md
+          git -C ../.. diff --cached --name-only --diff-filter=AM | while read -r f; do
+            mkdir -p "$out/files/$(dirname "$f")"
+            cp "../../$f" "$out/files/$f"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sdk-sync-regenerated
+          path: ${{ runner.temp }}/regen
+          retention-days: 1
+  publish:
+    name: Push the sync branch
+    needs: [plan, regenerate]
+    runs-on: ${{ vars.RUNNER_LINUX_X86 || 'ubuntu-26.04' }}
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+      actions: write
+    outputs:
+      open-pr: ${{ steps.report.outputs.open-pr }}
+      tests: ${{ steps.merge.outputs.tests }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SCRATCH: refs/sync-scratch/auth-server
+      BASE: ${{ needs.plan.outputs.base }}
+      AUTH: ${{ needs.plan.outputs.auth }}
+      MAIN: ${{ needs.plan.outputs.main }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sdk-sync-regenerated
+          path: ${{ runner.temp }}/regen
+      - name: Merge and take only the regenerated files
+        id: merge
+        run: |
+          set -euo pipefail
+          git config core.hooksPath /dev/null
+          cp "$MERGE" "$RUNNER_TEMP/merge.sh"
+          git checkout -q --detach "$(bash "$RUNNER_TEMP/merge.sh" "$BASE" "$AUTH" "$MAIN" "$RUNNER_TEMP/conflicts.txt")"
+          root="$GITHUB_WORKSPACE/library/js-sdk-toolchain/"
+          regen="$RUNNER_TEMP/regen"
+          if [ -n "$(find "$regen" ! -type f ! -type d)" ]; then
+            echo "::error::The regenerated artifact holds something other than regular files"
+            exit 1
+          fi
+          allowed='^library/js-sdk-toolchain/(test/snapshots/[A-Za-z0-9_./-]+\.crdt|packages/@dcl/playground-assets/etc/playground-assets\.api\.md)$'
+          while IFS= read -r -d '' f; do
+            f=${f#"$regen/files/"}
+            if ! [[ $f =~ $allowed ]] || [[ $f == *..* ]] || [[ $(realpath -m "$f") != "$root"* ]] || [ -L "$f" ]; then
+              printf '::error::Refusing regenerated path outside the snapshots and API report: %q\n' "$f"
+              exit 1
+            fi
+            cp "$regen/files/$f" "$f"
+            git add "$f"
+          done < <(find "$regen/files" -type f -print0)
+          case "$(cat "$regen/tests")" in
+            passed | failed) echo "tests=$(cat "$regen/tests")" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::Unexpected test result in the artifact"; exit 1 ;;
+          esac
+          if git diff --cached --quiet "$AUTH"; then
+            echo "auth-server already has everything main would bring"
+            exit 0
+          fi
+          echo "push=true" >> "$GITHUB_OUTPUT"
+      - name: Push one signed merge commit
+        if: steps.merge.outputs.push
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          tree=$(git write-tree)
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit --no-verify -q -m scratch || true
+          trap 'git push -q origin ":$SCRATCH" || true' EXIT
+          git push -q --force origin "HEAD:$SCRATCH"
+          parents=(-f "parents[]=$BASE")
+          if [ "$BASE" != "$AUTH" ] && ! git merge-base --is-ancestor "$AUTH" "$BASE"; then
+            parents+=(-f "parents[]=$AUTH")
+          fi
+          parents+=(-f "parents[]=$MAIN")
+          commit=$(gh api -X POST "$repo/git/commits" -f message="chore: sync main into auth-server" -f tree="$tree" "${parents[@]}")
+          if [ "$(jq -r .verification.verified <<< "$commit")" != true ]; then
+            echo "::error::GitHub did not sign the merge commit ($(jq -r .verification.reason <<< "$commit")); auth-server requires signed commits."
+            exit 1
+          fi
+          sha=$(jq -r .sha <<< "$commit")
+          if git ls-remote --exit-code origin "refs/heads/$BRANCH" > /dev/null; then
+            gh api -X PATCH "$repo/git/refs/heads/$BRANCH" -f sha="$sha" > /dev/null
+          else
+            gh api -X POST "$repo/git/refs" -f ref="refs/heads/$BRANCH" -f sha="$sha" > /dev/null
+          fi
+      - name: Report on the sync pull request
+        id: report
+        if: steps.merge.outputs.push
+        env:
+          TESTS: ${{ steps.merge.outputs.tests }}
+        run: |
+          set -euo pipefail
+          gh issue list --state open --search "\"$CONFLICT_TITLE\" in:title" --json number,title \
+            --jq "map(select(.title == \"$CONFLICT_TITLE\")) | .[].number" \
+            | while read -r issue; do gh issue close "$issue" --comment "Resolved: main now merges cleanly into \`$BRANCH\`."; done
+          pr=$(gh pr list --base auth-server --head "$BRANCH" --state open \
+                 --json number,isCrossRepository --jq 'map(select(.isCrossRepository | not)) | .[0].number // empty')
+          if [ -z "$pr" ]; then
+            echo "open-pr=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          gh pr comment "$pr" --body "Merged main at ${MAIN:0:10}. SDK tests on the merged tree: **$TESTS**"
+          gh workflow run development.yml --ref "$BRANCH"
+          gh workflow run bevy-explorer-ci.yml --ref "$BRANCH"
+  open-pr:
+    name: Open the sync pull request
+    needs: publish
+    if: needs.publish.outputs.open-pr == 'true'
+    runs-on: ${{ vars.RUNNER_LINUX_X86 || 'ubuntu-26.04' }}
+    timeout-minutes: 5
+    environment: auth-server-sync
+    permissions: {}
+    steps:
+      - name: App token limited to opening pull requests here
+        id: app
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          app-id: ${{ vars.AUTH_SERVER_SYNC_APP_ID }}
+          private-key: ${{ secrets.AUTH_SERVER_SYNC_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-pull-requests: write
+      - name: Open it
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          TESTS: ${{ needs.publish.outputs.tests }}
+          PR_BODY: |
+            Automated sync of `main` into `auth-server`, built by the **SDK / Sync main into auth-server** workflow every day that the SDK or the protocol changed on `main`. Later changes merge onto this same branch while the pull request is open.
+
+            The merge only lands when it is clean: a conflict pushes nothing and asks @decentraland/sdk-team to resolve it on `chore/sync-main-into-auth-server`, and later runs build on that resolution. The API report and SDK snapshots are regenerated and the SDK tests run on every update.
+
+            After approving, merge with **Create a merge commit**, never squash: squashing drops `main`'s commits from `auth-server`'s history, so every later sync replays changes `auth-server` already has. If it does get squashed, restore the ancestry with `git merge -s ours origin/main` on `auth-server`.
+        run: |
+          gh pr create --base auth-server --head "$BRANCH" --title "chore: sync main into auth-server" \
+            --body "${PR_BODY}"$'\n'"SDK tests on the merged tree: **$TESTS**"
