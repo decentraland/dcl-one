@@ -261,6 +261,22 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     }
 
     let storage = Arc::new(crate::settings::open_storage(&config.node.storage).await?);
+    if let Some(badges) = crate::config::Config::non_empty(&config.social.badges_assets_dir) {
+        crate::settings::refuse_tree_overlap(
+            storage.layout(),
+            "BADGES_ASSETS_DIR",
+            std::path::Path::new(&badges),
+        )?;
+    }
+    if crate::settings::report_evidence_is_public(
+        storage.layout(),
+        config.writes.social_writes_enabled,
+    ) {
+        tracing::warn!(
+            "STORAGE_REPORT_EVIDENCE_DIR is unset: player-report evidence is stored in the \
+             content tree, which /contents serves to anyone with its hash"
+        );
+    }
 
     storage.denylist().bind_authority(pool.clone());
 
