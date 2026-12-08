@@ -19610,11 +19610,11 @@
     },
     {
       "path": "library/ui/apps/sites/help/HelpChatBanner.module.css",
-      "sha256": "cf40b273ddeb6a45891f279c961a3ddcc08a9b9df284ea1cbdea08b700e01885"
+      "sha256": "22fbfde1cff043316c38d8272efa449672df4ab74448cf50a189e4a14b695966"
     },
     {
       "path": "library/ui/apps/sites/help/HelpChatBanner.tsx",
-      "sha256": "0cc491aa290a8a33625ca6907ce32f6d22f54d4ff1eeadc7b44e8200344ddd98"
+      "sha256": "0759d170ea8c88addb502e0c0045865f57aadf2e624b2af09ca3882ece10c254"
     },
     {
       "path": "library/ui/apps/sites/help/HelpPage.module.css",
