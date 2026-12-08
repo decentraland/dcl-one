@@ -207,6 +207,24 @@ fn track_published(
         }
         source => warn!("Track {} had {:?} source.", track.sid(), source),
     }
+    if track.kind() == TrackKind::Video {
+        // The publisher's kind, never its identity: player identities are wallets.
+        let publisher = if identity_str.starts_with("presentation-bot:") {
+            "presentation-bot"
+        } else if identity_str.starts_with("stream:") {
+            "cast"
+        } else if identity_str.ends_with("-streamer") {
+            "stream"
+        } else {
+            "other"
+        };
+        info!(
+            "cast-switch: {publisher} published {:?} video track {} as {}",
+            track.source(),
+            track.sid(),
+            entity_cmd.id()
+        );
+    }
 
     let maybe_address = identity_str.as_h160();
     if track.kind() == TrackKind::Audio && maybe_address.is_some() {
@@ -460,7 +478,14 @@ fn subscribe_to_track(
         _ => panic!("Track must have either Audio or Video."),
     };
 
-    debug!("Subscribing to {kind} track {}", track.sid());
+    if kind == "video" {
+        info!(
+            "cast-switch: subscribing to video track {} ({entity})",
+            track.sid()
+        );
+    } else {
+        debug!("Subscribing to {kind} track {}", track.sid());
+    }
     let task = livekit_runtime.spawn(async move {
         track.set_subscribed(true);
     });
@@ -471,6 +496,7 @@ fn unsubscribe_to_track(
     trigger: Trigger<UnsubscribeToTrack>,
     mut commands: Commands,
     tracks: Query<&LivekitTrack>,
+    video_tracks: Query<(), With<Video>>,
     livekit_runtime: LivekitRuntimeRes,
 ) {
     let entity = trigger.target();
@@ -486,7 +512,14 @@ fn unsubscribe_to_track(
 
     let track = track.clone();
 
-    debug!("Unsubscribing to track {}", track.sid());
+    if video_tracks.contains(entity) {
+        info!(
+            "cast-switch: unsubscribing from video track {} ({entity})",
+            track.sid()
+        );
+    } else {
+        debug!("Unsubscribing to track {}", track.sid());
+    }
     let task = livekit_runtime.spawn(async move {
         track.set_subscribed(false);
     });
@@ -684,9 +717,14 @@ fn start_video_outputs(
     let entity = trigger.target();
     let Ok((track, automatic, shown, selected, has_automatic, has_selected)) = tracks.get(entity)
     else {
+        warn!("cast-switch: no video output started for {entity}: not a subscribed video track");
         return;
     };
     let Some(RemoteTrack::Video(video)) = track.track() else {
+        warn!(
+            "cast-switch: no video output started for track {} ({entity}): no remote video track",
+            track.sid()
+        );
         return;
     };
     let adopt = |output: &ActiveTransmitter| {
@@ -697,6 +735,10 @@ fn start_video_outputs(
             video_sender,
             output.state.clone(),
             &output.image,
+        );
+        info!(
+            "cast-switch: attaching video track {} ({entity}) to media {media_id}",
+            track.sid()
         );
         video.attach(media_id);
         HtmlMediaEntity {
@@ -713,6 +755,14 @@ fn start_video_outputs(
             .entity(entity)
             .try_insert(SelectedHtmlMediaEntity(adopt(&output.0)));
     }
+    if !(automatic.is_some() && shown && !has_automatic) && !(selected.is_some() && !has_selected) {
+        info!(
+            "cast-switch: nothing to attach for track {} ({entity}): active={} shown={shown} has_automatic={has_automatic} selected={} has_selected={has_selected}",
+            track.sid(),
+            automatic.is_some(),
+            selected.is_some()
+        );
+    }
 }
 
 fn video_track_is_now_unsubscribed(
@@ -723,6 +773,10 @@ fn video_track_is_now_unsubscribed(
     if !video_tracks.contains(trigger.target()) {
         return;
     }
+    info!(
+        "cast-switch: video track {} no longer subscribed",
+        trigger.target()
+    );
     #[cfg(target_arch = "wasm32")]
     commands
         .entity(trigger.target())
@@ -770,7 +824,16 @@ fn video_output_demanded<T: Component>(
     mut commands: Commands,
     tracks: Query<Has<Subscribed>>,
 ) {
-    if tracks.get(trigger.target()).unwrap_or(false) {
+    let subscribed = tracks.get(trigger.target()).unwrap_or(false);
+    info!(
+        "cast-switch: {} demands video output of {} (subscribed={subscribed})",
+        std::any::type_name::<T>()
+            .rsplit("::")
+            .next()
+            .unwrap_or_default(),
+        trigger.target()
+    );
+    if subscribed {
         #[cfg(target_arch = "wasm32")]
         commands.entity(trigger.target()).trigger(StartVideoOutputs);
     } else {
@@ -823,6 +886,7 @@ fn automatic_video_hidden(
     tracks: Query<Has<SelectedVideoTransmitter>>,
 ) {
     let entity = trigger.target();
+    info!("cast-switch: automatic video of {entity} hidden");
     #[cfg(target_arch = "wasm32")]
     commands.entity(entity).try_remove::<HtmlMediaEntity>();
     if !tracks.get(entity).unwrap_or(false) {

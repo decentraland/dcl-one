@@ -354,7 +354,7 @@ fn receiver_off(
         .entity(entity)
         .try_remove::<(ReceiverImage, ReceiverVolume)>();
     if receivers.iter().len() == 1 {
-        debug!("Receivers are now Off");
+        info!("cast-switch: last receiver {entity} removed, receivers are now Off");
         next_state.set(Receiver::Off);
     }
 }
@@ -388,7 +388,10 @@ fn transmission_kind(
         };
 
     if new_transmission_kind != **transmission_kind {
-        debug!("Changing transmission kind to {:?}", new_transmission_kind);
+        info!(
+            "cast-switch: transmission kind {:?} -> {:?} (presentations={has_presentations} screenshares={has_screenshares} active_casts={has_active_casts} casts={has_casts} streams={has_streams})",
+            **transmission_kind, new_transmission_kind
+        );
         next_transmission_kind.set(new_transmission_kind);
     }
 }
@@ -424,7 +427,7 @@ fn manage_casts(
     if highest_priority != old_active {
         let highest_priority = highest_priority
             .expect("Entity is available if any of the relationships are populated");
-        debug!("{highest_priority} is the transmitter with highest priority.");
+        info!("cast-switch: automatic source {old_active:?} -> {highest_priority}");
         if let Some(old_active) = old_active {
             commands
                 .entity(old_active)
@@ -634,6 +637,10 @@ fn clear_hidden_automatic_output(
     mut resized: EventWriter<TransmissionImageResized>,
 ) {
     if transmitters.contains(trigger.target()) {
+        info!(
+            "cast-switch: automatic output cleared as {} stopped being shown",
+            trigger.target()
+        );
         clear_automatic_output(&manager, &mut images, &mut resized);
     }
 }
