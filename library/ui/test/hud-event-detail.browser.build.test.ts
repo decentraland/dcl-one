@@ -30,4 +30,17 @@ describe('when the HUD event detail scrolls a description taller than the panel'
     expect(geometry.cover.left).toBeCloseTo(geometry.dialog.left, 1)
     expect(geometry.cover.right).toBeCloseTo(geometry.dialog.right, 1)
   })
+
+  it('should end the scroll with the Jump In row above the bottom fade', async () => {
+    const end = await browser.evaluate<{ jumpBottom: number; fadeTop: number }>(`(async()=>{
+      const jump = document.querySelector('[role=dialog] [aria-label^="Jump in to "]')
+      const scroller = jump.closest('[tabindex="0"]')
+      scroller.scrollTop = scroller.scrollHeight
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+      const fade = Number(/calc\\(100% - (\\d+(?:\\.\\d+)?)px\\)/.exec(getComputedStyle(scroller).maskImage)[1])
+      const k = scroller.getBoundingClientRect().height / scroller.offsetHeight
+      return { jumpBottom: jump.getBoundingClientRect().bottom, fadeTop: scroller.getBoundingClientRect().bottom - fade * k }
+    })()`)
+    expect(end.jumpBottom).toBeLessThanOrEqual(end.fadeTop + 1) // offsetHeight rounds to whole pixels
+  })
 })

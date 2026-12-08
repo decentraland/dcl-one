@@ -6023,6 +6023,10 @@
           "kind": "regular"
         },
         {
+          "name": "place-detail.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "place-live-tip.tsx",
           "kind": "regular"
         },
@@ -16014,7 +16018,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/events/EventDetail.module.css",
-      "sha256": "36b7594d4aa515f495af0006bb8f1d86f22923c51bd791b07359a786328869e7"
+      "sha256": "23e12acdad542ffd2735e8bddd0776cafb9f38bbbe40c55f1de7075f3b103c15"
     },
     {
       "path": "library/ui/apps/hud/features/events/EventDetail.tsx",
@@ -16586,7 +16590,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/places/PlaceDetail.module.css",
-      "sha256": "5795540211eca0317c4b19a8e5f6a9cc5d82377a12eb50e603b466c59c0e6163"
+      "sha256": "15db2b81d6838b1a6a37855ff40b045fa29f6fe0ce298cabce0c511aa755bd12"
     },
     {
       "path": "library/ui/apps/hud/features/places/PlaceDetail.tsx",
@@ -17091,6 +17095,10 @@
     {
       "path": "library/ui/apps/hud/test/browser/place-card-share.tsx",
       "sha256": "710ce3414ecb0a788048e6bfa8773e6a260184b6ef79aacb77540bac8dad9845"
+    },
+    {
+      "path": "library/ui/apps/hud/test/browser/place-detail.tsx",
+      "sha256": "66e3eab70929476498fb1aabf854ae1408e2a080ef3265b854eb6b89c3d08f26"
     },
     {
       "path": "library/ui/apps/hud/test/browser/place-live-tip.tsx",
@@ -51618,6 +51626,126 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/hud/test/browser/place-detail.tsx",
+      "to": "library/explorer-core/lib/hudScale.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-detail.tsx",
+      "to": "library/explorer-core/lib/hudScale.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-detail.tsx",
+      "to": "library/explorer-core/lib/hudScale.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-detail.tsx",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-detail.tsx",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-detail.tsx",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-detail.tsx",
+      "to": "library/ui/apps/hud/features/events/eventsStore.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-detail.tsx",
+      "to": "library/ui/apps/hud/features/events/eventsStore.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-detail.tsx",
+      "to": "library/ui/apps/hud/features/events/eventsStore.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-detail.tsx",
+      "to": "library/ui/apps/hud/features/places/PlaceDetail.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-detail.tsx",
+      "to": "library/ui/apps/hud/features/places/PlaceDetail.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-detail.tsx",
+      "to": "library/ui/apps/hud/features/places/PlaceDetail.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-detail.tsx",
+      "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-detail.tsx",
+      "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-detail.tsx",
+      "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-detail.tsx",
+      "to": "library/ui/apps/hud/styles/page.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-detail.tsx",
+      "to": "library/ui/apps/hud/styles/page.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-detail.tsx",
+      "to": "library/ui/apps/hud/styles/page.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-detail.tsx",
+      "to": "library/ui/apps/hud/styles/tokens.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-detail.tsx",
+      "to": "library/ui/apps/hud/styles/tokens.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-detail.tsx",
+      "to": "library/ui/apps/hud/styles/tokens.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-detail.tsx",
+      "to": "library/ui/foundations/foundations.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-detail.tsx",
+      "to": "library/ui/foundations/foundations.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-detail.tsx",
+      "to": "library/ui/foundations/foundations.css",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/hud/test/browser/place-live-tip.tsx",
       "to": "library/explorer-core/lib/hudScale.ts",
       "kind": "native:runtime"
@@ -84680,6 +84808,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/test/browser/place-card-share.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/test/browser/place-detail.tsx",
       "kind": "type"
     },
     {
