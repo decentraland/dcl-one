@@ -154,6 +154,9 @@ jobs:
       issues: write
       pull-requests: write
       actions: write
+    outputs:
+      open-pr: ${{ steps.report.outputs.open-pr }}
+      tests: ${{ steps.merge.outputs.tests }}
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -227,29 +230,53 @@ jobs:
           else
             gh api -X POST "$repo/git/refs" -f ref="refs/heads/$BRANCH" -f sha="$sha" > /dev/null
           fi
-      - name: Open or update the sync pull request
+      - name: Report on the sync pull request
+        id: report
         if: steps.merge.outputs.push
         env:
           TESTS: ${{ steps.merge.outputs.tests }}
-          PR_BODY: |
-            Automated sync of `main` into `auth-server`, built by the **SDK / Sync main into auth-server** workflow every day that the SDK or the protocol changed on `main`. Later changes merge onto this same branch while the pull request is open.
-
-            The merge only lands when it is clean: a conflict pushes nothing and asks @decentraland/sdk-team to resolve it on `chore/sync-main-into-auth-server`, and later runs build on that resolution. The API report and SDK snapshots are regenerated and the SDK tests run on every update.
-
-            Merge with **Create a merge commit**, never squash: squashing drops `main`'s commits from `auth-server`'s history, so every later sync replays changes `auth-server` already has. If it does get squashed, restore the ancestry with `git merge -s ours origin/main` on `auth-server`.
         run: |
           set -euo pipefail
           gh issue list --state open --search "\"$CONFLICT_TITLE\" in:title" --json number,title \
             --jq "map(select(.title == \"$CONFLICT_TITLE\")) | .[].number" \
             | while read -r issue; do gh issue close "$issue" --comment "Resolved: main now merges cleanly into \`$BRANCH\`."; done
-          tests="SDK tests on the merged tree: **$TESTS**"
           pr=$(gh pr list --base auth-server --head "$BRANCH" --state open \
                  --json number,isCrossRepository --jq 'map(select(.isCrossRepository | not)) | .[0].number // empty')
-          if [ -n "$pr" ]; then
-            gh pr comment "$pr" --body "Merged main at ${MAIN:0:10}. $tests"
-          else
-            gh pr create --base auth-server --head "$BRANCH" --title "chore: sync main into auth-server" \
-              --body "${PR_BODY}"$'\n'"$tests"
+          if [ -z "$pr" ]; then
+            echo "open-pr=true" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          gh pr comment "$pr" --body "Merged main at ${MAIN:0:10}. SDK tests on the merged tree: **$TESTS**"
           gh workflow run development.yml --ref "$BRANCH"
           gh workflow run bevy-explorer-ci.yml --ref "$BRANCH"
+  open-pr:
+    name: Open the sync pull request
+    needs: publish
+    if: needs.publish.outputs.open-pr == 'true'
+    runs-on: ${{ vars.RUNNER_LINUX_X86 || 'ubuntu-26.04' }}
+    timeout-minutes: 5
+    environment: auth-server-sync
+    permissions: {}
+    steps:
+      - name: App token limited to opening pull requests here
+        id: app
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          app-id: ${{ vars.AUTH_SERVER_SYNC_APP_ID }}
+          private-key: ${{ secrets.AUTH_SERVER_SYNC_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-pull-requests: write
+      - name: Open it
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          TESTS: ${{ needs.publish.outputs.tests }}
+          PR_BODY: |
+            Automated sync of `main` into `auth-server`, built by the **SDK / Sync main into auth-server** workflow every day that the SDK or the protocol changed on `main`. Later changes merge onto this same branch while the pull request is open.
+
+            The merge only lands when it is clean: a conflict pushes nothing and asks @decentraland/sdk-team to resolve it on `chore/sync-main-into-auth-server`, and later runs build on that resolution. The API report and SDK snapshots are regenerated and the SDK tests run on every update.
+
+            After approving, merge with **Create a merge commit**, never squash: squashing drops `main`'s commits from `auth-server`'s history, so every later sync replays changes `auth-server` already has. If it does get squashed, restore the ancestry with `git merge -s ours origin/main` on `auth-server`.
+        run: |
+          gh pr create --base auth-server --head "$BRANCH" --title "chore: sync main into auth-server" \
+            --body "${PR_BODY}"$'\n'"SDK tests on the merged tree: **$TESTS**"
