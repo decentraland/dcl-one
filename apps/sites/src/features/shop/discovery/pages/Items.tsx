@@ -26,6 +26,7 @@ import { listingKey } from "@shop/discovery/lib/listingKey";
 import { RARITIES, rarityLabel } from "@shop/discovery/lib/rarity";
 import { NAMES_ROUTE } from "@shop/discovery/lib/routes";
 import searchEmpty from "./assets/search-empty.svg?url";
+import gridPager from "../components/GridPager.module.css";
 import "../components/browselayout.css";
 import "./items.css";
 import { shopReads } from "@/data/lib/shop/reads";
@@ -240,7 +241,7 @@ export default function Items({ contracts, hideNames = false, seo, lockStatus, p
             {!paginated ? <LoadMore hasNextPage={infinite.hasNextPage} isFetching={infinite.isFetchingNextPage} isError={infinite.isFetchNextPageError} onLoadMore={infinite.fetchNextPage} /> : null}
           </>
         )}
-        {paginated && !correctingPage ? <Pager variant="catalogue" className="shop-grid-pager" previousLabel={t("overview.previous")} nextLabel={t("overview.next")} page={page} count={Math.max(pages, page + 1)} label={t("overview.carouselPages", { title: t("nav.collectibles") })} onChange={pickPage} /> : null}
+        {paginated && !correctingPage ? <Pager variant="catalogue" className={gridPager.pager} previousLabel={t("overview.previous")} nextLabel={t("overview.next")} page={page} count={Math.max(pages, page + 1)} label={t("overview.carouselPages", { title: t("nav.collectibles") })} onChange={pickPage} /> : null}
       </BrowseLayout>
     </div>
   );
