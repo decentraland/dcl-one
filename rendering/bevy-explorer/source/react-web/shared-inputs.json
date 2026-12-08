@@ -6007,6 +6007,10 @@
           "kind": "regular"
         },
         {
+          "name": "friends-panel.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "hud-menus.tsx",
           "kind": "regular"
         },
@@ -9680,6 +9684,10 @@
           "kind": "directory"
         },
         {
+          "name": "FriendEntry",
+          "kind": "directory"
+        },
+        {
           "name": "HintsButton",
           "kind": "directory"
         },
@@ -9813,6 +9821,10 @@
         },
         {
           "name": "RangeSlider",
+          "kind": "directory"
+        },
+        {
+          "name": "RarityTag",
           "kind": "directory"
         },
         {
@@ -10608,6 +10620,27 @@
       ]
     },
     {
+      "path": "library/ui/components/FriendEntry",
+      "entries": [
+        {
+          "name": "FriendEntry.figma.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "FriendEntry.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "FriendEntry.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "FriendEntry.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
       "path": "library/ui/components/HintsButton",
       "entries": [
         {
@@ -11075,6 +11108,14 @@
       "path": "library/ui/components/Pager",
       "entries": [
         {
+          "name": "PageNumber.figma.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "Pager.figma.ts",
+          "kind": "regular"
+        },
+        {
           "name": "Pager.module.css",
           "kind": "regular"
         },
@@ -11361,6 +11402,27 @@
         },
         {
           "name": "RangeSlider.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/RarityTag",
+      "entries": [
+        {
+          "name": "RarityTag.figma.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "RarityTag.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "RarityTag.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "RarityTag.tsx",
           "kind": "regular"
         }
       ]
@@ -15616,7 +15678,7 @@
     },
     {
       "path": "library/ui/apps/hud/design/Pager.tsx",
-      "sha256": "3e71317234cdfc2681e4e8bf91169ec3adcd8c891181ff1f70755b0b03f2af08"
+      "sha256": "9418f7abffcfd1b240947c92d2997852fd678eaa5f073f2d18f2ebaa8cae9591"
     },
     {
       "path": "library/ui/apps/hud/design/Rail.tsx",
@@ -16140,11 +16202,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/friends/FriendsPanel.module.css",
-      "sha256": "366f63de64b115e24c9be2091ed1e28d59ecde78c589aa6d4a53e2d6db8359dd"
+      "sha256": "942fc4ea9e6ef607ba90e49566508ae7cd0c24eee348a5d27b7d3b0e332caac3"
     },
     {
       "path": "library/ui/apps/hud/features/friends/FriendsPanel.tsx",
-      "sha256": "c2f18e6bf47cef05a9f9bc2f8434cf5a7e46a88030002b32307f28d82c6184a7"
+      "sha256": "937512d37ea22ae7e895d01a7de448ec9e8fb9d971cb5cf1a9a25e373be36e9a"
     },
     {
       "path": "library/ui/apps/hud/features/friends/MutualFriends.module.css",
@@ -17147,6 +17209,10 @@
       "sha256": "4e6343aac29fd70a94ec9ae3e73b42fbe153aa2dc58f442ee7b03d2c7385ef3a"
     },
     {
+      "path": "library/ui/apps/hud/test/browser/friends-panel.tsx",
+      "sha256": "4189f7994f6e33730fb90a661cdc72675078f863dce80ec1d053abaad462f87c"
+    },
+    {
       "path": "library/ui/apps/hud/test/browser/hud-menus.tsx",
       "sha256": "8c87939f8ae8b555fe1a503a1d1961fe54f5659347b4f44141642b006ef1ff71"
     },
@@ -17368,7 +17434,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/clicks.test.tsx",
-      "sha256": "3ee166e0faeaa08074e6d99816d5d68b8fb8b2687afc4f4beb17ac3da1555e89"
+      "sha256": "a356f6ef667f1ed8de1065dcfc03a3d151723a40f3337af7cce2a778bcea14d5"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/commerceSession.test.tsx",
@@ -19516,11 +19582,11 @@
     },
     {
       "path": "library/ui/apps/sites/events/AllEvents.module.css",
-      "sha256": "1b87d2570acf92d604383f0a7df3b9e10bd51537702b56c641c9063d83dd3321"
+      "sha256": "e98afa0b93658ed63864e3dd6b7f9aa7b56d1d22982e6a4db7f2b22dbe2b2839"
     },
     {
       "path": "library/ui/apps/sites/events/AllEvents.tsx",
-      "sha256": "7b7514489188c746a029ded79511ba719616f63f18f8766e0bf5fcce26021d00"
+      "sha256": "7f36d3ee1163ed516d6d39f254eb14c058185d72c4f3223870beacc170794a79"
     },
     {
       "path": "library/ui/apps/sites/events/Busy.module.css",
@@ -19644,7 +19710,7 @@
     },
     {
       "path": "library/ui/apps/sites/events/messages.ts",
-      "sha256": "af546874cc01f75d854457b4dcae41cae61c82dbd2456ff35bc95c4f9443fc2d"
+      "sha256": "05a79340c5c91c69cf69e28383f6bcf75a9d5ec4d9f0145ebaf7e269252a1e8f"
     },
     {
       "path": "library/ui/apps/sites/events/types.ts",
@@ -19960,11 +20026,11 @@
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileOwnerActions.module.css",
-      "sha256": "1dfd01a0e21b27e9004770fa09ac04fc25b06f4c4a95a9c62ae5b692d7cd9146"
+      "sha256": "6669410e44a8dc2f8eb9bcede91ff4a0ab03a3f3824cb0a3bec02bd9ca5cb747"
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileOwnerActions.tsx",
-      "sha256": "1748ae7f8435dde71f5a69e6a88c7d2947e37270f99025bae0a27adbce844cb7"
+      "sha256": "61ba86269420d7e65adca680f755e80d11cfa5323ee4071289c1057c40aea147"
     },
     {
       "path": "library/ui/apps/sites/profile/ProfilePlaces.module.css",
@@ -20360,11 +20426,11 @@
     },
     {
       "path": "library/ui/components/DateRangePicker/DateRangePicker.module.css",
-      "sha256": "a815faac3382b76cc45aeee2768912422e190f894465ff024498fa21f40b5d6b"
+      "sha256": "92e97558085f7fc069dc3ac93bb7cdc8b8c5ec58f2fed57ce546998242e80c66"
     },
     {
       "path": "library/ui/components/DateRangePicker/DateRangePicker.tsx",
-      "sha256": "b681b2d8d107a06c48f8264b7ff75358eea022dca039a27582c161c05169a277"
+      "sha256": "9412b1e8a1ccb510d3ddcad3b2d72b7aa5f142b85c1fef221e44e57445af9817"
     },
     {
       "path": "library/ui/components/DclLogo/DclLogo.tsx",
@@ -20429,6 +20495,14 @@
     {
       "path": "library/ui/components/FriendCTA/FriendCTA.tsx",
       "sha256": "3d2c544bd8fc90b34bbac62646194d174fedcee8402597b1bc6332a14770b0d8"
+    },
+    {
+      "path": "library/ui/components/FriendEntry/FriendEntry.module.css",
+      "sha256": "c7dd52fc302ff397303610e622af04a6c5160243c39fa7081d05b59be6be33f3"
+    },
+    {
+      "path": "library/ui/components/FriendEntry/FriendEntry.tsx",
+      "sha256": "797260c923ac9fa2865f37be1daeca9fe7a39e6b7ce842f25390cf7bc471aeee"
     },
     {
       "path": "library/ui/components/HintsButton/HintsButton.module.css",
@@ -20608,11 +20682,11 @@
     },
     {
       "path": "library/ui/components/Pager/Pager.module.css",
-      "sha256": "17cd6b1431c474d7f568e8b4745ba75d3e986a01924c3e3d2065dbd38fea4482"
+      "sha256": "8b591f5cbeffb9ec2287d62a2a89013c61dd591a087f613db80976c1119a3a7b"
     },
     {
       "path": "library/ui/components/Pager/Pager.tsx",
-      "sha256": "86efdcee39e753b122b6ab22a1fc437d2ab7f5378ea4fe67870c283f8a192b6b"
+      "sha256": "1a4d4681e38f93e8ea1b0bc2b433e7149e9614cda52de8ff478257d8cc4b2dff"
     },
     {
       "path": "library/ui/components/PaginationDots/PaginationDots.module.css",
@@ -20737,6 +20811,14 @@
     {
       "path": "library/ui/components/RangeSlider/RangeSlider.tsx",
       "sha256": "3d137cba916a116e5ab1017d02c0b6294242fe64b4f149913d0ec5116315abee"
+    },
+    {
+      "path": "library/ui/components/RarityTag/RarityTag.module.css",
+      "sha256": "4265f7825b4357d31b7d0b958473cff9c95964381a627d7c0a33381ad99dfd95"
+    },
+    {
+      "path": "library/ui/components/RarityTag/RarityTag.tsx",
+      "sha256": "635d72b7cfae751c0464cf9aa958dfbd7ea3a8c47adacdbff9613316be0a4c48"
     },
     {
       "path": "library/ui/components/ScrollThumb/ScrollThumb.module.css",
@@ -21052,7 +21134,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "c338aff686d2ebd5db596434e9d4e7bebddee87765cb9f4276b4d9aaf7ef8436"
+      "sha256": "0b661067064b8277540c1baea8e1935deb9607b55592030af19f2b76e0449946"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -21088,7 +21170,7 @@
     },
     {
       "path": "library/web-core/pageWindow.ts",
-      "sha256": "d03754098ac71147f14c76947a56bbcfa34fc607964d7553eaf5f9e21a4321bf"
+      "sha256": "98d811b035ff9e8bc812522f2927e2e15a57fbefb5f02df90e2ccdaf7d5e091c"
     },
     {
       "path": "library/web-core/status-copy.ts",
@@ -51427,6 +51509,66 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/hud/test/browser/friends-panel.tsx",
+      "to": "library/ui/apps/hud/features/friends/FriendsPanel.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/friends-panel.tsx",
+      "to": "library/ui/apps/hud/features/friends/FriendsPanel.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/friends-panel.tsx",
+      "to": "library/ui/apps/hud/features/friends/FriendsPanel.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/friends-panel.tsx",
+      "to": "library/ui/apps/hud/styles/page.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/friends-panel.tsx",
+      "to": "library/ui/apps/hud/styles/page.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/friends-panel.tsx",
+      "to": "library/ui/apps/hud/styles/page.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/friends-panel.tsx",
+      "to": "library/ui/apps/hud/styles/tokens.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/friends-panel.tsx",
+      "to": "library/ui/apps/hud/styles/tokens.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/friends-panel.tsx",
+      "to": "library/ui/apps/hud/styles/tokens.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/friends-panel.tsx",
+      "to": "library/ui/foundations/foundations.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/friends-panel.tsx",
+      "to": "library/ui/foundations/foundations.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/friends-panel.tsx",
+      "to": "library/ui/foundations/foundations.css",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/hud/test/browser/hud-menus.tsx",
       "to": "library/explorer-core/lib/cancelLayers.ts",
       "kind": "native:runtime"
@@ -75188,6 +75330,21 @@
     },
     {
       "from": "library/ui/apps/sites/profile/ProfileOwnerActions.tsx",
+      "to": "library/ui/components/FriendEntry/FriendEntry.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/ProfileOwnerActions.tsx",
+      "to": "library/ui/components/FriendEntry/FriendEntry.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/ProfileOwnerActions.tsx",
+      "to": "library/ui/components/FriendEntry/FriendEntry.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/ProfileOwnerActions.tsx",
       "to": "library/ui/foundations/icons/index.ts",
       "kind": "native:runtime"
     },
@@ -77527,6 +77684,36 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/FriendEntry/FriendEntry.tsx",
+      "to": "library/ui/components/FriendEntry/FriendEntry.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/FriendEntry/FriendEntry.tsx",
+      "to": "library/ui/components/FriendEntry/FriendEntry.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/FriendEntry/FriendEntry.tsx",
+      "to": "library/ui/components/FriendEntry/FriendEntry.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/FriendEntry/FriendEntry.tsx",
+      "to": "library/ui/text-styles.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/FriendEntry/FriendEntry.tsx",
+      "to": "library/ui/text-styles.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/FriendEntry/FriendEntry.tsx",
+      "to": "library/ui/text-styles.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/HintsButton/HintsButton.tsx",
       "to": "library/ui/components/HintsButton/HintsButton.module.css",
       "kind": "native:runtime"
@@ -78293,6 +78480,21 @@
     },
     {
       "from": "library/ui/components/Pager/Pager.tsx",
+      "to": "library/ui/components/NavArrow/NavArrow.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/Pager/Pager.tsx",
+      "to": "library/ui/components/NavArrow/NavArrow.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/Pager/Pager.tsx",
+      "to": "library/ui/components/NavArrow/NavArrow.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/Pager/Pager.tsx",
       "to": "library/ui/components/Pager/Pager.module.css",
       "kind": "native:runtime"
     },
@@ -78859,6 +79061,51 @@
     {
       "from": "library/ui/components/RangeSlider/RangeSlider.tsx",
       "to": "library/ui/components/RangeSlider/RangeSlider.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/RarityTag/RarityTag.tsx",
+      "to": "library/ui/components/RarityTag/RarityTag.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/RarityTag/RarityTag.tsx",
+      "to": "library/ui/components/RarityTag/RarityTag.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/RarityTag/RarityTag.tsx",
+      "to": "library/ui/components/RarityTag/RarityTag.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/RarityTag/RarityTag.tsx",
+      "to": "library/ui/foundations/theme.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/RarityTag/RarityTag.tsx",
+      "to": "library/ui/foundations/theme.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/RarityTag/RarityTag.tsx",
+      "to": "library/ui/foundations/theme.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/RarityTag/RarityTag.tsx",
+      "to": "library/ui/text-styles.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/RarityTag/RarityTag.tsx",
+      "to": "library/ui/text-styles.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/RarityTag/RarityTag.tsx",
+      "to": "library/ui/text-styles.ts",
       "kind": "test:runtime"
     },
     {
@@ -80528,6 +80775,21 @@
     },
     {
       "from": "library/ui/index.ts",
+      "to": "library/ui/components/FriendEntry/FriendEntry.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/FriendEntry/FriendEntry.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/FriendEntry/FriendEntry.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
       "to": "library/ui/components/HintsButton/HintsButton.tsx",
       "kind": "native:runtime"
     },
@@ -81094,6 +81356,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/RangeSlider/RangeSlider.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/RarityTag/RarityTag.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/RarityTag/RarityTag.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/RarityTag/RarityTag.tsx",
       "kind": "test:runtime"
     },
     {
@@ -84958,6 +85235,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/test/browser/friends-panel.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/test/browser/hud-menus.tsx",
       "kind": "type"
     },
@@ -87113,6 +87395,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/FriendEntry/FriendEntry.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/HintsButton/HintsButton.tsx",
       "kind": "type"
     },
@@ -87314,6 +87601,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/RangeSlider/RangeSlider.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/RarityTag/RarityTag.tsx",
       "kind": "type"
     },
     {
