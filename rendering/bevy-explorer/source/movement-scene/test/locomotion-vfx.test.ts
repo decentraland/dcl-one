@@ -14,9 +14,10 @@ import { CHARACTER_ANIMATOR, LOCOMOTION } from '../src/character-animator'
 import { AIR_JUMP_SOUND, Foot, Footstep, STEPS } from '../src/sounds'
 import { AIR_JUMP_COOLDOWN, MAX_TICK_TIME } from '../src/constants'
 import { GlideProp } from '../src/glide-prop'
+import { noSlope, Slope } from '../src/slope'
 import { initialVState } from '../src/vertical'
 import { DUST_TILES, LUMP_OPACITY, LUMP_SIZE } from '../tools/textures'
-import { DT, model, Player } from './player'
+import { DT, model, on, Player } from './player'
 import { seeded } from './random'
 import { Heard, name, Scene, STEP } from './scene'
 
@@ -26,13 +27,21 @@ const GROUND: Glide = { gliding: false, horizontalSpeed: 0 }
 const step = (src: string, foot: Foot = 'right'): Footstep => ({ src, foot })
 
 // The player with the scene's animation, sounds and effects (scene.ts) each tick, as index.ts drives them: the model
-// steps, and the scene reads its state and the feet's height. The events of every tick, as the effects take them.
+// steps on its slope, and the scene reads its state, the slope and the feet's height. The events of every tick, as
+// the effects take them.
 class EventPlayer extends Player {
-  readonly scene = new Scene()
+  readonly scene: Scene
+  // how the avatar moves across the ground, as the scene hands it to the animation (standing still by default)
+  moving: Partial<ModelState> = {}
 
-  override tick(onGround: boolean, frames = 1) {
-    super.tick(onGround, frames)
-    this.scene.tick(this.model(onGround), this.s.y, frames * DT)
+  constructor(vfx?: ConstructorParameters<typeof Scene>[0]) {
+    super()
+    this.scene = new Scene(vfx)
+  }
+
+  override tick(onGround: boolean, frames = 1, slope: Slope = noSlope()) {
+    super.tick(onGround, frames, slope)
+    this.scene.tick(this.model(onGround, { ...this.moving, slope }), this.s.y, frames * DT)
   }
 
   get events(): MovementEvents[] {
@@ -764,5 +773,46 @@ test("a streak's front end stays 0.5 to 1 m behind the glider's wing as it grows
       const behind = -(position.z + axis.z * front)
       assert.ok(behind >= 0.5 && behind <= 1, `${behind} m behind the wing at ${t} s, ${length} m long`)
     }
+  }
+})
+
+// The effects on a steep face follow its sounds: a slide puffs no footstep dust; reaching the ground at its foot is a
+// landing, with its dust, after a drop of more than the landing sound's 0.5 m only; a jump pressed on the slide is an
+// air jump, with its ring, and one pressed stuck on the face a ground jump, with its dust.
+test("a slide down a steep face puffs no footstep dust, and its foot, a jump on it and its ring follow their sounds", () => {
+  // running on the ground, then `ticks` sliding down a 60 degree face, then the ground at its foot: drops of 0.46 m
+  // and 0.51 m either side of the landing sound's, and a long one
+  for (const ticks of [19, 20, 80]) {
+    const feet = new Recorder()
+    const player = new EventPlayer(new LocomotionVfx(new Recorder(), new Recorder(), feet, new WindRecorder()))
+    player.moving = { gait: 'run', horizontalSpeed: 6 }
+    player.ticks(120, true)
+    const running = feet.bursts.length
+    assert.ok(running > 0, 'running on the ground puffs')
+    const top = player.s.y
+    player.ticks(ticks, false, on(60))
+    assert.equal(feet.bursts.length, running, `${ticks} ticks of a slide: no footstep puff`)
+    player.tick(true)
+    const drop = top - player.s.y
+    player.ticks(30, true)
+    const { jumps, landings } = dustAndSounds(player.scene.heard)
+    assert.deepEqual(landings[0], landings[1], `a slide's drop of ${drop.toFixed(2)} m: the landing's dust with its sound`)
+    assert.deepEqual(landings[1], drop > 0.5 ? [120 + ticks] : [], `a slide's drop of ${drop.toFixed(2)} m`)
+    assert.deepEqual(jumps, [[], []])
+    assert.deepEqual(player.ticksOf('airJump'), [])
+  }
+  for (const stuck of [false, true]) {
+    const player = new EventPlayer()
+    player.ticks(60, true)
+    player.ticks(20, false, on(60, stuck))
+    player.press()
+    player.tick(false, 1, on(60, stuck))
+    player.release()
+    player.ticks(40, false, on(60, stuck))
+    const { jumps } = dustAndSounds(player.scene.heard)
+    const ring = ringAndSound(player.scene.heard)
+    assert.deepEqual(jumps[0], jumps[1], 'the jump dust with its sound')
+    assert.deepEqual(ring[0], ring[1], 'the ring with its sound')
+    assert.deepEqual([jumps[0], ring[0]], stuck ? [[80], []] : [[], [80]], stuck ? 'stuck: a ground jump' : 'sliding: an air jump')
   }
 })

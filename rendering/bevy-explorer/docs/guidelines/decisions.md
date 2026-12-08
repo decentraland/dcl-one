@@ -1576,9 +1576,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   - A particle system has one lifetime, where unity-explorer gives each particle its own.
   - The dust and the ring are camera-facing particles, not lit dust meshes: each plays a sprite
     sheet of a lit lump that the scene bakes (`movement-scene/tools/textures.ts`). unity-explorer
-    lights a dust mesh with a plain white texture, so it has no texture to take. The sheet grows,
-    holds and shrinks the lump away, which the SDK's linear colour and size over a particle's life
-    cannot do.
+    lights a dust mesh with a plain white texture, so it has no texture to take. The sheet grows
+    the lump, holds it and melts it away, which the SDK's linear colour and size over a particle's
+    life cannot do.
   - The engine turns a camera-facing particle to the camera alone and starts every particle of a
     system at one rotation, so the lumps differ in size, not in turn.
   - The ring's lumps leave faster than unity-explorer's, so the ring reaches its width while its
