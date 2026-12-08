@@ -1617,7 +1617,16 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     a particle's age alone, so the lumps of one burst cannot differ. The scene bakes four sheets,
     the mesh from four sides a quarter turn apart, and each emitter of a pool plays its own; the
     emitters take turns, so successive puffs, the two feet and a step's walk, jog and run puffs
-    show different sides. The lumps of one burst show one side, as unity-explorer's do from one
+    show different sides. Each emitter also rolls its lumps in the screen plane by a start angle
+    of its own, spread evenly across 60° about upright among the emitters that take turns (a
+    pool's, or a gait's on both feet), so successive puffs are also turned differently.
+    unity-explorer's lumps turn not at all: its VFX graphs (`AvatarFootstepVfx.vfx` for the steps,
+    the jump and the landing, `AvatarAirJumpVfx.vfx` for the ring) set no angle and no angular
+    velocity, integrate none (angular integration None) and orient no mesh, so every lump starts
+    at 0°, with no random start angle, and spins at 0°/s. The SDK gives one start rotation and one
+    rotation over time to a whole particle system, so a per-emitter roll is the variety a scene
+    can give; within 60° the sheets' light, from above, stays above. No lump spins, as none of
+    unity-explorer's does. The lumps of one burst show one side, as unity-explorer's do from one
     camera.
   - The ring's lumps hold whole for most of their life on sheets of their own and melt quickly at
     its end, where unity-explorer's shrink over lives drawn from 0.1 to 0.3 s: with one lifetime for

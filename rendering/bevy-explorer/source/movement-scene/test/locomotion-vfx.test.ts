@@ -9,7 +9,7 @@ import { ModelState } from '../src/animation-parameters'
 import {
   ANKLE_HEIGHT, BurstEmitters, BurstPool, DUST, DUST_FRAMES, DUST_INTERVAL, DUST_SHEET, DUST_SIDES, DUST_TICK, dustSheet,
   Emitter, FOOT_DUST, FootDust, Glide, GLIDER_WIND, GliderWind, JOG_DUST, LEAD_FRAME, LocomotionVfx, MovementEvents, RING,
-  RING_SIDES, ringSheet, RUN_DUST, slotsFor, STEP_LEAD, StepGait, StepsAhead, Wind, WIND_PARTICLES,
+  RING_SIDES, ringSheet, ROLL_ARC, RUN_DUST, slotsFor, STEP_LEAD, StepGait, StepsAhead, Wind, WIND_PARTICLES,
 } from '../src/locomotion-vfx'
 import { CHARACTER_ANIMATOR, LOCOMOTION } from '../src/character-animator'
 import { AIR_JUMP_SOUND, Foot, Footstep, SoundTick, STEP_MARKS, STEPS } from '../src/sounds'
@@ -21,6 +21,7 @@ import {
   DUST_SIDES as BAKED_SIDES, DUST_TILES, dustFile, LUMP_OPACITY, LUMP_SIZE, RING_OPACITY, RING_SIDES as BAKED_RING_SIDES,
   RING_SIZE, ringFile,
 } from '../tools/textures'
+import { REFERENCE } from './fixtures/reference-vfx'
 import { DT, model, on, Player } from './player'
 import { seeded } from './random'
 import { Heard, name, Scene, STEP } from './scene'
@@ -1078,6 +1079,82 @@ test("a jogging and a running step's puffs: lumps kicked back low along the grou
 
 const isPlaying = (e: Entity) => ParticleSystem.get(e).playbackState === PBParticleSystem_PlaybackState.PS_PLAYING
 const emitting = (e: Entity) => isPlaying(e) && ParticleSystem.get(e).active !== false
+
+// degrees clockwise on screen: the roll the engine gives a camera-facing particle of `entity` at its start, the Euler Z
+// angle of its start rotation, in (-180, 180]
+function rollOf(entity: Entity): number {
+  const { x, y, z, w } = ParticleSystem.get(entity).initialRotation ?? Quaternion.Identity()
+  return (Math.atan2(2 * (x * y + w * z), 1 - 2 * (x * x + z * z)) * 180) / Math.PI
+}
+// how far apart two rolls are, in degrees
+const rollGap = (a: number, b: number) => Math.abs(a - b)
+
+// The rolls of the emitters `burst` plays in turn, one burst at a time, each after the last one's particles are gone,
+// round the emitters twice: `burst(k, now)` plays the kth burst at `now` and returns the emitter that started playing.
+function rollsInTurn(count: number, tick: (now: number) => void, burst: (k: number, now: number) => Entity): number[] {
+  const rolls: number[] = []
+  for (let k = 0; k < 2 * count; k++) {
+    const now = 10 + k
+    for (let t = now - 1 + DT; t < now; t += DT) tick(t)
+    tick(now)
+    rolls.push(rollOf(burst(k, now)))
+  }
+  return rolls
+}
+
+// Each set of emitters that take turns: n rolls spread evenly across ROLL_ARC about upright, and each burst's at least
+// a third of the arc from the one before it, round to the first again.
+function assertRolledApart(effect: string, rolls: number[], n: number) {
+  const set = [...new Set(rolls.map((r) => r.toFixed(6)))].map(Number).sort((a, b) => a - b)
+  assert.equal(set.length, n, `${effect}: a roll of its own for each of ${n} emitters, rolls ${rolls.map((r) => r.toFixed(1))}`)
+  set.forEach((r, i) => assert.ok(Math.abs(r - ROLL_ARC * (i / (n - 1) - 0.5)) < 1e-6,
+    `${effect}: rolls ${set.map((x) => x.toFixed(1))} spread evenly across ${ROLL_ARC} degrees about upright`))
+  for (let k = 1; k < rolls.length; k++) {
+    assert.ok(rollGap(rolls[k], rolls[k - 1]) >= ROLL_ARC / 3 - 1e-6,
+      `${effect}: bursts ${k - 1} and ${k} rolled ${rolls[k - 1].toFixed(1)} and ${rolls[k].toFixed(1)} degrees`)
+  }
+}
+
+test("each emitter rolls its lumps its own way, apart from the emitters before and after it in turn, and none spins, as the reference client's lumps do not", () => {
+  // the reference client's lumps: meshes all turned the same way, none spinning
+  assert.equal(REFERENCE.lumps.code.angularVelocity, 0)
+  const pools = [['jump dust', DUST, DUST_INTERVAL], ['air jump ring', RING, AIR_JUMP_COOLDOWN]] as const
+  for (const [effect, pool] of pools) {
+    const emitters = new BurstEmitters(pool)
+    const before = new Set([...engine.getEntitiesWith(ParticleSystem)].map(([entity]) => entity))
+    emitters.init(engine.PlayerEntity)
+    const entities = [...engine.getEntitiesWith(ParticleSystem)].map(([entity]) => entity).filter((e) => !before.has(e))
+    for (const e of entities) assert.equal(ParticleSystem.get(e).rotationOverTime, undefined, `${effect}: no spin`)
+    const rolls = rollsInTurn(pool.poolSize, (now) => emitters.tick(now), (_, now) => {
+      const was = entities.filter(playing)
+      assert.ok(emitters.burst(now))
+      const [started] = entities.filter((e) => playing(e) && !was.includes(e))
+      return started
+    })
+    assertRolledApart(effect, rolls, pool.poolSize)
+  }
+  // a gait's footstep dust: the feet take turns, so its emitters on both feet take turns
+  for (const gait of ['walk', 'jog', 'run'] as const) {
+    const footDust = new FootDust()
+    footDust.init()
+    const [left, right] = footDust.feet
+    for (const foot of [left, right]) {
+      for (const e of emittersOf(foot)) assert.equal(ParticleSystem.get(e).rotationOverTime, undefined, `${gait}: no spin`)
+    }
+    facing(0)
+    writeBack(left, Vector3.create(0, 0.1, 0.3))
+    writeBack(right, Vector3.create(0, 0.1, -0.3))
+    const effect = { walk: FOOT_DUST, jog: JOG_DUST, run: RUN_DUST }[gait]
+    const rolls = rollsInTurn(2 * effect.poolSize, (now) => footDust.tick(now), (k, now) => {
+      const foot = k % 2 === 0 ? left : right
+      const was = puffing(foot)
+      assert.ok(footDust.burst(now, gait, k % 2 === 0 ? 'left' : 'right'))
+      const [started] = puffing(foot).filter((e) => !was.includes(e))
+      return started
+    })
+    assertRolledApart(`${gait} footsteps`, rolls, 2 * effect.poolSize)
+  }
+})
 
 test("the glider's wind waits stopped in two emitters by the glider's wing, 2.6 m up, facing back and turned out to each side", () => {
   const wind = new GliderWind()
