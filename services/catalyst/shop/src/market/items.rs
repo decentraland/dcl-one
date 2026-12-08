@@ -883,7 +883,7 @@ async fn winners_from_offers(
     }
     match item_offer::gate(&mut *conn, now).await? {
         item_offer::Gate::Live(reason) => {
-            item_offer::count_winners_read(Some(&reason));
+            item_offer::count_winners_read(Some(reason.label()));
             Ok((read_item_winners(conn, rate, now, since).await?, false))
         }
         item_offer::Gate::Serve { live } => {
