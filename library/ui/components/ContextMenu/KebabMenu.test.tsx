@@ -153,6 +153,16 @@ describe('KebabMenu', () => {
     expect(document.activeElement).toBe(hosted)
   })
 
+  it('without a host cancel, stops Shift+Tab from its menu on its button', () => {
+    render(<KebabMenu label="Options" items={() => [{ label: 'A' }]} />)
+    const button = screen.getByRole('button', { name: 'Options' })
+    fireEvent.keyDown(button, { key: 'ArrowDown' })
+    const moved = fireEvent.keyDown(screen.getByRole('menuitem', { name: 'A' }), { key: 'Tab', shiftKey: true })
+    expect(moved).toBe(false)
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(document.activeElement).toBe(button)
+  })
+
   it('with a host cancel, leaves the arrow keys on its closed button to the host', () => {
     render(<KebabMenu label="Options" items={() => [{ label: 'A' }]} whileOpen={() => () => undefined} />)
     const outer = vi.fn()

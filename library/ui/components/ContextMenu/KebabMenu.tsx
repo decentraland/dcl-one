@@ -48,9 +48,9 @@ export interface KebabMenuProps {
 
 /**
  * A kebab button that opens a ContextMenu below it, right-aligned, moved right when that would cross the viewport's
- * left edge. It closes on a press outside. Without a host's cancel (`whileOpen`), opening it moves the focus to its
- * first row, and Down or Up on the button opens it on its first or last row. With one, as in the Explorer HUD, a
- * pointer press leaves the focus on the button and the arrow keys on a closed menu stay the host's.
+ * left edge. It closes on a press outside. Without a host's cancel (`whileOpen`), Down or Up on the button opens it on
+ * its first or last row, and outside a dialog a pointer press also moves the focus to its first row. With one, as in
+ * the Explorer HUD, a pointer press leaves the focus on the button and the arrow keys on a closed menu stay the host's.
  */
 export function KebabMenu({ label, items, size = 'md', onClosed, whileOpen, trigger: drawTrigger }: KebabMenuProps) {
   const [open, setOpen] = useState(false)
@@ -151,7 +151,8 @@ export function KebabMenu({ label, items, size = 'md', onClosed, whileOpen, trig
     onClick: (event) => {
       if (open) close()
       else {
-        focusOnOpen.current = !hosted || pressedWith(event) === 'keyboard' ? 'first' : false
+        // In a dialog's portal a pointer press leaves the focus on the button too, where Tab enters the menu.
+        focusOnOpen.current = (!hosted && !portal) || pressedWith(event) === 'keyboard' ? 'first' : false
         setOpen(true)
       }
     },
@@ -180,7 +181,11 @@ export function KebabMenu({ label, items, size = 'md', onClosed, whileOpen, trig
             close()
             event.preventDefault()
             event.stopPropagation()
-          } else if (event.key === 'Tab') close()
+          } else if (event.key === 'Tab') {
+            close()
+            // Shift+Tab stops on the button the focus went back to, as it does from a dialog's menu.
+            if (event.shiftKey) event.preventDefault()
+          }
           return
         }
         if (!portal || event.key !== 'Tab' || event.defaultPrevented) return
