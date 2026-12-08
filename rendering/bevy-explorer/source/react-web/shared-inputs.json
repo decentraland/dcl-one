@@ -4024,6 +4024,10 @@
           "kind": "directory"
         },
         {
+          "name": "sound",
+          "kind": "directory"
+        },
+        {
           "name": "startup",
           "kind": "directory"
         },
@@ -4147,14 +4151,6 @@
         },
         {
           "name": "ReactionLane.tsx",
-          "kind": "regular"
-        },
-        {
-          "name": "buttonSounds.test.ts",
-          "kind": "regular"
-        },
-        {
-          "name": "buttonSounds.ts",
           "kind": "regular"
         },
         {
@@ -5452,6 +5448,31 @@
       ]
     },
     {
+      "path": "library/ui/apps/hud/features/sound",
+      "entries": [
+        {
+          "name": "UiSoundRoot.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "uiSounds.test.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "uiSounds.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "usePanelSounds.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "usePanelSounds.ts",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
       "path": "library/ui/apps/hud/features/startup",
       "entries": [
         {
@@ -6496,6 +6517,10 @@
         },
         {
           "name": "systemPanel.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "uiSoundRoot.test.tsx",
           "kind": "regular"
         },
         {
@@ -12332,6 +12357,10 @@
       "sha256": "db397fc04bacb8259322faebed4fb992af1c65611916c5ddfa088e6757d5ebba"
     },
     {
+      "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/uiSound.ts",
+      "sha256": "9f90fd39e33dda8fe012b425ae278a693cfe9c7ce4ba192f6f161b8cca544eca"
+    },
+    {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/urns.ts",
       "sha256": "7ac89d5678a8529be8f254d085258633d6323c7ef027f85e5017455929d816ab"
     },
@@ -12664,6 +12693,10 @@
       "sha256": "103345c76feed8bb0c7dd8f80524407c4cc692718acf0e30685736c328d50660"
     },
     {
+      "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeUiSound.test.ts",
+      "sha256": "de90333dc2ee04867340cf00d6c3414e867a63c853b9e040ebce3fa96eb1587d"
+    },
+    {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeVoice.test.ts",
       "sha256": "0b6c48ce718ce73b3a9da5eaf0a8af02553ac95509c81c1db8169dc02304fff3"
     },
@@ -12817,7 +12850,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "sha256": "423811b6e48519a3c96b458f46fe09496378dbd3a703b0d92970fe45df26b14a"
+      "sha256": "0165fd43fdec86b56e6d3c165873044abca4d96f406e75456fd03fbe368304a4"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/vite.config.ts",
@@ -12901,6 +12934,7 @@
     "rendering/bevy-explorer/source/react-web/src/test/bridgeSkyTime.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgeTextureOptimization.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgeTravel.test.ts",
+    "rendering/bevy-explorer/source/react-web/src/test/bridgeUiSound.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgeVoice.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgeVoiceChat.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/connectivityApi.test.ts",
@@ -13043,7 +13077,7 @@
     },
     {
       "path": "library/explorer-core/engine/protocol.ts",
-      "sha256": "183a355da219114312039e99e7448a835a5e0650d8c8e659fe10ad9b09390711"
+      "sha256": "7c76f00be8395f648aa4c4d5fb4867e3cef9a3bd1853f1fef2f421374e202a04"
     },
     {
       "path": "library/explorer-core/engine/requestIds.ts",
@@ -13791,7 +13825,7 @@
     },
     {
       "path": "library/ui/apps/hud/App.tsx",
-      "sha256": "57d8ece3090ebb679346083b7af9aefa202577d6dd000324c27d4345a263925c"
+      "sha256": "0b1f8c6b0d7f4278af17c704eb803c52225146102a7517880618f0a535424e2c"
     },
     {
       "path": "library/ui/apps/hud/assets/backpack/add-gradient.webp",
@@ -15575,7 +15609,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/chat/Chat.tsx",
-      "sha256": "326c2b584b46f4458e930d65dd3f80178dcd2847345e60c4402ea23bbe6a10de"
+      "sha256": "afbd787528f2fa29810863a41d6bbfbe1f49b966fb2d6628f56ad94c3e95fbf9"
     },
     {
       "path": "library/ui/apps/hud/features/chat/ChatIcons.tsx",
@@ -15636,14 +15670,6 @@
     {
       "path": "library/ui/apps/hud/features/chat/ReactionLane.tsx",
       "sha256": "dc782b4cf635087872b4972456228286157d0166a653b13a44f8c72b9d95d9ae"
-    },
-    {
-      "path": "library/ui/apps/hud/features/chat/buttonSounds.test.ts",
-      "sha256": "78514611aee50fba8d43ff350e4673b3031cc87da9ffa7d4fb8cac9fa0cd7e74"
-    },
-    {
-      "path": "library/ui/apps/hud/features/chat/buttonSounds.ts",
-      "sha256": "90a2c25a9461ad8d2a046b1d2929cb7d4baa6d7509d918e8568ff5012c46c1ae"
     },
     {
       "path": "library/ui/apps/hud/features/chat/chatIdentity.ts",
@@ -15723,7 +15749,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/communities/CommunityModal.tsx",
-      "sha256": "1f41c7a26009b06c8844d824c6859ae98641fa4d675524df349df21201a11fcc"
+      "sha256": "56b8853ef548003edf27bfa34a1dc8cfb9134bdfd48437ef7675eb47d554a79c"
     },
     {
       "path": "library/ui/apps/hud/features/communities/InviteToCommunity.tsx",
@@ -15763,7 +15789,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/debug/DebugPanel.tsx",
-      "sha256": "f25c520dd94bba60dd46dc8c4ddf3560d1306743f14f6176633ac66cfc061a46"
+      "sha256": "61959345d01157401cddab54ffb939ae53db2b7de5ece610a6643867bf44318e"
     },
     {
       "path": "library/ui/apps/hud/features/debug/FpsMeter.module.css",
@@ -15799,7 +15825,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/editorHost/CreatePage.tsx",
-      "sha256": "db2aa64899d782823b83e625c007d270339f5c253b7eab52b843fdc7c630a249"
+      "sha256": "d0b9fae31d88caecbcf022db66f533da5243c2aa50d62934f62ca35de6a4b1ce"
     },
     {
       "path": "library/ui/apps/hud/features/editorHost/DeployConfirm.module.css",
@@ -15831,7 +15857,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/emotes/EmotesWheel.tsx",
-      "sha256": "92f4eb9cdf4c261987eb5006435b7fc871775451893eae7c8fc3bf4ce828b666"
+      "sha256": "4fa59c7f9308d9ae27697eabc0f17aa27f2b5db6c7cb94e93d5f724bfce31c00"
     },
     {
       "path": "library/ui/apps/hud/features/engine/AvatarDragSurface.module.css",
@@ -15999,7 +16025,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/friends/FriendsPanel.tsx",
-      "sha256": "c531e79e1aa6a6b545a03e398b095f136d672fd10c41dec5bb7e354e4fec3cc1"
+      "sha256": "c2f18e6bf47cef05a9f9bc2f8434cf5a7e46a88030002b32307f28d82c6184a7"
     },
     {
       "path": "library/ui/apps/hud/features/friends/MutualFriends.module.css",
@@ -16367,7 +16393,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/menu/MainMenuShell.tsx",
-      "sha256": "0283d958b07fddca235750ea66e9a99c82c1198b096d7a9a72cdba6d0bef1431"
+      "sha256": "169e2742558e560fbe73f0a8e9080fcc3c09bada0b586cdfe931e15df4b48cfc"
     },
     {
       "path": "library/ui/apps/hud/features/menu/MenuBackdrop.module.css",
@@ -16647,7 +16673,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "fd3d05da730fda677e9efc2596d3bc54987cc1ca84d31a1e2f813adea771ed96"
+      "sha256": "d847cfb87e3c442185468f50962515caac7ccbddc1b2a1c6f7933e6a89cdc8c4"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -16748,6 +16774,26 @@
     {
       "path": "library/ui/apps/hud/features/sidebar/useRailPopover.ts",
       "sha256": "bab463598128a272869f9b04699104d7332edf0a747713abe993ee046d5cbfd4"
+    },
+    {
+      "path": "library/ui/apps/hud/features/sound/UiSoundRoot.tsx",
+      "sha256": "0795fa2a5e15dfe5e58d893462f5a1301749a393ab66df7d127f707efdcd2d48"
+    },
+    {
+      "path": "library/ui/apps/hud/features/sound/uiSounds.test.ts",
+      "sha256": "092b716184a167ffce585accfafce0b419f36e992f0b7afed6e0d9f4cc9a0f61"
+    },
+    {
+      "path": "library/ui/apps/hud/features/sound/uiSounds.ts",
+      "sha256": "f23d1f3e1c6858746d98ef6303d6e04068b710a4445cd1394abdab7847ab0b73"
+    },
+    {
+      "path": "library/ui/apps/hud/features/sound/usePanelSounds.test.tsx",
+      "sha256": "7d070b7d4cb83238e053c0741e3585845c27d0305f9987a9f72ba75d45809106"
+    },
+    {
+      "path": "library/ui/apps/hud/features/sound/usePanelSounds.ts",
+      "sha256": "b35a0c813407e74e0ba09cfb2475817d2f91051644cce6d650426d068c188f2d"
     },
     {
       "path": "library/ui/apps/hud/features/startup/GuestOrSignUp.module.css",
@@ -17151,7 +17197,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/chat.clicks.test.tsx",
-      "sha256": "a4ff55ed7735be86df8416902b141dbbdcc1efa498cf080a649e70b97680f61d"
+      "sha256": "cba4f227d9debb5996e505383333c37d5551b651bd559a587527b0ca4aa9eaba"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/chat.render.test.tsx",
@@ -17576,6 +17622,10 @@
     {
       "path": "library/ui/apps/hud/test/hosted/systemPanel.test.tsx",
       "sha256": "0eb88901c247cabc269f8c1f3dfaafd9f335578d74db0c29a3ff8a1519de1243"
+    },
+    {
+      "path": "library/ui/apps/hud/test/hosted/uiSoundRoot.test.tsx",
+      "sha256": "b9e9ebb215635700fd76235c38ced7608bead07bb045e3a1a0913a2c5ed261dd"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/voiceChat.test.tsx",
@@ -25178,6 +25228,36 @@
     },
     {
       "from": "library/ui/apps/hud/App.tsx",
+      "to": "library/ui/apps/hud/features/sound/UiSoundRoot.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/App.tsx",
+      "to": "library/ui/apps/hud/features/sound/UiSoundRoot.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/App.tsx",
+      "to": "library/ui/apps/hud/features/sound/UiSoundRoot.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/App.tsx",
+      "to": "library/ui/apps/hud/features/sound/usePanelSounds.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/App.tsx",
+      "to": "library/ui/apps/hud/features/sound/usePanelSounds.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/App.tsx",
+      "to": "library/ui/apps/hud/features/sound/usePanelSounds.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/App.tsx",
       "to": "library/ui/apps/hud/features/startup/StartupFlow.tsx",
       "kind": "native:runtime"
     },
@@ -29048,21 +29128,6 @@
     },
     {
       "from": "library/ui/apps/hud/features/chat/Chat.tsx",
-      "to": "library/ui/apps/hud/features/chat/buttonSounds.ts",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/chat/Chat.tsx",
-      "to": "library/ui/apps/hud/features/chat/buttonSounds.ts",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/chat/Chat.tsx",
-      "to": "library/ui/apps/hud/features/chat/buttonSounds.ts",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/chat/Chat.tsx",
       "to": "library/ui/apps/hud/features/chat/chatIdentity.ts",
       "kind": "native:runtime"
     },
@@ -30244,21 +30309,6 @@
     {
       "from": "library/ui/apps/hud/features/chat/ReactionLane.tsx",
       "to": "library/ui/apps/hud/features/chat/reactionMotion.ts",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/chat/buttonSounds.test.ts",
-      "to": "library/ui/apps/hud/features/chat/buttonSounds.ts",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/chat/buttonSounds.test.ts",
-      "to": "library/ui/apps/hud/features/chat/buttonSounds.ts",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/chat/buttonSounds.test.ts",
-      "to": "library/ui/apps/hud/features/chat/buttonSounds.ts",
       "kind": "test:runtime"
     },
     {
@@ -48412,6 +48462,51 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/hud/features/sound/UiSoundRoot.tsx",
+      "to": "library/ui/apps/hud/features/sound/uiSounds.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/sound/UiSoundRoot.tsx",
+      "to": "library/ui/apps/hud/features/sound/uiSounds.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/sound/UiSoundRoot.tsx",
+      "to": "library/ui/apps/hud/features/sound/uiSounds.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/sound/uiSounds.test.ts",
+      "to": "library/ui/apps/hud/features/sound/uiSounds.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/sound/uiSounds.test.ts",
+      "to": "library/ui/apps/hud/features/sound/uiSounds.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/sound/uiSounds.test.ts",
+      "to": "library/ui/apps/hud/features/sound/uiSounds.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/sound/usePanelSounds.test.tsx",
+      "to": "library/ui/apps/hud/features/sound/usePanelSounds.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/sound/usePanelSounds.test.tsx",
+      "to": "library/ui/apps/hud/features/sound/usePanelSounds.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/sound/usePanelSounds.test.tsx",
+      "to": "library/ui/apps/hud/features/sound/usePanelSounds.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/hud/features/startup/GuestOrSignUp.tsx",
       "to": "library/explorer-core/features/places/placesApi.ts",
       "kind": "native:runtime"
@@ -52969,6 +53064,21 @@
     {
       "from": "library/ui/apps/hud/test/hosted/chat.clicks.test.tsx",
       "to": "library/ui/apps/hud/features/chat/emojiData.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/chat.clicks.test.tsx",
+      "to": "library/ui/apps/hud/features/sound/UiSoundRoot.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/chat.clicks.test.tsx",
+      "to": "library/ui/apps/hud/features/sound/UiSoundRoot.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/chat.clicks.test.tsx",
+      "to": "library/ui/apps/hud/features/sound/UiSoundRoot.tsx",
       "kind": "test:runtime"
     },
     {
@@ -59419,6 +59529,51 @@
     {
       "from": "library/ui/apps/hud/test/hosted/systemPanel.test.tsx",
       "to": "library/ui/apps/hud/features/sidebar/panels/SystemPanel.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/uiSoundRoot.test.tsx",
+      "to": "library/ui/apps/hud/design/popups.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/uiSoundRoot.test.tsx",
+      "to": "library/ui/apps/hud/design/popups.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/uiSoundRoot.test.tsx",
+      "to": "library/ui/apps/hud/design/popups.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/uiSoundRoot.test.tsx",
+      "to": "library/ui/apps/hud/features/sound/UiSoundRoot.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/uiSoundRoot.test.tsx",
+      "to": "library/ui/apps/hud/features/sound/UiSoundRoot.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/uiSoundRoot.test.tsx",
+      "to": "library/ui/apps/hud/features/sound/UiSoundRoot.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/uiSoundRoot.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/uiSoundRoot.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/uiSoundRoot.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
       "kind": "test:runtime"
     },
     {
@@ -82848,16 +83003,6 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "to": "library/ui/apps/hud/features/chat/buttonSounds.test.ts",
-      "kind": "type"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "to": "library/ui/apps/hud/features/chat/buttonSounds.ts",
-      "kind": "type"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/features/chat/chatIdentity.ts",
       "kind": "type"
     },
@@ -83789,6 +83934,31 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/features/sidebar/useRailPopover.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/features/sound/UiSoundRoot.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/features/sound/uiSounds.test.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/features/sound/uiSounds.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/features/sound/usePanelSounds.test.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/features/sound/usePanelSounds.ts",
       "kind": "type"
     },
     {
@@ -84749,6 +84919,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/test/hosted/systemPanel.test.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/test/hosted/uiSoundRoot.test.tsx",
       "kind": "type"
     },
     {

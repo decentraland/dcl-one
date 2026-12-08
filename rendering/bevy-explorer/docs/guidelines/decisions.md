@@ -1072,6 +1072,26 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   transfer started; closing before the wallet signed reports `canceled_gift`. The shell cannot
   reach analytics, so it tells the HUD how each transfer went and the HUD reports it. The sent and
   received popups play unity-explorer's gift sound; its sound for the gift toast is not ported.
+- **The HUD's controls sound by what they are, not one by one.** A rule on the HUD's root
+  (`library/ui/apps/hud/features/sound/uiSounds.ts`) gives every button a highlight and a press,
+  a button named "Close…" or "Dismiss…" the softer press, a tab its own press, a switch its on
+  and off, a menu's button the menu opening and a slider its step; unity-explorer assigns a clip
+  to each control. The clips, volumes and pitch ranges are unity-explorer's. The differences:
+  - Every control sounds once. unity-explorer leaves some silent (the camera reel's buttons) and
+    plays some twice (the profile widget in its menu, which carries two sounding components).
+  - One press clip serves the generic press and the tab's: unity-explorer's two are the same
+    sound in two sample formats. The tab's has no pitch variation, as there.
+  - An emote slot highlights with the buttons' pitch range (0.05); unity-explorer gives it 0.069.
+  - A highlight and a slider step repeat at most every 100 ms, so a list scrolling under the
+    pointer or a fast drag does not restart the clip; unity-explorer has no floor.
+  - A menu's toggle row or a dropdown option taken from the keyboard is silent: no click reaches
+    the rule. A button pressed from the keyboard sounds.
+  - The sign-in screens are silent until the bridge scene, which plays the clips, is running.
+  - The full-screen pages share one opening and one closing sound, from the first page opening
+    to the last closing; going between pages is the page list's tab press alone.
+  - The debug panel's controls and the scene editor's are silent.
+  - Not ported: the backpack's equip and unequip sounds, the map's hover, click and zoom sounds,
+    the notification toasts' sounds and the search fields' typing sound.
 - **The gift tile's corner glyph is the generic one.** The shell's "Preparing Gift for" tile shows
   the marketplace index's item category (wearable or emote), not the item's own.
 - **The Credits balance shows on `/play` only, and not for a guest.** The lobby's top bar and the

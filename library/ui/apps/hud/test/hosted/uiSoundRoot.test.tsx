@@ -1,0 +1,129 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { act, fireEvent, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { UiSoundRoot } from '../../features/sound/UiSoundRoot'
+import { PopupHost, resetPopups, showConfirm } from '../../design/popups'
+import { FakeDriver, renderSession } from '../harness'
+
+// DOMAIN: the HUD's control sounds, from the controls under the HUD's root to the engine.
+describe('HUD sound root', () => {
+  afterEach(() => resetPopups())
+
+  const sounding = (ui: React.ReactNode): (() => string[]) => {
+    const play = vi.fn()
+    render(<UiSoundRoot play={play}>{ui}</UiSoundRoot>)
+    return () => {
+      const sounds = play.mock.calls.map((c) => c[0] as string)
+      play.mockClear()
+      return sounds
+    }
+  }
+
+  it('a button under it highlights and presses, and one that closes presses softer', async () => {
+    const played = sounding(
+      <>
+        <button type="button">Jump in</button>
+        <button type="button" aria-label="Close">
+          x
+        </button>
+      </>
+    )
+    await userEvent.click(screen.getByRole('button', { name: 'Jump in' }))
+    expect(played()).toEqual(['buttonHover', 'buttonPress'])
+    await userEvent.click(screen.getByRole('button', { name: 'Close' }))
+    expect(played()).toEqual(['buttonHover', 'buttonClose'])
+  })
+
+  it('a surface that keeps its clicks to itself still sounds', async () => {
+    const played = sounding(
+      <div onClick={(e) => e.stopPropagation()} onPointerOver={(e) => e.stopPropagation()}>
+        <button type="button">Accept</button>
+      </div>
+    )
+    await userEvent.click(screen.getByRole('button', { name: 'Accept' }))
+    expect(played()).toEqual(['buttonHover', 'buttonPress'])
+  })
+
+  it("a popup's buttons sound", async () => {
+    const played = sounding(<PopupHost />)
+    let answer: Promise<boolean> | undefined
+    act(() => {
+      answer = showConfirm({ title: 'Leave the community?', confirmLabel: 'Leave' })
+    })
+    await userEvent.click(await screen.findByRole('button', { name: 'Leave' }))
+    expect(played()).toEqual(['buttonHover', 'buttonPress'])
+    await expect(answer).resolves.toBe(true)
+  })
+
+  it('a switch sounds once, on or off, from its label as from itself', async () => {
+    const played = sounding(
+      <label>
+        <span>Show names</span>
+        <input type="checkbox" role="switch" />
+      </label>
+    )
+    await userEvent.click(screen.getByText('Show names'))
+    expect(played()).toEqual(['toggleOn'])
+    await userEvent.click(screen.getByRole('switch'))
+    expect(played()).toEqual(['toggleOff'])
+  })
+
+  it('a slider sounds as it moves', () => {
+    const played = sounding(<input type="range" aria-label="Master volume" min={0} max={100} defaultValue={50} />)
+    fireEvent.change(screen.getByRole('slider'), { target: { value: '60' } })
+    expect(played()).toEqual(['sliderStep'])
+  })
+
+  it('a touch presses without a highlight', () => {
+    const played = sounding(<button type="button">Jump in</button>)
+    const button = screen.getByRole('button')
+    fireEvent.pointerOver(button, { pointerType: 'touch' })
+    fireEvent.click(button)
+    expect(played()).toEqual(['buttonPress'])
+  })
+
+  it('a silenced subtree stays silent', async () => {
+    const played = sounding(
+      <div data-ui-sound="off">
+        <button type="button">Step</button>
+      </div>
+    )
+    await userEvent.click(screen.getByRole('button', { name: 'Step' }))
+    expect(played()).toEqual([])
+  })
+})
+
+describe('HUD sounds reaching the engine', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  const sounds = (driver: FakeDriver): string[] => driver.sent.filter((m) => m.kind === 'playUiSound').map((m) => m.sound)
+
+  it('a sound from before the bridge scene answers is dropped, not held to play late', () => {
+    const driver = new FakeDriver()
+    let ready = false
+    driver.bridgeReady = () => ready
+    const h = renderSession(undefined, driver)
+    act(() => h.session().playSound('buttonHover'))
+    act(() => h.session().playSound('buttonPress'))
+    expect(sounds(driver)).toEqual([])
+    ready = true
+    act(() => h.session().playSound('buttonPress'))
+    expect(sounds(driver)).toEqual(['buttonPress'])
+  })
+
+  it('a highlight and a slider step repeat no faster than they can be heard; a press always sounds', () => {
+    let now = 1_000
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const h = renderSession()
+    for (let i = 0; i < 5; i++) {
+      now += 10
+      act(() => h.session().playSound('buttonHover'))
+      act(() => h.session().playSound('sliderStep'))
+      act(() => h.session().playSound('buttonPress'))
+    }
+    expect(sounds(h.driver)).toEqual(['buttonHover', 'sliderStep', 'buttonPress', 'buttonPress', 'buttonPress', 'buttonPress', 'buttonPress'])
+    now += 100
+    act(() => h.session().playSound('buttonHover'))
+    expect(sounds(h.driver).filter((s) => s === 'buttonHover')).toHaveLength(2)
+  })
+})
