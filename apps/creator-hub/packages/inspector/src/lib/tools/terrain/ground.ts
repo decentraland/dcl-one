@@ -1,7 +1,8 @@
 import type { GroundRay } from '../../logic/ground';
 import type { ToolContext, ToolGround } from '../types';
 import type { Coords } from './field';
-import { PARCEL_SIZE, TerrainField, parcelKey } from './field';
+import { CELL_HOLE, PARCEL_SIZE, TerrainField, parcelKey } from './field';
+import { bakeField } from './bake';
 import { VISIBLE_LIFT } from './mesh';
 import { raycastTerrain } from './ray';
 import {
@@ -51,7 +52,8 @@ export function createTerrainGround(ctx: ToolContext): ToolGround {
         }
       }),
     );
-    field = next;
+    // Items stand on the ground as baked: covers lift it, holes leave nothing to stand on.
+    field = bakeField(next, settings);
     parcels = found;
   };
 
@@ -80,6 +82,7 @@ export function createTerrainGround(ctx: ToolContext): ToolGround {
 
   const onTerrain = (x: number, z: number) => {
     if (!field || !field.containsPoint(x, z)) return false;
+    if (field.hasFlagAt(x, z, CELL_HOLE)) return false;
     const base = field.layout.base;
     const key = parcelKey({
       x: Math.floor(x / PARCEL_SIZE) + base.x,

@@ -8,6 +8,7 @@ import { getLatestVersionName } from '../sdk/components/versioning/registry';
 import { resolveActiveSceneComponent } from '../sdk/components/scene-metadata-version';
 import type { RendererToolSurface } from '../renderer/types';
 import type { ToolManifest } from './manifest';
+import { onHistoryApplied } from './history';
 import {
   assertComponentAllowed,
   assertFileAllowed,
@@ -206,6 +207,9 @@ export function createToolContext(options: {
           systemName,
         );
         return () => engine.removeSystem(systemName);
+      },
+      onHistory(cb) {
+        return onHistoryApplied(cb);
       },
     },
     files: {

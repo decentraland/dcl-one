@@ -2,8 +2,12 @@ import React, { useEffect, useRef, useState } from 'react';
 import { TbPlus } from 'react-icons/tb';
 
 import { Button } from '../../Button';
-import { Dropdown, TextField } from '../../ui';
-import { BrushBlock, CommitRange } from './controls';
+import { Accordion, Dropdown, TextField } from '../../ui';
+import type { PaintMode } from '../../../lib/tools/terrain/session';
+import { AUTO_LAYER } from '../../../lib/tools/terrain/session';
+import { MAX_HOLE_WALL } from '../../../lib/tools/terrain/codec';
+import { LayerSettings, MasksBlock, TintField } from './advanced';
+import { BrushBlock, CommitRange, Segmented } from './controls';
 import type { Props } from './controls';
 
 import styles from './TerrainPanel.module.css';
@@ -103,17 +107,118 @@ const LayerEditor: React.FC<Props & { busy: boolean }> = ({ state, perform, busy
         Textures are PNG or JPEG, each side a power of two up to 1024 pixels. They repeat every 4 m.
         A soft edge wanders into the neighbouring layers; 0 follows the grid.
       </p>
+      <LayerSettings
+        state={state}
+        perform={perform}
+        busy={busy}
+        index={index}
+      />
     </div>
   );
 };
 
-export const PaintTab: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }) => (
-  <section className={styles.section}>
+const PAINT_MODES: { value: PaintMode; label: string; hint: string }[] = [
+  { value: 'texture', label: 'Texture', hint: 'Paint a layer' },
+  { value: 'tint', label: 'Tint', hint: 'Colour the ground; Shift removes the tint' },
+  { value: 'holes', label: 'Holes', hint: 'Cut through the ground; Shift fills' },
+];
+
+/** The tint brush, and the colour variation over the whole terrain. */
+const TintMode: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }) => (
+  <>
+    <TintField
+      state={state}
+      perform={perform}
+    />
+    <BrushBlock
+      state={state}
+      perform={perform}
+    />
+    <p className={styles.hint}>Drag to tint the ground · Shift removes the tint.</p>
+    <Accordion label="Colour variation">
+      <div className={styles.layerEditor}>
+        <CommitRange
+          label="Strength"
+          min={0}
+          max={1}
+          step={0.05}
+          value={state.variation.strength}
+          disabled={busy}
+          onCommit={strength =>
+            void perform({
+              type: 'setLook',
+              patch: { variation: { ...state.variation, strength } },
+            })
+          }
+        />
+        <CommitRange
+          label="Patch size (m)"
+          min={4}
+          max={64}
+          step={2}
+          value={state.variation.size}
+          disabled={busy}
+          onCommit={size =>
+            void perform({ type: 'setLook', patch: { variation: { ...state.variation, size } } })
+          }
+        />
+        <p className={styles.hint}>
+          Large, soft patches of lighter and darker ground over the whole terrain, so a texture
+          doesn't look repeated.
+        </p>
+      </div>
+    </Accordion>
+  </>
+);
+
+/** The hole brush and the walls around holes. */
+const HolesMode: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }) => (
+  <>
+    <BrushBlock
+      state={state}
+      perform={perform}
+      strength={false}
+      falloff={false}
+    />
+    <p className={styles.hint}>
+      Drag to cut holes through the ground and its collider · Shift fills them. Use holes for cave
+      mouths and tunnels you build with models.
+    </p>
+    <Accordion label="Hole walls">
+      <div className={styles.layerEditor}>
+        <CommitRange
+          label="Wall depth (m)"
+          min={0}
+          max={MAX_HOLE_WALL}
+          step={0.5}
+          value={state.holeWall}
+          disabled={busy}
+          onCommit={holeWall => void perform({ type: 'setLook', patch: { holeWall } })}
+        />
+        <p className={styles.hint}>Walls hang below a hole's rim, so its edge isn't paper thin.</p>
+      </div>
+    </Accordion>
+  </>
+);
+
+const TextureMode: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }) => (
+  <>
     <div
       className={styles.layers}
       role="radiogroup"
       aria-label="Paint layer"
     >
+      <button
+        type="button"
+        role="radio"
+        aria-checked={state.brush.layer === AUTO_LAYER}
+        title="Hand ground back to the layers' slope rules (0)"
+        className={styles.layer}
+        onClick={() => void perform({ type: 'setBrush', brush: { layer: AUTO_LAYER } })}
+      >
+        <span className={`${styles.swatch} ${styles.addSwatch}`}>A</span>
+        <span className={styles.layerName}>Auto</span>
+      </button>
       {state.layers.map((layer, index) => (
         <button
           key={layer.id}
@@ -158,6 +263,43 @@ export const PaintTab: React.FC<Props & { busy: boolean }> = ({ state, perform, 
       state={state}
       perform={perform}
       busy={busy}
+    />
+  </>
+);
+
+export const PaintTab: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }) => (
+  <section className={styles.section}>
+    <Segmented
+      label="Paint"
+      value={state.brush.paintMode}
+      options={PAINT_MODES}
+      onChange={paintMode => void perform({ type: 'setBrush', brush: { paintMode } })}
+    />
+    {state.brush.paintMode === 'tint' && (
+      <TintMode
+        state={state}
+        perform={perform}
+        busy={busy}
+      />
+    )}
+    {state.brush.paintMode === 'holes' && (
+      <HolesMode
+        state={state}
+        perform={perform}
+        busy={busy}
+      />
+    )}
+    {state.brush.paintMode === 'texture' && (
+      <TextureMode
+        state={state}
+        perform={perform}
+        busy={busy}
+      />
+    )}
+    <MasksBlock
+      state={state}
+      perform={perform}
+      tab="paint"
     />
   </section>
 );

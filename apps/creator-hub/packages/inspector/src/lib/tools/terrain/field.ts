@@ -33,6 +33,17 @@ export const DEFAULT_EDGES: EdgeSettings = { lock: true, falloff: 2 };
 /** Paint layers a terrain can hold: each is up to two textured primitives per chunk. */
 export const MAX_PAINT_LAYERS = 8;
 
+/** Bits of a cell's `flags`. */
+export const CELL_HAND = 1;
+/** The cell is cut out of the ground and its collider. */
+export const CELL_HOLE = 2;
+/** Brushes leave the cell (and, for sculpting, its corners) alone. */
+export const CELL_LOCK = 4;
+export const CELL_FLAGS = CELL_HAND | CELL_HOLE | CELL_LOCK;
+
+/** A vertex's tint when it has none: white, which multiplies nothing. */
+export const NO_TINT = 255;
+
 export const parcelKey = (p: Coords) => `${p.x},${p.y}`;
 
 /** The highest point a scene may reach: `log2(n + 1) * 20` metres, as the explorers apply it. */
@@ -59,10 +70,18 @@ export class TerrainField {
   readonly cellRows: number;
   /** Per cell, the paint layer it shows (0..MAX_PAINT_LAYERS - 1). */
   readonly paint: Uint8Array;
+  /**
+   * Per cell, `CELL_*` bits: painted by hand (slope rules leave it alone), a hole, locked.
+   */
+  readonly flags: Uint8Array;
+  /** Per vertex, an sRGB tint as three bytes that multiplies the texture; 255s for none. */
+  readonly tint: Uint8Array;
+  /** Per cell, how thick grass grows there, 0..255. */
+  readonly grass: Uint8Array;
   readonly maxHeight: number;
   /** Per vertex: 1 inside the scene, falling to 0 on its outer border (see `computeEdgeWeights`). */
   edgeWeights: Float32Array;
-  readonly #owned: Set<string>;
+  private readonly ownedKeys: Set<string>;
 
   constructor(
     layout: SceneLayout,
@@ -74,7 +93,7 @@ export class TerrainField {
     this.cellSize = cellSize;
     this.cellsPerParcel = cellsPerParcel(cellSize);
     this.verticesPerParcel = this.cellsPerParcel + 1;
-    this.#owned = new Set(layout.parcels.map(parcelKey));
+    this.ownedKeys = new Set(layout.parcels.map(parcelKey));
     const offsets = layout.parcels.map(p => ({ x: p.x - layout.base.x, y: p.y - layout.base.y }));
     const minX = Math.min(...offsets.map(o => o.x));
     const minY = Math.min(...offsets.map(o => o.y));
@@ -89,12 +108,15 @@ export class TerrainField {
     this.cellColumns = this.columns - 1;
     this.cellRows = this.rows - 1;
     this.paint = new Uint8Array(this.cellColumns * this.cellRows);
+    this.flags = new Uint8Array(this.paint.length);
+    this.grass = new Uint8Array(this.paint.length);
+    this.tint = new Uint8Array(this.heights.length * 3).fill(NO_TINT);
     this.maxHeight = sceneHeightLimit(layout.parcels.length);
     this.edgeWeights = this.computeEdgeWeights(edges);
   }
 
   isOwned(parcel: Coords): boolean {
-    return this.#owned.has(parcelKey(parcel));
+    return this.ownedKeys.has(parcelKey(parcel));
   }
 
   index(col: number, row: number): number {
@@ -193,20 +215,66 @@ export class TerrainField {
     ].filter(p => this.isOwned(p));
   }
 
-  /** Copy another field's heights (bilinear) and paint (nearest cell) of another field's heights, for a change of grid spacing. */
+  /**
+   * Copy another field's heights (bilinear), its cells' paint, flags and grass (nearest
+   * cell) and its tint (nearest vertex), for a change of grid spacing.
+   */
   resampleFrom(other: TerrainField): void {
     for (let row = 0; row < this.rows; row++) {
       for (let col = 0; col < this.columns; col++) {
-        this.heights[this.index(col, row)] = other.sample(this.xOf(col), this.zOf(row));
+        const x = this.xOf(col);
+        const z = this.zOf(row);
+        const index = this.index(col, row);
+        this.heights[index] = other.sample(x, z);
+        const from = other.vertexNear(x, z);
+        if (from >= 0) this.tint.set(other.tint.subarray(from * 3, from * 3 + 3), index * 3);
       }
     }
     for (let row = 0; row < this.cellRows; row++) {
       for (let col = 0; col < this.cellColumns; col++) {
         const x = this.xOf(col) + this.cellSize / 2;
         const z = this.zOf(row) + this.cellSize / 2;
-        this.paint[this.cellIndex(col, row)] = other.paintAt(x, z);
+        const index = this.cellIndex(col, row);
+        const from = other.cellAt(x, z);
+        if (from < 0) continue;
+        this.paint[index] = other.paint[from];
+        this.flags[index] = other.flags[from];
+        this.grass[index] = other.grass[from];
       }
     }
+  }
+
+  /** A copy with its own arrays, for a bake that changes heights or paint as it goes. */
+  clone(): TerrainField {
+    const copy = Object.create(TerrainField.prototype) as TerrainField;
+    Object.assign(copy, this);
+    const writable = copy as unknown as Record<string, unknown>;
+    for (const key of ['heights', 'paint', 'flags', 'tint', 'grass'] as const) {
+      writable[key] = this[key].slice();
+    }
+    return copy;
+  }
+
+  /** The cell under a scene position, or -1 outside the grid. */
+  cellAt(x: number, z: number): number {
+    const col = Math.floor((x - this.xOf(0)) / this.cellSize);
+    const row = Math.floor((z - this.zOf(0)) / this.cellSize);
+    if (col < 0 || row < 0 || col >= this.cellColumns || row >= this.cellRows) return -1;
+    return this.cellIndex(col, row);
+  }
+
+  /** The vertex nearest a scene position, or -1 outside the grid. */
+  vertexNear(x: number, z: number): number {
+    const col = Math.round((x - this.xOf(0)) / this.cellSize);
+    const row = Math.round((z - this.zOf(0)) / this.cellSize);
+    if (col < 0 || row < 0 || col >= this.columns || row >= this.rows) return -1;
+    return this.index(col, row);
+  }
+
+  /** Whether the cell under a scene position carries a `CELL_*` flag. */
+  hasFlagAt(x: number, z: number, flag: number): boolean {
+    const cell = this.cellAt(x, z);
+    return cell >= 0 && (this.flags[cell] & flag) !== 0;
   }
 
   /** The paint layer of the cell under a scene position (0 outside the grid). */

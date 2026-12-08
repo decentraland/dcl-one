@@ -31,6 +31,7 @@ export async function decodePngGrey(bytes: Uint8Array): Promise<GreyImage> {
   let depth = 0;
   let type = -1;
   const parts: Uint8Array[] = [];
+  const text: Record<string, string> = {};
   while (offset + 8 <= bytes.byteLength) {
     const length = dv.getUint32(offset);
     const name = String.fromCharCode(...bytes.subarray(offset + 4, offset + 8));
@@ -44,6 +45,13 @@ export async function decodePngGrey(bytes: Uint8Array): Promise<GreyImage> {
         throw new Error('Interlaced PNGs are not supported; save it without interlacing');
     } else if (name === 'IDAT') {
       parts.push(body);
+    } else if (name === 'tEXt') {
+      const split = body.indexOf(0);
+      if (split > 0) {
+        text[String.fromCharCode(...body.subarray(0, split))] = String.fromCharCode(
+          ...body.subarray(split + 1),
+        );
+      }
     } else if (name === 'IEND') {
       break;
     }
@@ -117,7 +125,7 @@ export async function decodePngGrey(bytes: Uint8Array): Promise<GreyImage> {
     }
     previous.set(line);
   }
-  return { width, height, data };
+  return Object.keys(text).length ? { width, height, data, text } : { width, height, data };
 }
 
 /** Any image the browser reads (JPEG, WebP, PNG), at 8 bits, through a canvas. */

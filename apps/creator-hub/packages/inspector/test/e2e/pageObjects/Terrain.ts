@@ -75,6 +75,52 @@ class TerrainPageObject {
     await page.getByRole('button', { name: 'Create terrain' }).waitFor({ state: 'visible' });
   }
 
+  /** The names of the Paint tab's layers. */
+  async paintLayers() {
+    await this.tab('Paint');
+    return page
+      .getByRole('radiogroup', { name: 'Paint layer' })
+      .getByRole('radio')
+      .evaluateAll(radios => radios.map(r => r.textContent?.trim() ?? ''));
+  }
+
+  /** Add a snow or sand layer from the layer editor's Cover section and wait until it is saved. */
+  async addCoverLayer(name: 'Snow' | 'Sand') {
+    await this.tab('Paint');
+    await page.getByRole('radio', { name: 'Grass', exact: true }).click();
+    const add = page.getByRole('button', { name: `Add ${name.toLowerCase()} layer` });
+    // The section remembers whether it is open, so open it only when it is closed.
+    if (!(await add.isVisible())) await page.getByText('Cover', { exact: true }).click();
+    await add.click();
+    await this.waitUntilSaved();
+  }
+
+  /** Export the heightmap from the Generate tab; resolves to the panel's note about it. */
+  async exportHeightmap() {
+    await this.tab('Generate');
+    await page.getByRole('button', { name: 'Export 16-bit PNG' }).click();
+    const note = page.getByText(/^Exported heightmap\.png/);
+    await note.waitFor({ state: 'visible' });
+    return note.textContent();
+  }
+
+  /** Switch one of the View menu's checkboxes, e.g. "Slope colours". */
+  async toggleView(label: string) {
+    const menu = page.getByLabel('View', { exact: true });
+    await menu.click();
+    await page.getByLabel(label).click();
+  }
+
+  /** Switch the Scatter tab to Grass and list the layers grass may grow on. */
+  async grassLayers() {
+    await this.tab('Scatter');
+    await page.getByRole('radio', { name: 'Grass', exact: true }).click();
+    return page
+      .getByRole('group', { name: 'Grows on' })
+      .getByRole('button')
+      .evaluateAll(buttons => buttons.map(b => b.textContent?.trim() ?? ''));
+  }
+
   private async waitUntilSaved() {
     await page.getByText('Saving…').waitFor({ state: 'detached', timeout: 30_000 });
   }

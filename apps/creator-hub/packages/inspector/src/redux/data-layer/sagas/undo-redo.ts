@@ -17,6 +17,7 @@ import {
 import type { UndoRedoResponse } from '../../../lib/data-layer/remote-data-layer';
 import { selectInspectorPreferences, updateCanSave } from '../../app';
 import { notifySceneEdited } from '../../../lib/rpc/scene/scene-edit-notifier';
+import { notifyHistoryApplied } from '../../../lib/tools/history';
 
 const changesFiles = ({ type }: UndoRedoResponse) => type === 'file' || type === 'composite';
 
@@ -55,6 +56,7 @@ export function* undoSaga(): Generator<any, void, any> {
   try {
     yield call(notifyHistoryEdit, yield select(selectCanUndo));
     const response: UndoRedoResponse = yield call(dataLayer.undo, {});
+    yield call(notifyHistoryApplied);
 
     if (changesFiles(response)) {
       yield put(getAssetCatalog());
@@ -74,6 +76,7 @@ export function* redoSaga(): Generator<any, void, any> {
   try {
     yield call(notifyHistoryEdit, yield select(selectCanRedo));
     const response: UndoRedoResponse = yield call(dataLayer.redo, {});
+    yield call(notifyHistoryApplied);
 
     if (changesFiles(response)) {
       yield put(getAssetCatalog());

@@ -1,4 +1,5 @@
 import type { TerrainField } from './field';
+import { CELL_HOLE } from './field';
 import type { WaterBody, WaterStyle } from './codec';
 import { TEXTURE_DIR, textureUri, waterPath } from './codec';
 import type { GlbMaterial } from './glb';
@@ -249,86 +250,168 @@ export type WaterMesh = ChunkMesh & {
   triangles: number;
 };
 
+/** Default depth colours of each style, shallow then deep (linear RGBA). */
+export const WATER_DEPTH_COLOURS: Record<
+  WaterStyle,
+  { shallow: [number, number, number, number]; deep: [number, number, number, number] }
+> = {
+  lake: { shallow: [0.22, 0.42, 0.42, 0.35], deep: [0.04, 0.16, 0.26, 0.9] },
+  tropical: { shallow: [0.35, 0.8, 0.72, 0.25], deep: [0.03, 0.3, 0.45, 0.85] },
+  swamp: { shallow: [0.3, 0.32, 0.16, 0.6], deep: [0.1, 0.14, 0.06, 0.95] },
+};
+export const DEFAULT_DEPTH_RANGE = 2;
+
+/** Metres a side of a shore block: where the colour follows the depth, a quad this size. */
+const SHORE_BLOCK_METRES = 1;
+
+/** Whether a body colours itself by depth, and its two colours and range if so. */
+export function depthColours(body: WaterBody) {
+  if (!body.shallow || !body.deep) return null;
+  return { shallow: body.shallow, deep: body.deep, range: body.depthRange ?? DEFAULT_DEPTH_RANGE };
+}
+
 /**
- * A flat surface at the body's level over every cell with a corner under water, merged
- * into as few rectangles as rows of equal runs allow. Null when the body holds no water.
+ * A flat surface at the body's level over every cell with a corner under water (holes
+ * aside), merged into as few rectangles as rows of equal runs allow. With depth colours,
+ * the ground under it is read in blocks of about a metre: blocks at least `depthRange`
+ * deep merge as before in the deep colour, and the rest are drawn block by block, each
+ * corner coloured by the depth under it. Null when the body holds no water.
  */
 export function waterMesh(field: TerrainField, body: WaterBody): WaterMesh | null {
   const region = floodRegion(field, body);
   const wet = (col: number, row: number) =>
-    region[field.index(col, row)] === 1 ||
-    region[field.index(col + 1, row)] === 1 ||
-    region[field.index(col, row + 1)] === 1 ||
-    region[field.index(col + 1, row + 1)] === 1;
+    !(field.flags[field.cellIndex(col, row)] & CELL_HOLE) &&
+    (region[field.index(col, row)] === 1 ||
+      region[field.index(col + 1, row)] === 1 ||
+      region[field.index(col, row + 1)] === 1 ||
+      region[field.index(col + 1, row + 1)] === 1);
+  const depth = depthColours(body);
+  // Cells a block holds a side; one cell when the colour is flat, so nothing changes.
+  const step = depth ? Math.max(1, Math.round(SHORE_BLOCK_METRES / field.cellSize)) : 1;
+  const blockColumns = Math.ceil(field.cellColumns / step);
+  const blockRows = Math.ceil(field.cellRows / step);
+  const depthAt = (col: number, row: number) => body.level - field.heightAt(col, row);
 
-  // Runs of wet cells in each row, then each run grown down over identical runs below it.
   type Rect = { col0: number; col1: number; row0: number; row1: number };
   const rects: Rect[] = [];
+  const shore: Rect[] = [];
+  // 0 dry, 1 deep (or every wet block, without depth colours), 2 shore.
+  const blockKind = (bc: number, br: number) => {
+    const c0 = bc * step;
+    const r0 = br * step;
+    const c1 = Math.min(field.cellColumns, c0 + step);
+    const r1 = Math.min(field.cellRows, r0 + step);
+    let any = false;
+    let all = true;
+    for (let r = r0; r < r1; r++) {
+      for (let c = c0; c < c1; c++) {
+        if (wet(c, r)) any = true;
+        else all = false;
+      }
+    }
+    if (!any) return 0;
+    if (!depth) return 1;
+    if (!all) return 2;
+    for (let r = r0; r <= r1; r++) {
+      for (let c = c0; c <= c1; c++) if (depthAt(c, r) < depth.range) return 2;
+    }
+    return 1;
+  };
+
   let open = new Map<string, Rect>();
-  for (let row = 0; row < field.cellRows; row++) {
+  for (let br = 0; br < blockRows; br++) {
     const next = new Map<string, Rect>();
-    let col = 0;
-    while (col < field.cellColumns) {
-      if (!wet(col, row)) {
-        col++;
+    const row0 = br * step;
+    const row1 = Math.min(field.cellRows, row0 + step);
+    let bc = 0;
+    while (bc < blockColumns) {
+      const kind = blockKind(bc, br);
+      if (kind === 2) {
+        const c0 = bc * step;
+        const c1 = Math.min(field.cellColumns, c0 + step);
+        let all = true;
+        for (let r = row0; r < row1 && all; r++)
+          for (let c = c0; c < c1; c++) if (!wet(c, r)) all = false;
+        if (all) shore.push({ col0: c0, col1: c1, row0, row1 });
+        else
+          for (let r = row0; r < row1; r++)
+            for (let c = c0; c < c1; c++)
+              if (wet(c, r)) shore.push({ col0: c, col1: c + 1, row0: r, row1: r + 1 });
+      }
+      if (kind !== 1) {
+        bc++;
         continue;
       }
-      const start = col;
-      while (col < field.cellColumns && wet(col, row)) col++;
-      const key = `${start}:${col}`;
+      const start = bc;
+      while (bc < blockColumns && blockKind(bc, br) === 1) bc++;
+      const key = `${start}:${bc}`;
+      const col0 = start * step;
+      const col1 = Math.min(field.cellColumns, bc * step);
       const rect = open.get(key);
-      if (rect) {
-        rect.row1 = row + 1;
+      if (rect && rect.row1 === row0) {
+        rect.row1 = row1;
         next.set(key, rect);
       } else {
-        const created = { col0: start, col1: col, row0: row, row1: row + 1 };
+        const created = { col0, col1, row0, row1 };
         rects.push(created);
         next.set(key, created);
       }
     }
     open = next;
   }
-  if (rects.length === 0) return null;
+  const all = [...rects, ...shore];
+  if (all.length === 0) return null;
 
   let minX = Infinity;
   let maxX = -Infinity;
   let minZ = Infinity;
   let maxZ = -Infinity;
-  for (const r of rects) {
+  for (const r of all) {
     minX = Math.min(minX, field.xOf(r.col0));
     maxX = Math.max(maxX, field.xOf(r.col1));
     minZ = Math.min(minZ, field.zOf(r.row0));
     maxZ = Math.max(maxZ, field.zOf(r.row1));
   }
   const origin = { x: (minX + maxX) / 2, y: body.level + VISIBLE_LIFT, z: (minZ + maxZ) / 2 };
-  const count = rects.length * 4;
+  const count = all.length * 4;
   const positions = new Float32Array(count * 3);
   const normals = new Float32Array(count * 3);
   const tangents = new Float32Array(count * 4);
   const uvs = new Float32Array(count * 2);
-  const indices = new Uint32Array(rects.length * 6);
-  rects.forEach((r, k) => {
+  const colors = depth ? new Float32Array(count * 4) : undefined;
+  const indices = new Uint32Array(all.length * 6);
+  all.forEach((r, k) => {
     const corners = [
-      [field.xOf(r.col0), field.zOf(r.row0)],
-      [field.xOf(r.col1), field.zOf(r.row0)],
-      [field.xOf(r.col1), field.zOf(r.row1)],
-      [field.xOf(r.col0), field.zOf(r.row1)],
+      [r.col0, r.row0],
+      [r.col1, r.row0],
+      [r.col1, r.row1],
+      [r.col0, r.row1],
     ];
-    corners.forEach(([x, z], c) => {
+    corners.forEach(([col, row], c) => {
+      const x = field.xOf(col);
+      const z = field.zOf(row);
       const v = k * 4 + c;
       positions.set([x - origin.x, 0, z - origin.z], v * 3);
       normals.set([0, 1, 0], v * 3);
       tangents.set([1, 0, 0, 1], v * 4);
       uvs.set([x / RIPPLE_TILE_METRES, z / RIPPLE_TILE_METRES], v * 2);
+      if (colors && depth) {
+        const t = k < rects.length ? 1 : Math.min(1, Math.max(0, depthAt(col, row) / depth.range));
+        // Ease in, so the shallow colour holds only right at the shore.
+        const e = Math.sqrt(t);
+        for (let i = 0; i < 4; i++)
+          colors[v * 4 + i] = depth.shallow[i] + (depth.deep[i] - depth.shallow[i]) * e;
+      }
     });
     indices.set([k * 4, k * 4 + 2, k * 4 + 1, k * 4, k * 4 + 3, k * 4 + 2], k * 6);
   });
-  return { positions, normals, tangents, uvs, indices, origin, triangles: rects.length * 2 };
+  return { positions, normals, tangents, uvs, colors, indices, origin, triangles: all.length * 2 };
 }
 
-const waterMaterial = (style: WaterStyle): GlbMaterial => ({
-  name: `water_${style}`,
-  baseColor: WATER_COLOURS[style],
+const waterMaterial = (body: WaterBody): GlbMaterial => ({
+  name: `water_${body.style}`,
+  // With depth colours, the vertices carry the colour and how see-through it is.
+  baseColor: depthColours(body) ? [1, 1, 1, 1] : WATER_COLOURS[body.style],
   roughness: 0.08,
   metallic: 0,
   normalTexture: { uri: textureUri(WATER_NORMAL_PATH), mimeType: 'image/png' },
@@ -347,7 +430,7 @@ export type BakedWater = {
 export function bakeWater(field: TerrainField, body: WaterBody): BakedWater | null {
   const mesh = waterMesh(field, body);
   if (!mesh) return null;
-  const bytes = writeGlb([{ name: 'water', mesh, material: waterMaterial(body.style) }]);
+  const bytes = writeGlb([{ name: 'water', mesh, material: waterMaterial(body) }]);
   return {
     body,
     path: waterPath(body.id, contentHash(bytes)),

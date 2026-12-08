@@ -4,13 +4,16 @@ import { Assets } from './pageObjects/Assets';
 import { Hierarchy } from './pageObjects/Hierarchy';
 import { Terrain } from './pageObjects/Terrain';
 import { Transform } from './pageObjects/Transform';
-import { expect, test } from './fixtures';
+import { expect, navUrl, test } from './fixtures';
 
 /** The visible surface sits this far above the sculpted height (`VISIBLE_LIFT`). */
 const LIFT = 0.03;
 
 test.describe('Terrain tool', () => {
   test.beforeAll(async () => {
+    // Specs share one page: start from the scene and camera a fresh load gives, so items
+    // and views earlier specs left can't move where a dropped item lands.
+    await page.goto(navUrl, { timeout: 90_000 });
     await App.waitUntilReady();
   });
 
@@ -42,6 +45,33 @@ test.describe('Terrain tool', () => {
     await Terrain.create('Valley with pond');
 
     await expect.poll(() => Terrain.waterBodies()).toEqual(['pond']);
+    await Terrain.close();
+  });
+
+  test('add a snow layer that stays after the tool closes', async () => {
+    await Terrain.open();
+    await expect(Terrain.paintLayers()).resolves.not.toContain('Snow');
+    await Terrain.addCoverLayer('Snow');
+    await expect.poll(() => Terrain.paintLayers()).toContain('Snow');
+    await Terrain.close();
+
+    await Terrain.open();
+    await expect.poll(() => Terrain.paintLayers()).toContain('Snow');
+  });
+
+  test('offer the terrain layers to grass', async () => {
+    await expect
+      .poll(() => Terrain.grassLayers())
+      .toEqual(expect.arrayContaining(['Grass', 'Snow']));
+  });
+
+  test('export the heights as a 16-bit PNG', async () => {
+    await expect(Terrain.exportHeightmap()).resolves.toMatch(/black is 0 m/);
+  });
+
+  test('show slope colours from the View menu', async () => {
+    await Terrain.toggleView('Slope colours');
+    await expect(page.getByText(/^Walkable/)).toBeVisible();
     await Terrain.close();
   });
 

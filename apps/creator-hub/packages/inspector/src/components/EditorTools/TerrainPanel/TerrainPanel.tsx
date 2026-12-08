@@ -12,6 +12,7 @@ import { SculptTab } from './SculptTab';
 import { PaintTab } from './PaintTab';
 import { ScatterTab } from './ScatterTab';
 import { WaterTab } from './WaterTab';
+import { Readout, ViewMenu } from './advanced';
 import { GenerateTab } from './GenerateTab';
 
 import styles from './TerrainPanel.module.css';
@@ -78,6 +79,17 @@ const Settings: React.FC<Props & { busy: boolean }> = ({ state, perform, busy })
       disabled={busy}
       onChange={size => void perform({ type: 'setCellSize', cellSize: Number(size) as 0.5 | 0.25 })}
     />
+    <CheckboxField
+      label="Texture cliffs from the side"
+      checked={state.cliffProjection}
+      disabled={busy}
+      onChange={e =>
+        void perform({ type: 'setLook', patch: { cliffProjection: e.target.checked } })
+      }
+    />
+    <p className={styles.hint}>
+      Steep faces take their texture from the side instead of stretching it from above.
+    </p>
     <p className={styles.hint}>
       Highest point allowed: {state.maxHeight.toFixed(1)} m. Changing the grid resamples the ground
       (one undo step).
@@ -188,6 +200,12 @@ const TerrainPanel: React.FC<Props> = ({ state, perform }) => {
       <header className={styles.header}>
         <h2 className={styles.title}>Terrain</h2>
         {state.saving && <span className={styles.hint}>Saving…</span>}
+        {state.canSculpt && (
+          <ViewMenu
+            state={state}
+            perform={perform}
+          />
+        )}
         <button
           type="button"
           className={styles.iconButton}
@@ -246,6 +264,7 @@ const TerrainPanel: React.FC<Props> = ({ state, perform }) => {
               </button>
             ))}
           </div>
+          <Readout state={state} />
           <FirstRunHint />
           <div role="tabpanel">{React.createElement(tab, { state, perform, busy })}</div>
           {state.hint && <p className={styles.notice}>{state.hint}</p>}

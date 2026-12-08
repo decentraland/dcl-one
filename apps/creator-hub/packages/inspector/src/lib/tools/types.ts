@@ -68,6 +68,8 @@ export interface ToolContext {
     get<T = unknown>(entity: Entity, component: string): Promise<T | null>;
     /** Called after any change to the named components, from the tool or not (undo, redo, panels). */
     onChange(components: string[], cb: () => void): Unsubscribe;
+    /** Called after every undo or redo, even one that changed only files and no component. */
+    onHistory(cb: () => void): Unsubscribe;
   };
   readonly files: {
     /** A file's bytes, or null when it doesn't exist. Reads also `readFiles` paths. */

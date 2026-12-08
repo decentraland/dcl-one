@@ -30,6 +30,8 @@ export type GlbMaterial = {
   /** `MASK` cuts out fragments under `alphaCutoff`; `BLEND` draws see-through. */
   alphaMode?: 'OPAQUE' | 'MASK' | 'BLEND';
   alphaCutoff?: number;
+  /** Draw both faces, e.g. for grass cards seen from either side. */
+  doubleSided?: boolean;
 };
 
 /** Some of a node's triangles, drawn with one material. */
@@ -169,7 +171,7 @@ export function writeGlb(
 
     const parts = node.parts ?? [{ indices: node.mesh.indices, material: node.material }];
     const primitives = parts.map(part => {
-      const indices = windUp(positions, part.indices);
+      const indices = windUp(positions, normals, part.indices);
       const small = vertexCount <= 0xffff;
       const indexArray = small ? Uint16Array.from(indices) : indices;
       const primitive: any = { attributes: { ...attributes }, indices: json.accessors.length };
@@ -212,6 +214,7 @@ export function writeGlb(
       }
       if (m.alphaMode && m.alphaMode !== 'OPAQUE') material.alphaMode = m.alphaMode;
       if (m.alphaMode === 'MASK') material.alphaCutoff = m.alphaCutoff ?? 0.5;
+      if (m.doubleSided) material.doubleSided = true;
       return material;
     });
   }
@@ -255,7 +258,7 @@ export function writeGlb(
   return out;
 }
 
-/** Mirror x into glTF space and wind every triangle to face +y there. */
+/** Mirror x into glTF space and wind every triangle to face the way its normals point. */
 export function toGltfSpace(mesh: ChunkMesh): ChunkMesh {
   const positions = mesh.positions.slice();
   const normals = mesh.normals.slice();
@@ -263,22 +266,30 @@ export function toGltfSpace(mesh: ChunkMesh): ChunkMesh {
     positions[v] = -positions[v];
     normals[v] = -normals[v];
   }
-  return { ...mesh, positions, normals, indices: windUp(positions, mesh.indices) };
+  return { ...mesh, positions, normals, indices: windUp(positions, normals, mesh.indices) };
 }
 
-/** A copy of `indices` with every triangle facing +y over `positions`. */
-function windUp(positions: Float32Array, source: Uint32Array): Uint32Array {
+/**
+ * A copy of `indices` with every triangle facing the way its vertices' normals point on
+ * average: up for the ground, sideways for a wall.
+ */
+function windUp(positions: Float32Array, normals: Float32Array, source: Uint32Array): Uint32Array {
   const indices = source.slice();
   for (let t = 0; t < indices.length; t += 3) {
     const a = indices[t] * 3;
     const b = indices[t + 1] * 3;
     const c = indices[t + 2] * 3;
-    const abx = positions[b] - positions[a];
-    const abz = positions[b + 2] - positions[a + 2];
-    const acx = positions[c] - positions[a];
-    const acz = positions[c + 2] - positions[a + 2];
-    // y of (b - a) × (c - a)
-    if (abz * acx - abx * acz < 0) {
+    const ab = [0, 1, 2].map(k => positions[b + k] - positions[a + k]);
+    const ac = [0, 1, 2].map(k => positions[c + k] - positions[a + k]);
+    const face = [
+      ab[1] * ac[2] - ab[2] * ac[1],
+      ab[2] * ac[0] - ab[0] * ac[2],
+      ab[0] * ac[1] - ab[1] * ac[0],
+    ];
+    let facing = 0;
+    for (let k = 0; k < 3; k++)
+      facing += face[k] * (normals[a + k] + normals[b + k] + normals[c + k]);
+    if (facing < 0) {
       indices[t + 1] = source[t + 2];
       indices[t + 2] = source[t + 1];
     }

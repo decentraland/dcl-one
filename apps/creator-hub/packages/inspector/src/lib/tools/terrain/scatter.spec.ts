@@ -27,7 +27,9 @@ const bush: ScatterModel = {
   density: 4,
   scaleMin: 0.8,
   scaleMax: 1.2,
-  turn: true,
+  turnMax: 360,
+  tiltMax: 0,
+  weight: 1,
   lean: false,
 };
 
@@ -76,7 +78,7 @@ describe('scatter', () => {
     const random = randomSource(3);
     const reach = 1.5;
     for (let i = 0; i < 60; i++) {
-      scatterDab(field, copies, { x: 1, z: 1 }, 4, 1, 0, bush, random, reach);
+      scatterDab(field, copies, { x: 1, z: 1 }, 4, 1, [{ index: 0, model: bush, reach }], random);
     }
     const list = copies.get('0,0')!;
     expect(list.length).toBeGreaterThan(0);
@@ -93,10 +95,10 @@ describe('scatter', () => {
       [
         '0,0',
         [
-          { model: 0, x: 0.5, z: 8, turn: 0, scale: 1 },
-          { model: 0, x: 8, z: 8, turn: 0, scale: 1 },
-          { model: 0, x: 15, z: 8, turn: 0, scale: 0.5 },
-          { model: 1, x: 0.1, z: 0.1, turn: 0, scale: 1 },
+          { model: 0, x: 0.5, z: 8, turn: 0, tilt: 0, tiltDir: 0, scale: 1 },
+          { model: 0, x: 8, z: 8, turn: 0, tilt: 0, tiltDir: 0, scale: 1 },
+          { model: 0, x: 15, z: 8, turn: 0, tilt: 0, tiltDir: 0, scale: 0.5 },
+          { model: 1, x: 0.1, z: 0.1, turn: 0, tilt: 0, tiltDir: 0, scale: 1 },
         ],
       ],
     ]);
@@ -111,7 +113,16 @@ describe('scatter', () => {
     const field = new TerrainField(one, undefined, LEGACY_CELL_SIZE);
     const copies: ScatterCopies = new Map();
     const random = randomSource(7);
-    for (let i = 0; i < 40; i++) scatterDab(field, copies, { x: 8, z: 8 }, 4, 1, 0, bush, random);
+    for (let i = 0; i < 40; i++)
+      scatterDab(
+        field,
+        copies,
+        { x: 8, z: 8 },
+        4,
+        1,
+        [{ index: 0, model: bush, reach: 0 }],
+        random,
+      );
     const list = copies.get('0,0')!;
     // 4 per 10 m² over ~50 m², at most; the spacing keeps it under that.
     expect(list.length).toBeGreaterThan(5);
@@ -132,24 +143,26 @@ describe('scatter', () => {
       [
         '0,0',
         [
-          { model: 0, x: 2, z: 2, turn: 0, scale: 1 },
-          { model: 1, x: 2.5, z: 2, turn: 0, scale: 1 },
-          { model: 0, x: 12, z: 12, turn: 0, scale: 1 },
+          { model: 0, x: 2, z: 2, turn: 0, tilt: 0, tiltDir: 0, scale: 1 },
+          { model: 1, x: 2.5, z: 2, turn: 0, tilt: 0, tiltDir: 0, scale: 1 },
+          { model: 0, x: 12, z: 12, turn: 0, tilt: 0, tiltDir: 0, scale: 1 },
         ],
       ],
     ]);
-    eraseCopies(field, copies, { x: 2, z: 2 }, 1, 0);
+    eraseCopies(field, copies, { x: 2, z: 2 }, 1, new Set([0]));
     expect(copies.get('0,0')!.map(c => c.x)).toEqual([2.5, 12]);
     dropModel(copies, 0);
-    expect(copies.get('0,0')).toEqual([{ model: 0, x: 2.5, z: 2, turn: 0, scale: 1 }]);
+    expect(copies.get('0,0')).toEqual([
+      { model: 0, x: 2.5, z: 2, turn: 0, tilt: 0, tiltDir: 0, scale: 1 },
+    ]);
   });
 
   it('bakes one file per model with the mesh stored once and a node per copy', async () => {
     const field = new TerrainField(one, undefined, LEGACY_CELL_SIZE);
     const copies = [
-      { model: 0, x: 4, z: 4, turn: 1, scale: 1 },
-      { model: 0, x: 10, z: 6, turn: 2, scale: 1.1 },
-      { model: 1, x: 3, z: 3, turn: 0, scale: 1 },
+      { model: 0, x: 4, z: 4, turn: 1, tilt: 0, tiltDir: 0, scale: 1 },
+      { model: 0, x: 10, z: 6, turn: 2, tilt: 0, tiltDir: 0, scale: 1.1 },
+      { model: 1, x: 3, z: 3, turn: 0, tilt: 0, tiltDir: 0, scale: 1 },
     ];
     const baked = (await bakeScatter(field, parcel, 0, bush, await source(), copies))!;
     expect(baked.path).toMatch(/^assets\/terrain\/chunks\/scatter\/0_0-bush\.[0-9a-f]{8}\.glb$/);
@@ -166,7 +179,7 @@ describe('scatter', () => {
 
   it('stands copies on the ground as it is when baked', async () => {
     const field = new TerrainField(one, undefined, LEGACY_CELL_SIZE);
-    const copies = [{ model: 0, x: 8, z: 8, turn: 0, scale: 1 }];
+    const copies = [{ model: 0, x: 8, z: 8, turn: 0, tilt: 0, tiltDir: 0, scale: 1 }];
     const low = (await bakeScatter(field, parcel, 0, bush, await source(), copies))!;
     field.heights.fill(3);
     const high = (await bakeScatter(field, parcel, 0, bush, await source(), copies))!;

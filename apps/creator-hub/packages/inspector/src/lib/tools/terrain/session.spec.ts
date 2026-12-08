@@ -7,6 +7,7 @@ import { createComponents, createEditorComponents } from '../../sdk/components';
 import { addChild } from '../../sdk/operations/add-child';
 import { removeEntity } from '../../sdk/operations/remove-entity';
 import { createToolContext } from '../context';
+import { notifyHistoryApplied } from '../history';
 import type { ToolDataLayer } from '../context';
 import { EDITOR_TOOL_API_VERSION } from '../manifest';
 import type { ToolManifest } from '../manifest';
@@ -670,6 +671,20 @@ describe('the terrain session with model previews', () => {
       const commits = dataLayer.importAsset.mock.calls.length;
       await session.perform({ type: 'renameLayer', index: 1, name: '   ' });
       expect(dataLayer.importAsset.mock.calls.length).toBe(commits);
+      session.dispose();
+    });
+
+    it('should show the layers again when an undo changed only terrain.json', async () => {
+      const session = await start();
+      const before = files.get(SETTINGS_PATH)!;
+      await session.perform({ type: 'renameLayer', index: 1, name: 'Wet mud' });
+      expect(files.get(SETTINGS_PATH)).not.toEqual(before);
+
+      // What the editor's undo does to the files; no model changes, so no component either.
+      files.set(SETTINGS_PATH, before);
+      notifyHistoryApplied();
+
+      await until(() => session.getState().layers[1].name === 'Dirt');
       session.dispose();
     });
 

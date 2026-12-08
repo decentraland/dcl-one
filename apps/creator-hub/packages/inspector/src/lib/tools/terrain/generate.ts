@@ -34,7 +34,13 @@ export type PresetRecipe = { kind: 'preset'; preset: Preset; seed: number };
 export type GenerateRecipe = HillsRecipe | HeightmapRecipe | PresetRecipe;
 
 /** Row-major greys in 0..1, the first row the image's top. */
-export type GreyImage = { width: number; height: number; data: Float32Array };
+export type GreyImage = {
+  width: number;
+  height: number;
+  data: Float32Array;
+  /** A PNG's text chunks, by keyword. */
+  text?: Record<string, string>;
+};
 
 /** New heights for every field vertex, and the paint layer of every cell if it sets one. */
 export type Generated = { heights: Float32Array; paint?: Uint8Array };
@@ -84,7 +90,7 @@ function hills(field: TerrainField, { height, size, roughness, seed, base }: Hil
 }
 
 /** The image's grey at a point given in 0..1 across and down it, bilinearly. */
-function greyAt(image: GreyImage, u: number, v: number): number {
+export function greyAt(image: GreyImage, u: number, v: number): number {
   const x = Math.min(image.width - 1, Math.max(0, u * (image.width - 1)));
   const y = Math.min(image.height - 1, Math.max(0, v * (image.height - 1)));
   const x0 = Math.floor(x);

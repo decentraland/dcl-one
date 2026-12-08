@@ -139,14 +139,18 @@ export const BrushBlock: React.FC<
  */
 export const TriangleMeter: React.FC<{ state: TerrainState }> = ({ state }) => {
   const budget = Math.max(1, state.triangleBudget);
-  const total = state.triangles + state.scatterTriangles;
+  const scattered = state.scatterTriangles + state.grassTriangles;
+  const total = state.triangles + scattered;
   const share = total / budget;
   const level = share > 1 ? 'over' : share >= 0.8 ? 'near' : 'ok';
   const width = (n: number) => `${Math.min(100, (n / Math.max(budget, total)) * 100)}%`;
   const title =
     `Ground ${state.triangles.toLocaleString()} + scatter ` +
-    `${state.scatterTriangles.toLocaleString()} of ${state.triangleBudget.toLocaleString()} ` +
-    `triangles (10,000 per parcel)`;
+    `${state.scatterTriangles.toLocaleString()} + grass ${state.grassTriangles.toLocaleString()} ` +
+    `of ${state.triangleBudget.toLocaleString()} triangles (10,000 per parcel)`;
+  const overTextures = state.textures > state.textureBudget;
+  const overMaterials = state.materials > state.materialBudget;
+  const nearLimit = state.maxHeight > 0 && state.highest >= state.maxHeight * 0.9;
   return (
     <div
       className={styles.meter}
@@ -168,12 +172,29 @@ export const TriangleMeter: React.FC<{ state: TerrainState }> = ({ state }) => {
         />
         <span
           className={styles.meterScatter}
-          style={{ width: width(state.scatterTriangles) }}
+          style={{ width: width(scattered) }}
         />
       </div>
       <span className={styles.meterText}>
         {total.toLocaleString()} / {state.triangleBudget.toLocaleString()} triangles
       </span>
+      <span
+        className={styles.meterText}
+        data-over={overTextures || overMaterials || undefined}
+        title="Textures and materials the terrain's models use, of what the scene may hold"
+      >
+        {state.textures} / {state.textureBudget} textures · {state.materials} /{' '}
+        {state.materialBudget} materials
+      </span>
+      {nearLimit && (
+        <span
+          className={styles.meterText}
+          data-over
+        >
+          The highest ground ({state.highest.toFixed(1)} m) is near the {state.maxHeight.toFixed(1)}{' '}
+          m limit.
+        </span>
+      )}
     </div>
   );
 };

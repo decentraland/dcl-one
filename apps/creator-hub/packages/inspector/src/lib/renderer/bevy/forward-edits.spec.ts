@@ -148,8 +148,12 @@ describe('createForwardEditBridge', () => {
     });
   });
 
-  describe('when a Name component is deleted (undo of an add, without a DELETE_ENTITY)', () => {
-    it('should send delete_entity so a mirrored engine drops the whole entity (#1460)', async () => {
+  describe('when a Name component is deleted (a delete, or the undo of an add)', () => {
+    const settle = async () => {
+      await ctx.engine.update(1);
+      for (let i = 0; i < 5; i++) await new Promise(r => setTimeout(r, 0));
+    };
+    const addCar = async () => {
       const GltfContainer = components.GltfContainer(ctx.engine);
       const entity = ctx.engine.addEntity();
       ctx.Transform.create(entity, {
@@ -159,19 +163,74 @@ describe('createForwardEditBridge', () => {
       });
       GltfContainer.create(entity, { src: 'assets/car.glb', visibleMeshesCollisionMask: 3 });
       ctx.Name.create(entity, { value: 'Car' });
-      await ctx.engine.update(1);
-      await new Promise(r => setTimeout(r, 0));
+      await settle();
+      return { entity, GltfContainer };
+    };
+    const tearDown = async (entity: number, GltfContainer: { deleteFrom(e: never): unknown }) => {
+      // The editor removes an entity component by component, Name included, and
+      // never calls removeEntity, so no DELETE_ENTITY is emitted.
+      ctx.Transform.deleteFrom(entity as never);
+      GltfContainer.deleteFrom(entity as never);
+      ctx.Name.deleteFrom(entity as never);
+      await settle();
+    };
+
+    it('should empty the engine entity instead of deleting it (#1460)', async () => {
+      const { entity, GltfContainer } = await addCar();
       sent.length = 0;
 
-      // Undo reverts an add by deleting each component one-by-one — including Name —
-      // and never calls removeEntity, so no DELETE_ENTITY is emitted. The Name delete
-      // must still tear the entity down in the mirrored engine.
-      ctx.Transform.deleteFrom(entity);
-      GltfContainer.deleteFrom(entity);
-      ctx.Name.deleteFrom(entity);
-      await ctx.engine.update(1);
+      await tearDown(entity, GltfContainer);
 
-      expect(sent).toContainEqual({ cmd: 'delete_entity', args: [String(entity)] });
+      expect(sent.some(s => s.cmd === 'delete_entity')).toBe(false);
+      expect(sent).toContainEqual({
+        cmd: 'delete_component',
+        args: [String(entity), 'GltfContainer'],
+      });
+      expect(sent).toContainEqual({ cmd: 'delete_component', args: [String(entity), 'Transform'] });
+    });
+
+    it('should draw the entity again when an undo restores it at the same id', async () => {
+      const { entity, GltfContainer } = await addCar();
+      await tearDown(entity, GltfContainer);
+      sent.length = 0;
+
+      // The undo of the delete: the same components on the same id.
+      ctx.Transform.create(entity, {
+        ...IDENTITY,
+        position: { x: 0, y: 0, z: 0 },
+        parent: ctx.engine.RootEntity,
+      });
+      GltfContainer.create(entity, { src: 'assets/car.glb', visibleMeshesCollisionMask: 3 });
+      ctx.Name.create(entity, { value: 'Car' });
+      await settle();
+
+      // The engine refuses `new_entity` at an id it once held, so none is sent.
+      expect(sent.some(s => s.cmd === 'new_entity')).toBe(false);
+      expect(
+        sent.some(
+          s =>
+            s.cmd === 'set_component' &&
+            s.args[0] === String(entity) &&
+            s.args[1] === 'GltfContainer',
+        ),
+      ).toBe(true);
+    });
+
+    it('should create the entity again after a scene reload drops the empty one', async () => {
+      const { entity, GltfContainer } = await addCar();
+      await tearDown(entity, GltfContainer);
+      bridge.reconcileAfterReload();
+      sent.length = 0;
+
+      ctx.Transform.create(entity, {
+        ...IDENTITY,
+        position: { x: 0, y: 0, z: 0 },
+        parent: ctx.engine.RootEntity,
+      });
+      ctx.Name.create(entity, { value: 'Car' });
+      await settle();
+
+      expect(sent.some(s => s.cmd === 'new_entity' && s.args.includes(String(entity)))).toBe(true);
     });
   });
 

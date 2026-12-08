@@ -592,8 +592,31 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
 
   const forgetEntity = (entity: Entity) => {
     instantiated.delete(entity);
+    emptied.delete(entity);
     hiddenCameraAttachments.delete(entity);
     runtimeVisibility.delete(entity);
+  };
+
+  // Entities the editor tore down by deleting their components (a delete, or the undo
+  // of an add), kept alive and empty in the engine. The engine never creates an id it
+  // deleted again (`new_entity` answers "Collision"), and an undo restores the entity
+  // at the same id, so a `delete_entity` here left the restored entity invisible until
+  // the scene reloaded (#1460 needs only that nothing of it stays drawn or pickable).
+  const emptied = new Set<Entity>();
+  /** What the editor itself may have drawn on an entity beyond its forwarded
+   * components: a placeholder model, a pick collider, a visibility override. */
+  const EDITOR_DRAWN = ['GltfContainer', 'MeshCollider', 'VisibilityComponent'];
+  const emptyEntity = (entity: Entity) => {
+    hiddenCameraAttachments.delete(entity);
+    runtimeVisibility.delete(entity);
+    if (!instantiated.has(entity)) return; // the engine never had it
+    emptied.add(entity);
+    enqueue(entity, async () => {
+      for (const name of EDITOR_DRAWN) {
+        // A component the entity lacks answers with an error: nothing to remove.
+        await send('delete_component', [String(entity), name]).catch(() => undefined);
+      }
+    });
   };
 
   // Scene lighting (SCENE_LIGHTING_COMPONENTS on the root entity): while the scene
@@ -793,6 +816,7 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
       // entity"). Editing an existing entity never writes Name, so this only fires
       // for genuinely new entities.
       if (op === CrdtMessageType.PUT_COMPONENT && component.componentName === NAME_COMPONENT) {
+        emptied.delete(entity); // an undo refills the empty engine entity
         enqueue(entity, async () => {
           await ensureInstantiated(entity);
           for (const [ecsName, engineName] of Object.entries(ENGINE_COMPONENT_NAMES)) {
@@ -824,8 +848,7 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
       const isEntityTeardown =
         op === CrdtMessageType.DELETE_COMPONENT && component.componentName === NAME_COMPONENT;
       if (isEntityTeardown) {
-        forgetEntity(entity);
-        fire(`delete_entity ${entity}`, 'delete_entity', [String(entity)]);
+        emptyEntity(entity);
         return;
       }
 
@@ -1105,6 +1128,9 @@ export function createForwardEditBridge(options: ForwardEditBridgeOptions): Forw
     for (const entity of hiddenCameraAttachments) {
       if (!isEditorEntity(entity)) hiddenCameraAttachments.delete(entity);
     }
+    // The reloaded scene no longer holds the entities kept empty: an undo creates them.
+    for (const entity of emptied) instantiated.delete(entity);
+    emptied.clear();
     for (const [entity] of context.engine.getEntitiesWith(context.Name)) {
       instantiated.add(entity);
     }

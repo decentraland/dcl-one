@@ -4,6 +4,7 @@ import { Button } from '../../Button';
 import { CheckboxField, RangeField } from '../../ui';
 import type { GenerateRecipe, GreyImage, HeightPicture } from '../../../lib/tools/terrain/generate';
 import { MAX_HEIGHTMAP_SIDE, readHeightmap } from '../../../lib/tools/terrain/heightmap';
+import { heightRangeOf } from '../../../lib/tools/terrain/png-write';
 import { Segmented, numberOf } from './controls';
 import type { Props } from './controls';
 
@@ -175,6 +176,17 @@ const HeightmapForm: React.FC<Props & { busy: boolean; close(): void }> = ({
       const bytes = new Uint8Array(await file.arrayBuffer());
       const grey = await readHeightmap(bytes, file.name);
       setImage({ grey, name: file.name });
+      // A heightmap this tool exported carries its heights: it reads back as it was.
+      const range = heightRangeOf(grey.text);
+      if (range) {
+        setSettings(current => ({
+          ...current,
+          low: range.low,
+          high: Math.min(range.high, state.maxHeight),
+          fit: 'stretch',
+          smooth: 0,
+        }));
+      }
     } catch (e) {
       setProblem(e instanceof Error ? e.message : String(e));
     }
@@ -344,6 +356,15 @@ export const GenerateTab: React.FC<Props & { busy: boolean }> = props => {
             onClick={() => setForm('base')}
           >
             Raise base level…
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={props.busy}
+            title="Saves the heights as a 16-bit greyscale PNG that imports back exactly"
+            onClick={() => void perform({ type: 'exportHeightmap' })}
+          >
+            Export 16-bit PNG
           </Button>
         </div>
       )}

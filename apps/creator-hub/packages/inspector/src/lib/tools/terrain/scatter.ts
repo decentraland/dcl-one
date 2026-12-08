@@ -2,7 +2,7 @@ import type { Document, Node } from '@gltf-transform/core';
 import { Format, WebIO, getBounds } from '@gltf-transform/core';
 
 import type { Coords, TerrainField } from './field';
-import { PARCEL_SIZE, parcelKey } from './field';
+import { CELL_HOLE, PARCEL_SIZE, parcelKey } from './field';
 import type { ScatterCopy, ScatterModel } from './codec';
 import { CHUNK_DIR, scatterChunkPath } from './codec';
 import { contentHash } from './glb';
@@ -112,7 +112,7 @@ function reachOf(document: Document): { reach: number; extent: number } {
  * it leans with the ground, since tilting swings its top out over the slope.
  */
 export function copyReach(model: ScatterModel, source: Pick<ScatterSource, 'reach' | 'extent'>) {
-  return model.lean ? source.extent : source.reach;
+  return model.lean || model.tiltMax > 0 ? source.extent : source.reach;
 }
 
 /** Whether a copy reaching `reach` sideways from (x, z) stays on the scene's own ground. */
@@ -184,10 +184,17 @@ export function copiesNear(
   return out;
 }
 
+/** A model the scatter brush mixes in: its number, settings and sideways reach at scale 1. */
+export type ScatterPick = { index: number; model: ScatterModel; reach: number };
+
+const DEG = Math.PI / 180;
+
 /**
- * One dab of the scatter brush: add copies of model `index` inside the circle until the
- * model's density is reached, never closer to another copy than its spacing allows.
- * Returns the parcels that gained a copy.
+ * One dab of the scatter brush: add copies inside the circle until the mixed models'
+ * density is reached, never closer to another copy than its spacing allows. Each copy's
+ * model is picked by weight, its heading, lean and size by its model's ranges. A copy
+ * goes only where `allowed` says (masks: locked ground, slope, layers, holes). Returns
+ * the parcels that gained a copy.
  */
 export function scatterDab(
   field: TerrainField,
@@ -195,13 +202,14 @@ export function scatterDab(
   center: { x: number; z: number },
   radius: number,
   strength: number,
-  index: number,
-  model: ScatterModel,
+  mix: ScatterPick[],
   random: () => number,
-  /** The model's sideways reach at scale 1: copies keep it inside the scene. */
-  reach = 0,
+  allowed: (x: number, z: number) => boolean = () => true,
 ): Coords[] {
-  const density = model.density * Math.max(0.05, strength);
+  if (mix.length === 0) return [];
+  const totalWeight = mix.reduce((n, p) => n + p.model.weight, 0);
+  const mixed = mix.reduce((n, p) => n + p.model.density * p.model.weight, 0) / totalWeight;
+  const density = mixed * Math.max(0.05, strength);
   const spacing = Math.sqrt(DENSITY_AREA / density) * MIN_SPACING;
   const area = Math.PI * radius * radius;
   const tries = Math.max(1, Math.ceil((area / DENSITY_AREA) * density * 2));
@@ -209,14 +217,24 @@ export function scatterDab(
   const target = Math.ceil((area / DENSITY_AREA) * density);
   let inside = nearby.filter(p => Math.hypot(p.x - center.x, p.z - center.z) <= radius).length;
   const changed = new Map<string, Coords>();
+  const pick = () => {
+    let r = random() * totalWeight;
+    for (const p of mix) {
+      r -= p.model.weight;
+      if (r <= 0) return p;
+    }
+    return mix[mix.length - 1];
+  };
   for (let i = 0; i < tries && inside < target; i++) {
     const angle = random() * Math.PI * 2;
     const distance = Math.sqrt(random()) * radius;
     const x = center.x + Math.cos(angle) * distance;
     const z = center.z + Math.sin(angle) * distance;
+    const { index, model, reach } = pick();
     const scale = model.scaleMin + random() * (model.scaleMax - model.scaleMin);
     if (!fitsInScene(field, x, z, reach * scale)) continue;
     if (nearby.some(p => Math.hypot(p.x - x, p.z - z) < spacing)) continue;
+    if (!allowed(x, z)) continue;
     const cell = {
       col: Math.min(field.cellColumns - 1, Math.floor((x - field.xOf(0)) / field.cellSize)),
       row: Math.min(field.cellRows - 1, Math.floor((z - field.zOf(0)) / field.cellSize)),
@@ -230,8 +248,10 @@ export function scatterDab(
       model: index,
       x: x - origin.x,
       z: z - origin.z,
-      turn: model.turn ? random() * Math.PI * 2 : 0,
+      turn: (random() - 0.5) * model.turnMax * DEG,
       scale,
+      tilt: random() * model.tiltMax * DEG,
+      tiltDir: random() * Math.PI * 2,
     });
     copies.set(key, list);
     nearby.push({ x, z, model: index });
@@ -241,13 +261,17 @@ export function scatterDab(
   return [...changed.values()];
 }
 
-/** Remove copies inside the circle: of model `index`, or of every model when it is null. */
+/**
+ * Remove copies inside the circle: of the given models, or of every model when it is null,
+ * where `allowed` says (masks).
+ */
 export function eraseCopies(
   field: TerrainField,
   copies: ScatterCopies,
   center: { x: number; z: number },
   radius: number,
-  index: number | null,
+  models: ReadonlySet<number> | null,
+  allowed: (x: number, z: number) => boolean = () => true,
 ): Coords[] {
   const changed: Coords[] = [];
   for (const parcel of field.layout.parcels) {
@@ -255,9 +279,10 @@ export function eraseCopies(
     const list = copies.get(key);
     if (!list) continue;
     const kept = list.filter(copy => {
-      if (index !== null && copy.model !== index) return true;
+      if (models !== null && !models.has(copy.model)) return true;
       const p = sceneOf(field, parcel, copy);
-      return Math.hypot(p.x - center.x, p.z - center.z) > radius;
+      if (Math.hypot(p.x - center.x, p.z - center.z) > radius) return true;
+      return !allowed(p.x, p.z);
     });
     if (kept.length !== list.length) {
       copies.set(key, kept);
@@ -376,7 +401,11 @@ export async function bakeScatter(
   source: ScatterSource,
   copies: ScatterCopy[],
 ): Promise<BakedScatter | null> {
-  const mine = copies.filter(c => c.model === index);
+  const corner = chunkOrigin(field, parcel);
+  // A copy over a hole would hang in the air; it stays in the source and returns if filled.
+  const mine = copies.filter(
+    c => c.model === index && !field.hasFlagAt(corner.x + c.x, corner.z + c.z, CELL_HOLE),
+  );
   if (mine.length === 0) return null;
   const document = await new WebIO().readJSON({
     json: structuredClone(source.json),
@@ -399,6 +428,12 @@ export async function bakeScatter(
     if (model.lean) {
       const n = groundNormal(field, x, z);
       rotation = multiply(upTo([-n[0], n[1], n[2]]), yaw);
+    }
+    if (copy.tilt > 0) {
+      // A lean toward `tiltDir` turns about the level axis across it, mirrored like the rest.
+      const s = Math.sin(copy.tilt / 2);
+      const axis = [-Math.sin(copy.tiltDir), Math.cos(copy.tiltDir)];
+      rotation = multiply([-axis[0] * s, 0, axis[1] * s, Math.cos(copy.tilt / 2)], rotation);
     }
     const holder = document
       .createNode(`copy_${i}`)

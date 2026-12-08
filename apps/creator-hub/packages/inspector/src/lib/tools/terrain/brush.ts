@@ -1,5 +1,5 @@
 import type { Coords, TerrainField } from './field';
-import { parcelKey } from './field';
+import { CELL_HAND, NO_TINT, parcelKey } from './field';
 
 export type BrushKind = 'raise' | 'lower' | 'smooth' | 'flatten' | 'paint';
 
@@ -68,6 +68,8 @@ export function applyBrush(
   brush: Brush,
   center: { x: number; z: number },
   dt: number,
+  /** How much each vertex may move, 0..1 (masks); all of them fully without it. */
+  mask?: (vertex: number) => number,
 ): Coords[] {
   const { columns, rows, heights, edgeWeights, maxHeight } = field;
   const { cellSize } = field;
@@ -90,7 +92,7 @@ export function applyBrush(
   for (let row = rowMin; row <= rowMax; row++) {
     for (let col = colMin; col <= colMax; col++) {
       const i = field.index(col, row);
-      const lock = edgeWeights[i];
+      const lock = edgeWeights[i] * (mask ? mask(i) : 1);
       if (lock === 0) continue;
       const w = falloffWeight(
         brush.falloff ?? 'smooth',
@@ -263,17 +265,13 @@ export function fillHeight(field: TerrainField, height: number): Coords[] {
   return field.layout.parcels;
 }
 
-/**
- * Paint every cell of the scene whose centre lies within the brush with `layer`. Painting
- * moves no vertex, so only the parcels holding a changed cell need a new model.
- */
-export function applyPaint(
+/** The cells of the scene whose centre lies within a circle, with the parcel of each. */
+function cellsWithin(
   field: TerrainField,
   center: { x: number; z: number },
   radius: number,
-  layer: number,
-): Coords[] {
-  const changed = new Map<string, Coords>();
+  visit: (cell: number, parcel: Coords, col: number, row: number) => void,
+) {
   const { cellSize } = field;
   const reach = (value: number, origin: number, limit: number, round: (n: number) => number) =>
     Math.min(limit - 1, Math.max(0, round((value - origin) / cellSize - 0.5)));
@@ -288,11 +286,138 @@ export function applyPaint(
       if (Math.hypot(x - center.x, z - center.z) > radius) continue;
       const parcel = field.parcelOfCell(col, row);
       if (!field.isOwned(parcel)) continue;
-      const i = field.cellIndex(col, row);
-      if (field.paint[i] === layer) continue;
-      field.paint[i] = layer;
-      changed.set(parcelKey(parcel), parcel);
+      visit(field.cellIndex(col, row), parcel, col, row);
     }
   }
+}
+
+/**
+ * Paint every cell of the scene whose centre lies within the brush with `layer`, marking it
+ * painted by hand so slope rules leave it alone; `layer` null hands the cells back to the
+ * rules (showing the first layer where none matches). Painting moves no vertex, so only the
+ * parcels holding a changed cell need a new model.
+ */
+export function applyPaint(
+  field: TerrainField,
+  center: { x: number; z: number },
+  radius: number,
+  layer: number | null,
+  allowed: (cell: number) => boolean = () => true,
+): Coords[] {
+  const changed = new Map<string, Coords>();
+  cellsWithin(field, center, radius, (i, parcel) => {
+    if (!allowed(i)) return;
+    const paint = layer ?? 0;
+    const flags = layer === null ? field.flags[i] & ~CELL_HAND : field.flags[i] | CELL_HAND;
+    if (field.paint[i] === paint && field.flags[i] === flags) return;
+    field.paint[i] = paint;
+    field.flags[i] = flags;
+    changed.set(parcelKey(parcel), parcel);
+  });
+  return [...changed.values()];
+}
+
+/**
+ * Set or clear a `CELL_*` flag on the cells within the brush. Returns the parcels whose
+ * models it changes: a hole also reshapes the ground of the cells around it.
+ */
+export function applyCellFlag(
+  field: TerrainField,
+  center: { x: number; z: number },
+  radius: number,
+  flag: number,
+  on: boolean,
+  allowed: (cell: number) => boolean = () => true,
+): Coords[] {
+  const range = new ChangedRange();
+  cellsWithin(field, center, radius, (i, _parcel, col, row) => {
+    if (!allowed(i)) return;
+    const next = on ? field.flags[i] | flag : field.flags[i] & ~flag;
+    if (next === field.flags[i]) return;
+    field.flags[i] = next;
+    range.add(col, row);
+    range.add(col + 1, row + 1);
+  });
+  return range.parcels(field);
+}
+
+/**
+ * Blend the tint of the vertices within the brush toward `color` (sRGB bytes), or back to
+ * none, at a rate set by strength and falloff. Returns the parcels to re-mesh.
+ */
+export function applyTint(
+  field: TerrainField,
+  center: { x: number; z: number },
+  brush: { radius: number; strength: number; falloff: FalloffKind },
+  color: [number, number, number] | null,
+  dt: number,
+  mask?: (vertex: number) => number,
+): Coords[] {
+  const { cellSize } = field;
+  const colMin = Math.max(0, Math.floor((center.x - brush.radius - field.xOf(0)) / cellSize));
+  const colMax = Math.min(
+    field.columns - 1,
+    Math.ceil((center.x + brush.radius - field.xOf(0)) / cellSize),
+  );
+  const rowMin = Math.max(0, Math.floor((center.z - brush.radius - field.zOf(0)) / cellSize));
+  const rowMax = Math.min(
+    field.rows - 1,
+    Math.ceil((center.z + brush.radius - field.zOf(0)) / cellSize),
+  );
+  const target = color ?? [NO_TINT, NO_TINT, NO_TINT];
+  const range = new ChangedRange();
+  for (let row = rowMin; row <= rowMax; row++) {
+    for (let col = colMin; col <= colMax; col++) {
+      const i = field.index(col, row);
+      if (!field.parcelsOfVertex(col, row).some(p => field.isOwned(p))) continue;
+      const w =
+        falloffWeight(
+          brush.falloff,
+          Math.hypot(field.xOf(col) - center.x, field.zOf(row) - center.z),
+          brush.radius,
+        ) * (mask ? mask(i) : 1);
+      if (w === 0) continue;
+      const blend = Math.min(1, BLEND_SPEED * brush.strength * w * dt);
+      let moved = false;
+      for (let k = 0; k < 3; k++) {
+        const now = field.tint[i * 3 + k];
+        let next = Math.round(now + (target[k] - now) * blend);
+        // Always step at least one unit, so a slow brush still arrives.
+        if (next === now && now !== target[k]) next = now + Math.sign(target[k] - now);
+        if (next !== now) {
+          field.tint[i * 3 + k] = next;
+          moved = true;
+        }
+      }
+      if (moved) range.add(col, row);
+    }
+  }
+  return range.parcels(field);
+}
+
+/** Grow or thin grass on the cells within the brush, at a rate set by strength. */
+export function applyGrass(
+  field: TerrainField,
+  center: { x: number; z: number },
+  brush: { radius: number; strength: number; falloff: FalloffKind },
+  grow: boolean,
+  dt: number,
+  allowed: (cell: number) => boolean = () => true,
+): Coords[] {
+  const changed = new Map<string, Coords>();
+  cellsWithin(field, center, brush.radius, (i, parcel, col, row) => {
+    if (!allowed(i)) return;
+    const distance = Math.hypot(
+      field.xOf(col) + field.cellSize / 2 - center.x,
+      field.zOf(row) + field.cellSize / 2 - center.z,
+    );
+    const w = falloffWeight(brush.falloff, distance, brush.radius);
+    const step = Math.max(1, Math.round(255 * BLEND_SPEED * 0.25 * brush.strength * w * dt));
+    const now = field.grass[i];
+    const next = grow ? Math.min(255, now + step) : Math.max(0, now - step);
+    if (w === 0 || next === now) return;
+    field.grass[i] = next;
+    changed.set(parcelKey(parcel), parcel);
+  });
   return [...changed.values()];
 }

@@ -67,10 +67,20 @@ toggle is shown and honoured only in non-production builds. A change reloads the
   cell naming its layer. The header gives the grid: 0.5 m (33 × 33 heights) or 0.25 m
   (65 × 65). Changing the grid resamples every parcel as one undo step. Heights are rounded to
   1 cm before a bake, so a chunk baked while editing equals the one baked after a reload.
+  Version 3 keeps flags above the layer in each cell byte (painted by hand, hole, locked) and
+  lists optional planes after a 20-byte header: a tint colour per height sample and a grass
+  density per cell. A parcel without them stays as small as before. Versions 1 and 2 still load;
+  their cells with a layer other than the first count as painted by hand, so they look the same.
 - **Settings:** `assets/terrain/terrain.json`: edge lock and slope, grid size, mesh detail, the
   paint layers (up to eight, each an id, a name, a texture and a soft-edge width), the scatter
   models and the water bodies. It is a file and not an editor component, because older hosts
   drop components they do not know from the composite. Older files load with defaults.
+  Version 3 adds each layer's rule, colour, roughness and cover; colour variation; cliff
+  texturing; hole wall depth; grass; the creator's stamps; each water body's depth colours; and
+  each scatter model's weight, turn, tilt and scale ranges. Every save also writes a random
+  `revision`. An undo or redo of a change to the settings alone touches no component, so the
+  inspector tells open tools after every undo or redo, on either host, and the panel reloads
+  the file when its revision changed.
 - **Paint layers:** each layer is a tiled texture in `assets/terrain/chunks/textures/`, one
   tile every 4 m, so the pattern runs on across chunk borders. New terrain starts with grass,
   dirt, rock and sand. A layer's border wanders along a noise line up to its soft-edge width
@@ -84,6 +94,36 @@ toggle is shown and honoured only in non-production builds. A change reloads the
   scene textures. The tool copies the image to `<layer id>-<content hash>.<png|jpg>`, so undo
   can point back to the old one, and rebakes the parcels painted with that layer in the same
   undo step. A removed layer's cells take the first layer and later layers move down one.
+- **Automatic paint:** a layer may carry a rule, a slope range and a height range. A cell not
+  painted by hand takes the last layer whose rule it matches, else its stored layer, so rock
+  follows cliffs as they are sculpted. The Auto swatch hands painted cells back to the rules.
+- **Tint and variation:** a tint brush stores a colour per height sample; colour variation is
+  low-frequency noise over the whole terrain. Both multiply the ground's vertex colours, so they
+  cost no texture. Vertices where the tint changes are kept like paint borders.
+- **Layer material:** each layer has a colour multiplier and a roughness. "Make wet copy" adds a
+  layer with the same texture, darker and shinier. A layer used in a chunk is one material.
+- **Cover:** a layer may lift the ground it covers by up to 0.5 m, thinning out above a slope,
+  for snow or sand. The lift eases in over the layer's soft edge, and the collider, scatter,
+  grass and water use the lifted ground. Snow and Sand presets add such a layer.
+- **Cliff texturing:** with it on, each face takes its texture from above or from the side
+  that faces it most, so cliffs do not stretch it. New terrain has it on; terrain made before
+  keeps it off until the creator turns it on.
+- **Holes:** a paint mode cuts cells out of the ground and its collider; parcel seams still
+  meet. Optional walls (0 to 4 m) hang from a hole's border in the cell's layer, in both meshes.
+  Holes get no scatter, grass or water.
+- **Masks:** sculpt, paint and scatter can be limited to a slope range taken at the stroke's
+  start, and scatter to some layers. Cells painted as locked keep their heights, paint and
+  copies; their border is drawn in the viewport. Masks are editor-only.
+- **Sculpt additions:** Flatten takes a typed height; an axis lock (X or Z) keeps a stroke on
+  one line through its start. Stamp (key `6`) presses a greyscale shape, built in or the
+  creator's own image kept in `assets/terrain/src/stamps/`, to raise, lower or raise to a height,
+  with rotation and jitter.
+- **Heightmap export:** Generate writes `assets/terrain/src/heightmap.png`, a 16-bit greyscale
+  PNG of every height sample over the scene, with its height range in a text chunk, and offers
+  it as a download. Importing it fills that range in by itself, so the round trip is exact.
+- **Overlays:** a View menu draws slope colours and contour lines and shows a readout of the
+  height, slope, layer and room under the height limit at the pointer. They are editor-only
+  meshes (in Bevy, an extra node of the preview model) and never reach the scene.
 - **Output:** one model per parcel, `assets/terrain/chunks/<x>_<y>.<hash>.glb`, holding the
   visible ground (one primitive per paint layer it uses, all sharing one set of vertices) and
   an invisible collider named `terrain_collider`. Both are simplified on the height grid
@@ -118,7 +158,9 @@ toggle is shown and honoured only in non-production builds. A change reloads the
   `assets/terrain/chunks/water-<id>.<hash>.glb`: flat rectangles at its level, a see-through
   material in one of three styles with a shared tiling normal map, and no collider, so avatars
   wade through it. Its origin is the body's centre, so clients sort it against other
-  see-through models. Bodies are rebaked whenever the ground under them changes.
+  see-through models. Bodies are rebaked whenever the ground under them changes. A body's colour
+  and see-through amount go from a shallow to a deep colour over a depth the creator sets, on a
+  1 m grid along the shore and large rectangles where it is deep.
 - **Scatter:** one model per parcel and scattered model,
   `assets/terrain/chunks/scatter/<x>_<y>-<model>.<hash>.glb`, repeating the source model's node
   tree once per copy while storing its meshes, materials and images once, so each copy costs only
@@ -129,6 +171,13 @@ toggle is shown and honoured only in non-production builds. A change reloads the
   that reach outside the scene, as one undo step, and says how many it removed.
   Models come from the scene or from the asset packs' Nature category, which the tool imports
   through the `catalog` manifest permission (`ToolContext.catalog`).
+  The brush picks among the ticked models by weight; each copy stores its tilt, and the scatter
+  file keeps 28 bytes per copy (version 1 files still load).
+- **Grass:** a brush paints grass density on the layers grass grows on. Each parcel with grass
+  bakes to `assets/terrain/chunks/grass/<x>_<y>.<hash>.glb`: crossed-quad tufts, four triangles
+  each, with one alpha-masked material on `chunks/grass/grass-card.png`, no collider, and the
+  ground's tint at their base. A per-parcel triangle budget (default 1,000, up to 5,000) thins
+  the tufts evenly instead of dropping some areas.
 - **Entities:** a locked `Terrain` entity with locked children holding the chunks, scatter and
   water models, found by their file paths. Scatter and water models do not collide.
 - **Panel:** tabs for Sculpt, Paint, Scatter, Water and Generate; a settings menu for edge
@@ -160,7 +209,16 @@ toggle is shown and honoured only in non-production builds. A change reloads the
 ## Consequences
 
 - Terrain works in every client with no client or protocol change.
-- The ground is a heightfield: no holes, caves or overhangs, and the walkable floor stays at 0.
+- The ground is a heightfield with holes: no caves or overhangs, and the walkable floor stays
+  at 0.
+- Grass adds up to its budget's triangles per parcel, one texture and one entity per parcel
+  with grass. Wet copies and other layers add a material each where they are used.
+- In Bevy, the editor keeps an entity it tore down by deleting its components alive and empty,
+  because the engine refuses to create an id again and an undo brings the entity back at the
+  same id. A scene reload drops those empty entities.
+- In Bevy, scattered copies can stay invisible after an undo in a long editing session until
+  the scene reloads, although their models load and the data is right. It was seen once and
+  did not happen again on a fresh terrain.
 - Flat ground costs a handful of triangles per parcel; detailed ground up to 2,048 at 0.5 m and
   8,192 at 0.25 m on Exact. Scattered copies add their own triangles, and their models and
   images count towards the scene's size.

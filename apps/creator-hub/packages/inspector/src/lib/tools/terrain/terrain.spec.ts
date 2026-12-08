@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { WebIO } from '@gltf-transform/core';
 
-import { TerrainField, cellsPerParcel, LEGACY_CELL_SIZE, sceneHeightLimit } from './field';
+import {
+  CELL_HAND,
+  TerrainField,
+  cellsPerParcel,
+  LEGACY_CELL_SIZE,
+  sceneHeightLimit,
+} from './field';
 import { applyBrush, applyPaint, fillHeight } from './brush';
 import { raycastTerrain } from './ray';
 import { VISIBLE_LIFT, buildChunkGeometry, chunkOrigin } from './mesh';
@@ -24,6 +30,18 @@ import {
 /** These tests use the 0.5 m grid a terrain made before 0.25 m had. */
 const CELLS_PER_PARCEL = cellsPerParcel(LEGACY_CELL_SIZE);
 const PARCEL_FILE_BYTES = parcelFileBytes(CELLS_PER_PARCEL + 1);
+
+/** A version 3 parcel file without tint or grass, as version 1 or 2 wrote it. */
+function legacyParcel(bytes: Uint8Array, version: 1 | 2): Uint8Array {
+  const legacy = new Uint8Array(bytes.length - 4);
+  legacy.set(bytes.subarray(0, 16));
+  legacy.set(bytes.subarray(20), 16);
+  new DataView(legacy.buffer).setUint16(4, version, true);
+  const side = new DataView(legacy.buffer).getUint16(6, true);
+  // Before version 3 a cell byte held only its layer.
+  for (let at = 16 + side * side * 2; at < legacy.length; at++) legacy[at] &= 0b111;
+  return legacy;
+}
 const DEFAULT_SETTINGS: TerrainSettings = { ...NEW_TERRAIN_SETTINGS, cellSize: LEGACY_CELL_SIZE };
 const EXACT: TerrainSettings = { ...DEFAULT_SETTINGS, meshDetail: 'exact' };
 const HARD_EDGES: TerrainSettings = {
@@ -408,8 +426,8 @@ describe('baked chunk', () => {
       [unpainted, painted, neighbour].map(x => vertexData(x.bytes)),
     );
     for (const mesh of [0, 1]) {
-      // Only paint changed: the same vertices, marked apart.
-      expect(b[mesh].positions).toEqual(a[mesh].positions);
+      // Only paint changed: as many vertices (regrouped by layer), marked apart.
+      expect(b[mesh].positions.length).toBe(a[mesh].positions.length);
       expect(b[mesh].normals).not.toEqual(a[mesh].normals);
       // Identical flat parcels are marked apart too.
       expect(c[mesh].normals).not.toEqual(a[mesh].normals);
@@ -468,8 +486,10 @@ describe('paint layers', () => {
     decodeParcelInto(back, twoByTwo.parcels[0], bytes);
     expect(Array.from(back.paint)).toEqual(Array.from(field.paint));
 
-    bytes[bytes.length - 1] = 9;
-    decodeParcelInto(back, twoByTwo.parcels[0], bytes);
+    // An older file's unknown layer shows as the first.
+    const legacy = legacyParcel(bytes, 2);
+    legacy[legacy.length - 1] = 9;
+    decodeParcelInto(back, twoByTwo.parcels[0], legacy);
     expect(back.paint[back.cellIndex(CELLS_PER_PARCEL - 1, CELLS_PER_PARCEL - 1)]).toBe(0);
   });
 
@@ -539,8 +559,7 @@ describe('codec', () => {
     applyBrush(coarse, raise, { x: 8, z: 8 }, 0.8);
     applyPaint(coarse, { x: 4, z: 4 }, 1, 2);
     const parcel = twoByTwo.parcels[0];
-    const bytes = encodeParcel(coarse, parcel);
-    new DataView(bytes.buffer).setUint16(4, 1, true);
+    const bytes = legacyParcel(encodeParcel(coarse, parcel), 1);
     const same = new TerrainField(twoByTwo);
     decodeParcelInto(same, parcel, bytes);
     expect(same.sample(8, 8)).toBeCloseTo(coarse.sample(8, 8), 2);
@@ -551,6 +570,9 @@ describe('codec', () => {
     expect(fine.sample(7.3, 9.1)).toBeCloseTo(coarse.sample(7.3, 9.1), 1);
     expect(fine.paintAt(4.1, 4.1)).toBe(2);
     expect(encodeParcel(fine, parcel).byteLength).toBe(parcelFileBytes(65));
+    // Painted cells of an older file count as painted by hand; unpainted ones don't.
+    expect(fine.hasFlagAt(4.1, 4.1, CELL_HAND)).toBe(true);
+    expect(fine.hasFlagAt(12.1, 12.1, CELL_HAND)).toBe(false);
   });
 
   it('recognises baked chunk paths, negative coordinates included', () => {

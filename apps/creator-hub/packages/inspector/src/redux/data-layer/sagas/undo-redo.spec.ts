@@ -3,6 +3,7 @@ import * as matchers from 'redux-saga-test-plan/matchers';
 import type { IDataLayer } from '..';
 import { getAssetCatalog, getDataLayerInterface } from '..';
 import { notifySceneEdited } from '../../../lib/rpc/scene/scene-edit-notifier';
+import { onHistoryApplied } from '../../../lib/tools/history';
 import { redoSaga, undoSaga } from './undo-redo';
 
 vi.mock('../../../lib/rpc/scene/scene-edit-notifier', () => ({ notifySceneEdited: vi.fn() }));
@@ -43,6 +44,27 @@ describe('undo/redo sagas', () => {
         .provide([[matchers.call.fn(getDataLayerInterface), dataLayer('crdt')]])
         .not.put(getAssetCatalog())
         .run());
+  });
+
+  describe('when an editor tool listens for history steps', () => {
+    it('should tell it once the undo and the redo have been applied', async () => {
+      const heard = vi.fn();
+      const off = onHistoryApplied(heard);
+      const layer = dataLayer('file');
+      await expectSaga(undoSaga)
+        .withState(state())
+        .provide([[matchers.call.fn(getDataLayerInterface), layer]])
+        .run();
+      await expectSaga(redoSaga)
+        .withState(state())
+        .provide([[matchers.call.fn(getDataLayerInterface), layer]])
+        .run();
+      off();
+      expect(heard).toHaveBeenCalledTimes(2);
+      expect(vi.mocked(layer.undo).mock.invocationCallOrder[0]).toBeLessThan(
+        heard.mock.invocationCallOrder[0],
+      );
+    });
   });
 
   describe('when the save status hears about the step', () => {

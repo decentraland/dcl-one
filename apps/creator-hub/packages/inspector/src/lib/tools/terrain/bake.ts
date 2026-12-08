@@ -5,6 +5,7 @@ import type { ChunkGeometry, ChunkMesh } from './mesh';
 import { buildChunkGeometry, visibleTriangles } from './mesh';
 import type { GlbMaterial, GlbNode } from './glb';
 import { contentHash, writeGlb } from './glb';
+import { effectiveField } from './effective';
 
 export type BakedChunk = {
   parcel: Coords;
@@ -19,23 +20,35 @@ const texture = (path: string) => ({
   mimeType: path.endsWith('.png') ? ('image/png' as const) : ('image/jpeg' as const),
 });
 
-const layerMaterial = (layer: PaintLayer): GlbMaterial => ({
+/** A layer's material: its texture, times its colour, as rough as it says (wet is glossier). */
+export const layerMaterial = (layer: PaintLayer): GlbMaterial => ({
   name: `terrain_${layer.id}`,
-  baseColor: [1, 1, 1, 1],
-  roughness: 1,
+  baseColor: [...(layer.color ?? [1, 1, 1]), 1] as [number, number, number, number],
+  roughness: layer.roughness ?? 1,
   metallic: 0,
   texture: texture(layer.texture),
 });
+
+/**
+ * The terrain as a bake reads it: slope rules applied and covers raised (`effectiveField`).
+ * Work it out once for many parcels and pass it to `chunkGeometry` and `bakeChunk`.
+ */
+export const bakeField = (field: TerrainField, settings: TerrainSettings) =>
+  effectiveField(field, settings.layers);
 
 /** The geometry a bake writes, for the settings' detail and layers. */
 export function chunkGeometry(
   field: TerrainField,
   parcel: Coords,
   settings: TerrainSettings,
+  baked: TerrainField = bakeField(field, settings),
 ): ChunkGeometry {
-  return buildChunkGeometry(field, parcel, {
+  return buildChunkGeometry(baked, parcel, {
     detail: settings.meshDetail,
     layerEdges: settings.layers.map(layer => layer.edge),
+    holeWall: settings.holeWall,
+    projection: settings.cliffProjection,
+    variation: settings.variation,
   });
 }
 
@@ -50,8 +63,11 @@ export function bakeChunk(
   field: TerrainField,
   parcel: Coords,
   settings: TerrainSettings,
+  baked: TerrainField = bakeField(field, settings),
+  /** Nodes a preview adds (the analysis view); a save adds none. */
+  extra: GlbNode[] = [],
 ): BakedChunk {
-  const geometry = chunkGeometry(field, parcel, settings);
+  const geometry = chunkGeometry(field, parcel, settings, baked);
   const nodes = (): GlbNode[] => [
     {
       name: 'terrain',
@@ -62,6 +78,7 @@ export function bakeChunk(
       })),
     },
     { name: 'terrain_collider', mesh: geometry.collider },
+    ...extra,
   ];
   const mark = chunkMark(parcel, writeGlb(nodes()));
   markMesh(geometry.ground, mark);

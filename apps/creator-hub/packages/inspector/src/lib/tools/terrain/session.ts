@@ -3,12 +3,15 @@ import type { Entity } from '@dcl/ecs';
 import type { ToolKeyEvent, ToolOverlayShape, ToolPointerEvent } from '../../renderer/types';
 import type { EcsEdit, ToolCatalogModel, ToolContext, ToolSession } from '../types';
 import type { CellSize, Coords, EdgeSettings } from './field';
-import { MAX_PAINT_LAYERS, TerrainField, parcelKey } from './field';
+import { CELL_HOLE, CELL_LOCK, MAX_PAINT_LAYERS, TerrainField, parcelKey } from './field';
 import type { Brush, FalloffKind, RampEnd } from './brush';
 import {
   applyBrush,
+  applyCellFlag,
+  applyGrass,
   applyPaint,
   applyRamp,
+  applyTint,
   fillHeight,
   halfWeightRadius,
   raiseAll,
@@ -17,8 +20,12 @@ import {
 import { raycastTerrain } from './ray';
 import { chunkOrigin, visibleTriangles } from './mesh';
 import type { ChunkMesh } from './mesh';
-import { bakeChunk, chunkGeometry } from './bake';
+import { bakeChunk, bakeField, chunkGeometry } from './bake';
 import type {
+  ColorVariation,
+  GrassSettings,
+  LayerCover,
+  LayerRule,
   MeshDetail,
   PaintLayer,
   ScatterCopy,
@@ -29,14 +36,34 @@ import type {
 } from './codec';
 import {
   DEFAULT_LAYER_EDGE,
+  MAX_COVER_DEPTH,
+  MAX_DEPTH_RANGE,
+  MAX_GRASS_BUDGET,
+  MAX_HOLE_WALL,
   MAX_LAYER_EDGE,
+  MAX_RULE_HEIGHT,
+  MAX_SCATTER_TILT,
+  SOURCE_DIR,
   TERRAIN_DIR,
   decodeScatter,
   encodeScatter,
+  grassOfPath,
   scatterOfPath,
   scatterPath,
   waterOfPath,
 } from './codec';
+import type { BrushMask, StrokeMask } from './masks';
+import { NO_MASK, lockOutline, strokeMask } from './masks';
+import type { AnalysisView } from './analysis';
+import { NO_ANALYSIS, analysisMesh, isAnalysisOn } from './analysis';
+import type { StampMode } from './stamps';
+import { MAX_STAMP_SIDE, STAMP_PRESETS, applyStamp, isPresetStamp, presetStamp } from './stamps';
+import { effectiveLayerAt, slopeAt } from './effective';
+import { GRASS_CARD_PATH, bakeGrass, grassCardBytes, grassDemand } from './grass';
+import { exportHeightmap } from './png-write';
+import { readHeightmap } from './heightmap';
+import type { GreyImage } from './generate';
+import type { GlbNode } from './glb';
 import type { GenerateRecipe, HeightPicture, Preset } from './generate';
 import { generate, heightPicture } from './generate';
 import {
@@ -62,7 +89,7 @@ import {
   readScatterSource,
   scatterDab,
 } from './scatter';
-import { STARTER_LAYERS, starterTextureBytes } from './layers';
+import { COVER_PRESETS, STARTER_LAYERS, starterTextureBytes } from './layers';
 import { readImageInfo, textureProblem } from './image';
 import {
   canAddLayer,
@@ -103,6 +130,9 @@ const MAX_STEP_SECONDS = 0.25;
 const CURSOR_SEGMENTS = 48;
 /** Shortest time between two model previews of a stroke, in a viewport that loads files. */
 const MODEL_PREVIEW_INTERVAL_MS = 150;
+
+const textOf = (bytes: Uint8Array | null) => (bytes ? new TextDecoder().decode(bytes) : '');
+const newRevision = () => Math.random().toString(36).slice(2, 10);
 const CURSOR_COLOR: [number, number, number] = [1, 0.85, 0.3];
 
 type GltfValue = {
@@ -115,8 +145,21 @@ type GltfValue = {
 export type TerrainMode = 'sculpt' | 'paint' | 'scatter' | 'water' | 'generate';
 export const TERRAIN_MODES: TerrainMode[] = ['sculpt', 'paint', 'scatter', 'water', 'generate'];
 
-export type SculptKind = 'raise' | 'lower' | 'smooth' | 'flatten' | 'ramp';
-export const SCULPT_KINDS: SculptKind[] = ['raise', 'lower', 'smooth', 'flatten', 'ramp'];
+export type SculptKind = 'raise' | 'lower' | 'smooth' | 'flatten' | 'ramp' | 'stamp';
+export const SCULPT_KINDS: SculptKind[] = ['raise', 'lower', 'smooth', 'flatten', 'ramp', 'stamp'];
+
+/** What the Paint tab's brush lays down. */
+export type PaintMode = 'texture' | 'tint' | 'holes';
+/** What the Scatter tab's brush places. */
+export type ScatterMode = 'models' | 'grass';
+/** A brush stroke kept to a line through where it started. */
+export type AxisLock = 'free' | 'x' | 'z';
+/** The tabs that keep masks of their own. */
+export type MaskTab = 'sculpt' | 'paint' | 'scatter';
+/** The paint brush's layer that hands cells back to the layers' rules. */
+export const AUTO_LAYER = -1;
+/** Most metres a stamp's white raises the ground. */
+export const MAX_STAMP_HEIGHT = 20;
 
 export const MIN_BRUSH_RADIUS = 0.5;
 export const MAX_BRUSH_RADIUS = 16;
@@ -130,10 +173,32 @@ export type TerrainBrushSettings = {
   radius: number;
   strength: number;
   falloff: FalloffKind;
-  /** The layer the paint brush lays down, an index into `layers`. */
+  /** The layer the paint brush lays down, an index into `layers`; `AUTO_LAYER` for the rules. */
   layer: number;
   /** The model the scatter brush places, an index into `scatter`. */
   model: number;
+  paintMode: PaintMode;
+  scatterMode: ScatterMode;
+  /** Models the scatter brush places together, by weight; empty places only `model`. */
+  mix: number[];
+  /** The scatter brush removes copies instead of placing them (as Shift does). */
+  erase: boolean;
+  /** The colour the tint brush lays down, sRGB bytes. */
+  tint: [number, number, number];
+  /** The stamp pressed: a built-in shape's id or a creator's stamp's. */
+  stamp: string;
+  stampMode: StampMode;
+  /** Metres a stamp's white raises (or lowers) the ground. */
+  stampHeight: number;
+  /** Degrees, anticlockwise seen from above. */
+  stampRotation: number;
+  /** Degrees each press may turn at random either way. */
+  rotationJitter: number;
+  /** Fraction each press may grow or shrink at random. */
+  sizeJitter: number;
+  axis: AxisLock;
+  /** The brush paints the locked area (Shift unlocks) instead of its tab's work. */
+  lockPaint: boolean;
 };
 
 /** A paint layer as the panel shows it. */
@@ -143,6 +208,21 @@ export type TerrainLayerView = {
   url: string;
   /** How far the layer's border wanders into its neighbours, in metres. */
   edge: number;
+  rule?: LayerRule;
+  color?: [number, number, number];
+  roughness?: number;
+  cover?: LayerCover;
+};
+
+/** A stamp the Stamp tool offers. */
+export type TerrainStampView = { id: string; name: string; custom: boolean };
+
+/** What a layer's settings change; null removes the setting. */
+export type LayerPatch = {
+  rule?: LayerRule | null;
+  color?: [number, number, number] | null;
+  roughness?: number | null;
+  cover?: LayerCover | null;
 };
 
 /** A scatter model as the panel shows it. */
@@ -200,6 +280,25 @@ export type TerrainState = {
   scatterTriangles: number;
   triangleBudget: number;
   maxHeight: number;
+  /** Triangles of every parcel's grass. */
+  grassTriangles: number;
+  /** Textures and materials the terrain's baked files use, and what the scene may hold. */
+  textures: number;
+  textureBudget: number;
+  materials: number;
+  materialBudget: number;
+  /** The highest ground, metres. */
+  highest: number;
+  masks: Record<MaskTab, BrushMask>;
+  analysis: AnalysisView;
+  showReadout: boolean;
+  /** What is under the pointer, while the readout is on. */
+  readout: { height: number; slope: number; layer: string } | null;
+  variation: ColorVariation;
+  cliffProjection: boolean;
+  holeWall: number;
+  grass: GrassSettings;
+  stamps: TerrainStampView[];
 };
 
 export type TerrainAction =
@@ -225,16 +324,49 @@ export type TerrainAction =
   | { type: 'applyGenerate' }
   | { type: 'cancelGenerate' }
   | { type: 'raiseBase'; amount: number; moveItems: boolean }
-  | { type: 'setWater'; id: string; level?: number; style?: WaterStyle }
+  | {
+      type: 'setWater';
+      id: string;
+      level?: number;
+      style?: WaterStyle;
+      /** Colour by depth with these, or null for one colour. */
+      depth?: {
+        shallow: [number, number, number, number];
+        deep: [number, number, number, number];
+        range: number;
+      } | null;
+    }
   | { type: 'removeWater'; id: string }
   | { type: 'listModels' }
   | { type: 'addScatterModel'; source: { src: string } | { catalogId: string } }
   | {
       type: 'setScatterModel';
       index: number;
-      patch: Partial<Pick<ScatterModel, 'density' | 'scaleMin' | 'scaleMax' | 'turn' | 'lean'>>;
+      patch: Partial<Pick<ScatterModel, ScatterPatchKey>>;
     }
-  | { type: 'removeScatterModel'; index: number };
+  | { type: 'removeScatterModel'; index: number }
+  | { type: 'setMask'; tab: MaskTab; mask: Partial<BrushMask> }
+  | { type: 'setView'; analysis?: Partial<AnalysisView>; showReadout?: boolean }
+  | { type: 'setLayer'; index: number; patch: LayerPatch }
+  | { type: 'addWetCopy'; index: number }
+  | { type: 'addCoverLayer'; preset: string }
+  | {
+      type: 'setLook';
+      patch: Partial<Pick<TerrainSettings, 'variation' | 'cliffProjection' | 'holeWall'>>;
+    }
+  | { type: 'setGrass'; patch: Partial<GrassSettings> }
+  | { type: 'addStamp'; name: string; bytes: Uint8Array }
+  | { type: 'removeStamp'; id: string }
+  | { type: 'exportHeightmap' };
+
+type ScatterPatchKey =
+  | 'density'
+  | 'scaleMin'
+  | 'scaleMax'
+  | 'turnMax'
+  | 'tiltMax'
+  | 'weight'
+  | 'lean';
 
 /** A new texture for a layer: one of the scene's images, or a file the creator picked. */
 export type LayerImage = { path: string } | { name: string; bytes: Uint8Array };
@@ -248,6 +380,9 @@ const INNER_RING_COLOR: [number, number, number] = [1, 0.85, 0.3].map(c => c * 0
 ];
 const TARGET_COLOR: [number, number, number] = [0.35, 0.85, 1];
 const COPY_COLOR: [number, number, number] = [0.45, 1, 0.45];
+const LOCK_COLOR: [number, number, number] = [1, 0.25, 0.2];
+/** Metres an axis guide reaches either way. */
+const GUIDE_REACH = 40;
 const RUNOFF_COLOR: [number, number, number] = [1, 0.4, 0.3];
 /** How far over the water the hover outline is drawn, so the ground doesn't hide it. */
 const OUTLINE_LIFT = 0.03;
@@ -326,7 +461,27 @@ export async function startTerrainSession(
     error: null,
     hint: null,
     mode: 'sculpt',
-    brush: { kind: 'raise', radius: 4, strength: 0.5, falloff: 'smooth', layer: 1, model: 0 },
+    brush: {
+      kind: 'raise',
+      radius: 4,
+      strength: 0.5,
+      falloff: 'smooth',
+      layer: 1,
+      model: 0,
+      paintMode: 'texture',
+      scatterMode: 'models',
+      mix: [],
+      erase: false,
+      tint: [196, 150, 90],
+      stamp: 'hill',
+      stampMode: 'raise',
+      stampHeight: 2,
+      stampRotation: 0,
+      rotationJitter: 0,
+      sizeJitter: 0,
+      axis: 'free',
+      lockPaint: false,
+    },
     flattenHeight: null,
     rampStart: null,
     generating: false,
@@ -350,6 +505,21 @@ export async function startTerrainSession(
     scatterTriangles: 0,
     triangleBudget: 0,
     maxHeight: 0,
+    grassTriangles: 0,
+    textures: 0,
+    textureBudget: 0,
+    materials: 0,
+    materialBudget: 0,
+    highest: 0,
+    masks: { sculpt: NO_MASK, paint: NO_MASK, scatter: NO_MASK },
+    analysis: NO_ANALYSIS,
+    showReadout: false,
+    readout: null,
+    variation: { strength: 0, size: 24 },
+    cliffProjection: true,
+    holeWall: 1,
+    grass: { layers: [], height: 0.45, budget: 1000, color: [1, 1, 1] },
+    stamps: [],
   };
   const setState = (patch: Partial<TerrainState>) => {
     state = { ...state, ...patch };
@@ -370,6 +540,11 @@ export async function startTerrainSession(
   /** Scatter entities by `parcel|model`, and water entities by body id, with the src last seen. */
   let scatterEntities = new Map<string, { entity: Entity; src: string }>();
   let waterEntities = new Map<string, { entity: Entity; src: string }>();
+  /** Grass entities by parcel key, and the triangles each parcel's grass draws. */
+  let grassEntities = new Map<string, { entity: Entity; src: string }>();
+  const grassTriangles = new Map<string, number>();
+  /** Creators' stamp images, read once, by stamp id. */
+  const stampImages = new Map<string, GreyImage>();
   /** Every scattered copy, by parcel key; parcels whose copies changed since their last save. */
   let scatterCopies: ScatterCopies = new Map();
   const scatterDirty = new Map<string, Coords>();
@@ -391,7 +566,11 @@ export async function startTerrainSession(
   const hideForGenerate = (hide: boolean) => {
     if (hide === hiddenForGenerate.length > 0) return;
     if (hide) {
-      hiddenForGenerate = [...scatterEntities.values(), ...waterEntities.values()]
+      hiddenForGenerate = [
+        ...scatterEntities.values(),
+        ...waterEntities.values(),
+        ...grassEntities.values(),
+      ]
         .map(e => e.entity)
         .filter(e => e >= 0);
       ctx.surface?.setEntitiesHidden(hiddenForGenerate, true);
@@ -404,9 +583,20 @@ export async function startTerrainSession(
   let modifiers = { shift: false, ctrl: false, alt: false };
   /** The mode of the stroke under way, fixed when it starts. */
   let strokeMode: TerrainMode = 'sculpt';
+  /** The stroke under way paints the locked area. */
+  let strokeLocks = false;
+  /** Where the stroke started, which an axis lock keeps it in line with. */
+  let strokeStart: { x: number; y: number; z: number } | null = null;
+  /** The masks of the stroke under way, worked out when it starts. */
+  let strokeMasks: StrokeMask | null = null;
+  /** Where the stroke last pressed its stamp, and the height under its start. */
+  let lastStamp: { x: number; z: number } | null = null;
+  let stampBase = 0;
   const blobUrls: string[] = [];
   let disposed = false;
   let queue: Promise<void> = Promise.resolve();
+  /** `terrain.json` as this session last read or wrote it; null before the first load. */
+  let settingsText: string | null = null;
 
   // Stroke state
   let stroking = false;
@@ -452,24 +642,28 @@ export async function startTerrainSession(
     const ground = new Map<string, { entity: Entity; parcel: Coords; src: string }>();
     const scatter = new Map<string, { entity: Entity; src: string }>();
     const water = new Map<string, { entity: Entity; src: string }>();
+    const grass = new Map<string, { entity: Entity; src: string }>();
     for (const { entity, value } of await ctx.scene.query<GltfValue>(GLTF)) {
       const parcel = parcelOfChunkPath(value.src);
       const scattered = scatterOfPath(value.src);
       const body = waterOfPath(value.src);
+      const grown = grassOfPath(value.src);
       if (parcel) ground.set(parcelKey(parcel), { entity, parcel, src: value.src });
       else if (scattered) {
         scatter.set(scatterKey(scattered.parcel, scattered.model), { entity, src: value.src });
       } else if (body) water.set(body, { entity, src: value.src });
+      else if (grown) grass.set(parcelKey(grown), { entity, src: value.src });
     }
-    return { ground, scatter, water };
+    return { ground, scatter, water, grass };
   };
 
   const bakedSignature = (baked: {
     ground: Map<string, { src: string }>;
     scatter: Map<string, { src: string }>;
     water: Map<string, { src: string }>;
+    grass: Map<string, { src: string }>;
   }) =>
-    [baked.ground, baked.scatter, baked.water]
+    [baked.ground, baked.scatter, baked.water, baked.grass]
       .map(map =>
         [...map]
           .map(([key, { src }]) => `${key}=${src}`)
@@ -515,15 +709,64 @@ export async function startTerrainSession(
       },
     });
 
+  const totalGrassTriangles = () => {
+    let triangles = 0;
+    for (const key of chunks.keys()) triangles += grassTriangles.get(key) ?? 0;
+    return triangles;
+  };
+
+  /**
+   * The textures and materials the baked files use (ground layers drawn, water, grass), the
+   * highest ground, and the grass of parcels not baked this session.
+   */
+  const countUse = (baked: TerrainField) => {
+    const used = new Set<number>();
+    let highest = 0;
+    for (const chunk of chunks.values()) {
+      if (!baked.isOwned(chunk.parcel)) continue;
+      const key = parcelKey(chunk.parcel);
+      if (!grassTriangles.has(key)) {
+        const budget = Math.floor(settings.grass.budget / 4) * 4;
+        grassTriangles.set(
+          key,
+          Math.min(budget, Math.round(grassDemand(baked, chunk.parcel, settings))),
+        );
+      }
+    }
+    for (let i = 0; i < baked.paint.length; i++) {
+      if (!(baked.flags[i] & CELL_HOLE)) used.add(baked.paint[i]);
+    }
+    for (const h of baked.heights) highest = Math.max(highest, h);
+    const layers = [...used].map(i => settings.layers[i]).filter(Boolean);
+    const textures = new Set(layers.map(l => l.texture));
+    if (waterEntities.size > 0) textures.add(WATER_NORMAL_PATH);
+    const grass = totalGrassTriangles() > 0;
+    if (grass) textures.add(GRASS_CARD_PATH);
+    const n = chunks.size || 1;
+    setState({
+      textures: textures.size,
+      materials: layers.length + waterEntities.size + (grass ? 1 : 0),
+      textureBudget: Math.floor(10 * Math.log2(n + 1)),
+      materialBudget: Math.floor(20 * Math.log2(n + 1)),
+      highest: Math.round(highest * 100) / 100,
+      grassTriangles: totalGrassTriangles(),
+    });
+  };
+
   const summarize = (layout: { parcels: Coords[] }) => {
     const sameParcels =
       chunks.size === layout.parcels.length && layout.parcels.every(p => chunks.has(parcelKey(p)));
     if (field) {
+      const baked = bakeField(field, settings);
       for (const [key, chunk] of chunks) {
         if (!chunkTriangles.has(key) && field.isOwned(chunk.parcel)) {
-          chunkTriangles.set(key, visibleTriangles(chunkGeometry(field, chunk.parcel, settings)));
+          chunkTriangles.set(
+            key,
+            visibleTriangles(chunkGeometry(field, chunk.parcel, settings, baked)),
+          );
         }
       }
+      countUse(baked);
     }
     setState({
       layoutChanged: chunks.size > 0 && !sameParcels,
@@ -533,6 +776,19 @@ export async function startTerrainSession(
       maxHeight: field?.maxHeight ?? 0,
     });
   };
+
+  /** The settings the panel shows beside the layers. */
+  const showSettings = () =>
+    setState({
+      variation: settings.variation,
+      cliffProjection: settings.cliffProjection,
+      holeWall: settings.holeWall,
+      grass: settings.grass,
+      stamps: [
+        ...STAMP_PRESETS.map(p => ({ id: p.id, name: p.name, custom: false })),
+        ...settings.stamps.map(st => ({ id: st.id, name: st.name, custom: true })),
+      ],
+    });
 
   const loadField = async (layout: { base: Coords; parcels: Coords[] }) => {
     const next = new TerrainField(layout, settings.edges, settings.cellSize);
@@ -591,7 +847,7 @@ export async function startTerrainSession(
     };
     for (const layer of settings.layers) {
       let bytes = await read(layer.texture);
-      const starter = STARTER_LAYERS.find(s => s.texture === layer.texture);
+      const starter = [...STARTER_LAYERS, ...COVER_PRESETS].find(s => s.texture === layer.texture);
       if (!bytes && starter) {
         bytes = await starterTextureBytes(starter);
         pending[layer.texture] = bytes;
@@ -606,6 +862,10 @@ export async function startTerrainSession(
         name: layer.name,
         url: urls[i],
         edge: layer.edge,
+        rule: layer.rule,
+        color: layer.color,
+        roughness: layer.roughness,
+        cover: layer.cover,
       })),
       brush: { ...state.brush, layer: Math.min(state.brush.layer, settings.layers.length - 1) },
     });
@@ -623,12 +883,16 @@ export async function startTerrainSession(
     generateBackup = null;
     hideForGenerate(false);
     const layout = await ctx.scene.layout();
-    settings = decodeSettings(await ctx.files.read(SETTINGS_PATH));
+    const settingsBytes = await ctx.files.read(SETTINGS_PATH);
+    settingsText = textOf(settingsBytes);
+    settings = decodeSettings(settingsBytes);
     await loadLayers();
     const baked = await readBaked();
     chunks = baked.ground;
     scatterEntities = baked.scatter;
     waterEntities = baked.water;
+    grassEntities = baked.grass;
+    grassTriangles.clear();
     knownFiles.clear();
     for (const path of await ctx.files.list(TERRAIN_DIR)) {
       knownFiles.add(path);
@@ -645,9 +909,12 @@ export async function startTerrainSession(
       generatePicture: null,
       rampStart: null,
     };
+    showSettings();
+    void loadStamps();
     if (chunks.size === 0) {
       field = null;
       scatterCopies = new Map();
+      drawLocks();
       setState({ status: 'empty', ...common });
       showLists();
       summarize(layout);
@@ -685,7 +952,35 @@ export async function startTerrainSession(
     });
     showLists();
     summarize(layout);
+    drawLocks();
+    showAnalysis();
     void tidyScatter();
+  };
+
+  /** Read the creators' stamp images not read yet; one that can't be read is skipped. */
+  const loadStamps = async () => {
+    for (const stamp of settings.stamps) {
+      if (stampImages.has(stamp.id)) continue;
+      const bytes = await ctx.files.read(stamp.src);
+      if (!bytes) continue;
+      try {
+        stampImages.set(stamp.id, await readHeightmap(bytes, stamp.src));
+      } catch {
+        // The Stamp tool says so when it is pressed.
+      }
+    }
+  };
+
+  /** Outline the locked area, or remove the outline when nothing is locked. */
+  const drawLocks = () => {
+    if (!ctx.surface) return;
+    const lines = field ? lockOutline(field) : [];
+    ctx.surface.setOverlay(
+      'terrain:locks',
+      lines.length > 0
+        ? lines.map(points => ({ kind: 'polyline' as const, points, color: LOCK_COLOR }))
+        : null,
+    );
   };
 
   const sweepOrphans = async () => {
@@ -774,8 +1069,10 @@ export async function startTerrainSession(
     parent: Entity | { ref: string },
     files: Record<string, Uint8Array>,
     ecs: EcsEdit[],
+    baked?: TerrainField,
   ) => {
     if (!field) return;
+    const ground = baked ?? bakeField(field, settings);
     const key = parcelKey(parcel);
     const copies: ScatterCopy[] = scatterCopies.get(key) ?? [];
     if (scatterDirty.has(key)) {
@@ -790,7 +1087,7 @@ export async function startTerrainSession(
       if (copies.some(c => c.model === index)) {
         try {
           baked = await bakeScatter(
-            field,
+            ground,
             parcel,
             index,
             model,
@@ -844,8 +1141,10 @@ export async function startTerrainSession(
     parent: Entity | { ref: string },
     files: Record<string, Uint8Array>,
     ecs: EcsEdit[],
+    baked?: TerrainField,
   ) => {
     if (!field || bodies.length === 0) return;
+    const ground = baked ?? bakeField(field, settings);
     if (!knownFiles.has(WATER_NORMAL_PATH)) {
       addFile(
         files,
@@ -855,7 +1154,7 @@ export async function startTerrainSession(
     }
     for (const body of bodies) {
       const existing = waterEntities.get(body.id);
-      const baked = bakeWater(field, body);
+      const baked = bakeWater(ground, body);
       if (!baked) {
         if (existing) {
           ecs.push({ op: 'removeEntity', entity: existing.entity });
@@ -892,24 +1191,80 @@ export async function startTerrainSession(
     }
   };
 
+  /** Edits that bake one parcel's grass: a file and an entity, or none where nothing grows. */
+  const saveGrass = async (
+    parcel: Coords,
+    baked: TerrainField,
+    parent: Entity | { ref: string },
+    files: Record<string, Uint8Array>,
+    ecs: EcsEdit[],
+  ) => {
+    const key = parcelKey(parcel);
+    const existing = grassEntities.get(key);
+    const grown = bakeGrass(baked, parcel, settings);
+    grassTriangles.set(key, grown?.triangles ?? 0);
+    if (!grown) {
+      if (existing) {
+        ecs.push({ op: 'removeEntity', entity: existing.entity });
+        grassEntities.delete(key);
+      }
+      return;
+    }
+    if (!knownFiles.has(GRASS_CARD_PATH)) {
+      addFile(
+        files,
+        GRASS_CARD_PATH,
+        (await ctx.files.read(GRASS_CARD_PATH)) ?? (await grassCardBytes()),
+      );
+    }
+    if (grown.path === existing?.src) return;
+    addFile(files, grown.path, grown.bytes);
+    if (existing) {
+      ecs.push({
+        op: 'put',
+        entity: existing.entity,
+        component: GLTF,
+        value: looksOnly(grown.path),
+      });
+      existing.src = grown.path;
+    } else {
+      const origin = chunkOrigin(baked, parcel);
+      ecs.push({
+        op: 'createEntity',
+        ref: `grass:${key}`,
+        name: `Grass ${parcel.x},${parcel.y}`,
+        parent,
+        components: {
+          [TRANSFORM]: atOrigin(origin.x, 0, origin.z),
+          [GLTF]: looksOnly(grown.path),
+          [LOCK]: { value: true },
+        },
+      });
+      grassEntities.set(key, { entity: -1 as Entity, src: grown.path });
+    }
+  };
+
   /**
    * Files and edits that save the given parcels' current heights and paint, the copies
-   * scattered on them, and the water (which may now hold more or less).
+   * scattered on them, their grass, and the water (which may now hold more or less).
+   * `ground: false` keeps the ground models; `source` still saves the parcels' files.
    */
   const saveParcels = async (
     parcels: Coords[],
-    what: { ground?: boolean; water?: boolean } = {},
+    what: { ground?: boolean; source?: boolean; water?: boolean; scatter?: boolean } = {},
   ) => {
     const files: Record<string, Uint8Array> = takePendingTextures();
     const ecs: EcsEdit[] = [];
     if (!field || root === null) return { files, ecs };
     const ground = what.ground ?? true;
     if (ground) quantizeParcels(field, parcels);
+    const bakedField = bakeField(field, settings);
     for (const parcel of parcels) {
       const chunk = chunks.get(parcelKey(parcel));
       if (!chunk) continue;
+      if (!ground && what.source) files[sourcePath(parcel)] = encodeParcel(field, parcel);
       if (ground) {
-        const baked = bakeChunk(field, parcel, settings);
+        const baked = bakeChunk(field, parcel, settings, bakedField);
         files[sourcePath(parcel)] = encodeParcel(field, parcel);
         files[baked.path] = baked.bytes;
         keptFiles.add(baked.path);
@@ -926,9 +1281,11 @@ export async function startTerrainSession(
           chunk.src = baked.path;
         }
       }
-      await saveScatter(parcel, root, files, ecs);
+      if (what.scatter ?? true) await saveScatter(parcel, root, files, ecs, bakedField);
+      await saveGrass(parcel, bakedField, root, files, ecs);
     }
-    if (what.water ?? ground) await saveWater(settings.water, root, files, ecs);
+    if (what.water ?? ground) await saveWater(settings.water, root, files, ecs, bakedField);
+    countUse(bakedField);
     return { files, ecs };
   };
 
@@ -956,9 +1313,12 @@ export async function startTerrainSession(
   /** Draw parcels as their bake would: the ground, its triangles split by layer. */
   const drawPreview = (parcels: Iterable<Coords>) => {
     if (!field || !ctx.surface) return;
-    for (const parcel of parcels) {
+    const list = [...parcels];
+    if (list.length === 0) return;
+    const baked = bakeField(field, settings);
+    for (const parcel of list) {
       const key = parcelKey(parcel);
-      const geometry = chunkGeometry(field, parcel, settings);
+      const geometry = chunkGeometry(field, parcel, settings, baked);
       const origin = chunkOrigin(field, parcel);
       chunkTriangles.set(key, visibleTriangles(geometry));
       ctx.surface.setPreviewMesh(`terrain:${key}`, {
@@ -978,14 +1338,73 @@ export async function startTerrainSession(
         if (entity !== undefined) ctx.surface.setEntitiesHidden([entity], true);
       }
     }
+    drawAnalysis(list, baked);
+  };
+
+  /** Parcels with an analysis mesh drawn (Babylon), by key. */
+  const analysisShown = new Set<string>();
+
+  /** Draw the analysis view over parcels as a preview mesh, or remove it when it is off. */
+  const drawAnalysis = (parcels: Coords[], baked: TerrainField) => {
+    if (!ctx.surface || modelPreview) return;
+    const on = isAnalysisOn(state.analysis);
+    for (const parcel of parcels) {
+      const key = parcelKey(parcel);
+      const mesh = on && chunks.has(key) ? analysisMesh(baked, parcel, state.analysis) : null;
+      if (!mesh) {
+        if (analysisShown.delete(key)) ctx.surface.setPreviewMesh(`terrain-analysis:${key}`, null);
+        continue;
+      }
+      ctx.surface.setPreviewMesh(`terrain-analysis:${key}`, {
+        ...mesh,
+        positions: inScene(mesh, chunkOrigin(baked, parcel)),
+        color: [1, 1, 1, 1],
+        shading: 'flat',
+      });
+      analysisShown.add(key);
+    }
+  };
+
+  /** Show the analysis view as it is set now over every parcel, in either viewport. */
+  const showAnalysis = () => {
+    if (!field || !ctx.surface) return;
+    const parcels = [...chunks.values()].map(c => c.parcel).filter(p => field!.isOwned(p));
+    if (modelPreview) {
+      if (isAnalysisOn(state.analysis)) queueModelPreview(parcels);
+      else if (modelShown.size > 0 && !stroking) void endModelPreview();
+      return;
+    }
+    for (const key of [...analysisShown]) {
+      if (!chunks.has(key)) {
+        analysisShown.delete(key);
+        ctx.surface.setPreviewMesh(`terrain-analysis:${key}`, null);
+      }
+    }
+    drawAnalysis(parcels, bakeField(field, settings));
   };
 
   /** Bake as a save would (heights rounded to 1 cm), so a stroke's last preview is the saved file. */
-  const bakePreview = (parcel: Coords) => {
+  const bakePreviews = (parcels: Coords[]) => {
     const exact = field!.heights.slice();
     quantizeParcels(field!, field!.layout.parcels);
     try {
-      return bakeChunk(field!, parcel, settings);
+      const baked = bakeField(field!, settings);
+      return parcels.map(parcel => {
+        // The analysis view rides in the preview model: Bevy draws no loose meshes.
+        const mesh = isAnalysisOn(state.analysis)
+          ? analysisMesh(baked, parcel, state.analysis)
+          : null;
+        const extra: GlbNode[] = mesh
+          ? [
+              {
+                name: 'analysis',
+                mesh,
+                material: { name: 'analysis', baseColor: [1, 1, 1, 1], roughness: 1, metallic: 0 },
+              },
+            ]
+          : [];
+        return bakeChunk(field!, parcel, settings, baked, extra);
+      });
     } finally {
       field!.heights.set(exact);
     }
@@ -997,10 +1416,11 @@ export async function startTerrainSession(
       const shown: Array<{ key: string; entity: Entity; path: string }> = [];
       // The bakes name textures the next save writes; the viewport needs them now.
       const files: Record<string, Uint8Array> = { ...pendingTextures };
-      for (const [key, parcel] of modelDirty) {
-        const chunk = chunks.get(key);
-        if (!chunk) continue;
-        const baked = bakePreview(parcel);
+      const dirty = [...modelDirty].filter(([key]) => chunks.has(key));
+      const bakes = bakePreviews(dirty.map(([, parcel]) => parcel));
+      for (const [k, [key]] of dirty.entries()) {
+        const chunk = chunks.get(key)!;
+        const baked = bakes[k];
         chunkTriangles.set(key, baked.triangles);
         setState({ triangles: totalTriangles() });
         if (!keptFiles.has(baked.path)) {
@@ -1039,11 +1459,17 @@ export async function startTerrainSession(
     const stale = [...previewFiles].filter(path => !keptFiles.has(path));
     previewFiles.clear();
     if (stale.length > 0) await ctx.files.removeUntracked(stale);
+    // The saved models carry no analysis view: draw it again over them.
+    if (isAnalysisOn(state.analysis)) showAnalysis();
   };
 
   /** Commit, then learn the ids of entities the commit created. */
   const commit = async (edits: { files?: Record<string, Uint8Array>; ecs?: EcsEdit[] }) => {
-    await ctx.commit(edits);
+    // Every edit rewrites terrain.json with a new revision, so its undo shows in that file
+    // even when it changed no model (a layer setting, a locked area).
+    const written = encodeSettings(settings, newRevision());
+    settingsText = textOf(written);
+    await ctx.commit({ ...edits, files: { ...edits.files, [SETTINGS_PATH]: written } });
     if (edits.ecs?.some(e => e.op === 'createEntity')) {
       const baked = await readBaked();
       for (const [key, found] of baked.ground) {
@@ -1052,6 +1478,7 @@ export async function startTerrainSession(
       }
       scatterEntities = baked.scatter;
       waterEntities = baked.water;
+      grassEntities = baked.grass;
     }
   };
 
@@ -1130,6 +1557,12 @@ export async function startTerrainSession(
     if (state.mode !== 'water') showHover(null);
     const { radius, falloff } = state.brush;
     const shapes: ToolOverlayShape[] = [];
+    if (state.mode !== 'water' && state.brush.axis !== 'free') shapes.push(...axisGuide());
+    if (state.brush.lockPaint && state.mode !== 'water') {
+      shapes.push(ring(hit, radius, modifiers.shift ? COPY_COLOR : LOCK_COLOR));
+      ctx.surface.setOverlay('terrain:cursor', shapes);
+      return;
+    }
     switch (state.mode) {
       case 'sculpt': {
         const kind = sculptKind();
@@ -1157,6 +1590,24 @@ export async function startTerrainSession(
           shapes.push(ring(start, 0.25, TARGET_COLOR, start.y));
           break;
         }
+        if (kind === 'stamp') {
+          // The stamp's square, turned as it will press.
+          const angle = (state.brush.stampRotation * Math.PI) / 180;
+          const corners = [0, 1, 2, 3, 4].map(i => {
+            const a = angle + Math.PI / 4 + (i * Math.PI) / 2;
+            const x = hit!.x + Math.cos(a) * radius * Math.SQRT2;
+            const z = hit!.z + Math.sin(a) * radius * Math.SQRT2;
+            return { x, y: field!.sample(x, z) + 0.05, z };
+          });
+          shapes.push({ kind: 'polyline', points: corners, color: CURSOR_COLOR });
+          shapes.push(ring(hit, radius, INNER_RING_COLOR));
+          const north = {
+            x: hit.x - Math.sin(angle) * radius,
+            z: hit.z + Math.cos(angle) * radius,
+          };
+          shapes.push(line(hit, { ...north, y: field.sample(north.x, north.z) }, TARGET_COLOR));
+          break;
+        }
         shapes.push(ring(hit, radius, CURSOR_COLOR));
         shapes.push(ring(hit, halfWeightRadius(falloff, radius), INNER_RING_COLOR));
         if (kind === 'flatten') {
@@ -1166,14 +1617,27 @@ export async function startTerrainSession(
         }
         break;
       }
-      case 'paint':
-        shapes.push(ring(hit, radius, CURSOR_COLOR));
+      case 'paint': {
+        const mode = state.brush.paintMode;
+        const color: [number, number, number] =
+          mode === 'tint' && !modifiers.shift
+            ? (state.brush.tint.map(c => c / 255) as [number, number, number])
+            : mode === 'holes' && !modifiers.shift
+              ? RUNOFF_COLOR
+              : CURSOR_COLOR;
+        shapes.push(ring(hit, radius, color));
+        if (mode === 'tint')
+          shapes.push(ring(hit, halfWeightRadius(falloff, radius), INNER_RING_COLOR));
         break;
+      }
       case 'scatter': {
-        shapes.push(ring(hit, radius, modifiers.shift ? [1, 0.4, 0.3] : CURSOR_COLOR));
+        const erasing = modifiers.shift || state.brush.erase;
+        shapes.push(ring(hit, radius, erasing ? [1, 0.4, 0.3] : CURSOR_COLOR));
+        if (state.brush.scatterMode === 'grass') break;
+        const inBrush = new Set(brushModels());
         const near = copiesNear(field, scatterCopies, hit, radius * 1.5).slice(0, MAX_COPY_MARKERS);
         for (const copy of near) {
-          if (copy.model === state.brush.model) shapes.push(ring(copy, 0.15, COPY_COLOR));
+          if (inBrush.has(copy.model)) shapes.push(ring(copy, 0.15, COPY_COLOR));
         }
         break;
       }
@@ -1206,28 +1670,55 @@ export async function startTerrainSession(
     const dt = Math.min(MAX_STEP_SECONDS, Math.max(0, now - lastFrame) / 1000);
     lastFrame = now;
     if (field && hit) {
-      const { radius, strength, falloff, layer, model } = state.brush;
+      const { radius, strength, falloff, layer } = state.brush;
+      const mask = strokeMasks ?? strokeMask(field, NO_MASK);
       let changed: Coords[] = [];
-      if (strokeMode === 'paint') {
-        changed = applyPaint(field, hit, radius, modifiers.shift ? 0 : layer);
+      if (strokeLocks) {
+        changed = applyCellFlag(field, hit, radius, CELL_LOCK, !modifiers.shift);
+        if (changed.length > 0) drawLocks();
+      } else if (strokeMode === 'paint') {
+        const mode = state.brush.paintMode;
+        if (mode === 'tint') {
+          const tint = modifiers.shift ? null : state.brush.tint;
+          changed = applyTint(field, hit, { radius, strength, falloff }, tint, dt, mask.vertex);
+        } else if (mode === 'holes') {
+          changed = applyCellFlag(field, hit, radius, CELL_HOLE, !modifiers.shift, mask.cell);
+        } else {
+          const paint = modifiers.shift ? 0 : layer === AUTO_LAYER ? null : layer;
+          changed = applyPaint(field, hit, radius, paint, mask.cell);
+        }
+      } else if (strokeMode === 'scatter' && state.brush.scatterMode === 'grass') {
+        changed = applyGrass(
+          field,
+          hit,
+          { radius, strength, falloff },
+          !modifiers.shift,
+          dt,
+          mask.cell,
+        );
       } else if (strokeMode === 'scatter') {
-        const scattered = settings.scatter[model];
-        changed = modifiers.shift
-          ? eraseCopies(field, scatterCopies, hit, radius, model)
-          : scattered
-            ? scatterDab(
-                field,
-                scatterCopies,
-                hit,
-                radius,
-                strength,
-                model,
-                scattered,
-                random,
-                reachOfModel(scattered),
-              )
-            : [];
+        const indices = brushModels();
+        if (modifiers.shift || state.brush.erase) {
+          changed = eraseCopies(field, scatterCopies, hit, radius, new Set(indices), mask.point);
+        } else {
+          const mix = indices.map(index => {
+            const model = settings.scatter[index];
+            return { index, model, reach: reachOfModel(model) };
+          });
+          changed = scatterDab(
+            field,
+            scatterCopies,
+            hit,
+            radius,
+            strength,
+            mix,
+            random,
+            mask.point,
+          );
+        }
         for (const parcel of changed) scatterDirty.set(parcelKey(parcel), parcel);
+      } else if (sculptKind() === 'stamp') {
+        changed = pressStamp(hit, mask);
       } else {
         const brush: Brush = {
           kind: sculptKind() as Brush['kind'],
@@ -1236,10 +1727,12 @@ export async function startTerrainSession(
           falloff,
           target: flattenTarget,
         };
-        changed = applyBrush(field, brush, hit, dt);
+        changed = applyBrush(field, brush, hit, dt, mask.vertex);
       }
       for (const parcel of changed) strokeDirty.set(parcelKey(parcel), parcel);
-      if (strokeMode !== 'scatter') {
+      if (strokeLocks || (strokeMode === 'scatter' && state.brush.scatterMode === 'grass')) {
+        // Neither changes the ground's look; the grass appears when the stroke is saved.
+      } else if (strokeMode !== 'scatter') {
         if (modelPreview) queueModelPreview(changed);
         else drawPreview(changed);
       } else if (changed.length > 0) {
@@ -1256,19 +1749,113 @@ export async function startTerrainSession(
   const endStroke = () => {
     if (!stroking) return;
     stroking = false;
+    strokeStart = null;
     cancelAnimationFrame(frame);
     const parcels = [...strokeDirty.values()];
     strokeDirty.clear();
     if (parcels.length === 0) return;
-    const scattering = strokeMode === 'scatter';
+    // Scatter, grass and locks leave the ground's models as they are.
+    const keepsGround = strokeMode === 'scatter' || strokeLocks;
+    const grass = strokeMode === 'scatter' && state.brush.scatterMode === 'grass';
     void enqueue(async () => {
-      const saved = await saveParcels(parcels, scattering ? { ground: false, water: false } : {});
-      if (modelPreview) modelDirty.clear();
+      const saved = await saveParcels(
+        parcels,
+        keepsGround
+          ? { ground: false, source: grass || strokeLocks, water: false, scatter: !grass }
+          : {},
+      );
+      if (modelPreview && !keepsGround) modelDirty.clear();
       await commit(saved);
-      if (scattering) showLists();
+      if (keepsGround) showLists();
       else if (modelPreview) await endModelPreview();
       else handOver(parcels);
     });
+  };
+
+  /** The models the scatter brush places or erases. */
+  const brushModels = () => {
+    const mix = state.brush.mix.filter(i => settings.scatter[i]);
+    if (mix.length > 0) return mix;
+    return settings.scatter[state.brush.model] ? [state.brush.model] : [];
+  };
+
+  /** The image of a stamp, or null while a creator's stamp is still being read. */
+  const stampImage = (id: string): GreyImage | null =>
+    isPresetStamp(id) ? presetStamp(id) : (stampImages.get(id) ?? null);
+
+  /** Press the stamp where the pointer is, at most once a brush width along a drag. */
+  const pressStamp = (at: { x: number; z: number }, mask: StrokeMask): Coords[] => {
+    if (!field) return [];
+    const b = state.brush;
+    if (lastStamp && Math.hypot(at.x - lastStamp.x, at.z - lastStamp.z) < b.radius * 2) return [];
+    lastStamp = { x: at.x, z: at.z };
+    const image = stampImage(b.stamp);
+    if (!image) {
+      setState({ hint: 'That stamp’s image could not be read.' });
+      return [];
+    }
+    const turn = b.stampRotation + (random() - 0.5) * 2 * b.rotationJitter;
+    const size = b.radius * (1 + (random() - 0.5) * 2 * b.sizeJitter);
+    let mode = b.stampMode;
+    if (modifiers.shift && mode === 'raise') mode = 'lower';
+    else if (modifiers.shift && mode === 'lower') mode = 'raise';
+    return applyStamp(
+      field,
+      {
+        image,
+        center: at,
+        radius: Math.max(MIN_BRUSH_RADIUS, size),
+        rotation: (turn * Math.PI) / 180,
+        height: b.stampHeight,
+        mode,
+        base: stampBase,
+      },
+      mask.vertex,
+    );
+  };
+
+  /** A point kept on the line the axis lock draws through the stroke's start. */
+  const onAxis = (point: { x: number; y: number; z: number }) => {
+    const axis = state.brush.axis;
+    if (!field || !strokeStart || axis === 'free') return point;
+    const x = axis === 'x' ? point.x : strokeStart.x;
+    const z = axis === 'z' ? point.z : strokeStart.z;
+    return { x, y: field.sample(x, z), z };
+  };
+
+  /** The axis lock's guide line, through the stroke's start or the pointer. */
+  const axisGuide = (): ToolOverlayShape[] => {
+    const through = strokeStart ?? hit;
+    if (!field || !through) return [];
+    const points = [];
+    for (let i = -16; i <= 16; i++) {
+      const d = (i / 16) * GUIDE_REACH;
+      const x = state.brush.axis === 'x' ? through.x + d : through.x;
+      const z = state.brush.axis === 'z' ? through.z + d : through.z;
+      if (!field.containsPoint(x, z)) continue;
+      points.push({ x, y: field.sample(x, z) + 0.06, z });
+    }
+    return points.length > 1 ? [{ kind: 'polyline', points, color: TARGET_COLOR }] : [];
+  };
+
+  /** What the readout says about a point: height, slope and the layer drawn there. */
+  const readoutAt = (point: { x: number; y: number; z: number }) => {
+    if (!field) return null;
+    const col = Math.min(
+      field.cellColumns - 1,
+      Math.max(0, Math.floor((point.x - field.xOf(0)) / field.cellSize)),
+    );
+    const row = Math.min(
+      field.cellRows - 1,
+      Math.max(0, Math.floor((point.z - field.zOf(0)) / field.cellSize)),
+    );
+    const layer = effectiveLayerAt(field, settings.layers, col, row);
+    const hole = field.hasFlagAt(point.x, point.z, CELL_HOLE);
+    return {
+      height: Math.round(point.y * 100) / 100,
+      slope: Math.round(slopeAt(field, point.x, point.z)),
+      layer: hole ? 'Hole' : (settings.layers[layer]?.name ?? ''),
+    };
   };
 
   /** Alt+click: take the height under the pointer for Flatten, or its layer for Paint. */
@@ -1339,7 +1926,17 @@ export async function startTerrainSession(
       drawCursor();
       return;
     }
-    hit = point;
+    hit = point && stroking ? onAxis(point) : point;
+    if (state.showReadout) {
+      const readout = hit ? readoutAt(hit) : null;
+      const same =
+        readout && state.readout
+          ? readout.height === state.readout.height &&
+            readout.slope === state.readout.slope &&
+            readout.layer === state.readout.layer
+          : readout === state.readout;
+      if (!same) setState({ readout });
+    }
     drawCursor();
     if (state.mode === 'generate' || state.generating) return;
     if (event.phase === 'down' && event.button === 0 && point) {
@@ -1358,13 +1955,29 @@ export async function startTerrainSession(
         drawCursor();
         return;
       }
-      if (state.mode === 'scatter' && !settings.scatter[state.brush.model]) {
+      const locks = state.brush.lockPaint;
+      const grass = state.mode === 'scatter' && state.brush.scatterMode === 'grass';
+      if (!locks && !grass && state.mode === 'scatter' && brushModels().length === 0) {
         setState({ hint: 'Add a model to scatter first.' });
         return;
       }
-      if (state.mode === 'scatter') void scatterSource(settings.scatter[state.brush.model]);
+      if (!locks && !grass && state.mode === 'scatter') {
+        for (const index of brushModels()) void scatterSource(settings.scatter[index]);
+      }
       stroking = true;
       strokeMode = state.mode;
+      strokeLocks = locks;
+      strokeStart = point;
+      lastStamp = null;
+      stampBase = point.y;
+      // Masks follow the ground as the stroke found it, so a stroke can't fight itself.
+      const tab = state.mode as MaskTab;
+      const mask = locks ? NO_MASK : (state.masks[tab] ?? NO_MASK);
+      strokeMasks = strokeMask(
+        field,
+        mask,
+        mask.layers ? bakeField(field, settings).paint : field.paint,
+      );
       flattenTarget = state.flattenHeight ?? point.y;
       lastFrame = performance.now();
       frame = requestAnimationFrame(step);
@@ -1408,8 +2021,30 @@ export async function startTerrainSession(
         }
         return false;
     }
+    const plain = !event.modifiers.ctrl && !event.modifiers.alt;
+    const key = event.key.toLowerCase();
+    if (
+      plain &&
+      (key === 'x' || key === 'z') &&
+      state.mode !== 'water' &&
+      state.mode !== 'generate'
+    ) {
+      setState({ brush: { ...brush, axis: brush.axis === key ? 'free' : key } });
+      drawCursor();
+      return true;
+    }
+    if (plain && key === 'l' && state.mode !== 'water' && state.mode !== 'generate') {
+      setState({ brush: { ...brush, lockPaint: !brush.lockPaint } });
+      drawCursor();
+      return true;
+    }
+    if (plain && event.key === '0' && state.mode === 'paint') {
+      setState({ brush: { ...brush, paintMode: 'texture', layer: AUTO_LAYER } });
+      drawCursor();
+      return true;
+    }
     const digit = Number(event.key);
-    if (!Number.isInteger(digit) || digit < 1 || event.modifiers.ctrl || event.modifiers.alt) {
+    if (!Number.isInteger(digit) || digit < 1 || !plain) {
       return false;
     }
     if (state.mode === 'sculpt' && digit <= SCULPT_KINDS.length) {
@@ -1429,13 +2064,28 @@ export async function startTerrainSession(
   const unsubscribeKeys = ctx.surface?.onKey?.(onKey);
   ctx.surface?.capturePointer(true);
 
+  // An undo or redo that changed no model reaches no component: read terrain.json again.
+  // A stroke under way saves over it anyway, and the next undo or redo looks again.
+  const unsubscribeHistory = ctx.scene.onHistory(() => {
+    if (disposed || stroking) return;
+    void enqueue(async () => {
+      if (disposed || stroking || settingsText === null) return;
+      if (textOf(await ctx.files.read(SETTINGS_PATH)) !== settingsText) await loadOrFail();
+    });
+  });
+
   const unsubscribeScene = ctx.scene.onChange([GLTF], () => {
     if (stroking || disposed) return;
     void (async () => {
       const current = bakedSignature(await readBaked());
       const unchanged =
         current ===
-        bakedSignature({ ground: chunks, scatter: scatterEntities, water: waterEntities });
+        bakedSignature({
+          ground: chunks,
+          scatter: scatterEntities,
+          water: waterEntities,
+          grass: grassEntities,
+        });
       if (!unchanged) await enqueue(loadOrFail); // undo, redo, or an edit from elsewhere
     })();
   });
@@ -1540,6 +2190,9 @@ export async function startTerrainSession(
       for (const [key, scattered] of scatterEntities) {
         if (!wanted.has(key.split('|')[0]))
           ecs.push({ op: 'removeEntity', entity: scattered.entity });
+      }
+      for (const [key, grown] of grassEntities) {
+        if (!wanted.has(key)) ecs.push({ op: 'removeEntity', entity: grown.entity });
       }
       for (const parcel of layout.parcels) {
         const key = parcelKey(parcel);
@@ -1800,7 +2453,12 @@ export async function startTerrainSession(
       });
       summarize(await ctx.scene.layout());
     },
-    async setWater(id: string, level?: number, style?: WaterStyle) {
+    async setWater(
+      id: string,
+      level?: number,
+      style?: WaterStyle,
+      depth?: Extract<TerrainAction, { type: 'setWater' }>['depth'],
+    ) {
       if (!field || root === null) return;
       const body = settings.water.find(w => w.id === id);
       if (!body) return;
@@ -1812,7 +2470,17 @@ export async function startTerrainSession(
             : Math.round(Math.min(field.maxHeight, Math.max(0, level)) * 100) / 100,
         style: style ?? body.style,
       };
-      if (next.level === body.level && next.style === body.style) return;
+      if (depth === null) {
+        delete next.shallow;
+        delete next.deep;
+        delete next.depthRange;
+      } else if (depth) {
+        next.shallow = depth.shallow;
+        next.deep = depth.deep;
+        next.depthRange =
+          Math.round(Math.min(MAX_DEPTH_RANGE, Math.max(0.1, depth.range)) * 10) / 10;
+      }
+      if (JSON.stringify(next) === JSON.stringify(body)) return;
       settings = { ...settings, water: settings.water.map(w => (w.id === id ? next : w)) };
       const files: Record<string, Uint8Array> = { [SETTINGS_PATH]: encodeSettings(settings) };
       const ecs: EcsEdit[] = [];
@@ -1880,7 +2548,9 @@ export async function startTerrainSession(
         density: 2,
         scaleMin: 0.85,
         scaleMax: 1.15,
-        turn: true,
+        turnMax: 360,
+        tiltMax: 0,
+        weight: 1,
         lean: false,
       };
       settings = { ...settings, scatter: [...settings.scatter, model] };
@@ -1888,14 +2558,14 @@ export async function startTerrainSession(
       setState({ brush: { ...state.brush, model: settings.scatter.length - 1 } });
       showLists();
     },
-    async setScatterModel(
-      index: number,
-      patch: Partial<Pick<ScatterModel, 'density' | 'scaleMin' | 'scaleMax' | 'turn' | 'lean'>>,
-    ) {
+    async setScatterModel(index: number, patch: Partial<Pick<ScatterModel, ScatterPatchKey>>) {
       const model = settings.scatter[index];
       if (!model) return;
       const next = { ...model, ...patch };
       next.scaleMax = Math.max(next.scaleMin, next.scaleMax);
+      next.turnMax = Math.min(360, Math.max(0, next.turnMax));
+      next.tiltMax = Math.min(MAX_SCATTER_TILT, Math.max(0, next.tiltMax));
+      next.weight = Math.min(10, Math.max(0.1, next.weight));
       settings = { ...settings, scatter: settings.scatter.map((m, i) => (i === index ? next : m)) };
       const files: Record<string, Uint8Array> = { [SETTINGS_PATH]: encodeSettings(settings) };
       const ecs: EcsEdit[] = [];
@@ -1927,7 +2597,187 @@ export async function startTerrainSession(
       settings = { ...settings, scatter: settings.scatter.filter((_, i) => i !== index) };
       files[SETTINGS_PATH] = encodeSettings(settings);
       await commit({ files, ecs });
+      setState({
+        brush: {
+          ...state.brush,
+          mix: state.brush.mix.filter(i => i !== index).map(i => (i > index ? i - 1 : i)),
+        },
+      });
       showLists();
+    },
+    /** Save new settings and bake every parcel again with them, as one undo step. */
+    async rebakeAll(next: TerrainSettings) {
+      settings = next;
+      showSettings();
+      if (!field) {
+        await commit({ files: { [SETTINGS_PATH]: encodeSettings(settings) } });
+        return;
+      }
+      const saved = await saveParcels(field.layout.parcels);
+      await commit({
+        files: { ...saved.files, [SETTINGS_PATH]: encodeSettings(settings) },
+        ecs: saved.ecs,
+      });
+      await loadLayers();
+      summarize(await ctx.scene.layout());
+      showAnalysis();
+    },
+    async setLayer(index: number, patch: LayerPatch) {
+      const layer = settings.layers[index];
+      if (!layer) return;
+      const next: PaintLayer = { ...layer };
+      if (patch.rule === null) delete next.rule;
+      else if (patch.rule) {
+        const clamp = (v: number, hi: number) =>
+          Math.round(Math.min(hi, Math.max(0, v)) * 100) / 100;
+        const rule = {
+          slopeMin: clamp(patch.rule.slopeMin, 90),
+          slopeMax: clamp(patch.rule.slopeMax, 90),
+          heightMin: clamp(patch.rule.heightMin, MAX_RULE_HEIGHT),
+          heightMax: clamp(patch.rule.heightMax, MAX_RULE_HEIGHT),
+        };
+        rule.slopeMax = Math.max(rule.slopeMin, rule.slopeMax);
+        rule.heightMax = Math.max(rule.heightMin, rule.heightMax);
+        next.rule = rule;
+      }
+      if (patch.color === null) delete next.color;
+      else if (patch.color)
+        next.color = patch.color.map(c => Math.min(1, Math.max(0, c))) as [number, number, number];
+      if (patch.roughness === null) delete next.roughness;
+      else if (patch.roughness !== undefined)
+        next.roughness = Math.min(1, Math.max(0, patch.roughness));
+      if (patch.cover === null) delete next.cover;
+      else if (patch.cover) {
+        next.cover = {
+          depth: Math.min(MAX_COVER_DEPTH, Math.max(0, patch.cover.depth)),
+          maxSlope: Math.min(90, Math.max(0, patch.cover.maxSlope)),
+        };
+      }
+      if (JSON.stringify(next) === JSON.stringify(layer)) return;
+      await actions.rebakeAll({
+        ...settings,
+        layers: settings.layers.map((l, i) => (i === index ? next : l)),
+      });
+    },
+    async addWetCopy(index: number) {
+      const layer = settings.layers[index];
+      if (!layer || !canAddLayer(settings.layers)) return;
+      const color = layer.color ?? [1, 1, 1];
+      const wet: PaintLayer = {
+        id: newLayerId(settings.layers),
+        name: cleanLayerName(`${layer.name} wet`) ?? 'Wet',
+        texture: layer.texture,
+        edge: layer.edge,
+        color: color.map(c => Math.round(c * 0.55 * 100) / 100) as [number, number, number],
+        roughness: 0.3,
+      };
+      settings = { ...settings, layers: [...settings.layers, wet] };
+      await commit({ files: { [SETTINGS_PATH]: encodeSettings(settings) } });
+      await loadLayers();
+      setState({
+        brush: { ...state.brush, paintMode: 'texture', layer: settings.layers.length - 1 },
+      });
+    },
+    async addCoverLayer(presetId: string) {
+      const preset = COVER_PRESETS.find(p => p.id === presetId);
+      if (!preset || !canAddLayer(settings.layers)) return;
+      const added: PaintLayer = {
+        id: newLayerId(settings.layers),
+        name: preset.name,
+        texture: preset.texture,
+        edge: DEFAULT_LAYER_EDGE,
+        rule: preset.rule,
+        cover: preset.cover,
+      };
+      settings = { ...settings, layers: [...settings.layers, added] };
+      await loadLayers(); // reads the preset's texture for the bake to write
+      await actions.rebakeAll(settings);
+    },
+    async setLook(
+      patch: Partial<Pick<TerrainSettings, 'variation' | 'cliffProjection' | 'holeWall'>>,
+    ) {
+      const next = { ...settings, ...patch };
+      next.holeWall = Math.round(Math.min(MAX_HOLE_WALL, Math.max(0, next.holeWall)) * 10) / 10;
+      next.variation = {
+        strength: Math.min(1, Math.max(0, next.variation.strength)),
+        size: Math.min(64, Math.max(4, next.variation.size)),
+      };
+      if (
+        next.holeWall === settings.holeWall &&
+        next.cliffProjection === settings.cliffProjection &&
+        next.variation.strength === settings.variation.strength &&
+        next.variation.size === settings.variation.size
+      )
+        return;
+      await actions.rebakeAll(next);
+    },
+    async setGrass(patch: Partial<GrassSettings>) {
+      const grass = { ...settings.grass, ...patch };
+      grass.budget = Math.round(Math.min(MAX_GRASS_BUDGET, Math.max(0, grass.budget)));
+      grass.height = Math.round(Math.min(2, Math.max(0.1, grass.height)) * 100) / 100;
+      grass.layers = grass.layers.filter(id => settings.layers.some(l => l.id === id));
+      if (JSON.stringify(grass) === JSON.stringify(settings.grass)) return;
+      settings = { ...settings, grass };
+      showSettings();
+      if (!field) {
+        await commit({ files: { [SETTINGS_PATH]: encodeSettings(settings) } });
+        return;
+      }
+      const saved = await saveParcels(field.layout.parcels, {
+        ground: false,
+        water: false,
+        scatter: false,
+      });
+      await commit({
+        files: { ...saved.files, [SETTINGS_PATH]: encodeSettings(settings) },
+        ecs: saved.ecs,
+      });
+    },
+    async addStamp(name: string, bytes: Uint8Array) {
+      const image = await readHeightmap(bytes, name);
+      if (image.width > MAX_STAMP_SIDE || image.height > MAX_STAMP_SIDE) {
+        throw new Error(`A stamp image is at most ${MAX_STAMP_SIDE} pixels a side.`);
+      }
+      const id = freshId(name, [
+        ...STAMP_PRESETS.map(p => p.id),
+        ...settings.stamps.map(st => st.id),
+      ]);
+      const extension = /\.jpe?g$/i.test(name) ? 'jpg' : 'png';
+      const src = `${SOURCE_DIR}/stamps/${id}.${extension}`;
+      stampImages.set(id, image);
+      settings = {
+        ...settings,
+        stamps: [...settings.stamps, { id, name: name.replace(/\.[a-z0-9]+$/i, ''), src }],
+      };
+      await commit({ files: { [src]: bytes, [SETTINGS_PATH]: encodeSettings(settings) } });
+      showSettings();
+      setState({ brush: { ...state.brush, kind: 'stamp', stamp: id } });
+    },
+    async removeStamp(id: string) {
+      if (!settings.stamps.some(st => st.id === id)) return;
+      // The image stays in the source folder, so an undo finds it again.
+      settings = { ...settings, stamps: settings.stamps.filter(st => st.id !== id) };
+      await commit({ files: { [SETTINGS_PATH]: encodeSettings(settings) } });
+      showSettings();
+      if (state.brush.stamp === id) setState({ brush: { ...state.brush, stamp: 'hill' } });
+    },
+    async exportHeightmap() {
+      if (!field) return;
+      const { bytes, high } = await exportHeightmap(field);
+      // A copy beside the terrain's sources, in case the editor can't offer a download.
+      const path = `${SOURCE_DIR}/heightmap.png`;
+      await ctx.files.writeUntracked({ [path]: bytes });
+      if (typeof document !== 'undefined') {
+        const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'image/png' }));
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = 'heightmap.png';
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 10_000);
+      }
+      setState({
+        hint: `Exported heightmap.png: black is 0 m, white ${high} m. A copy is in ${path}.`,
+      });
     },
   };
 
@@ -1982,7 +2832,9 @@ export async function startTerrainSession(
         case 'setCellSize':
           return enqueue(layerEdit(() => actions.setCellSize(action.cellSize)));
         case 'setWater':
-          return enqueue(layerEdit(() => actions.setWater(action.id, action.level, action.style)));
+          return enqueue(
+            layerEdit(() => actions.setWater(action.id, action.level, action.style, action.depth)),
+          );
         case 'removeWater':
           return enqueue(layerEdit(() => actions.removeWater(action.id)));
         case 'listModels':
@@ -2018,6 +2870,35 @@ export async function startTerrainSession(
           return enqueue(layerEdit(actions.addLayer));
         case 'removeLayer':
           return enqueue(layerEdit(() => actions.removeLayer(action.index)));
+        case 'setMask':
+          setState({
+            masks: { ...state.masks, [action.tab]: { ...state.masks[action.tab], ...action.mask } },
+          });
+          return;
+        case 'setView':
+          setState({
+            analysis: { ...state.analysis, ...action.analysis },
+            showReadout: action.showReadout ?? state.showReadout,
+            readout: (action.showReadout ?? state.showReadout) ? state.readout : null,
+          });
+          if (action.analysis) showAnalysis();
+          return;
+        case 'setLayer':
+          return enqueue(layerEdit(() => actions.setLayer(action.index, action.patch)));
+        case 'addWetCopy':
+          return enqueue(layerEdit(() => actions.addWetCopy(action.index)));
+        case 'addCoverLayer':
+          return enqueue(layerEdit(() => actions.addCoverLayer(action.preset)));
+        case 'setLook':
+          return enqueue(layerEdit(() => actions.setLook(action.patch)));
+        case 'setGrass':
+          return enqueue(layerEdit(() => actions.setGrass(action.patch)));
+        case 'addStamp':
+          return enqueue(() => actions.addStamp(action.name, action.bytes));
+        case 'removeStamp':
+          return enqueue(layerEdit(() => actions.removeStamp(action.id)));
+        case 'exportHeightmap':
+          return enqueue(actions.exportHeightmap);
       }
     },
     dispose() {
@@ -2028,8 +2909,12 @@ export async function startTerrainSession(
       unsubscribePointer?.();
       unsubscribeKeys?.();
       unsubscribeScene();
+      unsubscribeHistory();
       ctx.surface?.capturePointer(false);
       ctx.surface?.setOverlay('terrain:cursor', null);
+      ctx.surface?.setOverlay('terrain:locks', null);
+      for (const key of analysisShown) ctx.surface?.setPreviewMesh(`terrain-analysis:${key}`, null);
+      analysisShown.clear();
       clearPreviews();
       hideForGenerate(false);
       for (const entity of modelShown.values()) ctx.surface?.setPreviewModel?.(entity, null);
