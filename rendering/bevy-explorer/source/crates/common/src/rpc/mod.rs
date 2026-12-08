@@ -389,12 +389,27 @@ pub enum RpcCall {
         response: RpcResultSender<VideoTracksActiveStreamsResponse>,
     },
     GrantCredits(GrantCreditsRequest),
-    SceneStorage(SceneStorageCall),
+    SceneStorage(SceneStorageRequest),
+    SceneStorageTyped(SceneStorageCall),
 }
 
-/// A scene's world storage operation (`~system/SceneStorage`). Only a server holding the scene's
-/// storage delegation sends it, to the storage service it is configured with; anywhere else the
-/// answer is `Unavailable`.
+/// A scene's request to its world storage service (`~system/SceneStorage.request`). Only a server
+/// holding the scene's storage delegation sends it, to the storage service it is configured with;
+/// anywhere else the answer is `Unavailable`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SceneStorageRequest {
+    pub method: String,
+    /// percent-encoded, as sent
+    pub path: String,
+    /// without the leading `?`, percent-encoded, as sent
+    pub query: Option<String>,
+    pub body: Option<Vec<u8>>,
+    pub content_type: Option<String>,
+    pub response: RpcResultSender<SceneStorageAnswer>,
+}
+
+/// A scene's typed world storage operation (`~system/SceneStorage`'s other methods), answered as
+/// a [`SceneStorageRequest`] is, read into the operation's result.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SceneStorageCall {
     pub op: SceneStorageOp,
@@ -472,9 +487,9 @@ impl SceneStorageFailure {
     }
 }
 
-/// The storage service's answer to a request the engine sent: `status`, `body` and
-/// `content_type`, or only `error`, a `SceneStorageError` number. Every field is always
-/// serialized (positional IPC encoding).
+/// The storage service's answer, shaped like the protocol's `SceneStorageResponse`
+/// (`kernel/apis/scene_storage.proto`): `status`, `body` and `content_type`, or only `error`, a
+/// `SceneStorageError` number. Every field is always serialized (positional IPC encoding).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SceneStorageAnswer {
     pub status: Option<u32>,

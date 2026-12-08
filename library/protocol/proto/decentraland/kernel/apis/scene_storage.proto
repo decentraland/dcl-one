@@ -1,55 +1,124 @@
 syntax = "proto3";
 package decentraland.kernel.apis;
 
+// Why the host gave no storage answer.
 enum SceneStorageError {
-  SSE_UNAVAILABLE = 0;      // not a hosted server, or no storage delegation for this scene
-  SSE_INVALID_REQUEST = 1;  // bad key, address, prefix, limit/offset or value
-  SSE_RATE_LIMITED = 2;     // the storage service refused for rate (429)
-  SSE_NETWORK = 3;          // the storage service could not be reached or timed out
-  SSE_SERVICE = 4;          // the storage service answered an error status (see status)
+    // Scene storage is not available here: the host is not the scene's
+    // authoritative server, or it holds no storage delegation for the scene.
+    SSE_UNAVAILABLE = 0;
+    // The method or path is not a storage route, or the query, body or
+    // content type is malformed or too large.
+    SSE_INVALID_REQUEST = 1;
+    // Too many of this scene's storage requests are in flight. Retry shortly.
+    SSE_RATE_LIMITED = 2;
+    // The storage service could not be reached, did not answer in time, or
+    // answered with more than the host accepts. The request may have been
+    // processed.
+    SSE_NETWORK = 3;
+    // The storage service answered an error status (typed operations only;
+    // see SceneStorageFailure.status).
+    SSE_SERVICE = 4;
 }
 
+message SceneStorageRequest {
+    // GET, PUT, POST or DELETE, in any case.
+    string method = 1;
+    // A storage route path: "/values...", "/players..." or "/env...", with
+    // each segment percent-encoded as in a URL path. No empty, "." or ".."
+    // segments, and never a URL.
+    string path = 2;
+    // The query, without the leading "?", percent-encoded as in a URL.
+    optional string query = 3;
+    optional bytes body = 4;
+    optional string content_type = 5;
+}
+
+message SceneStorageResponse {
+    // The storage service's HTTP status. Not set when error is.
+    optional uint32 status = 1;
+    optional bytes body = 2;
+    optional string content_type = 3;
+    // Set instead of status when the host got no answer.
+    optional SceneStorageError error = 4;
+}
+
+// The typed operations' failure.
 message SceneStorageFailure {
-  SceneStorageError error = 1;
-  optional uint32 status = 2;   // HTTP status from the storage service, when it answered
-  optional string message = 3;  // short human-readable reason, for logs
+    SceneStorageError error = 1;
+    // The storage service's HTTP status, when it answered.
+    optional uint32 status = 2;
+    // A short reason, for logs.
+    optional string message = 3;
 }
 
-// Scene storage when `player` is absent; that player's storage in this scene when set (0x address).
-message GetValueRequest { string key = 1; optional string player = 2; }
+// In the typed operations, `player` absent is the scene's storage; set (a 0x
+// address), that player's storage in the scene. Values are JSON text.
+
+message GetValueRequest {
+    string key = 1;
+    optional string player = 2;
+}
+
 message GetValueResponse {
-  optional string value_json = 1;          // the stored value as JSON text; absent when not found
-  optional SceneStorageFailure failure = 2;
+    // Absent when not found.
+    optional string value_json = 1;
+    optional SceneStorageFailure failure = 2;
 }
 
-message SetValueRequest { string key = 1; string value_json = 2; optional string player = 3; }
-message DeleteValueRequest { string key = 1; optional string player = 2; }
-message WriteValueResponse { optional SceneStorageFailure failure = 1; }
+message SetValueRequest {
+    string key = 1;
+    string value_json = 2;
+    optional string player = 3;
+}
+
+message DeleteValueRequest {
+    string key = 1;
+    optional string player = 2;
+}
+
+message WriteValueResponse {
+    optional SceneStorageFailure failure = 1;
+}
 
 message ListValuesRequest {
-  optional string prefix = 1;
-  optional uint32 limit = 2;
-  optional uint32 offset = 3;
-  optional string player = 4;
-}
-message StoredValue { string key = 1; string value_json = 2; }
-message ListValuesResponse {
-  repeated StoredValue values = 1;
-  uint32 offset = 2;
-  uint32 total = 3;
-  optional SceneStorageFailure failure = 4;
+    optional string prefix = 1;
+    optional uint32 limit = 2;
+    optional uint32 offset = 3;
+    optional string player = 4;
 }
 
-message GetEnvRequest { string key = 1; }
+message StoredValue {
+    string key = 1;
+    string value_json = 2;
+}
+
+message ListValuesResponse {
+    repeated StoredValue values = 1;
+    uint32 offset = 2;
+    uint32 total = 3;
+    optional SceneStorageFailure failure = 4;
+}
+
+message GetEnvRequest {
+    string key = 1;
+}
+
 message GetEnvResponse {
-  optional string value = 1;               // absent when not set
-  optional SceneStorageFailure failure = 2;
+    // Absent when not set.
+    optional string value = 1;
+    optional SceneStorageFailure failure = 2;
 }
 
 service SceneStorageService {
-  rpc GetValue(GetValueRequest) returns (GetValueResponse) {}
-  rpc SetValue(SetValueRequest) returns (WriteValueResponse) {}
-  rpc DeleteValue(DeleteValueRequest) returns (WriteValueResponse) {}
-  rpc ListValues(ListValuesRequest) returns (ListValuesResponse) {}
-  rpc GetEnv(GetEnvRequest) returns (GetEnvResponse) {}
+    // Sends a request to the scene's world storage service, signed for the
+    // scene. The scene names no host: its authoritative server sends the
+    // request to the storage service it is configured with. In an explorer
+    // the call always resolves with SSE_UNAVAILABLE. Kept for compatibility;
+    // the typed operations below are preferred.
+    rpc Request(SceneStorageRequest) returns (SceneStorageResponse) {}
+    rpc GetValue(GetValueRequest) returns (GetValueResponse) {}
+    rpc SetValue(SetValueRequest) returns (WriteValueResponse) {}
+    rpc DeleteValue(DeleteValueRequest) returns (WriteValueResponse) {}
+    rpc ListValues(ListValuesRequest) returns (ListValuesResponse) {}
+    rpc GetEnv(GetEnvRequest) returns (GetEnvResponse) {}
 }

@@ -222,13 +222,15 @@ with the SHA-256 of the bytes it receives before it processes the request.
 
 ## Scene storage
 
-`~system/SceneStorage` offers typed operations: `getValue`, `setValue`, `deleteValue` and
-`listValues` on the scene's storage, or on a player's storage in the scene when given a player
-address, and `getEnv`. A scene names no route, method or host. Only a server holding the scene's
-storage delegation answers them (`restricted_actions::scene_storage`): it builds the storage
-route, percent-encoding keys, prefix and player as `encodeURIComponent` does, sends it to its
-configured storage service, prefixed by that service's base path, signed with the delegation over
-the exact path sent, with the client it also sends Credits requests with
+`~system/SceneStorage.request` takes a method, a storage route path (`/values...`,
+`/players...` or `/env...`), a query and a body, and no host. `~system/SceneStorage` also offers
+typed operations: `getValue`, `setValue`, `deleteValue` and `listValues` on the scene's storage,
+or on a player's storage in the scene when given a player address, and `getEnv`; with these a
+scene names no route or method either. Only a server holding the scene's storage delegation
+answers them (`restricted_actions::scene_storage`): for a typed operation it builds the storage
+route, percent-encoding keys, prefix and player as `encodeURIComponent` does. It sends the
+request to its configured storage service, prefixed by that service's base path, signed with the
+delegation over the exact path sent, with the client it also sends Credits requests with
 (`restricted_actions::signed_service`): the scene client's base (user agent, TLS, connect
 timeout, public-only resolver) with no redirects and a 15 second timeout. A storage response
 is at most 10 MiB. A storage service that is not an https URL is refused per request with
@@ -236,10 +238,11 @@ is at most 10 MiB. A storage service that is not an https URL is refused per req
 while the engine signs or sends it, holds one of the scene's five request slots, shared with its
 fetches, from before the engine gets it until the answer; more wait for a slot. The engine also
 refuses a scene's storage operations past 16 in flight. Anywhere else the answer is
-`SSE_UNAVAILABLE`.
+`SSE_UNAVAILABLE`. A `request` path is checked segment by segment and is sent exactly as the
+scene gave it, still percent-encoded.
 
-Before sending, the engine refuses with `SSE_INVALID_REQUEST` an empty, `.` or `..` key, a key
-with a NUL or over 255 characters, a player that is not `0x` and 40 hex digits, a list prefix
+For a typed operation, before sending, the engine refuses with `SSE_INVALID_REQUEST` an empty,
+`.` or `..` key, a key with a NUL or over 255 characters, a player that is not `0x` and 40 hex digits, a list prefix
 with a NUL or over 255 characters, and a value that is not one JSON value or whose request body
 would pass 10 MiB. It sends a list's limit and offset as given, for the storage service to clamp,
 and leaves a value's size limit to the storage service. It sends a player address lowercased. A

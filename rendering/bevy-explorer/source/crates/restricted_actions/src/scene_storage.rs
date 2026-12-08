@@ -1,13 +1,13 @@
-//! `~system/SceneStorage`: a scene's authoritative server reads and writes the scene's world
-//! storage for it.
+//! `~system/SceneStorage`: a scene's authoritative server sends the scene's request to its world
+//! storage service.
 //!
-//! The scene names an operation (get, set, delete or list a value, or read an environment
-//! variable), never a route or a host. Only a server holding a valid storage delegation for the
-//! scene answers: it builds the storage route (`/values...`, `/players...`, `/env...`), sends it to
-//! the storage service it is configured with (`Service::Storage`), signed with that delegation,
-//! with the client it also sends Credits requests with (no redirects, a timeout), and answers with
-//! the result. Anywhere else the
-//! answer is `Unavailable`.
+//! With `request` the scene names a storage route (`/values...`, `/players...`, `/env...`); with a
+//! typed operation (get, set, delete or list a value, or read an environment variable) the server
+//! builds the route. Never a host. Only a server holding a valid storage delegation for the scene
+//! answers: it sends the request to the storage service it is configured with
+//! (`Service::Storage`), signed with that delegation, with the client it also sends Credits
+//! requests with (no redirects, a timeout), and answers with the response, or for a typed
+//! operation its result. Anywhere else the answer is `Unavailable`.
 //!
 //! Compatibility for scenes built before `~system/SceneStorage`, removable once they are rebuilt:
 //! on a server, a scene's `signedFetch` to `https://storage.decentraland.org` or
@@ -508,8 +508,9 @@ pub(crate) fn admit(
 /// Who waits for a storage answer.
 #[derive(Debug, Clone)]
 pub(crate) enum Reply {
+    SceneStorage(RpcResultSender<SceneStorageAnswer>),
     /// how its answer is read, and why its operation was refused, if it was
-    SceneStorage(
+    Typed(
         Expect,
         Option<&'static str>,
         RpcResultSender<SceneStorageReply>,
@@ -520,14 +521,16 @@ pub(crate) enum Reply {
 impl Reply {
     fn is_cancelled(&self) -> bool {
         match self {
-            Reply::SceneStorage(_, _, sender) => sender.is_cancelled(),
+            Reply::SceneStorage(sender) => sender.is_cancelled(),
+            Reply::Typed(_, _, sender) => sender.is_cancelled(),
             Reply::SignedFetch(sender) => sender.is_cancelled(),
         }
     }
 
     pub(crate) fn send(&self, answer: SceneStorageAnswer) {
         match self {
-            Reply::SceneStorage(expect, why, sender) => {
+            Reply::SceneStorage(sender) => sender.send(answer),
+            Reply::Typed(expect, why, sender) => {
                 let mut reply = typed_reply(*expect, answer);
                 if let (Err(failure), Some(why)) = (&mut reply.result, why) {
                     if failure.error == SceneStorageError::InvalidRequest as i32 {
@@ -664,13 +667,23 @@ pub(crate) fn storage_request(
     server: bool,
 ) -> Option<(Reply, Result<StorageCall, SceneStorageError>)> {
     match call {
-        RpcCall::SceneStorage(request) => Some(match route(&request.op) {
+        RpcCall::SceneStorage(request) => Some((
+            Reply::SceneStorage(request.response.clone()),
+            validate(
+                &request.method,
+                &request.path,
+                request.query.as_deref(),
+                request.body.clone(),
+                request.content_type.clone(),
+            ),
+        )),
+        RpcCall::SceneStorageTyped(request) => Some(match route(&request.op) {
             Ok((call, expect)) => (
-                Reply::SceneStorage(expect, None, request.response.clone()),
+                Reply::Typed(expect, None, request.response.clone()),
                 Ok(call),
             ),
             Err(why) => (
-                Reply::SceneStorage(Expect::Write, Some(why), request.response.clone()),
+                Reply::Typed(Expect::Write, Some(why), request.response.clone()),
                 Err(SceneStorageError::InvalidRequest),
             ),
         }),

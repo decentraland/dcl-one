@@ -1,5 +1,5 @@
 use super::*;
-use common::rpc::{SceneStorageCall, SignRequest};
+use common::rpc::{SceneStorageCall, SceneStorageRequest};
 
 fn call(method: &str, path: &str, query: Option<&str>) -> Result<StorageCall, SceneStorageError> {
     validate(method, path, query, None, None)
@@ -222,24 +222,17 @@ fn only_a_servers_signed_fetch_to_a_hardcoded_host_is_a_storage_request() {
         Some((_, Err(SceneStorageError::InvalidRequest)))
     ));
     // SceneStorage is always a storage request
-    let scene_storage = RpcCall::SceneStorage(SceneStorageCall {
-        op: SceneStorageOp::GetEnv { key: "K".into() },
+    let scene_storage = RpcCall::SceneStorage(SceneStorageRequest {
+        method: "GET".into(),
+        path: "/env/K".into(),
+        query: None,
+        body: None,
+        content_type: None,
         response: RpcResultSender::channel().0,
     });
     assert!(matches!(
         storage_request(&scene_storage, false),
-        Some((Reply::SceneStorage(Expect::Env, None, _), Ok(_)))
-    ));
-    let refused = RpcCall::SceneStorage(SceneStorageCall {
-        op: SceneStorageOp::GetEnv { key: "".into() },
-        response: RpcResultSender::channel().0,
-    });
-    assert!(matches!(
-        storage_request(&refused, true),
-        Some((
-            Reply::SceneStorage(_, Some(_), _),
-            Err(SceneStorageError::InvalidRequest)
-        ))
+        Some((Reply::SceneStorage(_), Ok(_)))
     ));
 }
 
@@ -383,11 +376,12 @@ fn a_client_answers_scene_storage_unavailable_and_leaves_signed_fetches_alone() 
     let (response, mut answer) = RpcResultSender::channel();
     app.world_mut().send_event(RpcCallEvent {
         origin: origin.clone(),
-        call: RpcCall::SceneStorage(SceneStorageCall {
-            op: SceneStorageOp::GetValue {
-                key: "k".into(),
-                player: None,
-            },
+        call: RpcCall::SceneStorage(SceneStorageRequest {
+            method: "GET".into(),
+            path: "/values/k".into(),
+            query: None,
+            body: None,
+            content_type: None,
             response,
         }),
     });
@@ -400,11 +394,9 @@ fn a_client_answers_scene_storage_unavailable_and_leaves_signed_fetches_alone() 
     });
     app.update();
 
-    let answer = answer.try_recv().unwrap();
-    assert_eq!(answer.status, None);
     assert_eq!(
-        answer.result.unwrap_err().error,
-        SceneStorageError::Unavailable as i32
+        answer.try_recv().unwrap(),
+        SceneStorageAnswer::refused(SceneStorageError::Unavailable)
     );
     // `handle_sign_request` answers it
     assert!(matches!(
@@ -1064,9 +1056,9 @@ fn a_list_is_its_entries_and_pagination() {
 #[test]
 fn a_refused_operation_answers_why() {
     let (sender, mut rx) = RpcResultSender::channel();
-    Reply::SceneStorage(Expect::Write, Some("the key is bad"), sender).send(
-        SceneStorageAnswer::refused(SceneStorageError::InvalidRequest),
-    );
+    Reply::Typed(Expect::Write, Some("the key is bad"), sender).send(SceneStorageAnswer::refused(
+        SceneStorageError::InvalidRequest,
+    ));
     let failure = rx.try_recv().unwrap().result.unwrap_err();
     assert_eq!(
         (failure.error, failure.message.as_deref()),
@@ -1164,4 +1156,55 @@ fn a_typed_operation_maps_the_services_errors() {
     let (url, call, expect) = typed_target(&base, get("k", None));
     let answer = typed_reply(expect, run(remote::send(url, call, delegation(i64::MAX))));
     assert_eq!(failed(answer), (SceneStorageError::Network as i32, None));
+}
+
+#[test]
+fn a_typed_operation_is_always_a_storage_request() {
+    let typed = RpcCall::SceneStorageTyped(SceneStorageCall {
+        op: SceneStorageOp::GetEnv { key: "K".into() },
+        response: RpcResultSender::channel().0,
+    });
+    assert!(matches!(
+        storage_request(&typed, false),
+        Some((Reply::Typed(Expect::Env, None, _), Ok(_)))
+    ));
+    let refused = RpcCall::SceneStorageTyped(SceneStorageCall {
+        op: SceneStorageOp::GetEnv { key: "".into() },
+        response: RpcResultSender::channel().0,
+    });
+    assert!(matches!(
+        storage_request(&refused, true),
+        Some((
+            Reply::Typed(_, Some(_), _),
+            Err(SceneStorageError::InvalidRequest)
+        ))
+    ));
+}
+
+#[test]
+fn a_client_answers_a_typed_operation_unavailable() {
+    let mut app = app();
+    let scene = app.world_mut().spawn_empty().id();
+    let (response, mut answer) = RpcResultSender::channel();
+    app.world_mut().send_event(RpcCallEvent {
+        origin: RpcOrigin::Scene {
+            entity: scene,
+            hash: "scene".into(),
+        },
+        call: RpcCall::SceneStorageTyped(SceneStorageCall {
+            op: SceneStorageOp::GetValue {
+                key: "k".into(),
+                player: None,
+            },
+            response,
+        }),
+    });
+    app.update();
+
+    let answer = answer.try_recv().unwrap();
+    assert_eq!(answer.status, None);
+    assert_eq!(
+        answer.result.unwrap_err().error,
+        SceneStorageError::Unavailable as i32
+    );
 }

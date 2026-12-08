@@ -6,8 +6,9 @@ use common::rpc::{
 use super::prelude::*;
 use crate::{request_policy, scene_storage};
 
-// in the protocol's rpc order
+// in the protocol's rpc order; append only
 pub const METHODS: &[&str] = &[
+    "Request",
     "GetValue",
     "SetValue",
     "DeleteValue",
@@ -17,6 +18,38 @@ pub const METHODS: &[&str] = &[
 pub const SYNC: &[&str] = &[];
 
 pub async fn call(state: Rc<RefCell<impl State>>, method: &str, request: &[u8]) -> Reply {
+    match method {
+        "Request" => {
+            let request = decode::<proto::SceneStorageRequest>(request)?;
+            let started = Instant::now();
+            let answer = request_policy::engine_sent(&state, || {
+                scene_storage::start_scene_storage(
+                    state.clone(),
+                    request.method,
+                    request.path,
+                    request.query,
+                    request.body,
+                    request.content_type,
+                )
+                .map(scene_storage::engine_answer)
+            })
+            .await
+            .map_err(text)?;
+            scene_storage::count_storage_answer(&mut *state.borrow_mut(), started, &answer);
+            Ok(proto::SceneStorageResponse {
+                status: answer.status,
+                body: answer.body,
+                content_type: answer.content_type,
+                error: answer.error,
+            }
+            .encode_to_vec())
+        }
+        _ => typed(state, method, request).await,
+    }
+}
+
+/// A typed operation: queued as `Request` is, its reply read into the method's response.
+async fn typed(state: Rc<RefCell<impl State>>, method: &str, request: &[u8]) -> Reply {
     let op = match method {
         "GetValue" => {
             let request = decode::<proto::GetValueRequest>(request)?;
@@ -57,7 +90,8 @@ pub async fn call(state: Rc<RefCell<impl State>>, method: &str, request: &[u8]) 
     };
     let started = Instant::now();
     let reply = request_policy::engine_sent(&state, || {
-        scene_storage::start_scene_storage(state.clone(), op).map(scene_storage::engine_answer)
+        scene_storage::start_scene_storage_typed(state.clone(), op)
+            .map(scene_storage::engine_reply)
     })
     .await
     .map_err(text)?;
@@ -136,11 +170,12 @@ fn response(method: &str, reply: SceneStorageReply) -> Vec<u8> {
     }
 }
 
+
 #[cfg(test)]
 pub(super) mod tests {
     use std::{future::Future, pin::Pin};
 
-    use common::rpc::RpcCall;
+    use common::rpc::{RpcCall, SceneStorageAnswer};
     use dcl_types::{interface::crdt_context::CrdtContext, RpcCalls, SceneResourceCounters};
     use futures_lite::future::{pending, poll_once};
 
@@ -172,24 +207,23 @@ pub(super) mod tests {
     type Pending = Pin<Box<dyn Future<Output = Reply>>>;
 
     fn storage_request(state: &Rc<RefCell<TestState>>) -> Pending {
-        let request = proto::GetValueRequest {
-            key: "k".into(),
-            player: None,
+        let request = proto::SceneStorageRequest {
+            method: "GET".into(),
+            path: "/values/k".into(),
+            ..Default::default()
         }
         .encode_to_vec();
         let state = state.clone();
-        Box::pin(async move { call(state, "GetValue", &request).await })
+        Box::pin(async move { call(state, "Request", &request).await })
     }
 
     fn answer_storage(call: RpcCall) {
         let RpcCall::SceneStorage(request) = call else {
             panic!("a storage request")
         };
-        request.response.send(SceneStorageReply {
-            status: Some(200),
-            received: 11,
-            result: Ok(SceneStorageValue::Value(Some("\"v\"".into()))),
-        });
+        request
+            .response
+            .send(SceneStorageAnswer::answered(200, b"v".to_vec(), None));
     }
 
     // (RpcResultSender::send blocks, so not on a tokio runtime)
@@ -218,21 +252,17 @@ pub(super) mod tests {
         answer_storage(sent.remove(0));
         let first = requests.remove(0).await.unwrap();
         assert_eq!(
-            proto::GetValueResponse::decode(first.as_slice())
+            proto::SceneStorageResponse::decode(first.as_slice())
                 .unwrap()
-                .value_json
-                .as_deref(),
-            Some("\"v\"")
+                .status,
+            Some(200)
         );
         assert!(poll_once(&mut sixth).await.is_none());
         let mut sent_sixth = drain(&state);
         assert_eq!(sent_sixth.len(), 1);
         answer_storage(sent_sixth.remove(0));
-        let response = proto::GetValueResponse::decode(sixth.await.unwrap().as_slice()).unwrap();
-        assert_eq!(
-            (response.value_json.as_deref(), response.failure),
-            (Some("\"v\""), None)
-        );
+        let response = proto::SceneStorageResponse::decode(sixth.await.unwrap().as_slice()).unwrap();
+        assert_eq!((response.status, response.error), (Some(200), None));
         assert_eq!(outstanding_calls(&*state.borrow()), 4);
     }
 
@@ -319,7 +349,7 @@ pub(super) mod tests {
             assert!(poll_once(&mut pending).await.is_none());
             let mut sent = drain(&state);
             assert_eq!(sent.len(), 1);
-            let RpcCall::SceneStorage(call) = sent.remove(0) else {
+            let RpcCall::SceneStorageTyped(call) = sent.remove(0) else {
                 panic!("a storage operation")
             };
             call.response.send(reply);
