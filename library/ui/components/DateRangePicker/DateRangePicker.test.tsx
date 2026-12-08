@@ -1,7 +1,7 @@
-import { render, screen } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 import userEvent, { type UserEvent } from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { DateRangePickerMobile } from './DateRangePicker'
+import { DateRangeDropdown, DateRangePicker, DateRangePickerMobile } from './DateRangePicker'
 
 describe('DateRangePickerMobile', () => {
   const apply = vi.fn()
@@ -47,5 +47,159 @@ describe('DateRangePickerMobile', () => {
       expect(screen.getByRole('button', { name: 'Tuesday, October 27, 2026' })).toBeDisabled()
       expect(screen.getByRole('button', { name: 'Next month' })).toBeDisabled()
     })
+  })
+})
+
+describe('DateRangePicker', () => {
+  describe('when the range ends in the first month that has selectable days', () => {
+    it('should open on that month and the next instead of the disabled month before it', () => {
+      render(
+        <DateRangePicker
+          value={{ start: '2026-10-06', end: '2026-10-10' }}
+          locale="en-US"
+          min="2026-10-05"
+          onApply={vi.fn()}
+          onCancel={vi.fn()}
+        />
+      )
+      expect(screen.getAllByText(/^[A-Z][a-z]+ 2026$/).map((heading) => heading.textContent)).toEqual(['October 2026', 'November 2026'])
+    })
+  })
+
+  describe('when the range ends after the last selectable day', () => {
+    it('should open the compact calendar on the month of the last selectable day', () => {
+      render(
+        <DateRangePickerMobile
+          value={{ start: '2026-11-02', end: '2026-11-06' }}
+          locale="en-US"
+          max="2026-10-26"
+          onApply={vi.fn()}
+          onCancel={vi.fn()}
+        />
+      )
+      expect(screen.getByText(/^[A-Z][a-z]+ 2026$/)).toHaveTextContent('October 2026')
+      expect(screen.getByRole('button', { name: 'Monday, October 26, 2026' })).toHaveAttribute('tabindex', '0')
+    })
+  })
+
+  describe('when a day has the keyboard focus', () => {
+    let user: UserEvent
+    const apply = vi.fn()
+
+    beforeEach(async () => {
+      apply.mockClear()
+      user = userEvent.setup()
+      render(
+        <DateRangePicker
+          value={{ start: '2026-10-06', end: '2026-10-14' }}
+          locale="en-US"
+          min="2026-08-01"
+          max="2026-10-26"
+          onApply={apply}
+          onCancel={vi.fn()}
+        />
+      )
+      // Wednesday, the end of the range, is the calendar's only Tab stop.
+      act(() => screen.getByRole('button', { name: 'Previous month' }).focus())
+      await user.tab()
+    })
+
+    const focused = () => document.activeElement?.getAttribute('aria-label')
+
+    it('should keep one Tab stop, on the end of the range', () => {
+      expect(focused()).toBe('Wednesday, October 14, 2026')
+      expect(document.querySelectorAll('[data-date][tabindex="0"]')).toHaveLength(1)
+    })
+
+    it.each([
+      ['{ArrowLeft}', 'Tuesday, October 13, 2026'],
+      ['{ArrowRight}', 'Thursday, October 15, 2026'],
+      ['{ArrowUp}', 'Wednesday, October 7, 2026'],
+      ['{ArrowDown}', 'Wednesday, October 21, 2026'],
+      ['{Home}', 'Monday, October 12, 2026'],
+      ['{End}', 'Sunday, October 18, 2026'],
+      ['{PageUp}', 'Monday, September 14, 2026']
+    ])('should move the focus with %s', async (keys, day) => {
+      await user.keyboard(keys)
+      expect(focused()).toBe(day)
+    })
+
+    it('should show the month the focus moves into', async () => {
+      await user.keyboard('{PageUp}{PageUp}')
+      expect(focused()).toBe('Friday, August 14, 2026')
+      expect(screen.getAllByText(/^[A-Z][a-z]+ 2026$/).map((heading) => heading.textContent)).toEqual(['August 2026', 'September 2026'])
+      await user.keyboard('{PageDown}{PageDown}')
+      expect(focused()).toBe('Wednesday, October 14, 2026')
+      expect(screen.getAllByText(/^[A-Z][a-z]+ 2026$/).map((heading) => heading.textContent)).toEqual(['September 2026', 'October 2026'])
+    })
+
+    it('should stop at the first and the last selectable day', async () => {
+      await user.keyboard('{Shift>}{PageDown}{/Shift}')
+      expect(focused()).toBe('Monday, October 26, 2026')
+      await user.keyboard('{Shift>}{PageUp}{PageUp}{/Shift}')
+      expect(focused()).toBe('Saturday, August 1, 2026')
+    })
+
+    it('should pick the focused days with Enter and Space', async () => {
+      await user.keyboard('{ArrowLeft}{Enter}{ArrowDown} ')
+      await user.click(screen.getByRole('button', { name: 'Apply' }))
+      expect(apply).toHaveBeenCalledWith({ start: '2026-10-13', end: '2026-10-20' })
+    })
+  })
+
+  describe('when the compact calendar opens from Custom', () => {
+    it('should move the focus to the calendar instead of losing it with the presets', async () => {
+      const user = userEvent.setup()
+      render(
+        <DateRangePickerMobile
+          value={{ start: '2026-10-06', end: '2026-10-10' }}
+          locale="en-US"
+          presets={[{ id: 'week', label: 'Last 7 days', range: { start: '2026-10-04', end: '2026-10-10' } }]}
+          onApply={vi.fn()}
+          onCancel={vi.fn()}
+        />
+      )
+      await user.click(screen.getByRole('button', { name: 'Custom' }))
+      expect(document.activeElement).toHaveAccessibleName('Saturday, October 10, 2026')
+    })
+  })
+})
+
+describe('DateRangeDropdown', () => {
+  let user: UserEvent
+  const cancel = vi.fn()
+
+  beforeEach(async () => {
+    cancel.mockClear()
+    user = userEvent.setup()
+    render(
+      <DateRangeDropdown
+        triggerLabel="Last 7 days"
+        value={{ start: '2026-10-04', end: '2026-10-10' }}
+        locale="en-US"
+        onApply={vi.fn()}
+        onCancel={cancel}
+      />
+    )
+    await user.click(screen.getByRole('button', { name: 'Last 7 days' }))
+  })
+
+  it('should open a dialog with the focus on the end of the range', () => {
+    expect(screen.getByRole('dialog', { name: 'Last 7 days' })).toContainElement(document.activeElement as HTMLElement)
+    expect(document.activeElement).toHaveAccessibleName('Saturday, October 10, 2026')
+  })
+
+  it('should close on Escape and give the focus back to the trigger', async () => {
+    await user.keyboard('{ArrowLeft}{Escape}')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Last 7 days' })).toHaveFocus()
+    expect(cancel).not.toHaveBeenCalled()
+  })
+
+  it('should give the focus back to the trigger on Cancel', async () => {
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Last 7 days' })).toHaveFocus()
+    expect(cancel).toHaveBeenCalledOnce()
   })
 })

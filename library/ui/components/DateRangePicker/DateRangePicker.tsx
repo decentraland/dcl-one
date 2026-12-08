@@ -1,5 +1,6 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { useMediaQuery } from '../../hooks/useMediaQuery'
+import { viewportShift } from '../../hooks/viewportShift'
 import { GeneralCalendar, GeneralDownArrow } from '../../foundations/icons/general'
 import { Button } from '../Button/Button'
 import styles from './DateRangePicker.module.css'
@@ -22,6 +23,8 @@ const defaults: DateRangeLabels = {
   cancel: 'Cancel'
 }
 const DAY = 86_400_000
+// The popover's distance from the viewport's edges, as the picker's width keeps it (100vw - 2 x 16px).
+const GUTTER = 16
 const parse = (value: string) => new Date(`${value}T00:00:00Z`)
 const iso = (value: Date) => value.toISOString().slice(0, 10)
 const moveMonth = (value: string, delta: number) => {
@@ -29,6 +32,43 @@ const moveMonth = (value: string, delta: number) => {
   month.setUTCDate(1)
   month.setUTCMonth(month.getUTCMonth() + delta)
   return iso(month)
+}
+const addDays = (value: string, days: number) => iso(new Date(parse(value).getTime() + days * DAY))
+const clamp = (value: string, low?: string, high?: string) =>
+  low && value < low ? low : high && value > high ? high : value
+const lastDay = (month: string) => addDays(moveMonth(month, 1), -1)
+/** The first visible month for a range: the months that end on `end`, moved inside `min` and `max` when they fall outside. */
+const firstMonth = (end: string, compact: boolean, min?: string, max?: string) => {
+  const span = compact ? 0 : 1
+  let month = moveMonth(end, -span)
+  if (max && moveMonth(month, span) > max) month = moveMonth(max, -span)
+  return min && month < moveMonth(min, 0) ? moveMonth(min, 0) : month
+}
+/** The day a calendar key moves to from `date`; weeks start on Monday. */
+const keyTarget = (date: string, key: string, shift: boolean): string | undefined => {
+  const weekday = (parse(date).getUTCDay() + 6) % 7
+  const sameDay = (months: number) => {
+    const month = moveMonth(date, months)
+    return clamp(addDays(month, parse(date).getUTCDate() - 1), month, lastDay(month))
+  }
+  switch (key) {
+    case 'ArrowLeft':
+      return addDays(date, -1)
+    case 'ArrowRight':
+      return addDays(date, 1)
+    case 'ArrowUp':
+      return addDays(date, -7)
+    case 'ArrowDown':
+      return addDays(date, 7)
+    case 'Home':
+      return addDays(date, -weekday)
+    case 'End':
+      return addDays(date, 6 - weekday)
+    case 'PageUp':
+      return sameDay(shift ? -12 : -1)
+    case 'PageDown':
+      return sameDay(shift ? 12 : 1)
+  }
 }
 
 export function DateCalendarDay({
@@ -38,6 +78,7 @@ export function DateCalendarDay({
   endpoint,
   inRange,
   disabled,
+  tabIndex,
   onPick
 }: {
   date: string
@@ -46,10 +87,12 @@ export function DateCalendarDay({
   endpoint?: 'start' | 'end' | 'both'
   inRange: boolean
   disabled?: boolean
+  /** In a calendar, 0 on the one day that takes the Tab stop and -1 on the others. */
+  tabIndex?: number
   onPick: (date: string) => void
 }) {
   return (
-    <button type="button" className={styles.day} aria-label={name} aria-pressed={selected} data-endpoint={endpoint} disabled={disabled} data-in-range={inRange || undefined} onClick={() => onPick(date)}>
+    <button type="button" className={styles.day} aria-label={name} aria-pressed={selected} data-endpoint={endpoint} data-date={date} disabled={disabled} tabIndex={tabIndex} data-in-range={inRange || undefined} onClick={() => onPick(date)}>
       {parse(date).getUTCDate()}
     </button>
   )
@@ -60,12 +103,14 @@ export function DatePresetItem({ selected, children, onClick }: { selected?: boo
 }
 
 export function DateRangeTrigger({
+  id,
   expanded,
   controls,
   children,
   triggerRef,
   onClick
 }: {
+  id?: string
   expanded: boolean
   controls: string
   children: ReactNode
@@ -73,7 +118,7 @@ export function DateRangeTrigger({
   onClick: () => void
 }) {
   return (
-    <button ref={triggerRef} type="button" className={styles.trigger} aria-expanded={expanded} aria-controls={expanded ? controls : undefined} onClick={onClick}>
+    <button ref={triggerRef} id={id} type="button" className={styles.trigger} aria-haspopup="dialog" aria-expanded={expanded} aria-controls={expanded ? controls : undefined} onClick={onClick}>
       <GeneralCalendar size={18} aria-hidden="true" />
       <span>{children}</span>
       <GeneralDownArrow className={styles.triggerChevron} size={18} aria-hidden="true" />
@@ -100,6 +145,7 @@ function Month({
   min,
   max,
   locale,
+  focusable,
   onPick
 }: {
   first: string
@@ -107,6 +153,7 @@ function Month({
   min?: string
   max?: string
   locale?: string
+  focusable?: string
   onPick: (date: string) => void
 }) {
   const start = parse(first)
@@ -135,6 +182,7 @@ function Month({
               }
               inRange={date >= draft.start && date <= draft.end}
               disabled={Boolean((min && date < min) || (max && date > max))}
+              tabIndex={date === focusable ? 0 : -1}
               onPick={onPick}
             />
           )
@@ -158,19 +206,42 @@ export function DateRangePicker({
 }: PickerProps & { compact?: boolean }) {
   const [draft, setDraft] = useState(value)
   const [choosingEnd, setChoosingEnd] = useState(false)
-  const [month, setMonth] = useState(() => moveMonth(value.end, compact ? 0 : -1))
+  const [month, setMonth] = useState(() => firstMonth(value.end, compact, min, max))
   const [custom, setCustom] = useState(!compact || presets.length === 0)
+  // The day that takes the calendar's Tab stop, and whether the next render moves the keyboard focus to it.
+  const [active, setActive] = useState(() => clamp(value.end, min, max))
+  const calendar = useRef<HTMLDivElement>(null)
+  const focusActive = useRef(false)
+  const next = moveMonth(month, 1)
+  const lastVisible = compact ? month : next
+  const focusable = clamp(clamp(active, month, lastDay(lastVisible)), min, max)
+  useEffect(() => {
+    if (!focusActive.current) return
+    focusActive.current = false
+    calendar.current?.querySelector<HTMLElement>(`[data-date="${focusable}"]`)?.focus()
+  })
   const cancel = () => {
     setDraft(value)
     setChoosingEnd(false)
-    setMonth(moveMonth(value.end, compact ? 0 : -1))
+    setMonth(firstMonth(value.end, compact, min, max))
+    setActive(clamp(value.end, min, max))
     setCustom(!compact || presets.length === 0)
     onCancel()
   }
-  const next = moveMonth(month, 1)
-  const lastVisible = compact ? month : next
   const format = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeZone: 'UTC' })
+  const moveFocus = (event: KeyboardEvent<HTMLDivElement>) => {
+    const from = (event.target as HTMLElement).dataset.date
+    const to = from && keyTarget(from, event.key, event.shiftKey)
+    if (!from || !to) return
+    event.preventDefault()
+    const day = clamp(to, min, max)
+    if (day < month) setMonth(moveMonth(day, 0))
+    else if (day > lastDay(lastVisible)) setMonth(moveMonth(day, compact ? 0 : -1))
+    setActive(day)
+    focusActive.current = true
+  }
   const pick = (date: string) => {
+    setActive(date)
     if (choosingEnd) {
       setDraft(date < draft.start ? { start: date, end: draft.start } : { start: draft.start, end: date })
       setChoosingEnd(false)
@@ -187,7 +258,8 @@ export function DateRangePicker({
     } else {
       setDraft(range)
       setChoosingEnd(false)
-      setMonth(moveMonth(range.end, -1))
+      setMonth(firstMonth(range.end, false, min, max))
+      setActive(range.end)
     }
   }
   return (
@@ -197,15 +269,25 @@ export function DateRangePicker({
           {presets.filter(({ range }) => usable(range)).map(({ id, label, range }) => (
             <DatePresetItem key={id} selected={range.start === draft.start && range.end === draft.end} onClick={() => choosePreset(range)}>{label}</DatePresetItem>
           ))}
-          {compact && <DatePresetItem onClick={() => setCustom(true)}>{labels.custom}</DatePresetItem>}
+          {compact && (
+            <DatePresetItem
+              onClick={() => {
+                // This button goes away with the presets, so the focus moves on to the calendar.
+                focusActive.current = true
+                setCustom(true)
+              }}
+            >
+              {labels.custom}
+            </DatePresetItem>
+          )}
         </div>
       )}
       {custom && (
         <>
-          <div className={styles.calendar}>
+          <div ref={calendar} className={styles.calendar} onKeyDown={moveFocus}>
             <button type="button" className={styles.previous} aria-label={labels.previousMonth} disabled={Boolean(min && month <= moveMonth(min, 0))} onClick={() => setMonth(moveMonth(month, -1))}>‹</button>
-            <Month first={month} draft={draft} min={min} max={max} locale={locale} onPick={pick} />
-            {!compact && <Month first={next} draft={draft} min={min} max={max} locale={locale} onPick={pick} />}
+            <Month first={month} draft={draft} min={min} max={max} locale={locale} focusable={focusable} onPick={pick} />
+            {!compact && <Month first={next} draft={draft} min={min} max={max} locale={locale} focusable={focusable} onPick={pick} />}
             <button type="button" className={styles.next} aria-label={labels.nextMonth} disabled={Boolean(max && lastVisible >= moveMonth(max, 0))} onClick={() => setMonth(next)}>›</button>
           </div>
           <div className={styles.footer}>
@@ -233,10 +315,28 @@ export function DateRangeDropdown({
   const narrow = useMediaQuery('(max-width: 767px)')
   const root = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
+  const popover = useRef<HTMLDivElement>(null)
   const close = () => {
     setOpen(false)
     trigger.current?.focus()
   }
+  // Inside the viewport first, so that moving the focus into the picker scrolls nothing sideways.
+  useLayoutEffect(() => {
+    const element = popover.current
+    if (!open || !element) return
+    const place = () => {
+      element.style.setProperty('--date-range-shift', '0px')
+      element.style.setProperty('--date-range-shift', `${viewportShift(element.getBoundingClientRect(), GUTTER)}px`)
+    }
+    place()
+    ;(
+      element.querySelector<HTMLElement>('[data-date][tabindex="0"]') ??
+      element.querySelector<HTMLElement>('[aria-pressed="true"]') ??
+      element.querySelector<HTMLElement>('button:not(:disabled)')
+    )?.focus()
+    window.addEventListener('resize', place)
+    return () => window.removeEventListener('resize', place)
+  }, [open])
   useEffect(() => {
     if (!open) return
     const outside = (event: PointerEvent) => {
@@ -253,9 +353,9 @@ export function DateRangeDropdown({
         close()
       }
     }}>
-      <DateRangeTrigger triggerRef={trigger} expanded={open} controls={id} onClick={() => setOpen(!open)}>{triggerLabel}</DateRangeTrigger>
+      <DateRangeTrigger triggerRef={trigger} id={`${id}-trigger`} expanded={open} controls={id} onClick={() => setOpen(!open)}>{triggerLabel}</DateRangeTrigger>
       {open && (
-        <div id={id} className={styles.popover}>
+        <div ref={popover} id={id} className={styles.popover} role="dialog" aria-labelledby={`${id}-trigger`}>
           <DateRangePicker {...picker} compact={compact ?? narrow} onCancel={() => { close(); picker.onCancel() }} onApply={(range) => { close(); picker.onApply(range) }} />
         </div>
       )}

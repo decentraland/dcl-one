@@ -47,7 +47,9 @@
   .popover {
     position: absolute;
     z-index: 1;
-    inset: calc(100% + var(--dcl-space-8)) auto auto 0;
+    /* The shift, set on open, moves the picker back inside the viewport when the trigger is too close to an edge
+       for it. An offset rather than a transform, so that the page's scrollable width follows the moved box. */
+    inset: calc(100% + var(--dcl-space-8)) auto auto var(--date-range-shift, 0px);
   }
 
   .picker {

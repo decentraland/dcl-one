@@ -11826,6 +11826,10 @@
         {
           "name": "useMediaQuery.ts",
           "kind": "regular"
+        },
+        {
+          "name": "viewportShift.ts",
+          "kind": "regular"
         }
       ]
     },
@@ -20086,11 +20090,11 @@
     },
     {
       "path": "library/ui/components/DateRangePicker/DateRangePicker.module.css",
-      "sha256": "61dc406beccd1f8ef0d4b9a8aed179fd88a37b53bb916d48a0358b11ad7aefe0"
+      "sha256": "8216d197ff5935d3af6591d3c283482e5712e34675d22e0f79f5e51a12578690"
     },
     {
       "path": "library/ui/components/DateRangePicker/DateRangePicker.tsx",
-      "sha256": "74c2dc6fd0e70dfa320bcb267c94f35aee5d5cf5b8a58985ea77f3b33d036cff"
+      "sha256": "bc2066923ea1b1b2c8be196adcf2b17778dbbf90f1bd52d7d548d3d74855c7f9"
     },
     {
       "path": "library/ui/components/DclLogo/DclLogo.tsx",
@@ -20102,7 +20106,7 @@
     },
     {
       "path": "library/ui/components/Dropdown/Dropdown.tsx",
-      "sha256": "f758c54b1a7bd9ae024495bdf4f326b70bd8d46ccf5acfa54e51bcfeca90bfd8"
+      "sha256": "b3b10b2651561c543feb707c48fa61e33ba2d144f2816ade2c5b4e7341ff9321"
     },
     {
       "path": "library/ui/components/Dropdown/HudDropdown.tsx",
@@ -20755,6 +20759,10 @@
     {
       "path": "library/ui/hooks/useMediaQuery.ts",
       "sha256": "dab6984a4d0c4c20a7608af25b1162cc7a7eb1b2eae8cf4a58592e7cc4c8df2a"
+    },
+    {
+      "path": "library/ui/hooks/viewportShift.ts",
+      "sha256": "fc405639841e9009d99057a9d8b4b5773a0e4044c9012f24bb15b53e21cfa567"
     },
     {
       "path": "library/ui/index.ts",
@@ -75988,6 +75996,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/DateRangePicker/DateRangePicker.tsx",
+      "to": "library/ui/hooks/viewportShift.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/DateRangePicker/DateRangePicker.tsx",
+      "to": "library/ui/hooks/viewportShift.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/DateRangePicker/DateRangePicker.tsx",
+      "to": "library/ui/hooks/viewportShift.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/Dropdown/Dropdown.module.css",
       "to": "library/ui/foundations/typography/text-styles.module.css",
       "kind": "native:composes"
@@ -76045,6 +76068,21 @@
     {
       "from": "library/ui/components/Dropdown/Dropdown.tsx",
       "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/Dropdown/Dropdown.tsx",
+      "to": "library/ui/hooks/viewportShift.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/Dropdown/Dropdown.tsx",
+      "to": "library/ui/hooks/viewportShift.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/Dropdown/Dropdown.tsx",
+      "to": "library/ui/hooks/viewportShift.ts",
       "kind": "test:runtime"
     },
     {
@@ -86100,6 +86138,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/hooks/useMediaQuery.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/hooks/viewportShift.ts",
       "kind": "type"
     },
     {
