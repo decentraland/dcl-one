@@ -10352,6 +10352,38 @@
       ]
     },
     {
+      "setId": "16726:149",
+      "name": "pagination-carrousel",
+      "page": "",
+      "kind": "set",
+      "properties": {
+        "type": {
+          "type": "VARIANT",
+          "default": "dots",
+          "options": [
+            "dots",
+            "controls"
+          ]
+        }
+      },
+      "variants": [
+        {
+          "id": "16726:128",
+          "name": "type=dots",
+          "props": {
+            "type": "dots"
+          }
+        },
+        {
+          "id": "16726:135",
+          "name": "type=controls",
+          "props": {
+            "type": "controls"
+          }
+        }
+      ]
+    },
+    {
       "setId": "16822:113",
       "name": "input-white",
       "page": "",
