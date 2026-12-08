@@ -42,11 +42,6 @@ const GHOST_BODY_PATH: &str = "embedded://avatars/ghost_body.glb";
 /// the file's only animation is Idle_Male
 const IDLE_PATH: &str = "embedded://animations/idle.glb";
 
-/// the wearable bounds (`process_avatar`): the idle moves the body off its bind pose, so the
-/// ghost's meshes are culled by these instead of their own extent
-pub(crate) const AVATAR_BOUNDS_MIN: Vec3 = Vec3::new(-1.24, 0.0, -0.7);
-pub(crate) const AVATAR_BOUNDS_MAX: Vec3 = Vec3::new(1.24, 2.42, 0.7);
-
 pub struct GhostAvatarPlugin;
 
 impl Plugin for GhostAvatarPlugin {
@@ -357,8 +352,8 @@ fn dress_ghosts(
                     commands
                         .entity(entity)
                         .try_insert(crate::calculate_local_aabb(
-                            AVATAR_BOUNDS_MIN + root_gt.translation(),
-                            AVATAR_BOUNDS_MAX + root_gt.translation(),
+                            crate::AVATAR_BOUNDS_MIN + root_gt.translation(),
+                            crate::AVATAR_BOUNDS_MAX + root_gt.translation(),
                             gt,
                         ));
                 }

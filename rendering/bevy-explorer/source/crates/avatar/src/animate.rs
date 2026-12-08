@@ -1644,8 +1644,8 @@ fn show_prop(
             ) {
                 let in_avatar = GlobalTransform::from(mesh_gt.reparented_to(wrapper_gt));
                 let avatar = crate::calculate_local_aabb(
-                    crate::ghost::AVATAR_BOUNDS_MIN,
-                    crate::ghost::AVATAR_BOUNDS_MAX,
+                    crate::AVATAR_BOUNDS_MIN,
+                    crate::AVATAR_BOUNDS_MAX,
                     &in_avatar,
                 );
                 let rest = params
@@ -3533,7 +3533,7 @@ mod prop_tests {
 
     #[test]
     fn an_emote_prop_is_culled_by_the_avatars_box() {
-        use crate::ghost::{AVATAR_BOUNDS_MAX, AVATAR_BOUNDS_MIN};
+        use crate::{AVATAR_BOUNDS_MAX, AVATAR_BOUNDS_MIN};
 
         let (app, lit, unlit) = played_prop(SceneBounds::unbounded(), false);
 
@@ -3547,11 +3547,9 @@ mod prop_tests {
         }
     }
 
-    /// A prop mesh wider than the avatar's box, under a parent set off the avatar's origin, is
-    /// culled by a box that holds both its own vertices and the avatar's box.
     #[test]
     fn a_prop_larger_than_the_avatars_box_keeps_its_own_extent() {
-        use crate::ghost::{AVATAR_BOUNDS_MAX, AVATAR_BOUNDS_MIN};
+        use crate::{AVATAR_BOUNDS_MAX, AVATAR_BOUNDS_MIN};
 
         const EPSILON: f32 = 1e-4;
         let (vertices_min, vertices_max) = (Vec3::new(-5.0, -1.0, -0.2), Vec3::new(5.0, 0.5, 3.0));

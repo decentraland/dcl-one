@@ -2776,6 +2776,11 @@ fn top_above_head(
     top().unwrap_or(f32::NEG_INFINITY)
 }
 
+/// the wearable bounds (`process_avatar`): animation moves meshes off their bind pose, so
+/// animated meshes are culled by these instead of their own extent
+pub(crate) const AVATAR_BOUNDS_MIN: Vec3 = Vec3::new(-1.24, 0.0, -0.7);
+pub(crate) const AVATAR_BOUNDS_MAX: Vec3 = Vec3::new(1.24, 2.42, 0.7);
+
 fn calculate_local_aabb(
     global_min: Vec3,
     global_max: Vec3,
