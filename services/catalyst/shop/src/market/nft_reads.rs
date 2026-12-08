@@ -7362,6 +7362,11 @@ mod tests {
     /// tie the same way, so the next page starts with Polygon's and the tied
     /// row is read once. The window before the edge is not empty and both
     /// readers answer it alike.
+    ///
+    /// Not a guard for the order itself: the legs already emit the twins in
+    /// chain order, so this passes under an order without the identity
+    /// columns too. `every_page_of_the_account_filters_sorts_in_the_account_order`
+    /// pins the order; keep both.
     #[tokio::test]
     async fn a_full_tie_at_the_listed_window_edge_is_read_once() {
         for eth_first in [false, true] {
