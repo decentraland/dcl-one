@@ -16,9 +16,9 @@
 //! the first that holds it settles it, so a question takes at most one
 //! request's limit. When none holds it, one 404 is enough to draw it here: a
 //! source that answers anything else, or not at all, does not hold back the
-//! profiles deployed here while another answers, and the others get
-//! [`GRACE`] after that 404 to say they hold it. With no source answering,
-//! the question stays open.
+//! profiles deployed here while another answers: the others get [`GRACE`]
+//! after that 404 to start a 2xx, and one that has started it finishes
+//! within its own limit. With no source answering, the question stays open.
 //!
 //! An entity a source holds stays held, so it is remembered while the
 //! sources stay the same: a reader's request that reopens a job left to the
@@ -26,6 +26,7 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use futures::StreamExt;
@@ -40,7 +41,7 @@ use crate::http::{
 
 /// One request's limit, its body included.
 const TIMEOUT: Duration = if cfg!(test) {
-    Duration::from_millis(500)
+    Duration::from_millis(1000)
 } else {
     Duration::from_secs(10)
 };
@@ -52,9 +53,9 @@ const BODY_MAX: usize = 64 * 1024;
 /// Redirects followed per request, as sync's file downloads follow them.
 const MAX_REDIRECTS: usize = 2;
 
-/// How long the other sources may still answer once one answered 404.
+/// How long the other sources may still start a 2xx once one answered 404.
 const GRACE: Duration = if cfg!(test) {
-    Duration::from_millis(100)
+    Duration::from_millis(300)
 } else {
     Duration::from_secs(2)
 };
@@ -76,6 +77,9 @@ pub struct Peers {
 struct Held {
     entities: HashSet<String>,
     order: VecDeque<String>,
+    /// Bumped by each change of sources, so an answer from the old set is
+    /// not remembered under the new one.
+    generation: u64,
 }
 
 impl Held {
@@ -121,7 +125,11 @@ impl Peers {
         let mut current = self.sources.write();
         let was: HashSet<String> = current.iter().map(|s| s.to_ascii_lowercase()).collect();
         if was != seen {
-            *self.held.lock() = Held::default();
+            let mut held = self.held.lock();
+            *held = Held {
+                generation: held.generation + 1,
+                ..Held::default()
+            };
         }
         *current = sources;
     }
@@ -129,10 +137,17 @@ impl Peers {
     /// Whether a source holds `entity`, a deployment's id. `Err` names a
     /// source that could not answer, when no source answered at all.
     pub async fn hold(&self, entity: &str) -> Result<bool, String> {
-        if self.held.lock().entities.contains(entity) {
-            return Ok(true);
-        }
+        let generation = {
+            let held = self.held.lock();
+            if held.entities.contains(entity) {
+                return Ok(true);
+            }
+            held.generation
+        };
         let sources = self.sources();
+        // Sources sending a 2xx body, which the grace does not cut.
+        let reading = AtomicUsize::new(0);
+        let reading = &reading;
         let mut answers: FuturesUnordered<_> = sources
             .iter()
             .map(|source| async move {
@@ -142,6 +157,7 @@ impl Peers {
                         get_following_checked_redirects(&self.http, &url, MAX_REDIRECTS).await?;
                     let status = resp.status();
                     if status.is_success() {
+                        let _reading = Reading::start(reading);
                         return Ok((status, is_file_of(resp, entity).await));
                     }
                     // Read so the connection serves the next request.
@@ -154,12 +170,13 @@ impl Peers {
             .collect();
         let mut missing = false;
         let mut unanswered = None;
-        // Set by the first 404: the others answer by then or not at all.
+        // Set by the first 404: the others start a 2xx by then or not at all.
         let mut settle = None;
         loop {
             let next = match settle {
                 Some(deadline) => match tokio::time::timeout_at(deadline, answers.next()).await {
                     Ok(next) => next,
+                    Err(_) if reading.load(Ordering::SeqCst) > 0 => answers.next().await,
                     Err(_) => break,
                 },
                 None => answers.next().await,
@@ -169,7 +186,10 @@ impl Peers {
             };
             match got {
                 Ok(Ok((_, true))) => {
-                    self.held.lock().remember(entity);
+                    let mut held = self.held.lock();
+                    if held.generation == generation {
+                        held.remember(entity);
+                    }
                     return Ok(true);
                 }
                 Ok(Ok((status, false))) if status.is_success() => {
@@ -192,6 +212,22 @@ impl Peers {
             Some(error) if !missing => Err(error),
             _ => Ok(false),
         }
+    }
+}
+
+/// Counts a source sending a 2xx body while it lives, however it ends.
+struct Reading<'a>(&'a AtomicUsize);
+
+impl<'a> Reading<'a> {
+    fn start(count: &'a AtomicUsize) -> Self {
+        count.fetch_add(1, Ordering::SeqCst);
+        Self(count)
+    }
+}
+
+impl Drop for Reading<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -284,20 +320,20 @@ mod tests {
     async fn a_source_that_does_not_answer_holds_nothing_back_while_another_does() {
         let (silent, empty) = (silent().await, empty().await);
         let alone = peers(vec![silent.clone()]).hold("bafkreientity").await;
-        assert!(alone.unwrap_err().contains("no answer in 500 ms"));
+        assert!(alone.unwrap_err().contains("no answer in 1000 ms"));
         // Settled by the 404 and its grace, not by the silent source's limit.
+        let both = peers(vec![silent, empty]);
         let started = std::time::Instant::now();
-        assert_eq!(
-            peers(vec![silent, empty]).hold("bafkreientity").await,
-            Ok(false)
-        );
+        assert_eq!(both.hold("bafkreientity").await, Ok(false));
         assert!(started.elapsed() < TIMEOUT, "{:?}", started.elapsed());
     }
 
     /// A source on loopback that holds `files` (entity id to file) and counts
     /// the requests for them.
+    /// Each answer's headers go out at once and its file after `delay`.
     async fn holding(
         files: Vec<(String, Vec<u8>)>,
+        delay: Duration,
     ) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
         use axum::extract::Path;
         use axum::response::IntoResponse;
@@ -311,7 +347,14 @@ mod tests {
             axum::routing::get(move |Path(entity): Path<String>| {
                 count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 let resp = match files.get(&entity) {
-                    Some(file) => file.clone().into_response(),
+                    Some(file) => {
+                        let file = file.clone();
+                        axum::body::Body::from_stream(futures::stream::once(async move {
+                            tokio::time::sleep(delay).await;
+                            Ok::<_, std::io::Error>(file)
+                        }))
+                        .into_response()
+                    }
                     None => axum::http::StatusCode::NOT_FOUND.into_response(),
                 };
                 async move { resp }
@@ -333,7 +376,11 @@ mod tests {
             crate::auth::hash_bytes_v1(&large),
             crate::auth::hash_bytes(&old),
         );
-        let (source, asked) = holding(vec![(large_id.clone(), large), (old_id.clone(), old)]).await;
+        let (source, asked) = holding(
+            vec![(large_id.clone(), large), (old_id.clone(), old)],
+            Duration::ZERO,
+        )
+        .await;
         let peers = peers(vec![source.clone()]);
         assert_eq!(peers.hold(&large_id).await, Ok(true));
         assert_eq!(peers.hold(&old_id).await, Ok(true));
@@ -349,5 +396,29 @@ mod tests {
         peers.set_sources(vec![source.clone(), empty().await]);
         assert_eq!(peers.hold(&large_id).await, Ok(true));
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn a_source_already_sending_the_file_is_waited_for_past_the_grace() {
+        let file = b"{\"type\":\"profile\",\"slow\":true}".to_vec();
+        let id = crate::auth::hash_bytes_v1(&file);
+        let (slow, asked) = holding(vec![(id.clone(), file)], GRACE * 2).await;
+        let peers = peers(vec![slow.clone(), empty().await]);
+        assert_eq!(peers.hold(&id).await, Ok(true));
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+
+        // Sources changed while it is asked: its answer stands, but is not
+        // remembered under the new set.
+        peers.set_sources(vec![slow.clone()]);
+        let asking = tokio::spawn({
+            let (peers, id) = (peers.clone(), id.clone());
+            async move { peers.hold(&id).await }
+        });
+        tokio::time::sleep(GRACE / 2).await;
+        peers.set_sources(vec![slow, empty().await]);
+        assert_eq!(asking.await.unwrap(), Ok(true));
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+        assert_eq!(peers.hold(&id).await, Ok(true));
+        assert_eq!(asked.load(Ordering::SeqCst), 3);
     }
 }

@@ -78,8 +78,8 @@ event bus and no separate service for social events.
   `skipped` (counted as `origin` in
   `profile_images_jobs_total`), and `/profile-images` serves the origin's picture, or none
   while the origin has none. A profile no source holds is drawn once one source answered 404
-  and the others had 2 s more to say otherwise, so a source that is down or stalls does not
-  hold back the profiles deployed here; when none answers,
+  and the others had 2 s more to start a 2xx (one that has started finishes within its own
+  limit), so a source that is down or stalls does not hold back the profiles deployed here; when none answers,
   the job goes back uncounted, as after a failed download. Without an origin, or on a node that
   takes no profile from `SYNC_SOURCE` (neither sync nor the read-through on, or no peer named),
   every profile is drawn. A claim asks about four profiles at a time, each of every source at

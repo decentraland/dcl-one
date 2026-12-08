@@ -71,7 +71,7 @@ const PEER_QUESTIONS: usize = 4;
 /// The longest a claim waits for the sync sources: two requests' limits,
 /// a third of [`LEASE_MARGIN`].
 const PEER_WAIT: Duration = if cfg!(test) {
-    Duration::from_secs(1)
+    Duration::from_secs(2)
 } else {
     Duration::from_secs(20)
 };
