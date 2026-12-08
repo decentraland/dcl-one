@@ -15,6 +15,7 @@ env:
 jobs:
   plan:
     name: Plan the sync
+    if: github.ref == 'refs/heads/main'
     runs-on: ${{ vars.RUNNER_LINUX_X86 || 'ubuntu-26.04' }}
     timeout-minutes: 10
     permissions:
