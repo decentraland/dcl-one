@@ -16,9 +16,11 @@
 //!
 //! A cancelled statement (SQLSTATE 57014) that a scoped request sees is
 //! counted once per request ([`observe`]), under the statement [`named`] it
-//! (else [`UNNAMED`]), with one warn line. A request answered with a read
-//! another request led and a cut ended ([`first_cut`], [`count_shared_cut`])
-//! is counted the same way, under that statement and `reason="shared"`.
+//! (else [`UNNAMED`]), with one warn line. A read whose failure other
+//! requests may share runs in [`cut_during`], which keeps the first cut met
+//! inside it; a request answered with such a read's failure is counted the
+//! same way ([`count_shared_cut`]), under that cut's statement and
+//! `reason="shared"`.
 //!
 //! What keeps it sound:
 //! - a session-level `SET` only on a connection taken out of the pool
@@ -79,7 +81,12 @@ pub const FAMILIES: &[Descriptor] = &[CUTS.descriptor, REQUESTS.descriptor];
 tokio::task_local! {
     static SCOPE: ReadScope;
     static STATEMENT: &'static str;
+    /// The innermost [`cut_during`] read the task is running: the statement
+    /// of the first cut met inside it.
+    static READ_CUT: ReadCut;
 }
+
+type ReadCut = Arc<OnceLock<&'static str>>;
 
 /// One read request: its route, its id for log lines and its deadline.
 #[derive(Clone, Debug)]
@@ -148,8 +155,10 @@ impl ReadScope {
     }
 
     /// Counts the request's first cut, under `statement`; later cuts of the
-    /// same request are not counted again.
+    /// same request are not counted again. The innermost [`cut_during`] read
+    /// learns of every cut, counted or not.
     fn record_cut(&self, statement: &'static str) {
+        mark_read_cut(statement);
         if self.0.first_cut.set(statement).is_err() {
             return;
         }
@@ -166,8 +175,10 @@ impl ReadScope {
     }
 
     /// [`Self::record_cut`] for a cut another request's read met
-    /// ([`count_shared_cut`]), with the same once-per-request dedupe.
+    /// ([`count_shared_cut`]), with the same once-per-request dedupe: the
+    /// innermost [`cut_during`] read met it too.
     fn record_shared_cut(&self, cut: &SharedCut) {
+        mark_read_cut(cut.statement);
         if self.0.first_cut.set(cut.statement).is_err() {
             return;
         }
@@ -194,8 +205,8 @@ impl ReadScope {
 }
 
 /// A read's cut, as the requests that waited on that read receive it: the
-/// statement the leading request's first cut was counted under, and that
-/// request's id.
+/// statement of the first cut the read met ([`cut_during`]), and the id of
+/// the request that led it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SharedCut {
     statement: &'static str,
@@ -213,25 +224,46 @@ impl SharedCut {
     }
 }
 
-/// The current request's cut, if one of its statements was cancelled: what
-/// a read it led and that failed hands to the requests that waited on it.
-/// `None` outside a read scope.
-pub fn first_cut() -> Option<SharedCut> {
-    let scope = current()?;
-    let statement = *scope.0.first_cut.get()?;
-    Some(SharedCut {
-        statement,
-        from: scope.0.request_id.clone(),
-    })
+/// Runs `read`, a read whose failure the requests waiting on it may share,
+/// and returns its output with the first cut met inside it: a statement of
+/// it cancelled ([`observe`], [`count_cut`]), or a shared read it waited on
+/// that met one ([`count_shared_cut`]). That cut is `read`'s even when the
+/// request had been counted for an earlier one. A cut the request met
+/// before `read`, or beside it (a sibling future of a `join!`), is not.
+/// A cut met inside a nested [`cut_during`] read is the enclosing read's
+/// too, and a task [`spawn`]ed inside `read` reports to it.
+///
+/// Cuts are recorded only inside a read scope, so outside one (a job
+/// warming a memo) this answers `None`.
+pub async fn cut_during<T>(read: impl Future<Output = T>) -> (T, Option<SharedCut>) {
+    let sink = ReadCut::default();
+    let out = READ_CUT.scope(sink.clone(), read).await;
+    let statement = sink.get().copied();
+    if let Some(statement) = statement {
+        mark_read_cut(statement);
+    }
+    let cut = statement
+        .zip(current())
+        .map(|(statement, scope)| SharedCut {
+            statement,
+            from: scope.0.request_id.clone(),
+        });
+    (out, cut)
+}
+
+/// Keeps `statement` as the innermost [`cut_during`] read's cut, unless it
+/// already met one.
+fn mark_read_cut(statement: &'static str) {
+    let _ = READ_CUT.try_with(|sink| sink.set(statement));
 }
 
 /// Counts, for the current request, `cut`: it waited on a read another
-/// request led, and that read failed cut. The request is then cut
-/// ([`ReadScope::cut`]), so its route answers the statement bound's 503,
-/// and it is counted once (a cut of its own, before or after, is not counted
-/// again) under the leader's statement and `reason="shared"`, with a warn
-/// line naming the leader's request (`shared_from`). Outside a read scope,
-/// nothing.
+/// request led, and that read failed after meeting a cut ([`cut_during`]).
+/// The request is then cut ([`ReadScope::cut`]), so its route answers the
+/// statement bound's 503, and it is counted once (a cut of its own, before
+/// or after, is not counted again) under that cut's statement and
+/// `reason="shared"`, with a warn line naming the leading request
+/// (`shared_from`). Outside a read scope, nothing.
 pub fn count_shared_cut(cut: &SharedCut) {
     if let Some(scope) = current() {
         scope.record_shared_cut(cut);
@@ -299,6 +331,15 @@ pub fn count_cut() {
     }
 }
 
+/// [`count_cut`] under `statement`, as if a statement [`named`] so had been
+/// cancelled: a cut without a database, for tests.
+#[cfg(any(test, feature = "test-support"))]
+pub fn count_cut_as(statement: &'static str) {
+    if let Some(scope) = current() {
+        scope.record_cut(statement);
+    }
+}
+
 /// Runs `read` as the statement `statement`: a cut it returns is counted
 /// under that name before any caller maps the error.
 pub async fn named<T>(
@@ -317,7 +358,8 @@ pub async fn named<T>(
 }
 
 /// `tokio::spawn`, carrying the read scope (and the statement name) into
-/// the task, so its connections are bounded as the request's.
+/// the task, so its connections are bounded as the request's, and the
+/// [`cut_during`] read it runs in, so a cut the task meets is that read's.
 pub fn spawn<F>(fut: F) -> tokio::task::JoinHandle<F::Output>
 where
     F: Future + Send + 'static,
@@ -325,13 +367,20 @@ where
 {
     let scope = current();
     let statement = STATEMENT.try_with(|s| *s).ok();
+    let read_cut = READ_CUT.try_with(ReadCut::clone).ok();
     tokio::spawn(async move {
-        match (scope, statement) {
-            (Some(scope), Some(statement)) => {
-                SCOPE.scope(scope, STATEMENT.scope(statement, fut)).await
+        let Some(scope) = scope else {
+            return fut.await;
+        };
+        let fut = async move {
+            match read_cut {
+                Some(read_cut) => READ_CUT.scope(read_cut, fut).await,
+                None => fut.await,
             }
-            (Some(scope), None) => SCOPE.scope(scope, fut).await,
-            (None, _) => fut.await,
+        };
+        match statement {
+            Some(statement) => SCOPE.scope(scope, STATEMENT.scope(statement, fut)).await,
+            None => SCOPE.scope(scope, fut).await,
         }
     })
 }
@@ -469,6 +518,27 @@ mod tests {
         }
     }
 
+    /// The warn lines this thread logs while the guard lives. A second
+    /// dispatcher stays registered beside the capture: while only one is,
+    /// tracing decides whether a line is wanted from the default of the
+    /// thread that reaches it first and keeps that answer for every thread,
+    /// so a test without a capture that reached a line first would switch it
+    /// off here.
+    fn capture() -> (
+        Captured,
+        (tracing::subscriber::DefaultGuard, tracing::Dispatch),
+    ) {
+        let logs = Captured::default();
+        let writer = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN)
+            .finish();
+        let second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+        (logs, (tracing::subscriber::set_default(subscriber), second))
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn a_statement_past_the_bound_is_cancelled_and_its_request_counted_once() {
         let Some(pool) = crate::scratch::pool(1).await else {
@@ -481,14 +551,7 @@ mod tests {
             .build_recorder();
         let metrics = recorder.handle();
         let _recording = dcl_metrics::set_default_local_recorder(&recorder);
-        let logs = Captured::default();
-        let writer = logs.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(move || writer.clone())
-            .with_ansi(false)
-            .with_max_level(tracing::Level::WARN)
-            .finish();
-        let _capture = tracing::subscriber::set_default(subscriber);
+        let (logs, _capture) = capture();
 
         let read = ReadScope::new("/test/cut", "req-1", Some(Duration::from_millis(300)));
         let request = read.clone();
@@ -552,8 +615,99 @@ mod tests {
         }
     }
 
+    /// A [`cut_during`] read keeps the first cut met inside it, and only
+    /// those: not a cut the request met before it or beside it (a sibling
+    /// in a `join!`), even one met while the read was in flight. A cut met
+    /// inside it is its own even when the request was counted for an earlier
+    /// one; a nested read's cut and a spawned task's are the enclosing
+    /// read's; outside a read scope no cut is recorded at all.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_read_keeps_the_cuts_met_inside_it_and_only_those() {
+        let recorder = dcl_metrics::Registry::new(&[FAMILIES])
+            .unwrap()
+            .builder(dcl_metrics::PrometheusBuilder::new())
+            .unwrap()
+            .build_recorder();
+        let metrics = recorder.handle();
+        let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+        let request = |id: &'static str| ReadScope::new("/test/read", id, None);
+        let statement = |cut: Option<SharedCut>| cut.map(|cut| cut.statement());
+
+        let before = scope(request("before"), async {
+            count_cut_as("test.before");
+            statement(cut_during(async {}).await.1)
+        });
+        assert_eq!(before.await, None, "a cut before the read");
+
+        let inside = scope(request("inside"), async {
+            count_cut_as("test.before");
+            let ((), cut) = cut_during(async { count_cut_as("test.read") }).await;
+            cut.map(|cut| (cut.statement(), cut.from().to_owned()))
+        });
+        assert_eq!(
+            inside.await,
+            Some(("test.read", "inside".to_owned())),
+            "the read's own cut, after an earlier one was counted"
+        );
+
+        let sibling = scope(request("sibling"), async {
+            let (open, gate) = tokio::sync::oneshot::channel::<()>();
+            let ((_, cut), ()) = tokio::join!(
+                cut_during(async {
+                    let _ = gate.await;
+                }),
+                async {
+                    count_cut_as("test.sibling");
+                    open.send(()).unwrap();
+                },
+            );
+            statement(cut)
+        });
+        assert_eq!(sibling.await, None, "a sibling's cut while the read ran");
+
+        let nested = scope(request("nested"), async {
+            let ((), cut) = cut_during(async {
+                let ((), inner) = cut_during(async { count_cut_as("test.inner") }).await;
+                assert_eq!(statement(inner), Some("test.inner"));
+                count_cut_as("test.outer");
+            })
+            .await;
+            statement(cut)
+        });
+        assert_eq!(nested.await, Some("test.inner"), "a nested read's cut");
+
+        let spawned = scope(request("spawned"), async {
+            let ((), cut) = cut_during(async {
+                spawn(async { count_cut_as("test.spawned") }).await.unwrap();
+            })
+            .await;
+            statement(cut)
+        });
+        assert_eq!(spawned.await, Some("test.spawned"), "a spawned task's cut");
+
+        let ((), outside) = cut_during(async { count_cut_as("test.outside") }).await;
+        assert_eq!(statement(outside), None, "no read scope, no cut");
+
+        let rendered = metrics.render();
+        let mut lines: Vec<_> = rendered
+            .lines()
+            .filter(|l| l.starts_with("dcl_read_statements_cancelled_total"))
+            .collect();
+        lines.sort_unstable();
+        assert_eq!(
+            lines,
+            [
+                r#"dcl_read_statements_cancelled_total{route="/test/read",statement="test.before",reason="statement_bound"} 2"#,
+                r#"dcl_read_statements_cancelled_total{route="/test/read",statement="test.inner",reason="statement_bound"} 1"#,
+                r#"dcl_read_statements_cancelled_total{route="/test/read",statement="test.sibling",reason="statement_bound"} 1"#,
+                r#"dcl_read_statements_cancelled_total{route="/test/read",statement="test.spawned",reason="statement_bound"} 1"#,
+            ],
+            "each request still counted once, under its first cut: {rendered}"
+        );
+    }
+
     /// A read that a cut ended hands its cut to the requests that waited on
-    /// it: each is cut and counted once, under the leader's statement and
+    /// it: each is cut and counted once, under its read's statement and
     /// `reason="shared"`, whether its own cut comes after (not counted
     /// again) or before (counted as its own, the shared one not again).
     #[tokio::test(flavor = "current_thread")]
@@ -565,29 +719,27 @@ mod tests {
             .build_recorder();
         let metrics = recorder.handle();
         let _recording = dcl_metrics::set_default_local_recorder(&recorder);
-        let logs = Captured::default();
-        let writer = logs.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(move || writer.clone())
-            .with_ansi(false)
-            .with_max_level(tracing::Level::WARN)
-            .finish();
-        let _capture = tracing::subscriber::set_default(subscriber);
+        let (logs, _capture) = capture();
         let cut_on = |statement: &'static str| STATEMENT.scope(statement, async { count_cut() });
 
         let cut = scope(ReadScope::new("/test/lead", "req-lead", None), async {
-            assert_eq!(first_cut(), None, "not cut yet");
-            cut_on("test.rate").await;
-            first_cut().expect("the leader is cut")
+            assert_eq!(cut_during(async {}).await.1, None, "not cut yet");
+            cut_during(cut_on("test.rate"))
+                .await
+                .1
+                .expect("the leader's read met a cut")
         })
         .await;
         assert_eq!((cut.statement(), cut.from()), ("test.rate", "req-lead"));
 
         let shared_first = ReadScope::new("/test/wait", "req-w1", None);
         scope(shared_first.clone(), async {
-            count_shared_cut(&cut);
-            cut_on("test.own").await;
-            let next = first_cut().expect("a waiter handed a cut is cut");
+            let ((), next) = cut_during(async {
+                count_shared_cut(&cut);
+                cut_on("test.own").await;
+            })
+            .await;
+            let next = next.expect("a read handed a cut met it");
             assert_eq!((next.statement(), next.from()), ("test.rate", "req-w1"));
         })
         .await;
@@ -600,7 +752,6 @@ mod tests {
         .await;
         assert!(own_first.cut());
         count_shared_cut(&cut);
-        assert_eq!(first_cut(), None, "outside a scope");
 
         let rendered = metrics.render();
         let mut lines: Vec<_> = rendered

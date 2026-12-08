@@ -117,7 +117,12 @@ impl From<sqlx::Error> for LandMarketError {
 }
 
 /// A shared database error: the error itself when no one else holds it, so
-/// the `anyhow` chain is the same as for an unshared one.
+/// the `anyhow` chain is the same as for an unshared one. While another
+/// holder keeps it (a failed read handed to several requests), the error is
+/// the `Arc`: its chain and `{:#}` read the same, but
+/// `downcast_ref::<sqlx::Error>()` finds nothing, its type being
+/// `Arc<sqlx::Error>`. No caller downcasts it: the map adds context to it or
+/// formats it.
 impl From<std::sync::Arc<sqlx::Error>> for LandMarketError {
     fn from(e: std::sync::Arc<sqlx::Error>) -> Self {
         match std::sync::Arc::try_unwrap(e) {
