@@ -36,7 +36,7 @@ The world route covers the worlds this node publishes: a world deployed to this 
 | 200, `rebuild: "queued"` | The world is queued. |
 | 404, `world-not-found` | This node holds no world of that name. Nothing is queued. |
 | 409, `world-not-published-here` | This node mirrors the world from `mirrorSource`. Its listing, when it has one, is a row the places mirror writes on its own passes. Nothing is queued. |
-| 400, `invalid-world-name` | The name is empty or holds whitespace, a slash or a control character. |
+| 400, `invalid-world-name` | The name is empty after trimming, or contains inner whitespace, a slash or a control character. |
 
 A full pass also reconciles every world this node publishes, so it covers a world whose listing should have been removed.
 
