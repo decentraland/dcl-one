@@ -12121,7 +12121,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/engine.js",
-      "sha256": "b8ea56fefe6ed95e421a44198d89d90a36cac1c28b8c67269b81bad17840a42c"
+      "sha256": "1bbc66135c61f9b904ee72a5ae1e96b1cf3b78ec3955f61bbc030902147467ed"
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/perf_stream.js",
@@ -12134,10 +12134,6 @@
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/scene_fetch.js",
       "sha256": "eedc15cfc175706be7dd1d3c97d6b0c401e9e42b415226ba070889aa49831369"
-    },
-    {
-      "path": "rendering/bevy-explorer/source/deploy/web/engine/wasm_memory.js",
-      "sha256": "09beaa68906811c489d786511f714e8cde8431b5e82119b9af8820303a36b2ea"
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/package.json",
@@ -12385,7 +12381,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/package.json",
-      "sha256": "e5ed14c64f0750bb33ab41d4b2261f5dd2bb26ad23e5eea3021323159e87239a"
+      "sha256": "cbea6e9ebebd093af93aeea49d4d68cecf44c1e096a07fe6703206ab41147ad6"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/pnpm-lock.yaml",

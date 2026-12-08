@@ -28,12 +28,6 @@ from the Explorer source directory and needs no browser. It checks how the page
 reads the node's routing map and how a worker re-addresses a request to a listed
 host.
 
-The engine memory test runs with `node --test react-web/e2e/wasm-memory.test.mjs`
-from the same directory, also without a browser, and with `test:scene-fetch`. It
-checks that the page reads the minimum of the memory the engine module imports
-from the head of its binary, whole or in chunks, so the shared memory it creates
-is never smaller than the module declares.
-
 Per-domain tests that drive the **live** app — the React HUD, the bevy engine (in a
 same-origin iframe), and the super-user bridge scene — and assert each API call
 round-trips over the bridge. The player is driven with **bevy console commands**
