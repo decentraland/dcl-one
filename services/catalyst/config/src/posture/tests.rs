@@ -785,7 +785,9 @@ fn a_mirror_refuses_user_writes_without_a_score_api() {
             "SNAPSHOT_SCORE_URL is empty",
             "0 voting power",
             "Unset it",
-            "turn DATA_WRITES_ENABLED off",
+            "a placeholder URL",
+            "DATA_WRITES_ENABLED off",
+            "whole data-plane write switch",
         ] {
             assert!(err.contains(part), "{blank:?} lacks {part:?}: {err}");
         }

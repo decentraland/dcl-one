@@ -453,6 +453,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             "PUBLIC_URL is unset: place report upload URLs and asset links use the bind address"
         );
     }
+    // An `Err` is the mirror refusal `serve_preflight` already returned, as with `worlds_names_reader`.
     if let Ok(Some(warning)) = catalyst_config::posture::unscored_votes(&config) {
         tracing::warn!("{warning}");
     }

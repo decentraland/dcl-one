@@ -1088,8 +1088,8 @@ pub fn worlds_names_reader(config: &Config) -> anyhow::Result<Option<&'static st
 
 const UNSCORED_VOTES: &str = "DATA_WRITES_ENABLED=true but SNAPSHOT_SCORE_URL is empty: every \
      local favorite and like is stored with 0 voting power and none weighs in like_rate or \
-     like_score; set SNAPSHOT_SCORE_URL (the mirror posture's default is \
-     https://score.snapshot.org/)";
+     like_score; set SNAPSHOT_SCORE_URL to a score API that answers (the mirror posture's \
+     default is https://score.snapshot.org/)";
 
 /// A node that takes user writes records favorites and likes with the
 /// voter's Snapshot voting power. With `SNAPSHOT_SCORE_URL` empty every
@@ -1112,8 +1112,13 @@ pub fn unscored_votes(config: &Config) -> anyhow::Result<Option<&'static str>> {
             "{ENV}=mirror takes user writes (DATA_WRITES_ENABLED=true) and weighs each place like \
              by the voter's Snapshot voting power, but SNAPSHOT_SCORE_URL is empty: every local \
              favorite and like would be stored with 0 voting power and none would weigh in \
-             like_rate or like_score. Unset it to ask https://score.snapshot.org/, set it to \
-             another score API, or turn DATA_WRITES_ENABLED off"
+             like_rate or like_score. Unset it to ask https://score.snapshot.org/, or set it to \
+             another score API that answers: a placeholder URL starts, but every vote it fails \
+             to score is again stored with 0. Turning DATA_WRITES_ENABLED off also starts the \
+             node, but it is the whole data-plane write switch: besides favorites and likes it \
+             closes RSVPs, events, place reports, signed trades, the marketplace's local lists, \
+             the economy relay, rentals and, unless PRESENCE_COLLECTOR_ENABLED is set, the \
+             presence archive"
         );
     }
     Ok(Some(UNSCORED_VOTES))
