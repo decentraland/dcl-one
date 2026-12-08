@@ -418,3 +418,24 @@ tests:
       - expr: 'ALERTS{alertname=~"CatalystItemOffer(HeapLarge|NftOffersHigh)"}'
         eval_time: 20m
         exp_samples: []
+
+  - name: the item offers' stale alert per cluster when a holder freezes
+    interval: 1m
+    input_series:
+      # Cluster a's holder stays up and exports a success frozen at 10m.
+      # Cluster b refreshes on the same instance name and must not hide it.
+      - series: 'up{job="catalyst-index",cluster="a",instance="worker"}'
+        values: '1x40'
+      - series: 'dcl_job_last_success_timestamp_seconds{job="catalyst-index",cluster="a",instance="worker",worker="item-offer-refresh"}'
+        values: '60+60x9 600x30'
+      - series: 'up{job="catalyst-index",cluster="b",instance="worker"}'
+        values: '1x40'
+      - series: 'dcl_job_last_success_timestamp_seconds{job="catalyst-index",cluster="b",instance="worker",worker="item-offer-refresh"}'
+        values: '60+60x40'
+    alert_rule_test:
+      - alertname: CatalystItemOfferRefreshStale
+        eval_time: 30m
+        exp_alerts:
+          - exp_labels: {cluster: a, job: catalyst-index, severity: warning, team: operators}
+            exp_annotations:
+              summary: 'No worker has finished an item offer refresh for 20m 0s'
