@@ -25,7 +25,8 @@ interface SearchFieldProps {
   clearable?: boolean
   /** The clear button emptied the field (after `onChange('')`). */
   onClear?: () => void
-  /** The cancel key also empties a field with text, as a native search field does; the session still blurs it. */
+  /** The cancel key empties a field with text and takes that press, so the field keeps focus; on an empty field the
+   *  press reaches the session, which blurs it. */
   clearOnCancel?: boolean
 }
 
@@ -67,11 +68,15 @@ export function SearchField({
         onSubmit != null || clearOnCancel
           ? (e) => {
               if (isComposingKey(e.nativeEvent)) return
-              if (onSubmit != null && e.key === 'Enter') onSubmit(e.currentTarget.value)
+              // Cancel first: a Cancel rebound to Enter empties the field and never searches for what it cancels.
               if (clearOnCancel && e.currentTarget.value !== '' && isCancelKey(e.nativeEvent)) {
+                // Clearing takes this press; the next one is the session's, as the map's search does.
+                e.stopPropagation()
                 setValue('')
                 onClear?.()
+                return
               }
+              if (onSubmit != null && e.key === 'Enter') onSubmit(e.currentTarget.value)
             }
           : undefined
       }

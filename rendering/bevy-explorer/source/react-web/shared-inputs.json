@@ -15426,7 +15426,7 @@
     },
     {
       "path": "library/ui/apps/hud/design/SearchField.tsx",
-      "sha256": "ed4ef8dd577d7831ff5c48c531612aa2076a23379815ccb6146e269da5c93859"
+      "sha256": "a16cea953b54096e7a3be35f08271238e5e721ab2c9de7ed3298b1b13de2901c"
     },
     {
       "path": "library/ui/apps/hud/design/Select.tsx",
@@ -16454,7 +16454,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/places/PlacesBrowser.tsx",
-      "sha256": "207686eecbd327498cdfbba483028a479cce6b36c4384c2bb713d00c925f759d"
+      "sha256": "33544e78d5892473a1deec9eaa80050192aabd2ccd1b009c6f15beb65e98da0d"
     },
     {
       "path": "library/ui/apps/hud/features/places/PlacesPage.module.css",
@@ -17602,7 +17602,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/placesBrowser.test.tsx",
-      "sha256": "96815ace97662af069e414e45b892b46896adf32b5639ecc0eef921a6b296f71"
+      "sha256": "83e4aa0f94533a5e4249b22435682fc0759f687c4384b31c52eadc993653fdd8"
     },
     {
       "path": "library/ui/apps/hud/test/popupLayers.test.tsx",
@@ -17662,7 +17662,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/searchField.test.tsx",
-      "sha256": "ee4a853ca490618cad18dc8ea07ba0ac670a738ea8630104607927d9336cec40"
+      "sha256": "6f0c8807c0cd022b85978381c0a25aef149708ccceadb8cfa2fc02b1eb533816"
     },
     {
       "path": "library/ui/apps/hud/test/select.test.tsx",
@@ -19554,7 +19554,7 @@
     },
     {
       "path": "library/ui/apps/sites/places/ExploreBand.tsx",
-      "sha256": "eafec23ecf7123831f73b0ae03f1d828facb160ed0a5795a7c71948250c71b33"
+      "sha256": "5fd6df83472c2a5fc11d0fd97dce27c575d17558251f123db11e63b09c020b59"
     },
     {
       "path": "library/ui/apps/sites/places/JumpInModal.module.css",
@@ -20458,11 +20458,11 @@
     },
     {
       "path": "library/ui/components/SearchBar/SearchBar.module.css",
-      "sha256": "0ea5852ef3605d17e51b88b3eb1468af81acc2212dbfc8a5230013d84b9a4e90"
+      "sha256": "ca5be25d5c8ac0d072fedb536b027ca7f29b8c2635ed1997bfd64aaca135c161"
     },
     {
       "path": "library/ui/components/SearchBar/SearchBar.tsx",
-      "sha256": "08b880fea0d469b2f1e06f5084e3578a896c01af8e3d535385c4586f471baf08"
+      "sha256": "244981e2a1cefab7b3e82310072be7d613e89072af9928e2a47191e7928143a4"
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.module.css",
@@ -60460,6 +60460,21 @@
     {
       "from": "library/ui/apps/hud/test/searchField.test.tsx",
       "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/searchField.test.tsx",
+      "to": "library/ui/apps/hud/lib/bindingLabels.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/searchField.test.tsx",
+      "to": "library/ui/apps/hud/lib/bindingLabels.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/searchField.test.tsx",
+      "to": "library/ui/apps/hud/lib/bindingLabels.ts",
       "kind": "test:runtime"
     },
     {

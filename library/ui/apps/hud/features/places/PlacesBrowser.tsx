@@ -190,7 +190,7 @@ export function PlacesBrowser({
               </>
             )}
           </div>
-          {/* Enter applies the box at once; the cancel key empties it, as the native search field did, and the session blurs it. */}
+          {/* Enter applies the box at once; the cancel key empties it, and the next one leaves it to the session, which blurs it. */}
           <SearchField variant="light" role="searchbox" label="Search places" placeholder="Search" value={draft} onChange={setDraft} onSubmit={applySearch} clearOnCancel />
           {headExtra}
         </div>

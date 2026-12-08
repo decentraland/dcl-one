@@ -1,0 +1,128 @@
+import type { ViteDevServer } from 'vite'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { findBrowser, openSession } from '../figma/review/scripts/capture-browser.mjs'
+import { serveConsumerPage } from './consumer-page.helpers'
+
+let server: ViteDevServer
+let session: Awaited<ReturnType<typeof openSession>>
+
+async function evaluate<T>(expression: string): Promise<T> {
+  const result = (await session.send('Runtime.evaluate', {
+    expression,
+    awaitPromise: true,
+    returnByValue: true
+  })) as { result: { value: T }; exceptionDetails?: { text: string } }
+  if (result.exceptionDetails) throw new Error(result.exceptionDetails.text)
+  return result.result.value
+}
+
+beforeAll(async () => {
+  ;({ server } = await serveConsumerPage(
+    'test/consumer/searchbar-sizes-browser.tsx',
+    '<style>body{margin:0}</style>'
+  ))
+  session = await openSession(
+    await findBrowser([
+      process.env.BROWSER_PATH,
+      process.env.CHROME_PATH,
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      '/usr/bin/google-chrome',
+      '/usr/bin/chromium',
+      '/usr/bin/chromium-browser'
+    ])
+  )
+  await session.navigate(server.resolvedUrls!.local[0]!)
+  await evaluate(`(async () => {
+    for (let i = 0; i < 120 && !document.querySelector('[role=searchbox]'); i++)
+      await new Promise(resolve => requestAnimationFrame(resolve))
+    await document.fonts.ready
+  })()`)
+}, 30_000)
+
+afterAll(async () => {
+  try {
+    await session?.close()
+  } finally {
+    await server?.close()
+  }
+})
+
+type Box = {
+  height: number
+  radius: string
+  stroke: string
+  icon: number
+  iconLeft: number
+  clear: number
+  clearRight: number
+  fontSize: string
+}
+
+function measure(size: string) {
+  return evaluate<Box>(`(() => {
+    const field = document.querySelector('[aria-label="Search ${size}"]')
+    const box = field.closest('label').parentElement
+    const r = box.getBoundingClientRect()
+    const icon = box.querySelector('[aria-hidden="true"]').getBoundingClientRect()
+    const clear = box.querySelector('button').getBoundingClientRect()
+    const style = getComputedStyle(box)
+    return {
+      height: r.height,
+      radius: style.borderTopLeftRadius,
+      stroke: style.boxShadow,
+      icon: icon.width,
+      iconLeft: icon.left - r.left,
+      clear: clear.width,
+      clearRight: r.right - clear.right,
+      fontSize: getComputedStyle(field).fontSize
+    }
+  })()`)
+}
+
+describe("when the semi-transparent SearchBar takes Figma's sizes", () => {
+  it.each([
+    [
+      'md',
+      {
+        height: 42,
+        radius: '12px',
+        icon: 24,
+        iconLeft: 12,
+        clear: 24,
+        clearRight: 12,
+        fontSize: '16px'
+      }
+    ],
+    [
+      'sm',
+      {
+        height: 32,
+        radius: '8px',
+        icon: 18,
+        iconLeft: 10,
+        clear: 20,
+        clearRight: 10,
+        fontSize: '14px'
+      }
+    ],
+    [
+      'xs',
+      {
+        height: 26,
+        radius: '6px',
+        icon: 14,
+        iconLeft: 8,
+        clear: 16,
+        clearRight: 8,
+        fontSize: '12px'
+      }
+    ]
+  ])(
+    'should draw %s at its Figma dimensions with a 1.5px Snow stroke while filled',
+    async (size, expected) => {
+      const box = await measure(size)
+      expect({ ...box, stroke: undefined }).toEqual({ ...expected, stroke: undefined })
+      expect(box.stroke).toMatch(/rgb\(252, 252, 252\) 0px 0px 0px 1\.5px inset/)
+    }
+  )
+})

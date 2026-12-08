@@ -3,6 +3,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { SearchField } from '../design'
+import { setBindingsSnapshot } from '../lib/bindingLabels'
 
 describe('SearchField', () => {
   it('keeps its own text when uncontrolled, reports each change and clears', () => {
@@ -86,5 +87,35 @@ describe('SearchField', () => {
     rerender(<SearchField key="off" defaultValue="plaza" />)
     fireEvent.keyDown(screen.getByRole('textbox', { name: 'Search' }), { key: 'Escape', code: 'Escape' })
     expect((screen.getByRole('textbox', { name: 'Search' }) as HTMLInputElement).value).toBe('plaza')
+  })
+
+  it('takes the cancel key that empties a field with text, and leaves the next one on the empty field to the session', () => {
+    const session = vi.fn()
+    window.addEventListener('keydown', session)
+    try {
+      render(<SearchField defaultValue="plaza" clearOnCancel />)
+      const field = screen.getByRole('textbox', { name: 'Search' }) as HTMLInputElement
+      fireEvent.keyDown(field, { key: 'Escape', code: 'Escape' })
+      expect(field.value).toBe('')
+      expect(session).not.toHaveBeenCalled()
+      fireEvent.keyDown(field, { key: 'Escape', code: 'Escape' })
+      expect(session).toHaveBeenCalledTimes(1)
+    } finally {
+      window.removeEventListener('keydown', session)
+    }
+  })
+
+  it('empties the field and searches for nothing when Cancel is rebound to Enter', () => {
+    setBindingsSnapshot([[{ System: 'Cancel' }, ['Enter']]])
+    try {
+      const onSubmit = vi.fn()
+      render(<SearchField defaultValue="plaza" onSubmit={onSubmit} clearOnCancel />)
+      const field = screen.getByRole('textbox', { name: 'Search' }) as HTMLInputElement
+      fireEvent.keyDown(field, { key: 'Enter', code: 'Enter' })
+      expect(field.value).toBe('')
+      expect(onSubmit).not.toHaveBeenCalled()
+    } finally {
+      setBindingsSnapshot([])
+    }
   })
 })

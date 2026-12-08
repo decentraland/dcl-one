@@ -294,7 +294,7 @@ describe('places browser', () => {
     it('should focus the field from a pointer click anywhere on its box', async () => {
       render(<PlacesBrowser onPick={vi.fn()} />)
       const field = screen.getByRole('searchbox', { name: 'Search places' })
-      await userEvent.click(field.closest('label')!)
+      await userEvent.click(field.parentElement!)
       expect(field).toHaveFocus()
     })
 

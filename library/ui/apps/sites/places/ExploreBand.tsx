@@ -208,7 +208,7 @@ const ExploreBand = forwardRef<HTMLDivElement, ExploreBandProps>(function Explor
           {filtering ? (
             <div className={styles.controls}>
               <SearchBar
-                appearance="web"
+                appearance="semiTransparent"
                 className={styles.search}
                 role="searchbox"
                 label={labels.search}
@@ -217,6 +217,7 @@ const ExploreBand = forwardRef<HTMLDivElement, ExploreBandProps>(function Explor
                 value={search}
                 onValueChange={onSearch}
                 onClear={() => onSearch('')}
+                clearOnEscape
                 leading={<GeneralSearch />}
               />
               <CategorySelect

@@ -38,19 +38,11 @@ import {
 import type { GalleryEntry } from '../registry'
 import layout from './layout.module.css'
 
-function SearchBarDemo({
-  initial,
-  semiTransparent = false
-}: {
-  initial: string
-  semiTransparent?: boolean
-}) {
+function SearchBarDemo({ initial }: { initial: string }) {
   const [value, setValue] = useState(initial)
   return (
     <div className={layout.field}>
       <SearchBar
-        appearance={semiTransparent ? 'semiTransparent' : undefined}
-        leading={semiTransparent ? <GeneralSearch size={30} aria-hidden="true" /> : undefined}
         label="Search places"
         placeholder="Search places"
         value={value}
@@ -62,11 +54,19 @@ function SearchBarDemo({
   )
 }
 
-function WebSearchBarDemo({ initial }: { initial: string }) {
+/** Figma's searchbar-semi-transparent in one of its sizes. */
+function SemiTransparentSearchBarDemo({
+  initial,
+  fieldSize
+}: {
+  initial: string
+  fieldSize?: 'md' | 'sm' | 'xs'
+}) {
   const [value, setValue] = useState(initial)
   return (
     <SearchBar
-      appearance="web"
+      appearance="semiTransparent"
+      fieldSize={fieldSize}
       role="searchbox"
       label="Search places"
       placeholder="Search places"
@@ -845,19 +845,17 @@ export const formEntries: GalleryEntry[] = [
         render: () => <SearchBarDemo initial="Genesis" />
       },
       {
-        id: 'web',
-        title: 'Web (Figma searchbar-semi-transparent): empty and with a value',
+        id: 'semi-transparent',
+        title:
+          'Semi-transparent (Figma searchbar-semi-transparent): md empty and with a value, then sm and xs with a value',
         render: () => (
           <div className={`${layout.stack} ${layout.field}`}>
-            <WebSearchBarDemo initial="" />
-            <WebSearchBarDemo initial="Genesis" />
+            <SemiTransparentSearchBarDemo initial="" />
+            <SemiTransparentSearchBarDemo initial="Genesis" />
+            <SemiTransparentSearchBarDemo initial="Genesis" fieldSize="sm" />
+            <SemiTransparentSearchBarDemo initial="Genesis" fieldSize="xs" />
           </div>
         )
-      },
-      {
-        id: 'semi-transparent',
-        title: 'Semi-transparent (the Shop results bar)',
-        render: () => <SearchBarDemo initial="" semiTransparent />
       },
       {
         id: 'hud',
