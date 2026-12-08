@@ -2199,12 +2199,18 @@ export function BountyPage() {
             <h2 id="reporting-heading">Reporting guidance</h2>
             <div className={[styles['plain-panel'], styles['prose']].join(' ')}>
               <p>
-                The bug bounty program is <strong>Live</strong>.
+                Send an email to{' '}
+                <a className={styles.link} href="mailto:security@decentraland.org">
+                  security@decentraland.org
+                </a>{' '}
+                with:
               </p>
-              <p>
-                No report submission channel is configured here. Ask the program team for the
-                reporting process.
-              </p>
+              <ul>
+                <li>Assets in Scope</li>
+                <li>Severity</li>
+                <li>POC</li>
+              </ul>
+              <p>Please provide as much information as you can to streamline the process.</p>
             </div>
           </section>
         </div>

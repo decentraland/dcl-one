@@ -23,7 +23,7 @@ describe('BountyPage', () => {
   it('shows the live program and updated website rewards', () => {
     render(<BountyPage />)
     expect(screen.getByRole('heading', { level: 1, name: 'Bug bounty' })).toBeInTheDocument()
-    expect(screen.getAllByText('Live')).toHaveLength(2)
+    expect(screen.getByText('Live')).toBeInTheDocument()
     expect(screen.queryByText('Paused')).not.toBeInTheDocument()
     expect(screen.queryByText('Live Since')).not.toBeInTheDocument()
     expect(screen.queryByText('Last Updated')).not.toBeInTheDocument()
@@ -34,7 +34,10 @@ describe('BountyPage', () => {
     expect(screen.getByText(/USD 500,000 cap and a USD 20,000 minimum/)).toHaveTextContent(
       '$5,000–$250,000'
     )
-    expect(screen.getByText(/No report submission channel is configured here/)).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'security@decentraland.org' })).toHaveAttribute(
+      'href',
+      'mailto:security@decentraland.org'
+    )
     expect(screen.queryByRole('button', { name: /submit/i })).not.toBeInTheDocument()
   })
 
