@@ -337,7 +337,10 @@ test('slotsFor holds every burst of events as often as their interval allows, on
       assert.equal(droppedBy(slots, lifetime, interval, tick), 0, `${slots} slots: ${lifetime} s every ${interval} s`)
     }
   }
-  assert.equal(slotsFor(0.6, AIR_JUMP_COOLDOWN, MAX_TICK_TIME), 5, 'a longer lifetime takes more slots')
+  // the jump's dust: a slot fewer drops some, on ticks short enough for the events to come their interval apart
+  const [lifetime, interval, longest] = effects[1]
+  assert.ok(droppedBy(slotsFor(lifetime, interval, longest) - 1, lifetime, interval, () => 0.001) > 0, 'a slot fewer drops some')
+  assert.equal(slotsFor(0.6, AIR_JUMP_COOLDOWN, MAX_TICK_TIME), 4, 'a longer lifetime takes more slots')
 })
 
 test("the ring's pool holds every air jump, and the dust's every jump and landing, on any ticks up to their longest", () => {
@@ -346,7 +349,7 @@ test("the ring's pool holds every air jump, and the dust's every jump and landin
   }
   const dust = (size: number, tick: () => number) => droppedBy(size, DUST.particles.lifetime!, DUST_INTERVAL, tick, 2)
   for (const tick of ticksUpTo(DUST_TICK)) assert.equal(dust(DUST.poolSize, tick), 0, 'a jump and a landing on each tick')
-  assert.ok(dust(2, bunched(DUST_TICK)) > 0, 'a slot for each drops some')
+  assert.ok(dust(DUST.poolSize - 1, bunched(DUST_TICK)) > 0, 'a slot fewer drops some')
 })
 
 // The highest and lowest particle counts of a burst effect: its bursts that always play, and all of them.
@@ -503,27 +506,33 @@ test('the emitters ride on the player: children of its entity at its feet, and a
   assert.equal(ParticleSystem.get(entity).playbackState, PBParticleSystem_PlaybackState.PS_STOPPED)
 })
 
-test("a pool's emitters show the lump from their own sides in turn, so one puff after another shows another side", () => {
-  const emitters = new BurstEmitters(DUST)
-  const before = new Set([...engine.getEntitiesWith(ParticleSystem)].map(([entity]) => entity))
-  emitters.init(engine.PlayerEntity, 1)
-  const entities = [...engine.getEntitiesWith(ParticleSystem)].map(([entity]) => entity).filter((e) => !before.has(e))
-  const sheet = (e: Entity) => ParticleSystem.get(e).texture?.src
-  assert.deepEqual(entities.map(sheet), entities.map((_, i) => dustSheet(1 + i)), 'from the side it starts at, each the next')
-  assert.equal(new Set(entities.map(sheet)).size, Math.min(DUST.poolSize, DUST_SIDES))
-  const playing = (e: Entity) => ParticleSystem.get(e).playbackState === PBParticleSystem_PlaybackState.PS_PLAYING
-  // the sheet of each puff, a jump's every DUST_INTERVAL
-  const shown: (string | undefined)[] = []
-  for (let k = 0; k < 2 * DUST.poolSize; k++) {
-    const now = 10 + k * DUST_INTERVAL
-    emitters.tick(now)
-    const was = entities.filter(playing)
-    assert.ok(emitters.burst(now))
-    shown.push(...entities.filter((e) => playing(e) && !was.includes(e)).map(sheet))
+test("a pool's emitters show the lump from their own sides in turn, so one puff or ring after another shows another side", () => {
+  const pools = [
+    ['jump dust', DUST, DUST_SIDES, DUST_INTERVAL],
+    ['air jump ring', RING, RING_SIDES, AIR_JUMP_COOLDOWN],
+  ] as const
+  for (const [effect, pool, sides, interval] of pools) {
+    const emitters = new BurstEmitters(pool)
+    const before = new Set([...engine.getEntitiesWith(ParticleSystem)].map(([entity]) => entity))
+    emitters.init(engine.PlayerEntity, 1)
+    const entities = [...engine.getEntitiesWith(ParticleSystem)].map(([entity]) => entity).filter((e) => !before.has(e))
+    const sheet = (e: Entity) => ParticleSystem.get(e).texture?.src
+    assert.deepEqual(entities.map(sheet), entities.map((_, i) => pool.sheet(1 + i)), `${effect}: from the side it starts at, each the next`)
+    assert.equal(new Set(entities.map(sheet)).size, Math.min(pool.poolSize, sides))
+    const playing = (e: Entity) => ParticleSystem.get(e).playbackState === PBParticleSystem_PlaybackState.PS_PLAYING
+    // the sheet of each burst, one every interval, round the pool twice
+    const shown: (string | undefined)[] = []
+    for (let k = 0; k < 2 * pool.poolSize; k++) {
+      const now = 10 + k * interval
+      emitters.tick(now)
+      const was = entities.filter(playing)
+      assert.ok(emitters.burst(now))
+      shown.push(...entities.filter((e) => playing(e) && !was.includes(e)).map(sheet))
+    }
+    assert.equal(shown.length, 2 * pool.poolSize)
+    for (let i = 1; i < shown.length; i++) assert.notEqual(shown[i], shown[i - 1], `${effect}: bursts ${i - 1} and ${i} from one side`)
+    assert.equal(new Set(shown).size, Math.min(pool.poolSize, sides), `${effect}: every side in turn`)
   }
-  assert.equal(shown.length, 2 * DUST.poolSize)
-  for (let i = 1; i < shown.length; i++) assert.notEqual(shown[i], shown[i - 1], `puffs ${i - 1} and ${i} from one side`)
-  assert.equal(new Set(shown).size, Math.min(DUST.poolSize, DUST_SIDES), 'every side in turn')
 })
 
 test('footstep dust puffs on each tick its step sounds, at any gap the sounds leave, and on no other', () => {

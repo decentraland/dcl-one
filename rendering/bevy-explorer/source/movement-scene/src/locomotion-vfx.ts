@@ -231,11 +231,12 @@ const RING_PARTICLES: PBParticleSystem = {
 };
 
 // The slots that hold every burst of `lifetime` s for events at least `interval` s apart, on ticks of any length up to
-// `tick` s. A burst holds its slot from its play to the first tick its particles are gone, less than a tick after their
-// lifetime, then STOPPED_TICKS ticks more: less than its lifetime and STOPPED_TICKS + 1 ticks. An event finds the slot
-// of the one that many slots before it armed again once that hold is at most that many intervals.
+// `tick` s. A burst's slot stops on the first tick its particles are gone, less than a tick after their lifetime, and is
+// armed again on the tick STOPPED_TICKS ticks after that: the ticks it waits on end less than its lifetime and
+// STOPPED_TICKS ticks after its play, and an event comes on a tick. An event finds the slot of the one that many slots
+// before it armed again once that many intervals reach that far.
 export function slotsFor(lifetime: number, interval: number, tick: number): number {
-  return Math.ceil((lifetime + (STOPPED_TICKS + 1) * tick) / interval);
+  return Math.ceil((lifetime + STOPPED_TICKS * tick) / interval);
 }
 
 // s: the longest tick on which no jump's or landing's puff is dropped. Longer ticks may drop one.
@@ -248,12 +249,13 @@ export const DUST: BurstEffect = {
   sheet: dustSheet,
   poolSize: 2 * slotsFor(JUMP_DUST_PARTICLES.lifetime!, DUST_INTERVAL, DUST_TICK),
 };
-// Air jumps come at least AIR_JUMP_COOLDOWN apart, on ticks up to MAX_TICK_TIME, the longest the scene runs.
+// Air jumps come at least AIR_JUMP_COOLDOWN apart, on ticks up to MAX_TICK_TIME, the longest the scene runs. The slots
+// take turns, and a whole number of rounds of the ring's sides keeps one ring after another on another side.
 export const RING: BurstEffect = {
   particles: RING_PARTICLES,
   rotation: UP,
   sheet: ringSheet,
-  poolSize: slotsFor(RING_PARTICLES.lifetime!, AIR_JUMP_COOLDOWN, MAX_TICK_TIME),
+  poolSize: RING_SIDES * Math.ceil(slotsFor(RING_PARTICLES.lifetime!, AIR_JUMP_COOLDOWN, MAX_TICK_TIME) / RING_SIDES),
 };
 // A walking step's puff, from two emitters on each foot; a jogging step's and a running step's, each from two more. The
 // steps the dust takes (StepsAhead) come at least the gait's interval apart, less the ticks it takes them early or a
