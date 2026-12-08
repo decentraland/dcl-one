@@ -9,9 +9,9 @@ EVAL test/snapshots/production-bundles/pointer-events.js
   REQUIRE: ~system/EngineApi
   REQUIRE: ~system/Runtime
   REQUIRE: ~system/Runtime
-  OPCODES ~= 89k
-  MALLOC_COUNT = 19116
-  ALIVE_OBJS_DELTA ~= 4.22k
+  OPCODES ~= 84k
+  MALLOC_COUNT = 18589
+  ALIVE_OBJS_DELTA ~= 4.09k
 CALL onStart()
   OPCODES ~= 1k
   MALLOC_COUNT = -14
@@ -30,19 +30,19 @@ CALL onUpdate(0)
   Scene: PUT_COMPONENT e=0x201 c=1018 t=1 data={"mesh":{"$case":"box","box":{"uvs":[]}}}
   Scene: PUT_COMPONENT e=0x202 c=1018 t=1 data={"mesh":{"$case":"box","box":{"uvs":[]}}}
   Scene: PUT_COMPONENT e=0x0 c=1218 t=1 data={"touchInputs":[{"inputAction":2,"hide":true},{"inputAction":10,"hide":true},{"inputAction":11,"hide":true},{"inputAction":12,"hide":true},{"inputAction":13,"hide":true}],"hideJoystick":false,"hideCrosshair":false}
-  OPCODES ~= 32k
-  MALLOC_COUNT = 196
+  OPCODES ~= 30k
+  MALLOC_COUNT = 190
   ALIVE_OBJS_DELTA ~= 0.06k
 CALL onUpdate(0.1)
-  OPCODES ~= 5k
+  OPCODES ~= 4k
   MALLOC_COUNT = 0
   ALIVE_OBJS_DELTA ~= 0.00k
 CALL onUpdate(0.1)
-  OPCODES ~= 5k
+  OPCODES ~= 4k
   MALLOC_COUNT = 0
   ALIVE_OBJS_DELTA ~= 0.00k
 CALL onUpdate(0.1)
-  OPCODES ~= 5k
+  OPCODES ~= 4k
   MALLOC_COUNT = 0
   ALIVE_OBJS_DELTA ~= 0.00k
-  MEMORY_USAGE_COUNT ~= 1318.13k bytes
+  MEMORY_USAGE_COUNT ~= 1307.33k bytes

@@ -1,4 +1,4 @@
-SCENE_COMPILED_JS_SIZE_PROD=734.7k bytes
+SCENE_COMPILED_JS_SIZE_PROD=734.8k bytes
 THE BUNDLE HAS SOURCEMAPS
 (start empty vm 0.21.0-3680274614.commit-1808aa1)
   OPCODES ~= 0k
@@ -12,8 +12,8 @@ EVAL test/snapshots/development-bundles/two-way-crdt.test.js
   REQUIRE: ~system/Runtime
   REQUIRE: ~system/Runtime
   OPCODES ~= 85k
-  MALLOC_COUNT = 21978
-  ALIVE_OBJS_DELTA ~= 4.38k
+  MALLOC_COUNT = 21453
+  ALIVE_OBJS_DELTA ~= 4.25k
 CALL onStart()
   LOG: ["Adding one to position.y=0"]
   Renderer: PUT_COMPONENT e=0x0 c=1 t=1 data={"position":{"x":1,"y":0,"z":0},"rotation":{"x":0,"y":0,"z":0,"w":1},"scale":{"x":9,"y":9,"z":9},"parent":0}
@@ -24,8 +24,8 @@ CALL onUpdate(0)
    ~system/Testing: plan {"tests":[{"name":"two way communication"}]}
   Scene: PUT_COMPONENT e=0x0 c=1218 t=1 data={"touchInputs":[{"inputAction":2,"hide":true},{"inputAction":10,"hide":true},{"inputAction":11,"hide":true},{"inputAction":12,"hide":true},{"inputAction":13,"hide":true}],"hideJoystick":false,"hideCrosshair":false}
   LOG: ["Adding one to position.y=0"]
-  OPCODES ~= 14k
-  MALLOC_COUNT = 90
+  OPCODES ~= 13k
+  MALLOC_COUNT = 78
   ALIVE_OBJS_DELTA ~= 0.03k
 CALL onUpdate(0.1)
   LOG: ["🧪 Running test two way communication"]
@@ -35,14 +35,14 @@ CALL onUpdate(0.1)
   Scene: PUT_COMPONENT e=0x200 c=1 t=1 data={"position":{"x":0,"y":0,"z":0},"rotation":{"x":0,"y":0,"z":0,"w":1},"scale":{"x":1,"y":1,"z":1},"parent":0}
   LOG: ["Adding one to position.y=0"]
   OPCODES ~= 12k
-  MALLOC_COUNT = 66
+  MALLOC_COUNT = 74
   ALIVE_OBJS_DELTA ~= 0.02k
 CALL onUpdate(0.1)
   Scene: DELETE_COMPONENT e=0x200 c=1 t=2 data=null
   Scene: DELETE_COMPONENT e=0x0 c=1 t=3 data=null
   Scene: DELETE_ENTITY e=0x200
   LOG: ["Adding one to position.y=0"]
-  OPCODES ~= 13k
+  OPCODES ~= 12k
   MALLOC_COUNT = -50
   ALIVE_OBJS_DELTA ~= -0.02k
 CALL onUpdate(0.1)
@@ -60,4 +60,4 @@ CALL onUpdate(0.1)
   OPCODES ~= 7k
   MALLOC_COUNT = -40
   ALIVE_OBJS_DELTA ~= -0.01k
-  MEMORY_USAGE_COUNT ~= 1868.99k bytes
+  MEMORY_USAGE_COUNT ~= 1858.32k bytes
