@@ -124,19 +124,25 @@ describe("MapImagery", () => {
     }
   });
 
-  it("does not ask again for a failed image that is only kept under a view that no longer wants it", () => {
+  it("keeps no failed image under a new view, and asks for it again when a view comes back to it", () => {
     vi.useFakeTimers();
     try {
       const { container, rerender } = render(<MapImagery images={[image("A"), image("B", 40)]} />);
       settle(container, ["A"], "error");
       settle(container, ["B"]);
       const failed = container.querySelector('img[src="/tiles/A.jpg"]');
-      // a new view, still loading: A and B stay under it
+      // a new view, still loading: the drawn B stays under it, the failed A, which draws nothing, does not
       rerender(<MapImagery images={[image("C", 80)]} />);
-      expect(shown(container)).toEqual(["/tiles/A.jpg", "/tiles/B.jpg", "/tiles/C.jpg"]);
-      act(() => vi.advanceTimersByTime(RETRY_MS[0]));
-      // the same element: no new request for a tile the view does not want
-      expect(container.querySelector('img[src="/tiles/A.jpg"]')).toBe(failed);
+      expect(shown(container)).toEqual(["/tiles/B.jpg", "/tiles/C.jpg"]);
+      // nor is it asked for while only C is wanted
+      act(() => vi.advanceTimersByTime(10 * RETRY_MS[2]));
+      expect(shown(container)).toEqual(["/tiles/B.jpg", "/tiles/C.jpg"]);
+      // back to A before C has loaded: a new element, so a new request
+      rerender(<MapImagery images={[image("A")]} />);
+      const again = container.querySelector('img[src="/tiles/A.jpg"]');
+      expect(again).not.toBeNull();
+      expect(again).not.toBe(failed);
+      expect(container.querySelectorAll('img[src="/tiles/A.jpg"]')).toHaveLength(1);
     } finally {
       vi.useRealTimers();
     }

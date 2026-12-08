@@ -85,8 +85,10 @@ describe("readSatelliteManifest", () => {
   it("fails on any other answer, so the manifest already read stays in use", async () => {
     answer(502, "satellite map manifest upstream failed");
     await expect(readSatelliteManifest(BASE)).rejects.toThrow("502");
-    // a 200 that is not a manifest is a failure too, not "no tiles"
+    // a 200 that is not a manifest is a failure too, not "no tiles"; `{ sections: {} }` is the node's "none"
     answer(200, { error: "upstream" });
+    await expect(readSatelliteManifest(BASE)).rejects.toThrow("not a satellite manifest");
+    answer(200, { sections: [] });
     await expect(readSatelliteManifest(BASE)).rejects.toThrow("not a satellite manifest");
   });
 

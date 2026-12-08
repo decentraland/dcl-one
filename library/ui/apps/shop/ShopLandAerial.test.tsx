@@ -125,6 +125,14 @@ describe('ShopLandAerial', () => {
     expect(layer().dataset.state).toBe('ready')
   })
 
+  it('never shows a shot whose every tile failed, and keeps the map', () => {
+    const { card, layer, tiles } = renderInCard()
+    fireEvent.pointerEnter(card)
+    act(() => tiles().forEach((img) => fireEvent.error(img)))
+    expect(layer().dataset.state).toBe('failed')
+    expect(layer().dataset.active).toBeUndefined()
+  })
+
   it('shows a shot whose pixels it cannot read, and a failed tile does not hold it back', () => {
     const { card, layer, tiles } = renderInCard()
     fireEvent.pointerEnter(card)

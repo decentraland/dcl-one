@@ -38,6 +38,8 @@ type Layers = {
   kept: readonly MapImage[];
   /** The URLs of the mounted images that have loaded or failed: either way they no longer wait. */
   settled: ReadonlySet<string>;
+  /** The settled ones that failed: they draw nothing, so no later view keeps them, and one asked for again remounts. */
+  failed: ReadonlySet<string>;
 };
 
 /** The layers for a new view: the drawn images it does not want stay under it, unless it is all drawn already. */
@@ -45,25 +47,31 @@ function nextLayers(was: Layers, images: readonly MapImage[]): Layers {
   const wanted = new Set(images.map((image) => image.url));
   const kept = new Map<string, MapImage>();
   for (const image of [...was.kept, ...was.images].slice(-MAX_KEPT)) {
-    if (!wanted.has(image.url) && was.settled.has(image.url)) kept.set(image.url, image);
+    // a failed image draws nothing to keep, and kept it would stay a spent element a view coming back to it reuses
+    if (!wanted.has(image.url) && was.settled.has(image.url) && !was.failed.has(image.url)) kept.set(image.url, image);
   }
   const allIn = images.every((image) => was.settled.has(image.url));
   if (allIn) kept.clear();
   // only what stays mounted keeps its answer: an image mounted again must load again before it counts
-  const settled = new Set<string>();
-  for (const url of was.settled) if (wanted.has(url) || kept.has(url)) settled.add(url);
-  return { images, kept: [...kept.values()], settled };
+  const mounted = (url: string) => wanted.has(url) || kept.has(url);
+  return {
+    images,
+    kept: [...kept.values()],
+    settled: new Set([...was.settled].filter(mounted)),
+    failed: new Set([...was.failed].filter(mounted)),
+  };
 }
 
 /** The layers once every wanted image is in: the kept ones go, and so do their answers. */
 function withoutKept(layers: Layers): Layers {
   const wanted = new Set(layers.images.map((image) => image.url));
-  return { ...layers, kept: [], settled: new Set([...layers.settled].filter((url) => wanted.has(url))) };
+  const keep = (url: string) => wanted.has(url);
+  return { ...layers, kept: [], settled: new Set([...layers.settled].filter(keep)), failed: new Set([...layers.failed].filter(keep)) };
 }
 
 /** The images in `images` order (the host puts the coarsest first), over those of earlier views still needed. */
 export const MapImagery = memo(function MapImagery({ images, crossOrigin }: { images: readonly MapImage[]; crossOrigin?: "anonymous" }) {
-  const [layers, setLayers] = useState<Layers>(() => ({ images, kept: [], settled: new Set() }));
+  const [layers, setLayers] = useState<Layers>(() => ({ images, kept: [], settled: new Set(), failed: new Set() }));
   // how many times each failed image has been asked for again: a new attempt is a new element, so a new request
   const [attempts, setAttempts] = useState<ReadonlyMap<string, number>>(() => new Map());
   // worked out while rendering, not in an effect, so no frame drops the kept images before the new ones draw
@@ -86,35 +94,32 @@ export const MapImagery = memo(function MapImagery({ images, crossOrigin }: { im
   const { kept } = current;
   const attemptsNow = useRef(tries);
   attemptsNow.current = tries;
-  // the images the current view wants: a kept image stays connected, but its retry is no longer anyone's
-  const wantedNow = useRef<ReadonlySet<string>>(new Set());
-  wantedNow.current = new Set(current.images.map((image) => image.url));
   const timers = useRef(new Set<ReturnType<typeof setTimeout>>());
   useEffect(() => {
     const pending = timers.current;
     return () => pending.forEach(clearTimeout);
   }, []);
 
-  const settle = (url: string) =>
+  const settle = (url: string, failed = false) =>
     setLayers((was) => {
       if (was.settled.has(url)) return was;
       const settled = new Set(was.settled);
       settled.add(url);
-      const next = { ...was, settled };
+      const next = { ...was, settled, failed: failed ? new Set(was.failed).add(url) : was.failed };
       return was.images.every((image) => settled.has(image.url)) ? withoutKept(next) : next;
     });
 
   const fail = (url: string, img: HTMLImageElement) => {
-    settle(url);
+    settle(url, true);
     const attempt = attemptsNow.current.get(url) ?? 0;
     const wait = RETRY_MS[attempt];
     if (wait === undefined) return;
     const timer = setTimeout(() => {
       timers.current.delete(timer);
-      // the retry belongs to the element that failed: once that element has left (its view moved on, or the image
-      // came back as a new element with a request of its own), there is nothing for it to replace; and an image only
-      // kept under a new view is not asked for again for a view that no longer wants it
-      if (!img.isConnected || !wantedNow.current.has(url)) return;
+      // the retry belongs to the element that failed: once that element has left (its view moved on, which drops a
+      // failed image at once, or the image came back as a new element with a request of its own), there is nothing
+      // for it to replace
+      if (!img.isConnected) return;
       const next = new Map(attemptsNow.current).set(url, attempt + 1);
       attemptsNow.current = next;
       setAttempts(next);
@@ -123,7 +128,9 @@ export const MapImagery = memo(function MapImagery({ images, crossOrigin }: { im
         if (!was.settled.has(url)) return was;
         const settled = new Set(was.settled);
         settled.delete(url);
-        return { ...was, settled };
+        const failed = new Set(was.failed);
+        failed.delete(url);
+        return { ...was, settled, failed };
       });
     }, wait);
     timers.current.add(timer);

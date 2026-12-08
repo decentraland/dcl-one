@@ -153,7 +153,8 @@ export type SatelliteManifest = ReadonlyMap<string, string>
 export function parseSatelliteManifest(json: unknown): SatelliteManifest | null {
   if (typeof json !== 'object' || json === null) return null
   const sections = (json as { sections?: unknown }).sections
-  if (typeof sections !== 'object' || sections === null) return null
+  // an object of sections; an array is no manifest (its indices are not section keys)
+  if (typeof sections !== 'object' || sections === null || Array.isArray(sections)) return null
   const out = new Map<string, string>()
   for (const [key, version] of Object.entries(sections)) {
     if (/^\d+,\d+$/.test(key) && typeof version === 'string' && version !== '') out.set(key, version)

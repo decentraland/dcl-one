@@ -13538,7 +13538,7 @@
     },
     {
       "path": "library/explorer-core/features/map/satellitePyramid.ts",
-      "sha256": "386a9cfba5f19b44e9c6a895ddfa81466a2efb643b9b8baea9f89d4dc5f7c627"
+      "sha256": "6366be587809aed96442070de2f2e729c52a9b72b210c31ad63b9c6aa7c2ea69"
     },
     {
       "path": "library/explorer-core/features/map/satelliteTiles.ts",
@@ -13790,7 +13790,7 @@
     },
     {
       "path": "library/explorer-core/test/atlas.test.ts",
-      "sha256": "29d7ec2be2ffce38cd9cb47c2d39625f24fdbd534cea0f90c66ac53fd90cddfa"
+      "sha256": "541ef257032b67271b854828675506116141086f96a89d4dd1cf99d2d20b6dfe"
     },
     {
       "path": "library/explorer-core/test/avatarEquip.test.ts",
@@ -18246,7 +18246,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopLandAerial.tsx",
-      "sha256": "f48c95a36960a2ce82fcda578dd717b844ca4139e1baf585c858984dcca5be59"
+      "sha256": "fc041f6278b3dfe4792915cac00394d303483c2bd0c84f190f09e8b9fe9234b8"
     },
     {
       "path": "library/ui/apps/shop/ShopLandFilters.module.css",
@@ -20774,7 +20774,7 @@
     },
     {
       "path": "library/ui/components/ParcelAtlas/MapImagery.tsx",
-      "sha256": "4892e2679b776a6d797a6a245f41b885e1b35a09d916a8a44affc9adb143e92b"
+      "sha256": "b2e0e4a1f3a550577acf4c3c475d07422e23484700ff54a0250ea4506c0adbaa"
     },
     {
       "path": "library/ui/components/ParcelAtlas/ParcelAtlas.module.css",

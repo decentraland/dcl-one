@@ -101,6 +101,8 @@ export function ShopLandAerial({
   const [armed, setArmed] = useState(false)
   // each tile's answer by URL: a new plan with the same tiles keeps them, a tile with a new URL waits for its own
   const [settled, setSettled] = useState<ReadonlySet<string>>(() => new Set())
+  // the tiles among them that failed: a shot shows with some missing, never with none of its photos
+  const [failed, setFailed] = useState<ReadonlySet<string>>(() => new Set())
   const images = useRef(new Map<string, HTMLImageElement>())
   // the plan as its tiles: a new object for the same tiles is the same shot
   const identity = shot.tiles.map((tile) => tile.url).join('\n')
@@ -146,11 +148,12 @@ export function ShopLandAerial({
   }, [])
 
   const allIn = shot.tiles.length > 0 && shot.tiles.every((tile) => settled.has(tile.url))
-  // once per shot: whether the capture over the LAND came out black
+  const anyLoaded = shot.tiles.some((tile) => settled.has(tile.url) && !failed.has(tile.url))
+  // once per shot with a photo in it: whether the capture over the LAND came out black
   useEffect(() => {
-    if (!allIn || darkFor?.identity === identity) return
+    if (!allIn || !anyLoaded || darkFor?.identity === identity) return
     setDarkFor({ identity, dark: mostlyDark(shot, images.current) })
-  }, [allIn, identity, darkFor, shot])
+  }, [allIn, anyLoaded, identity, darkFor, shot])
   const checked = darkFor?.identity === identity
   const dark = checked && darkFor.dark
   const mounted = armed && wide && !dark
@@ -158,8 +161,10 @@ export function ShopLandAerial({
   // and the shot waits for every one of them before it is measured or shown. Set while rendering, so no frame reads
   // the old answers
   if (!mounted && settled.size > 0) setSettled(new Set())
-  // a black shot stays black once its tiles are gone; another one waits for all of its tiles
-  const state = dark ? 'dark' : !allIn || !checked ? 'loading' : 'ready'
+  if (!mounted && failed.size > 0) setFailed(new Set())
+  // a black shot stays black once its tiles are gone; another one waits for all of its tiles, and one whose every tile
+  // failed is never shown (the map stays)
+  const state = dark ? 'dark' : !allIn ? 'loading' : !anyLoaded ? 'failed' : !checked ? 'loading' : 'ready'
   const outline = useMemo(() => outlineSegments(shot.parcels), [shot.parcels])
 
   const settle = (url: string) =>
@@ -197,7 +202,10 @@ export function ShopLandAerial({
                 decoding="async"
                 crossOrigin="anonymous"
                 onLoad={() => settle(tile.url)}
-                onError={() => settle(tile.url)}
+                onError={() => {
+                  setFailed((was) => (was.has(tile.url) ? was : new Set(was).add(tile.url)))
+                  settle(tile.url)
+                }}
                 style={{
                   left: `${(tile.left / shot.width) * 100}%`,
                   top: `${(tile.top / shot.height) * 100}%`,
