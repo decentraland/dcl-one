@@ -5,7 +5,8 @@
 .root {
   position: fixed;
   left: calc(56px * var(--ui-scale));
-  bottom: calc(5px * var(--ui-scale));
+  /* 12px off the screen's bottom, as unity-explorer's main UI places the chat */
+  bottom: calc(12px * var(--ui-scale));
   z-index: var(--z-hud);
   display: flex;
   flex-direction: column;
@@ -34,9 +35,10 @@
 }
 
 .open {
-  /* The 738px shared area less the voice chat panel above it (46px by default; the panel
-     publishes its height as --voice-dock, VoiceChatPanel.tsx) and a 3px gap. */
-  height: calc(735px - var(--voice-dock, 46px));
+  /* The 643px shared area less the voice chat panel above it (46px by default; the panel
+     publishes its height as --voice-dock, VoiceChatPanel.tsx) and a 3px gap. Its top stays under
+     the minimap's Night/Day footer on a 1080px-tall screen, as unity-explorer's. */
+  height: calc(640px - var(--voice-dock, 46px));
 }
 /* With DM tabs the conversation rail sits on the panel's right, inside its outline: the column
    keeps its width and place, so the collapsed input does not move, and squares its corners
