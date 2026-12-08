@@ -1226,9 +1226,10 @@ pub(crate) fn animate(
                 },
                 source: ActiveEmoteSource::SceneMovementAnim,
                 scene_anim_src: Some(req.src.clone()),
-                // the stand-in played while the scene's clip loads ends the emote as that clip would
+                // the stand-in played while the scene's clip loads ends the emote as a clip the
+                // scene sent would: a looping one fades it out, a one-shot takes it out
                 fallback: Some(Box::new(ActiveEmote {
-                    ends_emote: ends_emote.clone(),
+                    ends_emote: ends_emote.clone().filter(|_| velocity_emote.repeat),
                     ..velocity_emote
                 })),
                 ends_emote,
