@@ -16,7 +16,7 @@ The `places-derive` job rebuilds every derived row on each full pass, every `PLA
 
 | Route | What it does |
 | --- | --- |
-| `POST /admin/api/places/rebuild` | Asks for a full pass now: the same pass the interval runs, over the same scope, with the same prune. Answers `requestedGeneration`, `completedGeneration`, `pending`. |
+| `POST /admin/api/places/rebuild` | Asks for a full pass now, or after the job's own retry when its last pass failed: the same pass the interval runs, over the same scope, with the same prune. Answers `requestedGeneration`, `completedGeneration`, `pending`. |
 | `GET /admin/api/places/rebuild` | Reads the request state: `requestedGeneration`, `completedGeneration`, `requestedAt`, `completedAt`, `pending`, and `queuedWorlds`, the worlds whose listing still waits for its refresh. Open with writes off. |
 | `POST /admin/api/places/rebuild-world` | Body `{"world_name": "name.dcl.eth"}`. Queues that one world for the refresh a committed edit to it asks for. |
 
@@ -24,7 +24,9 @@ Any process of the node accepts a request; the one that holds the `places-derive
 
 - a request made while a pass is running is not covered by that pass and gets the next one;
 - several requests waiting together are answered by one pass;
-- a failed pass leaves the request pending. The job retries on its failure backoff, which grows to an hour, and the retry answers it; a new request starts a pass at once. `/admin/api/jobs` shows the job's last error.
+- a failed pass leaves the request pending, and no request brings a pass forward after a failure. The job retries on its failure backoff, which starts at the interval and grows to an hour, and the retry answers every request waiting then, the ones made during the backoff included: asking again does not rerun a failing pass. The same holds after a pass that succeeded but could not record its acknowledgement: the requests wait for the next interval pass. Requests start passes at once again after a pass that succeeds and acknowledges, and no minimum gap separates those passes. The wait is the leaseholder's own memory, so a process that takes the lease runs a pending request with its first pass.
+- the request row does not record a failure. While a request waits for one, the status read shows `pending: true`, and `/admin/api/jobs` shows the `places-derive` job's last error and, until the job reports other progress, the line `rebuild request N waits for the next scheduled pass after a failure`.
+- a world refresh that is due runs before the job looks for a request, so a batch of queued worlds is refreshed between two requested passes.
 - a pass whose points-of-interest sync fails still counts as complete: the catalogue was rebuilt, and the job reports the sync's error.
 
 A request stays pending while no process runs the job: every process has `FLEET_JOBS_ENABLED` off, or the leaseholder runs an older version.

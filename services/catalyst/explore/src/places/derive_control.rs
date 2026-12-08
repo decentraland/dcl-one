@@ -8,11 +8,18 @@
 //! pass of this run has started for. Every full pass, the interval's included,
 //! reads the generation before it starts and, when it succeeds, acknowledges
 //! that generation and no later one: a request made during a pass waits for
-//! the pass after it. A failed pass acknowledges nothing and the request waits
-//! for the job's own retry, so a failing pass is not rerun every poll; a new
-//! request is a new attempt. The acknowledgement commits only under the job's
+//! the pass after it. The acknowledgement commits only under the job's
 //! current lease. A row that cannot be read or written leaves the request
 //! pending and never stops the interval's passes.
+//!
+//! After a failure no request brings a pass forward
+//! (`docs/adr/2026-12-01-fleet-operator-controls.md`, as for snapshot
+//! requests): a failed pass, or a pass whose acknowledgement failed,
+//! acknowledges nothing, and the requests pending then or made later wait for
+//! the pass the job itself schedules next (its failure back-off, or its
+//! interval after a failed acknowledgement). A failing pass is therefore never
+//! rerun by asking again. The hold ends with a pass that succeeds and
+//! acknowledges, or with the lease: it is this run's memory, not the row's.
 //!
 //! One world: [`request_world`] queues it in `explore.world_place_updates`,
 //! the queue a committed Worlds edit feeds ([`super::derive::mark_world_dirty`]),
@@ -139,6 +146,11 @@ pub(super) struct Requests {
     attempted: i64,
     /// The last read failed: one warning per outage.
     unreadable: bool,
+    /// The last pass or its acknowledgement failed: requests wait for the
+    /// pass the job schedules itself.
+    held: bool,
+    /// The newest generation reported as waiting behind `held`.
+    reported: i64,
 }
 
 impl Requests {
@@ -159,11 +171,26 @@ impl Requests {
 
     /// Whether a request waits that no pass of this run was started for. It
     /// answers yes once for each generation, so a row that then reads badly
-    /// cannot rerun the pass every poll.
-    pub(super) async fn due(&mut self, pool: &PgPool) -> bool {
+    /// cannot rerun the pass every poll, and never after a failure: the
+    /// job's trace then says once that the request waits.
+    pub(super) async fn due(&mut self, pool: &PgPool, ctx: &JobContext) -> bool {
         let Some(intent) = self.observe(pool).await else {
             return false;
         };
+        if self.held {
+            let generation = intent.requested_generation;
+            if intent.pending() && generation > self.reported {
+                self.reported = generation;
+                tracing::info!(
+                    generation,
+                    "place rebuild request waits for the job's next pass after a failure"
+                );
+                ctx.progress(format!(
+                    "rebuild request {generation} waits for the next scheduled pass after a failure"
+                ));
+            }
+            return false;
+        }
         let due = intent.pending() && intent.requested_generation > self.attempted;
         if due {
             self.attempted = intent.requested_generation;
@@ -178,9 +205,21 @@ impl Requests {
         intent.pending().then_some(intent.requested_generation)
     }
 
+    /// After a failed pass: no request brings the next pass forward.
+    pub(super) fn failed(&mut self) {
+        self.held = true;
+    }
+
     /// After a successful pass that began at `generation`. A failed
-    /// acknowledgement leaves the request to the next pass.
-    pub(super) async fn finish(&self, pool: &PgPool, ctx: &JobContext, generation: Option<i64>) {
+    /// acknowledgement leaves the request to the next pass and holds
+    /// requests as a failed pass does.
+    pub(super) async fn finish(
+        &mut self,
+        pool: &PgPool,
+        ctx: &JobContext,
+        generation: Option<i64>,
+    ) {
+        self.held = false;
         let Some(generation) = generation else {
             return;
         };
@@ -190,6 +229,7 @@ impl Requests {
         match acknowledge(pool, ctx.fence(), generation).await {
             Ok(()) => tracing::info!(generation, "requested place catalogue rebuild completed"),
             Err(error) => {
+                self.failed();
                 tracing::warn!(generation, %error, "place rebuild request not acknowledged");
                 ctx.error(format!("place rebuild acknowledgement: {error}"));
             }
@@ -283,12 +323,16 @@ mod tests {
     /// The derive job as `serve` runs it, with an interval no test outlives:
     /// after its first pass, only a request brings another.
     async fn job(pool: &PgPool) -> Jobs {
+        job_every(pool, Duration::from_secs(3600)).await
+    }
+
+    async fn job_every(pool: &PgPool, interval: Duration) -> Jobs {
         let jobs = Jobs::new().with_first_pass_now(true);
         derive::spawn_job(
             &jobs,
             pool.clone(),
             DeriveScope::All,
-            Duration::from_secs(3600),
+            interval,
             "/content".into(),
             None,
             None,
@@ -467,20 +511,7 @@ mod tests {
         let mut held = pool.begin().await.unwrap();
         derive::lock_world_projection(&mut held).await.unwrap();
         let first = ask(&pool).await;
-        tokio::time::timeout(WAIT, async {
-            while !sqlx::query_scalar::<_, bool>(
-                "SELECT EXISTS (SELECT 1 FROM pg_locks l JOIN pg_database d ON d.oid = l.database
-                 WHERE l.locktype = 'advisory' AND NOT l.granted AND d.datname = current_database())",
-            )
-            .fetch_one(&pool)
-            .await
-            .unwrap()
-            {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .expect("the requested pass started and waits for the lock");
+        blocked(&pool, "advisory").await;
         let second = ask(&pool).await;
         assert_eq!(read(&pool).await.unwrap().completed_generation, 0);
         held.commit().await.unwrap();
@@ -498,27 +529,48 @@ mod tests {
         db.drop().await;
     }
 
+    /// Waits until a statement of this database waits for a lock.
+    async fn blocked(pool: &PgPool, locktype: &str) {
+        tokio::time::timeout(WAIT, async {
+            while !sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT 1 FROM pg_locks l JOIN pg_database d ON d.oid = l.database
+                 WHERE l.locktype = $1 AND NOT l.granted AND d.datname = current_database())",
+            )
+            .bind(locktype)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("a pass waits for the lock");
+    }
+
     #[tokio::test]
-    async fn a_failed_pass_leaves_the_request_pending_until_a_pass_succeeds() {
+    async fn after_a_failed_pass_requests_wait_for_the_pass_the_backoff_schedules() {
         let Some(db) = owned("derive_control_failed").await else {
             return;
         };
         let pool = db.pool.clone();
         scene(&pool, "bafyrebuildfailed", "63,63").await;
-        let jobs = job(&pool).await;
+        // The first failure's back-off is one interval.
+        let backoff = Duration::from_secs(12);
+        let jobs = job_every(&pool, backoff).await;
 
         // The pass's last transaction reads this table.
         sqlx::query("ALTER TABLE worlds.worlds RENAME TO worlds_away")
             .execute(&pool)
             .await
             .unwrap();
-        let asked = ask(&pool).await;
+        ask(&pool).await;
         passes(&jobs, 2).await;
-        // Still pending, and left to the job's retry rather than rerun on
-        // every poll.
-        tokio::time::sleep(POLL_INTERVAL * 2 + Duration::from_millis(500)).await;
-        assert_eq!(passes_now(&jobs), 2);
-        assert_eq!(read(&pool).await.unwrap(), asked);
+        let failed = tokio::time::Instant::now();
+        sqlx::query("ALTER TABLE worlds.worlds_away RENAME TO worlds")
+            .execute(&pool)
+            .await
+            .unwrap();
         let report = jobs.report();
         let report = report
             .iter()
@@ -526,16 +578,120 @@ mod tests {
             .unwrap();
         assert!(report.last_error.is_some());
 
-        // A new request is a new attempt, and its pass answers both.
-        sqlx::query("ALTER TABLE worlds.worlds_away RENAME TO worlds")
-            .execute(&pool)
-            .await
-            .unwrap();
+        // Neither the pending request nor a new one runs a pass before the
+        // back-off's; the job says that the request waits.
         let again = ask(&pool).await;
+        tokio::time::sleep(POLL_INTERVAL * 2 + Duration::from_millis(500)).await;
+        assert!(failed.elapsed() < backoff, "the back-off is still running");
+        assert_eq!(passes_now(&jobs), 2);
+        assert_eq!(read(&pool).await.unwrap(), again);
+        let report = jobs.report();
+        let report = report
+            .iter()
+            .find(|job| job.name == derive::JOB_NAME)
+            .unwrap();
+        assert_eq!(
+            report.progress.as_deref(),
+            Some("rebuild request 2 waits for the next scheduled pass after a failure")
+        );
+
+        // The back-off's pass answers both, and requests run at once again.
         passes(&jobs, 3).await;
+        assert!(failed.elapsed() >= backoff - Duration::from_millis(100));
         let state = read(&pool).await.unwrap();
         assert_eq!(state.completed_generation, again.requested_generation);
         assert!(!state.pending());
+        let third = ask(&pool).await;
+        passes(&jobs, 4).await;
+        assert!(failed.elapsed() < backoff * 2, "ahead of the interval");
+        assert_eq!(
+            read(&pool).await.unwrap().completed_generation,
+            third.requested_generation
+        );
+        jobs.shutdown(Duration::from_secs(3)).await;
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn after_a_failed_acknowledgement_requests_wait_for_the_interval() {
+        let Some(db) = owned("derive_control_unacked").await else {
+            return;
+        };
+        let pool = db.pool.clone();
+        scene(&pool, "bafyrebuildunacked", "65,65").await;
+        let jobs = job(&pool).await;
+
+        // Hold the requested pass at its last transaction and take the row
+        // away, so the pass succeeds and its acknowledgement cannot be written.
+        let mut held = pool.begin().await.unwrap();
+        derive::lock_world_projection(&mut held).await.unwrap();
+        let first = ask(&pool).await;
+        blocked(&pool, "advisory").await;
+        sqlx::query("ALTER TABLE explore.place_derive_control RENAME TO place_derive_control_away")
+            .execute(&pool)
+            .await
+            .unwrap();
+        held.commit().await.unwrap();
+        passes(&jobs, 2).await;
+        sqlx::query("ALTER TABLE explore.place_derive_control_away RENAME TO place_derive_control")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(read(&pool).await.unwrap(), first);
+
+        let again = ask(&pool).await;
+        tokio::time::sleep(POLL_INTERVAL * 2 + Duration::from_millis(500)).await;
+        assert_eq!(passes_now(&jobs), 2);
+        assert_eq!(read(&pool).await.unwrap(), again);
+        jobs.shutdown(Duration::from_secs(3)).await;
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn a_due_world_refresh_runs_between_two_requested_passes() {
+        let Some(db) = owned("derive_control_refresh").await else {
+            return;
+        };
+        let pool = db.pool.clone();
+        scene(&pool, "bafyrebuildrefresh", "66,66").await;
+        let jobs = job(&pool).await;
+
+        // A requested pass held at its last transaction, with another request
+        // and a world edit behind it.
+        let mut held = pool.begin().await.unwrap();
+        derive::lock_world_projection(&mut held).await.unwrap();
+        ask(&pool).await;
+        blocked(&pool, "advisory").await;
+        let second = ask(&pool).await;
+        derive::mark_world_dirty(&mut pool.acquire().await.unwrap(), "queued.dcl.eth")
+            .await
+            .unwrap();
+        // Both the request poll and the refresh are due when the pass ends.
+        tokio::time::sleep(POLL_INTERVAL + Duration::from_millis(500)).await;
+        // The next full pass stops at its first read; the refresh reads no
+        // deployments.
+        let mut scenes = pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE content.deployments IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *scenes)
+            .await
+            .unwrap();
+        held.commit().await.unwrap();
+
+        tokio::time::timeout(WAIT, async {
+            while queued_worlds(&pool).await.unwrap() > 0 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the refresh ran before the second requested pass");
+        blocked(&pool, "relation").await;
+        assert_eq!(passes_now(&jobs), 2);
+        scenes.commit().await.unwrap();
+        passes(&jobs, 3).await;
+        assert_eq!(
+            read(&pool).await.unwrap().completed_generation,
+            second.requested_generation
+        );
         jobs.shutdown(Duration::from_secs(3)).await;
         db.drop().await;
     }

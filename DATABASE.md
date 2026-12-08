@@ -10832,12 +10832,22 @@ acknowledged pass. Production rates and latency are unmeasured.
   greater of the stored value and that generation, in a transaction whose last
   statement is the lease fence check. A request committed during a pass is
   therefore never acknowledged by that pass and gets the next one.
-- Failure: a failed pass acknowledges nothing; the request stays pending
-  through the job's failure backoff and is answered by the retry, and a new
-  request starts a pass at once. A pass that succeeds but cannot write its
-  acknowledgement leaves the request to the next pass. A process that takes
-  the lease starts with no memory of attempts, so it runs a pending request
-  with its first pass. An unreadable or missing row stops requested passes
+- Failure: a failed pass acknowledges nothing, and neither does a pass that
+  succeeds but cannot write its acknowledgement. After either, no request
+  brings a pass forward
+  ([ADR](docs/adr/2026-12-01-fleet-operator-controls.md), as for snapshot
+  requests): the requests pending then and the ones made later wait for the
+  pass the job schedules itself, its failure backoff after a failed pass or
+  its interval after a failed acknowledgement, and that pass answers them.
+  The hold ends with a pass that succeeds and acknowledges; no minimum gap
+  separates requested passes after that. The hold is the leaseholder's
+  memory and no column records it: the job's trace (`ops.process_jobs`,
+  `/admin/api/jobs`) carries the last error and, until the job reports other
+  progress, a line saying that the request waits. A process that takes the
+  lease starts with no memory of attempts or failures, so it runs a pending
+  request with its first pass. The job checks a due world refresh before it
+  reads the row, so a batch of `explore.world_place_updates` runs between
+  two requested passes. An unreadable or missing row stops requested passes
   only: the interval's passes do not depend on it.
 - A pending request needs a process that runs fleet jobs; accepting one does
   not prove such a process exists. The status read shows it pending until

@@ -36,7 +36,9 @@ fn report(intent: &RebuildIntent) -> Value {
 }
 
 /// `GET /admin/api/places/rebuild`: the requested and completed generations
-/// and the worlds still queued (a read: open with writes off).
+/// and the worlds still queued (a read: open with writes off). The row does
+/// not say why a request is pending: `/admin/api/jobs` shows the
+/// leaseholder's report of a request that waits after a failed pass.
 pub async fn status(_session: AdminSession, State(state): State<SharedState>) -> Response {
     let read = async {
         let intent = derive_control::read(&state.pool).await?;
@@ -57,7 +59,8 @@ pub async fn status(_session: AdminSession, State(state): State<SharedState>) ->
 }
 
 /// `POST /admin/api/places/rebuild`: asks for a full derive pass now, the
-/// pass the job runs on its interval.
+/// pass the job runs on its interval. After a failed pass the request waits
+/// for the job's own retry instead.
 pub async fn rebuild(session: AdminSession, State(state): State<SharedState>) -> Response {
     if let Some(refused) = ops_refused(state.settings.writes_enabled) {
         return refused;

@@ -1190,6 +1190,7 @@ pub fn spawn_job(
                             }
                             Err(error) => {
                                 failures = failures.saturating_add(1);
+                                requests.failed();
                                 tracing::warn!(%error, "place catalogue reconciliation failed");
                                 ctx.error(error.to_string());
                                 if notices.is_some()
@@ -1207,13 +1208,6 @@ pub fn spawn_job(
                         };
                         ctx.pass_done();
                         next_full.as_mut().reset(tokio::time::Instant::now() + wait);
-                    }
-                    // An operator's request brings the next full pass forward.
-                    _ = &mut next_request => {
-                        if requests.due(&pool).await {
-                            next_full.as_mut().reset(tokio::time::Instant::now());
-                        }
-                        next_request.as_mut().reset(tokio::time::Instant::now() + super::derive_control::POLL_INTERVAL);
                     }
                     _ = &mut next_update => {
                         let wait = match refresh_queued_worlds(&pool, &url, notices.as_ref()).await {
@@ -1236,6 +1230,15 @@ pub fn spawn_job(
                             }
                         };
                         next_update.as_mut().reset(tokio::time::Instant::now() + wait);
+                    }
+                    // An operator's request brings the next full pass forward, unless
+                    // the last one failed. Below the world refresh, so a due refresh
+                    // runs between two requested passes.
+                    _ = &mut next_request => {
+                        if requests.due(&pool, &ctx).await {
+                            next_full.as_mut().reset(tokio::time::Instant::now());
+                        }
+                        next_request.as_mut().reset(tokio::time::Instant::now() + super::derive_control::POLL_INTERVAL);
                     }
                 }
             }

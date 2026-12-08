@@ -13,7 +13,8 @@
 //! `/admin/api/content/snapshots/regenerate` (`snapshots`, its own router
 //! over the snapshot generator, merged beside this one), and the place
 //! catalogue rebuilds (`place_rebuild`: `/admin/api/places/rebuild` asks the
-//! `places-derive` leaseholder for a full pass now and reads the requested
+//! `places-derive` leaseholder for a full pass now, or with the job's own
+//! retry after a failed pass, and reads the requested
 //! and completed generations, `/admin/api/places/rebuild-world` queues one
 //! world this node publishes).
 //!
