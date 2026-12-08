@@ -1235,7 +1235,9 @@ function PriceRangeExample() {
     if (value !== '' && Number.isFinite(amount) && amount >= 0 && amount <= 1000)
       // The handles never cross: a refused pair stays in the fields and stops the handle at the other one.
       setRange((current) =>
-        handle === 'low' ? { ...current, low: Math.min(amount, current.high) } : { ...current, high: Math.max(amount, current.low) }
+        handle === 'low'
+          ? { ...current, low: Math.min(amount, current.high) }
+          : { ...current, high: Math.max(amount, current.low) }
       )
   }
   const slider = {
@@ -1254,8 +1256,18 @@ function PriceRangeExample() {
     <div className={layout.narrow}>
       <div className={layout.priceRanges}>
         <PriceRange
-          min={{ label: 'Min', 'aria-label': 'Minimum price', value: min, onChange: type('low', setMin) }}
-          max={{ label: 'Max', 'aria-label': 'Maximum price', value: max, onChange: type('high', setMax) }}
+          min={{
+            label: 'Min',
+            'aria-label': 'Minimum price',
+            value: min,
+            onChange: type('low', setMin)
+          }}
+          max={{
+            label: 'Max',
+            'aria-label': 'Maximum price',
+            value: max,
+            onChange: type('high', setMax)
+          }}
           to="to"
           invalid={refused}
           slider={slider}
