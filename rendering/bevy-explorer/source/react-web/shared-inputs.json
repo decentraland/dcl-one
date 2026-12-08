@@ -20399,11 +20399,11 @@
     },
     {
       "path": "library/ui/components/Pager/Pager.module.css",
-      "sha256": "bd6b2fc112011ddf1d745579c54b824612af35a2e5920041961509d3c5279648"
+      "sha256": "8b591f5cbeffb9ec2287d62a2a89013c61dd591a087f613db80976c1119a3a7b"
     },
     {
       "path": "library/ui/components/Pager/Pager.tsx",
-      "sha256": "ebf2d53677d253877a26ef2d92d7da62a7fab21fbcfd20161d0d5a7dc44455f3"
+      "sha256": "1a4d4681e38f93e8ea1b0bc2b433e7149e9614cda52de8ff478257d8cc4b2dff"
     },
     {
       "path": "library/ui/components/PaginationDots/PaginationDots.module.css",
@@ -20859,7 +20859,7 @@
     },
     {
       "path": "library/web-core/pageWindow.ts",
-      "sha256": "d03754098ac71147f14c76947a56bbcfa34fc607964d7553eaf5f9e21a4321bf"
+      "sha256": "96b115ad73dd5aa529234c12aceb2e3e6b0b89ec222fef9406b8cd96d03813c0"
     },
     {
       "path": "library/web-core/status-copy.ts",
@@ -77445,21 +77445,6 @@
     {
       "from": "library/ui/components/Pager/Pager.tsx",
       "to": "library/ui/components/Pager/Pager.module.css",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/components/Pager/Pager.tsx",
-      "to": "library/ui/hooks/useMediaQuery.ts",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/components/Pager/Pager.tsx",
-      "to": "library/ui/hooks/useMediaQuery.ts",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/components/Pager/Pager.tsx",
-      "to": "library/ui/hooks/useMediaQuery.ts",
       "kind": "test:runtime"
     },
     {

@@ -879,7 +879,7 @@ export const navigationEntries: GalleryEntry[] = [
       {
         id: 'catalogue',
         title: 'The web catalogue, on the first of twelve pages',
-        note: 'At 768px and below it shows a counter between the mobile arrows: change the canvas width to see it.',
+        note: 'It shows seven page slots where they fit, then five, then a counter between the mobile arrows: narrow the canvas to see each.',
         render: () => <CataloguePagerExample />
       }
     ]
@@ -988,9 +988,6 @@ function PagerExample() {
 
 function CataloguePagerExample() {
   const [page, setPage] = useState(0)
-  return (
-    <div className={layout.strip}>
-      <Pager variant="catalogue" page={page} count={12} onChange={setPage} />
-    </div>
-  )
+  // Not a strip: the pager takes the canvas's width, which picks its layout.
+  return <Pager variant="catalogue" page={page} count={12} onChange={setPage} />
 }

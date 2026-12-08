@@ -7,7 +7,7 @@ import figma from 'figma'
 
 const instance = figma.selectedInstance
 // Web is the catalogue; the explorer's pager is the HUD's backpack variant. The catalogue picks the mobile
-// counter at 768px and below by itself.
+// counter by itself, where its page numbers do not fit its width.
 const variant = instance.getEnum('product', { web: ' variant="catalogue"', explorer: '' })
 
 export default {

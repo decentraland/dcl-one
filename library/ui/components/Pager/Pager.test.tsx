@@ -4,8 +4,8 @@ import { join } from 'node:path'
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { useState } from 'react'
 import postcss, { type AtRule, type Rule } from 'postcss'
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { Pager, pageWindow } from './Pager'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { catalogueNumbersWidth, Pager, pageWindow } from './Pager'
 
 const sheet = postcss.parse(readFileSync(join(__dirname, 'Pager.module.css'), 'utf8'))
 const foundations = (file: string) => readFileSync(join(__dirname, '../../foundations', file), 'utf8')
@@ -199,19 +199,48 @@ describe('Pager', () => {
 })
 
 describe('the web catalogue pager', () => {
-  const nativeMatchMedia = window.matchMedia
-  // A viewport of `width` CSS pixels: answers the width queries the way a browser does.
-  const atWidth = (width: number) => {
-    window.matchMedia = ((query: string) => {
-      const max = /max-width:\s*(\d+)px/.exec(query)
-      const min = /min-width:\s*(\d+)px/.exec(query)
-      const matches = max ? width <= Number(max[1]) : min ? width >= Number(min[1]) : false
-      return { matches, media: query, addEventListener() {}, removeEventListener() {} }
-    }) as unknown as typeof window.matchMedia
-  }
-  afterEach(() => {
-    window.matchMedia = nativeMatchMedia
+  // The width the pager's nav has, as a browser lays it out; 0 is a nav not laid out yet. ResizeObserver tells the
+  // pager when `resize` changes it.
+  let width = 1000
+  const observers = new Set<() => void>()
+  const nativeResizeObserver = globalThis.ResizeObserver
+  const clientWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth')
+  beforeEach(() => {
+    width = 1000
+    Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.matches('nav[data-variant="catalogue"]') ? width : 0
+      }
+    })
+    globalThis.ResizeObserver = class {
+      private readonly callback: () => void
+      constructor(callback: () => void) {
+        this.callback = () => callback()
+      }
+      observe() {
+        observers.add(this.callback)
+      }
+      disconnect() {
+        observers.delete(this.callback)
+      }
+      unobserve() {}
+    } as unknown as typeof ResizeObserver
   })
+  afterEach(() => {
+    observers.clear()
+    globalThis.ResizeObserver = nativeResizeObserver
+    if (clientWidth) Object.defineProperty(HTMLElement.prototype, 'clientWidth', clientWidth)
+  })
+  const resize = (to: number) => {
+    width = to
+    act(() => observers.forEach((observe) => observe()))
+  }
+  const controls = () =>
+    within(screen.getByRole('navigation', { name: 'Pages' }))
+      .getAllByRole('button')
+      .map((button) => button.getAttribute('aria-label') ?? button.textContent)
+
 
   it.each([0, 1])('renders nothing for %s pages', (count) => {
     const { container } = render(
@@ -281,37 +310,86 @@ describe('the web catalogue pager', () => {
     }
   )
 
-  it.each([767, 768])('shows a counter between mobile arrows at %spx', (width) => {
-    atWidth(width)
+
+  it('is centred in the width it has', () => {
+    render(<Pager variant="catalogue" page={0} count={12} onChange={() => {}} />)
+    expect(cascaded(screen.getByRole('navigation', { name: 'Pages' }), 'justify-content')).toBe('safe center')
+  })
+
+  it('needs 358px for seven slots and 278px for five', () => {
+    expect(catalogueNumbersWidth(7)).toBe(358)
+    expect(catalogueNumbersWidth(5)).toBe(278)
+  })
+
+  it('shows the seven page slots and desktop arrows on a 390px phone, where they fit 358px', () => {
+    // A 390px viewport answers every width query as a browser would: the layout reads the nav's width, not these.
+    const nativeMatchMedia = window.matchMedia
+    window.matchMedia = ((query: string) => {
+      const max = /max-width:\s*(\d+)px/.exec(query)
+      const min = /min-width:\s*(\d+)px/.exec(query)
+      const matches = max ? 390 <= Number(max[1]) : min ? 390 >= Number(min[1]) : false
+      return { matches, media: query, addEventListener() {}, removeEventListener() {} }
+    }) as unknown as typeof window.matchMedia
+    onTestFinished(() => {
+      window.matchMedia = nativeMatchMedia
+    })
+    width = 358
+    render(<Pager variant="catalogue" page={2} count={12} onChange={() => {}} />)
+    expect(controls()).toEqual(['Previous page', '1', '2', '3', '4', '5', '12', 'Next page'])
+    expect(screen.queryByRole('status')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Next page' })).toHaveAttribute('data-viewport', 'desktop')
+  })
+
+  it('drops to five slots, the first, the current and the last page, when seven do not fit', () => {
+    width = 343
+    render(<Pager variant="catalogue" page={5} count={12} onChange={() => {}} />)
+    expect(controls()).toEqual(['Previous page', '1', '6', '12', 'Next page'])
+    expect(screen.getByRole('button', { name: '6' })).toHaveAttribute('aria-current', 'page')
+  })
+
+  it('shows every page of a short list where it fits, however narrow the viewport', () => {
+    width = catalogueNumbersWidth(3)
+    render(<Pager variant="catalogue" page={0} count={3} onChange={() => {}} />)
+    expect(controls()).toEqual(['Previous page', '1', '2', '3', 'Next page'])
+  })
+
+  it('keeps the numbers until the nav is laid out', () => {
+    width = 0
+    render(<Pager variant="catalogue" page={2} count={12} onChange={() => {}} />)
+    expect(controls()).toHaveLength(8)
+  })
+
+  it('shows a counter between mobile arrows when five slots do not fit', () => {
+    width = 277
     const onChange = vi.fn()
     render(<Pager variant="catalogue" page={2} count={12} onChange={onChange} />)
     const nav = screen.getByRole('navigation', { name: 'Pages' })
+    expect(nav).toHaveAttribute('data-layout', 'counter')
     expect(within(nav).getAllByRole('button')).toHaveLength(2)
     expect(within(nav).getByText('3 / 12')).toHaveAttribute('aria-hidden', 'true')
     expect(within(nav).getByText('Page 3 of 12')).not.toHaveAttribute('aria-hidden')
     const previous = screen.getByRole('button', { name: 'Previous page' })
     expect(previous).toHaveAttribute('data-viewport', 'mobile')
-    expect(screen.getByRole('button', { name: 'Next page' })).toHaveAttribute(
-      'data-viewport',
-      'mobile'
-    )
+    expect(screen.getByRole('button', { name: 'Next page' })).toHaveAttribute('data-viewport', 'mobile')
     fireEvent.click(previous)
     expect(onChange).toHaveBeenCalledWith(1)
   })
 
-  it('shows the page numbers and desktop arrows at 769px', () => {
-    atWidth(769)
+  it('switches between the numbers and the counter as its width changes', () => {
     render(<Pager variant="catalogue" page={2} count={12} onChange={() => {}} />)
-    expect(screen.queryByText('Page 3 of 12')).toBeNull()
-    expect(screen.getByRole('button', { name: '3' })).toHaveAttribute('aria-current', 'page')
-    expect(screen.getByRole('button', { name: 'Next page' })).toHaveAttribute(
-      'data-viewport',
-      'desktop'
-    )
+    expect(controls()).toHaveLength(8)
+    resize(300)
+    expect(controls()).toEqual(['Previous page', '1', '3', '12', 'Next page'])
+    resize(240)
+    expect(screen.getByRole('status')).toHaveTextContent('Page 3 of 12')
+    expect(controls()).toEqual(['Previous page', 'Next page'])
+    resize(1000)
+    expect(screen.queryByRole('status')).toBeNull()
+    expect(controls()).toHaveLength(8)
   })
 
   it("reads the counter with the caller's label and disables the arrow at the boundary", () => {
-    atWidth(390)
+    width = 240
     render(
       <Pager
         variant="catalogue"
@@ -326,7 +404,7 @@ describe('the web catalogue pager', () => {
   })
 
   it('announces the counter from one status region that stays mounted as the page changes', () => {
-    atWidth(390)
+    width = 240
     const { rerender } = render(<Pager variant="catalogue" page={2} count={12} onChange={() => {}} />)
     const status = screen.getByRole('status')
     expect(status).toHaveTextContent('Page 3 of 12')
@@ -385,40 +463,39 @@ describe('the web catalogue pager', () => {
     [2, 'Next page'],
     [11, 'Previous page']
   ])(
-    'moves the focus from a page number to an arrow that stays when the viewport narrows to the phone layout, on page %s',
+    'moves the focus from a page number to an arrow that stays when the counter replaces the numbers, on page %s',
     (page, arrow) => {
-      let width = 1000
-      const listeners = new Set<() => void>()
-      window.matchMedia = ((query: string) => ({
-        get matches() {
-          const max = /max-width:\s*(\d+)px/.exec(query)
-          return max ? width <= Number(max[1]) : false
-        },
-        media: query,
-        addEventListener: (_: string, listener: () => void) => listeners.add(listener),
-        removeEventListener: (_: string, listener: () => void) => listeners.delete(listener)
-      })) as unknown as typeof window.matchMedia
       render(<Pager variant="catalogue" page={page} count={12} onChange={() => {}} />)
       act(() => screen.getByRole('button', { name: '1' }).focus())
-      width = 390
-      act(() => listeners.forEach((listener) => listener()))
+      resize(240)
       expect(screen.queryByRole('button', { name: '1' })).toBeNull()
       expect(screen.getByRole('button', { name: arrow })).toHaveFocus()
     }
   )
 
-  it('leaves the focus alone when the viewport narrows while it is outside the page numbers', () => {
-    let width = 1000
-    const listeners = new Set<() => void>()
-    window.matchMedia = ((query: string) => ({
-      get matches() {
-        const max = /max-width:\s*(\d+)px/.exec(query)
-        return max ? width <= Number(max[1]) : false
-      },
-      media: query,
-      addEventListener: (_: string, listener: () => void) => listeners.add(listener),
-      removeEventListener: (_: string, listener: () => void) => listeners.delete(listener)
-    })) as unknown as typeof window.matchMedia
+  it('moves the focus to an arrow when five slots drop the focused page number, and keeps it on one they keep', () => {
+    render(<Pager variant="catalogue" page={5} count={12} onChange={() => {}} />)
+    act(() => screen.getByRole('button', { name: '5' }).focus())
+    resize(300)
+    expect(screen.queryByRole('button', { name: '5' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Next page' })).toHaveFocus()
+    resize(1000)
+    act(() => screen.getByRole('button', { name: '12' }).focus())
+    resize(300)
+    expect(screen.getByRole('button', { name: '12' })).toHaveFocus()
+  })
+
+  it('keeps the focus on an arrow when the numbers replace the counter', () => {
+    width = 240
+    render(<Pager variant="catalogue" page={2} count={12} onChange={() => {}} />)
+    const next = screen.getByRole('button', { name: 'Next page' })
+    act(() => next.focus())
+    resize(1000)
+    expect(next).toHaveFocus()
+    expect(next).toHaveAttribute('data-viewport', 'desktop')
+  })
+
+  it('leaves the focus alone when the layout narrows while it is outside the page numbers', () => {
     render(
       <>
         <button type="button">Elsewhere</button>
@@ -427,8 +504,7 @@ describe('the web catalogue pager', () => {
     )
     const elsewhere = screen.getByRole('button', { name: 'Elsewhere' })
     act(() => elsewhere.focus())
-    width = 390
-    act(() => listeners.forEach((listener) => listener()))
+    resize(240)
     expect(elsewhere).toHaveFocus()
   })
 })

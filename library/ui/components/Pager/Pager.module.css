@@ -100,8 +100,9 @@
   .catalogue {
     display: flex;
     align-items: center;
+    /* Centred under the list it pages; `safe` keeps the start reachable when the row overflows. */
     justify-content: flex-start;
-    justify-content: safe flex-end;
+    justify-content: safe center;
     overflow-x: auto;
     /* Room for the NavArrow glyph, which overhangs its button by a few pixels, and for the focus ring. */
     padding: var(--dcl-space-4);
@@ -148,10 +149,9 @@
     font-weight: 600;
     line-height: 1.5;
   }
-  @media (max-width: 768px) {
-    .catalogue {
-      gap: var(--dcl-space-12);
-    }
+  /* Figma's mobile counter, which the pager draws when five page slots do not fit its width. */
+  .catalogue[data-layout='counter'] {
+    gap: var(--dcl-space-12);
   }
   .visuallyHidden {
     position: absolute;

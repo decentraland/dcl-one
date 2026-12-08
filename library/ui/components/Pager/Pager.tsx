@@ -1,6 +1,5 @@
 import { type MouseEvent, type ReactNode, useLayoutEffect, useRef, useState } from 'react'
-import { pageWindow as catalogueWindow } from '../../../web-core/pageWindow'
-import { useMediaQuery } from '../../hooks/useMediaQuery'
+import { PAGE_SLOTS, pageWindow as catalogueWindow } from '../../../web-core/pageWindow'
 import { NavArrow } from '../NavArrow/NavArrow'
 import styles from './Pager.module.css'
 
@@ -62,14 +61,33 @@ const chevron = (
   </svg>
 )
 
-/** Figma's mobile pagination: at 768px and below the catalogue shows a counter between bigger arrows. */
-export const CATALOGUE_PHONE = '(max-width: 768px)'
+/**
+ * The width the catalogue's page numbers take in `slots` slots, from the sheet's fixed sizes: the nav's 4px padding
+ * on each side, two 28px arrows, 9px between each arrow and the pages, 36px pages 4px apart. Exported for its tests.
+ */
+export function catalogueNumbersWidth(slots: number): number {
+  return 2 * 4 + 2 * 28 + 2 * 9 + slots * 36 + (slots - 1) * 4
+}
+
+/** The fewest slots the numbers shrink to before the counter replaces them. */
+const COMPACT_SLOTS = 5
+
+type CatalogueLayout = { slots: number } | 'counter'
+
+/** The widest layout that fits `width`: seven slots, then five, then Figma's mobile counter. */
+function catalogueLayout(width: number, count: number): CatalogueLayout {
+  for (const slots of [PAGE_SLOTS, COMPACT_SLOTS]) {
+    if (catalogueNumbersWidth(Math.min(slots, count)) <= width) return { slots }
+  }
+  return 'counter'
+}
 
 const pageOf = (page: number, count: number) => `Page ${page} of ${count}`
 
 /**
  * The HUD wraps at the ends and shows up to five page numbers. The catalogue keeps the first and last page in a
- * seven-slot window and disables the arrows at the ends.
+ * seven-slot window, five where seven do not fit its width, and Figma's mobile counter where five do not either; it
+ * disables the arrows at the ends.
  */
 export function Pager(props: PagerProps) {
   if (!(props.count > 1)) return null
@@ -146,9 +164,31 @@ function CataloguePager({
   counterLabel = pageOf,
   className
 }: Extract<PagerProps, { variant: 'catalogue' }>) {
-  const phone = useMediaQuery(CATALOGUE_PHONE)
+  const nav = useRef<HTMLElement>(null)
+  // The numbers until the nav is measured: a server render, and a host that hides the pager, draw them.
+  const [layout, setLayout] = useState<CatalogueLayout>({ slots: PAGE_SLOTS })
+  useLayoutEffect(() => {
+    const element = nav.current
+    if (!element) return
+    const measure = () => {
+      const width = element.clientWidth
+      if (width <= 0) return
+      const next = catalogueLayout(width, count)
+      setLayout((previous) =>
+        previous === next || (typeof previous === 'object' && typeof next === 'object' && previous.slots === next.slots)
+          ? previous
+          : next
+      )
+    }
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(measure)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [count])
+  const counter = layout === 'counter'
   const current = Math.min(Math.max(page, 0), count - 1)
-  const viewport = phone ? 'mobile' : 'desktop'
+  const viewport = counter ? 'mobile' : 'desktop'
   const previousArrow = useRef<HTMLButtonElement>(null)
   const nextArrow = useRef<HTMLButtonElement>(null)
   // The arrow that had the focus when it was pressed. A disabled button drops the focus to the document, so when the
@@ -168,25 +208,29 @@ function CataloguePager({
     if (direction === 'previous' && current === 0) nextArrow.current?.focus()
     if (direction === 'next' && current === count - 1) previousArrow.current?.focus()
   }, [current, count])
-  // Narrowed to the phone layout while a page number has the focus: the numbers go, and the focus moves to an arrow
-  // that stays instead of dropping to the document.
+  // A narrower layout can remove the page number that has the focus (the counter removes them all): the focus then
+  // moves to an arrow that stays instead of dropping to the document.
   const pages = useRef<HTMLSpanElement>(null)
-  const toArrow = useRef(false)
-  const [laidOutPhone, setLaidOutPhone] = useState(phone)
-  if (laidOutPhone !== phone) {
-    setLaidOutPhone(phone)
-    if (phone && pages.current?.contains(document.activeElement)) toArrow.current = true
+  const refocus = useRef(false)
+  const [laidOut, setLaidOut] = useState(layout)
+  if (laidOut !== layout) {
+    setLaidOut(layout)
+    if (pages.current?.contains(document.activeElement)) refocus.current = true
   }
   useLayoutEffect(() => {
-    if (!toArrow.current) return
-    toArrow.current = false
+    if (!refocus.current) return
+    refocus.current = false
+    const focus = document.activeElement
+    if (focus !== document.body && focus !== null) return
     const next = nextArrow.current
     ;(next && !next.disabled ? next : previousArrow.current)?.focus()
-  }, [phone])
+  }, [layout])
   return (
     <nav
+      ref={nav}
       className={[styles.catalogue, className].filter(Boolean).join(' ')}
       data-variant="catalogue"
+      data-layout={counter ? 'counter' : 'numbers'}
       aria-label={label}
     >
       <NavArrow
@@ -197,7 +241,7 @@ function CataloguePager({
         disabled={current === 0}
         onClick={step('previous')}
       />
-      {phone ? (
+      {layout === 'counter' ? (
         <span className={styles.counter}>
           <span aria-hidden="true">
             {(current + 1).toLocaleString()} / {count.toLocaleString()}
@@ -208,7 +252,7 @@ function CataloguePager({
         </span>
       ) : (
         <span ref={pages} className={styles.pages}>
-          {catalogueWindow(current, count).map((index, slot) =>
+          {catalogueWindow(current, count, layout.slots).map((index, slot) =>
             index === 'gap' ? (
               <span key={`gap-${slot}`} className={styles.gap} aria-hidden="true">
                 …
