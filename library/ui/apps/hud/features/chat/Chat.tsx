@@ -17,7 +17,6 @@ import { HeartIcon } from './ChatIcons'
 import { ConversationRail } from './ConversationRail'
 import { CommunityHeader } from './CommunityHeader'
 import { clearPingMode } from './ping'
-import { buttonSoundHandlers } from './buttonSounds'
 import { roleLabel } from '@explorer-core/features/communities/roles'
 import { displaySender, isSystem, memberLabel, senderColor, shortAddr, splitName, usePartner } from './chatIdentity'
 import { EMOJI_BY_CODE, EMOJI_BY_GLYPH, QUICK_REACTIONS, loadRecents, type Emoji } from './emojiData'
@@ -26,6 +25,7 @@ import { mentionsMe } from '@explorer-core/features/chat/chatParse'
 import { CHAT_REACTIONS_SETTING } from '@explorer-core/features/chat/reactions'
 import { registerCancelLayer } from '@explorer-core/lib/cancelLayers'
 import { autoTranslates, clearAutoTranslate, getTranslation, hasTranslatableText, languageName, requestTranslation, showOriginal, type Translation } from '@explorer-core/features/chat/translation'
+import { track } from '@explorer-core/lib/analytics'
 import { useTranslationPrefs, useTranslations } from './useTranslation'
 import { type ChatUser } from './ProfileCardPresentation'
 import { openProfileCard } from '../profileCard/ProfileCard'
@@ -930,8 +930,10 @@ export function Chat({
   const toggleReaction = useCallback(
     (line: ChatLine, emoji: string) => {
       const mine = meAddress?.toLowerCase()
-      const remove = mine != null && (line.reactions?.find((r) => r.emoji === emoji)?.from.includes(mine) ?? false)
-      chatRef.current.react(line.messageId, emoji, remove)
+      const users = line.reactions?.find((r) => r.emoji === emoji)?.from ?? []
+      const remove = mine != null && users.includes(mine)
+      if (remove) chatRef.current.react(line.messageId, emoji, true)
+      else chatRef.current.react(line.messageId, emoji, false, users.some((address) => address !== mine))
     },
     [meAddress]
   )
@@ -981,8 +983,14 @@ export function Chat({
       chatRef.current.bubbleText(line.sender, line.messageId, t.text)
     }
   }, [nearbyAuto, chat.nearby, target, translations])
-  const translateLine = useCallback((line: ChatLine) => requestTranslation(lineKey(line), line.message, target, true), [target])
-  const showLineOriginal = useCallback((line: ChatLine, original: boolean) => showOriginal(lineKey(line), target, original), [target])
+  const translateLine = useCallback((line: ChatLine) => {
+    track('translate_message_manually', { language_chosen: languageName(target) })
+    requestTranslation(lineKey(line), line.message, target, true)
+  }, [target])
+  const showLineOriginal = useCallback((line: ChatLine, original: boolean) => {
+    if (original) track('see_original_message')
+    showOriginal(lineKey(line), target, original)
+  }, [target])
   const BAR_HEIGHT = 40
   const BAR_GAP = 4
   const openReactionBar = useCallback((line: ChatLine, anchor: HTMLElement) => {
@@ -1137,7 +1145,6 @@ export function Chat({
     if (picker) chat.playSound('chatEmoji')
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [picker])
-  const buttonSounds = useMemo(() => buttonSoundHandlers(chat.playSound), [chat.playSound])
 
   const send = (): void => {
     if (!draft.trim()) return
@@ -1194,7 +1201,6 @@ export function Chat({
       ref={setRoot}
       className={`${styles.root} ${open ? styles.open : ''} ${active ? styles.active : ''} ${focused ? styles.focused : ''} ${active && showMembers ? styles.membersOpen : ''} ${hasRail ? styles.withRail : ''}`.trim()}
       onClick={focusFromPanel}
-      {...buttonSounds}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
       onFocus={syncWithin}

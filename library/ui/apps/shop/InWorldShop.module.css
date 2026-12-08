@@ -48,13 +48,40 @@
   background: var(--black-40);
   pointer-events: auto;
 }
-/* In the lobby's modal (BackpackModal): the page stacks on its own, so the modal's Close draws and takes the
-   pointer over the header, which leaves room for it (42px, 20px in). */
+/* In the lobby's modal (BackpackModal, `wide`): the page stacks on its own, so the modal's Close draws and takes
+   the pointer over the header, which leaves room for it (42px, 20px in). Under the header, the stage fills the
+   frame's height, and the avatar's window with it. */
 .inModal {
   isolation: isolate;
 }
 .inModal .head {
   padding-right: 82px;
+}
+.inModal .stage {
+  bottom: 0;
+  height: auto;
+}
+.inModal .preview {
+  height: 100%;
+}
+/* The engine draws the avatar's stage only inside the frame short of its rounded corners (`.engineClip`): the strip
+   under the avatar's window that it leaves is the page's own backdrop, so no square corner shows through. */
+.inModal .cutout {
+  mask-size:
+    100% 100%,
+    573px calc(100% - 68px - var(--r-xl));
+}
+.engineClip {
+  position: absolute;
+  inset: var(--r-xl) 0;
+  pointer-events: none;
+}
+.inModal .avatarLoading {
+  top: 50%;
+}
+/* The same 78px from the stage's foot as in the 942px slot (864px down), whatever the frame's height. */
+.inModal .emoteControls {
+  top: calc(100% - 78px);
 }
 .title {
   margin: 0;
@@ -67,6 +94,7 @@
   display: flex;
   align-items: center;
   gap: 14px;
+  min-width: 0;
   margin-left: auto;
 }
 .menuWrap {
@@ -88,8 +116,16 @@
   top: 52px;
   z-index: 5;
 }
+/* The search gives way first where the header is short of room (a narrower frame, more tabs or balances), so the
+   balances, the cart and the modal's Close always show. */
 .searchWrap {
-  width: 396px;
+  flex: 0 1 396px;
+  min-width: 180px;
+}
+/* The lobby's 1740px modal leaves the header 82px short for its close: there the search gives way further, so a
+   four-figure balance still leaves the cart clear of the close. */
+.inModal .searchWrap {
+  min-width: 120px;
 }
 .cart {
   display: flex;
@@ -166,6 +202,10 @@
   padding-top: 24px;
   pointer-events: auto;
 }
+/* Without the avatar (Lands, the design's frame): the content from the page's left, 32px in as on its right. */
+.contentWide {
+  left: 32px;
+}
 .chips {
   display: flex;
   flex: none;
@@ -199,6 +239,22 @@
   background: var(--panel);
 }
 
+/* A section's title (Figma section-header): heading/2 in Text/Primary, its count after it in Text/Secondary. */
+.sectionTitle {
+  display: flex;
+  flex: none;
+  align-items: baseline;
+  gap: 8px;
+  height: 40px;
+  margin: 0;
+  font-size: var(--type-24);
+  font-weight: var(--fw-semibold);
+  line-height: 40px;
+  color: var(--text);
+}
+.sectionCount {
+  color: var(--silver);
+}
 .body {
   display: flex;
   flex: 1;
@@ -244,12 +300,13 @@
 .stale {
   opacity: 0.5;
 }
-/* RESALE NAME: the NAMEs variant's 197px cards, six to the design's 1282px row, 20px apart both ways. */
+/* RESALE NAME: the NAMEs variant's 197px cards, six to the design's 1282px row, 20px apart both ways there. As the
+   catalogue's, the columns may close to 12px on a row a little short of it, so six still fit rather than five spread wide. */
 .nameGrid {
   display: grid;
   grid-template-columns: repeat(auto-fill, 197px);
   justify-content: space-between;
-  gap: 20px;
+  gap: 20px 12px;
   align-content: start;
   transition: opacity var(--dur-fast) var(--ease-out);
 }
@@ -261,9 +318,15 @@
 .withPanel > aside {
   margin: 0 8px 0 3px;
 }
-/* Over the home the panel starts lower, level with the carousel's top band. */
+/* Over the home the panel starts lower, level with the carousel's top band, and is that much shorter at most, so its
+   actions stay in the row. */
 .homeBody.withPanel > aside {
   margin-top: 48px;
+  max-height: calc(100% - 48px);
+}
+/* A NAME's art in the item panel: the dialogs' 150px tile drawn at the panel's 302px image. */
+.resaleArt {
+  transform: scale(calc(302 / 150));
 }
 .pager {
   justify-content: center;

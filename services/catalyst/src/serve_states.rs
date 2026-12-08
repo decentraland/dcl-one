@@ -248,7 +248,11 @@ pub(super) async fn worlds_states(
                         .content
                         .max_in_flight_upload_bytes_per_source
                         .unwrap_or(worlds::core::upload_limits::DEFAULT_MAX_IN_FLIGHT_UPLOAD_BYTES_PER_SOURCE),
-                },
+                }
+                .for_one_of(
+                    config.node.fleet_api_processes,
+                    worlds::core::deploy::MAX_UPLOAD_SIZE_BYTES as u64,
+                ),
             )
             .and_then(|s| {
                 s.with_global_scenes_urn(config.worlds_content.global_scenes_urn.as_deref())
@@ -477,6 +481,7 @@ pub(super) async fn comms_states(
     presence: Arc<comms::presence::Presence>,
     eip1654: Option<Arc<dyn crate::auth::eip1654::Eip1654Validator>>,
     content_denylist: Arc<content::Denylist>,
+    logins: Arc<dyn comms::interfaces::LoginRecorder>,
     primary: bool,
     jobs: &Arc<jobs::Jobs>,
 ) -> anyhow::Result<CommsStage> {
@@ -542,9 +547,10 @@ pub(super) async fn comms_states(
     let gatekeeper = Arc::new(gatekeeper);
     gatekeeper.spawn_presence_recovery(jobs);
 
-    let archipelago = archipelago::build_state(archipelago_settings, gatekeeper.clone(), jobs)
-        .await
-        .context("wiring archipelago")?;
+    let archipelago =
+        archipelago::build_state(archipelago_settings, gatekeeper.clone(), logins, jobs)
+            .await
+            .context("wiring archipelago")?;
     // Social reads the union of Pulse islands and World presence from events and recovery.
     gatekeeper
         .presence
@@ -634,6 +640,7 @@ pub(super) fn social_states(
     explore: &explore::SharedState,
     onboarding: Arc<explore::api::onboarding::OnboardingState>,
     analytics: Option<social::analytics::Analytics>,
+    referral: Arc<communities::referral::Referral>,
 ) -> anyhow::Result<social::States> {
     config
         .social
@@ -646,27 +653,9 @@ pub(super) fn social_states(
         .clone()
         .unwrap_or_else(|| format!("http://{}", config.node.bind_addr()));
     let content_public_url = content.settings.content_public_url.clone();
-    let profile_images_settings = profile_images::Settings::parse(profile_images::RawSettings {
-        cache_dir: config.social.profile_images_cache_dir.clone(),
-        cache_ttl_seconds: config.social.profile_images_cache_ttl_seconds,
-        cache_max_bytes: config.social.profile_images_cache_max_bytes,
-        origin_url: config.social.profile_images_origin_url.clone(),
-        render_enabled: config.social.profile_images_render_enabled,
-        renderer: config.social.profile_images_renderer.clone(),
-        avatar_render_bin: config.social.profile_images_avatar_render_bin.clone(),
-        godot_bin: config.social.profile_images_godot_bin.clone(),
-        godot_project: config.social.profile_images_godot_project.clone(),
-        rendering_method: config.social.profile_images_rendering_method.clone(),
-        rendering_driver: config.social.profile_images_rendering_driver.clone(),
-        dclenv: config.social.profile_images_dclenv.clone(),
-        godot_headless: config.social.profile_images_godot_headless,
-        godot_display: config.social.profile_images_godot_display.clone(),
-        godot_extra_args: config.social.profile_images_godot_extra_args.clone(),
-        render_timeout_seconds: config.social.profile_images_render_timeout_seconds,
-        render_max_concurrent: config.social.profile_images_render_max_concurrent,
-        render_workdir: config.social.profile_images_render_workdir.clone(),
-        content_public_url: content_public_url.clone(),
-    })
+    let profile_images_settings = profile_images::Settings::parse(
+        crate::settings::profile_images_raw(config, content_public_url.clone()),
+    )
     .context("PROFILE_IMAGES_* configuration")?;
     let faces = communities::profiles::FaceUrls::new(
         market.settings.profile_cdn_base_url.as_deref(),
@@ -674,7 +663,7 @@ pub(super) fn social_states(
         profile_images_settings.derives_faces(),
     );
 
-    let communities = Arc::new(communities::State::new(
+    let communities = Arc::new(communities::State::with_referral(
         pool.clone(),
         storage.clone(),
         communities::Settings {
@@ -736,8 +725,8 @@ pub(super) fn social_states(
             referral: referral_settings(config),
         },
         eip1654.clone(),
-        http_client,
         explore.clone(),
+        referral,
     ));
 
     if let Some(analytics) = &analytics {
@@ -1038,8 +1027,22 @@ mod event_notice_configuration_tests {
             let explore = Arc::new(explore::ExploreState::new(pool.clone(), settings, None));
             let onboarding = Arc::new(explore::api::onboarding::OnboardingState::new(pool.clone()));
             let social = social_states(
-                &config, &pool, &storage, &http, &content, &market, comms, None, &explore,
-                onboarding, None,
+                &config,
+                &pool,
+                &storage,
+                &http,
+                &content,
+                &market,
+                comms,
+                None,
+                &explore,
+                onboarding,
+                None,
+                Arc::new(communities::referral::Referral::new(
+                    pool.clone(),
+                    http.clone(),
+                    referral_settings(&config),
+                )),
             )
             .unwrap();
             let settings = &social.notifications.settings;

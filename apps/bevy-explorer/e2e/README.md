@@ -96,7 +96,7 @@ page as it looked, the HUD included (on the web the engine's frame has none), an
 the page's last 200 console lines; a failed restore adds the same as `restore-page.jpg` and
 `restore-console.txt`. What the report keeps of the page's console, here and for a
 boot, has its credentials replaced as the engine's own benchmark log does
-(`crates/perf_output/src/scrub.rs`: an `access_token`, a named key or signature, an identity),
+(`crates/common/src/scrub.rs`: an `access_token`, a named key or signature, an identity),
 and a `Bearer` token. A failed visual scenario adds `frame.png`, `reference.png` and
 `diff.png`. A media retry scenario adds `realm-requests.jsonl`: each request its loopback realm
 received, with the entity file a content hash names, the status, the duration and whether the
@@ -352,7 +352,8 @@ stub, a `/changerealm` refused while banned, including for a new sign-in before 
 their absence on an empty parcel, and, on the standalone against the same stub, a refused scene
 adapter unloading its scene, a visit to a neighbouring parcel and return while still refused,
 completion of teleport arrival on return, followed by fresh admission and reloading on that
-parcel. `/ban_block_state` exposes `sceneAdmission.retainedRefusals` (scene id, scope and
+parcel; the minimap's `Banned from this scene` image is absent before the refusal, shows on the
+refused parcel, on arrival and on return, and is gone after the admission. `/ban_block_state` exposes `sceneAdmission.retainedRefusals` (scene id, scope and
 `retryDue` in elapsed engine seconds) for refusals retained while visiting another scene.
 The accepted adapter points at an unused loopback endpoint: this scenario
 checks admission and scene lifetime, not a successful LiveKit connection.
@@ -367,9 +368,9 @@ test is in the spec file's header. Port 50, Partial 33, Gap 4, Drop 2.
 
 | Fixture (tests) | Spec | Port | Partial | Gap | Drop | What changed |
 | --- | --- | --- | --- | --- | --- | --- |
-| ExplorePanel (7) | `explore-panel` | 6 | 1 | | | Pages instead of one panel, each opened by a row of the rail's Discover, Me or System panel; the top bar's Shop tab is not driven |
+| ExplorePanel (7) | `explore-panel` | 6 | 1 | | | Pages instead of one panel, each opened by a row of the rail's Discover, Camera or System panel or the rail's Backpack button; the top bar's Shop tab is not driven |
 | Shortcuts (7) | `shortcuts` | 7 | | | | |
-| Navbar (4) | `navbar` | | 3 | 1 | | A fixed rail set, no flags, the other entries rows of the Me, Discover and System panels; the help rows are in the System panel, which has no controls row |
+| Navbar (4) | `navbar` | | 3 | 1 | | A fixed rail set, no flags, the other entries rows of the Me, Discover and System panels; the help rows are in the System panel, whose Mouse / Key Controls row opens Settings, not a controls panel |
 | Minimap (5) | `minimap` | 4 | 1 | | | The rail's Map button shows the minimap; the dots menu adds the minimap's own settings; name and compass are unreadable text |
 | Navmap (1) | `navmap` | 1 | | | | `Sports`, not `Sport` |
 | Events (3) | `events` | 2 | 1 | | | The detail opens for the first event the service lists, when there is one |
@@ -378,7 +379,7 @@ test is in the spec file's header. Port 50, Partial 33, Gap 4, Drop 2.
 | Chat (6) | `chat` | 2 | 4 | | | Escape leaves the input but keeps the panel; history checked through `/chat_history` |
 | EmoteWheel (3) | `emote-wheel` | 2 | 1 | | | The emote playing is asserted through `/avatar_state` |
 | Camera (3) | `camera` | 3 | | | | The camera and the capture are the engine's (`/photo_mode`, `/take_photo`); the HUD opens and closes photo mode (the C key, the Take A Shot row of the rail's Camera panel) and shows the overlay's Shoot and Close |
-| Skybox (2) | `skybox` | | 2 | | | The slider has no name; the time is set with `/time` |
+| Skybox (2) | `skybox` | | 2 | | | The minimap's Night/Day footer, shown with the Map button; the time is set with `/time` |
 | BackpackWearables (3) | `backpack-wearables` | 2 | 1 | | | An equip is a draft until the Backpack closes; then the profile version and `/avatar_state` |
 | BackpackEmotes (4) | `backpack-emotes` | | 4 | | | Slots read `<n> <emote>`; a base-only account has one page |
 | BackpackOutfits (4) | `backpack-outfits` | 3 | 1 | | | Two closes to commit a look |
@@ -432,7 +433,7 @@ serves the same project as the parcel scene at `0,0`, its `scene.json` rewritten
 
 What the HUD would need for more Ports, found while porting: roles or labels on the minimap's
 name and coordinates, the chat message text, the communities titles and counts, the passport
-header and bio, the skybox slider and switch; `aria-selected` and `aria-pressed` readable through
+header and bio; `aria-selected` and `aria-pressed` readable through
 `/hud_read`; implicit roles for `section` and `header` in `hudAutomation.ts`.
 
 ## Visual suite
@@ -567,11 +568,12 @@ change on the left updates what is on the right in the same change, then runs th
 | The lobby's default layout or its Landing card (`library/explorer-core/features/lobby/layout.ts`, `LobbyCards.tsx`), or the layout editor's controls (`LobbyEditor.tsx`: `Customize lobby layout`, `Reset to Default`, `SAVE`) | `enterWorld` in `driver/session.ts`, which presses the first button named exactly `Jump In`: only the Landing card carries that name. The web driver starts each run on a fresh browser profile, so the default layout is shown. A native run reads the layout the client stored; when the lobby shows no `Jump In` for `NO_LANDING_POLLS` polls, `enterWorld` resets it to the shipped layout through the editor and saves it, then jumps in | `pnpm test`; the scenarios in CI |
 | A console command's name, arguments or reply, in the engine or in `hudAutomation.ts`; what `/hud_login` and `/hud_logout` do with the session (`useEngineSession.ts`: the stored sign-in, the welcome page, the lobby's pick, the sign-out) | `driver/explorer.ts`, `driver/session.ts` and their tests; the Explorer readme's "Agents and tests" and `docs/guidelines/running.md` "Test commands" | `pnpm test`; the HUD's tests (`react-web`: `pnpm test`) |
 | `/hover_entity`, `/click_entity`, `/debug_pointer`, `/raycast_stats`, `/raycast_budget`, `/scene_logs` or the `pointer-targets` and `raycast-storm` scenes | `driver/explorer.ts`, `test/explorer.test.ts`, `specs/visual/pointer.test.ts`, `specs/visual/raycast-budget.test.ts`, `rendering/bevy-explorer/docs/guidelines/interaction.md`; `scenes/README.md` for a scene. `/debug_pointer` is preview-only, and the driver wraps no preview-only command, so its reply is kept true in `interaction.md` and `rendering/bevy-explorer/docs/guidelines/running.md` | `pnpm test`; the two scenarios, e.g. `pnpm run e2e --visual --filter 'the box behind the wall'` and `--filter 'a zero budget holds'` (the scenarios of `pointer.test.ts` and `raycast-budget.test.ts` have their own names; a pattern on a file name selects nothing). On the web these commands reach the engine through `engine_console_command` and write Bevy input events, not the page's trusted input |
+| `/move_player_to`, its targets and `--wait` (`crates/restricted_actions/src/agent_commands.rs`), the move it shares with a scene's `movePlayerTo` (`RpcCall::move_player` in `crates/common/src/rpc/mod.rs`), `/camera_mode` and the level names `/camera_state` replies in `level` and `levelInEffect` (`first_person`, `third_person`, `drone`; `crates/user_input/src/debug_panel.rs`), or `/photo_mode`'s pose flags (`crates/camera_reel/src/diagnostics.rs`, with `PhotoCameraPlacer` in `mode.rs` and `PhotoCamera::place` in `photo_camera.rs`) | `moveTo`, `MoveReport`, `setCameraMode`, `CameraModeChange`, `placePhotoCamera` and `PhotoPoseState` in `driver/explorer.ts`, `test/explorer.test.ts`; `rendering/bevy-explorer/docs/guidelines/running.md` and the readme section | `pnpm test`; the engine's `cargo test -p restricted_actions`, `cargo test -p common rpc`, `cargo test -p user_input debug_panel` and `cargo test -p camera_reel` |
 | How a console line splits into arguments (`crates/console/src/line.rs`, `SystemApi::ConsoleLine`), or the reply conventions (`screen`, normalized coordinates: `crates/console/src/reply.rs`) | `quoteWord` and a command's `rest` in the engine's `deploy/web/engine/engine.js` and `extract_js_api` (`src/web.rs`); `normalizeLine`, `CONSOLE_SPACE` and the driver's own `quoteWord` in `driver/console.ts`; the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.md); the readme section | `pnpm test`; the engine's `cargo test -p console` |
 | `--automation-token`, `--automation-port`, their environment fallbacks, the `dcl/console` methods, or the `__dclTrustedInput` contract | `driver/native.ts`, `driver/web.ts`, `local-harness/web-driver` and its README; the readme section | `pnpm test`; the web driver's tests |
 | The smart-wearable fixture (`scenes/smart-wearable`: its title, name, log line or label), `/preview-wearables` or `buildScene` in `driver/realm.ts`, the `/smart_wearable*`, `/portables` or `/stop_portable` commands, or the HUD's `Portable experiences` button, popover or its `Stop`/`Restart` rows | `specs/smart-wearables.test.ts`, `test/realm.test.ts`, `scenes/README.md` | `pnpm test`; the scenario in CI |
 | The web media backend's reopen schedule, the states it reports or `/media_state`'s retry fields (`crates/media/src/retry.rs`, `crates/media/src/source_state.rs`, `crates/media/src/html`), `/media_retry_delay`, the `video` scene or `contentFailures` in `driver/realm.ts` | `specs/media-retry.test.ts`, `driver/explorer.ts` and `test/explorer.test.ts`, `test/realm.test.ts`, `scenes/README.md`, `decisions.md` "Media reopens on the web" | `cargo test -p media`; `pnpm test`; the scenarios in CI |
-| Selected Cast video frames and playback state in `/media_state` (`crates/av/src/debug_panel.rs`) | `MediaPlayerRow` in `driver/explorer.ts` and the media-state reply tests in `test/explorer.test.ts` | `pnpm run typecheck`; `pnpm test` |
+| Selected Cast video frames, playback state or the row types (`engine video`) in `/media_state` (`crates/av/src/debug_panel.rs`) | `MediaPlayerRow` in `driver/explorer.ts` and the media-state reply tests in `test/explorer.test.ts` | `pnpm run typecheck`; `pnpm test` |
 | A scene under `scenes/`, its parcels or spawn, `specs/visual/scenes.ts`, the 960x540 window or the tolerance | The references, re-recorded in CI (`record`) and committed in a PR; `scenes/README.md` | the visual scenarios in CI |
 | `/scene_loading_state`'s `firstRing` or the first-ring timing it reads (`crates/scene_runner/src/load_timing.rs`), `scripts/loading-time.ts`, `driver/loading-time.ts` or `loading-time.json` | `SceneStateReport` in `driver/explorer.ts`, `driver/loading-time.ts` and `test/loading-time.test.ts`; "Loading-time check" above; the Explorer readme's "Agents and tests" and `docs/guidelines/running.md` "Test commands" | `cargo test -p scene_runner load_timing`; `pnpm test` |
 | `/screenshot` (bare reply, options, or its `--count`, `--frame` and `--state` forms) | `screenshot`, `captureSequence`, `captureFrame`, `captureState` and `saveCaptureFrames` in `driver/explorer.ts`, `test/explorer.test.ts`; the Creator Hub's `BevyRenderer.ts` and the editor host read the bare reply | `pnpm test`; a Visual scenario for the bare frame, e.g. `pnpm run e2e --visual --filter 'core matches its reference'` (it writes `frame.png`; the comparison needs the CI references) |

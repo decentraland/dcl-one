@@ -8,6 +8,7 @@ import {
   ShopCardFavorite,
   ShopCardPrice,
   ShopCardSkeleton,
+  ShopDiscountBadge,
   type ShopCardLinkProps
 } from './ShopCard'
 
@@ -124,6 +125,18 @@ describe('ShopCard', () => {
       expect(screen.getByText('🔥')).toHaveAttribute('aria-hidden', 'true')
     })
 
+  })
+
+  describe('when the price is set at the start of its row', () => {
+    it('should mark the row so the price leads it, as the NAMEs card draws it', () => {
+      setup({ price: <ShopCardPrice kind="mana" network="ethereum" amount="250" />, priceAlign: 'start' })
+      expect(screen.getByText(/Price:/).closest('[data-price-align]')).toHaveAttribute('data-price-align', 'start')
+    })
+
+    it('should leave the row unmarked by default', () => {
+      setup({ price: <ShopCardPrice kind="mana" network="ethereum" amount="250" /> })
+      expect(screen.getByText(/Price:/).closest('[data-price-align]')).toBeNull()
+    })
   })
 
   describe('when the rarity is missing', () => {
@@ -591,7 +604,7 @@ describe('ShopCard motion', () => {
     it('should slide the actions up from the bottom and back', () => {
       const rest = blockOf(css, '.catalogue .actions')
       expect(rest).toContain('transform: translateY(100%)')
-      expect(rest).toMatch(/opacity 300ms ease-in-out,\s*transform 300ms ease-in-out/)
+      expect(rest).toMatch(/opacity 150ms ease-out,\s*transform 150ms ease-out/)
       const shown = blockOf(
         css,
         '.catalogue.hasActions:hover .actions,\n  .catalogue.hasActions:has(:focus-visible) .actions'
@@ -602,20 +615,14 @@ describe('ShopCard motion', () => {
       ).toContain('opacity: 1')
     })
 
-    it('should lift the card and bring its ring out from behind its edge', () => {
-      expect(blockOf(css, '.catalogue')).toContain('transition: transform 200ms ease-in-out')
-      expect(blockOf(css, '.catalogue:hover,\n  .catalogue:has(:focus-visible)')).toContain(
-        'transform: translateY(-4px)'
-      )
-      // A mouse click's focus (e.g. Cmd-click to a new tab) leaves the card down, as it leaves the ring off.
+    it('should draw the design\'s 4px stroke on the card\'s edge at once, and keep the card in place', () => {
+      const ring = blockOf(css, '.catalogue::after')
+      expect(ring).toContain('inset: -4px')
+      expect(ring).toContain('border-radius: calc(var(--dcl-radius-lg) + 4px)')
+      expect(ring).toContain('transition: none')
+      expect(css).not.toMatch(/\.catalogue:hover[^{]*\{[^}]*transform: translateY\(-/)
+      // A mouse click's focus (e.g. Cmd-click to a new tab) leaves the ring off.
       expect(css).not.toContain(':focus-within')
-      expect(blockOf(css, '.catalogue::after')).toMatch(/inset: 0;[\s\S]*inset 300ms ease-in-out/)
-      expect(
-        blockOf(
-          css,
-          '.catalogue:hover::after,\n  .catalogue:has(:focus-visible)::after,\n  .catalogue.selected::after'
-        )
-      ).toContain('inset: -8px')
     })
   })
 
@@ -630,15 +637,10 @@ describe('ShopCard motion', () => {
       expect(
         blockOf(
           reduced,
-          '.card::after,\n    .catalogue,\n    .catalogue .actions,\n    .catalogue .creator,\n    .catalogue .meta'
+          '.card::after,\n    .catalogue .actions,\n    .catalogue .creator,\n    .catalogue .meta'
         )
       ).toContain('transition: none')
-      expect(
-        blockOf(
-          reduced,
-          '.catalogue:hover,\n    .catalogue:has(:focus-visible),\n    .catalogue .actions'
-        )
-      ).toContain('transform: none')
+      expect(blockOf(reduced, '.catalogue .actions')).toContain('transform: none')
       expect(reduced).toContain('animation: none')
     })
   })
@@ -650,13 +652,9 @@ describe('ShopCard motion', () => {
       touch = mediaOf('hover: none')
     })
 
-    it('should neither lift nor ring a tapped card unless it is focused or selected', () => {
-      expect(blockOf(touch, '.catalogue:hover:not(:has(:focus-visible))')).toContain(
-        'transform: none'
-      )
+    it('should not ring a tapped card unless it is focused or selected', () => {
       const ring = blockOf(touch, '.catalogue:hover:not(.selected, :has(:focus-visible))::after')
       expect(ring).toContain('opacity: 0')
-      expect(ring).toContain('inset: 0')
     })
 
     it('should keep the actions shown and unmoved', () => {
@@ -704,5 +702,25 @@ describe('ShopCardFavorite', () => {
     expect(within(favorite).getByText('1,234')).toBeVisible()
     fireEvent.click(favorite)
     expect(onClick).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('ShopDiscountBadge', () => {
+  describe('when rendered at its large size in a place of its own', () => {
+    beforeEach(() => {
+      render(<ShopDiscountBadge label="-25%" size="lg" className="beside-rarity" />)
+    })
+
+    it('should show the flame and the cut, the flame out of the accessible text', () => {
+      const badge = screen.getByText('-25%').parentElement
+      expect(badge).toHaveTextContent('🔥-25%')
+      expect(screen.getByText('🔥')).toHaveAttribute('aria-hidden', 'true')
+    })
+
+    it('should take the size and the caller\'s class', () => {
+      const badge = screen.getByText('-25%').parentElement
+      expect(badge).toHaveAttribute('data-size', 'lg')
+      expect(badge).toHaveClass('beside-rarity')
+    })
   })
 })

@@ -91,6 +91,17 @@
   gap: var(--dcl-space-16);
 }
 
+.dayColumn {
+  position: relative;
+  min-width: 0;
+}
+
+.columnThumb {
+  top: var(--dcl-space-8);
+  right: var(--dcl-space-4);
+  bottom: var(--dcl-space-8);
+}
+
 .column {
   display: flex;
   flex-direction: column;

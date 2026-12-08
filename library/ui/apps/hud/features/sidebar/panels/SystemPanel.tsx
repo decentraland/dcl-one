@@ -4,6 +4,7 @@
 
 import { Icon } from '../../../design'
 import { bugReportUrl } from '@explorer-core/lib/bugReport'
+import { track } from '@explorer-core/lib/analytics'
 import { siteUrl } from '@hud-host'
 import settingsIcon from '../../../assets/sidebar-rail/system-settings.svg?no-inline'
 import controlsIcon from '../../../assets/sidebar-rail/system-controls.svg?no-inline'
@@ -43,7 +44,7 @@ export function SystemPanel({ settingsKey, controlsKey, onSettings, onControls, 
     onClose()
   }
   return (
-    <MenuPanel label="System">
+    <MenuPanel label="System" title="SYSTEM">
       <MenuList>
         <MenuRow icon={art(settingsIcon)} label="Settings" hint={settingsKey} onClick={pick(onSettings)} />
         {onControls != null && <MenuRow icon={art(controlsIcon)} label="Mouse / Key Controls" hint={controlsKey} onClick={pick(onControls)} />}
@@ -53,7 +54,10 @@ export function SystemPanel({ settingsKey, controlsKey, onSettings, onControls, 
       <MenuList>
         <MenuRow icon={art(faqIcon)} label="FAQ" onClick={pick(() => openTab(siteUrl('/help/')))} />
         <MenuRow icon={art(reportBugIcon)} label="Report Bug" onClick={pick(() => openTab(bugReportUrl()))} />
-        <MenuRow icon={art(supportIcon)} label="Contact Support" onClick={pick(() => openTab(siteUrl('/help/')))} />
+        <MenuRow icon={art(supportIcon)} label="Contact Support" onClick={pick(() => {
+          track('open_support')
+          openTab(siteUrl('/help/'))
+        })} />
         <MenuRow icon={art(discordIcon)} label="Discord" onClick={pick(() => openTab(DISCORD_URL))} />
       </MenuList>
     </MenuPanel>

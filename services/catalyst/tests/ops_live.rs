@@ -603,7 +603,7 @@ async fn the_operator_plane_end_to_end_against_a_running_node() {
         .filter_map(|j| j["name"].as_str().map(str::to_string))
         .collect();
     for job in [
-        "credits-fulfillment",
+        "credits-fulfillment-maintenance",
         "imposters-maintenance",
         "ab-cdn-maintenance",
     ] {
@@ -756,13 +756,13 @@ async fn the_gates_hold_when_the_switches_are_off() {
         .post_json("/credits/prices/quote", Vec::new(), json!({ "items": [] }))
         .await;
     assert_ne!(a.status, 503, "the quote is a read: {}", a.body);
-    // The same gate on the canonical paths: the checkout write 503, the quote read open.
+    // The same gate on the canonical paths: the pack order write 503, the quote read open.
     let a = node
         .signed(
             &w,
             "post",
-            "/shop-api/v1/checkouts",
-            Some(json!({ "items": [] })),
+            "/shop-api/v1/pack-orders",
+            Some(json!({ "packId": "credits_usd_5", "quantity": 1 })),
         )
         .await;
     is_503_envelope(&a, "OPS_WRITES_ENABLED");

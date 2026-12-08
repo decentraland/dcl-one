@@ -36,6 +36,30 @@ their temporary workspace; this does not redirect explicit scene exports to loca
 With Nix, `nix develop .#explorer` from the repository root has the tools and libraries of this
 loop on Linux and macOS, and one Cargo build directory for every worktree (see `source/readme.md`).
 
+### Wayland and X11
+
+On Linux one binary has the two window systems. The window is on Wayland when `WAYLAND_DISPLAY`
+names a reachable session, and on X11 otherwise; `WAYLAND_SOCKET` is cleared and its descriptor
+closed at startup before threads start so the window and the HUD's browser always use the same
+backend. When the Wayland
+session cannot be reached (a variable left from another session, or no `libwayland-client`) and
+`DISPLAY` is set, the client says so and starts on X11. The check is the connection only: a session
+that answers but cannot make the window has no fallback, and the client stops. To force X11 on a
+session that has Wayland, start the client with `WAYLAND_DISPLAY= WAYLAND_SOCKET=` (or
+`WAYLAND_DISPLAY=` empty).
+
+On a Wayland window:
+
+- The `Fullscreen` window setting uses borderless fullscreen (`WindowMode::BorderlessFullscreen`)
+  because Wayland has no exclusive fullscreen mode.
+- The compositor's cursor does not follow the gamepad pointer or the console's cursor steps:
+  Wayland lets no client move the pointer, so gamepad cursor warps are skipped there (and console
+  cursor steps log `could not set cursor position`). Use X11 for a gamepad pointer.
+- The HUD's browser has no clipboard of its own. The engine copies for it, and types the text of a
+  paste when it sees Ctrl+V or Shift+Insert on the window. A paste key that the console plays
+  (`/press_key`) pastes nothing in the HUD.
+- The session's clipboard takes a copy only after a real key or button event.
+
 ### Gateway routing
 
 For a deployment serving the APIs on one origin, run `just native-debug --gateway https://example.org`.
@@ -74,6 +98,16 @@ certificates are checked against the operating system's trust store.
 Native scene Fetch ignores automatic proxy settings, including proxy environment variables.
 It requires a direct connection on networks that mandate an HTTP proxy.
 
+On web, a scene's Fetch and WebSocket go through the same permission, the same limits (five
+requests and thirty-two sockets a scene, the caps on what a socket buffers and receives, and on
+a scene server the request deadline and response size) and the same `wss://` rule. The browser
+resolves names and makes the connections, so the address rule covers what a URL itself says:
+an address written in it, or `localhost`, is refused where native would refuse it. A name
+that resolves to a private address, and an address a redirect leads to, are left to the
+browser's own local-network protection. A request carries no cookies and no referrer. The
+client follows redirects; a scene server fails a request that is redirected. None of this
+applies to a page opened with `sceneJs`, which runs scenes outside the scene container.
+
 Use HTTPS for remote deployments. Plain HTTP sends signed headers and any request
 credentials in cleartext.
 
@@ -84,9 +118,15 @@ Pulse also accepts the `PULSE_SERVER` environment variable. Configure a private 
 `--ethereum-rpc wss://example.org/rpc` as appropriate for that deployment. Storage and Credits
 are the headless server's alone, so only the headless binary takes their flags. Storage
 delegates authorize an origin, so select the intended storage origin explicitly with
-`--storage https://storage.example.org`. A server that pays scene Credits signs its Credits
+`--storage https://storage.example.org`. A server sends its scenes' storage requests there
+itself, since scenes reach storage only through the engine. It takes HTTPS, or an in-cluster
+service over HTTP in the form `http://<name>.<namespace>.svc.cluster.local[:port]`; with any
+other storage value the server runs and answers its scenes' storage requests as unavailable
+([scene storage](security.md#scene-storage)). A server that pays scene Credits signs its Credits
 requests the same way: set `--credits https://credits.example.org` when it is not the base
-domain's, over HTTPS only. The authentication page and public Reels links
+domain's, over HTTPS only. Storage and Credits hostnames must resolve to public addresses, as a
+scene's own requests must; an in-cluster storage service may resolve to private addresses
+instead. The authentication page and public Reels links
 also keep their configured destinations, set with `--auth-page https://example.org/auth`
 and `--reels https://example.org/reels` when needed.
 
@@ -368,7 +408,7 @@ State, in every build:
   emote markers and direct messages are left out; `/dm_history` has those.
 - `/time [hours] [speed] [--force] [--resume]`: the time of day. Bare, it reports
   `time H:M -> H:M, speed S (elapsed: <seconds since midnight>)`: the time the sky shows. While
-  the scene the player stands in holds it (`/sky_state` `sceneLocked`), the Skybox menu is off
+  the scene the player stands in holds it (`/sky_state` `sceneLocked`), the minimap's Night/Day controls are off
   and a `/time` without `--force` moves the clock, not the sky. With the "Allow overriding
   scene controls" setting on nothing is locked and a time the clock is stopped at here wins
   until a scene's time arrives again or the clock runs again. `--force` (with a time) beats a scene's time whatever the setting, until the next
@@ -468,6 +508,9 @@ State, in every build:
   `filteredOutboundCrdt` and `invalidMessages` cover the engine's message policy across channels;
   `binaryPayloadLimit` is 13,269 bytes on egress. Counters are cumulative since startup, and
   filtering counts packets whose CRDT records changed.
+- `/scene_profile [seconds]`: the functions the script of the scene the player stands in
+  spent its time in, the Scene Script Profile debug section's reading
+  ([what it measures](scene-container.md#where-a-scenes-script-time-goes)).
 - `/item_purchase_state`: the scene item purchase (`openExplorerUi` with `EU_ITEM_PURCHASE`) as
   JSON, the Scene item purchase debug section's source: `hudListeners` (HUDs subscribed to
   requests; with none, a request is answered `REJECTED_FEATURE_DISABLED`), `active` (the request
@@ -573,6 +616,18 @@ State, in every build:
   controls the camera). With `on` or `off` it opens or closes the mode, which lands a frame
   later; the second word is the source the analytics record, `console` by default (the HUD's
   buttons pass `button`). The debug panel's "Photo mode" section binds it.
+  `--position x y z`, `--look-at x y z` and `--fov F` (Decentraland world coordinates, degrees
+  from 10 to 120) place the photo camera, opening photo mode first when it is closed (with `on`
+  or no state; not with `off`), and reply the same state once the camera is there, with `placed`
+  (where it landed, Decentraland world coordinates, where `position` is the engine's), `settled`
+  and `settleMs`. A part not given stays as it is; aiming levels the roll. `--timeout-seconds S`
+  (5 by default, at most 300, only with a pose flag) bounds the landing: when photo mode has not
+  opened by then, a scene camera or leaving the world keeps it closed, or a later request closes
+  it first (`/photo_mode off`, the photo mode key), `settled` is `false` and `warning` says why. Refused, `{"refused", "cause"}`, before anything opens: a position
+  more than 50 m from the player (`cause.limit` `reach`), a scene holding the camera
+  (`cause.holder` `scene`), the player out of the world, or another pose still landing
+  (`cause.holder` `photo_mode --position`). The debug panel's "Photo mode" section binds
+  `--position`, `--look-at` and `--fov` too, one flag an input.
 - `/take_photo [button|shortcut|console]`: a photo in photo mode, captured from the window, cut to
   the photo frame, encoded and uploaded to the camera-reel service; the reply is the same state,
   and a refusal names why (mode off, a photo in flight, the storage unknown or full, the capture
@@ -597,6 +652,30 @@ State, in every build:
   one loads, or if it fails, its part of the ground or cliffs is drawn in a flat colour). With a
   layer and a value it shows or hides that layer, in preview mode only. The debug panel's
   "Landscape" section binds it.
+- `/scene_logs [count] [--since seq] [--severity trace|debug|info|warn|error] [--client]
+  [--panel]`: the active scene's log lines (the debug panel's parcel with `--panel`), oldest
+  first, from the scene's own ring of its last 1000 lines. Every line, of any scene and of the
+  client, takes its `seq` from one counter. The first line is a header `latestSeq=N dropped=N
+  source=scene` (`scene+client` with `--client`, ` omitted=N` when `count` left older lines out):
+  `latestSeq` is the newest seq given out, to pass as the next read's `--since` (only lines after
+  it), and `dropped` counts the lines after the cursor that were evicted before this read (exact
+  without `--since`; with it, the most it can be). A `/reload` starts the scene's ring again: the
+  new scene's lines take later seqs, so the cursor still selects only them, but the lines the old
+  scene wrote after the cursor are gone and `dropped` does not count them. `count` keeps the
+  newest lines (20, or all with `--since`). `--client` adds the engine's own warnings and errors
+  from a ring of the last 1000 (never its info lines; a line is cut at 4096 bytes and a credential
+  in it is replaced). On the web a client line logged while the ring is being read or written is
+  not kept, and a read whose cursor it follows counts it in `dropped`. Every line reads
+  `<seq> [<time>] [scene] <severity> <text>` or `<seq> [<time>] [client:<target>] <severity>
+  <text>`, whatever the flags. A scene line's time is the scene's own clock, in seconds since it
+  started; a client line's is the engine's, in seconds since launch: the two clocks differ, and
+  the seq gives the order across them. A text's further lines are indented four spaces.
+  `--severity` is the least severity shown. A scene's lines are `info` (its `console.log`) or
+  `error` (what it writes with `console.error` or throws, and what the engine reports about it),
+  so `--severity error` reads every failure of the scene; the client's lines are `warn` or
+  `error`. So `trace`, `debug` and `info` show the same lines. With `--client`, a failure the
+  engine reports about a scene reads twice: once as the scene's `[scene] error` line and once as
+  the engine's own `[client:scene_runner] error` line.
 - `/media_state`: the loaded video players and audio streams as JSON, the Media player debug
   section's reading. On the web each row also carries the source's reopen state:
   `retryAttempt` (reopens since its last 5 s of playback), `retryFailures` (failures since the
@@ -626,6 +705,31 @@ Movement:
 - `/movement_state`: the active locomotion settings, the last completed movement step's
   `requested`, `actual` and `external` velocities in SDK axes, whether the player is on the ground
   and its height over it (the debug panel's Locomotion section).
+- `/move_player_to <x> <y> <z> [duration] [--camera-target x y z] [--avatar-target x y z] [--wait
+  [--timeout-seconds S]]` (preview only): moves the player to a Decentraland world point, over
+  `duration` seconds or at once, as a scene's `movePlayerTo` does and through the same mapping
+  (`RpcCall::move_player`): `--camera-target` turns the camera along the line from the new position
+  (the feet) to a point, and `--avatar-target` turns the avatar to face one (the camera target
+  without it). The camera takes that direction in every mode, so the point is not centred from the
+  eyes or from an orbiting camera. Without `--wait` it replies `moved to (x, y, z)` or, with a
+  duration, `arrived at (x, y, z)`. With `--wait` it replies JSON once the player has moved, stands
+  on the ground and has been still (under 0.3 m/s) for 0.25 s: `position` (Decentraland world
+  coordinates), `parcel`, `settled`, `settleMs`. A move to a point in the air has not settled until
+  the player lands. When `--timeout-seconds` runs out first, `settled` is `false` and `warning`
+  names what it waited for: the move, the landing or the stillness. It defaults to 10 s after the
+  duration, held to 300, and takes at most 300. `settled` says the player is still, not that the
+  scene there is ready: the move does not wait for a scene that has not loaded, and the player can
+  settle before its colliders exist. For a ready scene use `/teleport --wait`. A move another move
+  replaces fails with `move cancelled` either way. The player removed while it waits fails with
+  `the player was removed`.
+- `/camera_mode first_person|third_person|drone`: sets the player's zoom level, as zooming in or
+  out does (the drone level is third person to scenes). It replies JSON at once, `before`, `after`
+  and `changed`; the camera then blends to the level as it does after a zoom (`/camera_state`
+  `blending`, whose `level` and `levelInEffect` use the same names: `first_person`,
+  `third_person` and `drone`). It is refused, `{"refused", "cause"}`, while photo mode holds the camera
+  (`cause.holder` `photo_mode`) and while a scene's camera mode area or virtual camera does
+  (`cause.holder` `scene`, with the scene's `scene` title, `sceneHash` and the `mode` it holds:
+  a level or `cinematic`). The debug panel's "Camera" section binds it as "Zoom level".
 
 Scene animations:
 
