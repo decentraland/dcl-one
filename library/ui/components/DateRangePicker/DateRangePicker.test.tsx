@@ -170,6 +170,22 @@ describe('DateRangePicker', () => {
     })
   })
 
+  describe('when the footer actions render', () => {
+    it('should size Cancel and Apply as the mobile medium Button in the compact picker and keep the desktop small one otherwise', () => {
+      const props = { value: { start: '2026-10-06', end: '2026-10-10' }, locale: 'en-US', onApply: vi.fn(), onCancel: vi.fn() }
+      const compact = render(<DateRangePickerMobile {...props} />)
+      for (const name of ['Cancel', 'Apply']) {
+        const button = within(compact.container).getByRole('button', { name })
+        expect([button.dataset.size, button.dataset.viewport]).toEqual(['md', 'mobile'])
+      }
+      const wide = render(<DateRangePicker {...props} />)
+      for (const name of ['Cancel', 'Apply']) {
+        const button = within(wide.container).getByRole('button', { name })
+        expect([button.dataset.size, button.dataset.viewport]).toEqual(['sm', 'desktop'])
+      }
+    })
+  })
+
   describe('when a compact picker with presets widens', () => {
     it('should show the calendar and Apply beside the presets', () => {
       const props = {
