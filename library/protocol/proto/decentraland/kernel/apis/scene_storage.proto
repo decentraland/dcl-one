@@ -15,6 +15,9 @@ enum SceneStorageError {
     // answered with more than the host accepts. The request may have been
     // processed.
     SSE_NETWORK = 3;
+    // The storage service answered an error status (typed operations only;
+    // see SceneStorageFailure.status).
+    SSE_SERVICE = 4;
 }
 
 message SceneStorageRequest {
@@ -39,10 +42,83 @@ message SceneStorageResponse {
     optional SceneStorageError error = 4;
 }
 
+// The typed operations' failure.
+message SceneStorageFailure {
+    SceneStorageError error = 1;
+    // The storage service's HTTP status, when it answered.
+    optional uint32 status = 2;
+    // A short reason, for logs.
+    optional string message = 3;
+}
+
+// In the typed operations, `player` absent is the scene's storage; set (a 0x
+// address), that player's storage in the scene. Values are JSON text.
+
+message GetValueRequest {
+    string key = 1;
+    optional string player = 2;
+}
+
+message GetValueResponse {
+    // Absent when not found.
+    optional string value_json = 1;
+    optional SceneStorageFailure failure = 2;
+}
+
+message SetValueRequest {
+    string key = 1;
+    string value_json = 2;
+    optional string player = 3;
+}
+
+message DeleteValueRequest {
+    string key = 1;
+    optional string player = 2;
+}
+
+message WriteValueResponse {
+    optional SceneStorageFailure failure = 1;
+}
+
+message ListValuesRequest {
+    optional string prefix = 1;
+    optional uint32 limit = 2;
+    optional uint32 offset = 3;
+    optional string player = 4;
+}
+
+message StoredValue {
+    string key = 1;
+    string value_json = 2;
+}
+
+message ListValuesResponse {
+    repeated StoredValue values = 1;
+    uint32 offset = 2;
+    uint32 total = 3;
+    optional SceneStorageFailure failure = 4;
+}
+
+message GetEnvRequest {
+    string key = 1;
+}
+
+message GetEnvResponse {
+    // Absent when not set.
+    optional string value = 1;
+    optional SceneStorageFailure failure = 2;
+}
+
 service SceneStorageService {
     // Sends a request to the scene's world storage service, signed for the
     // scene. The scene names no host: its authoritative server sends the
     // request to the storage service it is configured with. In an explorer
     // the call always resolves with SSE_UNAVAILABLE.
+    // Kept for compatibility; the typed operations below are preferred.
     rpc Request(SceneStorageRequest) returns (SceneStorageResponse) {}
+    rpc GetValue(GetValueRequest) returns (GetValueResponse) {}
+    rpc SetValue(SetValueRequest) returns (WriteValueResponse) {}
+    rpc DeleteValue(DeleteValueRequest) returns (WriteValueResponse) {}
+    rpc ListValues(ListValuesRequest) returns (ListValuesResponse) {}
+    rpc GetEnv(GetEnvRequest) returns (GetEnvResponse) {}
 }
