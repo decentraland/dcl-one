@@ -138,8 +138,9 @@ fn load_priority_orders_tier_then_parcel_then_facing_then_distance() {
         sqr_distance: FloatOrd(sqr_distance),
     };
     let ordered = [
-        // the player's own avatar before the scenes they stand in
+        // the player's own avatar before startup scenes and the scenes they stand in
         LoadPriority::OWN_AVATAR,
+        LoadPriority::STARTUP,
         LoadPriority::TOP,
         // every other avatar before every other scene, nearest avatar first
         key(Tier::Avatar, 0, false, 0.0),
@@ -160,6 +161,10 @@ fn load_priority_orders_tier_then_parcel_then_facing_then_distance() {
             pair[1]
         );
     }
+    assert_eq!(
+        PartitionData::NEAREST.load_priority(Tier::Startup),
+        LoadPriority::STARTUP
+    );
     assert_eq!(
         PartitionData::NEAREST.load_priority(Tier::Active),
         LoadPriority::TOP

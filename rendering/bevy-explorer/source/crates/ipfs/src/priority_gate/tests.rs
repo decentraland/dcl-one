@@ -670,3 +670,57 @@ async fn a_queue_entry_without_its_ticket_is_skipped_inside_a_release() {
     assert_eq!(gate.waiting(), 0);
     drop(permit);
 }
+
+#[tokio::test]
+async fn startup_scene_downloads_strictly_outrank_current_scene_neighbors_and_imposters() {
+    let gate = PriorityGate::new(1);
+    register(
+        &gate,
+        &[
+            ("movement-scene", LoadPriority::STARTUP),
+            ("current-scene", LoadPriority::TOP),
+            ("neighbor-scene", key(1, false, 100.0)),
+        ],
+    );
+    let holder = gate.try_acquire().unwrap();
+    let log = Log::default();
+    // Queue in reverse priority order: imposter, neighbor, current-scene glTF, then movement-scene
+    // animation preload. Every slot grant must still go strictly in tier order.
+    let tasks = [
+        reader(&gate, "imposter", gate.ticket(None), &log),
+        reader(
+            &gate,
+            "neighbor-scene",
+            gate.ticket(scene("neighbor-scene")),
+            &log,
+        ),
+        reader(
+            &gate,
+            "current-scene",
+            gate.ticket(scene("current-scene")),
+            &log,
+        ),
+        reader(
+            &gate,
+            "movement-scene",
+            gate.ticket(scene("movement-scene")),
+            &log,
+        ),
+    ];
+    settle(&gate, 4).await;
+
+    drop(holder);
+    for task in tasks {
+        task.await.unwrap();
+    }
+
+    assert_eq!(
+        *log.lock_ignore_poison(),
+        vec![
+            "movement-scene",
+            "current-scene",
+            "neighbor-scene",
+            "imposter"
+        ]
+    );
+}

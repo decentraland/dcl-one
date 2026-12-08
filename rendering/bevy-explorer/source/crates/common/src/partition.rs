@@ -48,7 +48,11 @@ pub enum Tier {
     /// the player's own body, wearables and the emotes they play: few, small, and what the
     /// player is waiting on, so ahead of the scenes they stand in
     OwnAvatar,
-    /// the scenes the player stands in, portables and global scenes
+    /// startup scenes (system/super-user scenes and startup portables such as the movement
+    /// controller): ahead of the player's target scene so their animation preloads and UI bridge
+    /// assets win every bandwidth slot without serially blocking target scene spawn
+    Startup,
+    /// the scenes the player stands in, and non-startup portables
     Active,
     /// the other avatars' bodies, wearables and emotes: all before any other scene, nearest
     /// avatar first
@@ -84,7 +88,16 @@ impl LoadPriority {
         sqr_distance: FloatOrd(0.0),
     };
 
-    /// The player's scenes: the top of everything but the player's own avatar.
+    /// Startup scenes (system/super-user scenes and startup portables): ahead of the
+    /// player's target scene (`TOP`), after the player's own avatar (`OWN_AVATAR`).
+    pub const STARTUP: Self = Self {
+        tier: Tier::Startup,
+        parcel_distance: 0,
+        is_behind: false,
+        sqr_distance: FloatOrd(0.0),
+    };
+
+    /// The player's scenes: the top of everything except the player's own avatar and startup scenes.
     pub const TOP: Self = Self {
         tier: Tier::Active,
         parcel_distance: 0,

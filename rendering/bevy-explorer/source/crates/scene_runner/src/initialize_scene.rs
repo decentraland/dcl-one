@@ -2172,7 +2172,7 @@ pub fn process_scene_lifecycle(
     imposter_scene: Res<CurrentImposterScene>,
     preview_mode: Res<PreviewMode>,
     mut current_scene_loading_res: ResMut<CurrentSceneLoading>,
-    startup_scenes: Option<Res<StartupScenes>>,
+    (startup_scenes, world_hold): (Option<Res<StartupScenes>>, Option<Res<WorldHold>>),
     bans: SceneBanGate,
     time: Res<Time>,
     config: Res<AppConfig>,
@@ -2383,11 +2383,20 @@ pub fn process_scene_lifecycle(
                 Some(hash) => portables.contains_key(hash) && !existing_ids.contains(hash),
             })
     });
-    // hold the world until the startup set has come up: its requests (a movement
-    // controller's animation preloads above all) must be queued ahead of the world's, which
-    // would otherwise swamp them for the whole of the load
-    if startup_loading {
+    // While `WorldHold` is active (lobby / terms gate), never spawn any parcel/world scene —
+    // only super-user scenes and portables run.
+    if world_hold.is_some() {
         required_scene_ids.retain(|scene, super_user| *super_user || portable_ids.contains(scene));
+    } else if startup_loading {
+        // Allow `current_scene` (the player's target parcel/world scene) to spawn and load
+        // concurrently with startup scenes (`bridge-scene`, `movement-scene`), while still
+        // deferring neighbor rings and imposters until both startup and target loads finish.
+        // `PriorityGate` (`Tier::Startup` < `Tier::Active`) ensures startup animation preloads
+        // still win every download slot ahead of `current_scene`'s glTFs without serially
+        // blocking `current_scene`'s EntityDefinition -> JS -> worker pipeline.
+        required_scene_ids.retain(|scene, super_user| {
+            *super_user || current_scene.as_ref() == Some(scene) || portable_ids.contains(scene)
+        });
     }
 
     let mut defer_to_current_scene = false;

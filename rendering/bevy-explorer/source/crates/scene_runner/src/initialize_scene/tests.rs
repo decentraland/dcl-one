@@ -1816,3 +1816,176 @@ fn load_scene_json_starts_sdk7_main_js_in_parallel_with_main_crdt() {
         other => panic!("expected MainCrdt state for SDK6 scene, got {other:?}"),
     }
 }
+
+fn startup_scene_entry(
+    source: &str,
+    hash: Option<&str>,
+    super_user: bool,
+) -> common::structs::StartupScene {
+    common::structs::StartupScene {
+        source: source.to_owned(),
+        super_user,
+        preview: false,
+        hot_reload: None,
+        hash: hash.map(str::to_owned),
+        failed: false,
+        flagged: false,
+    }
+}
+
+fn ready_context(entity: Entity, hash: &str, parcel: IVec2) -> RendererSceneContext {
+    let mut ctx = RendererSceneContext::new(
+        SceneId(entity),
+        hash.to_owned(),
+        String::new(),
+        false,
+        0,
+        hash.to_owned(),
+        parcel,
+        [parcel].into_iter().collect(),
+        Vec::new(),
+        SceneBounds::default(),
+        Vec::new(),
+        entity,
+        0.0,
+        false,
+        "",
+        false,
+        false,
+    );
+    ctx.tick_number = 7;
+    ctx
+}
+
+#[test]
+fn current_scene_spawns_concurrently_with_startup_scenes_while_neighbors_and_imposters_defer() {
+    let mut world = lifecycle_world();
+    // Both bridge-scene (super-user) and movement-scene (startup portable) are still loading.
+    world.insert_resource(StartupScenes {
+        scenes: vec![
+            startup_scene_entry("bridge", Some("bridge"), true),
+            startup_scene_entry("movement", Some("movement"), false),
+        ],
+    });
+    world.resource_mut::<PortableScenes>().insert(
+        "bridge".to_owned(),
+        PortableSource::new("bridge".to_owned(), None, None, true),
+    );
+    world.resource_mut::<PortableScenes>().insert(
+        "movement".to_owned(),
+        PortableSource::new("movement".to_owned(), None, None, false),
+    );
+
+    // First lifecycle pass: bridge, movement, AND current_scene all spawn concurrently,
+    // while neighbor is deferred and CurrentSceneLoading (imposter gate) stays true.
+    world.run_system_once(process_scene_lifecycle).unwrap();
+
+    let spawned: HashSet<_> = spawned_hashes(&world).into_iter().collect();
+    assert!(
+        spawned.contains("bridge") && spawned.contains("movement"),
+        "startup scenes must spawn: {spawned:?}"
+    );
+    assert!(
+        spawned.contains("current"),
+        "current_scene must spawn concurrently with startup scenes: {spawned:?}"
+    );
+    assert!(
+        !spawned.contains("neighbour"),
+        "neighbor must remain deferred while startup & current scenes load: {spawned:?}"
+    );
+    assert!(
+        world.resource::<CurrentSceneLoading>().0,
+        "imposters must remain deferred while startup & current scenes load"
+    );
+
+    // Even if current_scene finishes before startup scenes do, neighbor & imposters MUST still defer.
+    let current_ent = world.resource::<LiveScenes>().scenes["current"];
+    let current_ctx = ready_context(current_ent, "current", IVec2::ZERO);
+    world.entity_mut(current_ent).insert(current_ctx);
+
+    world.run_system_once(process_scene_lifecycle).unwrap();
+    assert!(
+        !spawned_hashes(&world).contains(&"neighbour".to_owned()),
+        "neighbor must stay deferred while startup scenes are still loading"
+    );
+    assert!(
+        world.resource::<CurrentSceneLoading>().0,
+        "imposters must stay deferred while startup scenes are still loading"
+    );
+
+    // Once startup scenes finish loading too, neighbor spawns and imposter gate clears.
+    for hash in ["bridge", "movement"] {
+        let ent = world.resource::<LiveScenes>().scenes[hash];
+        let ctx = ready_context(ent, hash, IVec2::ZERO);
+        world.entity_mut(ent).insert(ctx);
+    }
+    world.run_system_once(process_scene_lifecycle).unwrap();
+    assert!(
+        spawned_hashes(&world).contains(&"neighbour".to_owned()),
+        "neighbor must spawn once startup & current scenes are ready"
+    );
+    assert!(
+        !world.resource::<CurrentSceneLoading>().0,
+        "imposter gate must clear once startup & current scenes are ready"
+    );
+}
+
+#[test]
+fn current_scene_spawns_even_while_startup_scene_is_still_unresolved() {
+    let mut world = lifecycle_world();
+    // A startup scene whose hash hasn't even resolved yet (hash: None, failed: false).
+    world.insert_resource(StartupScenes {
+        scenes: vec![startup_scene_entry("bridge", None, true)],
+    });
+
+    world.run_system_once(process_scene_lifecycle).unwrap();
+
+    assert_eq!(spawned_hashes(&world), vec!["current".to_owned()]);
+    assert!(world.resource::<CurrentSceneLoading>().0);
+}
+
+#[test]
+fn world_hold_still_blocks_current_scene_while_allowing_startup_scenes() {
+    let mut world = lifecycle_world();
+    world.insert_resource(WorldHold);
+    world.insert_resource(StartupScenes {
+        scenes: vec![
+            startup_scene_entry("bridge", Some("bridge"), true),
+            startup_scene_entry("movement", Some("movement"), false),
+        ],
+    });
+    world.resource_mut::<PortableScenes>().insert(
+        "bridge".to_owned(),
+        PortableSource::new("bridge".to_owned(), None, None, true),
+    );
+    world.resource_mut::<PortableScenes>().insert(
+        "movement".to_owned(),
+        PortableSource::new("movement".to_owned(), None, None, false),
+    );
+
+    world.run_system_once(process_scene_lifecycle).unwrap();
+
+    let spawned: HashSet<_> = spawned_hashes(&world).into_iter().collect();
+    assert!(spawned.contains("bridge") && spawned.contains("movement"));
+    assert!(
+        !spawned.contains("current"),
+        "WorldHold must block current_scene from spawning"
+    );
+    assert!(
+        !spawned.contains("neighbour"),
+        "WorldHold must block neighbor scenes from spawning"
+    );
+
+    // Releasing WorldHold allows current_scene to spawn immediately (even while startup scenes still load).
+    world.remove_resource::<WorldHold>();
+    world.run_system_once(process_scene_lifecycle).unwrap();
+    let spawned: HashSet<_> = spawned_hashes(&world).into_iter().collect();
+    assert!(
+        spawned.contains("current"),
+        "releasing WorldHold must allow current_scene to spawn"
+    );
+    assert!(
+        !spawned.contains("neighbour"),
+        "neighbor must stay deferred while current_scene/startup scenes load"
+    );
+}
