@@ -10,7 +10,6 @@ import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 
 import { Button } from '../../../components/Button/Button'
 import { GeneralWarningError } from '../../../foundations/icons/general'
-import { useMediaQuery } from '../../../hooks/useMediaQuery'
 import atIcon from '../assets/names/web/claim-at.svg'
 import creditsIcon from '../assets/names/web/claim-credits.svg'
 import verifiedIcon from '../assets/names/web/nametag-verified.svg'
@@ -83,8 +82,6 @@ export function ShopNamesHero({
 }: ShopNamesHeroProps) {
   const titleId = useId()
   const messageId = useId()
-  // Figma's mobile CTA is the xl button (56px, a 20px coin); the desktop one is lg, in the field's row.
-  const mobile = useMediaQuery('(max-width: 1023px)')
   const said = error ?? message
   const [focused, setFocused] = useState(false)
   const [brokenAvatar, setBrokenAvatar] = useState<string | null>(null)
@@ -153,7 +150,7 @@ export function ShopNamesHero({
           </div>
           <Button
             type="submit"
-            size={mobile ? 'xl' : 'lg'}
+            size="lg"
             className={styles.cta}
             disabled={!canClaim}
             aria-label={claimLabel}
@@ -162,7 +159,7 @@ export function ShopNamesHero({
             Claim NAME
             {price !== null ? (
               <span className={styles.price}>
-                <img src={creditsIcon} alt="" width={mobile ? 20 : 16} height={mobile ? 20 : 16} />
+                <img src={creditsIcon} alt="" width={16} height={16} />
                 {price.toLocaleString('en-US')}
               </span>
             ) : null}

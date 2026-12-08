@@ -28,6 +28,8 @@ type Layout = {
   /** Where the white field starts, inside the ring's box, and where the counter's text starts, while it shows. */
   whiteFieldLeft: number;
   counterLeft: number | null;
+  /** The Credits coin's width on CLAIM NAME. */
+  coin: number;
 };
 
 /** The field's box (its ring's), CLAIM NAME's, the claim block's height, the controls under the field and the counter. */
@@ -50,6 +52,7 @@ const MEASURE = `(() => {
     claimFollowsLine: controls.every((e) => e.compareDocumentPosition(claim) & Node.DOCUMENT_POSITION_FOLLOWING),
     whiteFieldLeft: field.firstElementChild.getBoundingClientRect().left,
     counterLeft: counter ? text.getBoundingClientRect().left : null,
+    coin: claim.querySelector("img").getBoundingClientRect().width,
   };
 })()`;
 
@@ -62,12 +65,12 @@ async function show(state: string): Promise<Layout> {
 }
 
 describe.each([
-  // [viewport, width, height, the claim block's height in the Figma frame at that width]
-  ["large desktop", 1920, 1080, 113],
-  ["desktop", 1280, 800, 113],
-  ["phone", 390, 844, 201],
-  ["narrowest phone", 320, 640, null],
-] as const)("the NAME field at %s (%i px)", (_, width, height, figmaBlock) => {
+  // [viewport, width, height, the claim block's height in the Figma frame at that width, CLAIM NAME's height and coin]
+  ["large desktop", 1920, 1080, 113, 48, 16],
+  ["desktop", 1280, 800, 113, 48, 16],
+  ["phone", 390, 844, 201, 56, 20],
+  ["narrowest phone", 320, 640, null, 56, 20],
+] as const)("the NAME field at %s (%i px)", (_, width, height, figmaBlock, ctaHeight, coin) => {
   it("keeps the field and CLAIM NAME in place in every state, and CLAIM NAME disabled while a control is under the field", async () => {
     await page.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
     await page.load();
@@ -80,6 +83,10 @@ describe.each([
     );
     const idle = await show("idle");
     expect(idle.field.height).toBe(56);
+    // CLAIM NAME is Figma's lg button in the field's row on desktop and the xl one under it on a phone, sized by CSS so
+    // the server's HTML already has it.
+    expect(idle.claim.height).toBe(ctaHeight);
+    expect(idle.coin).toBe(coin);
     // The taken frame's block: 113 px on desktop (the 56 px field, then the error and MAKE OFFER), 201 px on the phone
     // (the error on two lines, then CLAIM NAME, 56 px, under them).
     if (figmaBlock !== null && (inter || width > 1023)) expect(idle.claimBlock).toBe(figmaBlock);

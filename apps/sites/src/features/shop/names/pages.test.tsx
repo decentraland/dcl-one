@@ -210,6 +210,8 @@ describe("NAME registration search", () => {
     type("Nacho");
     expect(await screen.findByText("We couldn’t check that NAME right now.")).toBeInTheDocument();
     expect(screen.queryByText("5/15")).toBeNull();
+    // TRY AGAIN sits between the field and CLAIM NAME, which can't be reached while it shows.
+    expect(screen.getByTestId("names-claim")).toBeDisabled();
     down = false;
     const calls = offerSource.mock.calls.length;
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));

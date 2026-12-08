@@ -491,9 +491,22 @@
       margin-top: var(--dcl-space-8);
     }
 
-    .cta {
+    /* Figma's mobile CTA is the xl button (56px, a 20px coin); the desktop one is lg, in the field's row. Sized here,
+       not by a size prop read from the viewport, so the server's HTML already paints it at its phone size. Through
+       `.claim >` and the attribute, to outrank Button's own `.root[data-size='lg']`. */
+    .claim > .cta[data-size] {
+      --button-height: 56px;
+      --button-gap: var(--dcl-space-12);
       width: 100%;
       margin-top: var(--dcl-space-12);
+      padding-inline: var(--dcl-space-32);
+      border-radius: var(--dcl-radius-lg);
+      font-size: var(--dcl-font-size-button-xl);
+    }
+
+    .price img {
+      width: 20px;
+      height: 20px;
     }
 
     .title {

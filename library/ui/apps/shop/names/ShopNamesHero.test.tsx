@@ -21,6 +21,32 @@ describe('ShopNamesHero', () => {
     expect(container.querySelector('img[src*="default-avatar-body"]')).not.toBeNull()
   })
 
+  it("draws the same markup whatever the viewport, so the server's HTML already has the phone's CLAIM NAME", () => {
+    const original = window.matchMedia
+    const markup = (matches: boolean) => {
+      window.matchMedia = ((media: string) => ({
+        matches,
+        media,
+        onchange: null,
+        addListener: () => {},
+        removeListener: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: () => false
+      })) as typeof window.matchMedia
+      const { container, unmount } = hero({ value: 'Nacho', canClaim: true, price: 100 })
+      // useId's ids differ from one root to the next; everything else must not.
+      const html = container.innerHTML.replace(/(id|for|aria-labelledby|aria-describedby)="[^"]*"/g, '$1=""')
+      unmount()
+      return html
+    }
+    try {
+      expect(markup(true)).toBe(markup(false))
+    } finally {
+      window.matchMedia = original
+    }
+  })
+
   it('mirrors the NAME in the nametag and counts it', () => {
     hero({ value: 'Nacho' })
     expect(screen.getByTestId('names-nametag')).toHaveTextContent('Nacho')
