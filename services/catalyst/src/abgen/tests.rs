@@ -90,9 +90,9 @@ async fn the_reconcile_queues_only_active_local_entities_once() {
     local(&pool, &emote, false).await;
 
     // Never queued: synced from a peer (no provenance row; a scene, a wearable
-    // and an emote), a profile this node accepted (it records no provenance,
-    // `records_provenance`), a local scene and a local wearable a newer
-    // deployment overwrote, and a scene that was unpublished.
+    // and an emote), a profile with a provenance row (a type the hand-off does
+    // not convert, whatever records provenance), a local scene and a local
+    // wearable a newer deployment overwrote, and a scene that was unpublished.
     deployment(&pool, "scene", &id("bafysynced"), None).await;
     deployment(&pool, "wearable", &id("bafysyncedwearable"), None).await;
     deployment(&pool, "emote", &id("bafysyncedemote"), None).await;
@@ -106,7 +106,9 @@ async fn the_reconcile_queues_only_active_local_entities_once() {
     )
     .await;
     local(&pool, &overwritten_wearable, false).await;
-    deployment(&pool, "profile", &id("bafyprofile"), None).await;
+    let profile = id("bafyprofile");
+    deployment(&pool, "profile", &profile, None).await;
+    local(&pool, &profile, false).await;
     let newer = deployment(&pool, "scene", &id("bafynewer"), None).await;
     let overwritten = id("bafyoverwritten");
     deployment(&pool, "scene", &overwritten, Some(newer)).await;
@@ -1396,6 +1398,50 @@ async fn items_at_their_awaiting_cap_hold_back_items_and_not_scenes() {
     worker.send_due(&CancellationToken::new()).await.unwrap();
     assert_eq!(fake.hits(), 2);
     assert_eq!(row(&pool, &item).await.0, "sent");
+}
+
+/// A deployer's wearables and emotes count toward a per-owner cap of their own: with
+/// `MAX_AWAITING_PER_OWNER` of its items awaiting, its next item waits and its scene is sent.
+#[tokio::test]
+async fn a_deployers_items_at_their_cap_do_not_hold_back_its_scenes() {
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    let fake = lambda::fake::Fake::start(202).await;
+    let worker = worker(&pool, &fake.origin);
+    let items_owner = format!("0xabc{ITEMS_OWNER_SUFFIX}");
+    let set_owner = async |entity: &str, owner: &str| {
+        sqlx::query("UPDATE ops.abgen_conversion SET owner = $2 WHERE entity_id = $1")
+            .bind(entity)
+            .bind(owner)
+            .execute(&pool)
+            .await
+            .unwrap();
+    };
+    for _ in 0..MAX_AWAITING_PER_OWNER {
+        let entity = id("bafycollectionitem");
+        sent(&pool, &entity, 1, 10).await;
+        set_owner(&entity, &items_owner).await;
+    }
+    // The item is the older, so it would be claimed first without its owner's cap.
+    let (item, scene) = (id("bafynextitem"), id("bafyscene"));
+    queue_active(&pool, &item).await;
+    queue_active(&pool, &scene).await;
+    set_owner(&item, &items_owner).await;
+    set_owner(&scene, "0xabc").await;
+    sqlx::query(
+        "UPDATE ops.abgen_conversion \
+         SET next_attempt_at = timezone('UTC', now()) - interval '1 minute' WHERE entity_id = $1",
+    )
+    .bind(&item)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    worker.send_due(&CancellationToken::new()).await.unwrap();
+    assert_eq!(fake.hits(), 1, "only the deployer's scene is sent");
+    assert_eq!(row(&pool, &scene).await.0, "sent");
+    assert_eq!(row(&pool, &item).await, ("queued".into(), 0, None));
 }
 
 #[tokio::test]

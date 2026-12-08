@@ -231,16 +231,25 @@ pub const FAMILIES: &[Descriptor] = &[
     FAILED.descriptor,
 ];
 
-/// Locally published Genesis entities that are active: not
+/// The entity types of `content.deployments` the hand-off converts, as an SQL
+/// list. A local deploy records provenance for these types alone
+/// (`content::write_deployer::records_provenance`), but the hand-off states its own:
+/// a row of another type that has provenance is not queued.
+macro_rules! converted_types {
+    () => {
+        "('scene', 'wearable', 'emote')"
+    };
+}
+
+/// Locally published Genesis scenes, wearables and emotes that are active: not
 /// overwritten (no `deleter_deployment`) and not unpublished (not tombstoned), and not denied by
 /// the operator's denylist table (`content.denylist`, entity id or a pointer
 /// compared case-insensitively): the remote lists exist only in memory and are
 /// checked when a row is claimed. `local_entities` is the provenance of this node's own
-/// deploys; a synced entity has no row. Its types are the ones the hand-off converts, a scene,
-/// a wearable or an emote (`content::write_deployer::records_provenance`), so the reads of it
-/// here filter on no type. The owner is the deployer's lowercased address, followed by `$2`
-/// ([`ITEMS_OWNER_SUFFIX`]) for anything other than a scene.
-const QUEUE_CONTENT: &str = "\
+/// deploys; a synced entity has no row. The owner is the deployer's lowercased address,
+/// followed by `$2` ([`ITEMS_OWNER_SUFFIX`]) for a wearable or an emote.
+const QUEUE_CONTENT: &str = concat!(
+    "\
 INSERT INTO ops.abgen_conversion (entity_id, kind, owner) \
 SELECT d.entity_id, 'content', \
        lower(d.deployer_address) || CASE WHEN d.entity_type = 'scene' THEN '' ELSE $2 END \
@@ -248,13 +257,17 @@ FROM content.local_entities le \
 JOIN content.deployments d ON d.entity_id = le.entity_id \
 WHERE le.tombstoned_at IS NULL \
   AND d.deleter_deployment IS NULL \
+  AND d.entity_type IN ",
+    converted_types!(),
+    " \
   AND NOT EXISTS (SELECT 1 FROM content.denylist dl WHERE dl.id = d.entity_id) \
   AND NOT EXISTS (SELECT 1 FROM unnest(d.entity_pointers) p \
                   JOIN content.denylist dl ON lower(dl.id) = lower(p)) \
   AND NOT EXISTS (SELECT 1 FROM ops.abgen_conversion q WHERE q.entity_id = d.entity_id) \
 ORDER BY le.published_at DESC, d.entity_id \
 LIMIT $1 \
-ON CONFLICT (entity_id) DO NOTHING";
+ON CONFLICT (entity_id) DO NOTHING"
+);
 
 /// World scenes this node hosts as its own publish: a replaced or undeployed
 /// scene has no row, and a mirrored one has a `mirror_source`. A world an
@@ -277,7 +290,8 @@ ON CONFLICT (entity_id) DO NOTHING";
 /// active (the negation of
 /// [`QUEUE_CONTENT`] and [`QUEUE_WORLDS`]) and the `skipped` rows last updated
 /// before `$2`.
-const SWEEP: &str = "\
+const SWEEP: &str = concat!(
+    "\
 DELETE FROM ops.abgen_conversion \
 WHERE entity_id IN ( \
   SELECT c.entity_id FROM ops.abgen_conversion c \
@@ -288,12 +302,16 @@ WHERE entity_id IN ( \
             JOIN content.deployments d ON d.entity_id = le.entity_id \
             WHERE le.entity_id = c.entity_id \
               AND le.tombstoned_at IS NULL \
-              AND d.deleter_deployment IS NULL)) \
+              AND d.deleter_deployment IS NULL \
+              AND d.entity_type IN ",
+    converted_types!(),
+    ")) \
       OR (c.kind = 'world' AND NOT EXISTS ( \
             SELECT 1 FROM worlds.world_scenes s \
             WHERE s.entity_id = c.entity_id AND s.mirror_source IS NULL)))) \
   ORDER BY c.updated_at, c.entity_id \
-  LIMIT $1)";
+  LIMIT $1)"
+);
 
 /// The entities one reconcile queued.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -688,12 +706,13 @@ impl Worker {
             // A resend can reach an entity that was overwritten or unpublished since its
             // last send and that the sweep has not deleted: the queueing predicate again,
             // which also yields the pointers the node refuses when the operator denied one.
-            let pointers: Option<Vec<String>> = sqlx::query_scalar(
+            let pointers: Option<Vec<String>> = sqlx::query_scalar(concat!(
                 "SELECT d.entity_pointers FROM content.local_entities le \
                  JOIN content.deployments d ON d.entity_id = le.entity_id \
                  WHERE le.entity_id = $1 AND le.tombstoned_at IS NULL \
-                   AND d.deleter_deployment IS NULL",
-            )
+                   AND d.deleter_deployment IS NULL AND d.entity_type IN ",
+                converted_types!()
+            ))
             .bind(&row.entity_id)
             .fetch_optional(&self.pool)
             .await?;

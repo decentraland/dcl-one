@@ -10930,10 +10930,11 @@ source that have no row yet, newest first:
 
 - Content (`kind` `content`): `content.local_entities` rows with
   `tombstoned_at IS NULL`, joined to `content.deployments` by `entity_id` with
-  `deleter_deployment IS NULL`. A deploy to this node's write API records
-  provenance for a scene, a wearable or an emote and no other type
-  (`content::write_deployer::records_provenance`), in the deploy function's own
-  statement, so the reconcile filters on no type. A synced entity has no `local_entities` row and
+  `deleter_deployment IS NULL` and `entity_type` `scene`, `wearable` or
+  `emote`. A deploy to this node's write API records provenance for those
+  three types (`content::write_deployer::records_provenance`), in the deploy
+  function's own statement; the reconcile names the types itself, so a row of
+  another type is not queued. A synced entity has no `local_entities` row and
   is never queued, and neither is an entity deployed here before its type
   recorded provenance. An entity id in the operator's `content.denylist` (`id`, exact),
   or a pointer of the deployment in it (`lower(id)` against `lower(pointer)`,

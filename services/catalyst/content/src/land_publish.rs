@@ -11,8 +11,9 @@
 //! creates a row. [`local_provenance`] is the row as `/audit` shows it. A
 //! wearable or an emote deployed against the write API records the same row,
 //! with the same `origin`, `land-publish`, which so marks whatever the write
-//! API accepted, not a LAND check; nothing here reads it, since every read
-//! below is of a scene.
+//! API accepted, not a LAND check. `/audit` shows that row as it is; the
+//! unpublish reads below filter on no type either, but they start from
+//! [`local_scene_at`], so they only ever reach a scene's row.
 //!
 //! **Unpublish** ([`local_scene_at`], then [`unpublish_local_scene`],
 //! `DELETE /scenes/{coord}`): only a locally published, not yet tombstoned

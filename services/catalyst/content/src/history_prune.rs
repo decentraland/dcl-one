@@ -948,7 +948,8 @@ mod tests {
 
     /// A wearable this node accepted has a provenance row and is pruned once superseded, as a
     /// peer's is: its deployment, its provenance row and its entity file go, and so does the
-    /// older wearable it superseded. The active one keeps its row.
+    /// older wearable it superseded. The active one keeps its row, and so does a superseded
+    /// local scene the same pass keeps as history.
     #[tokio::test]
     async fn a_superseded_local_wearable_is_pruned_with_its_provenance_row() {
         let Some((pool, admin, name)) = own_database().await else {
@@ -972,9 +973,15 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
+        let scene_p = format!("{tag},0");
+        let active_scene = format!("bafyactivescene{tag}");
+        let local_scene = format!("bafylocalscene{tag}");
+        let newer_scene = deployment(&pool, &active_scene, &scene_p, 172_800, None).await;
+        activate(&pool, &scene_p, &active_scene).await;
+        deployment(&pool, &local_scene, &scene_p, 172_800, Some(newer_scene)).await;
         let provenance =
             "INSERT INTO content.local_entities (entity_id, signer) VALUES ($1, '0xabc')";
-        for entity in [&active_entity, &local_entity] {
+        for entity in [&active_entity, &local_entity, &local_scene] {
             sqlx::query(provenance)
                 .bind(entity)
                 .execute(&pool)
@@ -993,12 +1000,13 @@ mod tests {
         assert!(entity_exists(&pool, &active_entity).await);
         assert!(!entity_exists(&pool, &local_entity).await);
         assert!(!entity_exists(&pool, &older_entity).await);
+        assert!(entity_exists(&pool, &local_scene).await);
         let provenance: Vec<String> =
-            sqlx::query_scalar("SELECT entity_id FROM content.local_entities")
+            sqlx::query_scalar("SELECT entity_id FROM content.local_entities ORDER BY entity_id")
                 .fetch_all(&pool)
                 .await
                 .unwrap();
-        assert_eq!(provenance, vec![active_entity]);
+        assert_eq!(provenance, vec![active_entity, local_scene]);
         assert!(
             !storage.exist(&local_entity).await.unwrap(),
             "no provenance row keeps the pruned wearable's entity file"
