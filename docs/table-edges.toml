@@ -240,6 +240,7 @@ social = [
 storage = [
   "camera_reel.withheld_blobs",
   "content.denylist",
+  "ops.blob_handoff_pins",
 ]
 worlds = [
   "content.active_pointers",
@@ -281,6 +282,7 @@ worlds = [
 "social -> shop" = "reads: the badge processor's sales, items and index cursors (AGENTS.md, social)"
 "storage -> camera_reel" = "reads: withheld photo hashes, so the blob store refuses to serve them"
 "storage -> content" = "reads: the content deny list, so the blob store refuses to serve it"
+"storage -> root" = "keeps: the handoff pins that keep a blob alive while the gateway opens it after the API's answer"
 "worlds -> social" = "reads and writes: community members, scene admins and bans for world policy, and the access recheck revision its scene host reads and queues"
 
 # table -> the functions of another module that its triggers run. The function's work is
