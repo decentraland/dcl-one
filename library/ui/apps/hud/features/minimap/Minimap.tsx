@@ -425,7 +425,14 @@ export const Minimap = memo(function Minimap({
               />
             </button>
           )}
-          <div className={styles.settings} ref={settingsRef}>
+          <div
+            className={styles.settings}
+            ref={settingsRef}
+            // Tab or Shift+Tab out of the button or the menu closes it, so a later Cancel is not spent on it.
+            onBlur={(e) => {
+              if (e.relatedTarget instanceof Node && !e.currentTarget.contains(e.relatedTarget)) setSettingsOpen(false)
+            }}
+          >
             <button
               ref={settingsButton}
               type="button"

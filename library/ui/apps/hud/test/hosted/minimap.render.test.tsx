@@ -272,6 +272,19 @@ describe('minimap menu, closing', () => {
     expect(document.activeElement).toBe(button)
   })
 
+  it('closes as the focus leaves its button and menu, and stays open as it moves between them', async () => {
+    const session = fakeSession()
+    await renderSettled(<Minimap minimap={{ ...session.minimap, linkRealm: DEFAULT_REALM }} map={session.map} sceneTitle="" setEngineViewport={vi.fn()} />)
+    const button = screen.getByRole('button', { name: 'Minimap settings' })
+    fireEvent.click(button, { detail: 1 })
+    const row = screen.getByRole('menuitemcheckbox', { name: 'Set as Home' })
+    fireEvent.blur(button, { relatedTarget: row })
+    expect(screen.getByRole('menu', { name: 'Minimap settings' })).toBeInTheDocument()
+    fireEvent.blur(row, { relatedTarget: screen.getByRole('button', { name: 'Zoom in' }) })
+    expect(screen.queryByRole('menu', { name: 'Minimap settings' })).toBeNull()
+    expect(dispatchCancelLayer()).toBe(false)
+  })
+
   it('opened with a pointer, leaves the focus where it was', async () => {
     const session = fakeSession()
     await renderSettled(<Minimap minimap={{ ...session.minimap, linkRealm: DEFAULT_REALM }} map={session.map} sceneTitle="" setEngineViewport={vi.fn()} />)
