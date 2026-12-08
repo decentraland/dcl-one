@@ -39,6 +39,14 @@ describe('when starting a capture browser', () => {
     it('should skip the non-executable candidate', async () => {
       assert.equal(await findBrowser([file, process.execPath]), process.execPath)
     })
+    it('should reject when no candidate is executable', async () => {
+      await assert.rejects(
+        findBrowser([undefined, file, path.join(path.dirname(file), 'missing')]),
+        {
+          message: 'A Chromium browser is required. Set BROWSER_PATH to Chrome or Chromium.'
+        }
+      )
+    })
   })
   describe('and no candidates are given', () => {
     const saved = { BROWSER_PATH: process.env.BROWSER_PATH, CHROME_PATH: process.env.CHROME_PATH }
@@ -64,16 +72,6 @@ describe('when starting a capture browser', () => {
     it('should find the browser that BROWSER_PATH names', async () => {
       process.env.BROWSER_PATH = process.execPath
       assert.equal(await findBrowser(), process.execPath)
-    })
-    it('should reject when no candidate is executable', async () => {
-      const { file } = await script('process.exit(0)')
-      await chmod(file, 0o644)
-      await assert.rejects(
-        findBrowser([undefined, file, path.join(path.dirname(file), 'missing')]),
-        {
-          message: 'A Chromium browser is required. Set BROWSER_PATH to Chrome or Chromium.'
-        }
-      )
     })
   })
   describe('and the child exits before publishing its DevTools port', () => {

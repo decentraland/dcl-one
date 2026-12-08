@@ -2255,7 +2255,7 @@
           }
         },
         "library/ui/figma/review/test/capture-browser.test.ts": {
-          "sha256": "b452bb32f7c870a3d20ab5f50342247ffc26dfad6050e375149c6063fc586be4",
+          "sha256": "657c8e33e13e96e074bd7029d064ceac3398bf4cfa4b630d5c198f27152849c8",
           "fds": null,
           "deviation": [
             "bot-review-279-b",

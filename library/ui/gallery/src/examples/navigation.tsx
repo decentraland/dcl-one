@@ -808,7 +808,7 @@ export const navigationEntries: GalleryEntry[] = [
     name: 'PagedRail',
     group: 'Navigation',
     summary:
-      'A row of cards paged a whole page at a time, with arrows on hover or focus and a dot per page.',
+      "A row of cards paged a whole page at a time, with the HUD's arrows on hover or focus and a dot per page, or Figma's pagination-carrousel.",
     components: ['PagedRail'],
     examples: [
       {
@@ -833,6 +833,21 @@ export const navigationEntries: GalleryEntry[] = [
             </PagedRail>
             <PagedRail perPage={3} gap={8} dots={false}>
               {railCards(5)}
+            </PagedRail>
+          </div>
+        )
+      },
+      {
+        id: 'carrousel',
+        title: "Figma's pagination-carrousel: dots, then controls",
+        note: 'With dots, a NavArrow sits over each edge of the cards from 768px up and hides at its end. With controls, the NavArrows sit beside the dots in one pill and turn disabled at their ends. Both page as many cards as fit.',
+        render: () => (
+          <div className={`${layout.railRoom} ${layout.rows}`}>
+            <PagedRail pagination="dots" perPage="fit" gap={8}>
+              {railCards(8)}
+            </PagedRail>
+            <PagedRail pagination="controls" perPage="fit" gap={8}>
+              {railCards(8)}
             </PagedRail>
           </div>
         )
