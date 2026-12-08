@@ -176,8 +176,12 @@ CREATE TABLE content.server_sync_cursors (
 -- ── content: local authority and audit ─────────────────────────────────────
 
 -- Provenance for entities published directly against this node's write API,
--- as opposed to rows mirrored from peers by sync. Additive: the shared tables
--- above are untouched.
+-- as opposed to rows mirrored from peers by sync: scenes, wearables and emotes
+-- (a profile, store or outfits entity records none). Additive: the shared
+-- tables above are untouched. `tombstoned_at` is a scene's unpublish; `origin`
+-- is its default, 'land-publish', for every row, a wearable's or an emote's
+-- included: it marks what the write API accepted. The history prune deletes the row of a
+-- wearable or emote with its superseded deployment and never a scene's.
 CREATE TABLE content.local_entities (
     entity_id text PRIMARY KEY,
     signer text NOT NULL,
@@ -396,8 +400,9 @@ CREATE TRIGGER deployment_notify_trigger
 -- (content/src/sync/deleter_drain.rs, DATABASE.md "The deleter queue"). The
 -- sync flush and the local deploy function each resolve their own rows'
 -- overwrites under per-pointer advisory locks; the queue is the guard for a
--- writer that would skip them. Every row inserted active is queued here, in
--- the same transaction as the row; the drain resolves each queued row's
+-- writer that would skip them. Every inserted row is queued here, whatever
+-- its deleter, in the same transaction as the row: a superseded row still
+-- supersedes the rows older than it. The drain resolves each queued row's
 -- chains against every row committed before it, then deletes the entry. No
 -- foreign key: the history prune deletes deployment rows, and the drain drops
 -- an entry whose row is gone. Workload (dev, 2026-12-07): ~2k rows a day,
@@ -409,12 +414,17 @@ CREATE TABLE content.deleter_pending (
 );
 
 -- One INSERT per statement: a flush's 500-row insert queues its rows at once.
--- A row inserted with a deleter already set is not active and needs no check.
+-- Every row is queued, one inserted with a deleter already set too: the
+-- drain's rule takes the nearest newer row of any status. A queue write that
+-- finds the entry there writes a new version of it (a new xmin), so a chunk
+-- that read the older version leaves the entry for the next one; the entry
+-- keeps its first queued_at, so the queue's age is that of its oldest wait.
+-- Migration 0129 gives a database bootstrapped before it these bodies.
 CREATE FUNCTION content.queue_deleter_pending() RETURNS trigger AS $$
 BEGIN
     INSERT INTO content.deleter_pending (deployment)
-    SELECT id FROM new_rows WHERE deleter_deployment IS NULL
-    ON CONFLICT (deployment) DO NOTHING;
+    SELECT id FROM new_rows
+    ON CONFLICT (deployment) DO UPDATE SET queued_at = content.deleter_pending.queued_at;
     RETURN NULL;
 END;
 $$ LANGUAGE plpgsql;
@@ -422,7 +432,7 @@ $$ LANGUAGE plpgsql;
 CREATE FUNCTION content.queue_deleter_pending_row() RETURNS trigger AS $$
 BEGIN
     INSERT INTO content.deleter_pending (deployment) VALUES (NEW.id)
-    ON CONFLICT (deployment) DO NOTHING;
+    ON CONFLICT (deployment) DO UPDATE SET queued_at = content.deleter_pending.queued_at;
     RETURN NULL;
 END;
 $$ LANGUAGE plpgsql;
@@ -432,7 +442,7 @@ $$ LANGUAGE plpgsql;
 -- ── content: the local write path's functions ──────────────────────────────
 
 -- The deploy function (src/content/write_deployer.rs, one variant per
--- provenance: a local scene also writes content.local_entities) and the
+-- provenance: a local scene, wearable or emote also writes content.local_entities) and the
 -- unpublish function (src/content/land_publish.rs). Each is named by a hash
 -- of its body: the binary computes the name from its own SQL and checks it
 -- exists before its first call, so a binary never runs SQL it was not built

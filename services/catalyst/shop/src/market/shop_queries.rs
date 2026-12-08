@@ -1,6 +1,7 @@
 //! Shop queries implementation.
 
 use super::*;
+use crate::market::catalog::is_canonical_item_id;
 use crate::market::trending_sales::ItemKey;
 
 /// Where a branch's rows come from.
@@ -1026,15 +1027,6 @@ fn unified_listings_sql(
         page_order = order.replace("sub.", "page."),
     ));
     b
-}
-
-/// A canonical decimal uint256 (`0` or `[1-9][0-9]{0,77}`): the exact
-/// spellings `shop.items.item_id::text` can produce, safe to cast `::numeric`.
-fn is_canonical_item_id(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 78
-        && s.bytes().all(|b| b.is_ascii_digit())
-        && (s == "0" || !s.starts_with('0'))
 }
 
 /// A predicate on `shop.items` (`i`) matching the bound `keys` through its
