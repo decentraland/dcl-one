@@ -10,6 +10,8 @@ pub mod portables;
 #[cfg(not(target_arch = "wasm32"))]
 mod scene_credits;
 pub mod scene_storage;
+#[cfg(not(target_arch = "wasm32"))]
+mod signed_service;
 pub mod smart_wearables;
 pub mod teleport;
 pub mod world_access;
@@ -2550,16 +2552,12 @@ fn signature_request(
             body_hash,
             SignatureReply::Headers(response.clone()),
         )),
-        RpcCall::SignedFetch(request)
-            if !(server && scene_storage::hardcoded_storage_route(&request.uri).is_some()) =>
-        {
-            Some((
-                &request.method,
-                &request.uri,
-                &request.body_hash,
-                SignatureReply::SignedFetch(request.response.clone()),
-            ))
-        }
+        RpcCall::SignedFetch(request) if !scene_storage::diverts(request, server) => Some((
+            &request.method,
+            &request.uri,
+            &request.body_hash,
+            SignatureReply::SignedFetch(request.response.clone()),
+        )),
         _ => None,
     }
 }
@@ -2588,7 +2586,7 @@ fn handle_sign_request(
         // the requesting scene's hash: the engine builds the signed metadata from it
         if let (RpcOrigin::Scene { hash: scene, .. }, Some((method, uri, body_hash, response))) = (
             &ev.origin,
-            signature_request(&ev.call, delegations.is_some() && server_mode()),
+            signature_request(&ev.call, scene_storage::serves(delegations.as_deref())),
         ) {
             let (uri, hash_payload) =
                 match validate_signed_fetch(uri, body_hash.as_deref(), preview_mode.is_preview) {
@@ -3637,6 +3635,20 @@ mod signed_fetch_body_tests {
         assert!(signature_request(&signed_fetch("https://api.example/values/k"), true).is_some());
         // getHeaders is signed
         assert!(signature_request(&get_headers, true).is_some());
+        // every signed fetch is taken by exactly one of the signing and the sending systems
+        for uri in [
+            storage,
+            "https://STORAGE.decentraland.zone/env",
+            "https://storage.decentraland.org:8443/values/k",
+            "https://api.example/values/k",
+        ] {
+            for server in [true, false] {
+                let call = signed_fetch(uri);
+                let signed = signature_request(&call, server).is_some();
+                let sent = scene_storage::storage_request(&call, server).is_some();
+                assert!(signed != sent, "{uri} server={server}");
+            }
+        }
     }
     #[test]
     fn malformed_scene_body_hash_is_rejected() {

@@ -388,7 +388,8 @@ impl ServiceOverrides {
 #[derive(clap::Args, Default, Debug)]
 pub struct HeadlessServiceOverrides {
     /// World storage; absent = `https://storage.<base>`. https, or an in-cluster service over
-    /// http (`http://<name>.<namespace>.svc.cluster.local[:port]`); a server exits otherwise
+    /// http (`http://<name>.<namespace>.svc.cluster.local[:port]`); a server refuses its scenes'
+    /// storage requests otherwise
     #[arg(long, value_name = "url", help_heading = HELP_HEADING)]
     pub storage: Option<String>,
 

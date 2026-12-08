@@ -4,12 +4,12 @@
 //! The scene names a storage route (`/values...`, `/players...`, `/env...`), never a host. Only a
 //! server holding a valid storage delegation for the scene answers: it sends the request to the
 //! storage service it is configured with (`Service::Storage`), signed with that delegation, with
-//! its own client (no redirects, a timeout), and answers with the response. Anywhere else the
-//! answer is `Unavailable`.
+//! the client it also sends Credits requests with (no redirects, a timeout), and answers with the
+//! response. Anywhere else the answer is `Unavailable`.
 //!
 //! The storage service is https, or an in-cluster service over http
-//! (`http://<name>.<namespace>.svc.cluster.local[:port]`), which only the engine's storage client
-//! reaches: its resolver answers for that name only with private addresses.
+//! (`http://<name>.<namespace>.svc.cluster.local[:port]`), sent with the same client settings
+//! and a resolver of its own, which answers for that name only with private addresses.
 //!
 //! Compatibility for scenes built before `~system/SceneStorage`, removable once they are rebuilt:
 //! on a server, a scene's `signedFetch` to `https://storage.decentraland.org` or
@@ -151,6 +151,19 @@ pub(crate) fn hardcoded_storage_route(uri: &str) -> Option<(String, Option<Strin
     exact.then(|| (url.path().to_owned(), url.query().map(str::to_owned)))
 }
 
+/// Whether this process sends its scenes' storage requests: a server holding storage delegations.
+pub(crate) fn serves(delegations: Option<&StorageDelegations>) -> bool {
+    delegations.is_some() && server_mode()
+}
+
+/// Whether the engine sends a scene's signed fetch itself instead of signing it: only where it
+/// serves storage (`server`, from [`serves`]), and only one to a hardcoded storage host. The one
+/// rule for both the system that signs and the one that sends, so each signed fetch is answered
+/// exactly once.
+pub(crate) fn diverts(request: &SignedFetchRequest, server: bool) -> bool {
+    server && hardcoded_storage_route(&request.uri).is_some()
+}
+
 /// A scene's signed fetch the engine sends itself: one to a hardcoded storage host. Its body
 /// crosses only from a server's scenes, and a signed body that did not cross is refused.
 pub(crate) fn diverted_signed_fetch(
@@ -187,10 +200,12 @@ pub(crate) fn in_cluster_host(host: &str) -> bool {
     }
 }
 
-/// `http://<name>.<namespace>.svc.cluster.local[:port][/]`, read from the raw value: a cluster
-/// service name, an optional port 1-65535 without a leading zero and nothing else. Keep in step
-/// with `in_cluster_http_origin` in `services/catalyst/multiplayer/src/config.rs`, which checks
-/// the value the multiplayer controller hands the engine.
+/// `http://<name>.<namespace>.svc.cluster.local[:port][/]`, read from the text of `raw`: a
+/// cluster service name, an optional port 1-65535 without a leading zero and nothing else. Keep
+/// in step with `in_cluster_http_origin` in `services/catalyst/multiplayer/src/config.rs`, which
+/// checks the value the multiplayer controller hands the engine. The engine reads `--storage`
+/// as latched (`common::base_domain::normalised`), so another spelling of such an origin (case,
+/// a zero-padded port) reaches this as the origin itself.
 pub(crate) fn in_cluster_http_origin(raw: &str) -> bool {
     let Some(rest) = raw.strip_prefix("http://") else {
         return false;
@@ -213,9 +228,9 @@ pub(crate) fn in_cluster_http_origin(raw: &str) -> bool {
 
 /// The storage service a server sends its scenes' storage requests to: an https URL with a host
 /// and no credentials, query or fragment, whose path, if any, prefixes every request's; or an
-/// in-cluster service over http ([`in_cluster_http_origin`]), which only the engine's storage
-/// client reaches (`remote`). Why not, otherwise.
-pub fn storage_base(storage: &str) -> Result<url::Url, &'static str> {
+/// in-cluster service over http ([`in_cluster_http_origin`]), which only the in-cluster client
+/// reaches (`remote`). Why not, otherwise.
+pub(crate) fn storage_base(storage: &str) -> Result<url::Url, &'static str> {
     let url = url::Url::parse(storage).map_err(|_| "the storage service is not a url")?;
     if url.scheme() == "http" {
         return if in_cluster_http_origin(storage) {
@@ -276,7 +291,9 @@ pub(crate) fn admit(
         return Err(SceneStorageError::RateLimited);
     }
     let base = storage_base(storage).map_err(|why| {
-        warn!("scene storage: {why}; not sending");
+        // once: every request to a refused storage service ends here
+        static WARNED: std::sync::Once = std::sync::Once::new();
+        WARNED.call_once(|| warn!("scene storage: {why}; not sending"));
         SceneStorageError::Unavailable
     })?;
     let url = target_url(&base, &call).ok_or(SceneStorageError::InvalidRequest)?;
@@ -337,30 +354,6 @@ pub(crate) mod remote {
 
     /// As much as a scene server lets a scene's own fetch receive.
     pub(crate) const MAX_RESPONSE_BYTES: usize = 10 * 1024 * 1024;
-    /// As long as a scene server lets a scene's own fetch take.
-    const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
-
-    /// The settings both storage clients share: no redirects, since a redirect would carry the
-    /// signed headers wherever it points, and [`REQUEST_TIMEOUT`].
-    fn client_builder() -> reqwest::ClientBuilder {
-        platform::http_client_builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(REQUEST_TIMEOUT)
-    }
-
-    /// The client for an https storage service. None if it cannot be built.
-    pub(crate) fn http_client() -> Option<&'static reqwest::Client> {
-        static CLIENT: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
-        CLIENT
-            .get_or_init(|| {
-                client_builder()
-                    .build()
-                    .map_err(|error| error!("scene storage: cannot build the HTTP client: {error}"))
-                    .ok()
-            })
-            .as_ref()
-    }
-
     /// Resolves a host name to its addresses.
     pub(crate) type Lookup = Arc<
         dyn Fn(String) -> Pin<Box<dyn Future<Output = std::io::Result<Vec<SocketAddr>>> + Send>>
@@ -413,12 +406,12 @@ pub(crate) mod remote {
         }
     }
 
-    /// The client for an in-cluster storage service: the same settings, no proxy, and names
-    /// resolved by `resolver` (a [`PrivateOnly`]).
+    /// The client for an in-cluster storage service: the signed-service client's settings, with
+    /// names resolved by `resolver` (a [`PrivateOnly`]).
     pub(crate) fn in_cluster_client_with<R: reqwest::dns::Resolve + 'static>(
         resolver: Arc<R>,
     ) -> reqwest::Result<reqwest::Client> {
-        client_builder().no_proxy().dns_resolver(resolver).build()
+        crate::signed_service::client_resolving_with(resolver)
     }
 
     /// The in-cluster client with the system resolver. None if it cannot be built.
@@ -443,20 +436,8 @@ pub(crate) mod remote {
         if is_in_cluster(url) {
             in_cluster_client()
         } else {
-            http_client()
+            crate::signed_service::http_client()
         }
-    }
-
-    /// The response body, or None past [`MAX_RESPONSE_BYTES`].
-    async fn capped_body(mut response: reqwest::Response) -> Option<Vec<u8>> {
-        let mut body = Vec::new();
-        while let Some(chunk) = response.chunk().await.ok()? {
-            if body.len() + chunk.len() > MAX_RESPONSE_BYTES {
-                return None;
-            }
-            body.extend_from_slice(&chunk);
-        }
-        Some(body)
     }
 
     /// Sign `call` for `url`'s path with the delegation, send it, and answer the response.
@@ -530,7 +511,7 @@ pub(crate) mod remote {
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned);
-        match capped_body(response).await {
+        match crate::signed_service::capped_body(response, MAX_RESPONSE_BYTES).await {
             Some(body) => SceneStorageAnswer::answered(status, body, content_type),
             None => network(),
         }
@@ -577,7 +558,7 @@ pub(crate) fn storage_request(
                 request.content_type.clone(),
             ),
         )),
-        RpcCall::SignedFetch(request) if server => Some((
+        RpcCall::SignedFetch(request) if diverts(request, server) => Some((
             Reply::SignedFetch(request.response.clone()),
             diverted_signed_fetch(request)?,
         )),
@@ -600,8 +581,7 @@ pub(crate) fn handle_scene_storage(
     let storage = common::base_domain::service(common::base_domain::Service::Storage);
 
     for ev in events.read() {
-        let Some((reply, call)) = storage_request(&ev.call, delegations.is_some() && server_mode())
-        else {
+        let Some((reply, call)) = storage_request(&ev.call, serves(delegations.as_deref())) else {
             continue;
         };
         if reply.is_cancelled() {

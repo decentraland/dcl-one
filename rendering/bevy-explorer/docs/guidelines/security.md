@@ -214,7 +214,8 @@ launch domains `decentraland.org`, `decentraland.zone` and `decentraland.today` 
 
 Body-bearing calls require a signer that returns a valid body hash in its signed metadata. If a
 new scene runtime is paired with an older engine that does not supply one, the call is rejected
-before `signedFetch` sends a request. Bodyless calls retain their existing compatibility. The
+before `signedFetch` sends a request. Bodyless `getHeaders` calls retain their existing
+compatibility. The
 signature binds the normalized request path. Callers using `getHeaders` must send the same method,
 URL and body they supplied for signing.
 
@@ -227,8 +228,11 @@ with the SHA-256 of the bytes it receives before it processes the request.
 `/players...` or `/env...`), a query and a body, and no host. Only a server holding the scene's
 storage delegation answers it (`restricted_actions::scene_storage`): it sends the request to its
 configured storage service, prefixed by that service's base path, signed with the delegation over
-the exact path sent, with its own client. That client follows no redirects, stops after 15
-seconds and accepts at most 10 MiB of response. A storage request, and a scene's `signedFetch`
+the exact path sent, with the client it also sends Credits requests with
+(`restricted_actions::signed_service`): the scene client's base (user agent, TLS, connect
+timeout, public-only resolver) with no redirects and a 15 second timeout. A storage response
+is at most 10 MiB. A storage service that is neither an https URL nor the in-cluster form below
+is refused per request with `SSE_UNAVAILABLE`, and warned of once. A storage request, and a scene's `signedFetch`
 while the engine signs or sends it, holds one of the scene's five request slots, shared with its
 fetches, from before the engine gets it until the answer; more wait for a slot. The engine also
 refuses a scene's storage requests past 16 in flight.
@@ -239,11 +243,15 @@ The storage service is HTTPS, without credentials, query or fragment, or exactly
 `http://<name>.<namespace>.svc.cluster.local[:port]`: name and namespace are each one lowercase
 RFC 1123 label, the port is 1-65535 with no leading zero, and there is no path, credentials,
 query, fragment, trailing dot, IP literal or short form. A server with any other storage value
-exits at startup. An in-cluster service is reached over plain HTTP inside the cluster network,
-only by the engine's storage client: its resolver answers only for an in-cluster service name,
+runs and refuses each storage request. The rule applies to `--storage` as the engine latches
+it, written by the URL parser: another spelling of one such origin (uppercase letters, a
+zero-padded or default port, surrounding whitespace, a percent-encoded host character, extra
+trailing slashes) is that origin, and nothing else passes. An in-cluster service is reached over
+plain HTTP inside the cluster network by a client built from the same base and settings as the
+one above, with one difference: its resolver answers only for an in-cluster service name and
 refuses the whole answer unless every address is RFC 1918 or IPv6 unique-local (no loopback,
-link-local or IPv4-mapped address), and uses no proxy. No scene request reaches a private address
-through it.
+link-local or IPv4-mapped address). Only storage requests to an in-cluster service use it:
+Credits requests and scene requests never do.
 
 Compatibility for scenes built before `~system/SceneStorage`: on a server, a scene's
 `signedFetch` to exactly `https://storage.decentraland.org` or `https://storage.decentraland.zone`
