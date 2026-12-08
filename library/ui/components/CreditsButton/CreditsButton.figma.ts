@@ -2,7 +2,7 @@
 // source=components/CreditsButton/CreditsButton.tsx
 // component=CreditsButton
 // contract=1
-// states=hover,pressed,disabled,loading
+// states=viewport,label#15724:33
 import figma from 'figma'
 const instance = figma.selectedInstance
 
