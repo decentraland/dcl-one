@@ -11,11 +11,17 @@ origin/main. CI (structure.yml) sets MIGRATION_BASE to the pull request's base c
 there a step the pull request's base already has is held; locally, without MIGRATION_BASE,
 one the merge base with origin/main has. The checkout needs that ref and the history down
 to the merge base (actions/checkout with fetch-depth: 0). A base that cannot be resolved
-is an error, or a notice and a pass with --allow-missing-base.
+is an error, or a notice and a pass with --allow-missing-base (exit 0, or --unchecked-exit's
+code, so a runner can tell a pass that checked nothing).
+
+Only a step's bytes count: a change of its file mode passes, since the migration runner
+records the digest of the step's text.
 
   tooling/migration-immutable-check.py                        check against origin/main
   tooling/migration-immutable-check.py --base <ref>           check against another ref
   tooling/migration-immutable-check.py --allow-missing-base   pass when the base is unavailable
+  tooling/migration-immutable-check.py --allow-missing-base --unchecked-exit 75
+                                                              exit 75 when nothing was checked
 """
 import argparse
 import os
@@ -81,13 +87,15 @@ def main():
                         help=f'the ref whose merge base with HEAD holds the steps (default: ${BASE_ENV}, else {DEFAULT_BASE})')
     parser.add_argument('--allow-missing-base', action='store_true',
                         help='pass with a notice when the base cannot be resolved')
+    parser.add_argument('--unchecked-exit', type=int, default=0, metavar='CODE',
+                        help='exit code of that pass, which checked nothing (default 0)')
     args = parser.parse_args()
     try:
         out = problems(args.root.resolve(), args.base)
     except MissingBase as e:
         if args.allow_missing_base:
             print(f'migration steps: {e}; nothing checked', file=sys.stderr)
-            return 0
+            return args.unchecked_exit
         print(f'migration steps: {e}', file=sys.stderr)
         return 1
     for line in out:
