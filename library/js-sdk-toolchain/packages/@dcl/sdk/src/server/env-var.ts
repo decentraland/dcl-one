@@ -1,4 +1,4 @@
-import { getEnv } from './storage-request'
+import { storageRequest } from './storage-request'
 import { assertIsServer } from './utils'
 
 const MODULE_NAME = 'EnvVar'
@@ -19,7 +19,10 @@ export const EnvVar = {
   async get(key: string): Promise<string> {
     assertIsServer(MODULE_NAME)
 
-    const [error, data] = await getEnv(key)
+    const [error, data] = await storageRequest<{ value: string }>({
+      method: 'GET',
+      path: `/env/${encodeURIComponent(key)}`
+    })
 
     if (error) {
       console.error(`Failed to fetch environment variable '${key}': ${error}`)
