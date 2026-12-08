@@ -207,7 +207,7 @@ export function createServerValidator(config: ServerValidationConfig) {
         return
       }
 
-      const serverCRDTState = component.getCrdtState(localEntityId)
+      const serverCRDTState = component.getCrdtState?.(localEntityId)
 
       if (serverCRDTState) {
         // Create authoritative message using PUT_COMPONENT_NETWORK

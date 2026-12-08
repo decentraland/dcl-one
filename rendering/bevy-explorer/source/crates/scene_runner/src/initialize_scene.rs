@@ -16,6 +16,7 @@ use bevy::{
 
 use common::{
     partition::{scene_partition, Tier},
+    runtime_analytics::RuntimeAnalytics,
     sets::{PostUpdateSets, RealmLifecycle},
     structs::{
         server_mode, AppConfig, AppError, CurrentRealm, EditorMode, GlobalCrdtStateUpdate,
@@ -94,6 +95,7 @@ pub struct SceneLifecyclePlugin;
 
 impl Plugin for SceneLifecyclePlugin {
     fn build(&self, app: &mut App) {
+        app.add_event::<RuntimeAnalytics>();
         app.init_resource::<CurrentImposterScene>();
         app.init_resource::<CurrentSceneLoading>();
         app.init_resource::<LiveScenes>();
@@ -417,11 +419,8 @@ pub(crate) fn load_scene_javascript(
                 }
             }
         } else {
-            // deliberately not base_domain-derived: renderer-artifacts is only deployed
-            // on decentraland.org (no zone or custom-domain equivalents)
-            ipfas.load_url_uncached(
-                "https://renderer-artifacts.decentraland.org/sdk6-adaption-layer/main/index.min.js",
-            )
+            // the adapter is part of the build; it loads the scene's own SDK6 code itself
+            ipfas.asset_server().add(crate::sdk6_adapter::scene_js())
         };
 
         let crdt_component_interfaces = CrdtComponentInterfaces(HashMap::from_iter(
@@ -786,7 +785,7 @@ pub(crate) fn initialize_scene(
         }
 
         let wake = SceneWake::default();
-        let (main_sx, kill_guard) = spawn_scene(
+        let spawn = spawn_scene(
             context.crdt_store.clone(),
             scene_context,
             crdt_context.to_bits(),
@@ -800,6 +799,16 @@ pub(crate) fn initialize_scene(
             scene_origin,
             wake.clone(),
         );
+
+        let (main_sx, kill_guard) = match spawn {
+            Ok(handle) => handle,
+            Err(error) => {
+                error!("{root:?}: failed to start scene sandbox: {error:#}");
+                context.state = SceneState::Broken;
+                commands.entity(root).remove::<SceneLoading>();
+                continue;
+            }
+        };
 
         context.inspected = inspected;
         // set last_sent so the scene doesn't get extreme starvation priority
@@ -1438,7 +1447,7 @@ pub fn process_realm_change(
                 .about_url
                 .strip_suffix("about")
                 .unwrap_or(&current_realm.about_url);
-            segment_config.update_realm(realm.to_owned());
+            segment_config.update_realm(realm.to_owned(), current_realm.config.realm_name.clone());
         }
     }
 }
@@ -1545,7 +1554,14 @@ fn load_active_entities(
     player: Query<(Entity, &GlobalTransform), With<PrimaryUser>>,
     range: Res<SceneLoadDistance>,
     mut pointers: ResMut<ScenePointers>,
-    mut pointer_request: Local<Option<(HashSet<IVec2>, HashMap<String, String>, ActiveEntityTask)>>,
+    mut pointer_request: Local<
+        Option<(
+            HashSet<IVec2>,
+            HashMap<String, String>,
+            ActiveEntityTask,
+            Option<web_time::Instant>,
+        )>,
+    >,
     ipfas: IpfsAssetServer,
     mut global_crdt: Query<&mut GlobalCrdtState>,
     mut consecutive_fetch_fail_count: Local<usize>,
@@ -1555,6 +1571,7 @@ fn load_active_entities(
     mut teleport_target: ResMut<RealmInitialLocation>,
     mut pending_teleport: Local<bool>,
     mut city_scenes: ResMut<SceneList>,
+    mut analytics: EventWriter<RuntimeAnalytics>,
 ) {
     let teleport_components =
         |parcel: IVec2, spawn_point: Option<String>| -> (Transform, OutOfWorld) {
@@ -1851,6 +1868,7 @@ fn load_active_entities(
                         ipfs::ActiveEntitiesRequest::Pointers(pointers),
                         current_realm.config.city_loader_content_server.as_deref(),
                     ),
+                    Some(web_time::Instant::now()),
                 ));
             }
         } else {
@@ -1902,12 +1920,25 @@ fn load_active_entities(
                         ipfs::ActiveEntitiesRequest::Urns(required_paths),
                         current_realm.config.city_loader_content_server.as_deref(),
                     ),
+                    None,
                 ));
             }
         }
     } else if let Some(task_result) = pointer_request.as_mut().and_then(|req| req.2.complete()) {
         // process active scenes in the requested set
-        let (mut requested_parcels, mut urn_lookup, _) = pointer_request.take().unwrap();
+        let (mut requested_parcels, mut urn_lookup, _, started) = pointer_request.take().unwrap();
+        let count = requested_parcels.len();
+        let elapsed = started.map(|start| start.elapsed());
+        let mut report = |failed_count, success| {
+            if let Some(elapsed) = elapsed {
+                analytics.write(RuntimeAnalytics::SceneEntitiesRetrieved {
+                    count,
+                    failed_count,
+                    elapsed,
+                    success,
+                });
+            }
+        };
 
         let retrieved_parcels = match task_result {
             Ok(res) => {
@@ -1917,6 +1948,7 @@ fn load_active_entities(
                 res
             }
             Err(e) => {
+                report(count, false);
                 warn!(
                     "failed to retrieve active scenes ({} parcels), will retry",
                     requested_parcels.len()
@@ -2018,6 +2050,7 @@ fn load_active_entities(
         }
 
         // any remaining requested parcels are empty
+        report(requested_parcels.len(), true);
         for empty_parcel in requested_parcels {
             pointers.insert(empty_parcel, PointerResult::Nothing);
         }

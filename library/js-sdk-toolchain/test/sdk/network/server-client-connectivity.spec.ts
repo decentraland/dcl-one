@@ -29,9 +29,9 @@ function defineComponents(engine: IEngine) {
 
 describe('Server-Client Connectivity', () => {
   // Create 3 engines: 2 clients + 1 server
-  const clientEngineA = Engine()
-  const clientEngineB = Engine()
-  const serverEngine = Engine()
+  const clientEngineA = Engine(undefined, { authoritativePuts: true })
+  const clientEngineB = Engine(undefined, { authoritativePuts: true })
+  const serverEngine = Engine(undefined, { authoritativePuts: true })
 
   const interceptedMessages: any[] = []
 

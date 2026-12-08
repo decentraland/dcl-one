@@ -47,7 +47,7 @@ describe('when the server receives a component update from a peer', () => {
   }
 
   beforeEach(() => {
-    engine = Engine()
+    engine = Engine(undefined, { authoritativePuts: true })
     transport = { type: 'network', filter: () => false, send: async () => {} }
     engine.addTransport(transport)
     Transform = components.Transform(engine)

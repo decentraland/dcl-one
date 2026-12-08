@@ -2496,7 +2496,7 @@
           "note": "differed from figma-design-system before this pull request; this pull request restores its live read path or its cache check"
         },
         "library/ui/figma/src/cli.test.ts": {
-          "sha256": "f16b9d9eaa0c0c183b0365f271a391d98bdb929a078626c214fff6356c2ea559",
+          "sha256": "6ea74a49cfa913558de8424ceffa95cefaa228a95db96cc789673c3da7c827d8",
           "fds": {
             "path": "dcl-mcp-figma/src/cli.test.ts",
             "sha256": "e0a6f001d53d1eb8e69c5601873d52c348bff503c067b3804f749e834ff8acd5"
@@ -2506,11 +2506,12 @@
             "live-read-restored",
             "port:9c6dfbe6",
             "seal-removed",
-            "component-install-integrity"
+            "component-install-integrity",
+            "cli-exit-flush"
           ]
         },
         "library/ui/figma/src/cli.ts": {
-          "sha256": "3f4459bb8f839652d19a153f6f8342114732a19217b89ea19199c9e527ac70bc",
+          "sha256": "3e38550671b9ea2bb6f8e4c36864817e40424be7cb2638b1b618a4361c31c0c0",
           "fds": {
             "path": "dcl-mcp-figma/src/cli.ts",
             "sha256": "e90f73241aaa4750f564e48c836d169a903a24cbcc53fb2b2d55952aa5b9eda4"
@@ -2530,7 +2531,8 @@
             "resolver-followups",
             "generation-import-closure",
             "preview-selection-cleanup",
-            "mapping-manifest"
+            "mapping-manifest",
+            "cli-exit-flush"
           ]
         },
         "library/ui/figma/src/component-generation.test.ts": {
@@ -3829,9 +3831,10 @@
             "single-component-module-pin",
             "resolver-followups",
             "generation-import-closure",
-            "hand-written-components"
+            "hand-written-components",
+            "hand-written-icons"
           ],
-          "sha256": "3de62510504712a6ed8a43259d97c20a739c0228caaf5b897b320c91a5e39959"
+          "sha256": "48b3c6b055de585ec2a72eeb3414964cd9339a35b83c4f877797f81cc402ef3a"
         },
         "library/ui/figma/src/public-foundations.test.ts": {
           "fds": null,
@@ -4428,7 +4431,7 @@
           }
         },
         "library/ui/figma/test/image-metadata.test.ts": {
-          "sha256": "d22b53fcdf285cde112333706ef769c8993e8fe1d26e53fb5e67ae1f3bac749b",
+          "sha256": "33df78511068469d2613bebed18230526a0ba0f6e448507a083ab59733a4c04c",
           "fds": null,
           "deviation": [
             "dcl-one-only",
@@ -4508,6 +4511,7 @@
         "cache-hardening": "A capture marker that is not a JSON object is an FdsCacheError; the Figma token comes from the environment only, with no .env file; retire refuses a config whose snapshotDir is not the figma/figma-snapshot it reads; retirement writing stays (figma-design-system is retired after the POC) and runs only on a staged copy of a cache that runSync or retire verified first, proven by retirement-verified.test.ts.",
         "capture-port-readiness": "Capture startup polls empty, partial and invalid DevTools port records with 100 ms waits within the 30-second elapsed deadline, configurable through startTimeoutMs, and reaches the endpoint only after a complete numeric port in 1..65535. Fake process and CDP regressions check readiness, exhaustion, cancellation identity and profile cleanup.",
         "capture-removed": "The Figma capture and everything derived from its imagery leave this tree (owner decision): figma/figma-snapshot, the frozen test copy figma/test/fixtures/figma-snapshot, the Review evidence (references, renders, Figma icon exports, fidelity.json), the generated image-fill assets, references.json and promotion.json. Two pins: revision stays the code base the ported files and their deviations are compared against, and snapshot.revision is the capture commit. pnpm figma fetch-source (figma/src/sources/fds-source.ts) fetches the capture commit into a temporary repository, rewrites each capture file keyless (stripFileKey, stripImageMetadata, encodePageFileName, this tree's paths), overlays this tree's orphan ledger figma/ledger/orphaned-assets.json, and accepts the result only when it matches the snapshot digest table above; at 9c6dfbe6 it reproduces the removed capture byte for byte except pages.json, which differs only in how it escapes non-ASCII text, and orphaned-assets.json, which fetch-source takes from this tree, and regeneration from it changes nothing but the image fills. Generated components take imageFills from figma.config.json: the Review uses a neutral placeholder instead of an exported image fill. The Review is a gallery of the generated components; its icons render through the generated icon components. Relocated guard, both halves named: lock-digests.mjs fails on any tracked file under figma/ that differs from, is missing from or is not pinned in files; port-verification.mjs requires library/ui/port-verification.json, the record of the real-capture checks (fetch-source, diff, check-mappings, review-manifest, navbar-bounds) for this exact lock, FDS commit and figma/ tree, whenever the lock changes. figma diff, figma guard against the base, check-mappings, promotion-verify, review-manifest and review:check no longer run in this repository's CI; they run where the capture lives. Follow-up: figma-design-system CI publishes a verdict per candidate commit and replaces the local record. Removed with the evidence they produced or checked: capture-review.mjs, capture-scope.mjs (so the aad3791 port above no longer applies), capture-animations.mjs, check-evidence.mjs, check-review.mjs, review-signature.mjs, scripts/freeze-test-snapshot.mjs, capture-retry.mjs (the staged renders/fidelity publisher) and their tests; capture-browser.mjs (which now defines its own CaptureTimeout), browser-args.mjs and capture-teardown.mjs stay for the build checks. Promotion is reduced to its eligibility rule (figma/src/promotion/eligibility.ts, used by check-mappings): the seal, its verification, promote-reviewed, their mappings and scope modules, the CLI commands promotion-manifest, promotion-verify and promote-reviewed, the guard's seal check and their tests are removed, because their input lives in figma-design-system. Unit tests read the hand-written figma/test/fixtures/synthetic-snapshot.",
+        "cli-exit-flush": "The CLI exits only after stdout and stderr have flushed: process.exit dropped what a pipe had not taken yet, so port verify read the check-mappings report cut at the 64 KiB pipe buffer and failed. A test reads the library's own mapping report, which is longer than that buffer, through a pipe.",
         "component-install-integrity": "Install components through the verified-cache transaction and check emitted output provenance, complete input identities, CSS Modules exports and internal registry lifecycle.",
         "consumer-skill": "dcl-one owns the consumer skill and the agent kit (owner decision). The skill leads a contributor from a Figma link to library code with the CLI first and the MCP optional, both with --mapping-only: preflight, read the design without persisting the link or key, resolve each instance, follow each diagnostic's action, stop and report a missing mapping to the contributor with name, code, variant properties, library version and capture revision, compose per docs/ui-standards.md, repeat limits, and report the screenshot comparison as non-blocking and relative to the pinned capture. The kit installs the skill into the repository root (committed, checked in CI); the .agents/skills link is opt-in, an existing entry that is not the kit's link is a conflict refused before any write (--force replaces only a foreign symlink, never a directory), check reports agents-link-mismatch, and a repeated install leaves matching skills untouched. Review follow-up: check reports agents-link-mismatch only when an install asked for the link (recorded as agentsLink in the manifest), so a consumer-owned .agents/skills never fails it; the link is compared by resolved path, and an .agents that is a symlink or a file is a conflict. The skill reports any failure in one Unresolved component form filled from context, names the result fields under resolved, uses component set ids, and points at the mappings for the supported set.",
         "dcl-one-only": "Files with no counterpart in figma-design-system at the code base: this tree's own tooling (key guard, LFS prefetch, lock digests, port verification, fetch-source, check-build), its orphan ledger, its allowlists, the synthetic test capture and the tests built on it.",
@@ -4517,6 +4521,7 @@
         "generated": "Generated Review output (figma/review/src/generated and figma/review/src/review/catalog.json) is regenerated here by this tree's generator and figma.config.json from the pinned capture: it differs from figma-design-system's committed output wherever the ports above, the keyless context or the imageFills placeholder differ. figma diff against the fetched cache reports no change.",
         "generation-import-closure": "components/generation.json binds the import closure of the install process instead of every tooling module (docs/adr/2026-11-11-generation-binds-installer-import-closure.md). module-graph.mjs computes the closure without dependencies and fails closed on any import it cannot resolve to one tracked file or a sanctioned package; componentModulePaths selects the fixed inputs, that closure and non-code files under figma/src from lock-verified bytes, and the generation record is schema 2. dcl-figma install runs in its own process (src/install-main.ts), so the modules it loads are the closure; createApp moves to src/app-context.ts so that process does not load the sync tooling. The install and offline inventories still require every candidate module to be tracked and pinned.",
         "hand-written-components": "Hand-written public components are plain tracked source in library/ui/components: a top-level directory the public component table does not name. The installer carries them into the published tree byte for byte and refuses a plan that writes into one; the common inspector checks them as tracked, materialized TypeScript and CSS with no Figma URL or key-shaped value, LFS pointer or known generator marker (a mapping header is not one), and the lock never pins them. lock-digests --write regenerates the public foundation and component tables from the staged manifests, keeps a table whose manifest does not validate and then exits 1.",
+        "hand-written-icons": "Hand-written icons are plain tracked source in library/ui/foundations (icon-additions.tsx): foundations/index.ts exports each one in place of the generated icon of the same name, which stays in the generated files, iconComponents and the Review, or as an icon the pinned capture predates (GeneralClock, design system node 3846:32331; GeneralCloseThick, 3770:60735), which has no generated counterpart until a capture bump brings it. The public foundation table pins them as dcl-one source, so the materialized foundation count includes them.",
         "hand-written-public-components": "Public library components are written by hand from templates/component/ per docs/ui-standards.md; generation backs the Review previews only. The maintainer skill covers the Figma pipeline (port and Review) and sends a new public component to the template instead of components/promotion.json or promotion.include, the consumer skill attributes a difference to the capture the mappings follow, and MAINTENANCE.md describes components/ as hand-written components and previews as not public components.",
         "headless-desktop-pointer": "Headless captures initialize a desktop pointer independently of physical input devices on the runner; explicit touch emulation overrides it. Browser tests assert the primary and restored input capabilities without changing component styles or hover assertions.",
         "icon-paint-scope": "Local fix, not yet in figma-design-system: paint inside a clipPath or a mask no longer counts as an icon color when the generator decides whether an icon is monochrome. A clip path uses only geometry and a mask only luminance, so a single-color icon drawn through either now follows currentColor instead of keeping a fixed #fcfcfc (17 foundations icons, among them general/secondary-bar-wearables and general/controls, which kept their white fill on a dark-labelled TitleBar section). Paint inside a mask is still written unchanged. The public foundations icons and foundations/source.json are regenerated through the supported installer.",
@@ -4606,6 +4611,13 @@
       },
       "foundations.css": {
         "sha256": "72952f308af54e070814a26604417de430c857f164f3e05ac324a296abc87689",
+        "origin": {
+          "kind": "source",
+          "repository": "https://github.com/decentraland/dcl-one"
+        }
+      },
+      "icon-additions.tsx": {
+        "sha256": "296b69e511bc44768eef0e12986bade13cf9cd6e41ba25253f1ea2bf020bc775",
         "origin": {
           "kind": "source",
           "repository": "https://github.com/decentraland/dcl-one"
@@ -4724,7 +4736,7 @@
         }
       },
       "index.ts": {
-        "sha256": "6c15f297f674102b40311679a4eb2ffd01cde5f4edf280d7bce03fdd4574be0f",
+        "sha256": "bcacd0dfe81ea68b60350def9afe5ddda3743845e451e906fc8b065add709333",
         "origin": {
           "kind": "source",
           "repository": "https://github.com/decentraland/dcl-one"

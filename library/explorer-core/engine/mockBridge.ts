@@ -37,6 +37,7 @@ import {
   type Wearable
 } from './protocol'
 import { applyProfileEdit } from './profileEdit'
+import { LOBBY_STAGE_PRESETS } from './lobbyStage'
 import { mentionName } from './mention'
 import { CHAT_REACTIONS_SETTING } from '../features/chat/reactions'
 import { mockEventList, mockEventPlaces, setMockReminder } from './mockEvents'
@@ -405,8 +406,10 @@ const level = (name: string, category: string, value: number, max = 100, min = 0
 const ON_OFF = ['Off', 'On']
 // Stateful so the mock's controls actually move when changed (setSetting → re-emit). The rows, their
 // names, order and values are the reference client's settings pages (Graphics, Sounds, Controls,
-// Chat); 'Master Volume' and 'Voice Volume' keep the engine's names, which the rail's Volume
+// Chat); the volumes keep the engine's names (`volume_settings.rs`), which the rail's Audio
 // popover and the nearby-voice panel read.
+const HEAR_NEARBY_VOICE_SETTING = 'Hear Nearby Voice'
+const hearsNearbyVoice = (): boolean => mockSettings.find((s) => s.name === HEAR_NEARBY_VOICE_SETTING)?.value !== 0
 /** Whether the mock passes reactions to the page: its "Chat Reactions" setting. */
 const reactionsShown = (): boolean => (mockSettings.find((s) => s.name === CHAT_REACTIONS_SETTING)?.value ?? 0) >= 1
 const mockSettings: Setting[] = [
@@ -431,10 +434,11 @@ const mockSettings: Setting[] = [
   choice('Play current scene streams only', 'graphics', ON_OFF, 0),
   choice('Jiggle Bones', 'graphics', ON_OFF, 1),
   level('Master Volume', 'audio', 100),
-  level('In-World Music & SFX', 'audio', 100),
-  level('UI SFX', 'audio', 100),
-  level('Avatar & Emotes SFX', 'audio', 100),
+  { ...level('Scene Volume', 'audio', 100), description: 'The volume of music and sound effects played by scenes in the world.' },
+  { ...level('System Volume', 'audio', 100), description: 'The volume of interface sounds: menu buttons, chat pings and call alerts.' },
+  { ...level('Avatar Volume', 'audio', 100), description: 'The volume of avatar emotes and footsteps.' },
   { ...level('Streaming Volume', 'audio', 100), description: 'The volume of videos, audio streams and livestreams played by scenes in the world.' },
+  choice(HEAR_NEARBY_VOICE_SETTING, 'audio', ON_OFF, 1),
   { ...level('Voice Volume', 'audio', 100), description: "The volume of nearby players' voices." },
   choice('Microphone', 'audio', ['System Default', 'Headset Microphone', 'Webcam Microphone'], 0),
   choice('Mute Mic in Background', 'audio', ON_OFF, 1),
@@ -745,6 +749,8 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
   const reply = (msg: SceneToPage): void => {
     ch.postMessage({ to: 'page', msg } satisfies Envelope)
   }
+  // No feature flags in mock mode: every look is on offer.
+  const tellLobbyStagePresets = (): void => reply({ kind: 'lobbyStagePresets', ids: LOBBY_STAGE_PRESETS.map((p) => p.id) })
 
   let mockBeforePreview: Set<string> | null = null
   // A saved outfit's work takes a moment, as the scene's does, so the slot's busy state shows.
@@ -1175,6 +1181,8 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     if (msg.kind === 'hello') {
       reply({ kind: 'bridgeReady' })
       if (playerSpawned) reply({ kind: 'event', name: 'playerReady' })
+      // here too: a session that opens on a destination never reports the lobby's region
+      tellLobbyStagePresets()
       return
     }
 
@@ -1211,7 +1219,7 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     }
 
     if (msg.kind === 'watchSkyTime') {
-      // ?mocksky=1 → a scene holds the time of day at 22:00, so the Skybox menu shows locked.
+      // ?mocksky=1 → a scene holds the time of day at 22:00, so the Night/Day controls show locked.
       const held = new URLSearchParams(location.search).get('mocksky') === '1'
       if (msg.on) reply({ kind: 'skyTime', state: held ? { hours: 22, locked: true, speed: 12, followsClock: false } : { hours: 10, locked: false, speed: 12, followsClock: true } })
       return
@@ -1243,6 +1251,10 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     }
     if (msg.kind === 'openExternalUrl') {
       reply({ kind: 'externalUrlOpened', requestId: msg.requestId, ok: true })
+      return
+    }
+    if (msg.kind === 'checkPlatformBan') {
+      reply({ kind: 'platformBanChecked', requestId: msg.requestId, ban: { banned: false, reason: '', customMessage: null, expiresAt: null } })
       return
     }
 
@@ -1318,6 +1330,7 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       const s = mockSettings.find((x) => x.name === msg.name)
       if (s) s.value = msg.value
       reply({ kind: 'settings', settings: mockSettings })
+      if (!hearsNearbyVoice()) reply({ kind: 'mic', enabled: false, available: true })
       return
     }
     if (msg.kind === 'getBindings') {
@@ -1495,7 +1508,7 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       return
     }
     if (msg.kind === 'setMic') {
-      reply({ kind: 'mic', enabled: msg.enabled, available: true })
+      reply({ kind: 'mic', enabled: msg.enabled && hearsNearbyVoice(), available: true })
       return
     }
     if (msg.kind === 'getMap') {
@@ -1505,6 +1518,7 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     if (msg.kind === 'engineViewport') {
       // No engine in mock mode — nothing to render into the cutout.
       if (msg.region === 'avatarPreview' && msg.rect != null) reply({ kind: 'avatarPreviewReady' })
+      if (msg.region === 'lobby' && msg.rect != null) tellLobbyStagePresets()
       return
     }
     if (msg.kind === 'passportPreview') {
@@ -1577,6 +1591,12 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     }
     if (msg.kind === 'getPlace') {
       setTimeout(() => reply({ kind: 'place', requestId: msg.requestId, place: { id: msg.id, user_like: false, user_dislike: false, user_favorite: false, user_visits: 1234, updated_at: new Date().toISOString() } }), 300)
+      return
+    }
+    if (msg.kind === 'getFeatureFlags') {
+      // as with every flag off
+      const flags = msg.names.map((name) => ({ name, on: false, variant: null }))
+      setTimeout(() => reply({ kind: 'featureFlags', requestId: msg.requestId, flags }), 300)
       return
     }
     if (msg.kind === 'getWorldAccess') {

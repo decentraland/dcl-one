@@ -11,6 +11,7 @@ use common::sync::MutexExt;
 #[cfg(not(target_arch = "wasm32"))]
 use common::sync::RwLockExt;
 use download::{InFlightDownloads, RequestMetrics};
+pub use failed_remotes::{may_pass_on_retry, DownloadFailed};
 use failed_remotes::{FailedRemotes, Repeat};
 mod priority_gate;
 pub use priority_gate::{PriorityGate, Ticket};
@@ -57,6 +58,8 @@ use bevy::{
         Diagnostic, DiagnosticMeasurement, DiagnosticPath, DiagnosticsStore, RegisterDiagnostic,
     },
     ecs::system::SystemParam,
+    gltf::GltfImageSettings,
+    image::{ImageLoaderSettings, ImageSampler},
     platform::collections::HashMap,
     prelude::*,
     reflect::TypePath,
@@ -76,10 +79,11 @@ use bevy_console::{ConsoleCommand, PrintConsoleLine};
 use common::{
     platform_ban::{PlatformBanStatus, REALM_CHANGE_BANNED},
     rpc::{RpcResultReceiver, RpcResultSender},
+    runtime_analytics::{LoadingEvent, LoadingOrigin, RealmLoadResult},
     sets::RealmLifecycle,
     structs::{
-        server_mode, AppConfig, CommsConfig, CurrentRealm, PreviewMode, ServerConfiguration,
-        WorldHold,
+        server_mode, AppConfig, CommsConfig, CurrentRealm, PreviewMode, PrimaryUser,
+        ServerConfiguration, WorldHold,
     },
     util::TaskCompat,
 };
@@ -246,13 +250,11 @@ impl AssetLoader for SceneJsLoader {
     ) -> Result<Self::Asset, Self::Error> {
         let mut bytes = Vec::default();
         reader.read_to_end(&mut bytes).await?;
-        Ok(SceneJsFile(Arc::new(String::from_utf8(bytes).map_err(
-            |e| std::io::Error::new(ErrorKind::InvalidData, e),
-        )?)))
+        SceneJsFile::from_bytes(bytes).map_err(|e| std::io::Error::new(ErrorKind::InvalidData, e))
     }
 
     fn extensions(&self) -> &[&str] {
-        &["js"]
+        &["js", "wasm"]
     }
 }
 
@@ -399,10 +401,46 @@ impl IpfsAssetServer<'_, '_> {
         content_hash: &str,
         settings: impl Fn(&mut S) + Send + Sync + 'static,
     ) -> Result<Handle<T>, anyhow::Error> {
-        let ipfs_path = IpfsPath::new(IpfsType::new_content_file(
+        self.load_content_file_variant(file_path, content_hash, "", settings)
+    }
+
+    /// Loads an image file with `settings`, on the asset path of their
+    /// [`image_variant`](ipfs_path::image_variant): the path is named from the value the load
+    /// applies, so no two sets of settings share one.
+    pub fn load_image_variant(
+        &self,
+        file_path: &str,
+        content_hash: &str,
+        settings: GltfImageSettings,
+    ) -> Result<Handle<Image>, anyhow::Error> {
+        self.load_content_file_variant(
+            file_path,
+            content_hash,
+            &ipfs_path::image_variant(&settings),
+            move |s: &mut ImageLoaderSettings| {
+                s.is_srgb = settings.is_srgb;
+                s.sampler = ImageSampler::Descriptor(settings.sampler.clone());
+                s.asset_usage = settings.asset_usage;
+            },
+        )
+    }
+
+    /// As `load_content_file_with_settings`, on an asset path of its own when `variant` is not
+    /// empty: the asset server keeps one asset for a path, with the settings of its first load.
+    pub fn load_content_file_variant<T: Asset, S: Settings>(
+        &self,
+        file_path: &str,
+        content_hash: &str,
+        variant: &str,
+        settings: impl Fn(&mut S) + Send + Sync + 'static,
+    ) -> Result<Handle<T>, anyhow::Error> {
+        let mut ipfs_path = IpfsPath::new(IpfsType::new_content_file(
             content_hash.to_owned(),
             file_path.to_owned(),
         ));
+        if !variant.is_empty() {
+            ipfs_path = ipfs_path.with_keyvalue(IpfsKey::Variant, variant.to_owned());
+        }
         Ok(self
             .server
             .load_with_settings(PathBuf::from(&ipfs_path), settings))
@@ -676,6 +714,7 @@ impl Plugin for IpfsIoPlugin {
         );
 
         app.add_event::<ChangeRealmEvent>();
+        app.add_event::<LoadingEvent>();
         app.init_resource::<WorldCommsSecret>();
         app.init_resource::<CurrentRealm>();
         app.add_systems(
@@ -804,7 +843,21 @@ pub struct InFlightRealmChange {
     id: u64,
     realm: String,
     report: bool,
-    result: RpcResultReceiver<Result<(), String>>,
+    result: RpcResultReceiver<Result<(), RealmChangeError>>,
+}
+
+#[derive(Clone, Serialize)]
+enum RealmChangeError {
+    Refused(String),
+    Load(String),
+}
+
+impl RealmChangeError {
+    fn into_message(self) -> String {
+        match self {
+            Self::Refused(message) | Self::Load(message) => message,
+        }
+    }
 }
 
 pub fn change_realm(
@@ -824,7 +877,11 @@ pub fn change_realm(
     prompter: Option<Res<WorldPasswordPrompter>>,
     mut world_secret: ResMut<WorldCommsSecret>,
     platform_ban: Option<Res<PlatformBanStatus>>,
-    mut commands: Commands,
+    (mut commands, players, mut loading): (
+        Commands,
+        Query<(Entity, &Transform), With<PrimaryUser>>,
+        EventWriter<LoadingEvent>,
+    ),
 ) {
     // Polled before the realm watch: a change's result is sent after its realm config, so a
     // success seen here is applied below in this same run.
@@ -834,20 +891,40 @@ pub fn change_realm(
         let result = match change.result.poll_once() {
             Ok(None) => return true,
             Ok(Some(result)) => result,
-            Err(()) => return false,
+            Err(()) => {
+                if change.id == latest {
+                    loading.write(LoadingEvent::RealmResolved {
+                        id: change.id,
+                        result: RealmLoadResult::Refused,
+                    });
+                }
+                return false;
+            }
         };
         // A failed change leaves the player in the current realm, so the landing target it set up
         // for the new one must not carry over to a later change. Only the latest request owns it.
-        if result.is_err() && change.id == latest {
-            *target = RealmInitialLocation::None;
+        if change.id == latest {
+            if result.is_err() {
+                *target = RealmInitialLocation::None;
+            }
+            loading.write(LoadingEvent::RealmResolved {
+                id: change.id,
+                result: match &result {
+                    Ok(()) => RealmLoadResult::Applied,
+                    Err(RealmChangeError::Refused(_)) => RealmLoadResult::Refused,
+                    Err(RealmChangeError::Load(_)) => RealmLoadResult::Failed,
+                },
+            });
         }
-        if result.is_ok() {
-            released = true;
-        }
+        released |= result.is_ok();
         if change.report {
             print.write(PrintConsoleLine::new(match result {
                 Ok(_) => format!("Realm set to `{}`", change.realm),
-                Err(e) => format!("Failed to set realm `{}`: {e}", change.realm),
+                Err(error) => format!(
+                    "Failed to set realm `{}`: {}",
+                    change.realm,
+                    error.into_message()
+                ),
             }));
         }
         false
@@ -967,6 +1044,14 @@ pub fn change_realm(
                 report: request.report,
                 result: rx,
             });
+            loading.write(LoadingEvent::RealmRequested {
+                id: ids.issued,
+                origin: players
+                    .single()
+                    .ok()
+                    .map(|(entity, transform)| LoadingOrigin::now(entity, transform.translation)),
+                held: world_hold.is_some(),
+            });
             // A world is entered only once it says the player may (see world_access). Not on a
             // server (it hosts, it never enters) and not without an identity (nothing to check
             // against, and no comms to be kept out of).
@@ -989,7 +1074,7 @@ pub fn change_realm(
                     let result = async {
                         // a known platform ban refuses the change before world access
                         if banned {
-                            return Err(REALM_CHANGE_BANNED.to_owned());
+                            return Err(RealmChangeError::Refused(REALM_CHANGE_BANNED.to_owned()));
                         }
                         let secret = match &world {
                             Some((world, wallet)) => {
@@ -1007,14 +1092,14 @@ pub fn change_realm(
                             None => None,
                         };
                         if superseded.is_superseded() {
-                            return Err(superseded.refusal());
+                            return Err(RealmChangeError::Refused(superseded.refusal()));
                         }
                         ipfs.set_realm(new_realm, content_server_override, secret)
                             .await
-                            .map_err(|e| e.to_string())
+                            .map_err(|e| RealmChangeError::Load(e.to_string()))
                     }
                     .await;
-                    response.send(result.clone());
+                    response.send(result.clone().map_err(RealmChangeError::into_message));
                     sx.send(result);
                 })
                 .detach();
@@ -2344,23 +2429,25 @@ impl IpfsIo {
                     failed.forget(&remote);
                     None
                 } else {
-                    failed.repeat(
-                        &remote,
-                        Instant::now(),
-                        matches!(cache_key, Some(CacheKey::Content(_))),
-                    )
+                    // the answer may pass when the failure it repeats may
+                    failed
+                        .repeat(
+                            &remote,
+                            Instant::now(),
+                            matches!(cache_key, Some(CacheKey::Content(_))),
+                        )
+                        .map(|repeat| (repeat, failed.may_pass(&remote)))
                 }
             };
-            if let Some(repeat) = repeat {
+            if let Some((repeat, may_pass)) = repeat {
                 let message = match repeat {
                     Repeat::Recent => format!("(repeat request for failed `{remote}`)"),
                     Repeat::Session(status) => format!(
                         "(repeat request for `{remote}`, which answered {status} earlier this session)"
                     ),
                 };
-                return ipfs_io_read_state.send_failure(Err(AssetReaderError::Io(Arc::new(
-                    std::io::Error::other(message),
-                ))));
+                return ipfs_io_read_state
+                    .send_failure(Err(DownloadFailed::reader_error(message, may_pass)));
             }
 
             // the scene the file belongs to decides its place in the request slot queue
@@ -2705,6 +2792,164 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     const NOT_MODIFIED: &str =
         "HTTP/1.1 304 Not Modified\r\nETag: \"v1\"\r\nConnection: close\r\n\r\n";
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn realm_change_test_app() -> (bevy::prelude::App, bevy::prelude::Entity) {
+        use super::*;
+        use bevy::asset::io::memory::{Dir, MemoryAssetReader};
+
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .add_event::<ChangeRealmEvent>()
+            .add_event::<PrintConsoleLine>()
+            .add_event::<LoadingEvent>()
+            .init_resource::<CurrentRealm>()
+            .init_resource::<PreviewMode>()
+            .init_resource::<WorldCommsSecret>()
+            .insert_resource(RealmInitialLocation::None)
+            .insert_resource(IpfsResource {
+                inner: Arc::new(IpfsIo::new(
+                    false,
+                    Box::new(MemoryAssetReader {
+                        root: Dir::default(),
+                    }),
+                    None,
+                    Default::default(),
+                    1,
+                    #[cfg(feature = "ipfs_debug")]
+                    tokio::sync::mpsc::unbounded_channel().0,
+                )),
+            })
+            .add_systems(Update, change_realm);
+        let player = app
+            .world_mut()
+            .spawn((PrimaryUser::default(), Transform::default()))
+            .id();
+        (app, player)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn realm_progress_preserves_whether_the_player_was_held_at_request() {
+        use super::*;
+
+        let (realm, server) = scene_list_server(4, |i, _| {
+            if i.is_multiple_of(2) {
+                ok_with_tag(r#"{"configurations":{"map":{"sizes":[]}}}"#)
+            } else {
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_owned()
+            }
+        });
+        let (mut app, player) = realm_change_test_app();
+        app.insert_resource(WorldHold);
+
+        for held in [true, false] {
+            let (response, mut result) = RpcResultSender::channel();
+            app.world_mut().send_event(ChangeRealmEvent {
+                new_realm: realm.clone(),
+                content_server_override: None,
+                response,
+                report: false,
+            });
+            let start = std::time::Instant::now();
+            let mut events = Vec::new();
+            while !matches!(events.last(), Some(LoadingEvent::RealmResolved { .. })) {
+                app.update();
+                events.extend(
+                    app.world_mut()
+                        .resource_mut::<Events<LoadingEvent>>()
+                        .drain(),
+                );
+                assert!(start.elapsed() < std::time::Duration::from_secs(10));
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            result
+                .poll_once()
+                .expect("realm reply channel")
+                .expect("realm replied")
+                .expect("realm accepted");
+            assert!(matches!(
+                events.as_slice(),
+                [LoadingEvent::RealmRequested { id, origin: Some(origin), held: at_request },
+                 LoadingEvent::RealmResolved { id: resolved, result: RealmLoadResult::Applied }]
+                    if id == resolved && origin.player == player && *at_request == held
+            ));
+            assert!(!app.world().contains_resource::<WorldHold>());
+        }
+        server.join().unwrap();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn policy_refusals_do_not_report_loading_failures() {
+        use super::*;
+        use common::platform_ban::{PlatformBanInfo, PlatformBanSource};
+
+        let (realm, server) = scene_list_server(1, |_, _| {
+            "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                .to_owned()
+        });
+        let (mut app, _) = realm_change_test_app();
+        let mut ban = PlatformBanStatus::new();
+        ban.apply_platform_ban(
+            Some(PlatformBanInfo::from_refusal("fixture ban")),
+            PlatformBanSource::SceneAdmissionRefusal,
+            0.0,
+        );
+        app.insert_resource(ban);
+
+        for banned in [true, false] {
+            if !banned {
+                app.world_mut().remove_resource::<PlatformBanStatus>();
+            }
+            app.insert_resource(RealmInitialLocation::Parcel {
+                parcel: IVec2::ONE,
+                spawn_point: None,
+            });
+            let (response, mut result) = RpcResultSender::channel();
+            app.world_mut().send_event(ChangeRealmEvent {
+                new_realm: realm.clone(),
+                content_server_override: None,
+                response,
+                report: false,
+            });
+            let start = std::time::Instant::now();
+            let mut reply = None;
+            let mut events = Vec::new();
+            loop {
+                app.update();
+                if reply.is_none() {
+                    reply = result.poll_once().expect("realm reply channel closed");
+                }
+                events.extend(
+                    app.world_mut()
+                        .resource_mut::<Events<LoadingEvent>>()
+                        .drain()
+                        .filter_map(|event| match event {
+                            LoadingEvent::RealmResolved { result, .. } => Some(result),
+                            _ => None,
+                        }),
+                );
+                if reply.is_some()
+                    && *app.world().resource::<RealmInitialLocation>() == RealmInitialLocation::None
+                {
+                    break;
+                }
+                assert!(start.elapsed() < std::time::Duration::from_secs(10));
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let error = reply.unwrap().unwrap_err();
+            if banned {
+                assert_eq!(error, REALM_CHANGE_BANNED);
+                assert_eq!(events, [RealmLoadResult::Refused]);
+            } else {
+                assert!(error.contains("503"), "{error}");
+                assert_eq!(events, [RealmLoadResult::Failed]);
+            }
+        }
+        server.join().unwrap();
+    }
 
     /// An `IpfsIo` caching under a fresh folder, and that folder.
     #[cfg(not(target_arch = "wasm32"))]

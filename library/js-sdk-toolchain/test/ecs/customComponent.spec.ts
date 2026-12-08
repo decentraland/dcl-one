@@ -55,8 +55,8 @@ function connectEngines(a: IEngine, b: IEngine) {
 }
 
 describe('test CRDT flow E2E', () => {
-  const engineA = Engine()
-  const engineB = Engine()
+  const engineA = Engine(undefined, { authoritativePuts: true })
+  const engineB = Engine(undefined, { authoritativePuts: true })
   const env = connectEngines(engineA, engineB)
 
   it('in empty engines there should be no messages', async () => {
