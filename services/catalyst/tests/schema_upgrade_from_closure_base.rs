@@ -138,7 +138,7 @@ fn expected_pending_steps() -> Vec<&'static str> {
             "0127_credits_card_evidence",
             "0128_shop_account_listing_legacy_price",
             "0129_content_deleter_queue_any_status",
-            "0130_land_authz_token_right_time",
+            "0132_land_authz_token_right_time",
         ])
         .collect()
 }

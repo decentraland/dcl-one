@@ -1335,7 +1335,7 @@ async fn the_land_rights_time_fill_stays_within_the_capture_bound() {
     let pool = &db.pool;
     seed(pool).await;
     // 5,000 rights and their mints, written before the build installs the
-    // capture, as step 0130 leaves them.
+    // capture, as step 0132 leaves them.
     let land = crate::land_authz::LAND_REGISTRY_MAINNET;
     exec(
         pool,

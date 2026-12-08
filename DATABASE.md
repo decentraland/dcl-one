@@ -10519,7 +10519,7 @@ builds it from its own indexes.
   while `updated_time_block` is its `updated_block` and the time is
   positive; otherwise it is the `block_time` of the `authz_event` row its
   `(updated_block, updated_log)` names, read by primary key as every row's
-  was before step 0130, 0 read as unknown (below, "The rights' time"). Every
+  was before step 0132, 0 read as unknown (below, "The rights' time"). Every
   Estate `token_right` row that holds LAND, with its time read the same way
   and the name of its latest
   `estate_data_event` at or before the snapshot cursor's `folded_block`
@@ -10537,7 +10537,7 @@ builds it from its own indexes.
   continued one took 3 buffers for an empty range, 9 for a day's 15
   events, 6 for the documents, and about 12 per LAND and 11 per estate it
   reads again.
-- **The rights' time:** step `0130_land_authz_token_right_time` adds
+- **The rights' time:** step `0132_land_authz_token_right_time` adds
   `updated_time` and `updated_time_block` to `land_authz.token_right`,
   nullable and without a default, so no row is rewritten and the table's
   lock lasts only as long as migrate does. The token fold writes both with

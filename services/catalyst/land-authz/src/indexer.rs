@@ -520,7 +520,7 @@ SELECT (SELECT token_address FROM last), (SELECT token_id::text FROM last),
        (SELECT count(*) FROM filled), (SELECT count(*) FROM batch)";
 
 /// Fills the stored time of every LAND and estate right that lacks its
-/// position's: the rows written before step 0130, and those an older binary
+/// position's: the rows written before step 0132, and those an older binary
 /// folded during a rollout. It walks the table in batches of
 /// [`TOKEN_TIME_FILL_BATCH`] keys, from where this process's last batch
 /// stopped, until `deadline` or the end of the table; after the end this

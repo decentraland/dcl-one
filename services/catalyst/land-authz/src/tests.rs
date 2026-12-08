@@ -5924,7 +5924,7 @@ async fn the_publication_check_reads_only_the_newest_event() {
     db.drop().await;
 }
 
-/// Step 0130 adds the rights' time columns without rewriting the table: the
+/// Step 0132 adds the rights' time columns without rewriting the table: the
 /// relation keeps its file, the rows written before it keep their rights and
 /// read NULLs, and a second migrate applies nothing.
 #[tokio::test]
@@ -5936,7 +5936,7 @@ async fn the_token_time_step_adds_its_columns_without_a_rewrite() {
     let pool = &db.pool;
     sqlx::raw_sql(
         "ALTER TABLE land_authz.token_right DROP COLUMN updated_time, DROP COLUMN updated_time_block; \
-         DELETE FROM meta.schema_steps WHERE step = '0130_land_authz_token_right_time';",
+         DELETE FROM meta.schema_steps WHERE step = '0132_land_authz_token_right_time';",
     )
     .execute(pool)
     .await
@@ -5961,7 +5961,7 @@ async fn the_token_time_step_adds_its_columns_without_a_rewrite() {
         crate::db::schema_migrate::migrate(pool, crate::db::SCHEMA_SQL, crate::db::MIGRATIONS_SQL)
             .await
             .unwrap();
-    assert_eq!(done.steps, ["0130_land_authz_token_right_time"]);
+    assert_eq!(done.steps, ["0132_land_authz_token_right_time"]);
     assert_eq!(file().await.unwrap(), before, "the step rewrites no row");
     let rows: (i64, i64, i64) = sqlx::query_as(
         "SELECT count(*), count(updated_time), count(updated_time_block) FROM land_authz.token_right \
@@ -5984,7 +5984,7 @@ async fn the_token_time_step_adds_its_columns_without_a_rewrite() {
 /// The fold stores each right's event time with its position. The fill walks
 /// the table in batches of [`indexer::TOKEN_TIME_FILL_BATCH`] keys and stores
 /// the time of the rows that lack their position's: the rows written before
-/// step 0130 and a row an older binary moved. It leaves a row whose event has
+/// step 0132 and a row an older binary moved. It leaves a row whose event has
 /// no time, resumes from its last key, stops at its deadline, and once it has
 /// reached the end runs no batch in the same process. A new process walks
 /// again and writes nothing.
