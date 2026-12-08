@@ -3,9 +3,11 @@ name: Profile images / Images
 # with the engine's avatar renderer under lavapipe. Built, tested and published for linux/arm64 only:
 # the cluster that runs it has ARM64 nodes alone, and the renderer is a cold Explorer build (about
 # 27 minutes on four ARM cores) that a second architecture would double. A deployment pairs it with
-# the APIs image of the same commit, as the gateway is paired, so `main` publishes it for every commit
-# that changes its `catalyst`, its renderer's Nix inputs or the image itself; a change to the
-# Explorer's Rust source alone reaches the image with the next of those.
+# the APIs image of the same commit, as the gateway is paired, so `main` runs it for every commit that
+# changes its `catalyst`, its renderer's Nix inputs or the image itself; a change to the Explorer's
+# Rust source alone reaches the image with the next of those. As in the other image workflows, a push
+# replaces a run still pending, so a commit can end with no build: the pairing also checks that no
+# later commit's run was cancelled or failed.
 on:
   push:
     branches: [main]
@@ -39,13 +41,18 @@ on:
       - 'infra/containers/profile-images.nix'
       - 'tooling/image-publish.py'
       - 'tooling/tests/test_image_publish.py'
+      - 'tooling/patched-sources.py'
       - '.github/workflows/profile-images-images.yml'
       - '.github/actions/install-nix/**'
   # Pull requests build it only when its packaging can break: Explorer CI already compiles and tests
-  # `avatar_render`, and Multiplayer / Images builds the catalyst.
+  # `avatar_render`, and Multiplayer / Images builds the catalyst. The renderer's packaging includes
+  # the Rust toolchain crane builds it with and the script that applies the Explorer's patches.
   pull_request:
     paths:
       - 'flake.*'
+      - 'rust-toolchain*'
+      - 'services/catalyst/rust-toolchain.toml'
+      - 'infra/packages/default.nix'
       - 'rendering/bevy-explorer/source/Cargo.lock'
       - 'rendering/bevy-explorer/source/Cargo.toml'
       - 'rendering/bevy-explorer/patches/**'
@@ -58,7 +65,9 @@ on:
       - 'infra/containers/profile-images.nix'
       - 'tooling/image-publish.py'
       - 'tooling/tests/test_image_publish.py'
+      - 'tooling/patched-sources.py'
       - '.github/workflows/profile-images-images.yml'
+      - '.github/actions/install-nix/**'
   workflow_dispatch:
     inputs:
       publish:
@@ -103,6 +112,8 @@ jobs:
         with:
           path: .cache/renderer-nix
           key: ${{ steps.renderer.outputs.key }}
+      # Unsigned: only `main` push runs save this cache (a pull request's caches stay scoped to it), so
+      # what it restores is a renderer this workflow built and tested on `main`.
       - name: Import the compiled renderer
         if: steps.renderer-cache.outputs.cache-hit == 'true'
         run: |
@@ -147,7 +158,9 @@ jobs:
             if [ "$status" != 4 ] || [ "$attempt" = 3 ]; then exit "$status"; fi
             echo "::warning::A download failed (exit 4); drawing again"
           done
-          test -s "$out/body.png" && test -s "$out/face.png"
+          # Two commands: under `bash -e` a failure left of `&&` does not stop the step.
+          test -s "$out/body.png"
+          test -s "$out/face.png"
           {
             echo '### Image smoke (arm64)'
             echo
