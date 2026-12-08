@@ -1027,7 +1027,11 @@ that cannot be published is served without being kept.
   or the holding. A key the upstream answers 404 or 403 for, or any key with
   no upstream, is asked of the conversion results (`ABGEN_RESULT_CDN`, when
   set), one more read per such miss: a key found there is served and stored
-  like an upstream one. Every read of either source asks for
+  like an upstream one. Those reads take 8 slots of their own and wait at
+  most 10 s for an answer's headers; a key gone upstream whose results read
+  fails answers 404 and is not asked of either source again for 10 s on that
+  pod, so a results outage neither holds the upstream's slots nor turns
+  misses into 502s. Every read of either source asks for
   `Accept-Encoding: identity`, and a 2xx body with any other
   `Content-Encoding` is a failed read (502 when nothing else serves the key),
   since stored bytes are served under the node's own headers. The leased
@@ -1165,7 +1169,10 @@ whatever a mount's attribute cache says.
   per key, replica and minute while the sources have the manifest; the conversion job right before it reads each manifest again
   from `ABGEN_RESULT_CDN`. After the files the manifest lists are published,
   and after reading the holding anew and asking the content denylist again,
-  it offers the body. A row still at the generation read that already holds
+  it offers the body. A completion that ends without a row and finds its
+  entity denied retires again each shared bundle it published that no live
+  manifest lists, under that bundle's ledger hold; for any other reason they
+  stay, and the next completion that stores the manifest lists them. A row still at the generation read that already holds
   the same digest and a list answers kept with one primary-key read and no
   transaction or lock (`… WHERE key = $1 AND generation = $2 AND sha256 = $3
   AND assets IS NOT NULL`), so a refresh of unchanged bytes, at most once per
@@ -1186,11 +1193,14 @@ whatever a mount's attribute cache says.
   published again by the next refresh, which stores the manifest. Then:
 
   ```sql
-  WITH written AS (
+  WITH denied AS (
+    SELECT EXISTS (SELECT 1 FROM content.denylist WHERE id = $2) AS denied),
+  written AS (
     INSERT INTO ops.asset_bundle_manifests AS m (key, entity_id, body, sha256, generation, assets)
     SELECT $1, $2, $3, $4, nextval('ops.file_publication_generation'), $6
-    WHERE $5::bigint IS NULL
-       OR EXISTS (SELECT 1 FROM ops.asset_bundle_manifests WHERE key = $1 AND generation = $5)
+    WHERE NOT (SELECT denied FROM denied)
+      AND ($5::bigint IS NULL
+       OR EXISTS (SELECT 1 FROM ops.asset_bundle_manifests WHERE key = $1 AND generation = $5))
     ON CONFLICT (key) DO UPDATE
       SET entity_id = EXCLUDED.entity_id, body = EXCLUDED.body, sha256 = EXCLUDED.sha256,
           generation = EXCLUDED.generation, published_at = now(), retired_at = NULL,
@@ -1199,8 +1209,19 @@ whatever a mount's attribute cache says.
         AND (m.sha256 IS DISTINCT FROM EXCLUDED.sha256 OR m.assets IS NULL)
     RETURNING m.generation)
   SELECT (SELECT generation FROM written),
-         (SELECT sha256 = $4 FROM ops.asset_bundle_manifests WHERE key = $1)
+         (SELECT sha256 = $4 FROM ops.asset_bundle_manifests WHERE key = $1),
+         (SELECT denied FROM denied)
   ```
+
+  The statement reads the operator's `content.denylist` (`id`, one
+  primary-key probe) itself, so an entity denied there after the writer
+  last asked its in-memory list is refused by the write; only a denial
+  committed while the statement runs, outside its snapshot, still leaves a
+  live row, which the holding sweep retires. A remote list is not in the
+  table: the writer asks its in-memory list again after a write, and a row
+  written as that list learned a denial is retired at once (its list kept on
+  the tombstone); one the pod learns later is retired by the next request
+  for the key.
 
   `$5` is the generation read (null for no row). The row is written only
   while it holds that generation, or does not exist when none was read: a

@@ -16,7 +16,11 @@
 //! sent with another `Content-Encoding` is a failure too: stored bytes are
 //! served under the node's own headers. With `ABGEN_RESULT_CDN` set, a key the upstream answers gone
 //! for, or any key with no upstream, is asked there next (`first_source`):
-//! an entity converted only on this node is on no upstream.
+//! an entity converted only on this node is on no upstream. Those reads take
+//! [`RESULT_IN_FLIGHT`] slots of their own and wait a bounded time for an
+//! answer, so a results CDN that does not answer holds none of the
+//! upstream's; a key gone upstream whose results read fails is a 404 this
+//! pod repeats for [`RESULTS_DOWN_MISS`] without asking again.
 //!
 //! Responses carry the producer's headers (abgen `lambda/README.md` at
 //! `2ffe9780367b`, `space::object_headers`): bundles and other versioned
@@ -76,8 +80,9 @@
 //! What a source answers never removes anything: a 404 or 403 is a miss for
 //! that request, and a stored copy keeps being served. Removals come from
 //! the node's own facts. Any key of an entity on the content denylist
-//! (manifest, `LOD/…`, `v<n>/<entityId>/…`) answers 404 and its stored copy
-//! is retired. The leased hourly job [`HOLDING_SWEEP_JOB`]
+//! (manifest, `LOD/…`, `v<n>/<entityId>/…`) answers 404, with or without
+//! `ASSET_BUNDLES_DIR`, and its stored copy is retired (a file's at most once
+//! per key and pod a minute). The leased hourly job [`HOLDING_SWEEP_JOB`]
 //! ([`Cache::sweep_not_held`]) retires the stored manifests and entity keys
 //! of entities the node definitely no longer holds; a holding it cannot read
 //! retires nothing, and such a key is then streamed from the sources like
@@ -142,6 +147,20 @@ pub const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(120);
 const UPSTREAM_IN_FLIGHT: usize = 16;
 /// How long a miss waits for an upstream slot before it answers 503.
 const UPSTREAM_SLOT_WAIT: Duration = Duration::from_secs(10);
+/// Reads of the conversion results (`ABGEN_RESULT_CDN`) in flight at once:
+/// slots of their own, so a results CDN that does not answer never holds
+/// the upstream's.
+const RESULT_IN_FLIGHT: usize = 8;
+/// How long a results read waits for its answer's headers, by default
+/// ([`super::Settings::ab_cdn_results_wait`]); its body keeps
+/// [`UPSTREAM_TIMEOUT`].
+pub const RESULT_ANSWER_WAIT: Duration = Duration::from_secs(10);
+/// How long a key the upstream answered gone for, and the results could not
+/// be asked about, answers a miss without asking either again: shorter than
+/// a remembered miss, since the results may hold it.
+const RESULTS_DOWN_MISS: Duration = Duration::from_secs(10);
+/// A results CDN that cannot be asked is logged at most this often.
+const RESULTS_DOWN_LOG: Duration = Duration::from_secs(60);
 /// How long a pod's memory copy of a rewritten key (`manifest/…`,
 /// `LOD/lod-reuse/…`) is served before the sources are asked again.
 pub const REWRITTEN_KEY_LIFETIME: Duration = Duration::from_secs(60);
@@ -201,6 +220,20 @@ impl std::fmt::Display for UpstreamBusy {
 }
 
 impl std::error::Error for UpstreamBusy {}
+
+/// The upstream answered gone and the conversion results could not be
+/// asked (a failure, no answer in time, no slot): the route's 404, kept for
+/// [`RESULTS_DOWN_MISS`] only.
+#[derive(Debug)]
+struct ResultsUnavailable;
+
+impl std::fmt::Display for ResultsUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("gone upstream, and the conversion results could not be asked")
+    }
+}
+
+impl std::error::Error for ResultsUnavailable {}
 pub const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(600);
 const IMMUTABLE: &str = "public, max-age=31536000, immutable";
 /// The producer's policy for the keys it rewrites in place.
@@ -897,6 +930,16 @@ pub struct Cache {
     holdings: Option<Arc<dyn Holdings>>,
     held: TtlMap<String, bool>,
     upstream_reads: tokio::sync::Semaphore,
+    /// [`RESULT_IN_FLIGHT`] slots of the results reads.
+    result_reads: tokio::sync::Semaphore,
+    /// Keys answered gone upstream whose results could not be asked:
+    /// a miss for [`RESULTS_DOWN_MISS`].
+    results_down: Recent,
+    /// When this pod last logged a results CDN it could not ask.
+    results_down_logged: Recent,
+    /// Denied keys this pod recently tried to retire a published file of:
+    /// one attempt per key per [`REWRITTEN_KEY_LIFETIME`].
+    retired_files: Recent,
     /// Manifests whose dependency completion runs in the background, each
     /// with the newest fetched body, and the generation read before its
     /// fetch, waiting for the run in flight to end.
@@ -970,6 +1013,10 @@ impl Cache {
             holdings: None,
             held: TtlMap::bounded(HELD_TTL, HELD_ENTRIES),
             upstream_reads: tokio::sync::Semaphore::new(UPSTREAM_IN_FLIGHT),
+            result_reads: tokio::sync::Semaphore::new(RESULT_IN_FLIGHT),
+            results_down: Recent::new(GONE_ENTRIES, RESULTS_DOWN_MISS),
+            results_down_logged: Recent::new(1, RESULTS_DOWN_LOG),
+            retired_files: Recent::new(RETIRED_ENTRIES, REWRITTEN_KEY_LIFETIME),
             refreshing: Default::default(),
             refreshes: Arc::new(tokio::sync::Semaphore::new(MANIFEST_REFRESHES)),
             refresh_skipped: Recent::new(1, REFRESH_SKIP_LOG),
@@ -1081,6 +1128,13 @@ impl Cache {
         if kind.rewritten() {
             return self.serve_rewritten(key, &kind, fetch).await;
         }
+        // Either way a denied entity's key is refused, a copy in the pod-local cache included.
+        if let Some(entity) = kind.entity()
+            && self.denied(entity)
+        {
+            self.retire_denied(key).await;
+            return Ok(Served::Miss);
+        }
         let key_owned = key.to_string();
         let Some(published) = &self.published else {
             return self
@@ -1093,12 +1147,6 @@ impl Cache {
                 )
                 .await;
         };
-        if let Some(entity) = kind.entity()
-            && self.denied(entity)
-        {
-            self.retire_denied(key).await;
-            return Ok(Served::Miss);
-        }
         // A stored hit asks nothing: the holding sweep retires what is no longer held.
         // A file that could not be read still asks the sources; a miss after it is its error.
         let unreadable = match self.supply.get_local(&key_owned, key).await {
@@ -1112,12 +1160,15 @@ impl Cache {
             (served, _) => served,
         };
         let fetched = || async move {
-            match checked(published, key, fetch(key.to_string())).await? {
+            match checked(published, key, fetch(key.to_string())).await {
                 // Not a miss to remember: the key may be published.
-                None if stored_unreadable => {
+                Ok(None) if stored_unreadable => {
                     Err(crate::publication::Unreadable(key.to_string()).into())
                 }
-                found => Ok(found),
+                Err(e) if stored_unreadable && e.is::<ResultsUnavailable>() => {
+                    Err(crate::publication::Unreadable(key.to_string()).into())
+                }
+                found => found,
             }
         };
         let publish = match (&kind, kind.entity()) {
@@ -1347,6 +1398,8 @@ impl Cache {
                 Ok(true)
             }
             Ok(Upstream::Unconfigured) => Ok(false),
+            // A miss for this request; the short memory is the fetch's own.
+            Err(e) if e.is::<ResultsUnavailable>() => Ok(false),
             Err(e) => Err(e),
         };
         // Whether the table, when there is one, said that no stored row answers.
@@ -1384,7 +1437,8 @@ impl Cache {
     /// Forgets the denied `key` on this pod and, unless request storing is
     /// off, retires its stored copy: a manifest's row becomes a tombstone (at
     /// most once per [`REWRITTEN_KEY_LIFETIME`] per key on this pod), a
-    /// published file goes through the ledger. The claim is kept only when a
+    /// published file goes through the ledger (one attempt per key per
+    /// [`REWRITTEN_KEY_LIFETIME`] on this pod, whatever it found). The claim is kept only when a
     /// row was retired: with no live row, or after a failure, the next
     /// request retires again. A failed retirement is logged; the request
     /// still answers 404.
@@ -1400,7 +1454,12 @@ impl Cache {
             return;
         };
         if !matches!(Kind::of(key), Kind::Manifest(Some(_))) {
-            retire_file(published, key).await;
+            if self
+                .retired_files
+                .claim(key, tokio::time::Instant::now(), REWRITTEN_KEY_LIFETIME)
+            {
+                retire_file(published, key).await;
+            }
             return;
         }
         let Some(manifests) = &self.manifests else {
@@ -2014,6 +2073,13 @@ pub fn manifest_success(key: &str, bytes: &[u8]) -> Result<ManifestFiles, &'stat
 /// a live manifest lists it. The caller decides that the manifest's entity is held when
 /// the work starts: the route for a held entity's manifest, the conversion
 /// job for its own results.
+///
+/// A refresh that stores no manifest and finds its entity denied when it
+/// ends retires again each shared bundle it published that no live manifest
+/// lists, since no row will ever list it for a denial to find; for any other
+/// reason they stay, shared and cacheable, and the next refresh that stores
+/// the manifest lists them. A row written as the denial arrived is retired
+/// at once, its list kept on the tombstone.
 #[expect(
     clippy::too_many_arguments,
     reason = "one publication path shared by the route and the conversion job"
@@ -2027,6 +2093,58 @@ pub async fn refresh_manifest<F, Fut, H, HFut>(
     fetch: F,
     denied: impl Fn(&str) -> bool,
     held: H,
+) -> anyhow::Result<Result<(), &'static str>>
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<Option<Vec<u8>>>>,
+    H: Fn() -> HFut,
+    HFut: std::future::Future<Output = anyhow::Result<bool>>,
+{
+    let mut placed = Vec::new();
+    let refreshed = complete_manifest(
+        published,
+        manifests,
+        key,
+        bytes,
+        read,
+        fetch,
+        &denied,
+        held,
+        &mut placed,
+    )
+    .await;
+    if !matches!(refreshed, Ok(Ok(())))
+        && !placed.is_empty()
+        && manifest_entity(key).is_some_and(&denied)
+    {
+        for rel in &placed {
+            if let Err(e) = published
+                .retire_unless(rel, manifests.listed_check(rel))
+                .await
+            {
+                tracing::warn!(key = rel, error = %format!("{e:#}"), "retiring a shared bundle a denied refresh published failed");
+            }
+        }
+    }
+    refreshed
+}
+
+/// [`refresh_manifest`]'s work, noting in `placed` each shared bundle it
+/// published.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "refresh_manifest's arguments and what it placed"
+)]
+async fn complete_manifest<F, Fut, H, HFut>(
+    published: &PublishedStore,
+    manifests: &dyn Manifests,
+    key: &str,
+    bytes: &[u8],
+    read: Option<i64>,
+    fetch: F,
+    denied: &impl Fn(&str) -> bool,
+    held: H,
+    placed: &mut Vec<String>,
 ) -> anyhow::Result<Result<(), &'static str>>
 where
     F: Fn(String) -> Fut,
@@ -2072,6 +2190,9 @@ where
                     return Ok(Err(DENIED_MEANWHILE));
                 }
                 publish_bundle(published, rel, body.into()).await?;
+                if *shared {
+                    placed.push(rel.clone());
+                }
                 if denied(&manifest.entity) {
                     // The entity's own file goes again; a shared bundle unless a live manifest lists it.
                     if *shared {
@@ -2122,7 +2243,13 @@ where
             .put(key, &manifest.entity, bytes, read, assets)
             .await?;
     }
+    // A denial that landed during the write: its row goes at once, its list kept.
+    if matches!(put, Put::Written) && denied(&manifest.entity) {
+        manifests.retire(key).await?;
+        return Ok(Err(DENIED_MEANWHILE));
+    }
     Ok(match put {
+        Put::Denied => Err(DENIED_MEANWHILE),
         Put::Written | Put::Kept => Ok(()),
         Put::Overtaken => Err("the manifest was retired or rewritten since it was fetched"),
         Put::Unfit => Err(TOO_LARGE),
@@ -2307,7 +2434,9 @@ fn cache_control_for(key: &str) -> &'static str {
 /// configured, the node's own conversion results' (`ABGEN_RESULT_CDN`, when
 /// set): an entity converted only here is on no upstream. Gone from both is
 /// gone; the results' gone with no upstream is no answer. An upstream
-/// failure is returned without asking the results.
+/// failure is returned without asking the results. Gone upstream with the
+/// results failing is [`ResultsUnavailable`], a miss not remembered as one;
+/// with no upstream, the results' failure is the answer.
 async fn first_source<R, Fut>(
     upstream: impl std::future::Future<Output = anyhow::Result<Upstream>>,
     results: Option<R>,
@@ -2320,41 +2449,86 @@ where
     let Some(results) = results.filter(|_| !matches!(first, Upstream::Found(_))) else {
         return Ok(first);
     };
-    Ok(match results().await? {
-        Upstream::Gone if first == Upstream::Unconfigured => Upstream::Unconfigured,
-        Upstream::Unconfigured => first,
-        answer => answer,
+    Ok(match results().await {
+        Ok(Upstream::Gone) if first == Upstream::Unconfigured => Upstream::Unconfigured,
+        Ok(Upstream::Unconfigured) => first,
+        Ok(answer) => answer,
+        Err(e) if first == Upstream::Gone => return Err(e.context(ResultsUnavailable)),
+        Err(e) => return Err(e),
     })
 }
 
 async fn fetch_upstream(state: &Shared, key: &str) -> anyhow::Result<Upstream> {
     let results = &state.settings.ab_cdn_results;
-    first_source(
-        fetch_from(state, &state.settings.sources.ab_cdn, key),
-        (!results.is_empty()).then_some(|| fetch_from(state, results, key)),
+    let cache = &state.ab_cdn;
+    if !results.is_empty() && cache.results_down.noted(key, RESULTS_DOWN_MISS) {
+        return Err(ResultsUnavailable.into());
+    }
+    let answer = first_source(
+        fetch_from(state, &state.settings.sources.ab_cdn, key, Lane::Upstream),
+        (!results.is_empty()).then_some(|| fetch_from(state, results, key, Lane::Results)),
     )
-    .await
+    .await;
+    if let Err(e) = &answer
+        && e.is::<ResultsUnavailable>()
+    {
+        if key.len() <= GONE_KEY_BYTES {
+            cache
+                .results_down
+                .claim(key, tokio::time::Instant::now(), Duration::ZERO);
+        }
+        if cache
+            .results_down_logged
+            .claim("", tokio::time::Instant::now(), RESULTS_DOWN_LOG)
+        {
+            tracing::warn!(key, error = %format!("{e:#}"), "the conversion results could not be asked; a key gone upstream answers 404 (logged at most once a minute)");
+        }
+    }
+    answer
 }
 
-/// One read of `key` from the CDN at `base`; an empty base is none.
-async fn fetch_from(state: &Shared, base: &str, key: &str) -> anyhow::Result<Upstream> {
+/// Which CDN a read asks, and so which slots it takes.
+#[derive(Clone, Copy)]
+enum Lane {
+    /// `ABGEN_UPSTREAM_AB_CDN`: [`UPSTREAM_IN_FLIGHT`] slots.
+    Upstream,
+    /// `ABGEN_RESULT_CDN`: [`RESULT_IN_FLIGHT`] slots of its own, and its
+    /// answer's headers awaited [`super::Settings::ab_cdn_results_wait`].
+    Results,
+}
+
+/// One read of `key` from the CDN at `base`; an empty base is none. A slot
+/// of its lane is waited for [`UPSTREAM_SLOT_WAIT`] at most.
+async fn fetch_from(state: &Shared, base: &str, key: &str, lane: Lane) -> anyhow::Result<Upstream> {
     if base.is_empty() {
         return Ok(Upstream::Unconfigured);
     }
     let url = format!("{base}/{key}");
     let target = state.settings.guarded_url(&url)?;
     let shown = super::mirror::shown(&url);
-    let Ok(slot) =
-        tokio::time::timeout(UPSTREAM_SLOT_WAIT, state.ab_cdn.upstream_reads.acquire()).await
-    else {
+    let slots = match lane {
+        Lane::Upstream => &state.ab_cdn.upstream_reads,
+        Lane::Results => &state.ab_cdn.result_reads,
+    };
+    let Ok(slot) = tokio::time::timeout(UPSTREAM_SLOT_WAIT, slots.acquire()).await else {
         return Err(UpstreamBusy.into());
     };
     let _slot = slot.context("ab-cdn upstream limit closed")?;
-    let resp = accept_identity(state.http.get(target))
+    let sent = accept_identity(state.http.get(target))
         .timeout(UPSTREAM_TIMEOUT)
-        .send()
-        .await
-        .with_context(|| format!("{shown}: request failed"))?;
+        .send();
+    let resp = match lane {
+        Lane::Upstream => sent.await,
+        Lane::Results => tokio::time::timeout(state.settings.ab_cdn_results_wait, sent)
+            .await
+            .map_err(|_| {
+                anyhow::anyhow!(
+                    "{shown}: no answer within {:?}",
+                    state.settings.ab_cdn_results_wait
+                )
+            })?,
+    }
+    .with_context(|| format!("{shown}: request failed"))?;
     read_answer(resp, &shown).await
 }
 
@@ -2413,6 +2587,7 @@ fn answer(key: &str, served: anyhow::Result<Served>) -> Response {
             resp
         }
         Ok(Served::Miss) => StatusCode::NOT_FOUND.into_response(),
+        Err(err) if err.is::<ResultsUnavailable>() => StatusCode::NOT_FOUND.into_response(),
         Err(err) if err.is::<UpstreamBusy>() => super::map::busy("asset-bundle CDN busy"),
         Err(err) if err.is::<crate::publication::Unreadable>() => {
             tracing::warn!(error = %format!("{err:#}"), key, "ab-cdn published file unreadable");
@@ -3516,6 +3691,131 @@ mod tests {
         assert_eq!(source, Source::Published, "a shared bundle stays");
     }
 
+    /// Without `ASSET_BUNDLES_DIR` a denied entity's keys are refused too: an
+    /// entity file and a `LOD/…` key already in the pod-local cache answer
+    /// 404, leave the cache and ask no source. (With publications:
+    /// `a_denied_entity_files_answer_404_and_are_retired`.)
+    #[tokio::test]
+    async fn without_publications_a_denied_entitys_keys_answer_404() {
+        let dir = crate::filecache::tests::tempdir("ab-cdn-local-denied");
+        let entity = cid_of("localdenied");
+        let holdings = holding(&[entity.as_str()]);
+        let cache = Arc::new(
+            Cache::new(
+                dir.0.join("cache"),
+                u64::MAX,
+                None,
+                crate::publication::MemoryLedger::shared(),
+            )
+            .unwrap()
+            .with_holdings(holdings.clone()),
+        );
+        let store = cache.store.clone().unwrap();
+        let keys = [
+            format!("v49/{entity}/{entity}_mac"),
+            format!("LOD/1/{entity}_1_mac"),
+        ];
+        let (origin, reads): (Origin, Arc<AtomicUsize>) = Default::default();
+        for key in &keys {
+            origin.lock().insert(key.clone(), b"body".to_vec());
+            bytes_of(
+                cache
+                    .serve(key, counted_origin(&origin, &reads))
+                    .await
+                    .unwrap(),
+            );
+        }
+        cache.landed().await;
+        for key in &keys {
+            assert!(store.path(key).unwrap().exists(), "{key} cached");
+        }
+        holdings.denied.lock().insert(entity.clone());
+        for key in &keys {
+            assert!(matches!(
+                cache
+                    .serve(key, counted_origin(&origin, &reads))
+                    .await
+                    .unwrap(),
+                Served::Miss
+            ));
+            assert!(!store.path(key).unwrap().exists(), "{key} left the cache");
+        }
+        assert_eq!(
+            reads.load(Ordering::SeqCst),
+            2,
+            "no source asked once denied"
+        );
+    }
+
+    /// Requests for a denied entity's file cost one retirement attempt per
+    /// key per [`REWRITTEN_KEY_LIFETIME`] on a pod, whatever it found: a
+    /// file published again meanwhile stays until the next attempt.
+    #[tokio::test]
+    async fn a_denied_file_is_retired_once_per_interval_per_pod() {
+        let dir = crate::filecache::tests::tempdir("ab-cdn-denied-file-bound");
+        let ledger = crate::publication::MemoryLedger::shared();
+        let entity = cid_of("filebound");
+        let holdings = holding(&[entity.as_str()]);
+        let cache = pod(&dir, "a", &ledger, &holdings);
+        let published = cache.published.clone().unwrap();
+        let file = format!("v49/{entity}/{entity}_mac");
+        published
+            .publish(&file, Bytes::from_static(b"wear"))
+            .await
+            .unwrap();
+        holdings.denied.lock().insert(entity.clone());
+        assert!(matches!(
+            cache.serve(&file, answering(failing)).await.unwrap(),
+            Served::Miss
+        ));
+        assert!(!published.contains(&file), "retired");
+        published
+            .publish(&file, Bytes::from_static(b"wear"))
+            .await
+            .unwrap();
+        for _ in 0..5 {
+            assert!(matches!(
+                cache.serve(&file, answering(failing)).await.unwrap(),
+                Served::Miss
+            ));
+        }
+        assert!(
+            published.contains(&file),
+            "no second attempt within the interval"
+        );
+        cache.retired_files.forget(&file);
+        assert!(matches!(
+            cache.serve(&file, answering(failing)).await.unwrap(),
+            Served::Miss
+        ));
+        assert!(!published.contains(&file), "retired at the next interval");
+    }
+
+    /// A key gone upstream whose conversion results fail is a miss that is
+    /// not remembered as one: the route answers 404, and only for a short
+    /// while without asking again. With no upstream the results' failure is
+    /// the answer.
+    #[tokio::test]
+    async fn a_failed_results_read_after_gone_is_a_miss_and_without_upstream_a_failure() {
+        let failed = || async { anyhow::Result::<Upstream>::Err(anyhow::anyhow!("results down")) };
+        let after_gone = first_source(async { Ok(Upstream::Gone) }, Some(failed))
+            .await
+            .unwrap_err();
+        assert!(after_gone.is::<ResultsUnavailable>(), "{after_gone:#}");
+        assert_eq!(
+            answer("v49/assets/a_mac", Err(after_gone)).status(),
+            StatusCode::NOT_FOUND
+        );
+        let alone = first_source(async { Ok(Upstream::Unconfigured) }, Some(failed))
+            .await
+            .unwrap_err();
+        assert!(!alone.is::<ResultsUnavailable>());
+        assert_eq!(
+            answer("v49/assets/a_mac", Err(alone)).status(),
+            StatusCode::BAD_GATEWAY
+        );
+    }
+
     /// A published `LOD/…` key is served without asking any source, however
     /// old its file, so a source that lost it retires nothing. A key that is
     /// not stored and gone from the sources is a miss that writes nothing.
@@ -3792,6 +4092,80 @@ mod tests {
             Err("the entity was denied before its publication")
         );
         assert_eq!(table.writes(), 0);
+
+        // Denied after a shared bundle was placed and before the next file:
+        // no row will list that bundle, so it is retired again.
+        origin
+            .lock()
+            .insert("v49/assets/b_mac".to_string(), b"b".to_vec());
+        let denied_at_b = AtomicBool::new(false);
+        let fetch = found_only(origin_fetch(&origin));
+        assert_eq!(
+            refresh_manifest(
+                &published,
+                &*table,
+                key,
+                &manifest_json(&["a_mac", "b_mac"], Some(0)),
+                None,
+                |rel: String| {
+                    if rel.ends_with("b_mac") {
+                        denied_at_b.store(true, Ordering::SeqCst);
+                    }
+                    fetch(rel)
+                },
+                |_| denied_at_b.load(Ordering::SeqCst),
+                || async { Ok(true) },
+            )
+            .await
+            .unwrap(),
+            Err(DENIED_MEANWHILE)
+        );
+        assert_eq!(table.writes(), 0);
+        for bundle in ["v49/assets/a_mac", "v49/assets/b_mac"] {
+            assert!(!published.contains(bundle), "{bundle}");
+            assert!(
+                published.recorded(bundle).await.unwrap().is_none(),
+                "{bundle}"
+            );
+        }
+    }
+
+    /// A denial the in-memory list learns while the row is written (a
+    /// remote list, which the statement does not read) retires the row at
+    /// once, its list kept on the tombstone for the denial's retirements.
+    #[tokio::test]
+    async fn a_row_written_as_its_entity_is_denied_is_retired_at_once() {
+        let dir = crate::filecache::tests::tempdir("ab-cdn-denied-at-write");
+        let ledger = crate::publication::MemoryLedger::shared();
+        let entity = cid_of("atwrite");
+        let holdings = holding(&[entity.as_str()]);
+        let cache = pod(&dir, "a", &ledger, &holdings);
+        let (published, table) = (cache.published.clone().unwrap(), holdings.table());
+        let key = format!("manifest/{entity}_mac.json");
+        published
+            .publish("v49/assets/a_mac", Bytes::from_static(b"a"))
+            .await
+            .unwrap();
+        // Asked once before the write (the bundle is already there), denied from the next.
+        let asked = AtomicUsize::new(0);
+        assert_eq!(
+            refresh_manifest(
+                &published,
+                &*table,
+                &key,
+                &manifest_json(&["a_mac"], Some(0)),
+                None,
+                found_only(answering(gone)),
+                |_| asked.fetch_add(1, Ordering::SeqCst) >= 1,
+                || async { Ok(true) },
+            )
+            .await
+            .unwrap(),
+            Err(DENIED_MEANWHILE)
+        );
+        assert!(table.has_row(&key), "a tombstone");
+        assert!(table.body(&key).await.unwrap().is_none(), "retired");
+        assert_eq!(table.list(&key), Some(vec!["v49/assets/a_mac".to_string()]));
     }
 
     /// A manifest larger than [`MAX_MANIFEST_BYTES`] is served and never

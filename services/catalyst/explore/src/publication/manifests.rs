@@ -66,6 +66,9 @@ pub enum Put {
     /// A shared bundle the publication relied on is no longer published (a
     /// denial retired it meanwhile); nothing was written.
     Unpublished,
+    /// The operator's denylist (`content.denylist`) names the entity, read
+    /// by the write statement itself; nothing was written.
+    Denied,
 }
 
 /// The shared bundles of a manifest offered to [`Manifests::put`].
@@ -91,9 +94,10 @@ pub trait Manifests: Send + Sync + std::fmt::Debug {
     async fn body(&self, key: &str) -> Result<Option<Vec<u8>>>;
     /// Stores `body` as `key`, the manifest of `entity` listing `assets`,
     /// only while the row is the one `read` (what [`Self::generation`]
-    /// answered before the fetch) and every relied bundle is still
-    /// published: one conditional statement, in a transaction that holds
-    /// the relied bundles' ledger rows. A row still at `read` that holds
+    /// answered before the fetch), every relied bundle is still published
+    /// and `content.denylist` does not name `entity` ([`Put::Denied`]): one
+    /// conditional statement, in a transaction that holds the relied
+    /// bundles' ledger rows. A row still at `read` that holds
     /// these bytes and a list answers [`Put::Kept`] with no transaction.
     async fn put(
         &self,
@@ -238,16 +242,20 @@ impl Manifests for PgManifests {
         }
         // Offered only while the row read still stands: with none read, the
         // insert conflicts with any row since; with one read, a swept row
-        // offers nothing and another generation updates nothing. `same` is
+        // offers nothing and another generation updates nothing. Nor while
+        // the operator's denylist names the entity. `same` and `denied` are
         // read from the statement's snapshot, before its own write.
-        let (written, same): (Option<i64>, Option<bool>) = sqlx::query_as(
-            "WITH written AS ( \
+        let (written, same, denied): (Option<i64>, Option<bool>, bool) = sqlx::query_as(
+            "WITH denied AS ( \
+               SELECT EXISTS (SELECT 1 FROM content.denylist WHERE id = $2) AS denied), \
+             written AS ( \
                INSERT INTO ops.asset_bundle_manifests AS m \
                  (key, entity_id, body, sha256, generation, assets) \
                SELECT $1, $2, $3, $4, nextval('ops.file_publication_generation'), $6 \
-               WHERE $5::bigint IS NULL \
+               WHERE NOT (SELECT denied FROM denied) \
+                 AND ($5::bigint IS NULL \
                   OR EXISTS (SELECT 1 FROM ops.asset_bundle_manifests \
-                             WHERE key = $1 AND generation = $5) \
+                             WHERE key = $1 AND generation = $5)) \
                ON CONFLICT (key) DO UPDATE \
                  SET entity_id = EXCLUDED.entity_id, body = EXCLUDED.body, \
                      sha256 = EXCLUDED.sha256, generation = EXCLUDED.generation, \
@@ -256,7 +264,8 @@ impl Manifests for PgManifests {
                    AND (m.sha256 IS DISTINCT FROM EXCLUDED.sha256 OR m.assets IS NULL) \
                RETURNING m.generation) \
              SELECT (SELECT generation FROM written), \
-                    (SELECT sha256 = $4 FROM ops.asset_bundle_manifests WHERE key = $1)",
+                    (SELECT sha256 = $4 FROM ops.asset_bundle_manifests WHERE key = $1), \
+                    (SELECT denied FROM denied)",
         )
         .bind(key)
         .bind(entity)
@@ -270,10 +279,11 @@ impl Manifests for PgManifests {
         tx.commit()
             .await
             .with_context(|| format!("committing the manifest {key}"))?;
-        Ok(match (written, same) {
-            (Some(_), _) => Put::Written,
-            (None, Some(true)) => Put::Kept,
-            (None, _) => Put::Overtaken,
+        Ok(match (written, same, denied) {
+            (Some(_), _, _) => Put::Written,
+            (None, _, true) => Put::Denied,
+            (None, Some(true), _) => Put::Kept,
+            (None, _, _) => Put::Overtaken,
         })
     }
 
@@ -968,6 +978,46 @@ mod tests {
                 .contains("asset_bundle_manifests_body_check"),
             "{refused}"
         );
+    }
+
+    /// A write for an entity the operator's denylist names stores nothing,
+    /// as a new row or over the row read before it: the statement reads the
+    /// list itself, so a denial committed after the writer last asked its
+    /// own copy of the list still refuses it.
+    #[tokio::test]
+    async fn a_write_for_a_denied_entity_is_refused_by_its_statement() {
+        let Some((pool, a, _)) = two_replicas().await else {
+            return;
+        };
+        let (kept, new) = ("manifest/bafkkept_mac.json", "manifest/bafknew_mac.json");
+        assert_eq!(
+            a.put(kept, "bafkkept", b"one", None, Assets::default())
+                .await
+                .unwrap(),
+            Put::Written
+        );
+        let read = a.generation(kept).await.unwrap();
+        sqlx::query(
+            "INSERT INTO content.denylist (id, added_by) VALUES ('bafkkept', 'test'), ('bafknew', 'test')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            a.put(kept, "bafkkept", b"two", read, Assets::default())
+                .await
+                .unwrap(),
+            Put::Denied
+        );
+        assert_eq!(body_of(&a, kept).await.as_deref(), Some(&b"one"[..]));
+        assert_eq!(a.generation(kept).await.unwrap(), read);
+        assert_eq!(
+            a.put(new, "bafknew", b"one", None, Assets::default())
+                .await
+                .unwrap(),
+            Put::Denied
+        );
+        assert_eq!(a.generation(new).await.unwrap(), None);
     }
 
     /// A stored body that no longer hashes to its row's digest is not

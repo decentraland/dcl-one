@@ -403,6 +403,7 @@ What serves a request for a manifest, in order:
 | The pod remembered the key as gone less than 60 s ago | The row's body when a live row verifies now (the note is dropped); otherwise 404. No source is read. |
 | Another request's turn for the key is running | That turn's answer; 503 after 30 s of waiting or when 256 requests already wait |
 | A source answers 2xx | The fetched body. For a held entity's successful manifest, the completion runs afterwards in the background. |
+| The upstream answers 404 or 403, and the conversion results fail, give no headers within 10 s or have no free slot within 10 s | The row's body; else the pod's memory copy at any age; else 404, and for 10 s this pod asks neither source for the key again (not the 60 s of a gone key) |
 | The upstream answers 404 or 403, and the conversion results do too or are not set | The row's body when the row is live, hashes to its `sha256` and still reads as a successful manifest; otherwise 404, remembered for 60 s unless the table read failed. The pod's memory copy is dropped. |
 | A source fails or times out | The row's body; else the pod's memory copy at any age; else 502 |
 | No upstream is configured, and the conversion results answer 404 or 403 or are not set | The row's body; else the pod's memory copy at any age; else 404 |
@@ -420,7 +421,14 @@ immutable`.
 - **Order.** The upstream (`ABGEN_UPSTREAM_AB_CDN`) is asked first. When it
   answers 404 or 403, or is unset, the conversion results (`ABGEN_RESULT_CDN`,
   when set) are asked next. An upstream failure is returned without asking the
-  results.
+  results. The results reads take 8 slots of their own, never one of the
+  upstream's 16, wait at most 10 s for one, and wait at most 10 s for their
+  answer's headers (the body keeps the 120 s read timeout), so a results CDN
+  that does not answer never holds the upstream's slots. A key gone upstream
+  whose results read fails answers 404 (a miss, not a 502), which the pod
+  repeats for 10 s without asking either source, for keys of at most 128
+  bytes; the first such failure in a minute is logged at warn. With no
+  upstream, a results failure is the answer (502).
 - **Identity encoding.** Every read of either source sends `Accept-Encoding:
   identity`. A 2xx body with another `Content-Encoding`, or whose length
   differs from its `Content-Length`, is a failed read: it is neither served
@@ -454,10 +462,13 @@ source answers 404 or 403 for is served from its row.
 
 - **The content denylist, on a request.** A key that names an entity on the
   node's in-memory content denylist (the operator's and the remote lists)
-  answers 404, and the request retires its stored copy: a file through the
-  ledger when the pod sees the file or its row records bytes, a manifest by
-  its tombstone statement. A pod that retired a row does not run the
-  statement again for that key for a minute; one that found no live row runs
+  answers 404, with or without `ASSET_BUNDLES_DIR` (without it, a copy in
+  the pod-local cache is dropped and no source is asked), and the request
+  retires its stored copy: a file through the ledger when the pod sees the
+  file or its row records bytes, at most one attempt per key and pod a
+  minute (65,536 keys remembered), a manifest by its tombstone statement. A
+  pod that retired a row does not run the statement again for that key for a
+  minute; one that found no live row runs
   it again on the next request, so a manifest written by a completion that was
   in flight is retired by the next request for it.
 - **A denied entity's shared bundles.** A denial's retirement of a manifest
@@ -470,7 +481,14 @@ source answers 404 or 403 for is served from its row.
   commits, the two are ordered on every replica: a manifest written first is
   seen under the hold, and one written after finds the row gone and stores
   nothing. A completion that publishes the bundle again after its retirement
-  is caught by the sweep's last leg. A manifest retired because its entity
+  is caught by the sweep's last leg. A completion that stores no manifest
+  and finds its entity denied when it ends retires again each shared bundle
+  it published that no live manifest lists (under the same hold), since no
+  row will list it for a denial to find; one that ends for another reason (a
+  listed file unavailable, the entity no longer held, the row overtaken)
+  leaves its bundles, shared and cacheable, and the next completion that
+  stores the manifest lists them. A bundle such a completion placed for an
+  entity that is denied later, with no manifest ever stored, is not found. A manifest retired because its entity
   is not held drops its list: an entity merely not held keeps its shared
   bundles, also when it is denied later. Memory copies on other pods are not
   reached: a pod serves a retired bundle from memory until it is evicted,
@@ -633,6 +651,9 @@ touches `ops.imposter_bakes`.
 | Remembered gone manifest key, longest key remembered, entries per pod | 60 s, 128 bytes, 65,536 | `REWRITTEN_KEY_LIFETIME`, `GONE_KEY_BYTES`, `GONE_ENTRIES` |
 | Wait for another request's turn of a cold `manifest/…` or `LOD/lod-reuse/…` key, requests one turn keeps waiting | 30 s, 256 (then 503) | `FLIGHT_WAIT`, `FLIGHT_WAITERS` |
 | Remembered retirement of a denied manifest, entries per pod | 60 s, 65,536 | `REWRITTEN_KEY_LIFETIME`, `RETIRED_ENTRIES` |
+| Retirement attempt of a denied file, per key and pod; entries | 60 s, 65,536 | `REWRITTEN_KEY_LIFETIME`, `RETIRED_ENTRIES` |
+| Conversion-results reads in flight, wait for a slot, wait for an answer's headers | 8, 10 s, 10 s | `RESULT_IN_FLIGHT`, `UPSTREAM_SLOT_WAIT`, `RESULT_ANSWER_WAIT` |
+| A key gone upstream whose results could not be asked: 404 without asking again, entries per pod | 10 s, 65,536 | `RESULTS_DOWN_MISS`, `GONE_ENTRIES` |
 | Manifest size bound | 4 MiB | `MAX_MANIFEST_BYTES` and the table's check |
 | Manifest tombstone retention | 7 days | `TOMBSTONE_RETENTION` |
 | Manifest completions per pod | 4 | `MANIFEST_REFRESHES` |
@@ -743,7 +764,7 @@ length than announced, or one past the size bounds.
 | Stale state | Effect | For how long |
 | --- | --- | --- |
 | Holding answer "held" for an entity the node stopped holding | Can publish that entity's files once more. A manifest's write reads the holding anew and is refused. | 60 s; the next hourly sweep retires them |
-| Denylist answer read before a fetch that outlasts a denial | None for the checked writes: the denylist is asked again around each file's placement and right before a manifest's write. A file write past its last check can still land; it is never served while the entity is denied. | Until the next request for the key or the next sweep |
+| Denylist answer read before a fetch that outlasts a denial | None for the checked writes: the denylist is asked again around each file's placement and right before a manifest's write, the write statement itself reads `content.denylist`, and a row written as the in-memory list learns a denial is retired at once. A denial on `content.denylist` committed while the statement runs, outside its snapshot, can still leave a live row, as can a remote-list denial the pod learns after that last check: never served, and retired by the sweep (operator list) or the next request for the key (remote list). A file write past its last check can still land; it is never served while the entity is denied. | Until the next request for the key or the next sweep |
 | Remembered gone `manifest/…` or `LOD/lod-reuse/…` key | Answers 404 for a key stored or published elsewhere since | 60 s |
 | Manifest memory copy | Serves the earlier manifest | 60 s while a source or the row answers; any age while the sources fail and no row can be read |
 | Manifest generation read before another replica's retirement or write | Its write is refused by the statement | No window |
@@ -822,7 +843,9 @@ and the manifest rows fail instead of skipping under `GITHUB_ACTIONS`. Sub-rules
 | Source order, identity encoding, announced length | `a_manifest_only_on_the_conversion_results_is_served_and_kept`, `without_an_upstream_the_results_serve_and_retire_nothing`, `a_manifest_past_its_lifetime_asks_both_sources_and_a_404_retires_nothing`, `a_compressed_body_is_a_failed_read`, `a_body_of_another_length_than_announced_is_a_failed_read`, `bad_upstream_bodies_answer_502_and_keep_nothing` |
 | Request storing off writes nothing | `with_request_storing_off_a_request_writes_nothing`, `a_replica_with_request_storing_off_serves_and_writes_nothing` |
 | No answer of a source removes anything | `a_source_answering_gone_retires_nothing_and_the_stored_manifest_answers`, `a_published_lod_key_asks_no_source_and_a_gone_answer_retires_nothing`, `a_gone_manifest_of_an_entity_not_held_writes_nothing` |
-| The denylist removes on request | `a_denied_entity_retires_its_published_lod_and_manifest`, `a_denied_entity_files_answer_404_and_are_retired`, `an_entity_denied_after_publication_is_404_and_retired_on_both_replicas`, `a_denial_retires_on_both_processes`, `a_refresh_whose_entity_is_denied_meanwhile_stores_nothing`, `a_denied_manifest_written_after_a_request_is_retired_by_the_next` |
+| The denylist removes on request, with or without `ASSET_BUNDLES_DIR`; a denied file costs one retirement attempt per key and pod a minute | `without_publications_a_denied_entitys_keys_answer_404`, `a_denied_file_is_retired_once_per_interval_per_pod`, `a_denied_entity_retires_its_published_lod_and_manifest`, `a_denied_entity_files_answer_404_and_are_retired`, `an_entity_denied_after_publication_is_404_and_retired_on_both_replicas`, `a_denial_retires_on_both_processes`, `a_refresh_whose_entity_is_denied_meanwhile_stores_nothing`, `a_denied_manifest_written_after_a_request_is_retired_by_the_next` |
+| A manifest's write statement refuses an entity on `content.denylist`; a row written as the in-memory list learns a denial is retired at once | `a_write_for_a_denied_entity_is_refused_by_its_statement`, `a_row_written_as_its_entity_is_denied_is_retired_at_once` |
+| A results CDN that fails or does not answer turns a key gone upstream into a quick 404, remembered 10 s, and holds no upstream slot | `a_results_outage_answers_gone_keys_404_and_holds_no_upstream_slot`, `a_failed_results_read_after_gone_is_a_miss_and_without_upstream_a_failure` |
 | A denial retires the shared bundles only its manifest listed, across replicas and races; not held keeps them | `a_denial_retires_the_shared_bundles_only_its_manifest_listed`, `the_postgres_sweep_retires_a_denied_manifests_unlisted_bundles`, `an_entity_denied_after_publication_is_404_and_retired_on_both_replicas`, `a_shared_bundle_a_manifest_written_meanwhile_relies_on_outlives_a_denial`, `a_manifest_write_after_a_retirement_of_its_shared_bundle_stores_nothing_until_republished`, `a_manifest_relying_on_an_unrecorded_shared_bundle_adopts_it_and_is_stored`, `a_retirement_refuses_a_refresh_started_before_it`, `the_holding_sweep_retires_what_is_not_held_and_leaves_shared_bundles`, `the_sweep_fills_missing_manifest_lists_before_a_denial_retires_bundles` |
 | A refresh of the same bytes at the generation read takes no lock | `a_same_bytes_refresh_takes_no_lock` |
 | The holding sweep: guard, worlds guard with its reason and counts, shared bundles left, cap, walk past one batch | `the_holding_sweep_retires_what_is_not_held_and_leaves_shared_bundles`, `the_holding_sweep_stops_at_its_cap_and_the_next_pass_goes_on`, `the_holding_sweep_on_postgres_guards_the_catalogue_and_retires_once`, `the_holding_sweep_retires_what_the_node_stopped_holding_and_a_source_404_nothing`, `the_holding_sweep_retires_for_both_processes`, `the_holding_sweep_retires_only_denied_entities_while_worlds_cannot_decide`, `the_holding_sweep_walks_the_ledger_past_one_batch` |

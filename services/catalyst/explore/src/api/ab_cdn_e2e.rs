@@ -400,6 +400,84 @@ impl Fleet {
     }
 }
 
+/// A key gone upstream while the conversion results fail or do not answer
+/// is a quick 404, asked of neither source again for a short while; a
+/// manifest key too. Results reads that do not answer hold slots of their
+/// own, never the upstream's: a key the upstream has is served at once.
+#[tokio::test]
+async fn a_results_outage_answers_gone_keys_404_and_holds_no_upstream_slot() {
+    let Some(f) = Fleet::start().await else {
+        return;
+    };
+    let quick = Pod::with(
+        f.db.pool.clone(),
+        &f.mount.0,
+        &f.upstream,
+        &f.results,
+        |s| {
+            s.ab_cdn_results_wait = Duration::from_millis(300);
+        },
+    )
+    .await;
+    let never = Arc::new(tokio::sync::Semaphore::new(0));
+    let failing = "v49/assets/failing_mac";
+    let hanging = "v49/assets/hanging_mac";
+    let manifest = format!("manifest/{}_mac.json", cid("resultsdown"));
+    f.results.set(failing, Answer::Status(500));
+    f.results.set(
+        hanging,
+        Answer::Gated(never.clone(), Box::new(Answer::Status(200))),
+    );
+    f.results.set(&manifest, Answer::Status(503));
+    for key in [failing, hanging, manifest.as_str()] {
+        let started = tokio::time::Instant::now();
+        assert_eq!(quick.get(key).await.0, StatusCode::NOT_FOUND, "{key}");
+        assert!(started.elapsed() < Duration::from_secs(5), "{key}");
+        assert_eq!(quick.get(key).await.0, StatusCode::NOT_FOUND, "{key}");
+        assert_eq!(f.upstream.hits(key), 1, "{key}: remembered a short while");
+    }
+
+    // A results CDN that never answers, asked for more keys than the
+    // upstream has slots: a key the upstream has is still served at once.
+    let slow = Arc::new(
+        Pod::with(
+            f.db.pool.clone(),
+            &f.mount.0,
+            &f.upstream,
+            &f.results,
+            |s| {
+                s.ab_cdn_results_wait = Duration::from_secs(60);
+            },
+        )
+        .await,
+    );
+    let stuck: Vec<_> = (0..24)
+        .map(|n| {
+            let key = format!("v49/assets/stuck{n}_mac");
+            f.results.set(
+                &key,
+                Answer::Gated(never.clone(), Box::new(Answer::Status(200))),
+            );
+            let pod = slow.clone();
+            tokio::spawn(async move { pod.get(&key).await.0 })
+        })
+        .collect();
+    f.results.wait_hits("v49/assets/stuck0_mac", 1).await;
+    f.upstream.body("v49/assets/found_mac", b"found");
+    let started = tokio::time::Instant::now();
+    let (status, _, body) = slow.get("v49/assets/found_mac").await;
+    assert_eq!((status, body.as_slice()), (StatusCode::OK, &b"found"[..]));
+    assert!(started.elapsed() < Duration::from_secs(5));
+    for request in &stuck {
+        request.abort();
+    }
+    for request in stuck {
+        let _ = request.await;
+    }
+    drop((quick, slow));
+    f.teardown().await;
+}
+
 /// A canonical CIDv1 named by `tag` (letters a-z only).
 fn cid(tag: &str) -> String {
     format!("bafk{tag}{}", "q".repeat(56 - tag.len()))

@@ -217,6 +217,9 @@ pub struct Settings {
     /// `ABGEN_RESULT_CDN`: the node's own conversion results, asked for a key
     /// the upstream has no answer for; empty asks none.
     pub ab_cdn_results: String,
+    /// How long a read of `ab_cdn_results` waits for its answer's headers
+    /// (`ab_cdn::RESULT_ANSWER_WAIT`); past it the read failed.
+    pub ab_cdn_results_wait: Duration,
     /// `AB_CDN_STORE_ON_REQUEST`: whether an `/ab-cdn` request stores what it
     /// fetched: the bundles and manifest rows of held entities, and the
     /// retirement of denied ones.
@@ -326,6 +329,7 @@ impl Settings {
                 String::new(),
             ),
             ab_cdn_store_on_request: config.explore.ab_cdn_store_on_request,
+            ab_cdn_results_wait: ab_cdn::RESULT_ANSWER_WAIT,
             satellite_upstream: None,
             satellite_interval: satellite::DEFAULT_INTERVAL,
             satellite_allow_private: false,
@@ -426,6 +430,7 @@ impl Settings {
             ab_cdn_publication_dir: None,
             ab_cdn_results: String::new(),
             ab_cdn_store_on_request: true,
+            ab_cdn_results_wait: ab_cdn::RESULT_ANSWER_WAIT,
             satellite_upstream: None,
             satellite_interval: satellite::DEFAULT_INTERVAL,
             satellite_allow_private: false,

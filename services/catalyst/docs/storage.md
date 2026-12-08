@@ -304,7 +304,10 @@ manifest rows and retire nothing; use it when the conversion job
 
 A denied entity's shared `v<n>/assets/…` bundles are retired with its
 manifest when no live manifest lists them; an entity merely not held keeps
-them. Replicas still holding such a bundle in memory serve it until it is
+them. A manifest completion that stores nothing and finds its entity denied
+retires the shared bundles it placed that no live manifest lists. The
+denylist is enforced with or without `ASSET_BUNDLES_DIR`: a denied entity's
+keys answer 404 and leave the pod-local cache too. Replicas still holding such a bundle in memory serve it until it is
 evicted, and a later request streams it from the sources: denial stops a
 shared bundle being stored, not served (`DATABASE.md` "Asset-bundle
 manifests workload").
