@@ -65,41 +65,38 @@ accepted. Natively the next run reports the previous one's log (`crash_report.rs
 
 ## Error reports (Sentry)
 
-Both builds report errors to Sentry (`src/error_reports`), beside Segment, which keeps the
+Both builds report crashes to Sentry (`src/error_reports`), beside Segment, which keeps the
 `Explorer Error` crash event above unchanged. The desktop build sends them itself; the web build
 queues them for the page, whose browser SDK sends them. The rules below are shared
 (`error_reports/routing.rs`). The DSN is the build-time value `BEVY_SENTRY_DSN` (both workflows take
 it from the repository variable of that name). A build without it never starts a client, keeps no
 breadcrumbs and sends nothing; the web page then never loads the SDK.
 
-- An `error!` line is an event, a `warn!` or `info!` line a breadcrumb (the last 100, attached to
-  the next event), and a panic an event with its backtrace. `release` is the Explorer's version
-  string and `environment` is `prod` or `dev` as in the Segment events. The release string
-  differs by platform in its platform part, so releases of the two builds do not merge.
-- A scene's own lines are breadcrumbs at every level, never events: `SCENE_ECHO_TARGET`,
-  `SCENE_ERROR_TARGET` (the line that records a scene ending in error) and everything the crates
-  that run scene code log (`dcl_deno`, `dcl_js`, `dcl_wasmtime`, `dcl_wasm`, `dcl_scene_wasm`,
-  `dcl_types::interface`). Those lines do not tell a scene's own fault from the host's, so a host
-  fault there shows as a breadcrumb unless it panics.
+- A crash is the only event: an engine panic with its backtrace, and on the web also the crash
+  watchdog's confirmed dead or stalled engine and the page's own uncaught errors and unhandled
+  rejections. No engine log line is an event: the engine's error-level logging is not yet a reliable
+  signal. Every `error!`, `warn!` and `info!` line is a breadcrumb (but the one a panic logs, which
+  is the crash itself), the last 100 kept in memory and sent only attached to a crash. With no
+  crash nothing is sent but the session updates. `release` is the Explorer's version string and
+  `environment` is `prod` or `dev` as in the Segment events. The release string differs by platform
+  in its platform part, so releases of the two builds do not merge.
 - Nothing leaves before the terms are accepted (`terms_accepted()`, read at launch and on every
-  change): an error logged earlier is kept as a breadcrumb, a panic is dropped, and the transport
-  refuses every envelope, session updates included. A first run that crashes before the terms is
-  therefore reported only through Segment, on the next run. Breadcrumbs stay in memory meanwhile
-  and go out with the first event after the terms.
-- Tags: `category` (the crate of the log target, `panic` for a panic), `session_id` (the Segment
-  session), `wallet`, `current_scene.base_parcel`, `current_scene.name`,
-  `current_scene.sdk_version` (the scene the player stands in), `base_catalyst_url`,
-  `base_content_url` and `base_lambda_url`. The machine's host name is removed.
-- Dropped: a repeat of the same error within the session (up to 100 distinct ones). Breadcrumbs
-  only: a full disk, and network failures while a scene is in development (`is_local_scene`).
-  Credentials are scrubbed from log messages and panic messages as in the session log.
+  change): a panic before then is dropped, and the transport refuses every envelope, session
+  updates included. A first run that crashes before the terms is therefore reported only through
+  Segment, on the next run. Breadcrumbs stay in memory meanwhile and go out with the first crash
+  after the terms.
+- Tags: `category` (`panic`, or the crash source on the web), `session_id` (the Segment session),
+  `wallet`, `current_scene.base_parcel`, `current_scene.name`, `current_scene.sdk_version` (the
+  scene the player stands in), `base_catalyst_url`, `base_content_url` and `base_lambda_url`. The
+  machine's host name is removed. Credentials are scrubbed from breadcrumbs and panic messages as in
+  the session log.
 - Desktop: a session starts with the client and ends, with a flush of at most 2 s, when the app
   exits. A panic marks it crashed. A crash outside Rust code (a driver or C library) sends no
   Sentry event, and the scene host's own process reports none; Segment still reports the first
   through the crash marker.
 
 On the web the engine does not send; it hands the page JSON entries (`queue.rs`, in order:
-`event`, `breadcrumb`, `panic`, `tags`, `consent`, at most 500 kept, the newest):
+`breadcrumb`, `panic`, `tags`, `consent`, at most 500 kept, the newest):
 
 - `engine_error_reports_config` returns the DSN, release, environment and consent (null without a
   DSN), and boot.js then starts the page's sink (`library/explorer-core/lib/errorReportsHost.ts`),
@@ -107,8 +104,9 @@ On the web the engine does not send; it hands the page JSON entries (`queue.rs`,
   its own chunk. The DSN is read from the wasm, not from page configuration, so it follows the
   Segment key: it is part of the engine's cache key and Sites builds need no variable of their own.
 - boot.js takes the queue every second with `engine_error_reports_take`, one `try_lock` on the page
-  thread that never waits, and hands it to the sink. The panic hook queues the panic with the JS
-  stack text, trying the lock a bounded number of times, so a panic cannot hang a worker.
+  thread that never waits, and hands it to the sink; a breadcrumb handed over only joins the SDK's
+  list in memory. The panic hook queues the panic with the JS stack text, trying the lock a bounded
+  number of times, so a panic cannot hang a worker.
 - The crash signal is the existing watchdog: on a dead or stalled engine boot.js hands the sink the
   queue and the crash, which is a fatal event unless the queue already carried the panic. A stall
   whose last error came from a scene worker reports a fixed text, not the scene's.
@@ -129,7 +127,8 @@ On the web the engine does not send; it hands the page JSON entries (`queue.rs`,
   captures and the watchdog then reports can be two events.
 
 `/debug_error_reports` and the debug panel's "Error reports" section show whether reporting is on,
-whether the terms are accepted and how many error events this session reported.
+whether the terms are accepted and how many engine panics this session reported (a crash the page
+reports, such as the watchdog's, is not counted).
 
 The engine reads the session's rollout flags (`common::feature_flags`: Unleash's `explorer.json`
 under the `--ff` / `?ff=` overrides) and reports them once the read settles as `Feature Flags

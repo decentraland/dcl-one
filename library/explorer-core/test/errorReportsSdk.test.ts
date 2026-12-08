@@ -29,7 +29,7 @@ const pageError = (message: string): void => {
 }
 
 describe('error reports through the browser SDK', () => {
-  it('sends nothing before the terms are accepted, then the session and what the engine and the page report', async () => {
+  it('sends nothing before the terms, then only the session until a crash, which carries the breadcrumbs', async () => {
     const send = fakeFetch()
     const reports = createErrorReports(createBrowserSdk(send as unknown as typeof fetch))
     reports.start(CONFIG)
@@ -42,30 +42,31 @@ describe('error reports through the browser SDK', () => {
     await flush(1000)
     expect(send).not.toHaveBeenCalled()
 
+    // an engine error line is a breadcrumb: with the terms accepted it still sends no event
     reports.reports([
       { kind: 'consent', consent: true },
-      { kind: 'event', category: 'ipfs', logger: 'ipfs::loader', message: 'boom wss://h.example/r?access_token=SECRET1' }
+      { kind: 'breadcrumb', level: 'error', category: 'ipfs', message: 'boom', timestamp: 101 }
     ])
-    pageError('after the terms')
+    await flush(1000)
+    const quiet = sentEnvelopes(send).flatMap((envelope) => envelope.items)
+    expect(quiet.map((item) => item.header.type)).toEqual(['session'])
+    expect(quiet[0]?.payload).toMatchObject({ init: true, attrs: { release: 'bevy-web-1.2.3', environment: 'dev' } })
+
+    pageError('after the terms wss://h.example/r?access_token=SECRET1')
     await flush(1000)
 
     const items = sentEnvelopes(send).flatMap((envelope) => envelope.items)
     expect(sentEnvelopes(send).every((envelope) => envelope.url.startsWith('https://o0.ingest.example.test/'))).toBe(true)
-    // the session announces itself once, then is updated as errors are counted in it
-    expect(items.filter((item) => item.header.type === 'event')).toHaveLength(2)
+    // the session announces itself once, then is updated as the error is counted in it
+    expect(items.filter((item) => item.header.type === 'event')).toHaveLength(1)
     expect(items.filter((item) => item.header.type === 'session' && item.payload.init === true)).toHaveLength(1)
-    expect(items.find((item) => item.header.type === 'session')?.payload).toMatchObject({ attrs: { release: 'bevy-web-1.2.3', environment: 'dev' } })
     expect(items.every((item) => ['event', 'session'].includes(item.header.type))).toBe(true)
 
-    const events = items.filter((item) => item.header.type === 'event').map((item) => item.payload)
-    const engine = events.find((event) => event.message !== undefined) as Record<string, any>
-    expect(engine).toMatchObject({ level: 'error', logger: 'ipfs::loader', release: 'bevy-web-1.2.3', environment: 'dev' })
-    expect(engine.tags).toMatchObject({ category: 'ipfs', session_id: 's', wallet: '0xabc', 'current_scene.name': 'Plaza' })
-    // the breadcrumb from before the terms goes with the first event, with no others of the SDK's own
-    expect(engine.breadcrumbs.map((crumb: { message: string }) => crumb.message)).toEqual(['slow', 'before the terms', 'stalled'])
-    const page = events.find((event) => event.exception !== undefined) as Record<string, any>
-    expect(page.exception.values[0].value).toBe('after the terms')
-    expect(page.tags).toMatchObject({ session_id: 's' })
+    const page = items.find((item) => item.header.type === 'event')!.payload as Record<string, any>
+    expect(page.exception.values[0].value).toBe('after the terms wss://h.example/r?access_token=REDACTED')
+    expect(page.tags).toMatchObject({ session_id: 's', wallet: '0xabc', 'current_scene.name': 'Plaza' })
+    // the breadcrumbs from before the terms and after go with the first event, with no others of the SDK's own
+    expect(page.breadcrumbs.map((crumb: { message: string }) => crumb.message)).toEqual(['slow', 'before the terms', 'stalled', 'boom'])
 
     const body = JSON.stringify(items)
     expect(body).not.toContain('SECRET1')
@@ -77,12 +78,15 @@ describe('error reports through the browser SDK', () => {
     const reports = createErrorReports(createBrowserSdk(send as unknown as typeof fetch))
     reports.start({ ...CONFIG, consent: true })
     reports.reports([
+      { kind: 'breadcrumb', level: 'error', category: 'ipfs', message: 'before the panic', timestamp: 100 },
       { kind: 'panic', message: 'panicked at src/lib.rs:5:9', stack: 'Error\n    at engine_run (https://cdn.example.test/engine/pkg/webgpu_build.js:10:5)' }
     ])
     await flush(1000)
     const events = sentEnvelopes(send).flatMap((envelope) => envelope.items).filter((item) => item.header.type === 'event').map((item) => item.payload) as Array<Record<string, any>>
     expect(events).toHaveLength(1)
     expect(events[0]).toMatchObject({ level: 'fatal', tags: { category: 'panic' } })
+    // the first test's breadcrumbs stay on the global scope; this panic's own is the last
+    expect(events[0]!.breadcrumbs.at(-1)).toMatchObject({ message: 'before the panic', level: 'error', category: 'ipfs' })
     const exception = events[0]!.exception.values[0]
     expect(exception).toMatchObject({ type: 'panic', value: 'panicked at src/lib.rs:5:9', mechanism: { type: 'panic', handled: false } })
     expect(exception.stacktrace.frames.at(-1)).toMatchObject({ function: 'engine_run' })

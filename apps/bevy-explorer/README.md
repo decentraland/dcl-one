@@ -89,9 +89,10 @@ so a QA build pointed at `decentraland.org` is `dev`. Setting the variable build
 the key ships with the next web build on `main` and the next desktop `workflow_dispatch`. It is part
 of the compiled engine's cache key, so that build recompiles the WASM.
 
-Error reports: a build reports errors and panics to the Sentry project named by `BEVY_SENTRY_DSN`
-(a repository variable, read at build time by the desktop workflow and the web build jobs). Unset,
-the build sends nothing. The web build compiles it into the engine, so it is part of the engine's
+Error reports: a build reports its crashes to the Sentry project named by `BEVY_SENTRY_DSN`
+(a repository variable, read at build time by the desktop workflow and the web build jobs), with
+the engine's last log lines attached; no log line is reported on its own. Unset, the build sends
+nothing. The web build compiles it into the engine, so it is part of the engine's
 cache key like the Segment key, and its page sends the reports through the browser SDK once the
 terms are accepted. Segment keeps the crash event
 (`rendering/bevy-explorer/source/crates/analytics/README.md`, "Error reports (Sentry)").

@@ -1,5 +1,5 @@
-//! Error reports to Sentry: the desktop build sends them itself, the web build hands them to the
-//! page, whose browser SDK sends them. The rules of what is reported are the same on both.
+//! Error reports to Sentry: the desktop build sends a panic itself, the web build hands one to the
+//! page, whose browser SDK sends it. Log lines are breadcrumbs that ride on a crash, never events.
 
 use std::sync::atomic::Ordering;
 
@@ -42,8 +42,6 @@ pub struct Player {
     /// The session the Segment events carry; the engine mints it when the host passes none.
     pub session_id: String,
     pub wallet: String,
-    /// A scene being developed: network failures there are not reported.
-    pub local_scene: bool,
 }
 
 /// The scene the player stands in.
@@ -63,7 +61,7 @@ pub fn consented() -> bool {
     routing::CONSENT.load(Ordering::Relaxed)
 }
 
-/// Error events reported this session.
-pub fn events() -> u32 {
-    routing::EVENTS.load(Ordering::Relaxed)
+/// Panics reported this session; the web page's own crash reports are not counted here.
+pub fn panics() -> u32 {
+    routing::PANICS.load(Ordering::Relaxed)
 }

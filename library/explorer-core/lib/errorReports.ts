@@ -1,6 +1,5 @@
-// Error reports to Sentry from the web page: what the engine queued (analytics::error_reports), the
-// page's own uncaught errors and the engine page's crash watchdog, under one set of rules. The SDK
-// is behind `Sdk`, so the rules do not depend on it; `errorReportsSdk.ts` is the browser's.
+// Error reports to Sentry from the web page: a crash is the only event, engine log lines are breadcrumbs on it.
+// The SDK is behind `Sdk`, so the rules do not depend on it; `errorReportsSdk.ts` is the browser's.
 
 export type Severity = 'fatal' | 'error' | 'warning' | 'info'
 
@@ -9,7 +8,6 @@ export type ErrorReportsConfig = { dsn: string; release: string; environment: st
 
 /** One entry of what the engine queued, in the order it happened (src/error_reports/queue.rs). */
 export type EngineReport =
-  | { kind: 'event'; category: string; logger: string; message: string }
   | { kind: 'breadcrumb'; level: Exclude<Severity, 'fatal'>; category: string; message: string; timestamp: number }
   | { kind: 'panic'; message: string; stack: string }
   | { kind: 'tags'; tags: Record<string, string> }
@@ -41,8 +39,6 @@ export interface Sdk {
     canSend: () => boolean
     beforeSend: <E extends ReportEvent>(event: E, fromEngine: boolean) => E | null
   }): void
-  /** A message event from the engine's log. */
-  message(event: { message: string; logger: string; category: string }): void
   failure(failure: Failure, fromEngine: boolean): void
   breadcrumb(crumb: Crumb): void
   /** Sets each tag; a value of undefined removes it. */
@@ -57,7 +53,7 @@ export interface ErrorReports {
   crash(report: CrashReport): void
 }
 
-// Page errors a session sends, whatever their text: the engine keeps its own count.
+// Page errors a session sends, whatever their text.
 const MAX_PAGE_ERRORS = 100
 // The longest message reported, as on the engine's side.
 const MAX_MESSAGE = 2000
@@ -142,9 +138,6 @@ export function createErrorReports(sdk: Sdk): ErrorReports {
       }
       case 'breadcrumb':
         sdk.breadcrumb({ category: report.category, level: report.level, message: report.message, timestamp: report.timestamp })
-        break
-      case 'event':
-        sdk.message({ message: report.message, logger: report.logger, category: report.category })
         break
       case 'panic':
         panicked = true

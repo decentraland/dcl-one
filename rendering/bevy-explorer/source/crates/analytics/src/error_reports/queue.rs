@@ -11,11 +11,6 @@ const MAX_QUEUED: usize = 500;
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub(super) enum Entry {
-    Event {
-        category: String,
-        logger: String,
-        message: String,
-    },
     Breadcrumb {
         level: &'static str,
         category: String,
@@ -87,6 +82,15 @@ mod tests {
         Entry::Consent { consent }
     }
 
+    fn crumb(message: &str) -> Entry {
+        Entry::Breadcrumb {
+            level: "warning",
+            category: "ipfs".into(),
+            message: message.into(),
+            timestamp: 12.5,
+        }
+    }
+
     #[test]
     fn entries_keep_their_order_and_are_taken_once() {
         let mut queue = Queue::new();
@@ -106,16 +110,12 @@ mod tests {
     fn a_page_that_does_not_take_keeps_the_newest() {
         let mut queue = Queue::new();
         for i in 0..=MAX_QUEUED {
-            queue.push(Entry::Event {
-                category: "ipfs".into(),
-                logger: "ipfs".into(),
-                message: i.to_string(),
-            });
+            queue.push(crumb(&i.to_string()));
         }
         let taken = queue.take();
         assert_eq!(taken.len(), MAX_QUEUED);
-        let Entry::Event { message, .. } = &taken[0] else {
-            panic!("not an event")
+        let Entry::Breadcrumb { message, .. } = &taken[0] else {
+            panic!("not a breadcrumb")
         };
         assert_eq!(message, "1");
     }
@@ -136,17 +136,7 @@ mod tests {
     #[test]
     fn the_page_reads_each_kind_by_name() {
         let mut queue = Queue::new();
-        queue.push(Entry::Event {
-            category: "ipfs".into(),
-            logger: "ipfs::loader".into(),
-            message: "boom".into(),
-        });
-        queue.push(Entry::Breadcrumb {
-            level: "warning",
-            category: "ipfs".into(),
-            message: "slow".into(),
-            timestamp: 12.5,
-        });
+        queue.push(crumb("slow"));
         queue.push(Entry::Panic {
             message: "panicked".into(),
             stack: "Error\n    at f".into(),
@@ -158,7 +148,6 @@ mod tests {
         assert_eq!(
             json,
             serde_json::json!([
-                { "kind": "event", "category": "ipfs", "logger": "ipfs::loader", "message": "boom" },
                 { "kind": "breadcrumb", "level": "warning", "category": "ipfs", "message": "slow", "timestamp": 12.5 },
                 { "kind": "panic", "message": "panicked", "stack": "Error\n    at f" },
                 { "kind": "tags", "tags": { "session_id": "s" } },

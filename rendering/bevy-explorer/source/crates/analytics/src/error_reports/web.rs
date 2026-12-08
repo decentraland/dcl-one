@@ -1,5 +1,5 @@
-//! Sentry reports from the web build: the log layer and the panic hook queue them, and the page
-//! takes them to send with the browser SDK. Nothing is sent from here.
+//! Sentry reports from the web build: the log layer queues breadcrumbs and the panic hook a panic,
+//! and the page takes them to send with the browser SDK. Nothing is sent from here.
 
 use std::{collections::BTreeMap, sync::atomic::Ordering, sync::Mutex};
 
@@ -8,7 +8,7 @@ use common::{scrub, sync::MutexExt};
 
 use super::{
     queue::{to_json, Entry, Queue},
-    routing::{self, category, clip, CONSENT, ENABLED, FACTS, MAX_CHARS},
+    routing::{self, category, clip, CONSENT, ENABLED, FACTS, MAX_CHARS, PANICS},
     Settings,
 };
 
@@ -62,14 +62,6 @@ pub(super) fn tags_changed() {
     }
 }
 
-pub(super) fn event(target: &str, message: String) {
-    push(Entry::Event {
-        category: category(target).to_owned(),
-        logger: target.to_owned(),
-        message,
-    });
-}
-
 pub(super) fn breadcrumb(level: Level, target: &str, message: String) {
     push(Entry::Breadcrumb {
         level: if level == Level::ERROR {
@@ -90,6 +82,7 @@ pub fn report_panic(message: &str, stack: &str) {
     if !ENABLED.load(Ordering::Relaxed) || !CONSENT.load(Ordering::Relaxed) {
         return;
     }
+    PANICS.fetch_add(1, Ordering::Relaxed);
     push(Entry::Panic {
         message: clip(&scrub::credentials(message), MAX_CHARS),
         stack: clip(&scrub::credentials(stack), MAX_STACK_CHARS),

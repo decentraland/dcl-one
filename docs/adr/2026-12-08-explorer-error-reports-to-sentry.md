@@ -3,7 +3,7 @@
 - Status: Accepted
 - Date: 2026-12-08
 
-The Explorer reports errors and panics to Sentry through `analytics::error_reports`, on desktop and
+The Explorer reports its crashes to Sentry through `analytics::error_reports`, on desktop and
 on the web. Segment keeps the `Explorer Error` crash event: the next desktop run sends the log of a
 run that left its crash marker, and the web crash path is unchanged. The two answer different questions: Segment
 counts crashes for the warehouse, Sentry groups errors with their tags and breadcrumbs.
@@ -21,27 +21,27 @@ engine's cache key, and Sites builds need no variable of their own. The existing
 the crash signal, and a panic is queued with its JS stack. The routing rules, tags and limits are
 one code path for both builds (`error_reports/routing.rs`).
 
-Consent is the Segment rule, `terms_accepted()`. Before the terms are accepted an error is kept as
-a breadcrumb and a panic is dropped, not held, because a held event cannot outlive the crash it
-describes, and the transport refuses every envelope, session updates included, until consent. On
-the web the page's transport and event filter enforce the same, and the browser session starts at
-the first consent. A first run that crashes before the terms is reported only through Segment. Breadcrumbs stay in memory and go out
-with the first event after consent.
+Consent is the Segment rule, `terms_accepted()`. Before the terms are accepted a panic is dropped,
+not held, because a held event cannot outlive the crash it describes, and the transport refuses
+every envelope, session updates included, until consent. On the web the page's transport and event
+filter enforce the same, and the browser session starts at the first consent. A first run that
+crashes before the terms is reported only through Segment.
 
-An `error!` line is an event; `warn!` and `info!` lines are breadcrumbs. A scene's own lines, the
-line that records a scene ending in error, and everything the crates that run scene code log are
-breadcrumbs at every level: scene authors' errors are not the client's. Those lines cannot tell a
-scene's fault from a host's, so a host fault there is a breadcrumb unless it panics. Events carry the tags `category`, `session_id` (the
-Segment session), `wallet`, `current_scene.*` and `base_{catalyst,content,lambda}_url`, so events
-from every Explorer client group the same way. Repeats of one error within a session are dropped
-(at most 100 distinct events); a full disk and network failures while a scene is in development
-are breadcrumbs.
+Log lines are not events. The engine's error-level logging is not yet a reliable signal: lines at
+that level are routine, so an event per line would bury the crashes. A crash is the only event: an
+engine panic, and on the web the watchdog's confirmed dead or stalled engine. Every `error!`,
+`warn!` and `info!` line is a breadcrumb instead, the last 100 kept in memory and sent only attached
+to a crash; with no crash nothing is sent but the session updates. Promoting error lines to events
+is to be revisited once the logging is cleaned up. Events carry the tags `category`, `session_id`
+(the Segment session), `wallet`, `current_scene.*` and `base_{catalyst,content,lambda}_url`, so
+events from every Explorer client group the same way.
 
 The layer, the breadcrumbs and the tags live in `analytics` rather than in Sentry's `tracing`
 integration, because Sentry keeps breadcrumbs and scope per thread and the engine logs from many.
 
 The web page reports its own uncaught errors and unhandled rejections as events with the same
-tags, except a stack through a scene worker script or a browser extension, which is a breadcrumb.
+tags, except a stack through a scene worker script or a browser extension, which is a breadcrumb;
+they are not log lines, and a repeat of one is dropped (at most 100 distinct ones).
 It enables no other SDK integration and removes the request, user and server name from every event,
 so nothing is collected beyond what desktop sends. Readable web symbol names need source maps and
 wasm symbols uploaded from the release pipeline; that is a separate decision.

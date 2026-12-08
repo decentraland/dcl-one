@@ -11,7 +11,6 @@ type StartOptions = Parameters<Sdk['start']>[0]
 function fakeSdk() {
   const calls = {
     started: [] as StartOptions[],
-    messages: [] as Array<{ message: string; logger: string; category: string }>,
     failures: [] as Failure[],
     crumbs: [] as Crumb[],
     tags: [] as Array<Record<string, string | undefined>>,
@@ -19,7 +18,6 @@ function fakeSdk() {
   }
   const sdk: Sdk = {
     start: (options) => calls.started.push(options),
-    message: (event) => calls.messages.push(event),
     failure: (failure) => calls.failures.push(failure),
     breadcrumb: (crumb) => calls.crumbs.push(crumb),
     setTags: (tags) => calls.tags.push(tags),
@@ -37,10 +35,9 @@ describe('error reports', () => {
   it('does nothing before the engine says the build reports', () => {
     const { sdk, calls } = fakeSdk()
     const reports = createErrorReports(sdk)
-    reports.reports([{ kind: 'event', category: 'ipfs', logger: 'ipfs', message: 'boom' }])
+    reports.reports([{ kind: 'panic', message: 'panicked', stack: '' }])
     reports.crash({ message: 'stalled', source: 'watchdog', reports: [] })
     expect(calls.started).toEqual([])
-    expect(calls.messages).toEqual([])
     expect(calls.failures).toEqual([])
   })
 
@@ -59,19 +56,22 @@ describe('error reports', () => {
     expect(calls.sessions).toBe(1)
   })
 
-  it("hands the engine's events, breadcrumbs and tags to the SDK in order", () => {
+  it("hands the engine's breadcrumbs and tags to the SDK in order, and reports none of them", () => {
     const { sdk, calls } = fakeSdk()
     const reports = createErrorReports(sdk)
     reports.start(CONFIG)
     reports.reports([
       { kind: 'tags', tags: { session_id: 's', wallet: '0xabc' } },
       { kind: 'breadcrumb', level: 'warning', category: 'ipfs', message: 'slow', timestamp: 12.5 },
-      { kind: 'event', category: 'ipfs', logger: 'ipfs::loader', message: 'boom' },
+      { kind: 'breadcrumb', level: 'error', category: 'ipfs', message: 'boom', timestamp: 13 },
       { kind: 'tags', tags: { session_id: 's' } }
     ])
     expect(calls.tags).toEqual([{ session_id: 's', wallet: '0xabc' }, { session_id: 's', wallet: undefined }])
-    expect(calls.crumbs).toEqual([{ category: 'ipfs', level: 'warning', message: 'slow', timestamp: 12.5 }])
-    expect(calls.messages).toEqual([{ category: 'ipfs', logger: 'ipfs::loader', message: 'boom' }])
+    expect(calls.crumbs).toEqual([
+      { category: 'ipfs', level: 'warning', message: 'slow', timestamp: 12.5 },
+      { category: 'ipfs', level: 'error', message: 'boom', timestamp: 13 }
+    ])
+    expect(calls.failures).toEqual([])
   })
 
   it("reports a panic as a crash, and the watchdog's crash for the same panic only once", () => {

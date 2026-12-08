@@ -1,5 +1,5 @@
-//! Sentry reports for the desktop build: error lines are events, warnings and info breadcrumbs.
-//! Nothing leaves before the terms are accepted, and scene-code lines are never events.
+//! Sentry reports for the desktop build: a panic is the only event, log lines are breadcrumbs.
+//! Nothing leaves before the terms are accepted.
 
 use std::{
     collections::VecDeque,
@@ -18,7 +18,7 @@ use sentry::{
 };
 
 use super::{
-    routing::{self, category, CONSENT, ENABLED, FACTS},
+    routing::{self, category, CONSENT, ENABLED, FACTS, PANICS},
     Settings,
 };
 
@@ -92,20 +92,17 @@ pub fn init(settings: Settings) -> Option<Guard> {
     Some(Guard { client })
 }
 
-/// Adds the tags and breadcrumbs, and drops the event until the terms are accepted.
+/// Adds the tags and breadcrumbs to a panic, and drops it until the terms are accepted.
 fn before_send(mut event: Event<'static>) -> Option<Event<'static>> {
     if !CONSENT.load(Ordering::Relaxed) {
         return None;
     }
+    PANICS.fetch_add(1, Ordering::Relaxed);
     event.server_name = None;
     for exception in &mut event.exception.values {
         if let Some(value) = &mut exception.value {
             *value = scrub::credentials(value).into_owned();
         }
-    }
-    // a log line has no frames for the loaded-library list to resolve
-    if event.exception.values.is_empty() {
-        event.debug_meta = Default::default();
     }
     // try_lock: a panic report can run on a thread that holds either
     if let Some(facts) = FACTS.try_lock_ignore_poison() {
@@ -116,12 +113,10 @@ fn before_send(mut event: Event<'static>) -> Option<Event<'static>> {
                 .or_insert(value.to_owned());
         }
     }
-    if !event.exception.values.is_empty() {
-        event
-            .tags
-            .entry("category".to_owned())
-            .or_insert("panic".to_owned());
-    }
+    event
+        .tags
+        .entry("category".to_owned())
+        .or_insert("panic".to_owned());
     if let Some(crumbs) = BREADCRUMBS.try_lock_ignore_poison() {
         event.breadcrumbs = crumbs.iter().cloned().collect::<Vec<_>>().into();
     }
@@ -162,17 +157,6 @@ pub(super) fn tags_changed() {}
 
 pub(super) fn consent_changed(_: bool) {}
 
-pub(super) fn event(target: &str, message: String) {
-    let event = Event {
-        level: Severity::Error,
-        message: Some(message),
-        logger: Some(target.to_owned()),
-        tags: [("category".to_owned(), category(target).to_owned())].into(),
-        ..Default::default()
-    };
-    sentry::Hub::main().capture_event(event);
-}
-
 pub(super) fn breadcrumb(level: Level, target: &str, message: String) {
     let Some(mut crumbs) = routing::lock(&BREADCRUMBS) else {
         return;
@@ -191,14 +175,13 @@ pub(super) fn breadcrumb(level: Level, target: &str, message: String) {
 #[cfg(test)]
 mod tests {
     use bevy::log::{
-        error, tracing,
+        error, info, tracing,
         tracing_subscriber::{layer::SubscriberExt, Registry},
         warn,
     };
-    use console::log_ring::SCENE_ERROR_TARGET;
 
     use super::{
-        super::routing::{layer, set_consent, Facts},
+        super::routing::{layer, set_consent, Facts, PANIC_TARGET},
         *,
     };
 
@@ -226,59 +209,66 @@ mod tests {
             .is_some());
     }
 
+    /// Counts what the client hands to its transport instead of sending it.
+    struct Sent(Arc<Mutex<Vec<Envelope>>>);
+
+    impl TransportFactory for Sent {
+        fn create_transport_with_options(&self, _: TransportOptions) -> Arc<dyn Transport> {
+            Arc::new(Sent(self.0.clone()))
+        }
+    }
+
+    impl Transport for Sent {
+        fn send_envelope(&self, envelope: Envelope) {
+            self.0.lock_ignore_poison().push(envelope);
+        }
+    }
+
     // One static for the whole test binary: this is the only test that touches them.
     #[test]
-    fn an_event_leaves_only_with_the_terms_and_carries_the_tags_and_breadcrumbs() {
+    fn only_a_panic_leaves_with_the_terms_and_carries_the_tags_and_breadcrumbs() {
         *FACTS.lock_ignore_poison() = Facts {
             session_id: "s".into(),
             wallet: "0xabc".into(),
             ..Facts::new()
         };
-        push_breadcrumb(
-            &mut BREADCRUMBS.lock_ignore_poison(),
-            Breadcrumb {
-                message: Some("before".into()),
-                ..Default::default()
-            },
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let mut options = ClientOptions::new()
+            .max_breadcrumbs(0)
+            .before_send(before_send)
+            .transport(Sent(sent.clone()));
+        options.dsn = Some(
+            dsn_of(Some("https://publickey@o0.ingest.example.test/1"))
+                .unwrap()
+                .unwrap(),
         );
-        let event = || Event {
-            server_name: Some("a-machine".into()),
-            tags: [("category".to_owned(), "ipfs".to_owned())].into(),
-            ..Default::default()
+        let hub = Arc::new(sentry::Hub::new(
+            Some(Arc::new(Client::with_options(options))),
+            Default::default(),
+        ));
+        let panic = || {
+            let mut event = Event {
+                server_name: Some("a-machine".into()),
+                ..Default::default()
+            };
+            event.exception.values.push(sentry::protocol::Exception {
+                ty: "panic".into(),
+                value: Some("wss://host.example/room?access_token=abc123 failed".into()),
+                ..Default::default()
+            });
+            event
         };
 
-        set_consent(false);
-        assert!(before_send(event()).is_none());
-
-        set_consent(true);
-        let sent = before_send(event()).unwrap();
-        assert_eq!(sent.server_name, None);
-        assert_eq!(sent.tags["category"], "ipfs");
-        assert_eq!(sent.tags["session_id"], "s");
-        assert_eq!(sent.tags["wallet"], "0xabc");
-        assert_eq!(sent.breadcrumbs.values.len(), 1);
-        assert_eq!(
-            sent.breadcrumbs.values[0].message.as_deref(),
-            Some("before")
-        );
-
-        let mut panic = event();
-        panic.exception.values.push(sentry::protocol::Exception {
-            ty: "panic".into(),
-            value: Some("wss://host.example/room?access_token=abc123 failed".into()),
-            ..Default::default()
-        });
-        let sent = before_send(panic).unwrap();
-        let value = sent.exception.values[0].value.as_deref().unwrap();
-        assert!(!value.contains("abc123"), "{value}");
-
-        // through the layer: a scene's error line is a breadcrumb, a client's is not
+        // through the layer: every error, warn and info line is a breadcrumb, none is sent
         ENABLED.store(true, Ordering::Relaxed);
         let subscriber = Registry::default().with(layer());
-        tracing::subscriber::with_default(subscriber, || {
-            error!(target: SCENE_ERROR_TARGET, "scene broke");
-            error!(target: "ipfs", "client broke");
-            warn!(target: "ipfs", "client slow");
+        sentry::Hub::run(hub.clone(), || {
+            tracing::subscriber::with_default(subscriber, || {
+                error!(target: "ipfs", "client broke");
+                warn!(target: "ipfs", "client slow");
+                info!(target: "ipfs", "client busy");
+                error!(target: PANIC_TARGET, "panicked at src/lib.rs");
+            });
         });
         ENABLED.store(false, Ordering::Relaxed);
         let crumbs: Vec<_> = BREADCRUMBS
@@ -286,9 +276,34 @@ mod tests {
             .iter()
             .map(|crumb| (crumb.level, crumb.message.clone().unwrap()))
             .collect();
-        assert!(crumbs.contains(&(Severity::Error, "scene broke".to_owned())));
-        assert!(crumbs.contains(&(Severity::Warning, "client slow".to_owned())));
-        assert!(!crumbs.iter().any(|(_, message)| message == "client broke"));
+        assert_eq!(
+            crumbs,
+            [
+                (Severity::Error, "client broke".to_owned()),
+                (Severity::Warning, "client slow".to_owned()),
+                (Severity::Info, "client busy".to_owned()),
+            ]
+        );
+        assert!(sent.lock_ignore_poison().is_empty());
+
+        set_consent(false);
+        assert!(before_send(panic()).is_none());
+        hub.capture_event(panic());
+        assert!(sent.lock_ignore_poison().is_empty());
+
+        set_consent(true);
+        hub.capture_event(panic());
+        assert_eq!(PANICS.load(Ordering::Relaxed), 1);
+        let envelopes = sent.lock_ignore_poison();
+        assert_eq!(envelopes.len(), 1);
+        let event = envelopes[0].event().unwrap();
+        assert_eq!(event.server_name, None);
+        assert_eq!(event.tags["category"], "panic");
+        assert_eq!(event.tags["session_id"], "s");
+        assert_eq!(event.tags["wallet"], "0xabc");
+        assert_eq!(event.breadcrumbs.values.len(), 3);
+        let value = event.exception.values[0].value.as_deref().unwrap();
+        assert!(!value.contains("abc123"), "{value}");
         set_consent(false);
     }
 }

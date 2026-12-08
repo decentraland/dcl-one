@@ -1,7 +1,7 @@
 // The browser SDK behind `Sdk` (errorReports.ts): only the global error handlers, with nothing the SDK
 // would collect on its own (no breadcrumbs, no request or user, no sessions before the terms).
 
-import { addBreadcrumb, captureEvent, captureException, captureSession, globalHandlersIntegration, init, makeFetchTransport, setTags, startSession, withScope } from '@sentry/browser'
+import { addBreadcrumb, captureException, captureSession, globalHandlersIntegration, init, makeFetchTransport, setTags, startSession, withScope } from '@sentry/browser'
 import type { Sdk } from './errorReports'
 
 /** `send` is the fetch the transport uses; a test passes its own. */
@@ -25,9 +25,6 @@ export function createBrowserSdk(send?: typeof fetch): Sdk {
           return { send: (envelope) => (canSend() ? transport.send(envelope) : Promise.resolve({})), flush: (timeout) => transport.flush(timeout) }
         }
       })
-    },
-    message({ message, logger, category }) {
-      captureEvent({ message, logger, level: 'error', tags: { category } }, { data: { fromEngine: true } })
     },
     failure({ type, value, stack, level, category, mechanism }, fromEngine) {
       const error = new Error(value)
