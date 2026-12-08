@@ -94,9 +94,9 @@ test('each looping clip started while the emote leaves ends its transition at th
   // the walk a frame later, then the gait changes at 0.1 s and 0.15 s
   assert.ok(near(next(stop, clip(LOCOMOTION.walk), 1), EMOTE_STOP_SECONDS - DT))
   for (let n = 2; n < 6; n++) next(stop, clip(LOCOMOTION.walk), n)
-  assert.ok(near(next(stop, clip(LOCOMOTION.jog), 6), 0.15))
+  assert.ok(near(next(stop, clip(LOCOMOTION.jog), 6), EMOTE_STOP_SECONDS - 6 * DT))
   for (let n = 7; n < 9; n++) next(stop, clip(LOCOMOTION.jog), n)
-  assert.ok(near(next(stop, clip(LOCOMOTION.run), 9), 0.10))
+  assert.ok(near(next(stop, clip(LOCOMOTION.run), 9), EMOTE_STOP_SECONDS - 9 * DT))
 })
 
 test('a clip whose own transition is longer than what is left of the 0.25 s keeps its own', () => {

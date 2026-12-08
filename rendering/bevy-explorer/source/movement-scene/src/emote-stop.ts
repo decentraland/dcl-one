@@ -1,10 +1,11 @@
 import { AvatarAnimationState, MovementAnimation } from '@dcl/sdk/ecs'
 
-// How long a playing emote takes to leave the pose once the movement animation turns non-idle under it, the exit the
-// reference client gives an emote. The engine ends the emote on the frame the animation turns non-idle and fades each
-// clip it starts in over the whole pose below it, the emote included, so the emote is gone when the transition of the
-// last clip started ends: a walk that follows the first clip a frame later would otherwise take the emote out over its
-// own 0.1 s.
+// How long a playing emote takes to leave the pose once the movement animation turns non-idle under it: long enough
+// to read as the emote easing out, where a gait's 0.1 s blend cuts it. The engine gives an ended emote no fade of its
+// own. It ends the emote on the frame the animation turns non-idle and fades each clip it starts in over the whole pose
+// below it, the emote included, so the emote is gone when the transition of the last clip started ends. The exit is
+// set here, on those transitions: a walk that follows the first clip a frame later would otherwise take the emote out
+// over its own 0.1 s.
 export const EMOTE_STOP_SECONDS = 0.25;
 
 // Ticks in a row the engine's report stays the same, while its clip should advance, before the scene takes it that an
@@ -14,9 +15,14 @@ const EMOTE_FROZEN_TICKS = 2;
 // Ends a playing emote over EMOTE_STOP_SECONDS when the published animation turns non-idle (input, the air, a
 // movePlayerTo): until that mark, every looping clip the scene starts gets a transition that ends there, or its own
 // when that is longer. A one-shot keeps its own transition and ends the stop, so a jump's take-off takes the emote out
-// over its own blend. Remote avatars get the same exit, since the transitions go out with the animation.
+// over its own blend. The transitions go out with the animation, so a remote avatar shows this exit only when the
+// animation reaches it before the emote's stop: a looping emote's stop goes out over comms the same frame and applies
+// at once, while a receiver holds the animation about a packet interval. When the stop comes first, the remote emote
+// fades over the transition of the clip the avatar already holds.
 // The scene tells an emote plays from the engine's report of the scene's clip (`activeAnimationState`): its playback
-// time stays frozen while an emote overrides that clip.
+// time stays frozen while an emote overrides that clip. It also stays frozen while a triggered emote's clip loads
+// (the idle still shows) and while a stand-in plays for a scene clip that loads; past two ticks of that, the next turn
+// to non-idle gets the 0.25 s too.
 export class EmoteStop {
   // the engine's report last tick, copied so that a report updated in place cannot match itself
   private prev: AvatarAnimationState | undefined = undefined;
