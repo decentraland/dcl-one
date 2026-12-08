@@ -4,7 +4,7 @@
 // from: decentraland-dapps@965326d:src/containers/BuyManaWithFiatModal (the flow) and src/modules/gateway/transak
 // (the widget's events and the order statuses). decentraland-dapps: Apache-2.0, Copyright Decentraland Foundation.
 
-import { useContext, useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { QueryClientContext } from "@tanstack/react-query";
 
 import { ShopBuyManaDialog, buyManaAmount, type ShopBuyManaOutcome, type ShopBuyManaStep } from "@dcl/one-ui";
@@ -108,10 +108,10 @@ export default function BuyManaModal({
     }
   };
 
-
-  // The widget's messages, only from its own frame and origin.
+  // The widget's messages, only from its own frame and origin. A layout effect, so the listener is in place in the same
+  // commit that puts the frame in the page: there is no moment when the frame exists and nothing hears it.
   const widgetUrl = phase.kind === "widget" ? phase.url : null;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!widgetUrl) return;
     const origin = new URL(widgetUrl).origin;
     // The widget closed on an order it named: only the node knows whether it was paid (the widget may close before it
