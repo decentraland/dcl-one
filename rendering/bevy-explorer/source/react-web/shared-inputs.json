@@ -16431,7 +16431,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "96d05d51e3b25ec7829ae9561bc83dcbe86d190b4b60aab6a7a39e6854f02187"
+      "sha256": "58525f822e260953c3b7baa90febab1d8b27153f44f871cc595685c5a8fbd79d"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -16935,7 +16935,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/chat.test.tsx",
-      "sha256": "5bce5744be7507f739b1506d190060edcff3b3352e4f3eba55594b70e9f24922"
+      "sha256": "461945c4de548dfd4f48f3c209c74785cba66ccaeecb9a7b297ccc98bd71323e"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/chatGoto.test.tsx",

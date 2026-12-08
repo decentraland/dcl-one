@@ -686,6 +686,10 @@ pub struct TextureOptimizationStatus {
     pub replay: bool,
 }
 
+/// A remote player the HUD must treat differently. `hide_avatar` is set when an avatar modifier
+/// area hides the avatar, when the local user is refused the scene the player stands in, or when
+/// moderation hides the player (blocked either way, or banned from the scene room); the HUD then
+/// offers no passport for them. `hide_profile` comes from an avatar modifier area alone.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 #[derive(ts_rs::TS)]

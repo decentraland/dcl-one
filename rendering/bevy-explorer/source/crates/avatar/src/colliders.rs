@@ -52,16 +52,34 @@ impl Plugin for AvatarColliderPlugin {
 
 fn update_avatar_colliders(
     mut colliders: ResMut<AvatarColliders>,
-    // A player hidden by moderation (blocked either way, or banned from the scene) can't be
-    // hovered or clicked, as unity-explorer: no glow, no passport, no click sent to scenes.
-    foreign_players: Query<(Entity, &ForeignPlayer, &GlobalTransform), Without<BlockedOrBanned>>,
+    foreign_players: Query<(
+        Entity,
+        &ForeignPlayer,
+        &GlobalTransform,
+        Has<BlockedOrBanned>,
+    )>,
     primary_player: Query<(Entity, &GlobalTransform), With<PrimaryUser>>,
     transports: Query<&Transport>,
 ) {
-    let mut positions = foreign_players
+    let present = foreign_players
         .iter()
-        .filter(|(_, player, _)| player.has_pulse_transport(&transports))
-        .map(|(e, f, t)| (f.scene_id, (e, t)))
+        .filter(|(_, player, _, _)| player.has_pulse_transport(&transports))
+        .collect::<Vec<_>>();
+    // A player hidden by moderation (blocked either way, or banned from the scene) can't be
+    // hovered or clicked, as in unity-explorer: no glow, no passport, no click sent to scenes. It
+    // keeps its collider, so trigger areas still see it and can't tell who is blocked.
+    colliders.unpickable = present
+        .iter()
+        .filter(|(_, _, _, moderated)| *moderated)
+        .map(|(_, f, _, _)| ColliderId {
+            entity: f.scene_id,
+            name: None,
+            index: 0,
+        })
+        .collect();
+    let mut positions = present
+        .into_iter()
+        .map(|(e, f, t, _)| (f.scene_id, (e, t)))
         .collect::<HashMap<_, _>>();
     if let Ok((e, gt)) = primary_player.single() {
         positions.insert(SceneEntityId::PLAYER, (e, gt));
@@ -277,7 +295,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pulse_departure_and_moderation_remove_the_avatar_from_picking_and_report_it() {
+    fn pulse_departure_and_moderation_take_the_avatar_out_of_picking_and_report_it() {
         let mut app = App::new();
         app.insert_resource(NoRenderApp)
             .init_resource::<Time>()
@@ -386,26 +404,31 @@ mod tests {
         join(pulse);
         check(&mut app, true);
 
-        // Blocked either way, or banned from the scene: hidden, so out of picking and reported.
+        // Blocked either way, or banned from the scene: hidden and reported, out of picking, but
+        // its collider stays for trigger areas.
         app.world_mut().entity_mut(player).insert(BlockedOrBanned);
         let (reply, mut response) = RpcResultSender::channel();
         app.world_mut()
             .send_event(SystemApi::GetAvatarModifiers(reply));
         app.update();
-        let hit = app
-            .world_mut()
-            .resource_mut::<AvatarColliders>()
+        let origin = Vec3::new(0.0, PLAYER_COLLIDER_HEIGHT * 0.5, -3.0);
+        let mut colliders = app.world_mut().resource_mut::<AvatarColliders>();
+        let colliders = &mut *colliders;
+        let triggers_see_it = colliders
             .collider_data
-            .cast_ray_nearest(
-                Vec3::new(0.0, PLAYER_COLLIDER_HEIGHT * 0.5, -3.0),
-                Vec3::Z,
-                6.0,
-                u32::MAX,
-                true,
-                false,
-                None,
-            );
-        assert!(hit.is_none());
+            .cast_ray_nearest(origin, Vec3::Z, 6.0, u32::MAX, true, false, None)
+            .is_some();
+        let picked = colliders.collider_data.cast_ray_nearest_excluding(
+            origin,
+            Vec3::Z,
+            6.0,
+            u32::MAX,
+            true,
+            false,
+            &colliders.unpickable,
+        );
+        assert!(triggers_see_it);
+        assert!(picked.is_none());
         let modifiers = response.try_recv().unwrap();
         let [state] = modifiers.as_slice() else {
             panic!("expected one moderated player, got {modifiers:?}")
@@ -416,5 +439,10 @@ mod tests {
             .entity_mut(player)
             .remove::<BlockedOrBanned>();
         check(&mut app, true);
+        assert!(app
+            .world()
+            .resource::<AvatarColliders>()
+            .unpickable
+            .is_empty());
     }
 }

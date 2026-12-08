@@ -75,6 +75,9 @@ describe('chat domain', () => {
     h.driver.emit({ kind: 'members', members: [{ address: '0x1', name: 'Alice' }, { address: '0xB', name: 'Bob' }, { address: '0xc', name: 'Cleo' }] })
     h.driver.emit({ kind: 'friends', available: true, friends: [], received: [], sent: [], blocked: ['0xb'], blockedBy: ['0xC'] })
     expect(h.session().chat.members).toEqual([{ address: '0x1', name: 'Alice' }])
+    // a social reconnect sends empty lists: the last known ones still apply
+    h.driver.emit({ kind: 'friends', available: false, friends: [], received: [], sent: [], blocked: [], blockedBy: [] })
+    expect(h.session().chat.members).toEqual([{ address: '0x1', name: 'Alice' }])
     h.driver.emit({ kind: 'friends', available: true, friends: [], received: [], sent: [], blocked: [], blockedBy: [] })
     expect(h.session().chat.members.map((m) => m.name)).toEqual(['Alice', 'Bob', 'Cleo'])
   })

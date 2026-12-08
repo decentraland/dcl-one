@@ -1656,6 +1656,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const closedCommunitiesRef = useRef<ReadonlySet<string>>(closedCommunities)
   closedCommunitiesRef.current = closedCommunities
   const [members, setMembers] = useState<NearbyMember[]>([])
+  // The block lists of the last `friends` message sent while social was available.
+  const [knownBlocks, setKnownBlocks] = useState<{ blocked: string[]; blockedBy: string[] }>({ blocked: [], blockedBy: [] })
   const [speaking, setSpeaking] = useState<ReadonlySet<string>>(() => new Set())
   const [nearbyMuted, setNearbyMuted] = useState<ReadonlySet<string>>(() => new Set())
   // `nearbyMuted`, readable before the next render
@@ -2336,6 +2338,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           toastFriendOnline(msg.address)
           break
         case 'friends':
+          // While social reconnects the lists arrive empty: the members lists keep the last known.
+          if (msg.available) setKnownBlocks({ blocked: msg.blocked, blockedBy: msg.blockedBy ?? [] })
           setFriendsData({
             available: msg.available,
             friends: msg.friends,
@@ -3592,10 +3596,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     if (channelRef.current === key) setChannel('Nearby')
   }, [closedCommunities, setCommunityClosed])
   // Who a members list leaves out, as unity-explorer's UserIsBlocked: anyone blocked either way.
-  const blockedEitherWay = useMemo(
-    () => new Set([...friendsData.blocked, ...friendsData.blockedBy].map((a) => a.toLowerCase())),
-    [friendsData.blocked, friendsData.blockedBy]
-  )
+  const blockedEitherWay = useMemo(() => new Set([...knownBlocks.blocked, ...knownBlocks.blockedBy].map((a) => a.toLowerCase())), [knownBlocks])
   // The Nearby list and its count, without anyone blocked either way (NearbyUserStateService).
   const nearbyMembers = useMemo(
     () => (blockedEitherWay.size === 0 ? members : members.filter((m) => !blockedEitherWay.has(m.address.toLowerCase()))),

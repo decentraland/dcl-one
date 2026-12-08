@@ -332,6 +332,9 @@ impl UiPointerTargetValue {
 pub struct AvatarColliders {
     pub collider_data: SceneColliderData,
     pub lookup: HashMap<ColliderId, Entity>,
+    /// Players hidden by moderation (blocked either way, or banned from the scene): the pointer
+    /// passes through them, while trigger areas still see their collider.
+    pub unpickable: HashSet<ColliderId>,
 }
 
 #[derive(Default, Debug, Resource, Clone, PartialEq)]
@@ -480,7 +483,8 @@ fn update_pointer_target(
             },
         );
 
-    let maybe_nearest_avatar = avatar_colliders.collider_data.cast_ray_nearest(
+    let avatars = &mut *avatar_colliders;
+    let maybe_nearest_avatar = avatars.collider_data.cast_ray_nearest_excluding(
         ray.origin,
         ray.direction.into(),
         maybe_nearest_hit
@@ -490,7 +494,7 @@ fn update_pointer_target(
         u32::MAX,
         true,
         false,
-        None,
+        &avatars.unpickable,
     );
 
     world_target.0 = None;

@@ -747,6 +747,31 @@ impl SceneColliderData {
         )
     }
 
+    /// [`Self::cast_ray_nearest`] that passes through every collider in `exclude`, so what lies
+    /// behind one of them can still be hit.
+    #[allow(clippy::too_many_arguments)]
+    pub fn cast_ray_nearest_excluding<'a>(
+        &mut self,
+        origin: Vec3,
+        direction: Vec3,
+        distance: f32,
+        collision_mask: impl Into<ColliderLayers>,
+        skip_inside: bool,
+        include_sensors: bool,
+        exclude: impl IntoIterator<Item = &'a ColliderId>,
+    ) -> Option<RaycastResult> {
+        self.update_bvh();
+        self.cast_ray_nearest_skipping(
+            origin,
+            direction,
+            distance,
+            collision_mask.into(),
+            skip_inside,
+            include_sensors,
+            exclude,
+        )
+    }
+
     /// [`Self::cast_ray_nearest`] without the lazy flush, so it can share the data across threads.
     /// Panics unless [`Self::update_bvh`] ran since the last collider change.
     pub(crate) fn cast_ray_nearest_flushed(
@@ -759,7 +784,28 @@ impl SceneColliderData {
         include_sensors: bool,
         specific_collider: Option<&ColliderId>,
     ) -> Option<RaycastResult> {
-        let layers = collision_mask.into();
+        self.cast_ray_nearest_skipping(
+            origin,
+            direction,
+            distance,
+            collision_mask.into(),
+            skip_inside,
+            include_sensors,
+            specific_collider,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn cast_ray_nearest_skipping<'a>(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        distance: f32,
+        layers: ColliderLayers,
+        skip_inside: bool,
+        include_sensors: bool,
+        exclude: impl IntoIterator<Item = &'a ColliderId>,
+    ) -> Option<RaycastResult> {
         let ray = Ray {
             origin: origin.as_dvec3().into(),
             dir: direction.as_dvec3().into(),
@@ -774,7 +820,11 @@ impl SceneColliderData {
                     .map(|(h, _)| h),
             );
         }
-        skip.extend(specific_collider.and_then(|id| self.get_collider_handle(id)));
+        skip.extend(
+            exclude
+                .into_iter()
+                .filter_map(|id| self.get_collider_handle(id)),
+        );
 
         let predicate =
             move |h: ColliderHandle, c: &Collider| !skip.contains(&h) && self.meets(layers, h, c);
