@@ -11979,6 +11979,10 @@
       "path": "library/ui/hooks",
       "entries": [
         {
+          "name": "useArrowFocusHandoff.ts",
+          "kind": "regular"
+        },
+        {
           "name": "useMediaQuery.ts",
           "kind": "regular"
         },
@@ -19512,7 +19516,7 @@
     },
     {
       "path": "library/ui/apps/sites/events/AllEvents.tsx",
-      "sha256": "7b7514489188c746a029ded79511ba719616f63f18f8766e0bf5fcce26021d00"
+      "sha256": "0fd208df4033fd6324287ba18ae294f6b25fec070dd63a7e38ff198bb17bcf14"
     },
     {
       "path": "library/ui/apps/sites/events/Busy.module.css",
@@ -20596,7 +20600,7 @@
     },
     {
       "path": "library/ui/components/PagedRail/PagedRail.tsx",
-      "sha256": "aa0675f71c4a97cd2927905561f23129e9b95df87642233c571c44605b2a0e1c"
+      "sha256": "05d60ff553196f55a9ff68dce608d4f54968e4643c10f43563e992f2d3e55ce8"
     },
     {
       "path": "library/ui/components/Pager/Pager.module.css",
@@ -21033,6 +21037,10 @@
     {
       "path": "library/ui/foundations/typography/typography.ts",
       "sha256": "4224fd5c2c14a6e9858e6af7b34c21643b6611840a8dc6c06c621086f5822cd9"
+    },
+    {
+      "path": "library/ui/hooks/useArrowFocusHandoff.ts",
+      "sha256": "c03fcf0d87e9ea56eb822bd984d9143f034842bd4a1c5a4ad465bf034a87c8bd"
     },
     {
       "path": "library/ui/hooks/useMediaQuery.ts",
@@ -69584,6 +69592,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/sites/events/AllEvents.tsx",
+      "to": "library/ui/hooks/useArrowFocusHandoff.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/events/AllEvents.tsx",
+      "to": "library/ui/hooks/useArrowFocusHandoff.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/events/AllEvents.tsx",
+      "to": "library/ui/hooks/useArrowFocusHandoff.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/sites/events/Busy.module.css",
       "to": "library/ui/foundations/typography/text-styles.module.css",
       "kind": "native:composes"
@@ -78281,6 +78304,21 @@
     {
       "from": "library/ui/components/PagedRail/PagedRail.tsx",
       "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/PagedRail/PagedRail.tsx",
+      "to": "library/ui/hooks/useArrowFocusHandoff.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/PagedRail/PagedRail.tsx",
+      "to": "library/ui/hooks/useArrowFocusHandoff.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/PagedRail/PagedRail.tsx",
+      "to": "library/ui/hooks/useArrowFocusHandoff.ts",
       "kind": "test:runtime"
     },
     {
@@ -87551,6 +87589,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/foundations/typography/typography.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/hooks/useArrowFocusHandoff.ts",
       "kind": "type"
     },
     {

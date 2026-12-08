@@ -12,6 +12,7 @@ import {
 import { GeneralLeftArrow, GeneralRightArrow } from '../../foundations/icons/general'
 import { NavArrow } from '../NavArrow/NavArrow'
 import { PaginationDots } from '../PaginationDots/PaginationDots'
+import { useArrowFocusHandoff } from '../../hooks/useArrowFocusHandoff'
 import styles from './PagedRail.module.css'
 
 type PagedRailCommonProps = {
@@ -185,17 +186,16 @@ export function PagedRail({
   const countPages = Math.max(1, Math.ceil(count / (cardsPerPage === 'fit' ? 1 : cardsPerPage)))
   const [pages, setPages] = useState(countPages)
   const [page, setShownPage] = useState(0)
-  // The arrow that had the keyboard focus when the page last changed. Chrome takes the focus off a button the moment
-  // it gets `hidden`, before an effect can see where the focus was, so each change notes it first. A pointer click
-  // can focus the arrow too, but not as `:focus-visible`, so it is not noted.
-  const keyboardArrow = useRef<HTMLButtonElement | null>(null)
-  const setPage = useCallback((update: SetStateAction<number>) => {
-    const arrow = [previousArrow.current, nextArrow.current].find(
-      (button) => button != null && button === document.activeElement
-    )
-    keyboardArrow.current = arrow?.matches(':focus-visible') ? arrow : null
-    setShownPage(update)
-  }, [])
+  // An arrow hides, or with `controls` turns disabled, at its end of the rail; if it had the keyboard focus, the
+  // focus moves to the other arrow. Each change of page notes the focus first.
+  const noteArrowFocus = useArrowFocusHandoff(previousArrow, nextArrow, `${page}/${pages}`)
+  const setPage = useCallback(
+    (update: SetStateAction<number>) => {
+      noteArrowFocus()
+      setShownPage(update)
+    },
+    [noteArrowFocus]
+  )
 
   useLayoutEffect(() => {
     const el = viewport.current
@@ -262,18 +262,6 @@ export function PagedRail({
     const target = Math.min(shownPage.current, total - 1)
     el.scrollTo({ left: pageOffset(el, target, total, cardsPerPage, gap, bleed), behavior: 'auto' })
   }, [bleed, cardsPerPage, count, countPages, gap, keepPage, setPage])
-
-  // An arrow hides, or with `controls` turns disabled, at its end of the rail. If it had the keyboard focus, the focus
-  // moves to the other arrow, so a keyboard user stays in the rail; not if the focus has gone somewhere else
-  // meanwhile. Chrome has moved it to the body by now; a browser that leaves it on the arrow is handled the same.
-  useLayoutEffect(() => {
-    const held = keyboardArrow.current
-    if (held == null || !(held.hidden || held.disabled)) return
-    const focused = document.activeElement
-    if (focused != null && focused !== held && focused !== document.body) return
-    const other = held === previousArrow.current ? nextArrow.current : previousArrow.current
-    other?.focus()
-  }, [page, pages])
 
   const rowOfCards = (
     <div
