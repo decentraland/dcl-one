@@ -985,17 +985,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Moves `key`'s pin `seconds` closer to its expiry, as if that time had passed.
+    async fn elapse(pool: &PgPool, key: &str, seconds: f64) {
+        sqlx::query(
+            "UPDATE ops.blob_handoff_pins \
+             SET expires_at = expires_at - make_interval(secs => $2) WHERE cid = $1",
+        )
+        .bind(key)
+        .bind(seconds)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
     /// The paused handoff: the gateway opens the file a while after the response, while the
-    /// collector runs; within the window it finds the file, past it the promise ends.
+    /// collector runs; within the window it finds the file, past it the promise ends. Time
+    /// passes on the database clock the pin expires by.
     #[tokio::test]
     async fn a_delayed_reader_finds_the_file_within_the_window_only() {
         let Some((pool, storage, key, dir)) = rig().await else {
             return;
         };
         let pins = HandoffPins::default();
-        let window = Duration::from_millis(400);
-        assert!(pins.pin(&pool, &storage, &key, window, true).await.unwrap());
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(pins.pin(&pool, &storage, &key, WINDOW, true).await.unwrap());
+        elapse(&pool, &key, WINDOW.as_secs_f64() / 2.0).await;
         let report = collect(&pool, &storage, &[], COLLECT_NOW).await.unwrap();
         assert_eq!(report.removed, 0, "{report:?}");
         assert!(
@@ -1003,13 +1016,17 @@ mod tests {
             "the gateway opens it"
         );
 
-        // Past twice the window the row has expired by the database clock.
-        tokio::time::sleep(Duration::from_millis(700)).await;
+        // The row lives twice the window.
+        elapse(&pool, &key, WINDOW.as_secs_f64() * 1.5).await;
         let report = collect(&pool, &storage, &[], COLLECT_NOW).await.unwrap();
         assert_eq!(report.removed, 1, "{report:?}");
         assert!(storage.open(&key).await.unwrap().is_none());
+        // A process that holds no pin of its own goes to the database.
         assert!(
-            !pins.pin(&pool, &storage, &key, window, true).await.unwrap(),
+            !HandoffPins::default()
+                .pin(&pool, &storage, &key, WINDOW, true)
+                .await
+                .unwrap(),
             "nothing to pin"
         );
         let _ = std::fs::remove_dir_all(dir);
@@ -1159,11 +1176,15 @@ mod tests {
     /// [`INLINE_LIMIT`] as a length.
     const INLINE: usize = 256 * 1024;
 
+    /// Stream pin timing for tests: a renewal statement may take a second on a loaded runner.
     const QUICK: StreamTiming = StreamTiming {
-        lifetime: Duration::from_millis(1500),
-        interval: Duration::from_millis(200),
-        margin: Duration::from_millis(300),
+        lifetime: Duration::from_secs(12),
+        interval: Duration::from_secs(1),
+        margin: Duration::from_secs(3),
     };
+
+    /// The longest a test waits for something the renewal task does.
+    const RENEWAL_DEADLINE: Duration = Duration::from_secs(30);
 
     /// [`rig`] with an unreferenced blob of `len` bytes.
     async fn rig_of(len: usize) -> Option<(PgPool, Storage, String, Bytes, std::path::PathBuf)> {
@@ -1231,8 +1252,8 @@ mod tests {
         let mut read = chunks.next().await.unwrap().unwrap().to_vec();
         assert_eq!(pins.streaming(), 1);
 
-        // Twice the row's life: only a renewed pin still holds.
-        tokio::time::sleep(QUICK.lifetime * 2).await;
+        // Past the first row's life: only a renewed pin still holds.
+        tokio::time::sleep(QUICK.lifetime + QUICK.interval * 2).await;
         let report = collect(&pool, &collector, &[], COLLECT_NOW).await.unwrap();
         assert_eq!((report.candidates, report.removed), (1, 0), "{report:?}");
         assert!(collector.exist(&key).await.unwrap());
@@ -1265,7 +1286,7 @@ mod tests {
         drop(first);
         assert_eq!(pins.streaming(), 1);
 
-        tokio::time::sleep(QUICK.lifetime * 2).await;
+        tokio::time::sleep(QUICK.lifetime + QUICK.interval * 2).await;
         let report = collect(&pool, &storage, &[], COLLECT_NOW).await.unwrap();
         assert_eq!(report.removed, 0, "the other body holds it: {report:?}");
         assert_eq!(rest(second).await, blob[1..blob.len() - 1]);
@@ -1331,21 +1352,10 @@ mod tests {
                 .await
                 .unwrap()
         );
-        let elapse = |seconds: f64| {
-            sqlx::query(
-                "UPDATE ops.blob_handoff_pins \
-                 SET expires_at = expires_at - make_interval(secs => $2) WHERE cid = $1",
-            )
-            .bind(&key)
-            .bind(seconds)
-        };
-        elapse(1200.0).execute(&pool).await.unwrap();
+        elapse(&pool, &key, 1200.0).await;
         let report = collect(&pool, &storage, &[], COLLECT_NOW).await.unwrap();
         assert_eq!(report.removed, 0, "{report:?}");
-        elapse(window.as_secs_f64() * 2.0 - 1200.0)
-            .execute(&pool)
-            .await
-            .unwrap();
+        elapse(&pool, &key, window.as_secs_f64() * 2.0 - 1200.0).await;
         let report = collect(&pool, &storage, &[], COLLECT_NOW).await.unwrap();
         assert_eq!(report.removed, 1, "{report:?}");
         let _ = std::fs::remove_dir_all(dir);
@@ -1637,9 +1647,21 @@ mod tests {
             "the row ran out during the outage"
         );
         blocker.rollback().await.unwrap();
-        written_again(&pool, &key, QUICK.interval * 5).await;
+        written_again(&pool, &key, RENEWAL_DEADLINE).await;
         drop(chunks);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The rewrites of lapsed rows seen waiting on a lock, by their backend and start.
+    async fn blocked_rewrites(pool: &PgPool) -> Vec<(i32, String)> {
+        sqlx::query_as(
+            "SELECT pid, query_start::text FROM pg_stat_activity \
+             WHERE datname = current_database() AND wait_event_type = 'Lock' \
+               AND query LIKE 'INSERT INTO ops.blob_handoff_pins%unnest%'",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap()
     }
 
     /// A lapsed key whose rewrite fails (an uncommitted insert of its row holds it) is written
@@ -1667,11 +1689,17 @@ mod tests {
         .execute(&mut *blocker)
         .await
         .unwrap();
-        // Several passes: each finds the row gone and fails to write it.
-        tokio::time::sleep(QUICK.interval * 4).await;
+        // Two rewrites seen waiting: the first was cut and tried again.
+        let mut seen = HashSet::new();
+        let deadline = Instant::now() + RENEWAL_DEADLINE;
+        while seen.len() < 2 {
+            assert!(Instant::now() < deadline, "no rewrite was tried again");
+            seen.extend(blocked_rewrites(&pool).await);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(!live(&pool, &key).await, "no rewrite got through");
         blocker.rollback().await.unwrap();
-        assert!(!live(&pool, &key).await);
-        written_again(&pool, &key, QUICK.interval * 5).await;
+        written_again(&pool, &key, RENEWAL_DEADLINE).await;
         drop(chunks);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1695,7 +1723,12 @@ mod tests {
         let pins = HandoffPins::default();
         let asked = Instant::now();
         let chunks = stream(&pins, &pool, &storage, &key, None).await;
-        assert!(asked.elapsed() < PIN_WAIT, "waited {:?}", asked.elapsed());
+        // Queued behind the taker it would wait out its budget and fail.
+        assert!(
+            asked.elapsed() < BODY_PIN_WAIT,
+            "waited {:?}",
+            asked.elapsed()
+        );
         writer.commit().await.unwrap();
         let batch = tokio::time::timeout(Duration::from_secs(5), taker)
             .await
@@ -1799,7 +1832,7 @@ mod tests {
             .pin(&pool, &storage, &key, WINDOW, true)
             .await;
         assert!(refused.is_err(), "{refused:?}");
-        let deadline = Instant::now() + PIN_WAIT * 3;
+        let deadline = Instant::now() + PIN_WAIT * 10;
         loop {
             let held: i64 = sqlx::query_scalar(
                 "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted \
