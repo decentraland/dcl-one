@@ -107,6 +107,7 @@ pub mod purchase_audit;
 pub mod receipts;
 pub mod reconcile;
 pub mod reports;
+pub mod scene_rewards;
 pub mod settlement;
 pub mod store;
 pub mod stream;
@@ -133,6 +134,8 @@ mod receipts_tests;
 mod reports_tests;
 #[cfg(test)]
 mod revocation_tests;
+#[cfg(test)]
+mod scene_rewards_tests;
 #[cfg(test)]
 mod studio_grants_tests;
 #[cfg(test)]
@@ -240,6 +243,12 @@ pub struct RawSettings {
     /// `CREDITS_STUDIO_GRANT_MAX_CENTS` (credits-server's `STUDIO_GRANT_MAX_CENTS`):
     /// the most one studio grant may give; unset or negative refuses grants.
     pub studio_grant_max_cents: Option<i64>,
+    /// `CREDITS_SCENE_REWARDS_ENABLED` (false): scene reward programs pay
+    /// new rewards; receipts already paid are answered either way.
+    pub scene_rewards_enabled: bool,
+    /// `AUTHORITATIVE_SERVER_ADDRESS`: the root a scene's `credits` claim must
+    /// be signed by; unset refuses every scene reward.
+    pub scene_rewards_trusted_root: Option<String>,
     /// `CREDITS_USAGE_INDEX_ENABLED` (false): attach the CreditUsed index.
     pub usage_index_enabled: bool,
     /// `RPC_ENDPOINT_POLYGON` (or `_FILE`): the collections chain's JSON-RPC the index reads.
@@ -264,6 +273,8 @@ pub struct RawSettings {
     pub usage_stop_block: Option<u64>,
     /// `CREDITS_TTL_SECONDS` (300): how long a signed credit stays spendable (upstream `USD_CREDIT_TTL_SECONDS`).
     pub credit_ttl_seconds: u64,
+    /// `CREDITS_PUBLICATION_TTL_SECONDS` (1800): how long a publication credit stays spendable, and so the furthest its co-signed call may expire.
+    pub credit_publication_ttl_seconds: u64,
     /// `CREDITS_CAP_HEADROOM_PCT` (100): the signed value over the quoted MANA need, 100..=150 (upstream `USD_CREDIT_CAP_HEADROOM_PCT`).
     pub credit_cap_headroom_pct: u32,
     /// `CREDITS_ORACLE_BUFFER_BPS` (200): the oracle buffer inside the sizing, at most 1000 (upstream `USD_CREDIT_BUFFER_BPS`).
@@ -315,6 +326,8 @@ impl Default for RawSettings {
             public_url: None,
             daily_studio_deposit_limit_cents: None,
             studio_grant_max_cents: None,
+            scene_rewards_enabled: false,
+            scene_rewards_trusted_root: None,
             usage_index_enabled: false,
             usage_rpc_url: None,
             usage_chain_id: usage::CHAIN_POLYGON,
@@ -327,6 +340,7 @@ impl Default for RawSettings {
             usage_replay_from_block: None,
             usage_stop_block: None,
             credit_ttl_seconds: batch::DEFAULT_TTL_SECONDS,
+            credit_publication_ttl_seconds: publication::DEFAULT_TTL_SECONDS,
             credit_cap_headroom_pct: batch::DEFAULT_CAP_HEADROOM_PCT,
             credit_buffer_bps: batch::DEFAULT_ORACLE_BUFFER_BPS,
             credits_revoker_key: None,
@@ -385,11 +399,17 @@ pub struct Settings {
     /// The ceiling on one studio grant, in cents; `None` (unset or negative)
     /// refuses studio grants (`studio_grants.rs`).
     pub studio_grant_max_cents: Option<i64>,
+    /// Whether scene reward programs pay new rewards (`scene_rewards.rs`).
+    pub scene_rewards_enabled: bool,
+    /// The roots a scene's `credits` claim may be signed by, lowercased;
+    /// empty refuses every scene reward.
+    pub scene_rewards_trusted_roots: Vec<String>,
     /// The CreditUsed index (`usage.rs`); its contract is `credits_manager_contract`.
     pub usage: usage::Settings,
     /// Which MANA top-up transfers are credited (`handlers::topup`).
     pub topup: handlers::topup::TopupPolicy,
     pub credit_ttl_seconds: u64,
+    pub credit_publication_ttl_seconds: u64,
     pub credit_cap_headroom_pct: u32,
     pub credit_buffer_bps: u32,
     pub credits_revoker_key: Option<String>,
@@ -583,6 +603,9 @@ impl Settings {
         if !(30..=3600).contains(&raw.credit_ttl_seconds) {
             anyhow::bail!("CREDITS_TTL_SECONDS must be between 30 and 3600");
         }
+        if !(30..=3600).contains(&raw.credit_publication_ttl_seconds) {
+            anyhow::bail!("CREDITS_PUBLICATION_TTL_SECONDS must be between 30 and 3600");
+        }
         let credits_revoker_key = non_empty(raw.credits_revoker_key);
         if credits_revoker_key.is_some() && !usage.is_configured() {
             tracing::warn!(
@@ -692,12 +715,17 @@ impl Settings {
                 .daily_studio_deposit_limit_cents
                 .filter(|c| *c >= 0),
             studio_grant_max_cents: raw.studio_grant_max_cents.filter(|c| *c >= 0),
+            scene_rewards_enabled: raw.scene_rewards_enabled,
+            scene_rewards_trusted_roots: non_empty(raw.scene_rewards_trusted_root)
+                .map(|root| vec![root.trim().to_ascii_lowercase()])
+                .unwrap_or_default(),
             usage,
             topup: handlers::topup::TopupPolicy {
                 start_block: raw.topup_start_block,
                 min_confirmations: raw.topup_min_confirmations,
             },
             credit_ttl_seconds: raw.credit_ttl_seconds,
+            credit_publication_ttl_seconds: raw.credit_publication_ttl_seconds,
             credit_cap_headroom_pct: raw.credit_cap_headroom_pct,
             credit_buffer_bps: raw.credit_buffer_bps,
             credits_revoker_key,
@@ -1276,6 +1304,7 @@ pub fn router(state: SharedState) -> Router {
         .merge(handlers::admin::router())
         .merge(handlers::studios::router())
         .merge(handlers::studio_operators::router())
+        .merge(handlers::scene_rewards::router())
         .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
         .layer(axum::middleware::from_fn(
             crate::shared::cors::cors_middleware,
@@ -1404,6 +1433,7 @@ pub fn shop_router(state: SharedState) -> Router {
         .merge(handlers::admin::shop_router())
         .merge(handlers::studios::router())
         .merge(handlers::studio_operators::router())
+        .merge(handlers::scene_rewards::router())
         .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
         .layer(axum::middleware::from_fn(
             crate::shared::cors::cors_middleware,
@@ -1502,6 +1532,39 @@ mod schema_tests {
             Settings::parse(RawSettings::default()).is_ok(),
             "off by default, so mainnet parses"
         );
+    }
+
+    #[test]
+    fn a_publication_credit_lives_its_own_bounded_ttl() {
+        let defaults = Settings::parse(RawSettings::default()).unwrap();
+        assert_eq!(
+            (
+                defaults.credit_ttl_seconds,
+                defaults.credit_publication_ttl_seconds
+            ),
+            (300, 1800)
+        );
+        for ttl in [29, 3601] {
+            let err = Settings::parse(RawSettings {
+                credit_publication_ttl_seconds: ttl,
+                ..RawSettings::default()
+            })
+            .err()
+            .expect("out of bounds")
+            .to_string();
+            assert!(
+                err.contains("CREDITS_PUBLICATION_TTL_SECONDS"),
+                "{ttl}: {err}"
+            );
+        }
+        for ttl in [30, 3600] {
+            let parsed = Settings::parse(RawSettings {
+                credit_publication_ttl_seconds: ttl,
+                ..RawSettings::default()
+            })
+            .unwrap();
+            assert_eq!(parsed.credit_publication_ttl_seconds, ttl);
+        }
     }
 
     #[test]

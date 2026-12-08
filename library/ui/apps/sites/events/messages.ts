@@ -1010,6 +1010,20 @@ const messages = {
     '다음 라이브 장면 표시',
     '次のライブシーンを表示'
   ],
+  'Show previous live events': [
+    'Mostrar eventos en vivo anteriores',
+    'Afficher les événements en direct précédents',
+    '显示上一个直播活动',
+    '이전 진행 중인 이벤트 표시',
+    '前の開催中のイベントを表示'
+  ],
+  'Show next live events': [
+    'Mostrar los siguientes eventos en vivo',
+    'Afficher les événements en direct suivants',
+    '显示下一个直播活动',
+    '다음 진행 중인 이벤트 표시',
+    '次の開催中のイベントを表示'
+  ],
   'Repeats daily': [
     'Se repite diariamente',
     'Se répète tous les jours',

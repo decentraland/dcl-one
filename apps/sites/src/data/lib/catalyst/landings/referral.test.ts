@@ -9,7 +9,7 @@ const ADDRESS = "0x0000000000000000000000000000000000000abc";
 const FACE = "https://profile-images.decentraland.org/entities/bafkreiexample/face.png";
 
 const profile = (face256: unknown) => ({
-  avatars: [{ name: "Jane", hasClaimedName: true, avatar: { snapshots: face256 === undefined ? {} : { face256 } } }],
+  avatars: [{ name: "Jane", avatar: { snapshots: face256 === undefined ? {} : { face256 } } }],
 });
 
 describe("when fetching a referrer's profile", () => {
@@ -21,7 +21,6 @@ describe("when fetching a referrer's profile", () => {
       expect(await fetchReferrerProfile(ADDRESS)).toEqual({
         name: "Jane",
         address: ADDRESS,
-        hasClaimedName: true,
         resolved: true,
         face256: FACE,
       });

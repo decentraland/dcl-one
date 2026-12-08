@@ -146,6 +146,17 @@ describe('when a community supplies a role label', () => {
   })
 })
 
+describe('when a location sits over a map', () => {
+  it('should keep its pin and text in the overlay appearance', () => {
+    const { container } = render(<Tag variant="location" appearance="overlay">12, -4</Tag>)
+    const tag = container.firstElementChild!
+    expect(tag).toHaveAttribute('data-variant', 'location')
+    expect(tag).toHaveAttribute('data-appearance', 'overlay')
+    expect(tag.querySelector('svg')).not.toBeNull()
+    expect(tag).toHaveTextContent('12, -4')
+  })
+})
+
 describe('when a post category is shown as a pill', () => {
   it('should show the caller text in the medium about pill by default', () => {
     render(<Tag variant="category">About Decentraland</Tag>)
