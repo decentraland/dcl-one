@@ -5157,6 +5157,93 @@ change for longer than the reconnect. The bootstrap defines the functions and
 the triggers; an existing database gains them from the object pass, so no
 step exists.
 
+## Credits card admission workload
+
+Both Checkout Session and PaymentIntent creation reserve one `credits.purchases`
+row before any Stripe request, including the canonical route aliases. The input
+is the signer, immutable pack totals and the Stripe idempotency key. Requests
+serialize under a transaction-scoped advisory lock of the wallet address, across
+processes. The transaction reads the wallet's purchases through
+`purchases_address_idx`, their PaymentIntent reversals and matching dispute wins
+through their primary keys, and its enrollment date from `credits.wallets`.
+It inserts the reservation with a unique nullable `card_request_key` and a
+`card_checkout` discriminator. The unique index answers retries, which retain
+one order id and consume spending once. Provider identifiers attach to that
+same row after Stripe returns. No network call holds a database connection.
+
+A disputed purchase or a disputed reversal blocks card admission until a win
+for the same PaymentIntent is recorded; a known reversal identity requires its
+matching win. An unidentified reversal can be cleared for admission by a win
+without restoring unidentified credits. Claims retain their operator-controlled
+restriction. An inquiry never records a disputed reversal.
+
+The cutover guard requires legacy order-only reversals to be resolved by a
+complete authoritative Stripe dispute listing retained upstream, verified after
+legacy activity. Exact identities and outcomes supply admission facts; ambiguous
+money totals never supply synthetic dispute restrictions. An empty verified
+listing may resolve mixed refund/dispute totals, but explicit dispute amounts
+require a real non-inquiry dispute. Importing or winning these facts writes no
+ledger entries or local dispute revocations. A win clears only its exact identity.
+
+The earliest known date among the canonical peer's first profile deployment
+`localTimestamp`, credits enrollment and the first settled card purchase's
+payment time (`purchases.paid_at`) decides account age. The profile read targets
+`https://peer.decentraland.org/content/deployments`, ascending local timestamp,
+profile type, signer pointer, limit one, with a three-second deadline. Missing
+or failed profile evidence supplies no age; no age evidence means new. This
+node's pruned profile history supplies no age evidence. Enrollment counts only
+the first enrollment (`wallets.enrolled_at`), recorded by both enrollment writers.
+Historical node rows without that evidence stay unknown; wallet creation does not
+establish enrollment age. Imported program registration and purchase-credit
+timestamps supply their respective evidence.
+
+For accounts younger than `NEW_ACCOUNT_CARD_AGE_DAYS` (7 by default), admission
+counts paid, refunded and disputed card purchases by `updated_at` over rolling
+24-hour and seven-day windows, plus all pending card purchases, including hosted
+checkouts with delayed or unobserved completion and direct PaymentIntents. A
+Checkout reservation is identifiable before its session exists. Existing rows
+with no discriminator infer it from their session id. Pending payments count in
+both windows until a provider-confirmed terminal outcome; age alone never
+abandons an order or releases spending. A settled row replaces its own pending
+reservation. Cancellation and resume require Stripe's explicit `expired` and
+`unpaid` session state before retirement. Cancellation reads the session after
+an inconclusive expiry response. Missing provider configuration, failed reads
+and unknown session states retain the reservation. All provider calls finish
+outside database transactions, and the existing guarded update preserves a
+concurrent settlement or recorded processing intent.
+
+The defaults are 3000 and 10000 cents (`NEW_ACCOUNT_CARD_DAILY_LIMIT_USD_CENTS` and
+`NEW_ACCOUNT_CARD_WEEKLY_LIMIT_USD_CENTS`); zero age days disables the cap.
+New-account non-USD purchases refuse because no USD conversion is authoritative.
+The 403 refusal carries `NEW_ACCOUNT_CARD_LIMIT`, both limits and the smaller
+remaining allowance, floored at zero. Both checkout clients display these amounts.
+
+A definite Stripe client rejection retires only a reservation with exactly one
+provider attempt and no attached provider identifier. The complete form body is
+saved as `card_provider_params` with the initial reservation, and retries submit
+that immutable body. `card_provider_attempts` increments before each network
+call; a concurrent or uncertain earlier attempt prevents rejection cleanup.
+Rows without a saved body refuse resubmission rather than invent parameters.
+Confirmed `payment_intent.canceled` events retire pending intents; retryable
+`payment_intent.payment_failed` events keep reservations and permit settlement.
+Transport failures, server failures and malformed replies retain it because a payment may exist;
+retrying the same request resumes Stripe's idempotent creation. Requests older
+than 23 hours refuse resubmission to stay within Stripe's 24-hour guarantee.
+Pending direct intents remain reserved until their lifecycle ends; reservation
+state is durable across process crashes. Additive step
+`0126_credits_card_admission` adds two nullable columns without changing existing
+purchase facts; the object pass adds their unique request-key index.
+`0127_credits_card_evidence` adds nullable first-enrollment, first-payment,
+saved-provider-body and attempt-count columns without guessing historical dates.
+The object pass adds `credits.imported_card_disputes`, keyed by PaymentIntent
+and dispute id. Its import retains outcomes and inquiry flags without writing
+ledger effects, and records exact wins in `credits.dispute_wins` so delayed
+withdrawal events cannot revoke a won imported dispute. Admission reads these facts through the primary key alongside
+purchases and requires a matching win for each non-inquiry, non-won dispute. The import
+leaves those fields NULL and preserves local values on re-import. Tests cover
+upgrade, re-import, concurrent admission, retries, age, rolling windows, disputes
+and both route families. No performance improvement is claimed or measured.
+
 ## Credits purchase receipts
 
 `credits.purchase_receipts` (`schemas/60_ops.sql`) is the outbox of the
@@ -5194,6 +5281,34 @@ terminal row holds no address (`purchase_receipts_email_check`). An outcome
 recorded for a lease another claim took over changes nothing. The bootstrap
 defines the table; an existing database gains it from the object pass, so no
 step exists.
+
+## Stripe dispute restoration
+
+The webhook serializes settlement, refunds, dispute reversals and won closures
+by a transaction advisory lock on the PaymentIntent. Reversals received before
+settlement remain in `credits.payment_reversals`, keyed by PaymentIntent,
+with the greatest cumulative refund and the latest dispute identity.
+A won fact suppresses only that exact dispute; a missing legacy identity
+remains disputed until reconciled by an operator.
+
+A reversal of a paid purchase records its previous refund counters and the
+amount actually removed from each wallet bucket in
+`credits.dispute_revocations`, keyed by purchase. The snapshot includes the
+dispute identity. A won closure restores only a matching, unrestored snapshot
+while its purchase is still disputed, and marks the snapshot restored in the
+same transaction as the wallet and ledger entries. Spent credit shortfalls
+are never granted back. Refunds recorded during the dispute are applied after
+restoration. Wallet claim restrictions remain operator-controlled.
+
+`credits.dispute_wins` retains one fact per (PaymentIntent, dispute identity)
+so reordered or repeated events cannot reverse a won dispute or restore a
+different one. These tables are read by their primary keys for each relevant
+webhook; their size follows reversed purchases and dispute identities, rather
+than all webhook deliveries. Snapshots cascade with their purchase; pending
+reversals and won facts are retained because a settlement may arrive later.
+The bootstrap creates the snapshot and win tables; step
+`0120_stripe_dispute_identity` adds nullable identity to existing pending
+reversals without changing their refund amounts or dispute state.
 
 ## Shop broadcast control and pack admission
 
@@ -11981,11 +12096,13 @@ asserts this plan):
 - It selects `kind`, which no covering index holds.
 - The scan filters on the row's own columns only, below `OFFSET 0`. The offer probe applies above it. With the probe costed inside the scan, the planner chose a scan of the whole page index instead. Such a scan reads one page at a time: on the dev database, 2,567 cold reads took 1.05 s.
 
-On the dev database, before the legacy price was added, the table had 2,904
-pages and 73,703 rows on sale. The statement took 124–134 ms warm at every
-window up to 1,000. Its rows (6.4 MB) pass `work_mem` (4 MB) and go to a
-temporary file. A cold sequential scan of the table read its 2,904 pages in
-252 ms. See
+On the dev database (2026-12-08) the table has 3,585 pages and 73,672 rows on
+sale. Warm, the route's page statement takes 92–95 ms and reads each table
+page once from shared buffers (`pg_stat_statements`). The window doesn't
+change that up to 1,000: the scan and the sort take every row on sale either
+way. Those rows (6.4 MB) pass `work_mem` (4 MB) and go to a temporary file.
+See
+[After the reshape](METRICS.md#after-the-reshape-2026-12-08) and
 [On-sale page of every seller](METRICS.md#on-sale-page-of-every-seller-2026-12-07).
 
 **When to revisit.** Cold, the statement costs about 130 µs per table page:
@@ -11999,15 +12116,9 @@ legacy listings, under [Collections index](#collections-index)) scans the same
 table, so the same trigger covers it; its signal is the cold first call of
 the emote catalogue sorted by cheapest.
 
-The baseline is the table after the reshape: 3,585 pages on the dev database
-(2026-12-08), so the trigger sits at 1.4 times its size. The legacy price and
-creation time widen each row by about 8%, which alone would give about
-3,050–3,150 pages. The rest is free space: the reshape's updates were almost
-all outside HOT (6,961 HOT among 227,313 updates, the day's ordinary writes
-included), and later writes reuse that space, but the table does not give it
-back. The page statement still reads the table with its sequential scan,
-about one hit per table page, in the same time as before. See
-[After the reshape](METRICS.md#after-the-reshape-2026-12-08).
+The trigger's baseline is the table's current size, 3,585 pages on the dev
+database (2026-12-08), so the trigger sits at 1.4 times it. Part of those
+pages are free space: later writes reuse it, but the file doesn't shrink.
 
 Past the trigger, an index in page order over the owned rows would let the
 page stop at its window, but the total would still count every row on sale.
