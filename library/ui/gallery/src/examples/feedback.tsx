@@ -397,6 +397,23 @@ export const feedbackEntries: GalleryEntry[] = [
         )
       },
       {
+        id: 'titled-subtitle',
+        title: 'Titled layout with a subtitle line in the bar (the balance)',
+        render: () => (
+          <ModalDemo
+            trigger="Open titled dialog with a subtitle"
+            layout="titled"
+            title="Buy pepeargento.dcl.eth"
+            subtitle="My Credits Balance: 9 Credits"
+            actions={['Cancel', 'Continue']}
+          >
+            <p className={textClasses.bodyMd} style={{ margin: 0 }}>
+              Please confirm your NAME.
+            </p>
+          </ModalDemo>
+        )
+      },
+      {
         id: 'detail',
         title: 'Detail layout: an 880px card under an edge-to-edge cover',
         render: () => (

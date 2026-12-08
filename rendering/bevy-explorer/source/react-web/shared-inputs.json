@@ -20291,11 +20291,11 @@
     },
     {
       "path": "library/ui/components/Modal/Modal.module.css",
-      "sha256": "68894e13e653f3ca79798645c0504a4ba8ac27c0f65ca4b93d7d046d6184adc0"
+      "sha256": "f50dfae795807efe47eca4675181ba056f1ec891e3abe7e404de736a53fb146d"
     },
     {
       "path": "library/ui/components/Modal/Modal.tsx",
-      "sha256": "8fde2815aa2700f2a42a30ff5f317cb374ae68e4a603d98cf36c4c89b276106d"
+      "sha256": "05a93d03420e46ffc2e2d532bc8f8130383b9a96ddbb31827e3a651f86e06c40"
     },
     {
       "path": "library/ui/components/ModalCard/ModalCard.module.css",

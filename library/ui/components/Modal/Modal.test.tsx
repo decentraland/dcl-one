@@ -413,6 +413,27 @@ describe('when the layout is titled (the web modal with its title bar)', () => {
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 
+  it('puts a subtitle under the title, inside the bar, and ignores it in the other layouts', () => {
+    const view = render(
+      <Modal
+        layout="titled"
+        title="Buy NAME"
+        subtitle={<span>My Credits Balance: 9</span>}
+        onClose={() => undefined}
+      />
+    )
+    const heading = screen.getByRole('heading', { name: 'Buy NAME' })
+    const line = screen.getByText('My Credits Balance: 9')
+    expect(heading.parentElement).toBe(line.parentElement?.parentElement)
+    expect(heading.parentElement?.parentElement).toBe(
+      screen.getByRole('button', { name: 'Close' }).parentElement
+    )
+    view.rerender(
+      <Modal title="Leave?" subtitle={<span>Not here</span>} onClose={() => undefined} />
+    )
+    expect(screen.queryByText('Not here')).toBeNull()
+  })
+
   it('keeps the bar without a close button when the caller hides it', () => {
     render(
       <Modal layout="titled" title="Processing" closeButton={false} onClose={() => undefined} />

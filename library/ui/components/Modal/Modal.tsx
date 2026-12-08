@@ -46,6 +46,12 @@ export type ModalProps = Omit<
   titleHidden?: boolean
   /** The body text. It is the dialog's description. */
   description?: ReactNode
+  /**
+   * `titled` only: a second line under the title, inside the title bar, in body/md and the secondary text on the brand
+   * surface, 4px under it (the title bar's balance line, such as "My Credits Balance:" and its price). Ignored by the
+   * other layouts.
+   */
+  subtitle?: ReactNode
   children?: ReactNode
   /**
    * A picture or illustration above the title. A decorative one has an empty `alt`. In `detail`
@@ -126,6 +132,7 @@ export function Modal({
   pageContent = false,
   titleHidden = false,
   description,
+  subtitle,
   children,
   image,
   checkbox,
@@ -341,7 +348,14 @@ export function Modal({
       <ModalPortalContext.Provider value={modal}>
         {titled ? (
           <div className={styles.titleBar}>
-            {heading}
+            {subtitle != null ? (
+              <div className={styles.titleGroup}>
+                {heading}
+                <div className={styles.subtitle}>{subtitle}</div>
+              </div>
+            ) : (
+              heading
+            )}
             {closeButton ? (
               <CloseButton
                 variant="thick"

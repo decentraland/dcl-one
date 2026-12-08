@@ -303,10 +303,31 @@
     border-bottom: 2px solid var(--dcl-transparencies-white-10);
   }
 
-  .titleBar > .title:not([data-hidden]) {
+  .titleBar > .title:not([data-hidden]),
+  .titleGroup {
     flex: 1;
     min-width: 0;
     padding: 0;
+  }
+
+  /* The title bar's title-group: the title and, under it 4px, the subtitle (the balance line). */
+  .titleGroup {
+    display: flex;
+    flex-direction: column;
+    gap: var(--dcl-space-4);
+  }
+
+  .titleGroup > .title {
+    padding: 0;
+  }
+
+  .subtitle {
+    composes: text626f64792f6d64 from '../../foundations/typography/text-styles.module.css';
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--dcl-space-4);
+    align-items: center;
+    color: var(--dcl-text-secondary-on-brand);
   }
 
   .root[data-layout='titled'] > .body {
