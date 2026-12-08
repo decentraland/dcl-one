@@ -20,6 +20,106 @@ Every step needs the badge catalog schema: `badge_definitions.criteria_steps`,
 without them a step stops on its first non-empty batch (naming what is
 missing) instead of importing without them; an empty batch is a no-op.
 
+## Processor cutover
+
+The node's badge processor (`BADGES_PROCESSOR_ENABLED`, off by default) keeps
+one cursor per input in `social.badge_cursors`. A cursor it creates itself
+starts at its source's head, so activity between the legacy processor's stop
+and the enable would never be evaluated. `cutover.sql` seeds all five at the
+import boundary instead:
+
+| Cursor | Seeded at |
+| --- | --- |
+| `deployments` | the last `content.deployments.id` when the legacy processor stopped |
+| `client_events` | the last `social.client_events.seq` when the legacy processor stopped |
+| `sales:sale_event:matic`, `sales:trade_event:matic`, `sales:nft_event:matic` | the last Polygon block whose sales the legacy processor counted, as fully processed |
+
+dcl.dev rehearses this order before production
+([#3118](https://github.com/decentraland/dcl-one/issues/3118)). Throughout,
+keep `BADGES_PROCESSOR_ENABLED=false` on every node until step 7.
+
+1. **Before the stop, confirm the sales inputs are current.** The sales job
+   reads each Polygon log (`shop.sale_event`, `shop.trade_event`,
+   `shop.nft_event`) up to its index's publication: the `sales`,
+   `trade_events` and `nft` rows of `shop.chain_cursor` on `matic` with
+   `full_history`, `chain_id` 137, no `quarantined_at`, and a `folded_at`
+   within the last 30 minutes. It describes a sale from the catalogue: under
+   the default posture the collections index owns Polygon
+   (`shop.collection_projection.owned_at` set for `matic`; its `collections`
+   cursor bound to 137, not quarantined or diverged, with a published fold
+   the projection stands at and no pending collections), and the marketplace
+   mirrors stay off; otherwise the items mirror must run
+   (`MARKETPLACE_MIRRORS_ENABLED`) and have a complete pass on `matic`.
+   `cutover.sql` checks the same rule and refuses while it fails. Also
+   check that the node's content sync has caught up with the network, so
+   deployments the legacy processor already saw are below the captured
+   position rather than counted again after it.
+2. **Stop the legacy processor** after it drains its queue. Note the last
+   Polygon block whose sales it counted as `LAST_COVERED_BLOCK`. When unsure,
+   take an earlier block: a sale counted on both sides is counted once (the
+   imported progress keeps each purchase's transaction hash), while a block
+   skipped is lost.
+3. **Capture the id positions** on the target immediately:
+
+   ```sh
+   psql -X -v ON_ERROR_STOP=1 "$TARGET_DATABASE_URL" \
+     -f tooling/migration/sources/badges/cutover_positions.sql
+   ```
+
+   It prints `deployments_position` and `client_events_position`. It holds
+   new deployments and client events for the moment of the read so that no
+   lower id can still commit after it; on a lock timeout, run it again.
+4. **Import the catalogue and user progress** from the stopped legacy
+   database, then the badge art:
+
+   ```sh
+   python3 tooling/migration/migrate.py run badges
+   python3 tooling/migration/migrate.py blobs badges --to "$BADGES_ASSETS_DIR"
+   ```
+
+5. **Seed the cursors** with the values from steps 2 and 3:
+
+   ```sh
+   psql -X -v ON_ERROR_STOP=1 \
+     -v deployments_position="$DEPLOYMENTS_POSITION" \
+     -v client_events_position="$CLIENT_EVENTS_POSITION" \
+     -v last_covered_block="$LAST_COVERED_BLOCK" \
+     "$TARGET_DATABASE_URL" -f tooling/migration/sources/badges/cutover.sql
+   ```
+
+   It writes nothing and names the reason when a sales input is not ready
+   (step 1), when the indexes have not published `LAST_COVERED_BLOCK` yet
+   (wait and run it again), or when a position is past the node's head (it
+   was captured on another database). On success it prints the five cursors.
+   A cursor only moves forward: one already at or past its seed keeps its
+   position, so running it again with the same values changes nothing. A
+   cursor a processor created earlier at an older head moves up to the seed
+   and drops its gaps.
+6. **Hand over presence.** Visits open at the cutover are not migrated (see
+   "Not migrated"), so cut over outside any presence badge's window. In the
+   production LiveKit project, point the webhook at the node's
+   `/livekit-webhook` (the gateway routes it to
+   `/comms-gatekeeper/livekit-webhook`), signed with the API key whose secret
+   the gatekeeper holds. Presence badges count only webhooks the node
+   receives. Check that a signed participant join and leave are answered
+   with success.
+7. **Enable the processor** on the production primary only:
+   `BADGES_PROCESSOR_ENABLED=true` with `SOCIAL_WRITES_ENABLED=true` and
+   `FLEET_JOBS_ENABLED=true` (its jobs are leased fleet jobs). Client events
+   older than `CLIENT_EVENTS_RETENTION_DAYS` are purged, so enable it well
+   within that window of step 3. With `BADGES_EVENT_MAX_AGE_SECS` set, events
+   older than it at catch-up pass without effect; leave it at 0 until the
+   cursors have caught up.
+8. **Verify.** `GET /badges/status` answers with the expected `commitHash`
+   (the node is up on the build; it says nothing of the processor). The
+   primary logs `badge processor up` and no `no badges-sales job` warning.
+   `badges_processor_cursor_lag` is published for all five sources and falls
+   towards zero (ids behind the head; for the sales logs, blocks behind the
+   published block, which can stay above zero between sales), and
+   `social.badge_cursors.updated_at` advances. A sale, deployment or client
+   event after the boundary shows in its wallet's progress
+   (`GET /badges/users/<address>/badges`, or `social.user_badge_progress`).
+
 ## Catalog mapping
 
 Upstream's catalog becomes the node's; the node reads its catalog from these

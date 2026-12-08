@@ -43,6 +43,10 @@ in-app purchases cannot be clawed back by a later Apple refund
   checking the store holds every blob its imported rows name, and fails when
   one is missing. `blobs worlds-content-server` also goes before `run places`
   (world images are rewritten to the copied thumbnails' CIDs).
+- **Badge processor.** Capture the node's deployment and client-event positions
+  when the legacy badge processor stops, and seed the processor's cursors at
+  that boundary before enabling it (`sources/badges/cutover_positions.sql`,
+  `sources/badges/cutover.sql`; [Processor cutover](sources/badges/MAPPING.md#processor-cutover)).
 - **Badge art.** The node embeds the art of its seed badges only. After
   `run badges`, `migrate.py blobs badges --to "$BADGES_ASSETS_DIR"` copies
   every texture the imported catalog's `assets` name from upstream's CDN (or
