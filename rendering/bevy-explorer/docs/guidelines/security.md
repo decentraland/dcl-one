@@ -214,7 +214,8 @@ launch domains `decentraland.org`, `decentraland.zone` and `decentraland.today` 
 
 Body-bearing calls require a signer that returns a valid body hash in its signed metadata. If a
 new scene runtime is paired with an older engine that does not supply one, the call is rejected
-before `signedFetch` sends a request. Bodyless calls retain their existing compatibility. The
+before `signedFetch` sends a request. Bodyless `getHeaders` calls retain their existing
+compatibility. The
 signature binds the normalized request path. Callers using `getHeaders` must send the same method,
 URL and body they supplied for signing.
 
@@ -230,8 +231,8 @@ configured storage service, prefixed by that service's base path, signed with th
 the exact path sent, with the client it also sends Credits requests with
 (`restricted_actions::signed_service`): the scene client's base (user agent, TLS, connect
 timeout, public-only resolver) with no redirects and a 15 second timeout. A storage response
-is at most 10 MiB. A storage service that is not an https URL is refused per request, with a
-warning and `SSE_UNAVAILABLE`. A storage request, and a scene's `signedFetch`
+is at most 10 MiB. A storage service that is not an https URL is refused per request with
+`SSE_UNAVAILABLE`, and warned of once. A storage request, and a scene's `signedFetch`
 while the engine signs or sends it, holds one of the scene's five request slots, shared with its
 fetches, from before the engine gets it until the answer; more wait for a slot. The engine also
 refuses a scene's storage requests past 16 in flight.

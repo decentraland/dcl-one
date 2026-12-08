@@ -4,7 +4,8 @@
 //! The scene names a storage route (`/values...`, `/players...`, `/env...`), never a host. Only a
 //! server holding a valid storage delegation for the scene answers: it sends the request to the
 //! storage service it is configured with (`Service::Storage`), signed with that delegation, with
-//! its own client (no redirects, a timeout), and answers with the response. Anywhere else the
+//! the client it also sends Credits requests with (no redirects, a timeout), and answers with the
+//! response. Anywhere else the
 //! answer is `Unavailable`.
 //!
 //! Compatibility for scenes built before `~system/SceneStorage`, removable once they are rebuilt:
@@ -235,7 +236,9 @@ pub(crate) fn admit(
         return Err(SceneStorageError::RateLimited);
     }
     let base = storage_base(storage).map_err(|why| {
-        warn!("scene storage: {why}; not sending");
+        // once: every request to a refused storage service ends here
+        static WARNED: std::sync::Once = std::sync::Once::new();
+        WARNED.call_once(|| warn!("scene storage: {why}; not sending"));
         SceneStorageError::Unavailable
     })?;
     let url = target_url(&base, &call).ok_or(SceneStorageError::InvalidRequest)?;
