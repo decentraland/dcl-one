@@ -32,10 +32,14 @@ pub const DEFAULT_SNAPSHOT_INTERVAL: Duration = Duration::from_secs(300);
 /// A snapshot older than this many collector intervals is no snapshot: a
 /// collector that stopped, or whose passes keep failing (their wait doubles
 /// up to an hour), must not pin its last headcounts. A pass starts one
-/// interval after the previous one ended and stamps its snapshot as it
-/// starts, so a healthy archive's latest snapshot is one interval and two
-/// passes old at most.
-pub const STALE_AFTER_INTERVALS: u32 = 2;
+/// interval after the previous one ended, whether that one failed or not,
+/// and stamps its snapshot as it starts. So the latest snapshot is at most
+/// one interval and two passes old while every pass succeeds, and two
+/// intervals and three passes old across one failed pass: three is the
+/// smallest whole bound that keeps the counts through one failure, as long
+/// as three passes take less than one interval. After two failures in a row
+/// the wait is two intervals, and the snapshot reads as none.
+pub const STALE_AFTER_INTERVALS: u32 = 3;
 const PARTICIPANTS_TTL: Duration = Duration::from_secs(30);
 const UNKNOWN_TTL: Duration = Duration::from_secs(15);
 const COMMS_CONCURRENCY: usize = 16;
@@ -372,7 +376,7 @@ mod tests {
         }
     }
 
-    const MAX_AGE: Duration = Duration::from_secs(600);
+    const MAX_AGE: Duration = DEFAULT_SNAPSHOT_INTERVAL.saturating_mul(STALE_AFTER_INTERVALS);
 
     async fn presence_db(tag: &str) -> Option<crate::db::scratch::OwnedDatabase> {
         use crate::db::scratch::{OwnedDatabase, Schema};
@@ -435,17 +439,17 @@ mod tests {
     /// nobody's population any more, so every row answers 0, the one a
     /// mirrored figure came with included.
     #[tokio::test]
-    async fn a_snapshot_older_than_two_collector_intervals_reads_as_none() {
+    async fn a_snapshot_older_than_three_collector_intervals_reads_as_none() {
         let Some(db) = presence_db("places_stale_counts").await else {
             return;
         };
         sqlx::raw_sql(
             "INSERT INTO presence.snapshots (taken_at)
-             VALUES (timezone('UTC', now()) - interval '11 minutes');
+             VALUES (timezone('UTC', now()) - interval '16 minutes');
              INSERT INTO presence.hot_scene_snapshots (snapshot_id, scene_id, base_x, base_y, users_count)
              VALUES (1, 'left', 1, 2, 30);
              INSERT INTO presence.world_membership (snapshot_id, taken_at, world_name, addresses, count, live_users)
-             VALUES (1, timezone('UTC', now()) - interval '11 minutes', 'left.dcl.eth', '[]', 0, 4);",
+             VALUES (1, timezone('UTC', now()) - interval '16 minutes', 'left.dcl.eth', '[]', 0, 4);",
         )
         .execute(&db.pool)
         .await
@@ -469,6 +473,35 @@ mod tests {
         assert_eq!(slow.live_user_counts().await.places, [("1,2".into(), 30)]);
         let default = Live::new(db.pool.clone());
         assert!(default.live_user_counts().await.places.is_empty());
+        db.drop().await;
+    }
+
+    /// A good pass, a failed one and the collector's wait after it: the
+    /// newest snapshot is then more than two intervals old, and its counts
+    /// are still the deployment's until the next pass lands.
+    #[tokio::test]
+    async fn a_snapshot_survives_one_failed_collector_pass() {
+        let Some(db) = presence_db("places_one_failed_pass").await else {
+            return;
+        };
+        sqlx::raw_sql(
+            "INSERT INTO presence.snapshots (taken_at)
+             VALUES (timezone('UTC', now()) - interval '11 minutes');
+             INSERT INTO presence.hot_scene_snapshots (snapshot_id, scene_id, base_x, base_y, users_count)
+             VALUES (1, 'busy', 1, 2, 30);
+             INSERT INTO presence.world_membership (snapshot_id, taken_at, world_name, addresses, count, live_users)
+             VALUES (1, timezone('UTC', now()) - interval '11 minutes', 'busy.dcl.eth', '[]', 0, 4);",
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        // Eleven minutes at the default 300 s interval: past two, within three.
+        let counts = Live::new(db.pool.clone()).live_user_counts().await;
+        assert_eq!(counts.places, [("1,2".into(), 30)]);
+        assert_eq!(counts.worlds, [("busy.dcl.eth".into(), 4)]);
+        // The same age is past three intervals of a node that collects every 200 s.
+        let fast = Live::new(db.pool.clone()).with_snapshot_interval(Duration::from_secs(200));
+        assert!(fast.live_user_counts().await.places.is_empty());
         db.drop().await;
     }
 

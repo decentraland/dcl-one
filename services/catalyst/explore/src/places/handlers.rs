@@ -1355,7 +1355,7 @@ mod tests {
         );
         singles(live, [3, 0, 1, 0]).await;
 
-        // The collector stopped: past two intervals its snapshot is none,
+        // The collector stopped: past three intervals its snapshot is none,
         // and the lists read as they do with no snapshot at all, in their
         // tie order (newest first), which no mirrored figure moves.
         let unseen_places = named(&[
@@ -1374,7 +1374,7 @@ mod tests {
         for phase in ["stale", "none"] {
             let sql = match phase {
                 "stale" => {
-                    "UPDATE presence.snapshots SET taken_at = taken_at - interval '11 minutes'"
+                    "UPDATE presence.snapshots SET taken_at = taken_at - interval '16 minutes'"
                 }
                 _ => "DELETE FROM presence.snapshots",
             };

@@ -1916,7 +1916,7 @@ fn settings_keep_the_old_defaults_for_unset_or_zero_knobs() {
     );
 }
 
-/// The places' live headcounts ignore a snapshot older than two collector
+/// The places' live headcounts ignore a snapshot older than three collector
 /// intervals; a node built without the configured interval assumes this one.
 #[test]
 fn the_places_live_counts_assume_the_collectors_default_interval() {

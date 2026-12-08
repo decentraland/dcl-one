@@ -20,7 +20,7 @@ The snapshot covers the whole deployment, whichever replica a player connects to
 
 The collector must be on, or every count reads 0. It runs with `PRESENCE_COLLECTOR_ENABLED=true`, or with `DATA_WRITES_ENABLED` while that variable is unset; the mirror and island postures leave both off. A node whose collector is off logs a warning at startup. Replicas share the snapshot, so one replica that runs fleet jobs with the collector on is enough, and a replica with its own collector off still logs the warning.
 
-The collector takes a snapshot every `PRESENCE_SNAPSHOT_INTERVAL_SECS` (300 s by default) and Places caches it for 30 seconds. A snapshot older than two collector intervals counts as none: when the collector has stopped or keeps failing (a failed pass doubles the wait, up to an hour), every row answers 0 until a pass succeeds.
+The collector takes a snapshot every `PRESENCE_SNAPSHOT_INTERVAL_SECS` (300 s by default) and Places caches it for 30 seconds. A snapshot older than three collector intervals counts as none. One failed pass is ridden out: the collector tries again one interval later, and the counts of the last good pass are served until then, as long as a pass takes well under a third of the interval. When the collector has stopped, or fails twice or more in a row (each further failure doubles the wait, up to an hour), every row answers 0 until a pass succeeds.
 
 Some players are not counted:
 

@@ -46,7 +46,7 @@ gaps; a failure there is a regression. The fixtures README documents the grammar
   most 100. `order=asc` lists the least liked and the emptiest first. An `offset` past the
   places with players answers an empty list, `total` 0. The headcount is a stated
   difference: the old service shows the players of its own network, and this one shows
-  the players of its own deployment, from a presence snapshot no older than two collector
+  the players of its own deployment, from a presence snapshot no older than three collector
   intervals. Without such a snapshot every headcount is 0; the mirrored figure is never
   served.
 - `owner` matches the row's own owner, lowercased, the creator address where the row has
