@@ -1,6 +1,6 @@
 //! Place catalogue rebuilds on demand. A request is durable intent any
-//! process accepts; the process holding the `places-derive` lease runs it
-//! (`explore::places::derive_control`). An answer acknowledges the request,
+//! process accepts while some process can run it; the process holding the
+//! `places-derive` lease runs it (`explore::places::derive_control`). An answer acknowledges the request,
 //! and the status read shows when a pass completed it.
 
 use axum::Json;

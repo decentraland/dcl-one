@@ -1,5 +1,6 @@
 //! Rebuilds on demand: an operator asks for a full derive pass now, or for one
-//! world's listing. Any process accepts the request; the process holding the
+//! world's listing. Any process accepts the request while some process can
+//! run it (the console refuses it otherwise); the process holding the
 //! `places-derive` lease runs it.
 //!
 //! A full pass: a request raises `requested_generation` in the one row of

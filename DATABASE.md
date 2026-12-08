@@ -10812,7 +10812,9 @@ An operator who needs one sooner (a repaired source, a catalogue to compare)
 asks for it. Workload: a few requests a day at most; one bounded keyed read
 every two seconds and one before each full pass, on the process holding the
 `places-derive` lease only; one keyed write per request and one per
-acknowledged pass. Production rates and latency are unmeasured.
+acknowledged pass; one keyed read per `/admin/api/jobs` read, on any
+process, and one `pg_locks` read per request and per status read. Production
+rates and latency are unmeasured.
 
 - Authority: Explore owns `explore.place_derive_control`, a typed singleton
   with a primary key (`singleton`), seeded when the table is created; neither
