@@ -70,8 +70,9 @@ describe('communities page clicks', () => {
 
   it('Join on a public browse card joins that community', async () => {
     const communities = renderPage([community({ id: 'c1', role: 'none' })])
-    expect(screen.getByText(/Public · 12 Members/)).toBeInTheDocument()
-    await userEvent.click(screen.getByRole('button', { name: 'Join' }))
+    expect(screen.getByText('Public')).toBeInTheDocument()
+    expect(screen.getByText('12 Members')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: /^Join community:/ }))
     expect(vi.mocked(communities.join)).toHaveBeenCalledWith('c1')
   })
 
@@ -80,8 +81,9 @@ describe('communities page clicks', () => {
       community({ id: 'p1', name: 'Locked', privacy: 'private' }),
       community({ id: 'p2', name: 'Asked', privacy: 'private', pendingRequestId: 'r2' })
     ])
-    expect(screen.getAllByText(/Private · 12 Members/)).toHaveLength(2)
-    expect(screen.queryByRole('button', { name: 'Join' })).toBeNull()
+    expect(screen.getAllByText('Private')).toHaveLength(2)
+    expect(screen.getAllByText('12 Members')).toHaveLength(2)
+    expect(screen.queryByRole('button', { name: /^Join community:/ })).toBeNull()
     await userEvent.click(screen.getByRole('button', { name: 'Request to Join' }))
     expect(vi.mocked(communities.requestToJoin)).toHaveBeenCalledWith('p1')
     await userEvent.click(screen.getByRole('button', { name: 'Cancel join request' }))
@@ -106,7 +108,7 @@ describe('communities page clicks', () => {
     const communities = renderPage([community({ id: 'c1', role: 'member' })])
     await userEvent.click(screen.getByRole('button', { name: 'View' }))
     expect(vi.mocked(communities.loadDetail)).toHaveBeenCalledWith('c1')
-    expect(screen.getByRole('heading', { name: 'Builders' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Builders', level: 2 })).toBeInTheDocument()
     expect(pending().slice(first).filter((event) => event.event === 'open_community_profile').map((event) => event.properties)).toEqual([
       { community_id: 'c1', session_id: sessionId() }
     ])
@@ -116,7 +118,7 @@ describe('communities page clicks', () => {
     const first = pending().length
     renderPage([community({ id: 'c1' })])
     act(() => { openCommunityModal('c1', () => undefined) })
-    expect(screen.getByRole('heading', { name: 'Builders' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Builders', level: 2 })).toBeInTheDocument()
     expect(pending().slice(first).filter((event) => event.event === 'open_community_profile')).toEqual([])
   })
 
@@ -513,13 +515,16 @@ describe('community card place actions', () => {
     expect(setPlaceLike).toHaveBeenLastCalledWith('pl-1', null)
   })
 
-  it('moves the like rate with a vote on the card', async () => {
+  it('moves the like rate to what the catalogue reads after a vote on the card', async () => {
     vi.mocked(setPlaceLike).mockResolvedValue({ likes: 3, dislikes: 1, user_like: true, user_dislike: false })
-    renderCard({ id: 'pl-1', title: 'Plaza', positions: '3,4', likeRate: 0.5, detail: detailOf({ user_like: false }) })
+    const session = fakeSession()
+    vi.mocked(session.places.readSigned).mockResolvedValue({ id: 'pl-1', like_rate: 0.6 })
+    renderCard({ id: 'pl-1', title: 'Plaza', positions: '3,4', likeRate: 0.5, detail: detailOf({ user_like: false }) }, 'member', session)
     await openPlaces()
     expect(screen.getByText('👍 50%')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Like' }))
-    expect(await screen.findByText('👍 75%')).toBeInTheDocument()
+    expect(await screen.findByText('👍 60%')).toBeInTheDocument()
+    expect(screen.queryByText('👍 75%')).toBeNull()
   })
 
   it("asks a World's access once for a while, not on each return to PLACES", async () => {
@@ -956,7 +961,7 @@ describe('community delete', () => {
     act(() => {
       openCommunityModal('c7', onClosed)
     })
-    expect(screen.getByRole('heading', { name: 'Builders' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Builders', level: 2 })).toBeInTheDocument()
     rerender(view('c7'))
     expect(screen.queryByRole('heading', { name: 'Builders' })).toBeNull()
     expect(onClosed).toHaveBeenCalledTimes(1)

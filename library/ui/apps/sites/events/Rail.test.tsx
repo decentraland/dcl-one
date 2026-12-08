@@ -35,11 +35,11 @@ describe('when a rail is three viewports wide', () => {
     fireEvent.scroll(screen.getByText('One').parentElement!)
   }
 
-  it('should offer only the next page on the first one, as a dark icon-only button', async () => {
+  it('should offer only the next page on the first one, as a filled desktop nav arrow', async () => {
     expect(screen.queryByRole('button', { name: 'Show previous live scenes' })).toBeNull()
     const next = screen.getByRole('button', { name: 'Show next live scenes' })
-    expect(next.getAttribute('data-variant')).toBe('dark')
-    expect(next.getAttribute('data-icon-only')).toBe('true')
+    expect(next.getAttribute('data-appearance')).toBe('filled')
+    expect(next.getAttribute('data-viewport')).toBe('desktop')
     await userEvent.click(next)
     expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ left: 300 }))
   })
@@ -60,6 +60,32 @@ describe('when a rail is three viewports wide', () => {
     expect(current.getAttribute('aria-current')).toBe('true')
     expect(
       screen.getByRole('button', { name: 'Page 1 of 3' }).getAttribute('aria-current')
+    ).toBeNull()
+  })
+})
+
+describe('when the last page of a rail is shorter than half a viewport', () => {
+  it('should mark the last page current once the rail is scrolled to its end', () => {
+    let scrollLeft = 0
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1000)
+    vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockReturnValue(1400)
+    vi.spyOn(HTMLElement.prototype, 'scrollLeft', 'get').mockImplementation(() => scrollLeft)
+    render(
+      <Rail label="live scenes" count={5}>
+        <div>One</div>
+      </Rail>
+    )
+    expect(screen.getByRole('button', { name: 'Page 1 of 2' }).getAttribute('aria-current')).toBe(
+      'true'
+    )
+    // The end of the rail is 400px in, which rounds to the first page.
+    scrollLeft = 400
+    fireEvent.scroll(screen.getByText('One').parentElement!)
+    expect(screen.getByRole('button', { name: 'Page 2 of 2' }).getAttribute('aria-current')).toBe(
+      'true'
+    )
+    expect(
+      screen.getByRole('button', { name: 'Page 1 of 2' }).getAttribute('aria-current')
     ).toBeNull()
   })
 })

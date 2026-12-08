@@ -63,6 +63,58 @@ describe('when the default dots render', () => {
   })
 })
 
+describe('when the yellow tone renders', () => {
+  it('should fill only the current page with the brand yellow', async () => {
+    const row = await dots('yellow')
+    expect(row.map((d) => d.background)).toEqual([
+      'rgba(255, 255, 255, 0.2)',
+      'rgb(255, 201, 91)',
+      'rgba(255, 255, 255, 0.2)',
+      'rgba(255, 255, 255, 0.2)'
+    ])
+  })
+})
+
+describe('when the Lobby dots render', () => {
+  it('should use the existing Lobby hover fill and select the pressed page', async () => {
+    const row = await dots('lobby')
+    expect(row.map((dot) => dot.width)).toEqual([14, 40, 14, 14])
+    const last = row[3]!
+    await browser.session.send('Input.dispatchMouseEvent', {
+      type: 'mouseMoved',
+      x: last.x + last.width / 2,
+      y: last.y + last.height / 2
+    })
+    expect((await dots('lobby'))[3]!.background).toBe('rgba(255, 255, 255, 0.6)')
+    await press(last)
+    expect((await dots('lobby')).map((dot) => dot.current)).toEqual([null, null, null, 'true'])
+  })
+
+  it('should give adjacent inactive dots 24px square pointer targets that do not overlap', async () => {
+    await dots('lobby')
+    // The dot the pointer hits 11px left, right, above and below the centres of the two inactive dots at the end. Chrome
+    // hit-tests whole pixels, so 11px right of a centre is inside a 24px wide target and outside a 22px one.
+    const hits = await browser.evaluate<number[][]>(`(()=>{
+      const buttons = Array.from(document.querySelectorAll('#lobby button'))
+      return [2, 3].map((i) => {
+        const r = buttons[i].getBoundingClientRect()
+        const x = r.x + r.width / 2, y = r.y + r.height / 2
+        return [[-11, 0], [11, 0], [0, -11], [0, 11]].map(([dx, dy]) =>
+          buttons.indexOf(document.elementFromPoint(x + dx, y + dy)))
+      })
+    })()`)
+    expect(hits).toEqual([
+      [2, 2, 2, 2],
+      [3, 3, 3, 3]
+    ])
+    const [left, right] = (await dots('lobby')).slice(2)
+    expect(right!.x - left!.x).toBe(24)
+    for (const dot of [left!, right!])
+      expect([dot.target.width, dot.target.height]).toEqual([24, 24])
+    expect(right!.target.left).toBe(left!.target.left + left!.target.width)
+  })
+})
+
 describe('when the plain dots render', () => {
   it('should draw 8px dots on a 16px pitch, the current one white', async () => {
     const row = await dots('plain')

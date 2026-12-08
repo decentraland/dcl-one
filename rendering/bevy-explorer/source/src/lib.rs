@@ -11,6 +11,8 @@ mod memory;
 #[cfg(test)]
 mod memory_tests;
 pub mod perf;
+#[cfg(target_os = "linux")]
+mod wayland_clipboard;
 #[cfg(target_arch = "wasm32")]
 mod web;
 pub mod world_state;
@@ -249,8 +251,13 @@ pub struct DecentralandArguments {
     /// Echo scene logs to the console
     #[arg(long = "scene_log_to_console", help_heading = DEBUG)]
     pub scene_log_to_console: bool,
+    /// Run every scene's javascript in V8 instead of the wasm container, where a debugger can
+    /// attach (`--inspect`). Needs a scene host built with `--features v8`
+    #[cfg(not(target_arch = "wasm32"))]
+    #[arg(long, help_heading = DEBUG)]
+    pub v8: bool,
     /// Pause that scene's js runtime until a debugger (e.g. chrome://inspect) attaches. Needs
-    /// `--features inspect`
+    /// `--v8`
     #[arg(long, value_name = "scene_hash", help_heading = DEBUG)]
     pub inspect: Option<String>,
     /// Target fps (default 60; 999 is Max; with vsync on, capped at the refresh rate). Also `/fps`
@@ -838,6 +845,11 @@ impl DecentralandApp {
         app.configure_sets(Startup, SetupSets::Init.before(SetupSets::Main));
         app.add_systems(Startup, setup.in_set(SetupSets::Init));
         app.add_systems(Startup, save_fresh_user_id);
+        #[cfg(target_os = "linux")]
+        app.add_plugins((
+            WaylandWindowPlugin,
+            wayland_clipboard::WaylandClipboardPlugin,
+        ));
 
         // Commands
         app.add_console_command::<ChangeLocationCommand, _>(change_location);
@@ -1068,7 +1080,8 @@ fn desktop_default_plugins(decentraland_app_config: &DecentralandAppConfig) -> P
         })
         .set(
             bevy::gltf::GltfPlugin::default()
-                .with_uri_resolver(std::sync::Arc::new(ipfs::ipfs_path::resolve_content_uri)),
+                .with_uri_resolver(std::sync::Arc::new(ipfs::ipfs_path::resolve_content_uri))
+                .with_image_path(std::sync::Arc::new(ipfs::ipfs_path::gltf_image_path)),
         )
         .build()
         .add_before::<bevy::asset::AssetPlugin>(IpfsIoPlugin {
@@ -1129,7 +1142,8 @@ fn wasm_default_plugins(decentraland_app_config: &DecentralandAppConfig) -> Plug
         })
         .set(
             bevy::gltf::GltfPlugin::default()
-                .with_uri_resolver(std::sync::Arc::new(ipfs::ipfs_path::resolve_content_uri)),
+                .with_uri_resolver(std::sync::Arc::new(ipfs::ipfs_path::resolve_content_uri))
+                .with_image_path(std::sync::Arc::new(ipfs::ipfs_path::gltf_image_path)),
         )
         .disable::<LogPlugin>()
         // `engine_run` sets the console panic hook itself and, with a benchmark stream, chains the
@@ -1172,6 +1186,48 @@ pub fn version() -> String {
 
     #[cfg(debug_assertions)]
     "debug".to_string()
+}
+
+#[cfg(target_os = "linux")]
+struct WaylandWindowPlugin;
+
+#[cfg(target_os = "linux")]
+impl Plugin for WaylandWindowPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(PreUpdate, mark_wayland_window);
+    }
+}
+
+/// Marks the primary window with [`common::structs::WaylandWindow`] when winit created it on
+/// Wayland, and downgrades exclusive fullscreen to borderless fullscreen because Wayland has no
+/// exclusive fullscreen mode. Runs in [`PreUpdate`] so settings and input systems in [`Update`]
+/// see the marker on the first frame.
+#[cfg(target_os = "linux")]
+fn mark_wayland_window(
+    mut commands: Commands,
+    mut windows: Query<
+        (Entity, &mut Window, &bevy::window::RawHandleWrapper),
+        (
+            With<bevy::window::PrimaryWindow>,
+            Added<bevy::window::RawHandleWrapper>,
+        ),
+    >,
+) {
+    for (entity, mut window, handle) in &mut windows {
+        if matches!(
+            handle.get_display_handle(),
+            winit::raw_window_handle::RawDisplayHandle::Wayland(_)
+        ) {
+            commands
+                .entity(entity)
+                .insert(common::structs::WaylandWindow);
+            if matches!(window.mode, bevy::window::WindowMode::Fullscreen(..)) {
+                window.mode = bevy::window::WindowMode::BorderlessFullscreen(
+                    bevy::window::MonitorSelection::Current,
+                );
+            }
+        }
+    }
 }
 
 #[cfg(test)]

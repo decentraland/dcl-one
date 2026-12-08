@@ -97,7 +97,6 @@ export function placeCard(place: Destination, platform: DetectedPlatform, profil
     ...(users > 0 ? { users, usersLabel: usersLabel(users) } : {}),
     ...(creator ? { creator } : {}),
     ...(coords ? { coords } : {}),
-    world: place.world,
     featured: place.highlighted,
     ...(place.like_rate == null ? {} : { rating: Math.round(place.like_rate * 100) }),
     live: place.live,

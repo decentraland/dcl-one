@@ -13,7 +13,6 @@ import { SettingsPanel } from './features/settings/SettingsPanel'
 import { ProfilePanel } from './features/profile/ProfilePanel'
 import { NotificationsPanel } from './features/notifications/NotificationsPanel'
 import { NotificationToastHost } from './features/notifications/NotificationToast'
-import { SkyboxMenu } from './features/skybox/SkyboxMenu'
 import { EmotesWheel } from './features/emotes/EmotesWheel'
 import { BackpackPage } from './features/backpack/BackpackPage'
 import { setBackpackOpener } from './features/backpack/backpackOpener'
@@ -76,6 +75,8 @@ import { EDITOR_BUILD, editorOffered, FEATURES_PARAM } from '@explorer-core/feat
 import { EditorOffered } from './features/editorHost/EditorOffered'
 import { useTipEmote } from './features/donate/useDonate'
 import { useGiftTransfers } from './features/gifting/giftTracking'
+import { UiSoundRoot } from './features/sound/UiSoundRoot'
+import { usePanelSounds } from './features/sound/usePanelSounds'
 import { openWebShop, shopInWorld } from './features/shop/whereShopOpens'
 import { menuPageRoute } from './features/menu/menuPageRoute'
 // The scene editor's host and Create page: loaded once Create is first opened. lazy() keeps a
@@ -479,6 +480,7 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
   // the chrome and the reticle and keeps the scene's own UI
   const chrome = !pageOpen && editorMode === 'off' && !session.photoMode.active && !session.hudHidden
   const loadingShown = loadingScreenShown({ phase: session.phase, editorMode, createOpen: session.create.open })
+  usePanelSounds(session.playSound, { page: pageOpen, emotes: session.emotes.open, friends: session.friends.open })
 
   // Tell the engine how much of the screen the persistent HUD occupies. A full-screen page is
   // transient, so the last in-world value stands while one is open.
@@ -504,6 +506,8 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
   return (
     <SessionProvider value={session}>
       {rpc && <EngineHost rpc={rpc} />}
+      {/* Everything whose controls sound. Not the crash surface, which the engine may not outlive. */}
+      <UiSoundRoot play={session.playSound}>
       <UnderEngineWindow>
       {MODE === 'engine' && <BootProgress flow={session.login} />}
       {(session.phase === 'login' || session.phase === 'welcome') && <StartupFlow flow={session.login} music={loginMusic} />}
@@ -522,7 +526,7 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
         </>
       )}
       {loadingShown && (
-        <SceneLoadingOverlay scene={session.sceneLoading} progress={session.loadingProgress} travellingTo={session.travellingTo} />
+        <SceneLoadingOverlay scene={session.sceneLoading} progress={session.loadingProgress} travellingTo={session.travellingTo} tips={session.loadingTips} />
       )}
       {session.phase === 'world' && !session.menuOpen && (
         <EditorOffered.Provider value={EDITOR}>
@@ -565,9 +569,6 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
           <SurfaceBoundary name="Notifications" open={session.notifications.open} onCrash={session.closeAllPanels}>
             <NotificationsPanel notifications={session.notifications} friends={session.friends} voiceChat={session.voiceChat} chat={session.chat} platformBan={session.platformBan} openExternalUrl={session.openExternalUrl} anchor={session.lobbyPage.open ? 'lobbyInWorld' : 'rail'} />
           </SurfaceBoundary>
-          <SurfaceBoundary name="Skybox" open={session.skybox.open} onCrash={session.closeAllPanels}>
-            <SkyboxMenu skybox={session.skybox} />
-          </SurfaceBoundary>
           <SurfaceBoundary name="Emotes" open={session.emotes.open} onCrash={session.closeAllPanels}>
             <EmotesWheel
               emotes={session.emotes}
@@ -608,6 +609,7 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
       <NotificationToastHost notifications={session.notifications} friends={session.friends} voiceChat={session.voiceChat} chat={session.chat} platformBan={session.platformBan} openExternalUrl={session.openExternalUrl} />
       <VoiceChatToasts />
       <NearbyVoiceRefusals />
+      </UiSoundRoot>
       {/* Crash surface (boot panic / runtime crash / react render crash) — last, so it renders above
           the popup layer. A world-not-found is not a crash and opens as a popup instead (see above). */}
       {crash && <CrashModal error={crash} onReload={session.reload} onDismiss={crash.source === 'runtime' ? session.dismissFatal : undefined} />}

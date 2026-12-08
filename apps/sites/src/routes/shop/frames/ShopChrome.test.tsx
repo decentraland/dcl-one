@@ -84,7 +84,7 @@ describe("the Shop frame", () => {
     expect(shopTabs({ iap: false, eventLabel: null, marketplace: false }).map((t) => t.id)).not.toContain("lands");
   });
 
-  it("adds My Store after My Items for a creator, in the Shop's row and the Marketplace's, never in the iOS web view", () => {
+  it("adds My Store after My Items, in the Shop's row and the Marketplace's, never in the iOS web view", () => {
     expect(shopTabs({ iap: false, eventLabel: null, myStore: true }).map((t) => t.id)).toEqual(["overview", "collectibles", "my-items", "my-store"]);
     expect(shopTabs({ iap: false, eventLabel: null, myStore: true }).find((t) => t.id === "my-store")?.href).toBe("/shop/my-store");
     expect(shopTabs({ iap: false, eventLabel: null, set: "marketplace", myStore: true }).map((t) => t.id)).toEqual([
@@ -100,16 +100,14 @@ describe("the Shop frame", () => {
     expect(sectionFor("/shop/my-store")).toBe("my-store");
   });
 
-  it("shows My Store to a signed-in creator while its rollout is on, and not to an account with nothing published", async () => {
-    const rollout = { "dapps-shop-my-store": true };
-    const published = (total: number) =>
-      createShopClient({ base: "http://shop.test", mode: "canonical", transport: catalogTransport("ok", { "/v1/collections": { data: [], total } }), signer: null });
-    await chrome("/shop/my-store", "web3", published(1), false, rollout);
+  it("shows My Store to a signed-in account while its rollout is on, with nothing published too, and not with the rollout off", async () => {
+    const unpublished = createShopClient({ base: "http://shop.test", mode: "canonical", transport: catalogTransport("ok", { "/v1/collections": { data: [], total: 0 } }), signer: null });
+    await chrome("/shop/my-store", "web3", unpublished, false, { "dapps-shop-my-store": true });
     const tab = await within(screen.getAllByTestId("subnav")[0]!).findByRole("link", { name: "My Store" });
     expect(tab).toHaveAttribute("href", "/shop/my-store");
     expect(tab).toHaveAttribute("aria-current", "page");
     document.body.innerHTML = "";
-    await chrome("/shop/overview", "web3", published(0), false, rollout);
+    await chrome("/shop/overview", "web3", unpublished, false, { "dapps-shop-my-store": false });
     await act(async () => {});
     expect(within(screen.getAllByTestId("subnav")[0]!).queryByRole("link", { name: "My Store" })).toBeNull();
   });
@@ -261,7 +259,7 @@ describe("the Shop frame", () => {
     );
     await act(async () => {});
     const subnav = screen.getAllByTestId("subnav")[0]!;
-    const marks = () => [subnav.hasAttribute("data-scrolled"), document.body.hasAttribute("data-shop-scrolled")];
+    const marks = () => [subnav.hasAttribute("data-scrolled"), document.body.hasAttribute("data-page-scrolled")];
     expect(marks()).toEqual([false, false]);
     scrollTo(100);
     expect(marks()).toEqual([true, true]);
@@ -270,6 +268,6 @@ describe("the Shop frame", () => {
     scrollTo(0);
     expect(marks()).toEqual([false, false]);
     unmount();
-    expect(document.body.hasAttribute("data-shop-scrolled")).toBe(false);
+    expect(document.body.hasAttribute("data-page-scrolled")).toBe(false);
   });
 });

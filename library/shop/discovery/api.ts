@@ -321,6 +321,14 @@ export async function fetchCatalogByIds(ids: string[], opts: Opts): Promise<Cata
   return ids.map((id) => byId.get(id)).filter((item): item is CatalogItem => !!item);
 }
 
+/**
+ * These items as the catalogue lists them, in this order, with the sale each one's creator is running on its listing
+ * (`withRunningSales`): the prices a grid of chosen items (the in-world Shop's favourites) shows, as its catalogue does.
+ */
+export async function fetchCatalogByIdsWithSales(ids: string[], opts: Opts): Promise<CatalogItem[]> {
+  return withRunningSales(await fetchCatalogByIds(ids, opts), {}, opts);
+}
+
 export type CatalogItemsFilters = {
   first?: number;
   skip?: number;
@@ -508,16 +516,6 @@ export async function fetchCollection(contractAddress: string, opts: Opts): Prom
   return row && row.contractAddress ? toCollection(row) : null;
 }
 
-/** Collections whose name matches `search` (the newest first without one), for the browse page's collection filter. */
-export async function searchCollections(search: string, { onSale, first = 10 }: { onSale?: boolean; first?: number } = {}, opts: Opts): Promise<CollectionSummary[]> {
-  const term = search.trim();
-  const json = await opts.client.market.collections<DataTotal<RawCollection>>(
-    { ...(term ? { search: term } : { sortBy: "newest" }), first, ...(onSale ? { isOnSale: "true" } : {}) },
-    o(opts),
-  );
-  return (json.data ?? []).filter((row) => row.contractAddress).map(toCollection);
-}
-
 export type ShopCreatorRank = { id: string; volumeWei?: string; sales: number; totalSales?: number; collections?: number; items?: number; profile?: CreatorProfile };
 
 export async function fetchShopTopCreators(first: number, days: number, opts: Opts): Promise<ShopCreatorRank[]> {
@@ -560,17 +558,4 @@ export async function fetchSuggestions(search: string, { items = 5, collections 
       .filter((x) => x.address && x.name)
       .map((x) => ({ address: x.address!.toLowerCase(), name: x.name!, face: x.face ?? undefined })),
   };
-}
-
-export async function searchCreators(search: string, first = 10, opts: Opts): Promise<CreatorHit[]> {
-  const term = search.trim();
-  if (!term) return [];
-  const json = await opts.client.catalog.searchCreators<{ data?: { address?: string; name?: string; face?: string | null }[] } | Array<{ address?: string; name?: string }>>(
-    { search: term, first },
-    o(opts),
-  );
-  const rows = Array.isArray(json) ? json : (json.data ?? []);
-  return rows
-    .filter((x) => x.address && x.name)
-    .map((x) => ({ address: x.address!.toLowerCase(), name: x.name!, face: ("face" in x ? (x.face ?? undefined) : undefined) as string | undefined }));
 }

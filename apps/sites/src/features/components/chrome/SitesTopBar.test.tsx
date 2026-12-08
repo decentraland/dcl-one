@@ -682,8 +682,19 @@ describe("when Nav Profile reads the matching browser wallet", () => {
       expect(request).toHaveBeenCalledWith({ method: "eth_accounts" });
     });
 
-    it("should defer MANA until the panel opens", () => {
-      expect(callBalance).not.toHaveBeenCalled();
+    it("should read MANA on both networks for the header", async () => {
+      await waitFor(() => expect(callBalance).toHaveBeenCalledTimes(2));
+    });
+
+    it("should show the Ethereum balance in the header, linked to the wallets page", async () => {
+      const balance = await screen.findByTestId("navbar-mana-ethereum");
+      expect(balance.getAttribute("href")).toBe("/account/wallets");
+      expect(balance.getAttribute("aria-label")).toBe("0 MANA en Ethereum");
+    });
+
+    it("should leave the failed Polygon balance out of the header", async () => {
+      await screen.findByTestId("navbar-mana-ethereum");
+      expect(screen.queryByTestId("navbar-mana-polygon")).toBeNull();
     });
   });
 
@@ -850,38 +861,28 @@ describe("when Nav Profile reads the matching browser wallet", () => {
     });
   });
 
-  describe("and both MANA reads fail when the panel opens", () => {
-    let row: Element | null;
-
+  describe("and both MANA reads fail before the panel opens", () => {
     beforeEach(async () => {
       callBalance.mockRejectedValue(new Error("RPC unavailable"));
       await act(async () => { await request.mock.results[0]!.value; });
+      await waitFor(() => expect(callBalance).toHaveBeenCalledTimes(2));
       avatar = screen.getByRole("button", { name: "Cuenta: Ada" });
       fireEvent.click(avatar);
       panel = document.getElementById(avatar.getAttribute("aria-controls")!)!;
-      row = panel.querySelector('[aria-busy="true"]');
+      await waitFor(() => expect(panel.querySelector('[aria-busy="true"]')).toBeNull());
     });
 
-    it("should reserve the balance row", () => {
-      expect(row).toBeTruthy();
+    it("should read each network once", () => {
+      expect(callBalance).toHaveBeenCalledTimes(2);
     });
 
-    describe("and the reads settle", () => {
-      beforeEach(async () => {
-        await waitFor(() => expect(panel.querySelector('[aria-busy="true"]')).toBeNull());
-      });
+    it("should show no MANA in the header", () => {
+      expect(screen.queryByTestId("navbar-mana-ethereum")).toBeNull();
+      expect(screen.queryByTestId("navbar-mana-polygon")).toBeNull();
+    });
 
-      it("should have read both networks", () => {
-        expect(callBalance).toHaveBeenCalledTimes(2);
-      });
-
-      it("should retain the balance row", () => {
-        expect(panel.contains(row)).toBe(true);
-      });
-
-      it("should show no amounts", () => {
-        expect(panel.querySelector("[data-balance]")).toBeNull();
-      });
+    it("should show no amounts in the panel", () => {
+      expect(panel.querySelector("[data-balance]")).toBeNull();
     });
   });
 
@@ -992,15 +993,32 @@ describe("when the notifications include a community event and a sale", () => {
     sale = screen.getByText("item_sold").closest("li")!;
   });
 
-  it("should show standalone artwork for the community event", () => {
+  it("should show the event's own image in the event entry", () => {
+    expect(event.querySelector("[data-event-entry]")?.getAttribute("data-event-entry")).toBe("web");
     expect(event.querySelectorAll("img")).toHaveLength(1);
-    expect(event.querySelector("img")?.getAttribute("src")).not.toBe("https://example.org/item.png");
+    expect(event.querySelector("img")?.getAttribute("src")).toBe("https://example.org/item.png");
   });
 
   it("should show a badged thumbnail for the sale", () => {
     expect(sale.querySelectorAll("img")).toHaveLength(2);
     expect(sale.querySelector("img")?.getAttribute("src")).toBe("https://example.org/item.png");
   });
+});
+
+describe("when an event notification's image is not served over HTTPS", () => {
+  it.each(["http://example.org/event.png", "javascript:alert(1)", "/event.png"])(
+    "should draw the calendar instead of %s",
+    async (image) => {
+      const fetchNotifications = vi.fn().mockResolvedValue({
+        notifications: [{ id: "e", type: "events_started", timestamp: Date.now(), metadata: { title: "Event", image } }],
+      });
+      render(<Host auth={{ ...baseAuth, signedIn: true, account: "0xa", fetchNotifications }} />);
+      fireEvent.click(screen.getByRole("button", { name: "Notifications" }));
+      const event = (await screen.findByText("Event")).closest("li")!;
+      expect(event.querySelector("[data-event-entry]")).not.toBeNull();
+      expect(event.querySelector("img")).toBeNull();
+    },
+  );
 });
 
 describe("when a background refresh of cached notifications fails", () => {
@@ -1142,5 +1160,36 @@ describe("the Sites banner logo", () => {
     expect(logo?.getAttribute("alt")).toBe("");
     expect(logo?.getAttribute("width")).toBe("40");
     expect(logo?.getAttribute("height")).toBe("40");
+  });
+});
+
+describe("when the header shows the signed-in wallet's balances", () => {
+  beforeEach(async () => {
+    const wallet = walletEvents();
+    const request = vi.fn(async ({ method }: { method: string }) => {
+      if (method === "eth_accounts") return [checksummedAccount];
+      if (method === "eth_chainId") return "0x1";
+      throw new Error(method);
+    });
+    vi.stubGlobal("ethereum", { ...wallet, request });
+    recordSignIn(shopAccount, "web3");
+    callBalance.mockImplementation(async (chain: number) => toHex(chain === 1 ? 12_500_000_000_000_000_000n : 3_000_000_000_000_000_000n, { size: 32 }));
+    render(
+      <Host auth={{ ...baseAuth, signedIn: true, account: shopAccount, name: "Ada" }}>
+        <SitesTopBar active="shop" balances={<a href="/shop/credits" data-testid="credits-chip">30</a>} />
+      </Host>,
+    );
+    await screen.findByTestId("navbar-mana-polygon");
+  });
+
+  it("should order them Credits, Ethereum MANA, Polygon MANA", () => {
+    const order = ["credits-chip", "navbar-mana-ethereum", "navbar-mana-polygon"].map((id) => screen.getByTestId(id));
+    expect(order[0]!.compareDocumentPosition(order[1]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(order[1]!.compareDocumentPosition(order[2]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("should name each MANA balance with its network and link it to the wallets page", () => {
+    expect(screen.getByRole("link", { name: "12.5 MANA on Ethereum" }).getAttribute("href")).toBe("/account/wallets");
+    expect(screen.getByRole("link", { name: "3 MANA on Polygon" }).getAttribute("href")).toBe("/account/wallets");
   });
 });

@@ -8,6 +8,7 @@ import {
   ShopCardFavorite,
   ShopCardPrice,
   ShopCardSkeleton,
+  ShopDiscountBadge,
   type ShopCardLinkProps
 } from './ShopCard'
 
@@ -124,6 +125,18 @@ describe('ShopCard', () => {
       expect(screen.getByText('🔥')).toHaveAttribute('aria-hidden', 'true')
     })
 
+  })
+
+  describe('when the price is set at the start of its row', () => {
+    it('should mark the row so the price leads it, as the NAMEs card draws it', () => {
+      setup({ price: <ShopCardPrice kind="mana" network="ethereum" amount="250" />, priceAlign: 'start' })
+      expect(screen.getByText(/Price:/).closest('[data-price-align]')).toHaveAttribute('data-price-align', 'start')
+    })
+
+    it('should leave the row unmarked by default', () => {
+      setup({ price: <ShopCardPrice kind="mana" network="ethereum" amount="250" /> })
+      expect(screen.getByText(/Price:/).closest('[data-price-align]')).toBeNull()
+    })
   })
 
   describe('when the rarity is missing', () => {
@@ -689,5 +702,25 @@ describe('ShopCardFavorite', () => {
     expect(within(favorite).getByText('1,234')).toBeVisible()
     fireEvent.click(favorite)
     expect(onClick).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('ShopDiscountBadge', () => {
+  describe('when rendered at its large size in a place of its own', () => {
+    beforeEach(() => {
+      render(<ShopDiscountBadge label="-25%" size="lg" className="beside-rarity" />)
+    })
+
+    it('should show the flame and the cut, the flame out of the accessible text', () => {
+      const badge = screen.getByText('-25%').parentElement
+      expect(badge).toHaveTextContent('🔥-25%')
+      expect(screen.getByText('🔥')).toHaveAttribute('aria-hidden', 'true')
+    })
+
+    it('should take the size and the caller\'s class', () => {
+      const badge = screen.getByText('-25%').parentElement
+      expect(badge).toHaveAttribute('data-size', 'lg')
+      expect(badge).toHaveClass('beside-rarity')
+    })
   })
 })
