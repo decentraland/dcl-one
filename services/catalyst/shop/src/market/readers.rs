@@ -28,7 +28,7 @@ use super::{MarketplaceState, Source, unavailable};
 /// answer was. A body that is not read whole within [`SHARED_BODY_MAX`]
 /// (error envelopes are small) is not shared: the answer is the plain 500.
 #[derive(Clone, Debug)]
-pub(crate) struct SharedResponse {
+struct SharedResponse {
     parts: axum::http::response::Parts,
     body: bytes::Bytes,
 }
@@ -37,7 +37,7 @@ pub(crate) struct SharedResponse {
 pub(crate) const SHARED_BODY_MAX: usize = 64 * 1024;
 
 impl SharedResponse {
-    pub(crate) async fn read(response: Response) -> Self {
+    async fn read(response: Response) -> Self {
         let (parts, body) = response.into_parts();
         match axum::body::to_bytes(body, SHARED_BODY_MAX).await {
             Ok(body) => Self { parts, body },
@@ -49,7 +49,7 @@ impl SharedResponse {
     }
 
     /// `result`'s error as a [`SharedResponse`].
-    pub(crate) async fn of<T>(result: Result<T, Response>) -> Result<T, Self> {
+    async fn of<T>(result: Result<T, Response>) -> Result<T, Self> {
         match result {
             Ok(value) => Ok(value),
             Err(response) => Err(Self::read(response).await),
@@ -301,7 +301,7 @@ where
 /// [`cached`] for a fetch whose failure is the route's own answer. A failure
 /// is not kept: the requests that waited on the fetch receive it
 /// ([`TtlMap::get_or_fetch_shared`]), and a later request fetches anew. A
-/// fetch that fails with a `Response` shares it as a [`SharedResponse`].
+/// fetch whose error is a `Response` goes through [`memoized_response`].
 pub async fn memoized<F, Fut, E>(
     state: &MarketplaceState,
     ttl: Ttl,
@@ -344,6 +344,80 @@ where
             fetch(g).await.map(Arc::new)
         })
         .await
+}
+
+/// [`TtlMap::get_or_fetch_shared`] for a fetch whose error is an answer: the
+/// requests that waited on a failed fetch answer copies of its error answer
+/// ([`SharedResponse`]), as its leader does.
+pub(crate) async fn shared_response<K, V, F, Fut>(
+    map: &TtlMap<K, V>,
+    key: K,
+    fetch: F,
+) -> Result<V, Response>
+where
+    K: Eq + std::hash::Hash + Clone + Send + Sync + 'static,
+    V: Clone + Send + Sync + 'static,
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<V, Response>>,
+{
+    map.get_or_fetch_shared(key, || async { SharedResponse::of(fetch().await).await })
+        .await
+        .map_err(IntoResponse::into_response)
+}
+
+/// [`shared_response`] for a fetch that reads through what the caller holds
+/// ([`TtlMap::get_or_fetch_holding_shared`]).
+pub(crate) async fn shared_response_holding<K, V, G, F>(
+    map: &TtlMap<K, V>,
+    key: K,
+    held: &mut Option<G>,
+    fetch: F,
+) -> Result<Option<V>, Response>
+where
+    K: Eq + std::hash::Hash + Clone + Send + Sync + 'static,
+    V: Clone + Send + Sync + 'static,
+    F: AsyncFnOnce(&mut G) -> Result<V, Response>,
+{
+    map.get_or_fetch_holding_shared(key, held, async move |g: &mut G| {
+        SharedResponse::of(fetch(g).await).await
+    })
+    .await
+    .map_err(IntoResponse::into_response)
+}
+
+/// [`memoized`] for a fetch whose error is an answer ([`shared_response`]).
+pub(crate) async fn memoized_response<F, Fut>(
+    state: &MarketplaceState,
+    ttl: Ttl,
+    key: String,
+    fetch: F,
+) -> Result<Arc<Value>, Response>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<Value, Response>>,
+{
+    shared_response(state.readers.map(ttl), key, || async {
+        fetch().await.map(Arc::new)
+    })
+    .await
+}
+
+/// [`memoized_holding`] for a fetch whose error is an answer
+/// ([`shared_response_holding`]).
+pub(crate) async fn memoized_holding_response<G, F>(
+    state: &MarketplaceState,
+    ttl: Ttl,
+    key: String,
+    held: &mut Option<G>,
+    fetch: F,
+) -> Result<Option<Arc<Value>>, Response>
+where
+    F: AsyncFnOnce(&mut G) -> Result<Value, Response>,
+{
+    shared_response_holding(state.readers.map(ttl), key, held, async move |g: &mut G| {
+        fetch(g).await.map(Arc::new)
+    })
+    .await
 }
 
 /// The collections subgraph of `network`, or the envelope naming its variable.
@@ -765,29 +839,29 @@ mod tests {
         }
     }
 
-    async fn never_fetched() -> Result<Value, SharedResponse> {
+    async fn never_fetched() -> Result<Value, Response> {
         unreachable!("a waiter takes the leader's failure")
     }
 
     /// Through the memo the sites share by, the request that led a failed
     /// fetch answers its own error unchanged, and so does each request that
-    /// waited on it: the plain form (`memoized`) and the holding one
-    /// (`memoized_holding`).
+    /// waited on it: the plain form (`memoized_response`) and the holding one
+    /// (`memoized_holding_response`), which the sites answer through.
     #[tokio::test(flavor = "current_thread")]
     async fn a_failed_memoized_fetch_answers_its_leader_and_waiters_unchanged() {
         let state = crate::market::tests::support::state_without_db();
         let expected = on_the_wire(teapot()).await;
         let (release, released) = tokio::sync::oneshot::channel::<()>();
         let (lead, wait, ()) = tokio::join!(
-            memoized(&state, Ttl::M5, "teapot".into(), || async {
+            memoized_response(&state, Ttl::M5, "teapot".into(), || async {
                 released.await.unwrap();
-                SharedResponse::of(Err::<Value, _>(teapot())).await
+                Err::<Value, _>(teapot())
             }),
-            memoized(&state, Ttl::M5, "teapot".into(), never_fetched),
+            memoized_response(&state, Ttl::M5, "teapot".into(), never_fetched),
             async { release.send(()).unwrap() },
         );
         for answer in [lead, wait] {
-            let response = answer.map_err(IntoResponse::into_response).unwrap_err();
+            let response = answer.unwrap_err();
             assert_eq!(response.extensions().get::<Marker>(), Some(&Marker(7)));
             assert_eq!(on_the_wire(response).await, expected);
         }
@@ -795,22 +869,22 @@ mod tests {
         let (release, released) = tokio::sync::oneshot::channel::<()>();
         let (mut lead_held, mut wait_held) = (Some(()), Some(()));
         let (lead, wait, ()) = tokio::join!(
-            memoized_holding(
+            memoized_holding_response(
                 &state,
                 Ttl::M5,
                 "teapot-held".into(),
                 &mut lead_held,
                 async |(): &mut ()| {
                     released.await.unwrap();
-                    SharedResponse::of(Err::<Value, _>(teapot())).await
+                    Err::<Value, _>(teapot())
                 },
             ),
-            memoized_holding(
+            memoized_holding_response(
                 &state,
                 Ttl::M5,
                 "teapot-held".into(),
                 &mut wait_held,
-                async |(): &mut ()| -> Result<Value, SharedResponse> {
+                async |(): &mut ()| -> Result<Value, Response> {
                     unreachable!("a waiter takes the leader's failure")
                 },
             ),
@@ -822,7 +896,7 @@ mod tests {
             "the waiter let go"
         );
         for answer in [lead, wait] {
-            let response = answer.map_err(IntoResponse::into_response).unwrap_err();
+            let response = answer.unwrap_err();
             assert_eq!(on_the_wire(response).await, expected);
         }
     }

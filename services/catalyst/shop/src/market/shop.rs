@@ -81,7 +81,7 @@ use super::item_offer;
 use super::items::{
     USD_WEI_PER_CREDIT, mana_usd_rate, priced_preflight, priced_read, rate_to_numeric_string,
 };
-use super::readers::{self, Ttl, memoized_holding};
+use super::readers::{self, Ttl};
 use super::search::{self, CreatorProfile};
 use super::trending_sales::{self, SignalSale};
 use super::wire::{
@@ -1387,26 +1387,19 @@ pub async fn top_creators(
     }
     let ranked = match key {
         Some(key) => {
-            let value = memoized_holding(
+            let value = readers::memoized_holding_response(
                 state,
                 Ttl::M15,
                 key,
                 held,
                 async move |read: &mut CatalogueRead| {
-                    readers::SharedResponse::of(
-                        async {
-                            let rows = rank_creators(read, days, from, sales).await?;
-                            serde_json::to_value(rows).map_err(|e| {
-                                readers::upstream_failed("/v3/catalog/creators", &e.to_string())
-                            })
-                        }
-                        .await,
-                    )
-                    .await
+                    let rows = rank_creators(read, days, from, sales).await?;
+                    serde_json::to_value(rows).map_err(|e| {
+                        readers::upstream_failed("/v3/catalog/creators", &e.to_string())
+                    })
                 },
             )
-            .await
-            .map_err(IntoResponse::into_response)?;
+            .await?;
             let Some(value) = value else {
                 return Ok(None);
             };
