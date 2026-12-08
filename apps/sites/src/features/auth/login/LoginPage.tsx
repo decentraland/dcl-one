@@ -113,12 +113,20 @@ function Backdrop() {
   );
 }
 
-// Mounted on hover or keyboard focus, so the closed tip is not read with the option; it describes the option while
-// open, and Escape closes it.
-function Tip({ text, children }: { text: string; children: (anchor: (node: HTMLButtonElement | null) => void) => ReactNode }) {
+// Mounted on hover or keyboard focus, so the closed tip is not read with the option, and Escape closes it. While open
+// it describes the option, unless it only repeats the option's name (`names`).
+function Tip({
+  text,
+  names = false,
+  children,
+}: {
+  text: string;
+  names?: boolean;
+  children: (anchor: (node: HTMLButtonElement | null) => void) => ReactNode;
+}) {
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
   return (
-    <Tooltip label={text} side="top" surface="dark-bold" maxWidth={300} keepInViewport anchor={anchor}>
+    <Tooltip label={text} side="top" surface="dark-bold" maxWidth={300} keepInViewport anchor={anchor} labelChild={names}>
       {children(setAnchor)}
     </Tooltip>
   );
@@ -155,7 +163,7 @@ function PrimaryOption({ option, busy, metamask, onConnect }: OptionProps) {
 function GridOption({ option, busy, metamask, onConnect }: OptionProps) {
   const missingMetaMask = option === "metamask" && !metamask;
   return (
-    <Tip text={missingMetaMask ? t("connection.metamask_not_installed") : OPTION_TITLES[option]}>
+    <Tip text={missingMetaMask ? t("connection.metamask_not_installed") : OPTION_TITLES[option]} names={!missingMetaMask}>
       {(ref) => (
         <button
           ref={ref}

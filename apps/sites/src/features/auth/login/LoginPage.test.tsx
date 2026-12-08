@@ -243,6 +243,17 @@ describe("the sign-in page", () => {
       expect(description()).not.toMatch(/install the MetaMask Browser Extension/);
     });
 
+    it("should not describe an available option with its own name", async () => {
+      const user = userEvent.setup();
+      page();
+      await user.click(screen.getByRole("button", { name: "More Options" }));
+      const discord = screen.getByRole("button", { name: "Discord" });
+      while (document.activeElement !== discord && document.activeElement !== document.body) await user.tab();
+      expect(document.activeElement).toBe(discord);
+      expect(screen.getByRole("tooltip").textContent).toBe("Discord");
+      expect(discord.hasAttribute("aria-describedby")).toBe(false);
+    });
+
     it("should open the install tip when the pointer rests on the option", async () => {
       const user = userEvent.setup();
       page();
