@@ -1,16 +1,17 @@
-// url=<DCL_FIGMA_FILE>?node-id=3959-1973
+// url=<DCL_FIGMA_FILE>?node-id=16809-46308
 // source=components/SearchBar/SearchBar.tsx
 // component=SearchBar
 // contract=1
-// states=state,product
+// states=state
 import figma from 'figma'
 const instance = figma.selectedInstance
 
-const placeholderLayer = instance.findText('Search item')
-const placeholder = placeholderLayer.type === 'TEXT' ? placeholderLayer.textContent : ''
+// searchbar-white is the default SearchBar. The history, predictive, not-found and results states open a list
+// under the field that SearchBar does not draw, so they stay unmapped.
+const state = instance.getEnum('state', { idle: '', hover: '' })
 
 export default {
-  example: figma.tsx`<SearchBar label="Search" placeholder="${placeholder}" value={value} onValueChange={setValue} onClear={clear} />`,
+  example: figma.tsx`<SearchBar label="Search" placeholder={placeholder} value={value} onValueChange={setValue} onClear={clear}${state} />`,
   imports: ["import { SearchBar } from '@dcl/one-ui'"],
-  id: 'search-bar'
+  id: 'searchbar-white'
 }

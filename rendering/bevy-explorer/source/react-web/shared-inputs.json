@@ -10395,6 +10395,22 @@
           "kind": "regular"
         },
         {
+          "name": "DropdownEntry.figma.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "DropdownField.figma.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "DropdownPanel.figma.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "DropdownSecondary.figma.ts",
+          "kind": "regular"
+        },
+        {
           "name": "HudDropdown.direction.test.tsx",
           "kind": "regular"
         },
@@ -10727,14 +10743,6 @@
         },
         {
           "name": "ModalImg.figma.ts",
-          "kind": "regular"
-        },
-        {
-          "name": "ModalImgConnection.figma.ts",
-          "kind": "regular"
-        },
-        {
-          "name": "ModalPlusCheckbox.figma.ts",
           "kind": "regular"
         },
         {
@@ -11264,6 +11272,10 @@
         },
         {
           "name": "SearchBar.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "SearchBarSemiTransparent.figma.ts",
           "kind": "regular"
         }
       ]
