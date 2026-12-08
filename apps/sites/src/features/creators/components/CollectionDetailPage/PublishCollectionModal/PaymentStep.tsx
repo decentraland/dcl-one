@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { ChevronLeftIcon } from '../../Icons'
 import { useIntl } from '@/data/lib/creators/intl'
 import { config } from '@/data/lib/creators/config'
+import { siteUrl } from '@/data/lib/catalyst/bases'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { useCreditsBalance, useManaBalance } from '../../../hooks/useBalances'
 import { useFeatureFlag } from '../../../hooks/useFeatureFlag'
@@ -12,7 +13,7 @@ import type { Session } from '@/data/lib/creators/auth'
 import type { Collection } from '@/data/lib/creators/collections'
 import { FeatureFlag } from '@/data/lib/creators/featureFlags'
 import type { Item } from '@/data/lib/creators/items'
-import { createCreditsCheckout, creditsCanPayPublication } from '@/data/lib/creators/credits'
+import { createCreditsCheckout } from '@/data/lib/creators/credits'
 import type { PackSelection, PackTotals } from '@/data/lib/creators/creditPacks'
 import { saveTopUpResume } from '@/data/lib/creators/creditsTopUp'
 import { openExternal, redirectExternal } from '@/data/lib/creators/navigation'
@@ -90,7 +91,7 @@ export function PaymentStep({
 
   const rarities = useRarities(address)
   const creditsFlag = useFeatureFlag(FeatureFlag.SHOP_CREDITS_FOR_COLLECTIONS_FEE)
-  const creditsOffered = creditsFlag.enabled && !creditsUnavailable && creditsCanPayPublication()
+  const creditsOffered = creditsFlag.enabled && !creditsUnavailable
   const credits = useCreditsBalance(address, creditsOffered)
   const mana = useManaBalance(address)
   const fee = useMemo(() => getPublicationFee(rarities.data ?? [], items.length), [rarities.data, items.length])
@@ -304,7 +305,7 @@ export function PaymentStep({
                       : undefined
                   }
                   hasEnough={canPayWith(method, fee, balances)}
-                  getMoreUrl={method === 'credits' ? `${config.get('SHOP_URL')}/credits` : config.get('ACCOUNT_URL')}
+                  getMoreUrl={method === 'credits' ? siteUrl('/shop/credits') : siteUrl('/account')}
                   onGetMore={method === 'credits' ? openBuyCredits : undefined}
                   selected={paymentMethod === method}
                   showCheckbox={methods.length > 1}

@@ -3,7 +3,6 @@ import { cardLimitMessage, newAccountCardLimit, type NewAccountCardLimit } from 
 // the paths credits-server served under `/credits`. Requests are ADR-44 signed through the lib/auth chokepoint.
 import { catalystUrl } from '../catalyst/bases'
 import { signedFetch } from './auth'
-import { isDecentralandHost } from './config/env'
 
 export type CreditsBalance = {
   credits: number
@@ -48,14 +47,6 @@ export class CreditsServerError extends Error {
 
 /** The node's credits, on every host. */
 export const creditsUrl = () => `${catalystUrl()}/credits`
-
-/**
- * Whether a publication fee can be paid with the node's credits here.
- * @returns true only where the page's own node also serves the builder, since the node co-signs the call of a
- *   draft it holds; on a Decentraland host the drafts live in the environment's builder, so the fee is paid in MANA
- */
-export const creditsCanPayPublication = (host = typeof window === 'undefined' ? '' : window.location.host) =>
-  !isDecentralandHost(host)
 
 const baseUrl = creditsUrl
 

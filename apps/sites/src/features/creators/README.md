@@ -13,8 +13,8 @@ listed here is a decision, not a bug. When a change makes or reverses one, rewri
 | Shell: site chrome, the Create tabs, full-screen pages | `CreatorsShell.tsx`, `components/SubNav` |
 | Components, query hooks, client stores | `components/`, `hooks/`, `store/` |
 | builder-api client, chain, validation, encoding, flows | `src/data/lib/creators/` |
-| Environment values per host (`.zone`, `.today`, `.org`) | `src/data/lib/creators/config/env/` |
-| builder-api base: the page's node (`/builder-api/v1`), or the environment's on a Decentraland host | `src/data/lib/creators/builder/transport.ts` |
+| Environment values (contracts and chain per network) | `src/data/lib/creators/config/env/` |
+| builder-api base: the page's node (`/builder-api/v1`) | `src/data/lib/creators/builder/transport.ts` |
 | Copy (English) | `src/data/lib/creators/intl/en.json`, through `useTranslation().t` |
 | Browser suite | `tooling/creators-e2e` |
 
@@ -32,15 +32,19 @@ suite drives these pages with every service faked; see its README.
   dressed draft's model files for the avatar's body shape from memory (`hooks/useDraftPreviewFiles.ts`, sharing
   those reads), keeps its loader up while the selected one's load and shows an error if one of them can't be read. The selected draft goes as
   `blob` and the other dressed drafts as `blobs`, which a wearable-preview without that option ignores, drawing only
-  the selected one; a draft whose files can't be read is left out. A published item's files, and every file on a
-  Decentraland host, keep their plain storage URLs.
+  the selected one; a draft whose files can't be read is left out. A published item's files keep their plain storage
+  URLs.
 - **Chain-copy lag is patched in the query cache.** builder-api reads minters, managers, `total_supply` and
   ownership from the node's Polygon catalogue, minutes behind a mined transaction. After an on-chain write the
   page patches the cached collection (and remembers roles and "sales enabled" for the session) instead of
   refetching.
-- **Transactions go through `data/lib/creators/auth`.** A browser wallet on the contract's chain sends them itself;
-  otherwise they go through the relayer as a gasless meta-transaction signed by the session's account. A wallet on
-  another account is refused before anything is signed. A dismissed wallet prompt returns to the form, and a wallet
+- **The serving node is the backend.** On every host the builder-api, relay, marketplace-api, credits, content,
+  lambdas and social RPC are those of the node that served the page, and the environment is the network that node
+  reports; only a local name picks it by hand. The
+  [ADR](../../../../../docs/adr/2026-12-08-web-consumes-its-serving-node.md) lists what stays external.
+- **Transactions go through `data/lib/creators/auth`.** They go through the node's relayer as a gasless
+  meta-transaction signed by the session's account; a browser wallet is offered the contract's chain only when the
+  relay proves it sent nothing. A wallet on another account is refused before anything is signed. A dismissed wallet prompt returns to the form, and a wallet
   on the wrong account or network gets the shared wallet message with a retry; neither is reported as an error.
 - **Raw errors never reach the user.** Failures show friendly copy and are logged with a `flow`, which the site
   reports to its client-error endpoint; a retry is offered only when it can succeed. Curators are the exception: the
@@ -171,8 +175,8 @@ suite drives these pages with every service faked; see its README.
   salt, so once one `createCollection` lands any other reverts, and a retry reverted that way counts as published.
 - **The sync after publishing is recoverable.** The page waits for the receipt and calls `POST /collections/:id/publish`,
   retrying for up to an hour while the chain copy catches up: on the node's 409 "The collection is not published." and
-  its 503 "The collection's chain state is not available.", and on the 401 upstream builder-server answers for that
-  same wait on a Decentraland host. Any other refusal, a node with its creator writes off among them, stops the poll.
+  its 503 "The collection's chain state is not available.". Any other refusal, a node with its creator writes off
+  among them, stops the poll.
   The detail page runs it again whenever the collection reads published with an item still lacking a token id.
 - **Publishing opens the first review request** once the publication is synced.
 

@@ -47,7 +47,7 @@ import { readWallet } from "@/data/lib/auth/wallet-cookie";
 import { browserCatalystBase } from "@/data/lib/catalyst/bases";
 import { isCommitteeMember } from "@/data/lib/catalyst/creator-hub/committee-membership.server";
 import { nodeAbout } from "@/data/lib/catalyst/node-network.server";
-import { followsNodeNetwork, isDecentralandHost } from "@/data/lib/creators/config/env";
+import { followsNodeNetwork } from "@/data/lib/creators/config/env";
 import { intercomAppId } from "@/data/lib/help/config.server";
 import { serverShopApiMode } from "@/data/lib/shop/mode";
 import { homeMeta, notFoundMeta } from "./lib/social-meta";
@@ -81,7 +81,7 @@ export async function loader({ request, context }: Route.LoaderArgs) {
   const wallet = shared ? null : readWallet(request);
   const [about, committee] = await Promise.all([
     // A local node's lambdas address is the token metadata base its builder accepts, so it is read there too.
-    isDecentralandHost(requestUrl.host) ? undefined : nodeAbout(),
+    nodeAbout(),
     wallet && isCreatorPath(requestUrl.pathname)
       ? isCommitteeMember(wallet, request.signal).catch(() => false)
       : false

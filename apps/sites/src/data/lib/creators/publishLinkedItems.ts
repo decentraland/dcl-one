@@ -14,7 +14,6 @@ import type {
 import {
   BuilderServerError,
   isRefusedRequest,
-  servedByUpstream,
   type PublishLinkedItemsResult,
   type SlotsCheque
 } from './builder'
@@ -527,8 +526,7 @@ async function publishWithRetry(
       }
       const failedNow = isServerFailure(error)
       serverFailed ||= failedNow
-      const registryLagging =
-        justRegistered && (hasStatus(error, 403) || (hasStatus(error, 401) && servedByUpstream()))
+      const registryLagging = justRegistered && hasStatus(error, 403)
       const retriable = failedNow || isInsufficientSlotsError(error) || registryLagging
       if (!retriable || attempt >= INDEXING_RETRIES - 1) throw error
       await sleep(INDEXING_RETRY_DELAY_MS)
