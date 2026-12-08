@@ -489,6 +489,22 @@ describe("the Shop's avatar preview", () => {
     expect(shop.camera()).toBeCloseTo(SHOP_FRAMING.range, 9)
   })
 
+  it('over the lobby, frames the catalogue again once its window is back and the page tells its stage again (Lands, and back)', async () => {
+    const shop = await openShop('catalog', true)
+    expect(shop.camera()).toBeCloseTo(SHOP_FRAMING.range, 9)
+    // Lands: the page's avatar window goes, and the lobby's stage is under it again.
+    shop.emit({ kind: 'engineViewport', region: 'avatarPreview', rect: null } as PageToScene)
+    shop.frame()
+    // Back on Wearables: the window alone opens on the whole body (the Backpack's framing), smaller than the catalogue's...
+    shop.emit({ kind: 'engineViewport', region: 'avatarPreview', rect: WINDOW, dpr: 1 } as PageToScene)
+    shop.frame()
+    expect(shop.camera()).toBeCloseTo(BODY, 9)
+    // ...so the page tells its stage again, and the catalogue's framing is back.
+    shop.emit({ kind: 'previewStage', rect: STAGE, framing: 'catalog' } as PageToScene)
+    settle(shop)
+    expect(shop.camera()).toBeCloseTo(SHOP_FRAMING.range, 9)
+  })
+
   it('opens on Names in its framing at once, and gives the Backpack its framing back when the stage goes', async () => {
     const shop = await openShop('names')
     expect(shop.camera()).toBeCloseTo(SHOP_NAMES_FRAMING.range, 9)

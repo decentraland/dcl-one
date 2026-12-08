@@ -13,7 +13,6 @@ import { SettingsPanel } from './features/settings/SettingsPanel'
 import { ProfilePanel } from './features/profile/ProfilePanel'
 import { NotificationsPanel } from './features/notifications/NotificationsPanel'
 import { NotificationToastHost } from './features/notifications/NotificationToast'
-import { SkyboxMenu } from './features/skybox/SkyboxMenu'
 import { EmotesWheel } from './features/emotes/EmotesWheel'
 import { BackpackPage } from './features/backpack/BackpackPage'
 import { setBackpackOpener } from './features/backpack/backpackOpener'
@@ -522,7 +521,7 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
         </>
       )}
       {loadingShown && (
-        <SceneLoadingOverlay scene={session.sceneLoading} progress={session.loadingProgress} travellingTo={session.travellingTo} />
+        <SceneLoadingOverlay scene={session.sceneLoading} progress={session.loadingProgress} travellingTo={session.travellingTo} tips={session.loadingTips} />
       )}
       {session.phase === 'world' && !session.menuOpen && (
         <EditorOffered.Provider value={EDITOR}>
@@ -564,9 +563,6 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
           </SurfaceBoundary>
           <SurfaceBoundary name="Notifications" open={session.notifications.open} onCrash={session.closeAllPanels}>
             <NotificationsPanel notifications={session.notifications} friends={session.friends} voiceChat={session.voiceChat} chat={session.chat} platformBan={session.platformBan} openExternalUrl={session.openExternalUrl} anchor={session.lobbyPage.open ? 'lobbyInWorld' : 'rail'} />
-          </SurfaceBoundary>
-          <SurfaceBoundary name="Skybox" open={session.skybox.open} onCrash={session.closeAllPanels}>
-            <SkyboxMenu skybox={session.skybox} />
           </SurfaceBoundary>
           <SurfaceBoundary name="Emotes" open={session.emotes.open} onCrash={session.closeAllPanels}>
             <EmotesWheel

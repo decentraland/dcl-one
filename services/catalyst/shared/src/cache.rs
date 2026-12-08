@@ -5,19 +5,28 @@
 //! re-check bound as well, so a wakeup that lands before a waiter registers
 //! costs one extra loop rather than the whole request.
 //!
+//! Only a value is kept. A failed fetch is its caller's alone, and its
+//! waiters fetch again one after another; the `_shared` forms
+//! ([`TtlMap::get_or_fetch_shared`]) hand it to every waiter of that fetch
+//! instead. A shared failure carries the leader's read-scope cut, through the
+//! two read-scope calls this module makes: [`read_scope::first_cut`] (the
+//! leader's) and [`read_scope::count_shared_cut`] (each waiter's).
+//!
 //! [`TtlCache`] is the simpler keyed memo behind a std mutex (no
 //! single-flight), recomputed at most once per TTL.
 //!
 //! [`Coalesce`] is single-flight with no memo: callers that ask while a read
 //! is in flight share its output, and nothing outlives the read.
 
+use std::any::Any;
 use std::collections::HashSet;
 use std::future::Future;
 use std::hash::Hash;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use catalyst_db::read_scope::{self, SharedCut};
 use dashmap::DashMap;
 use dashmap::mapref::entry::Entry as MapEntry;
 use tokio::sync::{Notify, watch};
@@ -30,21 +39,68 @@ struct Entry<V> {
 
 struct Slot<V> {
     cached: Option<Entry<V>>,
-    notify: Option<Arc<Notify>>,
+    flight: Option<Arc<InFlight>>,
 }
 
 impl<V> Slot<V> {
     fn empty() -> Self {
         Self {
             cached: None,
-            notify: None,
+            flight: None,
         }
     }
 }
 
-enum Action {
-    Wait(Arc<Notify>),
-    Lead(Arc<Notify>),
+/// One leader's fetch of a key: its waiters park on `notify`.
+struct InFlight {
+    notify: Notify,
+    /// A sharing leader's failure, set before the flight leaves its slot: a
+    /// waiter that has seen its flight gone (under the slot's lock) and then
+    /// reads this finds it.
+    failure: OnceLock<Failure>,
+}
+
+impl InFlight {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            notify: Notify::new(),
+            failure: OnceLock::new(),
+        })
+    }
+}
+
+struct Failure {
+    /// The leader's `E`; each waiter clones its own.
+    error: Box<dyn Any + Send + Sync>,
+    /// The leader's cut, when its read scope was cut by the time its fetch
+    /// failed.
+    cut: Option<SharedCut>,
+}
+
+/// How a call treats a failed fetch it leads or waits on: shared with every
+/// waiter of the flight, or (`None`) kept to the caller that fetched.
+struct Sharing<E> {
+    boxed: fn(&E) -> Box<dyn Any + Send + Sync>,
+    cloned: fn(&(dyn Any + Send + Sync)) -> Option<E>,
+}
+
+impl<E: Clone + Send + Sync + 'static> Sharing<E> {
+    fn new() -> Self {
+        Self {
+            boxed: |error| Box::new(error.clone()),
+            cloned: |error| error.downcast_ref::<E>().cloned(),
+        }
+    }
+}
+
+enum Decision<V> {
+    Hit(V),
+    Wait(Arc<InFlight>),
+    Lead(Arc<InFlight>),
+    /// The flight this caller waited on is no longer the slot's.
+    Ended(Arc<InFlight>),
+    /// No value and no flight, and this caller cannot lead (it holds nothing).
+    Start,
 }
 
 const WAIT_RECHECK: Duration = Duration::from_millis(250);
@@ -59,6 +115,12 @@ where
     max_entries: Option<usize>,
     #[cfg(test)]
     eviction_passes: std::sync::atomic::AtomicUsize,
+    /// Holds a waiter where it decides again after a wake, before it reads
+    /// the slot: where a failure read first would race the leader.
+    #[cfg(test)]
+    pause: std::sync::Mutex<Option<Arc<tokio::sync::Semaphore>>>,
+    #[cfg(test)]
+    paused: Notify,
 }
 
 struct LeaderGuard<'a, K, V>
@@ -68,7 +130,7 @@ where
 {
     cache: &'a TtlMap<K, V>,
     key: K,
-    notify: Arc<Notify>,
+    flight: Arc<InFlight>,
     finished: bool,
 }
 
@@ -83,13 +145,13 @@ where
         }
         if let Some(mut slot) = self.cache.map.get_mut(&self.key)
             && slot
-                .notify
+                .flight
                 .as_ref()
-                .is_some_and(|n| Arc::ptr_eq(n, &self.notify))
+                .is_some_and(|f| Arc::ptr_eq(f, &self.flight))
         {
-            slot.notify = None;
+            slot.flight = None;
         }
-        self.notify.notify_waiters();
+        self.flight.notify.notify_waiters();
         self.cache.make_room(0);
     }
 }
@@ -106,6 +168,10 @@ where
             max_entries: None,
             #[cfg(test)]
             eviction_passes: Default::default(),
+            #[cfg(test)]
+            pause: Default::default(),
+            #[cfg(test)]
+            paused: Notify::new(),
         }
     }
 
@@ -175,7 +241,7 @@ where
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let ttl = self.ttl;
         self.map.retain(|_, slot| {
-            slot.notify.is_some() || slot.cached.as_ref().is_some_and(|e| e.at.elapsed() < ttl)
+            slot.flight.is_some() || slot.cached.as_ref().is_some_and(|e| e.at.elapsed() < ttl)
         });
         let low_water = max.saturating_sub(max / 10 + 1);
         let len = self.map.len() + incoming;
@@ -186,7 +252,7 @@ where
         let mut ages: Vec<(Option<Instant>, K)> = self
             .map
             .iter()
-            .filter(|slot| slot.notify.is_none())
+            .filter(|slot| slot.flight.is_none())
             .map(|slot| (slot.cached.as_ref().map(|e| e.at), slot.key().clone()))
             .collect();
         if ages.len() > excess {
@@ -194,7 +260,7 @@ where
             ages.truncate(excess);
         }
         for (_, key) in ages {
-            self.map.remove_if(&key, |_, slot| slot.notify.is_none());
+            self.map.remove_if(&key, |_, slot| slot.flight.is_none());
         }
     }
 
@@ -220,17 +286,21 @@ where
         }
     }
 
+    /// A failure is not shared: the callers waiting on this fetch fetch
+    /// again, one after another. Use [`Self::get_or_fetch_shared`] when an
+    /// `Err` is a failed read of the key rather than the caller's own answer.
     pub async fn get_or_fetch<F, Fut, E>(&self, key: K, fetch: F) -> Result<V, E>
     where
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<V, E>>,
     {
-        self.get_or_fetch_if(key, |_| true, fetch).await
+        self.fetch_if(key, |_| true, fetch, None).await
     }
 
     /// Coalesces misses by key, accepting a memo only while its owner considers
     /// it current. The predicate runs under the slot lock and must not reenter
     /// this map. Rejected values remain available for outage fallback.
+    /// A failure is not shared ([`Self::get_or_fetch_shared_if`] shares it).
     pub async fn get_or_fetch_if<F, Fut, E>(
         &self,
         key: K,
@@ -241,50 +311,40 @@ where
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<V, E>>,
     {
-        let mut fetch = Some(fetch);
-        loop {
-            let action = {
-                let mut entry = self.map.entry(key.clone()).or_insert_with(Slot::empty);
-                if let Some(cached) = entry.cached.as_ref()
-                    && cached.at.elapsed() < self.ttl
-                    && current(&cached.value)
-                {
-                    return Ok(cached.value.clone());
-                }
-                if let Some(notify) = entry.notify.as_ref() {
-                    Action::Wait(notify.clone())
-                } else {
-                    let notify = Arc::new(Notify::new());
-                    entry.notify = Some(notify.clone());
-                    Action::Lead(notify)
-                }
-            };
+        self.fetch_if(key, current, fetch, None).await
+    }
 
-            match action {
-                Action::Wait(notify) => {
-                    let _ = tokio::time::timeout(WAIT_RECHECK, notify.notified()).await;
-                    continue;
-                }
-                Action::Lead(notify) => {
-                    let mut guard = LeaderGuard {
-                        cache: self,
-                        key: key.clone(),
-                        notify: notify.clone(),
-                        finished: false,
-                    };
+    /// [`Self::get_or_fetch`] whose failure every caller that waited on the
+    /// fetch receives (a clone), instead of fetching again one after another;
+    /// each answers within its leader's fetch. A caller that arrives after
+    /// the fetch ended fetches anew: a failure is never kept. When the
+    /// leader's read scope was cut, each waiter's scope counts that cut
+    /// ([`catalyst_db::read_scope::count_shared_cut`]).
+    pub async fn get_or_fetch_shared<F, Fut, E>(&self, key: K, fetch: F) -> Result<V, E>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<V, E>>,
+        E: Clone + Send + Sync + 'static,
+    {
+        self.fetch_if(key, |_| true, fetch, Some(Sharing::new()))
+            .await
+    }
 
-                    // This leader's own slot is in flight, so it survives.
-                    self.make_room(0);
-
-                    let fetch = fetch.take().expect("a leader fetches once");
-                    let result = fetch().await;
-                    self.settle(&key, &notify, &result);
-                    guard.finished = true;
-                    notify.notify_waiters();
-                    return result;
-                }
-            }
-        }
+    /// [`Self::get_or_fetch_if`] that shares a failure as
+    /// [`Self::get_or_fetch_shared`] does.
+    pub async fn get_or_fetch_shared_if<F, Fut, E>(
+        &self,
+        key: K,
+        current: impl Fn(&V) -> bool,
+        fetch: F,
+    ) -> Result<V, E>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<V, E>>,
+        E: Clone + Send + Sync + 'static,
+    {
+        self.fetch_if(key, current, fetch, Some(Sharing::new()))
+            .await
     }
 
     /// [`Self::get_or_fetch`] for a fetch that needs what the caller holds
@@ -294,6 +354,7 @@ where
     /// drops it first (`held` becomes `None`), so no waiter holds one.
     /// `Ok(None)`: the fetch it waited on failed, and with `held` gone this
     /// caller must start again (open what it holds anew and call again).
+    /// A failure is not shared ([`Self::get_or_fetch_holding_shared`]).
     pub async fn get_or_fetch_holding<G, F, E>(
         &self,
         key: K,
@@ -303,53 +364,213 @@ where
     where
         F: AsyncFnOnce(&mut G) -> Result<V, E>,
     {
+        self.fetch_holding(key, held, fetch, None).await
+    }
+
+    /// [`Self::get_or_fetch_holding`] that shares a failure as
+    /// [`Self::get_or_fetch_shared`] does: a waiter receives the `Err` of the
+    /// fetch it waited on. `Ok(None)` then means only that the fetch it waited
+    /// on ended with no outcome (its caller went away), and with `held` gone
+    /// this caller must start again.
+    pub async fn get_or_fetch_holding_shared<G, F, E>(
+        &self,
+        key: K,
+        held: &mut Option<G>,
+        fetch: F,
+    ) -> Result<Option<V>, E>
+    where
+        F: AsyncFnOnce(&mut G) -> Result<V, E>,
+        E: Clone + Send + Sync + 'static,
+    {
+        self.fetch_holding(key, held, fetch, Some(Sharing::new()))
+            .await
+    }
+
+    async fn fetch_if<F, Fut, E>(
+        &self,
+        key: K,
+        current: impl Fn(&V) -> bool,
+        fetch: F,
+        sharing: Option<Sharing<E>>,
+    ) -> Result<V, E>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<V, E>>,
+    {
+        let mut fetch = Some(fetch);
+        let mut joined: Option<Arc<InFlight>> = None;
         loop {
-            let action = {
-                let mut entry = self.map.entry(key.clone()).or_insert_with(Slot::empty);
-                if let Some(cached) = entry.cached.as_ref()
-                    && cached.at.elapsed() < self.ttl
-                {
-                    return Ok(Some(cached.value.clone()));
+            #[cfg(test)]
+            if joined.is_some() {
+                self.pause_point().await;
+            }
+            match self.decide(&key, &current, joined.as_ref(), true) {
+                Decision::Hit(value) => return Ok(value),
+                Decision::Ended(flight) => {
+                    joined = None;
+                    if let Some(error) = Self::failure_of(&flight, sharing.as_ref()) {
+                        return Err(error);
+                    }
                 }
-                if let Some(notify) = entry.notify.as_ref() {
-                    Action::Wait(notify.clone())
-                } else if held.is_none() {
-                    return Ok(None);
-                } else {
-                    let notify = Arc::new(Notify::new());
-                    entry.notify = Some(notify.clone());
-                    Action::Lead(notify)
+                Decision::Wait(flight) => {
+                    let _ = tokio::time::timeout(WAIT_RECHECK, flight.notify.notified()).await;
+                    joined = Some(flight);
                 }
-            };
-            match action {
-                Action::Wait(notify) => {
-                    *held = None;
-                    let _ = tokio::time::timeout(WAIT_RECHECK, notify.notified()).await;
-                }
-                Action::Lead(notify) => {
+                Decision::Lead(flight) => {
                     let mut guard = LeaderGuard {
                         cache: self,
                         key: key.clone(),
-                        notify: notify.clone(),
+                        flight: flight.clone(),
+                        finished: false,
+                    };
+
+                    // This leader's own slot is in flight, so it survives.
+                    self.make_room(0);
+
+                    let fetch = fetch.take().expect("a leader fetches once");
+                    let result = fetch().await;
+                    self.finish(&key, &flight, &result, sharing.as_ref());
+                    guard.finished = true;
+                    flight.notify.notify_waiters();
+                    return result;
+                }
+                Decision::Start => unreachable!("a caller that holds nothing may lead"),
+            }
+        }
+    }
+
+    async fn fetch_holding<G, F, E>(
+        &self,
+        key: K,
+        held: &mut Option<G>,
+        fetch: F,
+        sharing: Option<Sharing<E>>,
+    ) -> Result<Option<V>, E>
+    where
+        F: AsyncFnOnce(&mut G) -> Result<V, E>,
+    {
+        let mut joined: Option<Arc<InFlight>> = None;
+        loop {
+            #[cfg(test)]
+            if joined.is_some() {
+                self.pause_point().await;
+            }
+            match self.decide(&key, |_| true, joined.as_ref(), held.is_some()) {
+                Decision::Hit(value) => return Ok(Some(value)),
+                Decision::Ended(flight) => {
+                    joined = None;
+                    if let Some(error) = Self::failure_of(&flight, sharing.as_ref()) {
+                        return Err(error);
+                    }
+                }
+                Decision::Wait(flight) => {
+                    *held = None;
+                    let _ = tokio::time::timeout(WAIT_RECHECK, flight.notify.notified()).await;
+                    joined = Some(flight);
+                }
+                Decision::Start => return Ok(None),
+                Decision::Lead(flight) => {
+                    let mut guard = LeaderGuard {
+                        cache: self,
+                        key: key.clone(),
+                        flight: flight.clone(),
                         finished: false,
                     };
                     self.make_room(0);
                     let result = fetch(held.as_mut().expect("a leader holds")).await;
-                    self.settle(&key, &notify, &result);
+                    self.finish(&key, &flight, &result, sharing.as_ref());
                     guard.finished = true;
-                    notify.notify_waiters();
+                    flight.notify.notify_waiters();
                     return result.map(Some);
                 }
             }
         }
     }
 
+    /// What a caller does next, decided under the slot's lock: a fresh value
+    /// `current` accepts; else, for a caller that `joined` a flight that is
+    /// no longer the slot's, [`Decision::Ended`]; else wait on the slot's
+    /// flight, or lead one (`can_lead`), or start again.
+    ///
+    /// A waiter reads its flight's failure only after this has seen the
+    /// flight leave the slot, and a sharing leader sets the failure before it
+    /// clears the slot, so the failure is never missed. Read the other way
+    /// round, a leader that fails between the two reads would leave its waiter
+    /// leading a fetch of its own: the serial retry again.
+    fn decide(
+        &self,
+        key: &K,
+        current: impl Fn(&V) -> bool,
+        joined: Option<&Arc<InFlight>>,
+        can_lead: bool,
+    ) -> Decision<V> {
+        let mut entry = self.map.entry(key.clone()).or_insert_with(Slot::empty);
+        if let Some(cached) = entry.cached.as_ref()
+            && cached.at.elapsed() < self.ttl
+            && current(&cached.value)
+        {
+            return Decision::Hit(cached.value.clone());
+        }
+        if let Some(joined) = joined
+            && !entry
+                .flight
+                .as_ref()
+                .is_some_and(|f| Arc::ptr_eq(f, joined))
+        {
+            return Decision::Ended(joined.clone());
+        }
+        if let Some(flight) = entry.flight.as_ref() {
+            Decision::Wait(flight.clone())
+        } else if can_lead {
+            let flight = InFlight::new();
+            entry.flight = Some(flight.clone());
+            Decision::Lead(flight)
+        } else {
+            Decision::Start
+        }
+    }
+
+    /// The failure a waiter takes from the flight it waited on, once that
+    /// flight is no longer the slot's: the leader's, when both share it.
+    /// The leader's cut is then counted for the waiter's own read scope.
+    fn failure_of<E>(flight: &InFlight, sharing: Option<&Sharing<E>>) -> Option<E> {
+        let sharing = sharing?;
+        let failure = flight.failure.get()?;
+        let error = (sharing.cloned)(&*failure.error);
+        // One key fetched with two error types: the waiter fetches again.
+        debug_assert!(error.is_some(), "a flight's failure of another type");
+        if error.is_some()
+            && let Some(cut) = &failure.cut
+        {
+            read_scope::count_shared_cut(cut);
+        }
+        error
+    }
+
+    /// Files a leader's result ([`Self::settle`]). A sharing leader's failure
+    /// is set on its flight first, with its read scope's cut, if any.
+    fn finish<E>(
+        &self,
+        key: &K,
+        flight: &Arc<InFlight>,
+        result: &Result<V, E>,
+        sharing: Option<&Sharing<E>>,
+    ) {
+        if let (Some(sharing), Err(error)) = (sharing, result) {
+            let _ = flight.failure.set(Failure {
+                error: (sharing.boxed)(error),
+                cut: read_scope::first_cut(),
+            });
+        }
+        self.settle(key, flight, result);
+    }
+
     /// Files a leader's result: a value is cached, and either way the slot
     /// is no longer in flight.
-    fn settle<E>(&self, key: &K, notify: &Arc<Notify>, result: &Result<V, E>) {
+    fn settle<E>(&self, key: &K, flight: &Arc<InFlight>, result: &Result<V, E>) {
         // clear() may have removed this flight and installed a successor.
         if let Some(mut slot) = self.map.get_mut(key)
-            && slot.notify.as_ref().is_some_and(|n| Arc::ptr_eq(n, notify))
+            && slot.flight.as_ref().is_some_and(|f| Arc::ptr_eq(f, flight))
         {
             if let Ok(value) = result {
                 slot.cached = Some(Entry {
@@ -357,9 +578,18 @@ where
                     value: value.clone(),
                 });
             }
-            slot.notify = None;
+            slot.flight = None;
         }
         self.make_room(0);
+    }
+
+    #[cfg(test)]
+    async fn pause_point(&self) {
+        let pause = self.pause.lock().unwrap().clone();
+        if let Some(pause) = pause {
+            self.paused.notify_one();
+            let _ = pause.acquire().await;
+        }
     }
 }
 
@@ -678,6 +908,17 @@ pub fn cache_put<T>(cache: &TtlCache<T>, key: String, value: T, ttl: Duration) {
     );
 }
 
+/// The last committed change to a served projection. A missing row is the
+/// initial generation, including existing data when the trigger was installed.
+pub async fn projection_revision(pool: &sqlx::PgPool, name: &str) -> sqlx::Result<i64> {
+    sqlx::query_scalar(
+        "SELECT COALESCE((SELECT revision FROM meta.projection_revisions WHERE name=$1),0)",
+    )
+    .bind(name)
+    .fetch_one(pool)
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -725,7 +966,7 @@ mod tests {
             }
             let _ = old.await;
             assert!(
-                cache.map.get("key").unwrap().notify.is_some(),
+                cache.map.get("key").unwrap().flight.is_some(),
                 "old leader must not clear successor notification"
             );
             assert!(cache.get_fresh(&"key").is_none());
@@ -1281,5 +1522,337 @@ mod tests {
         release.notify_one();
         assert_eq!(leader.await.unwrap(), Err("down"));
         assert_eq!(waiter.await.unwrap(), (Ok(None), false));
+    }
+
+    /// A caller of `map` sharing failures, fetching through `gate` an `Err`.
+    fn failing_caller(
+        map: &Arc<TtlMap<&'static str, u32>>,
+        gate: &Arc<Gate>,
+        error: &'static str,
+    ) -> tokio::task::JoinHandle<Result<u32, &'static str>> {
+        let (map, gate) = (map.clone(), gate.clone());
+        tokio::spawn(async move {
+            map.get_or_fetch_shared("k", || async move {
+                gate.pass().await;
+                Err(error)
+            })
+            .await
+        })
+    }
+
+    /// A caller of `map` sharing failures whose own fetch (if it led one)
+    /// answers `Ok(2)`.
+    fn waiting_caller(
+        map: &Arc<TtlMap<&'static str, u32>>,
+    ) -> tokio::task::JoinHandle<Result<u32, &'static str>> {
+        let map = map.clone();
+        tokio::spawn(async move {
+            map.get_or_fetch_shared("k", || async { Ok::<_, &'static str>(2) })
+                .await
+        })
+    }
+
+    /// Stops waiters where they decide again after a wake; returns what
+    /// lets them go.
+    fn pause_waiters(map: &TtlMap<&'static str, u32>) -> Arc<tokio::sync::Semaphore> {
+        let pause = Arc::new(tokio::sync::Semaphore::new(0));
+        *map.pause.lock().unwrap() = Some(pause.clone());
+        pause
+    }
+
+    fn release_waiters(map: &TtlMap<&'static str, u32>, pause: &tokio::sync::Semaphore) {
+        *map.pause.lock().unwrap() = None;
+        pause.close();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_shared_failure_reaches_every_waiter_of_its_flight() {
+        let map = Arc::new(TtlMap::new(Duration::from_secs(60)));
+        let gate = Arc::new(Gate::default());
+        let callers: Vec<_> = (0..9)
+            .map(|_| failing_caller(&map, &gate, "down"))
+            .collect();
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert_eq!(gate.reads(), 1, "one fetch in flight");
+        let opened = Instant::now();
+        gate.open();
+        for caller in callers {
+            assert_eq!(caller.await.unwrap(), Err("down"));
+        }
+        assert_eq!(gate.reads(), 1, "no waiter fetched again");
+        assert!(opened.elapsed() <= WAIT_RECHECK, "{:?}", opened.elapsed());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_unshared_forms_keep_failures_private() {
+        let map: Arc<TtlMap<&'static str, u32>> = Arc::new(TtlMap::new(Duration::from_secs(60)));
+        let gate = Arc::new(Gate::default());
+        let callers: Vec<_> = (0..9)
+            .map(|_| {
+                let (map, gate) = (map.clone(), gate.clone());
+                tokio::spawn(async move {
+                    map.get_or_fetch("k", || async move {
+                        gate.pass().await;
+                        Err::<u32, &str>("down")
+                    })
+                    .await
+                })
+            })
+            .collect();
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        gate.open();
+        for caller in callers {
+            assert_eq!(caller.await.unwrap(), Err("down"));
+        }
+        assert_eq!(
+            gate.reads(),
+            9,
+            "each waiter fetched again, one after another"
+        );
+
+        // A sharing caller that waits on an unsharing leader fetches again.
+        let gate = Arc::new(Gate::default());
+        let leader = {
+            let (map, gate) = (map.clone(), gate.clone());
+            tokio::spawn(async move {
+                map.get_or_fetch("k", || async move {
+                    gate.pass().await;
+                    Err::<u32, &str>("down")
+                })
+                .await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        let waiter = waiting_caller(&map);
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        gate.open();
+        assert_eq!(leader.await.unwrap(), Err("down"));
+        assert_eq!(waiter.await.unwrap(), Ok(2));
+    }
+
+    #[tokio::test]
+    async fn a_caller_after_a_failed_flight_fetches_anew() {
+        let map: TtlMap<&'static str, u32> = TtlMap::new(Duration::from_secs(60));
+        let runs = AtomicUsize::new(0);
+        let fetch = || async {
+            runs.fetch_add(1, Ordering::SeqCst);
+            Err::<u32, &str>("down")
+        };
+        assert_eq!(map.get_or_fetch_shared("k", fetch).await, Err("down"));
+        assert_eq!(map.get_or_fetch_shared("k", fetch).await, Err("down"));
+        assert_eq!(runs.load(Ordering::SeqCst), 2, "a failure is not kept");
+        assert_eq!(
+            map.get_or_fetch_shared("k", || async { Ok::<_, &str>(1) })
+                .await,
+            Ok(1)
+        );
+    }
+
+    /// The order a waiter reads in: it is held where it decides again after
+    /// a wake, before it reads the slot, while its leader fails, sets the
+    /// failure, clears the slot and wakes it. It takes the failure; it does
+    /// not lead a fetch of its own.
+    #[tokio::test(start_paused = true)]
+    async fn a_waiter_that_wakes_as_its_leader_fails_takes_the_failure() {
+        let map = Arc::new(TtlMap::new(Duration::from_secs(60)));
+        let gate = Arc::new(Gate::default());
+        let leader = failing_caller(&map, &gate, "down");
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        let pause = pause_waiters(&map);
+        let waiter = waiting_caller(&map);
+        map.paused.notified().await;
+        gate.open();
+        assert_eq!(leader.await.unwrap(), Err("down"));
+        release_waiters(&map, &pause);
+        assert_eq!(waiter.await.unwrap(), Err("down"));
+        assert_eq!(gate.reads(), 1);
+    }
+
+    /// Flight 1 fails and, before its waiter decides again, a new caller
+    /// installs flight 2 (never opened): the waiter answers flight 1's
+    /// failure without waiting on flight 2.
+    #[tokio::test(start_paused = true)]
+    async fn a_waiter_takes_its_own_flights_failure() {
+        let map = Arc::new(TtlMap::new(Duration::from_secs(60)));
+        let first = Arc::new(Gate::default());
+        let leader = failing_caller(&map, &first, "first");
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        let pause = pause_waiters(&map);
+        let waiter = waiting_caller(&map);
+        map.paused.notified().await;
+        first.open();
+        assert_eq!(leader.await.unwrap(), Err("first"));
+        let second = Arc::new(Gate::default());
+        let successor = failing_caller(&map, &second, "second");
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert_eq!(second.reads(), 1, "flight 2 is in the slot");
+        release_waiters(&map, &pause);
+        let answer = tokio::time::timeout(Duration::from_secs(5), waiter).await;
+        assert_eq!(
+            answer.expect("answered by its own flight").unwrap(),
+            Err("first")
+        );
+        successor.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cancelled_shared_leader_hands_the_key_on() {
+        let map = Arc::new(TtlMap::new(Duration::from_secs(60)));
+        let gate = Arc::new(Gate::default());
+        let leader = failing_caller(&map, &gate, "down");
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        let runs = Arc::new(AtomicUsize::new(0));
+        let waiters: Vec<_> = (0..3)
+            .map(|_| {
+                let (map, runs) = (map.clone(), runs.clone());
+                tokio::spawn(async move {
+                    map.get_or_fetch_shared("k", || async move {
+                        runs.fetch_add(1, Ordering::SeqCst);
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                        Ok::<_, &str>(7)
+                    })
+                    .await
+                })
+            })
+            .collect();
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        leader.abort();
+        assert!(leader.await.unwrap_err().is_cancelled());
+        for waiter in waiters {
+            assert_eq!(waiter.await.unwrap(), Ok(7));
+        }
+        assert_eq!(
+            runs.load(Ordering::SeqCst),
+            1,
+            "one waiter led the next fetch"
+        );
+        assert_eq!(gate.reads(), 1);
+    }
+
+    /// A holding caller sharing failures, its own fetch answering `Ok(1)`:
+    /// its answer and whether it still holds.
+    fn holding_caller(
+        map: &Arc<TtlMap<&'static str, u32>>,
+    ) -> tokio::task::JoinHandle<(Result<Option<u32>, &'static str>, bool)> {
+        let map = map.clone();
+        tokio::spawn(async move {
+            let mut held = Some(());
+            let value = map
+                .get_or_fetch_holding_shared("page", &mut held, async |_: &mut ()| {
+                    Ok::<u32, &str>(1)
+                })
+                .await;
+            (value, held.is_some())
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_shared_holding_failure_reaches_its_waiters() {
+        for cancel in [false, true] {
+            let map: Arc<TtlMap<&'static str, u32>> =
+                Arc::new(TtlMap::new(Duration::from_secs(60)));
+            let release = Arc::new(Notify::new());
+            let leader = {
+                let (map, release) = (map.clone(), release.clone());
+                tokio::spawn(async move {
+                    map.get_or_fetch_holding_shared("page", &mut Some(()), async |_: &mut ()| {
+                        release.notified().await;
+                        Err::<u32, &str>("down")
+                    })
+                    .await
+                })
+            };
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            let waiters: Vec<_> = (0..3).map(|_| holding_caller(&map)).collect();
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            if cancel {
+                leader.abort();
+                let _ = leader.await;
+            } else {
+                release.notify_one();
+                assert_eq!(leader.await.unwrap(), Err("down"));
+            }
+            for waiter in waiters {
+                let expected = if cancel { Ok(None) } else { Err("down") };
+                assert_eq!(waiter.await.unwrap(), (expected, false), "cancel={cancel}");
+            }
+        }
+    }
+
+    /// A leader whose read scope was cut when its fetch failed hands the cut
+    /// to its waiters' scopes, each counted once as `shared`; a failure
+    /// without a cut leaves them uncut.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_cut_reaches_the_waiters_scopes() {
+        use catalyst_db::read_scope::ReadScope;
+        let recorder = dcl_metrics::Registry::new(&[read_scope::FAMILIES])
+            .unwrap()
+            .builder(dcl_metrics::PrometheusBuilder::new())
+            .unwrap()
+            .build_recorder();
+        let metrics = recorder.handle();
+        let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+        for cut in [true, false] {
+            let map: Arc<TtlMap<&'static str, u32>> =
+                Arc::new(TtlMap::new(Duration::from_secs(60)));
+            let gate = Arc::new(Gate::default());
+            let route = if cut {
+                "/test/lead"
+            } else {
+                "/test/lead-uncut"
+            };
+            let leader = {
+                let (map, gate) = (map.clone(), gate.clone());
+                tokio::spawn(read_scope::scope(
+                    ReadScope::new(route, "req-lead", None),
+                    async move {
+                        map.get_or_fetch_shared("rate", || async move {
+                            gate.pass().await;
+                            if cut {
+                                read_scope::count_cut();
+                            }
+                            Err::<u32, &str>("down")
+                        })
+                        .await
+                    },
+                ))
+            };
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            let waiters: Vec<_> = (0..3)
+                .map(|i| {
+                    let map = map.clone();
+                    let scope = ReadScope::new("/test/wait", format!("req-{i}"), None);
+                    let task = tokio::spawn(read_scope::scope(scope.clone(), async move {
+                        map.get_or_fetch_shared("rate", || async { Ok::<_, &str>(1) })
+                            .await
+                    }));
+                    (scope, task)
+                })
+                .collect();
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            gate.open();
+            assert_eq!(leader.await.unwrap(), Err("down"));
+            for (scope, task) in waiters {
+                assert_eq!(task.await.unwrap(), Err("down"));
+                assert_eq!(scope.cut(), cut, "cut={cut}");
+            }
+        }
+        let rendered = metrics.render();
+        let mut lines: Vec<_> = rendered
+            .lines()
+            .filter(|l| l.starts_with("dcl_read_"))
+            .collect();
+        lines.sort_unstable();
+        assert_eq!(
+            lines,
+            [
+                r#"dcl_read_requests_total{route="/test/lead"} 1"#,
+                r#"dcl_read_requests_total{route="/test/lead-uncut"} 1"#,
+                r#"dcl_read_requests_total{route="/test/wait"} 6"#,
+                r#"dcl_read_statements_cancelled_total{route="/test/lead",statement="unnamed",reason="statement_bound"} 1"#,
+                r#"dcl_read_statements_cancelled_total{route="/test/wait",statement="unnamed",reason="shared"} 3"#,
+            ],
+            "{rendered}"
+        );
     }
 }

@@ -185,7 +185,7 @@ export function nameOf(el: Element, role: string): string {
   }
   const label = normalize(el.getAttribute('aria-label') ?? '')
   if (label) return label
-  // A <label> names every labelable element, a button as well as a field: the Skybox panel's
+  // A <label> names every labelable element, a button as well as a field: the minimap footer's
   // `<label>Auto <input role="switch"></label>` names its switch "Auto".
   if (el instanceof HTMLButtonElement || el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) {
     const labels = normalize(Array.from(el.labels ?? []).map((l) => l.textContent ?? '').join(' '))

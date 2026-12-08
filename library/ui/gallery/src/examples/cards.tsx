@@ -25,12 +25,14 @@ import {
   GeneralReminderOn,
   JumpInCTA,
   MenusShare,
+  Photo,
   PlaceCard,
   ProfilePic,
   ShopCard,
   ShopCardFavorite,
   ShopCardPrice,
   ShopCardSkeleton,
+  ShopDiscountBadge,
   WearableCard,
   type ShopCardRarity,
   type WearableCardRarity
@@ -490,6 +492,33 @@ export const cardEntries: GalleryEntry[] = [
     ]
   },
   {
+    name: 'Photo',
+    group: 'Cards',
+    summary: 'A photo thumbnail with a separate options trigger.',
+    components: ['Photo'],
+    examples: [
+      {
+        id: 'states',
+        title: 'Photo, options and loading',
+        render: () => (
+          <div className={layout.row}>
+            <div style={{ width: 288 }}>
+              <Photo
+                src={covers.gallery}
+                label="Open gallery photo"
+                onOpen={() => undefined}
+                menu={{ label: 'Photo options', onClick: () => undefined }}
+              />
+            </div>
+            <div style={{ width: 288 }}>
+              <Photo label="Loading photo" />
+            </div>
+          </div>
+        )
+      }
+    ]
+  },
+  {
     name: 'PlaceCard',
     group: 'Cards',
     summary: 'A place in the Explore grid or the Live Now rail.',
@@ -595,7 +624,13 @@ export const cardEntries: GalleryEntry[] = [
     name: 'ShopCard',
     group: 'Cards',
     summary: 'An item in the Shop or a catalogue grid, with its price and loading skeleton.',
-    components: ['ShopCard', 'ShopCardFavorite', 'ShopCardPrice', 'ShopCardSkeleton'],
+    components: [
+      'ShopCard',
+      'ShopCardFavorite',
+      'ShopCardPrice',
+      'ShopCardSkeleton',
+      'ShopDiscountBadge'
+    ],
     examples: [
       {
         id: 'rarities',
@@ -648,6 +683,24 @@ export const cardEntries: GalleryEntry[] = [
         )
       },
       {
+        id: 'price-start',
+        title: 'Price leading its row',
+        note: 'priceAlign="start", as the NAMEs card draws it (no tags before the price).',
+        render: () => (
+          <div className={layout.cards}>
+            <ShopCard
+              variant="catalogue"
+              name="nacho.dcl.eth"
+              placeholder={<BackpackUpperBody size={48} aria-hidden="true" />}
+              subtitle="Decentraland Name"
+              price={<ShopCardPrice kind="mana" amount="250" network="ethereum" />}
+              priceAlign="start"
+              href="#item"
+            />
+          </div>
+        )
+      },
+      {
         id: 'catalogue',
         title: 'Catalogue variant and toggle selection',
         render: () => (
@@ -662,6 +715,16 @@ export const cardEntries: GalleryEntry[] = [
               href="#item"
             />
             <SelectableShopCard />
+          </div>
+        )
+      },
+      {
+        id: 'discount-badge',
+        title: 'ShopDiscountBadge',
+        render: () => (
+          <div className={layout.row}>
+            <ShopDiscountBadge label="-20%" />
+            <ShopDiscountBadge label="-35%" size="lg" />
           </div>
         )
       },

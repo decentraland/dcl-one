@@ -4,7 +4,7 @@
 // grid, and a right-hand detail panel. Wearables + Emotes tabs. Data via the bridge relay
 // of fetchWearablesPage; equipping goes back through setAvatar.
 
-import { Button, EmptyState, KeyCap, MaskIcon, Skeleton } from '@dcl/one-ui'
+import { Button, EmptyState, KeyCap, MaskIcon, Skeleton, Tooltip } from '@dcl/one-ui'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { track } from '@explorer-core/lib/analytics'
 import { Chip, ColorPicker, HintsButton, OptionMenu, Pager, SearchField, Tabs, WearableCard, showConfirm, preloadRarityPanels, rarityPanel, rarityTile, type Rarity, type TabItem, NameSeal } from '../../design'
@@ -146,52 +146,61 @@ function CategoryTile({
   const [failed, setFailed] = useState(false)
   const filled = equipped != null
   return (
-    <button
-      type="button"
-      className={`${styles.slot} ${active ? styles.slotActive : ''}`.trim()}
-      aria-label={humanize(cat)}
-      aria-pressed={active}
-      onClick={onClick}
+    <Tooltip
+      appearance="hud"
+      surface="dark-bold"
+      tipClassName={styles.slotTip}
+      side="top"
+      content={(
+        <>
+          <span className={styles.tooltipTitle}>{humanize(cat)}</span>
+          {hider != null && <span className={styles.tooltipNote}>Hidden by <b>{categoryName(hider)}</b></span>}
+        </>
+      )}
     >
-      <span className={styles.slotSelected} aria-hidden="true" />
-      <span className={styles.slotIcon}><CategoryIcon category={cat} size={39} /></span>
-      <span
-        className={`${styles.slotThumb} ${filled ? '' : styles.slotEmpty}`.trim()}
-        style={filled ? { backgroundImage: `url(${rarityTile(equipped.rarity)})` } : undefined}
+      <button
+        type="button"
+        className={`${styles.slot} ${active ? styles.slotActive : ''}`.trim()}
+        aria-label={humanize(cat)}
+        aria-pressed={active}
+        onClick={onClick}
       >
-        {filled && equipped.thumbnail && !failed && (
-          <img className={styles.slotImg} src={equipped.thumbnail} alt="" onError={() => setFailed(true)} />
-        )}
-        <span className={styles.slotHover} aria-hidden="true" />
-      </span>
-      <span className={styles.tooltip} role="tooltip">
-        <span className={styles.tooltipTitle}>{humanize(cat)}</span>
-        {hider != null && <span className={styles.tooltipNote}>Hidden by <b>{categoryName(hider)}</b></span>}
-      </span>
-      {onToggleHide != null && (
+        <span className={styles.slotSelected} aria-hidden="true" />
+        <span className={styles.slotIcon}><CategoryIcon category={cat} size={39} /></span>
         <span
-          className={styles.hideToggle}
-          role="button"
-          aria-label={forced ? `Hide ${categoryName(cat)}` : `Show ${categoryName(cat)}`}
-          aria-pressed={forced}
-          onClick={(e) => { e.stopPropagation(); onToggleHide() }}
+          className={`${styles.slotThumb} ${filled ? '' : styles.slotEmpty}`.trim()}
+          style={filled ? { backgroundImage: `url(${rarityTile(equipped.rarity)})` } : undefined}
         >
-          <span className={styles.hideToggleInner} data-forced={forced}>
-            <MaskIcon src={forced ? visibleIcon : hiddenIcon} size={20} />
+          {filled && equipped.thumbnail && !failed && (
+            <img className={styles.slotImg} src={equipped.thumbnail} alt="" onError={() => setFailed(true)} />
+          )}
+          <span className={styles.slotHover} aria-hidden="true" />
+        </span>
+        {onToggleHide != null && (
+          <span
+            className={styles.hideToggle}
+            role="button"
+            aria-label={forced ? `Hide ${categoryName(cat)}` : `Show ${categoryName(cat)}`}
+            aria-pressed={forced}
+            onClick={(e) => { e.stopPropagation(); onToggleHide() }}
+          >
+            <span className={styles.hideToggleInner} data-forced={forced}>
+              <MaskIcon src={forced ? visibleIcon : hiddenIcon} size={20} />
+            </span>
           </span>
-        </span>
-      )}
-      {onUnequip != null && (
-        <span
-          className={styles.slotUnequip}
-          role="button"
-          aria-label={`Unequip ${humanize(cat)}`}
-          onClick={(e) => { e.stopPropagation(); onUnequip() }}
-        >
-          <MaskIcon src={closeIcon} size={10} />
-        </span>
-      )}
-    </button>
+        )}
+        {onUnequip != null && (
+          <span
+            className={styles.slotUnequip}
+            role="button"
+            aria-label={`Unequip ${humanize(cat)}`}
+            onClick={(e) => { e.stopPropagation(); onUnequip() }}
+          >
+            <MaskIcon src={closeIcon} size={10} />
+          </span>
+        )}
+      </button>
+    </Tooltip>
   )
 }
 

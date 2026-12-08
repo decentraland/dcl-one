@@ -78,3 +78,38 @@ groups:
         labels: {team: operators, severity: critical}
         annotations:
           summary: 'The {{ $labels.source }} mirror on {{ $labels.network }} has no fresh pass and its page count is stationary'
+      # The item offers' revisit thresholds (METRICS.md, "Item offers";
+      # DATABASE.md, "Known limit"): past either one the worst grouped item
+      # read the gate admits keeps too little margin under a second cold, so
+      # the design is revisited before the reads depend on it.
+      - alert: CatalystItemOfferHeapLarge
+        expr: >-
+          catalyst_shop_item_offer_heap_pages{job="catalyst-index"} > 1000
+          and on (instance)
+          (time() - dcl_job_last_success_timestamp_seconds{job="catalyst-index",worker="item-offer-refresh"} < 120)
+        for: 15m
+        labels: {team: operators, severity: warning}
+        annotations:
+          summary: 'shop.item_offer has {{ $value }} heap pages, past the 1,000 its grouped reads were sized for'
+      - alert: CatalystItemOfferNftOffersHigh
+        expr: >-
+          catalyst_shop_item_offer_nft_offers{job="catalyst-index"} > 16
+          and on (instance)
+          (time() - dcl_job_last_success_timestamp_seconds{job="catalyst-index",worker="item-offer-refresh"} < 120)
+        for: 15m
+        labels: {team: operators, severity: warning}
+        annotations:
+          summary: 'shop.item_offer stores {{ $value }} NFT offers, past the 16 its grouped reads were sized for'
+      # The refresh runs every second on whichever worker holds its lease.
+      # When no worker has finished one for 10 minutes, the stored offers stop
+      # following the trades, the gated reads go live as the journal grows,
+      # and the two alerts above go quiet with the refresh: this one says so.
+      - alert: CatalystItemOfferRefreshStale
+        expr: >-
+          time()
+          - max by (job) (dcl_job_last_success_timestamp_seconds{job="catalyst-index",worker="item-offer-refresh"})
+          > 600
+        for: 5m
+        labels: {team: operators, severity: warning}
+        annotations:
+          summary: 'No worker has finished an item offer refresh for {{ $value | humanizeDuration }}'

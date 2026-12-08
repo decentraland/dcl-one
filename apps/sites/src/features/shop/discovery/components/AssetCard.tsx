@@ -5,7 +5,7 @@
 import { useEffect, useState, type MouseEvent } from "react";
 import { Link } from "react-router";
 import { rarityDescription, rarityLabel } from "@shop/discovery/lib/rarity";
-import { ShopCard, ShopCardFavorite, ShopCart, ShopCreatorBadge, ShopView, useShopQuery, useThumbnailPublicBase } from "@dcl/one-ui";
+import { ShopCard, ShopCardFavorite, ShopCart, ShopCreatorBadge, ShopView, shopCreditsCoinUrl, useShopQuery, useThumbnailPublicBase } from "@dcl/one-ui";
 
 import { CardLink, DetailItem } from "./CardLink";
 import { shopCartDrawer } from "@shop/cart/drawer";
@@ -22,20 +22,18 @@ import { cardPrice, type CardPrice } from "@shop/discovery/cardPrice";
 import { useAfterHydration, useCreatorProfile, useSaleActive } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { t } from "@shop/discovery/intl";
 import type { CatalogItem } from "@shop/discovery/lib/catalogItem";
-import { genderIcon } from "../lib/itemIcons";
+import { categoryIcon, genderIcon } from "../lib/itemIcons";
 import { isListingForSale } from "@shop/discovery/lib/pricing";
 import { addressAvatarColor, avatarInitial } from "@web-core/profile/avatarColor";
 import { detailRouteFor } from "@shop/discovery/lib/routes";
-import { saleDiscountPct, saleUnitsHint } from "@shop/discovery/lib/sale";
+import { saleDiscountPct } from "@shop/discovery/lib/sale";
 import Icon from "./Icon";
-import CategoryFlap from "./CategoryFlap";
 import PriceTag, { formatCredits, formatCreditsFull } from "./PriceTag";
 import SaleTag from "./SaleTag";
 
 
 import { publicThumbnail, publicThumbnailSet } from "@web-core/thumbnail";
 import { sameOriginContentUrl } from "@web-core/catalyst/profile";
-import coin from "./assets/credits-coin.svg?url";
 import styles from "./AssetCard.module.css";
 import accessibility from "../../ShopAccessibility.module.css";
 
@@ -179,8 +177,8 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
   // assistive tech and out of the tab order: the overlay link is the one announced navigation.
   const viewPath = buyable ? null : detailPath;
   const genderIco = genderIcon(item.gender);
+  const flapIco = categoryIcon(item);
 
-  const unitsLeft = showSale ? saleUnitsHint(item.saleUnitsLeft) : null;
   const network = item.chainId === 1 || item.chainId === 11155111 ? "ethereum" : "polygon";
 
   const add = (e: MouseEvent) => {
@@ -199,7 +197,7 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
       showSale && price.compareAt ? (
         <span className={styles.price} data-variant="sale">
           <span className={styles.pricenow} data-testid="card-price-now" title={formatCreditsFull(price.credits)}>
-            <img className={styles.coin} src={coin} alt="" aria-hidden />
+            <img className={styles.coin} src={shopCreditsCoinUrl} alt="" aria-hidden />
             <span aria-hidden>{formatCredits(price.credits)}</span>
             <span className={accessibility.visuallyHidden}>{t("assetCard.credits", { count: price.credits })}</span>
           </span>
@@ -210,7 +208,7 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
         </span>
       ) : (
         <span className={styles.price} data-testid="card-price" title={formatCreditsFull(price.credits)}>
-          <img className={styles.coin} src={coin} alt="" aria-hidden />
+          <img className={styles.coin} src={shopCreditsCoinUrl} alt="" aria-hidden />
           <span aria-hidden>{formatCredits(price.credits)}</span>
           <span className={accessibility.visuallyHidden}>{t("assetCard.credits", { count: price.credits })}</span>
         </span>
@@ -233,9 +231,10 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
         href={detailPath ?? undefined}
         linkComponent={CardLink}
         favorite={<CardFav item={item} />}
+        // The design system's item-card flap (size=large), in the rarity's colour, with the category's glyph.
+        categoryIcon={flapIco ? <Icon name={flapIco} data-testid="card-flap-icon" /> : <span />}
         mediaBadges={
           <>
-            <CategoryFlap item={item} testId="card-flap" />
             {showSale && price.kind === "credits" && price.compareAt ? (
               <SaleTag pct={saleDiscountPct(price.compareAt, price.credits)} testId="card-sale-badge" />
             ) : null}
@@ -354,7 +353,6 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
             <CardViewLink to={viewPath} state={{ item }} />
           ) : null
         }
-        footer={unitsLeft != null ? <p className={styles.units}>{t("assetCard.unitsLeftAtThisPrice", { count: unitsLeft })}</p> : null}
       />
     </DetailItem.Provider>
   );
