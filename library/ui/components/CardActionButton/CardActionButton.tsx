@@ -14,7 +14,10 @@ type ToggleAppearance = {
    * and a MaskIcon alike; without it a MaskIcon keeps the size its caller gave it.
    */
   iconSize?: 16 | 20 | 24
-  /** Keeps the hover fill while pressed, for toggles whose pressed state is only their glyph (the HUD's Places votes). */
+  /**
+   * Keeps the hover fill while pressed, and gives a keyboard focus the same fill on any pointer, for toggles whose
+   * pressed state is only their glyph (the HUD's Places votes).
+   */
   pressedHover?: boolean
 }
 

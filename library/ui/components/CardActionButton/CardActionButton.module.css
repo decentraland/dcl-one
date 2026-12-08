@@ -139,7 +139,12 @@
     }
   }
 
-  /* Opt-in: a pressed toggle keeps the hover fill, where the pressed state shows only in its glyph. */
+  /* Opt-in: a pressed toggle keeps the hover fill, where the pressed state shows only in its glyph, and a keyboard
+     focus takes the same fill whatever the pointer. */
+  .root[data-appearance='toggle'][data-pressed-hover='true']:focus-visible:not(:disabled) {
+    background-color: var(--dcl-transparencies-white-20);
+  }
+
   @media (hover: hover) {
     .root[data-appearance='toggle'][data-viewport='desktop'][data-pressed-hover='true']:hover:not(:disabled) {
       background-color: var(--dcl-transparencies-white-20);

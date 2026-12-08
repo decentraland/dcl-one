@@ -30,6 +30,22 @@ async function hover(selector: string) {
   await moveTo(await center(selector))
 }
 
+// A key press first, so a scripted focus counts as a keyboard focus (:focus-visible).
+async function keyboard() {
+  await browser.session.send('Input.dispatchKeyEvent', {
+    type: 'rawKeyDown',
+    key: 'Shift',
+    code: 'ShiftLeft',
+    windowsVirtualKeyCode: 16
+  })
+  await browser.session.send('Input.dispatchKeyEvent', {
+    type: 'keyUp',
+    key: 'Shift',
+    code: 'ShiftLeft',
+    windowsVirtualKeyCode: 16
+  })
+}
+
 const look = (selector: string) =>
   evaluate<{ pressed: string | null; disabled: boolean; fill: string; outline: string }>(
     `(()=>{const b=document.querySelector(${JSON.stringify(selector)}),c=getComputedStyle(b);return{pressed:b.getAttribute('aria-pressed'),disabled:b.disabled,fill:c.backgroundColor,outline:c.outlineStyle+' '+c.outlineWidth}})()`
@@ -97,25 +113,48 @@ describe("when the pointer is on a Places card's vote toggles", () => {
   )
 
   it(
-    'should mark a keyboard focus with the outline, not the hover fill',
+    'should give a keyboard focus the hover fill and the outline, selected or not',
     async () => {
       await moveTo({ x: 10, y: 890 })
-      await browser.session.send('Input.dispatchKeyEvent', {
-        type: 'rawKeyDown',
-        key: 'Shift',
-        code: 'ShiftLeft',
-        windowsVirtualKeyCode: 16
-      })
-      await browser.session.send('Input.dispatchKeyEvent', {
-        type: 'keyUp',
-        key: 'Shift',
-        code: 'ShiftLeft',
-        windowsVirtualKeyCode: 16
-      })
+      await keyboard()
+      for (const [selector, pressed] of [
+        [LIKE, 'true'],
+        [DISLIKE, 'false'],
+        [FAVORITE, 'true']
+      ] as const) {
+        await evaluate(`document.querySelector(${JSON.stringify(selector)}).focus()`)
+        await settle()
+        expect(await evaluate<boolean>(`document.activeElement.matches(':focus-visible')`)).toBe(
+          true
+        )
+        expect(await look(selector)).toMatchObject({ pressed, fill: HOVER, outline: 'solid 2px' })
+      }
+    },
+    TIMEOUT
+  )
+
+  it(
+    'should give a disabled toggle no focus and no fill while its vote is in flight',
+    async () => {
+      await hover(DISLIKE)
+      const point = await center(DISLIKE)
+      for (const type of ['mousePressed', 'mouseReleased'])
+        await browser.session.send('Input.dispatchMouseEvent', {
+          type,
+          ...point,
+          button: 'left',
+          clickCount: 1
+        })
+      await moveTo({ x: 10, y: 890 })
+      await keyboard()
       await evaluate(`document.querySelector(${JSON.stringify(LIKE)}).focus()`)
       await settle()
-      expect(await evaluate<boolean>(`document.activeElement.matches(':focus-visible')`)).toBe(true)
-      expect(await look(LIKE)).toMatchObject({ pressed: 'true', fill: REST, outline: 'solid 2px' })
+      expect(
+        await evaluate<boolean>(
+          `document.activeElement === document.querySelector(${JSON.stringify(LIKE)})`
+        )
+      ).toBe(false)
+      expect(await look(LIKE)).toMatchObject({ disabled: true, fill: REST })
     },
     TIMEOUT
   )
@@ -123,6 +162,18 @@ describe("when the pointer is on a Places card's vote toggles", () => {
 
 describe("when a touch taps a Places card's selected toggle", () => {
   beforeEach(() => open(true), TIMEOUT)
+
+  it(
+    'should still give a keyboard focus the hover fill on a pointer that cannot hover',
+    async () => {
+      expect(await evaluate<boolean>(`matchMedia('(hover: hover)').matches`)).toBe(false)
+      await keyboard()
+      await evaluate(`document.querySelector(${JSON.stringify(LIKE)}).focus()`)
+      await settle()
+      expect(await look(LIKE)).toMatchObject({ pressed: 'true', fill: HOVER, outline: 'solid 2px' })
+    },
+    TIMEOUT
+  )
 
   it(
     'should leave no hover fill behind on the toggle',

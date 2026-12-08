@@ -119,7 +119,7 @@ describe('when a CardActionButton uses the toggle appearance', () => {
     })
   })
 
-  it('should give a pressed toggle the hover fill only when it opts in with pressedHover', async () => {
+  it('should give a pressed toggle the hover and keyboard focus fill only when it opts in with pressedHover', async () => {
     await open(1440)
     const hovered = async (name: string) => {
       const point = await b.evaluate<{ x: number; y: number }>(
@@ -135,6 +135,27 @@ describe('when a CardActionButton uses the toggle appearance', () => {
     )
     expect(await hovered('pressed')).toBe(rest)
     expect(await hovered('pressed-hover')).toBe('rgba(255, 255, 255, 0.2)')
+    await b.session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 })
+    // a keyboard focus fills only the opted-in toggle too
+    await b.session.send('Input.dispatchKeyEvent', {
+      type: 'rawKeyDown',
+      key: 'Shift',
+      code: 'ShiftLeft',
+      windowsVirtualKeyCode: 16
+    })
+    await b.session.send('Input.dispatchKeyEvent', {
+      type: 'keyUp',
+      key: 'Shift',
+      code: 'ShiftLeft',
+      windowsVirtualKeyCode: 16
+    })
+    const focused = (name: string) =>
+      b.evaluate<string>(
+        `(()=>{const e=document.querySelector('[data-hover="${name}"]');e.focus();return getComputedStyle(e).backgroundColor})()`
+      )
+    expect(await focused('pressed')).toBe(rest)
+    expect(await focused('pressed-hover')).toBe('rgba(255, 255, 255, 0.2)')
+    await b.evaluate('document.activeElement.blur()')
     await b.session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 })
   })
 
