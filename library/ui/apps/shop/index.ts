@@ -15,7 +15,6 @@ export { ShopLoadMore } from './ShopLoadMore'
 export { ShopIndexNotice } from './ShopIndexNotice'
 export {
   ShopBuyManaDialog,
-  buyManaAmount,
   type ShopBuyManaDialogProps,
   type ShopBuyManaNetwork,
   type ShopBuyManaOutcome,
