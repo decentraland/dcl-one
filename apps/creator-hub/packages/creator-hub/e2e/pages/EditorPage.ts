@@ -14,9 +14,7 @@ export class EditorPage {
     await expect(this.page.locator('[data-testid="editor-page"]')).toBeVisible({
       timeout: SCENE_READY_TIMEOUT,
     });
-    await expect(this.page.locator('[data-testid="editor-page-iframe"]')).toBeVisible({
-      timeout: SCENE_READY_TIMEOUT,
-    });
+    await expect(this.page.locator('[data-testid="editor-page-iframe"]')).toBeVisible();
     await expect(this.page.locator('[data-testid="install-backdrop"]:visible')).toHaveCount(0, {
       timeout: SCENE_READY_TIMEOUT,
     });
