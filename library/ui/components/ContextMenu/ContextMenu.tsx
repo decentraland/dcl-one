@@ -295,8 +295,7 @@ function ToggleItem({
         const label = (event.target as HTMLElement).closest('label')
         if (!label || !event.currentTarget.contains(label)) change(!on)
         if (pressedWith(event) === 'pointer') {
-          // The row and its switch take the focus on a pointer click, the switch once the label's click is done: a
-          // later key press would ring it, and Space would press it again.
+          // The row takes the focus on a pointer click: a later key press would ring it, and Space would press it again.
           const row = event.currentTarget
           setTimeout(() => {
             if (document.activeElement instanceof HTMLElement && row.contains(document.activeElement)) document.activeElement.blur()
@@ -305,7 +304,8 @@ function ToggleItem({
       }}
       onKeyDown={(event) => {
         if (event.target !== event.currentTarget || (event.key !== 'Enter' && event.key !== ' ')) return
-        change(!on)
+        // A held key toggles once, as a native switch does; its repeats are taken all the same.
+        if (!event.repeat) change(!on)
         taken.current.add(event.key)
         event.preventDefault()
         event.stopPropagation()
@@ -317,17 +317,11 @@ function ToggleItem({
     >
       {item.icon != null && <span className={styles.icon} aria-hidden="true">{item.icon}</span>}
       <span className={styles.label}>{item.label}</span>
-      {/* The Switch is a label of its own, so the row is not one: a click beside the switch toggles it. The row is the
-          Tab stop, so the switch is none. */}
-      <Switch
-        appearance="hud"
-        checked={on}
-        onCheckedChange={change}
-        label={name ?? 'Toggle'}
-        labelHidden
-        tabIndex={-1}
-        disabled={item.disabled}
-      />
+      {/* The row is the control (a menuitemcheckbox, whose children are presentational): the switch only shows its
+          state. Inert, it takes no focus or click, which lands on the row, and hidden, it is no second control. */}
+      <span className={styles.toggleMark} aria-hidden="true" inert>
+        <Switch appearance="hud" checked={on} onCheckedChange={change} label={name ?? 'Toggle'} labelHidden tabIndex={-1} disabled={item.disabled} />
+      </span>
     </div>
   )
 }
