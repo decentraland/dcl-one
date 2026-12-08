@@ -3931,14 +3931,32 @@ The job then waits out the rest of the interval. Otherwise it passes at
 once: no pass yet, a cursor to resume, another source, an incomplete last
 pass, or one an interval old. A fail-open leg (worlds, events) that skipped
 a page or row records `last_pass_at` with `last_pass_complete = false`, so a
-restart after it retries at once. The wait never exceeds one interval: a
-negative age (the clock stepped back at a failover) counts as none.
+restart after it retries at once. A last pass past the database clock (the
+clock stepped back at a failover) is due too, so deferrals never chain. That
+costs at most one extra pass, whose end writes `last_pass_at` from the
+current clock.
 
 A deferred run reads no upstream page and writes nothing: no row, no pass
 marker, no `RECLAIM_LOCAL`. Its job report reads `deferred: a complete pass
 ran within the interval; next run in N s`, and it counts as a successful pass
 (METRICS.md). The catalogue is as fresh as on a process that never restarted,
 and `/api/status` reports the lag of the last complete pass.
+
+**Forcing a pass.** A restart does not re-run a mirror whose last complete
+pass is younger than its interval. To make the next start pass at once (a
+deploy that changes `extract_place` or the upsert, or an upstream fix to pick
+up), clear the row's `last_pass_at`, then restart:
+
+```sql
+UPDATE explore.mirror_state SET last_pass_at = NULL WHERE mirror = 'places';
+```
+
+The deferral needs `last_pass_at`, and only `/api/status` shows it besides;
+the pass writes it again at its end. The statement needs a role that may
+write `explore.mirror_state`. Do not set `last_pass_complete = false`
+for this: the credits stay goals read the `events` row's publication window
+only while it is true, so every upstream event would leave their evidence
+until the next complete pass.
 
 **The derived rows' indexes.**
 

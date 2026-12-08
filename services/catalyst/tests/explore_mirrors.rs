@@ -3402,8 +3402,10 @@ async fn a_deferred_mirror_passes_once_the_rest_of_its_interval_ran_out() {
 /// Only a complete pass from the same source, younger than the interval and
 /// with no pass in flight, defers the next one. Anything else passes at
 /// once, as every start did before: no pass yet, a cursor to resume, another
-/// source, an incomplete last pass (even after a recent complete one), or a
-/// last pass an interval old.
+/// source, an incomplete last pass (even after a recent complete one), a last
+/// pass an interval old, a last pass past the database clock (the clock
+/// stepped back), or a complete one whose `last_pass_at` an operator cleared
+/// to force a pass (DATABASE.md).
 #[tokio::test]
 async fn a_mirror_passes_at_once_without_a_recent_complete_pass_from_its_source() {
     let Some(db) = db::scratch_database().await else {
@@ -3504,6 +3506,31 @@ async fn a_mirror_passes_at_once_without_a_recent_complete_pass_from_its_source(
         ),
         "a last pass an interval old"
     );
-    assert_eq!(runs.load(Ordering::SeqCst), 5);
+
+    set("UPDATE explore.mirror_state SET last_pass_at = timezone('UTC', now()) + interval '5 minutes' WHERE mirror = $1").await;
+    assert!(
+        matches!(
+            scheduled(base.clone()).await,
+            mirror_state::Scheduled::Ran(())
+        ),
+        "a last pass past the clock (the clock stepped back)"
+    );
+
+    // A complete pass a minute old defers; clearing its `last_pass_at`, and
+    // nothing else, makes the next start pass.
+    set("UPDATE explore.mirror_state SET last_pass_at = timezone('UTC', now()) - interval '1 minute' WHERE mirror = $1").await;
+    assert!(matches!(
+        scheduled(base.clone()).await,
+        mirror_state::Scheduled::Deferred(_)
+    ));
+    set("UPDATE explore.mirror_state SET last_pass_at = NULL WHERE mirror = $1").await;
+    assert!(
+        matches!(
+            scheduled(base.clone()).await,
+            mirror_state::Scheduled::Ran(())
+        ),
+        "a complete pass whose last_pass_at was cleared"
+    );
+    assert_eq!(runs.load(Ordering::SeqCst), 7);
     db.teardown().await;
 }

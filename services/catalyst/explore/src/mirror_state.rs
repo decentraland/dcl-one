@@ -191,10 +191,11 @@ pub async fn deferral(
 }
 
 /// The rest of `interval` after a pass `age_ms` old; `None` once it is due.
-/// A negative age (the database clock stepped back, a failover) counts as
-/// none, so the wait never exceeds one interval.
+/// A negative age (the database clock stepped back, a failover) is due too,
+/// so deferrals never chain until the clock catches up: a rare extra pass
+/// costs less than that stall.
 fn rest_of_interval(age_ms: i64, interval: Duration) -> Option<Duration> {
-    let age = Duration::from_millis(u64::try_from(age_ms).unwrap_or(0));
+    let age = Duration::from_millis(u64::try_from(age_ms).ok()?);
     interval.checked_sub(age).filter(|rest| !rest.is_zero())
 }
 
@@ -448,9 +449,10 @@ mod tests {
     }
 
     #[test]
-    fn a_clock_stepped_back_waits_one_interval_at_most() {
+    fn a_clock_stepped_back_passes_at_once() {
         assert_eq!(rest_of_interval(0, HOUR), Some(HOUR));
-        assert_eq!(rest_of_interval(-5_000, HOUR), Some(HOUR));
-        assert_eq!(rest_of_interval(i64::MIN, HOUR), Some(HOUR));
+        assert_eq!(rest_of_interval(-1, HOUR), None);
+        assert_eq!(rest_of_interval(-5_000, HOUR), None);
+        assert_eq!(rest_of_interval(i64::MIN, HOUR), None);
     }
 }
