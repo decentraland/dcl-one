@@ -468,7 +468,7 @@ policy (`library/ui/figma/test/workflows.test.ts`).
 | `RUNNER_LINUX_X86_UBUNTU_24_04_16CORE` | `ubuntu-24.04-16core` | 3 | bevy-explorer-ci (3) |
 | `RUNNER_LINUX_X86` | `ubuntu-26.04` | 58 | apis-sites-compile (2), apis-sites-images (4), bevy-explorer-ci (6), bevy-explorer-ci-status (3), bevy-explorer-e2e, bevy-explorer-headless, bevy-explorer-images (2), bevy-explorer-scenes, cast-presenter, creator-hub-asset-packs (2), creator-hub-build, creator-hub-ci (2), creator-hub-inspector, creator-hub-lint, creator-hub-tests, creator-hub-typechecking, development (7), gateway-images, message-router, multiplayer-images (2), protocol, rust-deps, scene-insights-images (2), scene-supervisor-images, sdk (3), sdk-release, social-captures, social-voice-release, structure (2), ui-library (3), uuav |
 | `RUNNER_LINUX_ARM_UBUNTU_22_04` | `ubuntu-22.04-arm` | 1 | bevy-explorer-headless-build |
-| `RUNNER_LINUX_ARM` | `ubuntu-26.04-arm` | 7 | apis-sites-compile, apis-sites-images, bevy-explorer-images, gateway-images, multiplayer-images, scene-insights-images, scene-supervisor-images |
+| `RUNNER_LINUX_ARM` | `ubuntu-26.04-arm` | 8 | apis-sites-compile, apis-sites-images, bevy-explorer-images, gateway-images, multiplayer-images, profile-images-images, scene-insights-images, scene-supervisor-images |
 | `RUNNER_WINDOWS` | `windows-2025` | 2 | bevy-explorer-e2e, uuav |
 | `RUNNER_WINDOWS_16CORE` | `windows-2025-16core` | 2 | bevy-explorer-ci, bevy-explorer-headless-build |
 | `RUNNER_MACOS` | `macos-15` | 3 | development (3) |

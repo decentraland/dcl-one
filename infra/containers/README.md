@@ -74,7 +74,13 @@ are external. Explorer images: pipeline.
   renderer, the Explorer's `avatar_render`; the profile-images image does (`.#image-profile-images`,
   `infra/containers/profile-images.nix`, AMD64 and ARM64): the same `catalyst`, the renderer and its
   scene sidecar built by `infra/packages/avatar-render.nix`, and Mesa's software Vulkan driver, lavapipe,
-  so it needs no GPU. Run it from the same commit as the APIs image. It sets
+  so it needs no GPU. Run it from the same commit as the APIs image. `profile-images-images.yml` builds
+  it for linux/arm64 alone and publishes it to `QUAY_PROFILE_IMAGES_REPOSITORY`: on `main` it runs for
+  every commit that changes its `catalyst`, its renderer's Nix inputs or the image, so the newest
+  published build at or before an APIs commit has that commit's `catalyst`. A change to the Explorer's
+  Rust source alone reaches the image with the next such commit. Its smoke test runs
+  `profile-images --help` and draws a base avatar in the image with a read-only root and two CPUs. Pull
+  requests build it when its Nix inputs change. It sets
   `PROFILE_IMAGES_AVATAR_RENDER_BIN`, `PROFILE_IMAGES_RENDER_BATCH=1`, `STORAGE_ROOT_FOLDER=/data/content`
   and `PROFILE_IMAGES_CACHE_DIR=/tmp/profile-images` (the renderer's scratch and downloaded wearables), so
   mount `serve`'s blob volume at `/data` and a writable `/tmp`. Its entrypoint is `tini`, which runs
