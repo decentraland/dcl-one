@@ -691,6 +691,52 @@ async fn peer(holds: std::sync::Arc<Holds>) -> String {
 }
 
 #[tokio::test]
+async fn a_profile_the_claim_had_no_time_to_ask_about_goes_back_uncounted() {
+    // A source that takes connections and never answers: each question waits
+    // out the request limit (1 s in tests), so the claim's 2.5 s wait fits two
+    // waves of four, and the rest of a batch of sixteen is not asked.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut open = Vec::new();
+        while let Ok((socket, _)) = listener.accept().await {
+            open.push(socket);
+        }
+    });
+    let sources = vec![format!("http://{addr}/content")];
+    let http = crate::content::sync::sources_http_client(&sources).unwrap();
+    let Some(f) = fixture_with(Stub::default(), 16, Some(Peers::new(http, sources))).await else {
+        return;
+    };
+    let ids: Vec<String> = (0..16).map(|_| entity("n")).collect();
+    for (at, id) in (1..).zip(&ids) {
+        deploy(&f.pool, id, Some(&avatar()), at).await;
+    }
+    let mut runs = JoinSet::new();
+    f.worker.fill(&mut runs).await.unwrap();
+    while runs.join_next().await.is_some() {}
+    let (mut unsure, mut unasked) = (0, 0);
+    for id in &ids {
+        let (state, attempts, alone, error) = job(&f.pool, id).await;
+        let error = error.unwrap();
+        assert_eq!((state.as_str(), attempts), ("queued", 0), "{error}");
+        if error.contains("not asked before the claim's wait ran out") {
+            // Uncounted and not alone: nothing failed.
+            assert!(!alone);
+            unasked += 1;
+        } else {
+            assert!(alone && error.contains("no answer in 1000 ms"), "{error}");
+            unsure += 1;
+        }
+    }
+    assert!(
+        unsure >= 4 && unasked >= 4,
+        "{unsure} unsure, {unasked} not asked"
+    );
+    assert!(f.stub.runs.lock().is_empty());
+}
+
+#[tokio::test]
 async fn with_an_origin_a_profile_the_sync_sources_hold_is_left_to_it() {
     let ((first, first_file), (moved, moved_file)) = (synced(), synced());
     let ((second, second_file), (reused, reused_file)) = (synced(), synced());

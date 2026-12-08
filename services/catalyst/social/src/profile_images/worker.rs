@@ -13,14 +13,14 @@
 //! ([`FAMILIES`]: the open jobs and the age of the oldest due one). What
 //! deploys them can also ask whether a worker is able to draw ([`Health`]).
 //!
-//! Before a job reaches the renderer the worker looks at its entity
-//! ([`Worker::judge`]): a replaced profile, pictures already stored, a
-//! profile that carries its own and an avatar another entity was already
-//! drawn with all close the job without a render. With an origin
-//! (`PROFILE_IMAGES_ORIGIN_URL`), so does a profile the sync sources hold
-//! ([`super::peers`]): the origin draws it, and only the profiles deployed
-//! here are drawn; sources that cannot say give the job back as a failed
-//! download does. A run stores each avatar's
+//! Before a job reaches the renderer the worker looks at its entity. A
+//! replaced profile, pictures already stored and a profile that carries its
+//! own close the job first, with no question to anyone ([`Worker::screen`]).
+//! Then, with an origin (`PROFILE_IMAGES_ORIGIN_URL`), a profile the sync
+//! sources hold ([`super::peers`]) is the origin's to draw, so only the
+//! profiles deployed here are drawn; sources that cannot say give the job
+//! back as a failed download does. Last, an avatar another entity was
+//! already drawn with keeps that entity's pictures ([`Worker::judge`]). A run stores each avatar's
 //! two pictures and closes its job in one transaction. An entry a shared run
 //! wrote nothing for runs again alone, uncounted, whether the renderer
 //! refused an avatar, ran out of time or crashed; alone, a job is retried
