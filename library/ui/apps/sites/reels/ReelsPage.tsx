@@ -85,7 +85,7 @@ export function ReelsEmpty({
       subtitle={copy[1]!}
       actions={
         onRetry ? (
-          <Button variant="outline" onClick={onRetry}>
+          <Button variant="outline" size="lg" onClick={onRetry}>
             Try again
           </Button>
         ) : null

@@ -86,7 +86,10 @@ describe('Reels', () => {
       const retry = vi.fn()
       render(<ReelsEmpty reason="unavailable" onRetry={retry} />)
       expect(screen.getByText('Reels is temporarily unavailable')).toBeInTheDocument()
-      await userEvent.click(screen.getByRole('button', { name: 'Try again' }))
+      const tryAgain = screen.getByRole('button', { name: 'Try again' })
+      // The large empty state's action is the 48px button, as on the other profile tabs.
+      expect(tryAgain).toHaveAttribute('data-size', 'lg')
+      await userEvent.click(tryAgain)
       expect(retry).toHaveBeenCalledTimes(1)
     })
   })
