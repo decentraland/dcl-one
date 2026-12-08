@@ -437,9 +437,11 @@ export const Minimap = memo(function Minimap({
             onBlur={(e) => {
               if (e.relatedTarget instanceof Node && !e.currentTarget.contains(e.relatedTarget)) setSettingsOpen(false)
             }}
-            // Shift+Tab from the menu stops on its button and closes the menu.
+            // Shift+Tab from the menu stops on its button and closes the menu. From a submenu it is left to the browser,
+            // which moves back to the submenu's row in the menu.
             onKeyDown={(e) => {
               if (!settingsOpen || e.key !== 'Tab' || !e.shiftKey || e.target === settingsButton.current) return
+              if (e.target instanceof Element && e.target.closest('[role="menu"]')?.parentElement?.closest('[role="menu"]') != null) return
               e.preventDefault()
               settingsButton.current?.focus({ preventScroll: true })
               setSettingsOpen(false)

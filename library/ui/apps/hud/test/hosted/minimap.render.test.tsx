@@ -330,6 +330,17 @@ describe('minimap menu, closing', () => {
     expect(dispatchCancelLayer()).toBe(false)
   })
 
+  it('Shift+Tab from a submenu row is left to the browser and keeps the menu open', async () => {
+    const session = fakeSession()
+    await renderSettled(<Minimap minimap={{ ...session.minimap, linkRealm: DEFAULT_REALM }} map={session.map} sceneTitle="" setEngineViewport={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Minimap settings' }), { detail: 0 })
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Minimap settings' }))
+    const camera = screen.getByRole('menuitemradio', { name: 'Rotate with camera' })
+    expect(fireEvent.keyDown(camera, { key: 'Tab', shiftKey: true })).toBe(true)
+    expect(screen.getByRole('menu', { name: 'Minimap settings' })).toBeInTheDocument()
+    expect(screen.getByRole('menuitemradio', { name: 'Rotate with camera' })).toBeInTheDocument()
+  })
+
   it('Shift+Tab on its button leaves the menu open for the blur to close', async () => {
     const session = fakeSession()
     await renderSettled(<Minimap minimap={{ ...session.minimap, linkRealm: DEFAULT_REALM }} map={session.map} sceneTitle="" setEngineViewport={vi.fn()} />)
