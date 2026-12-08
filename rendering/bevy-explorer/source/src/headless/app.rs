@@ -175,9 +175,9 @@ pub fn assemble(
         // manager; no clip or sound is ever loaded here
         .add_plugins(EmoteMetadataPlugin)
         // the render-free part of the avatar stack: foreign avatar bevy transforms (without
-        // these, engine-side position logic — scene membership, avatar colliders, trigger
-        // areas — sees every remote player at the origin), profile info and emote reports
-        // in scene crdt
+        // these, engine-side position logic such as scene membership sees every remote player
+        // at the origin), the avatar colliders trigger areas test players against (on a
+        // server, remote players only), profile info and emote reports in scene crdt
         .add_plugins(AvatarCorePlugin)
         .add_plugins(DuiPlugin)
         .add_plugins(SystemBridgePlugin { bare: true });

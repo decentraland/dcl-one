@@ -23,6 +23,25 @@ use system_bridge::{AvatarModifierState, SystemApi};
 
 use crate::hover_glow::{apply_hover_glow, set_glow_target, HoverGlow};
 
+/// Keeps `AvatarColliders` on the players, for trigger areas and pointer picking. Render-free:
+/// the headless engine adds it through `AvatarCorePlugin`.
+pub struct AvatarColliderCorePlugin {
+    /// Whether the primary user gets a collider. A server's primary user is a placeholder that
+    /// stands at its scene, not a player, so it must not enter trigger areas.
+    pub primary_player: bool,
+}
+
+#[derive(Resource)]
+struct PrimaryPlayerCollider(bool);
+
+impl Plugin for AvatarColliderCorePlugin {
+    fn build(&self, app: &mut App) {
+        app.insert_resource(PrimaryPlayerCollider(self.primary_player));
+        app.add_systems(Update, update_avatar_colliders.in_set(SceneSets::PostInit));
+    }
+}
+
+/// The client-only part: hover glow, player clicks and avatar modifier requests.
 pub struct AvatarColliderPlugin;
 
 impl Plugin for AvatarColliderPlugin {
@@ -33,7 +52,6 @@ impl Plugin for AvatarColliderPlugin {
         app.add_systems(
             Update,
             (
-                update_avatar_colliders.in_set(SceneSets::PostInit),
                 (
                     clean_player_clicked_senders,
                     collect_player_clicked_senders.run_if(on_event::<RpcCallEvent>),
@@ -55,13 +73,18 @@ fn update_avatar_colliders(
     foreign_players: Query<(Entity, &ForeignPlayer, &GlobalTransform)>,
     primary_player: Query<(Entity, &GlobalTransform), With<PrimaryUser>>,
     transports: Query<&Transport>,
+    primary_player_collider: Res<PrimaryPlayerCollider>,
 ) {
     let mut positions = foreign_players
         .iter()
         .filter(|(_, player, _)| player.has_pulse_transport(&transports))
         .map(|(e, f, t)| (f.scene_id, (e, t)))
         .collect::<HashMap<_, _>>();
-    if let Ok((e, gt)) = primary_player.single() {
+    if let Some((e, gt)) = primary_player
+        .single()
+        .ok()
+        .filter(|_| primary_player_collider.0)
+    {
         positions.insert(SceneEntityId::PLAYER, (e, gt));
     }
 
@@ -278,6 +301,7 @@ mod tests {
             .init_resource::<ServerSceneRooms>()
             .init_resource::<SceneMessageTraffic>()
             .init_resource::<AvatarColliders>()
+            .insert_resource(PrimaryPlayerCollider(true))
             .add_event::<RpcCallEvent>()
             .add_event::<ChatReactionEvent>()
             .add_event::<SystemApi>()
@@ -376,5 +400,87 @@ mod tests {
 
         join(pulse);
         check(&mut app, true);
+    }
+
+    /// The server shape of the collider core alone (no pointer, input or highlight state): a
+    /// remote player seen over Pulse gets a collider, the placeholder primary user none.
+    #[test]
+    fn server_colliders_cover_remote_players_but_not_the_placeholder_player() {
+        let mut app = App::new();
+        app.insert_resource(NoRenderApp)
+            .init_resource::<Time>()
+            .init_resource::<CurrentRealm>()
+            .init_resource::<PreviewMode>()
+            .init_resource::<SceneRoomConnection>()
+            .init_resource::<ServerSceneRooms>()
+            .init_resource::<SceneMessageTraffic>()
+            .init_resource::<AvatarColliders>()
+            .add_event::<RpcCallEvent>()
+            .add_event::<ChatReactionEvent>()
+            .add_event::<SystemApi>()
+            .add_plugins(GlobalCrdtPlugin)
+            .add_plugins(AvatarColliderCorePlugin {
+                primary_player: false,
+            });
+        let context = app.world().resource::<CrdtContexts>().shared();
+        let updates = app
+            .world()
+            .get::<GlobalCrdtState>(context)
+            .unwrap()
+            .get_sender();
+        let (sender, _) = tokio::sync::mpsc::channel(1);
+        let pulse = app
+            .world_mut()
+            .spawn(Transport {
+                transport_type: TransportType::Pulse,
+                sender,
+                control: None,
+                context,
+            })
+            .id();
+        updates
+            .try_send(
+                PlayerUpdate {
+                    transport_id: pulse,
+                    address: "0x2222222222222222222222222222222222222222"
+                        .parse()
+                        .unwrap(),
+                    message: PlayerMessage::Joined,
+                }
+                .into(),
+            )
+            .unwrap();
+        app.update();
+        let player = app
+            .world_mut()
+            .query_filtered::<Entity, With<ForeignPlayer>>()
+            .single(app.world())
+            .unwrap();
+        app.world_mut()
+            .entity_mut(player)
+            .insert(GlobalTransform::from_xyz(4.0, 0.0, 0.0));
+        app.world_mut().spawn((
+            PrimaryUser::default(),
+            GlobalTransform::from_xyz(-4.0, 0.0, 0.0),
+        ));
+        app.update();
+
+        let mut hit_at = |x: f32| {
+            app.world_mut()
+                .resource_mut::<AvatarColliders>()
+                .collider_data
+                .cast_ray_nearest(
+                    Vec3::new(x, PLAYER_COLLIDER_HEIGHT * 0.5, -3.0),
+                    Vec3::Z,
+                    6.0,
+                    ColliderLayer::ClPlayer as u32 | ColliderLayer::ClMainPlayer as u32,
+                    true,
+                    false,
+                    None,
+                )
+                .is_some()
+        };
+        assert!(hit_at(4.0), "the remote player has a collider");
+        assert!(!hit_at(-4.0), "the placeholder primary user has none");
     }
 }
