@@ -17452,7 +17452,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/events.test.tsx",
-      "sha256": "5e5b0ce8d1890f6ef766f85d7223f90994409950a538fadc7d7eee14ad772e26"
+      "sha256": "9c46ea96a9d8a6d4a8d262759e12793b85a441059a24459822d85ca496afe84c"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/eventsStore.test.ts",
