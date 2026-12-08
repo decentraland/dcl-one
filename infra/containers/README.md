@@ -738,6 +738,8 @@ Keep the pre-migration database backup: old binaries cannot read stable world ba
 keys, so rollback must restore the matching backup. See `DATABASE.md` for the
 retention and token-remint behavior.
 
+Live player counts upgrade: a place's or world's `user_count` and the `most_active` order now come from the presence collector's snapshot alone, never from the figure the old places service reports. Without a collector every count reads 0, and the `mirror` and `island` postures leave it off. Set `PRESENCE_COLLECTOR_ENABLED=true` on at least one replica that runs fleet jobs, and the same `PRESENCE_SNAPSHOT_INTERVAL_SECS` on every process on the database. A process with its own collector off logs a startup line saying so. A missing, stale or unreadable snapshot is logged at runtime and counted in `dcl_places_live_counts_reads_total{outcome}`; [Player counts](../../services/catalyst/docs/places.md#player-counts) has the details.
+
 ### Pulse generation ownership
 
 `catalyst pulse` requires `DATABASE_URL` and a deployment audience in
