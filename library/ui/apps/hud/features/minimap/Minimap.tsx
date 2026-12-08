@@ -55,7 +55,8 @@ import type { EngineViewportRegion, MinimapStyle } from '@explorer-core/engine/p
 import { hudInsetRef } from '../../lib/hudInset'
 import { registerCancelLayer } from '@explorer-core/lib/cancelLayers'
 import styles from './Minimap.module.css'
-import { DclLogo, MaskIcon, pressedWith, type PressedWith } from '@dcl/one-ui'
+import { DclLogo, MaskIcon } from '@dcl/one-ui'
+import { pressedWith, releasePointerFocus, type PressedWith } from '../../lib/pressedWith'
 
 /** Side of the square map, before --ui-scale: the panel's inner width (--minimap-map in the module). */
 const MAP_SIZE = 240
@@ -255,10 +256,14 @@ export const Minimap = memo(function Minimap({
   const canZoomIn = visibleMeters > MIN_VISIBLE_METERS
   const canZoomOut = visibleMeters < MAX_VISIBLE_METERS
 
-  // A focus inside the menu goes back to its button as it closes, so it does not drop to the page.
+  // Opened from the keyboard, a focus inside the menu goes back to its button as it closes, so it does not drop to
+  // the page. Opened with the pointer, nothing keeps the focus, so the game's next Space or Enter presses nothing.
+  const settingsByKeyboard = useRef(false)
   const closeSettings = useCallback(() => {
     const focused = document.activeElement
-    if (focused !== settingsButton.current && settingsRef.current?.contains(focused)) settingsButton.current?.focus({ preventScroll: true })
+    if (settingsByKeyboard.current && focused !== settingsButton.current && settingsRef.current?.contains(focused)) {
+      settingsButton.current?.focus({ preventScroll: true })
+    }
     setSettingsOpen(false)
   }, [])
 
@@ -432,15 +437,29 @@ export const Minimap = memo(function Minimap({
             onBlur={(e) => {
               if (e.relatedTarget instanceof Node && !e.currentTarget.contains(e.relatedTarget)) setSettingsOpen(false)
             }}
+            // Shift+Tab from the menu stops on its button and closes the menu.
+            onKeyDown={(e) => {
+              if (!settingsOpen || e.key !== 'Tab' || !e.shiftKey || e.target === settingsButton.current) return
+              e.preventDefault()
+              settingsButton.current?.focus({ preventScroll: true })
+              setSettingsOpen(false)
+            }}
           >
             <button
               ref={settingsButton}
               type="button"
               className={`${styles.iconButton} ${styles.menuButton}`}
               onClick={(e) => {
+                releasePointerFocus(e)
                 if (settingsOpen) return closeSettings()
-                setSettingsFrom(pressedWith(e))
+                const from = pressedWith(e)
+                settingsByKeyboard.current = from === 'keyboard'
+                setSettingsFrom(from)
                 setSettingsOpen(true)
+              }}
+              // Tab closes the menu from its button and moves on, as the chat menus do; the menu comes next in the page.
+              onKeyDown={(e) => {
+                if (settingsOpen && e.key === 'Tab' && !e.shiftKey) setSettingsOpen(false)
               }}
               aria-label="Minimap settings"
               aria-expanded={settingsOpen}

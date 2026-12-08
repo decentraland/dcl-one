@@ -285,14 +285,60 @@ describe('minimap menu, closing', () => {
     expect(dispatchCancelLayer()).toBe(false)
   })
 
-  it('opened with a pointer, leaves the focus where it was', async () => {
+  it('opened with a pointer, keeps no focus on its button, nor gives it back after Reload Scene or Cancel', async () => {
     const session = fakeSession()
     await renderSettled(<Minimap minimap={{ ...session.minimap, linkRealm: DEFAULT_REALM }} map={session.map} sceneTitle="" setEngineViewport={vi.fn()} />)
     const button = screen.getByRole('button', { name: 'Minimap settings' })
+    // A mouse press focuses what it presses in Chromium; jsdom does not, so the test does it.
     button.focus()
     fireEvent.click(button, { detail: 1 })
     expect(screen.getByRole('menu', { name: 'Minimap settings' })).toBeInTheDocument()
+    expect(document.activeElement).not.toBe(button)
+    const reload = screen.getByRole('menuitem', { name: 'Reload Scene' })
+    reload.focus()
+    fireEvent.click(reload, { detail: 1 })
+    expect(screen.queryByRole('menu', { name: 'Minimap settings' })).toBeNull()
+    expect(document.activeElement).not.toBe(button)
+
+    button.focus()
+    fireEvent.click(button, { detail: 1 })
+    screen.getByRole('menuitem', { name: 'Copy Link' }).focus()
+    act(() => {
+      expect(dispatchCancelLayer()).toBe(true)
+    })
+    expect(screen.queryByRole('menu', { name: 'Minimap settings' })).toBeNull()
+    expect(document.activeElement).not.toBe(button)
+  })
+
+  it('closes on Tab from its button, and Shift+Tab from its menu stops on the button and closes it', async () => {
+    const session = fakeSession()
+    await renderSettled(<Minimap minimap={{ ...session.minimap, linkRealm: DEFAULT_REALM }} map={session.map} sceneTitle="" setEngineViewport={vi.fn()} />)
+    const button = screen.getByRole('button', { name: 'Minimap settings' })
+    fireEvent.click(button, { detail: 0 })
+    button.focus()
+    fireEvent.keyDown(button, { key: 'Tab' })
+    expect(screen.queryByRole('menu', { name: 'Minimap settings' })).toBeNull()
+    expect(dispatchCancelLayer()).toBe(false)
+
+    fireEvent.click(button, { detail: 0 })
+    const first = screen.getByRole('menuitemcheckbox', { name: 'Set as Home' })
+    expect(document.activeElement).toBe(first)
+    // The browser's own Shift+Tab is held back: it would move on from a row the close removes.
+    expect(fireEvent.keyDown(first, { key: 'Tab', shiftKey: true })).toBe(false)
+    expect(screen.queryByRole('menu', { name: 'Minimap settings' })).toBeNull()
     expect(document.activeElement).toBe(button)
+    expect(dispatchCancelLayer()).toBe(false)
+  })
+
+  it('Shift+Tab on its button leaves the menu open for the blur to close', async () => {
+    const session = fakeSession()
+    await renderSettled(<Minimap minimap={{ ...session.minimap, linkRealm: DEFAULT_REALM }} map={session.map} sceneTitle="" setEngineViewport={vi.fn()} />)
+    const button = screen.getByRole('button', { name: 'Minimap settings' })
+    fireEvent.click(button, { detail: 0 })
+    button.focus()
+    const shiftTab = fireEvent.keyDown(button, { key: 'Tab', shiftKey: true })
+    expect(shiftTab).toBe(true)
+    expect(screen.getByRole('menu', { name: 'Minimap settings' })).toBeInTheDocument()
   })
 
   it('Reload Scene gives the focus of a keyboard-opened menu back to its button', async () => {
