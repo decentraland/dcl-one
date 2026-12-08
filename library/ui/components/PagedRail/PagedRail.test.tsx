@@ -625,6 +625,36 @@ describe('PagedRail', () => {
       expect(current()).toEqual(['Page 3'])
     })
 
+    it('should mark the page its scroll shows when a resize changes how many cards a page holds', async () => {
+      const resized: Array<() => void> = []
+      vi.stubGlobal(
+        'ResizeObserver',
+        class {
+          constructor(callback: () => void) {
+            resized.push(callback)
+          }
+          observe(): void {}
+          disconnect(): void {}
+        }
+      )
+      // Ten 300px cards 16px apart are 3144px: three a page over 1000px, five over 1632px.
+      let width = 1000
+      layout(300, () => width, 3144)
+      scrolling(2144)
+      await renderSettled(
+        <PagedRail perPage="fit" gap={16} pagination="dots">
+          {cards(10)}
+        </PagedRail>
+      )
+      fireEvent.click(button('Page 2')!)
+      expect(current()).toEqual(['Page 2'])
+      // 948px into 1512px of travel at 1580px a page: the first of two pages, not the second.
+      width = 1632
+      act(() => resized.forEach((callback) => callback()))
+      expect(button('Page 3')).toBeNull()
+      expect(current()).toEqual(['Page 1'])
+    })
+
     it('should measure on a window resize where there is no ResizeObserver, and stop on unmount', async () => {
       vi.stubGlobal('ResizeObserver', undefined)
       let width = 1300

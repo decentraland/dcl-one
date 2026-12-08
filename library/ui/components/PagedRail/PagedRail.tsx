@@ -139,6 +139,15 @@ function measuredPages(
   return stride > 0 ? 1 + Math.ceil((travel - 1) / stride) : fallback
 }
 
+/** The page the viewport's scroll shows, of `pages`: the end of the cards, or past it into the end bleed, is the last. */
+function pageAt(el: HTMLDivElement, pages: number, perPage: number | 'fit', gap: number, bleed: number): number {
+  const travel = cardsTravel(el, bleed)
+  const stride = pageStride(el, perPage, gap, bleed)
+  if (travel <= 0 || stride <= 0) return 0
+  if (el.scrollLeft >= travel - 1) return pages - 1
+  return Math.max(0, Math.min(pages - 2, Math.round(el.scrollLeft / stride)))
+}
+
 const pageName = (page: number): string => `Page ${page}`
 
 /**
@@ -194,7 +203,8 @@ export function PagedRail({
     const measure = (): void => {
       const next = measuredPages(el, cardsPerPage, gap, bleed, countPages)
       setPages(next)
-      setPage((current) => Math.min(current, next - 1))
+      // A new geometry can put the same scroll on another page: a page holds more or fewer cards now.
+      setPage(pageAt(el, next, cardsPerPage, gap, bleed))
     }
     measure()
     if (typeof ResizeObserver === 'undefined') {
@@ -225,16 +235,9 @@ export function PagedRail({
   useEffect(() => {
     const el = viewport.current
     if (el == null) return
-    const onScroll = (): void => {
-      const travel = cardsTravel(el, bleed)
-      const stride = pageStride(el, cardsPerPage, gap, bleed)
-      // Measured here, not taken from the last render: a scroll can follow a change of the cards before it.
-      const total = measuredPages(el, cardsPerPage, gap, bleed, countPages)
-      if (travel <= 0 || stride <= 0) setPage(0)
-      // The end of the cards, or past it into the end bleed, is the last page.
-      else if (el.scrollLeft >= travel - 1) setPage(total - 1)
-      else setPage(Math.max(0, Math.min(total - 2, Math.round(el.scrollLeft / stride))))
-    }
+    // The pages are measured here, not taken from the last render: a scroll can follow a change of the cards.
+    const onScroll = (): void =>
+      setPage(pageAt(el, measuredPages(el, cardsPerPage, gap, bleed, countPages), cardsPerPage, gap, bleed))
     el.addEventListener('scroll', onScroll, { passive: true })
     return () => el.removeEventListener('scroll', onScroll)
   }, [bleed, cardsPerPage, countPages, gap, setPage])
