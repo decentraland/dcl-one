@@ -48,7 +48,9 @@ RUST_INPUTS = ('services/catalyst/**', 'apps/dcl-scene-cli/Cargo.toml', 'library
                'tooling/archipelago-fixtures.py', 'tooling/enet-provenance.py',
                'tooling/tests/test_catalyst_test_resources.py', 'tooling/tests/test_dev_regressions.py',
                'tooling/tests/test_archipelago_fixtures.py', 'tooling/tests/test_enet_provenance.py',
-               '.github/workflows/development.yml')
+               '.github/workflows/development.yml',
+               # The web's language list, which the Shop's campaign locales are pinned to.
+               'library/ui/apps/sites/chrome/sites-locale.ts')
 # Not listed: the engine workspace's manifests, which the ENet pin check reads. The engine's Test Suite
 # runs the same check (dev-regressions.py --bevy-artifacts) on a pull request that changes them.
 RUST_ROOTS = ('services/catalyst', 'library', 'apps/dcl-scene-cli', 'schemas')
