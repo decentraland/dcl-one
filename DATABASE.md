@@ -10794,7 +10794,10 @@ document and two stamps
     outcome, a waiting pass and a failure compute again on the next pass,
     so the shrink guard below always counts computed passes. The digest
     reads the same rows as the lists, so any writer of them (a deployment,
-    an unpublish, a repair) changes it.
+    an unpublish, a repair) changes it. On the synthetic rows above the
+    digest query takes 21 ms and 1,912 buffers (warm), so a repeated pass
+    saves the process's work, not the database's: a whole pass took 50 ms
+    computed and 20 ms repeated (release build, median of 10).
   - An unchanged document (the row's `blob_cid` is the computed one) writes
     no blob and no manifest row. If the process holds no bytes for it, the
     blob is stored again and reloaded.

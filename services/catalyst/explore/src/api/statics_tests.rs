@@ -2363,6 +2363,36 @@ async fn a_comparing_node_repeats_its_world_manifest_comparison_until_an_input_c
     );
     assert_eq!(watcher.computations(), 2);
 
+    // Another process stores a copy this one has not loaded yet: the pass
+    // compares the copy it holds, and again once it loads the new one.
+    let third = br#"{"roads":[],"occupied":[[0,0]],"empty":[]}"#;
+    let third_cid = crate::auth::hash::hash_bytes_v1(third);
+    node.content
+        .storage
+        .store(&third_cid, Bytes::from_static(third))
+        .await
+        .unwrap();
+    sqlx::query("UPDATE explore.world_manifest SET blob_cid = $1, occupied_count = 1")
+        .bind(&third_cid)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let report = watcher
+        .tick(&node, &ctx, t0 + 3 * WATCH_INTERVAL)
+        .await
+        .unwrap();
+    assert_ne!(report.copy.unwrap().blob, third_cid, "not loaded yet");
+    node.world_manifest
+        .load(&db.pool, &node.content.storage)
+        .await
+        .unwrap();
+    let report = watcher
+        .tick(&node, &ctx, t0 + 4 * WATCH_INTERVAL)
+        .await
+        .unwrap();
+    assert_eq!(report.copy.unwrap().blob, third_cid, "compared once loaded");
+    assert_eq!(watcher.computations(), 4);
+
     jobs.shutdown(Duration::from_secs(1)).await;
     db.teardown().await;
 }

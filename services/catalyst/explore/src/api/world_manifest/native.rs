@@ -75,7 +75,8 @@ use crate::jobs::JobContext;
 pub const MIRROR: &str = "world-manifest-native";
 /// The leased job that computes the manifest.
 pub const JOB: &str = "explorer-world-manifest";
-/// How often the job recomputes.
+/// How often the job passes (a pass over unchanged inputs repeats the last
+/// one; see [`RECOMPUTE_INTERVAL`]).
 pub const WATCH_INTERVAL: Duration = Duration::from_secs(15);
 /// The least age of the held manifest before a different one replaces it
 /// (`Settings::world_manifest_min_publish_interval`): each one is a ~1.2 MB
