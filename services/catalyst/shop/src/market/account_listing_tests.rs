@@ -299,6 +299,10 @@ async fn maintained_rows_equal_a_rebuild_after_source_writes() {
     build(pool).await.unwrap();
     for sql in [
         order(1, SELLER, 4102444800000),
+        // Re-listed at the same expiry: the commit phase rewrites the row
+        // with an unchanged `legacy_expires_ms`, and the token row trigger
+        // reprices it all the same.
+        "UPDATE shop.nft_order SET price = 5, created_at = 2 WHERE token_id = 1".to_owned(),
         trade(1, SELLER, 2),
         trade(2, SELLER, 2),
         trade(3, OTHER, 3),
@@ -2005,6 +2009,9 @@ async fn listed_token_reads(pool: &PgPool) -> Vec<(String, String)> {
 /// plan holds while the CTE selects `kind`, which no index covers, not by a
 /// cost margin: with a covering index, or `kind_code` in its place, the
 /// narrow statement turns to an index-only scan at `random_page_cost` 1.1.
+/// It doesn't guard the `OFFSET 0` fence: with the fence removed, these rows
+/// (the probe-decided ones included) still plan as the sequential scan, where
+/// the dev database's rows didn't.
 #[tokio::test]
 async fn every_sellers_page_reads_the_table_by_one_sequential_scan() {
     let Some(db) = OwnDb::create("account_listed_plan").await else {
@@ -2012,18 +2019,35 @@ async fn every_sellers_page_reads_the_table_by_one_sequential_scan() {
     };
     let pool = &db.pool;
     // Production-shaped rows, written directly (the plan is the subject):
-    // 2,000 sellers, nearly every row on sale by a live legacy order.
+    // 2,000 sellers, nearly every row on sale by a live legacy order. The
+    // others are on sale by a v3 offer that only the probe decides: its
+    // bounds don't witness it (`v3_max_effective` is past the page's clock),
+    // and the offer row passes.
     exec(
         pool,
         "INSERT INTO shop.account_listing_token (seller, network, contract, token_id, kind, chain_id, owner_match,
-             minted, item_key, transferred_block, backing_owner_match, legacy_expires_ms)
+             minted, item_key, transferred_block, backing_owner_match, legacy_expires_ms, v3_max_expires,
+             v3_max_effective, v3_max_verdict)
          SELECT decode(lpad(to_hex(g % 2000), 40, '0'), 'hex'), 'matic', '0x' || lpad(to_hex(g % 300), 40, '0'), g,
              'collection', 137, true, 1000000 + g, 'matic:0x' || lpad(to_hex(g % 300), 40, '0') || ':0', 1, true,
-             CASE WHEN g % 33 = 0 THEN NULL ELSE 4102444800000 END
-         FROM generate_series(1, 30000) g",
+             CASE WHEN g % 33 = 0 THEN NULL ELSE 4102444800000 END,
+             CASE WHEN g % 33 = 0 THEN timestamp '2100-01-01' END,
+             CASE WHEN g % 33 = 0 THEN timestamp '2100-01-01' END,
+             CASE WHEN g % 33 = 0 THEN 0 END
+         FROM generate_series(1, 30000) g;
+         INSERT INTO shop.account_listing_offer (seller, network, contract, token_id, trade_id, recv_id, sent_id,
+             hashed_signature, chain_id, marketplace, venue_bit, created_at, expires_at, effective_since,
+             verdict_block, amount)
+         SELECT decode(lpad(to_hex(g % 2000), 40, '0'), 'hex'), 'matic', '0x' || lpad(to_hex(g % 300), 40, '0'), g,
+             gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), 'sig-' || g, 137,
+             '0x' || lpad('ab', 40, '0'), 1, timestamp '2025-01-01', timestamp '2100-01-01',
+             timestamp '2025-01-01', 0, 1
+         FROM generate_series(33, 30000, 33) g",
     )
     .await;
+    // One statement each: VACUUM refuses a multi-statement string.
     exec(pool, "VACUUM ANALYZE shop.account_listing_token").await;
+    exec(pool, "VACUUM ANALYZE shop.account_listing_offer").await;
     let reads = listed_token_reads(pool).await;
     let wrong: Vec<_> = reads
         .iter()

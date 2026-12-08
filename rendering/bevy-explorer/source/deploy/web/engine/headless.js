@@ -65,10 +65,10 @@ export async function startHeadless(compiledModule, options) {
   if (!(await claimRealm(options.realm))) {
     throw new Error(`headless: ${options.realm} already has a scene server in this browser`);
   }
-  const sharedMemory = new WebAssembly.Memory({ initial: 1280, maximum: 65536, shared: true });
   const glueUrl = new URL("./pkg/webgpu_build.js", import.meta.url).href;
   const glue = await import(glueUrl);
-  await glue.default({ module_or_path: compiledModule, memory: sharedMemory });
+  // given no memory, the glue creates this instance's own at the minimum the module declares
+  const sharedMemory = (await glue.default({ module_or_path: compiledModule })).memory;
   // The client's Pulse certificate pin (EngineHost.tsx), set again here: this instance's statics
   // are its own, and the server joins the same Pulse server as a listener.
   const pulseCertificateHash = window.parent.__bevyPulseCertificateHash;

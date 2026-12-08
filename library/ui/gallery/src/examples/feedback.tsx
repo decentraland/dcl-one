@@ -1,5 +1,6 @@
 import { useContext, useRef, useState } from 'react'
 import {
+  GeneralEthereum,
   Button,
   ConnectionStatus,
   CountBadge,
@@ -888,6 +889,12 @@ export const feedbackEntries: GalleryEntry[] = [
               main
             </Tag>
             <Tag variant="location">Genesis Plaza</Tag>
+            <Tag variant="location" appearance="overlay">
+              134, -95
+            </Tag>
+            <Tag variant="item" icon={<GeneralEthereum />}>
+              Ethereum
+            </Tag>
             <Tag variant="role">Member</Tag>
             <Tag variant="role" appearance="emphasized">
               Owner
