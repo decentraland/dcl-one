@@ -3935,10 +3935,16 @@ Inputs, each read once per run:
   `contact_name`, `image`, `sdk`), never the whole document.
 
 Expected scale is the catalogue's: some 24 thousand mirrored places and the
-node's active scenes, held in memory for the match (base parcel, then a shared
-parcel) and the per-field comparison. Run time and memory are unmeasured. The
-transaction holds its snapshot for the whole run, which delays vacuum's
-cleanup of rows changed meanwhile; it takes no row lock and blocks no writer.
+node's active scenes, held in memory for the match (the id of the place a
+deployment created, then the base parcel, then a shared parcel) and the
+per-field comparison. Run time and memory are unmeasured. The transaction
+holds its snapshot for the whole run, which delays vacuum's cleanup of rows
+changed meanwhile. It takes no row lock, and a row write does not wait for it,
+but it holds an `ACCESS SHARE` lock on every table it reads
+(`content.deployments`, `content.local_entities`, `content.content_files`,
+`explore.place`) until it ends: a migration that needs `ACCESS EXCLUSIVE` on
+one of them waits behind it, and every statement on that table then queues
+behind the migration. Do not run it beside `catalyst schema migrate`.
 It adds no table and no index.
 
 ## Community place ids

@@ -104,7 +104,7 @@ fn non_empty(s: Option<&str>) -> Option<String> {
         .map(str::to_string)
 }
 
-fn str_array(v: Option<&Value>) -> Vec<String> {
+pub(super) fn str_array(v: Option<&Value>) -> Vec<String> {
     v.and_then(Value::as_array)
         .map(|a| {
             a.iter()
@@ -940,7 +940,7 @@ async fn derive_catalogue(
     Ok(PassSummary { derived, pruned })
 }
 
-fn positions_of(p: &DerivedPlace) -> Vec<String> {
+pub(super) fn positions_of(p: &DerivedPlace) -> Vec<String> {
     p.raw["positions"]
         .as_array()
         .map(|a| {

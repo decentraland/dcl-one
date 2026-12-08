@@ -20,10 +20,13 @@
 //! the moderation and ranking overlays, which are keyed by place id and so do
 //! not follow a place to its derived id.
 //!
-//! A derived place is matched to the mirrored row on its base parcel (an
-//! enabled row first, then the newest deployment, then the smallest id), and
-//! the places left over to a mirrored row that shares a parcel, one to one,
-//! reported apart. Fields are compared as stored, after removing differences
+//! A derived place is matched to the mirrored row whose id is the UUIDv5 of
+//! its deployment's entity id (the id of a place that deployment created, as
+//! both catalogues derive it), then to the row on its base parcel (an enabled row
+//! first, then the newest deployment, then the smallest id), then to a row
+//! that shares a parcel (an enabled row first, then the most shared parcels,
+//! then as on a base parcel), one to one; each kind of match is reported
+//! apart. Fields are compared as stored, after removing differences
 //! of representation only: an empty text is no text, wallets compare in
 //! lowercase, instants to the millisecond, an image by the content hash
 //! after `/contents/` (each catalogue names its own content server),
@@ -34,8 +37,11 @@
 //! mirror copies) builds a field are not applied to the derived side: those
 //! differences are the evidence. They are counted instead, as the differing
 //! rows whose mirrored value is what the legacy rule gives for the same scene
-//! (`following_legacy_rule`).
+//! (`following_legacy_rule`). An owner or a creator that differs because the
+//! derived place serves its deployment's signer is counted too
+//! (`differing_as_expected`), pair by pair, whatever the derive rules serve.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use anyhow::Result;
@@ -46,16 +52,17 @@ use sqlx::{PgConnection, PgPool, Postgres, Row, Transaction};
 
 use super::derive::{self, DerivedPlace};
 
-pub const DEFAULT_SAMPLES: usize = 5;
-pub const MAX_SAMPLES: usize = 100;
+pub const DEFAULT_SAMPLES: u16 = 5;
+pub const MAX_SAMPLES: u16 = 100;
 /// A sampled text is cut to this many characters and a list to
 /// [`SAMPLE_ITEMS`]: a scene can cover hundreds of parcels.
 const SAMPLE_CHARS: usize = 200;
 const SAMPLE_ITEMS: usize = 20;
 
-/// The mirrored Genesis places, by the keys the comparison reads: the whole
-/// `raw` of some twenty thousand rows stays in the database.
-const SELECT_MIRRORED: &str = r#"
+/// The mirrored Genesis places (`$1` false), by the keys the comparison
+/// reads: the whole `raw` of some twenty thousand rows stays in the database.
+/// `$1` true reads the rows the derive pass wrote instead, in the same shape.
+const SELECT_PLACES: &str = r#"
     SELECT id, base_position, title, description, content_rating, categories,
            deployed_at, disabled,
            raw->'positions'       AS positions,
@@ -65,7 +72,7 @@ const SELECT_MIRRORED: &str = r#"
            raw->>'image'          AS image,
            raw->>'sdk'            AS sdk
     FROM explore.place
-    WHERE world IS FALSE AND raw->>'source' IS DISTINCT FROM 'content'
+    WHERE world IS FALSE AND (raw->>'source' IS NOT DISTINCT FROM 'content') = $1
     ORDER BY id
 "#;
 
@@ -76,10 +83,18 @@ const IMAGE: &str = "image";
 /// equality with a value built here.
 const IMAGE_RULE_NOTE: &str = "a scene with no navmap thumbnail derives no image, and the legacy service stores a generated map image for it; that image's URL is not rebuilt here, so a pair follows the rule when the derived image is none and the mirrored one is not a content file";
 
+/// Reported as the `reason` of `owner` and `creator_address`.
+const SIGNER_REASON: &str = "a derived place can serve the address that signed its deployment, and the legacy service stores what the scene names; a differing pair whose derived value is that signer, in lowercase, is counted in differing_as_expected";
+
+/// Left out of `fields`, which holds the pairs matched on their base parcel:
+/// they agree on it by construction.
+const BASE_POSITION: &str = "base_position";
+
 struct Field {
     name: &'static str,
-    /// Why every row may differ, for a difference known before the run.
-    expected: Option<&'static str>,
+    /// Whether a differing pair is expected where the derived place serves
+    /// its deployment's signer ([`serves_signer`]).
+    signer_rule: bool,
     /// Whether [`legacy_values`] answers the field, or for the image
     /// [`follows_legacy_image`].
     legacy_rule: bool,
@@ -90,71 +105,67 @@ struct Field {
 const FIELDS: [Field; 13] = [
     Field {
         name: "title",
-        expected: None,
+        signer_rule: false,
         legacy_rule: true,
     },
     Field {
         name: "description",
-        expected: None,
+        signer_rule: false,
         legacy_rule: true,
     },
     Field {
         name: POSITIONS,
-        expected: None,
+        signer_rule: false,
         legacy_rule: true,
     },
     Field {
-        name: "base_position",
-        expected: None,
+        name: BASE_POSITION,
+        signer_rule: false,
         legacy_rule: true,
     },
     Field {
         name: "owner",
-        expected: Some(
-            "a derived place stores the signed deployer; the legacy service stores the scene metadata's owner",
-        ),
+        signer_rule: true,
         legacy_rule: true,
     },
     Field {
         name: "creator_address",
-        expected: Some(
-            "a derived place stores the signed deployer; the legacy service stores the creator the scene names",
-        ),
+        signer_rule: true,
         legacy_rule: true,
     },
     Field {
         name: "contact_name",
-        expected: None,
+        signer_rule: false,
         legacy_rule: true,
     },
     Field {
         name: "content_rating",
-        expected: None,
+        signer_rule: false,
         legacy_rule: true,
     },
     Field {
         name: "categories",
-        expected: None,
+        signer_rule: false,
         legacy_rule: false,
     },
     Field {
         name: IMAGE,
-        expected: None,
+        signer_rule: false,
         legacy_rule: true,
     },
     Field {
         name: "sdk",
-        expected: None,
+        signer_rule: false,
         legacy_rule: false,
     },
     Field {
         name: "deployed_at",
-        expected: None,
+        signer_rule: false,
         legacy_rule: false,
     },
     Field {
         name: "disabled",
-        expected: None,
+        signer_rule: false,
         legacy_rule: false,
     },
 ];
@@ -163,7 +174,7 @@ const FIELDS: [Field; 13] = [
 const NOT_COMPARED: [(&str, &str); 5] = [
     (
         "id",
-        "a derived place is keyed by its base parcel; a mirrored row carries the legacy service's id",
+        "the derive pass gives a place its id when it writes the row, so the id of a derived place is not known here; a mirrored row whose id is the UUIDv5 of a derived place's entity id (the id of the place that deployment created) is matched on it, in matched_by_id",
     ),
     (
         "likes, dislikes, favorites, like_rate, like_score, user_visits",
@@ -193,6 +204,9 @@ pub struct Totals {
     /// Places the pass would hold: one per base parcel.
     pub derived: u64,
     pub mirrored: u64,
+    /// Matched on the mirrored id: the UUIDv5 of the derived deployment's
+    /// entity id.
+    pub matched_by_id: u64,
     /// Matched on the base parcel.
     pub matched: u64,
     pub matched_by_overlap: u64,
@@ -211,15 +225,25 @@ pub struct Sample {
     pub mirrored: Value,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub following_legacy_rule: Option<bool>,
+    /// `owner` and `creator_address`: whether the derived value is the
+    /// deployment's signer ([`serves_signer`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub as_expected: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct FieldReport {
+    /// Whether a pair may differ by design; `differing_as_expected` counts
+    /// the pairs that do.
     pub expected_to_differ: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<&'static str>,
     /// Matched rows whose two values differ.
     pub differing: u64,
+    /// Of `differing`, the rows whose derived value is the deployment's
+    /// signer and the mirrored one another ([`serves_signer`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub differing_as_expected: Option<u64>,
     /// Of `differing`, the rows whose mirrored value is the one the legacy
     /// rule gives for the same scene; absent for a field with no such rule.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -233,7 +257,7 @@ pub struct FieldReport {
     /// is in `differing`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub order_only: Option<u64>,
-    /// The rows no legacy rule accounts for come first.
+    /// The rows neither a legacy rule nor the signer accounts for come first.
     pub samples: Vec<Sample>,
 }
 
@@ -251,6 +275,21 @@ pub struct Overlap {
     pub count: u64,
     pub fields: BTreeMap<&'static str, FieldReport>,
     pub samples: Vec<OverlapSample>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct IdSample {
+    pub base_position: String,
+    pub entity_id: String,
+    pub mirrored_id: String,
+    pub mirrored_base_position: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ById {
+    pub count: u64,
+    pub fields: BTreeMap<&'static str, FieldReport>,
+    pub samples: Vec<IdSample>,
 }
 
 #[derive(Debug, Serialize)]
@@ -275,7 +314,10 @@ pub struct NotCompared {
 #[derive(Debug, Serialize)]
 pub struct Report {
     pub totals: Totals,
-    /// Per field, over the places matched on their base parcel.
+    /// The places matched on the mirrored id, compared apart.
+    pub matched_by_id: ById,
+    /// Per field but `base_position`, over the places matched on their base
+    /// parcel.
     pub fields: BTreeMap<&'static str, FieldReport>,
     /// The places matched only by a shared parcel, compared apart.
     pub matched_by_overlap: Overlap,
@@ -288,6 +330,8 @@ pub struct Report {
 struct Derived {
     place: DerivedPlace,
     entity_id: String,
+    /// The deployment's signer, in lowercase; none when it has no signer.
+    signer: Option<String>,
     thumbnail_hash: Option<String>,
     /// The legacy service's value of each field for this scene, where it has
     /// a rule ([`legacy_values`]).
@@ -326,30 +370,63 @@ async fn snapshot(pool: &PgPool) -> sqlx::Result<Transaction<'static, Postgres>>
 /// difference. Writes nothing.
 pub async fn run(pool: &PgPool, samples: usize) -> Result<Report> {
     let mut tx = snapshot(pool).await?;
-    let report = compare(&mut tx, samples.min(MAX_SAMPLES)).await;
+    let report = compare(&mut tx, samples.min(usize::from(MAX_SAMPLES))).await;
     finish(tx, report).await
 }
 
 /// Ends the snapshot. A failed comparison is the error returned: what failed
-/// it (a lost connection) can fail the rollback too, and the transaction is
-/// read-only, so dropping it unfinished rolls it back.
+/// it (a lost connection) can fail the rollback too. A finished report is
+/// returned whatever the rollback says: the transaction wrote nothing, and
+/// dropping it unfinished rolls it back.
 async fn finish(tx: Transaction<'static, Postgres>, report: Result<Report>) -> Result<Report> {
     let report = report?;
-    tx.rollback().await?;
+    if let Err(error) = tx.rollback().await {
+        tracing::warn!(%error, "rolling back the comparison's read-only transaction failed");
+    }
     Ok(report)
+}
+
+/// The id of the Genesis place a deployment creates, in either catalogue:
+/// UUIDv5 (URL namespace) of the entity id, as written
+/// (`docs/adr/2026-12-02-place-ids-from-the-creating-deployment.md`).
+fn created_place_id(entity_id: &str) -> String {
+    uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_URL, entity_id.as_bytes()).to_string()
 }
 
 async fn compare(conn: &mut PgConnection, samples: usize) -> Result<Report> {
     let mut totals = Totals::default();
     let derived = derived_places(conn, &mut totals).await?;
-    let mirrored = mirrored_places(conn).await?;
+    let mirrored = places(conn, false).await?;
     totals.derived = count(derived.len());
     totals.mirrored = count(mirrored.len());
+    let mut taken = vec![false; mirrored.len()];
+
+    // A mirrored row that carries the id of the place a derived deployment
+    // starts is that place, wherever its parcels are.
+    let by_id: HashMap<&str, usize> = mirrored
+        .iter()
+        .enumerate()
+        .map(|(i, row)| (row.id.as_str(), i))
+        .collect();
+    let mut id_pairs = Vec::new();
+    let mut left = Vec::new();
+    for (d, place) in derived.iter().enumerate() {
+        match by_id.get(created_place_id(&place.entity_id).as_str()) {
+            Some(&m) if !taken[m] => {
+                taken[m] = true;
+                id_pairs.push((d, m));
+            }
+            _ => left.push(d),
+        }
+    }
 
     // The base parcel names at most one derived place; of several mirrored
     // rows on one, the listed one is the enabled, newest.
     let mut by_base: HashMap<&str, usize> = HashMap::new();
     for (i, row) in mirrored.iter().enumerate() {
+        if taken[i] {
+            continue;
+        }
         by_base
             .entry(row.base_position.as_str())
             .and_modify(|held| {
@@ -359,21 +436,22 @@ async fn compare(conn: &mut PgConnection, samples: usize) -> Result<Report> {
             })
             .or_insert(i);
     }
-    let mut taken = vec![false; mirrored.len()];
     let mut pairs = Vec::new();
-    let mut left = Vec::new();
-    for (d, place) in derived.iter().enumerate() {
-        match by_base.get(place.place.base_position.as_str()) {
+    let mut unmatched = Vec::new();
+    for d in left {
+        match by_base.get(derived[d].place.base_position.as_str()) {
             Some(&m) => {
                 taken[m] = true;
                 pairs.push((d, m));
             }
-            None => left.push(d),
+            None => unmatched.push(d),
         }
     }
 
-    // What is left on each side, by a shared parcel: the row sharing the
-    // most, then as above.
+    // What is left on each side, by a shared parcel: an enabled row first, as
+    // the legacy service lists one place there, then the row sharing the
+    // most, then as on a base parcel. A disabled row is matched only where no
+    // enabled one shares a parcel. Greedy, in base parcel order.
     let mut by_parcel: HashMap<&str, Vec<usize>> = HashMap::new();
     for (i, row) in mirrored.iter().enumerate() {
         if taken[i] {
@@ -391,9 +469,11 @@ async fn compare(conn: &mut PgConnection, samples: usize) -> Result<Report> {
     }
     let mut overlaps = Vec::new();
     let mut only_derived = Vec::new();
-    for d in left {
+    for d in unmatched {
         let mut shared: HashMap<usize, u64> = HashMap::new();
-        let parcels: HashSet<String> = positions_of(&derived[d].place).into_iter().collect();
+        let parcels: HashSet<String> = derive::positions_of(&derived[d].place)
+            .into_iter()
+            .collect();
         for parcel in &parcels {
             for &m in by_parcel.get(parcel.as_str()).into_iter().flatten() {
                 if !taken[m] {
@@ -401,10 +481,9 @@ async fn compare(conn: &mut PgConnection, samples: usize) -> Result<Report> {
                 }
             }
         }
-        let best = shared.into_iter().reduce(|best, other| {
-            let wins = other.1 > best.1
-                || (other.1 == best.1 && preferred(&mirrored[other.0], &mirrored[best.0]));
-            if wins { other } else { best }
+        let best = shared.into_iter().max_by_key(|&(m, n)| {
+            let row = &mirrored[m];
+            (!row.disabled, n, row.deployed_at, Reverse(row.id.as_str()))
         });
         match best {
             Some((m, n)) => {
@@ -421,16 +500,33 @@ async fn compare(conn: &mut PgConnection, samples: usize) -> Result<Report> {
         .map(|(row, _)| row)
         .collect();
 
+    totals.matched_by_id = count(id_pairs.len());
     totals.matched = count(pairs.len());
     totals.matched_by_overlap = count(overlaps.len());
     totals.only_derived = count(only_derived.len());
     totals.only_mirrored = count(only_mirrored.len());
     totals.only_mirrored_disabled = count(only_mirrored.iter().filter(|r| r.disabled).count());
 
+    let mut fields = field_reports(&derived, &mirrored, &pairs, samples);
+    fields.remove(BASE_POSITION);
     let overlap_pairs: Vec<(usize, usize)> = overlaps.iter().map(|&(d, m, _)| (d, m)).collect();
     Ok(Report {
         totals,
-        fields: field_reports(&derived, &mirrored, &pairs, samples),
+        matched_by_id: ById {
+            count: count(id_pairs.len()),
+            fields: field_reports(&derived, &mirrored, &id_pairs, samples),
+            samples: id_pairs
+                .iter()
+                .take(samples)
+                .map(|&(d, m)| IdSample {
+                    base_position: derived[d].place.base_position.clone(),
+                    entity_id: derived[d].entity_id.clone(),
+                    mirrored_id: mirrored[m].id.clone(),
+                    mirrored_base_position: mirrored[m].base_position.clone(),
+                })
+                .collect(),
+        },
+        fields,
         matched_by_overlap: Overlap {
             count: count(overlaps.len()),
             fields: field_reports(&derived, &mirrored, &overlap_pairs, samples),
@@ -478,8 +574,7 @@ async fn compare(conn: &mut PgConnection, samples: usize) -> Result<Report> {
 /// Whether `a` is the row a base parcel answers before `b`: the enabled one,
 /// then the newest deployment, then the smallest id.
 fn preferred(a: &Mirrored, b: &Mirrored) -> bool {
-    (!a.disabled, a.deployed_at, std::cmp::Reverse(&a.id))
-        > (!b.disabled, b.deployed_at, std::cmp::Reverse(&b.id))
+    (!a.disabled, a.deployed_at, Reverse(&a.id)) > (!b.disabled, b.deployed_at, Reverse(&b.id))
 }
 
 fn count(n: usize) -> u64 {
@@ -524,11 +619,13 @@ async fn derived_places(conn: &mut PgConnection, totals: &mut Totals) -> Result<
                 continue;
             };
             let legacy = legacy_values(&meta, &pointers, &place);
+            let signer = Some(deployer.trim().to_lowercase()).filter(|s| !s.is_empty());
             places.insert(
                 place.id.clone(),
                 Derived {
                     place,
                     entity_id: row.try_get("entity_id")?,
+                    signer,
                     thumbnail_hash,
                     legacy,
                 },
@@ -543,8 +640,11 @@ async fn derived_places(conn: &mut PgConnection, totals: &mut Totals) -> Result<
     Ok(places)
 }
 
-async fn mirrored_places(conn: &mut PgConnection) -> Result<Vec<Mirrored>> {
-    sqlx::query(SELECT_MIRRORED)
+/// The mirrored Genesis rows, or with `content` the rows the derive pass
+/// wrote ([`SELECT_PLACES`]).
+async fn places(conn: &mut PgConnection, content: bool) -> Result<Vec<Mirrored>> {
+    sqlx::query(SELECT_PLACES)
+        .bind(content)
         .fetch_all(&mut *conn)
         .await?
         .iter()
@@ -558,7 +658,9 @@ async fn mirrored_places(conn: &mut PgConnection) -> Result<Vec<Mirrored>> {
                 categories: row.try_get("categories")?,
                 deployed_at: row.try_get("deployed_at")?,
                 disabled: row.try_get("disabled")?,
-                positions: strings(row.try_get::<Option<Value>, _>("positions")?.as_ref()),
+                positions: derive::str_array(
+                    row.try_get::<Option<Value>, _>("positions")?.as_ref(),
+                ),
                 owner: row.try_get("owner")?,
                 creator_address: row.try_get("creator_address")?,
                 contact_name: row.try_get("contact_name")?,
@@ -567,21 +669,6 @@ async fn mirrored_places(conn: &mut PgConnection) -> Result<Vec<Mirrored>> {
             })
         })
         .collect()
-}
-
-fn strings(v: Option<&Value>) -> Vec<String> {
-    v.and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-fn positions_of(place: &DerivedPlace) -> Vec<String> {
-    strings(place.raw.get("positions"))
 }
 
 /// A text as compared: an empty one is none.
@@ -654,7 +741,7 @@ fn derived_values(d: &Derived) -> Vec<Value> {
     vec![
         text(p.title.as_deref()),
         text(p.description.as_deref()),
-        parcels(&positions_of(p)),
+        parcels(&derive::positions_of(p)),
         json!(p.base_position),
         wallet(raw("owner")),
         wallet(p.creator_address.as_deref()),
@@ -665,7 +752,7 @@ fn derived_values(d: &Derived) -> Vec<Value> {
                 .as_deref()
                 .map(|r| if r == "PR" { "RP" } else { r }),
         ),
-        categories(&strings(p.raw.get("categories"))),
+        categories(&derive::str_array(p.raw.get("categories"))),
         text(d.thumbnail_hash.as_deref()),
         text(raw("sdk")),
         instant(p.deployed_at),
@@ -776,6 +863,15 @@ fn clip(v: &Value) -> Value {
     }
 }
 
+/// Whether a differing owner or creator is the derived place serving its
+/// deployment's signer: the derived value is the signer, in lowercase, and
+/// the mirrored one is not. It holds whatever the derive rules serve, the
+/// signer always or only where the scene names none, as it reads the value
+/// served, never the rule.
+fn serves_signer(signer: Option<&str>, derived: &Value, mirrored: &Value) -> bool {
+    signer.is_some_and(|signer| derived.as_str() == Some(signer)) && derived != mirrored
+}
+
 fn field_reports(
     derived: &[Derived],
     mirrored: &[Mirrored],
@@ -785,6 +881,7 @@ fn field_reports(
     struct Tally {
         differing: u64,
         following: u64,
+        as_expected: u64,
         order_only: u64,
         unexplained: Vec<Sample>,
         explained: Vec<Sample>,
@@ -794,6 +891,7 @@ fn field_reports(
         .map(|_| Tally {
             differing: 0,
             following: 0,
+            as_expected: 0,
             order_only: 0,
             unexplained: Vec::new(),
             explained: Vec::new(),
@@ -810,7 +908,7 @@ fn field_reports(
                 d.legacy[i].as_ref().map(|legacy| *legacy == theirs[i])
             };
             if ours[i] == theirs[i] {
-                if field.name == POSITIONS && positions_of(&d.place) != m.positions {
+                if field.name == POSITIONS && derive::positions_of(&d.place) != m.positions {
                     tally.order_only += 1;
                 }
                 continue;
@@ -818,7 +916,11 @@ fn field_reports(
             tally.differing += 1;
             let follows_rule = follows.unwrap_or(false);
             tally.following += u64::from(follows_rule);
-            let kept = if follows_rule {
+            let as_expected = field
+                .signer_rule
+                .then(|| serves_signer(d.signer.as_deref(), &ours[i], &theirs[i]));
+            tally.as_expected += u64::from(as_expected.unwrap_or(false));
+            let kept = if follows_rule || as_expected.unwrap_or(false) {
                 &mut tally.explained
             } else {
                 &mut tally.unexplained
@@ -831,6 +933,7 @@ fn field_reports(
                     derived: clip(&ours[i]),
                     mirrored: clip(&theirs[i]),
                     following_legacy_rule: follows,
+                    as_expected,
                 });
             }
         }
@@ -844,9 +947,10 @@ fn field_reports(
             (
                 field.name,
                 FieldReport {
-                    expected_to_differ: field.expected.is_some(),
-                    reason: field.expected,
+                    expected_to_differ: field.signer_rule,
+                    reason: field.signer_rule.then_some(SIGNER_REASON),
                     differing: tally.differing,
+                    differing_as_expected: field.signer_rule.then_some(tally.as_expected),
                     following_legacy_rule: field.legacy_rule.then_some(tally.following),
                     legacy_rule_note: (field.name == IMAGE).then_some(IMAGE_RULE_NOTE),
                     order_only: (field.name == POSITIONS).then_some(tally.order_only),
@@ -970,9 +1074,15 @@ mod tests {
             &metadata(&["20,20"], long_title),
         )
         .await;
-        let mut renamed = metadata(&["21,20"], "New name");
-        renamed["v"]["owner"] = json!("0x00000000000000000000000000000000000000AA");
-        scene(&pool, "bafyrenamed", &["21,20"], &renamed).await;
+        // the scene names no owner, so the derived place serves its signer
+        // whatever the derive rules
+        scene(
+            &pool,
+            "bafyrenamed",
+            &["21,20"],
+            &metadata(&["21,20"], "New name"),
+        )
+        .await;
         let mut renamed_row = upstream("mirrored-21,20", &["21,20"], "Old name");
         renamed_row["owner"] = json!("0x00000000000000000000000000000000000000aa");
 
@@ -1104,6 +1214,7 @@ mod tests {
                 "scenes_without_a_place": 1,
                 "derived": 10,
                 "mirrored": 13,
+                "matched_by_id": 0,
                 "matched": 8,
                 "matched_by_overlap": 1,
                 "only_derived": 1,
@@ -1176,19 +1287,34 @@ mod tests {
                 },
             ])
         );
-        // the signed deployer against the owner the scene names: known beforehand
+        // the derived place serves its signer and the mirrored row another
+        // wallet, one the scene does not name either
         let owner = &report["fields"]["owner"];
         assert_eq!(owner["expected_to_differ"], true);
-        assert!(owner["reason"].is_string());
+        assert_eq!(owner["reason"], SIGNER_REASON);
         assert_eq!(
-            (&owner["differing"], &owner["following_legacy_rule"]),
-            (&json!(1), &json!(1))
+            (
+                &owner["differing"],
+                &owner["differing_as_expected"],
+                &owner["following_legacy_rule"]
+            ),
+            (&json!(1), &json!(1), &json!(0))
         );
-        assert_eq!(owner["samples"][0]["derived"], DEPLOYER.to_lowercase());
         assert_eq!(
-            owner["samples"][0]["mirrored"],
-            "0x00000000000000000000000000000000000000aa"
+            owner["samples"],
+            json!([{
+                "base_position": "21,20", "entity_id": "bafyrenamed", "mirrored_id": "mirrored-21,20",
+                "derived": DEPLOYER.to_lowercase(),
+                "mirrored": "0x00000000000000000000000000000000000000aa",
+                "following_legacy_rule": false, "as_expected": true,
+            }])
         );
+        assert_eq!(
+            report["fields"]["creator_address"]["differing_as_expected"],
+            0
+        );
+        // a pair matched on its base parcel agrees on it: not reported
+        assert!(report["fields"].get(BASE_POSITION).is_none());
         // every other field agrees: the hash of the image, the instant, the
         // categories without the editorial ones
         for (name, field) in report["fields"].as_object().unwrap() {
@@ -1196,6 +1322,14 @@ mod tests {
                 assert_eq!(field["differing"], 0, "{name}: {field}");
                 assert_eq!(field["samples"], json!([]), "{name}");
             }
+            // only an owner and a creator can differ as expected
+            let signer = matches!(name.as_str(), "owner" | "creator_address");
+            assert_eq!(field["expected_to_differ"], signer, "{name}");
+            assert_eq!(
+                field.get("differing_as_expected").is_some(),
+                signer,
+                "{name}"
+            );
             // only the positions count an order, only the image explains its rule
             assert_eq!(
                 field.get("order_only").is_some(),
@@ -1208,7 +1342,11 @@ mod tests {
                 "{name}"
             );
         }
-        assert_eq!(report["fields"].as_object().unwrap().len(), FIELDS.len());
+        assert_eq!(
+            report["fields"].as_object().unwrap().len(),
+            FIELDS.len() - 1
+        );
+        assert_eq!(report["matched_by_id"]["count"], 0);
         assert!(
             report["fields"]["sdk"]
                 .get("following_legacy_rule")
@@ -1295,46 +1433,242 @@ mod tests {
         assert_eq!(catalogue(&pool).await, before);
     }
 
-    #[tokio::test]
-    async fn a_failed_comparison_is_the_error_a_failing_rollback_does_not_replace() {
-        let Some(pool) = crate::db::scratch::pool(2).await else {
-            return;
-        };
-        let mut tx = snapshot(&pool).await.unwrap();
+    /// A snapshot whose connection is then lost, so its rollback fails.
+    async fn lost_snapshot(pool: &PgPool) -> Transaction<'static, Postgres> {
+        let mut tx = snapshot(pool).await.unwrap();
         let backend: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
             .fetch_one(&mut *tx)
             .await
             .unwrap();
-        // the connection is lost under the comparison: its rollback fails too
         let ended: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1)")
             .bind(backend)
-            .fetch_one(&pool)
+            .fetch_one(pool)
             .await
             .unwrap();
         assert!(ended);
+        tx
+    }
+
+    #[tokio::test]
+    async fn a_failing_rollback_keeps_a_failed_comparisons_error_and_a_finished_ones_report() {
+        let Some(pool) = crate::db::scratch::pool(2).await else {
+            return;
+        };
+        let tx = lost_snapshot(&pool).await;
         let failed = finish(tx, Err(anyhow::anyhow!("the comparison's own failure")))
             .await
             .unwrap_err();
         assert_eq!(failed.to_string(), "the comparison's own failure");
 
-        // a comparison that succeeded still reports a rollback that failed
+        // the transaction wrote nothing: the report stands
+        let tx = lost_snapshot(&pool).await;
+        let mut report = compare_nothing();
+        report.totals.scenes = 7;
+        assert_eq!(finish(tx, Ok(report)).await.unwrap().totals.scenes, 7);
+    }
+
+    #[tokio::test]
+    async fn a_mirrored_row_with_the_id_of_the_place_a_deployment_starts_is_matched_before_its_base_parcel()
+     {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        scene(
+            &pool,
+            "bafystarted",
+            &["100,100"],
+            &metadata(&["100,100"], "Started"),
+        )
+        .await;
+        // the legacy service's row for that place, on another base parcel,
+        // and an unrelated row on the derived place's base parcel
+        let started = created_place_id("bafystarted");
+        mirror_rows(
+            &pool,
+            &[
+                upstream(&started, &["100,101"], "Started"),
+                upstream("decoy-100,100", &["100,100"], "Decoy"),
+            ],
+        )
+        .await;
+        let report = serde_json::to_value(run(&pool, 5).await.unwrap()).unwrap();
+        let totals = &report["totals"];
+        assert_eq!(
+            (
+                &totals["matched_by_id"],
+                &totals["matched"],
+                &totals["only_mirrored"]
+            ),
+            (&json!(1), &json!(0), &json!(1))
+        );
+        let by_id = &report["matched_by_id"];
+        assert_eq!(
+            by_id["samples"],
+            json!([{
+                "base_position": "100,100", "entity_id": "bafystarted", "mirrored_id": started,
+                "mirrored_base_position": "100,101",
+            }])
+        );
+        // compared apart, the base parcel among the fields
+        assert_eq!(by_id["fields"]["base_position"]["differing"], 1);
+        assert_eq!(by_id["fields"]["title"]["differing"], 0);
+        assert_eq!(report["only_mirrored"][0]["id"], "decoy-100,100");
+    }
+
+    #[tokio::test]
+    async fn overlap_ranks_an_enabled_row_before_the_most_shared_parcels() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let parcels = ["110,110", "110,111", "110,112"];
+        scene(
+            &pool,
+            "bafyreplaced",
+            &parcels,
+            &metadata(&parcels, "Replaced"),
+        )
+        .await;
+        // a disabled row left by a replaced scene shares two parcels, the
+        // enabled row one
+        let mut stale = upstream("stale-110,111", &["110,111", "110,112"], "Old");
+        stale["disabled"] = json!(true);
+        let parcels = ["120,120", "120,121", "120,122"];
+        scene(
+            &pool,
+            "bafycompeting",
+            &parcels,
+            &metadata(&parcels, "Competing"),
+        )
+        .await;
+        mirror_rows(
+            &pool,
+            &[
+                stale,
+                upstream("listed-109,110", &["109,110", "110,110"], "Replaced"),
+                // two enabled rows: the one sharing more parcels wins
+                upstream("fewer-120,121", &["120,121"], "Competing"),
+                upstream(
+                    "more-120,123",
+                    &["120,123", "120,122", "120,121"],
+                    "Competing",
+                ),
+            ],
+        )
+        .await;
+        let report = serde_json::to_value(run(&pool, 5).await.unwrap()).unwrap();
+        assert_eq!(
+            report["matched_by_overlap"]["samples"],
+            json!([
+                {
+                    "base_position": "110,110", "entity_id": "bafyreplaced", "mirrored_id": "listed-109,110",
+                    "mirrored_base_position": "109,110", "shared_parcels": 1,
+                },
+                {
+                    "base_position": "120,120", "entity_id": "bafycompeting", "mirrored_id": "more-120,123",
+                    "mirrored_base_position": "120,123", "shared_parcels": 2,
+                },
+            ])
+        );
+        assert_eq!(
+            report["only_mirrored"],
+            json!([
+                { "base_position": "120,121", "id": "fewer-120,121", "title": "Competing", "disabled": false },
+                { "base_position": "110,111", "id": "stale-110,111", "title": "Old", "disabled": true },
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn the_derived_side_is_what_the_derive_pass_writes() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        // what the pass's upsert rewrites: a pending rating, the tags that
+        // are no creator category, the thumbnail's URL; and what the scene
+        // names beside its signer
+        let mut full = metadata(&["130,130", "130,131"], "  Full  ");
+        full["v"]["tags"] = json!([
+            "poi",
+            "art",
+            "unknown-tag",
+            "game",
+            "featured",
+            "music",
+            "social"
+        ]);
+        full["v"]["policy"]["contentRating"] = json!("PR");
+        full["v"]["display"]["description"] = json!("A description");
+        full["v"]["display"]["navmapThumbnail"] = json!("thumb.png");
+        full["v"]["contact"] = json!({ "name": "Someone" });
+        full["v"]["owner"] = json!("0x00000000000000000000000000000000000000AA");
+        full["v"]["creator"] = json!("0x00000000000000000000000000000000000000BB");
+        let deployment = scene(&pool, "bafyfull", &["130,131", "130,130"], &full).await;
+        sqlx::query(
+            "INSERT INTO content.content_files (deployment, content_hash, key) VALUES ($1, 'bafkreiparityexample', 'thumb.png')",
+        )
+        .bind(deployment)
+        .execute(&pool)
+        .await
+        .unwrap();
+        // no base parcel, no title, another rating
+        scene(
+            &pool,
+            "bafybaseless",
+            &["140,140", "140,141"],
+            &json!({ "v": {
+            "scene": { "parcels": ["140,141", "140,140"] },
+            "policy": { "contentRating": "E" },
+        } }),
+        )
+        .await;
+        scene(&pool, "bafynoscene", &["150,150"], &json!({ "v": {} })).await;
+        derive::run_once(
+            &pool,
+            derive::DeriveScope::All,
+            "https://peer.example/content",
+        )
+        .await
+        .unwrap();
+
         let mut tx = snapshot(&pool).await.unwrap();
-        let backend: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
-            .fetch_one(&mut *tx)
-            .await
-            .unwrap();
-        sqlx::query("SELECT pg_terminate_backend($1)")
-            .bind(backend)
-            .execute(&pool)
-            .await
-            .unwrap();
-        let report = compare_nothing();
-        assert!(finish(tx, Ok(report)).await.is_err());
+        let mut totals = Totals::default();
+        let derived = derived_places(&mut tx, &mut totals).await.unwrap();
+        let written = places(&mut tx, true).await.unwrap();
+        tx.rollback().await.unwrap();
+        // keyed by base parcel: the pass gives a place its id when it writes it
+        let mut derived: Vec<(String, Vec<Value>)> = derived
+            .iter()
+            .map(|d| (d.place.base_position.clone(), derived_values(d)))
+            .collect();
+        let mut written: Vec<(String, Vec<Value>)> = written
+            .iter()
+            .map(|m| (m.base_position.clone(), mirrored_values(m)))
+            .collect();
+        derived.sort_by(|a, b| a.0.cmp(&b.0));
+        written.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            derived
+                .iter()
+                .map(|(base, _)| base.as_str())
+                .collect::<Vec<_>>(),
+            ["130,130", "140,140"]
+        );
+        for ((base, ours), (_, theirs)) in derived.iter().zip(&written) {
+            for ((field, ours), theirs) in FIELDS.iter().zip(ours).zip(theirs) {
+                assert_eq!(ours, theirs, "{base} {}", field.name);
+            }
+        }
+        assert_eq!(derived, written);
     }
 
     fn compare_nothing() -> Report {
         Report {
             totals: Totals::default(),
+            matched_by_id: ById {
+                count: 0,
+                fields: BTreeMap::new(),
+                samples: Vec::new(),
+            },
             fields: BTreeMap::new(),
             matched_by_overlap: Overlap {
                 count: 0,
@@ -1361,6 +1695,7 @@ mod tests {
             )
             .unwrap(),
             entity_id: "bafyexample".to_string(),
+            signer: None,
             thumbnail_hash: thumbnail_hash.map(str::to_string),
             legacy: Vec::new(),
         };
@@ -1390,6 +1725,22 @@ mod tests {
             &derived(Some("bafkreiexample")),
             &mirrored(map)
         ));
+    }
+
+    #[test]
+    fn an_owner_differs_as_expected_only_where_the_derived_place_serves_its_signer() {
+        let signer = "0x00000000000000000000000000000000000000aa";
+        let named = json!("0x00000000000000000000000000000000000000bb");
+        let other = json!("0x00000000000000000000000000000000000000cc");
+        // the signer served, the mirrored row another wallet or none
+        assert!(serves_signer(Some(signer), &json!(signer), &named));
+        assert!(serves_signer(Some(signer), &json!(signer), &Value::Null));
+        // the scene's own owner served: a difference the signer does not explain
+        assert!(!serves_signer(Some(signer), &named, &other));
+        assert!(!serves_signer(Some(signer), &named, &json!(signer)));
+        // no difference, or nobody signed
+        assert!(!serves_signer(Some(signer), &json!(signer), &json!(signer)));
+        assert!(!serves_signer(None, &Value::Null, &named));
     }
 
     #[test]

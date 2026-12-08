@@ -334,19 +334,27 @@ enum ExploreCommand {
     /// (`explore::places::compare`; runbook: docs/places.md). Read-only: the
     /// places are derived in memory from the active scene deployments,
     /// whatever scope the node's job runs with, and every read shares one
-    /// read-only transaction, so no row is written, stamped or pruned.
+    /// read-only transaction, so no row is written, stamped or pruned. That
+    /// transaction holds ACCESS SHARE locks on the tables it reads until it
+    /// ends: do not run it beside `catalyst schema migrate`.
     /// Prints one JSON report: the totals (derived, mirrored, matched on the
-    /// base parcel, matched by a shared parcel, on one side only) and, per
-    /// compared field, the differing rows, how many of them follow the
-    /// legacy rule for that field, whether the difference is expected, and
-    /// `--samples` rows of it. Positions differ by the parcels covered; the
-    /// rows that only store them in another order are counted apart
-    /// (`order_only`).
+    /// id of the place a deployment starts, on the base parcel, by a shared
+    /// parcel, on one side only) and, per compared field, the differing rows,
+    /// how many of them follow the legacy rule for that field, how many
+    /// differ as expected (an owner or a creator that is the deployment's
+    /// signer), and `--samples` rows of it. Positions differ by the parcels
+    /// covered; the rows that only store them in another order are counted
+    /// apart (`order_only`).
     ComparePlaces {
         #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
         database_url: String,
         /// Sample rows kept per difference.
-        #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u16).range(0..=100))]
+        #[arg(
+            long,
+            default_value_t = explore::places::compare::DEFAULT_SAMPLES,
+            value_parser = clap::value_parser!(u16)
+                .range(0..=i64::from(explore::places::compare::MAX_SAMPLES)),
+        )]
         samples: u16,
     },
 }
@@ -655,6 +663,11 @@ async fn storage_gc(
 /// A one-connection pool over a bootstrapped database, for an operator command.
 async fn operator_pool(database_url: &str) -> anyhow::Result<sqlx::PgPool> {
     tracing_subscriber::fmt().with_target(false).init();
+    operator_connection(database_url).await
+}
+
+/// [`operator_pool`] without its logging, for a command that sets its own.
+async fn operator_connection(database_url: &str) -> anyhow::Result<sqlx::PgPool> {
     let pool = db::connect_pool(
         database_url,
         &db::PoolSettings {
@@ -978,16 +991,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 .with_target(false)
                 .with_writer(std::io::stderr)
                 .init();
-            let pool = db::connect_pool(
-                &database_url,
-                &db::PoolSettings {
-                    max_connections: 1,
-                    ..Default::default()
-                },
-            )
-            .await
-            .context("connecting to DATABASE_URL")?;
-            db::bootstrap(&pool).await?;
+            let pool = operator_connection(&database_url).await?;
             let out = explore::places::compare::run(&pool, usize::from(samples)).await?;
             println!("{}", serde_json::to_string(&out)?);
             Ok(())
