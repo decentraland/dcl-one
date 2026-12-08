@@ -712,6 +712,57 @@ Polygon orders, no difference either way. No token had two live orders.
 Every Account collection row whose legacy expiry was still ahead (183
 Ethereum, 71,650 Polygon) had its seller's live open `shop.nft_order` row.
 
+### After the reshape (2026-12-08)
+
+This is the dev database once the build job had reshaped the rows written before the legacy price existed. The
+shape is recorded (`rows_version` 1), no key is left to reshape, and all 72,868 legacy rows carry a price and a
+creation time.
+
+**The reshape.** 73 pages of up to 1,024 keys:
+- the page statements took 123 ms each, 9.0 s in all;
+- each page's commit phase recomputed its keys in about 1.5 s;
+- about 2.4 minutes in all, estimated from `pg_stat_statements`. The catalogue read the legacy book until it ended.
+
+**Sizes.** "Before" is 2026-12-07, after the Account rows existed and before the legacy price. "After" is 2026-12-08,
+after the reshape and an autovacuum.
+
+| Relation | Before (pages) | After (pages) |
+| --- | ---: | ---: |
+| `shop.account_listing_token` | 2,904 | 3,585 (28 MB) |
+| `account_listing_token_page` | 2,610 | 3,547 |
+| `account_listing_token_pkey` | 2,494 | 3,317 |
+| `account_listing_token_total` | 2,358 | 3,389 |
+| `account_listing_token_wide` | 4,391 | 6,308 |
+| `account_listing_token_key` | not measured | 3,715 |
+| `account_listing_token_item` | not measured | 326 |
+
+The wider rows alone would give about 3,050–3,150 table pages. The rest is free space left by the reshape:
+- Its updates were almost all outside HOT, so each one added a version to the table and an entry to every index.
+- `pg_stat_user_tables` counts 227,313 updates with 6,961 HOT (3%). The counts are cumulative and include the day's
+  ordinary writes, so they bound the reshape's share from above. They do not show how many rows the reshape rewrote.
+- After the autovacuum, 127 rows were dead.
+- Later writes reuse the free space, but the files keep their size.
+
+**The reads, measured again.** `pg_stat_statements` times are server-side, with the pages in shared buffers. End-to-end
+times are from a client outside the cluster.
+
+| Read | Before | After |
+| --- | --- | --- |
+| On-sale page of every seller (`first=24`), statement | 94.1 ms, 2,907 hits, 0 reads, 808 temp blocks | 93.3 ms (91.7–94.6), 3,585 hits, 0 reads, 808 temp blocks |
+| The same, end to end, three calls | 0.65 / 0.54 / 0.57 s | 0.36 / 0.29 / 0.27 s |
+| Catalogue legacy-listing probe, six shapes (`first=24`) | 110–146 ms, 8,620 buffers | 107–145 ms, 9,311 buffers, 0 reads, no temp |
+| The same, end to end, first and repeat call | | 0.31–0.57 s first, 0.15–0.44 s repeat |
+
+The page still reads the table with its sequential scan: about one hit per table page. Its time did not change. The
+end-to-end difference is outside the statement (the route and the network), not an effect of the reshape. The probe's
+buffers grew with the relations above.
+
+**Fallbacks.** The serving process scraped was up from 08:30Z to 10:23Z on 2026-12-08, about 7 hours after the
+reshape ended. It answered 13 catalogue and 29 `/v1/nfts` requests, and `catalyst_account_listing_exact_reads_total`
+had no series at all. The counter appears on its first increment, so in that window no read of any reason, `signers`
+included, fell back to the exact reader. The processes that served from 01:31Z to 08:30Z took their counters with
+them, so earlier counts are not available.
+
 ### LAND "all" page (2026-12-04)
 
 The LAND page's default "all" read: `/v1/nfts?isLand=true&minEstateSize=1&sortBy=newest&first=24`.
@@ -2895,36 +2946,28 @@ after the catch-up. The dev deployment's apis pod, 2026-12-07:
 queue (at most 500 entries and 1,000 pointers) through the primary key and the
 GIN pointer index.
 
-Measured on dev, read-only, as EXPLAIN ANALYZE of the chain read, the same id
-sets for each column, execution ms custom / generic. The column "chain of
-active rows" is the first design. The chain now takes rows of any status, and
-leaves out the ones older than the oldest active row it found.
+Measured on dev, read-only, as EXPLAIN ANALYZE of the chain read, execution
+ms custom / generic:
 
-| Chunk | Keys | Chain of active rows | The chain read as shipped |
-| --- | ---: | ---: | ---: |
-| 500 recent profiles | 500 | 428 / 414 | 471–480 / 474–485 |
-| Recent scenes up to the key cap | 996 | 541 / 537–543 | 625–629 / 623 |
-| 500 recent superseded scenes | 1,010 | 558–568 / 583–586 | 688–697 / 755–779 |
-| 500 recent active scenes (four chunks' worth of keys) | 3,999 | 2,287–2,290 / 2,342–2,407 | 2,549–2,662 / 2,611–2,679 |
-| 50 largest scenes (ten chunks' worth) | 10,013 | 6,298–6,530 / 6,203–6,225 | 6,586–7,009 / 6,640–6,947 |
+| Chunk | Keys | Chain read |
+| --- | ---: | ---: |
+| 500 recent profiles | 500 | 471–480 / 474–485 |
+| Recent scenes up to the key cap | 996 | 625–629 / 623 |
+| 500 recent superseded scenes | 1,010 | 688–697 / 755–779 |
+| 500 recent active scenes (four chunks' worth of keys) | 3,999 | 2,549–2,662 / 2,611–2,679 |
+| 50 largest scenes (ten chunks' worth) | 10,013 | 6,586–7,009 / 6,640–6,947 |
 
 - Nearly all the time is the GIN scan of the chunk's pointers: about 0.55 ms
   a key for scenes and 0.8 for profiles.
 - No plan reads `content.deployments` by a sequential scan.
 - No set found a row to supersede, so each chunk was the read alone,
   without a lock.
-- The window over a pointer's superseded versions is what the shipped read
-  adds. Leaving out the rows older than the oldest active row cut a profile
-  chunk's window from 13,894 rows to 1,117.
+- The read takes a pointer's rows of any status (the rule, DATABASE.md "The
+  deleter queue"), from the oldest active row it found: that bound cut a
+  profile chunk's window from 13,894 rows to 1,117.
 - History per (type, pointer) on dev:
   - profiles: 1.02 rows on average, 806 at most;
   - scenes: 1.33 on average, 21 at p99, 84 at most.
-
-The chain of active rows was dropped: it depends on the order chunks run in.
-Once the newer of two rows on a pointer is superseded on another
-pointer, the older one finds no active successor and stays active. A test
-pins the case. On dev, no active row has a newer row on a shared pointer
-under either rule, so the change supersedes nothing there today.
 
 **Catch-up.** The drain sleeps as long as each chunk took, so it works at
 most half the wall time. The 60 s tick applies once the queue is empty.

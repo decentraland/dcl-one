@@ -80,9 +80,11 @@
 //!   another peer it syncs from. The rebuild does not change this: its rows
 //!   list the files they replace too.
 //!
-//! A window the deleter repair superseded rows in carries `outdated = true`
-//! (its generation time is left as it was, so `/snapshots` keeps publishing
-//! the real one) and is regenerated at the job's next tick.
+//! A window in which a chunk of the deleter drain (`sync::deleter_drain`: a
+//! chunk of the queue, or of the once-per-database repair of older rows)
+//! superseded rows carries `outdated = true` (its generation time is left as
+//! it was, so `/snapshots` keeps publishing the real one) and is regenerated at
+//! the job's next tick.
 //!
 //! The schedule is kept in the database, not in one process: a pass that
 //! saw windows raises the `content.system_properties` key
@@ -313,7 +315,7 @@ impl SnapshotGenerator {
             return Ok(());
         }
         self.defer_to_the_last_pass().await;
-        // A window the deleter repair marked is regenerated at the next tick, not the next
+        // A window a deleter chunk marked is regenerated at the next tick, not the next
         // interval; a failed pass keeps its backoff.
         if !self.due() {
             let succeeded = self.last.lock().succeeded;
@@ -781,7 +783,7 @@ struct SavedRow {
     time_range: TimeRange,
     generation_timestamp: Timestamp,
     number_of_entities: i64,
-    /// The deleter repair's mark: regenerate whatever the probe says.
+    /// A deleter chunk's mark: regenerate whatever the probe says.
     outdated: bool,
 }
 
@@ -903,7 +905,7 @@ pub struct OutdatedProbe {
 /// local unpublish since then touched it: a scene tombstoned after the
 /// generation shares a pointer with a deployment of the window (the scene
 /// itself, which the windows leave out once tombstoned), or the row is
-/// stamped at the epoch (the deleter repair's mark before the `outdated`
+/// stamped at the epoch (the whole-table repair's mark before the `outdated`
 /// column; a pass checks that column before calling this).
 ///
 /// Up to three reads, each planned per call (`persistent(false)`), in the
@@ -955,7 +957,7 @@ pub async fn probe_outdated(
     window: &TimeRange,
     generation_ms: Timestamp,
 ) -> Result<OutdatedProbe, GenerationError> {
-    // Rows the deleter repair marked before `content.snapshots.outdated` existed.
+    // Rows the whole-table repair marked before `content.snapshots.outdated` existed.
     if generation_ms == 0 {
         return Ok(OutdatedProbe {
             outdated: true,
@@ -1049,7 +1051,7 @@ async fn read_horizon_ms(pool: &PgPool) -> Result<Timestamp, GenerationError> {
     Ok(horizon.ms)
 }
 
-/// Whether the deleter repair marked a window (`outdated`, or the epoch an
+/// Whether a deleter chunk marked a window (`outdated`, or the epoch an
 /// older binary still writes during a rolling deploy) that no pass has
 /// regenerated yet. A scan of a few dozen rows.
 async fn any_marked_window(pool: &PgPool) -> Result<bool, GenerationError> {
@@ -1062,13 +1064,16 @@ async fn any_marked_window(pool: &PgPool) -> Result<bool, GenerationError> {
 }
 
 /// Advisory lock key the generator takes shared while it writes a window's row
-/// and the deleter repair takes exclusive while it marks windows outdated.
+/// and a deleter chunk takes exclusive while it supersedes rows and marks their
+/// windows outdated.
 pub const SNAPSHOT_ROWS_LOCK: i64 = 0x636f_6e74_656e_7473;
 
-/// The `content.system_properties` key counting deleter repairs that superseded rows.
+/// The `content.system_properties` key counting the deleter transactions that superseded
+/// rows (the drain's chunks; the name is from the whole-table repair's time).
 pub const DELETER_REPAIR_RUNS_KEY: &str = "deleter_repair_runs";
 
-/// The deleter repair count, read before a window read and again under the row lock.
+/// The [`DELETER_REPAIR_RUNS_KEY`] count, read before a window read and again under the
+/// row lock.
 async fn deleter_repair_runs<'e>(
     conn: impl sqlx::PgExecutor<'e>,
 ) -> Result<Option<String>, GenerationError> {
@@ -1104,8 +1109,9 @@ async fn generate_window(
     storage.store(&hash, bytes.clone()).await?;
 
     let mut tx = pool.begin().await?;
-    // The rows lock first: the deleter repair holds it exclusive for a long scan, and the store
-    // lock's shared side held across that wait would keep unlink batches and evictions out.
+    // The rows lock first: a deleter chunk holds it exclusive while it applies (its chain read
+    // again, about half a second at the chunk caps), and the store lock's shared side held
+    // across that wait would keep unlink batches and evictions out.
     sqlx::query("SELECT pg_advisory_xact_lock_shared($1)")
         .bind(SNAPSHOT_ROWS_LOCK)
         .execute(&mut *tx)
@@ -2010,8 +2016,8 @@ mod tests {
         jobs.shutdown(Duration::from_secs(2)).await;
     }
 
-    /// A window waiting behind the deleter repair's rows lock holds no store lock: an unlink batch
-    /// takes the exclusive side meanwhile, and the window is written once the repair ends.
+    /// A window waiting behind a deleter chunk's rows lock holds no store lock: an unlink batch
+    /// takes the exclusive side meanwhile, and the window is written once the chunk commits.
     #[tokio::test]
     async fn a_window_waiting_for_the_rows_lock_leaves_the_store_lock_free() {
         use crate::db::scratch::{OwnedDatabase, Schema};
