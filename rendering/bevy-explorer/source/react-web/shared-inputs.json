@@ -8755,6 +8755,10 @@
           "kind": "regular"
         },
         {
+          "name": "LiveNow.test.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "LiveNow.tsx",
           "kind": "regular"
         },
@@ -17642,7 +17646,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/rail.test.tsx",
-      "sha256": "b6a16aca739cd9189c91adb9966bb25cde9cd6fa2c2a6ceb00ca13a6cc13d82a"
+      "sha256": "c891ef56cf0d5a269d6c2671e08d0e03d40806da9c318bd83ac45c857018f7f8"
     },
     {
       "path": "library/ui/apps/hud/test/rarityTokens.test.tsx",
@@ -19302,7 +19306,7 @@
     },
     {
       "path": "library/ui/apps/sites/events/LiveNow.tsx",
-      "sha256": "fe11c8555e205c23165948ed5aca7fd59afbe3fc949924858d0ba3247e4be1ab"
+      "sha256": "e1ae8b9bc6ff5b323f50e883989c758f2224c99239496d38f8cf4c5082602ad2"
     },
     {
       "path": "library/ui/apps/sites/events/MyEvents.module.css",
@@ -20334,7 +20338,7 @@
     },
     {
       "path": "library/ui/components/PagedRail/PagedRail.tsx",
-      "sha256": "25ccf816230140a4d3874603608934f93c3892e92a74bf90a35cd430caa5c754"
+      "sha256": "448b3d6fd03077f32913eed1dbfd4adb969c060d609b4faa06e9043ea80fd2d3"
     },
     {
       "path": "library/ui/components/Pager/Pager.module.css",

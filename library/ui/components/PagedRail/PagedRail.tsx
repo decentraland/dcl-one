@@ -40,10 +40,15 @@ type PagedRailCommonProps = {
   /** A dot's accessible name, from its page counted from one and the number of pages. "Page N" by default. */
   pageLabel?: (page: number, pages: number) => string
   /**
-   * The cards, one element each. The rail goes back to its first page when their number changes; a host that
-   * swaps in other cards of the same number gives the rail a new `key`.
+   * The cards, one element each. The rail goes back to its first page when their number changes, unless
+   * `keepPage`; a host that swaps in other cards of the same number gives the rail a new `key`.
    */
   children: ReactNode
+  /**
+   * Keeps the page in view when the number of cards changes, as a refresh of the same list does; a page that no
+   * longer exists becomes the last one.
+   */
+  keepPage?: boolean
   className?: string
 }
 
@@ -75,17 +80,19 @@ type FigmaPagination = {
 
 export type PagedRailProps = PagedRailCommonProps & (HudPagination | FigmaPagination)
 
-/** The width of the first card, or zero before the row is laid out. */
+/**
+ * The width of the first card, or zero before the row is laid out. Fractional, as the layout has it: a rounded
+ * width, summed over a page of cards, can lose a whole card from the fit.
+ */
 function cardWidth(el: HTMLDivElement): number {
-  const card = el.firstElementChild?.firstElementChild as HTMLElement | null
-  return card?.offsetWidth ?? 0
+  return el.firstElementChild?.firstElementChild?.getBoundingClientRect().width ?? 0
 }
 
-/** The whole cards the viewport shows between its bleed paddings, one at least. */
+/** The whole cards the viewport shows between its bleed paddings, one at least; half a pixel short still fits. */
 function fittingCards(el: HTMLDivElement, gap: number, bleed: number): number {
   const card = cardWidth(el)
   if (card <= 0) return 1
-  return Math.max(1, Math.floor((el.clientWidth - 2 * bleed + gap) / (card + gap)))
+  return Math.max(1, Math.floor((el.getBoundingClientRect().width - 2 * bleed + gap + 0.5) / (card + gap)))
 }
 
 function pageStride(el: HTMLDivElement, perPage: number | 'fit', gap: number, bleed: number): number {
@@ -140,6 +147,7 @@ export function PagedRail({
   dotsLabel,
   pageLabel = pageName,
   children,
+  keepPage = false,
   className
 }: PagedRailProps) {
   // Zero cards a page would make the pages endless: a page holds one card at least.
@@ -215,14 +223,16 @@ export function PagedRail({
     return () => el.removeEventListener('scroll', onScroll)
   }, [bleed, cardsPerPage, gap, pages, setPage])
 
-  // A new number of cards, not the first, takes the rail back to its first page.
+  // A new number of cards, not the first, takes the rail back to its first page, unless `keepPage`: then the
+  // measuring above keeps the page inside the pages left.
   const laidOutCount = useRef(count)
   useEffect(() => {
     if (laidOutCount.current === count) return
     laidOutCount.current = count
+    if (keepPage) return
     viewport.current?.scrollTo({ left: 0 })
     setPage(0)
-  }, [count, setPage])
+  }, [count, keepPage, setPage])
 
   // An arrow hides, or with `controls` turns disabled, at its end of the rail. If it had the keyboard focus, the focus
   // moves to the other arrow, so a keyboard user stays in the rail; not if the focus has gone somewhere else
@@ -286,33 +296,28 @@ export function PagedRail({
     }
     return (
       <div className={[styles.rail, styles.carrousel, className].filter(Boolean).join(' ')}>
-        {pagination === 'dots' ? (
-          <>
-            <div className={styles.stage}>
-              {rowOfCards}
-              {pages > 1 && (
-                <>
-                  {arrow('left')}
-                  {arrow('right')}
-                </>
-              )}
-            </div>
-            {pages > 1 && <div className={styles.pager}>{carrouselDots}</div>}
-          </>
-        ) : (
-          <>
-            {rowOfCards}
-            {pages > 1 && (
-              <div className={styles.pager}>
-                <div className={styles.pill}>
-                  {arrow('left')}
-                  <div className={styles.pillDots}>{carrouselDots}</div>
-                  {arrow('right')}
-                </div>
+        {/* The cards stay in one place in both modes, so a switch keeps the viewport, its scroll and its listeners. */}
+        <div className={styles.stage}>
+          {rowOfCards}
+          {pagination === 'dots' && pages > 1 && (
+            <>
+              {arrow('left')}
+              {arrow('right')}
+            </>
+          )}
+        </div>
+        {pages > 1 &&
+          (pagination === 'dots' ? (
+            <div className={styles.pager}>{carrouselDots}</div>
+          ) : (
+            <div className={styles.pager}>
+              <div className={styles.pill}>
+                {arrow('left')}
+                <div className={styles.pillDots}>{carrouselDots}</div>
+                {arrow('right')}
               </div>
-            )}
-          </>
-        )}
+            </div>
+          ))}
       </div>
     )
   }

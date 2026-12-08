@@ -29,6 +29,8 @@ function renderRail(reduce: boolean) {
   vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(300);
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(300);
   vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockReturnValue(900);
+  // The rail reads the cards' and the viewport's fractional widths.
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({ width: 300 } as DOMRect);
   HTMLElement.prototype.scrollTo = scrollTo;
   render(
     <PagedRail pagination="dots" perPage="fit" gap={0} nextLabel="Show next live scenes">

@@ -25,6 +25,16 @@ function layout(card: number, viewport: number | (() => number), scroll: number)
     typeof viewport === 'number' ? viewport : viewport()
   )
   vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockReturnValue(scroll)
+  rectsFromWidths()
+}
+
+/** The fractional widths PagedRail reads, which jsdom lacks, as the mocked `clientWidth` (the viewport) and `offsetWidth` (a card) give them. */
+function rectsFromWidths() {
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+    const el = this as HTMLElement
+    const width = /viewport/.test(el.className) ? el.clientWidth : el.offsetWidth
+    return { width, height: 0, x: 0, y: 0, left: 0, top: 0, right: width, bottom: 0, toJSON: () => ({}) } as DOMRect
+  })
 }
 
 /** Element scrolling, which jsdom lacks: records each call, clamps to `end` and reports the scroll. */
@@ -312,6 +322,39 @@ describe('PagedRail', () => {
       })
       expect(calls.at(-1)?.left).toBe(0)
       expect(current()).toEqual(['Page 1'])
+    })
+  })
+
+  describe('when the host keeps the page as the cards change', () => {
+    it('should stay on its page, and move to the last page when that page is gone', async () => {
+      layout(194, 600, 4032)
+      const calls = scrolling(3432)
+      const view = await renderSettled(
+        <PagedRail perPage={3} gap={8} keepPage>
+          {cards(20)}
+        </PagedRail>
+      )
+      fireEvent.click(button('Page 4')!)
+      await act(async () => {
+        view.rerender(
+          <PagedRail perPage={3} gap={8} keepPage>
+            {cards(21)}
+          </PagedRail>
+        )
+      })
+      expect(calls.map((call) => call.left)).toEqual([1818])
+      expect(current()).toEqual(['Page 4'])
+      // Nine cards are 1800px: three pages.
+      vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockReturnValue(1800)
+      await act(async () => {
+        view.rerender(
+          <PagedRail perPage={3} gap={8} keepPage>
+            {cards(9)}
+          </PagedRail>
+        )
+      })
+      expect(button('Page 4')).toBeNull()
+      expect(current()).toEqual(['Page 3'])
     })
   })
 
@@ -777,6 +820,24 @@ describe('PagedRail', () => {
       expect(calls.at(-1)?.left).toBe(1216)
     })
 
+    it('should fit the cards by their fractional width, not the rounded one', async () => {
+      // Eight 319.5px cards 16px apart, 16px of bleed each side, in 1358px: four a page and two pages. Rounded up to
+      // 320px, four would not fit, and three a page would make three pages.
+      layout(320, 1358, 2700)
+      vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+        const width = /viewport/.test(this.className) ? 1358 : 319.5
+        return { width, height: 0, x: 0, y: 0, left: 0, top: 0, right: width, bottom: 0, toJSON: () => ({}) } as DOMRect
+      })
+      scrolling(1342)
+      await renderSettled(
+        <PagedRail perPage="fit" gap={16} bleed={16} bleedEnd={16} pagination="dots">
+          {cards(8)}
+        </PagedRail>
+      )
+      expect(button('Page 2')).not.toBeNull()
+      expect(button('Page 3')).toBeNull()
+    })
+
     it('should count a page a card before the row is laid out', async () => {
       layout(0, 0, 0)
       await renderSettled(ten())
@@ -813,6 +874,29 @@ describe('PagedRail', () => {
       expect(button('Previous')).not.toBeNull()
       fireEvent.click(button('7 of 7')!)
       expect(button('Next')).toBeNull()
+    })
+
+    it('should keep the same viewport, and follow its scroll, when the pagination changes', async () => {
+      scrolling(3432)
+      const view = await renderSettled(
+        <PagedRail perPage={3} gap={8} pagination="dots">
+          {cards(20)}
+        </PagedRail>
+      )
+      const viewport = view.container.querySelector('.viewport')!
+      await act(async () => {
+        view.rerender(
+          <PagedRail perPage={3} gap={8} pagination="controls">
+            {cards(20)}
+          </PagedRail>
+        )
+      })
+      expect(view.container.querySelector('.viewport')).toBe(viewport)
+      act(() => {
+        viewport.scrollLeft = 1212
+        viewport.dispatchEvent(new Event('scroll'))
+      })
+      expect(current()).toEqual(['Page 3'])
     })
 
     it('should draw the arrows beside the dots, disabled at their ends, and hand the focus over at an end', async () => {

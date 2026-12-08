@@ -45,6 +45,7 @@ function LiveNow({
         bleed={16}
         bleedTop={24}
         bleedEnd={16}
+        keepPage
         className={styles.rail}
         previousLabel={text('Show previous live events')}
         nextLabel={text('Show next live events')}
