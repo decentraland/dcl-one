@@ -226,6 +226,19 @@ describe('events: the calendar', () => {
     expect(screen.getByRole('button', { name: 'Event: Late answer' })).toBeInTheDocument()
   })
 
+  it('drops a highlighted answer that comes after its timeout, so the calendar keeps its columns', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(NOW)
+    const hud = renderHud()
+    hud.open()
+    act(() => void vi.advanceTimersByTime(EVENTS_REPLY_TIMEOUT_MS))
+    const pills = screen.getAllByRole('button', { name: /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun), / }).length
+    hud.answer('highlight', [eventAt('h', at(2, 18), { name: 'Late headliner', highlighted: true })])
+    expect(screen.queryByRole('region', { name: 'Highlighted events' })).toBeNull()
+    expect(screen.getAllByRole('button', { name: /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun), / })).toHaveLength(pills)
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+  })
+
   it('keeps a day\'s Retry in place when its late answer arrives', () => {
     vi.useFakeTimers()
     vi.setSystemTime(NOW)

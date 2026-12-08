@@ -11,8 +11,9 @@ import { calendarRange, dayRange, startOfDay, sameDay } from './eventFormat'
 import { emptyEventsStore, eventsReducer, placeIds, type EventsQuery, type EventsStore } from './eventsStore'
 
 /** How long a request waits for the bridge's answer before it counts as failed. A late answer
- *  still applies, except to the calendar and the day grid: their Retry is on screen by then, and
- *  cards swapped in under the pointer would take the click meant for it. */
+ *  still applies, except to what lays out the calendar and the day grid (their events and the
+ *  highlighted ones): Retry is on screen by then, and a layout that changes under the pointer
+ *  would move it or put a card where the click meant for it lands. */
 export const EVENTS_REPLY_TIMEOUT_MS = 10_000
 export const HIGHLIGHTED_EVENTS_LIMIT = 10
 
@@ -67,7 +68,7 @@ export function useEventsData(driverRef: React.RefObject<LoginDriver | null>, on
       const pending: Pending = { request, timer: null }
       pending.timer = setTimeout(() => {
         pending.timer = null
-        if (query === 'range' || query === 'day') delete waiting.current[query]
+        if (query === 'range' || query === 'day' || query === 'highlighted') delete waiting.current[query]
         fail(query)
       }, EVENTS_REPLY_TIMEOUT_MS)
       waiting.current[query] = pending
