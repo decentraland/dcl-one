@@ -96,7 +96,9 @@ beforeEach(() => {
   vi.mocked(fetchEvents).mockImplementation(async (params) => {
     if (params?.list === "live") return { data: live, total: live.length };
     if (params?.list === "upcoming") return { data: upcoming, total: upcoming.length };
-    return { data: calendar, total: calendar.length };
+    // A dated read asks for one-time and recurring events apart.
+    const rows = params?.recurrent === undefined ? calendar : calendar.filter((event) => Boolean(event.recurrent) === params.recurrent);
+    return { data: rows, total: rows.length };
   });
   vi.mocked(fetchEvent).mockImplementation(async (id) => {
     const found = [...calendar, ...upcoming].find((event) => event.id === id);
@@ -892,5 +894,225 @@ describe("when /events opens My Events", () => {
     expect(assign).toHaveBeenCalledOnce();
     expect(vi.mocked(loadAllOwnedEvents)).not.toHaveBeenCalled();
     expect(screen.queryByRole("tabpanel", { name: "My Events" })).toBeNull();
+  });
+});
+
+describe("when /events pages without a date range", () => {
+  it("should page as it did: a full row of days, and Next until the year's last offset", async () => {
+    const { router, user } = setup("/events?day=362");
+    const labels = await within(await screen.findByRole("navigation", { name: "Event days" })).findAllByRole("listitem");
+    expect(labels).toHaveLength(4);
+    const next = screen.getByRole("button", { name: "Navigate to next dates" }) as HTMLButtonElement;
+    expect(next.disabled).toBe(false);
+    await user.click(next);
+    expect(router.state.location.search).toBe("?day=365");
+    expect((screen.getByRole("button", { name: "Navigate to next dates" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(within(screen.getByRole("navigation", { name: "Event days" })).getAllByRole("listitem")).toHaveLength(4);
+  });
+});
+
+describe("when /events is linked with a date range", () => {
+  /** An event on the local calendar day `day` days after NOW, at 15:00. */
+  const onDay = (id: string, day: number) => {
+    const start = new Date(2026, 10, 19 + day, 15);
+    const finish = new Date(2026, 10, 19 + day, 16);
+    return eventRecord({ id, name: id, start_at: start.toISOString(), next_start_at: start.toISOString(), finish_at: finish.toISOString(), next_finish_at: finish.toISOString() });
+  };
+  const dayLabels = async () =>
+    within(await screen.findByRole("navigation", { name: "Event days" })).getAllByRole("listitem").map((item) => item.textContent);
+  const calendarReads = () => vi.mocked(fetchEvents).mock.calls.map(([params]) => params).filter((params) => params?.list === "active");
+  const button = (name: string) => screen.getByRole("button", { name }) as HTMLButtonElement;
+
+  beforeEach(() => {
+    calendar = [onDay("day1", 1), onDay("day2", 2), onDay("day3", 3), onDay("day6", 6)];
+  });
+
+  it("should keep the page's header as it was: the hidden title and the create link", async () => {
+    setup("/events?from=2026-11-21&to=2026-11-22");
+    await dayLabels();
+    expect(screen.getAllByRole("heading", { level: 1 }).map((heading) => heading.textContent)).toEqual(["Events"]);
+    expect(screen.getByRole("link", { name: "Create an Event" }).getAttribute("href")).toBe("/events/new-event");
+  });
+
+  it("should show only the range's days, bounded both ways, and read the calendar up to it", async () => {
+    setup("/events?from=2026-11-21&to=2026-11-22");
+    expect(await dayLabels()).toHaveLength(2);
+    expect(button("Navigate to previous dates").disabled).toBe(true);
+    expect(button("Navigate to next dates").disabled).toBe(true);
+    expect(await screen.findByRole("link", { name: "day2" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "day3" })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "day1" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "day6" })).toBeNull();
+    expect(calendarReads()).toContainEqual(expect.objectContaining({ list: "active", to: "2026-11-24T00:00:00.000Z", offset: 0 }));
+  });
+
+  it("should page inside the range and stop at its last day", async () => {
+    const { router, user } = setup("/events?from=2026-11-20&to=2026-11-25");
+    expect(await dayLabels()).toHaveLength(4);
+    await user.click(button("Navigate to next dates"));
+    expect(router.state.location.search).toBe("?from=2026-11-20&to=2026-11-25&day=5");
+    expect(await dayLabels()).toHaveLength(2);
+    expect(button("Navigate to next dates").disabled).toBe(true);
+    await user.click(button("Navigate to previous dates"));
+    expect(router.state.location.search).toBe("?from=2026-11-20&to=2026-11-25&day=1");
+    expect(button("Navigate to previous dates").disabled).toBe(true);
+  });
+
+  it("should say so when no event falls in it", async () => {
+    setup("/events?from=2026-11-24&to=2026-11-24");
+    expect(await screen.findByText("No events this day.")).toBeTruthy();
+    expect(await dayLabels()).toHaveLength(1);
+  });
+
+  it("should keep the open detail and clamp a pager position past the range to its last day", async () => {
+    setup("/events?from=2026-11-21&to=2026-11-22&day=40&id=day2");
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+    const labels = await dayLabels();
+    expect(labels).toHaveLength(1);
+    expect(labels[0]).toMatch(/November 22, 2026$/);
+    expect(button("Navigate to previous dates").disabled).toBe(false);
+    expect(button("Navigate to next dates").disabled).toBe(true);
+  });
+
+  it("should still bound the read when the range ends today", async () => {
+    setup("/events?from=2026-11-19&to=2026-11-19");
+    expect(await dayLabels()).toHaveLength(1);
+    await waitFor(() => expect(calendarReads().length).toBeGreaterThan(0));
+    expect(calendarReads()).toContainEqual(expect.objectContaining({ to: "2026-11-21T00:00:00.000Z" }));
+  });
+
+  describe("and the range is invalid", () => {
+    it.each([
+      ["a start after the end", "from=2026-11-25&to=2026-11-21&day=2"],
+      ["an impossible date", "from=2026-11-31&to=2026-12-02&day=2"],
+      ["a range already over", "from=2026-11-01&to=2026-11-02&day=2"],
+      ["a range that ended yesterday", "from=2026-11-18&to=2026-11-18&day=2"],
+    ])("should ignore %s and keep the plain pager", async (_name, query) => {
+      setup(`/events?${query}`);
+      expect(await dayLabels()).toHaveLength(4);
+      expect(button("Navigate to previous dates").disabled).toBe(false);
+      await waitFor(() => expect(calendarReads().length).toBeGreaterThan(0));
+      expect(calendarReads().every((params) => params?.to === undefined)).toBe(true);
+    });
+  });
+
+  describe("and a member opens My Events", () => {
+    const SIGNER = "0x1111111111111111111111111111111111111111";
+
+    beforeEach(() => {
+      auth.identity = { signer: SIGNER } as unknown as AuthIdentity;
+      Element.prototype.scrollIntoView = vi.fn() as unknown as Element["scrollIntoView"];
+      vi.mocked(loadAllOwnedEvents).mockResolvedValue(
+        [onDay("mine1", 1), onDay("mine3", 3)].map((event) => ({ ...event, user: SIGNER }) as unknown as ManagedEvent),
+      );
+    });
+
+    it("should list every one of the member's events, offer no date control and keep the views as they were", async () => {
+      setup("/events?tab=my&from=2026-11-22&to=2026-11-23");
+      const panel = await screen.findByRole("tabpanel", { name: "My Events" });
+      expect(await within(panel).findByRole("link", { name: "mine3" })).toBeTruthy();
+      expect(within(panel).getByRole("link", { name: "mine1" })).toBeTruthy();
+      expect(screen.queryByRole("group", { name: "Event dates" })).toBeNull();
+      expect(screen.getByRole("tab", { name: "My Events" }).getAttribute("href")).toBe("/events?tab=my");
+      expect(screen.getByRole("tab", { name: "All Events" }).getAttribute("href")).toBe("/events");
+    });
+  });
+});
+
+describe("when the All Events date control is used", () => {
+  const trigger = async () =>
+    within(await screen.findByRole("group", { name: "Event dates" })).getByRole("button", { expanded: false });
+
+  it("should name no range and leave the URL as it is when cancelled", async () => {
+    const { router, user } = setup("/events?day=4");
+    const button = await trigger();
+    expect(button.textContent).toBe("Any date");
+    await user.click(button);
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(router.state.location.search).toBe("?day=4");
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(button);
+  });
+
+  it("should keep no range when Apply is pressed without a choice", async () => {
+    const { router, user } = setup("/events");
+    const button = await trigger();
+    await user.click(button);
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByRole("button", { name: "Any date" }).getAttribute("aria-pressed")).toBe("true");
+    expect(within(dialog).getByRole("button", { name: "Today" }).getAttribute("aria-pressed")).toBe("false");
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+    expect(router.state.location.search).toBe("");
+    expect(document.activeElement).toBe(await trigger());
+  });
+
+  it("should give the focus back to the trigger after a range is applied", async () => {
+    const { user } = setup("/events");
+    await user.click(await trigger());
+    await user.click(screen.getByRole("button", { name: "Next 7 days" }));
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+    expect(document.activeElement).toBe(await trigger());
+  });
+
+  it("should close with Escape, give the focus back and change nothing", async () => {
+    const { router, user } = setup("/events");
+    const button = await trigger();
+    await user.click(button);
+    await user.keyboard("{Escape}");
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(button);
+    expect(router.state.location.search).toBe("");
+  });
+
+  it("should set from and to on Apply, drop the pager position and show the range's days", async () => {
+    const { router, user } = setup("/events?day=8");
+    await user.click(await trigger());
+    await user.click(screen.getByRole("button", { name: "Next 7 days" }));
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+    expect(router.state.location.search).toBe("?from=2026-11-19&to=2026-11-25");
+    expect((await trigger()).textContent).toMatch(/^Nov 19\s*–\s*25, 2026$/);
+    const labels = within(screen.getByRole("navigation", { name: "Event days" })).getAllByRole("listitem");
+    expect(labels).toHaveLength(4);
+  });
+
+  it("should pick a custom range from the calendar days", async () => {
+    const { router, user } = setup("/events");
+    await user.click(await trigger());
+    await user.click(screen.getByRole("button", { name: "Saturday, November 21, 2026" }));
+    await user.click(screen.getByRole("button", { name: "Monday, November 23, 2026" }));
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+    expect(router.state.location.search).toBe("?from=2026-11-21&to=2026-11-23");
+  });
+
+  it("should not offer days before today", async () => {
+    const { user } = setup("/events");
+    await user.click(await trigger());
+    expect((screen.getByRole("button", { name: "Wednesday, November 18, 2026" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("should clear the range with Any date and keep the other parameters", async () => {
+    const { router, user } = setup("/events?from=2026-11-21&to=2026-11-22&day=1&minUsers=3");
+    const button = await trigger();
+    expect(button.textContent).toMatch(/^Nov 21\s*–\s*22, 2026$/);
+    await user.click(button);
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Any date" }));
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+    expect(router.state.location.search).toBe("?minUsers=3");
+    expect((await trigger()).textContent).toBe("Any date");
+  });
+
+  it.each([
+    ["reversed dates", "from=2026-11-25&to=2026-11-21"],
+    ["a missing end", "from=2026-11-21"],
+    ["an impossible date", "from=2026-02-30&to=2026-03-02"],
+  ])("should name no range for %s", async (_name, query) => {
+    setup(`/events?${query}`);
+    expect((await trigger()).textContent).toBe("Any date");
+  });
+
+  it("should fit a range beyond a year to the last day the page offers", async () => {
+    setup("/events?from=2026-11-20&to=2028-01-01");
+    expect((await trigger()).textContent).toMatch(/^Nov 20, 2026\s*–\s*Nov 19, 2027$/);
   });
 });

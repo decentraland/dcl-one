@@ -1,14 +1,13 @@
 import path from 'node:path'
-import process from 'node:process'
 import { mkdtemp, readFile } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
-import { build } from 'vite'
 import { afterAll, beforeAll } from 'vitest'
 import { releaseHarness } from './release-harness'
-import { HOST_PACKAGES, hudAliases, noHostPackages } from '../gallery/hudBuild'
+import { buildFixture } from './fixture-build'
 import { findBrowser, openSession } from '../figma/review/scripts/capture-browser.mjs'
+import { HARNESS_START_TIMEOUT } from './harness-timeout'
 
 type FixtureHooks = {
   beforeAll: (setup: () => Promise<void>, timeout: number) => void
@@ -36,50 +35,12 @@ export function productionBrowser(entry: string, hooks: FixtureHooks = { beforeA
   hooks.beforeAll(() => {
     preparation ??= prepareHarness()
     return preparation
-  }, 30_000)
+  }, HARNESS_START_TIMEOUT)
   async function prepareHarness() {
     controller.signal.throwIfAborted()
-    const root = path.resolve(import.meta.dirname, '..')
     scratch = await mkdtemp(path.join(tmpdir(), 'native-ui-browser-'))
     controller.signal.throwIfAborted()
-    const environment = process.env.NODE_ENV
-    process.env.NODE_ENV = 'production'
-    try {
-      await build({
-        configFile: false,
-        define: { 'process.env.NODE_ENV': JSON.stringify('production') },
-        root,
-        logLevel: 'silent',
-        resolve: {
-          dedupe: ['react', 'react-dom'],
-          alias: [
-            { find: /^@dcl\/one-ui$/, replacement: path.join(root, 'index.ts') },
-            {
-              find: /^@dcl\/one-ui\/foundations$/,
-              replacement: path.join(root, 'foundations/index.ts')
-            },
-            // A fixture of the Explorer HUD (apps/hud) compiles under the names its hosts give it.
-            ...Object.entries(hudAliases).map(([find, replacement]) => ({ find, replacement }))
-          ]
-        },
-        // The packages the HUD's signer needs stay out, as in the gallery: a fixture that would load one fails to build.
-        plugins: [noHostPackages()],
-        build: {
-          outDir: scratch,
-          emptyOutDir: true,
-          rolldownOptions: { external: [HOST_PACKAGES] },
-          lib: {
-            entry: path.join(root, entry),
-            formats: ['es'],
-            fileName: 'fixture',
-            cssFileName: 'fixture'
-          }
-        }
-      })
-    } finally {
-      if (environment === undefined) delete process.env.NODE_ENV
-      else process.env.NODE_ENV = environment
-    }
+    await buildFixture(entry, scratch)
 
     controller.signal.throwIfAborted()
     server = createServer((request, response) => {
@@ -142,14 +103,7 @@ export function productionBrowser(entry: string, hooks: FixtureHooks = { beforeA
     controller.signal.throwIfAborted()
     origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`
     startup = (async () => {
-      const executable = await findBrowser([
-        process.env.BROWSER_PATH,
-        process.env.CHROME_PATH,
-        '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-        '/usr/bin/google-chrome',
-        '/usr/bin/chromium',
-        '/usr/bin/chromium-browser'
-      ])
+      const executable = await findBrowser()
       controller.signal.throwIfAborted()
       return openSession(executable, { signal: controller.signal })
     })()
