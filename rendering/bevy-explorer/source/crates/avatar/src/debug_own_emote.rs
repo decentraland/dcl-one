@@ -134,11 +134,7 @@ fn own_emote_command(
 }
 
 /// Where an owned emote stands for the player's body: found, or why it cannot play.
-fn emote_state(
-    emotes: &mut CollectibleManager<Emote>,
-    urn: &EmoteUrn,
-    body: &str,
-) -> &'static str {
+fn emote_state(emotes: &mut CollectibleManager<Emote>, urn: &EmoteUrn, body: &str) -> &'static str {
     match emotes.get_representation(urn, body) {
         Ok(_) => "found",
         Err(CollectibleError::Loading) => "loading",
@@ -158,9 +154,7 @@ mod tests {
         "urn:decentraland:matic:collections-v2:0x0000000000000000000000000000000000000002:0";
 
     fn urns(urns: &[&str]) -> Vec<EmoteUrn> {
-        urns.iter()
-            .map(|urn| EmoteUrn::new(urn).unwrap())
-            .collect()
+        urns.iter().map(|urn| EmoteUrn::new(urn).unwrap()).collect()
     }
 
     fn strings(urns: &[&str]) -> Vec<String> {
