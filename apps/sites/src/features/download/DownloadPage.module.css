@@ -257,9 +257,9 @@
   display: none;
 }
 
-/* The phone's store download (ButtonDownload): the full width of the page, inside its 16px margins. */
+/* The phone's store download (ButtonDownload) fills the page's column. */
 .storeButton {
-  width: calc(100% - 32px);
+  width: 100%;
 }
 
 @media (max-width: 1279.95px) {

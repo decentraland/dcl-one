@@ -104,5 +104,5 @@
 }
 
 .sourceStore {
-  width: calc(100% - var(--dcl-space-32));
+  width: 100%;
 }
