@@ -27,16 +27,7 @@ beforeAll(async () => {
     'test/consumer/events-cards-browser.tsx',
     '<meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;background:#21102f}main{margin:0 auto;padding:0 32px;max-width:1280px}[data-day],[data-live-day],[data-live-small]{width:300px}[data-calendar]{width:360px}</style>'
   ))
-  session = await openSession(
-    await findBrowser([
-      process.env.BROWSER_PATH,
-      process.env.CHROME_PATH,
-      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-      '/usr/bin/google-chrome',
-      '/usr/bin/chromium',
-      '/usr/bin/chromium-browser'
-    ])
-  )
+  session = await openSession(await findBrowser())
 }, HARNESS_START_TIMEOUT)
 
 afterAll(async () => {
