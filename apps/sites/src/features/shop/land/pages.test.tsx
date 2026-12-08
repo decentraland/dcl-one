@@ -10,6 +10,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 // Whether the node sells MANA by card: off unless a test says so, so Buy MANA leads to the wallets by default.
 const byCard = vi.hoisted(() => ({ value: "off" as "pending" | "on" | "off" }));
 vi.mock("../mana/useBuyManaByCard", () => ({ useBuyManaByCard: () => byCard.value }));
+// The card dialog itself is tested in its own file; here only what the notice opens it with matters.
+vi.mock("../mana/BuyManaModal", () => ({
+  default: ({ network, onViewBalance }: { network?: string; onViewBalance?: () => void }) => (
+    <div role="dialog" aria-label="Buy MANA" data-network={network}>
+      {onViewBalance ? <button onClick={onViewBalance}>View balance</button> : null}
+    </div>
+  ),
+}));
 
 import { erc20Abi } from "@dcl/one-ui/apps/shop/land/evm";
 import { estateRegistryAbi } from "@shop/land/estate";
@@ -664,14 +672,16 @@ describe("/shop/lands", () => {
     expect(await screen.findByTestId("elsewhere")).toBeInTheDocument();
   });
 
-  it("opens the card dialog on Ethereum MANA from Buy MANA while the node sells MANA by card, and leads a signed-out visitor to the wallets", async () => {
+  it("opens the card dialog on Ethereum MANA from Buy MANA while the node sells MANA by card, leads its View balance to the wallets, and leads a signed-out visitor there", async () => {
     byCard.value = "on";
     try {
       renderLands("web3", "/shop/lands?isMap=false", { "GET /shop-api/v1/nfts": nfts([]) }, () => new Promise(() => {}));
       fireEvent.click(await screen.findByRole("button", { name: "Buy MANA" }));
-      expect(await screen.findByRole("dialog", { name: "Buy MANA" })).toBeInTheDocument();
-      expect(screen.getByRole("radio", { name: /Ethereum MANA/ })).toBeChecked();
+      expect(await screen.findByRole("dialog", { name: "Buy MANA" })).toHaveAttribute("data-network", "ethereum");
       expect(screen.queryByTestId("elsewhere")).toBeNull();
+      // View balance leaves the LAND page for the account's wallets, where the balance shows.
+      fireEvent.click(screen.getByRole("button", { name: "View balance" }));
+      expect(await screen.findByTestId("elsewhere")).toBeInTheDocument();
       cleanup();
       renderLands("signedOut", "/shop/lands?isMap=false", { "GET /shop-api/v1/nfts": nfts([]) }, () => new Promise(() => {}));
       fireEvent.click(await screen.findByRole("button", { name: "Buy MANA" }));
