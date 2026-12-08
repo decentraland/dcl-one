@@ -77,8 +77,9 @@ event bus and no separate service for social events.
   answers with that file, whose hash is the entity id. A profile a source holds closes
   `skipped` (counted as `origin` in
   `profile_images_jobs_total`), and `/profile-images` serves the origin's picture, or none
-  while the origin has none. A profile no source holds is drawn once one source answered 404,
-  so a source that is down does not hold back the profiles deployed here; when none answers,
+  while the origin has none. A profile no source holds is drawn once one source answered 404
+  and the others had 2 s more to say otherwise, so a source that is down or stalls does not
+  hold back the profiles deployed here; when none answers,
   the job goes back uncounted, as after a failed download. Without an origin, or on a node that
   takes no profile from `SYNC_SOURCE` (neither sync nor the read-through on, or no peer named),
   every profile is drawn. A claim asks about four profiles at a time, each of every source at
@@ -132,7 +133,7 @@ event bus and no separate service for social events.
   profiles (by syncing from it or proxying it) would hold them too, and they would get no
   picture; sync's peers take nothing from a mirror.
   A reader reopening a job left to the origin costs no request: the worker remembers what
-  the sources hold.
+  the sources hold, until the set of sources changes.
 - A database no worker serves collects no jobs; a reader's request still queues one. After
   a worker stops, deployments keep queuing for seven days and their jobs are dropped seven
   days after that.

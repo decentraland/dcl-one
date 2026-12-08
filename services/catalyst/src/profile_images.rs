@@ -349,7 +349,7 @@ mod tests {
         dcl_metrics::gauge!("profile_images_renderers").set(1.0);
         let rendered = recorder.handle().render();
         for line in [
-            "# HELP profile_images_jobs_total Profile image jobs the worker finished, by outcome.",
+            "# HELP profile_images_jobs_total Profile image jobs the worker finished, by outcome",
             "profile_images_renderers 1",
         ] {
             assert!(rendered.contains(line), "missing {line}:\n{rendered}");

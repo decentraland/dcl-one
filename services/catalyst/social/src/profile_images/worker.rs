@@ -107,7 +107,7 @@ pub const FAMILIES: &[Descriptor] = &[
     ),
     Descriptor::counter(
         "profile_images_jobs_total",
-        "Profile image jobs the worker finished, by outcome.",
+        "Profile image jobs the worker finished, by outcome; `unsure` counts a job given back because the sync sources gave no answer, so one job can count there more than once.",
         Some(Unit::Count),
         &["outcome"],
     ),

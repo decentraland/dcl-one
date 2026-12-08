@@ -16,11 +16,13 @@
 //! the first that holds it settles it, so a question takes at most one
 //! request's limit. When none holds it, one 404 is enough to draw it here: a
 //! source that answers anything else, or not at all, does not hold back the
-//! profiles deployed here while another answers. With no source answering,
+//! profiles deployed here while another answers, and the others get
+//! [`GRACE`] after that 404 to say they hold it. With no source answering,
 //! the question stays open.
 //!
-//! An entity a source holds stays held, so it is remembered: a reader's
-//! request that reopens a job left to the origin asks no source again.
+//! An entity a source holds stays held, so it is remembered while the
+//! sources stay the same: a reader's request that reopens a job left to the
+//! origin asks no source again.
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
@@ -49,6 +51,13 @@ const BODY_MAX: usize = 64 * 1024;
 
 /// Redirects followed per request, as sync's file downloads follow them.
 const MAX_REDIRECTS: usize = 2;
+
+/// How long the other sources may still answer once one answered 404.
+const GRACE: Duration = if cfg!(test) {
+    Duration::from_millis(100)
+} else {
+    Duration::from_secs(2)
+};
 
 /// How many held entities are remembered (each about a hundred bytes); the
 /// oldest is forgotten first.
@@ -100,15 +109,21 @@ impl Peers {
     }
 
     /// Replaces the sources, without a trailing `/` and without repeats
-    /// (compared case-insensitively).
+    /// (compared case-insensitively). A different set forgets what the old
+    /// one held: a source taken out no longer holds anything back.
     pub fn set_sources(&self, sources: Vec<String>) {
         let mut seen = HashSet::new();
-        let sources = sources
+        let sources: Vec<String> = sources
             .into_iter()
             .map(|source| source.trim_end_matches('/').to_string())
             .filter(|source| seen.insert(source.to_ascii_lowercase()))
             .collect();
-        *self.sources.write() = sources;
+        let mut current = self.sources.write();
+        let was: HashSet<String> = current.iter().map(|s| s.to_ascii_lowercase()).collect();
+        if was != seen {
+            *self.held.lock() = Held::default();
+        }
+        *current = sources;
     }
 
     /// Whether a source holds `entity`, a deployment's id. `Err` names a
@@ -139,7 +154,19 @@ impl Peers {
             .collect();
         let mut missing = false;
         let mut unanswered = None;
-        while let Some((source, got)) = answers.next().await {
+        // Set by the first 404: the others answer by then or not at all.
+        let mut settle = None;
+        loop {
+            let next = match settle {
+                Some(deadline) => match tokio::time::timeout_at(deadline, answers.next()).await {
+                    Ok(next) => next,
+                    Err(_) => break,
+                },
+                None => answers.next().await,
+            };
+            let Some((source, got)) = next else {
+                break;
+            };
             match got {
                 Ok(Ok((_, true))) => {
                     self.held.lock().remember(entity);
@@ -150,7 +177,10 @@ impl Peers {
                         "{source} answered {status} without {entity}'s file"
                     ))
                 }
-                Ok(Ok((reqwest::StatusCode::NOT_FOUND, _))) => missing = true,
+                Ok(Ok((reqwest::StatusCode::NOT_FOUND, _))) => {
+                    missing = true;
+                    settle.get_or_insert_with(|| tokio::time::Instant::now() + GRACE);
+                }
                 Ok(Ok((status, _))) => unanswered = Some(format!("{source} answered {status}")),
                 Ok(Err(e)) => unanswered = Some(format!("{source}: {e}")),
                 Err(_) => {
@@ -255,10 +285,13 @@ mod tests {
         let (silent, empty) = (silent().await, empty().await);
         let alone = peers(vec![silent.clone()]).hold("bafkreientity").await;
         assert!(alone.unwrap_err().contains("no answer in 500 ms"));
+        // Settled by the 404 and its grace, not by the silent source's limit.
+        let started = std::time::Instant::now();
         assert_eq!(
             peers(vec![silent, empty]).hold("bafkreientity").await,
             Ok(false)
         );
+        assert!(started.elapsed() < TIMEOUT, "{:?}", started.elapsed());
     }
 
     /// A source on loopback that holds `files` (entity id to file) and counts
@@ -301,7 +334,7 @@ mod tests {
             crate::auth::hash_bytes(&old),
         );
         let (source, asked) = holding(vec![(large_id.clone(), large), (old_id.clone(), old)]).await;
-        let peers = peers(vec![source]);
+        let peers = peers(vec![source.clone()]);
         assert_eq!(peers.hold(&large_id).await, Ok(true));
         assert_eq!(peers.hold(&old_id).await, Ok(true));
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2);
@@ -309,5 +342,12 @@ mod tests {
         assert_eq!(peers.hold(&large_id).await, Ok(true));
         assert_eq!(peers.clone().hold(&old_id).await, Ok(true));
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2);
+        // The same sources keep it; a different set asks again.
+        peers.set_sources(vec![format!("{}/", source.to_uppercase())]);
+        assert_eq!(peers.hold(&large_id).await, Ok(true));
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2);
+        peers.set_sources(vec![source.clone(), empty().await]);
+        assert_eq!(peers.hold(&large_id).await, Ok(true));
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 3);
     }
 }
