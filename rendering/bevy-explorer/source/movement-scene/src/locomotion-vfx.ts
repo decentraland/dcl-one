@@ -9,7 +9,9 @@ import {
 import { Color4, Quaternion, Vector3 } from '@dcl/sdk/math'
 import { LOCOMOTION } from './character-animator'
 import { AIR_JUMP_COOLDOWN, MAX_TICK_TIME } from './constants'
-import { type AvatarSounds, type Foot, type Footstep, type SoundTick } from './sounds'
+import {
+  type AvatarSounds, type Foot, type Footstep, latestMarkCrossed, MARK_FEET, STEP_MARKS, STEP_MOVE_BLEND, STEPS, type SoundTick,
+} from './sounds'
 
 // s: the least time between two jump puffs, and between two landing puffs. The ring has none.
 export const DUST_INTERVAL = 0.25
@@ -80,10 +82,12 @@ export type Emitter = {
   burst(now: number): boolean;
 };
 
-// The footstep dust: a burst at the `foot` that comes down, the run's puff when `run`.
+// The gaits whose steps puff, each its own puff.
+export type StepGait = 'walk' | 'jog' | 'run';
+// The footstep dust: a burst at the `foot` that comes down, the `gait`'s puff.
 type FeetEmitter = {
   tick(now: number): void;
-  burst(now: number, run: boolean, foot: Foot): boolean;
+  burst(now: number, gait: StepGait, foot: Foot): boolean;
 };
 
 // An emitter's position and rotation from its parent.
@@ -93,13 +97,14 @@ type BurstEffect = {
   particles: PBParticleSystem; // a one-shot burst, simulated in world space
   rotation: Quaternion.ReadonlyQuaternion; // of the emitter
   poolSize: number;
+  sheet: (side: number) => string; // the lump's sheet from a side (dustSheet, ringSheet)
 };
 
 // A pool of entities that play one burst effect where their parent is. The emitters are children of the entity they
 // follow, at its origin, so the engine places each burst where that entity is on the frame it plays: a position the
 // scene wrote would be the player's position from its last report, a frame or more behind a moving avatar. The
-// particles stay where they were thrown (world space). Each emitter shows the dust's lump from its own side (its
-// sheet, dustSheet), and the emitters take turns, so one puff after another shows the lump from another side.
+// particles stay where they were thrown (world space). Each emitter shows the lump from its own side (its effect's
+// sheet), and the emitters take turns, so one puff after another shows the lump from another side.
 export class BurstEmitters implements Emitter {
   private readonly pool: BurstPool;
   private readonly entities: Entity[] = [];
@@ -116,7 +121,7 @@ export class BurstEmitters implements Emitter {
       Transform.create(entity, { parent, rotation: this.effect.rotation });
       ParticleSystem.create(entity, {
         ...this.effect.particles,
-        texture: { src: dustSheet(side + i) },
+        texture: { src: this.effect.sheet(side + i) },
         playbackState: PBParticleSystem_PlaybackState.PS_STOPPED,
       });
       this.entities.push(entity);
@@ -147,67 +152,81 @@ export class BurstEmitters implements Emitter {
 // ---------------------------------------------------------------- the effects
 
 // The cone's axis is the emitter's forward. Turned up, it throws the particles up and out from the feet; the dust's
-// leans back over the avatar's back, so the dust rises and trails behind it.
+// leans back over the avatar's back, so the dust is kicked up and back behind it, a jogging or running step's low along
+// the ground. A cone throws a particle further from its axis the further from the disc's centre it starts, up to the
+// cone's angle at its rim, so the lumps of one puff part: some rise, some skim back.
 const UP = Quaternion.fromEulerDegrees(-90, 0, 0);
-const UP_AND_BACK = Quaternion.fromEulerDegrees(-110, 0, 0);
-// a jump's and a landing's dust: thrown up more steeply and faster than a step's
-const UP_AND_A_LITTLE_BACK = Quaternion.fromEulerDegrees(-100, 0, 0);
-// s: a lump's life; the ring's, as long as the reference's ring shows
+const UP_AND_BACK = Quaternion.fromEulerDegrees(-130, 0, 0);
+const LOW_AND_BACK = Quaternion.fromEulerDegrees(-175, 0, 0);
+const JUMP_UP_AND_BACK = Quaternion.fromEulerDegrees(-140, 0, 0);
+// s: a step's lump's life; a jump's and a landing's longer, as is the ring's, whose lumps hold whole for longer
 const LUMP_LIFE = 0.2;
+const JUMP_LUMP_LIFE = 0.3;
 const RING_LUMP_LIFE = 0.24;
-// The dust's and the ring's lump: the reference client's lit lump of dust over its life, a sprite sheet of DUST_FRAMES
-// frames that tools/textures.ts bakes from its mesh, one sheet for each of DUST_SIDES sides of the lump. It grows,
-// holds, shrinks and melts away within its square, so a lump keeps its shape to its end, which the SDK's linear colour
-// and size over a particle's life cannot give it. A sheet's frame follows a particle's age alone, so every lump of a burst shows the
-// same side, as the reference client's lumps, all turned the same way, do; each emitter of a pool shows its own side
-// (BurstEmitters). The engine turns a camera-facing particle to the camera alone, so the lumps take no rotation.
+// The dust's and the ring's lump: a lit lump of dust over its life, a sprite sheet of DUST_FRAMES frames that
+// tools/textures.ts bakes from its mesh, one sheet for each of DUST_SIDES sides of the lump. It grows, holds, shrinks
+// and melts away within its square, so a lump keeps its shape to its end, which the SDK's linear colour and size over a
+// particle's life cannot give it. A sheet's frame follows a particle's age alone, so every lump of a burst shows the
+// same side, as lumps all turned the same way do; each emitter of a pool shows its own side (BurstEmitters). The engine
+// turns a camera-facing particle to the camera alone, so the lumps take no rotation.
 export const DUST_SHEET = { tilesX: 4, tilesY: 2 } as const;
 export const DUST_FRAMES = DUST_SHEET.tilesX * DUST_SHEET.tilesY;
 export const DUST_SIDES = 4;
 // the sheet of a side of the lump, any whole number of sides round from the first
 export const dustSheet = (side: number) => `assets/textures/dust-${side % DUST_SIDES}.png`;
-// a lump that lives `lifetime` s, playing the sheet once over its life
-const lump = (lifetime: number) => ({
+// The ring's lump holds whole for longer, then melts away quickly, on a sheet of its own for each of RING_SIDES sides.
+export const RING_SIDES = 2;
+export const ringSheet = (side: number) => `assets/textures/ring-${side % RING_SIDES}.png`;
+// a lump that lives `lifetime` s, playing a sheet once over its life
+const lump = (lifetime: number, sheet = dustSheet) => ({
   lifetime,
-  texture: { src: dustSheet(0) },
+  texture: { src: sheet(0) },
   spriteSheet: { tilesX: DUST_SHEET.tilesX, tilesY: DUST_SHEET.tilesY, framesPerSecond: DUST_FRAMES / lifetime },
 });
 // the dust's: white, turning light blue as it goes
 const DUST_COLOUR = { start: Color4.White(), end: Color4.create(0.94, 0.97, 1, 1) };
 
-// A puff of dust: a lump that always comes, and two more at even odds each, all near one size. Thrown along
-// UP_AND_BACK, slow to quick, they rise a little from the feet and drift back behind the avatar, left where they were
-// thrown.
+// A walking step's puff of dust: two lumps that always come, and two more at even odds each, unlike in size. Thrown
+// across a wide cone about UP_AND_BACK, from a disc wider than a foot, slow to quick, they part as they go: some rise
+// to the shin and the knee, some skim back along the ground, left where they were thrown.
 const DUST_PARTICLES: PBParticleSystem = {
   rate: 0,
   loop: false,
-  maxParticles: 3,
-  initialSize: { start: 0.215, end: 0.245 },
-  initialVelocitySpeed: { start: 0.4, end: 1.8 },
+  maxParticles: 4,
+  initialSize: { start: 0.22, end: 0.29 },
+  initialVelocitySpeed: { start: 1.5, end: 3.4 },
   colorOverTime: DUST_COLOUR,
   ...lump(LUMP_LIFE),
   blendMode: PBParticleSystem_BlendMode.PSB_ALPHA,
   simulationSpace: PBParticleSystem_SimulationSpace.PSS_WORLD,
-  shape: { $case: 'cone', cone: { angle: 25, radius: 0.1 } },
-  bursts: { values: [{ time: 0, count: 1 }, ...[1, 2].map(() => ({ time: 0, count: 1, probability: 0.5 }))] },
+  shape: { $case: 'cone', cone: { angle: 45, radius: 0.15 } },
+  bursts: { values: [{ time: 0, count: 2 }, ...[1, 2].map(() => ({ time: 0, count: 1, probability: 0.5 }))] },
 };
 
-// A jump's and a landing's puff: the step's lumps a little larger, thrown up faster, so they rise clear of the feet
+// A jump's and a landing's puff: two lumps and a third at even odds, unlike in size, thrown faster than a step's across
+// a wider cone and living longer, so one rises to the knee while another skims back along the ground, clear of the feet
 // the avatar leaves from or lands on.
 const JUMP_DUST_PARTICLES: PBParticleSystem = {
-  ...DUST_PARTICLES, initialSize: { start: 0.24, end: 0.28 }, initialVelocitySpeed: { start: 1.5, end: 3 },
+  ...DUST_PARTICLES,
+  ...lump(JUMP_LUMP_LIFE),
+  maxParticles: 3,
+  initialSize: { start: 0.19, end: 0.29 },
+  initialVelocitySpeed: { start: 2, end: 3 },
+  shape: { $case: 'cone', cone: { angle: 50, radius: 0.15 } },
+  bursts: { values: [{ time: 0, count: 2 }, { time: 0, count: 1, probability: 0.5 }] },
 };
 
-// An air jump's ring: a dozen lumps, small to large, thrown out at one speed from a disc, the outer ones level, white to
-// the end (no colour over their life). Few enough and unlike enough in size to read one by one as the ring widens.
+// An air jump's ring: a dozen lumps, smaller and larger, thrown out at one speed from a disc, the outer ones level,
+// white to the end (no colour over their life). Few enough and unlike enough in size to read one by one as the ring
+// widens, and whole for most of their life (ringSheet), so the ring stays a ring of lumps until it melts away.
 const RING_PARTICLES: PBParticleSystem = {
   ...DUST_PARTICLES,
-  ...lump(RING_LUMP_LIFE),
+  ...lump(RING_LUMP_LIFE, ringSheet),
   colorOverTime: undefined,
   maxParticles: 12,
-  initialSize: { start: 0.2, end: 0.44 },
-  initialVelocitySpeed: { start: 3, end: 3 },
-  shape: { $case: 'cone', cone: { angle: 90, radius: 0.3 } },
+  initialSize: { start: 0.28, end: 0.44 },
+  initialVelocitySpeed: { start: 2.4, end: 2.4 },
+  shape: { $case: 'cone', cone: { angle: 90, radius: 0.2 } },
   bursts: { values: [{ time: 0, count: 12 }] },
 };
 
@@ -225,79 +244,94 @@ export const DUST_TICK = 0.1;
 // the pool holds the slots of each.
 export const DUST: BurstEffect = {
   particles: JUMP_DUST_PARTICLES,
-  rotation: UP_AND_A_LITTLE_BACK,
+  rotation: JUMP_UP_AND_BACK,
+  sheet: dustSheet,
   poolSize: 2 * slotsFor(JUMP_DUST_PARTICLES.lifetime!, DUST_INTERVAL, DUST_TICK),
 };
 // Air jumps come at least AIR_JUMP_COOLDOWN apart, on ticks up to MAX_TICK_TIME, the longest the scene runs.
 export const RING: BurstEffect = {
   particles: RING_PARTICLES,
   rotation: UP,
+  sheet: ringSheet,
   poolSize: slotsFor(RING_PARTICLES.lifetime!, AIR_JUMP_COOLDOWN, MAX_TICK_TIME),
 };
-// A walking or jogging step's puff, from two emitters on each foot; a running step's, from two more. A step puffs as
-// its sound plays (sounds.ts), so the steps' marks come at least the gait's interval apart and are heard up to a tick
-// closer, and the feet take turns, but a step the interval holds back may leave the same foot on two steps in a row (a
-// clip a scene speeds up): two emitters on each foot hold every puff of a gait while a puff holds its slot less than
-// two intervals less two ticks. A puff that finds both of its foot's emitters busy is dropped.
-export const FOOT_DUST: BurstEffect = { particles: DUST_PARTICLES, rotation: UP_AND_BACK, poolSize: 2 };
-// A running step's puff: the walk's with lumps up to a quarter larger.
+// A walking step's puff, from two emitters on each foot; a jogging step's and a running step's, each from two more. The
+// steps the dust takes (StepsAhead) come at least the gait's interval apart, less the ticks it takes them early or a
+// step its sound catches up, and the feet take turns, but a step the interval holds back may leave the same foot on
+// two steps in a row (a clip a scene speeds up): two emitters on each foot hold every puff of a gait while a puff holds
+// its slot less than two intervals less a few ticks. A puff that finds both of its foot's emitters busy is dropped.
+export const FOOT_DUST: BurstEffect = { particles: DUST_PARTICLES, rotation: UP_AND_BACK, poolSize: 2, sheet: dustSheet };
+// A running step's puff: a lump that always comes and two more at even odds each, unlike in size, kicked back faster
+// and low along the ground, so they trail behind the avatar no higher than the shin.
 export const RUN_DUST: BurstEffect = {
   ...FOOT_DUST,
+  rotation: LOW_AND_BACK,
   particles: {
     ...DUST_PARTICLES,
     maxParticles: 3,
     initialSize: { start: 0.215, end: 0.31 },
+    initialVelocitySpeed: { start: 3, end: 4 },
+    shape: { $case: 'cone', cone: { angle: 15, radius: 0.12 } },
     bursts: { values: [{ time: 0, count: 1 }, ...[1, 2].map(() => ({ time: 0, count: 1, probability: 0.5 }))] },
   },
+};
+// A jogging step's puff: the run's, kicked back slower, its lumps no larger than a walking step's.
+export const JOG_DUST: BurstEffect = {
+  ...RUN_DUST,
+  particles: { ...RUN_DUST.particles, initialSize: { start: 0.2, end: 0.245 }, initialVelocitySpeed: { start: 2, end: 3 } },
 };
 // m: a footstep's puff starts at most this far below the foot's bone, at the sole: on the ground under a planted foot.
 export const ANKLE_HEIGHT = 0.1;
 
-// The footstep dust: emitters on each foot, the walk's and the jog's and the run's, under an entity the engine attaches
-// to the foot's bone. A step puffs at the foot its mark names (sounds.ts). The engine writes each attached entity's
-// pose back from the player's last frame: its position from the player's, not turned into the player's facing, and its
-// rotation from the player's. An emitter on a bone moves and turns with it, so each burst sets its emitter down to the
-// sole and turns it from the foot's rotation to UP_AND_BACK from the player's.
+// The footstep dust: emitters on each foot for each gait, under an entity the engine attaches to the foot's bone. A
+// step puffs at the foot its mark names (sounds.ts). The engine writes each attached entity's pose back from the
+// player's last frame: its position from the player's, not turned into the player's facing, and its rotation from the
+// player's. An emitter on a bone moves and turns with it, so each burst sets its emitter down to the sole and turns it
+// from the foot's rotation to its effect's from the player's.
 export class FootDust implements FeetEmitter {
   // the attached entities, left and right
   readonly feet: Entity[] = [];
-  // the walk's and the jog's, left and right
-  private readonly emitters = [new BurstEmitters(FOOT_DUST), new BurstEmitters(FOOT_DUST)];
-  // the run's, left and right
-  private readonly runEmitters = [new BurstEmitters(RUN_DUST), new BurstEmitters(RUN_DUST)];
+  // each gait's puff and its emitters, left and right
+  private readonly gaits: Record<StepGait, { effect: BurstEffect; emitters: BurstEmitters[] }> = {
+    walk: FootDust.gait(FOOT_DUST), jog: FootDust.gait(JOG_DUST), run: FootDust.gait(RUN_DUST),
+  };
+
+  private static gait(effect: BurstEffect) {
+    return { effect, emitters: [new BurstEmitters(effect), new BurstEmitters(effect)] };
+  }
 
   init() {
     [AvatarAnchorPointType.AAPT_LEFT_FOOT, AvatarAnchorPointType.AAPT_RIGHT_FOOT].forEach((anchorPointId, i) => {
       const foot = engine.addEntity();
       AvatarAttach.create(foot, { anchorPointId });
       this.feet.push(foot);
-      // the two feet show the lump from opposite sides, and the run's from the other foot's
-      this.emitters[i].init(foot, 2 * i);
-      this.runEmitters[i].init(foot, 2 - 2 * i);
+      // the two feet show the lump from opposite sides, and each gait from a side the one before it does not
+      Object.values(this.gaits).forEach(({ emitters }, g) => emitters[i].init(foot, 2 * i + g));
     });
   }
 
   tick(now: number) {
-    for (const emitter of [...this.emitters, ...this.runEmitters]) emitter.tick(now);
+    for (const { emitters } of Object.values(this.gaits)) for (const emitter of emitters) emitter.tick(now);
   }
 
-  burst(now: number, run: boolean, foot: Foot): boolean {
+  burst(now: number, gait: StepGait, foot: Foot): boolean {
     const i = foot === 'right' ? 1 : 0;
     const pose = Transform.getOrNull(this.feet[i]);
-    return (run ? this.runEmitters : this.emitters)[i].burst(now, pose ? underFoot(pose) : undefined);
+    const { effect, emitters } = this.gaits[gait];
+    return emitters[i].burst(now, pose ? underFoot(pose, effect.rotation) : undefined);
   }
 }
 
-// The emitter's place on a foot's bone posed at `bone` (from the player, whose rotation is a heading): down to the sole,
-// at most ANKLE_HEIGHT below the bone and not below the player's feet, and turned from the bone's rotation to
-// UP_AND_BACK.
-function underFoot(bone: Place): Place {
+// The emitter's place on a foot's bone posed at `bone` (from the player, whose rotation is a heading): down to the
+// sole, at most ANKLE_HEIGHT below the bone and not below the player's feet, and turned from the bone's rotation to
+// `rotation` from the player's.
+function underFoot(bone: Place, rotation: Quaternion.ReadonlyQuaternion): Place {
   const r = bone.rotation;
   const inverse = Quaternion.create(-r.x, -r.y, -r.z, r.w);
   const drop = Math.min(Math.max(bone.position.y, 0), ANKLE_HEIGHT);
   return {
     position: Vector3.rotate(Vector3.create(0, -drop, 0), inverse),
-    rotation: Quaternion.multiply(inverse, FOOT_DUST.rotation),
+    rotation: Quaternion.multiply(inverse, rotation),
   };
 }
 
@@ -307,6 +341,9 @@ export type Wind = {
 
 // The glide on a tick: whether the avatar glides, and its speed across the ground in m/s.
 export type Glide = { gliding: boolean; horizontalSpeed: number };
+
+// The gait of a step's clip.
+const stepGait = (src: string): StepGait => (src === LOCOMOTION.run ? 'run' : src === LOCOMOTION.jog ? 'jog' : 'walk');
 
 export class LocomotionVfx {
   private lastJumpDust = -Infinity;
@@ -324,7 +361,7 @@ export class LocomotionVfx {
     this.feet.tick(now);
     this.wind.update(glide.gliding, glide.horizontalSpeed);
     // every step the sounds hear puffs: their interval holds the steps apart
-    if (step !== undefined) this.feet.burst(now, step.src === LOCOMOTION.run, step.foot);
+    if (step !== undefined) this.feet.burst(now, stepGait(step.src), step.foot);
     if (events.jump && now - this.lastJumpDust >= DUST_INTERVAL && this.dust.burst(now)) {
       this.lastJumpDust = now;
     }
@@ -335,15 +372,86 @@ export class LocomotionVfx {
   }
 }
 
-// A tick's sounds, then its effects, both at the sounds' clock: the dust and the ring take the jump, the air jump, the
-// landing and the footstep the sounds heard on this tick, so they play with their sounds. The clips the sounds play on
-// the tick.
+// The footsteps the dust puffs for: the steps the sounds hear (sounds.ts), each taken STEP_LEAD frames sooner. A tick
+// reads the engine's report of a frame, and a burst it writes shows STEP_LEAD frames after that report, so a step heard
+// on the tick its clip crosses a mark would puff that long after the foot landed, a long way behind a running avatar. A
+// tick here takes the steps whose marks the clip reaches by the frame its burst shows on, at the pace it played since
+// the last report, so a burst shows about as the foot lands. It holds the steps apart as the sounds do: each gait's
+// least time between the marks, none in the air or in a creep. A step comes here up to STEP_LEAD ticks before its
+// sound, or with it: a step the sounds hear that was not taken before (a clip that changes under the step takes the
+// step of the clip it leaves, and holds the next one back) is taken on the tick its sound plays, unless a step was
+// taken less than half the gait's least time before.
+export const STEP_LEAD = 2;
+export class StepsAhead {
+  private src: string | undefined = undefined;
+  // s into the clip: the last report's playback time, and how far the marks are taken
+  private last = 0;
+  private reached = 0;
+  // s, the scene's clock: the time the last step taken lands
+  private stepTime = -Infinity;
+  // the foot of the last step taken that the sounds have not heard yet, and the clock when the last step was taken
+  private unheard: Foot | undefined = undefined;
+  private takenAt = -Infinity;
+
+  // The step to puff on a tick, with the step the sounds `heard` on it.
+  update(t: SoundTick, heard: Footstep | undefined): Footstep | undefined {
+    let late: Footstep | undefined = undefined;
+    if (heard !== undefined) {
+      if (this.unheard !== heard.foot && t.time - this.takenAt >= STEPS[t.gait].interval / 2) late = heard;
+      this.unheard = undefined;
+    }
+    const ahead = this.ahead(t);
+    if (ahead !== undefined) this.unheard = ahead.foot;
+    const step = ahead ?? late;
+    if (step !== undefined) this.takenAt = t.time;
+    return step;
+  }
+
+  private ahead(t: SoundTick): Footstep | undefined {
+    const marks = t.pose.scene === 'locomotion' ? STEP_MARKS[t.locomotion.src] : undefined;
+    if (marks === undefined) return undefined;
+    const { locomotion: { src }, start = 0, played } = t;
+    if (played === undefined || played.src !== src) {
+      this.src = src;
+      this.last = this.reached = start;
+      return undefined;
+    }
+    const { playbackTime: cur, duration, speed } = played;
+    const same = this.src === src;
+    const last = same ? this.last : cur;
+    const from = same ? this.reached : cur;
+    this.src = src;
+    this.last = cur;
+    // the playback since the last report: forward, across the loop, or none when it went back
+    const wrapped = cur < last && last - cur > duration / 2;
+    const advance = wrapped ? cur + duration - last : Math.max(cur - last, 0);
+    if (advance === 0) {
+      if (cur !== last) this.reached = cur;
+      return undefined;
+    }
+    const ahead = (cur + STEP_LEAD * advance) % duration;
+    // a slower pace may reach less far than the last tick took the marks: they stay taken that far
+    if (!(ahead > from || from - ahead > duration / 2)) return undefined;
+    this.reached = ahead;
+    const crossed = latestMarkCrossed(from, ahead, duration, marks);
+    if (crossed === undefined) return undefined;
+    // the time the foot lands, from the report's: the playback to the mark at the clip's speed
+    const time = speed > 0 ? t.time + (STEP_LEAD * advance - crossed.since) / speed : t.time;
+    if (t.jumpingOrFalling || t.moveBlend <= STEP_MOVE_BLEND || time - this.stepTime < STEPS[t.gait].interval) return undefined;
+    this.stepTime = time;
+    return { src, foot: MARK_FEET[crossed.mark] };
+  }
+}
+
+// A tick's sounds, then its effects, both at the sounds' clock: the dust and the ring take the jump, the air jump and
+// the landing the sounds heard on this tick, so they play with their sounds, and the footstep dust the step `steps`
+// takes. The clips the sounds play on the tick.
 export function soundsThenEffects(
-  sounds: AvatarSounds, vfx: Pick<LocomotionVfx, 'update'>, t: SoundTick, glide: Glide,
+  sounds: AvatarSounds, steps: StepsAhead, vfx: Pick<LocomotionVfx, 'update'>, t: SoundTick, glide: Glide,
 ): string[] {
   const clips = sounds.update(t);
   const events = { jump: sounds.heardJump, airJump: sounds.heardAirJump, landing: sounds.heardLanding };
-  vfx.update(t.time, events, sounds.heardStep, glide);
+  vfx.update(t.time, events, steps.update(t, sounds.heardStep), glide);
   return clips;
 }
 
@@ -366,13 +474,13 @@ export const GLIDER_WIND = {
   wing: 2.6,
   // m: each side's emitter out from the middle, and behind the wing
   side: 1,
-  behind: 1.75,
+  behind: 0.75,
   // m: across an emitter's disc, which the emitter flattens to `flat` of it up and down
   spread: 0.75,
-  flat: 0.2,
+  flat: 0.6,
   // degrees: each side's turn out, and the spread of its streaks about it
   out: 30,
-  fan: 8,
+  fan: 12,
   // m: a streak's length at its end, which it grows to from `grow` of it
   length: [2.9, 3.3],
   grow: 0.75,

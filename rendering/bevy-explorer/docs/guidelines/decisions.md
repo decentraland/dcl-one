@@ -1589,8 +1589,13 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     emitters take turns, so successive puffs, the two feet and a step's walk and run puffs show
     different sides. The lumps of one burst show one side, as unity-explorer's do from one
     camera.
-  - The ring's lumps leave faster than unity-explorer's, so the ring reaches its width while its
-    lumps are still seen.
+  - The ring's lumps hold whole for most of their life on sheets of their own and melt quickly at
+    its end, where unity-explorer's shrink over lives drawn from 0.1 to 0.3 s: with one lifetime for
+    the burst, a ring that shrank as unity-explorer's does would fall to specks all at once. Its
+    lumps leave a little faster (2.4 m/s against 2), so the ring reaches its width before it melts.
+  - A jump's and a landing's lumps live 0.3 s, the longest of unity-explorer's range, and are
+    thrown across a wide cone, so one rises to the knee while another skims back, as the captured
+    puffs show for the 0.2 s they are seen.
   - The ring has a dozen lumps of unlike sizes, not unity-explorer's 20: camera-facing lumps of
     one size, thrown from one disc, run together into a band, where its lit meshes read apart.
   - The jump's dust plays at the ground on the launch's tick, and the landing's on the
@@ -1600,14 +1605,19 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     (`movement-scene/src/sounds.ts`), so a sound and its effect share one rule: a landing too
     small to sound puffs nothing.
 - **Footstep dust is the movement scene's.** The scene puffs dust at the foot on each step whose
-  sound plays (see "The local player's footsteps"), on that tick, with no least time of its own:
-  the sounds' gates and interval hold the steps apart, as unity-explorer plays a step's sound and
-  its particles together behind one interval. Each puff is at the foot its step's mark names, as
-  unity-explorer's step events name theirs. Only the local player has it; unity-explorer puffs at
-  every visible avatar's steps. Other differences:
-  - The puff's lumps are a little smaller than a jump's and thrown slower, leaning further back,
-    so a step's dust stays low while a jump's and a landing's rise clear of the feet. A running
-    step's has larger lumps, as unity-explorer's run shows larger lumps than its walk.
+  sound plays (see "The local player's footsteps"), behind the sounds' gates and interval, as
+  unity-explorer plays a step's sound and its particles together behind one interval. Each puff is
+  at the foot its step's mark names, as unity-explorer's step events name theirs. Only the local
+  player has it; unity-explorer puffs at every visible avatar's steps. Other differences:
+  - unity-explorer plays the particles on the clip's event in the frame it happens. The scene reads
+    the engine's report of a frame and its burst shows two frames after that report, so it takes a
+    step when the clip reaches the mark by then, up to two ticks before the step's sound; a puff
+    heard on the sound's tick would show a run's stride behind the foot. A step the sound hears that
+    the dust did not take, as a clip changes under it, puffs with its sound.
+  - A walking step's puff throws two to four lumps of unlike sizes across a wide cone, so some rise
+    to the shin and knee and some skim back; a jogging and a running step's throw one to three low
+    and back along the ground, faster, as the captured runs show. A jog's lumps are no larger than
+    a walk's and a run's are larger, as unity-explorer's are.
   - The puff starts under the foot's bone, set down to the sole and not below the player's feet,
     where unity-explorer's starts at the ground a cast finds under the animated foot.
 - **The glider's wind is particles turned along their travel, not trails.** The SDK particle
@@ -1617,9 +1627,11 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   the side and from behind the avatar, they show as thin lines, as unity-explorer's trails do.
   Their emitters hang under an entity attached to the avatar and simulate there, as
   unity-explorer's local-space trails do. Differences:
-  - Two emitters, one each side, each turned out to its side, with a small cone spreading its
-    streaks. unity-explorer turns every particle out by the same angle from one edge emitter, and
-    its noise spreads its streaks.
+  - Two emitters, one each side, each turned out to its side, with a cone spreading its streaks
+    above and below the wing. unity-explorer turns every particle out by the same angle from one
+    edge emitter, and its noise spreads its streaks. The streaks start 0.75 m behind the wing, in
+    unity-explorer's 0.5 to 1 m, so the default camera behind the glider sees them end before they
+    reach it, and are drawn fainter, as its low-alpha trails are.
   - Each streak is straight and grows back from where it starts as it drifts back and fades,
     where unity-explorer's trails follow their particles' noise.
   - A streak's width grows with its length, from its texture.

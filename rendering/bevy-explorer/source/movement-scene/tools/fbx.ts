@@ -1,4 +1,4 @@
-// The mesh of a binary FBX file (version 7.x): what tools/textures.ts needs of the reference client's dust lump.
+// The mesh of a binary FBX file (version 7.x): what tools/textures.ts needs of the dust's lump.
 import { inflateSync } from 'node:zlib'
 
 // The mesh's vertices, and its triangles: each three vertex indices and the normal of each of its corners.

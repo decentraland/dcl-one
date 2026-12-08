@@ -89,10 +89,16 @@ constants there.
 
 - Dust where a jump leaves the ground and where the avatar lands, and a ring where an air jump
   starts, each on the tick its sound plays (`src/sounds.ts`): the sound and the effect share one
-  rule. Jump puffs and landing puffs each come at most once a `DUST_INTERVAL`.
-- Dust at a foot on each step of the walk, jog and run clips, on the tick its footstep sound plays,
-  with no least time of its own: the sounds' gates and interval hold the steps apart. A running
-  step's puff has larger lumps. A step puffs at the foot its mark names, from
+  rule. Jump puffs and landing puffs each come at most once a `DUST_INTERVAL`; their lumps live
+  longer than a step's, one rising to the knee while another skims back.
+- Dust at a foot on each step of the walk, jog and run clips. A tick reads the engine's report of a
+  frame and its burst shows `STEP_LEAD` frames after that report, so the dust takes a step when the
+  clip reaches its mark by then (`StepsAhead`), up to `STEP_LEAD` ticks before the footstep sound,
+  and the puff shows as the foot lands instead of a run's stride behind it. It keeps the sounds'
+  gates and each gait's least time between marks; a step the sound hears that the dust did not take
+  (a clip that changes under the step) puffs with its sound. A walking step's puff rises to the
+  shin and knee and skims back; a jogging and a running step's are kicked back low along the
+  ground, the run's lumps larger. A step puffs at the foot its mark names, from
   emitters under an entity attached to that foot's bone (`AvatarAttach`), set down to the sole and
   turned from the foot's rotation in the pose the engine writes back to that entity.
 - Wind while the avatar glides faster than `GLIDER_WIND_SPEED` across the ground: thin streaks
@@ -103,16 +109,18 @@ constants there.
 
 The dust and the ring are lit lumps: each particle plays the frames of a sprite sheet over its
 life, in which the lump grows, holds and melts away, so it keeps its shape to its end. The lump is
-all but gone in the last two frames, so it melts at frame rates too low to draw the last one.
-`tools/textures.ts` bakes the sheets from the reference client's dust mesh,
+all but gone in the last two frames, so it melts at frame rates too low to draw the last one. The
+ring's lumps hold whole for longer and melt quickly at the end, on sheets of their own
+(`assets/textures/ring-0.png`, `ring-1.png`), so the ring stays a ring of lumps as it widens.
+`tools/textures.ts` bakes the sheets from the dust's mesh,
 `tools/dust-lump.fbx`: the mesh lit from above, a pale blue grey over a lilac underside, with a
 pale rim and a glint, a soft edge, and its clear texels in the lump's colour so its filtered edge
-has no dark fringe. The reference client turns every lump the same way, so a camera going round a
+has no dark fringe. Every lump is turned the same way, so a camera going round a
 puff sees the mesh's other sides; a camera-facing particle shows one picture from every side, so
 there are four sheets, `assets/textures/dust-0.png` to `dust-3.png`, the mesh from four sides a
 quarter turn apart. A sheet's frame follows a particle's age alone, so every lump of a burst shows
 one side; each emitter of a pool plays its own sheet, and the emitters take turns, so one puff
-after another, the two feet, and a step's walk and run puffs show different sides. The particles'
+after another, the two feet, and a step's walk, jog and run puffs show different sides. The particles'
 colour multiplies the sheet. They stay where they were thrown (world space).
 
 Each burst effect has a fixed pool of emitters, sized so that no event is dropped on ticks up to

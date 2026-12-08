@@ -27,7 +27,7 @@ export const STEP_MARKS: Record<string, number[]> = {
 };
 export type Foot = 'right' | 'left';
 // the foot that lands on each mark, in their order
-const MARK_FEET: Foot[] = ['right', 'left'];
+export const MARK_FEET: Foot[] = ['right', 'left'];
 
 // The step sounds of the gait the keys ask for, or the gait a move the engine makes plays, whichever clip the movement
 // blend plays, and the least time (s) between two of its steps: a clip a scene speeds up, or a switch of clip on the way
@@ -52,7 +52,7 @@ export const SOUND_FILES: string[] = [
   ]),
 ];
 // A step sounds only above this movement blend: a creep plays the walk without its steps.
-const STEP_MOVE_BLEND = 0.1;
+export const STEP_MOVE_BLEND = 0.1;
 
 // A landing from a drop of at least this height (m) sounds, so stepping off a small curb stays silent.
 const LAND_DROP = 0.5;

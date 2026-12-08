@@ -16,7 +16,7 @@ import { AnimationParameters, emoteWaits, LocomotionClip } from './animation-par
 import { GLIDER_LOOPS, GliderLoop, GliderLoopName, GliderLoopSource, GliderSound, gliderLoopSources, writeGliderLoops } from './glider-sound';
 import { AvatarSounds, SOUND_FILES } from './sounds';
 import {
-  BurstEmitters, DUST, FootDust, GliderWind, LocomotionVfx, RING, soundsThenEffects,
+  BurstEmitters, DUST, FootDust, GliderWind, LocomotionVfx, RING, soundsThenEffects, StepsAhead,
 } from './locomotion-vfx';
 
 // Every GLB clip the scene can drive and every sound it plays, pre-loaded by a single AssetLoad entity in main(). The
@@ -128,6 +128,8 @@ const ring = new BurstEmitters(RING);
 const footDust = new FootDust();
 const gliderWind = new GliderWind();
 const vfx = new LocomotionVfx(dust, ring, footDust, gliderWind);
+// the steps the footstep dust takes, a frame before the sounds hear them
+const dustSteps = new StepsAhead();
 // The engine's report of the scene animation it plays, read in initFrame: the glide pose swap and the footsteps read
 // its playback time.
 var activeAnimationState: AvatarAnimationState | undefined = undefined;
@@ -199,7 +201,7 @@ function selectAnimation(): MovementAnimation {
   }
   // A published animation that is not idle holds a requested emote back.
   if (emoteWaits(animator, jumpingOrFalling, animationParameters.moveBlend)) animation.idle = false;
-  animation.sounds = soundsThenEffects(avatarSounds, vfx, {
+  animation.sounds = soundsThenEffects(avatarSounds, dustSteps, vfx, {
     time, pose, locomotion, start: animation.playbackTime, played: activeAnimationState, gait: animatedGait,
     moveBlend: animationParameters.moveBlend, jumpingOrFalling, newJump, height: playerPosition.y, glideProp,
   }, { gliding: isGliding, horizontalSpeed });

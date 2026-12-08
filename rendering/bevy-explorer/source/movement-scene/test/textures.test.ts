@@ -4,9 +4,9 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { type Mesh, readMesh } from '../tools/fbx'
 import {
-  decodePng, dust, DUST_FRAMES, DUST_SIDES, DUST_TILES, dustFile, encodePng, Image, isLfsPointer, LUMP_OPACITY, LUMP_SIZE,
-  LUMP_TILE, LUMP_WIDTH, streak, STREAK_HALF_WIDTH, STREAK_LENGTH, STREAK_OPACITY, STREAK_SEEN_LENGTH, STREAK_WIDTH,
-  textures,
+  decodePng, dust, DUST_FRAMES, DUST_SIDES, DUST_TILES, dustFile, encodePng, Image, isLfsPointer, LUMP_EXTENT,
+  LUMP_OPACITY, LUMP_SIZE, LUMP_TILE, RING_SIDES, ringFile, srgb, streak, STREAK_HALF_WIDTH, STREAK_LENGTH, STREAK_OPACITY, STREAK_SEEN_LENGTH,
+  STREAK_WIDTH, textures,
 } from '../tools/textures'
 
 const texel = ({ width, rgba }: Image, x: number, y: number) => rgba.subarray((y * width + x) * 4, (y * width + x) * 4 + 4)
@@ -59,6 +59,16 @@ function frame(sheet: Image, f: number) {
   }
 }
 
+test('the bake turns linear light into sRGB as the standard curve does, at every level from the darkest', () => {
+  const curve = (x: number) => (x <= 0.0031308 ? 12.92 * x : 1.055 * x ** (1 / 2.4) - 0.055)
+  for (let i = 0; i <= 4000; i++) {
+    const x = (i / 4000) ** 3
+    assert.ok(Math.abs(srgb(x) - curve(x)) < 1e-6, `linear ${x}: ${srgb(x)} vs ${curve(x)}`)
+  }
+  assert.equal(srgb(-0.5), 0)
+  assert.equal(srgb(2), 1)
+})
+
 test("the reference's lump mesh reads as its file stores it: 136 vertices, 268 triangles, a unit normal at each corner", (t) => {
   if (mesh === undefined) return t.skip(noMesh)
   assert.equal(mesh.vertices.length, 136)
@@ -70,7 +80,7 @@ test("the reference's lump mesh reads as its file stores it: 136 vertices, 268 t
   assert.throws(() => readMesh(Buffer.from('not an FBX file, not at all')), /not a binary FBX file/)
 })
 
-test("the dust's sheets: a frame per tile, the lump grown at once, held, then melting away, LUMP_WIDTH at its widest", (t) => {
+test("the dust's sheets: a frame per tile, the lump grown at once, held, then melting away, LUMP_EXTENT at its largest, clear at the tile's edges", (t) => {
   if (mesh === undefined) return t.skip(noMesh)
   sheets.forEach((sheet, side) => {
     assert.deepEqual([sheet.width, sheet.height], [DUST_TILES.x * LUMP_TILE, DUST_TILES.y * LUMP_TILE])
@@ -80,14 +90,17 @@ test("the dust's sheets: a frame per tile, the lump grown at once, held, then me
       assert.ok(opaque <= Math.round(255 * LUMP_OPACITY[f]), `side ${side}, frame ${f}: no more opaque than LUMP_OPACITY`)
       // a lump much wider than its soft edge is as opaque as LUMP_OPACITY in its middle
       if (LUMP_SIZE[f] >= 0.2) assert.equal(opaque, Math.round(255 * LUMP_OPACITY[f]), `side ${side}, frame ${f}`)
-      for (const i of [0, LUMP_TILE - 1, LUMP_TILE * (LUMP_TILE - 1), LUMP_TILE * LUMP_TILE - 1]) {
-        assert.equal(texels[i][3], 0, `clear in the corners of side ${side}, frame ${f}`)
+      // its soft edge fades out inside the tile: every texel of the tile's outer rows and columns is clear
+      for (let k = 0; k < LUMP_TILE; k++) {
+        for (const i of [k, LUMP_TILE * (LUMP_TILE - 1) + k, LUMP_TILE * k, LUMP_TILE * k + LUMP_TILE - 1]) {
+          assert.equal(texels[i][3], 0, `side ${side}, frame ${f}: texel ${i % LUMP_TILE}, ${Math.floor(i / LUMP_TILE)} on the tile's edge is clear`)
+        }
       }
       if (opaque === 0) continue
       const { width, height } = frame(sheet, f)
-      // its width to the texel its half-opaque edge falls in
-      assert.ok(Math.abs(width - LUMP_SIZE[f] * LUMP_WIDTH) <= 1.5 / LUMP_TILE, `side ${side}, frame ${f}: ${width} of its tile wide`)
-      assert.ok(height < 0.95, `side ${side}, frame ${f}: within its tile, ${height} tall`)
+      // its larger side to the texel its half-opaque edge falls in
+      const extent = Math.max(width, height)
+      assert.ok(Math.abs(extent - LUMP_SIZE[f] * LUMP_EXTENT) <= 1.5 / LUMP_TILE, `side ${side}, frame ${f}: ${width} of its tile wide, ${height} tall`)
     }
   })
 })
@@ -178,7 +191,10 @@ test("the textures in assets/textures are the ones tools/textures.ts bakes, the 
   const bake = mesh === undefined ? { 'streak.png': streak }
     : { ...textures(mesh), ...Object.fromEntries(sheets.map((sheet, side) => [dustFile(side), () => sheet])) }
   const dir = join(process.cwd(), 'assets', 'textures')
-  const names = [...Array.from({ length: DUST_SIDES }, (_, side) => dustFile(side)), 'streak.png'].sort()
+  const names = [
+    ...Array.from({ length: DUST_SIDES }, (_, side) => dustFile(side)), ...Array.from({ length: RING_SIDES }, (_, side) => ringFile(side)),
+    'streak.png',
+  ].sort()
   assert.deepEqual(readdirSync(dir).sort(), names, 'no texture but the ones the tool bakes')
   const skipped = [...(noMesh === undefined ? [] : [noMesh]), ...checkTextures(dir, CI, bake)]
   if (skipped.length > 0) t.skip(skipped.join('; '))

@@ -9,8 +9,10 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { Quaternion, Vector3 } from '@dcl/sdk/math'
-import { DUST, DUST_INTERVAL, FOOT_DUST, GLIDER_WIND, RING, RUN_DUST, WIND_PARTICLES } from '../src/locomotion-vfx'
-import { LUMP_OPACITY, LUMP_SIZE, LUMP_WIDTH, STREAK_HALF_WIDTH, STREAK_SEEN_LENGTH, STREAK_WIDTH } from '../tools/textures'
+import {
+  DUST, DUST_FRAMES, DUST_INTERVAL, FOOT_DUST, GLIDER_WIND, JOG_DUST, RING, ringSheet, RUN_DUST, WIND_PARTICLES,
+} from '../src/locomotion-vfx'
+import { DUST_MELT, LUMP_EXTENT, Melt, RING_MELT, STREAK_HALF_WIDTH, STREAK_SEEN_LENGTH, STREAK_WIDTH } from '../tools/textures'
 import { FRAME_SPACING_MS, Range, REFERENCE, Stat } from './fixtures/reference-vfx'
 import { colourAt, Draws, Emitter, emitterOf, frameAt, GRAVITY, Particle, run, sizeAt, spawn, step } from './particle-model'
 import { seeded } from './random'
@@ -52,10 +54,14 @@ function puffs(ps: Parameters<typeof emitterOf>[0], rotation: Quaternion.Readonl
   return { em, paths: out }
 }
 
-// m: the width of a dust lump at a particle's state: its quad times the share of its tile the sheet's frame draws
-const lumpSeen = (p: Particle, em: Emitter) => sizeAt(p, em) * LUMP_WIDTH * LUMP_SIZE[frameAt(p, em)]
+// how an effect's lump melts over its life: the ring's sheets or the dust's
+type Effect = typeof DUST
+const meltOf = ({ sheet }: Effect): Melt => (sheet === ringSheet ? RING_MELT : DUST_MELT)
+// m: the size of a lump at a particle's state, its larger side as the reference's lumps are measured: its quad times
+// the share of its tile the sheet's frame draws
+const lumpSeen = (p: Particle, em: Emitter, melt: Melt) => sizeAt(p, em) * LUMP_EXTENT * melt.size[frameAt(p, em)]
 // whether the sheet's frame at that state is at least half opaque
-const shown = (p: Particle, em: Emitter) => LUMP_OPACITY[frameAt(p, em)] >= 0.5
+const shown = (p: Particle, em: Emitter, melt: Melt) => melt.opacity[frameAt(p, em)] >= 0.5
 
 // ---------------------------------------------------------------- the model and what it leaves out
 
@@ -101,13 +107,13 @@ test('the model colours a particle as the engine does: its initial colour, drawn
 test('the model knows only a cone; every effect is one', () => {
   assert.throws(() => emitterOf({ lifetime: 1 } as any), /only a cone/, 'a point emitter')
   assert.throws(() => emitterOf({ lifetime: 1, shape: { $case: 'sphere', sphere: {} } } as any), /only a cone/)
-  for (const ps of [DUST.particles, RING.particles, FOOT_DUST.particles, RUN_DUST.particles, WIND_PARTICLES]) {
+  for (const ps of [DUST.particles, RING.particles, FOOT_DUST.particles, JOG_DUST.particles, RUN_DUST.particles, WIND_PARTICLES]) {
     assert.equal(ps.shape?.$case, 'cone')
   }
 })
 
 test("the movement effects use no forces and no velocity limit: their particles' paths are straight lines the model gives exactly", () => {
-  for (const ps of [DUST.particles, RING.particles, FOOT_DUST.particles, RUN_DUST.particles, WIND_PARTICLES]) {
+  for (const ps of [DUST.particles, RING.particles, FOOT_DUST.particles, JOG_DUST.particles, RUN_DUST.particles, WIND_PARTICLES]) {
     assert.equal(ps.gravity ?? 0, 0)
     assert.equal(ps.additionalForce, undefined)
     assert.equal(ps.limitVelocity, undefined)
@@ -116,12 +122,15 @@ test("the movement effects use no forces and no velocity limit: their particles'
 
 // ---------------------------------------------------------------- lifetimes
 
-test("the dust's and the ring's lumps live within the reference's lifetimes, and the ring is gone when the reference's is", () => {
-  for (const { particles } of [DUST, FOOT_DUST, RUN_DUST]) {
+test("the dust's and the ring's lumps live within the reference's lifetimes, and nothing of the ring shows once the reference's is gone", () => {
+  for (const { particles } of [DUST, FOOT_DUST, JOG_DUST, RUN_DUST]) {
     assert.ok(within(particles.lifetime!, REFERENCE.walk.code.lifetime), `${particles.lifetime} s`)
   }
-  assert.ok(within(RING.particles.lifetime!, REFERENCE.airJumpRing.code.lifetime), `${RING.particles.lifetime} s`)
-  assert.ok(RING.particles.lifetime! <= REFERENCE.airJumpRing.seen.goneBy, `${RING.particles.lifetime} s`)
+  const { lifetime } = RING.particles
+  assert.ok(within(lifetime!, REFERENCE.airJumpRing.code.lifetime), `${lifetime} s`)
+  // s: the end of the last frame of the ring's sheet that draws anything
+  const shows = RING_MELT.opacity.filter((a) => a > 0).length * lifetime! / DUST_FRAMES
+  assert.ok(shows <= REFERENCE.airJumpRing.seen.goneBy, `the ring shows until ${shows.toFixed(3)} s`)
 })
 
 test("a jump's and a landing's puffs keep the reference's least time between two", () => {
@@ -130,50 +139,60 @@ test("a jump's and a landing's puffs keep the reference's least time between two
 })
 
 // s: how long a lump shows at least half opaque, from its spawn's frame to the frame after its last such frame
-function halfOpaqueTime(ps: Parameters<typeof emitterOf>[0]) {
-  const { em, paths } = puffs(ps, Quaternion.Identity(), 1)
-  const last = paths[0].filter((p) => shown(p, em)).pop()!
+function halfOpaqueTime(effect: Effect) {
+  const { em, paths } = puffs(effect.particles, Quaternion.Identity(), 1)
+  const last = paths[0].filter((p) => shown(p, em, meltOf(effect))).pop()!
   return last.age + 1 / FPS
 }
 
-for (const [name, ps, stat] of [
-  ['walk', FOOT_DUST.particles, REFERENCE.walk.measured.visible_ms],
-  ['jog', FOOT_DUST.particles, REFERENCE.jog.measured.visible_ms],
-  ['run', RUN_DUST.particles, REFERENCE.run.measured.visible_ms],
-  ['jump', DUST.particles, REFERENCE.jump.measured.visible_ms],
-  ['landing', DUST.particles, REFERENCE.landing.measured.visible_ms],
-  ['air jump ring', RING.particles, REFERENCE.airJumpRing.measured.visible_ms],
-] as [string, typeof DUST.particles, Stat][]) {
-  // the reference's visible time counts whole frames of its bursts: one frame spacing either way
-  const ours = 1000 * halfOpaqueTime(ps)
-  check(`${name}: a lump shows as long as the reference's`, Math.abs(ours - stat.median) <= FRAME_SPACING_MS,
-    `${ours.toFixed(0)} ms at least half opaque vs the reference's ${stat.median} ms, ${FRAME_SPACING_MS} ms either way`)
+// ms: how long a lump that shows for `shows` s is seen as the reference's are measured: the capture frames, a frame
+// spacing apart from a phase drawn evenly, that fall while it shows, times the spacing; the median over the phases
+function seenMs(shows: number) {
+  const counts = Array.from({ length: 1000 }, (_, i) => Math.max(Math.ceil((1000 * shows) / FRAME_SPACING_MS - (i + 0.5) / 1000), 0))
+  return FRAME_SPACING_MS * median(counts)
+}
+
+for (const [name, effect, stat] of [
+  ['walk', FOOT_DUST, REFERENCE.walk.measured.visible_ms],
+  ['jog', JOG_DUST, REFERENCE.jog.measured.visible_ms],
+  ['run', RUN_DUST, REFERENCE.run.measured.visible_ms],
+  ['jump', DUST, REFERENCE.jump.measured.visible_ms],
+  ['landing', DUST, REFERENCE.landing.measured.visible_ms],
+  ['air jump ring', RING, REFERENCE.airJumpRing.measured.visible_ms],
+] as [string, Effect, Stat][]) {
+  // the reference's visible time counts whole capture frames: as many of ours, to the median's sampling noise (twice
+  // its standard error) and at least half a frame spacing
+  const ours = seenMs(halfOpaqueTime(effect))
+  const tol = Math.max(2 * stat.se, FRAME_SPACING_MS / 2)
+  check(`${name}: a lump shows as long as the reference's`, Math.abs(ours - stat.median) <= tol,
+    `${ours.toFixed(0)} ms seen at least half opaque vs the reference's ${stat.median} ms, ${tol.toFixed(0)} ms either way`)
 }
 
 // ---------------------------------------------------------------- sizes
 
 // m: the lumps' seen widths: on the first frame a capture sees them, which comes 0 to one frame spacing after their
 // spawn, evenly; and over every frame they show
-function lumpSizes(ps: Parameters<typeof emitterOf>[0]) {
-  const { em, paths } = puffs(ps, Quaternion.Identity())
+function lumpSizes(effect: Effect) {
+  const { em, paths } = puffs(effect.particles, Quaternion.Identity())
+  const melt = meltOf(effect)
   const phase = seeded(11)
   const first = paths.map((path) => {
     const at = Math.floor((phase() * FRAME_SPACING_MS * FPS) / 1000)
-    return lumpSeen(path[Math.min(at, path.length - 1)], em)
+    return lumpSeen(path[Math.min(at, path.length - 1)], em, melt)
   })
-  const all = paths.flatMap((path) => path.filter((p) => shown(p, em)).map((p) => lumpSeen(p, em)))
+  const all = paths.flatMap((path) => path.filter((p) => shown(p, em, melt)).map((p) => lumpSeen(p, em, melt)))
   return { first, largest: Math.max(...all) }
 }
 
-for (const [name, ps, range, stat] of [
-  ['walk', FOOT_DUST.particles, REFERENCE.walk.seen.lumpSize, REFERENCE.walk.measured.firstLumpSize],
-  ['jog', FOOT_DUST.particles, REFERENCE.jog.seen.lumpSize, REFERENCE.jog.measured.firstLumpSize],
-  ['run', RUN_DUST.particles, REFERENCE.run.seen.lumpSize, REFERENCE.run.measured.firstLumpSize],
-  ['jump', DUST.particles, REFERENCE.jump.seen.lumpSize, REFERENCE.jump.measured.firstLumpSize],
+for (const [name, effect, range, stat] of [
+  ['walk', FOOT_DUST, REFERENCE.walk.seen.lumpSize, REFERENCE.walk.measured.firstLumpSize],
+  ['jog', JOG_DUST, REFERENCE.jog.seen.lumpSize, REFERENCE.jog.measured.firstLumpSize],
+  ['run', RUN_DUST, REFERENCE.run.seen.lumpSize, REFERENCE.run.measured.firstLumpSize],
+  ['jump', DUST, REFERENCE.jump.seen.lumpSize, REFERENCE.jump.measured.firstLumpSize],
   // the landing's hand-read lump came from one burst: only its measured median
-  ['landing', DUST.particles, undefined, REFERENCE.landing.measured.firstLumpSize],
-] as [string, typeof DUST.particles, Range | undefined, Stat][]) {
-  const { first, largest } = lumpSizes(ps)
+  ['landing', DUST, undefined, REFERENCE.landing.measured.firstLumpSize],
+] as [string, Effect, Range | undefined, Stat][]) {
+  const { first, largest } = lumpSizes(effect)
   const smallest = Math.min(...first)
   // a single lump within the reference's range of single lumps, 2 cm either way: the largest over its life, and the
   // smallest as it is first seen, before it melts

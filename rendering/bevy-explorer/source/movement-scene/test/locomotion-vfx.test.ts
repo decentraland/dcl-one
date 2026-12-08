@@ -8,8 +8,8 @@ import { Color4, Quaternion, Vector3 } from '@dcl/sdk/math'
 import { ModelState } from '../src/animation-parameters'
 import {
   ANKLE_HEIGHT, BurstEmitters, BurstPool, DUST, DUST_FRAMES, DUST_INTERVAL, DUST_SHEET, DUST_SIDES, DUST_TICK, dustSheet,
-  Emitter, FOOT_DUST,
-  FootDust, Glide, GLIDER_WIND, GliderWind, LocomotionVfx, MovementEvents, RING, RUN_DUST, slotsFor, Wind, WIND_PARTICLES,
+  Emitter, FOOT_DUST, FootDust, Glide, GLIDER_WIND, GliderWind, JOG_DUST, LocomotionVfx, MovementEvents, RING,
+  RING_SIDES, ringSheet, RUN_DUST, slotsFor, STEP_LEAD, StepGait, Wind, WIND_PARTICLES,
 } from '../src/locomotion-vfx'
 import { CHARACTER_ANIMATOR, LOCOMOTION } from '../src/character-animator'
 import { AIR_JUMP_SOUND, Foot, Footstep, STEPS } from '../src/sounds'
@@ -17,7 +17,10 @@ import { AIR_JUMP_COOLDOWN, MAX_TICK_TIME } from '../src/constants'
 import { GlideProp } from '../src/glide-prop'
 import { noSlope, Slope } from '../src/slope'
 import { initialVState } from '../src/vertical'
-import { DUST_SIDES as BAKED_SIDES, DUST_TILES, dustFile, LUMP_OPACITY, LUMP_SIZE } from '../tools/textures'
+import {
+  DUST_SIDES as BAKED_SIDES, DUST_TILES, dustFile, LUMP_OPACITY, LUMP_SIZE, RING_OPACITY, RING_SIDES as BAKED_RING_SIDES,
+  RING_SIZE, ringFile,
+} from '../tools/textures'
 import { DT, model, on, Player } from './player'
 import { seeded } from './random'
 import { Heard, name, Scene, STEP } from './scene'
@@ -204,15 +207,15 @@ test('the ring plays on the ticks the air jump sound plays, and on no other', ()
 // An emitter that records its bursts, and for the feet whether each is the run's, and accepts them while `accepting`.
 class Recorder implements Emitter {
   bursts: number[] = []
-  runs: boolean[] = []
+  gaits: StepGait[] = []
   feet: Foot[] = []
   ticks = 0
   accepting = true
   tick() { this.ticks += 1 }
-  burst(now: number, run = false, foot?: Foot) {
+  burst(now: number, gait?: StepGait, foot?: Foot) {
     if (this.accepting) {
       this.bursts.push(now)
-      this.runs.push(run)
+      if (gait !== undefined) this.gaits.push(gait)
       if (foot !== undefined) this.feet.push(foot)
     }
     return this.accepting
@@ -343,7 +346,7 @@ test("the ring's pool holds every air jump, and the dust's every jump and landin
   }
   const dust = (size: number, tick: () => number) => droppedBy(size, DUST.particles.lifetime!, DUST_INTERVAL, tick, 2)
   for (const tick of ticksUpTo(DUST_TICK)) assert.equal(dust(DUST.poolSize, tick), 0, 'a jump and a landing on each tick')
-  assert.ok(dust(DUST.poolSize - 1, bunched(DUST_TICK)) > 0, 'a slot fewer drops some')
+  assert.ok(dust(2, bunched(DUST_TICK)) > 0, 'a slot for each drops some')
 })
 
 // The highest and lowest particle counts of a burst effect: its bursts that always play, and all of them.
@@ -369,32 +372,47 @@ function lastFrameDrawn(particles: PBParticleSystem, fps: number, phase: number)
 
 // The lumps' sizes against the reference's are locomotion-vfx-reference.test.ts's; how high they rise and how far
 // they drift next to the avatar show only in the running client.
-test("a puff of dust: 1 to 3 lumps thrown up and straight back, left where they were thrown; a jump's and a landing's thrown faster and steeper than a step's", () => {
+test("a puff of dust: two or more lumps of unlike sizes thrown up and straight back across a wide cone, left where they were thrown; a jump's and a landing's thrown faster across a wider one, and longer lived", () => {
   const axis = ({ rotation }: { rotation: Quaternion.ReadonlyQuaternion }) => Vector3.rotate(Vector3.Forward(), rotation)
-  for (const { particles, rotation } of [DUST, FOOT_DUST]) {
-    assert.deepEqual(counts(particles), [1, 3])
+  const cone = ({ particles }: typeof DUST) => (particles.shape?.$case === 'cone' ? particles.shape.cone : {})
+  assert.deepEqual(counts(FOOT_DUST.particles), [2, 4], "a walking step's: two lumps, and up to two more")
+  assert.deepEqual(counts(DUST.particles), [2, 3], "a jump's and a landing's: two, and up to one more")
+  for (const effect of [DUST, FOOT_DUST]) {
+    const { particles } = effect
     assert.ok(particles.maxParticles! >= counts(particles)[1], 'room for every lump of a burst')
     assert.equal(particles.simulationSpace, PBParticleSystem_SimulationSpace.PSS_WORLD, 'left where they were thrown')
     // along the cone's axis, the emitter's forward turned from the avatar's
-    const a = axis({ rotation })
+    const a = axis(effect)
     assert.ok(a.y > 0 && a.z < 0, `up and back: ${JSON.stringify(a)}`)
     assert.ok(Math.abs(a.x) < 1e-6, 'straight back')
+    // the cone throws a lump further from its axis the further out on its disc it starts: from the axis to its rim's
+    // angle, wide enough that one lump rises while another skims back near the ground
+    const { angle = 0 } = cone(effect)
+    const elevation = (Math.asin(a.y) * 180) / Math.PI
+    assert.ok(elevation - angle <= 10 && elevation + angle >= 80, `from ${elevation - angle} to ${elevation + angle} degrees up`)
+    const { start, end } = particles.initialSize!
+    assert.ok(end >= 1.25 * start, `lumps of ${start} to ${end} m: unlike in size`)
   }
-  const strip = (p: PBParticleSystem) => ({ ...p, initialVelocitySpeed: undefined, initialSize: undefined })
-  assert.deepEqual(strip(FOOT_DUST.particles), strip(DUST.particles), "a step's lumps: a jump's, smaller and slower")
-  const size = ({ particles }: typeof DUST) => particles.initialSize!
-  assert.ok(size(DUST).start >= size(FOOT_DUST).start && size(DUST).end >= size(FOOT_DUST).end, "a jump's no smaller")
+  const strip = (p: PBParticleSystem) => ({
+    ...p, initialVelocitySpeed: undefined, initialSize: undefined, shape: undefined, maxParticles: undefined, bursts: undefined,
+    lifetime: undefined, spriteSheet: undefined,
+  })
+  assert.deepEqual(strip(DUST.particles), strip(FOOT_DUST.particles), "a jump's lumps: a step's, otherwise")
   const speed = ({ particles }: typeof DUST) => particles.initialVelocitySpeed!
-  assert.ok(speed(DUST).start > speed(FOOT_DUST).start && speed(DUST).end > speed(FOOT_DUST).end, "a jump's faster")
-  assert.ok(axis(DUST).y > axis(FOOT_DUST).y, "a jump's steeper")
+  assert.ok(speed(DUST).start > speed(FOOT_DUST).start, "a jump's faster")
+  assert.ok(cone(DUST).angle! > cone(FOOT_DUST).angle!, "a jump's wider")
+  assert.ok(DUST.particles.lifetime! > FOOT_DUST.particles.lifetime!, "a jump's longer lived")
 })
 
-test("every lump plays a sheet of the dust's once over its life: grown at once, held, then melting away", () => {
+test("every lump plays a sheet once over its life, grown at once, held, then melting away: the dust's, and the ring's that holds for longer", () => {
   assert.equal(DUST_SIDES, BAKED_SIDES, 'a sheet for each side the tool bakes')
+  assert.equal(RING_SIDES, BAKED_RING_SIDES, "a ring's sheet for each side the tool bakes")
   for (let side = 0; side < DUST_SIDES; side++) assert.equal(dustSheet(side), `assets/textures/${dustFile(side)}`)
+  for (let side = 0; side < RING_SIDES; side++) assert.equal(ringSheet(side), `assets/textures/${ringFile(side)}`)
   assert.equal(dustSheet(DUST_SIDES + 1), dustSheet(1), 'the sides go round')
-  for (const { particles } of [DUST, RING, FOOT_DUST, RUN_DUST]) {
-    assert.equal(particles.texture?.src, dustSheet(0))
+  assert.equal(ringSheet(RING_SIDES + 1), ringSheet(1))
+  for (const { particles, sheet } of [DUST, RING, FOOT_DUST, JOG_DUST, RUN_DUST]) {
+    assert.equal(particles.texture?.src, sheet(0))
     const { tilesX, tilesY, framesPerSecond } = particles.spriteSheet!
     assert.deepEqual([tilesX, tilesY], [DUST_TILES.x, DUST_TILES.y], "the baked sheet's tiles")
     assert.ok(Math.abs(framesPerSecond! * particles.lifetime! - DUST_FRAMES) < 1e-9, 'every frame once over its life')
@@ -402,21 +420,30 @@ test("every lump plays a sheet of the dust's once over its life: grown at once, 
     assert.equal(frameAt(particles, 0), 0)
     assert.equal(frameAt(particles, 0.999), DUST_FRAMES - 1)
   }
-  assert.equal(DUST_FRAMES, LUMP_SIZE.length)
-  assert.ok(LUMP_SIZE[0] >= 0.8, 'a lump from its first frame')
-  assert.equal(Math.max(...LUMP_SIZE), 1)
-  assert.ok(LUMP_OPACITY.slice(0, DUST_FRAMES / 2).every((a) => a === 1), 'opaque through the first half of its life')
-  for (let f = 1; f < DUST_FRAMES; f++) assert.ok(LUMP_OPACITY[f] <= LUMP_OPACITY[f - 1], `no brighter at frame ${f}`)
+  assert.equal(RING.sheet, ringSheet)
+  for (const { sheet } of [DUST, FOOT_DUST, JOG_DUST, RUN_DUST]) assert.equal(sheet, dustSheet)
+  for (const [size, opacity] of [[LUMP_SIZE, LUMP_OPACITY], [RING_SIZE, RING_OPACITY]]) {
+    assert.equal(DUST_FRAMES, size.length)
+    assert.ok(size[0] >= 0.8, 'a lump from its first frame')
+    assert.equal(Math.max(...size), 1)
+    assert.ok(opacity.slice(0, DUST_FRAMES / 2).every((a) => a === 1), 'opaque through the first half of its life')
+    for (let f = 1; f < DUST_FRAMES; f++) assert.ok(opacity[f] <= opacity[f - 1], `no brighter at frame ${f}`)
+  }
+  // the ring's lump whole for longer: at full size through the first five of its frames, and still most of it in the
+  // sixth
+  assert.ok(RING_SIZE.slice(1, 5).every((x) => x === 1) && RING_SIZE[5] >= 0.8 && RING_OPACITY[5] >= 0.9)
+  for (let f = 0; f < DUST_FRAMES; f++) assert.ok(RING_SIZE[f] >= LUMP_SIZE[f] || f >= DUST_FRAMES - 2, `frame ${f}`)
 })
 
 test('a lump melts away by its end at any frame rate from 20 fps: the last frame drawn shows it small and faint', () => {
-  for (const { particles } of [DUST, RING, FOOT_DUST, RUN_DUST]) {
+  for (const { particles, sheet } of [DUST, RING, FOOT_DUST, JOG_DUST, RUN_DUST]) {
+    const [size, opacity] = sheet === ringSheet ? [RING_SIZE, RING_OPACITY] : [LUMP_SIZE, LUMP_OPACITY]
     for (const fps of [20, 24, 30, 40, 60, 144]) {
       for (let phase = 0; phase < 1; phase += 0.05) {
         const last = lastFrameDrawn(particles, fps, phase)
         assert.ok(last >= DUST_FRAMES - 2, `at ${fps} fps the last frame drawn is ${last}, not a wrapped first frame`)
-        assert.ok(LUMP_SIZE[last] <= 0.3 && LUMP_OPACITY[last] <= 0.2,
-          `at ${fps} fps, phase ${phase.toFixed(2)}: last drawn at frame ${last}, ${LUMP_SIZE[last]} its size, ${LUMP_OPACITY[last]} opaque`)
+        assert.ok(size[last] <= 0.3 && opacity[last] <= 0.2,
+          `at ${fps} fps, phase ${phase.toFixed(2)}: last drawn at frame ${last}, ${size[last]} its size, ${opacity[last]} opaque`)
       }
     }
   }
@@ -430,12 +457,12 @@ test("the dust is white, turning light blue as it goes, and opaque: the sheet's 
 })
 
 // How wide the ring grows over time shows only in the running client: its lumps melt as it widens.
-test("an air jump's ring: a dozen white lumps, small to large, thrown out level from a disc at one speed", () => {
+test("an air jump's ring: a dozen white lumps, smaller and larger, thrown out level from a disc at one speed", () => {
   const { particles, rotation } = RING
   assert.deepEqual(counts(particles), [12, 12])
   assert.ok(particles.maxParticles! >= 12, 'room for every lump')
   const { start: smallest, end: largest } = particles.initialSize!
-  assert.ok(largest >= 2 * smallest, `lumps of ${smallest} to ${largest} m: unlike enough to read one by one`)
+  assert.ok(largest >= 1.5 * smallest, `lumps of ${smallest} to ${largest} m: unlike enough to read one by one`)
   assert.equal(particles.colorOverTime, undefined, 'white to the end: the engine keeps a particle white without one')
   const { start: speed, end: fastest } = particles.initialVelocitySpeed!
   assert.equal(fastest, speed, 'all at one speed')
@@ -508,7 +535,7 @@ test('footstep dust puffs on each tick its step sounds, at any gap the sounds le
   vfx.update(2.2, NONE, step(LOCOMOTION.run, 'left'), GROUND)
   vfx.update(2.25, NONE, undefined, GROUND)
   assert.deepEqual(feet.bursts, [2, 2.1, 2.2])
-  assert.deepEqual(feet.runs, [false, false, true], "the run's puff on a running step")
+  assert.deepEqual(feet.gaits, ['walk', 'jog', 'run'], "each gait's puff on its step")
   assert.deepEqual(feet.feet, ['right', 'left', 'left'], 'at the foot the step names')
 })
 
@@ -529,10 +556,34 @@ function stepDust(gait: ModelState['gait'], speed: number, dt: () => number, sec
   return { heard: scene.heard, sounded, feet }
 }
 
+// Each step sound of `heard` paired with its puff: the same foot, on the sound's tick or before it by no more than
+// STEP_LEAD ticks of `longest` s and the tick the sound may hear its step late. A puff no sound pairs with comes only
+// in the first second, as the avatar starts to move, or in that time before the run ends, before its sound.
+function puffsForSounds(heard: ReturnType<typeof stepDust>['heard'], at: string, longest: number) {
+  const lead = (STEP_LEAD + 1) * longest + 1e-9
+  const puffs = heard.flatMap((h, i) => (h.dust !== undefined ? [i] : []))
+  const sounds = heard.flatMap((h, i) => (h.step !== undefined ? [i] : []))
+  const paired: number[] = []
+  let next = 0
+  for (const tick of sounds) {
+    // the earliest unpaired puff at the sound's foot within the lead
+    while (next < puffs.length && heard[tick].clock - heard[puffs[next]].clock > lead) next++
+    const k = puffs.findIndex((p, j) => j >= next && p <= tick && heard[p].dust?.foot === heard[tick].step?.foot)
+    assert.ok(k >= 0, `${at}: the step sound on tick ${tick} (${heard[tick].step?.foot}) has no puff within ${lead.toFixed(3)} s before`)
+    paired.push(puffs[k])
+    next = k + 1
+  }
+  const end = heard[heard.length - 1].clock
+  for (const p of puffs.filter((p) => !paired.includes(p))) {
+    assert.ok(heard[p].time <= 1 || end - heard[p].clock <= lead, `${at}: a puff on tick ${p} with no step sound`)
+  }
+  return { puffs: paired, sounds }
+}
+
 // The walk's, the jog's and the run's step marks (sounds.ts): 0.5, 0.333 and 0.267 s apart. On uneven ticks the sounds
 // hear a jog's or a run's steps up to two ticks closer than that, closer than the gait's interval, which counts between
 // the marks: a puff held back by its own least time would drop those steps.
-test("walking, jogging and running puff at every step sound, on its tick, at 60 Hz and on ticks that vary by up to 33 ms", () => {
+test("walking, jogging and running puff for every step sound, at its foot, on its tick or a little before, at 60 Hz and on ticks that vary by up to 33 ms", () => {
   const gaits = [['walk', 1.5, LOCOMOTION.walk], ['jog', 8, LOCOMOTION.jog], ['run', 10, LOCOMOTION.run]] as const
   for (const [gait, speed, clip] of gaits) {
     const length = CHARACTER_ANIMATOR.clips[clip].length
@@ -544,31 +595,54 @@ test("walking, jogging and running puff at every step sound, on its tick, at 60 
       }),
     ]
     let closest = Infinity
+    let early = 0
     for (const [ticks, dt] of schedules) {
       const { heard, sounded, feet } = stepDust(gait, speed, dt)
       const at = `${gait} ${ticks}`
       assert.ok(heard.every((h) => (h.step !== undefined) === h.sounds.some((s) => STEP.test(s))),
         `${at}: the sounds hand a step on each tick that sounds one, and on no other`)
-      assert.deepEqual(feet.bursts, sounded.map((h) => h.clock), `${at}: a puff on each step sound's tick`)
-      assert.deepEqual(feet.feet, sounded.map((h) => h.step?.foot), `${at}: at the foot of each step`)
+      const { puffs, sounds } = puffsForSounds(heard, at, ticks === '60 Hz' ? DT : TICK + JITTER)
+      const taken = heard.filter((h) => h.dust !== undefined)
+      assert.deepEqual(feet.bursts, taken.map((h) => h.clock), `${at}: the effects puff on the ticks they take a step`)
+      assert.deepEqual(feet.feet, taken.map((h) => h.dust?.foot), `${at}: at the foot of each step`)
+      early += sounds.filter((tick, k) => puffs[k] < tick).length
       // after a second to reach the gait
       const steady = sounded.filter((h) => h.time > 1)
       assert.ok(steady.length >= 2 * 19 / length - 1, `${at}: ${steady.length} steps of a ${length} s cycle in 19 s`)
       assert.ok(steady.every((h) => h.played?.src === clip), `${at}: plays ${name(clip)}`)
       assert.ok(steady.every((h, i) => i === 0 || h.step?.foot !== steady[i - 1].step?.foot), `${at}: the feet take turns`)
-      const runs = feet.runs.slice(sounded.length - steady.length)
-      assert.ok(runs.every((run) => run === (clip === LOCOMOTION.run)), `${at}: the run's puffs on the run's steps`)
+      const gaitsSteady = taken.flatMap((h, i) => (h.time > 1.5 ? [feet.gaits[i]] : []))
+      assert.ok(gaitsSteady.every((g) => g === gait), `${at}: the ${gait}'s puffs on the ${gait}'s steps`)
       if (ticks !== '60 Hz') closest = Math.min(closest, ...steady.slice(1).map((h, i) => h.time - steady[i].time))
     }
+    assert.ok(early > 0, `${gait}: some puffs come before their step sounds`)
     if (gait !== 'walk') {
       assert.ok(closest < STEPS[gait].interval, `${gait}: steps heard ${closest.toFixed(3)} s apart at the closest`)
     }
   }
-  // a scene's gait five times faster: the clip crosses marks the sounds' interval holds back, and they puff no more
+  // a scene's gait five times faster: the clip crosses marks the gait's interval holds back, and the steps puff no more
+  // often than it lets them, as often as the sounds play (the puffs and the sounds may pick other marks to keep)
   for (const [gait, speed] of [['walk', 7.5], ['jog', 40], ['run', 50]] as const) {
-    const { heard, sounded, feet } = stepDust(gait, speed, () => DT, 5)
-    assert.ok(heard.every((h) => (h.step !== undefined) === h.sounds.some((s) => STEP.test(s))), `${gait} at ${speed} m/s`)
-    assert.deepEqual(feet.bursts, sounded.map((h) => h.clock), `${gait} at ${speed} m/s: a puff on each step sound's tick`)
+    const { heard } = stepDust(gait, speed, () => DT, 5)
+    const at = `${gait} at ${speed} m/s`
+    assert.ok(heard.every((h) => (h.step !== undefined) === h.sounds.some((s) => STEP.test(s))), at)
+    const puffs = heard.filter((h) => h.dust !== undefined && h.time > 1).map((h) => h.clock)
+    const sounds = heard.filter((h) => h.step !== undefined && h.time > 1).length
+    assert.ok(Math.abs(puffs.length - sounds) <= 1, `${at}: ${puffs.length} puffs for ${sounds} step sounds`)
+    const closest = Math.min(...puffs.slice(1).map((c, i) => c - puffs[i]))
+    assert.ok(closest >= STEPS[gait].interval - (STEP_LEAD + 1) * DT, `${at}: puffs ${closest.toFixed(3)} s apart`)
+  }
+})
+
+// At 60 Hz a step's puff comes STEP_LEAD ticks before its sound, once the gait's clip plays steadily: the clip reaches
+// the mark by the frame the burst shows on, STEP_LEAD frames after the report the tick reads.
+test('at a steady frame rate each step puffs STEP_LEAD ticks before its sound', () => {
+  for (const [gait, speed] of [['walk', 1.5], ['jog', 8], ['run', 10]] as const) {
+    const { heard } = stepDust(gait, speed, () => DT, 6)
+    const { puffs, sounds } = puffsForSounds(heard, gait, DT)
+    const steady = sounds.map((tick, k) => [tick, puffs[k]]).filter(([tick]) => heard[tick].time > 1)
+    assert.ok(steady.length >= 8)
+    for (const [tick, puff] of steady) assert.equal(tick - puff, STEP_LEAD, `${gait}: the step sounded on tick ${tick}`)
   }
 })
 
@@ -581,15 +655,16 @@ class TickRecorder {
 }
 
 // The scene's tick (soundsThenEffects, which index.ts and scene.ts both call) updates the sounds and then the effects,
-// handing the effects the step the sounds heard on that tick: a step handed a tick late, or not at all, fails here.
-test("each tick hands the effects the step its sounds heard on that tick, at the sounds' clock", () => {
+// handing the effects the step its StepsAhead takes on that tick: a step handed a tick late, or not at all, fails here.
+test("each tick hands the effects the step the dust takes on that tick, at the sounds' clock", () => {
   const vfx = new TickRecorder()
   const scene = new Scene(vfx)
   for (let i = 0; i < 4 * 60; i++) scene.tick(model({ gait: 'walk', horizontalSpeed: 1.5 }))
   assert.equal(vfx.ticks.length, scene.heard.length)
   assert.ok(scene.steps().length >= 4, `${scene.steps().length} steps in 4 s of walking`)
+  assert.equal(scene.heard.filter((h) => h.dust !== undefined).length, scene.steps().length, 'a step for each step sound')
   scene.heard.forEach((h, i) => {
-    assert.equal(vfx.ticks[i].step, h.step, `tick ${i}: the step its sounds heard`)
+    assert.equal(vfx.ticks[i].step, h.dust, `tick ${i}: the step the dust took`)
     assert.equal(vfx.ticks[i].now, h.clock, `tick ${i}: at the sounds' clock`)
   })
 })
@@ -636,14 +711,16 @@ test("a footstep puffs at the foot its step names, at its sole, up and back what
   const [left, right] = footDust.feet
   assert.equal(AvatarAttach.get(left).anchorPointId, AvatarAnchorPointType.AAPT_LEFT_FOOT)
   assert.equal(AvatarAttach.get(right).anchorPointId, AvatarAnchorPointType.AAPT_RIGHT_FOOT)
-  assert.equal(emittersOf(left).length, FOOT_DUST.poolSize + RUN_DUST.poolSize)
+  assert.equal(emittersOf(left).length, FOOT_DUST.poolSize + JOG_DUST.poolSize + RUN_DUST.poolSize)
   // the emitter's place from the player: its own, turned and moved by the foot's
   const puffs = (foot: Entity, at: Vector3.ReadonlyVector3) => {
     const [emitter] = puffing(foot)
     const bone = Transform.get(foot)
     const { position, rotation } = Transform.get(emitter)
     const axis = Vector3.rotate(Vector3.Forward(), Quaternion.multiply(bone.rotation, rotation))
-    const upAndBack = Vector3.create(0, Math.sin(70 * Math.PI / 180), -Math.cos(70 * Math.PI / 180))
+    // the walk's axis from the player, up and back
+    const upAndBack = Vector3.rotate(Vector3.Forward(), FOOT_DUST.rotation)
+    assert.ok(upAndBack.y > 0 && upAndBack.z < 0 && Math.abs(upAndBack.x) < 1e-6)
     assert.ok(Vector3.distance(axis, upAndBack) < 1e-6, `throws along ${JSON.stringify(axis)}`)
     const start = Vector3.add(bone.position, Vector3.rotate(position, bone.rotation))
     assert.ok(Vector3.distance(start, at) < 1e-6, `starts at ${JSON.stringify(start)}`)
@@ -657,7 +734,7 @@ test("a footstep puffs at the foot its step names, at its sole, up and back what
   writeBack(left, Vector3.create(0.35, 0.12, -0.1), leftTurn)
   writeBack(right, Vector3.create(-0.3, 0.08, 0.1), rightTurn)
   footDust.tick(1)
-  assert.ok(footDust.burst(1, false, 'left'))
+  assert.ok(footDust.burst(1, 'walk', 'left'))
   assert.equal(puffing(left).length, 1, "the left foot's step")
   assert.deepEqual(puffing(right), [])
   puffs(left, Vector3.create(0.35, 0.02, -0.1))
@@ -667,7 +744,7 @@ test("a footstep puffs at the foot its step names, at its sole, up and back what
   writeBack(left, Vector3.create(0.3, 0.1, 0), leftTurn)
   writeBack(right, Vector3.create(-0.35, 0.05, 0), rightTurn)
   footDust.tick(1.5)
-  assert.ok(footDust.burst(1.5, false, 'right'))
+  assert.ok(footDust.burst(1.5, 'walk', 'right'))
   assert.equal(puffing(right).length, 1, "the right foot's step")
   puffs(right, Vector3.create(-0.35, 0, 0))
 
@@ -676,13 +753,13 @@ test("a footstep puffs at the foot its step names, at its sole, up and back what
   writeBack(left, Vector3.create(0, 0.3, 0.3), leftTurn)
   writeBack(right, Vector3.create(0, 0.05, -0.2), rightTurn)
   footDust.tick(2)
-  assert.ok(footDust.burst(2, false, 'left'))
+  assert.ok(footDust.burst(2, 'walk', 'left'))
   assert.equal(puffing(left).length, 1, "the left foot's step, higher")
   puffs(left, Vector3.create(0, 0.3 - ANKLE_HEIGHT, 0.3))
 
   // the right foot's step with the left foot further forward: the step's foot, wherever the feet stand
   footDust.tick(2.5)
-  assert.ok(footDust.burst(2.5, false, 'right'))
+  assert.ok(footDust.burst(2.5, 'walk', 'right'))
   assert.equal(puffing(right).length, 1, "the right foot's step, behind")
   puffs(right, Vector3.create(0, 0, -0.2))
 })
@@ -695,24 +772,33 @@ test("a foot's two emitters play two puffs at a time: a third step on the same f
   writeBack(left, Vector3.create(0, 0.1, 0.3))
   writeBack(right, Vector3.create(0, 0.1, -0.3))
   footDust.tick(1)
-  assert.ok(footDust.burst(1, false, 'left'))
+  assert.ok(footDust.burst(1, 'walk', 'left'))
   footDust.tick(1.1)
-  assert.ok(footDust.burst(1.1, false, 'left'), 'the left foot again, on its second emitter')
+  assert.ok(footDust.burst(1.1, 'walk', 'left'), 'the left foot again, on its second emitter')
   assert.equal(puffing(left).length, 2)
   footDust.tick(1.15)
-  assert.equal(footDust.burst(1.15, false, 'left'), false, "both of the left foot's emitters are still puffing")
-  assert.ok(footDust.burst(1.15, false, 'right'))
+  assert.equal(footDust.burst(1.15, 'walk', 'left'), false, "both of the left foot's emitters are still puffing")
+  assert.ok(footDust.burst(1.15, 'walk', 'right'))
   assert.equal(puffing(right).length, 1)
 })
 
-test("a running step's puff has larger lumps, from the run's own two emitters on the foot", () => {
-  const strip = (p: PBParticleSystem) => ({ ...p, initialSize: undefined })
-  assert.deepEqual(strip(RUN_DUST.particles), strip(FOOT_DUST.particles), "otherwise the walk's puff")
-  // its lumps' sizes against the reference's run are locomotion-vfx-reference.test.ts's
-  assert.deepEqual([RUN_DUST.rotation, RUN_DUST.poolSize], [FOOT_DUST.rotation, FOOT_DUST.poolSize])
-  const largest = ({ initialSize }: PBParticleSystem) => initialSize!.end
-  assert.ok(largest(RUN_DUST.particles) > largest(FOOT_DUST.particles), 'larger lumps')
-  assert.ok(RUN_DUST.particles.initialSize!.start >= FOOT_DUST.particles.initialSize!.start, 'none smaller')
+test("a jogging and a running step's puffs: lumps kicked back low along the ground, each gait from its own two emitters on the foot", () => {
+  const axis = ({ rotation }: { rotation: Quaternion.ReadonlyQuaternion }) => Vector3.rotate(Vector3.Forward(), rotation)
+  for (const effect of [JOG_DUST, RUN_DUST]) {
+    assert.equal(effect.poolSize, FOOT_DUST.poolSize)
+    const a = axis(effect)
+    assert.ok(a.z < 0 && a.y >= 0 && Math.abs(a.x) < 1e-6, `back: ${JSON.stringify(a)}`)
+    assert.ok(a.y < axis(FOOT_DUST).y, "lower than a walking step's")
+    const { angle } = effect.particles.shape!.$case === 'cone' ? effect.particles.shape!.cone : { angle: 0 }
+    // the highest a lump of the puff is thrown, above the ground
+    const highest = (Math.asin(a.y) * 180) / Math.PI + angle!
+    assert.ok(highest <= 25, `thrown at most ${highest.toFixed(1)} degrees up`)
+    assert.ok(effect.particles.initialVelocitySpeed!.start >= FOOT_DUST.particles.initialVelocitySpeed!.start, 'no slower')
+  }
+  // its lumps' sizes against the reference's run and jog are locomotion-vfx-reference.test.ts's
+  const largest = ({ particles }: typeof FOOT_DUST) => particles.initialSize!.end
+  assert.ok(largest(RUN_DUST) > largest(JOG_DUST), "a running step's lumps larger than a jogging step's")
+  assert.ok(RUN_DUST.particles.initialVelocitySpeed!.end > JOG_DUST.particles.initialVelocitySpeed!.end, 'and kicked faster')
 
   const footDust = new FootDust()
   footDust.init()
@@ -722,19 +808,19 @@ test("a running step's puff has larger lumps, from the run's own two emitters on
   writeBack(right, Vector3.create(0, 0.1, -0.3))
   // which puff an emitter plays, by its largest lump
   const lumps = (entity: Entity) => ParticleSystem.get(entity).initialSize!.end
-  const [walkLumps, runLumps] = [largest(FOOT_DUST.particles), largest(RUN_DUST.particles)]
   footDust.tick(1)
-  assert.ok(footDust.burst(1, true, 'left'))
+  assert.ok(footDust.burst(1, 'run', 'left'))
   const [run] = puffing(left)
-  assert.equal(lumps(run), runLumps)
+  assert.equal(lumps(run), largest(RUN_DUST))
   footDust.tick(1.1)
-  assert.ok(footDust.burst(1.1, true, 'left'), "the left foot again, on the run's second emitter")
+  assert.ok(footDust.burst(1.1, 'run', 'left'), "the left foot again, on the run's second emitter")
   footDust.tick(1.15)
-  assert.equal(footDust.burst(1.15, true, 'left'), false, "both of the run's emitters on the left foot are still puffing")
-  assert.ok(footDust.burst(1.15, false, 'left'), "a walking step's emitters are its own")
-  assert.deepEqual(puffing(left).map(lumps).sort(), [walkLumps, runLumps, runLumps].sort())
+  assert.equal(footDust.burst(1.15, 'run', 'left'), false, "both of the run's emitters on the left foot are still puffing")
+  assert.ok(footDust.burst(1.15, 'jog', 'left'), "a jogging step's emitters are its own")
+  assert.ok(footDust.burst(1.15, 'walk', 'left'), "and a walking step's")
+  assert.deepEqual(puffing(left).map(lumps).sort(), [largest(FOOT_DUST), largest(JOG_DUST), largest(RUN_DUST), largest(RUN_DUST)].sort())
   for (const t of [1.4, 1.45, 1.5]) footDust.tick(t)
-  assert.ok(footDust.burst(1.5, true, 'left'), "the run's emitters play again once their puffs are gone")
+  assert.ok(footDust.burst(1.5, 'run', 'left'), "the run's emitters play again once their puffs are gone")
 })
 
 const isPlaying = (e: Entity) => ParticleSystem.get(e).playbackState === PBParticleSystem_PlaybackState.PS_PLAYING

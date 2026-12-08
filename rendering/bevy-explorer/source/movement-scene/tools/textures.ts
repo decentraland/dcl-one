@@ -7,27 +7,38 @@ export type Image = { width: number; height: number; rgba: Uint8Array }
 
 // ---------------------------------------------------------------- the dust's lump
 
-// The dust's and the air jump ring's particle: the reference client's lump of dust, a lit mesh (tools/dust-lump.fbx,
-// the reference client's own file), baked into sprite sheets, one for each of DUST_SIDES sides it is seen from. A
-// sheet is the lump over a particle's life, DUST_FRAMES frames in DUST_TILES columns and rows, each LUMP_TILE texels
-// square, the first at the top left. The particle's colour multiplies it.
+// The dust's and the air jump ring's particle: a lump of dust, a lit mesh (tools/dust-lump.fbx), baked into sprite
+// sheets, one for each of DUST_SIDES sides it is seen from. A sheet is the lump over a particle's life, DUST_FRAMES
+// frames in DUST_TILES columns and rows, each LUMP_TILE texels square, the first at the top left. The particle's colour
+// multiplies it. The ring's lumps hold for longer before they melt, on sheets of their own.
 export const DUST_TILES = { x: 4, y: 2 } as const
 export const DUST_FRAMES = DUST_TILES.x * DUST_TILES.y
 export const LUMP_TILE = 128
-// The reference client draws every lump of its dust the same way up and turned the same way, so a camera that goes
-// round a puff sees the lump's other sides. A billboard shows the camera one picture from every side, so each sheet is
-// the lump from one side, a quarter turn from the last, seen from a little above.
+// The dust's lumps are all turned the same way, so a camera that goes round a puff sees a lump's other sides. A
+// billboard shows the camera one picture from every side, so each sheet is the lump from one side, a quarter turn from
+// the last, seen from a little above.
 export const DUST_SIDES = 4
 export const dustFile = (side: number) => `dust-${side}.png`
 
-// Frame by frame: the lump's size in its tile and its opacity. The reference's lump grows to its full size within an
-// eighth of its life, then shrinks to nothing by its end. Its captures show it whole from its first frame and gone a
-// little before its end, so the sheet's lump is grown at once, held, then shrinks while it is still opaque and fades in
-// its last frames: at a frame rate too low to draw the last frame the lump still melts instead of vanishing.
+// Frame by frame: the lump's size in its tile and its opacity. A lump shows whole from the first frame a puff is seen
+// and is gone a little before its particle's end, so the sheet's lump is grown at once, held, then shrinks while it is
+// still opaque and fades in its last frames: at a frame rate too low to draw the last frame the lump still melts
+// instead of vanishing.
 export const LUMP_SIZE = [0.9, 1, 1, 0.9, 0.72, 0.5, 0.28, 0.1]
 export const LUMP_OPACITY = [1, 1, 1, 1, 1, 0.9, 0.2, 0]
-// the lump's width, at its full size, over its tile's, from every side: each sheet is scaled to it
-export const LUMP_WIDTH = 0.81
+// The ring's lump: whole for most of its life, so the ring stays a ring of lumps as it widens, then quickly melting
+// away, faint by its last frames as the dust's is. Sheets for RING_SIDES sides.
+export const RING_SIZE = [0.9, 1, 1, 1, 1, 0.85, 0.3, 0.1]
+export const RING_OPACITY = [1, 1, 1, 1, 1, 0.9, 0.2, 0]
+export const RING_SIDES = 2
+export const ringFile = (side: number) => `ring-${side}.png`
+// a sheet's lump frame by frame: its size in its tile and its opacity
+export type Melt = { size: readonly number[]; opacity: readonly number[] }
+export const DUST_MELT: Melt = { size: LUMP_SIZE, opacity: LUMP_OPACITY }
+export const RING_MELT: Melt = { size: RING_SIZE, opacity: RING_OPACITY }
+// the lump's larger side, its width or its height, at its full size, over its tile's, from every side: each sheet is
+// scaled to it, so its soft edge stays inside the tile
+export const LUMP_EXTENT = 0.81
 
 type V3 = [number, number, number]
 const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
@@ -46,9 +57,9 @@ const ramp = (a: number, b: number, x: number) => {
   return t * t * (3 - 2 * t)
 }
 
-// A side's view of a point or a normal of the mesh: x to the right, y up and z towards the viewer. The reference client
-// imports the mesh with its x turned over (a left-handed engine) and draws it as its file stores it, y up. A side turns
-// it about y a quarter turn for each side after the first, then tips its top towards the viewer, who looks a little down at it.
+// A side's view of a point or a normal of the mesh: x to the right, y up and z towards the viewer. The lump stands as
+// its file stores it, y up, seen with its x turned over (the file's axes are left-handed). A side turns it about y a
+// quarter turn for each side after the first, then tips its top towards the viewer, who looks a little down at it.
 const TIP = unit([4, 1, 0])
 function view(p: V3, side: number): V3 {
   let [x, y, z] = [-p[0], p[1], p[2]]
@@ -56,10 +67,9 @@ function view(p: V3, side: number): V3 {
   return [x, TIP[0] * y - TIP[1] * z, TIP[1] * y + TIP[0] * z]
 }
 
-// The light, in the view, as the reference client's material takes it: a white lump, fully smooth and not metallic,
-// lit by a sun from above, a little left and in front, by the sky above it, a blue grey, and by the ground below, a
-// lilac; and reflecting the sky and the ground, most where it turns from the viewer, with a glint of the sun. Linear
-// RGB.
+// The light, in the view: a white lump, fully smooth and not metallic, lit by a sun from above, a little left and in
+// front, by the sky above it, a blue grey, and by the ground below, a lilac; and reflecting the sky and the ground,
+// most where it turns from the viewer, with a glint of the sun. Linear RGB.
 const SUN_DIRECTION = unit([-0.3, 0.9, 0.3])
 const SUN: V3 = [0.15, 0.16, 0.18]
 const SKY: V3 = [0.23, 0.26, 0.48]
@@ -69,6 +79,9 @@ const GROUND_SEEN: V3 = [0.5, 0.38, 0.62]
 // how much the lump reflects head on (a dielectric's), the glint's tightness (its power, 2 to this) and its strength
 const REFLECTANCE = 0.04
 const GLINT = 5, GLINT_STRENGTH = 1.2
+// the light on the lump's body, its glint aside: the body sits at the brightness a lit lump of dust shows on screen,
+// light grey, with only the glint near white
+const BODY = 0.9
 
 // The lump's linear colour where its surface, turned to `n` in the view, meets the viewer's ray.
 function shade(n: V3): V3 {
@@ -81,16 +94,19 @@ function shade(n: V3): V3 {
   const seen = mix3(GROUND_SEEN, SKY_SEEN, ramp(-0.08, 0.08, r[1]))
   let glint = clamp01(dot(r, SUN_DIRECTION))
   for (let i = 0; i < GLINT; i++) glint *= glint
-  return add3(add3(scale3(diffuse, 1 - f), scale3(seen, f)), [glint, glint, glint].map((g) => g * GLINT_STRENGTH) as V3)
+  const body = add3(scale3(diffuse, 1 - f), scale3(seen, f))
+  return add3(scale3(body, BODY), [glint, glint, glint].map((g) => g * GLINT_STRENGTH) as V3)
 }
 
 // sRGB from linear, with arithmetic and square roots only, so every machine bakes the same texels: x^(5/12) by
-// Newton's steps on y^12 = x^5 from a fourth root.
-function srgb(x: number): number {
+// Newton's steps on y^12 = x^5 from x^(7/16), the product of square roots nearest it, within 1/48 of a power of x of it
+// (an eighth off at the curve's linear end), so the steps settle at every x.
+export function srgb(x: number): number {
   if (x <= 0.0031308) return 12.92 * Math.max(x, 0)
   if (x >= 1) return 1
   const x5 = x * x * x * x * x
-  let y = Math.sqrt(Math.sqrt(x))
+  const r2 = Math.sqrt(x), r4 = Math.sqrt(r2), r8 = Math.sqrt(r4), r16 = Math.sqrt(r8)
+  let y = r4 * r8 * r16
   for (let i = 0; i < 8; i++) {
     const y11 = y * y * y * y * y * y * y * y * y * y * y
     y -= (y11 * y - x5) / (12 * y11)
@@ -104,20 +120,21 @@ const SAMPLES = 3
 const EDGE = 1e-9
 const FEATHER = 8
 
-// A side's view of the mesh's vertices, and its scale and centre: LUMP_WIDTH of the tile wide at its full size, its
-// box centred in the tile.
+// A side's view of the mesh's vertices, and its scale and centre: its larger side LUMP_EXTENT of the tile at its full
+// size, its box centred in the tile.
 function placed(mesh: Mesh, side: number) {
   const points = mesh.vertices.map((p) => view(p, side))
   const xs = points.map((p) => p[0]), ys = points.map((p) => p[1])
   const [left, right, bottom, top] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)]
-  return { points, scale: LUMP_WIDTH / (right - left), centre: [(left + right) / 2, (bottom + top) / 2] }
+  return { points, scale: LUMP_EXTENT / Math.max(right - left, top - bottom), centre: [(left + right) / 2, (bottom + top) / 2] }
 }
 
-// A frame of a side: the lump's premultiplied linear colour and its coverage, per texel of its tile.
-function lumpFrame(mesh: Mesh, side: number, frame: number): Float64Array {
+// A frame of a side, the lump `size` of its full size: its premultiplied linear colour and its coverage, per texel of
+// its tile.
+function lumpFrame(mesh: Mesh, side: number, size: number): Float64Array {
   const span = LUMP_TILE * SAMPLES
   const { points, scale, centre } = placed(mesh, side)
-  const k = scale * LUMP_SIZE[frame] * span
+  const k = scale * size * span
   // the samples' screen: x to the right and y down from the tile's top left, z towards the viewer
   const screen = points.map((p): V3 => [span / 2 + (p[0] - centre[0]) * k, span / 2 - (p[1] - centre[1]) * k, p[2]])
   const depth = new Float64Array(span * span).fill(-Infinity)
@@ -180,15 +197,16 @@ function blur(texels: Float64Array, step: number) {
   }
 }
 
-// A side's sheet. The engine filters a texture's texels before it blends them by their opacity, so a clear texel's
-// colour bleeds into its opaque neighbours': a black one would ring the lump with a dark fringe. Each frame's clear
-// texels take the colour of the nearest texel the lump covers, so the lump's edge blends towards its own colour.
-export function dust(mesh: Mesh, side: number): Image {
+// A side's sheet, its lump melting by `melt`. The engine filters a texture's texels before it blends them by their
+// opacity, so a clear texel's colour bleeds into its opaque neighbours': a black one would ring the lump with a dark
+// fringe. Each frame's clear texels take the colour of the nearest texel the lump covers, so the lump's edge blends
+// towards its own colour.
+export function dust(mesh: Mesh, side: number, melt: Melt = DUST_MELT): Image {
   const width = DUST_TILES.x * LUMP_TILE, height = DUST_TILES.y * LUMP_TILE
   const rgba = new Uint8Array(width * height * 4)
   for (let frame = 0; frame < DUST_FRAMES; frame++) {
     const left = (frame % DUST_TILES.x) * LUMP_TILE, top = Math.floor(frame / DUST_TILES.x) * LUMP_TILE
-    const texels = lumpFrame(mesh, side, frame)
+    const texels = lumpFrame(mesh, side, melt.size[frame])
     // the tile's texels by (x, y) in it, coloured or not; and the coloured ones, nearest the lump first
     const coloured = new Uint8Array(LUMP_TILE * LUMP_TILE)
     const queue: number[] = []
@@ -196,7 +214,7 @@ export function dust(mesh: Mesh, side: number): Image {
       const coverage = texels[4 * i + 3]
       if (coverage === 0) continue
       // the blur leaves rounding errors far below a texel's step: a covered texel is opaque
-      const opacity = Math.round(255 * LUMP_OPACITY[frame] * (coverage > 1 - 1e-6 ? 1 : coverage))
+      const opacity = Math.round(255 * melt.opacity[frame] * (coverage > 1 - 1e-6 ? 1 : coverage))
       const channel = (c: number) => Math.round(255 * srgb(texels[4 * i + c] / coverage))
       rgba.set([channel(0), channel(1), channel(2), opacity], ((top + Math.floor(i / LUMP_TILE)) * width + left + (i % LUMP_TILE)) * 4)
       coloured[i] = 1
@@ -228,7 +246,7 @@ export const STREAK_LENGTH = 512
 // texels: the streak's half width
 export const STREAK_HALF_WIDTH = 1.5
 // its opacity in its middle
-export const STREAK_OPACITY = 0.6
+export const STREAK_OPACITY = 0.45
 // of its length: each end's fade
 export const STREAK_END = 0.1
 // of its length: the streak at least half as opaque as its middle, from the middle of one end's fade to the other's
@@ -252,10 +270,11 @@ export function streak(): Image {
   return { width: STREAK_WIDTH, height: STREAK_LENGTH, rgba }
 }
 
-// The textures by file name, the dust's baked from the lump's mesh.
+// The textures by file name, the dust's and the ring's baked from the lump's mesh.
 export function textures(mesh: Mesh): Record<string, () => Image> {
   const sheets = Array.from({ length: DUST_SIDES }, (_, side) => [dustFile(side), () => dust(mesh, side)])
-  return { ...Object.fromEntries(sheets), 'streak.png': streak }
+  const rings = Array.from({ length: RING_SIDES }, (_, side) => [ringFile(side), () => dust(mesh, side, RING_MELT)])
+  return { ...Object.fromEntries(sheets), ...Object.fromEntries(rings), 'streak.png': streak }
 }
 
 function chunk(type: string, data: Uint8Array): Buffer {
