@@ -763,6 +763,40 @@ fn user_writes_without_a_score_api_are_warned_about() {
     }
 }
 
+/// A named world manifest copy with the explorer mirrors off leaves the
+/// route unavailable, so it is warned about at startup; a stock mirror, a
+/// node with no copy named and one that runs the mirrors are not.
+#[test]
+fn a_world_manifest_copy_without_the_explorer_mirrors_is_warned_about() {
+    let db = ("DATABASE_URL", "postgres:///catalyst");
+    let url = (
+        "WORLD_MANIFEST_UPSTREAM_URL",
+        "https://manifest.example/WorldManifest.json",
+    );
+    let off = ("EXPLORER_MIRRORS_ENABLED", "false");
+    let on = ("EXPLORER_MIRRORS_ENABLED", "true");
+    let mirror = (ENV, "mirror");
+    let run = |pairs: &[(&str, &str)]| unmirrored_world_manifest(&parsed(pairs));
+
+    for pairs in [&[db, url][..], &[db, url, off][..], &[db, mirror, off][..]] {
+        let warning = run(pairs).unwrap_or_else(|| panic!("{pairs:?}"));
+        assert!(
+            warning.contains("EXPLORER_MIRRORS_ENABLED") && warning.contains("503"),
+            "{warning}"
+        );
+    }
+    for pairs in [
+        &[db][..],
+        &[db, mirror][..],
+        &[db, (ENV, "island")][..],
+        &[db, (ENV, "journey")][..],
+        &[db, url, on][..],
+        &[db, mirror, off, ("WORLD_MANIFEST_UPSTREAM_URL", " ")][..],
+    ] {
+        assert_eq!(run(pairs), None, "{pairs:?}");
+    }
+}
+
 /// LI-9: a mirror's third-party routes are public, so it may not fall back
 /// to the chain path; island and journey keep it without a worker.
 #[test]

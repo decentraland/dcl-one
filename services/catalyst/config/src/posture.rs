@@ -1100,6 +1100,23 @@ pub fn unscored_votes(config: &Config) -> Option<&'static str> {
         .then_some(UNSCORED_VOTES)
 }
 
+const UNMIRRORED_WORLD_MANIFEST: &str = "WORLD_MANIFEST_UPSTREAM_URL is set but \
+     EXPLORER_MIRRORS_ENABLED=false: the world manifest is copied only with the explorer mirrors, \
+     and while that URL is set this node only compares the manifest it computes with a copy, so \
+     /world-manifest.json serves the copy an earlier pass stored, or answers 503 without one. \
+     Set EXPLORER_MIRRORS_ENABLED=true, or unset WORLD_MANIFEST_UPSTREAM_URL to serve the \
+     computed manifest";
+
+/// Naming a world manifest copy hands the route to the copy, but only the
+/// explorer mirrors fetch it; with them off the route answers 503 (as the
+/// world manifest ADR records), so that combination is warned about at
+/// startup.
+pub fn unmirrored_world_manifest(config: &Config) -> Option<&'static str> {
+    (!config.explore.world_manifest_upstream_url.trim().is_empty()
+        && !config.explore.explorer_mirrors_enabled)
+        .then_some(UNMIRRORED_WORLD_MANIFEST)
+}
+
 /// Wearable and emote ownership is read from the nft index alone, which a
 /// node walks with `MARKETPLACE_NFT_INDEX_ENABLED` for its catalogue pair. A node that
 /// names a collections subgraph and does not walk the index gets the
