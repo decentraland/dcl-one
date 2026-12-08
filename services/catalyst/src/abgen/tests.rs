@@ -1349,7 +1349,7 @@ async fn an_owner_at_its_awaiting_cap_is_skipped_and_another_owners_row_is_sent(
 }
 
 /// Wearables and emotes hold at most `MAX_AWAITING_ITEMS` of the awaiting slots, whoever their
-/// owners: at that many a queued item waits and a scene is still claimed.
+/// owners: at that many a queued item waits and a scene and a world scene are still claimed.
 #[tokio::test]
 async fn items_at_their_awaiting_cap_hold_back_items_and_not_scenes() {
     let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
@@ -1379,6 +1379,10 @@ async fn items_at_their_awaiting_cap_hold_back_items_and_not_scenes() {
     queue_active(&pool, &scene).await;
     set_owner(&item, &format!("0xfresh{ITEMS_OWNER_SUFFIX}")).await;
     set_owner(&scene, "0xfresh").await;
+    let (world, world_entity) = (id("items-cap-") + ".dcl.eth", id("bafyworld"));
+    world_scene(&pool, &world, &world_entity, None).await;
+    queue(&pool, &world_entity, "world").await;
+    set_owner(&world_entity, &world).await;
     sqlx::query(
         "UPDATE ops.abgen_conversion \
          SET next_attempt_at = timezone('UTC', now()) - interval '1 minute' WHERE entity_id = $1",
@@ -1389,19 +1393,21 @@ async fn items_at_their_awaiting_cap_hold_back_items_and_not_scenes() {
     .unwrap();
 
     worker.send_due(&CancellationToken::new()).await.unwrap();
-    assert_eq!(fake.hits(), 1, "only the scene is sent");
+    assert_eq!(fake.hits(), 2, "the scene and the world scene are sent");
     assert_eq!(row(&pool, &scene).await.0, "sent");
+    assert_eq!(row(&pool, &world_entity).await.0, "sent");
     assert_eq!(row(&pool, &item).await, ("queued".into(), 0, None));
 
     // An item slot freed lets the item go.
     set_status(&pool, &awaiting[0], "converted").await;
     worker.send_due(&CancellationToken::new()).await.unwrap();
-    assert_eq!(fake.hits(), 2);
+    assert_eq!(fake.hits(), 3);
     assert_eq!(row(&pool, &item).await.0, "sent");
 }
 
 /// A deployer's wearables and emotes count toward a per-owner cap of their own: with
-/// `MAX_AWAITING_PER_OWNER` of its items awaiting, its next item waits and its scene is sent.
+/// `MAX_AWAITING_PER_OWNER` of its items awaiting, its next item waits, and its scene and
+/// another deployer's item are sent.
 #[tokio::test]
 async fn a_deployers_items_at_their_cap_do_not_hold_back_its_scenes() {
     let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
@@ -1429,6 +1435,9 @@ async fn a_deployers_items_at_their_cap_do_not_hold_back_its_scenes() {
     queue_active(&pool, &scene).await;
     set_owner(&item, &items_owner).await;
     set_owner(&scene, "0xabc").await;
+    let other_item = id("bafyotheritem");
+    queue_active(&pool, &other_item).await;
+    set_owner(&other_item, &format!("0xdef{ITEMS_OWNER_SUFFIX}")).await;
     sqlx::query(
         "UPDATE ops.abgen_conversion \
          SET next_attempt_at = timezone('UTC', now()) - interval '1 minute' WHERE entity_id = $1",
@@ -1439,8 +1448,13 @@ async fn a_deployers_items_at_their_cap_do_not_hold_back_its_scenes() {
     .unwrap();
 
     worker.send_due(&CancellationToken::new()).await.unwrap();
-    assert_eq!(fake.hits(), 1, "only the deployer's scene is sent");
+    assert_eq!(
+        fake.hits(),
+        2,
+        "the deployer's scene and the other deployer's item are sent"
+    );
     assert_eq!(row(&pool, &scene).await.0, "sent");
+    assert_eq!(row(&pool, &other_item).await.0, "sent");
     assert_eq!(row(&pool, &item).await, ("queued".into(), 0, None));
 }
 

@@ -825,7 +825,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Only local scenes carry provenance: a local profile superseded by a
+    /// A local profile carries no provenance: a local profile superseded by a
     /// newer local profile is pruned like a peer row, and the active one stays.
     #[tokio::test]
     async fn a_superseded_local_profile_is_pruned_and_the_active_one_stays() {
