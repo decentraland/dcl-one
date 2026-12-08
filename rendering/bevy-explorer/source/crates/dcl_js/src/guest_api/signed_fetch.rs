@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use bevy::platform::time::Instant;
-use common::rpc::{SceneStorageAnswer, SceneStorageError, SignedFetchReply};
+use common::rpc::{SceneStorageAnswer, SceneStorageError, SignReply};
 
 use super::prelude::*;
 use crate::{
@@ -74,7 +74,7 @@ pub async fn call(state: Rc<RefCell<impl State>>, method: &str, request: &[u8]) 
             .map_err(text)?;
             let response = match reply {
                 // that slot is free again: the fetch takes its own
-                SignedFetchReply::Headers(signed) => {
+                SignReply::Headers(signed) => {
                     require_body_hash(&signed, init.body.is_some())?;
                     headers.extend(signed);
                     client::fetch(
@@ -90,7 +90,7 @@ pub async fn call(state: Rc<RefCell<impl State>>, method: &str, request: &[u8]) 
                     .await?
                 }
                 // the engine sent it to the scene's storage service
-                SignedFetchReply::Performed(answer) => {
+                SignReply::Performed(answer) => {
                     scene_storage::count_storage_answer(&mut *state.borrow_mut(), started, &answer);
                     performed(answer, request.url)?
                 }
@@ -219,10 +219,10 @@ mod tests {
         assert_eq!(signing.len(), 5);
         assert_eq!(outstanding_calls(&*state.borrow()), 5);
         for call in signing {
-            let RpcCall::SignedFetch(request) = call else {
+            let RpcCall::SignRequest(request) = call else {
                 panic!("a signed fetch")
             };
-            request.response.send(Ok(SignedFetchReply::Headers(Vec::new())));
+            request.response.send(Ok(SignReply::Headers(Vec::new())));
         }
         for fetch in &mut fetches {
             assert!(poll_once(fetch).await.is_none());

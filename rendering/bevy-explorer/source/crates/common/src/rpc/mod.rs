@@ -20,35 +20,28 @@ pub use tokio_util::sync::CancellationToken;
 pub use result_sender::{RpcResultReceiver, RpcResultSender};
 pub use stream_sender::{RpcStreamReceiver, RpcStreamSender};
 
-/// Requests without a body retain the original compact wire layout.
-/// A supplied body adds a named SHA-256 digest field that older engines can ignore.
-#[derive(Debug, Clone, Deserialize)]
+/// A scene's request to sign (`signedFetch`, `getHeaders`): the engine signs it, answering the
+/// headers to add, or, where the caller `takes_performed`, may send it itself and answer the
+/// response. `body` and `content_type` cross only from a server's `signedFetch` (the engine sends
+/// nothing else); `body_hash` always binds the body that is signed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SignRequest {
     pub method: String,
     pub uri: String,
-    pub response: RpcResultSender<Result<Vec<(String, String)>, String>>,
-    #[serde(default)]
     pub body_hash: Option<String>,
+    pub body: Option<String>,
+    pub content_type: Option<String>,
+    /// Whether the caller can take [`SignReply::Performed`]; only `signedFetch` can.
+    pub takes_performed: bool,
+    pub response: RpcResultSender<Result<SignReply, String>>,
 }
 
-impl Serialize for SignRequest {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::{SerializeMap, SerializeTuple};
-        if let Some(body_hash) = &self.body_hash {
-            let mut map = serializer.serialize_map(Some(4))?;
-            map.serialize_entry("method", &self.method)?;
-            map.serialize_entry("uri", &self.uri)?;
-            map.serialize_entry("response", &self.response)?;
-            map.serialize_entry("body_hash", body_hash)?;
-            map.end()
-        } else {
-            let mut tuple = serializer.serialize_tuple(3)?;
-            tuple.serialize_element(&self.method)?;
-            tuple.serialize_element(&self.uri)?;
-            tuple.serialize_element(&self.response)?;
-            tuple.end()
-        }
-    }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SignReply {
+    /// The signature's headers; the caller sends the request.
+    Headers(Vec<(String, String)>),
+    /// The engine sent the request to the scene's storage service: its answer.
+    Performed(SceneStorageAnswer),
 }
 
 pub trait IpcEndpoint: Send {
@@ -397,7 +390,6 @@ pub enum RpcCall {
     },
     GrantCredits(GrantCreditsRequest),
     SceneStorage(SceneStorageCall),
-    SignedFetch(SignedFetchRequest),
 }
 
 /// A scene's world storage operation (`~system/SceneStorage`). Only a server holding the scene's
@@ -520,28 +512,6 @@ impl SceneStorageAnswer {
             error: Some(error as i32),
         }
     }
-}
-
-/// A scene's `signedFetch`: the engine either signs it, answering the headers to add before the
-/// scene runtime sends it, or sends it itself and answers the response. `body` and `content_type`
-/// cross only from a server's scenes (the engine sends nothing for a client's); `body_hash` always
-/// binds the body that is signed.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SignedFetchRequest {
-    pub method: String,
-    pub uri: String,
-    pub body_hash: Option<String>,
-    pub body: Option<String>,
-    pub content_type: Option<String>,
-    pub response: RpcResultSender<Result<SignedFetchReply, String>>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SignedFetchReply {
-    /// The signature's headers; the scene runtime sends the request.
-    Headers(Vec<(String, String)>),
-    /// The engine sent the request to the scene's storage service: its answer.
-    Performed(SceneStorageAnswer),
 }
 
 /// A scene asks its authoritative server to pay `recipient` Credits from the Credits program
