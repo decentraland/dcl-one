@@ -620,6 +620,27 @@ impl StorageLayout {
         Ok(())
     }
 
+    /// The tree `dir` contains or lies in (content, item files, report evidence or scratch), as
+    /// [`Self::validate`] resolves them; `None` when it is apart from all of them.
+    pub fn tree_overlapping(&self, dir: &Path) -> std::io::Result<Option<&'static str>> {
+        let dir = resolved_directory(dir)?;
+        let mut trees = vec![
+            ("content", self.content.dir.as_path()),
+            ("item-files", self.item_files.dir.as_path()),
+            ("scratch", self.scratch.as_path()),
+        ];
+        if let Some(binding) = &self.report_evidence {
+            trees.push(("report-evidence", binding.dir.as_path()));
+        }
+        for (name, tree) in trees {
+            let tree = resolved_directory(tree)?;
+            if dir.starts_with(&tree) || tree.starts_with(&dir) {
+                return Ok(Some(name));
+            }
+        }
+        Ok(None)
+    }
+
     /// The scratch directory of a `/local/scratch` namespace. The legacy layout answers only
     /// for the upload spools it already places under `<root>/tmp` and for peer snapshot
     /// downloads; the others keep their own settings there. `None` for a namespace outside
