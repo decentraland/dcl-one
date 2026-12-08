@@ -205,6 +205,8 @@ export type {
 
 export { FriendEntry, type FriendEntryProps } from './components/FriendEntry/FriendEntry'
 export { EventEntry, eventEntryBadge } from './components/EventEntry/EventEntry'
+export { ResultsAssetEntry } from './components/ResultsAssetEntry/ResultsAssetEntry'
+export type { ResultsAssetEntryProps } from './components/ResultsAssetEntry/ResultsAssetEntry'
 export type { EventEntryProps } from './components/EventEntry/EventEntry'
 export { CloseButton } from './components/CloseButton/CloseButton'
 export type { CloseButtonProps, CloseButtonVariant } from './components/CloseButton/CloseButton'

@@ -17,6 +17,7 @@ import {
   ProfilePic,
   ProgressBar,
   RarityTag,
+  ResultsAssetEntry,
   type RarityTagRarity,
   Skeleton,
   Spinner,
@@ -203,6 +204,117 @@ function ProfileLink({ to, ...link }: { to: string } & Omit<ComponentProps<'a'>,
 }
 
 export const feedbackEntries: GalleryEntry[] = [
+  {
+    name: 'ResultsAssetEntry',
+    group: 'Feedback',
+    components: ['ResultsAssetEntry'],
+    summary:
+      'One asset row of a search suggestion list: the item image on its rarity colour, the name with the query in bold, and the creator.',
+    examples: [
+      {
+        id: 'white',
+        title: 'White, on a dark panel',
+        render: () => (
+          <div
+            style={{
+              display: 'grid',
+              inlineSize: '100%',
+              maxInlineSize: 348,
+              boxSizing: 'border-box',
+              padding: 8,
+              background: '#161518'
+            }}
+          >
+            <ResultsAssetEntry
+              name="Shark Backpack"
+              match={[
+                { text: 'Shark', match: true },
+                { text: ' Backpack', match: false }
+              ]}
+              creator="By OHDE"
+              image={covers.wearable}
+              rarity="epic"
+            />
+            <ResultsAssetEntry
+              name="Lil Shark Earrings"
+              match={[
+                { text: 'Lil ', match: false },
+                { text: 'Shark', match: true },
+                { text: ' Earrings', match: false }
+              ]}
+              creator="By bumbo"
+              image={covers.emote}
+              rarity="mythic"
+            />
+            <ResultsAssetEntry
+              name="BlockBite Shark"
+              match={[
+                { text: 'BlockBite ', match: false },
+                { text: 'Shark', match: true }
+              ]}
+              creator="By Rizk"
+              image={covers.wearable}
+              rarity="base"
+            />
+          </div>
+        )
+      },
+      {
+        id: 'semi-transparent',
+        title: 'Semi-transparent, over the scene',
+        render: () => (
+          <div
+            style={{
+              display: 'grid',
+              inlineSize: '100%',
+              maxInlineSize: 348,
+              boxSizing: 'border-box',
+              padding: 8,
+              background: 'rgb(0 0 0 / 40%)'
+            }}
+          >
+            <ResultsAssetEntry
+              product="semiTransparent"
+              name="Shark Suit"
+              match={[
+                { text: 'Shark', match: true },
+                { text: ' Suit', match: false }
+              ]}
+              creator="By Eyethentic"
+              image={covers.wearable}
+              rarity="legendary"
+            />
+          </div>
+        )
+      },
+      {
+        id: 'edge',
+        title: 'No image, no rarity, no creator and a long name',
+        render: () => (
+          <div
+            style={{
+              display: 'grid',
+              inlineSize: '100%',
+              maxInlineSize: 348,
+              boxSizing: 'border-box',
+              padding: 8,
+              background: '#161518'
+            }}
+          >
+            <ResultsAssetEntry
+              name="Roustan Sparkle Shark Head with a name long enough to be cut"
+              match={[
+                { text: 'Roustan Sparkle ', match: false },
+                { text: 'Shark', match: true },
+                { text: ' Head with a name long enough to be cut', match: false }
+              ]}
+              image={null}
+            />
+          </div>
+        )
+      }
+    ]
+  },
   {
     name: 'FriendEntry',
     group: 'Feedback',

@@ -1,0 +1,61 @@
+@layer dcl.reset, dcl.foundations, dcl.components;
+
+/* Figma results-asset-entry: a 72px row, a 56px thumbnail and two lines of text. The row draws its own hover; a
+   keyboard-active option (data-active or aria-selected on its parent) draws the same state. */
+@layer dcl.components {
+  .root {
+    display: flex;
+    align-items: center;
+    gap: var(--dcl-space-12);
+    box-sizing: border-box;
+    min-block-size: 72px;
+    padding: var(--dcl-space-8);
+    border-radius: var(--dcl-radius-md);
+    color: var(--dcl-text-primary);
+  }
+
+  :is([data-active], [aria-selected='true']) > .root[data-product='white'],
+  .root[data-product='white']:hover {
+    background: var(--dcl-transparencies-white-10);
+  }
+
+  :is([data-active], [aria-selected='true']) > .root[data-product='semiTransparent'],
+  .root[data-product='semiTransparent']:hover {
+    background: var(--dcl-transparencies-white-20);
+  }
+
+  .thumb {
+    flex: none;
+    inline-size: 56px;
+    block-size: 56px;
+    overflow: hidden;
+    border-radius: var(--dcl-radius-sm);
+    background: var(--results-asset-light, transparent);
+  }
+
+  .thumb .image {
+    background: transparent;
+  }
+
+  .thumb .image img {
+    object-fit: contain;
+  }
+
+  .text {
+    display: grid;
+    gap: var(--dcl-space-4);
+    min-inline-size: 0;
+  }
+
+  .name,
+  .creator {
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .creator {
+    color: var(--dcl-text-secondary);
+  }
+}

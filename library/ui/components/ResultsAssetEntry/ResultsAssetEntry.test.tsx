@@ -1,0 +1,132 @@
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { render, screen } from '@testing-library/react'
+import { describe, expect, it } from 'vitest'
+import { ResultsAssetEntry } from './ResultsAssetEntry'
+
+const strongTexts = (container: HTMLElement) =>
+  [...container.querySelectorAll('strong')].map((node) => node.textContent)
+
+describe('ResultsAssetEntry', () => {
+  describe('when the host marks where the query matched', () => {
+    it('should draw only the matched runs in the strong style', () => {
+      const { container } = render(
+        <ResultsAssetEntry
+          name="Shark Backpack"
+          match={[
+            { text: 'Sha', match: true },
+            { text: 'rk Backpack', match: false }
+          ]}
+        />
+      )
+      expect([strongTexts(container), container.textContent]).toEqual([['Sha'], 'Shark Backpack'])
+    })
+
+    it('should keep the whole name readable as one text', () => {
+      render(<ResultsAssetEntry name="Shark Backpack" match={[{ text: 'Shark Backpack', match: true }]} />)
+      expect(screen.getByTitle('Shark Backpack')).toHaveTextContent('Shark Backpack')
+    })
+  })
+
+  describe('when there is no match', () => {
+    it.each([undefined, []])('should emphasise nothing for %j', (match) => {
+      const { container } = render(<ResultsAssetEntry name="Shark Backpack" match={match} />)
+      expect(strongTexts(container)).toEqual([])
+    })
+  })
+
+  describe('when the runs do not spell the name', () => {
+    it('should draw the name plain instead of the stale runs', () => {
+      const { container } = render(
+        <ResultsAssetEntry name="Shark Suit" match={[{ text: 'Shark Backpack', match: true }]} />
+      )
+      expect([strongTexts(container), container.textContent]).toEqual([[], 'Shark Suit'])
+    })
+  })
+
+  describe('when the name carries markup', () => {
+    it('should render it as text, never as HTML', () => {
+      const name = '<img src=x onerror=alert(1)>'
+      const { container } = render(<ResultsAssetEntry name={name} match={[{ text: name, match: true }]} />)
+      expect(container.querySelector('img[src="x"]')).toBeNull()
+      expect(container).toHaveTextContent(name)
+    })
+  })
+
+  describe('when a creator is given', () => {
+    it('should show the creator line', () => {
+      render(<ResultsAssetEntry name="Shark Suit" creator="By Eyethentic" />)
+      expect(screen.getByText('By Eyethentic')).toBeInTheDocument()
+    })
+  })
+
+  describe('when the creator is missing or blank', () => {
+    it.each([undefined, '', '  '])('should leave the line out for %j', (creator) => {
+      const { container } = render(<ResultsAssetEntry name="Shark Suit" creator={creator} />)
+      expect(container.querySelectorAll('[class*="creator"]')).toHaveLength(0)
+    })
+  })
+
+  describe('when a rarity is given', () => {
+    it("should put the image on that rarity's Light colour", () => {
+      const { container } = render(<ResultsAssetEntry name="Shark" rarity="epic" image="https://example.com/a.png" />)
+      expect(container.querySelector('[data-rarity="epic"]')).toHaveStyle({
+        '--results-asset-light': 'var(--dcl-rarities-epic-light)'
+      })
+    })
+
+    it('should use Pearl for base', () => {
+      const { container } = render(<ResultsAssetEntry name="Shark" rarity="base" />)
+      expect(container.querySelector('[data-rarity="base"]')).toHaveStyle({
+        '--results-asset-light': 'var(--dcl-neutrals-pearl)'
+      })
+    })
+  })
+
+  describe('when no rarity is given', () => {
+    it('should set no background colour', () => {
+      const { container } = render(<ResultsAssetEntry name="Shark" />)
+      expect(container.querySelector('[style*="--results-asset-light"]')).toBeNull()
+    })
+  })
+
+  describe('when the image is missing', () => {
+    it('should show the image icon instead of a broken image', () => {
+      const { container } = render(<ResultsAssetEntry name="Shark" image={null} />)
+      expect(container.querySelector('img')).toBeNull()
+      expect(container.querySelector('svg')).not.toBeNull()
+    })
+  })
+
+  describe('when the image is given', () => {
+    it('should draw it as decoration, so the name is the accessible text', () => {
+      const { container } = render(<ResultsAssetEntry name="Shark" image="https://example.com/a.png" />)
+      expect(container.querySelector('img')).toHaveAttribute('alt', '')
+    })
+  })
+
+  describe('when the product is not given', () => {
+    it('should default to white', () => {
+      const { container } = render(<ResultsAssetEntry name="Shark" />)
+      expect(container.firstElementChild).toHaveAttribute('data-product', 'white')
+    })
+  })
+
+  describe('when its stylesheet names a foundation token', () => {
+    const css = readFileSync(join(process.cwd(), 'components/ResultsAssetEntry/ResultsAssetEntry.module.css'), 'utf8')
+    const defined = new Set(
+      readdirSync(join(process.cwd(), 'foundations'), { withFileTypes: true, recursive: true })
+        .filter((entry) => entry.isFile() && entry.name.endsWith('.css'))
+        .flatMap((entry) => [
+          ...readFileSync(join(entry.parentPath, entry.name), 'utf8').matchAll(/(--dcl-[\w-]+)\s*:/g)
+        ])
+        .map((match) => match[1])
+    )
+
+    it('should name only tokens the foundations define', () => {
+      const used = [...css.matchAll(/var\((--dcl-[\w-]+)/g)].map((match) => match[1])
+      expect(used.length).toBeGreaterThan(0)
+      expect(used.filter((name) => !defined.has(name))).toEqual([])
+    })
+  })
+})

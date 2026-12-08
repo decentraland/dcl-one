@@ -1,0 +1,76 @@
+import type { CSSProperties } from 'react'
+import { theme } from '../../foundations/theme'
+import { textClasses } from '../../text-styles'
+import { CardImage } from '../CardImage/CardImage'
+import type { RarityTagRarity } from '../RarityTag/RarityTag'
+import styles from './ResultsAssetEntry.module.css'
+
+const { neutrals, rarities } = theme.palette
+
+export type ResultsAssetEntryProps = {
+  /** The item or collection name, its accessible text and tooltip. */
+  name: string
+  /**
+   * The name split where it matches the query, matched runs drawn in body/md-strong. The host splits it with its
+   * own matching rule (the Shop's `highlightMatches`); without it, or when the runs do not spell `name`, the name is
+   * drawn plain. Rendered as text, never as HTML.
+   */
+  match?: ReadonlyArray<{ text: string; match: boolean }>
+  /** The localized creator line, such as "By OHDE". Omitted when empty. */
+  creator?: string
+  /** The real item image. A missing or failing image shows the shared image icon. */
+  image?: string | null
+  /** Its rarity: the thumbnail is the image on top of that rarity's Light colour. */
+  rarity?: RarityTagRarity
+  /** Figma's `product`: `white` on a dark panel, `semiTransparent` over the scene. */
+  product?: 'white' | 'semiTransparent'
+  className?: string
+}
+
+/**
+ * One asset row of a search suggestion list (Figma results-asset-entry). It is not interactive: the host's option or
+ * link around it handles selection; the row draws its hover, and its parent's data-active or aria-selected draws the same state.
+ */
+export function ResultsAssetEntry({
+  name,
+  match,
+  creator,
+  image,
+  rarity,
+  product = 'white',
+  className
+}: ResultsAssetEntryProps) {
+  const light = !rarity ? undefined : rarity === 'base' ? neutrals.pearl : rarities[`${rarity}Light`]
+  const creatorLine = creator?.trim()
+  const runs = match && match.map((run) => run.text).join('') === name ? match : [{ text: name, match: false }]
+  return (
+    <span
+      className={[styles.root, className].filter(Boolean).join(' ')}
+      data-product={product}
+    >
+      <span
+        className={styles.thumb}
+        data-rarity={rarity}
+        style={light ? ({ '--results-asset-light': light } as CSSProperties) : undefined}
+      >
+        <CardImage src={image} alt="" className={styles.image} />
+      </span>
+      <span className={styles.text}>
+        <span className={`${styles.name} ${textClasses.bodyMd}`} title={name}>
+          {runs.map((segment, i) =>
+            segment.match ? (
+              <strong key={i} className={textClasses.bodyMdStrong}>
+                {segment.text}
+              </strong>
+            ) : (
+              segment.text
+            )
+          )}
+        </span>
+        {creatorLine ? (
+          <span className={`${styles.creator} ${textClasses.bodySm}`}>{creatorLine}</span>
+        ) : null}
+      </span>
+    </span>
+  )
+}
