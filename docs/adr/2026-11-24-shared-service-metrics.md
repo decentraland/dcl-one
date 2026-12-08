@@ -156,7 +156,8 @@ under its `worker` name.
 
 Notifications: `notifications-workers` declared only the shared families above. The delivery
 and retention jobs report the `dcl_job_*` families as `worker="notification-deliveries"` and
-`worker="notification-broadcast-retention"`. The friend first-wear producer runs as
+`worker="notification-broadcast-retention"`. The disposable email domain refresh is not leased.
+It runs on every replica and reports them as `worker="notification-disposable-domains"`. The friend first-wear producer runs as
 `worker="friend-first-wear"` and reports its cursor in the `badges_processor_cursor_*` gauges
 under `source="friend_first_wear"`.
 
@@ -167,7 +168,7 @@ Events-notifier:
 | `handled_explorer_events_count` | counter `event_type` | same name | Counted when the event reports a time before Segment received it. |
 | `handled_web_events_count` | counter `event_type` | same name | |
 | `explorer_segment_event_delay_in_seconds_total` | counter `event_type` | renamed `explorer_segment_event_delay_in_seconds` (summary) | Query `explorer_segment_event_delay_in_seconds_sum` for the summed delay and `_count` for the observations. The summary also exposes quantiles. |
-| `segment_webhook_event_delay_in_seconds_total` | counter `event_type` | renamed `segment_webhook_event_delay_in_seconds` (summary) | As above. |
+| `segment_webhook_event_delay_in_seconds_total` | counter `event_type` | renamed `segment_webhook_event_delay_in_seconds` (summary) | Query `_sum` and `_count` as above. The measured quantity changed. Legacy added the event's `sentAt` minus Segment's `receivedAt` (`src/controllers/handlers/forward-explorer-events.ts`, with `timestamp` set to `sentAt` in `src/logic/event-parser.ts:307`). The node observes the webhook's receipt time minus `receivedAt`, the actual Segment-to-webhook delay. Old and new values are not comparable, so do not reuse legacy thresholds. |
 | `subgraph_ok_total`, `subgraph_errors_total`, `subgraph_query_duration_seconds` | `url`, and `kind` for errors | not carried | The notice producers read the node's chain indexes, not a subgraph. Serve emits these names for its other subgraph readers, with the `url` label redacted as the [Lambdas metrics](../../services/catalyst/docs/metrics/lambdas.md) describe. |
 
 ### Repointing scrapes
@@ -182,6 +183,16 @@ delivery series appear on that replica's target. After a hand-off, they continue
 holder's target. The webhook counters and HTTP families appear on whichever replica served the
 request. Sum counters across serve targets, for example
 `sum by (event_type) (rate(handled_explorer_events_count[5m]))`.
+
+The exporter does not expire idle series. After a hand-off, the former holder keeps exporting
+the last values of its gauges until it restarts: `badges_processor_cursor_*`, the presence queue
+gauges and `dcl_job_last_success_timestamp_seconds`. Aggregate these across serve targets
+instead of reading or alerting on them per target. For the last success, use
+`max by (worker) (dcl_job_last_success_timestamp_seconds)`, so
+`time() - max by (worker) (dcl_job_last_success_timestamp_seconds{worker="badges-client-events"})`
+gives the age of the newest successful pass. A `max` or `min` of a cursor or queue gauge can
+still return the former holder's stale value. Read those gauges from the target with the
+newest `dcl_job_last_success_timestamp_seconds` for the job that sets them.
 
 ## Recording and querying
 
