@@ -1,12 +1,24 @@
 use std::collections::BTreeMap;
 
+use alloy_core::primitives::Address;
 use bevy::transform::{plugins::propagate_transforms, TransformPlugin};
 use bevy::{
     platform::collections::{HashMap, HashSet},
     prelude::*,
 };
-use common::structs::{PrimaryCamera, PrimaryUser};
-use comms::global_crdt::CrdtContexts;
+use common::{
+    rpc::RpcCallEvent,
+    structs::{CurrentRealm, NoRenderApp, PreviewMode, PrimaryCamera, PrimaryUser},
+};
+use comms::{
+    chat_reaction::ChatReactionEvent,
+    global_crdt::{
+        CrdtContexts, ForeignPlayer, GlobalCrdtPlugin, GlobalCrdtState, NetworkUpdate,
+        PlayerMessage, PlayerUpdate,
+    },
+    scene_messages::SceneMessageTraffic,
+    SceneRoomConnection, ServerSceneRooms, Transport, TransportType,
+};
 use dcl_component::{
     transform_and_parent::DclTransformAndParent, DclReader, DclWriter, SceneComponentId,
     SceneCrdtTimestamp, SceneEntityId,
@@ -17,15 +29,15 @@ use dcl_types::{
     SceneId,
 };
 use itertools::Itertools;
+use system_bridge::SystemApi;
 
 use crate::{
     process_scene_entity_lifecycle,
     renderer_context::RendererSceneContext,
     update_world::{
         transform_and_parent::{
-            parent_position_sync, process_transform_and_parent_updates,
-            retarget_foreign_player_proxies, ForeignPlayerProxies, ForeignPlayerProxy,
-            ParentPositionSync, SceneProxyStage,
+            follow_foreign_players, parent_position_sync, process_transform_and_parent_updates,
+            ForeignPlayerProxy, ParentPositionSync, SceneProxyStage,
         },
         CrdtStateComponent,
     },
@@ -544,65 +556,120 @@ fn test_scene_ray() {
     assert!((results[1].1 - f32::sqrt(8.0 * 8.0 * 2.0)).abs() < 0.01);
 }
 
-/// Stands in for comms' `ForeignPlayer`, which only comms can build.
-#[derive(Component)]
-struct TestForeignPlayer {
-    context: Entity,
-    id: SceneEntityId,
+/// A client with real comms: `join` brings a player in over a transport in `context`.
+fn app_with_comms() -> App {
+    let mut app = init_test_app();
+    app.add_plugins(TransformPlugin)
+        .insert_resource(NoRenderApp)
+        .init_resource::<Time>()
+        .init_resource::<CurrentRealm>()
+        .init_resource::<PreviewMode>()
+        .init_resource::<SceneRoomConnection>()
+        .init_resource::<ServerSceneRooms>()
+        .init_resource::<SceneMessageTraffic>()
+        .add_event::<RpcCallEvent>()
+        .add_event::<ChatReactionEvent>()
+        .add_event::<SystemApi>()
+        .add_plugins(GlobalCrdtPlugin);
+    let root = scene_root(&mut app);
+    app.world_mut()
+        .entity_mut(root)
+        .insert(Transform::default());
+    app
 }
 
-fn follow_test_players(
-    commands: Commands,
-    proxies: ForeignPlayerProxies,
-    players: Query<(Entity, &TestForeignPlayer)>,
-    scenes: Query<&RendererSceneContext>,
-    contexts: Option<Res<CrdtContexts>>,
-) {
-    retarget_foreign_player_proxies(
-        commands,
-        &proxies,
-        players
-            .iter()
-            .map(|(entity, player)| (entity, player.context, player.id)),
-        &scenes,
-        contexts.as_deref(),
-    );
+fn scene_root(app: &mut App) -> Entity {
+    app.world_mut()
+        .query_filtered::<Entity, With<RendererSceneContext>>()
+        .single(app.world())
+        .unwrap()
 }
 
-/// The frame's tail: retarget proxies, sync them, propagate globals.
+/// A player joins over a new transport in `context`; returns the player's transport,
+/// entity and scene id.
+fn join(app: &mut App, context: Entity, address_byte: u8) -> (Entity, Entity, SceneEntityId) {
+    let (sender, _) = tokio::sync::mpsc::channel(1);
+    let transport = app
+        .world_mut()
+        .spawn(Transport {
+            transport_type: TransportType::Livekit,
+            sender,
+            control: None,
+            context,
+        })
+        .id();
+    let address = Address::repeat_byte(address_byte);
+    context_sender(app, context)
+        .try_send(
+            PlayerUpdate {
+                transport_id: transport,
+                address,
+                message: PlayerMessage::Joined,
+            }
+            .into(),
+        )
+        .unwrap();
+    app.update();
+    let (player, id) = app
+        .world_mut()
+        .query::<(Entity, &ForeignPlayer)>()
+        .iter(app.world())
+        .find(|(_, player)| player.address == address)
+        .map(|(entity, player)| (entity, player.scene_id))
+        .unwrap();
+    (transport, player, id)
+}
+
+fn context_sender(app: &App, context: Entity) -> tokio::sync::mpsc::Sender<NetworkUpdate> {
+    app.world()
+        .get::<GlobalCrdtState>(context)
+        .unwrap()
+        .get_sender()
+}
+
+fn leave(app: &mut App, context: Entity, transport: Entity, player: Entity) {
+    let address = app.world().get::<ForeignPlayer>(player).unwrap().address;
+    context_sender(app, context)
+        .try_send(NetworkUpdate::PlayerLeft {
+            transport_id: transport,
+            address,
+        })
+        .unwrap();
+    app.update();
+    assert!(app.world().get_entity(player).is_err());
+}
+
+fn move_player(app: &mut App, player: Entity, translation: Vec3) {
+    app.world_mut()
+        .get_mut::<Transform>(player)
+        .unwrap()
+        .translation = translation;
+}
+
+/// The frame's tail: follow players, sync proxies, propagate globals.
 fn sync_proxies(app: &mut App) {
     Schedule::default()
-        .add_systems((follow_test_players, parent_position_sync::<SceneProxyStage>).chain())
+        .add_systems(
+            (
+                follow_foreign_players,
+                parent_position_sync::<SceneProxyStage>,
+            )
+                .chain(),
+        )
         .run(app.world_mut());
     propagate_transforms(app.world_mut());
 }
 
-/// A scene with a box (512) parented to the scene id `parent_of_box`, in a client whose
-/// shared crdt context is returned.
-fn app_with_box_on(parent_of_box: SceneEntityId) -> (App, Entity, Entity) {
-    let mut app = init_test_app();
-    app.add_plugins(TransformPlugin);
-    let root = app
-        .world_mut()
-        .query_filtered::<Entity, With<RendererSceneContext>>()
-        .single(app.world())
-        .unwrap();
-    app.world_mut()
-        .entity_mut(root)
-        .insert(Transform::default());
-    let context = app.world_mut().spawn_empty().id();
-    app.insert_resource(CrdtContexts(HashMap::from_iter([(String::new(), context)])));
-
+/// Adds a box (512) to the scene, parented to the scene id `parent_of_box`.
+fn add_box_on(app: &mut App, parent_of_box: SceneEntityId) -> Entity {
+    let root = scene_root(app);
     let mut store = CrdtStore::default();
     let box_id = SceneEntityId::new(512, 0);
-    {
-        let (_, mut ctx) = app
-            .world_mut()
-            .query::<(Entity, &mut RendererSceneContext)>()
-            .single_mut(app.world_mut())
-            .unwrap();
-        ctx.nascent.insert(box_id);
-    }
+    app.world_mut()
+        .get_mut::<RendererSceneContext>(root)
+        .unwrap()
+        .nascent
+        .insert(box_id);
     let mut buf = Vec::new();
     DclWriter::new(&mut buf).write(&DclTransformAndParent {
         parent: parent_of_box,
@@ -635,14 +702,19 @@ fn app_with_box_on(parent_of_box: SceneEntityId) -> (App, Entity, Entity) {
         )
         .run(app.world_mut());
 
-    let box_entity = app
-        .world_mut()
+    app.world_mut()
         .query::<(Entity, &SceneEntity)>()
         .iter(app.world())
         .find(|(_, e)| e.id == box_id)
         .unwrap()
-        .0;
-    (app, context, box_entity)
+        .0
+}
+
+fn the_proxy(app: &mut App) -> Entity {
+    app.world_mut()
+        .query_filtered::<Entity, With<ForeignPlayerProxy>>()
+        .single(app.world())
+        .unwrap()
 }
 
 fn box_translation(app: &App, box_entity: Entity) -> Vec3 {
@@ -654,64 +726,116 @@ fn box_translation(app: &App, box_entity: Entity) -> Vec3 {
 
 #[test]
 fn a_child_of_another_player_follows_that_player() {
-    let player_id = SceneEntityId::new(32, 0);
-    let (mut app, context, box_entity) = app_with_box_on(player_id);
-    let player = app
-        .world_mut()
-        .spawn((
-            Transform::from_xyz(10.0, 0.0, -5.0),
-            Visibility::default(),
-            TestForeignPlayer {
-                context,
-                id: player_id,
-            },
-        ))
-        .id();
+    let mut app = app_with_comms();
+    let context = app.world().resource::<CrdtContexts>().shared();
+    let (transport, player, player_id) = join(&mut app, context, 0x11);
+    let box_entity = add_box_on(&mut app, player_id);
 
+    move_player(&mut app, player, Vec3::new(10.0, 0.0, -5.0));
     sync_proxies(&mut app);
     sync_proxies(&mut app);
     assert!(box_translation(&app, box_entity).abs_diff_eq(Vec3::new(10.0, 2.0, -5.0), 1e-4));
 
-    app.world_mut()
-        .get_mut::<Transform>(player)
-        .unwrap()
-        .translation = Vec3::new(-3.0, 1.0, 7.0);
+    move_player(&mut app, player, Vec3::new(-3.0, 1.0, 7.0));
     sync_proxies(&mut app);
     assert!(box_translation(&app, box_entity).abs_diff_eq(Vec3::new(-3.0, 3.0, 7.0), 1e-4));
 
-    // the player leaves: the proxy stops following
-    app.world_mut().despawn(player);
+    // what follows a player takes their visibility on this client
+    let proxy = the_proxy(&mut app);
+    for (player_visibility, proxy_visibility) in [
+        (InheritedVisibility::VISIBLE, Visibility::Visible),
+        (InheritedVisibility::HIDDEN, Visibility::Hidden),
+    ] {
+        app.world_mut().entity_mut(player).insert(player_visibility);
+        sync_proxies(&mut app);
+        assert_eq!(
+            app.world().get::<Visibility>(proxy),
+            Some(&proxy_visibility)
+        );
+    }
+
+    // the player leaves: the proxy stops following and its visibility is restored
+    leave(&mut app, context, transport, player);
     sync_proxies(&mut app);
-    let proxy = app
-        .world_mut()
-        .query_filtered::<Entity, With<ForeignPlayerProxy>>()
-        .single(app.world())
-        .unwrap();
     assert!(app
         .world()
         .get::<ParentPositionSync<SceneProxyStage>>(proxy)
         .is_none());
+    assert_eq!(
+        app.world().get::<Visibility>(proxy),
+        Some(&Visibility::Inherited)
+    );
 }
 
 #[test]
 fn a_child_of_another_player_ignores_other_generations_and_contexts() {
-    let player_id = SceneEntityId::new(32, 0);
-    let (mut app, context, box_entity) = app_with_box_on(player_id);
-    let other_context = app.world_mut().spawn_empty().id();
-    for (context, id) in [
-        // the id recycled for a later player
-        (context, SceneEntityId::new(32, 1)),
-        // the same id in another room's context
-        (other_context, player_id),
-    ] {
-        app.world_mut().spawn((
-            Transform::from_xyz(10.0, 0.0, -5.0),
-            Visibility::default(),
-            TestForeignPlayer { context, id },
-        ));
-    }
+    let mut app = app_with_comms();
+    let shared = app.world().resource::<CrdtContexts>().shared();
+    let (_, player, player_id) = join(&mut app, shared, 0x11);
+    // the same id in another room's context
+    let other_context = app.world_mut().spawn(GlobalCrdtState::new(None)).id();
+    let (_, other, other_id) = join(&mut app, other_context, 0x22);
+    assert_eq!(other_id, player_id);
+    // the box is on a later generation of the player's id
+    let box_entity = add_box_on(
+        &mut app,
+        SceneEntityId::new(player_id.id, player_id.generation + 1),
+    );
+    move_player(&mut app, player, Vec3::new(10.0, 0.0, -5.0));
+    move_player(&mut app, other, Vec3::new(10.0, 0.0, -5.0));
 
     sync_proxies(&mut app);
     sync_proxies(&mut app);
     assert!(box_translation(&app, box_entity).abs_diff_eq(Vec3::new(0.0, 2.0, 0.0), 1e-4));
+}
+
+#[test]
+fn a_player_proxy_without_children_is_left_alone() {
+    let mut app = app_with_comms();
+    let context = app.world().resource::<CrdtContexts>().shared();
+    let (_, player, player_id) = join(&mut app, context, 0x11);
+    let box_entity = add_box_on(&mut app, player_id);
+    let proxy = the_proxy(&mut app);
+    app.world_mut().despawn(box_entity);
+    assert!(app.world().get::<Children>(proxy).is_none());
+
+    move_player(&mut app, player, Vec3::new(10.0, 0.0, -5.0));
+    sync_proxies(&mut app);
+    sync_proxies(&mut app);
+    assert!(app
+        .world()
+        .get::<ParentPositionSync<SceneProxyStage>>(proxy)
+        .is_none());
+    assert_eq!(
+        app.world().get::<Transform>(proxy),
+        Some(&Transform::IDENTITY)
+    );
+}
+
+#[test]
+fn a_player_proxy_stops_following_when_its_last_child_goes() {
+    let mut app = app_with_comms();
+    let context = app.world().resource::<CrdtContexts>().shared();
+    let (_, player, player_id) = join(&mut app, context, 0x11);
+    let box_entity = add_box_on(&mut app, player_id);
+    let proxy = the_proxy(&mut app);
+    move_player(&mut app, player, Vec3::new(10.0, 0.0, -5.0));
+    sync_proxies(&mut app);
+    assert!(app
+        .world()
+        .get::<ParentPositionSync<SceneProxyStage>>(proxy)
+        .is_some());
+
+    app.world_mut().despawn(box_entity);
+    sync_proxies(&mut app);
+    move_player(&mut app, player, Vec3::new(-3.0, 1.0, 7.0));
+    sync_proxies(&mut app);
+    assert!(app
+        .world()
+        .get::<ParentPositionSync<SceneProxyStage>>(proxy)
+        .is_none());
+    assert_eq!(
+        app.world().get::<Transform>(proxy).unwrap().translation,
+        Vec3::new(10.0, 0.0, -5.0)
+    );
 }

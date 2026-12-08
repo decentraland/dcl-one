@@ -335,58 +335,51 @@ impl ParentPositionSyncStage for SceneProxyStage {}
 #[derive(Component)]
 pub struct ForeignPlayerProxy;
 
-pub(crate) type ForeignPlayerProxies<'w, 's> = Query<
-    'w,
-    's,
-    (
-        Entity,
-        &'static SceneEntity,
-        Option<&'static ParentPositionSync<SceneProxyStage>>,
-    ),
-    With<ForeignPlayerProxy>,
->;
-
 /// Sync each scene's proxy of another player to that player's entity, so what the scene
-/// parents to the player follows them, as the local player's proxy does.
+/// parents to the player follows them, as the local player's proxy does. Only proxies with
+/// children are synced: every loaded scene has a proxy for every other player.
+/// Like `AvatarAttach`, a synced proxy takes the player's visibility unless the scene set one.
+#[allow(clippy::type_complexity)]
 pub fn follow_foreign_players(
-    commands: Commands,
-    proxies: ForeignPlayerProxies,
+    mut commands: Commands,
+    parents: Query<
+        (
+            Entity,
+            &SceneEntity,
+            Option<&ParentPositionSync<SceneProxyStage>>,
+            Option<&VisibilityComponent>,
+        ),
+        (With<ForeignPlayerProxy>, With<Children>),
+    >,
+    childless: Query<
+        (Entity, Option<&VisibilityComponent>),
+        (
+            With<ForeignPlayerProxy>,
+            With<ParentPositionSync<SceneProxyStage>>,
+            Without<Children>,
+        ),
+    >,
     players: Query<(Entity, &ForeignPlayer)>,
     scenes: Query<&RendererSceneContext>,
     contexts: Option<Res<CrdtContexts>>,
 ) {
-    retarget_foreign_player_proxies(
-        commands,
-        &proxies,
-        players
-            .iter()
-            .map(|(entity, player)| (entity, player.context, player.scene_id)),
-        &scenes,
-        contexts.as_deref(),
-    );
-}
-
-/// `players` are `(entity, crdt context, scene id)`. A proxy follows the player with its exact
-/// id (generation included) in its scene's context, and stops when that player is gone.
-pub(crate) fn retarget_foreign_player_proxies(
-    mut commands: Commands,
-    proxies: &ForeignPlayerProxies,
-    players: impl Iterator<Item = (Entity, Entity, SceneEntityId)>,
-    scenes: &Query<&RendererSceneContext>,
-    contexts: Option<&CrdtContexts>,
-) {
-    if proxies.is_empty() {
+    for (proxy, visibility) in childless.iter() {
+        stop_following(&mut commands, proxy, visibility);
+    }
+    if parents.is_empty() {
         return;
     }
     let players = players
-        .map(|(entity, context, id)| ((context, id), entity))
+        .iter()
+        .map(|(entity, player)| ((player.context, player.scene_id), entity))
         .collect::<HashMap<_, _>>();
 
-    for (proxy, scene_entity, sync) in proxies.iter() {
+    for (proxy, scene_entity, sync, visibility) in parents.iter() {
+        // exact id, generation included, in the scene's own crdt context
         let target = scenes
             .get(scene_entity.root)
             .ok()
-            .and_then(|scene| contexts?.try_for_scene_hash(&scene.hash))
+            .and_then(|scene| contexts.as_ref()?.try_for_scene_hash(&scene.hash))
             .and_then(|context| players.get(&(context, scene_entity.id)).copied());
         match (target, sync) {
             (Some(target), Some(sync)) if sync.sync_to == target => (),
@@ -396,14 +389,27 @@ pub(crate) fn retarget_foreign_player_proxies(
                     DisableCollisions,
                 ));
             }
-            (None, Some(_)) => {
-                commands
-                    .entity(proxy)
-                    .remove::<(ParentPositionSync<SceneProxyStage>, DisableCollisions)>();
-            }
+            (None, Some(_)) => stop_following(&mut commands, proxy, visibility),
             (None, None) => (),
         }
     }
+}
+
+fn stop_following(
+    commands: &mut Commands,
+    proxy: Entity,
+    visibility: Option<&VisibilityComponent>,
+) {
+    // restore the visibility the sync overwrote, as `AvatarAttach` removal does
+    let visibility = match visibility {
+        Some(VisibilityComponent(inner)) if !inner.visible.unwrap_or(true) => Visibility::Hidden,
+        Some(_) => Visibility::Visible,
+        None => Visibility::Inherited,
+    };
+    commands
+        .entity(proxy)
+        .try_remove::<(ParentPositionSync<SceneProxyStage>, DisableCollisions)>()
+        .try_insert(visibility);
 }
 
 pub fn parent_position_sync<T: ParentPositionSyncStage>(
