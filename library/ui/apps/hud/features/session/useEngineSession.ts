@@ -5089,6 +5089,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setDmLines({})
     setChatUnread(0)
     setNearbyUnread(0)
+    // the next account's members lists don't follow this one's blocks
+    setKnownBlocks({ blocked: [], blockedBy: [] })
     setPortables([])
     portableStates.current = null
     portableToasts.current = false

@@ -174,7 +174,7 @@ describe('community chat domain', () => {
     expect(h.driver.last('getCommunityOnlineMembers')).toEqual({ kind: 'getCommunityOnlineMembers', id: 'c1' })
     act(() => h.driver.emit({ kind: 'dmHistory', address: 'community:c1', entries: [{ from: MOJITO, message: 'hi', receivedAt: 1000, messageId: `${MOJITO}:6`, reactions: [] }] }))
     expect(chat().messages.map((m) => [m.sender, m.message, m.channel])).toEqual([[MOJITO, 'hi', 'community:c1']])
-    // the members list excludes the local user and anyone they blocked; the count follows it
+    // the members list excludes the local user and anyone blocked either way; the count follows it
     act(() => h.driver.emit({ kind: 'communityOnlineMembers', id: 'c1', members: [member(me(h), 'Me'), member(MOJITO, 'Mojito', 'moderator'), member(BOB, 'Bob')] }))
     expect(chat().communities.find((c) => c.id === 'c1')?.online).toBe(2)
     expect(chat().communities.find((c) => c.id === 'c1')?.members?.map((m) => m.name)).toEqual(['Mojito', 'Bob'])

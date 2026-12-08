@@ -52,34 +52,16 @@ impl Plugin for AvatarColliderPlugin {
 
 fn update_avatar_colliders(
     mut colliders: ResMut<AvatarColliders>,
-    foreign_players: Query<(
-        Entity,
-        &ForeignPlayer,
-        &GlobalTransform,
-        Has<BlockedOrBanned>,
-    )>,
+    // A player hidden by moderation keeps its collider, so trigger areas still see it and a scene
+    // can't tell who is blocked; `update_pointer_target` alone passes through it.
+    foreign_players: Query<(Entity, &ForeignPlayer, &GlobalTransform)>,
     primary_player: Query<(Entity, &GlobalTransform), With<PrimaryUser>>,
     transports: Query<&Transport>,
 ) {
-    let present = foreign_players
+    let mut positions = foreign_players
         .iter()
-        .filter(|(_, player, _, _)| player.has_pulse_transport(&transports))
-        .collect::<Vec<_>>();
-    // A player hidden by moderation (blocked either way, or banned from the scene) can't be
-    // hovered or clicked, as in unity-explorer: no glow, no passport, no click sent to scenes. It
-    // keeps its collider, so trigger areas still see it and can't tell who is blocked.
-    colliders.unpickable = present
-        .iter()
-        .filter(|(_, _, _, moderated)| *moderated)
-        .map(|(_, f, _, _)| ColliderId {
-            entity: f.scene_id,
-            name: None,
-            index: 0,
-        })
-        .collect();
-    let mut positions = present
-        .into_iter()
-        .map(|(e, f, t, _)| (f.scene_id, (e, t)))
+        .filter(|(_, player, _)| player.has_pulse_transport(&transports))
+        .map(|(e, f, t)| (f.scene_id, (e, t)))
         .collect::<HashMap<_, _>>();
     if let Ok((e, gt)) = primary_player.single() {
         positions.insert(SceneEntityId::PLAYER, (e, gt));
@@ -412,6 +394,12 @@ mod tests {
             .send_event(SystemApi::GetAvatarModifiers(reply));
         app.update();
         let origin = Vec3::new(0.0, PLAYER_COLLIDER_HEIGHT * 0.5, -3.0);
+        // what `update_pointer_target` passes through: the colliders of marked players
+        let moderated = app
+            .world_mut()
+            .query_filtered::<Entity, With<BlockedOrBanned>>()
+            .iter(app.world())
+            .collect::<Vec<_>>();
         let mut colliders = app.world_mut().resource_mut::<AvatarColliders>();
         let colliders = &mut *colliders;
         let triggers_see_it = colliders
@@ -425,7 +413,11 @@ mod tests {
             u32::MAX,
             true,
             false,
-            &colliders.unpickable,
+            colliders
+                .lookup
+                .iter()
+                .filter(|(_, entity)| moderated.contains(entity))
+                .map(|(id, _)| id),
         );
         assert!(triggers_see_it);
         assert!(picked.is_none());
@@ -439,10 +431,5 @@ mod tests {
             .entity_mut(player)
             .remove::<BlockedOrBanned>();
         check(&mut app, true);
-        assert!(app
-            .world()
-            .resource::<AvatarColliders>()
-            .unpickable
-            .is_empty());
     }
 }

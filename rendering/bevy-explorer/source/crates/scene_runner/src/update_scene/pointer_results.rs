@@ -12,7 +12,7 @@ use bevy::{
     ui::{CameraCursorPosition, RelativeCursorPosition, UiSystem},
 };
 use bevy_console::ConsoleCommand;
-use comms::global_crdt::ForeignPlayer;
+use comms::{global_crdt::ForeignPlayer, BlockedOrBanned};
 use console::{reply, DoAddConsoleCommand};
 use serde::Serialize;
 use system_bridge::{HoverAction, HoverEvent, ProximityEvent, SystemApi};
@@ -332,9 +332,6 @@ impl UiPointerTargetValue {
 pub struct AvatarColliders {
     pub collider_data: SceneColliderData,
     pub lookup: HashMap<ColliderId, Entity>,
-    /// Players hidden by moderation (blocked either way, or banned from the scene): the pointer
-    /// passes through them, while trigger areas still see their collider.
-    pub unpickable: HashSet<ColliderId>,
 }
 
 #[derive(Default, Debug, Resource, Clone, PartialEq)]
@@ -383,6 +380,9 @@ fn update_pointer_target(
     containing_scenes: ContainingScene,
     mut scenes: Query<(Entity, &mut RendererSceneContext, &mut SceneColliderData)>,
     mut avatar_colliders: ResMut<AvatarColliders>,
+    // Hidden by moderation (blocked either way, or banned from the scene): the pointer passes
+    // through them, while trigger areas still see their collider.
+    moderated: Query<(), With<BlockedOrBanned>>,
     mut world_target: ResMut<WorldPointerTarget>,
     mut pointer_ray: ResMut<PointerRay>,
     mut from_screen_center: ResMut<PointerRayFromScreenCenter>,
@@ -494,7 +494,11 @@ fn update_pointer_target(
         u32::MAX,
         true,
         false,
-        &avatars.unpickable,
+        avatars
+            .lookup
+            .iter()
+            .filter(|(_, entity)| moderated.contains(**entity))
+            .map(|(id, _)| id),
     );
 
     world_target.0 = None;
