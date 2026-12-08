@@ -72,10 +72,11 @@ let
       (root + /library/dcl-preview-tunnel-protocol)
       (root + /library/dcl-scene-authoring)
       (root + /library/dcl-scene-build)
+      (root + /library/dcl-satellite-tiles)
       (root + /library/protocol/proto)
       # Path dependencies of the node's crates: their manifests have to load.
       (root + /library/vendor/rusty_enet)
-      (root + /rendering/bevy-explorer/source/vendor/basisu)
+      (root + /library/vendor/basisu)
       (root + /.cargo/config.toml)
     ];
   };

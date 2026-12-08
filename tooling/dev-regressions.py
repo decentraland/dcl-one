@@ -651,6 +651,31 @@ def verify_resolution(root=ROOT):
         manifest = tomllib.loads((root / consumer / "Cargo.toml").read_text())
         dependencies = manifest["dependencies"] if consumer.startswith("services/") else manifest["target"]['cfg(not(target_arch = "wasm32"))']["dependencies"]
         require(dependencies.get("rusty_enet") == {"workspace": True}, f"{consumer}: ENet must inherit the shared workspace dependency")
+    # Basis Universal: the Explorer pins it for its textures, and dcl-satellite-tiles, which both workspaces link, names
+    # the same copy. The tiles crate inherits nothing, so the Explorer builds it from library/ alone.
+    manifest = lambda relative: tomllib.loads((root / relative / "Cargo.toml").read_text())
+    tiles = manifest("library/dcl-satellite-tiles")
+    require(tiles["dependencies"].get("basisu") == {"path": "../vendor/basisu", "version": "=0.1.0"},
+            "library/dcl-satellite-tiles: basisu must use the single pinned vendor path")
+    engine = manifest("rendering/bevy-explorer/source")["workspace"]["dependencies"]
+    require(engine.get("basisu") == {"path": "../../../library/vendor/basisu", "version": "=0.1.0"},
+            "rendering/bevy-explorer/source: basisu must use the single pinned vendor path")
+    require(manifest("rendering/bevy-explorer/source/crates/image_processing")["dependencies"].get("basisu") == {"workspace": True},
+            "image_processing: basisu must inherit the shared workspace dependency")
+    for workspace, relative, consumer in [
+            ("services/catalyst", "../../library/dcl-satellite-tiles", "services/catalyst/explore"),
+            ("rendering/bevy-explorer/source", "../../../library/dcl-satellite-tiles",
+             "rendering/bevy-explorer/source/crates/image_processing")]:
+        require(manifest(workspace)["workspace"]["dependencies"].get("dcl-satellite-tiles") == {"path": relative},
+                f"{workspace}: dcl-satellite-tiles must use the library crate")
+        require(manifest(consumer)["dependencies"].get("dcl-satellite-tiles") == {"workspace": True},
+                f"{consumer}: dcl-satellite-tiles must inherit the shared workspace dependency")
+        lock = tomllib.loads((root / workspace / "Cargo.lock").read_text())
+        for name in ("basisu", "dcl-satellite-tiles"):
+            entries = [entry for entry in lock["package"] if entry["name"] == name]
+            require(len(entries) == 1 and "source" not in entries[0] and "checksum" not in entries[0],
+                    f"{workspace}: the {name} lock must resolve exactly one local crate")
+            require(name != "basisu" or entries[0]["version"] == "0.1.0", f"{workspace}: the basisu lock must be 0.1.0")
 
 
 def verify_targets(required, targets):

@@ -1017,7 +1017,9 @@ class InventoryTests(unittest.TestCase):
             root = Path(tmp)
             for relative in ["services/catalyst/Cargo.toml", "services/catalyst/Cargo.lock",
                              "services/catalyst/comms/Cargo.toml", "rendering/bevy-explorer/source/Cargo.toml",
-                             "rendering/bevy-explorer/source/Cargo.lock", "rendering/bevy-explorer/source/crates/comms/Cargo.toml"]:
+                             "rendering/bevy-explorer/source/Cargo.lock", "rendering/bevy-explorer/source/crates/comms/Cargo.toml",
+                             "library/dcl-satellite-tiles/Cargo.toml", "services/catalyst/explore/Cargo.toml",
+                             "rendering/bevy-explorer/source/crates/image_processing/Cargo.toml"]:
                 destination = root / relative
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(ROOT / relative, destination)
@@ -1031,6 +1033,25 @@ class InventoryTests(unittest.TestCase):
             lock = root / "services/catalyst/Cargo.lock"
             lock.write_text(lock.read_text().replace('name = "rusty_enet"\nversion = "0.4.0"', 'name = "rusty_enet"\nversion = "0.4.0"\nsource = "registry+https://example.invalid/index"'))
             with self.assertRaisesRegex(ValueError, "exactly one local"):
+                guard.verify_resolution(root)
+            lock.write_text((ROOT / "services/catalyst/Cargo.lock").read_text())
+            guard.verify_resolution(root)
+            # basisu: a second copy for the tiles crate, a registry lock, or a consumer off the shared pin
+            tiles = root / "library/dcl-satellite-tiles/Cargo.toml"
+            original = tiles.read_text()
+            tiles.write_text(original.replace('path = "../vendor/basisu"', 'path = "../../rendering/vendor/basisu"'))
+            with self.assertRaisesRegex(ValueError, "dcl-satellite-tiles: basisu must use the single pinned vendor path"):
+                guard.verify_resolution(root)
+            tiles.write_text(original)
+            engine_lock = root / "rendering/bevy-explorer/source/Cargo.lock"
+            original = engine_lock.read_text()
+            engine_lock.write_text(original.replace('name = "basisu"\nversion = "0.1.0"', 'name = "basisu"\nversion = "0.1.0"\nsource = "registry+https://example.invalid/index"'))
+            with self.assertRaisesRegex(ValueError, "the basisu lock must resolve exactly one local crate"):
+                guard.verify_resolution(root)
+            engine_lock.write_text(original)
+            explore = root / "services/catalyst/explore/Cargo.toml"
+            explore.write_text(explore.read_text().replace("dcl-satellite-tiles.workspace = true", 'dcl-satellite-tiles = { path = "../../../library/dcl-satellite-tiles" }'))
+            with self.assertRaisesRegex(ValueError, "explore: dcl-satellite-tiles must inherit"):
                 guard.verify_resolution(root)
 
     def test_missing_or_renamed_target(self):

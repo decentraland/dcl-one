@@ -128,11 +128,12 @@ class CatalystSourceTest(unittest.TestCase):
         self.assertNotIn('(root + /library)', nix)
         listed = ['library/' + path for path in re.findall(r'\(library \+ /([\w./-]+)\)', nix)]
         self.assertEqual(sorted(listed), ['library/catalyst-api/openapi', 'library/protocol/proto',
-                                          'library/vendor/rusty_enet'])
+                                          'library/vendor/basisu', 'library/vendor/rusty_enet'])
         self.assertIn('file.hasExt "json") (library + /catalyst-api/openapi)', nix)
         self.assertIn('lib.hasPrefix "dcl-" name', nix)
         tracked = subprocess.run(['git', 'ls-files', '-z', '--', 'services/catalyst', 'library/dcl-*',
-                                  'library/vendor/rusty_enet'], cwd=root, capture_output=True, text=True, check=True)
+                                  'library/vendor/rusty_enet', 'library/vendor/basisu'], cwd=root, capture_output=True,
+                                 text=True, check=True)
         named = set()
         for name in tracked.stdout.split('\0'):
             if name.endswith('.rs'):

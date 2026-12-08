@@ -1,16 +1,27 @@
-//! The satellite map's photo tiles as JPEG: `GET /satellite-maps/sections/{sx},{sy}/{version}/{level}/{x},{y}.jpg`.
+//! The satellite map's photo tiles as JPEG, `GET /satellite-maps/sections/{sx},{sy}/{version}/{level}/{x},{y}.jpg`,
+//! and the capture versions they are served at, `GET /satellite-maps/manifest.json`.
 //!
-//! The tiles exist upstream only as Basis Universal KTX2 (`SatelliteMaps/...ktx2` on the abgen CDN, the source the
-//! explorer's map reads through its engine), which a browser cannot show. This route reads the KTX2 once, transcodes it
-//! to RGBA with the same pure-Rust transcoder the engine uses, encodes a JPEG and keeps it in the asset-bundle CDN's
-//! bounded file cache (`explore::api::ab_cdn`), under its own `satellite-maps/` family. The path carries the
-//! section's capture version, so a tile never changes and is served with a year-long immutable cache policy; a new
-//! capture is a new path. An upstream 404 or 403 is remembered for a minute and answers 404; an upstream failure, a
-//! tile that is not a single-level Basis KTX2, or a failed transcode answers 502 without caching.
+//! The tiles exist upstream only as Basis Universal KTX2 (`SatelliteMaps/...ktx2` on the abgen CDN, which the explorer's
+//! map reads through its engine), and a browser cannot show KTX2. On a miss this route reads the KTX2 once and converts
+//! it with `dcl_satellite_tiles`, the code the engine runs. The JPEG is kept in a bounded file cache of its own,
+//! `<AB_CDN_CACHE_DIR>/satellite-maps` with the `SATELLITE_MAPS_CACHE_MAX_BYTES` budget, so tiles never evict asset
+//! bundles.
 //!
-//! The upstream is `SATELLITE_MAPS_UPSTREAM_URL` (the public CDN by default); blank, or with the asset-bundle CDN
-//! cache off (`AB_CDN_ENABLED`), every tile answers 404.
+//! - **Versions.** A tile is read upstream only at the version the upstream manifest names for its section. The
+//!   manifest is re-read every five minutes, and at most every 30 seconds when a request names a version it lacks. So a
+//!   new capture is served within half a minute, and made-up versions never reach the upstream. `manifest.json` answers
+//!   the versions this node serves.
+//! - **Caching.** A tile's path carries its capture version, so a tile never changes: it is served with a year-long
+//!   immutable cache policy. An upstream 404 or 403 is remembered for a minute and answers 404. An upstream failure, a
+//!   tile that is not a single-level Basis KTX2, or a failed conversion answers 502, and nothing is cached.
+//! - **Cancellation.** A miss's read, conversion and landing run in a task of their own. A request the client drops, as
+//!   map panning does all the time, still leaves its tile in the cache.
+//!
+//! The upstream is `SATELLITE_MAPS_UPSTREAM_URL`, which the mirror posture sets to the public CDN. When it is blank, or
+//! the asset-bundle CDN is off (`AB_CDN_ENABLED`), every path answers 404.
 
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -20,41 +31,43 @@ use axum::Router;
 use axum::extract::{Path, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use dcl_satellite_tiles::{SECTIONS, Tile};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::time::Instant;
 
 use super::Shared;
-use crate::filecache::{Served, Source, Supply};
+use crate::filecache::{FileCache, Served, Source, Supply};
 
 pub const DEFAULT_UPSTREAM: &str = "https://abgen-cdn.decentraland.org/SatelliteMaps";
+/// The tiles' file cache budget. A version has 87,360 tiles of a few hundred KB, so this holds the most viewed few
+/// thousand.
+pub const DEFAULT_CACHE_MAX_BYTES: u64 = 2_147_483_648;
 /// Encoded tiles memoised in memory across requests (a 1024px JPEG is a few hundred KB).
 const MEM_CACHE_BYTES: usize = 64 << 20;
 /// A tile is 1024px square; its KTX2 is well under this.
 const BODY_CAP: usize = 16 << 20;
+/// The manifest names 64 sections.
+const MANIFEST_CAP: usize = 64 << 10;
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(30);
-/// Upstream reads in flight at once, and how long a miss waits for one before it answers 503.
+/// A manifest read holds back the misses that wait for it, so it gives up sooner than a tile read.
+const MANIFEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// Upstream tile reads in flight at once.
 const UPSTREAM_IN_FLIGHT: usize = 8;
-/// Transcodes running at once: each takes tens of milliseconds of one core and a few MB of memory.
+/// Conversions running at once: each takes tens of milliseconds of one core and a few MB of memory.
 const TRANSCODES_IN_FLIGHT: usize = 4;
+/// How long a miss waits for an upstream or conversion slot before it answers 503.
 const SLOT_WAIT: Duration = Duration::from_secs(10);
+/// How long a manifest read is trusted.
+const MANIFEST_TTL: Duration = Duration::from_secs(300);
+/// The soonest the manifest is read again after a read, failed or not, for a version it lacks.
+const MANIFEST_RECHECK: Duration = Duration::from_secs(30);
 const IMMUTABLE: &str = "public, max-age=31536000, immutable";
+/// A 404 for a tile: an upstream miss is remembered for a minute, and a new capture is served within half a minute.
+const NOT_FOUND_CACHE: &str = "public, max-age=60";
+const MANIFEST_CACHE: &str = "public, max-age=60";
+const NO_STORE: &str = "no-store";
 
-/// Sections along each axis of the satellite map.
-const SECTIONS: u32 = 8;
-const MIN_LEVEL: u32 = 3;
-const MAX_LEVEL: u32 = 8;
-/// The largest tile width or height taken; tiles are 1024 pixels square.
-const MAX_TILE_SIZE: u32 = 2048;
-const JPEG_QUALITY: u8 = 85;
-const KTX2_MAGIC: &[u8; 12] = b"\xABKTX 20\xBB\r\n\x1A\n";
-/// KHR_DF_MODEL_ETC1S: Basis Universal ETC1S, stored BasisLZ-supercompressed.
-const DF_MODEL_ETC1S: u8 = 163;
-/// KHR_DF_MODEL_UASTC: Basis Universal UASTC, stored plain or Zstandard-supercompressed.
-const DF_MODEL_UASTC: u8 = 166;
-const SUPERCOMPRESSION_NONE: u32 = 0;
-const SUPERCOMPRESSION_BASIS_LZ: u32 = 1;
-const SUPERCOMPRESSION_ZSTD: u32 = 2;
-
-/// A miss that found no upstream or transcode slot within [`SLOT_WAIT`].
+/// A miss that found no upstream or conversion slot within [`SLOT_WAIT`].
 #[derive(Debug)]
 struct Busy;
 
@@ -66,42 +79,66 @@ impl std::fmt::Display for Busy {
 
 impl std::error::Error for Busy {}
 
+/// A tile at a version the manifest does not name for its section.
+#[derive(Debug)]
+struct NotCurrent;
+
+impl std::fmt::Display for NotCurrent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("not the section's current capture")
+    }
+}
+
+impl std::error::Error for NotCurrent {}
+
 /// A KTX2 tile's JPEG, or why it has none.
 type Transcoder = fn(&[u8]) -> Result<Vec<u8>, &'static str>;
 
 pub struct Tiles {
+    pub store: Arc<FileCache>,
     supply: Supply<String>,
+    versions: Versions,
     upstream_reads: Arc<Semaphore>,
     transcodes: Arc<Semaphore>,
     transcoder: Transcoder,
 }
 
 impl Tiles {
-    /// Over the asset-bundle CDN's file cache: its budget, eviction and maintenance cover these tiles too.
-    pub fn new(store: Arc<crate::filecache::FileCache>) -> Self {
-        Self::with(store, UPSTREAM_IN_FLIGHT, TRANSCODES_IN_FLIGHT, tile_jpeg)
+    /// Over a file cache of their own in `dir`, with its own budget.
+    pub fn new(dir: PathBuf, max_bytes: u64) -> anyhow::Result<Self> {
+        let store = Arc::new(FileCache::new(dir.clone(), max_bytes));
+        store
+            .init()
+            .with_context(|| format!("satellite map tile cache {}", dir.display()))?;
+        Ok(Self::with(
+            store,
+            UPSTREAM_IN_FLIGHT,
+            TRANSCODES_IN_FLIGHT,
+            dcl_satellite_tiles::tile_jpeg,
+        ))
     }
 
     fn with(
-        store: Arc<crate::filecache::FileCache>,
+        store: Arc<FileCache>,
         reads: usize,
         transcodes: usize,
         transcoder: Transcoder,
     ) -> Self {
         Self {
-            supply: Supply::new(store, MEM_CACHE_BYTES),
+            supply: Supply::new(store.clone(), MEM_CACHE_BYTES),
+            store,
+            versions: Versions::default(),
             upstream_reads: Arc::new(Semaphore::new(reads)),
             transcodes: Arc::new(Semaphore::new(transcodes)),
             transcoder,
         }
     }
 
-    /// Reads a tile's KTX2 with `read` under an upstream slot, then transcodes it under a transcode slot.
+    /// Reads a tile's KTX2 with `read` under an upstream slot, then converts it under a conversion slot.
     ///
-    /// - The transcode slot is taken before the upstream slot is let go, so a read body waits for a transcode only
+    /// - The conversion slot is taken before the upstream slot is let go. So a read body waits for a conversion only
     ///   while it holds an upstream slot: at most `UPSTREAM_IN_FLIGHT` bodies wait, and no new read starts meanwhile.
-    /// - The transcode slot moves into the blocking task, so it stays taken until the transcode ends, even when the
-    ///   request that started it goes away.
+    /// - The conversion slot moves into the blocking task, so it stays taken until the conversion ends.
     async fn read_and_transcode<F, Fut>(&self, read: F) -> anyhow::Result<Option<Vec<u8>>>
     where
         F: FnOnce() -> Fut,
@@ -133,294 +170,316 @@ async fn acquire(limit: &Arc<Semaphore>, what: &str) -> anyhow::Result<OwnedSema
     slot.with_context(|| format!("satellite map {what} limit closed"))
 }
 
-pub fn routes() -> Router<Shared> {
-    Router::new().route("/{*path}", get(tile))
+/// The upstream manifest's capture version for each section, as last read.
+#[derive(Debug)]
+struct Manifest {
+    sections: HashMap<(u32, u32), String>,
+    read_at: Instant,
 }
 
-/// A requested tile: its section, the section's capture version, its level and its index in the level.
-#[derive(Debug, PartialEq, Eq)]
-pub struct TileId {
-    sx: u32,
-    sy: u32,
-    version: String,
-    level: u32,
-    x: u32,
-    y: u32,
-}
-
-impl TileId {
-    /// The upstream KTX2's path under the tile source.
-    fn upstream_path(&self) -> String {
-        let Self {
-            sx,
-            sy,
-            version,
-            level,
-            x,
-            y,
-        } = self;
-        format!("sections/{sx}%2C{sy}/{version}/{level}/{x}%2C{y}.ktx2")
-    }
-
-    /// The JPEG's key in the file cache: a plain relative path, no escapes or commas.
-    fn cache_key(&self) -> String {
-        let Self {
-            sx,
-            sy,
-            version,
-            level,
-            x,
-            y,
-        } = self;
-        format!("satellite-maps/{sx}_{sy}/{version}/{level}/{x}_{y}.jpg")
+impl Manifest {
+    /// Whether `tile` is at its section's current version.
+    fn names(&self, tile: &Tile) -> bool {
+        self.sections.get(&(tile.sx, tile.sy)) == Some(&tile.version)
     }
 }
 
-/// The tile a request path names: `sections/<sx>,<sy>/<version>/<level>/<x>,<y>.jpg` (an encoded `%2C` is taken
-/// for `,`), with sections below 8, a level from 3 to 8 and a tile inside its section. None for anything else.
-pub fn tile_id(path: &str) -> Option<TileId> {
-    fn int(s: &str) -> Option<u32> {
-        if s.is_empty() || s.len() > 10 || !s.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        s.parse().ok()
-    }
-    fn pair(s: &str) -> Option<(u32, u32)> {
-        let (a, b) = s.split_once("%2C").or_else(|| s.split_once(','))?;
-        Some((int(a)?, int(b)?))
-    }
+/// The manifest, read once at a time and re-read as [`Versions::current`] says.
+#[derive(Default)]
+struct Versions {
+    held: parking_lot::RwLock<Option<Arc<Manifest>>>,
+    /// When the last read started, whatever its outcome.
+    tried_at: parking_lot::Mutex<Option<Instant>>,
+    reading: tokio::sync::Mutex<()>,
+}
 
-    let mut parts = path.split('/');
-    let (sections, section, version, level, file) = (
-        parts.next()?,
-        parts.next()?,
-        parts.next()?,
-        parts.next()?,
-        parts.next()?,
-    );
-    if parts.next().is_some() || sections != "sections" {
-        return None;
-    }
-    let (sx, sy) = pair(section)?;
-    if sx >= SECTIONS || sy >= SECTIONS {
-        return None;
-    }
-    if version.is_empty()
-        || version.len() > 64
-        || version.chars().all(|c| c == '.')
-        || !version
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+impl Versions {
+    /// The manifest to judge `tile` by (any tile when `None`). It is read with `read` when none is held, or when the held
+    /// one is older than [`MANIFEST_TTL`] or lacks `tile`'s version, and the last read started over [`MANIFEST_RECHECK`]
+    /// ago. A failed read keeps the held manifest; with none held, the failure is the answer.
+    async fn current<F, Fut>(&self, tile: Option<&Tile>, read: F) -> anyhow::Result<Arc<Manifest>>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = anyhow::Result<HashMap<(u32, u32), String>>>,
     {
-        return None;
+        let settled = |held: &Option<Arc<Manifest>>| {
+            held.as_ref()
+                .filter(|m| m.read_at.elapsed() < MANIFEST_TTL && tile.is_none_or(|t| m.names(t)))
+                .cloned()
+        };
+        if let Some(manifest) = settled(&self.held.read()) {
+            return Ok(manifest);
+        }
+        let _reading = self.reading.lock().await;
+        // a read that finished while this one waited may have settled it
+        let held = self.held.read().clone();
+        if let Some(manifest) = settled(&held) {
+            return Ok(manifest);
+        }
+        let recent = self
+            .tried_at
+            .lock()
+            .is_some_and(|at| at.elapsed() < MANIFEST_RECHECK);
+        if recent {
+            return held.context("the satellite map manifest is unavailable");
+        }
+        *self.tried_at.lock() = Some(Instant::now());
+        match read().await {
+            Ok(sections) => {
+                let manifest = Arc::new(Manifest {
+                    sections,
+                    read_at: Instant::now(),
+                });
+                *self.held.write() = Some(manifest.clone());
+                Ok(manifest)
+            }
+            Err(e) => match held {
+                Some(manifest) => {
+                    tracing::warn!(error = %format!("{e:#}"), "satellite map manifest read failed, keeping the last one");
+                    Ok(manifest)
+                }
+                None => Err(e),
+            },
+        }
     }
-    let level = int(level).filter(|l| (MIN_LEVEL..=MAX_LEVEL).contains(l))?;
-    let (x, y) = pair(file.strip_suffix(".jpg")?)?;
-    // a tile is one of those subdividing the section it is requested under
-    let shift = level - MIN_LEVEL;
-    if x >> shift != sx || y >> shift != sy {
-        return None;
+}
+
+/// The sections of a manifest body, `{"sections": {"<sx>,<sy>": "<version>", ...}}`. An entry outside the 8 by 8 sections
+/// or with an unusable version is skipped; a body with no usable entry is refused.
+fn parse_manifest(body: &[u8]) -> anyhow::Result<HashMap<(u32, u32), String>> {
+    #[derive(serde::Deserialize)]
+    struct Document {
+        sections: HashMap<String, String>,
     }
-    Some(TileId {
+    let document: Document =
+        serde_json::from_slice(body).context("not a satellite map manifest")?;
+    let section = |key: &str| -> Option<(u32, u32)> {
+        let (sx, sy) = key.split_once(',')?;
+        let (sx, sy) = (sx.parse().ok()?, sy.parse().ok()?);
+        (sx < SECTIONS && sy < SECTIONS).then_some((sx, sy))
+    };
+    let sections: HashMap<_, _> = document
+        .sections
+        .into_iter()
+        .filter(|(_, version)| dcl_satellite_tiles::is_version(version))
+        .filter_map(|(key, version)| Some((section(&key)?, version)))
+        .collect();
+    anyhow::ensure!(
+        !sections.is_empty(),
+        "the satellite map manifest names no section"
+    );
+    Ok(sections)
+}
+
+async fn read_manifest(state: &Shared) -> anyhow::Result<HashMap<(u32, u32), String>> {
+    let upstream = &state.settings.sources.satellite_maps;
+    let url = format!("{}/manifest.json", upstream.trim_end_matches('/'));
+    let target = state.settings.guarded_url(&url)?;
+    let shown = super::mirror::shown(&url);
+    let resp = state
+        .http
+        .get(target)
+        .timeout(MANIFEST_TIMEOUT)
+        .send()
+        .await
+        .with_context(|| format!("{shown}: request failed"))?;
+    let status = resp.status();
+    anyhow::ensure!(status.is_success(), "{shown} answered {status}");
+    let body = crate::http::read_body_capped(resp, MANIFEST_CAP)
+        .await
+        .with_context(|| format!("{shown}: reading the body"))?;
+    parse_manifest(&body).with_context(|| shown.clone())
+}
+
+pub fn routes() -> Router<Shared> {
+    Router::new()
+        .route("/manifest.json", get(manifest))
+        .route("/{*path}", get(tile))
+}
+
+/// The JPEG's key in the file cache: a plain relative path, no escapes or commas.
+fn cache_key(tile: &Tile) -> String {
+    let Tile {
         sx,
         sy,
-        version: version.to_string(),
+        version,
         level,
         x,
         y,
-    })
+    } = tile;
+    format!("{sx}_{sy}/{version}/{level}/{x}_{y}.jpg")
 }
 
-/// Whether `bytes` start a single 2D Basis KTX2 image of a size this route takes: ETC1S, or UASTC (the tile source
-/// publishes both). Checked before the transcoder reads the file, so no other codec's tables are initialized for it.
-fn check_tile_header(bytes: &[u8]) -> bool {
-    let u32_at = |at: usize| -> Option<u32> {
-        Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
-    };
-    let valid = || -> Option<bool> {
-        let (format, width, height) = (u32_at(12)?, u32_at(20)?, u32_at(24)?);
-        let (depth, layers, faces) = (u32_at(28)?, u32_at(32)?, u32_at(36)?);
-        let (levels, scheme) = (u32_at(40)?, u32_at(44)?);
-        let dfd = usize::try_from(u32_at(48)?).ok()?;
-        let dfd_len = usize::try_from(u32_at(52)?).ok()?;
-        let descriptor = bytes.get(dfd..dfd.checked_add(dfd_len)?)?;
-        Some(
-            bytes.starts_with(KTX2_MAGIC)
-                && format == 0
-                && matches!(dfd_len, 44 | 60)
-                && match descriptor.get(12) {
-                    Some(&DF_MODEL_ETC1S) => scheme == SUPERCOMPRESSION_BASIS_LZ,
-                    Some(&DF_MODEL_UASTC) => {
-                        matches!(scheme, SUPERCOMPRESSION_NONE | SUPERCOMPRESSION_ZSTD)
-                    }
-                    _ => false,
-                }
-                && (1..=MAX_TILE_SIZE).contains(&width)
-                && (1..=MAX_TILE_SIZE).contains(&height)
-                && depth == 0
-                && layers <= 1
-                && faces == 1
-                && levels == 1,
-        )
-    };
-    valid() == Some(true)
-}
-
-/// Whether the KTX2's `KTXorientation` value says its rows run bottom to top (`ru`, as the tile source writes them).
-/// Without the key, rows run top to bottom (`rd`).
-fn rows_bottom_up(bytes: &[u8]) -> bool {
-    let u32_at = |at: usize| -> Option<usize> {
-        let v = u32::from_le_bytes(bytes.get(at..at.checked_add(4)?)?.try_into().ok()?);
-        usize::try_from(v).ok()
-    };
-    let orientation = || -> Option<bool> {
-        let (start, len) = (u32_at(56)?, u32_at(60)?);
-        let kvd = bytes.get(start..start.checked_add(len)?)?;
-        let mut at = 0usize;
-        while at + 4 <= kvd.len() {
-            let entry_len =
-                usize::try_from(u32::from_le_bytes(kvd.get(at..at + 4)?.try_into().ok()?)).ok()?;
-            let entry = kvd.get(at + 4..(at + 4).checked_add(entry_len)?)?;
-            if let Some(value) = entry.strip_prefix(b"KTXorientation\0") {
-                return Some(value.get(1) == Some(&b'u'));
-            }
-            // entries are padded to 4 bytes
-            at = (at + 4 + entry_len).checked_next_multiple_of(4)?;
-        }
-        None
-    };
-    orientation().unwrap_or(false)
-}
-
-/// A satellite tile (single-level Basis KTX2) as a JPEG: transcoded to RGBA, alpha dropped, encoded at quality 85.
-pub fn tile_jpeg(ktx2: &[u8]) -> Result<Vec<u8>, &'static str> {
-    use basisu::{DecodeFlags, TargetFormat, Transcoder};
-
-    if !check_tile_header(ktx2) {
-        return Err("not a single-level Basis KTX2 tile");
+/// The tile's JPEG: the upstream KTX2, converted. `None` when the upstream has no such tile; [`NotCurrent`] when the tile
+/// is not at its section's current version.
+async fn fetch_and_transcode(state: &Shared, tile: &Tile) -> anyhow::Result<Option<Vec<u8>>> {
+    let tiles = &state.satellite_maps;
+    let manifest = tiles
+        .versions
+        .current(Some(tile), || read_manifest(state))
+        .await?;
+    if !manifest.names(tile) {
+        return Err(NotCurrent.into());
     }
-    let texture = Transcoder::new(ktx2).map_err(|_| "unreadable KTX2 tile")?;
-    let info = texture
-        .image_level_info(0)
-        .map_err(|_| "unreadable KTX2 tile")?;
-    let rgba = texture
-        .transcode(0, TargetFormat::Rgba32, DecodeFlags::NONE)
-        .map_err(|_| "tile transcode failed")?;
-    let mut rgba = image::RgbaImage::from_raw(info.width, info.height, rgba)
-        .ok_or("tile transcode returned the wrong size")?;
-    // the decoded rows are in stored order; a JPEG's first row is its top
-    if rows_bottom_up(ktx2) {
-        image::imageops::flip_vertical_in_place(&mut rgba);
-    }
-    let rgb = image::DynamicImage::ImageRgba8(rgba).to_rgb8();
-    let mut jpeg = Vec::new();
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, JPEG_QUALITY)
-        .encode(
-            rgb.as_raw(),
-            rgb.width(),
-            rgb.height(),
-            image::ExtendedColorType::Rgb8,
-        )
-        .map_err(|_| "tile JPEG encoding failed")?;
-    Ok(jpeg)
-}
-
-/// The tile's JPEG: the upstream KTX2, transcoded. None when the upstream has no such tile.
-async fn fetch_and_transcode(state: &Shared, tile: &TileId) -> anyhow::Result<Option<Vec<u8>>> {
     let upstream = &state.settings.sources.satellite_maps;
-    let url = format!(
-        "{}/{}",
-        upstream.trim_end_matches('/'),
-        tile.upstream_path()
-    );
+    let url = format!("{}/{}", upstream.trim_end_matches('/'), tile.source_path());
     let target = state.settings.guarded_url(&url)?;
     let shown = super::mirror::shown(&url);
-    let read = {
-        let shown = shown.clone();
-        move || async move {
-            let resp = state
-                .http
-                .get(target)
-                .timeout(UPSTREAM_TIMEOUT)
-                .send()
-                .await
-                .with_context(|| format!("{shown}: request failed"))?;
-            let status = resp.status();
-            if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::FORBIDDEN
-            {
-                return Ok(None);
-            }
-            if !status.is_success() {
-                anyhow::bail!("{shown} answered {status}");
-            }
-            let body = crate::http::read_body_capped(resp, BODY_CAP)
-                .await
-                .with_context(|| format!("{shown}: reading the body"))?;
-            Ok(Some(body))
+    let read = move || async move {
+        let resp = state
+            .http
+            .get(target)
+            .timeout(UPSTREAM_TIMEOUT)
+            .send()
+            .await
+            .context("request failed")?;
+        let status = resp.status();
+        if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::FORBIDDEN {
+            return Ok(None);
         }
+        anyhow::ensure!(status.is_success(), "answered {status}");
+        let body = crate::http::read_body_capped(resp, BODY_CAP)
+            .await
+            .context("reading the body")?;
+        Ok(Some(body))
     };
-    state
-        .satellite_maps
+    // the context keeps the error's type, so a `Busy` is still one
+    tiles
         .read_and_transcode(read)
         .await
-        .map_err(|e| {
-            if e.is::<Busy>() {
-                e
-            } else {
-                e.context(shown.clone())
-            }
-        })
+        .map_err(|e| e.context(shown))
+}
+
+fn serves_tiles(state: &Shared) -> bool {
+    state.settings.ab_cdn_enabled && !state.settings.sources.satellite_maps.is_empty()
+}
+
+fn plain(status: StatusCode, cache: &'static str, body: &'static str) -> Response {
+    (
+        status,
+        [(header::CACHE_CONTROL, HeaderValue::from_static(cache))],
+        body,
+    )
+        .into_response()
 }
 
 async fn tile(State(state): State<Shared>, Path(path): Path<String>) -> Response {
-    let Some(tile) = tile_id(path.trim_start_matches('/')) else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    if !state.settings.ab_cdn_enabled || state.settings.sources.satellite_maps.is_empty() {
-        return (
+    let Some(tile) = Tile::parse(path.trim_start_matches('/'), "jpg") else {
+        return plain(
             StatusCode::NOT_FOUND,
+            NOT_FOUND_CACHE,
+            "no such satellite map tile",
+        );
+    };
+    if !serves_tiles(&state) {
+        return plain(
+            StatusCode::NOT_FOUND,
+            NO_STORE,
             "satellite map tiles off on this node",
-        )
-            .into_response();
+        );
     }
-    let key = tile.cache_key();
-    let served = state
-        .satellite_maps
-        .supply
-        .get(
-            &key,
-            &key,
-            || fetch_and_transcode(&state, &tile),
-            |_| Ok(()),
-        )
-        .await;
+    let key = cache_key(&tile);
+    // a task of its own: a miss's read, conversion and landing finish when the client goes away
+    let served = tokio::spawn({
+        let (state, key) = (state.clone(), key.clone());
+        async move {
+            state
+                .satellite_maps
+                .supply
+                .get(
+                    &key,
+                    &key,
+                    || fetch_and_transcode(&state, &tile),
+                    |_| Ok(()),
+                )
+                .await
+        }
+    })
+    .await
+    .unwrap_or_else(|e| Err(anyhow::Error::new(e).context("the satellite map tile task failed")));
+    answer(served, &key)
+}
+
+/// The response to a tile request, from what the cache served.
+fn answer(served: anyhow::Result<Served>, key: &str) -> Response {
     match served {
         Ok(Served::Hit(bytes, source)) => {
-            let mut resp = (
-                [
-                    (header::CONTENT_TYPE, HeaderValue::from_static("image/jpeg")),
-                    (header::CACHE_CONTROL, HeaderValue::from_static(IMMUTABLE)),
-                ],
-                bytes,
-            )
-                .into_response();
             let source = match source {
                 Source::Store => "store",
                 Source::Upstream => "upstream",
             };
-            resp.headers_mut()
-                .insert("x-satellite-source", HeaderValue::from_static(source));
-            resp
+            (
+                [
+                    (header::CONTENT_TYPE, HeaderValue::from_static("image/jpeg")),
+                    (header::CACHE_CONTROL, HeaderValue::from_static(IMMUTABLE)),
+                    (
+                        header::HeaderName::from_static("x-satellite-source"),
+                        HeaderValue::from_static(source),
+                    ),
+                ],
+                bytes,
+            )
+                .into_response()
         }
-        Ok(Served::Miss) => StatusCode::NOT_FOUND.into_response(),
+        Ok(Served::Miss) => plain(
+            StatusCode::NOT_FOUND,
+            NOT_FOUND_CACHE,
+            "no such satellite map tile",
+        ),
+        Err(err) if err.is::<NotCurrent>() => plain(
+            StatusCode::NOT_FOUND,
+            NOT_FOUND_CACHE,
+            "not the section's current satellite map capture",
+        ),
         Err(err) if err.is::<Busy>() => super::map::busy("satellite map tiles busy"),
         Err(err) => {
             tracing::warn!(error = %format!("{err:#}"), key, "satellite map tile failed");
-            (
+            plain(
                 StatusCode::BAD_GATEWAY,
+                NO_STORE,
                 "satellite map tile upstream failed",
             )
+        }
+    }
+}
+
+/// The capture versions this node serves tiles at: `{"sections": {"<sx>,<sy>": "<version>", ...}}`.
+async fn manifest(State(state): State<Shared>) -> Response {
+    if !serves_tiles(&state) {
+        return plain(
+            StatusCode::NOT_FOUND,
+            NO_STORE,
+            "satellite map tiles off on this node",
+        );
+    }
+    match state
+        .satellite_maps
+        .versions
+        .current(None, || read_manifest(&state))
+        .await
+    {
+        Ok(manifest) => {
+            let sections: BTreeMap<String, &String> = manifest
+                .sections
+                .iter()
+                .map(|((sx, sy), version)| (format!("{sx},{sy}"), version))
+                .collect();
+            (
+                [(
+                    header::CACHE_CONTROL,
+                    HeaderValue::from_static(MANIFEST_CACHE),
+                )],
+                axum::Json(serde_json::json!({ "sections": sections })),
+            )
                 .into_response()
+        }
+        Err(err) => {
+            tracing::warn!(error = %format!("{err:#}"), "satellite map manifest failed");
+            plain(
+                StatusCode::BAD_GATEWAY,
+                NO_STORE,
+                "satellite map manifest upstream failed",
+            )
         }
     }
 }
@@ -430,54 +489,150 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tile_paths_are_validated_strictly_and_keyed_without_escapes() {
-        let ok = tile_id("sections/3%2C3/2026-11-09-143044/5/12%2C12.jpg").expect("a valid tile");
+    fn tiles_are_keyed_without_escapes_or_commas() {
+        let tile = Tile::parse("sections/3%2C3/2026-11-09-143044/5/12%2C12.jpg", "jpg").unwrap();
+        assert_eq!(cache_key(&tile), "3_3/2026-11-09-143044/5/12_12.jpg");
+        assert!(crate::filecache::valid_rel(&cache_key(&tile)));
+    }
+
+    #[test]
+    fn a_manifest_keeps_its_usable_sections() {
+        let sections = parse_manifest(
+            br#"{"sections": {"0,0": "2026-11-09-143044", "7,7": "v2", "8,0": "v", "0,-1": "v", "1,1": "../x",
+                "2,2": "", "x": "v", "3,3,3": "v"}, "other": 1}"#,
+        )
+        .unwrap();
         assert_eq!(
-            ok.upstream_path(),
-            "sections/3%2C3/2026-11-09-143044/5/12%2C12.ktx2"
+            sections,
+            HashMap::from([
+                ((0, 0), "2026-11-09-143044".to_owned()),
+                ((7, 7), "v2".to_owned())
+            ])
         );
+        assert!(parse_manifest(br#"{"sections": {"9,9": "v"}}"#).is_err());
+        assert!(parse_manifest(br#"{"sections": []}"#).is_err());
+        assert!(parse_manifest(b"not json").is_err());
+    }
+
+    fn sections(version: &str) -> HashMap<(u32, u32), String> {
+        HashMap::from([((3, 3), version.to_owned())])
+    }
+
+    fn tile_at(version: &str) -> Tile {
+        Tile::parse(&format!("sections/3%2C3/{version}/5/12%2C12.jpg"), "jpg").unwrap()
+    }
+
+    /// The manifest is read once and trusted for five minutes; a version it lacks re-reads it at most every 30 seconds;
+    /// a failed read keeps the last one, and with none held it fails the request.
+    #[tokio::test(start_paused = true)]
+    async fn the_manifest_is_reread_when_old_or_lacking_a_version_at_most_every_30_seconds() {
+        let versions = Versions::default();
+        let reads = std::sync::atomic::AtomicUsize::new(0);
+        let read = |answer: anyhow::Result<HashMap<(u32, u32), String>>| {
+            reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            std::future::ready(answer)
+        };
+        let reads_so_far = || reads.load(std::sync::atomic::Ordering::SeqCst);
+
+        // with nothing held, a failed read fails the request, and the next read waits 30 seconds
+        let failed = versions
+            .current(Some(&tile_at("a")), || read(Err(anyhow::anyhow!("down"))))
+            .await;
+        assert!(failed.is_err());
+        assert!(
+            versions
+                .current(None, || read(Ok(sections("a"))))
+                .await
+                .is_err()
+        );
+        assert_eq!(reads_so_far(), 1);
+        tokio::time::advance(MANIFEST_RECHECK).await;
+
+        let manifest = versions
+            .current(Some(&tile_at("a")), || read(Ok(sections("a"))))
+            .await
+            .unwrap();
+        assert!(manifest.names(&tile_at("a")));
+        assert_eq!(reads_so_far(), 2);
+        // trusted: no read for its own version, nor for another one within 30 seconds of the last read
+        tokio::time::advance(Duration::from_secs(10)).await;
+        versions
+            .current(Some(&tile_at("a")), || read(Ok(sections("b"))))
+            .await
+            .unwrap();
+        let manifest = versions
+            .current(Some(&tile_at("b")), || read(Ok(sections("b"))))
+            .await
+            .unwrap();
+        assert!(!manifest.names(&tile_at("b")));
+        assert_eq!(reads_so_far(), 2);
+
+        // 30 seconds after the last read, a version it lacks reads it again: a new capture
+        tokio::time::advance(Duration::from_secs(20)).await;
+        let manifest = versions
+            .current(Some(&tile_at("b")), || read(Ok(sections("b"))))
+            .await
+            .unwrap();
+        assert!(manifest.names(&tile_at("b")));
+        assert_eq!(reads_so_far(), 3);
+
+        // five minutes on it is read again even for its own version; a failed read keeps the last one
+        tokio::time::advance(MANIFEST_TTL).await;
+        let manifest = versions
+            .current(Some(&tile_at("b")), || read(Err(anyhow::anyhow!("down"))))
+            .await
+            .unwrap();
+        assert!(manifest.names(&tile_at("b")));
+        assert_eq!(reads_so_far(), 4);
+        versions
+            .current(Some(&tile_at("b")), || read(Ok(sections("c"))))
+            .await
+            .unwrap();
         assert_eq!(
-            ok.cache_key(),
-            "satellite-maps/3_3/2026-11-09-143044/5/12_12.jpg"
+            reads_so_far(),
+            4,
+            "a failed read also waits 30 seconds for the next"
         );
-        assert_eq!(
-            tile_id("sections/3,3/v1.2_a/5/12,12.jpg")
-                .map(|t| t.upstream_path())
-                .as_deref(),
-            Some("sections/3%2C3/v1.2_a/5/12%2C12.ktx2")
+    }
+
+    fn header<'a>(response: &'a Response, name: &str) -> Option<&'a str> {
+        response.headers().get(name).and_then(|v| v.to_str().ok())
+    }
+
+    #[test]
+    fn each_outcome_answers_its_status_and_cache_policy() {
+        let hit = answer(
+            Ok(Served::Hit(
+                bytes::Bytes::from_static(&[0xFF, 0xD8]),
+                Source::Upstream,
+            )),
+            "k",
         );
-        // the last tile of the finest level and the first of the coarsest
-        assert!(tile_id("sections/7%2C7/v/8/255%2C255.jpg").is_some());
-        assert!(tile_id("sections/0%2C0/v/3/0%2C0.jpg").is_some());
-        for bad in [
-            "",
-            "https://example.com/sections/3%2C3/v/5/12%2C12.jpg",
-            "/sections/3%2C3/v/5/12%2C12.jpg",
-            "sections/3%2C3/v/5/12%2C12.jpg/extra",
-            "sections/3%2C3/v/5/12%2C12.ktx2",
-            "sections/3%2C3/v/5/12%2C12.png",
-            "other/3%2C3/v/5/12%2C12.jpg",
-            "sections/8%2C0/v/5/12%2C12.jpg",
-            "sections/0%2C8/v/5/12%2C12.jpg",
-            "sections/-1%2C0/v/5/12%2C12.jpg",
-            "sections/+1%2C0/v/5/12%2C12.jpg",
-            "sections/3%2C3//5/12%2C12.jpg",
-            "sections/3%2C3/../5/12%2C12.jpg",
-            "sections/3%2C3/./5/12%2C12.jpg",
-            "sections/3%2C3/v%2F1/5/12%2C12.jpg",
-            "sections/3%2C3/v?x=1/5/12%2C12.jpg",
-            "sections/3%2C3/v/2/0%2C0.jpg",
-            "sections/3%2C3/v/9/0%2C0.jpg",
-            "sections/3%2C3/v/5/32%2C0.jpg",
-            "sections/3%2C3/v/5/12%2C16.jpg",
-            "sections/3%2C3/v/3/2%2C3.jpg",
-            "sections/3%2C3/v/5/1.jpg",
-            "sections/3%2C3/v/5/1%2C1%2C1.jpg",
-            "sections/3%2C3/v/5/%2C1.jpg",
+        assert_eq!(hit.status(), StatusCode::OK);
+        assert_eq!(header(&hit, "cache-control"), Some(IMMUTABLE));
+        assert_eq!(header(&hit, "content-type"), Some("image/jpeg"));
+        assert_eq!(header(&hit, "x-satellite-source"), Some("upstream"));
+
+        for not_found in [
+            answer(Ok(Served::Miss), "k"),
+            answer(Err(NotCurrent.into()), "k"),
         ] {
-            assert_eq!(tile_id(bad), None, "{bad}");
+            assert_eq!(not_found.status(), StatusCode::NOT_FOUND);
+            assert_eq!(header(&not_found, "cache-control"), Some(NOT_FOUND_CACHE));
         }
-        assert!(tile_id(&format!("sections/3%2C3/{}/5/12%2C12.jpg", "a".repeat(65))).is_none());
+
+        // a busy node says when to come back and is never cached, even under context
+        let busy = answer(Err(anyhow::Error::new(Busy).context("abgen-cdn/x")), "k");
+        assert_eq!(busy.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(header(&busy, "retry-after"), Some("5"));
+        assert_eq!(header(&busy, "cache-control"), Some(NO_STORE));
+
+        let failed = answer(
+            Err(anyhow::anyhow!("not a single-level Basis KTX2 tile")),
+            "k",
+        );
+        assert_eq!(failed.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(header(&failed, "cache-control"), Some(NO_STORE));
     }
 
     /// A transcoder that waits for the test to let it finish, counting the transcodes that have started.
@@ -603,27 +758,5 @@ mod tests {
         }
         assert!(d.await.unwrap().unwrap().is_some());
         let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn a_basis_ktx2_tile_becomes_a_jpeg_and_anything_else_is_refused() {
-        for fixture in [
-            &include_bytes!("../../testdata/uastc_6.ktx2")[..],
-            &include_bytes!("../../testdata/uastc_8.ktx2")[..],
-        ] {
-            let jpeg = tile_jpeg(fixture).expect("a JPEG");
-            assert!(
-                jpeg.starts_with(&[0xFF, 0xD8, 0xFF]),
-                "a JPEG's start of image"
-            );
-            let decoded = image::load_from_memory_with_format(&jpeg, image::ImageFormat::Jpeg)
-                .expect("a decodable JPEG");
-            assert!(decoded.width() > 0 && decoded.height() > 0);
-        }
-        assert!(tile_jpeg(b"not a tile").is_err());
-        assert!(tile_jpeg(&[]).is_err());
-        let mut truncated = include_bytes!("../../testdata/uastc_6.ktx2").to_vec();
-        truncated.truncate(80);
-        assert!(tile_jpeg(&truncated).is_err());
     }
 }

@@ -144,7 +144,7 @@ jobs:
         if: steps.guards.outputs.provenance == 'true'
         run: python3 tooling/vendor-provenance.py
       - name: Verify the vendored texture decoder bytes and patch replay
-        run: python3 rendering/bevy-explorer/source/vendor/basisu/verify.py
+        run: python3 library/vendor/basisu/verify.py
   changes:
     # It reads nothing from the guards, so it runs beside them. The build jobs need only this job; stop-builds ends
     # them when a guard or a format check fails.
@@ -407,9 +407,9 @@ jobs:
       # Every cargo call of a native job writes its messages to target/cargo-messages: the prune keeps only the units they name.
       - name: Test the texture decoder boundaries
         run: |
-          cargo test --manifest-path vendor/basisu/Cargo.toml --locked --lib --target-dir target \
+          cargo test --manifest-path ../../../library/vendor/basisu/Cargo.toml --locked --lib --target-dir target \
             --no-run --message-format=json-render-diagnostics > target/cargo-messages/basisu.jsonl
-          cargo test --manifest-path vendor/basisu/Cargo.toml --locked --lib --target-dir target
+          cargo test --manifest-path ../../../library/vendor/basisu/Cargo.toml --locked --lib --target-dir target
       # the patched Bevy crates are git dependencies, not workspace members, so `cargo test --all`
       # never compiles their tests, and cargo tests a non-member with dev-dependencies only from
       # its own workspace. Only this job rebuilds that workspace, at ../bevy. It has no lock file:

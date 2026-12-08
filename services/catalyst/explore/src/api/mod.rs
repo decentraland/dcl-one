@@ -214,6 +214,9 @@ pub struct Settings {
     /// cache of fetched objects (`/var/lib/catalyst/ab-cdn`, 20 GiB).
     pub ab_cdn_cache_dir: std::path::PathBuf,
     pub ab_cdn_cache_max_bytes: u64,
+    /// `SATELLITE_MAPS_CACHE_MAX_BYTES`: the satellite map tiles' own file cache
+    /// in `<ab_cdn_cache_dir>/satellite-maps` (2 GiB), apart from the bundles'.
+    pub satellite_maps_cache_max_bytes: u64,
     /// `SATELLITE_MIRROR_UPSTREAM_URL`: the directory serving `manifest.json`
     /// and `<cx>/<cy>.png` region renders (unset: no satellite mirror);
     /// `SATELLITE_MIRROR_INTERVAL_SECS`.
@@ -297,6 +300,7 @@ impl Settings {
             ab_cdn_enabled: true,
             ab_cdn_cache_dir: std::path::PathBuf::from(&config.explore.ab_cdn_cache_dir),
             ab_cdn_cache_max_bytes: config.explore.ab_cdn_cache_max_bytes,
+            satellite_maps_cache_max_bytes: config.explore.satellite_maps_cache_max_bytes,
             satellite_upstream: None,
             satellite_interval: satellite::DEFAULT_INTERVAL,
             satellite_allow_private: false,
@@ -393,6 +397,7 @@ impl Settings {
             ab_cdn_cache_dir: std::env::temp_dir()
                 .join(format!("catalyst-ab-cdn-tests-{}", std::process::id())),
             ab_cdn_cache_max_bytes: u64::MAX,
+            satellite_maps_cache_max_bytes: u64::MAX,
             satellite_upstream: None,
             satellite_interval: satellite::DEFAULT_INTERVAL,
             satellite_allow_private: false,
@@ -598,6 +603,10 @@ impl State {
             settings.ab_cdn_cache_dir.clone(),
             settings.ab_cdn_cache_max_bytes,
         )?;
+        let satellite_maps = satellite_maps::Tiles::new(
+            settings.ab_cdn_cache_dir.join("satellite-maps"),
+            settings.satellite_maps_cache_max_bytes,
+        )?;
         let onboarding = Arc::new(onboarding::OnboardingState::new(pool.clone()));
         let state = Arc::new(Self {
             settings,
@@ -610,7 +619,7 @@ impl State {
                 false,
             )),
             map: map::MapState::new(),
-            satellite_maps: satellite_maps::Tiles::new(ab_cdn.store.clone()),
+            satellite_maps,
             ab_cdn,
             satellite: satellite::SatelliteState::new(settings_budget.0, settings_budget.1),
             world_manifest: world_manifest::WorldManifestState::default(),
@@ -700,16 +709,21 @@ impl State {
             },
         );
         if self.settings.ab_cdn_enabled {
-            let store = self.ab_cdn.store.clone();
+            // the bundles' file cache and the satellite map tiles' beside it
+            let stores = [self.ab_cdn.store.clone(), self.satellite_maps.store.clone()];
             jobs.spawn_periodic(
                 "ab-cdn-maintenance",
                 PeriodicCfg::every(ab_cdn::MAINTENANCE_INTERVAL).after_first_interval(),
                 move |_ctx| {
-                    let store = store.clone();
+                    let stores = stores.clone();
                     async move {
-                        tokio::task::spawn_blocking(move || store.maintenance_pass())
-                            .await
-                            .context("ab-cdn cache maintenance")?;
+                        tokio::task::spawn_blocking(move || {
+                            for store in &stores {
+                                store.maintenance_pass();
+                            }
+                        })
+                        .await
+                        .context("ab-cdn cache maintenance")?;
                         Ok(())
                     }
                 },
@@ -848,10 +862,6 @@ pub fn service_routers(state: Shared) -> Vec<(&'static str, Router)> {
         ("api", map::routes().with_state(state.clone())),
         ("ab-cdn", ab_cdn::routes().with_state(state.clone())),
         (
-            "satellite-maps",
-            satellite_maps::routes().with_state(state.clone()),
-        ),
-        (
             posters::HOST_PREFIX,
             posters::routes().with_state(state.clone()),
         ),
@@ -864,13 +874,16 @@ pub fn service_routers(state: Shared) -> Vec<(&'static str, Router)> {
 /// `/api/v1/map.png`), plus `GET /mirrors`: every mirror's pass marker, and
 /// the statics the main vhost served at the root: `/world-manifest.json`,
 /// `/satellite/{z}/{x}/{y}` (web.nix's `/satellite/` location) and the
-/// poster bucket's `/poster[-vertical]/{file}` (the vhost's own paths).
+/// poster bucket's `/poster[-vertical]/{file}` (the vhost's own paths), and
+/// the satellite map's JPEG tiles under `/satellite-maps` ([`satellite_maps`]),
+/// which have no subdomain form.
 /// The Registry and sign-in relay keep their own CORS policies.
 pub fn router(state: Shared) -> Router {
     let mut app = Router::new()
         .route("/mirrors", get(mirror::status))
         .route("/world-manifest.json", get(world_manifest::get))
         .route("/satellite/{z}/{x}/{y}", get(satellite::tile))
+        .nest("/satellite-maps", satellite_maps::routes())
         .merge(posters::routes())
         .with_state(state.clone());
     let socket_state = state.clone();

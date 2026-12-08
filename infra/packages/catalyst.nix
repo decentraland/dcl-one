@@ -25,8 +25,8 @@ let
       # file keeps this derivation, so the image job does not compile the backend again. A new
       # compile-time read of another library file fails this build: add its path here.
       (library + /vendor/rusty_enet)
-      # The engine's vendored Basis Universal transcoder, which the explore crate's satellite map tiles link.
-      (root + /rendering/bevy-explorer/source/vendor/basisu)
+      # The vendored Basis Universal transcoder, which dcl-satellite-tiles links.
+      (library + /vendor/basisu)
       (library + /protocol/proto)
       (lib.fileset.fileFilter (file: file.hasExt "json") (library + /catalyst-api/openapi))
       (root + /.cargo/config.toml)

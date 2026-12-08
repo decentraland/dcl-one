@@ -46,6 +46,8 @@ struct Mock {
     profiles: Mutex<Vec<Value>>,
     hits: Mutex<HashMap<String, usize>>,
     bodies: Mutex<Vec<Value>>,
+    /// A satellite tile under a `held` version answers once a permit is added here.
+    satellite_held: tokio::sync::Semaphore,
 }
 
 impl Mock {
@@ -104,6 +106,7 @@ fn mock() -> Arc<Mock> {
         ]),
         hits: Mutex::new(HashMap::new()),
         bodies: Mutex::new(Vec::new()),
+        satellite_held: tokio::sync::Semaphore::new(0),
     })
 }
 
@@ -274,7 +277,8 @@ async fn serve_mock(mock: Arc<Mock>) -> SocketAddr {
         )
             .into_response()
     }
-    /// The satellite map's KTX2 tiles: a real Basis tile, a 404 for `missing`, and bytes that are no tile for `broken`.
+    /// The satellite map's KTX2 tiles: a real Basis tile, a 404 for `missing`, bytes that are no tile for `broken`, and
+    /// for `held` a tile once the test lets it through.
     async fn satellite_object(
         AxState(m): AxState<Arc<Mock>>,
         axum::extract::Path(path): axum::extract::Path<String>,
@@ -286,14 +290,26 @@ async fn serve_mock(mock: Arc<Mock>) -> SocketAddr {
         if path.contains("broken") {
             return (StatusCode::OK, b"not a tile".to_vec()).into_response();
         }
+        if path.contains("held") {
+            m.satellite_held.acquire().await.unwrap().forget();
+        }
         (
             StatusCode::OK,
-            include_bytes!("../../testdata/uastc_6.ktx2").to_vec(),
+            include_bytes!("../../../../../library/dcl-satellite-tiles/testdata/etc1s_ru.ktx2")
+                .to_vec(),
         )
             .into_response()
     }
+    /// The satellite map's manifest: each section the tests read, at the version its tiles answer for.
+    async fn satellite_manifest(AxState(m): AxState<Arc<Mock>>) -> Json<Value> {
+        m.hit("satellite:manifest");
+        Json(json!({"sections": {
+            "3,3": "2026-11-09-143044", "2,2": "missing", "4,4": "broken", "5,5": "held",
+        }}))
+    }
     let app = Router::new()
         .route("/sections/{*path}", get(satellite_object))
+        .route("/manifest.json", get(satellite_manifest))
         .route("/v49/{*path}", get(ab_object))
         .route("/LOD/{*path}", get(ab_object))
         .route("/pois", post(pois))
@@ -373,7 +389,8 @@ async fn node_without_db(settings: Settings) -> Node {
 async fn node_on_pool(settings: Settings, pool: PgPool) -> Node {
     let (content, tmp) = content_state(pool.clone()).await;
     let ab_cdn = ab_cdn::Cache::new(tmp.0.join("ab-cdn"), u64::MAX).unwrap();
-    let satellite_maps = satellite_maps::Tiles::new(ab_cdn.store.clone());
+    let satellite_maps =
+        satellite_maps::Tiles::new(tmp.0.join("ab-cdn/satellite-maps"), u64::MAX).unwrap();
     let state = Arc::new(State {
         settings,
         pool: pool.clone(),
@@ -826,15 +843,27 @@ fn sources_from_env_strip_trailing_slashes() {
     assert!(d.all().iter().all(|(_, u)| !u.ends_with('/')));
 }
 
-/// The satellite map tiles: one upstream read and transcode per tile, then the cached JPEG; a 404 remembered; a body
-/// that is no tile answers 502 uncached; a path outside the tile layout never reaches the upstream; off with the
-/// asset-bundle CDN.
+/// The satellite map tiles, in their own file cache: one manifest read, then one upstream read and conversion per tile
+/// and the cached JPEG after. A version the manifest does not name never reaches the upstream; an upstream 404 is
+/// remembered; a body that is no tile answers 502 uncached; a path outside the tile layout never reaches the upstream;
+/// a request dropped while its tile is read still lands it. The node serves the manifest it checks against, and
+/// nothing with the asset-bundle CDN off.
 #[tokio::test]
 async fn satellite_map_tiles_transcode_once_and_serve_the_cached_jpeg_after() {
+    async fn eventually(what: &str, done: impl Fn() -> bool) {
+        for _ in 0..500 {
+            if done() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("timed out waiting for {what}");
+    }
     let mock = mock();
     let addr = serve_mock(mock.clone()).await;
     let node = node_without_db(Settings::for_tests(sources_at(addr))).await;
     let app = router(node.state.clone());
+    let tiles = &node.state.satellite_maps;
     let path = "/satellite-maps/sections/3%2C3/2026-11-09-143044/5/12%2C12.jpg";
     let (status, headers, body) = call(&app, "GET", path, None).await;
     assert_eq!(status, StatusCode::OK);
@@ -850,47 +879,54 @@ async fn satellite_map_tiles_transcode_once_and_serve_the_cached_jpeg_after() {
     assert_eq!(headers["x-satellite-source"], "store");
     assert_eq!(again, body);
     assert_eq!(mock.hits("satellite:3,3/2026-11-09-143044/5/12,12.ktx2"), 1);
+    let key = "3_3/2026-11-09-143044/5/12_12.jpg";
+    assert!(tiles.store.path(key).unwrap().exists());
     assert!(
-        node.state
-            .ab_cdn
-            .store
-            .path("satellite-maps/3_3/2026-11-09-143044/5/12_12.jpg")
-            .unwrap()
-            .exists()
+        !node.state.ab_cdn.store.path(key).unwrap().exists(),
+        "tiles stay out of the bundles' cache"
     );
 
-    let missing = "/satellite-maps/sections/3%2C3/missing/5/12%2C12.jpg";
+    let stale = "/satellite-maps/sections/3%2C3/2026-01-01-000000/5/12%2C12.jpg";
+    let (status, headers, _) = call(&app, "GET", stale, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(headers[header::CACHE_CONTROL], "public, max-age=60");
     assert_eq!(
-        call(&app, "GET", missing, None).await.0,
-        StatusCode::NOT_FOUND
+        mock.hits("satellite:3,3/2026-01-01-000000/5/12,12.ktx2"),
+        0,
+        "a version the manifest does not name never reaches the upstream"
     );
     assert_eq!(
-        call(&app, "GET", missing, None).await.0,
-        StatusCode::NOT_FOUND
+        mock.hits("satellite:manifest"),
+        1,
+        "the manifest is read again for a version it lacks only 30 seconds after the last read"
     );
+
+    let missing = "/satellite-maps/sections/2%2C2/missing/5/8%2C8.jpg";
+    for _ in 0..2 {
+        let (status, headers, _) = call(&app, "GET", missing, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(headers[header::CACHE_CONTROL], "public, max-age=60");
+    }
     assert_eq!(
-        mock.hits("satellite:3,3/missing/5/12,12.ktx2"),
+        mock.hits("satellite:2,2/missing/5/8,8.ktx2"),
         1,
         "an upstream 404 is remembered"
     );
 
-    let broken = "/satellite-maps/sections/3%2C3/broken/5/12%2C12.jpg";
+    let broken = "/satellite-maps/sections/4%2C4/broken/5/16%2C16.jpg";
+    for _ in 0..2 {
+        let (status, headers, _) = call(&app, "GET", broken, None).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+    }
     assert_eq!(
-        call(&app, "GET", broken, None).await.0,
-        StatusCode::BAD_GATEWAY
-    );
-    assert_eq!(
-        call(&app, "GET", broken, None).await.0,
-        StatusCode::BAD_GATEWAY
-    );
-    assert_eq!(
-        mock.hits("satellite:3,3/broken/5/12,12.ktx2"),
+        mock.hits("satellite:4,4/broken/5/16,16.ktx2"),
         2,
-        "a failed transcode is not cached"
+        "a failed conversion is not cached"
     );
 
     for outside in [
-        "/satellite-maps/sections/3%2C3/v/5/40%2C40.jpg",
+        "/satellite-maps/sections/3%2C3/2026-11-09-143044/5/40%2C40.jpg",
         "/satellite-maps/sections/9%2C0/v/5/12%2C12.jpg",
         "/satellite-maps/other/x.jpg",
     ] {
@@ -900,13 +936,50 @@ async fn satellite_map_tiles_transcode_once_and_serve_the_cached_jpeg_after() {
             "{outside}"
         );
     }
-    assert_eq!(mock.hits("satellite:3,3/v/5/40,40.ktx2"), 0);
+    assert_eq!(mock.hits("satellite:3,3/2026-11-09-143044/5/40,40.ktx2"), 0);
+
+    // the client goes away while the tile is read: the read, conversion and landing finish anyway
+    let held = "/satellite-maps/sections/5%2C5/held/5/20%2C20.jpg";
+    let request = tokio::spawn({
+        let app = app.clone();
+        async move { call(&app, "GET", held, None).await }
+    });
+    eventually("the held tile's upstream read", || {
+        mock.hits("satellite:5,5/held/5/20,20.ktx2") == 1
+    })
+    .await;
+    request.abort();
+    assert!(request.await.unwrap_err().is_cancelled());
+    mock.satellite_held.add_permits(1);
+    let held_key = tiles.store.path("5_5/held/5/20_20.jpg").unwrap();
+    eventually("the dropped request's tile in the cache", || {
+        held_key.exists()
+    })
+    .await;
+    let (status, headers, _) = call(&app, "GET", held, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["x-satellite-source"], "store");
+    assert_eq!(mock.hits("satellite:5,5/held/5/20,20.ktx2"), 1);
+
+    let (status, headers, body) = call(&app, "GET", "/satellite-maps/manifest.json", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CACHE_CONTROL], "public, max-age=60");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap(),
+        json!({"sections": {"2,2": "missing", "3,3": "2026-11-09-143044", "4,4": "broken", "5,5": "held"}})
+    );
+    assert_eq!(mock.hits("satellite:manifest"), 1);
 
     let mut off = Settings::for_tests(sources_at(addr));
     off.ab_cdn_enabled = false;
     let node_off = node_without_db(off).await;
-    let (status, _, _) = call(&router(node_off.state.clone()), "GET", path, None).await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    let app_off = router(node_off.state.clone());
+    for path in [path, "/satellite-maps/manifest.json"] {
+        let (status, headers, _) = call(&app_off, "GET", path, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+        assert_eq!(headers[header::CACHE_CONTROL], "no-store", "{path}");
+    }
+    assert_eq!(mock.hits("satellite:manifest"), 1);
 }
 
 /// The read-through: one upstream call per object, then the file; the

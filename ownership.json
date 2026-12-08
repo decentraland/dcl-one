@@ -141,6 +141,17 @@
       ]
     },
     {
+      "id": "satellite-tiles",
+      "description": "Satellite map tile paths and their KTX2 to JPEG conversion, which the Explorer engine and the catalyst node share",
+      "owners": [
+        "@decentraland/client",
+        "@decentraland/apis"
+      ],
+      "paths": [
+        "/library/dcl-satellite-tiles/"
+      ]
+    },
+    {
       "id": "sdk",
       "description": "The creator SDK packages (@dcl/sdk, ecs, react-ecs, js-runtime, sdk-commands, playground-assets)",
       "owners": [],
@@ -323,7 +334,7 @@
         "/rendering/bevy-explorer/source/.cargo/config.toml",
         "/rendering/bevy-explorer/source/local-harness/benchmark/",
         "/rendering/bevy-explorer/source/local-harness/presence/harness-util/",
-        "/rendering/bevy-explorer/source/vendor/",
+        "/library/vendor/basisu/",
         "/rendering/bevy-explorer/vendor/",
         "/rendering/bevy-explorer/patches/"
       ]

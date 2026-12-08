@@ -1627,7 +1627,7 @@ class SelectionTest(unittest.TestCase):
             ({f'{vendor}/bevy_dui/upstream.lock.json': '{}'}, '', True),
             ({'tooling/vendor-provenance.py': 'changed'}, '', True),
             ({'tooling/enet-provenance.py': 'changed'}, '', True),
-            ({'tooling/upstream-drift.py': 'changed', 'rendering/bevy-explorer/source/vendor/basisu/x.c': 'x'}, '', False),
+            ({'tooling/upstream-drift.py': 'changed', 'library/vendor/basisu/x.c': 'x'}, '', False),
         ]
         for files, expected, provenance in cases:
             with self.subTest(files=sorted(files)):

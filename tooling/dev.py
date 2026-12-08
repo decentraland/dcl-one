@@ -601,6 +601,7 @@ def runtime_env(config, refuse_exposed_relayer=True):
         'CONTENT_FORWARD_UPSTREAM_URL': '', 'WORLDS_FORWARD_UPSTREAM_URL': '',
         'STORAGE_ROOT_FOLDER': str(STATE / 'content'),
         'AB_CDN_CACHE_DIR': str(STATE / 'ab-cdn'), 'AB_CDN_CACHE_MAX_BYTES': '536870912',
+        'SATELLITE_MAPS_CACHE_MAX_BYTES': '268435456',
         'PROFILE_IMAGES_CACHE_DIR': str(STATE / 'profile-images'),
         'PROFILE_IMAGES_CACHE_MAX_BYTES': '134217728',
         'BVIMPOSTERS_STORE_ROOT': str(STATE / 'imposters'),

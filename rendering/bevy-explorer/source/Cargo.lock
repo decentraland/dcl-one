@@ -4580,6 +4580,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "dcl-satellite-tiles"
+version = "0.1.0"
+dependencies = [
+ "basisu",
+ "image",
+]
+
+[[package]]
 name = "dcl_component"
 version = "0.1.0"
 dependencies = [
@@ -7627,6 +7635,7 @@ dependencies = [
  "clap",
  "common",
  "console 0.1.0",
+ "dcl-satellite-tiles",
  "ddsfile",
  "draco-oxide-core",
  "draco-oxide-decoder",

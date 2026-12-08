@@ -33,7 +33,8 @@ class KeyTest(unittest.TestCase):
         self.git('config', 'gc.auto', '0')
         for name, text in {'rendering/bevy-explorer/vendor/bevy_dui/src/lib.rs': 'pub fn layout() {}\n',
                            'library/vendor/rusty_enet/src/lib.rs': 'pub fn host() {}\n',
-                           'rendering/bevy-explorer/source/vendor/basisu/src/lib.rs': 'pub fn transcode() {}\n',
+                           'library/vendor/basisu/src/lib.rs': 'pub fn transcode() {}\n',
+                           'library/dcl-satellite-tiles/src/lib.rs': 'pub fn tile_jpeg() {}\n',
                            'rendering/bevy-explorer/scene-runtime/scene_rewrite/src/lib.rs': 'pub fn rewrite() {}\n',
                            'rendering/bevy-explorer/source/Cargo.lock': 'version = 4\n',
                            'rendering/bevy-explorer/source/Cargo.toml': '[workspace]\nmembers = ["crates/*"]\n',
@@ -109,7 +110,8 @@ class KeyTest(unittest.TestCase):
                            ('.cargo/config.toml', '[build]\nrustflags = ["-Cdebuginfo=0"]\n'),
                            ('rendering/bevy-explorer/vendor/bevy_dui/src/lib.rs', 'pub fn layout() { }\n'),
                            ('library/vendor/rusty_enet/src/lib.rs', 'pub fn host() { }\n'),
-                           ('rendering/bevy-explorer/source/vendor/basisu/src/lib.rs', 'pub fn transcode() { }\n'),
+                           ('library/vendor/basisu/src/lib.rs', 'pub fn transcode() { }\n'),
+                           ('library/dcl-satellite-tiles/src/lib.rs', 'pub fn tile_jpeg() { }\n'),
                            ('rendering/bevy-explorer/scene-runtime/scene_rewrite/src/lib.rs', 'pub fn rewrite() { }\n')):
             with self.subTest(name=name):
                 self.write(name, text)
@@ -601,7 +603,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertNotIn('prepare-native-cache.py', self.WORKFLOW)
 
     def test_native_jobs_restore_after_their_tool_steps_and_save_after_their_uploads(self):
-        for name, lane, last_tool, build in (('test', 'test', 'Export CEF distribution', 'cargo test --manifest-path vendor/basisu'),
+        for name, lane, last_tool, build in (('test', 'test', 'Export CEF distribution', 'cargo test --manifest-path ../../../library/vendor/basisu'),
                                              ('headless-smoke', 'headless', 'Install clang for webrtc-sys', 'build-headless.py'),
                                              ('clippy', 'clippy', 'Install clang for webrtc-sys', 'cargo clippy'),
                                              ('relay-wake', 'relay-wake', 'Install the pinned WASM binding generator and its test runner',

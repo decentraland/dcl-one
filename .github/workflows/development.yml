@@ -15,8 +15,6 @@ on:
       - 'tooling/tests/**'
       - 'tooling/migration/**'
       - 'services/catalyst/**'
-      # the engine's vendored Basis Universal transcoder, a path dependency of the explore crate
-      - 'rendering/bevy-explorer/source/vendor/basisu/**'
       # the node never links the scene CLI, but the workspace reads its manifest; sdk.yml lints its sources
       - 'apps/dcl-scene-cli/Cargo.toml'
       - 'library/**'

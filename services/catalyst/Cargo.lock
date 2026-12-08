@@ -2035,7 +2035,6 @@ dependencies = [
  "async-trait",
  "axum",
  "base64 0.23.1",
- "basisu",
  "bytes",
  "catalyst-chain-index",
  "catalyst-config",
@@ -2051,10 +2050,10 @@ dependencies = [
  "dcl-auth",
  "dcl-http",
  "dcl-metrics",
+ "dcl-satellite-tiles",
  "flate2",
  "futures",
  "hex",
- "image 0.25.10",
  "ipnet",
  "libc",
  "parking_lot",
@@ -3639,6 +3638,14 @@ version = "0.32.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "dcl-satellite-tiles"
+version = "0.1.0"
+dependencies = [
+ "basisu",
+ "image 0.25.10",
 ]
 
 [[package]]
