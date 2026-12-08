@@ -368,4 +368,16 @@ describe('the web catalogue pager', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Next page' }))
     expect(last).toHaveFocus()
   })
+
+  it('keeps the focus where the user moved it when the page arrives after they left the arrow', () => {
+    const onChange = vi.fn()
+    const { rerender } = render(<Pager variant="catalogue" page={10} count={12} onChange={onChange} />)
+    const next = screen.getByRole('button', { name: 'Next page' })
+    next.focus()
+    fireEvent.click(next)
+    const elsewhere = screen.getByRole('button', { name: '1' })
+    elsewhere.focus()
+    rerender(<Pager variant="catalogue" page={11} count={12} onChange={onChange} />)
+    expect(elsewhere).toHaveFocus()
+  })
 })

@@ -161,6 +161,10 @@ function CataloguePager({
   useLayoutEffect(() => {
     const direction = stepped.current
     stepped.current = null
+    const pressed = direction === 'previous' ? previousArrow.current : nextArrow.current
+    const focus = document.activeElement
+    // Only while the focus is still on that arrow, or was dropped by it: a late page change must not pull it back.
+    if (!direction || (focus !== pressed && focus !== document.body && focus !== null)) return
     if (direction === 'previous' && current === 0) nextArrow.current?.focus()
     if (direction === 'next' && current === count - 1) previousArrow.current?.focus()
   }, [current, count])
