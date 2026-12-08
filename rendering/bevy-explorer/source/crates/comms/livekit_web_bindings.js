@@ -479,7 +479,7 @@ const publishTails = new WeakMap();
 
 /**
  * Publishes after the participant's previous publish of the same reliability settled, so packets
- * leave in call order: concurrent `publishData` calls may overtake each other.
+ * leave in call order without relying on how the SDK handles concurrent `publishData` calls.
  *
  * @param {livekit.LocalParticipant} local_participant
  * @param {Uint8Array} payload

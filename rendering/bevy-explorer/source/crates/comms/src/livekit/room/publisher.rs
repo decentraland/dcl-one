@@ -18,7 +18,7 @@ use crate::livekit::LivekitRuntime;
 /// [`Self::try_recv_sent`].
 pub(super) struct DataPublisher {
     /// One queue per reliability, each drained by a task that awaits a publish before it submits
-    /// the next: the SDK completes concurrent publishes in any order. A lossy packet does not
+    /// the next: with one task per packet, the runtime may run a newer one first. A lossy packet does not
     /// wait behind a reliable one held back by a full data channel.
     #[cfg(not(target_arch = "wasm32"))]
     lanes: [Option<mpsc::UnboundedSender<(DataPacket, usize)>>; 2],
@@ -120,8 +120,7 @@ mod tests {
             move |packet: usize| {
                 let record = record.clone();
                 async move {
-                    // a publish that suspends, as the SDK's does on its connection and
-                    // data-channel handoffs, lets any concurrent one overtake it
+                    // the next publish must wait even when this one suspends
                     if packet.is_multiple_of(3) {
                         tokio::task::yield_now().await;
                     }
