@@ -1,18 +1,37 @@
 # Measured query workloads
 
+## Shared failures of cached reads (2026-12-07)
+
+The market read routes memoize some reads (`cache::TtlMap`): one request runs the read and the requests that arrive meanwhile wait for it. When that read failed, each waiter used to run it again, one after another, so under a stalled table request k answered at about k × the 10 s statement bound. Now the waiters of a failed read take its failure (DATABASE.md, "Read request statement bound").
+
+**Before,** in a local census with every table held under `ACCESS EXCLUSIVE` and every read route called at once: the catalogue routes that wait on the MANA/USD rate read answered one after another.
+
+| Route | Answered at |
+| --- | ---: |
+| `/v3/catalog/unified` | 10.0 s |
+| `/v3/catalog/items` | 20.0 s |
+| `/v3/catalog/related` | 30.0 s |
+| `/v3/catalog/trending` | 40.0 s |
+| `/v3/catalog/suggested` | 50.0 s |
+| `/v3/catalog/suggest` | over 60 s (the census's limit) |
+
+**After,** in the test `a_stalled_shared_read_answers_every_waiter_within_one_bound` (`economy.price_snapshots` held, two requests to each of those six routes at once): all twelve answer the bound's 503 within the bound plus 3 s, about 11 s for the whole test. The cut counter has 1 `statement_bound` (the request that ran the read) and 11 `shared`.
+
+**To measure after the deploy:** `sum by (route, reason) (rate(dcl_read_statements_cancelled_total[1h]))`. `shared` should only appear in the same 5 minutes as a `statement_bound` under the same `statement`. In the `shared` warn lines, look for leaders (`shared_from`) whose own line shows `bound_ms` near the 100 ms floor: that is the trade-off DATABASE.md describes.
+
 ## Read route statement bound (2026-12-07)
 
 Every statement a market read route runs is bounded at min(10 s, the time the request has left), on every connection the route takes (DATABASE.md, "Read request statement bound").
 
 **Series.**
 
-- `dcl_read_statements_cancelled_total{route, statement, reason}` counts **read requests with at least one cancelled statement** (SQLSTATE 57014).
-  - A request cut twice counts once, under its first cancelled statement. That keeps it comparable with the requests counted below.
+- `dcl_read_statements_cancelled_total{route, statement, reason}` counts **read requests with at least one cancelled statement** (SQLSTATE 57014), **or answered with another request's cut read**.
+  - A request cut twice counts once, under its first cut, whichever kind. That keeps it comparable with the requests counted below.
   - `route` is the matched template, as in `dcl_http_requests_total`.
-  - `statement` is a fixed name, or `unnamed`. The names: `profiles.tokens_v2`, `profiles.tokens_v1`, `names.owned`, `names.owned_many`, `names.owned_for_profiles`, `names.holders`, `nfts.total`, `nfts.page`, `catalogue.gate`, `publications.current`, `indexes.status` (the reads of `/v1/indexes`).
-  - `reason` is `statement_bound`.
+  - `statement` is a fixed name, or `unnamed`. The names: `profiles.tokens_v2`, `profiles.tokens_v1`, `names.owned`, `names.owned_many`, `names.owned_for_profiles`, `names.holders`, `nfts.total`, `nfts.page`, `catalogue.gate`, `publications.current`, `indexes.status` (the reads of `/v1/indexes`), `economy.mana_usd` (the MANA/USD rate the catalogue routes price with), `owned.copies` (the wearable and emote copies a wallet holds, which the owned-items routes read), `trades.pass` (the trades mirror's last complete pass, checked before a route reads `shop.trades`).
+  - `reason` is `statement_bound` when the request's own statement was cancelled. It is `shared` when the request waited on a cached read another request led and a cut ended that read; `statement` is then the leading request's.
 - `dcl_read_requests_total{route}` counts the requests served inside a read scope: the denominator of the cut ratio. It holds the same population as the counter above. `dcl_http_requests_total` also counts write POSTs on templates a GET shares.
-- One warn line per counted request: `read statement cancelled`, with `route`, `statement`, `reason`, `elapsed_ms` (since the request started), `bound_ms` (the session bound the request's last acquire set) and `request_id`. No SQL and no parameters.
+- One warn line per counted request: `read statement cancelled`, with `route`, `statement`, `reason`, `elapsed_ms` (since the request started), `bound_ms` (the session bound the request's last acquire set) and `request_id`. A `shared` line has `shared_from`, the leading request's id, in place of `bound_ms`. No SQL and no parameters.
 - Read responses echo `x-request-id`: the client's when it is 1 to 64 letters, digits and dashes, else `cf-ray`, else a generated id.
 
 **Before,** on the dev deployment's `pg_stat_statements` (reset 2026-10-19, read 2026-12-07 14:27Z, role `catalyst`). These are the statements read routes ran past about 5 s:
