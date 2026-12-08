@@ -2819,24 +2819,24 @@ impl PlayerBounds {
     pub const WALL_HALF_THICKNESS: f32 = 0.25;
     /// The answer to a request that would take the player off the set.
     pub const HELD: &'static str = "the player is held to its parcels";
-    /// How far apart [`Self::holds_path`] looks along a move.
-    const PATH_STEP: f32 = 0.1;
 
     /// Whether the parcel is one of the set.
     pub fn holds(&self, parcel: IVec2) -> bool {
         self.0.contains(&parcel)
     }
 
-    /// Whether a straight move from `from` to `to` stays on the set, every 0.1 m of it on a parcel
-    /// of the set, and ends with a body `radius` wide clear of the walls: a timed move carries the
-    /// player through the walls, with avatar physics off.
+    /// Whether a body `radius` wide moving straight from `from` to `to`, on the ground plane, starts
+    /// on the set and touches no wall, ends and thickness included, at any point of the way: a
+    /// timed move carries the player with avatar physics off, so the walls would not stop it. The
+    /// walls close the set's outline, so a sweep that starts on the set and meets none of them
+    /// stays on it. With `from` = `to`, whether the body may stand at `to`.
     pub fn holds_path(&self, from: Vec3, to: Vec3, radius: f32) -> bool {
-        let set: HashSet<IVec2> = self.0.iter().copied().collect();
-        let steps = ((to - from).xz().length() / Self::PATH_STEP).ceil() as u32;
-        (0..=steps).all(|i| {
-            let at = from.lerp(to, i as f32 / steps.max(1) as f32);
-            set.contains(&crate::partition::vec3_to_parcel(at))
-        }) && self.clear_of_walls(to, radius)
+        use crate::partition::vec3_to_parcel;
+        self.holds(vec3_to_parcel(from))
+            && self.holds(vec3_to_parcel(to))
+            && self.walls().iter().all(|(centre, half)| {
+                segment_box_distance(from.xz(), to.xz(), centre.xz(), half.xz()) > radius
+            })
     }
 
     /// The centre and half extents (bevy: x east, y up, z south) of one wall per parcel edge that
@@ -2886,9 +2886,52 @@ impl PlayerBounds {
     /// included, measured on the ground plane: the walls rise through any height a scene reaches.
     pub fn clear_of_walls(&self, position: Vec3, radius: f32) -> bool {
         self.walls().iter().all(|(centre, half)| {
-            let gap = ((position.xz() - centre.xz()).abs() - half.xz()).max(Vec2::ZERO);
-            gap.length() > radius
+            segment_box_distance(position.xz(), position.xz(), centre.xz(), half.xz()) > radius
         })
+    }
+}
+
+/// The distance between the segment `a`–`b` and the box `centre` ± `half`, in the plane: 0 when
+/// they meet (and when a coordinate is not a number, so a bad position never passes for clear).
+/// Apart, the nearest points are an end of the segment and the box, or a corner of the box and the
+/// segment.
+fn segment_box_distance(a: Vec2, b: Vec2, centre: Vec2, half: Vec2) -> f32 {
+    let (min, max) = (centre - half, centre + half);
+    let travel = b - a;
+    // where the segment is inside both slabs of the box (Liang–Barsky)
+    let (mut enter, mut leave) = (0.0f32, 1.0f32);
+    let mut meets = true;
+    for axis in 0..2 {
+        if travel[axis] == 0.0 {
+            meets &= a[axis] >= min[axis] && a[axis] <= max[axis];
+        } else {
+            let (t0, t1) = (
+                (min[axis] - a[axis]) / travel[axis],
+                (max[axis] - a[axis]) / travel[axis],
+            );
+            enter = enter.max(t0.min(t1));
+            leave = leave.min(t0.max(t1));
+        }
+    }
+    let gap = |p: Vec2| ((p - centre).abs() - half).max(Vec2::ZERO).length();
+    let to_segment = |p: Vec2| {
+        let along = travel.length_squared();
+        let t = if along > 0.0 {
+            ((p - a).dot(travel) / along).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        (a + travel * t - p).length()
+    };
+    let corners = [min, max, Vec2::new(min.x, max.y), Vec2::new(max.x, min.y)];
+    let distance = corners
+        .into_iter()
+        .map(to_segment)
+        .fold(gap(a).min(gap(b)), f32::min);
+    if (meets && enter <= leave) || distance.is_nan() {
+        0.0
+    } else {
+        distance
     }
 }
 

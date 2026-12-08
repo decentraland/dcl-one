@@ -100,6 +100,57 @@ mod tests {
         }
     }
 
+    /// The avatar's radius, as the walls meet it.
+    const RADIUS: f32 = common::dynamics::PLAYER_COLLIDER_RADIUS;
+
+    /// x, z on the ground, as bevy lays out parcel (x, y): x east, z south.
+    fn at(x: f32, z: f32) -> Vec3 {
+        Vec3::new(x, 0.0, z)
+    }
+
+    #[test]
+    fn a_move_across_an_estates_inner_corner_is_refused_both_ways() {
+        // an L of (0,0), (1,0), (1,1) round the corner at x 16, z -16, with (0,1) left out
+        let ell = PlayerBounds(vec![IVec2::ZERO, IVec2::X, IVec2::ONE]);
+        // from (0,0)'s middle to just past (1,1)'s: the line crosses (0,1) for a moment, between
+        // any two points 0.1 m apart
+        assert!(!ell.holds_path(at(8.0, -8.0), at(24.0, -24.02), RADIUS));
+        // to just short of it the middle stays on the L, but the body grazes the end of a wall
+        assert!(!ell.holds_path(at(8.0, -8.0), at(24.0, -23.9), RADIUS));
+        // and back
+        assert!(!ell.holds_path(at(24.0, -23.9), at(8.0, -8.0), RADIUS));
+        // the other diagonal: an L of (1,0), (0,0), (0,1), with (1,1) left out
+        let mirrored = PlayerBounds(vec![IVec2::X, IVec2::ZERO, IVec2::Y]);
+        assert!(!mirrored.holds_path(at(24.0, -8.0), at(8.0, -24.0), RADIUS));
+        assert!(!mirrored.holds_path(at(8.0, -24.0), at(24.0, -8.0), RADIUS));
+        // round the corner, leg by leg, over the edges the parcels share, which have no wall
+        assert!(ell.holds_path(at(8.0, -8.0), at(24.0, -8.0), RADIUS));
+        assert!(ell.holds_path(at(24.0, -8.0), at(24.0, -24.0), RADIUS));
+        assert!(mirrored.holds_path(at(24.0, -8.0), at(8.0, -8.0), RADIUS));
+        assert!(mirrored.holds_path(at(8.0, -8.0), at(8.0, -24.0), RADIUS));
+    }
+
+    #[test]
+    fn a_move_keeps_the_body_clear_of_every_wall_on_the_way() {
+        let one = PlayerBounds(vec![IVec2::ZERO]);
+        // along the south wall, close enough for the body to touch it, though both ends are clear
+        assert!(one.holds_path(at(4.0, -8.0), at(12.0, -8.0), RADIUS));
+        assert!(!one.holds_path(at(4.0, -0.5), at(12.0, -0.5), RADIUS));
+        assert!(one.holds_path(at(4.0, -0.7), at(12.0, -0.7), RADIUS));
+        // out through a wall and back onto the set
+        let apart = PlayerBounds(vec![IVec2::ZERO, IVec2::new(2, 0)]);
+        assert!(!apart.holds_path(at(8.0, -8.0), at(40.0, -8.0), RADIUS));
+        // standing still: whether the body fits there
+        assert!(one.holds_path(at(8.0, -8.0), at(8.0, -8.0), RADIUS));
+        assert!(!one.holds_path(at(0.4, -8.0), at(0.4, -8.0), RADIUS));
+        // off the set at either end
+        assert!(!one.holds_path(at(8.0, -8.0), at(24.0, -8.0), RADIUS));
+        assert!(!one.holds_path(at(24.0, -8.0), at(8.0, -8.0), RADIUS));
+        // a position that is not a number is never clear
+        assert!(!one.holds_path(at(8.0, -8.0), at(f32::NAN, -8.0), RADIUS));
+        assert!(!one.clear_of_walls(at(f32::NAN, -8.0), RADIUS));
+    }
+
     #[test]
     fn the_outermost_parcels_get_their_walls() {
         // the furthest coordinate `--bounds` takes (system_api_types' BOUNDS_MAX_COORD)
