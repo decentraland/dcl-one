@@ -2299,6 +2299,10 @@
           "kind": "regular"
         },
         {
+          "name": "pack-coins.webp",
+          "kind": "regular"
+        },
+        {
           "name": "pack-stack1.webp",
           "kind": "regular"
         },
@@ -9648,6 +9652,10 @@
           "kind": "directory"
         },
         {
+          "name": "CreditsCard",
+          "kind": "directory"
+        },
+        {
           "name": "DateField",
           "kind": "directory"
         },
@@ -10425,6 +10433,27 @@
         },
         {
           "name": "CountBadge.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/CreditsCard",
+      "entries": [
+        {
+          "name": "CreditsCard.figma.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "CreditsCard.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "CreditsCard.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "CreditsCard.tsx",
           "kind": "regular"
         }
       ]
@@ -13286,7 +13315,7 @@
     },
     {
       "path": "library/explorer-core/features/auth/sso.ts",
-      "sha256": "5171624de93ccfc33cc4fc8d38d22d5e4d30d7ab37436cf5a859981d512807a9"
+      "sha256": "d345ee144031df33135400d24807aaca01b501fc8bc7d2e5eb151a04389e7608"
     },
     {
       "path": "library/explorer-core/features/auth/thirdweb.ts",
@@ -13750,7 +13779,7 @@
     },
     {
       "path": "library/explorer-core/test/analytics.test.ts",
-      "sha256": "d5220274b9b7c01c6045104cc1e904b5bc6efc76fa7897bb76fe4e23b2a56e65"
+      "sha256": "af766b61c1dcf70daef8b96543a4c26ca4969c5b3a3b757a3fd1706c41b1ec63"
     },
     {
       "path": "library/explorer-core/test/atlas.test.ts",
@@ -14409,12 +14438,12 @@
       "sha256": "1518ed9edb8f5ea4d2347397f259927bd8e223c7357814fb813a17c5d3c1ca7f"
     },
     {
-      "path": "library/ui/apps/hud/assets/credits/pack-stack1.webp",
-      "sha256": "77edac0ed908846afa470f82ef8b400a2a71237869531c3db35f74abd941fccf"
+      "path": "library/ui/apps/hud/assets/credits/pack-coins.webp",
+      "sha256": "f3555af07b4b844df8d1e9c4c49d60b5e5c8616a314fc7b7d8c5a827771cf166"
     },
     {
-      "path": "library/ui/apps/hud/assets/credits/pack-stack2.webp",
-      "sha256": "780327bd78bd875e982b58db25de7e4e0dfda9044a3212cc9c0fbfa94281e9d9"
+      "path": "library/ui/apps/hud/assets/credits/pack-stack1.webp",
+      "sha256": "77edac0ed908846afa470f82ef8b400a2a71237869531c3db35f74abd941fccf"
     },
     {
       "path": "library/ui/apps/hud/assets/credits/pack-stack3.webp",
@@ -15946,11 +15975,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/credits/CreditsTopUpPanel.module.css",
-      "sha256": "eb13a692097f9e70f63dd9044b9dd51eb3a0c1ee8248f196aee0190c0b5574a8"
+      "sha256": "24876caaeb94be0cc95036b64db5f47a1dfb3ec51d4f189e6bca6dd01a7ea0c9"
     },
     {
       "path": "library/ui/apps/hud/features/credits/CreditsTopUpPanel.tsx",
-      "sha256": "9eada0c24d2945429e4ca8e712df75941caf1c99da36f8e4619a0ee4c01cfdb0"
+      "sha256": "7694121e519089b54b3d4a4e07e440171c43d655800e3ac484d65b4468a793cf"
     },
     {
       "path": "library/ui/apps/hud/features/credits/topUpTypes.ts",
@@ -17262,7 +17291,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/creditsTopUpPanel.test.tsx",
-      "sha256": "e44964d6458af438174c5745a779028d2008c77d08dc3f23bd974be545fb31bc"
+      "sha256": "d20bb31780f2715ea60234a0c4f79a467527673fd775614d2b4623b305e8c18c"
     },
     {
       "path": "library/ui/apps/hud/test/design.ported.test.tsx",
@@ -18563,6 +18592,14 @@
     {
       "path": "library/ui/apps/shop/ui/ShopHome.tsx",
       "sha256": "98709527aa4a7c205312e53dcad154fd54be2632ef3851fc570dc945d1dac40d"
+    },
+    {
+      "path": "library/ui/apps/shop/ui/ShopModal.module.css",
+      "sha256": "4f03a506eb085c4f9d30c3fea17a4635dde9e9f4f594f75cda66eb2c0b3accd7"
+    },
+    {
+      "path": "library/ui/apps/shop/ui/ShopModal.tsx",
+      "sha256": "71731b5d720d29e983458bb211c1c04bb17397fe0f95979b0969394c0de710af"
     },
     {
       "path": "library/ui/apps/shop/ui/ShopNameArt.module.css",
@@ -20429,6 +20466,14 @@
       "sha256": "e4d4e419272750efa3ccecbf741599a644772f1cefeca3dea8fc742bd3c0ba03"
     },
     {
+      "path": "library/ui/components/CreditsCard/CreditsCard.module.css",
+      "sha256": "786d5fd5d43aca1f6dfea9654af33314e970e5c329ebc63205efef456a3e0002"
+    },
+    {
+      "path": "library/ui/components/CreditsCard/CreditsCard.tsx",
+      "sha256": "bccce846d403f890c4ead6265dad9fe85a53e54124b2e4cc0a83e71a6e4a5535"
+    },
+    {
       "path": "library/ui/components/DateField/DateField.module.css",
       "sha256": "a29ae9079a132c16a2392d5fb475c9079622e71ea757d850bc3f2ee422585773"
     },
@@ -21146,7 +21191,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "0b661067064b8277540c1baea8e1935deb9607b55592030af19f2b76e0449946"
+      "sha256": "3b6a63ab766d679daae7ef94af7320c5ca11c209b77af6501db2c301eebee5f3"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -31752,32 +31797,32 @@
     },
     {
       "from": "library/ui/apps/hud/features/credits/CreditsTopUpPanel.tsx",
-      "to": "library/ui/apps/hud/assets/credits/pack-stack1.webp",
+      "to": "library/ui/apps/hud/assets/credits/pack-coins.webp",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/credits/CreditsTopUpPanel.tsx",
-      "to": "library/ui/apps/hud/assets/credits/pack-stack1.webp",
+      "to": "library/ui/apps/hud/assets/credits/pack-coins.webp",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/credits/CreditsTopUpPanel.tsx",
-      "to": "library/ui/apps/hud/assets/credits/pack-stack1.webp",
+      "to": "library/ui/apps/hud/assets/credits/pack-coins.webp",
       "kind": "test:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/credits/CreditsTopUpPanel.tsx",
-      "to": "library/ui/apps/hud/assets/credits/pack-stack2.webp",
+      "to": "library/ui/apps/hud/assets/credits/pack-stack1.webp",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/credits/CreditsTopUpPanel.tsx",
-      "to": "library/ui/apps/hud/assets/credits/pack-stack2.webp",
+      "to": "library/ui/apps/hud/assets/credits/pack-stack1.webp",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/credits/CreditsTopUpPanel.tsx",
-      "to": "library/ui/apps/hud/assets/credits/pack-stack2.webp",
+      "to": "library/ui/apps/hud/assets/credits/pack-stack1.webp",
       "kind": "test:runtime"
     },
     {
@@ -31868,6 +31913,21 @@
     {
       "from": "library/ui/apps/hud/features/credits/CreditsTopUpPanel.tsx",
       "to": "library/ui/apps/hud/features/credits/useCredits.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/credits/CreditsTopUpPanel.tsx",
+      "to": "library/ui/apps/shop/ui/ShopModal.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/credits/CreditsTopUpPanel.tsx",
+      "to": "library/ui/apps/shop/ui/ShopModal.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/credits/CreditsTopUpPanel.tsx",
+      "to": "library/ui/apps/shop/ui/ShopModal.tsx",
       "kind": "test:runtime"
     },
     {
@@ -66566,6 +66626,36 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/shop/ui/ShopModal.tsx",
+      "to": "library/ui/apps/shop/ui/ShopModal.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ui/ShopModal.tsx",
+      "to": "library/ui/apps/shop/ui/ShopModal.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ui/ShopModal.tsx",
+      "to": "library/ui/apps/shop/ui/ShopModal.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ui/ShopModal.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ui/ShopModal.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ui/ShopModal.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/shop/ui/ShopNameCard.module.css",
       "to": "library/ui/apps/shop/ui/ShopNameArt.module.css",
       "kind": "native:composes"
@@ -77546,6 +77636,81 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/CreditsCard/CreditsCard.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsCard/CreditsCard.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsCard/CreditsCard.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsCard/CreditsCard.tsx",
+      "to": "library/ui/components/CreditsCard/CreditsCard.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsCard/CreditsCard.tsx",
+      "to": "library/ui/components/CreditsCard/CreditsCard.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsCard/CreditsCard.tsx",
+      "to": "library/ui/components/CreditsCard/CreditsCard.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsCard/CreditsCard.tsx",
+      "to": "library/ui/components/QuantityStepper/QuantityStepper.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsCard/CreditsCard.tsx",
+      "to": "library/ui/components/QuantityStepper/QuantityStepper.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsCard/CreditsCard.tsx",
+      "to": "library/ui/components/QuantityStepper/QuantityStepper.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsCard/CreditsCard.tsx",
+      "to": "library/ui/components/Tag/Tag.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsCard/CreditsCard.tsx",
+      "to": "library/ui/components/Tag/Tag.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsCard/CreditsCard.tsx",
+      "to": "library/ui/components/Tag/Tag.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsCard/CreditsCard.tsx",
+      "to": "library/ui/foundations/icons/shop.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsCard/CreditsCard.tsx",
+      "to": "library/ui/foundations/icons/shop.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsCard/CreditsCard.tsx",
+      "to": "library/ui/foundations/icons/shop.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/DateField/DateField.tsx",
       "to": "library/ui/components/DateField/DateField.module.css",
       "kind": "native:runtime"
@@ -80948,6 +81113,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/CountBadge/CountBadge.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/CreditsCard/CreditsCard.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/CreditsCard/CreditsCard.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/CreditsCard/CreditsCard.tsx",
       "kind": "test:runtime"
     },
     {
@@ -86857,6 +87037,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/shop/ui/ShopModal.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/shop/ui/ShopNameCard.tsx",
       "kind": "type"
     },
@@ -87678,6 +87863,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/CountBadge/CountBadge.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/CreditsCard/CreditsCard.tsx",
       "kind": "type"
     },
     {
@@ -89702,32 +89892,32 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/credits/pack-stack1.webp",
+      "to": "library/ui/apps/hud/assets/credits/pack-coins.webp",
       "kind": "native:asset"
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/credits/pack-stack1.webp",
+      "to": "library/ui/apps/hud/assets/credits/pack-coins.webp",
       "kind": "production:asset"
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/credits/pack-stack1.webp",
+      "to": "library/ui/apps/hud/assets/credits/pack-coins.webp",
       "kind": "test:asset"
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/credits/pack-stack2.webp",
+      "to": "library/ui/apps/hud/assets/credits/pack-stack1.webp",
       "kind": "native:asset"
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/credits/pack-stack2.webp",
+      "to": "library/ui/apps/hud/assets/credits/pack-stack1.webp",
       "kind": "production:asset"
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/credits/pack-stack2.webp",
+      "to": "library/ui/apps/hud/assets/credits/pack-stack1.webp",
       "kind": "test:asset"
     },
     {

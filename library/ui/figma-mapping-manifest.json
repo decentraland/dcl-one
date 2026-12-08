@@ -12973,6 +12973,465 @@
       ]
     },
     {
+      "setId": "18079:303742",
+      "name": "credits-card",
+      "page": "",
+      "kind": "set",
+      "properties": {
+        "actions": {
+          "type": "VARIANT",
+          "default": "button",
+          "options": [
+            "stepper",
+            "button"
+          ]
+        },
+        "amount#3367:0": {
+          "type": "TEXT",
+          "default": "260"
+        },
+        "platform": {
+          "type": "VARIANT",
+          "default": "web",
+          "options": [
+            "web",
+            "explorer"
+          ]
+        },
+        "price#3367:13": {
+          "type": "TEXT",
+          "default": "$29.99"
+        },
+        "recommended#3367:26": {
+          "type": "BOOLEAN",
+          "default": false
+        },
+        "size": {
+          "type": "VARIANT",
+          "default": "md",
+          "options": [
+            "md",
+            "lg"
+          ]
+        },
+        "state": {
+          "type": "VARIANT",
+          "default": "default",
+          "options": [
+            "default",
+            "hover",
+            "selected"
+          ]
+        },
+        "viewport": {
+          "type": "VARIANT",
+          "default": "desktop",
+          "options": [
+            "desktop",
+            "mobile"
+          ]
+        }
+      },
+      "variants": [
+        {
+          "id": "18079:303743",
+          "name": "actions=stepper, state=default, viewport=desktop, size=md, platform=web",
+          "props": {
+            "actions": "stepper",
+            "platform": "web",
+            "size": "md",
+            "state": "default",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18079:303755",
+          "name": "actions=stepper, state=hover, viewport=desktop, size=md, platform=web",
+          "props": {
+            "actions": "stepper",
+            "platform": "web",
+            "size": "md",
+            "state": "hover",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18079:303767",
+          "name": "actions=stepper, state=selected, viewport=desktop, size=md, platform=web",
+          "props": {
+            "actions": "stepper",
+            "platform": "web",
+            "size": "md",
+            "state": "selected",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18079:303779",
+          "name": "actions=button, state=default, viewport=desktop, size=md, platform=web",
+          "props": {
+            "actions": "button",
+            "platform": "web",
+            "size": "md",
+            "state": "default",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18079:303791",
+          "name": "actions=button, state=hover, viewport=desktop, size=md, platform=web",
+          "props": {
+            "actions": "button",
+            "platform": "web",
+            "size": "md",
+            "state": "hover",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18079:303803",
+          "name": "actions=button, state=selected, viewport=desktop, size=md, platform=web",
+          "props": {
+            "actions": "button",
+            "platform": "web",
+            "size": "md",
+            "state": "selected",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18079:303815",
+          "name": "actions=stepper, state=default, viewport=mobile, size=md, platform=web",
+          "props": {
+            "actions": "stepper",
+            "platform": "web",
+            "size": "md",
+            "state": "default",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "18079:303828",
+          "name": "actions=stepper, state=hover, viewport=mobile, size=md, platform=web",
+          "props": {
+            "actions": "stepper",
+            "platform": "web",
+            "size": "md",
+            "state": "hover",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "18079:303841",
+          "name": "actions=stepper, state=selected, viewport=mobile, size=md, platform=web",
+          "props": {
+            "actions": "stepper",
+            "platform": "web",
+            "size": "md",
+            "state": "selected",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "18079:303854",
+          "name": "actions=button, state=default, viewport=mobile, size=md, platform=web",
+          "props": {
+            "actions": "button",
+            "platform": "web",
+            "size": "md",
+            "state": "default",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "18079:303867",
+          "name": "actions=button, state=hover, viewport=mobile, size=md, platform=web",
+          "props": {
+            "actions": "button",
+            "platform": "web",
+            "size": "md",
+            "state": "hover",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "18079:303880",
+          "name": "actions=button, state=selected, viewport=mobile, size=md, platform=web",
+          "props": {
+            "actions": "button",
+            "platform": "web",
+            "size": "md",
+            "state": "selected",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "18174:3412",
+          "name": "actions=stepper, state=default, viewport=desktop, size=lg, platform=web",
+          "props": {
+            "actions": "stepper",
+            "platform": "web",
+            "size": "lg",
+            "state": "default",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18174:3448",
+          "name": "actions=stepper, state=hover, viewport=desktop, size=lg, platform=web",
+          "props": {
+            "actions": "stepper",
+            "platform": "web",
+            "size": "lg",
+            "state": "hover",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18174:3484",
+          "name": "actions=stepper, state=selected, viewport=desktop, size=lg, platform=web",
+          "props": {
+            "actions": "stepper",
+            "platform": "web",
+            "size": "lg",
+            "state": "selected",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18174:3520",
+          "name": "actions=button, state=default, viewport=desktop, size=lg, platform=web",
+          "props": {
+            "actions": "button",
+            "platform": "web",
+            "size": "lg",
+            "state": "default",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18174:3556",
+          "name": "actions=button, state=hover, viewport=desktop, size=lg, platform=web",
+          "props": {
+            "actions": "button",
+            "platform": "web",
+            "size": "lg",
+            "state": "hover",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18174:3589",
+          "name": "actions=button, state=selected, viewport=desktop, size=lg, platform=web",
+          "props": {
+            "actions": "button",
+            "platform": "web",
+            "size": "lg",
+            "state": "selected",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18174:3622",
+          "name": "actions=stepper, state=default, viewport=desktop, size=md, platform=explorer",
+          "props": {
+            "actions": "stepper",
+            "platform": "explorer",
+            "size": "md",
+            "state": "default",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18174:3658",
+          "name": "actions=stepper, state=hover, viewport=desktop, size=md, platform=explorer",
+          "props": {
+            "actions": "stepper",
+            "platform": "explorer",
+            "size": "md",
+            "state": "hover",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18174:3694",
+          "name": "actions=stepper, state=selected, viewport=desktop, size=md, platform=explorer",
+          "props": {
+            "actions": "stepper",
+            "platform": "explorer",
+            "size": "md",
+            "state": "selected",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18174:3730",
+          "name": "actions=button, state=default, viewport=desktop, size=md, platform=explorer",
+          "props": {
+            "actions": "button",
+            "platform": "explorer",
+            "size": "md",
+            "state": "default",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18174:3763",
+          "name": "actions=button, state=hover, viewport=desktop, size=md, platform=explorer",
+          "props": {
+            "actions": "button",
+            "platform": "explorer",
+            "size": "md",
+            "state": "hover",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18174:3796",
+          "name": "actions=button, state=selected, viewport=desktop, size=md, platform=explorer",
+          "props": {
+            "actions": "button",
+            "platform": "explorer",
+            "size": "md",
+            "state": "selected",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18174:3829",
+          "name": "actions=stepper, state=default, viewport=mobile, size=md, platform=explorer",
+          "props": {
+            "actions": "stepper",
+            "platform": "explorer",
+            "size": "md",
+            "state": "default",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "18174:3870",
+          "name": "actions=stepper, state=hover, viewport=mobile, size=md, platform=explorer",
+          "props": {
+            "actions": "stepper",
+            "platform": "explorer",
+            "size": "md",
+            "state": "hover",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "18174:3911",
+          "name": "actions=stepper, state=selected, viewport=mobile, size=md, platform=explorer",
+          "props": {
+            "actions": "stepper",
+            "platform": "explorer",
+            "size": "md",
+            "state": "selected",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "18174:3952",
+          "name": "actions=button, state=default, viewport=mobile, size=md, platform=explorer",
+          "props": {
+            "actions": "button",
+            "platform": "explorer",
+            "size": "md",
+            "state": "default",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "18174:3984",
+          "name": "actions=button, state=hover, viewport=mobile, size=md, platform=explorer",
+          "props": {
+            "actions": "button",
+            "platform": "explorer",
+            "size": "md",
+            "state": "hover",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "18174:4016",
+          "name": "actions=button, state=selected, viewport=mobile, size=md, platform=explorer",
+          "props": {
+            "actions": "button",
+            "platform": "explorer",
+            "size": "md",
+            "state": "selected",
+            "viewport": "mobile"
+          }
+        },
+        {
+          "id": "18174:4048",
+          "name": "actions=stepper, state=default, viewport=desktop, size=lg, platform=explorer",
+          "props": {
+            "actions": "stepper",
+            "platform": "explorer",
+            "size": "lg",
+            "state": "default",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18174:4084",
+          "name": "actions=stepper, state=hover, viewport=desktop, size=lg, platform=explorer",
+          "props": {
+            "actions": "stepper",
+            "platform": "explorer",
+            "size": "lg",
+            "state": "hover",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18174:4120",
+          "name": "actions=stepper, state=selected, viewport=desktop, size=lg, platform=explorer",
+          "props": {
+            "actions": "stepper",
+            "platform": "explorer",
+            "size": "lg",
+            "state": "selected",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18174:4156",
+          "name": "actions=button, state=default, viewport=desktop, size=lg, platform=explorer",
+          "props": {
+            "actions": "button",
+            "platform": "explorer",
+            "size": "lg",
+            "state": "default",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18174:4189",
+          "name": "actions=button, state=hover, viewport=desktop, size=lg, platform=explorer",
+          "props": {
+            "actions": "button",
+            "platform": "explorer",
+            "size": "lg",
+            "state": "hover",
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "18174:4222",
+          "name": "actions=button, state=selected, viewport=desktop, size=lg, platform=explorer",
+          "props": {
+            "actions": "button",
+            "platform": "explorer",
+            "size": "lg",
+            "state": "selected",
+            "viewport": "desktop"
+          }
+        }
+      ]
+    },
+    {
       "setId": "18047:653",
       "name": "web-modal/no-title-bar/image/one-button/desktop",
       "page": "",
