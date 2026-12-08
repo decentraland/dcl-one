@@ -1,4 +1,4 @@
-import { storageRequest } from '../storage-request'
+import { deleteValue, getValue, listValues, setValue } from '../storage-request'
 import type { FetchResult } from '../utils'
 import { assertIsServer } from '../utils'
 import type { GetOptions, GetValuesOptions, GetValuesResult, SetOptions, StorageConfigState } from './constants'
@@ -95,12 +95,7 @@ export const createPlayerStorage = (config: StorageConfigState = createStorageCo
   async function executeSet(address: string, key: string, ck: string, body: string): Promise<boolean> {
     let result: FetchResult<unknown>
     try {
-      result = await storageRequest({
-        method: 'PUT',
-        path: `/players/${encodeURIComponent(address)}/values/${encodeURIComponent(key)}`,
-        body,
-        contentType: 'application/json'
-      })
+      result = await setValue(key, body, { player: address })
     } catch (error) {
       cache.delete(ck)
       console.error(`Failed to set player storage value '${key}' for '${address}': ${errorMessage(error)}`)
@@ -126,10 +121,7 @@ export const createPlayerStorage = (config: StorageConfigState = createStorageCo
   async function executeDelete(address: string, key: string, ck: string): Promise<boolean> {
     let result: FetchResult<unknown>
     try {
-      result = await storageRequest({
-        method: 'DELETE',
-        path: `/players/${encodeURIComponent(address)}/values/${encodeURIComponent(key)}`
-      })
+      result = await deleteValue(key, { player: address })
     } catch (error) {
       cache.delete(ck)
       throw new Error(`Failed to delete player storage value '${key}' for '${address}': ${errorMessage(error)}`)
@@ -181,10 +173,7 @@ export const createPlayerStorage = (config: StorageConfigState = createStorageCo
         try {
           let result: FetchResult<{ value: T }>
           try {
-            result = await storageRequest<{ value: T }>({
-              method: 'GET',
-              path: `/players/${encodeURIComponent(address)}/values/${encodeURIComponent(key)}`
-            })
+            result = await getValue<T>(key, { player: address })
           } catch (error) {
             throw new Error(`Failed to get player storage value '${key}' for '${address}': ${errorMessage(error)}`)
           }
@@ -201,7 +190,7 @@ export const createPlayerStorage = (config: StorageConfigState = createStorageCo
             throw new Error(`Failed to get player storage value '${key}' for '${address}': ${errorMessage(error)}`)
           }
 
-          // wrapSignedFetch parses an empty 2xx body as {}: a missing value is a fault, not an absence.
+          // An empty 2xx body parses as {}: a missing value is a fault, not an absence.
           if (!data || data.value === undefined) {
             throw new Error(`Failed to get player storage value '${key}' for '${address}': response carried no value`)
           }
@@ -261,30 +250,10 @@ export const createPlayerStorage = (config: StorageConfigState = createStorageCo
       assertPlayerAddress(address, 'Storage.player.getValues()')
 
       const { prefix, limit, offset } = options ?? {}
-      const parts: string[] = []
-
-      if (!!prefix) {
-        parts.push(`prefix=${encodeURIComponent(prefix)}`)
-      }
-
-      if (!!limit) {
-        parts.push(`limit=${limit}`)
-      }
-
-      if (!!offset) {
-        parts.push(`offset=${offset}`)
-      }
-
-      const query = parts.join('&')
-
       const watcher = cache.watch()
       let result: FetchResult<GetValuesResult>
       try {
-        result = await storageRequest<GetValuesResult>({
-          method: 'GET',
-          path: `/players/${encodeURIComponent(address)}/values`,
-          query
-        })
+        result = await listValues({ prefix, limit, offset, player: address })
       } catch (error) {
         throw new Error(`Failed to get player storage values for '${address}': ${errorMessage(error)}`)
       } finally {
