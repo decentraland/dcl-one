@@ -1,13 +1,16 @@
 use std::{cell::RefCell, rc::Rc};
 
-use bevy::log::debug;
+use bevy::log::{debug, warn};
 use common::{
     rpc::{RpcCall, RpcStreamReceiver, RpcStreamSender},
     util::AsH160,
 };
 use serde::{Deserialize, Serialize};
 
-use dcl_types::{CommsMessageType, RpcCalls, SceneResourceCounters};
+use dcl_types::{
+    interface::crdt_context::CrdtContext, CommsMessageType, RpcCalls, SceneElapsedTime,
+    SceneLogLevel, SceneLogMessage, SceneResourceCounters,
+};
 
 use super::State;
 
@@ -33,6 +36,33 @@ pub(crate) fn try_spend_budget(state: &mut impl State) -> bool {
     }
     budget.sent += 1;
     true
+}
+
+// Set once a scene has been told it sent an oversized binary message.
+struct OversizedBinaryWarned;
+
+/// Refuses only this message: an error would end the scene's send loop, losing the rest of the
+/// batch and the tick's receive.
+fn refuse_oversized_binary(state: &mut impl State, len: usize) {
+    if state.has::<OversizedBinaryWarned>() {
+        debug!("scene binary message dropped ({len} > {MAX_BINARY_MESSAGE_BYTES} bytes)");
+        return;
+    }
+    state.put(OversizedBinaryWarned);
+    let scene = state
+        .try_borrow::<CrdtContext>()
+        .map(|context| context.hash.clone())
+        .unwrap_or_default();
+    let message = format!(
+        "binary message of {len} bytes not sent: the limit is {MAX_BINARY_MESSAGE_BYTES} bytes \
+         (warned once per scene)"
+    );
+    warn!("scene {scene}: {message}");
+    let time = state.try_borrow::<SceneElapsedTime>().map(|time| time.0);
+    let has_log = state.has::<Vec<SceneLogMessage>>() && state.has::<SceneResourceCounters>();
+    if let Some(time) = time.filter(|_| has_log) {
+        super::push_scene_log(state, SceneLogLevel::SceneError, message, time);
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -77,13 +107,11 @@ pub async fn op_comms_send_binary_single(
     recipient: Option<String>,
 ) -> Result<(), anyhow::Error> {
     debug!("op_comms_send_binary_single");
-    if message.as_ref().len() > MAX_BINARY_MESSAGE_BYTES {
-        anyhow::bail!(
-            "message too large ({} > {MAX_BINARY_MESSAGE_BYTES} bytes)",
-            message.as_ref().len()
-        );
-    }
     let mut state = state.borrow_mut();
+    if message.as_ref().len() > MAX_BINARY_MESSAGE_BYTES {
+        refuse_oversized_binary(&mut *state, message.as_ref().len());
+        return Ok(());
+    }
     if !try_spend_budget(&mut *state) {
         anyhow::bail!("per-tick message budget exhausted ({MAX_SEND_MESSAGES_PER_TICK})");
     }
@@ -154,8 +182,9 @@ mod tests {
                 None,
             ))
         };
-        assert!(send(MAX_BINARY_MESSAGE_BYTES + 1).is_err());
+        assert!(send(MAX_BINARY_MESSAGE_BYTES + 1).is_ok());
         assert!(!state.borrow().has::<CommsSendBudget>());
+        assert!(state.borrow().borrow::<RpcCalls>().is_empty());
         assert!(send(MAX_BINARY_MESSAGE_BYTES).is_ok());
         assert_eq!(state.borrow().borrow::<CommsSendBudget>().sent, 1);
         assert_eq!(
@@ -165,5 +194,33 @@ mod tests {
                 .comms_bytes_out,
             MAX_BINARY_MESSAGE_BYTES as u64
         );
+    }
+
+    #[test]
+    fn an_oversized_binary_message_is_reported_once_to_the_scene_console() {
+        let mut state = TestState::default();
+        state.put(RpcCalls::default());
+        state.put(SceneResourceCounters::default());
+        state.put(SceneElapsedTime(1.0));
+        state.put(Vec::<SceneLogMessage>::default());
+        let state = Rc::new(RefCell::new(state));
+        for _ in 0..3 {
+            futures_lite::future::block_on(op_comms_send_binary_single(
+                state.clone(),
+                vec![0; MAX_BINARY_MESSAGE_BYTES + 1],
+                None,
+            ))
+            .unwrap();
+        }
+        let state = state.borrow();
+        let logs = state.borrow::<Vec<SceneLogMessage>>();
+        assert_eq!(logs.len(), 1);
+        assert!(matches!(logs[0].level, SceneLogLevel::SceneError));
+        assert!(logs[0]
+            .message
+            .contains(&format!("{} bytes", MAX_BINARY_MESSAGE_BYTES + 1)));
+        assert!(logs[0]
+            .message
+            .contains(&format!("{MAX_BINARY_MESSAGE_BYTES} bytes")));
     }
 }
