@@ -38,7 +38,9 @@ pub const DEFAULT_SNAPSHOT_INTERVAL: Duration = Duration::from_secs(300);
 /// intervals and three passes old across one failed pass: three is the
 /// smallest whole bound that keeps the counts through one failure, as long
 /// as three passes take less than one interval. After two failures in a row
-/// the wait is two intervals, and the snapshot reads as none.
+/// the wait is two intervals, and the snapshot reads as none. The bound uses
+/// this process's interval, not the collecting one's: every process on one
+/// database sets the same `PRESENCE_SNAPSHOT_INTERVAL_SECS`.
 pub const STALE_AFTER_INTERVALS: u32 = 3;
 const PARTICIPANTS_TTL: Duration = Duration::from_secs(30);
 const UNKNOWN_TTL: Duration = Duration::from_secs(15);

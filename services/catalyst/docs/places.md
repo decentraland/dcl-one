@@ -22,6 +22,8 @@ The collector must be on, or every count reads 0. It runs with `PRESENCE_COLLECT
 
 The collector takes a snapshot every `PRESENCE_SNAPSHOT_INTERVAL_SECS` (300 s by default) and Places caches it for 30 seconds. A snapshot older than three collector intervals counts as none. One failed pass is ridden out: the collector tries again one interval later, and the counts of the last good pass are served until then, as long as a pass takes well under a third of the interval. When the collector has stopped, or fails twice or more in a row (each further failure doubles the wait, up to an hour), every row answers 0 until a pass succeeds.
 
+Every process on one database must set the same `PRESENCE_SNAPSHOT_INTERVAL_SECS`, the replicas that do not collect included. The replica that holds the collector lease writes the snapshot at its own interval, and each replica bounds the snapshot's age by the interval it was configured with. A replica with a shorter interval than the collecting one reads a current snapshot as none for part of every cycle, so the same request answers real counts or 0 depending on which replica serves it. A replica with a longer one keeps serving a stopped collector's counts for longer.
+
 Some players are not counted:
 
 - Genesis City records the 100 busiest scenes of each pass. A place outside them answers 0.
