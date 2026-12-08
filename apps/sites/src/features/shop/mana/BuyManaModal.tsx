@@ -43,6 +43,8 @@ type Phase =
       read: OrderRead;
       reason: string | null;
       network: TransakNetwork;
+      /** What the widget's message said when it named the order: a failure or a cancellation, or null (success, a close). */
+      hint: "failed" | "cancelled" | null;
     };
 
 /**
@@ -149,8 +151,8 @@ export default function BuyManaModal({
     if (!widgetUrl) return;
     const origin = new URL(widgetUrl).origin;
     const opened = widgetNetwork;
-    const follow = (order: TransakOrderEvent) =>
-      setPhase({ kind: "status", outcome: "pending", order, read: {}, reason: null, network: opened });
+    const follow = (order: TransakOrderEvent, hint: "failed" | "cancelled" | null = null) =>
+      setPhase({ kind: "status", outcome: "pending", order, read: {}, reason: null, network: opened, hint });
     // The widget closed on an order it named: only the node knows whether it was paid (the widget may close before it
     // reports a payment), so one signed read decides. Waiting for payment is no purchase. Anything else, a read that
     // failed included, is followed, so a paid order never offers a second purchase. While the read runs, the frame
@@ -180,14 +182,15 @@ export default function BuyManaModal({
       orderRef.current = order;
       if (read.kind === "order-created") return;
       // Success, failure and cancellation alike are hints: an order the widget named is followed, and the node's read
-      // ends it. An event about an order it never named can't be read: say so rather than spin.
+      // ends it. A failure or cancellation is kept, so a read that still awaits payment ends on it (see the follow).
+      // An event about an order it never named can't be read: say so rather than spin.
       if (order) {
-        follow(order);
+        follow(order, read.kind === "order-failed" ? "failed" : read.kind === "order-cancelled" ? "cancelled" : null);
         return;
       }
       const outcome: ShopBuyManaOutcome =
         read.kind === "order-successful" ? "untracked" : read.kind === "order-failed" ? "failed" : "cancelled";
-      setPhase({ kind: "status", outcome, order: null, read: {}, reason: null, network: opened });
+      setPhase({ kind: "status", outcome, order: null, read: {}, reason: null, network: opened, hint: null });
     };
     window.addEventListener("message", listen);
     return () => window.removeEventListener("message", listen);
@@ -216,7 +219,12 @@ export default function BuyManaModal({
         const order = await fetchTransakOrder(following, sitesShopClient());
         if (stopped) return;
         failures = 0;
-        const outcome = transakOutcome(order.status);
+        // The widget said the payment failed or was cancelled, and the node's order still awaits a payment: nothing was
+        // paid, so the order ends as the widget said, with another try. (The same read after a close means no purchase.)
+        // Any other status is followed as usual: a failure message with a PROCESSING read may still deliver.
+        const hint = phaseRef.current.kind === "status" ? phaseRef.current.hint : null;
+        const status = transakOutcome(order.status);
+        const outcome = status === "pending" && hint && isTransakAwaitingPayment(order.status) ? hint : status;
         update((now) => ({
           ...now,
           read: mergeRead(now.read, order),

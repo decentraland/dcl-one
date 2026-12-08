@@ -199,6 +199,45 @@ describe("BuyManaModal", () => {
       expect(await screen.findByRole("heading", { name: "Your MANA is on its way!" })).toBeInTheDocument();
     });
 
+    it("ends a cancelled order the node still says awaits payment as cancelled after one read, and offers to try again", async () => {
+      const { client, sent } = opened({ orders: [{ status: 200, body: nodeOrder({ id: "o-6c", status: "AWAITING_PAYMENT_FROM_USER" }) }] });
+      clients.signed = client;
+      show();
+      await openWidget();
+      widgetSays("TRANSAK_ORDER_CANCELLED", { id: "o-6c", status: "CANCELLED" });
+      expect(await screen.findByRole("heading", { name: "The purchase was cancelled" })).toBeInTheDocument();
+      expect(screen.queryByRole("heading", { name: "Your MANA is on its way!" })).toBeNull();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(reads(sent, "o-6c")).toHaveLength(1);
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      expect(screen.getByRole("button", { name: "Continue to Transak" })).toBeInTheDocument();
+    });
+
+    it("ends a failed order the node still says awaits payment as failed after one read, and offers to try again", async () => {
+      const { client, sent } = opened({ orders: [{ status: 200, body: nodeOrder({ id: "o-6f", status: "AWAITING_PAYMENT_FROM_USER" }) }] });
+      clients.signed = client;
+      show();
+      await openWidget();
+      widgetSays("TRANSAK_ORDER_FAILED", { id: "o-6f", status: "FAILED" });
+      expect(await screen.findByRole("heading", { name: "The payment didn't go through" })).toBeInTheDocument();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(reads(sent, "o-6f")).toHaveLength(1);
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      expect(screen.getByRole("button", { name: "Continue to Transak" })).toBeInTheDocument();
+    });
+
+    it("keeps following an order the widget says was paid while the node's read still awaits payment", async () => {
+      const { client, sent } = opened({ orders: [{ status: 200, body: nodeOrder({ id: "o-6s", status: "AWAITING_PAYMENT_FROM_USER" }) }] });
+      clients.signed = client;
+      show();
+      await openWidget();
+      widgetSays("TRANSAK_ORDER_SUCCESSFUL", { id: "o-6s", status: "PROCESSING" });
+      expect(await screen.findByRole("heading", { name: "Your MANA is on its way!" })).toBeInTheDocument();
+      await waitFor(() => expect(reads(sent, "o-6s").length).toBeGreaterThan(1));
+      expect(screen.getByRole("heading", { name: "Your MANA is on its way!" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    });
+
     it("shows a failure for an order the widget never named, which can't be read", async () => {
       const { client, sent } = opened();
       clients.signed = client;

@@ -12,7 +12,11 @@ const byCard = vi.hoisted(() => ({ value: "off" as "pending" | "on" | "off" }));
 vi.mock("../mana/useBuyManaByCard", () => ({ useBuyManaByCard: () => byCard.value }));
 // The card dialog itself is tested in its own file; here only what the notice opens it with matters.
 vi.mock("../mana/BuyManaModal", () => ({
-  default: ({ network }: { network?: string }) => <div role="dialog" aria-label="Buy MANA" data-network={network} />,
+  default: ({ network, onViewBalance }: { network?: string; onViewBalance?: () => void }) => (
+    <div role="dialog" aria-label="Buy MANA" data-network={network}>
+      {onViewBalance ? <button onClick={onViewBalance}>View balance</button> : null}
+    </div>
+  ),
 }));
 
 import { erc20Abi } from "@dcl/one-ui/apps/shop/land/evm";
@@ -668,13 +672,16 @@ describe("/shop/lands", () => {
     expect(await screen.findByTestId("elsewhere")).toBeInTheDocument();
   });
 
-  it("opens the card dialog on Ethereum MANA from Buy MANA while the node sells MANA by card, and leads a signed-out visitor to the wallets", async () => {
+  it("opens the card dialog on Ethereum MANA from Buy MANA while the node sells MANA by card, leads its View balance to the wallets, and leads a signed-out visitor there", async () => {
     byCard.value = "on";
     try {
       renderLands("web3", "/shop/lands?isMap=false", { "GET /shop-api/v1/nfts": nfts([]) }, () => new Promise(() => {}));
       fireEvent.click(await screen.findByRole("button", { name: "Buy MANA" }));
       expect(await screen.findByRole("dialog", { name: "Buy MANA" })).toHaveAttribute("data-network", "ethereum");
       expect(screen.queryByTestId("elsewhere")).toBeNull();
+      // View balance leaves the LAND page for the account's wallets, where the balance shows.
+      fireEvent.click(screen.getByRole("button", { name: "View balance" }));
+      expect(await screen.findByTestId("elsewhere")).toBeInTheDocument();
       cleanup();
       renderLands("signedOut", "/shop/lands?isMap=false", { "GET /shop-api/v1/nfts": nfts([]) }, () => new Promise(() => {}));
       fireEvent.click(await screen.findByRole("button", { name: "Buy MANA" }));

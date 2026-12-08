@@ -24,7 +24,11 @@ const byCard = vi.hoisted(() => ({ value: "off" as "pending" | "on" | "off" }));
 vi.mock("../shop/mana/useBuyManaByCard", () => ({ useBuyManaByCard: () => byCard.value }));
 // The card dialog itself is tested in its own file; here only what each card opens it with matters.
 vi.mock("../shop/mana/BuyManaModal", () => ({
-  default: ({ network }: { network?: string }) => <div role="dialog" aria-label="Buy MANA" data-network={network} />,
+  default: ({ network, onViewBalance }: { network?: string; onViewBalance?: () => void }) => (
+    <div role="dialog" aria-label="Buy MANA" data-network={network}>
+      {onViewBalance ? <button onClick={onViewBalance}>View balance</button> : null}
+    </div>
+  ),
 }));
 
 import { accountKeys } from "@/data/lib/account/queries";
@@ -350,6 +354,16 @@ describe("WalletsSettings", () => {
       const ethereum = screen.getByRole("button", { name: "Buy Ethereum MANA" });
       expect(ethereum.textContent).toBe("Buy Ethereum MANA");
       expect(ethereum.getAttribute("aria-label")).toBeNull();
+    });
+
+    it("should close the dialog on View balance, leaving the wallets on screen", async () => {
+      const user = userEvent.setup();
+      show();
+      await user.click(await screen.findByRole("button", { name: "Buy Polygon MANA" }));
+      await screen.findByRole("dialog", { name: "Buy MANA" });
+      await user.click(screen.getByRole("button", { name: "View balance" }));
+      expect(screen.queryByRole("dialog", { name: "Buy MANA" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Buy Polygon MANA" })).toBeTruthy();
     });
   });
 
