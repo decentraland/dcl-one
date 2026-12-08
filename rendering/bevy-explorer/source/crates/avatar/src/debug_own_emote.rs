@@ -140,7 +140,7 @@ fn emote_state(emotes: &mut CollectibleManager<Emote>, urn: &EmoteUrn, body: &st
         Err(CollectibleError::Loading) => "loading",
         Err(CollectibleError::Missing) => "not found",
         Err(CollectibleError::NoRepresentation) => "no representation for this body",
-        Err(CollectibleError::Failed) => "failed to load",
+        Err(CollectibleError::Failed { .. }) => "failed to load",
     }
 }
 
