@@ -1,0 +1,307 @@
+From 0000000000000000000000000000000000000000
+Subject: fix(bevy_pbr): the mesh view layout fits a device with 16 sampled textures per stage
+Date: 1980-01-01T00:00:00+00:00
+
+---
+diff --git a/crates/bevy_pbr/src/pbr_material.rs b/crates/bevy_pbr/src/pbr_material.rs
+index 03b3471b7a860e250d8cc65d26c4b7a5c390fce2..036fc9823c7b7eb5a7b967acc1e854d39dcd32d1 100644
+--- a/crates/bevy_pbr/src/pbr_material.rs
++++ b/crates/bevy_pbr/src/pbr_material.rs
+@@ -1404,13 +1404,19 @@ impl Material for StandardMaterial {
+     }
+ 
+     fn specialize(
+-        _pipeline: &MaterialPipeline<Self>,
++        pipeline: &MaterialPipeline<Self>,
+         descriptor: &mut RenderPipelineDescriptor,
+         _layout: &MeshVertexBufferLayoutRef,
+         key: MaterialPipelineKey<Self>,
+     ) -> Result<(), SpecializedMeshPipelineError> {
+         if let Some(fragment) = descriptor.fragment.as_mut() {
+             let shader_defs = &mut fragment.shader_defs;
++            // The reduced mesh view layout has no transmission texture to sample.
++            let specular_transmission = if pipeline.mesh_pipeline.reduced_view_layout {
++                StandardMaterialKey::empty()
++            } else {
++                StandardMaterialKey::SPECULAR_TRANSMISSION
++            };
+ 
+             for (flags, shader_def) in [
+                 (
+@@ -1423,7 +1429,7 @@ impl Material for StandardMaterial {
+                     "STANDARD_MATERIAL_DIFFUSE_TRANSMISSION",
+                 ),
+                 (
+-                    StandardMaterialKey::SPECULAR_TRANSMISSION,
++                    specular_transmission,
+                     "STANDARD_MATERIAL_SPECULAR_TRANSMISSION",
+                 ),
+                 (
+diff --git a/crates/bevy_pbr/src/render/mesh.rs b/crates/bevy_pbr/src/render/mesh.rs
+index d2f5f705befd7b2f8ed7e145c1ca76b275ebd8e8..a05f83f30fdaa6004872ccf812bc1d364d903785 100644
+--- a/crates/bevy_pbr/src/render/mesh.rs
++++ b/crates/bevy_pbr/src/render/mesh.rs
+@@ -2184,6 +2184,10 @@ pub struct MeshPipeline {
+     /// Whether skins will use uniform buffers on account of storage buffers
+     /// being unavailable on this platform.
+     pub skins_use_uniform_buffers: bool,
++
++    /// Whether the view layout leaves out SSAO, the tonemapping LUT and transmission
++    /// ([`mesh_view_layout_is_reduced`]).
++    pub reduced_view_layout: bool,
+ }
+ 
+ impl FromWorld for MeshPipeline {
+@@ -2250,6 +2254,7 @@ impl FromWorld for MeshPipeline {
+                 &render_adapter,
+             ),
+             skins_use_uniform_buffers: skins_use_uniform_buffers(&render_device),
++            reduced_view_layout: mesh_view_layout_is_reduced(&render_device.limits()),
+         }
+     }
+ }
+@@ -2744,7 +2749,9 @@ impl SpecializedMeshPipeline for MeshPipeline {
+             self.skins_use_uniform_buffers,
+         ));
+ 
+-        if key.contains(MeshPipelineKey::SCREEN_SPACE_AMBIENT_OCCLUSION) {
++        if key.contains(MeshPipelineKey::SCREEN_SPACE_AMBIENT_OCCLUSION)
++            && !self.reduced_view_layout
++        {
+             shader_defs.push("SCREEN_SPACE_AMBIENT_OCCLUSION".into());
+         }
+ 
+@@ -2871,7 +2878,18 @@ impl SpecializedMeshPipeline for MeshPipeline {
+                 TONEMAPPING_LUT_SAMPLER_BINDING_INDEX,
+             ));
+ 
+-            let method = key.intersection(MeshPipelineKey::TONEMAP_METHOD_RESERVED_BITS);
++            let mut method = key.intersection(MeshPipelineKey::TONEMAP_METHOD_RESERVED_BITS);
++            // The reduced view layout has no LUT, so the methods that sample one fall back to this.
++            if self.reduced_view_layout
++                && [
++                    MeshPipelineKey::TONEMAP_METHOD_AGX,
++                    MeshPipelineKey::TONEMAP_METHOD_TONY_MC_MAPFACE,
++                    MeshPipelineKey::TONEMAP_METHOD_BLENDER_FILMIC,
++                ]
++                .contains(&method)
++            {
++                method = MeshPipelineKey::TONEMAP_METHOD_SOMEWHAT_BORING_DISPLAY_TRANSFORM;
++            }
+ 
+             if method == MeshPipelineKey::TONEMAP_METHOD_NONE {
+                 shader_defs.push("TONEMAP_METHOD_NONE".into());
+diff --git a/crates/bevy_pbr/src/render/mesh_view_bindings.rs b/crates/bevy_pbr/src/render/mesh_view_bindings.rs
+index 8e231886bae1e41380e8b31f4463aa351fef684c..da0a5f11500c4c6b84a50a84dfc6127c0c83f6b6 100644
+--- a/crates/bevy_pbr/src/render/mesh_view_bindings.rs
++++ b/crates/bevy_pbr/src/render/mesh_view_bindings.rs
+@@ -23,6 +23,7 @@ use bevy_render::{
+     render_asset::RenderAssets,
+     render_resource::{binding_types::*, *},
+     renderer::{RenderAdapter, RenderDevice},
++    settings::WgpuLimits,
+     texture::{FallbackImage, FallbackImageMsaa, FallbackImageZero, GpuImage},
+     view::{
+         Msaa, RenderVisibilityRanges, ViewUniform, ViewUniforms,
+@@ -177,6 +178,24 @@ impl From<Option<&ViewPrepassTextures>> for MeshPipelineViewLayoutKey {
+     }
+ }
+ 
++/// Sampled textures per shader stage that the full view layout needs beside the largest
++/// material layout drawn with it.
++pub const FULL_MESH_VIEW_LAYOUT_MIN_SAMPLED_TEXTURES: u32 = 19;
++
++/// Bindings a reduced view layout leaves out: SSAO, the tonemapping LUT and transmission, with
++/// their samplers.
++const REDUCED_LAYOUT_OMITTED_BINDINGS: [u32; 5] = [16, 26, 27, 32, 33];
++
++/// Whether the view layout leaves out [`REDUCED_LAYOUT_OMITTED_BINDINGS`] on a device with these
++/// limits.
++pub fn mesh_view_layout_is_reduced(limits: &WgpuLimits) -> bool {
++    limits.max_sampled_textures_per_shader_stage < FULL_MESH_VIEW_LAYOUT_MIN_SAMPLED_TEXTURES
++}
++
++fn reduced_layout_keeps(binding: u32) -> bool {
++    !REDUCED_LAYOUT_OMITTED_BINDINGS.contains(&binding)
++}
++
+ pub(crate) fn buffer_layout(
+     buffer_binding_type: BufferBindingType,
+     has_dynamic_offset: bool,
+@@ -201,6 +220,7 @@ fn layout_entries(
+     layout_key: MeshPipelineViewLayoutKey,
+     render_device: &RenderDevice,
+     render_adapter: &RenderAdapter,
++    reduced: bool,
+ ) -> Vec<BindGroupLayoutEntry> {
+     let mut entries = DynamicBindGroupLayoutEntries::new_with_indices(
+         ShaderStages::FRAGMENT,
+@@ -398,7 +418,17 @@ fn layout_entries(
+         }
+     }
+ 
+-    entries.to_vec()
++    fit_layout_entries(entries.to_vec(), reduced)
++}
++
++fn fit_layout_entries(
++    mut entries: Vec<BindGroupLayoutEntry>,
++    reduced: bool,
++) -> Vec<BindGroupLayoutEntry> {
++    if reduced {
++        entries.retain(|entry| reduced_layout_keeps(entry.binding));
++    }
++    entries
+ }
+ 
+ /// Stores the view layouts for every combination of pipeline keys.
+@@ -422,6 +452,7 @@ impl FromWorld for MeshPipelineViewLayouts {
+             .get_supported_read_only_binding_type(CLUSTERED_FORWARD_STORAGE_BUFFER_COUNT);
+         let visibility_ranges_buffer_binding_type = render_device
+             .get_supported_read_only_binding_type(VISIBILITY_RANGES_STORAGE_BUFFER_COUNT);
++        let reduced = mesh_view_layout_is_reduced(&render_device.limits());
+ 
+         Self(Arc::new(array::from_fn(|i| {
+             let key = MeshPipelineViewLayoutKey::from_bits_truncate(i as u32);
+@@ -431,6 +462,7 @@ impl FromWorld for MeshPipelineViewLayouts {
+                 key,
+                 render_device,
+                 render_adapter,
++                reduced,
+             );
+             #[cfg(debug_assertions)]
+             let texture_count: usize = entries
+@@ -471,6 +503,7 @@ pub fn generate_view_layouts(
+     clustered_forward_buffer_binding_type: BufferBindingType,
+     visibility_ranges_buffer_binding_type: BufferBindingType,
+ ) -> [MeshPipelineViewLayout; MeshPipelineViewLayoutKey::COUNT] {
++    let reduced = mesh_view_layout_is_reduced(&render_device.limits());
+     array::from_fn(|i| {
+         let key = MeshPipelineViewLayoutKey::from_bits_truncate(i as u32);
+         let entries = layout_entries(
+@@ -479,6 +512,7 @@ pub fn generate_view_layouts(
+             key,
+             render_device,
+             render_adapter,
++            reduced,
+         );
+ 
+         #[cfg(debug_assertions)]
+@@ -757,9 +791,114 @@ pub fn prepare_mesh_view_bind_groups(
+                 }
+             }
+ 
+-            commands.entity(entity).insert(MeshViewBindGroup {
+-                value: render_device.create_bind_group("mesh_view_bind_group", layout, &entries),
+-            });
++            let value = if mesh_pipeline.reduced_view_layout {
++                let kept: Vec<_> = entries
++                    .iter()
++                    .filter(|entry| reduced_layout_keeps(entry.binding))
++                    .cloned()
++                    .collect();
++                render_device.create_bind_group("mesh_view_bind_group", layout, &kept)
++            } else {
++                render_device.create_bind_group("mesh_view_bind_group", layout, &entries)
++            };
++            commands.entity(entity).insert(MeshViewBindGroup { value });
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn limits(max_sampled_textures_per_shader_stage: u32) -> WgpuLimits {
++        WgpuLimits {
++            max_sampled_textures_per_shader_stage,
++            ..WgpuLimits::default()
+         }
+     }
++
++    /// The texture and sampler bindings of the browser layout with depth and normal prepasses.
++    fn browser_layout_entries() -> Vec<BindGroupLayoutEntry> {
++        let key =
++            MeshPipelineViewLayoutKey::DEPTH_PREPASS | MeshPipelineViewLayoutKey::NORMAL_PREPASS;
++        let lut = get_lut_bind_group_layout_entries();
++        let mut entries = DynamicBindGroupLayoutEntries::new_with_indices(
++            ShaderStages::FRAGMENT,
++            (
++                (0, uniform_buffer::<ViewUniform>(true)),
++                (2, texture_cube_array(TextureSampleType::Depth)),
++                (3, sampler(SamplerBindingType::Comparison)),
++                (5, texture_2d_array(TextureSampleType::Depth)),
++                (6, sampler(SamplerBindingType::Comparison)),
++                (
++                    16,
++                    texture_2d(TextureSampleType::Float { filterable: false }),
++                ),
++                (
++                    17,
++                    texture_cube(TextureSampleType::Float { filterable: true }),
++                ),
++                (
++                    18,
++                    texture_cube(TextureSampleType::Float { filterable: true }),
++                ),
++                (19, sampler(SamplerBindingType::Filtering)),
++                (26, lut[0]),
++                (27, lut[1]),
++            ),
++        );
++        for (entry, binding) in prepass::get_bind_group_layout_entries(key)
++            .iter()
++            .zip([28, 29, 30, 31])
++        {
++            if let Some(entry) = entry {
++                entries = entries.extend_with_indices(((binding as u32, *entry),));
++            }
++        }
++        entries
++            .extend_with_indices((
++                (
++                    32,
++                    texture_2d(TextureSampleType::Float { filterable: true }),
++                ),
++                (33, sampler(SamplerBindingType::Filtering)),
++            ))
++            .to_vec()
++    }
++
++    fn count(entries: &[BindGroupLayoutEntry], sampler: bool) -> usize {
++        entries
++            .iter()
++            .filter(|entry| match entry.ty {
++                BindingType::Texture { .. } => !sampler,
++                BindingType::Sampler(_) => sampler,
++                _ => false,
++            })
++            .count()
++    }
++
++    #[test]
++    fn a_device_with_fewer_sampled_textures_than_the_full_layout_needs_gets_the_reduced_layout() {
++        assert!(mesh_view_layout_is_reduced(&limits(16)));
++        assert!(mesh_view_layout_is_reduced(&limits(18)));
++        assert!(!mesh_view_layout_is_reduced(&limits(19)));
++        assert!(!mesh_view_layout_is_reduced(&limits(48)));
++    }
++
++    #[test]
++    fn the_full_layout_keeps_every_entry() {
++        let entries = browser_layout_entries();
++        let reduced = mesh_view_layout_is_reduced(&limits(48));
++        assert_eq!(fit_layout_entries(entries.clone(), reduced), entries);
++    }
++
++    #[test]
++    fn the_reduced_layout_drops_ssao_the_tonemapping_lut_and_transmission() {
++        let entries = browser_layout_entries();
++        let reduced = fit_layout_entries(entries.clone(), mesh_view_layout_is_reduced(&limits(16)));
++        assert_eq!(count(&reduced, false), count(&entries, false) - 3);
++        assert_eq!(count(&reduced, true), count(&entries, true) - 2);
++        let bindings: Vec<u32> = reduced.iter().map(|entry| entry.binding).collect();
++        assert_eq!(bindings, [0, 2, 3, 5, 6, 17, 18, 19, 28, 29]);
++    }
+ }

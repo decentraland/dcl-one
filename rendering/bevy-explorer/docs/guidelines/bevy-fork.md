@@ -119,6 +119,13 @@ across workers:
 - Light textures (upstream #18031): `PointLightTexture`, `SpotLightTexture`,
   `DirectionalLightTexture`, extended to multicolour cookies.
 - Unclipped-depth emulation is forced on WebGPU, where the feature may be declared but not work.
+- On a device with fewer than 19 sampled textures per shader stage
+  (`FULL_MESH_VIEW_LAYOUT_MIN_SAMPLED_TEXTURES`), such as a browser adapter that reports 16, the
+  mesh view layout leaves out screen-space ambient occlusion, the tonemapping LUT and the
+  transmission texture (`mesh_view_layout_is_reduced`, `MeshPipeline::reduced_view_layout`).
+  Materials there draw without SSAO and specular transmission, and tonemapping in the mesh shader
+  uses SomewhatBoringDisplayTransform in place of the LUT methods. With the full layout's nine
+  textures, the explorer's grass, terrain and cliff materials exceed 16 and their pipelines fail.
 - `MAX_MORPH_WEIGHTS` raised from 64 to 256.
 - `specular_multiscatter` matches the Filament reference (upstream #23514); inverse tonemapping
   fix.
