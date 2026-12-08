@@ -15,7 +15,11 @@
       "/@/*": ["./src/*"],
       "/shared/*": ["../shared/*"],
       "@shop/land/tiles": ["../../../../../library/shop/land/tiles"],
-      "@dcl/one-ui": ["../../../../../library/ui/index.ts"]
+      "@dcl/one-ui": ["../../../../../library/ui/index.ts"],
+      "@dcl/one-ui/foundations.css": ["../../../../../library/ui/foundations/foundations.css"],
+      "@dcl/one-ui/text-styles.module.css": [
+        "../../../../../library/ui/foundations/typography/text-styles.module.css"
+      ]
     },
     "lib": ["ESNext", "dom", "dom.iterable"],
     "jsx": "react-jsx",

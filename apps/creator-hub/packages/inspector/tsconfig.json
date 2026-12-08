@@ -23,7 +23,11 @@
     "types": ["node"],
     "paths": {
       "@atoms/*": ["../creator-hub/renderer/src/atoms/*"],
-      "@dcl/one-ui": ["../../../../library/ui/index.ts"]
+      "@dcl/one-ui": ["../../../../library/ui/index.ts"],
+      "@dcl/one-ui/foundations.css": ["../../../../library/ui/foundations/foundations.css"],
+      "@dcl/one-ui/text-styles.module.css": [
+        "../../../../library/ui/foundations/typography/text-styles.module.css"
+      ]
     }
   },
   "exclude": ["**/*.spec.ts"],
