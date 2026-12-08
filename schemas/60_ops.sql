@@ -101,6 +101,7 @@ CREATE INDEX rate_limit_buckets_full_at_idx ON ops.rate_limit_buckets (full_at);
 CREATE TABLE credits.wallets (
     address text NOT NULL,
     has_started_program boolean NOT NULL DEFAULT true,
+    enrolled_at timestamp without time zone,
     available numeric NOT NULL DEFAULT 0,
     earned_available numeric NOT NULL DEFAULT 0,
     is_blocked_for_claiming boolean NOT NULL DEFAULT false,
@@ -475,6 +476,11 @@ CREATE TABLE credits.purchases (
     stripe_payment_intent text,
     stripe_checkout_session text,
     stripe_event_id text,
+    card_request_key text,
+    card_checkout boolean,
+    paid_at timestamp without time zone,
+    card_provider_params text,
+    card_provider_attempts integer,
     refunded_cents bigint NOT NULL DEFAULT 0,
     revoked_credits numeric NOT NULL DEFAULT 0,
     failure_reason text,
@@ -499,6 +505,18 @@ CREATE UNIQUE INDEX purchases_checkout_session_uidx ON credits.purchases (stripe
 CREATE UNIQUE INDEX purchases_order_id_uidx ON credits.purchases (order_id) WHERE order_id IS NOT NULL;
 -- The reconciler's paid-vs-granted sums per wallet and /admin/credits/purchases?address=.
 CREATE INDEX purchases_address_idx ON credits.purchases (address, id DESC);
+CREATE UNIQUE INDEX purchases_card_request_uidx ON credits.purchases (card_request_key)
+    WHERE card_request_key IS NOT NULL;
+
+-- Admission-only imported dispute facts. They never drive ledger reversals.
+CREATE TABLE credits.imported_card_disputes (
+    payment_intent text NOT NULL,
+    dispute_id text NOT NULL,
+    outcome text,
+    inquiry boolean NOT NULL,
+    updated_at timestamp without time zone NOT NULL,
+    PRIMARY KEY (payment_intent, dispute_id)
+);
 
 -- The purchase receipt email: one row per Stripe purchase, written in the
 -- transaction that grants it (`credits/receipts.rs`), so a grant that rolls
@@ -543,9 +561,54 @@ CREATE TABLE credits.payment_reversals (
     payment_intent text NOT NULL,
     refunded_cents bigint NOT NULL DEFAULT 0,
     disputed boolean NOT NULL DEFAULT false,
+    dispute_id text,
     updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     CONSTRAINT payment_reversals_pkey PRIMARY KEY (payment_intent),
     CONSTRAINT payment_reversals_refunded_check CHECK (refunded_cents >= 0)
+);
+
+-- What a dispute's reversal took from a credited purchase, written in the
+-- transaction that moves the purchase to `disputed`: its refund state before
+-- the dispute and the Credits the wallet actually lost, per bucket (a
+-- shortfall the buyer had already spent is not in `removed_*`). A won
+-- dispute (`charge.dispute.closed`, status `won`) puts back exactly that and
+-- stamps `restore_event_id` in the same transaction, so a redelivered or
+-- second closure restores nothing. One row per purchase: a purchase is
+-- disputed only from `paid`, and a restored row is overwritten if it is
+-- disputed again. Read by primary key once per won dispute.
+CREATE TABLE credits.dispute_revocations (
+    purchase_id bigint NOT NULL,
+    dispute_id text,
+    refunded_cents_before bigint NOT NULL,
+    revoked_credits_before numeric NOT NULL,
+    removed_paid numeric NOT NULL,
+    removed_earned numeric NOT NULL,
+    revoke_event_id text NOT NULL,
+    restore_event_id text,
+    created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    restored_at timestamp without time zone,
+    CONSTRAINT dispute_revocations_pkey PRIMARY KEY (purchase_id),
+    CONSTRAINT dispute_revocations_purchase_fkey FOREIGN KEY (purchase_id)
+        REFERENCES credits.purchases (id) ON DELETE CASCADE,
+    CONSTRAINT dispute_revocations_before_check
+        CHECK (refunded_cents_before >= 0 AND revoked_credits_before >= 0),
+    CONSTRAINT dispute_revocations_removed_check CHECK (removed_paid >= 0 AND removed_earned >= 0),
+    CONSTRAINT dispute_revocations_restored_check CHECK ((restore_event_id IS NULL) = (restored_at IS NULL))
+);
+
+-- The dispute Stripe closed as `won` for a PaymentIntent, written under the
+-- PaymentIntent's advisory lock whether or not its purchase is credited yet:
+-- a later `charge.dispute.created` / `funds_withdrawn` of the same dispute
+-- (Stripe does not order deliveries) revokes nothing, and a grant that lands
+-- after it does not apply the dispute `payment_reversals` latched. Stripe
+-- wins are retained separately by dispute identity. No foreign key, for
+-- the same reason as `payment_reversals`.
+CREATE TABLE credits.dispute_wins (
+    payment_intent text NOT NULL,
+    dispute_id text NOT NULL,
+    event_id text NOT NULL,
+    created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    CONSTRAINT dispute_wins_pkey PRIMARY KEY (payment_intent, dispute_id)
 );
 
 -- One open cart per wallet; the address is the natural key.

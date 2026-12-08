@@ -5161,6 +5161,93 @@ change for longer than the reconnect. The bootstrap defines the functions and
 the triggers; an existing database gains them from the object pass, so no
 step exists.
 
+## Credits card admission workload
+
+Both Checkout Session and PaymentIntent creation reserve one `credits.purchases`
+row before any Stripe request, including the canonical route aliases. The input
+is the signer, immutable pack totals and the Stripe idempotency key. Requests
+serialize under a transaction-scoped advisory lock of the wallet address, across
+processes. The transaction reads the wallet's purchases through
+`purchases_address_idx`, their PaymentIntent reversals and matching dispute wins
+through their primary keys, and its enrollment date from `credits.wallets`.
+It inserts the reservation with a unique nullable `card_request_key` and a
+`card_checkout` discriminator. The unique index answers retries, which retain
+one order id and consume spending once. Provider identifiers attach to that
+same row after Stripe returns. No network call holds a database connection.
+
+A disputed purchase or a disputed reversal blocks card admission until a win
+for the same PaymentIntent is recorded; a known reversal identity requires its
+matching win. An unidentified reversal can be cleared for admission by a win
+without restoring unidentified credits. Claims retain their operator-controlled
+restriction. An inquiry never records a disputed reversal.
+
+The cutover guard requires legacy order-only reversals to be resolved by a
+complete authoritative Stripe dispute listing retained upstream, verified after
+legacy activity. Exact identities and outcomes supply admission facts; ambiguous
+money totals never supply synthetic dispute restrictions. An empty verified
+listing may resolve mixed refund/dispute totals, but explicit dispute amounts
+require a real non-inquiry dispute. Importing or winning these facts writes no
+ledger entries or local dispute revocations. A win clears only its exact identity.
+
+The earliest known date among the canonical peer's first profile deployment
+`localTimestamp`, credits enrollment and the first settled card purchase's
+payment time (`purchases.paid_at`) decides account age. The profile read targets
+`https://peer.decentraland.org/content/deployments`, ascending local timestamp,
+profile type, signer pointer, limit one, with a three-second deadline. Missing
+or failed profile evidence supplies no age; no age evidence means new. This
+node's pruned profile history supplies no age evidence. Enrollment counts only
+the first enrollment (`wallets.enrolled_at`), recorded by both enrollment writers.
+Historical node rows without that evidence stay unknown; wallet creation does not
+establish enrollment age. Imported program registration and purchase-credit
+timestamps supply their respective evidence.
+
+For accounts younger than `NEW_ACCOUNT_CARD_AGE_DAYS` (7 by default), admission
+counts paid, refunded and disputed card purchases by `updated_at` over rolling
+24-hour and seven-day windows, plus all pending card purchases, including hosted
+checkouts with delayed or unobserved completion and direct PaymentIntents. A
+Checkout reservation is identifiable before its session exists. Existing rows
+with no discriminator infer it from their session id. Pending payments count in
+both windows until a provider-confirmed terminal outcome; age alone never
+abandons an order or releases spending. A settled row replaces its own pending
+reservation. Cancellation and resume require Stripe's explicit `expired` and
+`unpaid` session state before retirement. Cancellation reads the session after
+an inconclusive expiry response. Missing provider configuration, failed reads
+and unknown session states retain the reservation. All provider calls finish
+outside database transactions, and the existing guarded update preserves a
+concurrent settlement or recorded processing intent.
+
+The defaults are 3000 and 10000 cents (`NEW_ACCOUNT_CARD_DAILY_LIMIT_USD_CENTS` and
+`NEW_ACCOUNT_CARD_WEEKLY_LIMIT_USD_CENTS`); zero age days disables the cap.
+New-account non-USD purchases refuse because no USD conversion is authoritative.
+The 403 refusal carries `NEW_ACCOUNT_CARD_LIMIT`, both limits and the smaller
+remaining allowance, floored at zero. Both checkout clients display these amounts.
+
+A definite Stripe client rejection retires only a reservation with exactly one
+provider attempt and no attached provider identifier. The complete form body is
+saved as `card_provider_params` with the initial reservation, and retries submit
+that immutable body. `card_provider_attempts` increments before each network
+call; a concurrent or uncertain earlier attempt prevents rejection cleanup.
+Rows without a saved body refuse resubmission rather than invent parameters.
+Confirmed `payment_intent.canceled` events retire pending intents; retryable
+`payment_intent.payment_failed` events keep reservations and permit settlement.
+Transport failures, server failures and malformed replies retain it because a payment may exist;
+retrying the same request resumes Stripe's idempotent creation. Requests older
+than 23 hours refuse resubmission to stay within Stripe's 24-hour guarantee.
+Pending direct intents remain reserved until their lifecycle ends; reservation
+state is durable across process crashes. Additive step
+`0126_credits_card_admission` adds two nullable columns without changing existing
+purchase facts; the object pass adds their unique request-key index.
+`0127_credits_card_evidence` adds nullable first-enrollment, first-payment,
+saved-provider-body and attempt-count columns without guessing historical dates.
+The object pass adds `credits.imported_card_disputes`, keyed by PaymentIntent
+and dispute id. Its import retains outcomes and inquiry flags without writing
+ledger effects, and records exact wins in `credits.dispute_wins` so delayed
+withdrawal events cannot revoke a won imported dispute. Admission reads these facts through the primary key alongside
+purchases and requires a matching win for each non-inquiry, non-won dispute. The import
+leaves those fields NULL and preserves local values on re-import. Tests cover
+upgrade, re-import, concurrent admission, retries, age, rolling windows, disputes
+and both route families. No performance improvement is claimed or measured.
+
 ## Credits purchase receipts
 
 `credits.purchase_receipts` (`schemas/60_ops.sql`) is the outbox of the
@@ -5198,6 +5285,34 @@ terminal row holds no address (`purchase_receipts_email_check`). An outcome
 recorded for a lease another claim took over changes nothing. The bootstrap
 defines the table; an existing database gains it from the object pass, so no
 step exists.
+
+## Stripe dispute restoration
+
+The webhook serializes settlement, refunds, dispute reversals and won closures
+by a transaction advisory lock on the PaymentIntent. Reversals received before
+settlement remain in `credits.payment_reversals`, keyed by PaymentIntent,
+with the greatest cumulative refund and the latest dispute identity.
+A won fact suppresses only that exact dispute; a missing legacy identity
+remains disputed until reconciled by an operator.
+
+A reversal of a paid purchase records its previous refund counters and the
+amount actually removed from each wallet bucket in
+`credits.dispute_revocations`, keyed by purchase. The snapshot includes the
+dispute identity. A won closure restores only a matching, unrestored snapshot
+while its purchase is still disputed, and marks the snapshot restored in the
+same transaction as the wallet and ledger entries. Spent credit shortfalls
+are never granted back. Refunds recorded during the dispute are applied after
+restoration. Wallet claim restrictions remain operator-controlled.
+
+`credits.dispute_wins` retains one fact per (PaymentIntent, dispute identity)
+so reordered or repeated events cannot reverse a won dispute or restore a
+different one. These tables are read by their primary keys for each relevant
+webhook; their size follows reversed purchases and dispute identities, rather
+than all webhook deliveries. Snapshots cascade with their purchase; pending
+reversals and won facts are retained because a settlement may arrive later.
+The bootstrap creates the snapshot and win tables; step
+`0120_stripe_dispute_identity` adds nullable identity to existing pending
+reversals without changing their refund amounts or dispute state.
 
 ## Shop broadcast control and pack admission
 
@@ -8989,7 +9104,7 @@ builder (`market::items::build_items_query`).
     with its type. One key probe per stored item order goes to
     `shop.trade_assets`.
     - **Warm:** on the development deployment (2026-12-07), 4,831 offers in
-      293 pages, 685 of them item orders: 3,028 buffers, 7 ms, custom and
+      298 pages, 685 of them item orders: 3,028 buffers, 7 ms, custom and
       generic plans alike. The probe's rows span 160 heap pages.
     - **Cold:** at most the 298-page scan plus about 845 random pages (the
       probe's 160 heap pages and its index leaves), about 0.3 s.
@@ -9003,6 +9118,13 @@ builder (`market::items::build_items_query`).
       winners (24,446 buffers, 59 ms warm). Cold, with the grouped reads
       serving from the offers too, nothing keeps those pages cached: about
       1.5–1.75 s.
+    - **The gate** runs first on every read the switch serves, and a read
+      it sends live pays it and then the live winners. Its budgets
+      (`JOURNAL_SCAN`, `GATE_BUDGET`, `DIRTY_KEYS`, `DIRTY_ROWS`,
+      `MAP_ROWS`) bound it, and each mapping arm reads by an index: 27
+      buffers and about 1 ms with empty journals, at most 168 buffers and
+      1.5 ms at the budgets (2026-12-08), so at most about 55 ms cold.
+      Planning takes about 4.5 ms custom and 0.08 ms generic.
 
 Workload of `items_served_idx (search_is_collection_approved, network,
 chain_id, testnet_verified)`:
@@ -11985,11 +12107,13 @@ asserts this plan):
 - It selects `kind`, which no covering index holds.
 - The scan filters on the row's own columns only, below `OFFSET 0`. The offer probe applies above it. With the probe costed inside the scan, the planner chose a scan of the whole page index instead. Such a scan reads one page at a time: on the dev database, 2,567 cold reads took 1.05 s.
 
-On the dev database, before the legacy price was added, the table had 2,904
-pages and 73,703 rows on sale. The statement took 124–134 ms warm at every
-window up to 1,000. Its rows (6.4 MB) pass `work_mem` (4 MB) and go to a
-temporary file. A cold sequential scan of the table read its 2,904 pages in
-252 ms. See
+On the dev database (2026-12-08) the table has 3,585 pages and 73,672 rows on
+sale. Warm, the route's page statement takes 92–95 ms and reads each table
+page once from shared buffers (`pg_stat_statements`). The window doesn't
+change that up to 1,000: the scan and the sort take every row on sale either
+way. Those rows (6.4 MB) pass `work_mem` (4 MB) and go to a temporary file.
+See
+[After the reshape](METRICS.md#after-the-reshape-2026-12-08) and
 [On-sale page of every seller](METRICS.md#on-sale-page-of-every-seller-2026-12-07).
 
 **When to revisit.** Cold, the statement costs about 130 µs per table page:
@@ -12003,15 +12127,9 @@ legacy listings, under [Collections index](#collections-index)) scans the same
 table, so the same trigger covers it; its signal is the cold first call of
 the emote catalogue sorted by cheapest.
 
-The baseline is the table after the reshape: 3,585 pages on the dev database
-(2026-12-08), so the trigger sits at 1.4 times its size. The legacy price and
-creation time widen each row by about 8%, which alone would give about
-3,050–3,150 pages. The rest is free space: the reshape's updates were almost
-all outside HOT (6,961 HOT among 227,313 updates, the day's ordinary writes
-included), and later writes reuse that space, but the table does not give it
-back. The page statement still reads the table with its sequential scan,
-about one hit per table page, in the same time as before. See
-[After the reshape](METRICS.md#after-the-reshape-2026-12-08).
+The trigger's baseline is the table's current size, 3,585 pages on the dev
+database (2026-12-08), so the trigger sits at 1.4 times it. Part of those
+pages are free space: later writes reuse it, but the file doesn't shrink.
 
 Past the trigger, an index in page order over the owned rows would let the
 page stop at its window, but the total would still count every row on sale.
@@ -12292,8 +12410,9 @@ repeated on one connection is planned generically from its sixth run: that
 plan took 1.0 s for the 78 ms page and 1.3 to 1.6 s for the price-sorted one.
 
 An owner's read that looks each candidate's orders up (`isOnSale=false`,
-page and total, or a sort by price or listing time without `isOnSale`)
-reads the owner's listings once. `owner_v3`, a MATERIALIZED CTE, holds the
+page and total; a sort by price or listing time without `isOnSale`; and the
+on-sale read of an owner of at most 1,000 tokens on Polygon, whose
+candidates are the owner's own tokens) reads the owner's listings once. `owner_v3`, a MATERIALIZED CTE, holds the
 tokens of the unexpired NFT orders the owner signed: `shop.trades` by
 signer, each trade's sent token looked up by its trade
 (`idx_trade_assets_trade`; `OFFSET 0` keeps the lookup per trade, which a
@@ -12303,9 +12422,11 @@ of expired listings). Each candidate's listing lookup is gated by
 a one-time filter over a hashed subplan: a token of the owner's outside the
 set skips the lookup. Every `unified_trades` row, composed live or copied
 into the listing legs, takes its signer, kind, expiry, network, contract
-and token from one such trade and its sent asset, and trades are only
-inserted, so the set holds every key the lookup can find for a candidate
-the owner holds; a candidate held by another wallet (a lessor's LAND, held
+and token from one such trade and its sent asset as they stand: a trade
+inserted, updated or deleted since the legs were built is marked in
+`shop.trade_listing_dirty` by the `trades_listing_*` triggers and read live
+from `shop.trades`, never from its copy. So the set holds every key the
+lookup can find for a candidate the owner holds; a candidate held by another wallet (a lessor's LAND, held
 by the rentals venue) is looked up as before. The set is only read through
 `IN`: a MATERIALIZED CTE is estimated at one row, and joined it would drive
 a nested loop over the candidates. These reads also put `OFFSET 0` on the
@@ -12330,8 +12451,8 @@ and shared buffers):
 
 The generic plans match these within noise, except the 8,200-token owner's
 page (243 ms, 114 k: per-token work, no order lookup). The worst first load (total
-and page) of these owners over seven not-for-sale shapes went from 1.86 s
-to 0.41 s. The NAMEs page of the listings' signer went from 4 to 6–13 ms
+and page) of these owners over the six collection not-for-sale shapes went
+from 0.34–1.86 s to 0.10–0.41 s (custom plans; 0.17–0.44 s generic). The NAMEs page of the listings' signer went from 4 to 6–13 ms
 (`owner_v3` reads its 5,700 signed trades).
 `the_owner_gate_reads_what_the_per_candidate_lookup_reads` compares both
 forms row for row and
@@ -12350,13 +12471,15 @@ owner's took 0.25 s. The LAND leg is read as before: a lessor's page also
 reads there the parcels the rentals venue holds for it, which the owner
 filter would drop. The page statement is unnamed, so each request is
 planned for its owner: a generic plan takes any owner for about a hundred
-tokens and probes each token's item, latest sale and order in turn (1.9 to
-4.5 s for owners of 95,000 to 144,000 tokens). Planning takes about 6 ms.
+tokens and probes each token's item, latest sale and order in turn (about
+2.5 s and 3.8 to 4.6 s for owners of 95,000 and 144,000 tokens). Planning
+takes about 6 ms.
 With it, the pages of owners of 400 to 144,000 tokens took
 11 to 700 ms warm, with identical rows; the totals are unchanged. Measured
 in [METRICS.md](METRICS.md#my-items-all-2026-12-07).
-`an_owners_page_by_mint_or_name_reads_the_owners_tokens_first` checks which
-reads take it and that the LAND leg never does,
+`an_owners_page_by_mint_name_or_latest_sale_reads_the_owners_tokens_first`
+checks which reads take it, that they are those `reads_owner_first` names
+(the route's unnamed statements), and that the LAND leg never does,
 `an_owners_tokens_first_page_reads_the_same_rows` compares both forms row for
 row (a lessor's page, parcels, an estate, wearables, emotes and NAMEs) and
 that the page is never prepared, and

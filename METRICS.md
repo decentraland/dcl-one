@@ -28,7 +28,7 @@ Every statement a market read route runs is bounded at min(10 s, the time the re
 - `dcl_read_statements_cancelled_total{route, statement, reason}` counts **read requests with at least one cancelled statement** (SQLSTATE 57014), **or answered with another request's cut read**.
   - A request cut twice counts once, under its first cut, whichever kind. That keeps it comparable with the requests counted below.
   - `route` is the matched template, as in `dcl_http_requests_total`.
-  - `statement` is a fixed name, or `unnamed`. The names: `profiles.tokens_v2`, `profiles.tokens_v1`, `names.owned`, `names.owned_many`, `names.owned_for_profiles`, `names.holders`, `nfts.total`, `nfts.page`, `catalogue.gate`, `publications.current`, `indexes.status` (the reads of `/v1/indexes`), `economy.mana_usd` (the MANA/USD rate the catalogue routes price with), `owned.copies` (the wearable and emote copies a wallet holds, which the owned-items routes read), `trades.pass` (the trades mirror's last complete pass, checked before a route reads `shop.trades`).
+  - `statement` is a fixed name, or `unnamed`. The names: `profiles.tokens_v2`, `profiles.tokens_v1`, `names.owned`, `names.owned_many`, `names.owned_for_profiles`, `names.holders`, `nfts.total`, `nfts.page`, `catalogue.gate`, `item_offer.gate` (the grouped reads' and the items grid's gate), `items.stored_winners` (the items grid's winners from the stored item offers), `publications.current`, `indexes.status` (the reads of `/v1/indexes`), `economy.mana_usd` (the MANA/USD rate the catalogue routes price with), `owned.copies` (the wearable and emote copies a wallet holds, which the owned-items routes read), `trades.pass` (the trades mirror's last complete pass, checked before a route reads `shop.trades`).
   - `reason` is `statement_bound` when the request's own statement was cancelled. It is `shared` when the request waited on a cached read another request led and that read met a cut before it failed; `statement` is then that cut's, not a cut the leading request met before or beside the read.
 - `dcl_read_requests_total{route}` counts the requests served inside a read scope: the denominator of the cut ratio. It holds the same population as the counter above. `dcl_http_requests_total` also counts write POSTs on templates a GET shares.
 - One warn line per counted request: `read statement cancelled`, with `route`, `statement`, `reason`, `elapsed_ms` (since the request started), `bound_ms` (the session bound the request's last acquire set) and `request_id`. A `shared` line has `shared_from`, the leading request's id, in place of `bound_ms`. No SQL and no parameters.
@@ -737,10 +737,12 @@ This is the dev database once the build job had reshaped the rows written before
 shape is recorded (`rows_version` 1), no key is left to reshape, and all 72,868 legacy rows carry a price and a
 creation time.
 
-**The reshape.** 73 pages of up to 1,024 keys:
+**The reshape.** 73 pages of up to 1,024 keys, measured with `pg_stat_statements` over the window that held it:
 - the page statements took 123 ms each, 9.0 s in all;
-- each page's commit phase recomputed its keys in about 1.5 s;
-- about 2.4 minutes in all, estimated from `pg_stat_statements`. The catalogue read the legacy book until it ended.
+- the window's 89 commit phases took 134.1 s. About 73 of them are the reshape's, one per page; the rest are the
+  indexer's. So each page's commit phase recomputed its keys in 1.5–1.8 s (134.1 s over 89 calls, or over 73);
+- about 2.0–2.4 minutes in all, estimated: from 9.0 s plus 73 × 1.5 s, up to 9.0 s plus the whole 134.1 s. The
+  catalogue read the legacy book until it ended.
 
 **Sizes.** "Before" is 2026-12-07, after the Account rows existed and before the legacy price. "After" is 2026-12-08,
 after the reshape and an autovacuum.
@@ -755,26 +757,52 @@ after the reshape and an autovacuum.
 | `account_listing_token_key` | not measured | 3,715 |
 | `account_listing_token_item` | not measured | 326 |
 
-The wider rows alone would give about 3,050–3,150 table pages. The rest is free space left by the reshape:
-- Its updates were almost all outside HOT, so each one added a version to the table and an entry to every index.
-- `pg_stat_user_tables` counts 227,313 updates with 6,961 HOT (3%). The counts are cumulative and include the day's
-  ordinary writes, so they bound the reshape's share from above. They do not show how many rows the reshape rewrote.
+The wider rows alone would give about 3,050–3,150 table pages. The rest is free space left by the updates that gave
+the legacy rows their new columns. Most of them were not HOT, so each added a row version to the table and an entry to
+every index:
+- `pg_stat_user_tables` counts from the table's creation: its 78,429 inserts less its 2,630 deletes are exactly its
+  75,799 live rows. In all it counts 227,313 updates and 6,961 HOT updates.
+- On 2026-12-07 at 18:09Z, before the columns existed, the table had 75,819 live rows (`n_live_tup`). So at most
+  2,610 rows were inserted after that.
+- All 72,868 legacy rows now have a legacy price. The columns were added without a default, so a row older than them
+  got its price only from an update. At least 70,258 of them existed before the columns did, so each was updated at
+  least once since. At most 6,961 of those updates were HOT: at least 63,297, 90%, were not.
 - After the autovacuum, 127 rows were dead.
 - Later writes reuse the free space, but the files keep their size.
 
 **The reads, measured again.** `pg_stat_statements` times are server-side, with the pages in shared buffers. End-to-end
 times are from a client outside the cluster.
 
-| Read | Before | After |
+The on-sale page of every seller (`first=24`) is the same statement on both days, read the same way: three calls of
+the route, then `pg_stat_statements`. Before is 2026-12-07 at 18:09Z, after is 2026-12-08 at 10:22Z. The 124–134 ms
+and 2,904 hits of [On-sale page of every seller](#on-sale-page-of-every-seller-2026-12-07) came from the statement
+run by hand as a prepared statement, so they are not compared here.
+
+| On-sale page of every seller | Before | After |
 | --- | --- | --- |
-| On-sale page of every seller (`first=24`), statement | 94.1 ms, 2,907 hits, 0 reads, 808 temp blocks | 93.3 ms (91.7–94.6), 3,585 hits, 0 reads, 808 temp blocks |
-| The same, end to end, three calls | 0.65 / 0.54 / 0.57 s | 0.36 / 0.29 / 0.27 s |
-| Catalogue legacy-listing probe, six shapes (`first=24`) | 110–146 ms, 8,620 buffers | 107–145 ms, 9,311 buffers, 0 reads, no temp |
-| The same, end to end, first and repeat call | | 0.31–0.57 s first, 0.15–0.44 s repeat |
+| Statement | 94.1 ms (93.2–94.7), 2,907 hits, 0 reads, 808 temp blocks | 93.3 ms (91.7–94.6), 3,585 hits, 0 reads, 808 temp blocks |
+| End to end, three calls | 0.65 / 0.54 / 0.57 s | 0.36 / 0.29 / 0.27 s |
 
 The page still reads the table with its sequential scan: about one hit per table page. Its time did not change. The
-end-to-end difference is outside the statement (the route and the network), not an effect of the reshape. The probe's
-buffers grew with the relations above.
+end-to-end difference is outside the statement (the route and the network), not an effect of the reshape.
+
+The catalogue's legacy-listing probe was measured differently on each side. Before is the 2026-12-07 probe above:
+run by hand under `EXPLAIN (ANALYZE, BUFFERS)`, with stand-in columns, on a table of 2,912 pages; three of its shapes
+come from its later, busier run. After is `pg_stat_statements` of the route's own calls: two calls per shape ran
+the statement once (twice for recently listed).
+
+| Probe shape (`first=24`) | Before | After |
+| --- | ---: | ---: |
+| Emotes, cheapest | 110.1–114.3 ms | 109.8 ms |
+| Emotes on sale | 112.8–113.6 ms (busier run) | 107.3 ms |
+| Wearables, cheapest | 145.6–145.9 ms | 143.6 ms |
+| Wearables on sale | 132.1–141.3 ms (busier run) | 128.8 ms |
+| Recently listed | 156.4–187.0 ms (busier run) | 133.9–136.1 ms |
+| Default order | not measured | 144.6 ms |
+| Shared buffers | 8,620 | 9,311–9,313, 0 reads, no temp |
+
+End to end, the six shapes took 0.31–0.57 s on the first call and 0.15–0.44 s on the repeat. The methods differ, so
+only the buffers compare: 691 more, about the table's 673 new pages.
 
 **Fallbacks.** The serving process scraped was up from 08:30Z to 10:23Z on 2026-12-08, about 7 hours after the
 reshape ended. It answered 13 catalogue and 29 `/v1/nfts` requests, and `catalyst_account_listing_exact_reads_total`
@@ -2867,6 +2895,8 @@ Their index probes add about 2,080 leaf pages, at most 2,640. At this deployment
 
 **Method.** Each statement was rendered from the route's builders in two forms: before (each candidate's v3 listing looked up in `unified_trades`) and with the owner's listings read once (`owner_v3`, the gate and the legacy lookup's fence). Both ran on one `REPEATABLE READ` snapshot at one clock, under `EXPLAIN (ANALYZE, BUFFERS)` with the custom plan and again with `force_generic_plan`. Seven shapes (wearables newest, name, recently sold and recently listed; emotes; no category; NAMEs) × four owners × page and total: 56 of 56 outputs identical.
 
+The renders had the listing-legs reads on, the tests' default; the development deployment runs them off. After the deploy, the 1,409-order owner's page and total, matched to the deployment's own statements in `pg_stat_statements`, read 46.8 ms and 21,093 buffers and 35.2 ms and 15,608: the same as below within the legs CTEs' 20 buffers.
+
 Wearables, newest (ms and shared buffers, custom plan; generic in brackets where it differs):
 
 | Owner | Total before | Total after | Page before | Page after |
@@ -2879,6 +2909,19 @@ Wearables, newest (ms and shared buffers, custom plan; generic in brackets where
 **First load** (total and page), worst of the four owners per shape, over the six collection shapes: before 0.34–1.86 s, after 0.10–0.41 s (custom) and 0.17–0.44 s (generic). The NAMEs page of the v3 signer went from 4 ms to 6–13 ms (`owner_v3` reads its 5,713 signed trades through the signer index, 2 k buffers).
 
 **Where the time goes now:** the owner's tokens and their own live listings. The 8,219-token holder's 170–245 ms is per-token item, collection and latest-sale work, not orders.
+
+**On sale, owners of at most 1,000 tokens on Polygon** (`network=MATIC&isOnSale=true`, `first=24`). These are read from the owner's own tokens, each looking its listing up, so they take the same gate. Measured after the deploy with listing-legs reads off, as the development deployment runs them; the rendered statement equals the deployment's own in `pg_stat_statements`. Before and after on one snapshot per owner, six shapes (newest, cheapest and recently listed; wearables newest and cheapest; emotes newest), 12 of 12 identical. The five shapes other than emotes, ms and shared buffers:
+
+| Owner | Before, custom | After, custom | Before, generic | After, generic |
+| --- | ---: | ---: | ---: | ---: |
+| 400 tokens, no listing | 997–1,045 ms, 284–285 k | 20–98 ms, 8.7–10.2 k | 1,013–1,070 ms | 20–64 ms |
+| 923 tokens, 825 live listings | 989–1,142 ms, 401–436 k | 665–722 ms, 271–291 k | 964–1,019 ms | 657–762 ms |
+
+Emotes, newest: 8.2 ms either way for the first owner, 82 ms and 36 k before and 59 ms and 28 k after for the second.
+
+**Where the time goes:** most of the second owner's tokens are in `owner_v3`, so each still runs its own v3 lookup, about 64 `trade_assets_id_contract_key` probes and 300 buffers a token. The endpoint answered that owner's newest page in 0.89–1.19 s.
+
+Owners of more than 1,000 tokens, and every on-sale read naming no network, read the listed tokens and are unchanged.
 
 **Large owners' split pages** (more than 1,000 tokens, sorted by price or listing time, read in two parts). The listed part is the on-sale read, unchanged; the unlisted part goes through the gate. Owners of 5,138 (with 124 LAND parcels), 8,219, 95,158 and 143,870 tokens; before and after on one snapshot: 13 of 13 pages identical, including the parcels' cheapest page. Wearables unless noted, ms:
 
@@ -2932,7 +2975,9 @@ The request was a 503 for both before and answers after, but slowly: improved, n
 
 Before, the custom plan walked `nft_mint_order_idx` (or the name order) across a network's tokens filtered by owner. Its cost was set by the age of the owner's tokens, so past the 10 s statement bound the page answered 503. The generic plan read the owner's tokens with per-token probes.
 
-**Latest sale** (`sortBy=recently_sold`): before, 9–536 ms custom with no walk, but 1.9–3.5 s under the generic plan for the owners of 95,158 and 143,870 tokens. After: 11–609 ms.
+Named, the owner-first page would take a generic plan from its sixth run: about 2.5 s for the 95,158-token owner and 3.8–4.6 s for the 143,870-token owner, against 0.46–0.70 s with each request's own plan. So it runs unnamed.
+
+**Latest sale** (`sortBy=recently_sold`): before, 9–535 ms custom with no walk, but 1.9–3.5 s under the generic plan for the owners of 95,158 and 143,870 tokens. After: 11–609 ms.
 
 **Totals** are unchanged: at most 310 ms for every owner but two. See known open, below.
 
@@ -3015,8 +3060,10 @@ inserted row. That is about 2,000 rows a day, deleted by the drain.
   left active;
 - `content_deleter_pending_rows` and
   `content_deleter_pending_oldest_age_seconds`: the queue, as read by the
-  process draining it before and after every pass. They are `NaN` in a
-  process that does not drain.
+  process draining it before and after every pass, and once per tick during
+  a pass that runs longer (the repair of older rows runs for about 45 minutes
+  on dev, and before this the gauges kept their value from before the pass
+  for all of it). They are `NaN` in a process that does not drain.
 
 **Job progress** (`deleter-drain`):
 - each chunk shows "queue: last chunk R rows, D dirty keys, E extra keys,
@@ -3026,24 +3073,29 @@ inserted row. That is about 2,000 rows a day, deleted by the drain.
 - a process without a sync worker shows "skipped: a sync leader holds the
   sync lease", or "drained while no sync leader held the sync lease".
 
-**Alert.** The queue's oldest entry is more than 10 minutes old, and no chunk
-was read for 10 minutes. The age alone would fire while a bootstrapping node
-works through its queue. The alert is silent while no process drains, because
-the gauges are `NaN` then: a leader that never finishes its bootstrap (the
-sync status stays `Bootstrapping`), or a rollback to a binary without the
-drain.
+**Alert.** The queue's oldest entry is more than 10 minutes old, and no queue
+chunk was read for 10 minutes. The age alone would fire while a bootstrapping
+node works through its queue. Only `source="queue"` counts: the repair's
+chunks run between queue chunks, so counting them would keep the alert silent
+for a stuck queue during a repair. The alert is silent while no process
+drains, because the gauges are `NaN` then: a leader that never finishes its
+bootstrap (the sync status stays `Bootstrapping`), or a rollback to a binary
+without the drain.
 
 ```yaml
 - alert: ContentDeleterQueueStuck
   expr: |
     (content_deleter_pending_oldest_age_seconds{job="catalyst-serve"} > 600)
     unless on(instance)
-    (sum by (instance) (increase(content_deleter_checked_total{job="catalyst-serve"}[10m])) > 0)
+    (sum by (instance) (increase(content_deleter_checked_total{job="catalyst-serve", source="queue"}[10m])) > 0)
   for: 10m
   labels: {severity: warning}
   annotations:
-    summary: 'The deleter queue on {{ $labels.instance }} has an entry over 10 minutes old and no chunk was read for 10 minutes'
+    summary: 'The deleter queue on {{ $labels.instance }} has an entry over 10 minutes old and no queue chunk was read for 10 minutes'
 ```
+
+No deployment loads this rule yet: it is written here for whoever wires the
+nodes' alerting.
 
 **After the deploy, on dev:**
 - The migrate log creates both triggers (`trigger created`) and reports how
@@ -3071,9 +3123,27 @@ drain.
 - The slow first calls after a deploy no longer line up with a whole-table
   pass.
 
+**The gauges during a long pass (2026-12-08).** On dev, the deploy above ran
+the repair of older rows as one pass of about 45 minutes (1.9M ids at
+40–50k ids a minute). From its start, `content_deleter_pending_rows` read 7 and
+`content_deleter_pending_oldest_age_seconds` 53.4, the values from before the
+pass, while the table held 0: queue chunks still ran between the repair's,
+but nothing exported the gauges until the pass ended. The alert's `unless`
+counted the repair's chunks, so a stuck queue could not fire it either. Now
+the pass exports the gauges once per tick and the alert counts queue chunks
+only. The refresh shows only during a long pass. Dev's repair is done by the
+time this deploys, so the check waits for production's first repair (or any
+database whose marker is below 3), or a long catch-up pass, such as a node
+bootstrapping from empty that drains its queue:
+- the pending gauges change during the pass, with at most a tick, one chunk,
+  its pause and the queue read between two exports, and follow
+  `SELECT count(*) FROM content.deleter_pending`;
+- during a repair, `content_deleter_pending_oldest_age_seconds` stays near 0
+  while the queue drains between repair chunks.
+
 ## Items grid winners from the stored offers (2026-12-07)
 
-`/v3/catalog/items`' winners read from `shop.item_offer` (W′) instead of the live item orders (W), on the development deployment (PostgreSQL 18.6), read-only and warm, rate 0.1, one `REPEATABLE READ` snapshot. Listing-legs reads were off, as the deployment runs: W's rendered text equals the deployment's own statement in `pg_stat_statements`, whose mean over 295 calls was 60.7 ms with the same 24,446 buffers. The store held 4,831 offers (293 pages), 685 of them item orders over 685 items; 2,324 of 12,594 items were sold out, and 8 of them had an open item order.
+`/v3/catalog/items`' winners read from `shop.item_offer` (W′) instead of the live item orders (W), on the development deployment (PostgreSQL 18.6), read-only and warm, rate 0.1, one `REPEATABLE READ` snapshot. Listing-legs reads were off, as the deployment runs: W's rendered text equals the deployment's own statement in `pg_stat_statements`, whose mean over 295 calls was 60.7 ms with the same 24,446 buffers. The store held 4,831 offers (298 pages), 685 of them item orders over 685 items; 2,324 of 12,594 items were sold out, and 8 of them had an open item order.
 
 **Same winners.** W′ returned 685 rows; W returned 693. W less the 8 sold-out items' winners is W′, row for row.
 
@@ -3098,6 +3168,17 @@ The live winners of the sold-out keys plan in 7–9 ms. Their first run read 300
   - 1,000 keys: at most about 1,460 pages under the custom plan (0.48 s) and 1,070 under the generic plan (0.35 s).
 - **The rows read again:** at most 62 pages here. Reading all 1,000 sold-out rows again would have added 644 + 466 heap pages and their leaves.
 - **A request sent live** (`mana_price`, a gate clause) pays W. W reads the same tables as the cold bound in "Items grid winners (2026-12-07)", less `trade_chain_state`, which only the listing-legs reads use: about 1.5–1.75 s cold once the grouped reads no longer keep its pages cached.
+
+**The gate** (`item_offer::gate`, 2026-12-08) runs first on every winners' read the switch serves. Its rendered statement ran read-only on the deployment, one `REPEATABLE READ` snapshot, with the live journals and with journals of real rows put in their place:
+
+| Journals | Answer | Time | Shared buffers |
+| --- | --- | ---: | ---: |
+| Empty (the deployment's, at the time) | serve, no live key | 0.7–1.0 ms | 27 |
+| One new item order (3 entries) | serve, 1 live key | 1.0–1.2 ms | 94 |
+| 8 distinct entries (`GATE_BUDGET`), or 64 rows of them (`JOURNAL_SCAN`) | serve, 2 live keys | 1.1–1.5 ms | 168 |
+| 65 rows | `over_journal` | 0.7–1.5 ms | 24 |
+
+Planning takes about 4.5 ms under a custom plan and 0.08 ms under a generic one. Cold, at most its buffers' pages: about 55 ms at the budgets. Its budgets bound it, and every mapping arm reads by an index. A read it sends live pays it and then W: 1–1.5 ms on W's 60 ms warm, at most about 55 ms on W's 1.5–1.75 s cold.
 
 **After the flip:** `catalyst_shop_item_winners_reads_total{path}` gives the share of winners' reads served by the offers. Its denominator is only the requests that read winners. Bracket the grid's price sorts and not-for-sale pages, and report the latency of the requests that fell back.
 
