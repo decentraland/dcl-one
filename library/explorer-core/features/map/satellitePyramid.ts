@@ -18,7 +18,7 @@ export const ORIGIN_Y = 152 // parcel y at the atlas top edge
 // one base chunk with a newer capture than the chunk's own image; level 8 is 1.25 parcels per tile. The tiles are
 // Basis KTX2 files the engine decodes, listed per section (one section per base chunk) in a
 // manifest. Rects here are in parcel space — the atlas's own axes, x east and y north — and a
-// parcel-space unit is exactly one map unit divided by `PARCEL_UNITS`.
+// parcel-space unit is exactly one map unit divided by atlas.ts's `PARCEL_UNITS`.
 
 export const DETAIL_BASE_LEVEL = 3
 export const DETAIL_MAX_LEVEL = 8

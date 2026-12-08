@@ -262,6 +262,8 @@ export function InteractiveParcelMap({
   const shellRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [size, setSize] = useState<MapSize>({ w: 480, h: 480 });
+  // whether the shell has been measured: until then `size` is a placeholder, and the imagery is not asked for
+  const [measured, setMeasured] = useState(false);
   // The view as asked for: the parcel at the middle of the shell, and the zoom. It is kept through a
   // resize, and `view` is what the shell's size allows of it.
   const [asked, setAsked] = useState<MapView>(() => ({ x: center?.x ?? GRID_MID, y: center?.y ?? GRID_MID, zoom: initialZoom }));
@@ -298,7 +300,10 @@ export function InteractiveParcelMap({
     if (!el) return;
     const measure = () => {
       const r = el.getBoundingClientRect();
-      if (r.width > 0 && r.height > 0) setSize((s) => (s.w === r.width && s.h === r.height ? s : { w: r.width, h: r.height }));
+      if (r.width > 0 && r.height > 0) {
+        setSize((s) => (s.w === r.width && s.h === r.height ? s : { w: r.width, h: r.height }));
+        setMeasured(true);
+      }
     };
     measure();
     if (typeof ResizeObserver === "undefined") return;
@@ -312,7 +317,10 @@ export function InteractiveParcelMap({
     const el = shellRef.current;
     if (!paintInTask || !el) return;
     const r = el.getBoundingClientRect();
-    if (r.width > 0 && r.height > 0) setSize((s) => (s.w === r.width && s.h === r.height ? s : { w: r.width, h: r.height }));
+    if (r.width > 0 && r.height > 0) {
+      setSize((s) => (s.w === r.width && s.h === r.height ? s : { w: r.width, h: r.height }));
+      setMeasured(true);
+    }
   }, [paintInTask]);
 
   useEffect(() => {
@@ -504,9 +512,10 @@ export function InteractiveParcelMap({
     };
   }, []);
 
+  // Asked for once the shell is measured: the placeholder size would request tiles the next render throws away.
   const wanted = useMemo(
-    () => (imagery && surface !== "tiles" ? imagery(viewportOf(view, size), parcelPx(size, view.zoom) * dpr) : NO_IMAGES),
-    [imagery, surface, view, size, dpr],
+    () => (imagery && surface !== "tiles" && measured ? imagery(viewportOf(view, size), parcelPx(size, view.zoom) * dpr) : NO_IMAGES),
+    [imagery, surface, measured, view, size, dpr],
   );
   const images = useStableImages(wanted);
 

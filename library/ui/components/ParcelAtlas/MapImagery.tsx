@@ -64,17 +64,31 @@ function withoutKept(layers: Layers): Layers {
 /** The images in `images` order (the host puts the coarsest first), over those of earlier views still needed. */
 export const MapImagery = memo(function MapImagery({ images, crossOrigin }: { images: readonly MapImage[]; crossOrigin?: "anonymous" }) {
   const [layers, setLayers] = useState<Layers>(() => ({ images, kept: [], settled: new Set() }));
-  // worked out while rendering, not in an effect, so no frame drops the kept images before the new ones draw
-  let current = layers;
-  if (layers.images !== images) {
-    current = nextLayers(layers, images);
-    setLayers(current);
-  }
-  const { kept } = current;
   // how many times each failed image has been asked for again: a new attempt is a new element, so a new request
   const [attempts, setAttempts] = useState<ReadonlyMap<string, number>>(() => new Map());
-  const attemptsNow = useRef(attempts);
-  attemptsNow.current = attempts;
+  // worked out while rendering, not in an effect, so no frame drops the kept images before the new ones draw
+  let current = layers;
+  let tries = attempts;
+  if (layers.images !== images) {
+    const mounted = new Set([...layers.images, ...layers.kept].map((image) => image.url));
+    current = nextLayers(layers, images);
+    setLayers(current);
+    // an image a later view mounts again, after it had left, starts its retries over: one that used them up in a
+    // short outage is asked for again
+    const back = images.filter((image) => !mounted.has(image.url) && tries.has(image.url));
+    if (back.length > 0) {
+      const next = new Map(tries);
+      for (const image of back) next.delete(image.url);
+      tries = next;
+      setAttempts(next);
+    }
+  }
+  const { kept } = current;
+  const attemptsNow = useRef(tries);
+  attemptsNow.current = tries;
+  // the images the current view wants: a kept image stays connected, but its retry is no longer anyone's
+  const wantedNow = useRef<ReadonlySet<string>>(new Set());
+  wantedNow.current = new Set(current.images.map((image) => image.url));
   const timers = useRef(new Set<ReturnType<typeof setTimeout>>());
   useEffect(() => {
     const pending = timers.current;
@@ -92,14 +106,15 @@ export const MapImagery = memo(function MapImagery({ images, crossOrigin }: { im
 
   const fail = (url: string, img: HTMLImageElement) => {
     settle(url);
-    const attempt = attempts.get(url) ?? 0;
+    const attempt = attemptsNow.current.get(url) ?? 0;
     const wait = RETRY_MS[attempt];
     if (wait === undefined) return;
     const timer = setTimeout(() => {
       timers.current.delete(timer);
       // the retry belongs to the element that failed: once that element has left (its view moved on, or the image
-      // came back as a new element with a request of its own), there is nothing for it to replace
-      if (!img.isConnected) return;
+      // came back as a new element with a request of its own), there is nothing for it to replace; and an image only
+      // kept under a new view is not asked for again for a view that no longer wants it
+      if (!img.isConnected || !wantedNow.current.has(url)) return;
       const next = new Map(attemptsNow.current).set(url, attempt + 1);
       attemptsNow.current = next;
       setAttempts(next);
@@ -116,7 +131,7 @@ export const MapImagery = memo(function MapImagery({ images, crossOrigin }: { im
 
   const draw = (image: MapImage) => (
     <img
-      key={`${image.url}#${attempts.get(image.url) ?? 0}`}
+      key={`${image.url}#${tries.get(image.url) ?? 0}`}
       className={styles.image}
       src={image.url}
       alt=""

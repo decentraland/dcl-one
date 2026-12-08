@@ -48,7 +48,10 @@ export function outlineSegments(parcels: readonly { left: number; top: number }[
   return d.join('')
 }
 
-/** Whether most of the LAND's pixels in the loaded tiles are black; false when the pixels cannot be read. */
+/**
+ * Whether most of the LAND's pixels in the loaded tiles are black, counting only pixels a tile drew (a pixel no tile
+ * covers stays transparent, and is not black); false when the pixels cannot be read.
+ */
 function mostlyDark(shot: ShopLandAerialShot, images: ReadonlyMap<string, HTMLImageElement>): boolean {
   try {
     const scale = SAMPLE_WIDTH / shot.width
@@ -67,13 +70,15 @@ function mostlyDark(shot: ShopLandAerialShot, images: ReadonlyMap<string, HTMLIm
       const side = Math.max(1, Math.floor(scale))
       const data = ctx.getImageData(Math.floor(p.left * scale), Math.floor(p.top * scale), side, side).data
       for (let i = 0; i < data.length; i += 4) {
+        if (!data[i + 3]) continue
         all++
         if ((data[i] ?? 0) + (data[i + 1] ?? 0) + (data[i + 2] ?? 0) < 60) dark++
       }
     }
     return all > 0 && dark / all > DARK_SHARE
   } catch {
-    // a tile served without CORS taints the canvas: show the shot rather than guess
+    // the pixels could not be read: show the shot rather than guess. A tile served without CORS does not land here:
+    // with crossOrigin="anonymous" it fails to load, draws nothing and is not counted
     return false
   }
 }

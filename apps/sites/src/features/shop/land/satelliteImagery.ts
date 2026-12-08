@@ -80,15 +80,24 @@ export function satelliteImages(manifest: SatelliteManifest, base: string, view:
 }
 
 /**
- * The capture versions the node serves, or null when it serves no satellite tiles (a 404, or no section). Any other
- * failure throws, so a manifest already read stays in use (TanStack Query keeps its data) until the next read.
+ * The capture versions the node serves, or null when it serves no satellite tiles (a 404, or a manifest with no
+ * section). Any other failure throws, an answer that is not a manifest included, so a manifest already read stays in
+ * use (TanStack Query keeps its data) until the next read. A body the reader does not want is cancelled, not left
+ * open: the manifest is polled for as long as the page stays open.
  */
 export async function readSatelliteManifest(base: string, signal?: AbortSignal): Promise<SatelliteManifest | null> {
   const res = await fetch(`${base}/manifest.json`, { signal });
-  if (res.status === 404) return null;
-  if (!res.ok) throw new Error(`${base}/manifest.json answered ${res.status}`);
+  if (res.status === 404) {
+    await res.body?.cancel();
+    return null;
+  }
+  if (!res.ok) {
+    await res.body?.cancel();
+    throw new Error(`${base}/manifest.json answered ${res.status}`);
+  }
   const manifest = parseSatelliteManifest(await res.json());
-  return manifest && manifest.size > 0 ? manifest : null;
+  if (manifest === null) throw new Error(`${base}/manifest.json is not a satellite manifest`);
+  return manifest.size > 0 ? manifest : null;
 }
 
 /** The node's satellite tiles: their manifest and where they are served, or null while unknown and when there are none. */
@@ -99,7 +108,8 @@ export function useSatelliteManifest(): { manifest: SatelliteManifest; base: str
     queryFn: ({ signal }) => readSatelliteManifest(base, signal),
     staleTime: MANIFEST_POLL_MS,
     refetchInterval: MANIFEST_POLL_MS,
-    retry: false,
+    // a failed first read is tried again soon (TanStack's growing delay), not after the next poll
+    retry: 2,
   });
   return useMemo(() => (manifest ? { manifest, base } : null), [manifest, base]);
 }

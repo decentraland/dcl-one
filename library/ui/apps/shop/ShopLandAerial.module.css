@@ -72,8 +72,8 @@
 
 .label {
   left: var(--dcl-space-8);
-  padding: 0.25rem 0.5rem;
-  border-radius: 1rem;
+  padding: var(--dcl-space-4) var(--dcl-space-8);
+  border-radius: var(--dcl-radius-lg);
   background: var(--dcl-neutrals-onix);
 }
 

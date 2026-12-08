@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { outlineSegments } from "@dcl/one-ui/apps/shop/ShopLandAerial";
 import { landAerial, readSatelliteManifest, satelliteImages, tileImage, viewRect } from "./satelliteImagery";
 
 /** A tile's level, from its URL (`…/<level>/<x>%2C<y>.jpg`). */
@@ -86,6 +85,19 @@ describe("readSatelliteManifest", () => {
   it("fails on any other answer, so the manifest already read stays in use", async () => {
     answer(502, "satellite map manifest upstream failed");
     await expect(readSatelliteManifest(BASE)).rejects.toThrow("502");
+    // a 200 that is not a manifest is a failure too, not "no tiles"
+    answer(200, { error: "upstream" });
+    await expect(readSatelliteManifest(BASE)).rejects.toThrow("not a satellite manifest");
+  });
+
+  it("cancels a body it does not read, as the manifest is polled for as long as the page is open", async () => {
+    for (const status of [404, 503]) {
+      const response = new Response("not read", { status });
+      const cancel = vi.spyOn(response.body!, "cancel");
+      vi.stubGlobal("fetch", vi.fn(async () => response));
+      await readSatelliteManifest(BASE).catch(() => undefined);
+      expect(cancel, String(status)).toHaveBeenCalled();
+    }
   });
 });
 
@@ -154,10 +166,13 @@ describe("landAerial", () => {
     expect(landAerial(all, BASE, [{ x: -140, y: 140 }], 1)).not.toBeNull();
   });
 
-  it("gives parcels the outline can join: five in a row have a perimeter of twelve sides", () => {
+  it("gives parcels the outline can join: a whole number of parcels apart, as ShopLandAerial's outline needs", () => {
     const all = new Map(Array.from({ length: 64 }, (_, n) => [`${n % 8},${Math.floor(n / 8)}`, "v"] as const));
     const row = Array.from({ length: 5 }, (_, i) => ({ x: -2 + i, y: 10 }));
     const shot = landAerial(all, BASE, row, 1)!;
-    expect(outlineSegments(shot.parcels).match(/M/g)).toHaveLength(12);
+    const [first] = shot.parcels;
+    // five in a row, one parcel apart on one line: the outline joins them into one shape
+    expect(shot.parcels.map((p) => p.left - first!.left)).toEqual([0, 1, 2, 3, 4]);
+    expect(new Set(shot.parcels.map((p) => p.top))).toEqual(new Set([first!.top]));
   });
 });

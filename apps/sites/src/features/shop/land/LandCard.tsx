@@ -36,9 +36,12 @@ export function cardManaAmount(n: number): string {
   return COMPACT.format(n);
 }
 
-/** The coordinates a drone shot writes: a parcel's, or an estate's first parcel's. */
+/**
+ * The coordinates a drone shot writes: a parcel's, or an estate's north-west parcel's (the northernmost row's
+ * westernmost), as the LAND page names it, whatever order the list holds its parcels in.
+ */
 export function aerialLabel(parcels: readonly { x: number; y: number }[]): string | undefined {
-  const first = parcels[0];
+  const first = [...parcels].sort((a, b) => b.y - a.y || a.x - b.x)[0];
   return first ? `${first.x}, ${first.y}` : undefined;
 }
 

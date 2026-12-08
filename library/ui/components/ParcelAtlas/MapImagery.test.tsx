@@ -124,6 +124,51 @@ describe("MapImagery", () => {
     }
   });
 
+  it("does not ask again for a failed image that is only kept under a view that no longer wants it", () => {
+    vi.useFakeTimers();
+    try {
+      const { container, rerender } = render(<MapImagery images={[image("A"), image("B", 40)]} />);
+      settle(container, ["A"], "error");
+      settle(container, ["B"]);
+      const failed = container.querySelector('img[src="/tiles/A.jpg"]');
+      // a new view, still loading: A and B stay under it
+      rerender(<MapImagery images={[image("C", 80)]} />);
+      expect(shown(container)).toEqual(["/tiles/A.jpg", "/tiles/B.jpg", "/tiles/C.jpg"]);
+      act(() => vi.advanceTimersByTime(RETRY_MS[0]));
+      // the same element: no new request for a tile the view does not want
+      expect(container.querySelector('img[src="/tiles/A.jpg"]')).toBe(failed);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("starts the retries over for an image a later view mounts again", () => {
+    vi.useFakeTimers();
+    try {
+      const { container, rerender } = render(<MapImagery images={[image("A")]} />);
+      // every retry used up in an outage
+      for (const wait of [...RETRY_MS, 0]) {
+        settle(container, ["A"], "error");
+        act(() => vi.advanceTimersByTime(wait));
+      }
+      const spent = container.querySelector('img[src="/tiles/A.jpg"]');
+      act(() => vi.advanceTimersByTime(10 * RETRY_MS[2]));
+      expect(container.querySelector('img[src="/tiles/A.jpg"]')).toBe(spent);
+      rerender(<MapImagery images={[image("B", 40)]} />);
+      settle(container, ["B"]);
+      expect(shown(container)).toEqual(["/tiles/B.jpg"]);
+      // A comes back in a later view, fails once more, and is asked for again
+      rerender(<MapImagery images={[image("A")]} />);
+      const again = container.querySelector('img[src="/tiles/A.jpg"]');
+      settle(container, ["A"], "error");
+      act(() => vi.advanceTimersByTime(RETRY_MS[0]));
+      expect(container.querySelector('img[src="/tiles/A.jpg"]')).not.toBe(again);
+      expect(container.querySelectorAll('img[src="/tiles/A.jpg"]')).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("asks for a failed image again, further apart each time, then leaves it", () => {
     vi.useFakeTimers();
     try {
@@ -172,9 +217,15 @@ describe("useStableImages", () => {
 });
 
 describe("InteractiveParcelMap imagery", () => {
-  it("asks the host for the images of the view and lays them over the atlas", () => {
+  it("asks the host for the images of the view once the map is measured, and lays them over the atlas", () => {
     const imagery = vi.fn(() => [image("a", 170, 170, 40)]);
+    // jsdom lays nothing out: before a size, the placeholder's tiles are not asked for
+    const unmeasured = render(<InteractiveParcelMap tiles={null} mapBase="/map" initialZoom={2} imagery={imagery} />);
+    expect(imagery).not.toHaveBeenCalled();
+    unmeasured.unmount();
+    const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ width: 600, height: 400, top: 0, left: 0, right: 600, bottom: 400, x: 0, y: 0, toJSON: () => ({}) } as DOMRect);
     const { container } = render(<InteractiveParcelMap tiles={null} mapBase="/map" initialZoom={2} imagery={imagery} />);
+    rect.mockRestore();
     expect(imagery).toHaveBeenCalled();
     const calls = imagery.mock.calls as unknown as [{ center: unknown; zoom: number; nw: unknown; se: unknown }, number][];
     const [viewport, px] = calls[calls.length - 1]!;

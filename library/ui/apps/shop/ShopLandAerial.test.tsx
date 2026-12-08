@@ -32,6 +32,9 @@ function renderInCard(props: Partial<Parameters<typeof ShopLandAerial>[0]> = {})
   return { ...view, card, layer, tiles, loadAll }
 }
 
+/** 64 sampled pixels, black and drawn (opaque). */
+const opaqueBlack = () => new Uint8ClampedArray(4 * 64).map((_, i) => (i % 4 === 3 ? 255 : 0))
+
 // jsdom has no 2D canvas: unless a test gives one, the pixels cannot be read
 beforeEach(() => {
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
@@ -91,7 +94,7 @@ describe('ShopLandAerial', () => {
   })
 
   it('never shows a shot that comes out mostly black, and drops its tiles', () => {
-    const black = { data: new Uint8ClampedArray(4 * 64).fill(0) }
+    const black = { data: opaqueBlack() }
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
       drawImage: vi.fn(),
       getImageData: vi.fn(() => black)
@@ -103,6 +106,23 @@ describe('ShopLandAerial', () => {
     expect(layer().dataset.state).toBe('dark')
     expect(layer().dataset.active).toBeUndefined()
     expect(tiles()).toHaveLength(0)
+  })
+
+  it('does not take the hole a failed tile leaves over the LAND for a black capture', () => {
+    // no tile drew these pixels: transparent black, which is not a dark photo
+    const hole = { data: new Uint8ClampedArray(4 * 64).fill(0) }
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      drawImage: vi.fn(),
+      getImageData: vi.fn(() => hole)
+    } as unknown as CanvasRenderingContext2D)
+    vi.spyOn(HTMLImageElement.prototype, 'naturalWidth', 'get').mockReturnValue(1024)
+    const { card, layer, tiles } = renderInCard()
+    fireEvent.pointerEnter(card)
+    act(() => {
+      fireEvent.load(tiles()[0]!)
+      fireEvent.error(tiles()[1]!)
+    })
+    expect(layer().dataset.state).toBe('ready')
   })
 
   it('shows a shot whose pixels it cannot read, and a failed tile does not hold it back', () => {
@@ -150,7 +170,7 @@ describe('ShopLandAerial', () => {
     fireEvent.pointerEnter(card)
     loadAll()
     expect(layer().dataset.state).toBe('ready')
-    const black = { data: new Uint8ClampedArray(4 * 64).fill(0) }
+    const black = { data: opaqueBlack() }
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
       drawImage: vi.fn(),
       getImageData: vi.fn(() => black)
@@ -205,7 +225,7 @@ describe('ShopLandAerial', () => {
     let measures = 0
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
       drawImage: vi.fn(),
-      getImageData: vi.fn(() => ({ data: new Uint8ClampedArray(4 * 64).fill(measures === 1 ? 0 : 255) }))
+      getImageData: vi.fn(() => ({ data: measures === 1 ? opaqueBlack() : new Uint8ClampedArray(4 * 64).fill(255) }))
     } as unknown as CanvasRenderingContext2D)
     vi.spyOn(HTMLImageElement.prototype, 'naturalWidth', 'get').mockReturnValue(1024)
     const { card, layer, tiles, loadAll, rerender } = renderInCard()
