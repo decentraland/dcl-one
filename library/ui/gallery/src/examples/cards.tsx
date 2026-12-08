@@ -1060,7 +1060,8 @@ export const cardEntries: GalleryEntry[] = [
   {
     name: 'CampaignBanner',
     group: 'Cards',
-    summary: "A Shop campaign's banner: its art, lettering included, with the call to action on one side.",
+    summary:
+      "A Shop campaign's banner: its art, lettering included, with the call to action on one side.",
     components: ['CampaignBanner'],
     examples: [
       {
@@ -1068,7 +1069,11 @@ export const cardEntries: GalleryEntry[] = [
         title: 'Web hero, call to action on the right',
         note: 'The Shop overview: 1920 by 300, a square below 768px with the action at the bottom, the art painted eagerly at its final size.',
         render: () => (
-          <CampaignBanner art={{ desktop: covers.plaza, mobile: covers.place }} alt="Genesis Plaza week" cta={{ label: 'Explore collection', href: '#event' }} />
+          <CampaignBanner
+            art={{ desktop: covers.plaza, mobile: covers.place }}
+            alt="Genesis Plaza week"
+            cta={{ label: 'Explore collection', href: '#event' }}
+          />
         )
       },
       {
@@ -1095,7 +1100,12 @@ export const cardEntries: GalleryEntry[] = [
         title: 'In-world banner, call to action on the right',
         note: "The in-world Shop's 1321 by 228 banner, rounded, its HUD button 258 by 48.",
         render: () => (
-          <CampaignBanner variant="inWorld" art={{ desktop: covers.plaza }} alt="Genesis Plaza week" cta={{ label: 'Explore collection', onPress: () => {} }} />
+          <CampaignBanner
+            variant="inWorld"
+            art={{ desktop: covers.plaza }}
+            alt="Genesis Plaza week"
+            cta={{ label: 'Explore collection', onPress: () => {} }}
+          />
         )
       },
       {

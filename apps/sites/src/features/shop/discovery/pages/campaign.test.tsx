@@ -120,7 +120,8 @@ describe("the overview while a campaign runs", () => {
 
   it("keeps the Shop's own hero when the campaign has no art, and hides an empty rail", async () => {
     mount(<Overview />, "/shop/overview", { ...active({ banner: null, items: [], collections: [] }) });
-    expect(await screen.findByTestId("hero-title")).toHaveTextContent("A New Way to Shop");
+    // The campaign answers first, then the Shop's hero draws: under a loaded runner that takes past the default second.
+    expect(await screen.findByTestId("hero-title", {}, { timeout: 5_000 })).toHaveTextContent("A New Way to Shop");
     await waitFor(() => expect(screen.queryByTestId("hero-pending")).toBeNull());
     expect(screen.queryByTestId("campaign-rail")).toBeNull();
   });

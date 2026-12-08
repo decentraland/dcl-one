@@ -13,7 +13,6 @@ import { SHOP_BASE } from "@shop/route-aliases";
 import { siteUrl } from "@/data/lib/catalyst/bases";
 import { shopReads } from "@/data/lib/shop/reads";
 
-import "./campaign.css";
 
 /** The node keeps its answer for a minute; reading it more often shows nothing newer. */
 const CAMPAIGN_STALE_MS = 60_000;

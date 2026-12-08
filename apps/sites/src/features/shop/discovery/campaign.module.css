@@ -1,12 +1,12 @@
 /* The campaign page's banner spans the window, as the hero of a campaign does on the web Shop. */
-.shop-campaign {
+.campaign {
   width: 100vw;
   margin-inline: calc(50% - 50vw);
   margin-bottom: 32px;
 }
 
 /* The campaign page's single items, in the Collectibles grid's frame below them. */
-.shop-campaign__single {
+.single {
   width: 100%;
   max-width: 1760px;
   margin: 0 auto;
@@ -15,7 +15,7 @@
 }
 
 @media (max-width: 768px) {
-  .shop-campaign__single {
+  .single {
     padding: 0 var(--shop-gutter, 16px);
   }
 }

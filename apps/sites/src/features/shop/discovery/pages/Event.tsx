@@ -12,6 +12,7 @@ import { t } from "@shop/discovery/intl";
 import Rail from "../components/Rail";
 import { CampaignHero, campaignLabel, useActiveCampaign, useCampaignItems, useCampaignLocale } from "../campaign";
 import Items from "./Items";
+import styles from "../campaign.module.css";
 
 const SEO_FALLBACK_TITLE = "Browse Collectibles";
 
@@ -51,11 +52,12 @@ export default function Event() {
   const singleItems = single.data ?? [];
   return (
     <>
-      <div className="shop-campaign">
+      {/* `shop-campaign` stays as the hook items.css spaces the grid under. */}
+      <div className={`${styles.campaign} shop-campaign`}>
         <CampaignHero campaign={campaign} locale={locale} withAction={false} />
       </div>
       {single.isLoading || singleItems.length > 0 ? (
-        <div className="shop-campaign__single">
+        <div className={styles.single}>
           <Rail title={name} items={singleItems} loading={single.isLoading} source="campaign" testId="campaign-items-rail" />
         </div>
       ) : null}
