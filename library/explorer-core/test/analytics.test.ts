@@ -46,12 +46,13 @@ describe('page analytics', () => {
       rejectOnce = false
       return Promise.reject(new Error('no console'))
     })
-    track('Click Button', { button_text: 'a' })
+    track('Click Button', { button_text: 'a' }, { preAuth: true })
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(pending().map((e) => e.properties.button_text)).toEqual(['a'])
     track('Click Button', { button_text: 'b' })
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(sent.map((batch) => batch.map((e) => e.properties.button_text))).toEqual([['a'], ['a', 'b']])
+    expect(sent[1].map((e) => e.preAuth)).toEqual([true, undefined])
     expect(sent[1][0].messageId).toBe(sent[0][0].messageId)
     expect(sent[1][0].messageId).toMatch(/^[0-9a-f-]{36}$/)
     expect(sent[1][1].messageId).not.toBe(sent[1][0].messageId)
@@ -91,9 +92,9 @@ describe('page analytics', () => {
   it('takes the attribution params and the resumed session off the address bar, keeping the rest', () => {
     history.replaceState(null, '', '/?realm=main&utm_source=ads&gclid=g1&fbclid=f1&anon_user_id=abc&analyticsSession=s1&position=0,0')
     dropAttributionParams()
-    expect(location.search).toBe('?realm=main&position=0%2C0')
+    expect(location.search).toBe('?realm=main&position=0,0')
     dropAttributionParams()
-    expect(location.search).toBe('?realm=main&position=0%2C0')
+    expect(location.search).toBe('?realm=main&position=0,0')
     history.replaceState(null, '', '/')
   })
 

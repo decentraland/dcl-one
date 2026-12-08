@@ -1,4 +1,6 @@
-import { render, screen } from '@testing-library/react'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
@@ -50,8 +52,16 @@ describe('SearchBar', () => {
   })
 })
 
-function Hud({ variant, fieldSize }: { variant?: 'dark' | 'light'; fieldSize?: 'md' | 'sm' }) {
-  const [value, setValue] = useState('')
+function Hud({
+  variant,
+  fieldSize,
+  initial = ''
+}: {
+  variant?: 'dark' | 'light'
+  fieldSize?: 'md' | 'sm'
+  initial?: string
+}) {
+  const [value, setValue] = useState(initial)
   return (
     <SearchBar
       appearance="hud"
@@ -70,11 +80,10 @@ function Hud({ variant, fieldSize }: { variant?: 'dark' | 'light'; fieldSize?: '
 }
 
 describe('when a SearchBar takes the hud appearance', () => {
-  it('should wrap the field in a label, with its variant and size and no autocomplete default', () => {
+  it('should hold the field in a box with its variant and size and no autocomplete default', () => {
     render(<Hud variant="light" fieldSize="sm" />)
     const field = screen.getByRole('textbox', { name: 'Search friends' })
     const root = field.parentElement!
-    expect(root.tagName).toBe('LABEL')
     expect(root).toHaveAttribute('data-variant', 'light')
     expect(root).toHaveAttribute('data-size', 'sm')
     expect(field).not.toHaveAttribute('autocomplete')
@@ -85,6 +94,17 @@ describe('when a SearchBar takes the hud appearance', () => {
     const root = screen.getByRole('textbox', { name: 'Search friends' }).parentElement!
     expect(root).toHaveAttribute('data-variant', 'dark')
     expect(root).toHaveAttribute('data-size', 'md')
+  })
+
+  it('should focus the field from a press on its box or its leading visual, and keep its clear button out of any label', async () => {
+    render(<Hud initial="moj" />)
+    const field = screen.getByRole('textbox', { name: 'Search friends' })
+    await userEvent.click(field.parentElement!)
+    expect(field).toHaveFocus()
+    field.blur()
+    await userEvent.click(screen.getByTestId('magnifier'))
+    expect(field).toHaveFocus()
+    expect(screen.getByRole('button', { name: 'Clear search' }).closest('label')).toBeNull()
   })
 
   it('should draw the leading visual before the field, hidden from assistive technology', () => {
@@ -107,6 +127,11 @@ describe('when a SearchBar takes the hud appearance', () => {
 })
 
 describe('when a default SearchBar gets a leading visual', () => {
+  it('should mark its box so the field keeps the visual\'s room, never typing under it', () => {
+    render(<SearchBar label="Search your items" value="" onValueChange={() => {}} leading={<svg data-testid="magnifier" />} />)
+    expect(screen.getByRole('textbox', { name: 'Search your items' }).parentElement).toHaveAttribute('data-leading')
+  })
+
   it('should keep its box a div and its default clear sign', async () => {
     const Demo = () => {
       const [value, setValue] = useState('a')
@@ -128,5 +153,160 @@ describe('when a default SearchBar gets a leading visual', () => {
     expect(root).not.toHaveAttribute('data-variant')
     expect(root).not.toHaveAttribute('data-size')
     expect(screen.getByRole('button', { name: 'Clear search' })).toHaveTextContent('×')
+  })
+})
+
+function SemiTransparent({
+  initial = '',
+  onOuterKeyDown,
+  clearOnEscape = true
+}: {
+  initial?: string
+  onOuterKeyDown?: (key: string) => void
+  clearOnEscape?: boolean
+}) {
+  const [value, setValue] = useState(initial)
+  return (
+    <div onKeyDown={(event) => onOuterKeyDown?.(event.key)}>
+      <SearchBar
+        appearance="semiTransparent"
+        role="searchbox"
+        label="Search places"
+        placeholder="Search places"
+        value={value}
+        onValueChange={setValue}
+        onClear={() => setValue('')}
+        clearOnEscape={clearOnEscape}
+        leading={<svg data-testid="magnifier" />}
+      />
+    </div>
+  )
+}
+
+describe('when a SearchBar takes the semiTransparent appearance', () => {
+  it('should wrap a named search field in a label, with the leading visual hidden from assistive technology', () => {
+    render(<SemiTransparent />)
+    const field = screen.getByRole('searchbox', { name: 'Search places' })
+    expect(field.parentElement!.tagName).toBe('LABEL')
+    expect(field).toHaveAttribute('placeholder', 'Search places')
+    expect(screen.getByTestId('magnifier').parentElement).toHaveAttribute('aria-hidden', 'true')
+  })
+
+  it("should draw Figma's clear disc only while the field has a value", async () => {
+    render(<SemiTransparent />)
+    expect(screen.queryByRole('button', { name: 'Clear search' })).not.toBeInTheDocument()
+    await userEvent.type(screen.getByRole('searchbox', { name: 'Search places' }), 'plaza')
+    const clear = screen.getByRole('button', { name: 'Clear search' })
+    expect(clear.querySelector('svg circle')).not.toBeNull()
+    expect(clear).not.toHaveTextContent('×')
+  })
+
+  it('should empty the field from the clear button and keep the caret in it', async () => {
+    render(<SemiTransparent initial="plaza" />)
+    await userEvent.click(screen.getByRole('button', { name: 'Clear search' }))
+    const field = screen.getByRole('searchbox', { name: 'Search places' })
+    expect(field).toHaveValue('')
+    expect(field).toHaveFocus()
+  })
+
+  it('should empty a field with a value on Escape and keep that Escape from the page', async () => {
+    const outer = vi.fn()
+    render(<SemiTransparent initial="plaza" onOuterKeyDown={outer} />)
+    const field = screen.getByRole('searchbox', { name: 'Search places' })
+    field.focus()
+    await userEvent.keyboard('{Escape}')
+    expect(field).toHaveValue('')
+    expect(outer).not.toHaveBeenCalledWith('Escape')
+  })
+
+  it.each([
+    ['isComposing', { isComposing: true }],
+    ['keyCode 229', { keyCode: 229 }]
+  ])('should leave an Escape of an IME composition (%s) to the composition', (_name, init) => {
+    const outer = vi.fn()
+    render(<SemiTransparent initial="にほ" onOuterKeyDown={outer} />)
+    const field = screen.getByRole('searchbox', { name: 'Search places' })
+    const notCancelled = fireEvent.keyDown(field, { key: 'Escape', code: 'Escape', ...init })
+    expect(field).toHaveValue('にほ')
+    expect(notCancelled).toBe(true)
+    expect(outer).toHaveBeenCalledWith('Escape')
+  })
+
+  it('should keep its value and leave Escape to the page without clearOnEscape', async () => {
+    const outer = vi.fn()
+    render(<SemiTransparent initial="plaza" onOuterKeyDown={outer} clearOnEscape={false} />)
+    const field = screen.getByRole('searchbox', { name: 'Search places' })
+    field.focus()
+    await userEvent.keyboard('{Escape}')
+    expect(field).toHaveValue('plaza')
+    expect(outer).toHaveBeenCalledWith('Escape')
+  })
+
+  it('should mark itself filled from its value, with or without a clear handler', () => {
+    const { rerender } = render(
+      <SearchBar appearance="semiTransparent" label="Search" value="plaza" onValueChange={() => {}} />
+    )
+    const box = () => screen.getByRole('textbox', { name: 'Search' }).closest('label')!.parentElement!
+    expect(box()).toHaveAttribute('data-filled')
+    rerender(<SearchBar appearance="semiTransparent" label="Search" value="" onValueChange={() => {}} />)
+    expect(box()).not.toHaveAttribute('data-filled')
+  })
+
+  it('should keep its clear button out of the label, which may hold only the field', () => {
+    render(<SemiTransparent initial="plaza" />)
+    expect(screen.getByRole('button', { name: 'Clear search' }).closest('label')).toBeNull()
+    expect(screen.getByRole('searchbox', { name: 'Search places' }).closest('label')).not.toBeNull()
+  })
+
+  it('should focus the field from a press on its leading visual', async () => {
+    render(<SemiTransparent initial="plaza" />)
+    await userEvent.click(screen.getByTestId('magnifier'))
+    expect(screen.getByRole('searchbox', { name: 'Search places' })).toHaveFocus()
+  })
+
+  it('should draw its edge with an outline in forced colours, where its shadow is dropped', () => {
+    // Vitest runs from library/ui (its config's root), where jsdom gives no file URL for this module.
+    const css = readFileSync(join(process.cwd(), 'components/SearchBar/SearchBar.module.css'), 'utf8')
+    const start = css.lastIndexOf('@media (forced-colors: active) {')
+    expect(start).toBeGreaterThan(css.indexOf('.semi {'))
+    const media = css.slice(start, css.indexOf('\n  }\n', start))
+    expect(media).toMatch(/\.semi \{[^}]*outline: 1px solid CanvasText;/)
+  })
+
+  it('should leave Escape to the page when the field is empty', async () => {
+    const outer = vi.fn()
+    render(<SemiTransparent onOuterKeyDown={outer} />)
+    screen.getByRole('searchbox', { name: 'Search places' }).focus()
+    await userEvent.keyboard('{Escape}')
+    expect(outer).toHaveBeenCalledWith('Escape')
+  })
+
+  it('should keep typing whitespace as the value and Enter as a plain key', async () => {
+    const outer = vi.fn()
+    render(<SemiTransparent onOuterKeyDown={outer} />)
+    const field = screen.getByRole('searchbox', { name: 'Search places' })
+    await userEvent.type(field, '   {Enter}')
+    expect(field).toHaveValue('   ')
+    expect(outer).toHaveBeenCalledWith('Enter')
+  })
+})
+
+describe('when a hud SearchBar with a value takes Escape', () => {
+  it('should keep its value: the HUD session owns Escape', async () => {
+    const outer = vi.fn()
+    const Demo = () => {
+      const [value, setValue] = useState('moj')
+      return (
+        <div onKeyDown={(event) => outer(event.key)}>
+          <SearchBar appearance="hud" label="Search friends" value={value} onValueChange={setValue} onClear={() => setValue('')} />
+        </div>
+      )
+    }
+    render(<Demo />)
+    const field = screen.getByRole('textbox', { name: 'Search friends' })
+    field.focus()
+    await userEvent.keyboard('{Escape}')
+    expect(field).toHaveValue('moj')
+    expect(outer).toHaveBeenCalledWith('Escape')
   })
 })

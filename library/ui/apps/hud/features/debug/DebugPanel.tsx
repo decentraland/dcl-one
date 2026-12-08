@@ -303,7 +303,8 @@ function DebugPanel({ run, initial, className }: { run: RunCommand; initial: str
   return (
     <ModalShell title="Debug panel" ariaLabel="Debug panel" modal={false} onClose={closeDebugPanel}
       className={className}>
-      <div onClick={releasePointerFocus}>
+      {/* a tester's controls, not the HUD's: they are silent (features/sound/uiSounds) */}
+      <div onClick={releasePointerFocus} data-ui-sound="off">
         <TextInput type="search" aria-label="Find debug controls" placeholder="Find a section or control"
           value={filter} onChange={setFilter} />
         {error ? <p role="status">Could not load debug sections. {error}</p> :

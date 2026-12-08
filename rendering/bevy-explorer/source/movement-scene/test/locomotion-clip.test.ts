@@ -1,21 +1,16 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { AnimationParameters, ModelState, PlayedClip } from '../src/animation-parameters'
+import { AnimationParameters, ENGINE_JOG_SPEED, ENGINE_RUN_SPEED, engineMoveGait, ModelState, PlayedClip } from '../src/animation-parameters'
 import { Animator } from '../src/animator'
 import { CHARACTER_ANIMATOR } from '../src/character-animator'
-import { GlideProp } from '../src/glide-prop'
 import { GaitKey, initParameters, jogSpeed, keyGait, sprintSpeed, walkSpeed } from '../src/parameters'
 import { PBInputModifier_StandardInput } from '@dcl/sdk/ecs'
 import { replyVelocity } from '../src/horizontal'
 import { EXTERNAL_ENV_DRAG, EXTERNAL_GROUND_FRICTION } from '../src/constants'
+import { model } from './player'
 
 const DT = 1 / 60
 const name = (src: string | undefined) => src?.replace(/^.*\//, '').replace(/\.glb$/, '')
-
-const model = (o: Partial<ModelState> = {}): ModelState => ({
-  gait: 'idle', horizontalSpeed: 0, verticalSpeed: 0, grounded: true, jumpCount: 0, isDoubleJump: false,
-  jumpStartHeight: undefined, glideProp: GlideProp.CLOSED, stunned: false, ...o,
-})
 
 // Holds a gait at a ground speed for 2 s, as the scene updates the parameters and the base layer, then jumps. Returns
 // the locomotion clip before the jump and the clip the jump takes off on.
@@ -198,4 +193,28 @@ test('a scene\'s push against the jog leaves the jog\'s clip: the movement blend
   const wall = replyVelocity(8 * Math.SQRT1_2, 8 * Math.SQRT1_2, 0, 0, null, { x: 0, z: -1 })
   assert.ok(Math.abs(wall.moveSpeed - 8 * (1 - Math.SQRT1_2)) < 1e-9)
   assert.ok(Math.abs(wall.moveSpeed - Math.hypot(wall.x, wall.z)) < 1e-9)
+})
+
+test('a move the engine makes takes its gait from its horizontal speed', () => {
+  assert.equal(engineMoveGait(0.01), 'walk')
+  assert.equal(engineMoveGait(ENGINE_JOG_SPEED), 'walk')
+  assert.equal(engineMoveGait(ENGINE_JOG_SPEED + 0.01), 'jog')
+  assert.equal(engineMoveGait(ENGINE_RUN_SPEED), 'jog')
+  assert.equal(engineMoveGait(ENGINE_RUN_SPEED + 0.01), 'run')
+  assert.equal(engineMoveGait(50), 'run')
+  // a move straight up or down has no gait, nor has a speed that is no number
+  assert.equal(engineMoveGait(0), 'idle')
+  assert.equal(engineMoveGait(NaN), 'idle')
+})
+
+test('a move the engine makes plays the clip of its speed, with no key held', () => {
+  const clip = (speed: number) => held(engineMoveGait(speed), speed)[0]
+  assert.equal(clip(0), 'Idle')
+  assert.equal(clip(2), 'Walk')
+  // a jog short of 6 m/s shows the walk, the tree's dominant child there, as a jog under the keys does
+  assert.equal(clip(5), 'Walk')
+  assert.equal(clip(8), 'Jog')
+  assert.equal(clip(ENGINE_RUN_SPEED), 'Jog')
+  assert.equal(clip(ENGINE_RUN_SPEED + 0.1), 'Run')
+  assert.equal(clip(12), 'Run')
 })

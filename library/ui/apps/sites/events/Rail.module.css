@@ -4,6 +4,7 @@
 
 .track {
   display: flex;
+  isolation: isolate;
   overflow-x: auto;
   scroll-snap-type: x mandatory;
   scroll-behavior: smooth;
@@ -21,11 +22,6 @@
   z-index: 2;
   display: none;
   transform: translateY(-50%);
-}
-
-/* The arrow is its button's only content: as a block it sits in the middle, not on a text baseline. */
-.chevronIcon {
-  display: block;
 }
 
 .previous {

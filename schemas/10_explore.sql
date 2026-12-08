@@ -495,6 +495,7 @@ CREATE TABLE explore.event (
     -- 'upstream': the mirror's row, whose own fields are never edited here;
     -- 'local': created on this node (events/moderation.rs create_as).
     origin          text NOT NULL DEFAULT 'upstream',
+    recurrence_checked_at timestamp without time zone,
     CONSTRAINT event_origin_known CHECK (origin IN ('upstream', 'local'))
 );
 
@@ -1455,3 +1456,16 @@ CREATE TRIGGER place_removal_capture AFTER INSERT OR UPDATE OR DELETE ON explore
 FOR EACH ROW EXECUTE FUNCTION explore.capture_place_removal();
 CREATE TRIGGER local_world_removal_capture AFTER INSERT OR UPDATE OR DELETE ON explore.place_world_local
 FOR EACH ROW EXECUTE FUNCTION explore.capture_place_removal();
+
+CREATE TRIGGER satellite_region_projection_insert
+    AFTER INSERT ON explore.satellite_region REFERENCING NEW TABLE AS changed_new
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('satellite', 'cx,cy,variant,blob_cid');
+CREATE TRIGGER satellite_region_projection_update
+    AFTER UPDATE ON explore.satellite_region REFERENCING OLD TABLE AS changed_old NEW TABLE AS changed_new
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('satellite', 'cx,cy,variant,blob_cid');
+CREATE TRIGGER satellite_region_projection_delete
+    AFTER DELETE ON explore.satellite_region REFERENCING OLD TABLE AS changed_old
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('satellite', 'cx,cy,variant,blob_cid');
+CREATE TRIGGER satellite_region_projection_truncate
+    AFTER TRUNCATE ON explore.satellite_region
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('satellite', 'cx,cy,variant,blob_cid');
