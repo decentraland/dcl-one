@@ -146,7 +146,8 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
   // its read is keyed the same in every zone.
   const today = dayKey(now, zone);
   const range = readDateRange(params, today);
-  const calendar = useQuery(calendarQuery(calendarBound(params, now)));
+  // A range already over in the viewer's zone reads the undated calendar, though another zone's would bound it.
+  const calendar = useQuery(calendarQuery(range ? calendarBound(params, now) : undefined));
 
   const eventId = readEventId(params);
   const placeTargetParam = eventId ? null : readPlaceTarget(params);

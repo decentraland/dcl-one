@@ -986,6 +986,7 @@ describe("when /events is linked with a date range", () => {
       ["a start after the end", "from=2026-11-25&to=2026-11-21&day=2"],
       ["an impossible date", "from=2026-11-31&to=2026-12-02&day=2"],
       ["a range already over", "from=2026-11-01&to=2026-11-02&day=2"],
+      ["a range that ended yesterday", "from=2026-11-18&to=2026-11-18&day=2"],
     ])("should ignore %s and keep the plain pager", async (_name, query) => {
       setup(`/events?${query}`);
       expect(await dayLabels()).toHaveLength(4);
