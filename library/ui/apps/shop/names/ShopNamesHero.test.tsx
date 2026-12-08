@@ -26,4 +26,54 @@ describe('ShopNamesHero', () => {
     expect(screen.getByTestId('names-nametag')).toHaveTextContent('Nacho')
     expect(screen.getByText('5/15')).toBeInTheDocument()
   })
+
+  it('reads the field, then the line under it, then CLAIM NAME, whatever the layout puts where', () => {
+    hero({ value: 'Nacho', message: 'Checking availability…' })
+    const field = screen.getByRole('textbox', { name: 'Search for a NAME' })
+    const line = screen.getByText('Checking availability…')
+    const claim = screen.getByTestId('names-claim')
+    expect(field.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(line.compareDocumentPosition(claim) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('keeps the counter over a message, and describes the field with the message', () => {
+    hero({ value: 'Nacho', message: 'Checking availability…' })
+    expect(screen.getByText('5/15')).toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: 'Search for a NAME' })).toHaveAccessibleDescription(
+      'Checking availability…'
+    )
+  })
+
+  it('puts an error in place of the counter, with its action under it, and describes the field with the error only', () => {
+    hero({
+      value: 'taken',
+      invalid: true,
+      error: 'This NAME is taken.',
+      action: <a href="/resale">Make offer</a>,
+      price: 100
+    })
+    expect(screen.queryByText('5/15')).toBeNull()
+    const field = screen.getByRole('textbox', { name: 'Search for a NAME' })
+    expect(field).toHaveAttribute('aria-invalid', 'true')
+    expect(field).toHaveAccessibleDescription('This NAME is taken.')
+    expect(screen.getByText('This NAME is taken.').closest('[role="status"]')).not.toBeNull()
+    expect(screen.getByRole('link', { name: 'Make offer' })).toHaveAttribute('href', '/resale')
+    // A NAME that can't be claimed still shows its price on the disabled CLAIM NAME.
+    expect(screen.getByTestId('names-claim')).toBeDisabled()
+    expect(screen.getByTestId('names-claim')).toHaveTextContent('100')
+  })
+
+  it('keeps the reserved error out of the text and of assistive technology', () => {
+    const { container } = hero({ value: 'Nacho', reserve: 'This NAME is taken. Choose another NAME.' })
+    const reserve = container.querySelector('[data-text]')
+    expect(reserve).toHaveAttribute('aria-hidden', 'true')
+    expect(reserve).toHaveAttribute('data-text', 'This NAME is taken. Choose another NAME.')
+    expect(reserve).toBeEmptyDOMElement()
+    expect(screen.queryByText(/This NAME is taken/)).toBeNull()
+  })
+
+  it('describes the field with nothing while there is no line under it', () => {
+    hero({ value: 'Nacho' })
+    expect(screen.getByRole('textbox', { name: 'Search for a NAME' })).not.toHaveAttribute('aria-describedby')
+  })
 })

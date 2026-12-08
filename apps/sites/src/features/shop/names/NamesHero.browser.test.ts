@@ -1,0 +1,84 @@
+// @vitest-environment node
+// The NAME field and CLAIM NAME keep their place whatever the field says under it: the space of a taken NAME's error
+// and its MAKE OFFER (Figma names-hero 4677:82378) is kept in every state. Measured in Chrome or Chromium, as jsdom
+// has no layout, at large desktop, desktop, a phone and the narrowest phone.
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { browserPage } from "../../test-utils/browser/harness";
+
+const page = browserPage("/src/features/shop/names/namesHero.browser.tsx", {
+  // library/ has no node_modules: viem resolves to Sites' copy.
+  aliases: true,
+  dedupe: ["viem", "zod"],
+  prebundle: ["react/jsx-runtime", "react-router", "viem", "zod"],
+});
+const { evaluate, until } = page;
+beforeAll(page.open, 120_000);
+afterAll(page.close);
+
+const STATES = ["idle", "typing", "checking", "available", "invalid", "shortIdle", "taken", "takenWithoutMarketplace", "banned", "error"];
+
+type Box = { left: number; top: number; width: number; height: number };
+type Layout = { field: Box; claim: Box; claimBlock: number; claimDisabled: boolean; controls: string[]; claimFollowsLine: boolean };
+
+/** The field's box (its ring's), CLAIM NAME's, the claim block's height, and the controls under the field. */
+const MEASURE = `(() => {
+  const input = document.querySelector('input[aria-label="Search for a NAME"]');
+  const field = input.closest("label");
+  const claim = document.querySelector('[data-testid="names-claim"]');
+  const form = claim.closest("form");
+  const box = (e) => { const r = e.getBoundingClientRect(); return { left: r.left, top: r.top + scrollY, width: r.width, height: r.height }; };
+  const controls = [...form.querySelectorAll("a, button")].filter((e) => e !== claim);
+  return {
+    field: box(field),
+    claim: box(claim),
+    claimBlock: form.getBoundingClientRect().height,
+    claimDisabled: claim.disabled,
+    controls: controls.map((e) => e.textContent.trim()),
+    claimFollowsLine: controls.every((e) => e.compareDocumentPosition(claim) & Node.DOCUMENT_POSITION_FOLLOWING),
+  };
+})()`;
+
+async function show(state: string): Promise<Layout> {
+  await evaluate(`showState(${JSON.stringify(state)})`);
+  await until(`document.querySelector('[data-state="${state}"]')`);
+  await evaluate(state === "typing" ? `document.querySelector("input").focus()` : `document.activeElement?.blur()`);
+  await until("true");
+  return evaluate<Layout>(MEASURE);
+}
+
+describe.each([
+  // [viewport, width, height, the claim block's height in the Figma frame at that width]
+  ["large desktop", 1920, 1080, 113],
+  ["desktop", 1280, 800, 113],
+  ["phone", 390, 844, 201],
+  ["narrowest phone", 320, 640, null],
+] as const)("the NAME field at %s (%i px)", (_, width, height, figmaBlock) => {
+  it("keeps the field and CLAIM NAME in place in every state, and CLAIM NAME disabled while a control is under the field", async () => {
+    await page.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+    await page.load();
+    await until(`document.querySelector('[data-state="idle"]')`);
+    // Inter is a Git LFS file, which a checkout may not have: the text then falls back to another font, which wraps
+    // the error elsewhere on a phone, but must still leave the field and CLAIM NAME in place.
+    const inter = await evaluate<boolean>(
+      `Promise.allSettled(['400 14px Inter', '600 14px Inter', '700 16px Inter'].map((f) => document.fonts.load(f)))` +
+        `.then(() => [...document.fonts].some((f) => f.family.replace(/["']/g, "") === "Inter" && f.status === "loaded"))`,
+    );
+    const idle = await show("idle");
+    expect(idle.field.height).toBe(56);
+    // The taken frame's block: 113 px on desktop (the 56 px field, then the error and MAKE OFFER), 201 px on the phone
+    // (the error on two lines, then CLAIM NAME, 56 px, under them).
+    if (figmaBlock !== null && (inter || width > 1023)) expect(idle.claimBlock).toBe(figmaBlock);
+    for (const state of STATES) {
+      const layout = await show(state);
+      expect.soft(layout.field, state).toEqual(idle.field);
+      expect.soft(layout.claim, state).toEqual(idle.claim);
+      expect.soft(layout.claimBlock, state).toBe(idle.claimBlock);
+      // MAKE OFFER and TRY AGAIN sit between the field and CLAIM NAME in the reading order, where CLAIM NAME can't
+      // be reached: it is disabled whenever one of them is there.
+      if (layout.controls.length > 0) {
+        expect.soft(layout.claimDisabled, state).toBe(true);
+        expect.soft(layout.claimFollowsLine, state).toBe(true);
+      }
+    }
+  }, 60_000);
+});
