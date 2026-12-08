@@ -115,10 +115,9 @@ mod uniforms {
         pub capacity: u32,
         pub spread_step: f32,
         pub spread_count: u32,
-        /// the start roll of a billboard, radians clockwise on screen
+        /// the start roll of a billboard, radians clockwise on screen; it rolls by
+        /// `angular_velocity.z` per second
         pub initial_roll: f32,
-        /// the roll speed of a billboard, radians per second clockwise on screen
-        pub roll_rate: f32,
     }
 
     /// Matches `RenderParams` in common.wgsl.
@@ -224,8 +223,8 @@ fn make_positive(angle: f32) -> f32 {
 /// The roll a quaternion gives a camera-facing particle, in radians clockwise on screen.
 ///
 /// Billboards keep facing the camera and turn only in the screen plane, by the
-/// quaternion's Euler Z angle: the start roll for `initial_rotation`, radians per second for
-/// `rotation_over_time`.
+/// quaternion's Euler Z angle: the start roll for `initial_rotation`. Per second they roll by
+/// the Z angle of `rotation_over_time`, which `angular_velocity.z` carries.
 fn billboard_roll(quat: Quaternion) -> f32 {
     euler_angles(quat).map_or(0., |angles| angles.z)
 }
@@ -308,8 +307,7 @@ impl EmitterConfig {
             .map_or(Vec3::ZERO, |angles| {
                 Vec3::new(-angles.x, -angles.y, angles.z)
             });
-        let roll_rate = ps.rotation_over_time.map(billboard_roll).unwrap_or(0.);
-        if angular_velocity != Vec3::ZERO || roll_rate != 0. {
+        if angular_velocity != Vec3::ZERO {
             features |= features::ROTATE_OVER_TIME;
         }
 
@@ -386,7 +384,6 @@ impl EmitterConfig {
             spread_step: 0.,
             spread_count: 0,
             initial_roll: ps.initial_rotation.map(billboard_roll).unwrap_or(0.),
-            roll_rate,
         };
 
         let render = RenderParams {
@@ -701,7 +698,7 @@ mod tests {
             ..Default::default()
         });
         assert_near(config.sim.initial_roll, FRAC_PI_4);
-        assert_near(config.sim.roll_rate, FRAC_PI_2);
+        assert_near(config.sim.angular_velocity.z, FRAC_PI_2);
         assert_ne!(config.features & features::BILLBOARD, 0);
         assert_ne!(config.features & features::ROTATE_OVER_TIME, 0);
     }
@@ -713,7 +710,7 @@ mod tests {
             rotation_over_time: Some(euler_degrees(0., 0., -90.)),
             ..Default::default()
         });
-        assert_near(config.sim.roll_rate, 3. * FRAC_PI_2);
+        assert_near(config.sim.angular_velocity.z, 3. * FRAC_PI_2);
     }
 
     #[test]
@@ -725,7 +722,7 @@ mod tests {
                 ..Default::default()
             });
             assert_eq!(config.sim.initial_roll, 0.);
-            assert_eq!(config.sim.roll_rate, 0.);
+            assert_eq!(config.sim.angular_velocity.z, 0.);
             assert_eq!(config.features & features::ROTATE_OVER_TIME, 0);
         }
     }
@@ -817,7 +814,7 @@ mod tests {
             rotation_over_time: Some(quat),
             ..Default::default()
         });
-        assert_near(config.sim.roll_rate, 0.);
+        assert_near(config.sim.angular_velocity.z, 0.);
     }
 
     #[test]

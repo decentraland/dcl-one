@@ -8,8 +8,9 @@ fn initial_rotation(params: SimParams) -> vec4<f32> {
 }
 
 fn rotate_over_time(p: ptr<function, Particle>, params: SimParams) {
-    // kept within one turn, where sin and cos hold their precision on every driver
-    let roll = (*p).roll + params.roll_rate * params.dt;
+    // a billboard rolls at the Z rate; kept within one turn, where sin and cos hold their
+    // precision on every driver
+    let roll = (*p).roll + params.angular_velocity.z * params.dt;
     (*p).roll = roll - TAU * floor(roll / TAU);
     let w = params.angular_velocity.xyz;
     let rate = length(w);

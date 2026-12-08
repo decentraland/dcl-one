@@ -53,7 +53,6 @@ struct SimParams {
     spread_step: f32,
     spread_count: u32,
     initial_roll: f32,
-    roll_rate: f32,
 }
 
 // Per-emitter render parameters.
