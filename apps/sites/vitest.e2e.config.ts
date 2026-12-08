@@ -20,7 +20,7 @@ export default defineConfig({
     ],
     // viem, zod: library/shop and library/web-core have no node_modules of their own, so their imports
     // resolve to this app's copy.
-    dedupe: ["react", "react-dom", "react-router", "viem", "zod", "@walletconnect/sign-client"],
+    dedupe: ["react", "react-dom", "react-router", "viem", "zod", "@walletconnect/sign-client", "@sentry/browser"],
   },
   test: {
     include: ["test/e2e/**/*.e2e.test.ts"],

@@ -1,8 +1,14 @@
 use crate::{
-    badges::report_badge_events, crash::refresh_crash_snapshot,
-    error_context::refresh_error_context, frame::FrameMetricPlugin, in_world::report_in_world,
-    loading::report_loading_screen, primary_player_parcel_position::report_parcel_changes,
-    reactions::ReactionReportsPlugin, segment_system::SegmentMetricPlugin, startup::report_startup,
+    badges::report_badge_events,
+    crash::refresh_crash_snapshot,
+    error_context::{refresh_error_context, ErrorReportsPlugin},
+    frame::FrameMetricPlugin,
+    in_world::report_in_world,
+    loading::report_loading_screen,
+    primary_player_parcel_position::report_parcel_changes,
+    reactions::ReactionReportsPlugin,
+    segment_system::SegmentMetricPlugin,
+    startup::report_startup,
 };
 use bevy::prelude::*;
 use common::runtime_analytics::{AvatarLoadReport, LoadingEvent};
@@ -44,6 +50,7 @@ impl Plugin for MetricsPlugin {
             ReactionReportsPlugin,
             crate::page_events::PageEventsPlugin,
             crate::feature_flags::FeatureFlagsReportPlugin,
+            ErrorReportsPlugin,
             crate::settings_snapshot::SettingsSnapshotPlugin,
         ));
     }

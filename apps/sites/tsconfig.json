@@ -50,6 +50,8 @@
       "@play/*": ["../bevy-explorer/src/play/*"],
       // library/ui/apps/shop has no node_modules of its own: TanStack Query resolves to this app's copy.
       "@tanstack/react-query": ["./node_modules/@tanstack/react-query"],
+      // library/explorer-core has no node_modules of its own: the browser error reporter resolves to this app's copy.
+      "@sentry/browser": ["./node_modules/@sentry/browser"],
       // library/ui/apps/hud has no node_modules of its own: its packages resolve to this app's copy.
       "@noble/*": ["./node_modules/@noble/*"],
       // library/shop has no node_modules of its own: its packages resolve to this app's copy.

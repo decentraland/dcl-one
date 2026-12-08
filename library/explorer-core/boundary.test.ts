@@ -4,8 +4,8 @@
 // holds it to:
 //
 // - it holds TypeScript modules and the commerce receipt contract shared with the Rust engine;
-// - its modules import only the core itself, the host module (`@hud-host`) and the `@noble` hashing and
-//   curves; its tests and `test/` helpers also `vitest` and `node:`. Anything else, such as React, the HUD UI (`@hud/*`) or a
+// - its modules import only the core itself, the host module (`@hud-host`), the `@noble` hashing and
+//   curves and the browser error reporter's SDK (`@sentry/browser`); its tests and `test/` helpers also `vitest` and `node:`. Anything else, such as React, the HUD UI (`@hud/*`) or a
 //   host's own alias, needs adding here on purpose.
 
 import { readdirSync, readFileSync, statSync } from 'node:fs'
@@ -37,7 +37,7 @@ function specifiers(source: string): string[] {
   ].map((m) => m[1] as string)
 }
 
-const PACKAGES = [/^@hud-host$/, /^@noble\/(hashes|curves)\/[\w./-]+$/]
+const PACKAGES = [/^@hud-host$/, /^@noble\/(hashes|curves)\/[\w./-]+$/, /^@sentry\/browser$/]
 const TEST_PACKAGES = [/^vitest$/, /^node:\w+$/]
 
 describe('library/explorer-core', () => {

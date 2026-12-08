@@ -125,19 +125,20 @@ class EngineCacheTests(unittest.TestCase):
                 self.assertNotEqual(engine_key, artifact.engine_inputs(self.root))
                 self.write(path, 'input')
 
-    # The write keys are compiled in: a changed value misses the engine cache, but the Sites
-    # import, which runs without the variables, still verifies the build CI made with them.
-    def test_segment_write_keys_miss_the_engine_cache_but_not_the_import(self):
-        with patch.dict(os.environ, {name: '' for name in artifact.BUILD_ENV}):
-            cache_key = artifact.engine_cache_key(self.root)
-            keys = artifact.engine_inputs(self.root), artifact.inputs(self.root)
-            with patch.dict(os.environ, {'BEVY_SEGMENT_WRITE_KEY': 'key'}):
-                self.assertNotEqual(cache_key, artifact.engine_cache_key(self.root))
-                self.assertEqual(keys, (artifact.engine_inputs(self.root), artifact.inputs(self.root)))
-                engine = self.pack()
-            artifact.verify_engine_info(engine, self.root)
-            with self.assertRaisesRegex(ValueError, 'build variables'):
-                artifact.restore_engine(self.cache, self.root)
+    # The write key and the Sentry DSN are compiled in: a changed value misses the engine cache, but
+    # the Sites import, which runs without the variables, still verifies the build CI made with them.
+    def test_compiled_in_keys_miss_the_engine_cache_but_not_the_import(self):
+        for name in ('BEVY_SEGMENT_WRITE_KEY', 'BEVY_SENTRY_DSN'):
+            with self.subTest(name=name), patch.dict(os.environ, {n: '' for n in artifact.BUILD_ENV}):
+                cache_key = artifact.engine_cache_key(self.root)
+                keys = artifact.engine_inputs(self.root), artifact.inputs(self.root)
+                with patch.dict(os.environ, {name: 'key'}):
+                    self.assertNotEqual(cache_key, artifact.engine_cache_key(self.root))
+                    self.assertEqual(keys, (artifact.engine_inputs(self.root), artifact.inputs(self.root)))
+                    engine = self.pack()
+                artifact.verify_engine_info(engine, self.root)
+                with self.assertRaisesRegex(ValueError, 'build variables'):
+                    artifact.restore_engine(self.cache, self.root)
 
     def test_headless_packaging_changes_do_not_invalidate_web_artifacts(self):
         engine_key, full_key = artifact.engine_inputs(self.root), artifact.inputs(self.root)

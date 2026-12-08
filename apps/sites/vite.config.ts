@@ -355,7 +355,7 @@ export default defineConfig({
       { find: /^@dcl\/one-ui\//, replacement: `${oneUi}/` },
     ],
     // The /play web host has its own node_modules for its tests: what it imports resolves to this app's copies.
-    dedupe: ["viem", "react", "react-dom", "zod", "@walletconnect/sign-client", "@fontsource-variable/inter"],
+    dedupe: ["viem", "react", "react-dom", "zod", "@walletconnect/sign-client", "@sentry/browser", "@fontsource-variable/inter"],
   },
   optimizeDeps: {
     include: ["@xstate/react", "xstate", "zod", "viem/accounts"],

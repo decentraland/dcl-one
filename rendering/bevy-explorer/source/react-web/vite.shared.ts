@@ -40,7 +40,7 @@ export const SHARED_TREES = [...SHARED_FILES, ...new Set(SHARED_FILES.map((file)
 // shared-inputs graph walks them with both configs: they resolve to this app's copies like the rest. The app
 // itself never imports them.
 const TEST_PACKAGES = ['@testing-library/react', '@testing-library/user-event', '@testing-library/dom', '@testing-library/jest-dom']
-export const SHARED_DEDUPE = ['react', 'react-dom', 'viem', 'zod', '@tanstack/react-query', ...TEST_PACKAGES]
+export const SHARED_DEDUPE = ['react', 'react-dom', 'viem', 'zod', '@tanstack/react-query', '@sentry/browser', ...TEST_PACKAGES]
 
 // library/ui registers its Inter faces (foundations/typography/inter.css) from Git LFS copies of
 // @fontsource-variable/inter 5.3.0. Those faces take this app's copy of

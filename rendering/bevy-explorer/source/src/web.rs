@@ -453,6 +453,30 @@ pub fn engine_crash_event(message: &str, source: &str) -> Option<String> {
         .map(|(url, body)| serde_json::json!({ "url": url, "body": body }).to_string())
 }
 
+/// What the page's SDK needs to report errors to Sentry, as JSON `{ dsn, release, environment,
+/// consent }`: the build's DSN and the values the desktop build reports with. Null when the build
+/// has no DSN. Valid after [`engine_init`] (the terms are read from the loaded config).
+#[wasm_bindgen]
+pub fn engine_error_reports_config() -> Option<String> {
+    let dsn = analytics::error_reports::dsn()?;
+    Some(
+        serde_json::json!({
+            "dsn": dsn,
+            "release": crate::version(),
+            "environment": analytics::segment_system::environment(),
+            "consent": engine_terms_accepted(),
+        })
+        .to_string(),
+    )
+}
+
+/// The error reports the engine queued since the last call, as a JSON array for the page's SDK
+/// (`analytics::error_reports`). Null when there are none, or while the engine holds the queue.
+#[wasm_bindgen]
+pub fn engine_error_reports_take() -> Option<String> {
+    analytics::error_reports::take()
+}
+
 /// Round-trip the page's object through JSON rather than `serde_wasm_bindgen::from_value`: that
 /// only visits the struct's own fields, so `deny_unknown_fields` would never see a misspelt key.
 pub(crate) fn parse_options(options: &JsValue) -> Result<EngineRunOptions, JsValue> {
@@ -607,6 +631,7 @@ pub fn engine_run(options: JsValue) -> Result<(), JsValue> {
             console_hook(info);
         }));
     }
+    start_error_reports(&options);
     let decentraland_app = DecentralandApp::new(LogPlugin {
         level: Level::INFO,
         filter,
@@ -616,7 +641,8 @@ pub fn engine_run(options: JsValue) -> Result<(), JsValue> {
             let layer = <Option<PerfLogLayer> as Layer<Registry>>::and_then(
                 benchmark_log,
                 LogRingLayer::new(),
-            );
+            )
+            .and_then(analytics::error_reports::layer());
             // and in a `performance-profiler` build the scope profiler's layer
             #[cfg(feature = "performance-profiler")]
             let layer = layer.and_then(crate::perf::profiled_scopes::profiled_scopes_layer());
@@ -797,6 +823,29 @@ fn hand_over_panic(message: &str) {
         perf_output::layer::unix_milliseconds(),
         &text,
     ));
+}
+
+/// Starts the error reports the page sends to Sentry, when the build has a DSN: the engine queues
+/// them and the page takes them. Its panic hook runs before the ones installed earlier.
+fn start_error_reports(options: &EngineRunOptions) {
+    use common::base_domain::{service, Service};
+    let catalyst_url = service(Service::Catalyst);
+    let started = analytics::error_reports::init(analytics::error_reports::Settings {
+        release: crate::version(),
+        environment: analytics::segment_system::environment(),
+        session_id: options.client.session_id.clone().unwrap_or_default(),
+        consent: engine_terms_accepted(),
+        content_url: format!("{catalyst_url}/content"),
+        lambda_url: format!("{catalyst_url}/lambdas"),
+        catalyst_url,
+    });
+    if started {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            analytics::error_reports::report_panic(&info.to_string(), &js_stack::here());
+            previous(info);
+        }));
+    }
 }
 
 /// Hands what `perf_output` queued since the last call to the page's sender.

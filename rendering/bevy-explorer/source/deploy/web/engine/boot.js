@@ -17,6 +17,9 @@
 //                            not in the interpreter guest (the entry url's ?sceneJs, which a host
 //                            puts to the user before it boots; engine.js hands it to the sandbox
 //                            host)
+//                          window.__bevyErrorReports — OPTIONAL: { start(config), reports(list), crash(report) },
+//                            the host's error reports to Sentry (library/explorer-core/lib/errorReportsHost.ts);
+//                            called only when the build has a DSN
 //                          window.__bevyPerfStream — OPTIONAL: { path, csv }, the benchmark stream
 //                            (the entry url's ?perfStream and ?perfCsv), which only a host that
 //                            acts on the benchmark's switches sets: `path` is a path on this
@@ -64,7 +67,7 @@
 //       pinned), for the host's "Skip to Home"; set alongside __bevyReadyToLaunch
 //     __bevyTermsAccepted() — whether the persisted config has accepted the terms (null =
 //       unknown), so the host can hold a link's world for its welcome page; set alongside too
-import { initEngine, start, prepareRender, applyOptionsToUrlParams, engine_home_scene, engine_terms_accepted, engine_crash_event, engine_set_pulse_certificate_hash, engine_set_perf_stream, engine_perf_take, engine_set_scene_loop_mode } from './engine.js'
+import { initEngine, start, prepareRender, applyOptionsToUrlParams, engine_home_scene, engine_terms_accepted, engine_crash_event, engine_error_reports_config, engine_error_reports_take, engine_set_pulse_certificate_hash, engine_set_perf_stream, engine_perf_take, engine_set_scene_loop_mode } from './engine.js'
 import { createPerfStream } from './perf_stream.js'
 
 // ---- boot progress (replaces ui.js's DOM loading steps) -----------------------------------------
@@ -90,6 +93,34 @@ window.setLoadingStepCompleted = (step) => { completed.add(step); currentStep = 
 window.showCanvas = () => {}
 window.hideHeader = () => {}
 publish()
+
+// ---- error reports (Sentry) ----------------------------------------------------------------------
+// The engine queues its reports in the shared memory and the host's sink sends them; true once the build has a DSN.
+let errorReportsOn = false
+// What the engine says of a stall that a scene worker's own error explains: the scene's text is not the engine's.
+const SCENE_WORKER_STALL = 'The engine stopped responding after a scene worker failed.'
+
+// The queued reports; none while the engine holds the queue (the page's thread cannot wait).
+function takeErrorReports() {
+  try {
+    const json = engine_error_reports_take()
+    return json ? JSON.parse(json) : []
+  } catch (_) {
+    return []
+  }
+}
+
+function startErrorReports() {
+  const sink = window.__bevyErrorReports
+  const config = sink ? engine_error_reports_config() : null
+  if (!config) return
+  sink.start(JSON.parse(config))
+  errorReportsOn = true
+  setInterval(() => {
+    const reports = takeErrorReports()
+    if (reports.length) sink.reports(reports)
+  }, 1000)
+}
 
 // ---- crash watchdog + panic capture (ported from the old page, UI-less) -------------------------
 // Uncaught errors are only recorded as context; the real "is it dead" signal is the heartbeat the
@@ -167,6 +198,13 @@ publish()
       if (event) {
         const { url, body } = JSON.parse(event)
         fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, keepalive: true }).catch(() => {})
+      }
+    } catch (_) {}
+    // The same crash for Sentry, after the reports the engine queued before it stopped.
+    try {
+      if (errorReportsOn) {
+        const message = source === 'sandbox worker' ? SCENE_WORKER_STALL : msg
+        window.__bevyErrorReports.crash({ message, source: source || 'error', reports: takeErrorReports() })
       }
     } catch (_) {}
   }
@@ -477,6 +515,11 @@ initEngine()
     // An invalid hash throws here and fails the boot, rather than the engine quietly connecting
     // on CA trust.
     if (window.__bevyPulseCertificateHash) engine_set_pulse_certificate_hash(window.__bevyPulseCertificateHash)
+    try {
+      startErrorReports()
+    } catch (e) {
+      console.warn('[boot] error reports not started', e)
+    }
     // the scene loop's scheduling mode, a diagnostic switch read once per page load
     // (crates/dcl_wasm/src/scene_loop_mode.rs)
     const sceneLoop = new URLSearchParams(window.location.search).get('sceneLoop')

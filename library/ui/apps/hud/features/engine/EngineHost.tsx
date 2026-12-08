@@ -8,6 +8,7 @@ import { useEffect } from 'react'
 import type { EngineRpc } from '@explorer-core/engine/engineRpc'
 import { bridgeChannelName } from '@explorer-core/engine/protocol'
 import { engineLaunch, PAGE_DIR, seedBridgeSession } from '@hud-host'
+import { installErrorReports } from '@explorer-core/lib/errorReportsHost'
 import { inShell, shellRequest } from '@explorer-core/lib/shell'
 import type { LaunchOptions } from '@explorer-core/lib/webParams'
 
@@ -41,6 +42,8 @@ function injectEngine(): void {
   window.PUBLIC_URL = launch.engineDir
   window.__bevyBootConfig = launch.options
   launch.pageSwitches?.()
+  // boot.js hands the engine's error reports (Sentry) to this, once the engine says the build has a DSN
+  installErrorReports(window)
   // A page switch, not a launch option (native could never use it): boot.js hands it to the wasm
   // directly. Gated like a service override (lib/launchGate.ts). A query value decodes `+` as a
   // space; base64 has no spaces, so each one was a `+`.
