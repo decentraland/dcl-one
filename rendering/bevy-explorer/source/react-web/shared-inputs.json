@@ -20191,7 +20191,7 @@
     },
     {
       "path": "library/ui/components/FriendEntry/FriendEntry.module.css",
-      "sha256": "4698219c605774fabdf574ce6fb271cdde5723d3fdd066e1c4bc7baf62740897"
+      "sha256": "f43b197a9a1bb52cbd7b0ccad9e1924c6e5178f86eb31cb0e58db355324c951e"
     },
     {
       "path": "library/ui/components/FriendEntry/FriendEntry.tsx",

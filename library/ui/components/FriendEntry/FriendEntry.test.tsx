@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ComponentProps } from 'react'
@@ -116,6 +118,25 @@ describe('FriendEntry', () => {
       expect(
         screen.getByRole('button', { name: 'Open menu' }).parentElement
       ).not.toHaveAttribute('data-menu-open')
+    })
+  })
+
+  describe('when its stylesheet names a foundation token', () => {
+    // Vitest runs from library/ui (its config's root), where jsdom gives no file URL for this module.
+    const css = readFileSync(join(process.cwd(), 'components/FriendEntry/FriendEntry.module.css'), 'utf8')
+    const foundations = (dir: string): string =>
+      readdirSync(join(process.cwd(), dir), { withFileTypes: true, recursive: true })
+        .filter((entry) => entry.isFile() && entry.name.endsWith('.css'))
+        .map((entry) => readFileSync(join(entry.parentPath, entry.name), 'utf8'))
+        .join('\n')
+    const defined = new Set(
+      [...foundations('foundations').matchAll(/(--dcl-[\w-]+)\s*:/g)].map((match) => match[1])
+    )
+
+    it('should name only tokens the foundations define', () => {
+      const used = [...css.matchAll(/var\((--dcl-[\w-]+)/g)].map((match) => match[1])
+      expect(used.length).toBeGreaterThan(0)
+      expect(used.filter((name) => !defined.has(name))).toEqual([])
     })
   })
 })

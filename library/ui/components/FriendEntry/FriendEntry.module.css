@@ -106,7 +106,7 @@
     z-index: 2;
     display: flex;
     grid-area: 1 / 1;
-    border-radius: var(--dcl-radius-pill, 999px);
+    border-radius: var(--dcl-radius-full);
   }
 
   .avatar:focus-visible {
@@ -127,21 +127,27 @@
     margin-inline-end: var(--dcl-space-4);
   }
 
-  .hud:is(:hover, :focus-within, [data-menu-open]) .actions {
-    display: block;
-  }
-
-  .hud:is(:hover, :focus-within, [data-menu-open]) .aside {
-    display: none;
-  }
-
-  @media (hover: none) {
-    .hud .actions {
+  /* With a pointer that hovers, the controls replace the aside while the row is hovered, focused or has its menu
+     open. */
+  @media (hover: hover) {
+    .hud:is(:hover, :focus-within, [data-menu-open]) .actions {
       display: block;
     }
 
-    .hud .aside {
+    .hud:is(:hover, :focus-within, [data-menu-open]) .aside {
       display: none;
+    }
+  }
+
+  /* Touch cannot hover, so the controls always show, in a column of their own after the aside. */
+  @media (hover: none) {
+    .hud {
+      grid-template-columns: auto minmax(0, 1fr) auto auto;
+    }
+
+    .hud .actions {
+      display: block;
+      grid-area: 1 / 4;
     }
   }
 
