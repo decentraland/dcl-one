@@ -234,8 +234,6 @@ describe("/shop/lands", () => {
     ["a negative amount on leaving the field", "/shop/lands", "-1", (el: HTMLElement) => fireEvent.blur(el), ""],
     ["a malformed amount on leaving the field", "/shop/lands", "1.2.3", (el: HTMLElement) => fireEvent.blur(el), ""],
     ["a malformed amount on Enter", "/shop/lands", "1e", (el: HTMLElement) => fireEvent.keyDown(el, { key: "Enter" }), ""],
-    ["a minimum above the maximum", "/shop/lands?minPrice=10&maxPrice=100", "5000", (el: HTMLElement) => fireEvent.keyDown(el, { key: "Enter" }), "10"],
-    ["a minimum a hair above an 18-decimal maximum", "/shop/lands?maxPrice=2400.999999999999999999", "2401", (el: HTMLElement) => fireEvent.keyDown(el, { key: "Enter" }), ""],
   ])("refuses %s and shows the committed minimum again", async (_case, path, typed, leave, committed) => {
     const client = renderLands("web3", path, { "GET /shop-api/v1/nfts": nfts([]) });
     await screen.findByText("No LAND matches these filters");
@@ -425,7 +423,7 @@ describe("/shop/lands", () => {
     await waitFor(() => expect(screen.getByLabelText("Current query")).toHaveTextContent("minPrice=2"));
   });
 
-  it("checks a typed maximum against a minimum just set by the slider", async () => {
+  it("checks a typed maximum against a minimum just set by the slider, and clears that minimum when below it", async () => {
     const client = renderLands("web3", "/shop/lands", { "GET /shop-api/v1/nfts": nfts([]) });
     await screen.findByText("No LAND matches these filters");
     const slider = screen.getByRole("slider", { name: "Minimum price" });
@@ -434,9 +432,54 @@ describe("/shop/lands", () => {
     const max = screen.getByRole("textbox", { name: "Max price in MANA" });
     fireEvent.change(max, { target: { value: "2" } });
     fireEvent.keyDown(max, { key: "Enter" });
-    await waitFor(() => expect(max).toHaveValue(""));
+    await waitFor(() => expect(nftReads(client).at(-1)!.get("maxPrice")).toBe("2"));
+    expect(nftReads(client).at(-1)!.get("minPrice")).toBeNull();
+  });
+
+  it.each([
+    ["a minimum over the maximum, typed first on the way to a higher range", "/shop/lands?minPrice=100&maxPrice=200", "Min price in MANA", "500", ["500", null]],
+    ["a maximum under the minimum", "/shop/lands?minPrice=100&maxPrice=200", "Max price in MANA", "50", [null, "50"]],
+    ["a minimum a hair over an 18-decimal maximum", "/shop/lands?maxPrice=2400.999999999999999999", "Min price in MANA", "2401", ["2401", null]],
+  ])("sends %s and clears the other bound, so the range never inverts", async (_case, path, field, typed, [minPrice, maxPrice]) => {
+    const client = renderLands("web3", path, { "GET /shop-api/v1/nfts": nfts([]) });
+    await screen.findByText("No LAND matches these filters");
+    const input = screen.getByRole("textbox", { name: field });
+    fireEvent.change(input, { target: { value: typed } });
+    fireEvent.blur(input);
+    await waitFor(() => expect(nftReads(client).at(-1)!.get(field.startsWith("Min") ? "minPrice" : "maxPrice")).toBe(typed));
     const q = nftReads(client).at(-1)!;
-    expect([q.get("minPrice"), q.get("maxPrice")]).toEqual(["3", null]);
+    expect([q.get("minPrice"), q.get("maxPrice")]).toEqual([minPrice, maxPrice]);
+  });
+
+  it("keeps the price and plaza sliders in separate history entries", async () => {
+    function QueryAndBack() {
+      const navigate = useNavigate();
+      const { search } = useLocation();
+      return (
+        <>
+          <output aria-label="Current query">{search}</output>
+          <button onClick={() => navigate(-1)}>Back</button>
+        </>
+      );
+    }
+    const client = stubClient({ "GET /shop-api/v1/nfts": nfts([]) });
+    render(
+      <ShopHarness session="web3" path="/shop/lands?minDistanceToPlaza=1&maxDistanceToPlaza=10" route="/shop/lands">
+        <LandsPage client={client} loadTiles={tiles} />
+        <QueryAndBack />
+      </ShopHarness>,
+    );
+    await screen.findByText("No LAND matches these filters");
+    const price = screen.getByRole("slider", { name: "Minimum price" });
+    fireEvent.change(price, { target: { value: "3" } });
+    fireEvent.pointerUp(price);
+    const plaza = screen.getByRole("slider", { name: "Maximum distance from a plaza" });
+    fireEvent.change(plaza, { target: { value: "5" } });
+    fireEvent.pointerUp(plaza);
+    expect(screen.getByLabelText("Current query")).toHaveTextContent("maxDistanceToPlaza=5");
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    await waitFor(() => expect(screen.getByLabelText("Current query")).toHaveTextContent("maxDistanceToPlaza=10"));
+    expect(screen.getByLabelText("Current query")).toHaveTextContent("minPrice=3");
   });
 
   it("keeps a maximum being typed when the slider commits the minimum", async () => {
