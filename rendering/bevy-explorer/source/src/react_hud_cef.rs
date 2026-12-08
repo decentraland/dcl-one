@@ -38,10 +38,25 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::ui::FocusPolicy;
 use bevy::window::{CursorGrabMode, PrimaryWindow};
+#[cfg(all(feature = "react-hud-cef", feature = "react-hud-servo"))]
+compile_error!("Enable only one of `react-hud-cef` or `react-hud-servo`.");
+
+#[cfg(feature = "react-hud-cef")]
 use cef_offscreen::prelude::{
-    Browsers, CefOffscreenPlugin, CefWebviewUri, HostEmitEvent, JsEmitEventPlugin, RenderTexture,
-    WebviewSize,
+    Browsers, CefOffscreenPlugin as HudOffscreenPlugin, CefWebviewUri as HudWebviewUri,
+    HostEmitEvent, JsEmitEventPlugin, RenderTexture, WebviewSize, downloads_dir,
 };
+#[cfg(feature = "react-hud-servo")]
+use servo_offscreen::prelude::{
+    Browsers, HostEmitEvent, JsEmitEventPlugin, RenderTexture,
+    ServoOffscreenPlugin as HudOffscreenPlugin, ServoWebviewUri as HudWebviewUri, WebviewSize,
+    downloads_dir,
+};
+
+#[cfg(feature = "react-hud-cef")]
+const HUD_TEXTURE_FORMAT: TextureFormat = TextureFormat::Bgra8UnormSrgb;
+#[cfg(feature = "react-hud-servo")]
+const HUD_TEXTURE_FORMAT: TextureFormat = TextureFormat::Rgba8UnormSrgb;
 use common::rpc::{RpcResultReceiver, RpcResultSender, RpcStreamSender};
 use common::structs::{OutOfWorld, PrimaryUser};
 use input_manager::{InputPriorities, MouseInteractionComponent};
@@ -96,7 +111,7 @@ impl Plugin for ReactHudCefPlugin {
             app.add_plugins(FrameTimeDiagnosticsPlugin::default());
         }
         app.add_plugins((
-            CefOffscreenPlugin,
+            HudOffscreenPlugin,
             JsEmitEventPlugin::<PageEnvelope>::default(),
         ));
         app.add_plugins(automation::HudAutomationPlugin);
@@ -320,12 +335,12 @@ fn spawn_hud(
         },
         TextureDimension::D2,
         &[0, 0, 0, 0],
-        TextureFormat::Bgra8UnormSrgb,
+        HUD_TEXTURE_FORMAT,
         RenderAssetUsages::all(),
     ));
 
     info!("[react-hud-cef] loading {url}");
-    let hud = commands.spawn((CefWebviewUri::new(url), size)).id();
+    let hud = commands.spawn((HudWebviewUri::new(url), size)).id();
 
     commands.spawn((
         HudUiNode,
@@ -396,7 +411,7 @@ fn update_hud_texture(
             },
             TextureDimension::D2,
             tex.buffer.clone(),
-            TextureFormat::Bgra8UnormSrgb,
+            HUD_TEXTURE_FORMAT,
             RenderAssetUsages::all(),
         );
         stats.record(tex, started_at, started_at.elapsed());
@@ -552,7 +567,10 @@ fn translate_edit_shortcuts(
     browsers: NonSend<Browsers>,
 ) {
     use bevy_simple_text_input::TextInputAction;
+    #[cfg(feature = "react-hud-cef")]
     use cef_offscreen::prelude::EditCommand;
+    #[cfg(feature = "react-hud-servo")]
+    use servo_offscreen::prelude::EditCommand;
     let Some(state) = state else { return };
     for event in er.read() {
         if event.state != bevy::input::ButtonState::Pressed {
@@ -714,7 +732,7 @@ fn on_page_envelope(
             }
             // The page names no path: only the folder the download handler saves to is opened.
             Some("openDownloads") => {
-                if let Some(dir) = cef_offscreen::prelude::downloads_dir() {
+                if let Some(dir) = downloads_dir() {
                     if let Err(e) = opener::open(&dir) {
                         warn!("[react-hud-cef] could not open {}: {e}", dir.display());
                     }
@@ -1100,7 +1118,7 @@ mod hit_tests {
             },
             TextureDimension::D2,
             pixels,
-            TextureFormat::Bgra8UnormSrgb,
+            HUD_TEXTURE_FORMAT,
             RenderAssetUsages::all(),
         );
         assert_eq!(hud_alpha_at(&image, Vec2::splat(0.75)), 255);

@@ -68,6 +68,8 @@ avatar_render = ["ffmpeg", "inspect", "social"]
 # ~/.local/share/cef; the render-process helper builds as the sibling binary `decentra-bevy-cef`
 # (see [[bin]] below), resolved at runtime as `<host exe>-cef`.
 react-hud-cef = ["dep:cef_offscreen"]
+# POC: render the react-web HUD in-process via Servo 0.8.0 offscreen rendering (no CEF binary).
+react-hud-servo = ["dep:servo_offscreen"]
 
 # Debug features
 tween_debug = ["tween/tween_debug"]
@@ -117,7 +119,7 @@ members = [
   "local-harness/benchmark",
   "local-harness/presence/harness-util",
 ]
-exclude = ["../../../library/vendor/rusty_enet", "vendor/basisu"]
+exclude = ["../../../library/vendor/rusty_enet", "vendor/basisu", "crates/dcl_deno"]
 
 [workspace.dependencies]
 analytics = { path = "crates/analytics" }
@@ -159,6 +161,7 @@ camera_reel = { path = "crates/camera_reel" }
 platform = { path = "crates/platform" }
 image_processing = { path = "crates/image_processing" }
 cef_offscreen = { path = "crates/cef_offscreen" }
+servo_offscreen = { path = "crates/servo_offscreen" }
 particle_system = { path = "crates/particle_system" }
 livestream_manager = { path = "crates/livestream_manager" }
 media = { path = "crates/media" }
@@ -333,8 +336,8 @@ directories = "6"
 sys-locale = "0.3"
 # `Intl` for a scene in the interpreter guest, native only (crates/intl_host): ICU4X for the
 # locale data, on the 2.2 line, the last with a formatter for every unit, and jiff for time zones
-icu = { version = "~2.2", features = ["unstable"] }
-icu_provider = "2.2"
+icu = { version = "2.1", features = ["experimental"] }
+icu_provider = "2.1"
 fixed_decimal = "0.7"
 writeable = "0.6"
 jiff = "0.2"
@@ -378,7 +381,7 @@ deno_error = "=0.7.1"
 deno_web = "0.291"
 deno_webidl = "0.260"
 # localStorage: deno_webstorage 0.163's sqlite store, kept as our own ops
-rusqlite = { version = "0.32", features = ["unlock_notify", "bundled"] }
+rusqlite = { version = "0.38", features = ["unlock_notify", "bundled"] }
 # Not on crates.io. The rev is the commit that ../patches/boimp/source.toml names.
 boimp = { git = "https://github.com/decentraland/dcl-one", rev = "fb8df51cf64664a8e3987b0ae585f68d80f4b3ff" }
 crc = "3"
@@ -535,6 +538,7 @@ dcl_deno_ipc = { workspace = true }
 mimalloc = { workspace = true }
 opener = { workspace = true }
 cef_offscreen = { workspace = true, optional = true }
+servo_offscreen = { workspace = true, optional = true }
 
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]
 # Bevy's system-information diagnostics. Not on macOS: there the feature turns on sysinfo's
@@ -586,6 +590,7 @@ prost-build = { workspace = true }
 wasm-bindgen-test = { workspace = true }
 
 [patch.crates-io]
+# Servo 0.8.0 layout with WebRender ImageMask support for CSS `mask-image: url(...)`.
 # livekit 0.9.7 plus two commits: participant_identity on RoomEvent::DataReceived (the sender
 # of data that arrives before its participant announcement; PR'd upstream as
 # livekit/rust-sdks#1574, drop that commit when it lands in a release), and the webrtc-sys
@@ -652,6 +657,7 @@ bevy_kira_audio = { git = "https://github.com/decentraland/dcl-one", rev = "343c
 bevy_simple_text_input = { git = "https://github.com/decentraland/dcl-one", rev = "0cc0431d0a0e851ca5297033bb992aae70053a9b" }
 copypwasmta = { git = "https://github.com/decentraland/dcl-one", rev = "b12a199f1848ee22054d4e0aa7b5dd33a3c60cf7" }
 opener = { git = "https://github.com/decentraland/dcl-one", rev = "9fec930b69093f45e4a75e21d8a51d864639dc62" }
+servo-layout = { git = "https://github.com/decentraland/dcl-one", rev = "145abad16418cd902c1e85a62599316576c229ab" }
 
 # The manifests of bevy_dui, bevy_ecss, bevy_simple_text_input and boimp name three former forks
 # by git. These entries point them at the same commits. With Cargo.lock present Cargo does not

@@ -9,9 +9,8 @@ workspace = true
 [lib]
 
 [features]
-# V8 beside the wasm container, for debugging a scene's javascript: a sidecar started with
-# `--v8` runs every scene in it, where a debugger can attach
-v8 = ["dep:dcl_deno", "dcl_deno/inspect"]
+# V8 beside the wasm container — disabled in Servo prototype workspace due to v8 vs mozjs_sys icu_calendar conflict.
+v8 = []
 # the scene runtime carried in this executable, as a packaged client has it
 embed-scene-runtime = ["dcl_wasmtime/embed-scene-runtime"]
 
@@ -21,7 +20,7 @@ dcl_js = { workspace = true }
 dcl_types = { workspace = true }
 dcl_component = { workspace = true }
 dcl_wasmtime = { workspace = true }
-dcl_deno = { workspace = true, optional = true }
+# dcl_deno = { workspace = true, optional = true }
 system_bridge = { workspace = true }
 platform = { workspace = true }
 

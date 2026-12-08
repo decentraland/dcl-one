@@ -1,0 +1,22 @@
+[package]
+name = "servo_offscreen"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Servo offscreen-rendered webview for bevy: OSR into Images via SoftwareRenderingContext, local asset server, and js/host IPC."
+
+[lints]
+workspace = true
+
+[dependencies]
+async-channel = "2"
+bevy = { workspace = true }
+directories = { workspace = true }
+dpi = "0.1"
+euclid = "0.22"
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "aws_lc_rs"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+servo = { version = "0.8.0", default-features = false, features = ["bundled", "clipboard", "js_jit", "subtlecrypto"] }
+stylo_static_prefs = "0.23.0"
+url = { workspace = true }

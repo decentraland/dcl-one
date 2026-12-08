@@ -152,7 +152,7 @@ fn found<M: DataMarker>(provider: &impl DataProvider<M>, tag: &str, attributes: 
 /// Where ICU4X finds a locale's month names. Every language ICU4X has data for has its own:
 /// the root's are placeholders.
 fn month_names(tag: &str) -> Found {
-    found::<icu::datetime::provider::names::DatetimeNamesMonthGregorianV1>(
+    found::<icu::datetime::provider::neo::DatetimeNamesMonthGregorianV1>(
         &icu::datetime::provider::Baked,
         tag,
         "3",
@@ -204,7 +204,7 @@ fn regional(
                 Found::Above(parent) => parent != tag,
                 Found::Nowhere => false,
             };
-            let day_periods = found::<icu::datetime::provider::names::DatetimeNamesDayperiodV1>(
+            let day_periods = found::<icu::datetime::provider::neo::DatetimeNamesDayperiodV1>(
                 &icu::datetime::provider::Baked,
                 &with_region,
                 "3",

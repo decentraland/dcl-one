@@ -10,7 +10,10 @@ use std::collections::VecDeque;
 
 use bevy::prelude::*;
 use bevy_console::ConsoleCommand;
+#[cfg(feature = "react-hud-cef")]
 use cef_offscreen::prelude::{Browsers, EditCommand, HostEmitEvent};
+#[cfg(feature = "react-hud-servo")]
+use servo_offscreen::prelude::{Browsers, EditCommand, HostEmitEvent};
 use common::rpc::{RpcResultReceiver, RpcResultSender};
 use console::{DoAddConsoleCommand, PendingConsoleResponses};
 use serde_json::{json, Value};
