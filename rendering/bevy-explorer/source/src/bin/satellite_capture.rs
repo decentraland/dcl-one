@@ -106,7 +106,7 @@ impl Tile {
 // Genesis City map.sizes, including its northern and eastern extensions.
 const MIN: IVec2 = IVec2::new(-150, -150);
 const MAX: IVec2 = IVec2::new(163, 158);
-const TIMEOUT: Duration = Duration::from_secs(240);
+const TILE_STALL_TIMEOUT: Duration = Duration::from_secs(240);
 const SNAPSHOT_TICK: u32 = 8;
 const TILE_PIXELS: u32 = 1024;
 
@@ -161,7 +161,7 @@ struct PipelinesReady(Arc<AtomicBool>);
 #[derive(Resource)]
 struct Capture {
     output: PathBuf,
-    started: Instant,
+    last_progress: Instant,
     index: usize,
     target: Option<Handle<Image>>,
     settled: u32,
@@ -224,7 +224,7 @@ fn run(args: Args) -> Result<AppExit> {
     )?;
     job.validate()?;
     prepare_output(&args.output)?;
-    let started = Instant::now();
+    let last_progress = Instant::now();
     if !job.scenes.is_empty() {
         dcl_deno_ipc::init_runtime_with_interpreter(true)?;
     }
@@ -282,8 +282,7 @@ fn run(args: Args) -> Result<AppExit> {
         texture_camera::TextureCameraPlugin,
         particle_system::plugin::ParticleSystemPlugin,
     ));
-    app.insert_resource(comms::DisableSceneRoomGatekeeper(true))
-        .add_event::<system_bridge::settings::NewCameraEvent>()
+    app.add_event::<system_bridge::settings::NewCameraEvent>()
         .init_resource::<SceneDrivenAnimationFeedback>();
     visuals::add_capture_landscape(&mut app);
 
@@ -313,7 +312,7 @@ fn run(args: Args) -> Result<AppExit> {
     app.insert_resource(pipelines)
         .insert_resource(Capture {
             output: args.output,
-            started,
+            last_progress,
             index: 0,
             target: None,
             settled: 0,
@@ -423,7 +422,7 @@ fn check_deadline_and_assets(
             failure.path, failure.error
         );
         exit.write(AppExit::error());
-    } else if capture.started.elapsed() > TIMEOUT {
+    } else if capture.last_progress.elapsed() > TILE_STALL_TIMEOUT {
         let pending: Vec<_> = containers.iter().take(6).map(GltfDefinition::src).collect();
         eprintln!(
             "satellite_capture: readiness/readback timeout at tile {}, pending models {pending:?}",
@@ -547,6 +546,7 @@ fn drive_capture(
                 match save_jpeg(std::mem::take(&mut shot.0), &path) {
                     Ok(()) => {
                         capture.index += 1;
+                        capture.last_progress = Instant::now();
                         capture.settled = 0;
                         capture.reading = false;
                         capture.target = None;
@@ -606,13 +606,13 @@ mod tests {
         );
     }
 
-    fn capture_test_app(started: Instant) -> App {
+    fn capture_test_app(last_progress: Instant) -> App {
         let mut app = App::new();
         app.add_event::<AssetLoadFailedEvent<Image>>()
             .add_event::<AssetLoadFailedEvent<Gltf>>()
             .insert_resource(Capture {
                 output: PathBuf::new(),
-                started,
+                last_progress,
                 index: 0,
                 target: None,
                 settled: 0,
@@ -624,7 +624,8 @@ mod tests {
 
     #[test]
     fn missing_landscape_cannot_write_a_tile_or_hold_the_worker_forever() {
-        let mut app = capture_test_app(Instant::now() - TIMEOUT - Duration::from_secs(1));
+        let mut app =
+            capture_test_app(Instant::now() - TILE_STALL_TIMEOUT - Duration::from_secs(1));
         app.update();
         assert_eq!(app.should_exit(), Some(AppExit::error()));
         assert_eq!(app.world().resource::<Capture>().index, 0);
