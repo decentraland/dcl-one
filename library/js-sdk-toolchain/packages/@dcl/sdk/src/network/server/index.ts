@@ -10,7 +10,8 @@ import { type BinaryMessageBus } from '../binary-message-bus'
 import type {
   LastWriteWinElementSetComponentDefinition,
   GrowOnlyValueSetComponentDefinition,
-  ComponentDefinition
+  ComponentDefinition,
+  InternalBaseComponent
 } from '@dcl/ecs/dist/engine/component'
 
 export const LIVEKIT_MAX_SIZE = 12
@@ -136,10 +137,17 @@ export function createServerValidator(config: ServerValidationConfig) {
     }
 
     if (message.type === CrdtMessageType.PUT_COMPONENT || message.type === CrdtMessageType.DELETE_COMPONENT) {
-      const component = engine.getComponentOrNull(message.componentId)
+      // (the checks are internal to @dcl/ecs, so its published types leave them out)
+      const component = engine.getComponentOrNull(message.componentId) as InternalBaseComponent<unknown> | null
       // A component made by hand may not have the checks: a change to it can't be checked, so
       // it is not taken.
-      if (!component?.__dry_run_updateFromCrdt || !component.__run_validateBeforeChange) return false
+      if (
+        !component ||
+        typeof component.__dry_run_updateFromCrdt !== 'function' ||
+        typeof component.__run_validateBeforeChange !== 'function'
+      ) {
+        return false
+      }
 
       let value: unknown = null
       if ('data' in message) {
@@ -214,7 +222,7 @@ export function createServerValidator(config: ServerValidationConfig) {
         return
       }
 
-      const serverCRDTState = component.getCrdtState?.(localEntityId)
+      const serverCRDTState = component.getCrdtState(localEntityId)
 
       if (serverCRDTState) {
         // Create authoritative message using PUT_COMPONENT_NETWORK
