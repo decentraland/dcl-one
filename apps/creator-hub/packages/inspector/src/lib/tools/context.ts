@@ -45,6 +45,7 @@ type AnyComponent = LastWriteWinElementSetComponentDefinition<any>;
 
 const TRANSFORM = TransformEngine.componentName;
 const GLTF_CONTAINER = 'core::GltfContainer';
+const SCENE_METADATA = 'inspector::SceneMetadata';
 
 /** Editor components are versioned (`inspector::Lock` may live as `inspector::Lock-v1`). */
 function resolveComponentName(name: string): string {
@@ -79,7 +80,12 @@ export function createToolContext(options: {
 
   const component = (name: string): AnyComponent => {
     assertComponentAllowed(manifest, name);
-    const found = engine.getComponentOrNull(resolveComponentName(name)) as AnyComponent | null;
+    // The Bevy host may keep the scene's metadata in an older version than this editor's latest.
+    const found = (
+      name === SCENE_METADATA
+        ? resolveActiveSceneComponent(engine)
+        : engine.getComponentOrNull(resolveComponentName(name))
+    ) as AnyComponent | null;
     if (!found) throw new Error(`Unknown component "${name}"`);
     return found;
   };

@@ -34,8 +34,16 @@ const PRESETS: { preset: Preset; label: string; hint: string }[] = [
 
 const DETAILS: { value: MeshDetail; label: string; hint: string }[] = [
   { value: 'exact', label: 'Exact', hint: 'Every grid point: most triangles' },
-  { value: 'balanced', label: 'Balanced', hint: 'Within 2 cm of the heights' },
-  { value: 'light', label: 'Light', hint: 'Within 6 cm: fewest triangles' },
+  {
+    value: 'balanced',
+    label: 'Balanced',
+    hint: 'Within 2 cm of the heights; soft paint borders in 0.5 m steps',
+  },
+  {
+    value: 'light',
+    label: 'Light',
+    hint: 'Within 6 cm; soft paint borders in 1 m steps: fewest triangles',
+  },
 ];
 
 /** Edge lock, mesh detail, grid size and removal: what a creator sets once. */

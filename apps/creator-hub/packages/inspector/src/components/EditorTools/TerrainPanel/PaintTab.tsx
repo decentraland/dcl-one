@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { TbPlus } from 'react-icons/tb';
 
 import { Button } from '../../Button';
-import { Accordion, Dropdown, TextField } from '../../ui';
+import { Accordion, CheckboxField, Dropdown, TextField } from '../../ui';
 import type { PaintMode } from '../../../lib/tools/terrain/session';
 import { AUTO_LAYER } from '../../../lib/tools/terrain/session';
 import { MAX_HOLE_WALL } from '../../../lib/tools/terrain/codec';
@@ -183,6 +183,15 @@ const HolesMode: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }
     <p className={styles.hint}>
       Drag to cut holes through the ground and its collider · Shift fills them. Use holes for cave
       mouths and tunnels you build with models.
+    </p>
+    <CheckboxField
+      label="Dark floor under new holes"
+      checked={state.brush.holeFloor}
+      onChange={e => void perform({ type: 'setBrush', brush: { holeFloor: e.target.checked } })}
+    />
+    <p className={styles.hint}>
+      Turn it off to see into a cave you place below the hole. Cutting over a hole again changes its
+      floor.
     </p>
     <Accordion label="Hole walls">
       <div className={styles.layerEditor}>

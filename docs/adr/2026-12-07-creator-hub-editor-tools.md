@@ -69,7 +69,8 @@ toggle is shown and honoured only in non-production builds. A change reloads the
   cell naming its layer. The header gives the grid: 0.5 m (33 × 33 heights) or 0.25 m
   (65 × 65). Changing the grid resamples every parcel as one undo step. Heights are rounded to
   1 cm before a bake, so a chunk baked while editing equals the one baked after a reload.
-  Version 3 keeps flags above the layer in each cell byte (painted by hand, hole, locked) and
+  Version 3 keeps flags above the layer in each cell byte (painted by hand, hole, locked, open
+  hole) and
   lists optional planes after a 20-byte header: a tint colour per height sample and a grass
   density per cell. A parcel without them stays as small as before. Versions 1 and 2 still load;
   their cells with a layer other than the first count as painted by hand, so they look the same.
@@ -129,7 +130,10 @@ toggle is shown and honoured only in non-production builds. A change reloads the
   each hole from below with a black floor cut to the same outline, at least 1 m under the rim
   and kept under the foot of the walls on a slope, with black sides from the walls down to it,
   so a hole reads as dark in every client instead of showing the engine's floor; the collider
-  has neither.
+  has neither. The hole brush has a dark floor option, on by default: with it off, the cells it
+  cuts are open holes, which get neither floor nor sides, so a cave the creator places below
+  shows through. Cutting over a hole again sets its floor; a cut ground cell at the outline is
+  open only when every hole beside it is. Readers that predate the open flag draw the floor.
 - **Masks:** sculpt, paint and scatter can be limited to a slope range taken at the stroke's
   start, and scatter to some layers. Cells painted as locked keep their heights, paint and
   copies; their border is drawn in the viewport. Masks are editor-only. Erasing scattered
@@ -148,7 +152,10 @@ toggle is shown and honoured only in non-production builds. A change reloads the
   visible ground (one primitive per paint layer it uses, all sharing one set of vertices) and
   an invisible collider named `terrain_collider`. Both are simplified on the height grid
   (right-triangulated irregular networks): the visible ground within the panel's mesh detail
-  (Exact, Balanced 2 cm, Light 6 cm) and with every paint-border vertex kept; the collider
+  (Exact, Balanced 2 cm, Light 6 cm); near a paint border Exact keeps every vertex, while
+  Balanced and Light keep the vertices of a 0.5 m and a 1 m lattice, aligned over the scene,
+  so a soft border wanders along larger triangles and a hard border (no soft edge) keeps
+  every vertex and its paint never spills (tint changes keep the same lattice); the collider
   within 5 cm and no finer than 1 m. The edge vertices of two neighbouring parcels are the
   union of both sides' picks, so seams stay closed. The ground uses a fully rough lit
   material with its real normals, so each client lights it as it lights the rest of the scene;
@@ -226,6 +233,16 @@ toggle is shown and honoured only in non-production builds. A change reloads the
 - **Placing items:** the terrain's ground is its visible surface on the parcels that have a
   chunk. In Bevy the page stands a free-moved item on that ground and tells the editor agent
   how far it lifted it (`gizmo-ground` on the editor bus), so the handle stays on the item.
+- **Spawn points:** a save that writes ground lifts each spawn point the ground buries to 10 cm
+  above the highest visible ground under its area, keeping a range's span, in the same undo
+  step. A spawn point over a hole or off the terrain stays where it is, and none is lowered.
+  The edit goes to the `SceneMetadata` version the host keeps.
+- **Landing after a reload in Bevy:** a Stop or a hot reload keeps the player in the world while
+  the new scene instance loads its models, so the avatar would fall through the missing
+  colliders. The editor agent sends the player to the spawn point with `/teleport <parcel>`,
+  which holds them out of the world until the scene and its models are there, falling back to
+  `/move_player_to` on an engine without it. Once `/scene_stats` stops reporting models loading,
+  it checks again and sends a player found under the spawn point back to it.
 - **Deployment:** Creator Hub adds `assets/terrain/src` to the scene's `.dclignore` before
   each deploy, so the source files stay out of the deployed scene; settings and every baked
   model and texture deploy.
@@ -254,7 +271,9 @@ toggle is shown and honoured only in non-production builds. A change reloads the
   once the file is listed, removes and sets the model again, unless the entity has changed model
   since.
 - Flat ground costs a handful of triangles per parcel; detailed ground up to 2,048 at 0.5 m and
-  8,192 at 0.25 m on Exact. Scattered copies add their own triangles, and their models and
+  8,192 at 0.25 m on Exact. On painted and tinted ground at 0.25 m Balanced draws about a sixth
+  and Light about a tenth of Exact's triangles; on Light a soft paint border is drawn, and a
+  tint blended, in 1 m steps. Scattered copies add their own triangles, and their models and
   images count towards the scene's size.
 - A scene deployed with another tool than Creator Hub deploys the source files unless its
   `.dclignore` names `assets/terrain/src`.
@@ -278,6 +297,12 @@ toggle is shown and honoured only in non-production builds. A change reloads the
   meshes.
 - A texture already copied into a scene stays as it was when a starter texture changes; the
   creator picks the new file for the layer to use it.
+- In the Bevy editor, the engine's landscape ground draws red around and under the scene. The
+  terrain's ground and collider stay inside their own parcels (a test checks every chunk at
+  each detail, with holes, walls and cliffs at the scene edge), so the colour comes from the
+  engine.
+- Engines that register `/move_player_to` only in preview mode do not offer it to the editor,
+  which is why the agent lands the player with `/teleport`.
 
 ## Follow-ups
 
@@ -291,5 +316,7 @@ toggle is shown and honoured only in non-production builds. A change reloads the
    option (7.35 has it), bake each body as a `MeshRenderer` of its water model with a
    `Material` and a continuous texture-move `Tween`, forward `Tween` to Bevy, and draw the glTF
    mesh option in the Babylon viewport.
-4. A larger CC0 rock texture (1024 px or more, with less contrast) to replace the calmed
+4. Find why the Bevy editor draws the landscape ground red around and under the scene, in the
+   engine the inspector pins.
+5. A larger CC0 rock texture (1024 px or more, with less contrast) to replace the calmed
    Rock 06 starter.

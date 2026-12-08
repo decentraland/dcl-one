@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { CELL_HAND, CELL_HOLE, CELL_LOCK, TerrainField } from './field';
-import { applyBrush, applyCellFlag, applyGrass, applyPaint, applyTint } from './brush';
+import { CELL_HAND, CELL_HOLE, CELL_LOCK, CELL_OPEN, TerrainField } from './field';
+import { applyBrush, applyCellFlag, applyGrass, applyHoles, applyPaint, applyTint } from './brush';
 import type { PaintLayer, ScatterWater, TerrainSettings } from './codec';
 import {
   DEFAULT_SETTINGS as NEW_TERRAIN_SETTINGS,
@@ -261,6 +261,49 @@ describe('holes', () => {
     expect(baked.bytes.length).toBeGreaterThan(0);
   });
 
+  it('leaves a hole cut open without a floor, so a cave below shows through', () => {
+    const field = new TerrainField(one, noEdges, 0.5);
+    field.heights.fill(2);
+    applyHoles(field, { x: 4, z: 8 }, 1.5, true, false);
+    applyHoles(field, { x: 12, z: 8 }, 1.5, true, true);
+    const cut = chunkGeometry(field, one.parcels[0], settings({ holeWall: 3 }));
+    const backing = cut.parts.find(p => p.layer === HOLE_BACKING_LAYER)!;
+    // Only the floored hole, east of x = 8, has a floor and black sides.
+    for (const i of backing.indices) expect(cut.ground.positions[i * 3]).toBeGreaterThan(8);
+    // Both holes keep their walls and their opening in the collider.
+    const ground = cut.parts.filter(p => p.layer !== HOLE_BACKING_LAYER);
+    const lowestUnder = (x0: number, x1: number) => {
+      let low = Infinity;
+      for (const part of ground) {
+        for (const i of part.indices) {
+          const x = cut.ground.positions[i * 3];
+          if (x > x0 && x < x1) low = Math.min(low, cut.ground.positions[i * 3 + 1]);
+        }
+      }
+      return low;
+    };
+    expect(lowestUnder(0, 8)).toBeCloseTo(2 + VISIBLE_LIFT - 3, 3);
+    expect(lowestUnder(8, 16)).toBeCloseTo(2 + VISIBLE_LIFT - 3, 3);
+  });
+
+  it("changes a hole's floor when it is cut again, and fills both kinds", () => {
+    const field = new TerrainField(one, noEdges, 0.5);
+    applyHoles(field, { x: 8, z: 8 }, 1, true, true);
+    const holes = () => field.flags.filter(f => f & CELL_HOLE).length;
+    const open = () => field.flags.filter(f => f & CELL_OPEN).length;
+    expect(holes()).toBeGreaterThan(0);
+    expect(open()).toBe(0);
+    applyHoles(field, { x: 8, z: 8 }, 1, true, false);
+    expect(open()).toBe(holes());
+    // Saved and read back, an open hole stays open.
+    const copy = new TerrainField(one, noEdges, 0.5);
+    decodeParcelInto(copy, one.parcels[0], encodeParcel(field, one.parcels[0]));
+    expect(Array.from(copy.flags)).toEqual(Array.from(field.flags));
+    applyHoles(field, { x: 8, z: 8 }, 1, false, false);
+    expect(holes()).toBe(0);
+    expect(open()).toBe(0);
+  });
+
   it('floors exactly the hole: ground and floor together cover the parcel once', () => {
     const field = new TerrainField(one, noEdges, 0.5);
     field.heights.fill(2);
@@ -326,6 +369,135 @@ describe('holes', () => {
       lowest = Math.min(lowest, walled.collider.positions[v]);
     }
     expect(lowest).toBeCloseTo(1, 3);
+  });
+});
+
+describe('chunk bounds', () => {
+  const square = {
+    base: { x: 0, y: 0 },
+    parcels: [
+      { x: 0, y: 0 },
+      { x: 1, y: 0 },
+      { x: 0, y: 1 },
+      { x: 1, y: 1 },
+    ],
+  };
+  const EPS = 1e-4;
+  const expectInside = (positions: Float32Array, what: string) => {
+    for (let v = 0; v < positions.length; v += 3) {
+      const [x, z] = [positions[v], positions[v + 2]];
+      if (x < -EPS || x > 16 + EPS || z < -EPS || z > 16 + EPS) {
+        throw new Error(`${what} vertex (${x}, ${z}) is outside its parcel`);
+      }
+    }
+  };
+
+  it('keeps every chunk inside its own parcel, at its edges, cliffs and holes', () => {
+    // Unlocked edges, so the ground runs right up to the scene's border.
+    const field = new TerrainField(square, noEdges, 0.5);
+    for (let row = 0; row < field.rows; row++) {
+      for (let col = 0; col < field.columns; col++) {
+        const [x, z] = [field.xOf(col), field.zOf(row)];
+        // Rough ground with a cliff at the scene's east border and along a parcel seam.
+        field.heights[field.index(col, row)] =
+          2 + Math.sin(x * 0.7) * Math.cos(z * 0.5) + (x > 30 ? 6 : 0) + (z > 16 ? 4 : 0);
+      }
+    }
+    for (const at of [
+      { x: 0.5, z: 8 },
+      { x: 16, z: 16 },
+      { x: 31.5, z: 31.5 },
+      { x: 8, z: 0.5 },
+    ]) {
+      applyCellFlag(field, at, 1.5, CELL_HOLE, true);
+    }
+    applyPaint(field, { x: 16, z: 8 }, 5, 1);
+    applyPaint(field, { x: 31, z: 20 }, 4, 2);
+    for (const meshDetail of ['exact', 'balanced', 'light'] as const) {
+      const options = settings({
+        meshDetail,
+        holeWall: 3,
+        cliffProjection: true,
+        breakUpRepeats: true,
+      });
+      for (const parcel of square.parcels) {
+        const geometry = chunkGeometry(field, parcel, options);
+        const where = `${meshDetail} ${parcel.x},${parcel.y}`;
+        expectInside(geometry.ground.positions, `ground ${where}`);
+        expectInside(geometry.collider.positions, `collider ${where}`);
+      }
+    }
+  });
+});
+
+describe('mesh detail on painted ground', () => {
+  /** Rolling ground on the fine grid, painted with blobs of three layers. */
+  const painted = (edge: number) => {
+    const field = new TerrainField(one, noEdges, 0.25);
+    for (let row = 0; row < field.rows; row++) {
+      for (let col = 0; col < field.columns; col++) {
+        field.heights[field.index(col, row)] =
+          2 + Math.sin(field.xOf(col) * 0.4) * Math.cos(field.zOf(row) * 0.3);
+      }
+    }
+    let seed = 7;
+    const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    for (let k = 0; k < 14; k++) {
+      applyPaint(field, { x: random() * 16, z: random() * 16 }, 1 + random() * 2.5, 1 + (k % 3));
+    }
+    const base = settings({ cellSize: 0.25 });
+    const look = { ...base, layers: base.layers.map(layer => ({ ...layer, edge })) };
+    return {
+      field,
+      // The paint as the bake reads it, after any layer rules.
+      baked: bakeField(field, look),
+      at: (meshDetail: TerrainSettings['meshDetail']) =>
+        chunkGeometry(field, one.parcels[0], { ...look, meshDetail }),
+    };
+  };
+
+  it('draws far fewer triangles at lower detail, borders included', () => {
+    const { at } = painted(0.75);
+    const triangles = (detail: TerrainSettings['meshDetail']) =>
+      at(detail).ground.indices.length / 3;
+    const exact = triangles('exact');
+    expect(triangles('balanced')).toBeLessThan(exact * 0.4);
+    expect(triangles('light')).toBeLessThan(exact * 0.15);
+  });
+
+  it('blends a tint over fewer vertices at lower detail', () => {
+    const { at, field } = painted(0.75);
+    applyTint(
+      field,
+      { x: 8, z: 8 },
+      { radius: 6, strength: 1, falloff: 'smooth' },
+      [200, 120, 60],
+      1,
+    );
+    const triangles = (detail: TerrainSettings['meshDetail']) =>
+      at(detail).ground.indices.length / 3;
+    expect(triangles('light')).toBeLessThan(triangles('exact') * 0.15);
+  });
+
+  it('keeps every vertex of a hard border, so its paint never spills', () => {
+    const { baked, at } = painted(0);
+    const geometry = at('light');
+    const { positions } = geometry.ground;
+    for (const part of geometry.parts) {
+      for (let t = 0; t < part.indices.length; t += 3) {
+        const corners = [part.indices[t], part.indices[t + 1], part.indices[t + 2]];
+        // A point just inside each corner: a triangle reaching into another layer's cell shows.
+        for (const near of corners) {
+          let [x, z] = [0, 0];
+          for (const v of corners) {
+            const weight = v === near ? 0.9 : 0.05;
+            x += positions[v * 3] * weight;
+            z += positions[v * 3 + 2] * weight;
+          }
+          expect(baked.paintAt(x, z)).toBe(part.layer);
+        }
+      }
+    }
   });
 });
 

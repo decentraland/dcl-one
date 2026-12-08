@@ -39,7 +39,12 @@ export const CELL_HAND = 1;
 export const CELL_HOLE = 2;
 /** Brushes leave the cell (and, for sculpting, its corners) alone. */
 export const CELL_LOCK = 4;
-export const CELL_FLAGS = CELL_HAND | CELL_HOLE | CELL_LOCK;
+/**
+ * A hole cell with no dark floor under it, so what the scene places below (a cave) shows
+ * through. Readers that predate it ignore the bit and draw the floor.
+ */
+export const CELL_OPEN = 8;
+export const CELL_FLAGS = CELL_HAND | CELL_HOLE | CELL_LOCK | CELL_OPEN;
 
 /** A vertex's tint when it has none: white, which multiplies nothing. */
 export const NO_TINT = 255;

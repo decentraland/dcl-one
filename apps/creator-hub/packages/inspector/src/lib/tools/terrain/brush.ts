@@ -1,5 +1,5 @@
 import type { Coords, TerrainField } from './field';
-import { CELL_HAND, NO_TINT, parcelKey } from './field';
+import { CELL_HAND, CELL_HOLE, CELL_OPEN, NO_TINT, parcelKey } from './field';
 
 export type BrushKind = 'raise' | 'lower' | 'smooth' | 'flatten' | 'paint';
 
@@ -333,6 +333,31 @@ export function applyCellFlag(
   cellsWithin(field, center, radius, (i, _parcel, col, row) => {
     if (!allowed(i)) return;
     const next = on ? field.flags[i] | flag : field.flags[i] & ~flag;
+    if (next === field.flags[i]) return;
+    field.flags[i] = next;
+    range.add(col, row);
+    range.add(col + 1, row + 1);
+  });
+  return range.parcels(field);
+}
+
+/**
+ * Cut holes within the brush, each with or without a dark floor, or fill them (`cut` false).
+ * Re-cutting a hole changes its floor. Returns the parcels to re-mesh.
+ */
+export function applyHoles(
+  field: TerrainField,
+  center: { x: number; z: number },
+  radius: number,
+  cut: boolean,
+  floor: boolean,
+  allowed: (cell: number) => boolean = () => true,
+): Coords[] {
+  const range = new ChangedRange();
+  cellsWithin(field, center, radius, (i, _parcel, col, row) => {
+    if (!allowed(i)) return;
+    const cleared = field.flags[i] & ~(CELL_HOLE | CELL_OPEN);
+    const next = !cut ? cleared : cleared | CELL_HOLE | (floor ? 0 : CELL_OPEN);
     if (next === field.flags[i]) return;
     field.flags[i] = next;
     range.add(col, row);

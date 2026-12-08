@@ -26,7 +26,7 @@ import { TerrainField } from './field';
 import { writeGlb } from './glb';
 import type { Preset } from './generate';
 import { parcelsUsingLayer } from './layer-edits';
-import { GLTF, GROUND, LOCK, TILE, TRANSFORM, startTerrainSession } from './session';
+import { GLTF, GROUND, LOCK, SCENE, TILE, TRANSFORM, startTerrainSession } from './session';
 
 const manifest: ToolManifest = {
   id: 'dcl.terrain',
@@ -36,7 +36,7 @@ const manifest: ToolManifest = {
   permissions: {
     files: [`${TERRAIN_DIR}/**`],
     readFiles: ['assets/**/*.png', 'assets/**/*.jpg', 'assets/**/*.jpeg', 'assets/**/*.glb'],
-    components: [TRANSFORM, GLTF, LOCK, GROUND, TILE],
+    components: [TRANSFORM, GLTF, LOCK, GROUND, TILE, SCENE],
   },
 };
 
@@ -279,6 +279,23 @@ describe('the terrain session with model previews', () => {
     expect(dataLayer.saveFile).not.toHaveBeenCalledWith(
       expect.objectContaining({ path: expect.stringMatching(`^${CHUNK_DIR}/`) }),
     );
+    session.dispose();
+  });
+
+  it('should lift a spawn point the ground buries, in the same undo step', async () => {
+    const session = await start();
+    const editor = createEditorComponents(engine);
+    const coord = (value: number) => ({ $case: 'single', value });
+    editor.Scene.createOrReplace(engine.RootEntity, {
+      ...(editor.Scene.get(engine.RootEntity) as any),
+      spawnPoints: [{ name: 'spawn', position: { x: coord(8), y: coord(0), z: coord(8) } }],
+    } as any);
+    const commitsBefore = dataLayer.importAsset.mock.calls.length;
+    await session.perform({ type: 'fill', height: 3 });
+    expect(dataLayer.importAsset.mock.calls.length).toBe(commitsBefore + 1);
+    const [spawn] = (editor.Scene.get(engine.RootEntity) as any).spawnPoints;
+    expect(spawn.position.y.value).toBeGreaterThanOrEqual(3);
+    expect(spawn.position.y.value).toBeLessThan(3.5);
     session.dispose();
   });
 

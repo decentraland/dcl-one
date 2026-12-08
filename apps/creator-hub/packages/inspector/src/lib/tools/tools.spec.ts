@@ -255,6 +255,40 @@ describe('createToolContext', () => {
     });
   });
 
+  it('reads and writes the scene metadata in the version the host keeps', async () => {
+    // Drop the latest version's data so the host's older version is the active one.
+    const latest = engine.getComponent(editor.Scene.componentName) as any;
+    latest.deleteFrom(engine.RootEntity);
+    const v4 = engine.getComponent('inspector::SceneMetadata-v4') as any;
+    v4.createOrReplace(engine.RootEntity, {
+      name: 's',
+      layout: { base: { x: 0, y: 0 }, parcels: [{ x: 0, y: 0 }] },
+      spawnPoints: [],
+    });
+    const ctx = createToolContext({
+      manifest: {
+        ...manifest,
+        permissions: { ...manifest.permissions, components: ['inspector::SceneMetadata'] },
+      },
+      engine,
+      operations: { dispatch } as any,
+      dataLayer: dataLayer as unknown as ToolDataLayer,
+      surface: null,
+    });
+    const [{ entity: root, value: scene }] = await ctx.scene.query('inspector::SceneMetadata');
+    await ctx.commit({
+      ecs: [
+        {
+          op: 'put',
+          entity: root,
+          component: 'inspector::SceneMetadata',
+          value: { ...(scene as object), name: 'renamed' },
+        },
+      ],
+    });
+    expect(v4.get(engine.RootEntity).name).toBe('renamed');
+  });
+
   it('refuses files and components outside the manifest', async () => {
     const ctx = build();
     await expect(ctx.files.read('src/index.ts')).rejects.toThrow('may not access the file');

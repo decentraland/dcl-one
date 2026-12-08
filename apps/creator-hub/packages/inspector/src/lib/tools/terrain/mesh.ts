@@ -1,6 +1,6 @@
 import type { ColorVariation, MeshDetail } from './codec';
 import type { Coords, TerrainField } from './field';
-import { CELL_HOLE, PARCEL_SIZE } from './field';
+import { CELL_HOLE, CELL_OPEN, PARCEL_SIZE } from './field';
 import { TEXTURE_TILE_METRES } from './layers';
 import { fbm } from './noise';
 import type { Side } from './rtin';
@@ -60,6 +60,16 @@ export const DETAIL_TOLERANCE: Record<MeshDetail, number> = {
   exact: -1,
   balanced: 0.02,
   light: 0.06,
+};
+/**
+ * Spacing, in metres, of the vertices a soft paint border or a tint change keeps per detail
+ * setting; 0 keeps every one. A coarser lattice draws a border along larger triangles and
+ * blends a tint over them: softer, with far fewer triangles.
+ */
+export const BORDER_SPACING: Record<MeshDetail, number> = {
+  exact: 0,
+  balanced: 0.5,
+  light: 1,
 };
 const COLLIDER_TOLERANCE = 0.05;
 /** Shortest collider triangle side, in metres: a collider needs no finer steps than a foot. */
@@ -329,11 +339,25 @@ function paintWindow(field: TerrainField, parcel: Coords, options: ChunkOptions)
   }
 
   const forcedVertex = new Uint8Array(side * side);
-  const force = (i: number, j: number) => {
-    forcedVertex[j * side + i] = 1;
-    forcedVertex[j * side + i + 1] = 1;
-    forcedVertex[(j + 1) * side + i] = 1;
-    forcedVertex[(j + 1) * side + i + 1] = 1;
+  const step = Math.max(1, Math.round(BORDER_SPACING[options.detail] / field.cellSize));
+  /**
+   * Keep a cell's corners near a border that wanders `width` metres: all of them, or for a
+   * soft border only those on a lattice `step` cells apart (aligned across the scene, so
+   * neighbours agree), where it moves by under half a step. A hard border keeps every vertex,
+   * so its paint never spills.
+   */
+  const onLattice = (i: number, j: number) => (col0 + i) % step === 0 && (row0 + j) % step === 0;
+  const force = (i: number, j: number, width: number) => {
+    const coarse = step > 1 && width >= field.cellSize;
+    for (const [ci, cj] of [
+      [i, j],
+      [i + 1, j],
+      [i, j + 1],
+      [i + 1, j + 1],
+    ]) {
+      if (coarse && !onLattice(ci, cj)) continue;
+      forcedVertex[cj * side + ci] = 1;
+    }
   };
   for (let j = 0; j < cells; j++) {
     for (let i = 0; i < cells; i++) {
@@ -349,24 +373,27 @@ function paintWindow(field: TerrainField, parcel: Coords, options: ChunkOptions)
         layerAt(col0 + i - 1, row0 + j + 1),
         layerAt(col0 + i + 1, row0 + j + 1),
       ];
-      if (around.some(layer => layer >= 0 && layer !== own)) {
-        force(i, j);
+      const others = around.filter(layer => layer >= 0 && layer !== own);
+      if (others.length > 0) {
+        force(i, j, Math.min(...others.map(layer => Math.max(layerEdges[layer], layerEdges[own]))));
         continue;
       }
       // Within reach of a wandering border.
-      const near = distances.some((d, layer) => {
-        if (!d || layer === own) return false;
-        const width = Math.max(layerEdges[layer], layerEdges[own]) + field.cellSize;
-        return (
+      let near = Number.POSITIVE_INFINITY;
+      distances.forEach((d, layer) => {
+        if (!d || layer === own) return;
+        const edge = Math.max(layerEdges[layer], layerEdges[own]);
+        const reached =
           Math.min(
             d[j * side + i],
             d[j * side + i + 1],
             d[(j + 1) * side + i],
             d[(j + 1) * side + i + 1],
-          ) < width
-        );
+          ) <
+          edge + field.cellSize;
+        if (reached) near = Math.min(near, edge);
       });
-      if (near) force(i, j);
+      if (near < Number.POSITIVE_INFINITY) force(i, j, near);
     }
   }
 
@@ -384,7 +411,8 @@ function paintWindow(field: TerrainField, parcel: Coords, options: ChunkOptions)
     for (let i = 0; i < side; i++) {
       const v = j * side + i;
       if (holes[v] || (lattice && i % lattice === 0 && j % lattice === 0)) forcedVertex[v] = 1;
-      else if (tintChanges(field, col0 + i, row0 + j)) forcedVertex[v] = 1;
+      // Tint blends between the vertices kept, so lower detail keeps only the lattice's.
+      else if (onLattice(i, j) && tintChanges(field, col0 + i, row0 + j)) forcedVertex[v] = 1;
     }
   }
   return { forcedVertex, layerOf, distances, hole };
@@ -989,7 +1017,7 @@ function pushQuad(group: number[], a: number, b: number, flip: boolean) {
  * at the walls' foot if they reach deeper, and black sides along the outline from the walls'
  * foot (or the ground's edge) down to it, so no light gets through a hole. Visible ground
  * only: the collider keeps its opening. Where the floor runs under ground that stays, the
- * sides hide it.
+ * sides hide it. A hole cut open (`CELL_OPEN`) gets neither, so what lies below shows through.
  */
 function withHoleBacking(
   field: TerrainField,
@@ -1039,6 +1067,26 @@ function withHoleBacking(
       ? h00 + u * (h10 - h00) + v * (h01 - h00)
       : h11 + (1 - u) * (h01 - h11) + (1 - v) * (h10 - h11);
   };
+  // A hole cut open has no floor, so a cave placed under it shows through. A ground cell the
+  // outline cuts takes the floor of the holes beside it, open only when none of them is floored.
+  const openCell = (cell: number) => {
+    const col = col0 + (cell % cells);
+    const row = row0 + Math.floor(cell / cells);
+    const flagsAt = (c: number, r: number) =>
+      isHole(field, c, r) ? field.flags[field.cellIndex(c, r)] : null;
+    const own = flagsAt(col, row);
+    if (own !== null) return (own & CELL_OPEN) !== 0;
+    let open = false;
+    for (let dr = -1; dr <= 1; dr++) {
+      for (let dc = -1; dc <= 1; dc++) {
+        const flags = flagsAt(col + dc, row + dr);
+        if (flags === null) continue;
+        if (!(flags & CELL_OPEN)) return false;
+        open = true;
+      }
+    }
+    return open;
+  };
   // The floor covers only the hole itself: each cut cell's square, clipped to the part of
   // the cell its ground gives up, so its edge follows the outline as the walls do.
   const floor: ClipMesh = { positions: [], normals: [] };
@@ -1046,6 +1094,7 @@ function withHoleBacking(
   const floorCuts = new Map<number, HalfPlane[][]>();
   const away = (plane: HalfPlane): HalfPlane => ({ nx: -plane.nx, nz: -plane.nz, d: -plane.d });
   for (const [cell, kept] of outline.cuts) {
+    if (openCell(cell)) continue;
     const i = cell % cells;
     const j = Math.floor(cell / cells);
     const start = floor.positions.length / 3;
@@ -1092,6 +1141,7 @@ function withHoleBacking(
   for (const v of clippedFloor) indices.push(base + v);
   // Black sides from the foot of each wall down to the floor.
   for (const segment of outline.segments) {
+    if (openCell(segment.cell)) continue;
     const bottoms = segment.points.map(p => floorIn(segment.cell, p.x, p.z));
     if (segment.points.every((p, k) => bottoms[k] >= p.y - wall - 1e-4)) continue;
     const start = extra.positions.length / 3;

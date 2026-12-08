@@ -6,7 +6,7 @@ import type { EditorTool } from '../types';
 import { TERRAIN_DIR } from './codec';
 import { createTerrainGround } from './ground';
 import type { TerrainAction, TerrainState } from './session';
-import { GLTF, GROUND, LOCK, TILE, TRANSFORM, startTerrainSession } from './session';
+import { GLTF, GROUND, LOCK, SCENE, TILE, TRANSFORM, startTerrainSession } from './session';
 
 export const terrainTool: EditorTool<TerrainState, TerrainAction> = {
   manifest: {
@@ -26,8 +26,9 @@ export const terrainTool: EditorTool<TerrainState, TerrainAction> = {
         'assets/**/*.gltf',
         'assets/**/*.bin',
       ],
-      // Ground and Tile: creating a terrain can replace the ground tiles.
-      components: [TRANSFORM, GLTF, LOCK, GROUND, TILE],
+      // Ground and Tile: creating a terrain can replace the ground tiles. The scene's
+      // metadata: a save lifts the spawn points its ground buries.
+      components: [TRANSFORM, GLTF, LOCK, GROUND, TILE, SCENE],
       // The asset packs' nature models, for the scatter brush.
       catalog: true,
     },

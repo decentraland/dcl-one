@@ -8,6 +8,7 @@ import type { Brush, FalloffKind, RampEnd } from './brush';
 import {
   applyBrush,
   applyCellFlag,
+  applyHoles,
   applyGrass,
   applyPaint,
   applyRamp,
@@ -18,7 +19,7 @@ import {
   setHeights,
 } from './brush';
 import { raycastTerrain } from './ray';
-import { chunkOrigin, visibleTriangles } from './mesh';
+import { VISIBLE_LIFT, chunkOrigin, visibleTriangles } from './mesh';
 import type { ChunkMesh } from './mesh';
 import { bakeChunk, bakeField, chunkGeometry } from './bake';
 import type {
@@ -96,6 +97,8 @@ import {
 } from './scatter';
 import { COVER_PRESETS, STARTER_LAYERS, starterTextureBytes } from './layers';
 import { readImageInfo, textureProblem } from './image';
+import type { SpawnPointValue } from './spawn';
+import { liftBuriedSpawnPoints } from './spawn';
 import {
   canAddLayer,
   canRemoveLayer,
@@ -125,6 +128,8 @@ export const TRANSFORM = 'core::Transform';
 export const LOCK = 'inspector::Lock';
 export const GROUND = 'inspector::Ground';
 export const TILE = 'inspector::Tile';
+/** The scene's metadata, whose spawn points a save lifts out of the ground. */
+export const SCENE = 'inspector::SceneMetadata';
 
 /** Guidelines' triangle budget per parcel, which the metrics panel also warns on. */
 const TRIANGLES_PER_PARCEL_BUDGET = 10_000;
@@ -190,6 +195,8 @@ export type TerrainBrushSettings = {
   erase: boolean;
   /** The colour the tint brush lays down, sRGB bytes. */
   tint: [number, number, number];
+  /** Holes the brush cuts get a dark floor; without one, a cave placed below shows through. */
+  holeFloor: boolean;
   /** The stamp pressed: a built-in shape's id or a creator's stamp's. */
   stamp: string;
   stampMode: StampMode;
@@ -490,6 +497,7 @@ export async function startTerrainSession(
       mix: [],
       erase: false,
       tint: [196, 150, 90],
+      holeFloor: true,
       stamp: 'hill',
       stampMode: 'raise',
       stampHeight: 2,
@@ -1512,13 +1520,42 @@ export async function startTerrainSession(
     if (isAnalysisOn(state.analysis)) showAnalysis();
   };
 
+  /** A put that lifts the spawn points this edit's ground buries, if any. */
+  const spawnLift = async (files: Record<string, Uint8Array> | undefined): Promise<EcsEdit[]> => {
+    if (!field || !Object.keys(files ?? {}).some(path => parcelOfChunkPath(path) !== null)) {
+      return [];
+    }
+    const [scene] = await ctx.scene.query<{ spawnPoints?: SpawnPointValue[] }>(SCENE);
+    if (!scene?.value.spawnPoints?.length) return [];
+    const baked = bakeField(field, settings);
+    const lifted = liftBuriedSpawnPoints(scene.value.spawnPoints, (x, z) =>
+      !baked.containsPoint(x, z) || baked.hasFlagAt(x, z, CELL_HOLE)
+        ? null
+        : baked.sample(x, z) + VISIBLE_LIFT,
+    );
+    if (!lifted) return [];
+    return [
+      {
+        op: 'put',
+        entity: scene.entity,
+        component: SCENE,
+        value: { ...scene.value, spawnPoints: lifted },
+      },
+    ];
+  };
+
   /** Commit, then learn the ids of entities the commit created. */
   const commit = async (edits: { files?: Record<string, Uint8Array>; ecs?: EcsEdit[] }) => {
     // Every edit rewrites terrain.json with a new revision, so its undo shows in that file
     // even when it changed no model (a layer setting, a locked area).
     const written = encodeSettings(settings, newRevision());
     settingsText = textOf(written);
-    await ctx.commit({ ...edits, files: { ...edits.files, [SETTINGS_PATH]: written } });
+    const lift = await spawnLift(edits.files);
+    await ctx.commit({
+      ...edits,
+      ...(lift.length > 0 ? { ecs: [...(edits.ecs ?? []), ...lift] } : {}),
+      files: { ...edits.files, [SETTINGS_PATH]: written },
+    });
     if (edits.ecs?.some(e => e.op === 'createEntity')) {
       const baked = await readBaked();
       for (const [key, found] of baked.ground) {
@@ -1731,7 +1768,8 @@ export async function startTerrainSession(
           const tint = modifiers.shift ? null : state.brush.tint;
           changed = applyTint(field, hit, { radius, strength, falloff }, tint, dt, mask.vertex);
         } else if (mode === 'holes') {
-          changed = applyCellFlag(field, hit, radius, CELL_HOLE, !modifiers.shift, mask.cell);
+          const cut = !modifiers.shift;
+          changed = applyHoles(field, hit, radius, cut, state.brush.holeFloor, mask.cell);
         } else {
           const paint = modifiers.shift ? 0 : layer === AUTO_LAYER ? null : layer;
           changed = applyPaint(field, hit, radius, paint, mask.cell);
