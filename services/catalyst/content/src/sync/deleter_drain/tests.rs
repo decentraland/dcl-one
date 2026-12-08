@@ -179,6 +179,25 @@ async fn id_of(pool: &PgPool, entity_id: &str) -> i32 {
         .unwrap()
 }
 
+/// The queue entries of `ids` as they stand now (row id, entry version), in
+/// the order given: what a chunk reading them now would hold.
+async fn entries(pool: &PgPool, ids: &[i32]) -> Vec<(i32, String)> {
+    sqlx::query_as(
+        "SELECT q.deployment, q.xmin::text
+         FROM unnest($1::int4[]) WITH ORDINALITY AS r(id, n)
+         JOIN content.deleter_pending q ON q.deployment = r.id
+         ORDER BY r.n",
+    )
+    .bind(ids)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+fn ids_of(entries: &[(i32, String)]) -> Vec<i32> {
+    entries.iter().map(|(id, _)| *id).collect()
+}
+
 async fn deleter_of(pool: &PgPool, entity_id: &str) -> Option<String> {
     sqlx::query_scalar(
         "SELECT d.entity_id FROM content.deployments o
@@ -373,14 +392,15 @@ async fn the_drain_agrees_with_the_whole_table_repair() {
                     drain_all(&drain.with_caps(1, 1_000_000), false).await;
                 }
                 "reverse" => {
-                    let ids: Vec<i32> = sqlx::query_scalar(
-                        "SELECT deployment FROM content.deleter_pending ORDER BY deployment DESC",
+                    let entries: Vec<(i32, String)> = sqlx::query_as(
+                        "SELECT deployment, xmin::text FROM content.deleter_pending
+                         ORDER BY deployment DESC",
                     )
                     .fetch_all(&db.pool)
                     .await
                     .unwrap();
-                    for id in ids {
-                        drain.resolve_queued(&[id]).await.unwrap();
+                    for entry in entries {
+                        drain.resolve_queued(&[entry]).await.unwrap();
                     }
                 }
                 "production caps" => {
@@ -492,10 +512,10 @@ async fn a_chunk_deletes_only_the_entries_it_read() {
     // Read before the commit, resolved after it.
     let slow = insert_uncommitted(&db.pool, "bafya", 1_000.0, "0,0").await;
     load(&db.pool, &[row("scene", "bafyb", 2_000.0, &["0,0"])], &[]).await;
-    let ids = drain.pick_queued().await.unwrap();
-    assert_eq!(ids, vec![id_of(&db.pool, "bafyb").await]);
+    let read = drain.pick_queued().await.unwrap();
+    assert_eq!(ids_of(&read), vec![id_of(&db.pool, "bafyb").await]);
     slow.commit().await.unwrap();
-    let chunk = drain.resolve_queued(&ids).await.unwrap();
+    let chunk = drain.resolve_queued(&read).await.unwrap();
     assert_eq!(chunk.superseded, 1);
     assert_eq!(
         deleter_of(&db.pool, "bafya").await.as_deref(),
@@ -507,11 +527,11 @@ async fn a_chunk_deletes_only_the_entries_it_read() {
     // Committed after the chain read, before the delete.
     let slow = insert_uncommitted(&db.pool, "bafyc", 3_000.0, "0,0").await;
     load(&db.pool, &[row("scene", "bafyd", 4_000.0, &["1,1"])], &[]).await;
-    let ids = drain.pick_queued().await.unwrap();
-    assert_eq!(ids, vec![id_of(&db.pool, "bafyd").await]);
-    assert_eq!(drain.chain_read(&ids).await.unwrap(), (0, 1, 0));
+    let read = drain.pick_queued().await.unwrap();
+    assert_eq!(ids_of(&read), vec![id_of(&db.pool, "bafyd").await]);
+    assert_eq!(drain.chain_read(&ids_of(&read)).await.unwrap(), (0, 1, 0));
     slow.commit().await.unwrap();
-    drain.dequeue(&ids).await.unwrap();
+    drain.dequeue(&read).await.unwrap();
     assert_eq!(queued(&db.pool).await, 1, "bafyc's entry is left");
     drain_all(&drain, false).await;
     assert_eq!(
@@ -562,7 +582,10 @@ async fn a_row_superseded_first_still_supersedes_the_older_row() {
                 .unwrap();
         } else {
             let later = id_of(&db.pool, "bafylater").await;
-            let chunk = drain.resolve_queued(&[later]).await.unwrap();
+            let chunk = drain
+                .resolve_queued(&entries(&db.pool, &[later]).await)
+                .await
+                .unwrap();
             assert_eq!(chunk.superseded, 1);
             // 0,1, then the other pointer of the row active beside it there.
             assert_eq!((chunk.dirty_keys, chunk.extra_keys), (1, 1));
@@ -675,7 +698,7 @@ async fn the_drain_keeps_a_deleter_set_while_it_waited() {
 /// statement-level trigger call over its transition table, and no row it
 /// inserts superseded; the local deploy function queues its row.
 #[tokio::test]
-async fn every_row_inserted_active_is_queued() {
+async fn every_inserted_row_is_queued() {
     let Some(db) = Db::new().await else {
         return;
     };
@@ -717,8 +740,8 @@ async fn every_row_inserted_active_is_queued() {
     .unwrap();
     assert_eq!(
         queued(&db.pool).await,
-        500,
-        "a row inserted superseded is never active"
+        501,
+        "a row inserted superseded is queued too: it may supersede an older row"
     );
 
     let call = crate::write_deployer::deploy_function_call(
@@ -750,7 +773,7 @@ async fn every_row_inserted_active_is_queued() {
     .await
     .unwrap();
     assert!(entry, "the local deploy's row is queued");
-    assert_eq!(queued(&db.pool).await, 501);
+    assert_eq!(queued(&db.pool).await, 502);
     db.drop().await;
 }
 
@@ -820,6 +843,241 @@ async fn the_update_trigger_fires_only_on_its_condition() {
             .unwrap();
         assert_eq!(entries().await, expected, "{sql}");
     }
+    db.drop().await;
+}
+
+/// Step 0129 replaces the queue's two functions with exactly the bodies a
+/// fresh database is bootstrapped with, so a migrated database and a fresh one
+/// queue the same rows.
+#[test]
+fn the_queue_step_carries_the_bootstrap_bodies() {
+    const SCHEMA: &str = include_str!(concat!(env!("DCL_ONE_ROOT"), "/schemas/00_content.sql"));
+    const FILE: &str = "schemas/migrations/0129_content_deleter_queue_any_status.sql";
+    const STEP: &str = include_str!(concat!(
+        env!("DCL_ONE_ROOT"),
+        "/schemas/migrations/0129_content_deleter_queue_any_status.sql"
+    ));
+    const END: &str = "$$ LANGUAGE plpgsql;";
+    for name in [
+        "content.queue_deleter_pending()",
+        "content.queue_deleter_pending_row()",
+    ] {
+        let head = format!("CREATE FUNCTION {name}");
+        let start = SCHEMA
+            .find(&head)
+            .unwrap_or_else(|| panic!("the bootstrap creates {name}"));
+        let len = SCHEMA[start..]
+            .find(END)
+            .unwrap_or_else(|| panic!("{name} ends with {END}"));
+        let definition = &SCHEMA[start + "CREATE FUNCTION ".len()..start + len + END.len()];
+        let expected = format!("CREATE OR REPLACE FUNCTION {definition}");
+        assert!(
+            STEP.contains(&expected),
+            "{FILE} must replace {name} with the bootstrap's body exactly:\n\n{expected}\n"
+        );
+    }
+    assert_eq!(STEP.matches("CREATE OR REPLACE FUNCTION").count(), 2);
+    assert!(!STEP.contains("CREATE FUNCTION "), "{FILE} creates nothing");
+}
+
+/// #1. A row inserted with its deleter already set is queued, and the drain
+/// takes it as the older active row's successor: the rule is the nearest
+/// newer row of any status.
+#[tokio::test]
+async fn a_row_inserted_superseded_still_supersedes_the_older_row() {
+    let Some(db) = Db::new().await else {
+        return;
+    };
+    let drain = DeleterDrain::new(db.pool.clone());
+    load(
+        &db.pool,
+        &[
+            row("scene", "bafyolder", 1_000.0, &["0,0"]),
+            row("scene", "bafylater", 3_000.0, &["0,1"]),
+        ],
+        &[],
+    )
+    .await;
+    drain_all(&drain, false).await;
+    assert_eq!(deleter_of(&db.pool, "bafyolder").await, None);
+
+    sqlx::query(
+        "INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id,
+             entity_timestamp, entity_pointers, local_timestamp, auth_chain, deleter_deployment)
+         VALUES ('0xabc', 'v3', 'scene', 'bafynewer', to_timestamp(2), ARRAY['0,0'],
+                 timezone('UTC', now()), '[]',
+                 (SELECT id FROM content.deployments WHERE entity_id = 'bafylater'))",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        entries(&db.pool, &[id_of(&db.pool, "bafynewer").await])
+            .await
+            .len(),
+        1,
+        "the row inserted superseded is queued"
+    );
+    let steps = drain_all(&drain, false).await;
+    let superseded: i64 = steps
+        .iter()
+        .map(|step| match step {
+            Step::Queued(chunk) => chunk.superseded,
+            _ => 0,
+        })
+        .sum();
+    assert_eq!(superseded, 1);
+    assert_eq!(
+        deleter_of(&db.pool, "bafyolder").await.as_deref(),
+        Some("bafynewer")
+    );
+    assert_eq!(queued(&db.pool).await, 0);
+    db.drop().await;
+}
+
+/// #2. An entry queued again after a chunk read it is a new version of the
+/// entry, and the chunk's delete leaves it: when the re-queue committed before
+/// the delete, and when it commits while the delete waits on it.
+#[tokio::test]
+async fn an_entry_queued_again_after_a_chunk_read_it_stays() {
+    let Some(db) = Db::new().await else {
+        return;
+    };
+    let drain = DeleterDrain::new(db.pool.clone());
+    load(&db.pool, &[row("scene", "bafya", 1_000.0, &["0,0"])], &[]).await;
+    let id = id_of(&db.pool, "bafya").await;
+    // The update trigger queues a row moved to other pointers.
+    let requeue = |pointer: &'static str| {
+        sqlx::query("UPDATE content.deployments SET entity_pointers = ARRAY[$1] WHERE id = $2")
+            .bind(pointer)
+            .bind(id)
+    };
+
+    // Queued again, and committed, between the chunk's read and its delete.
+    let read = drain.pick_queued().await.unwrap();
+    assert_eq!(ids_of(&read), vec![id]);
+    requeue("0,1").execute(&db.pool).await.unwrap();
+    assert_ne!(entries(&db.pool, &[id]).await, read, "a new version");
+    drain.dequeue(&read).await.unwrap();
+    assert_eq!(queued(&db.pool).await, 1, "the entry queued again stays");
+    drain_all(&drain, false).await;
+    assert_eq!(queued(&db.pool).await, 0);
+
+    // Queued again in a transaction that commits while the delete waits on it.
+    requeue("0,2").execute(&db.pool).await.unwrap();
+    let read = drain.pick_queued().await.unwrap();
+    let mut tx = db.pool.begin().await.unwrap();
+    sqlx::query("SET LOCAL idle_in_transaction_session_timeout = 0")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    requeue("0,3").execute(&mut *tx).await.unwrap();
+    let delete = tokio::spawn({
+        let drain = drain.clone();
+        async move { drain.dequeue(&read).await }
+    });
+    let waiting = async {
+        loop {
+            let waits: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                 WHERE datname = current_database() AND wait_event_type = 'Lock'
+                   AND query LIKE 'DELETE FROM content.deleter_pending%')",
+            )
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+            if waits {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), waiting)
+        .await
+        .expect("the delete waits on the entry's re-queue");
+    tx.commit().await.unwrap();
+    delete.await.unwrap().unwrap();
+    assert_eq!(queued(&db.pool).await, 1, "the entry queued again stays");
+    db.drop().await;
+}
+
+/// #6. A queue chunk that supersedes, on the production path, marks every
+/// snapshot window holding a superseded row as outdated and counts a repair
+/// run (`DELETER_REPAIR_RUNS_KEY`), so a window pass that read before the
+/// chunk committed marks the window it writes; a chunk that supersedes
+/// nothing does neither.
+#[tokio::test]
+async fn a_superseding_chunk_marks_its_windows_and_counts_a_repair_run() {
+    let Some(db) = Db::new().await else {
+        return;
+    };
+    let drain = DeleterDrain::new(db.pool.clone());
+    load(
+        &db.pool,
+        &[
+            row("scene", "bafyolder", 1_000.0, &["0,0"]),
+            row("scene", "bafynewer", 2_000.0, &["0,0"]),
+        ],
+        &[],
+    )
+    .await;
+    // One window holding the older row, one a day later.
+    sqlx::query(
+        "INSERT INTO content.snapshots (hash, init_timestamp, end_timestamp, replaced_hashes,
+             number_of_entities, generation_time)
+         SELECT 'bafyw' || n, d.entity_timestamp + make_interval(days => n) - interval '1 minute',
+                d.entity_timestamp + make_interval(days => n) + interval '1 minute', '{}', 1,
+                timezone('UTC', now())
+         FROM content.deployments d, generate_series(0, 1) AS n
+         WHERE d.entity_id = 'bafyolder'",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let windows = || async {
+        sqlx::query_as::<_, (String, bool)>(
+            "SELECT hash, outdated FROM content.snapshots ORDER BY hash",
+        )
+        .fetch_all(&db.pool)
+        .await
+        .unwrap()
+    };
+    let runs_before = property(&db.pool, DELETER_REPAIR_RUNS_KEY).await;
+
+    let Step::Queued(chunk) = drain.step(false).await.unwrap() else {
+        panic!("a queue chunk");
+    };
+    assert_eq!((chunk.superseded, chunk.outdated), (1, 1));
+    assert_eq!(
+        deleter_of(&db.pool, "bafyolder").await.as_deref(),
+        Some("bafynewer")
+    );
+    assert_eq!(
+        windows().await,
+        vec![("bafyw0".to_owned(), true), ("bafyw1".to_owned(), false)]
+    );
+    let runs = property(&db.pool, DELETER_REPAIR_RUNS_KEY).await;
+    assert_eq!(runs, Some(runs_before.unwrap_or(0) + 1));
+
+    sqlx::query("UPDATE content.snapshots SET outdated = false")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    load(
+        &db.pool,
+        &[row("scene", "bafyalone", 3_000.0, &["5,5"])],
+        &[],
+    )
+    .await;
+    let Step::Queued(chunk) = drain.step(false).await.unwrap() else {
+        panic!("a queue chunk");
+    };
+    assert_eq!((chunk.superseded, chunk.outdated), (0, 0));
+    assert_eq!(
+        windows().await,
+        vec![("bafyw0".to_owned(), false), ("bafyw1".to_owned(), false)]
+    );
+    assert_eq!(property(&db.pool, DELETER_REPAIR_RUNS_KEY).await, runs);
     db.drop().await;
 }
 

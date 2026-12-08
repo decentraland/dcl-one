@@ -1511,15 +1511,22 @@ every row that may break the rule. It is filled by two triggers on
 `content.deployments` (`schemas/99_content_deleter_queue.sql`), and by
 nothing else:
 - `deployments_deleter_pending_insert`: statement-level, after insert, over
-  the statement's transition table. It queues every row inserted active, in
-  one insert per statement. A row inserted with a deleter is not queued.
+  the statement's transition table. It queues every inserted row, in one
+  insert per statement. A row inserted with a deleter already set is queued
+  too: the rule takes the nearest newer row of any status, so it may still
+  supersede an older active row. No writer inserts one today.
 - `deployments_deleter_pending_update`: per row, after an update of
   `deleter_deployment`, `entity_pointers` or `entity_type`. Its `WHEN` queues
   a row made active again, or an active row moved to other pointers or
   another type. Neither happens in production today; the trigger is a guard,
   and a test pins its condition. A row given a deleter is never queued.
 
-A duplicate is ignored (`ON CONFLICT DO NOTHING`). The queue has no foreign
+A queue write that finds its entry there writes a new version of it
+(`ON CONFLICT DO UPDATE SET queued_at`): the entry gets a new `xmin` and its
+`queued_at` becomes the re-queue's time. Migration
+`0129_content_deleter_queue_any_status` gives a database bootstrapped before
+it these function bodies (a body replaced in place, no lock on
+`content.deployments`). The queue has no foreign
 key to `content.deployments`, because the history prune deletes rows a queue
 entry may still name. The invariant is that every entry names a deployment
 id. The only writers are the two triggers; the only deleter is the drain. An
@@ -1554,8 +1561,11 @@ A row with more pointers than that is a chunk alone. For each chunk:
    a deleter its nearest newer row, and removes the row's `active_pointers`
    entries. It marks the snapshot windows that may list the row and bumps
    `deleter_repair_runs`. A deleter set meanwhile by a flush is kept.
-3. It deletes exactly the entries it read (`deployment = ANY($ids)`). An
-   entry queued after the read stays for the next chunk.
+3. It deletes exactly the entry versions it read: the (`deployment`, `xmin`)
+   pairs. An entry queued after the read stays for the next chunk, and so
+   does an entry queued again after the read, whose version is new. A
+   re-queue that commits while the delete runs makes it wait, then check the
+   new version and leave it.
 
 On dev, chunks at the caps took:
 - about 0.48 s for 500 profiles;

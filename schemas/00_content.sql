@@ -396,8 +396,9 @@ CREATE TRIGGER deployment_notify_trigger
 -- (content/src/sync/deleter_drain.rs, DATABASE.md "The deleter queue"). The
 -- sync flush and the local deploy function each resolve their own rows'
 -- overwrites under per-pointer advisory locks; the queue is the guard for a
--- writer that would skip them. Every row inserted active is queued here, in
--- the same transaction as the row; the drain resolves each queued row's
+-- writer that would skip them. Every inserted row is queued here, whatever
+-- its deleter, in the same transaction as the row: a superseded row still
+-- supersedes the rows older than it. The drain resolves each queued row's
 -- chains against every row committed before it, then deletes the entry. No
 -- foreign key: the history prune deletes deployment rows, and the drain drops
 -- an entry whose row is gone. Workload (dev, 2026-12-07): ~2k rows a day,
@@ -409,12 +410,16 @@ CREATE TABLE content.deleter_pending (
 );
 
 -- One INSERT per statement: a flush's 500-row insert queues its rows at once.
--- A row inserted with a deleter already set is not active and needs no check.
+-- Every row is queued, one inserted with a deleter already set too: the
+-- drain's rule takes the nearest newer row of any status. A queue write that
+-- finds the entry there writes a new version of it (a new xmin), so a chunk
+-- that read the older version leaves the entry for the next one.
+-- Migration 0129 gives a database bootstrapped before it these bodies.
 CREATE FUNCTION content.queue_deleter_pending() RETURNS trigger AS $$
 BEGIN
     INSERT INTO content.deleter_pending (deployment)
-    SELECT id FROM new_rows WHERE deleter_deployment IS NULL
-    ON CONFLICT (deployment) DO NOTHING;
+    SELECT id FROM new_rows
+    ON CONFLICT (deployment) DO UPDATE SET queued_at = EXCLUDED.queued_at;
     RETURN NULL;
 END;
 $$ LANGUAGE plpgsql;
@@ -422,7 +427,7 @@ $$ LANGUAGE plpgsql;
 CREATE FUNCTION content.queue_deleter_pending_row() RETURNS trigger AS $$
 BEGIN
     INSERT INTO content.deleter_pending (deployment) VALUES (NEW.id)
-    ON CONFLICT (deployment) DO NOTHING;
+    ON CONFLICT (deployment) DO UPDATE SET queued_at = EXCLUDED.queued_at;
     RETURN NULL;
 END;
 $$ LANGUAGE plpgsql;
