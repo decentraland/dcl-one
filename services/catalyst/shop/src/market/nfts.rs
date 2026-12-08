@@ -777,12 +777,27 @@ pub async fn list_nfts(
             .map_err(super::readers::index_read_error)?
         {
             Mode::Serving(active) => generation = Some(active),
-            Mode::Exact(reason) => _fallback = Some(Fallback(reason, started)),
+            Mode::Exact(reason) => {
+                let page = if f.owner.is_some() {
+                    "account"
+                } else {
+                    "listed"
+                };
+                _fallback = Some(Fallback(reason, page, started));
+            }
         }
     }
     let owner_filters;
+    let listed_filters;
     let mut f = f;
-    if let Some(owner) = &f.owner
+    if f.owner.is_none() && generation.is_some() {
+        // Every seller's on-sale page, from the projection.
+        listed_filters = NftFilters {
+            account_generation: generation,
+            ..f.clone()
+        };
+        f = &listed_filters;
+    } else if let Some(owner) = &f.owner
         && (strict_land || generation.is_some())
     {
         let unclaimed_land = if strict_land {

@@ -443,8 +443,16 @@ impl Fx {
     /// `n` open MANA resales of `contract`'s item 100 on Polygon, in one
     /// statement per table.
     async fn resales(&self, contract: &str, n: i64) {
-        let market = listings::offchain_marketplace_v3(137).unwrap().address;
-        let mana = listings::mana_token(137).unwrap();
+        self.resales_on("matic", contract, n).await;
+    }
+
+    /// [`Self::resales`] on `network`, its trades naming it in upper case.
+    async fn resales_on(&self, network: &str, contract: &str, n: i64) {
+        let chain = chain_of(network);
+        let market = listings::offchain_marketplace_v3(chain).unwrap().address;
+        let mana = listings::mana_token(chain).unwrap();
+        let stored = network.to_uppercase();
+        let seed = format!("{network}-{contract}");
         let (expires, effective, created) = (
             clock(self.now + 30 * 24 * 60 * MINUTE),
             clock(self.now - 24 * 60 * MINUTE),
@@ -453,21 +461,21 @@ impl Fx {
         self.sql(&format!(
             "INSERT INTO shop.trades (id, network, chain_id, signature, hashed_signature, checks, signer, type, expires_at, \
                  effective_since, contract, created_at) \
-             SELECT md5('{contract}-resale-' || g)::uuid, 'MATIC', 137, '{contract}-sig-' || g, '{contract}-hash-' || g, \
+             SELECT md5('{seed}-resale-' || g)::uuid, '{stored}', {chain}, '{seed}-sig-' || g, '{seed}-hash-' || g, \
                     '{{\"uses\": 1}}'::jsonb, '{HOLDER}', 'public_nft_order', '{expires}', '{effective}', '{market}', '{created}' \
              FROM generate_series(1, {n}) g; \
              INSERT INTO shop.trade_assets (id, trade_id, direction, asset_type, contract_address, beneficiary, extra) \
-             SELECT md5('{contract}-sent-' || g)::uuid, md5('{contract}-resale-' || g)::uuid, 'sent'::shop.asset_direction_type, 3, '{contract}', '{HOLDER}', '' \
+             SELECT md5('{seed}-sent-' || g)::uuid, md5('{seed}-resale-' || g)::uuid, 'sent'::shop.asset_direction_type, 3, '{contract}', '{HOLDER}', '' \
              FROM generate_series(1, {n}) g \
              UNION ALL \
-             SELECT md5('{contract}-recv-' || g)::uuid, md5('{contract}-resale-' || g)::uuid, 'received'::shop.asset_direction_type, 1, '{mana}', '{HOLDER}', '' \
+             SELECT md5('{seed}-recv-' || g)::uuid, md5('{seed}-resale-' || g)::uuid, 'received'::shop.asset_direction_type, 1, '{mana}', '{HOLDER}', '' \
              FROM generate_series(1, {n}) g; \
              INSERT INTO shop.trade_assets_erc721 (asset_id, token_id) \
-             SELECT md5('{contract}-sent-' || g)::uuid, (100 * {shift}::numeric + g)::text FROM generate_series(1, {n}) g; \
+             SELECT md5('{seed}-sent-' || g)::uuid, (100 * {shift}::numeric + g)::text FROM generate_series(1, {n}) g; \
              INSERT INTO shop.trade_assets_erc20 (asset_id, amount) \
-             SELECT md5('{contract}-recv-' || g)::uuid, 1000000000000000000 FROM generate_series(1, {n}) g; \
+             SELECT md5('{seed}-recv-' || g)::uuid, 1000000000000000000 FROM generate_series(1, {n}) g; \
              INSERT INTO shop.trade_chain_state (trade_id, network, status, folded_block, digest) \
-             SELECT md5('{contract}-resale-' || g)::uuid, 'matic', 'open', 0, '{contract}-hash-' || g FROM generate_series(1, {n}) g",
+             SELECT md5('{seed}-resale-' || g)::uuid, '{network}', 'open', 0, '{seed}-hash-' || g FROM generate_series(1, {n}) g",
             shift = catalog::ITEM_ID_SHIFT,
         ))
         .await;
@@ -1642,12 +1650,13 @@ async fn a_trade_leg_stored_under_another_key_gives_way_to_its_candidate() {
     fx.drop().await;
 }
 
-/// A plan node's type, join type, relation and index.
+/// A plan node's type, join type, relation, index and index condition.
 struct PlanNode {
     kind: String,
     join: String,
     relation: String,
     index: String,
+    cond: String,
 }
 
 /// Each plan node under `node`.
@@ -1658,6 +1667,7 @@ fn plan_nodes(node: &Value, out: &mut Vec<PlanNode>) {
         join: text("Join Type"),
         relation: text("Relation Name"),
         index: text("Index Name"),
+        cond: text("Index Cond"),
     });
     for child in node["Plans"].as_array().into_iter().flatten() {
         plan_nodes(child, out);
@@ -1809,6 +1819,179 @@ async fn a_publication_pairs_its_rows_by_key() {
     fx.drop().await;
 }
 
+/// The decision names a leg's network as `lower(l.network)`, on the promise
+/// that every leg's `network_key` is `lower(network)`. Both of the drain's
+/// writes keep it, the rebuild and the drain of journaled trades, for a
+/// network spelled in mixed case and one with a non-ASCII letter. That one
+/// becomes a Polygon leg only where the database's `lower` folds it to
+/// `matic`, and then under `matic`.
+#[tokio::test]
+async fn every_leg_the_drains_write_keys_its_network_in_lower_case() {
+    const SPELLINGS: [&str; 3] = ["Matic", "MATİC", "MATIC"];
+    let Some(fx) = Fx::new("itemofferlegsnetwork").await else {
+        return;
+    };
+    fx.item("matic", POLY, 1, CREATOR, true).await;
+    let folds: bool = sqlx::query_scalar("SELECT lower('MATİC') = 'matic'")
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+    let spelled = || async {
+        let mut trades = Vec::new();
+        for spelling in SPELLINGS {
+            let t = fx.item_order("matic", POLY, 1, CREATOR, 2, USD).await;
+            sqlx::query("UPDATE shop.trades SET network = $2 WHERE id = $1")
+                .bind(t.id)
+                .bind(spelling)
+                .execute(&fx.pool)
+                .await
+                .unwrap();
+            trades.push((spelling, t.id));
+        }
+        trades
+    };
+    let check = |label: &'static str, trades: Vec<(&'static str, Uuid)>| {
+        let fx = &fx;
+        async move {
+            let off = fx
+                .count("SELECT count(*) FROM shop.trade_listing_legs WHERE network_key IS DISTINCT FROM lower(network)")
+                .await;
+            assert_eq!(
+                off, 0,
+                "{label}: legs whose network_key isn't lower(network)"
+            );
+            for (spelling, id) in trades {
+                let legs = fx
+                    .count(&format!(
+                        "SELECT count(*) FROM shop.trade_listing_legs WHERE trade_id = '{id}'"
+                    ))
+                    .await;
+                let expected = i64::from(spelling != "MATİC" || folds);
+                assert_eq!(
+                    legs, expected,
+                    "{label}: legs of the trade spelled {spelling}"
+                );
+            }
+        }
+    };
+
+    let rebuilt = spelled().await;
+    let drained = trade_listing::drain(&fx.pool, ChainNet::Matic)
+        .await
+        .unwrap();
+    assert!(
+        matches!(drained, trade_listing::Drained::Rebuilt { .. }),
+        "{drained:?}"
+    );
+    check("rebuild", rebuilt.clone()).await;
+
+    let journaled = spelled().await;
+    let drained = trade_listing::drain(&fx.pool, ChainNet::Matic)
+        .await
+        .unwrap();
+    assert!(
+        matches!(drained, trade_listing::Drained::Trades { .. }),
+        "{drained:?}"
+    );
+    check("journaled trades", journaled).await;
+    check("journaled trades, the rebuilt ones", rebuilt).await;
+    fx.drop().await;
+}
+
+/// The whole decision reads the accepted legs through
+/// `trade_listing_legs_offer_item`, by `lower(network)` and the cutoff, under
+/// both plan cache modes, on the dev database's mix (each network about half
+/// the legs, 97% of them MANA resales). Naming the network as `network_key`
+/// instead, the planner ANDs that index with another legs index read over a
+/// whole network: `trade_listing_legs_sent_asset` on the dev database,
+/// `trade_listing_legs_kind_created` here. The other legs indexes still serve
+/// the journal's probes by asset or token.
+#[tokio::test]
+async fn the_whole_decision_reads_the_accepted_legs_through_their_index() {
+    const ACCEPTED: i64 = 100;
+    const RESALES: i64 = 3_000;
+    let Some(fx) = Fx::new("itemofferdecisionplan").await else {
+        return;
+    };
+    // Both networks' legs, as on dcl.dev: each about half of the table, the
+    // resales most of it and outside the partial index.
+    for (network, contract) in [("ethereum", ETH), ("matic", POLY)] {
+        for i in 1..=ACCEPTED {
+            fx.item(network, contract, i, CREATOR, true).await;
+            fx.item_order(network, contract, i, CREATOR, 2, USD).await;
+        }
+        fx.resales_on(network, UNAPPROVED, RESALES).await;
+    }
+    for net in ChainNet::ALL {
+        trade_listing::drain(&fx.pool, net).await.unwrap();
+    }
+    let legs = fx
+        .count("SELECT count(*) FROM shop.trade_listing_legs")
+        .await;
+    assert_eq!(legs, 2 * (ACCEPTED + RESALES));
+    fx.sql("ANALYZE").await;
+    let cutoff = clock(fx.now - 10 * MINUTE);
+
+    let mut wrong = Vec::new();
+    for mode in ["force_custom_plan", "force_generic_plan"] {
+        let mut conn = fx.pool.acquire().await.unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "SET plan_cache_mode = {mode}; PREPARE whole_decision(timestamp) AS {}",
+            item_offer::decision_sql(false)
+        )))
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        let plan: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "EXPLAIN (FORMAT JSON) EXECUTE whole_decision('{cutoff}')"
+        )))
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+        sqlx::raw_sql("DEALLOCATE whole_decision; RESET plan_cache_mode")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        let mut nodes = Vec::new();
+        plan_nodes(&plan[0]["Plan"], &mut nodes);
+        let legs: Vec<String> = nodes
+            .iter()
+            .filter(|n| {
+                n.relation == "trade_listing_legs"
+                    || n.index.starts_with("trade_listing_legs")
+                    || n.kind == "BitmapAnd"
+            })
+            .map(|n| format!("{} {} {} [{}]", n.kind, n.relation, n.index, n.cond))
+            .collect();
+        if !nodes.iter().any(|n| {
+            n.index == "trade_listing_legs_offer_item" && n.cond.contains("lower(network)")
+        }) {
+            wrong.push(format!(
+                "{mode}: the accepted legs aren't read by lower(network) on their index: {legs:#?}"
+            ));
+        }
+        if nodes.iter().any(|n| n.kind == "BitmapAnd") {
+            wrong.push(format!("{mode}: a BitmapAnd: {legs:#?}"));
+        }
+        // The offers' probes read a leg by its asset or token; any other
+        // read of another legs index on `network_key` takes a whole network.
+        if nodes.iter().any(|n| {
+            n.index.starts_with("trade_listing_legs_")
+                && n.index != "trade_listing_legs_offer_item"
+                && n.cond.contains("network_key")
+                && !["asset_id", "token_num"]
+                    .iter()
+                    .any(|probe| n.cond.contains(probe))
+        }) {
+            wrong.push(format!(
+                "{mode}: another legs index read across a network: {legs:#?}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    fx.drop().await;
+}
+
 /// The decision statement is pinned to its version: a change to it, or to a
 /// constant it inlines, fails here until `VERSION` is bumped and the pin
 /// updated, so a deployed refresh rebuilds offers an older rule decided.
@@ -1817,8 +2000,11 @@ fn the_decision_is_pinned_to_its_version() {
     assert_eq!(
         (item_offer::VERSION, item_offer::decision_sha256().as_str()),
         (
-            1,
-            "a95472c99c17694b2df7af02b556f32d632283fc3e9bfc347eeececc5feea18c"
+            2,
+            "5bcc45f290cdf7fb9004739342c62c4b0b6c913139706b0b1779bbc8b7362876"
         )
     );
 }
+
+#[path = "item_offer_reader_tests.rs"]
+mod reader;

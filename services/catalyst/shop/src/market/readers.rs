@@ -21,9 +21,11 @@ use crate::shared::cache::TtlMap;
 use super::graph::{self, Network};
 use super::{MarketplaceState, Source, unavailable};
 
-/// Index snapshot SQL errors use the statement-bound 503 or a sanitized 500.
-pub(super) fn index_read_error(e: sqlx::Error) -> Response {
-    if super::nft_reads::cancelled(&e) {
+/// Index snapshot SQL errors use the statement-bound 503 (counted as the
+/// read request's cut) or a sanitized 500.
+pub(super) fn index_read_error(e: impl Into<std::sync::Arc<sqlx::Error>>) -> Response {
+    let e = e.into();
+    if crate::db::read_scope::observe(&e) {
         super::nft_reads::timed_out()
     } else {
         super::wire::ApiError::from(e).into_response()
@@ -448,16 +450,30 @@ pub fn at<'a>(v: &'a Value, path: &str) -> Option<&'a Value> {
     Some(cur)
 }
 
+/// Requests inside one window of this length send the same expiry filter,
+/// so they share its memoized pages and count: [`Ttl::S30`] in milliseconds.
+const UNEXPIRED_WINDOW_MS: i64 = 30_000;
+
 /// Compare the two raw expiry encodings on the Graph before paging.
 /// Nest the OR under AND so it can share a query with field filters and
 /// the count cursor. The boundary matches the wire's unit conversion.
+/// The filter's instant is the start of `now_ms`'s [`UNEXPIRED_WINDOW_MS`]
+/// window, so its rows and count include what expired between that start and
+/// `now_ms`; the caller drops those rows with [`unexpired_at`].
 pub(super) fn graph_unexpired(field: &str, now_ms: i64) -> Value {
+    let now_ms = now_ms - now_ms.rem_euclid(UNEXPIRED_WINDOW_MS);
     let threshold = super::nft_index::LEGACY_EXPIRY_UNIT_THRESHOLD.to_string();
     let gt = format!("{field}_gt");
     json!([{ "or": [
         { (&gt): now_ms.div_euclid(1_000).to_string(), (format!("{field}_lt")): threshold },
         { (&gt): now_ms.to_string(), (format!("{field}_gte")): threshold },
     ] }])
+}
+
+/// Whether a wire expiry in milliseconds, converted from either raw encoding,
+/// is past `now_ms`: [`graph_unexpired`]'s comparison at the exact instant.
+pub(super) fn unexpired_at(expires_at_ms: i64, now_ms: i64) -> bool {
+    expires_at_ms > now_ms
 }
 
 /// The subgraph's unix seconds as the wire's milliseconds.
@@ -520,6 +536,79 @@ pub fn deferred(label: &'static str, message: &str) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn protocol_error() -> sqlx::Error {
+        sqlx::Error::Protocol("unexpected message".into())
+    }
+
+    /// A database error a reader returns answers the sanitized 500 and logs
+    /// the error once, whether it arrives bare, in the marketplace's
+    /// `ApiError` or in the index check's `ReadError`.
+    #[tokio::test]
+    async fn a_database_error_answers_the_500_and_logs_it_in_every_wrapper() {
+        use crate::market::tests::support::{Logs, status_and_json};
+        use axum::http::StatusCode;
+        use serde_json::json;
+        let logs = Logs::capture();
+        let answers: [fn() -> Response; 4] = [
+            || index_read_error(protocol_error()),
+            || index_api_error(super::super::wire::ApiError::from(protocol_error())),
+            || index_source_error(super::super::owned_items::ReadError::from(protocol_error())),
+            || super::super::wire::ApiError::from(protocol_error()).into_response(),
+        ];
+        for answer in answers {
+            assert_eq!(
+                status_and_json(answer()).await,
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    json!({ "ok": false, "message": "database error" })
+                )
+            );
+            let logged = logs.take();
+            assert_eq!(logged.lines().count(), 1, "{logged}");
+            assert!(
+                logged.contains(
+                    "marketplace query failed error=encountered unexpected or invalid data: unexpected message"
+                ),
+                "{logged}"
+            );
+        }
+    }
+
+    /// A failure handed to more than one request answers and logs, for each
+    /// copy, what the original does; the copies share one database error.
+    #[tokio::test]
+    async fn a_cloned_failure_answers_and_logs_as_the_original() {
+        use super::super::owned_items::ReadError;
+        use super::super::wire::ApiError;
+        use crate::market::tests::support::{Logs, status_and_json};
+        let logs = Logs::capture();
+        let api = ApiError::from(protocol_error());
+        let copy = api.clone();
+        let (ApiError::Database(a), ApiError::Database(b)) = (&api, &copy) else {
+            panic!("a database error stays one");
+        };
+        assert!(std::sync::Arc::ptr_eq(a, b), "the copy shares the error");
+        assert_eq!(
+            format!("{copy:?}"),
+            r#"Database(Protocol("unexpected message"))"#
+        );
+        let original = status_and_json(api.into_response()).await;
+        let original_log = logs.take();
+        assert_eq!(status_and_json(copy.into_response()).await, original);
+        assert_eq!(logs.take(), original_log);
+
+        let read = ReadError::from(protocol_error());
+        let copy = read.clone();
+        let original = status_and_json(index_source_error(read)).await;
+        let original_log = logs.take();
+        assert_eq!(status_and_json(index_source_error(copy)).await, original);
+        assert_eq!(logs.take(), original_log);
+        assert!(
+            original_log.contains("marketplace query failed"),
+            "{original_log}"
+        );
+    }
 
     #[test]
     fn reader_pages_stay_inside_the_graph_bounds() {

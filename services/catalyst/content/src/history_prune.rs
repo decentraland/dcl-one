@@ -8,9 +8,9 @@
 //! such a scene superseded.
 //!
 //! Peer sync does not need the history rows to stay correct. Its only
-//! already-known probe is `sync_deployer::is_entity_deployed` (the bloom
-//! filter in front of it is seeded from the same table), so a pruned entity
-//! a peer offers again is fetched once more and lands as a superseded row:
+//! already-known probe is `sync_deployer::is_entity_deployed` (and its
+//! batched form, `deployed_entity_ids`), a read of the same table, so a pruned
+//! entity a peer offers again is fetched once more and lands as a superseded row:
 //! the pointer succession in `sync_deployer::flush_batch` never moves a
 //! pointer back to an older entity, and the next pass prunes the row again.
 //! A peer's snapshots list only its active entities and the pointer-changes
@@ -842,8 +842,9 @@ mod tests {
             let bytes = Bytes::from(serde_json::to_vec(&entity).unwrap());
             let id = crate::auth::hash::hash_bytes_v1(&bytes);
             let chain = serde_json::to_value(signed_chain(ENTITY_KEY, &id).await).unwrap();
-            // A fresh deployer per deploy: the profile rate limit is per instance.
+            // A fresh deployer per deploy, each with its rate limit to itself.
             WriteDeployer::with_partial_validation_for_tests(pool.clone(), storage.clone(), None)
+                .with_own_rate_limits_only()
                 .deploy_entity(vec![bytes], &id, chain, "LOCAL")
                 .await
                 .unwrap();

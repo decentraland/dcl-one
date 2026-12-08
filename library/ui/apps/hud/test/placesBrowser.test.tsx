@@ -41,6 +41,40 @@ function servePlaces(): void {
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
 beforeEach(clearPlacesCache)
 
+describe('when a Places section tab is chosen', () => {
+  beforeEach(servePlaces)
+
+  it('should select the next section with ArrowRight and keep the selected tab in the tab order', async () => {
+    render(<PlacesBrowser onPick={vi.fn()} />)
+    const user = userEvent.setup()
+    const tabs = within(screen.getByRole('tablist', { name: 'Places sections' }))
+    const explore = tabs.getByRole('tab', { name: 'Explore' })
+    const recent = tabs.getByRole('tab', { name: 'Recent' })
+    explore.focus()
+
+    await user.keyboard('{ArrowRight}')
+
+    expect(recent).toHaveFocus()
+    expect(recent).toHaveAttribute('aria-selected', 'true')
+    expect(recent.tabIndex).toBe(0)
+    expect(explore.tabIndex).toBe(-1)
+  })
+
+  it('should release focus from a section the pointer clicks, so a later ArrowRight switches no section', async () => {
+    render(<PlacesBrowser onPick={vi.fn()} />)
+    const user = userEvent.setup()
+    const tabs = within(screen.getByRole('tablist', { name: 'Places sections' }))
+    const recent = tabs.getByRole('tab', { name: 'Recent' })
+
+    await user.click(recent)
+    await user.keyboard('{ArrowRight}')
+
+    expect(recent).not.toHaveFocus()
+    expect(recent).toHaveAttribute('aria-selected', 'true')
+    expect(tabs.getByRole('tab', { name: 'Favorites' })).toHaveAttribute('aria-selected', 'false')
+  })
+})
+
 describe('places browser', () => {
   it('shows the places a search finds when the worlds search is down', async () => {
     const fetchMock = vi.fn((url: string) =>

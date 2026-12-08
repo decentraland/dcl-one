@@ -13,6 +13,7 @@ import CreatorHubDownloadPage from "./CreatorHubDownloadPage";
 vi.hoisted(() => Object.assign(window, { __vite_plugin_react_preamble_installed__: true }));
 vi.mock("@/features/components/chrome/SitesLayout", () => ({ default: ({ children }: { children: ReactNode }) => <>{children}</> }));
 vi.mock("../creators/components/SubNav", () => ({ SubNav: () => null }));
+vi.mock("../creators/hooks/useHelpChat", () => ({ useHelpChat: () => {} }));
 // A document whose analytics is ready: its page view has been sent.
 vi.mock("@/core/lib/telemetry/track", () => ({
   track: vi.fn(),
@@ -33,7 +34,7 @@ const option = (osKey: "macos" | "windows", arch: "arm64" | "amd64", archLabel: 
   fileName,
   url: `${BASE}/${fileName}`,
 });
-const appleSilicon = option("macos", "arm64", "Apple Silicon", "hub-mac-arm64.dmg");
+const appleSilicon = option("macos", "arm64", "Apple silicon", "hub-mac-arm64.dmg");
 const intel = option("macos", "amd64", "Intel", "hub-mac-x64.dmg");
 const windows = option("windows", "amd64", "x64", "hub-win-x64.exe");
 
@@ -75,7 +76,7 @@ it("puts the Intel build first on an Intel Mac, and reports the page and the dow
   vi.mocked(detectMacChip).mockReturnValue("intel");
   render(<CreatorHubDownloadPage {...onMac} />);
   expect(main()).toHaveProperty("href", intel.url);
-  expect(screen.getByRole("link", { name: "Download for macOS (Apple Silicon)" })).toHaveProperty("href", appleSilicon.url);
+  expect(screen.getByRole("link", { name: "Download for macOS (Apple silicon)" })).toHaveProperty("href", appleSilicon.url);
   expect(track).toHaveBeenCalledWith("lp_creatorhub_download_viewed", expect.objectContaining({ os: "macos", arch: "amd64" }), expect.anything());
   expect(track).not.toHaveBeenCalledWith("lp_creatorhub_download_viewed", expect.objectContaining({ arch: "arm64" }), expect.anything());
 
@@ -91,7 +92,7 @@ it("keeps the build a link names first, and checks no chip on a computer that is
   vi.mocked(detectMacChip).mockReturnValue("intel");
   render(<CreatorHubDownloadPage {...onMac} overridden macChipUnknown={false} />);
   expect(main()).toHaveProperty("href", appleSilicon.url);
-  expect(tooltips()).toContain("Download for macOS (Apple Silicon)");
+  expect(tooltips()).toContain("Download for macOS (Apple silicon)");
 });
 
 it("offers no installer on an iPad, which names itself a Mac", () => {

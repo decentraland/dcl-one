@@ -7,11 +7,11 @@ import { Slider, Switch, Tooltip } from '@dcl/one-ui'
 import { memo, useEffect, useId, useMemo, useSyncExternalStore } from 'react'
 import { Select, Tabs, showConfirm } from '../../design'
 import { MainMenuShell } from '../menu/MainMenuShell'
+import { NO_STAGE_CHOICE } from '@explorer-core/engine/lobbyStage'
 import type { Setting } from '@explorer-core/engine/protocol'
 import type { BindingsState, EngineSession, ProfileState, SettingsState } from '../session/useEngineSession'
 import { KeyBindingsTab } from './KeyBindingsTab'
 import { LobbyStageTab } from './LobbyStageTab'
-import { LOBBY_STAGE_PRESETS } from '@explorer-core/engine/lobbyStage'
 import { clearAutoTranslate, setAutoTranslateDefault } from '@explorer-core/features/chat/translation'
 import { useTranslationPrefs } from '../chat/useTranslation'
 import { PING_MODES, clearPingMode, setPingDefault, usePingPrefs, type PingMode } from '../chat/ping'
@@ -343,7 +343,8 @@ export function SettingsPanel({ settings, bindings, profile, lobbyStage, compact
 
   // Opens on Graphics, as the reference does; without it, on the engine's first category.
   const firstTab = categories.find((c) => tabRank(c) === 0) ?? settings.list[0]?.category ?? categories[0]
-  const activeTab = lastTab && categories.includes(lastTab) ? lastTab : firstTab
+  // the engine may spell a tab otherwise than the HUD asked for it
+  const activeTab = (lastTab != null ? categories.find((c) => c.toLowerCase() === lastTab?.toLowerCase()) : undefined) ?? firstTab
   const items = settings.list.filter((s) => s.category === activeTab)
   const isControls = activeTab.toLowerCase() === CONTROLS_TAB.toLowerCase()
   const isChat = activeTab.toLowerCase() === CHAT_TAB.toLowerCase()
@@ -357,7 +358,7 @@ export function SettingsPanel({ settings, bindings, profile, lobbyStage, compact
         confirmLabel: 'Reset'
       }).then((ok) => ok && bindings.reset())
     }
-    if (activeTab === LOBBY_TAB) lobbyStage.set({ preset: LOBBY_STAGE_PRESETS[0].id })
+    if (activeTab === LOBBY_TAB) lobbyStage.set({ preset: NO_STAGE_CHOICE })
     if (asksHere) setAskBeforeLeaving(false)
     if (isChat) {
       setAutoTranslateDefault(false)
@@ -387,7 +388,7 @@ export function SettingsPanel({ settings, bindings, profile, lobbyStage, compact
     <div className={styles.scroll}>
       {activeTab === LOBBY_TAB ? (
         <div className={styles.card} role="group" aria-label="Lobby settings">
-          <LobbyStageTab preset={lobbyStage.preset} onPick={(preset) => lobbyStage.set({ preset })} />
+          <LobbyStageTab preset={lobbyStage.preset} offered={lobbyStage.offered} onPick={(preset) => lobbyStage.set({ preset })} />
         </div>
       ) : (
         (items.length > 0 || !isControls) && (

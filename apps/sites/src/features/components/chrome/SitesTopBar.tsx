@@ -18,6 +18,7 @@ import {
   useSiteLayout,
   decentralandPublicNavSections,
   NavBar,
+  NavManaBalance,
   GeneralMarketplace,
   GeneralPlayers,
   MenusLeave,
@@ -123,7 +124,10 @@ function manaBalanceQuery(account: string | null, chainId: number, reader: Pick<
   return {
     queryKey: manaBalanceKey(account, chainId),
     enabled: account !== null,
-    staleTime: 30_000,
+    // The header reads it on every page, so a read stays fresh for five minutes, a focus included. A Shop purchase, a
+    // creator publish and an accepted bid invalidate the key at once; MANA that moves anywhere else (a NAME claim, a
+    // rental, a transfer from outside the app) shows on the first focus after those five minutes.
+    staleTime: 5 * 60_000,
     queryFn: () => readManaBalanceWei(account!, chainId, reader),
   };
 }
@@ -156,7 +160,7 @@ export default function SitesTopBar({
   const { pathname, search } = useLocation();
   const landing = pathname === "/";
   const locale = useContext(SitesLocaleContext)?.locale ?? "en";
-  const { labels, actions: actionLabels, walletNetwork } = navProfileCopy[locale];
+  const { labels, actions: actionLabels, walletNetwork, manaTips } = navProfileCopy[locale];
   const [profileOpen, setProfileOpen] = useState(false);
   const isIn = signedIn ?? auth.signedIn;
   const address = account ?? auth.account;
@@ -191,12 +195,43 @@ export default function SitesTopBar({
   );
   const rows = notifications.data;
   const profileManaEligible = profileWalletAvailable && matchingWallet;
-  const manaAccount = profileOpen && profileManaEligible ? identity : null;
+  // The header shows both MANA balances whenever the connected wallet is the signed-in one; the profile panel reuses
+  // the same reads while it is open.
+  const headerManaAccount = profileManaEligible ? identity : null;
+  const manaAccount = profileOpen ? headerManaAccount : null;
   const chainEnvironment = shopChainEnvironment();
   const ethereum = selectEthereumChain(chainEnvironment);
   const polygon = selectSettlementChain(chainEnvironment);
-  const { data: mana, isPending: manaPending } = useQuery(manaBalanceQuery(manaAccount, ethereum, manaReader));
-  const { data: polygonMana, isPending: polygonManaPending } = useQuery(manaBalanceQuery(manaAccount, polygon, manaReader));
+  const { data: mana, isPending: manaPending } = useQuery(manaBalanceQuery(headerManaAccount, ethereum, manaReader));
+  const { data: polygonMana, isPending: polygonManaPending } = useQuery(manaBalanceQuery(headerManaAccount, polygon, manaReader));
+  const manaFormat = useMemo(() => {
+    try {
+      return new Intl.NumberFormat(locale, { maximumFractionDigits: 2 });
+    } catch {
+      return new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
+    }
+  }, [locale]);
+  const headerMana = headerManaAccount
+    ? ([
+        ["ethereum", mana, manaTips.ethereum],
+        ["polygon", polygonMana, manaTips.polygon],
+      ] as const).map(([network, wei, tip]) => {
+        if (wei === undefined) return null;
+        const shown = manaFormat.format(manaWeiToNumber(wei));
+        return (
+          <NavManaBalance
+            key={network}
+            as={NavigationLink}
+            href="/account/wallets"
+            network={network}
+            label={shown}
+            tooltip={tip}
+            aria-label={`${shown} ${tip}`}
+            data-testid={`navbar-mana-${network}`}
+          />
+        );
+      })
+    : null;
   const menuBalances = manaAccount
     ? {
         mana: mana === undefined ? undefined : manaWeiToNumber(mana),
@@ -334,7 +369,14 @@ export default function SitesTopBar({
                 },
               }
             : { signIn: signIn ? { onSelect: signIn } : { href: signInHref } })}
-          balanceAction={isIn ? balances : undefined}
+          balanceAction={
+            isIn ? (
+              <div className={styles.balances}>
+                {balances}
+                {headerMana?.some(Boolean) ? <div className={styles.mana}>{headerMana}</div> : null}
+              </div>
+            ) : undefined
+          }
           accountControl={accountControl}
           accountActions={actions}
           accountMenuAppearance="profile"

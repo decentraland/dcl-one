@@ -24,11 +24,19 @@ import {
 import type { GalleryEntry } from '../registry'
 import layout from './layout.module.css'
 
-function SearchBarDemo({ initial }: { initial: string }) {
+function SearchBarDemo({
+  initial,
+  semiTransparent = false
+}: {
+  initial: string
+  semiTransparent?: boolean
+}) {
   const [value, setValue] = useState(initial)
   return (
     <div className={layout.field}>
       <SearchBar
+        appearance={semiTransparent ? 'semiTransparent' : undefined}
+        leading={semiTransparent ? <GeneralSearch size={30} aria-hidden="true" /> : undefined}
         label="Search places"
         placeholder="Search places"
         value={value}
@@ -92,7 +100,7 @@ function SingleDropdownDemo({
   variant
 }: {
   initial: Network | null
-  variant?: 'light' | 'dark'
+  variant?: 'light' | 'dark' | 'secondary'
 }) {
   const [value, setValue] = useState<Network | null>(initial)
   return (
@@ -528,6 +536,12 @@ export const formEntries: GalleryEntry[] = [
         title: 'Dark, chosen (the Places filters)',
         render: () => <SingleDropdownDemo initial="ethereum" variant="dark" />
       },
+      {
+        id: 'secondary',
+        title: 'Secondary (the Shop results bar)',
+        note: "Figma's dropdown-secondary: the label inside the trigger, no container until hovered or open, and its dropdown-panel.",
+        render: () => <SingleDropdownDemo initial="ethereum" variant="secondary" />
+      },
       { id: 'multiple', title: 'Multiple', render: () => <MultipleDropdownDemo /> },
       {
         id: 'disabled',
@@ -582,6 +596,11 @@ export const formEntries: GalleryEntry[] = [
         id: 'value',
         title: 'With a value and the clear button',
         render: () => <SearchBarDemo initial="Genesis" />
+      },
+      {
+        id: 'semi-transparent',
+        title: 'Semi-transparent (the Shop results bar)',
+        render: () => <SearchBarDemo initial="" semiTransparent />
       },
       {
         id: 'hud',
