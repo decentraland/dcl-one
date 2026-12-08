@@ -34,15 +34,7 @@ beforeAll(async () => {
       'test/consumer/store-badges-browser.tsx',
       '<meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0}</style>'
     ))
-    session = await openSession(
-      await findBrowser([
-        process.env.BROWSER_PATH,
-        process.env.CHROME_PATH,
-        '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-        '/usr/bin/google-chrome',
-        '/usr/bin/chromium'
-      ])
-    )
+    session = await openSession(await findBrowser())
   } catch (error) {
     await server?.close()
     throw error

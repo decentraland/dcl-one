@@ -160,6 +160,7 @@ fn gen_sdk_components() -> Result<()> {
         "runtime",
         "scene",
         "scene_credits",
+        "scene_storage",
         "signed_fetch",
         "testing",
         "user_action_module",
