@@ -559,17 +559,13 @@
     "primitives": 0,
     "tokens": 5
   },
-  "library/ui/apps/sites/profile/ProfileMoreActions.module.css": {
-    "primitives": 0,
-    "tokens": 12
-  },
   "library/ui/apps/sites/profile/ProfileOverview.module.css": {
     "primitives": 0,
     "tokens": 35
   },
   "library/ui/apps/sites/profile/ProfileOwnerActions.module.css": {
     "primitives": 0,
-    "tokens": 21
+    "tokens": 12
   },
   "library/ui/apps/sites/profile/ProfilePlaces.module.css": {
     "primitives": 0,

@@ -737,6 +737,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 - **Pulse only.** unity-explorer falls back to LiveKit-only after five failed start-up attempts,
   through dual-transport proxies and LiveKit broadcast targeting. Here Pulse is the only
   avatar-state transport and none of that exists, so a retryable failure is retried without limit.
+  Movement and emotes go to Pulse alone, with no copy to a scene's `authoritative-server`: a
+  server of this engine reads avatar state from Pulse and drops it from byte transports
+  (`global_crdt.rs`). Profile announcements still go to that participant on every LiveKit room
+  as well, because the server consumes them there (`lib.rs` `Broadcast::copy_to_auth_server`).
   When a peer's Pulse membership ends, its avatar and nametag disappear, its avatar collider is
   removed, and it leaves Nearby and the map's People layer. Overlapping SDK player triggers see
   an exit when the collider is removed and an enter if it overlaps again on rejoin. Peers can
@@ -856,6 +860,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 - **A scene that forces first person on a drone camera keeps the player's aim.** unity-explorer's
   first-person camera then comes back with the aim it had when the player last left first person.
   Here the camera has one aim, so first person looks along the heading and pitch the drone had.
+- **A scene camera transition takes at most 60 s.** A virtual camera's `defaultTransition` time,
+  or the time its speed gives over the distance, is capped at 60 s; a time or speed of 0, a
+  negative or a value that is not a finite number is instant. Unity applies neither. Without the
+  cap an infinite or very long time kept the camera and its post-processing blend from ever
+  reaching the virtual camera; a scene that wants a slower move animates the virtual camera's
+  entity.
 - **The Camera Zoom sensitivity setting scales photo mode only.** The player camera reads which
   way the wheel turned, not how far, so the setting has nothing to scale there.
 - **Photo mode follows the engine's cursor convention.** unity-explorer's in-world camera has its
@@ -1072,6 +1082,26 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   transfer started; closing before the wallet signed reports `canceled_gift`. The shell cannot
   reach analytics, so it tells the HUD how each transfer went and the HUD reports it. The sent and
   received popups play unity-explorer's gift sound; its sound for the gift toast is not ported.
+- **The HUD's controls sound by what they are, not one by one.** A rule on the HUD's root
+  (`library/ui/apps/hud/features/sound/uiSounds.ts`) gives every button a highlight and a press,
+  a button named "Close…" or "Dismiss…" the softer press, a tab its own press, a switch its on
+  and off, a menu's button the menu opening and a slider its step; unity-explorer assigns a clip
+  to each control. The clips, volumes and pitch ranges are unity-explorer's. The differences:
+  - Every control sounds once. unity-explorer leaves some silent (the camera reel's buttons) and
+    plays some twice (the profile widget in its menu, which carries two sounding components).
+  - One press clip serves the generic press and the tab's: unity-explorer's two are the same
+    sound in two sample formats. The tab's has no pitch variation, as there.
+  - An emote slot highlights with the buttons' pitch range (0.05); unity-explorer gives it 0.069.
+  - A slider step repeats at most every 100 ms, so a fast drag does not restart the clip on
+    every value; unity-explorer has no floor.
+  - A menu's toggle row or a dropdown option taken from the keyboard is silent: no click reaches
+    the rule. A button pressed from the keyboard sounds.
+  - The sign-in screens are silent until the bridge scene, which plays the clips, is running.
+  - The full-screen pages share one opening and one closing sound, from the first page opening
+    to the last closing; going between pages is the page list's tab press alone.
+  - The debug panel's controls and the scene editor's are silent.
+  - Not ported: the backpack's equip and unequip sounds, the map's hover, click and zoom sounds,
+    the notification toasts' sounds and the search fields' typing sound.
 - **The gift tile's corner glyph is the generic one.** The shell's "Preparing Gift for" tile shows
   the marketplace index's item category (wearable or emote), not the item's own.
 - **The Credits balance shows on `/play` only, and not for a guest.** The lobby's top bar and the
@@ -1920,6 +1950,22 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   `alfa-temporal-loading-screen-tip`. Neither of those flags is read, and the older tips are not
   ported. The tips are asked once the bridge scene is up and answered once the flags are read, so
   a loading screen that opens before then shows the built-in tips.
+- **An NFT frame animates a GIF or WebP.** Unity tells an NFT's `image_url` apart by its
+  `Content-Type` and plays a video, but has no GIF decoder of its own. The engine tells the
+  media by the file's first bytes, read through the `ipfs` reader, and decodes an animated GIF or
+  WebP (OpenSea's image CDN serves a GIF token as an animated WebP), on desktop and on the web,
+  showing each frame for its delay (100 ms for 10 ms or less, as browsers do). The frames are
+  downscaled under a memory budget; past it the token shows its first frame
+  ([NFT frames play their media](../../../../docs/adr/2026-12-03-nft-frames-play-their-media.md)).
+- **An NFT's video never takes a scene screen's slot.** Unity plays every NFT video it finds. Here
+  NFT videos play under their own cap of two, nearest first, beside the scenes' `max_videos`, and
+  never report state to the scene. As in Unity, they loop at full volume and are silent outside
+  their scene.
+- **A file Unity can't type is drawn as a still.** A file whose first bytes are neither an
+  animation nor a video, or whose first bytes can't be read, is drawn through the image loader;
+  Unity shows the frame empty when its `HEAD` request fails or names neither an image nor a
+  video. Unity's 8 MiB limit on a still NFT image, which applies only with its texture converter
+  off, is not applied.
 
 ## Deliberate choices that look like mistakes
 
@@ -1947,6 +1993,37 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   scene can see and override it. The label spacing is an engine default that a scene cannot
   override; if react-ecs starts sending a default label margin and padding, both clients drop
   theirs at the same time, or new scenes get the spacing twice.
+- **Scene text has its own sans-serif family, whose regular weight is SemiBold (#3684).**
+  The protocol's `Font` names a kind of font, and each client picks the files. Scene UI and
+  `TextShape` draw `F_SANS_SERIF`, the default, in Inter at its 24 pt optical size: SemiBold for
+  plain text and Bold inside `<b>`, with their italics inside `<i>` (`FontName::SceneSans`, chosen
+  by `builtin_family` in `update_world/fonts.rs`). Inter SemiBold is what the Unity client draws
+  plain scene text in, and scenes are authored against that weight: in a regular weight a HUD's
+  labels look thin beside it. The engine's own UI keeps Noto Sans (`FontName::Sans`), so the two
+  families give `Regular` and `Bold` different weights on purpose. A `fontSrc` that gives no face
+  falls back to the same family as its `font`. `F_SERIF` is Noto Serif in both clients.
+  Inter is one more face in the font database every text falls back through, and for a
+  character a text's own face lacks cosmic-text tries the faces nearest the asked weight first,
+  by face id among those. Two effects are accepted. A character Inter lacks and Noto Sans has
+  (Cyrillic Supplement, phonetic and Latin Extended-C and D letters, letter-like symbols such as
+  ℝ, some combining marks: 914 code points) is drawn in sans-serif scene text from a bold Noto
+  face, Noto Sans Mono Bold first, because 700 is the weight nearest 600. And in bold text of
+  any family, the engine's UI included, a character no bold Noto face has and Inter Bold has
+  (⌘, ①) is drawn from Inter Bold, ahead of the regular faces and the colour emoji face.
+- **An emoji in scene text follows its presentation.** `build_text_spans` decides each grapheme
+  by Unicode's default presentation (`Drawn` in `update_world/text_shape.rs`). An emoji whose
+  default presentation is the emoji (😀), one a variation selector asks for (❤️) and a sequence
+  go in a span of their own, untinted, in the colour emoji font, whatever the text's face has.
+  A lone character whose default presentation is text (©, ❤, ▶, ♥, ↔) is text: the span's face
+  draws it in the text's colour where it has the character, so `▶ Play` is drawn with Inter's
+  triangle and a card's ♠ with Noto Serif's. Where the face lacks it (ℹ in Inter, ❤ in Noto
+  Serif), the character is left to glyph fallback in an untinted span: another text face draws
+  it, or else the colour emoji face does, and a tint would colour that face's image. A glyph a
+  fallback text face draws there is white, whatever the text's colour. A scene `Input` and
+  `Dropdown` lay their text out in one face with no spans, so glyph fallback decides there. A
+  lone character comes out as in a label, but an emoji with a variation selector is drawn by
+  the face in the text's colour where the face has its character (❤️ in Inter). The engine's own
+  UI does not split emoji out either.
 - **glTF occlusion textures are ignored.** Scene materials drop a glTF's occlusion texture, so
   baked ambient occlusion does not darken the ambient light. The Unity client's scene shader
   does not sample it either, and content is authored against that look.

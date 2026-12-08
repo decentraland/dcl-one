@@ -78,15 +78,8 @@ export default function JumpEvents({ loaderData }: Route.ComponentProps) {
   const remind = useRemindMe(identity, eventId, () => openSignIn(), state === "upcoming");
   const [shareNotice, setShareNotice] = useState<string>();
 
-  async function share() {
-    if (typeof navigator.share === "function") {
-      try {
-        await navigator.share({ title: shareText.title, text: shareText.text, url: shareUrl });
-        return;
-      } catch (error) {
-        if (error instanceof DOMException && error.name === "AbortError") return;
-      }
-    }
+  const shareOnX = `https://x.com/intent/post?text=${encodeURIComponent(shareText.title)}&url=${encodeURIComponent(shareUrl)}`;
+  async function copyLink() {
     try {
       await navigator.clipboard.writeText(shareUrl);
       setShareNotice("Link copied to clipboard.");
@@ -105,7 +98,7 @@ export default function JumpEvents({ loaderData }: Route.ComponentProps) {
         state="upcoming"
         calendarHref={calendarHref ?? undefined}
         remind={{ active: remind.active, pending: remind.pending, onToggle: remind.toggle }}
-        onShare={share}
+        share={{ xHref: shareOnX, onCopyLink: () => void copyLink() }}
         shareNotice={[remind.failed ? "Couldn't update your reminder. Try again." : null, shareNotice].filter(Boolean).join(" ") || undefined}
       />
     );

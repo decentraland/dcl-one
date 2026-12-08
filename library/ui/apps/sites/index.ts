@@ -89,7 +89,6 @@ export { LiveNow as EventsLiveNow } from './events/LiveNow'
 export { Notice, type NoticeTone } from './events/Notice'
 export { PendingEventCard } from './events/PendingEventCard'
 export { PermissionsModal } from './events/PermissionsModal'
-export { Rail } from './events/Rail'
 export { RejectEventModal } from './events/RejectEventModal'
 export { SubmitHangoutView } from './events/SubmitHangoutView'
 export { Upcoming } from './events/Upcoming'
@@ -200,6 +199,7 @@ export {
 } from './profile/collectibles'
 export { ReelsEmpty, ReelsGallery, ReelsPage } from './reels/ReelsPage'
 export { Carousel, type CarouselLabels } from './shared/Carousel'
+export { useShareMenu } from './shared/useShareMenu'
 export {
   CommunityDeciding,
   CommunityFrame,
