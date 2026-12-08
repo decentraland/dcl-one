@@ -937,7 +937,9 @@ impl BuiltinWatchSession {
                         self.prebuilt_cache.smart_dst_stamp = None;
                     }
                 }
-                if let Err(e) = staging.commit(&self.es_opts.outfile) {
+                if let Err(e) =
+                    staging.commit_with_sourcemap(&self.es_opts.outfile, !self.es_opts.production)
+                {
                     ux::report_build(&e);
                     continue;
                 }

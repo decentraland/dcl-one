@@ -204,7 +204,7 @@ pub async fn emit_chunks(
         staged.generated.has_scripts,
         verified,
     )?;
-    staging.commit(&final_scene)?;
+    staging.commit_with_sourcemap(&final_scene, !staged.scene_opts.production)?;
     tracing::info!("scene chunk saved {}", final_scene.display());
     steps.done(saved("Scene chunk", &project.root, &final_scene, started));
     Ok(smart)

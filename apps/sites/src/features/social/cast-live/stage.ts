@@ -48,29 +48,47 @@ export function watcherStage<T extends StageCandidate & { key: string }>(
   owner: string | null,
 ): { shown: T | null; next: T | null } {
   let best: T | null = null;
+  let bestRank = 4;
   let held: T | null = null;
+  let heldRank = 4;
   for (const t of tracks) {
     if (t.muted || (t.source !== "camera" && t.source !== "screen_share")) continue;
-    if (best === null || rank(t) < rank(best)) best = t;
-    if (t.key === owner) held = t;
+    const r = rank(t);
+    if (r < bestRank) {
+      best = t;
+      bestRank = r;
+    }
+    if (owner !== null && t.key === owner) {
+      held = t;
+      heldRank = r;
+    }
   }
-  if (!best || !held || rank(best) >= rank(held)) return { shown: held ?? best, next: null };
+  if (!best || !held || bestRank >= heldRank) return { shown: held ?? best, next: null };
   return best.picture ? { shown: best, next: null } : { shown: held, next: best };
 }
 
 /** What a streamer sees of themself: the screen they share, then their camera. */
 export function streamerStage<T extends StageCandidate>(tracks: readonly T[]): T[] {
-  const own = tracks.filter((t) => t.local && !t.muted);
-  return [
-    ...own.filter((t) => t.source === "screen_share"),
-    ...own.filter((t) => t.source === "camera"),
-  ];
+  const screens: T[] = [];
+  const cameras: T[] = [];
+  for (const t of tracks) {
+    if (!t.local || t.muted) continue;
+    if (t.source === "screen_share") screens.push(t);
+    else if (t.source === "camera") cameras.push(t);
+  }
+  for (const c of cameras) screens.push(c);
+  return screens;
 }
 
 /** A Cast on air does not arrive: the picture on the watcher's stage (`shown`) stands still or,
  * with no picture, every sound does. */
 export function stalledCast(tracks: readonly StageCandidate[], shown: StageCandidate | null): boolean {
   if (shown) return shown.stalled;
-  const theirs = tracks.filter((t) => !t.local && !t.muted);
-  return theirs.length > 0 && theirs.every((t) => t.stalled);
+  let sawRemote = false;
+  for (const t of tracks) {
+    if (t.local || t.muted) continue;
+    if (!t.stalled) return false;
+    sawRemote = true;
+  }
+  return sawRemote;
 }

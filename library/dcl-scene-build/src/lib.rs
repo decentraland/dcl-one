@@ -283,8 +283,8 @@ async fn build_async(root: &Path, opts: &Options) -> Result<Report> {
         let scene_rel = beside(&main, "scene.js");
         let smart_rel = beside(&main, "sdk-smart-items.js");
         let core_path = root.join(SDK_CORE);
-        verify_core_chunk(&core_path)?;
-        copy(&core_path, &root.join(&sdk_rel))?;
+        let core_bytes = verify_core_chunk(&core_path)?;
+        write_with_parents(&root.join(&sdk_rel), &core_bytes)?;
         outputs.push(sdk_rel.clone());
         let final_scene = root.join(&scene_rel);
         let staging = dcl_scene_authoring::StagedScene::new(&final_scene)?;
@@ -297,11 +297,14 @@ async fn build_async(root: &Path, opts: &Options) -> Result<Report> {
             &mut warnings,
         )
         .await?;
-        let scene_code = std::fs::read_to_string(staging.path()).unwrap_or_default();
         let smart_items = editor_scene
             || has_scripts
-            || scene_code.contains("require(\"@dcl/asset-packs")
-            || scene_code.contains("require('@dcl/asset-packs");
+            || std::fs::read_to_string(staging.path())
+                .ok()
+                .is_some_and(|scene_code| {
+                    scene_code.contains("require(\"@dcl/asset-packs")
+                        || scene_code.contains("require('@dcl/asset-packs")
+                });
         let smart_out = root.join(&smart_rel);
         if smart_items {
             let smart_path = root.join(SDK_SMART);
@@ -310,10 +313,10 @@ async fn build_async(root: &Path, opts: &Options) -> Result<Report> {
                     "this scene uses smart items but {SDK_DIR} has no smart-item chunk ({SDK_SMART})"
                 );
             }
-            verify_smart_chunk(&smart_path)?;
-            copy(&smart_path, &smart_out)?;
+            let smart_bytes = verify_smart_chunk(&smart_path)?;
+            write_with_parents(&smart_out, &smart_bytes)?;
         }
-        staging.commit(&final_scene)?;
+        staging.commit_with_sourcemap(&final_scene, !opts.production)?;
         outputs.push(scene_rel.clone());
         if smart_items {
             outputs.push(smart_rel.clone());
@@ -560,9 +563,12 @@ async fn bundle(
         sourcemap: (!production).then_some(SourceMapType::Inline),
         ..Default::default()
     };
-    let plugins = vec![ScriptBoundaryPlugin::new_shared(ScriptBoundaryPlugin::new(
-        entry, root,
-    ))];
+    let boundary = ScriptBoundaryPlugin::new(entry, root);
+    let plugins = if boundary.has_script_imports() {
+        vec![ScriptBoundaryPlugin::new_shared(boundary)]
+    } else {
+        Vec::new()
+    };
     let mut bundler = Bundler::with_plugins(options, plugins)
         .map_err(|e| anyhow!("the bundler failed to initialize: {e:?}"))?;
     let output = bundler.write().await.map_err(|e| {
@@ -636,15 +642,18 @@ fn write_new(path: &Path, content: &str) -> Result<()> {
     }
 }
 
-fn embedded_core_registry_keys() -> Vec<String> {
-    let Some((_, bytes)) = SDK_FILES.iter().find(|(rel, _)| *rel == SDK_REGISTRY) else {
-        return Vec::new();
-    };
-    std::str::from_utf8(bytes)
-        .ok()
-        .and_then(|raw| RegistryManifest::parse(raw).ok())
-        .map(|m| m.core)
-        .unwrap_or_default()
+fn embedded_core_registry_keys() -> &'static [String] {
+    static KEYS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    KEYS.get_or_init(|| {
+        let Some((_, bytes)) = SDK_FILES.iter().find(|(rel, _)| *rel == SDK_REGISTRY) else {
+            return Vec::new();
+        };
+        std::str::from_utf8(bytes)
+            .ok()
+            .and_then(|raw| RegistryManifest::parse(raw).ok())
+            .map(|m| m.core)
+            .unwrap_or_default()
+    })
 }
 
 fn read_adjacent_manifest(chunk: &Path) -> Result<Option<RegistryManifest>> {
@@ -661,14 +670,15 @@ fn read_adjacent_manifest(chunk: &Path) -> Result<Option<RegistryManifest>> {
 
 /// Verify an existing `core.js` (and adjacent `registry.json`, when present)
 /// publishes every core key from the embedded prebuilt registry. Catches an
-/// older prebuilt SDK left on disk before copying it into the scene output.
-fn verify_core_chunk(core: &Path) -> Result<()> {
+/// older prebuilt SDK left on disk before copying it into the scene output,
+/// and returns the already-read chunk bytes so the caller writes them once.
+fn verify_core_chunk(core: &Path) -> Result<Vec<u8>> {
+    let bytes = std::fs::read(core).with_context(|| format!("reading {}", core.display()))?;
     let expected = embedded_core_registry_keys();
     if expected.is_empty() {
-        return Ok(());
+        return Ok(bytes);
     }
     let manifest = read_adjacent_manifest(core)?;
-    let bytes = std::fs::read(core).with_context(|| format!("reading {}", core.display()))?;
     let expected_refs: Vec<&str> = expected.iter().map(String::as_str).collect();
     match verify_chunk_bytes(
         manifest.as_ref().map(|m| m.core.as_slice()),
@@ -676,7 +686,7 @@ fn verify_core_chunk(core: &Path) -> Result<()> {
         &bytes,
         &expected_refs,
     ) {
-        Ok(()) => Ok(()),
+        Ok(()) => Ok(bytes),
         Err(ChunkCheckError::MissingKeys(missing)) => bail!(
             "the prebuilt core chunk ({}) is out of date and needs refreshing; \
              missing from core registry: {}",
@@ -693,8 +703,9 @@ fn verify_core_chunk(core: &Path) -> Result<()> {
 
 /// Verify an existing `smart.js` (and adjacent `registry.json`, when present)
 /// publishes every key this builder's smart-item runtime expects. Catches an
-/// older prebuilt SDK left on disk before copying it into the scene output.
-fn verify_smart_chunk(smart: &Path) -> Result<()> {
+/// older prebuilt SDK left on disk before copying it into the scene output,
+/// and returns the already-read chunk bytes so the caller writes them once.
+fn verify_smart_chunk(smart: &Path) -> Result<Vec<u8>> {
     let manifest = read_adjacent_manifest(smart)?;
     let bytes = std::fs::read(smart).with_context(|| format!("reading {}", smart.display()))?;
     match verify_chunk_bytes(
@@ -703,7 +714,7 @@ fn verify_smart_chunk(smart: &Path) -> Result<()> {
         &bytes,
         SMART_REGISTRY_KEYS,
     ) {
-        Ok(()) => Ok(()),
+        Ok(()) => Ok(bytes),
         Err(ChunkCheckError::MissingKeys(missing)) => bail!(
             "the prebuilt smart-item chunk ({}) is out of date and needs refreshing; \
              missing from smart registry: {}",
@@ -732,8 +743,7 @@ async fn acquire_build_lock(root: &Path) -> Result<dcl_scene_authoring::BuildLoc
     }
 }
 
-fn copy(from: &Path, to: &Path) -> Result<()> {
-    let bytes = std::fs::read(from).with_context(|| format!("reading {}", from.display()))?;
+fn write_with_parents(to: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(dir) = to.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     }

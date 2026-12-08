@@ -22,10 +22,12 @@ pub async fn run(project: &Project, opts: &EsbuildOptions) -> Result<Vec<PathBuf
             .and_then(Path::file_name)
             .is_some_and(|name| name == ".dcl-one")
     {
-        vec![ScriptBoundaryPlugin::new_shared(ScriptBoundaryPlugin::new(
-            opts.entrypoint.clone(),
-            project.root.clone(),
-        ))]
+        let boundary = ScriptBoundaryPlugin::new(opts.entrypoint.clone(), project.root.clone());
+        if boundary.has_script_imports() {
+            vec![ScriptBoundaryPlugin::new_shared(boundary)]
+        } else {
+            Vec::new()
+        }
     } else {
         Vec::new()
     };

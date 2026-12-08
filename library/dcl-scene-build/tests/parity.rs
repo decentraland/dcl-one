@@ -1148,12 +1148,34 @@ fn stale_prebuilt_smart_chunk_is_rejected_by_scene_build() {
     };
     let mixed_msg = format!("{mixed_err:#}");
     assert!(
-        mixed_msg.contains("out of date") && mixed_msg.contains("@dcl/asset-packs/dist/events"),
-        "expected out-of-date smart chunk error for mixed install, got: {mixed_msg}"
+        mixed_msg.contains("checksum"),
+        "expected checksum mismatch for mixed install with CRC32 manifest, got: {mixed_msg}"
     );
     assert!(
         !dir.join("bin/sdk-smart-items.js").exists(),
         "stale smart chunk must not be copied into bin/ on mixed install"
+    );
+
+    // Legacy registry.json without smartCrc32 still falls back to scanning smart.js.
+    registry.as_object_mut().unwrap().remove("smartCrc32");
+    std::fs::write(
+        prebuilt.join("registry.json"),
+        serde_json::to_string(&registry).unwrap(),
+    )
+    .unwrap();
+    let Err(legacy_err) = dcl_scene_build::build(
+        &dir,
+        &dcl_scene_build::Options {
+            production: true,
+            ignore_composite: false,
+        },
+    ) else {
+        panic!("expected legacy stale smart.js error");
+    };
+    let legacy_msg = format!("{legacy_err:#}");
+    assert!(
+        legacy_msg.contains("out of date") && legacy_msg.contains("@dcl/asset-packs/dist/events"),
+        "expected out-of-date smart chunk error for legacy mixed install, got: {legacy_msg}"
     );
 }
 
@@ -1187,8 +1209,8 @@ fn stale_prebuilt_core_chunk_is_rejected_by_scene_build() {
     };
     let msg = format!("{err:#}");
     assert!(
-        msg.contains("out of date") && msg.contains("@dcl/sdk/ecs"),
-        "expected out-of-date core chunk error, got: {msg}"
+        msg.contains("checksum"),
+        "expected checksum mismatch for stale core chunk with CRC32 manifest, got: {msg}"
     );
     assert_eq!(
         std::fs::read_to_string(dir.join("bin/sdk-runtime.js")).unwrap(),
@@ -1199,6 +1221,31 @@ fn stale_prebuilt_core_chunk_is_rejected_by_scene_build() {
         std::fs::read_to_string(dir.join("bin/scene.js")).unwrap(),
         "/* previous scene */",
         "failed core-chunk check must preserve existing bin/scene.js"
+    );
+
+    // Without coreCrc32, fallback scanning still catches missing core keys.
+    let mut registry: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(prebuilt.join("registry.json")).unwrap())
+            .unwrap();
+    registry.as_object_mut().unwrap().remove("coreCrc32");
+    std::fs::write(
+        prebuilt.join("registry.json"),
+        serde_json::to_string(&registry).unwrap(),
+    )
+    .unwrap();
+    let Err(legacy_err) = dcl_scene_build::build(
+        &dir,
+        &dcl_scene_build::Options {
+            production: true,
+            ignore_composite: false,
+        },
+    ) else {
+        panic!("expected legacy stale core chunk error");
+    };
+    let legacy_msg = format!("{legacy_err:#}");
+    assert!(
+        legacy_msg.contains("out of date") && legacy_msg.contains("@dcl/sdk/ecs"),
+        "expected out-of-date core chunk error for legacy manifest, got: {legacy_msg}"
     );
 }
 

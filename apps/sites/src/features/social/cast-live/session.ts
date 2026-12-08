@@ -265,8 +265,11 @@ export function sessionOf(
   room.on(RoomEvent.ConnectionQualityChanged, (_quality, participant) => {
     if (participant === room.localParticipant) notify();
   });
-  const remotes = () => [...room.remoteParticipants.values()];
-  const remotePubs = () => remotes().flatMap((p) => [...p.trackPublications.values()]);
+  function* iterRemotePubs(): IterableIterator<TrackPublication> {
+    for (const p of room.remoteParticipants.values()) {
+      for (const pub of p.trackPublications.values()) yield pub;
+    }
+  }
 
   // Each remote track's count and when it last moved.
   const progress = new WeakMap<Track, { count: number; at: number }>();
@@ -277,7 +280,12 @@ export function sessionOf(
     sampling = true;
     try {
       const next = new Set<Track>();
-      for (const { track, isMuted, isEnabled } of remotePubs()) {
+      // Snapshot active publications before awaiting async WebRTC stats so room mutations mid-sample don't invalidate iteration.
+      const pubs: TrackPublication[] = [];
+      for (const pub of iterRemotePubs()) {
+        if (pub.track) pubs.push(pub);
+      }
+      for (const { track, isMuted, isEnabled } of pubs) {
         if (!track) continue;
         // A muted track, and one the page switched off (not on the stage, a hidden tab), sends
         // nothing by design. NaN equals nothing, so such a track is never stalled.
@@ -288,7 +296,16 @@ export function sessionOf(
         else if (Date.now() - last.at >= STALL_MS) next.add(track);
       }
       if (closed) return;
-      if (next.size !== stalled.size || [...next].some((t) => !stalled.has(t))) {
+      let changed = next.size !== stalled.size;
+      if (!changed) {
+        for (const t of next) {
+          if (!stalled.has(t)) {
+            changed = true;
+            break;
+          }
+        }
+      }
+      if (changed) {
         stalled = next;
         notify();
       }
@@ -322,8 +339,6 @@ export function sessionOf(
       detachElement(element);
     });
   });
-  const audioElements = () =>
-    remotePubs().flatMap((pub) => (pub.kind === "audio" ? (pub.track?.attachedElements ?? []) : []));
 
   const refused = new WeakSet<TrackPublication>();
   room.on(RoomEvent.TrackSubscriptionFailed, (sid, participant, reason) => {
@@ -336,10 +351,17 @@ export function sessionOf(
   // no event for an ingress that was there before this page.
   const soundOnlySince = new WeakMap<object, number>();
   const ingressTimers = new Set<ReturnType<typeof setTimeout>>();
-  const videoToCome = () =>
-    remotes().some((p) => {
-      if (p.kind !== ParticipantKind.INGRESS || ![...p.trackPublications.values()].some((pub) => !pub.isMuted))
-        return false;
+  const videoToCome = () => {
+    for (const p of room.remoteParticipants.values()) {
+      if (p.kind !== ParticipantKind.INGRESS) continue;
+      let hasUnmuted = false;
+      for (const pub of p.trackPublications.values()) {
+        if (!pub.isMuted) {
+          hasUnmuted = true;
+          break;
+        }
+      }
+      if (!hasUnmuted) continue;
       const since = soundOnlySince.get(p) ?? Date.now();
       if (!soundOnlySince.has(p)) {
         soundOnlySince.set(p, since);
@@ -352,8 +374,10 @@ export function sessionOf(
           ingressTimers.add(timer);
         }
       }
-      return Date.now() - since < INGRESS_VIDEO_MS;
-    });
+      if (Date.now() - since < INGRESS_VIDEO_MS) return true;
+    }
+    return false;
+  };
 
   let limit: ReturnType<typeof setTimeout> | undefined;
   const settle = (to: `${ConnectionState}`) => {
@@ -592,12 +616,38 @@ export function sessionOf(
       return out;
     },
     identity: () => room.localParticipant.identity,
-    participantCount: (own) =>
-      1 + remotes().filter((p) => !own?.has(p.identity) && isPerson(p.identity, p.trackPublications.size > 0)).length,
-    onAir: () => remotePubs().some((pub) => !pub.isMuted),
-    videoOnAir: () => remotePubs().some((pub) => !pub.isMuted && pub.kind === "video") || videoToCome(),
+    participantCount: (own) => {
+      let count = 1;
+      for (const p of room.remoteParticipants.values()) {
+        if (!own?.has(p.identity) && isPerson(p.identity, p.trackPublications.size > 0)) count++;
+      }
+      return count;
+    },
+    onAir: () => {
+      for (const p of room.remoteParticipants.values()) {
+        for (const pub of p.trackPublications.values()) {
+          if (!pub.isMuted) return true;
+        }
+      }
+      return false;
+    },
+    videoOnAir: () => {
+      for (const p of room.remoteParticipants.values()) {
+        for (const pub of p.trackPublications.values()) {
+          if (!pub.isMuted && pub.kind === "video") return true;
+        }
+      }
+      return videoToCome();
+    },
     // A refused track still comes for a moment: it is undecodable while it has none.
-    undecodable: () => remotePubs().find((pub) => refused.has(pub) && !pub.track && !pub.isMuted)?.mimeType ?? null,
+    undecodable: () => {
+      for (const p of room.remoteParticipants.values()) {
+        for (const pub of p.trackPublications.values()) {
+          if (refused.has(pub) && !pub.track && !pub.isMuted) return pub.mimeType ?? null;
+        }
+      }
+      return null;
+    },
     reconnecting: () =>
       closed
         ? null
@@ -639,7 +689,18 @@ export function sessionOf(
       }
       return false;
     },
-    canPlaybackAudio: () => room.canPlaybackAudio || !audioElements().some((element) => element.paused),
+    canPlaybackAudio: () => {
+      if (room.canPlaybackAudio) return true;
+      for (const p of room.remoteParticipants.values()) {
+        for (const pub of p.trackPublications.values()) {
+          if (pub.kind !== "audio" || !pub.track) continue;
+          for (const element of pub.track.attachedElements) {
+            if (element.paused) return false;
+          }
+        }
+      }
+      return true;
+    },
     startAudio: async () => {
       await room.startAudio();
       notify();

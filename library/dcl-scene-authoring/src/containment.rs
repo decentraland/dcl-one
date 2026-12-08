@@ -193,12 +193,15 @@ pub fn check_within_root(root: &Path, rel: &str) -> Result<String, ContainmentEr
         Err(e) => return Err(ContainmentError::Io(e.to_string())),
     };
 
-    let mut cur = root.to_path_buf();
+    let mut cur = canon_root.clone();
     for part in normalized.split('/') {
         cur.push(part);
         match std::fs::symlink_metadata(&cur) {
+            Ok(meta) if !meta.file_type().is_symlink() => {}
             Ok(_) => match std::fs::canonicalize(&cur) {
-                Ok(resolved) if resolved.starts_with(&canon_root) => {}
+                Ok(resolved) if resolved.starts_with(&canon_root) => {
+                    cur = resolved;
+                }
                 Ok(_) => return Err(ContainmentError::EscapesRoot),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                     // Dangling symlink (or vanished entry): verify its link
@@ -209,11 +212,7 @@ pub fn check_within_root(root: &Path, rel: &str) -> Result<String, ContainmentEr
                     let joined = if target.is_absolute() {
                         target
                     } else {
-                        let parent = cur
-                            .parent()
-                            .and_then(|p| std::fs::canonicalize(p).ok())
-                            .unwrap_or_else(|| canon_root.clone());
-                        parent.join(target)
+                        cur.parent().unwrap_or(&canon_root).join(target)
                     };
                     let Some(resolved) = normalize_lexical_path(&joined) else {
                         return Err(ContainmentError::EscapesRoot);
@@ -262,9 +261,14 @@ enum RootBound {
 #[derive(Debug)]
 pub struct EntryBoundary {
     entrypoint: PathBuf,
+    entrypoint_str: Option<String>,
+    entrypoint_file_name: Option<std::ffi::OsString>,
     norm_entrypoint: Option<PathBuf>,
+    norm_entrypoint_str: Option<String>,
     canon_entrypoint: Option<PathBuf>,
+    canon_entrypoint_str: Option<String>,
     scene_entry_specifier: Option<String>,
+    has_script_imports: bool,
     root_bound: RootBound,
 }
 
@@ -280,14 +284,29 @@ impl EntryBoundary {
             }
             Err(_) => RootBound::Invalid,
         };
+        let entrypoint_str = entrypoint.to_str().map(str::to_owned);
+        let entrypoint_file_name = entrypoint.file_name().map(std::ffi::OsStr::to_os_string);
         let norm_entrypoint = normalize_lexical_path(&entrypoint);
+        let norm_entrypoint_str = norm_entrypoint
+            .as_deref()
+            .and_then(Path::to_str)
+            .map(str::to_owned);
         let canon_entrypoint = std::fs::canonicalize(&entrypoint).ok();
-        let scene_entry_specifier = parse_scene_entry_specifier(&entrypoint);
+        let canon_entrypoint_str = canon_entrypoint
+            .as_deref()
+            .and_then(Path::to_str)
+            .map(str::to_owned);
+        let (scene_entry_specifier, has_script_imports) = inspect_entrypoint(&entrypoint);
         Self {
             entrypoint,
+            entrypoint_str,
+            entrypoint_file_name,
             norm_entrypoint,
+            norm_entrypoint_str,
             canon_entrypoint,
+            canon_entrypoint_str,
             scene_entry_specifier,
+            has_script_imports,
             root_bound,
         }
     }
@@ -298,15 +317,32 @@ impl EntryBoundary {
             Some(norm) => RootBound::LexicalOnly(norm),
             None => RootBound::Invalid,
         };
+        let entrypoint_str = entrypoint.to_str().map(str::to_owned);
+        let entrypoint_file_name = entrypoint.file_name().map(std::ffi::OsStr::to_os_string);
         let norm_entrypoint = normalize_lexical_path(&entrypoint);
-        let scene_entry_specifier = parse_scene_entry_specifier(&entrypoint);
+        let norm_entrypoint_str = norm_entrypoint
+            .as_deref()
+            .and_then(Path::to_str)
+            .map(str::to_owned);
+        let (scene_entry_specifier, has_script_imports) = inspect_entrypoint(&entrypoint);
         Self {
             entrypoint,
+            entrypoint_str,
+            entrypoint_file_name,
             norm_entrypoint,
+            norm_entrypoint_str,
             canon_entrypoint: None,
+            canon_entrypoint_str: None,
             scene_entry_specifier,
+            has_script_imports,
             root_bound,
         }
+    }
+
+    /// Whether the generated entrypoint contains any composite script import
+    /// that requires boundary enforcement in Rolldown's `resolve_id` hook.
+    pub fn has_script_imports(&self) -> bool {
+        self.has_script_imports
     }
 
     /// Returns `true` only for generated script imports emitted into
@@ -319,10 +355,7 @@ impl EntryBoundary {
         if self.scene_entry_specifier.as_deref() == Some(specifier) {
             return false;
         }
-        !(specifier.starts_with("@dcl/")
-            || specifier.starts_with("~sdk/")
-            || specifier.starts_with("~system/")
-            || matches!(specifier, "./sdk-boot.js" | "./all-composites.js"))
+        !is_internal_specifier(specifier)
     }
 
     pub fn verify_resolved(&self, specifier: &str, raw_id: &str) -> anyhow::Result<()> {
@@ -436,9 +469,23 @@ impl EntryBoundary {
         let Some(importer) = importer else {
             return false;
         };
+        if self.entrypoint_str.as_deref() == Some(importer)
+            || self.canon_entrypoint_str.as_deref() == Some(importer)
+            || self.norm_entrypoint_str.as_deref() == Some(importer)
+        {
+            return true;
+        }
         let path = Path::new(importer);
         if path == self.entrypoint {
             return true;
+        }
+        // Only canonicalize importers whose basename matches the generated
+        // entrypoint (e.g. symlinked parent directories like `/var` ->
+        // `/private/var`), avoiding a `realpath` syscall on every scene import.
+        if self.entrypoint_file_name.is_some()
+            && path.file_name() != self.entrypoint_file_name.as_deref()
+        {
+            return false;
         }
         if let (Some(norm_ep), Some(norm_imp)) =
             (&self.norm_entrypoint, normalize_lexical_path(path))
@@ -452,18 +499,39 @@ impl EntryBoundary {
     }
 }
 
-fn parse_scene_entry_specifier(entrypoint: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(entrypoint).ok()?;
+fn is_internal_specifier(specifier: &str) -> bool {
+    specifier.starts_with("@dcl/")
+        || specifier.starts_with("~sdk/")
+        || specifier.starts_with("~system/")
+        || matches!(specifier, "./sdk-boot.js" | "./all-composites.js")
+}
+
+fn inspect_entrypoint(entrypoint: &Path) -> (Option<String>, bool) {
+    let Ok(text) = std::fs::read_to_string(entrypoint) else {
+        return (None, false);
+    };
+    let mut scene_entry_specifier: Option<String> = None;
+    let mut has_script_imports = false;
     for line in text.lines() {
         let trimmed = line.trim();
-        let rest = trimmed
-            .strip_prefix("import * as entrypoint from ")
-            .or_else(|| trimmed.split_once("export * from ").map(|(_, r)| r));
-        if let Some(rest) = rest {
-            return serde_json::from_str::<String>(rest.trim().trim_end_matches(';')).ok();
+        if scene_entry_specifier.is_none()
+            && let Some(rest) = trimmed
+                .strip_prefix("import * as entrypoint from ")
+                .or_else(|| trimmed.split_once("export * from ").map(|(_, r)| r))
+            && let Ok(spec) = serde_json::from_str::<String>(rest.trim().trim_end_matches(';'))
+        {
+            scene_entry_specifier = Some(spec);
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("import * as script_")
+            && let Some((_, spec_part)) = rest.split_once(" from ")
+            && let Ok(spec) = serde_json::from_str::<String>(spec_part.trim().trim_end_matches(';'))
+            && !is_internal_specifier(&spec)
+        {
+            has_script_imports = true;
         }
     }
-    None
+    (scene_entry_specifier, has_script_imports)
 }
 
 /// Defines the Rolldown `Plugin` wrapper around [`EntryBoundary`] inside crates
@@ -483,6 +551,10 @@ macro_rules! define_script_boundary_plugin {
                 Self {
                     boundary: $crate::containment::EntryBoundary::new(entrypoint, scene_root),
                 }
+            }
+
+            $vis fn has_script_imports(&self) -> bool {
+                self.boundary.has_script_imports()
             }
         }
 

@@ -10,16 +10,31 @@ use std::path::Path;
 
 pub struct SceneDir<'a> {
     root: &'a Path,
+    listed: Option<Vec<String>>,
 }
 
 impl<'a> SceneDir<'a> {
     pub fn new(root: &'a Path) -> Self {
-        Self { root }
+        Self { root, listed: None }
+    }
+
+    /// Walks the directory tree once and reuses the listing across multiple
+    /// authoring passes (`write_all_composites`, `scripts`, `scan_max_composite_entity`).
+    pub fn walk(root: &'a Path) -> Self {
+        let mut out = Vec::new();
+        walk(root, root, &mut out);
+        Self {
+            root,
+            listed: Some(out),
+        }
     }
 }
 
 impl SceneFiles for SceneDir<'_> {
     fn list(&self) -> Vec<String> {
+        if let Some(files) = &self.listed {
+            return files.clone();
+        }
         let mut out = Vec::new();
         walk(self.root, self.root, &mut out);
         out

@@ -70,22 +70,114 @@ pub fn chunk_crc32_hex(bytes: &[u8]) -> String {
     format!("{:08x}", crc32fast::hash(bytes))
 }
 
+#[inline]
+fn is_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'$'
+}
+
+fn is_ident_spec(spec: &[u8]) -> bool {
+    !spec.is_empty() && spec.iter().copied().all(is_ident_byte)
+}
+
 /// Fallback check for legacy prebuilt chunks whose `registry.json` is absent
 /// or carries no chunk checksum.
 pub fn chunk_publishes(code: &str, spec: &str) -> bool {
-    if code.contains(&format!("\"{spec}\":")) || code.contains(&format!("'{spec}':")) {
-        return true;
+    let mut found = [false];
+    scan_published_keys(code.as_bytes(), &[spec], &mut found);
+    found[0]
+}
+
+/// Single-pass zero-allocation scan over `bytes` checking which keys in
+/// `expected` appear as quoted (`"k":` / `'k':`) or unquoted identifier
+/// (`,k:` / `{k:` / ` k:`) object keys. Stops as soon as all keys are found.
+fn scan_published_keys(bytes: &[u8], expected: &[&str], found: &mut [bool]) {
+    if expected.is_empty() {
+        return;
     }
-    if !spec.is_empty()
-        && spec
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$')
-    {
-        return code.contains(&format!(",{spec}:"))
-            || code.contains(&format!("{{{spec}:"))
-            || code.contains(&format!(" {spec}:"));
+    let mut remaining = 0usize;
+    let mut min_len = usize::MAX;
+    let mut max_len = 0usize;
+    let mut any_ident = false;
+    for (idx, &key) in expected.iter().enumerate() {
+        if found[idx] {
+            continue;
+        }
+        remaining += 1;
+        let len = key.len();
+        if len < min_len {
+            min_len = len;
+        }
+        if len > max_len {
+            max_len = len;
+        }
+        if is_ident_spec(key.as_bytes()) {
+            any_ident = true;
+        }
     }
-    false
+    if remaining == 0 {
+        return;
+    }
+
+    let mut pos = 0usize;
+    while pos < bytes.len() {
+        let Some(rel) = bytes[pos..].iter().position(|&b| b == b':') else {
+            break;
+        };
+        let colon = pos + rel;
+        pos = colon + 1;
+        if colon == 0 {
+            continue;
+        }
+        let prev = bytes[colon - 1];
+        if prev == b'"' || prev == b'\'' {
+            if colon < min_len + 2 {
+                continue;
+            }
+            let quote = prev;
+            let end = colon - 1;
+            let lo = end.saturating_sub(max_len + 1);
+            let mut j = end;
+            while j > lo {
+                j -= 1;
+                if bytes[j] == quote {
+                    let cand = &bytes[j + 1..end];
+                    if cand.len() >= min_len && cand.len() <= max_len {
+                        for (idx, &key) in expected.iter().enumerate() {
+                            if !found[idx] && key.as_bytes() == cand {
+                                found[idx] = true;
+                                remaining -= 1;
+                                if remaining == 0 {
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                    break;
+                }
+            }
+        } else if any_ident && is_ident_byte(prev) {
+            let end = colon;
+            let lo = end.saturating_sub(max_len + 1);
+            let mut j = end;
+            while j > lo && is_ident_byte(bytes[j - 1]) {
+                j -= 1;
+            }
+            if j > 0 && matches!(bytes[j - 1], b',' | b'{' | b' ') {
+                let cand = &bytes[j..end];
+                if cand.len() >= min_len && cand.len() <= max_len {
+                    for (idx, &key) in expected.iter().enumerate() {
+                        if !found[idx] && is_ident_spec(key.as_bytes()) && key.as_bytes() == cand {
+                            found[idx] = true;
+                            remaining -= 1;
+                            if remaining == 0 {
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Why a prebuilt chunk failed verification against its expected registry keys.
@@ -100,8 +192,8 @@ pub enum ChunkCheckError {
 /// When `manifest_keys` and `manifest_crc32` come from `registry.json`, key
 /// presence is checked in the manifest and chunk integrity is checked by CRC32
 /// without scraping minified JavaScript. When `manifest_crc32` is absent (for
-/// legacy archives or manifests written without checksums), falls back to
-/// [`chunk_publishes`] on `chunk_bytes`.
+/// legacy archives or manifests written without checksums), falls back to a
+/// single-pass scan of `chunk_bytes`.
 pub fn verify_chunk_bytes(
     manifest_keys: Option<&[String]>,
     manifest_crc32: Option<&str>,
@@ -133,9 +225,10 @@ pub fn verify_chunk_bytes(
         return Ok(());
     }
 
-    let code = String::from_utf8_lossy(chunk_bytes);
-    for &key in expected_keys {
-        if !chunk_publishes(&code, key) {
+    let mut found = vec![false; expected_keys.len()];
+    scan_published_keys(chunk_bytes, expected_keys, &mut found);
+    for (idx, &key) in expected_keys.iter().enumerate() {
+        if !found[idx] {
             missing.push(key.to_string());
         }
     }

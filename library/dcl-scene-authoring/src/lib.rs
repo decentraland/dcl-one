@@ -147,22 +147,72 @@ fn script_rejection_message(path: &str, rel: &str, err: &ContainmentError) -> St
     }
 }
 
+fn write_script_instance(script: &jsjson::JsValue, entity: u64, out: &mut String) {
+    use std::fmt::Write as _;
+    let jsjson::JsValue::Object(entries) = script else {
+        composite_norm::write_json(script, out);
+        return;
+    };
+    let mut has_indexed = false;
+    for (k, _) in entries {
+        if jsjson::array_index(k).is_some() {
+            has_indexed = true;
+            break;
+        }
+    }
+    out.push('{');
+    let mut wrote_entity = false;
+    let mut first = true;
+    let mut emit_field = |k: &str, val: &jsjson::JsValue| {
+        if !first {
+            out.push(',');
+        }
+        first = false;
+        jsjson::write_string(k, out);
+        out.push(':');
+        if k == "entity" {
+            let _ = write!(out, "{entity}");
+            wrote_entity = true;
+        } else {
+            composite_norm::write_json(val, out);
+        }
+    };
+    if !has_indexed {
+        for (k, val) in entries {
+            emit_field(k, val);
+        }
+    } else {
+        for (k, val) in jsjson::ordered_entries(entries) {
+            emit_field(k, val);
+        }
+    }
+    if !wrote_entity {
+        if !first {
+            out.push(',');
+        }
+        out.push_str("\"entity\":");
+        let _ = write!(out, "{entity}");
+    }
+    out.push('}');
+}
+
 /// `@dcl/sdk-commands` `getAllComposites` and `collectScriptData`: each entry
 /// of an `asset-packs::Script` value is one instance of that file's module on
 /// its entity, and the instances of one file stay together. `root` is the
 /// scene folder as the bundler sees it.
 pub fn scripts(files: &dyn SceneFiles, root: &str) -> Scripts {
-    use serde_json::Value;
+    use crate::jsjson::JsValue;
+    use std::collections::HashMap;
+
     let mut normalizer = composite_norm::CompositeNormalizer::new();
     let mut out = Scripts::default();
-    let mut modules: Vec<(String, Vec<Value>)> = Vec::new();
-    let mut contained_cache: std::collections::HashMap<String, Result<(), ContainmentError>> =
-        std::collections::HashMap::new();
+    let mut modules: Vec<(String, Vec<(u64, JsValue)>)> = Vec::new();
+    let mut module_index: HashMap<String, usize> = HashMap::new();
+    let mut contained_cache: HashMap<String, Result<(), ContainmentError>> = HashMap::new();
     for rel in find_composites(files) {
         let composite = read_composite_text(files, &rel)
             .map_err(anyhow::Error::msg)
-            .and_then(|raw| normalizer.normalize(&raw))
-            .and_then(|json| Ok(serde_json::from_str::<Value>(&json)?));
+            .and_then(|raw| normalizer.normalize_value(&raw));
         let composite = match composite {
             Ok(composite) => composite,
             Err(err) => {
@@ -172,10 +222,48 @@ pub fn scripts(files: &dyn SceneFiles, root: &str) -> Scripts {
                 continue;
             }
         };
-        let components = composite["components"].as_array().into_iter().flatten();
-        for component in components.filter(|c| c["name"] == "asset-packs::Script") {
-            for (entity_key, entry) in component["data"].as_object().into_iter().flatten() {
-                if entry.get("binary").is_some_and(|v| !v.is_null()) && entry["json"].is_null() {
+        let JsValue::Object(root_fields) = composite else {
+            continue;
+        };
+        let Some(JsValue::Array(components)) = root_fields
+            .into_iter()
+            .find_map(|(k, v)| (k == "components").then_some(v))
+        else {
+            continue;
+        };
+        for component in components {
+            let JsValue::Object(comp_fields) = component else {
+                continue;
+            };
+            let mut is_script = false;
+            let mut data = None;
+            for (k, v) in comp_fields {
+                if k == "name" {
+                    is_script = v.as_str() == Some("asset-packs::Script");
+                } else if k == "data" {
+                    data = Some(v);
+                }
+            }
+            if !is_script {
+                continue;
+            }
+            let Some(JsValue::Object(entries)) = data else {
+                continue;
+            };
+            for (entity_key, entry) in entries {
+                let JsValue::Object(entry_fields) = entry else {
+                    continue;
+                };
+                let mut has_binary = false;
+                let mut json_val = None;
+                for (k, v) in entry_fields {
+                    if k == "binary" {
+                        has_binary = !matches!(v, JsValue::Null);
+                    } else if k == "json" && !matches!(v, JsValue::Null) {
+                        json_val = Some(v);
+                    }
+                }
+                if has_binary && json_val.is_none() {
                     out.skipped.push(format!(
                         "binary asset-packs::Script entry for entity {entity_key} in {rel} is not started by the Rust scene builder and is ignored"
                     ));
@@ -187,8 +275,17 @@ pub fn scripts(files: &dyn SceneFiles, root: &str) -> Scripts {
                     ));
                     continue;
                 };
-                for script in entry["json"]["value"].as_array().into_iter().flatten() {
-                    let Some(path) = script["path"].as_str() else {
+                let Some(JsValue::Object(json_fields)) = json_val else {
+                    continue;
+                };
+                let Some(JsValue::Array(items)) = json_fields
+                    .into_iter()
+                    .find_map(|(k, v)| (k == "value").then_some(v))
+                else {
+                    continue;
+                };
+                for script in items {
+                    let Some(path) = script.get("path").and_then(JsValue::as_str) else {
                         out.skipped.push(format!(
                             "asset-packs::Script entry for entity {entity} in {rel} has a non-string path and is ignored"
                         ));
@@ -209,11 +306,12 @@ pub fn scripts(files: &dyn SceneFiles, root: &str) -> Scripts {
                         out.skipped.push(script_rejection_message(path, &rel, err));
                         continue;
                     }
-                    let mut instance = script.clone();
-                    instance["entity"] = entity.into();
-                    match modules.iter_mut().find(|(file, _)| file == &safe_path) {
-                        Some((_, instances)) => instances.push(instance),
-                        None => modules.push((safe_path, vec![instance])),
+                    if let Some(&idx) = module_index.get(&safe_path) {
+                        modules[idx].1.push((entity, script));
+                    } else {
+                        let idx = modules.len();
+                        module_index.insert(safe_path.clone(), idx);
+                        modules.push((safe_path, vec![(entity, script)]));
                     }
                 }
             }
@@ -223,16 +321,19 @@ pub fn scripts(files: &dyn SceneFiles, root: &str) -> Scripts {
     out.script_paths.dedup();
     let root = root.trim_end_matches(['/', '\\']);
     let mut lines = Vec::new();
+    let mut inst_buf = String::new();
     for (index, (path, instances)) in modules.iter().enumerate() {
         let stem = path.strip_suffix(".tsx").or(path.strip_suffix(".ts"));
         let name = stem
             .unwrap_or(path)
             .replace(|c: char| !c.is_ascii_alphanumeric(), "_");
         let ident = format!("script_{index}_{name}");
-        let file = Value::from(format!("{root}/{path}").replace('\\', "/"));
+        let file = serde_json::Value::from(format!("{root}/{path}").replace('\\', "/"));
         out.imports += &format!("import * as {ident} from {file}\n");
-        for instance in instances {
-            lines.push(format!("  {{ ...{instance}, module: {ident} }}"));
+        for (entity, instance) in instances {
+            inst_buf.clear();
+            write_script_instance(instance, *entity, &mut inst_buf);
+            lines.push(format!("  {{ ...{inst_buf}, module: {ident} }}"));
         }
     }
     if !lines.is_empty() {
@@ -578,9 +679,21 @@ impl StagedScene {
         &self.path
     }
 
-    pub fn commit(mut self, final_scene: &std::path::Path) -> anyhow::Result<()> {
+    pub fn commit(self, final_scene: &std::path::Path) -> anyhow::Result<()> {
+        self.commit_with_sourcemap(final_scene, true)
+    }
+
+    /// Commits the staged scene bundle to `final_scene`. When `check_sourcemap`
+    /// is `false` (production builds emitted without an inline source map),
+    /// skips reading the bundle back from disk before renaming.
+    pub fn commit_with_sourcemap(
+        mut self,
+        final_scene: &std::path::Path,
+        check_sourcemap: bool,
+    ) -> anyhow::Result<()> {
         use anyhow::Context as _;
-        if let Some(final_name) = final_scene.file_name().and_then(|n| n.to_str())
+        if check_sourcemap
+            && let Some(final_name) = final_scene.file_name().and_then(|n| n.to_str())
             && let Ok(content) = std::fs::read_to_string(&self.path)
             && let Some(updated) = rewrite_inline_sourcemap_file(&content, final_name)
         {

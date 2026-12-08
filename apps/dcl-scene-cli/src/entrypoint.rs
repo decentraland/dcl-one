@@ -32,6 +32,13 @@ pub fn generate(
     let user_entry = project.root.join("src/index.ts");
     let safe_entry = serde_json::to_string(&user_entry.display().to_string().replace('\\', "/"))?;
 
+    let walked_scene =
+        (!ignore_composite).then(|| crate::scene_files::SceneDir::walk(&project.root));
+    let composites = walked_scene
+        .as_ref()
+        .map(|s| dcl_scene_authoring::find_composites(s))
+        .unwrap_or_default();
+
     let (content, has_scripts, editor_scene, script_paths, skipped) = if custom_entry {
         (
             format!(";\"use strict\";export * from {safe_entry}"),
@@ -41,8 +48,11 @@ pub fn generate(
             Vec::new(),
         )
     } else {
-        write_all_composites(project, &dir, ignore_composite)?;
-        let scripts = scripts(&project.root, ignore_composite);
+        write_all_composites_from(project, &dir, &composites)?;
+        let scripts = match &walked_scene {
+            Some(scene) => dcl_scene_authoring::scripts(scene, &project.root.display().to_string()),
+            None => Scripts::default(),
+        };
         let has_scripts = !scripts.is_empty();
         let editor_scene = project.is_editor_scene();
         for message in &scripts.skipped {
@@ -64,7 +74,7 @@ pub fn generate(
     let max_composite_entity = if ignore_composite {
         0
     } else {
-        scan_max_composite_entity(&project.root)
+        scan_max_composite_entity_from(&project.root, &composites)
     };
     Ok(Generated {
         dir,
@@ -111,40 +121,27 @@ fn composite_load_error(rel: &str, err: impl Into<anyhow::Error>) -> anyhow::Err
     .into()
 }
 
-fn write_all_composites(project: &Project, dir: &Path, ignore: bool) -> Result<()> {
+fn write_all_composites_from(project: &Project, dir: &Path, composites: &[String]) -> Result<()> {
     let mut lines = Vec::new();
-    if !ignore {
+    if composites.iter().any(|rel| rel == "main.composite") {
         let mut normalizer = dcl_scene_authoring::composite_norm::CompositeNormalizer::new();
-        for path in find_composites(&project.root) {
-            let rel = path
-                .strip_prefix(&project.root)
-                .unwrap_or(&path)
-                .to_string_lossy()
-                .replace('\\', "/");
-            // Only root-level `main.composite` is inlined into the bundle; any
-            // broken non-root composite is reported as a warning via `scripts()`
-            // rather than failing the build (matching `@dcl/sdk-commands` and
-            // `dcl-scene-build`).
-            if rel != "main.composite" {
-                continue;
-            }
-            let raw =
-                std::fs::read_to_string(&path).map_err(|err| composite_load_error(&rel, err))?;
-            let json = normalizer
-                .normalize(&raw)
-                .map_err(|err| composite_load_error(&rel, err))?;
-            lines.push(format!("'{rel}':{json}"));
-        }
+        let rel = "main.composite";
+        let path = project.root.join(rel);
+        let raw = std::fs::read_to_string(&path).map_err(|err| composite_load_error(rel, err))?;
+        let json = normalizer
+            .normalize(&raw)
+            .map_err(|err| composite_load_error(rel, err))?;
+        lines.push(format!("'{rel}':{json}"));
     }
     let content = format!("export const compositeFromLoader = {{{}}}", lines.join(","));
     write_in(dir, "all-composites.js", content)?;
     Ok(())
 }
 
-pub fn scan_max_composite_entity(root: &Path) -> u32 {
+fn scan_max_composite_entity_from(root: &Path, composites: &[String]) -> u32 {
     let mut max = 0u32;
-    for path in find_composites(root) {
-        let Ok(raw) = std::fs::read(&path) else {
+    for rel in composites {
+        let Ok(raw) = std::fs::read(root.join(rel)) else {
             continue;
         };
         let Ok(json) = serde_json::from_slice::<serde_json::Value>(&raw) else {
@@ -167,6 +164,11 @@ pub fn scan_max_composite_entity(root: &Path) -> u32 {
         }
     }
     max
+}
+
+pub fn scan_max_composite_entity(root: &Path) -> u32 {
+    let composites = dcl_scene_authoring::find_composites(&crate::scene_files::SceneDir::new(root));
+    scan_max_composite_entity_from(root, &composites)
 }
 
 /// The `~sdk/script-utils` no-op a scene without the smart-item runtime links
