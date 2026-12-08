@@ -350,6 +350,16 @@ sysinfo = { version = "0.34.2", default-features = false, features = [
   "system",
 ] }
 cap = "0.1.2"
+# error reports for the desktop build (`analytics::error_reports`); `transport` is reqwest on native-tls,
+# the TLS stack the workspace already links, and no rustls or minidump helper comes with it
+sentry = { version = "0.49", default-features = false, features = [
+  "backtrace",
+  "contexts",
+  "debug-images",
+  "panic",
+  "release-health",
+  "transport",
+] }
 winreg = "0.50"
 uuid = { version = "1.23", features = ["v4"] }
 build-time = "0.1.3"

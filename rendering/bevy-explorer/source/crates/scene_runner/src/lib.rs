@@ -77,6 +77,7 @@ use dcl_component::ComponentNameRegistry;
 
 pub mod asset_preload;
 pub mod automatic_testing;
+mod error_scene;
 mod loop_pacing;
 pub mod visible_content_bytes;
 mod voice_block;
@@ -519,6 +520,10 @@ impl Plugin for SceneRunnerPlugin {
             load_timing::report_scene_load_times.in_set(SceneSets::PostLoop),
         );
         app.add_systems(Update, log_app_errors.in_set(SceneSets::PostLoop));
+        app.add_systems(
+            Update,
+            error_scene::report_current_scene.in_set(SceneSets::PostLoop),
+        );
         app.add_systems(Update, set_ui_constraints.in_set(SceneSets::PostLoop));
 
         app.add_systems(
@@ -2161,7 +2166,11 @@ fn receive_scene_updates(
                     if let Ok(mut context) = scenes.get_mut(root) {
                         context.state = SceneState::Broken;
                         let timestamp = context.total_runtime + 1.0;
-                        error!("[{scene_id:?} @ {}] error: {message}", context.tick_number);
+                        error!(
+                            target: console::log_ring::SCENE_ERROR_TARGET,
+                            "[{scene_id:?} @ {}] error: {message}",
+                            context.tick_number
+                        );
                         context.log(SceneLogMessage {
                             timestamp,
                             level: SceneLogLevel::SystemError,

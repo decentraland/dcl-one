@@ -4,6 +4,8 @@ mod badges;
 mod commerce_wire;
 pub mod crash;
 pub mod data_definition;
+mod error_context;
+pub mod error_reports;
 pub mod feature_flags;
 pub mod frame;
 pub mod in_world;
