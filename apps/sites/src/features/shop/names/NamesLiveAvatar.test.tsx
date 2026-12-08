@@ -4,7 +4,7 @@ import "../test-setup";
 // preview is asked for, and the picture it shows until the preview has drawn.
 
 import { act, cleanup, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { ChromeAuthContext, type ChromeAuth } from "@dcl/one-ui";
 import { ShopHarness } from "../land/testkit-react";
 import { stubClient } from "../land/testkit";
@@ -113,6 +113,27 @@ describe("when it starts", () => {
     });
     idle();
     expect(frame()).not.toBeNull();
+  });
+
+  it.each([
+    ["during the idle wait", "complete"],
+    ["before the page's load event", "loading"],
+  ] as const)("unmounted %s: it never starts and leaves no wait behind", (_, state) => {
+    setReadyState(state);
+    const error = vi.spyOn(console, "error");
+    onTestFinished(() => error.mockRestore());
+    const { unmount } = live();
+    expect(vi.getTimerCount()).toBe(1);
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
+    setReadyState("complete");
+    act(() => {
+      window.dispatchEvent(new Event("load"));
+      vi.runAllTimers();
+    });
+    expect(vi.getTimerCount()).toBe(0);
+    expect(document.querySelector("iframe")).toBeNull();
+    expect(error).not.toHaveBeenCalled();
   });
 });
 

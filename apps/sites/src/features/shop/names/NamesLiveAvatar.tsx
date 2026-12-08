@@ -1,16 +1,26 @@
 // The signed-in visitor's live avatar in the NAMEs hero: the wearable-preview drawing their profile in the snapshot's
 // box, with the hero's fixed camera so it stands where the snapshot does. Babylon only: Unity frames the avatar larger
-// (the crop would cut its head off) and costs ~18 MB on a first visit. It starts once the page has loaded and gone
-// idle, so it never competes with the first paint, and not at all without WebGL, with Data Saver on or on a 2G/3G
-// connection: there the snapshot stays. Until the preview has drawn, and if it fails, the snapshot is what shows.
+// (the crop would cut its head off) and costs ~18 MB on a first visit. It starts after the page's load event (or 10 s,
+// if it hasn't fired) and an idle callback, so it doesn't compete with the page's own loading, and not at all without
+// WebGL, with Data Saver on or on a 2G/3G connection: there the snapshot stays. Until the preview has drawn, and if it
+// fails, the snapshot is what shows.
 
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { SHOP_NAMES_HERO_CAMERA } from "@dcl/one-ui";
 import { AvatarStage } from "@dcl/one-ui/apps/shop/preview";
 import { afterLoadIdle } from "@/data/lib/creators/idle";
 import { pickRenderer } from "../detail/lib/pickRenderer";
 
 type Connection = { saveData?: boolean; effectiveType?: string };
+
+/**
+ * The wearable-preview camera (Babylon) that frames the live avatar as the full-body snapshot frames it, so the swap
+ * from the snapshot doesn't jump: the head at the same height and the same size whatever the outfit. Without it
+ * Babylon fits its camera to each outfit. Calibrated to `.stage` in `ShopNamesHero.module.css`, the 1:2 box the
+ * snapshot fills (473x946 on desktop, 288x576 up to 1535px, 349x698 on phones). The framing is relative to that box,
+ * so one camera serves every size; a change to the box's proportions, or to the snapshot's framing inside it, needs a
+ * new calibration.
+ */
+const NAMES_HERO_CAMERA = { disableAutoCenter: true, offsetY: 0.95, zoomScale: 0.676 } as const;
 
 /** The connections that keep the snapshot (Network Information API `effectiveType`). */
 const SLOW_CONNECTIONS = new Set(["slow-2g", "2g", "3g"]);
@@ -37,7 +47,7 @@ export default function NamesLiveAvatar({ account, snapshot }: { account: string
       type: "avatar" as const,
       disableBackground: true,
       disableFadeEffect: true,
-      ...SHOP_NAMES_HERO_CAMERA,
+      ...NAMES_HERO_CAMERA,
     }),
     [account],
   );
