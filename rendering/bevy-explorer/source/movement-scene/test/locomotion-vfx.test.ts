@@ -21,7 +21,6 @@ import {
   DUST_SIDES as BAKED_SIDES, DUST_TILES, dustFile, LUMP_OPACITY, LUMP_SIZE, RING_OPACITY, RING_SIDES as BAKED_RING_SIDES,
   RING_SIZE, ringFile,
 } from '../tools/textures'
-import { REFERENCE } from './fixtures/reference-vfx'
 import { DT, model, on, Player } from './player'
 import { seeded } from './random'
 import { Heard, name, Scene, STEP } from './scene'
@@ -1102,23 +1101,29 @@ function rollsInTurn(count: number, tick: (now: number) => void, burst: (k: numb
   return rolls
 }
 
-// Each set of emitters that take turns: n rolls spread evenly across ROLL_ARC about upright, and each burst's at least
-// a third of the arc from the one before it, round to the first again.
+// Each set of emitters that take turns: n rolls spread evenly across ROLL_ARC about upright; each burst's at least a
+// third of the arc from the one before it, round to the first again, and of two turns in a row at least one more than
+// that, so the rolls never creep one way like a slow spin; and each burst's across upright from the one two before it,
+// so a foot's emitters, which take every other turn, and the emitters that share a sheet roll both ways.
 function assertRolledApart(effect: string, rolls: number[], n: number) {
   const set = [...new Set(rolls.map((r) => r.toFixed(6)))].map(Number).sort((a, b) => a - b)
   assert.equal(set.length, n, `${effect}: a roll of its own for each of ${n} emitters, rolls ${rolls.map((r) => r.toFixed(1))}`)
   set.forEach((r, i) => assert.ok(Math.abs(r - ROLL_ARC * (i / (n - 1) - 0.5)) < 1e-6,
     `${effect}: rolls ${set.map((x) => x.toFixed(1))} spread evenly across ${ROLL_ARC} degrees about upright`))
+  const rolled = (k: number) =>
+    `${effect}: bursts up to ${k} rolled ${rolls.slice(Math.max(k - 2, 0), k + 1).map((r) => r.toFixed(1))} degrees`
   for (let k = 1; k < rolls.length; k++) {
-    assert.ok(rollGap(rolls[k], rolls[k - 1]) >= ROLL_ARC / 3 - 1e-6,
-      `${effect}: bursts ${k - 1} and ${k} rolled ${rolls[k - 1].toFixed(1)} and ${rolls[k].toFixed(1)} degrees`)
+    assert.ok(rollGap(rolls[k], rolls[k - 1]) >= ROLL_ARC / 3 - 1e-6, rolled(k))
+    if (k < 2) continue
+    const turns = [rollGap(rolls[k], rolls[k - 1]), rollGap(rolls[k - 1], rolls[k - 2])]
+    assert.ok(Math.max(...turns) > ROLL_ARC / 3 + 1e-6, rolled(k))
+    assert.ok(rolls[k] * rolls[k - 2] < 0, rolled(k))
   }
 }
 
 test("each emitter rolls its lumps its own way, apart from the emitters before and after it in turn, and none spins, as the reference client's lumps do not", () => {
-  // the reference client's lumps: meshes all turned the same way, none spinning
-  assert.equal(REFERENCE.lumps.code.angularVelocity, 0)
-  const pools = [['jump dust', DUST, DUST_INTERVAL], ['air jump ring', RING, AIR_JUMP_COOLDOWN]] as const
+  // the reference client's lumps are meshes all turned the same way, none spinning: no emitter sets a spin
+  const pools = [['jump dust', DUST], ['air jump ring', RING]] as const
   for (const [effect, pool] of pools) {
     const emitters = new BurstEmitters(pool)
     const before = new Set([...engine.getEntitiesWith(ParticleSystem)].map(([entity]) => entity))

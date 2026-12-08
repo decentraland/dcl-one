@@ -106,13 +106,19 @@ export const ROLL_ARC = 60;
 // footstep dust's two feet take turns, so a gait's emitters on both feet are one set.
 type Turn = { first: number; step: number; of: number };
 
-// degrees clockwise on screen: the start roll of the emitter in place `k` of `n` that take turns, the last one's turn
-// followed by the first's. The n rolls lie evenly across ROLL_ARC, dealt so that each lies at least a third of the arc
-// from those of the places before and after it.
+// degrees clockwise on screen: the start roll of the emitter in place `k` of an even number `n` that take turns, the
+// last one's turn followed by the first's. The n rolls lie evenly across ROLL_ARC, the lower half one side of upright
+// and the upper half the other. The places take the halves two at a time (lower, upper, upper, lower, and so on), each
+// half in its order, so each place rolls the other way from the place two after it: a foot's emitters, which take
+// every other turn, and a pool's emitters that share a sheet, every other one, roll both ways. In a set of four, as
+// every pool's and every gait's is, the rolls in turn are -30, +10, +30 and -10 degrees: each at least a third of the
+// arc from the one before it, and of two turns in a row one is twice that, so the rolls never creep one way.
 export function emitterRoll(k: number, n: number): number {
   if (n < 2) return 0;
   const place = k % n;
-  const spread = place % 2 === 0 ? place / 2 : Math.ceil(n / 2) + (place - 1) / 2;
+  const quarter = place % 4;
+  const upper = quarter === 1 || quarter === 2;
+  const spread = (upper ? n / 2 : 0) + 2 * Math.floor(place / 4) + (quarter < 2 ? 0 : 1);
   return ROLL_ARC * (spread / (n - 1) - 0.5);
 }
 

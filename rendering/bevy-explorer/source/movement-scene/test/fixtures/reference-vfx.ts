@@ -18,11 +18,6 @@ export type Range = [number, number]
 export const FRAME_SPACING_MS = 67
 
 export const REFERENCE = {
-  // every lump of the dust and the ring: a mesh turned as the others are, set no start angle and no angular velocity,
-  // and the simulation integrates none (degrees, degrees per second)
-  lumps: {
-    code: { startAngle: 0, angularVelocity: 0 },
-  },
   walk: {
     code: { lifetime: [0.1, 0.3] as Range },
     seen: { lumpSize: [0.06, 0.22] as Range }, // one lump

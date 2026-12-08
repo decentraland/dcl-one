@@ -172,15 +172,15 @@ export class AvatarSounds {
   }
 
   // The latest of its marks the clip `src` crossed since the last tick, its index in `marks` and the playback time (s)
-  // since it, or undefined when it crossed none. A clip that starts part way, at the `start` the tick publishes, counts its marks from there; one
-  // published with no start, from its first frame. Until the engine reports the clip, the ticks that publish no start
-  // keep the start it was published at. A tick that restarts the clip while it plays counts from its start too: the
-  // tick reads the report of the old run's last frame, whose crossed mark still sounds, and the next report is of the
-  // restart.
+  // since it, or undefined when it crossed none. A clip that starts part way, at the `start` the tick publishes, counts
+  // its marks from there; one published with no start, from its first frame. Until the engine reports the clip, the
+  // ticks that publish no start keep the start it was published at. A tick that restarts the clip while it plays counts
+  // from its start too: the tick reads the report of the old run's last frame, whose crossed mark still sounds, and the
+  // next report is of the restart.
   private markCrossed(t: SoundTick, src: string, marks: number[]): { mark: number; since: number } | undefined {
     const { start, played } = t;
     if (played === undefined || played.src !== src || start !== undefined) {
-      const since = start !== undefined && played?.src === src && this.trackedSrc === src
+      const crossed = start !== undefined && played?.src === src && this.trackedSrc === src
         ? latestMarkCrossed(this.trackedTime, played.playbackTime, played.duration, marks) : undefined;
       // A tick publishes `start` only as it takes up its clip, so the ticks after it keep that start until the engine
       // reports the clip, rather than count from 0. A pose with neither step marks nor the slide's ends the tracked clip
@@ -192,7 +192,7 @@ export class AvatarSounds {
         this.trackedSrc = src;
         this.trackedTime = start ?? 0;
       }
-      return since;
+      return crossed;
     }
     const cur = played.playbackTime;
     const prev = this.trackedSrc === src ? this.trackedTime : cur;
