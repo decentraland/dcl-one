@@ -50,6 +50,19 @@ class CiLocalTest(unittest.TestCase):
                 with self.subTest(hook=hook.__name__, changed=changed):
                     self.assertEqual([s.name for s in hook(changed)], names)
 
+    def test_a_step_that_checked_nothing_passes_and_is_not_cached(self):
+        self.assertIn(f'--unchecked-exit {ci.MIGRATION_STEPS.unchecked}', ci.MIGRATION_STEPS.command)
+        with tempfile.TemporaryDirectory() as folder, patch.object(ci, 'STATE', Path(folder)), \
+                patch.object(ci, 'TREE', Path(folder)), patch.object(ci, 'git', return_value='tree'), \
+                patch.object(ci, 'nix_env', return_value=None), patch('sys.stdout', io.StringIO()):
+            stamps = Path(folder) / 'passed' / 'tree'
+            unchecked = ci.Step('unchecked', 'exit 75', tools=(), unchecked=75)
+            self.assertTrue(ci.run_steps('test', 'HEAD', [unchecked]))
+            self.assertFalse(stamps.exists(), 'a pass that checked nothing is not cached')
+            self.assertTrue(ci.run_steps('test', 'HEAD', [ci.Step('checked', 'exit 0', tools=(), unchecked=75)]))
+            self.assertEqual(len(list(stamps.iterdir())), 1)
+            self.assertFalse(ci.run_steps('test', 'HEAD', [ci.Step('failing', 'exit 1', tools=(), unchecked=75)]))
+
     def test_clippy_runs_from_the_catalyst_folder_and_lints_scene_cli_only_changes(self):
         steps = {s.name: s.command for s in ci.pre_push_steps({'services/catalyst/src/lib.rs'})}
         prefix = f'cd services/catalyst && {ci.CATALYST_V8} && cargo clippy --locked '
