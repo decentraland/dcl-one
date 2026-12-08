@@ -39,7 +39,9 @@
 //! `ops.file_publications` ([`PgLedger`]): one row per `(namespace, key)`
 //! with the SHA-256 and size of the body published there and a generation
 //! that every write of a digest draws anew from a sequence, so a value never
-//! returns. Retiring a key holds its row, removes the file, syncs
+//! returns. Every key is immutable: the asset-bundle manifests, which their
+//! producer rewrites in place, are rows of their own ([`manifests`]) and
+//! never files here. Retiring a key holds its row, removes the file, syncs
 //! the directory and deletes the row in one transaction; a retirement that
 //! fails after its removal leaves a row with no file, which the next
 //! publication refills and the next retirement deletes. A publication of
@@ -92,11 +94,8 @@
 //! caller's error. Each publication and retirement runs in a task
 //! of its own: a caller that goes away does not end it half way.
 //!
-//! The row is authoritative; readers serve the file on the mount. A mutable
-//! publication ([`PublishedStore::replace`], the asset-bundle manifests)
-//! renames its synced staged file over the key and records nothing: the
-//! upstream rewrites manifests in place, and the last writer wins. Reading
-//! never changes the store: [`PublishedStore::read_verified`] reports
+//! The row is authoritative; readers serve the file on the mount.
+//! Reading never changes the store: [`PublishedStore::read_verified`] reports
 //! a file that fails its check absent and leaves it where it is. A read
 //! tells a file that is not there from one it could not read
 //! ([`Unreadable`]): on a mount shared over NFS, a descriptor of a file
@@ -254,6 +253,9 @@ pub struct Row {
     pub generation: i64,
 }
 
+/// A fact [`PublishedStore::retire_unless`] reads under a key's hold.
+pub type KeptCheck = std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool>> + Send>>;
+
 /// The authority over which bytes each immutable key holds.
 #[async_trait::async_trait]
 pub trait Ledger: Send + Sync + std::fmt::Debug {
@@ -264,10 +266,23 @@ pub trait Ledger: Send + Sync + std::fmt::Debug {
     /// replica, until the hold is settled or dropped (dropping it changes
     /// nothing), and reports what was recorded before.
     async fn hold(&self, namespace: &str, key: &str) -> Result<Box<dyn Hold>>;
+    /// At most `limit` keys of the namespace's committed rows after `after`
+    /// in key order (`None`: from the first), read without a lock.
+    async fn keys_after(
+        &self,
+        namespace: &str,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<String>>;
     /// The first key of the namespace's committed rows at or after `from`
     /// in byte order, read without a lock: it starts with `from` exactly
     /// when some key does.
     async fn first_from(&self, namespace: &str, from: &str) -> Result<Option<String>>;
+    /// This ledger as the in-process one, for the fakes that hold its keys.
+    #[cfg(test)]
+    fn memory(&self) -> Option<&MemoryLedger> {
+        None
+    }
 }
 
 /// A held key of a [`Ledger`].
@@ -367,6 +382,25 @@ impl Ledger for PgLedger {
             Some(columns) => row_of(namespace, key, columns),
             None => Ok(None),
         }
+    }
+
+    async fn keys_after(
+        &self,
+        namespace: &str,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<String>> {
+        sqlx::query_scalar(
+            "SELECT key FROM ops.file_publications \
+             WHERE namespace = $1 AND ($2::text IS NULL OR key > $2) AND sha256 IS NOT NULL \
+             ORDER BY key LIMIT $3",
+        )
+        .bind(namespace)
+        .bind(after)
+        .bind(i64::try_from(limit).context("a batch too large")?)
+        .fetch_all(&self.pool)
+        .await
+        .with_context(|| format!("listing the publication rows of {namespace}"))
     }
 
     async fn first_from(&self, namespace: &str, from: &str) -> Result<Option<String>> {
@@ -576,6 +610,9 @@ pub(crate) struct Faults {
     pub(crate) hash_read_fails: std::sync::atomic::AtomicUsize,
     /// Reopens of a present key under a hold that fail with `ESTALE`.
     pub(crate) reopen_fails: std::sync::atomic::AtomicUsize,
+    /// A lookup of a missing key by path reports a file, as a stale cached
+    /// attribute does after another host removed it; an open sees the truth.
+    pub(crate) stale_present: std::sync::atomic::AtomicBool,
 }
 
 #[cfg(test)]
@@ -971,15 +1008,56 @@ impl PublishedStore {
                     false => anyhow::Error::new(Occupied).context(refused),
                 })
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Entry::Absent),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                #[cfg(test)]
+                if self
+                    .faults
+                    .stale_present
+                    .load(std::sync::atomic::Ordering::SeqCst)
+                {
+                    return Ok(Entry::File(target));
+                }
+                Ok(Entry::Absent)
+            }
             Err(e) => Err(e).with_context(|| format!("inspecting {}", target.display())),
         }
     }
 
     /// Whether a lookup by path finds the key's file. On a shared mount it
-    /// may answer from a cached attribute.
+    /// may answer from a cached attribute; [`Self::opens`] asks the server.
     pub fn contains(&self, rel: &str) -> bool {
         matches!(self.entry(rel, false), Ok(Entry::File(_)))
+    }
+
+    /// Whether an open of the key's file finds a regular file: an open
+    /// revalidates with the server where a lookup by path may answer from a
+    /// cache after another host removed the file. An open that fails is no.
+    pub fn opens_blocking(&self, rel: &str) -> bool {
+        let Ok(Entry::File(path)) = self.entry(rel, false) else {
+            return false;
+        };
+        open_no_follow(&path)
+            .and_then(|file| file.metadata())
+            .is_ok_and(|md| md.is_file())
+    }
+
+    /// [`Self::opens_blocking`] off the async runtime; an open that cannot
+    /// run is no.
+    pub async fn opens(&self, rel: &str) -> bool {
+        let store = self.clone();
+        let rel = rel.to_string();
+        tokio::task::spawn_blocking(move || store.opens_blocking(&rel))
+            .await
+            .unwrap_or(false)
+    }
+
+    /// [`Self::contains`] off the async runtime; a lookup that cannot run is no.
+    pub async fn present(&self, rel: &str) -> bool {
+        let store = self.clone();
+        let rel = rel.to_string();
+        tokio::task::spawn_blocking(move || store.contains(&rel))
+            .await
+            .unwrap_or(false)
     }
 
     /// The published bytes; `None` when the key has no file, can have none
@@ -1071,6 +1149,12 @@ impl PublishedStore {
             .read(self.namespace, rel)
             .await?
             .map(|row| row.record))
+    }
+
+    /// At most `limit` recorded keys after `after` in key order (`None`:
+    /// from the first): a plain read, no lock.
+    pub async fn recorded_keys(&self, after: Option<&str>, limit: usize) -> Result<Vec<String>> {
+        self.ledger.keys_after(self.namespace, after, limit).await
     }
 
     /// Whether the ledger records a key that starts with `prefix`: a plain
@@ -1506,27 +1590,6 @@ impl PublishedStore {
         sync_dir(dir)
     }
 
-    /// Publishes `bytes` under the mutable key `rel`, replacing what it
-    /// held, unrecorded (see the module docs for what a reader may see).
-    pub fn replace(&self, rel: &str, bytes: &[u8]) -> Result<()> {
-        self.entry(rel, true)?;
-        let target = self.root.join(rel);
-        let parent = target.parent().context("a published key has a parent")?;
-        let staged = self.stage(bytes)?;
-        if let Err(e) = std::fs::rename(&staged, &target) {
-            let _ = std::fs::remove_file(&staged);
-            return Err(e).with_context(|| format!("replacing {}", target.display()));
-        }
-        sync_dir(parent).with_context(|| format!("syncing {}", parent.display()))
-    }
-
-    /// [`Self::replace`] off the async runtime.
-    pub async fn replace_async(&self, rel: &str, bytes: bytes::Bytes) -> Result<()> {
-        let store = self.clone();
-        let rel = rel.to_string();
-        blocking(move || store.replace(&rel, &bytes)).await
-    }
-
     /// Renames `bytes` over `rel` with no hold and no record: a test's
     /// stand-in for a file another writer left.
     #[cfg(test)]
@@ -1643,15 +1706,27 @@ impl PublishedStore {
     /// hold older than [`HOLD_BUDGET`], or one whose session ended, removes
     /// nothing. Nothing calls this on a byte budget or pod eviction.
     pub async fn retire(&self, rel: &str) -> Result<bool> {
+        self.retire_with(rel, None).await
+    }
+
+    /// [`Self::retire`] unless `kept`, asked under the key's hold, answers
+    /// true: then nothing is removed and the answer is `Ok(false)`. A writer
+    /// that holds the key's row `FOR SHARE` in the transaction of the fact
+    /// `kept` reads is waited for, so `kept` sees that fact committed.
+    pub async fn retire_unless(&self, rel: &str, kept: KeptCheck) -> Result<bool> {
+        self.retire_with(rel, Some(kept)).await
+    }
+
+    async fn retire_with(&self, rel: &str, kept: Option<KeptCheck>) -> Result<bool> {
         anyhow::ensure!(valid_key(rel), "invalid published key {rel:?}");
         let store = self.clone();
         let rel = rel.to_string();
-        tokio::spawn(async move { store.retire_held(&rel).await })
+        tokio::spawn(async move { store.retire_held(&rel, kept).await })
             .await
             .context("retirement task")?
     }
 
-    async fn retire_held(&self, rel: &str) -> Result<bool> {
+    async fn retire_held(&self, rel: &str, kept: Option<KeptCheck>) -> Result<bool> {
         // A writer like a publication, permit before hold.
         let _permit = self
             .writers
@@ -1659,6 +1734,19 @@ impl PublishedStore {
             .await
             .context("publication writers closed")?;
         let mut hold = self.ledger.hold(self.namespace, rel).await?;
+        if let Some(kept) = kept {
+            match kept.await {
+                Ok(false) => {}
+                Ok(true) => {
+                    let_go(hold, rel).await;
+                    return Ok(false);
+                }
+                Err(e) => {
+                    let_go(hold, rel).await;
+                    return Err(e);
+                }
+            }
+        }
         let held_at = std::time::Instant::now();
         let stale = self.stale_lookup();
         // A lookup may answer from a stale cached miss; a listing asks the
@@ -1877,7 +1965,7 @@ fn sync_dir(dir: &Path) -> std::io::Result<()> {
 /// [`Hold::delete`] removes the row.
 #[cfg(test)]
 #[derive(Debug, Default)]
-pub(crate) struct MemoryLedger {
+pub struct MemoryLedger {
     locks: parking_lot::Mutex<std::collections::HashMap<MemoryKey, Arc<tokio::sync::Mutex<()>>>>,
     rows: MemoryRows,
     generation: Arc<std::sync::atomic::AtomicI64>,
@@ -1895,6 +1983,27 @@ impl MemoryLedger {
     pub(crate) fn shared() -> Arc<dyn Ledger> {
         Arc::new(Self::default())
     }
+
+    /// Holds `keys` of `namespace`, in key order, until the guards drop,
+    /// and answers whether each has a row: a reader's `FOR SHARE`.
+    pub(crate) async fn hold_present(
+        &self,
+        namespace: &str,
+        keys: &[String],
+    ) -> (Vec<tokio::sync::OwnedMutexGuard<()>>, bool) {
+        let mut keys = keys.to_vec();
+        keys.sort_unstable();
+        keys.dedup();
+        let mut held = Vec::new();
+        let mut present = true;
+        for key in keys {
+            let id = (namespace.to_string(), key);
+            let lock = self.locks.lock().entry(id.clone()).or_default().clone();
+            held.push(lock.lock_owned().await);
+            present &= self.rows.lock().contains_key(&id);
+        }
+        (held, present)
+    }
 }
 
 /// A ledger whose database is unreachable: every read and hold fails.
@@ -1910,6 +2019,10 @@ impl Ledger for DownLedger {
     }
 
     async fn hold(&self, _namespace: &str, _key: &str) -> Result<Box<dyn Hold>> {
+        anyhow::bail!("the publication ledger is unreachable")
+    }
+
+    async fn keys_after(&self, _: &str, _: Option<&str>, _: usize) -> Result<Vec<String>> {
         anyhow::bail!("the publication ledger is unreachable")
     }
 
@@ -1944,6 +2057,22 @@ impl Ledger for MemoryLedger {
         }))
     }
 
+    async fn keys_after(
+        &self,
+        namespace: &str,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<String>> {
+        Ok(self
+            .rows
+            .lock()
+            .keys()
+            .filter(|(ns, key)| ns == namespace && after.is_none_or(|after| key.as_str() > after))
+            .map(|(_, key)| key.clone())
+            .take(limit)
+            .collect())
+    }
+
     async fn first_from(&self, namespace: &str, from: &str) -> Result<Option<String>> {
         Ok(self
             .rows
@@ -1951,6 +2080,10 @@ impl Ledger for MemoryLedger {
             .keys()
             .find(|(ns, key)| ns == namespace && key.as_str() >= from)
             .map(|(_, key)| key.clone()))
+    }
+
+    fn memory(&self) -> Option<&MemoryLedger> {
+        Some(self)
     }
 }
 
@@ -2004,6 +2137,8 @@ impl Hold for MemoryHold {
         Ok(())
     }
 }
+
+pub mod manifests;
 
 /// A Postgres-only test found no `CATALYST_TEST_DATABASE_URL`: skipped
 /// locally, a failure in CI, where a skipped test would pass unseen.

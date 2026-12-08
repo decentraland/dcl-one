@@ -1109,7 +1109,8 @@ CREATE TABLE ops.blob_handoff_pins (
 -- tombstone step keeps such rows, and its unused `retired_at` column, until
 -- each key is published or retired again). One row per published file: at
 -- most the bundles and tiles a node publishes; publications are a few writes
--- a minute.
+-- a minute. The hourly holding sweep walks the asset-bundle rows by primary
+-- key in batches of 1,000.
 CREATE SEQUENCE ops.file_publication_generation AS bigint;
 CREATE TABLE ops.file_publications (
     namespace text NOT NULL,
@@ -1126,6 +1127,66 @@ CREATE TABLE ops.file_publications (
         OR (sha256 IS NOT NULL AND size IS NOT NULL AND length(sha256) = 32 AND size >= 0)
     )
 );
+
+-- The asset-bundle manifests of held entities (`explore::publication::manifests`),
+-- kept as rows, not files: one per `manifest/<entityId>_<platform>.json`
+-- with the producer's bytes as fetched. Written when a held entity's
+-- manifest is first fetched or converted, on reconversion and on removal: a
+-- few a minute. Read by primary key: `generation` alone before a fetch (at
+-- most one a minute per key and replica), `body` with `sha256` when no source
+-- answers and the replica's memory copy is gone; a body that does not hash to
+-- its `sha256` is not served. A writer stores its bytes in one
+-- statement, only while `generation` is the one it read before it fetched;
+-- every write and retirement draws it from `ops.file_publication_generation`.
+-- A retirement leaves a tombstone (no body, `retired_at` set) that the hourly
+-- staging-sweep job deletes after 7 days through the partial index. The
+-- hourly holding sweep joins `entity_id` against the catalogues, one
+-- statement over the live rows; nothing else reads by `entity_id`, so it has
+-- no index. `revision` is reserved for the manifest's
+-- `date`; nothing orders by it. Bodies were 0.2-32 KB in a sample of 20.
+-- `assets` is the shared bundle key (`<version>/assets/<file>`) of every
+-- file the manifest lists, written with the body; the tombstone of a denied
+-- entity keeps it, one merely not held drops it. A denial retires each
+-- shared bundle of the list that no live row lists: one probe of the GIN
+-- index per bundle, at the denial and in every holding sweep while the
+-- tombstone is kept. A live row without a list (a row step 0134 added the
+-- column to) reads as listing every bundle, so none is retired while one is left; the
+-- holding sweep fills it from its body, or its next write does. A write locks the `ops.file_publications` rows of the
+-- shared bundles it relied on `FOR SHARE` in its transaction, which orders
+-- it against such a retirement.
+-- No FK: a manifest outlives its entity's holding until the sweep.
+CREATE TABLE ops.asset_bundle_manifests (
+    key text NOT NULL,
+    entity_id text NOT NULL,
+    body bytea,
+    sha256 bytea,
+    revision timestamp without time zone,
+    generation bigint NOT NULL,
+    published_at timestamp without time zone NOT NULL DEFAULT now(),
+    retired_at timestamp without time zone,
+    assets text[],
+    CONSTRAINT asset_bundle_manifests_pkey PRIMARY KEY (key),
+    CONSTRAINT asset_bundle_manifests_key_check CHECK (length(key) BETWEEN 1 AND 2048),
+    CONSTRAINT asset_bundle_manifests_entity_id_check CHECK (length(entity_id) BETWEEN 1 AND 128),
+    CONSTRAINT asset_bundle_manifests_body_check CHECK (
+        (body IS NULL AND sha256 IS NULL AND retired_at IS NOT NULL)
+        OR (body IS NOT NULL AND sha256 IS NOT NULL AND retired_at IS NULL
+            AND octet_length(body) BETWEEN 1 AND 4194304 AND length(sha256) = 32)
+    )
+);
+-- The tombstone sweep's scan: tombstones only, oldest first.
+CREATE INDEX asset_bundle_manifests_retired_at_idx ON ops.asset_bundle_manifests (retired_at)
+    WHERE retired_at IS NOT NULL;
+-- Whether a live row lists a shared bundle (`assets @> ARRAY[$1]`).
+CREATE INDEX asset_bundle_manifests_assets_idx ON ops.asset_bundle_manifests USING gin (assets)
+    WHERE retired_at IS NULL;
+-- The live rows without a list: none once every row was written again.
+CREATE INDEX asset_bundle_manifests_unlisted_idx ON ops.asset_bundle_manifests (key)
+    WHERE retired_at IS NULL AND assets IS NULL;
+-- The denied tombstones that still list shared bundles, in key order: the
+-- holding sweep's batches.
+CREATE INDEX asset_bundle_manifests_denied_idx ON ops.asset_bundle_manifests (key)
+    WHERE retired_at IS NOT NULL AND assets IS NOT NULL;
 
 -- The bake queue of the imposter publications (`explore::imposters::bake_rows`):
 -- one row per tile of the bake realm that a replica missed. `queued`: any

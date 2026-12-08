@@ -859,11 +859,11 @@ that cannot be published is served without being kept.
   said otherwise) sets `generation` from the sequence
   `ops.file_publication_generation`, so a value never returns. The sequence
   starts at 1; the column's default, 0, is what a row holds until a write
-  draws a value for it. Every recorded key is immutable: a bundle, an
-  `LOD/…` key, an entity file, an imposter archive. The asset-bundle
-  manifests, which their producer rewrites in place, are mutable files on
-  the mount that the ledger does not record (see "What the bundle store
-  keeps").
+  draws a value for it. Every key is immutable: a bundle, an `LOD/…` key, an
+  entity file, an imposter archive. The asset-bundle manifests, which their
+  producer rewrites in place, are rows of `ops.asset_bundle_manifests`
+  ("Asset-bundle manifests workload") and never files; a file under
+  `manifest/` on a mount is not read.
 - **A publication.** A key is at most 1,024 bytes (the row allows 2,048),
   each segment at most 255 bytes and none starting with a dot; any other key
   is refused before anything is staged. The writer stages its bytes under the
@@ -941,27 +941,27 @@ that cannot be published is served without being kept.
   with no file: it is the caller's error, the next publication of the key
   refills the file and the next retirement deletes the row. A publication
   that read the row before the retirement finds it gone under its hold and
-  starts again. No route retires a key: a published file stays until it is
-  retired explicitly.
+  starts again. Two callers retire: a request for a key of a denied entity,
+  and the holding sweep (both under "What the bundle store keeps").
 - **Staging.** A writer renames its staged file within 15 minutes of staging
   it, the waits for a writer permit and for the row included; past that it
   renames nothing and removes the file. Each store removes regular files
   directly under `.staging/` older than 24 hours when it opens, and an hourly
-  job on each pod runs the same sweep (`ab-cdn-staging-sweep` and
-  `imposters-staging-sweep`,
+  job on each pod runs the same sweep (`ab-cdn-staging-sweep`, which also
+  deletes old manifest tombstones, and `imposters-staging-sweep`,
   `PublishedStore::spawn_staging_sweep`), so a dead writer's file stays at
   most about 25 hours.
   Since no live writer's file is older than 15 minutes, a sweep from any pod
   never removes one. It never touches `.quarantined/`. Keys never name a
   dot-prefixed segment, so neither directory is read or served.
 - **Reads** of a stored file never touch the table. A bundle fetched from the
-  upstream on a miss is served as fetched; when its publication finds other
-  bytes recorded, the published file stays, the conflict is logged and the
-  body is not remembered. An imposter archive fetched from the upstream reads
-  the row of its upstream realm's key (primary key, no lock;
-  `prefer_published`) before it is served, and on a digest mismatch serves
-  the published archive when it passes its check and 503 when it could not be
-  read. A ledger that cannot be read leaves the fetched archive. An imposter request's realm is resolved through the realm table
+  upstream on a miss reads its key's row (primary key, no lock) before it is
+  served; when the row records other bytes, the published file is served
+  instead, and 503 when it could not be read. An imposter archive fetched
+  from the upstream reads the row of its upstream realm's key the same way
+  (`prefer_published`), and on a digest mismatch serves the published archive
+  when it passes its check and 503 when it could not be read. A ledger that
+  cannot be read leaves the fetched body or archive. An imposter request's realm is resolved through the realm table
   (`BVIMPOSTERS_REALMS`, with the node's own addresses of the main realm
   under `PUBLIC_URL` (`<PUBLIC_URL>`, `<PUBLIC_URL>/main`,
   `<PUBLIC_URL>/realm-provider-ea/main`, `<PUBLIC_URL>/realm-provider-ea`)
@@ -989,21 +989,141 @@ that cannot be published is served without being kept.
   for that or because nothing could be published, counts neither as the
   tile's failure nor as its success, and the tile still waits out the bake
   cooldown.
-- **What the bundle store keeps.** Every fetched bundle, entity file and
-  `LOD/…` key, of any entity, is published immutably through the ledger as
-  it is fetched; one that cannot be published is still served without being
-  kept. A fetched body is served at once and remembered only after it is
-  placed or kept. A manifest request asks the upstream first and falls back
-  to the published manifest only when the upstream has none or cannot
-  answer. A fetched manifest that reports explicit success (`exitCode` 0, or
-  12 when some assets failed and the bundles stand; a missing code is no
-  success) has the files it lists fetched and published under its version
-  lane (`<version>/assets/<file>`, else `<version>/<entityId>/<file>`), then
-  replaces the published manifest file (`PublishedStore::replace`: staged
-  under `.staging/`, synced and renamed over the key, with no ledger row;
-  the last writer wins). A failed or malformed manifest is served, never
-  published. Nothing on `/ab-cdn` retires a key, and the `abgen-conversion`
-  job publishes nothing.
+- **What the bundle store keeps.** Only entities the node holds
+  (`api::ab_cdn::entity_held`): an entity with a `content.deployments` row by
+  `entity_id` (its unique key) whose `deleter_deployment` is null, or a
+  `worlds.world_scenes` row by `entity_id` whose world (`worlds.worlds` by
+  primary key) has no `blocked_since`, and whose id is not in
+  `content.denylist` (primary key). A held entity's `v<n>/<entityId>/…` and
+  `LOD/…` keys are published as they are fetched, and a held entity's
+  successful manifest publishes the files it lists, then stores the manifest
+  in its row; a scene bundle (`v<n>/assets/…`) requested alone and every key
+  of an entity not held is served from memory, never stored, and so is any
+  key of an entity on the node's in-memory content denylist (operator and
+  remote lists). Holding has three answers: held, not held, and unknown (a
+  read that fails or takes longer than 5 s, or a store with no catalogue to
+  ask). Unknown stores nothing, retires nothing and is not cached; a definite
+  answer is cached a minute per entity on each replica (at most 65,536
+  entities). It is asked on a miss for a key the store does not hold and
+  before each manifest fetch, from that cache. A fetch can outlast a denial,
+  so the in-memory denylist is asked again around every write: right before
+  and right after a fetched entity file or `LOD/…` key is placed, before
+  each file a manifest lists is fetched, before and after it is placed, and
+  right before the manifest's row is written. A file of the entity's own
+  that was placed as the denial arrived is retired again at once, and so is
+  a shared `v<n>/assets/…` bundle placed for it that no live manifest lists
+  (see "What removes a stored key"). The holding is read anew, not
+  from the cache, right before a manifest's row is written (one more read
+  of the rule per manifest publication); not held or unreadable writes no
+  row. No index serves `worlds.world_scenes` by `entity_id` alone (its primary key
+  leads with `world_name`), so that leg scans the table: the node's world
+  scenes, thousands at most, at most one scan per distinct uncached entity a
+  minute, reachable without authentication; an index on
+  `worlds.world_scenes (entity_id)` is the candidate if a measurement shows
+  the scan, and is not added until one does. A stored file is served without asking a source
+  or the holding. A key the upstream answers 404 or 403 for, or any key with
+  no upstream, is asked of the conversion results (`ABGEN_RESULT_CDN`, when
+  set), one more read per such miss: a key found there is served and stored
+  like an upstream one. Every read of either source asks for
+  `Accept-Encoding: identity`, and a 2xx body with any other
+  `Content-Encoding` is a failed read (502 when nothing else serves the key),
+  since stored bytes are served under the node's own headers. The leased
+  `abgen-conversion` job stores its verified results through the same path
+  ("Asset-bundle conversion queue"). With request storing off
+  (`AB_CDN_STORE_ON_REQUEST=false`; on by default) a request writes
+  neither the mount nor a manifest row and retires nothing: the route serves
+  what is stored and streams the rest.
+- **What removes a stored key.** Only the node's own facts. No answer of a
+  source removes anything: a stored file is not asked about, and a manifest
+  every source answers 404 or 403 for is served from its row, which stays as
+  it is. Two paths remove:
+  - *The denylist.* A key that names an entity on the content denylist (the
+    node's in-memory list, operator and remote: a manifest, a `LOD/…` key, a
+    `v<n>/<entityId>/…` file) answers 404, and the request retires its stored
+    copy: a file through the ledger when it is on the replica or its row
+    records bytes (one primary-key read; another replica may still see a file
+    this one's view of the mount misses), a manifest's row by its tombstone
+    statement. A replica that retired a row does not run the statement again
+    for that key for a minute; one that found no live row runs it on the
+    next request too, so a manifest written by a publication that was in
+    flight is retired by the next request for it. A key with no row gets no
+    tombstone, and files have none at all: a write that started before the
+    denial and reaches no re-check above can still land afterwards. It is
+    never served while the entity is denied, and it stays until the next
+    request for the key or the next sweep that covers it. A retired
+    manifest's row returns the shared `v<n>/assets/…` bundles it listed,
+    and the request retires, in a task of its own, each one no live
+    manifest lists ("Asset-bundle manifests workload": the lists, the
+    statements and the races). Memory copies are not reached: a replica
+    keeps serving a retired bundle from its memory tier until it is
+    evicted, and a later miss streams it from the sources, since a bundle's
+    key names no entity. Denial stops a shared bundle being stored, not
+    served. An entity merely not held keeps its shared bundles.
+  - *The holding sweep.* The leased job `ab-cdn-holding-sweep` runs hourly
+    (up to 5 minutes of jitter, first pass after one interval) on one
+    replica and retires the stored keys of entities the node definitely does
+    not hold, and the stored files of entities its in-memory denylist names
+    (operator and remote lists). It first asks whether the catalogue can
+    decide: the content
+    sync state is `Syncing` on a node that is no unsynced copy of a peer
+    (`SyncStatus::takes_deploys`) and `content.deployments` holds a live row
+    (`EXISTS (SELECT 1 FROM content.deployments WHERE deleter_deployment IS
+    NULL)`); otherwise the pass retires nothing and logs a warning, so a
+    wiped, restoring or bootstrapping catalogue removes no publication. The
+    worlds leg has a guard of its own, asked before the pass and written into
+    both statements: absent from the worlds catalogue counts as not held only
+    while `worlds.world_scenes` holds a row and, on a node that mirrors
+    worlds (a `scenes` row in `worlds.mirror_passes`), that mirror has
+    completed a pass and runs none (`pass_completed_at` set, `cursor` null:
+    one primary-key read). Otherwise an entity in neither catalogue is
+    unknown and keeps its keys; only an entity in `content.denylist` is
+    definite then. Two consequences: a node with no world scene at all never
+    retires an entity for not being held, only denied ones, so what it stored
+    for entities since undeployed stays on its mount; and nothing is
+    retired for not being held while a scenes pass runs or stands
+    interrupted (a mirror that stopped mid-pass leaves it so). Such a pass
+    counts what it left for that reason, the live manifests in one statement
+    and the files of each batch in one more (`… WHERE NOT (<the holding
+    rule>) AND NOT EXISTS (SELECT 1 FROM content.denylist WHERE id = e.id)
+    AND NOT <the worlds guard>`), logs one warning with the counts and the
+    reason (`no world scene` or `incomplete worlds mirror pass`, read as the
+    guard's two `EXISTS` apart) and puts both in the job's progress line. A
+    node that holds only worlds, with no live content
+    deployment, never sweeps. The pass
+    then retires manifests in one statement ("Asset-bundle manifests
+    workload"), and walks the `asset-bundles` rows of `ops.file_publications`
+    in key order, 1,000 a statement (`WHERE namespace = $1 AND key > $2 AND
+    sha256 IS NOT NULL ORDER BY key LIMIT 1000`, the primary key). For each batch it takes the entity
+    ids its `v<n>/<entityId>/…` and `LOD/…` keys name, asks the guard again,
+    and reads which of them are definitely not held in one statement
+    (`SELECT e.id FROM unnest($1::text[]) AS e(id) WHERE NOT (<the holding
+    rule over e.id>) AND (EXISTS (SELECT 1 FROM content.denylist WHERE id =
+    e.id) OR <the worlds guard>) AND <the live-row guard>`), then retires the
+    keys of those and of the entities the in-memory denylist names, one by
+    one through the ledger. Shared `v<n>/assets/…` bundles and keys that name
+    no entity are skipped by that walk. A last leg reads the denied
+    manifests' tombstones that keep their lists, 1,000 a statement in key
+    order, and retires each listed bundle no live manifest lists, so a
+    bundle a lagging refresh published again after the denial goes on the
+    next pass. The walk is by ledger rows, so it never reaches a
+    file with no row (a placement whose commit failed after the rename, for
+    an entity nobody requests again), the files of a manifest that never
+    completed (they are published one by one before the manifest; a later
+    successful refresh adopts them), or the `manifest/…` files and ledger
+    rows of the layout that kept manifests as files, which are neither read
+    nor served. Those cost storage only. A pass retires at most 1,000 keys, manifests and files together,
+    logs when it stops there, and the next pass goes on. A statement that
+    fails ends the pass with nothing more retired. The table walk is one
+    index range scan of the namespace an hour; each batch's holding read is
+    one probe per distinct entity of `content.denylist` and
+    `content.deployments`, and the `worlds.world_scenes` scan above for the
+    entities those do not settle. A retired key is not a 404: the next
+    request streams it from the sources as a key of an entity not held. A
+    replica whose minute-old holding answer still says held can publish such
+    a file once more; the next pass retires it. The holding is decided per
+    batch and the retirements follow one by one, so an entity deployed in
+    between loses the files it just published and gets them back on the next
+    request.
 - **Size.** About one row per published bundle or tile, written when a node
   first publishes it, served by the primary key; publications are a few
   writes a minute. A retired key leaves no row. The table and the sequence
@@ -1023,26 +1143,257 @@ that cannot be published is served without being kept.
   row and a retirement deletes it. The withdrawn step's record in
   `meta.schema_steps` is ignored: the migration and its status walk the
   steps the binary embeds. No reset.
-- **Validating the check.** Step `0131_file_publication_checks` adds
-  `file_publications_digest_check` `NOT VALID`: every new or updated row is
-  checked, and the step neither scans the table under its lock nor fails on
-  a row the earlier check let through. No statement of any revision wrote
-  such a row (a digest and its size are set and cleared together), so only a
-  row edited by hand can be one. On a database the step ran on, find them,
-  clear them and validate, each in its own transaction after the migration
-  commits:
+- **Validating the checks.** Step `0131_file_publication_checks` adds
+  `file_publications_digest_check`, and step
+  `0134_asset_bundle_manifest_body_and_assets`
+  `asset_bundle_manifests_body_check`, `NOT VALID`: every new or updated row
+  is checked, and neither step scans its table under its lock nor fails on a
+  row the earlier checks let through. No statement of any revision wrote such a row (a digest and its
+  size are set and cleared together, and a manifest's body, digest and
+  retirement likewise), so only a row edited by hand can be one. On a
+  database the steps ran on, find them, clear them and validate, each in
+  its own transaction after the migration commits:
 
   ```sql
   SELECT namespace, key FROM ops.file_publications
    WHERE (sha256 IS NULL) <> (size IS NULL);
+  SELECT key FROM ops.asset_bundle_manifests
+   WHERE (body IS NULL) <> (sha256 IS NULL)
+      OR (body IS NULL) <> (retired_at IS NOT NULL);
   ALTER TABLE ops.file_publications
       VALIDATE CONSTRAINT file_publications_digest_check;
+  ALTER TABLE ops.asset_bundle_manifests
+      VALIDATE CONSTRAINT asset_bundle_manifests_body_check;
   ```
 
-  A row found is cleared by setting both columns NULL (`UPDATE
+  A ledger row found is cleared by setting both columns NULL (`UPDATE
   ops.file_publications SET sha256 = NULL, size = NULL WHERE …`): the next
-  publication of the key fills it. A fresh database has the check validated
-  from the start.
+  publication of the key fills it. A manifest row found is deleted: the
+  next request for a held entity's manifest stores it again. A fresh
+  database has both checks validated from the start.
+
+## Asset-bundle manifests workload
+
+`ops.asset_bundle_manifests` holds the asset-bundle manifests of held
+entities (`explore/src/publication/manifests.rs`), the one family of `/ab-cdn`
+keys its producer rewrites in place. They are rows, not files, so that a
+replacement and a removal are ordered by one statement on every replica,
+whatever a mount's attribute cache says.
+
+- **The row.** One per key (`manifest/<entityId>_<platform>.json`): the
+  `entity_id` the key names, the producer's bytes as fetched (`body`, 1 byte
+  to 4 MiB by `asset_bundle_manifests_body_check`), their `sha256`, a
+  `generation` drawn from `ops.file_publication_generation` on every write
+  and retirement, `published_at`, and `retired_at`. A retired row is a
+  tombstone: no body, no digest, `retired_at` set. The same check allows no
+  other mix: its live arm names `body IS NOT NULL AND sha256 IS NOT NULL`,
+  since a comparison with NULL would pass. `assets` lists the shared
+  bundles the manifest names (`<version>/assets/<file>`, every file it
+  lists); a tombstone of a denied entity keeps it, any other tombstone has
+  none. A live row with no list (one step
+  `0134_asset_bundle_manifest_body_and_assets` gave the column) counts as listing every bundle until the holding sweep or
+  its next write fills it. `revision` is reserved for the manifest's own date; nothing
+  reads or orders by it. Only a key with a content id (CIDv0 or lowercase
+  base32 CIDv1) and one of the producer's platforms (`mac`, `windows`,
+  `webgl`, `linux`, `android`, `ios`) is a manifest; any other `manifest/…`
+  key is served from memory and writes nothing. A manifest larger than 4 MiB
+  is served and never stored.
+- **A write.** Before it fetches a manifest, a writer reads the key's
+  generation, tombstone included (`SELECT generation … WHERE key = $1`): the
+  route for a held entity's manifest, one turn at a time per key on a
+  replica (the requests that waited are served the turn's answer), so once
+  per key, replica and minute while the sources have the manifest; the conversion job right before it reads each manifest again
+  from `ABGEN_RESULT_CDN`. After the files the manifest lists are published,
+  and after reading the holding anew and asking the content denylist again,
+  it offers the body. A row still at the generation read that already holds
+  the same digest and a list answers kept with one primary-key read and no
+  transaction or lock (`… WHERE key = $1 AND generation = $2 AND sha256 = $3
+  AND assets IS NOT NULL`), so a refresh of unchanged bytes, at most once per
+  key, replica and minute, locks nothing. Otherwise it stores the body in one
+  transaction (`lock_timeout` 5 s). It first
+  locks the ledger rows of the shared bundles it relied on (those it
+  published or found published for this manifest):
+
+  ```sql
+  SELECT key FROM ops.file_publications
+   WHERE namespace = $1 AND key = ANY($2) AND sha256 IS NOT NULL
+   ORDER BY key FOR SHARE
+  ```
+
+  A row missing stores nothing. A bundle the mount holds with no row (a
+  placement whose commit failed) is then published again, which records
+  it, and the write is tried once more; one a retirement removed since is
+  published again by the next refresh, which stores the manifest. Then:
+
+  ```sql
+  WITH written AS (
+    INSERT INTO ops.asset_bundle_manifests AS m (key, entity_id, body, sha256, generation, assets)
+    SELECT $1, $2, $3, $4, nextval('ops.file_publication_generation'), $6
+    WHERE $5::bigint IS NULL
+       OR EXISTS (SELECT 1 FROM ops.asset_bundle_manifests WHERE key = $1 AND generation = $5)
+    ON CONFLICT (key) DO UPDATE
+      SET entity_id = EXCLUDED.entity_id, body = EXCLUDED.body, sha256 = EXCLUDED.sha256,
+          generation = EXCLUDED.generation, published_at = now(), retired_at = NULL,
+          assets = EXCLUDED.assets
+      WHERE m.generation = $5
+        AND (m.sha256 IS DISTINCT FROM EXCLUDED.sha256 OR m.assets IS NULL)
+    RETURNING m.generation)
+  SELECT (SELECT generation FROM written),
+         (SELECT sha256 = $4 FROM ops.asset_bundle_manifests WHERE key = $1)
+  ```
+
+  `$5` is the generation read (null for no row). The row is written only
+  while it holds that generation, or does not exist when none was read: a
+  retirement or another writer's body in between moves the generation and
+  refuses the write, on any replica, and a writer that read the tombstone's
+  generation stores the manifest again. Of two writers at one generation
+  exactly one writes. A row that already holds the same bytes is kept
+  unwritten whatever its generation. A refused writer changes nothing; the
+  route's next fetch past the manifest's lifetime tries again.
+- **A retirement.** `UPDATE … SET body = NULL, sha256 = NULL, retired_at =
+  now(), generation = nextval('ops.file_publication_generation') WHERE key =
+  $1 AND retired_at IS NULL RETURNING assets`: a live row becomes a tombstone
+  under a new generation, and a tombstone or a missing row is left alone, so
+  repeated retirements write once. A key with no row gets none: the rows are
+  bounded by the manifests stored, not by the keys requested. The holding
+  sweep retires in one statement, under its lease:
+
+  ```sql
+  UPDATE ops.asset_bundle_manifests m
+     SET body = NULL, sha256 = NULL, retired_at = now(),
+         generation = nextval('ops.file_publication_generation'),
+         assets = CASE WHEN EXISTS (SELECT 1 FROM content.denylist WHERE id = m.entity_id)
+                       THEN m.assets END
+   WHERE m.key IN (SELECT c.key FROM ops.asset_bundle_manifests c
+                    WHERE c.retired_at IS NULL
+                      AND NOT (<the holding rule over c.entity_id>)
+                      AND (EXISTS (SELECT 1 FROM content.denylist WHERE id = c.entity_id)
+                           OR <the worlds guard>)
+                    ORDER BY c.key LIMIT $1)
+     AND m.retired_at IS NULL
+     AND EXISTS (SELECT 1 FROM content.deployments WHERE deleter_deployment IS NULL)
+  RETURNING m.key
+  ```
+
+  The holding rule is `entity_held`'s, written once (`held_sql!`). Both
+  guards are part of the statement (the worlds one is spelled under "What
+  removes a stored key"), so an empty content catalogue retires nothing and
+  an empty or half-mirrored worlds catalogue retires only denylisted
+  entities, even between the job's check and its write, and two replicas
+  running it at once retire each row once (the second finds `retired_at`
+  set). The denylist it reads is the operator's `content.denylist`: the
+  manifest of an entity only a remote list names is retired by a request
+  for it, never by this statement. It reads the live rows once an hour,
+  probing `content.denylist` and `content.deployments` by their keys per row
+  and scanning `worlds.world_scenes` for the rows those do not settle.
+- **A denied entity's shared bundles.** A denial's retirement (the request
+  path's, or the sweep's for a `content.denylist` entity) keeps the list;
+  each listed bundle no live manifest lists is retired:
+
+  ```sql
+  SELECT DISTINCT a FROM unnest($1::text[]) AS a
+   WHERE NOT EXISTS (SELECT 1 FROM ops.asset_bundle_manifests m
+                      WHERE m.retired_at IS NULL AND m.assets @> ARRAY[a])
+     AND NOT EXISTS (SELECT 1 FROM ops.asset_bundle_manifests m
+                      WHERE m.retired_at IS NULL AND m.assets IS NULL)
+  ```
+
+  Each bundle it returns is retired through the ledger, and under the
+  ledger row's hold (`FOR UPDATE`) the retirement asks once more
+  (`EXISTS (… WHERE retired_at IS NULL AND (assets @> ARRAY[$1] OR assets
+  IS NULL))`) and keeps the bundle when a live manifest lists it. That check
+  runs on a pool connection of its own while the hold keeps another, so a
+  retirement under a hold needs two connections at once (up to eight for the
+  ledger's 4 writers); on a small `PG_POOL_SIZE` under load a hold can wait
+  for the second until the pool's acquire timeout, which fails that
+  retirement for the next pass, never deadlocks. A writer
+  holds the bundle's ledger row `FOR SHARE` until its manifest commits, so
+  the two are ordered on every replica: a manifest written first is seen
+  by the check under the hold, and a write that comes after the retirement
+  finds the ledger row gone and stores nothing. A refresh in flight that
+  publishes the bundle again after its retirement is caught by the sweep's
+  last leg, which reads the tombstones that keep a list (`WHERE retired_at
+  IS NOT NULL AND assets IS NOT NULL AND key > $1 ORDER BY key LIMIT
+  1000`) every pass while they are kept and retires what no live manifest
+  lists, within the pass's 1,000 keys. A manifest retired for not being
+  held drops its list, so its bundles stay even if its entity is denied
+  later. A live row with no list keeps every bundle, so the holding sweep
+  fills those first, whether or not the catalogue is ready: it reads them in
+  key order (`WHERE retired_at IS NULL AND assets IS NULL AND key > $1`,
+  through `asset_bundle_manifests_unlisted_idx`), at most 100 rows and,
+  past the first, 8 MiB of bodies a statement (`octet_length` reads a
+  stored size without the bytes), derives each list from the body by the
+  rule a write applies (a successful manifest's `files`, each as
+  `<version>/assets/<file>`) and sets it only while the row keeps the
+  generation read and has no list (`UPDATE … SET assets = $3 WHERE key = $1
+  AND generation = $2 AND retired_at IS NULL AND assets IS NULL`). Setting
+  a list only narrows what the row reads as listing, so it holds no ledger
+  row and draws no generation. A body that does not parse is left without
+  a list and logged as an error. While any live row has no list, a denial's
+  retirement and the sweep retire no shared bundle; the node logs it and
+  the pass reports it. A tombstone retired before its row had a list has
+  none and never gets one (its body is gone): the bundles only it listed
+  stay until an operator removes them. Cost: one probe of `asset_bundle_manifests_assets_idx` and
+  one of `asset_bundle_manifests_unlisted_idx` per listed bundle (tens to
+  hundreds per manifest) at the denial and on each hourly pass for 7
+  days, and one primary-key read of the ledger per bundle; denials are
+  rare.
+- **Reads.** A request for a manifest is served from the replica's memory
+  copy while it is younger than 60 s, then from the sources; when no source
+  has it (gone, failing, none configured) the row's body and `sha256` are
+  read by primary key, and the body is served when it hashes to that digest
+  and checks as a successful manifest; one that does not is logged as an
+  error and not served. So a replica with cold memory and a manifest only
+  this node converted are both answered. Requests for one cold key share
+  one turn on a replica: the first starts it in a task of its own, which
+  reads the generation and asks the sources whether or not that request
+  stays, and every request meanwhile is answered what the turn ended with:
+  its body (one too large for the replica's memory copy included), its miss
+  or its failure. A request that joins a running turn waits at most 30 s,
+  and a turn keeps at most 256 of them waiting; past either the answer is
+  503. A failure is not remembered: the next request starts a new turn. The
+  content denylist is asked before the wait and again after it. A manifest
+  key the sources answer gone for while no stored row answers is a miss
+  this replica repeats for 60 s without asking the sources. Each such
+  request still reads the row by primary key, so a manifest stored
+  meanwhile by the conversion job or another replica is served at once and
+  clears the note. Only keys of the manifest shape, at most 128 bytes, are
+  remembered (at most 65,536 of them): any other `manifest/…` key and every
+  `LOD/lod-reuse/…` key asks the sources each time. With the
+  database unreachable the sources still serve, and when they fail too the
+  memory copy does, whatever its age. A read that takes longer than 5 s
+  counts as unreadable.
+- **Tombstones** are kept 7 days, a bound far past any manifest fetch and
+  publication. The hourly `ab-cdn-staging-sweep` job on each pod deletes the
+  older ones, 1,000 per statement until fewer remain, skipping locked rows
+  (`FOR UPDATE SKIP LOCKED`), through the partial index
+  `asset_bundle_manifests_retired_at_idx` (`retired_at`, tombstones only). A
+  writer still holding a generation read before the retirement when the
+  tombstone goes finds no row and is refused all the same.
+- **Indexes.** The primary key serves every request-path statement, and
+  `asset_bundle_manifests_retired_at_idx` the tombstone sweep.
+  `asset_bundle_manifests_assets_idx` (GIN on `assets`, live rows) serves
+  the "lists this bundle" probe, `asset_bundle_manifests_unlisted_idx`
+  (`key`, live rows with no list) the "some row lists anything" probe, and
+  `asset_bundle_manifests_denied_idx` (`key`, tombstones with a list) the
+  sweep's last leg. No statement
+  reads by `entity_id` alone (the holding sweep reads the live rows in key
+  order), so it has no index. The sweep's worlds leg scans
+  `worlds.world_scenes`; an index on `worlds.world_scenes (entity_id)` stays
+  a candidate until a measurement shows the scan.
+- **Size.** One row per held entity and platform converted, a few writes a
+  minute; bodies were 0.2 to 32 KB in a sample of 20. Tombstones add one row
+  per retired manifest for 7 days. The table and its indexes arrive through
+  the additive object pass, with no reset. The object pass creates what is
+  missing and never replaces a check on a table that exists, so step
+  `0134_asset_bundle_manifest_body_and_assets` brings a database that
+  already has the table to the same layout: it replaces
+  `asset_bundle_manifests_body_check`, drops
+  `asset_bundle_manifests_entity_id_idx` and adds `assets` (`ADD COLUMN IF
+  NOT EXISTS`, nullable); its rows keep no list until rewritten, and the
+  object pass adds the indexes. A replica
+  that does not have the table yet serves manifests from memory and the
+  sources.
 
 ## Imposter bake queue workload
 
@@ -11345,6 +11696,38 @@ Invariants:
   no `queued` row is claimed. Nor is a `queued` row whose `owner` already has 10
   `sent` rows: other owners' rows are claimed, so one publisher's backlog cannot
   take every slot.
+- With `ASSET_BUNDLES_DIR` set, a check that ends a row `converted` then
+  publishes the result into the asset-bundle publications, in a task of its
+  own that ends with the lease: each platform's manifest the check read, with
+  the files it lists, read from `ABGEN_RESULT_CDN`
+  (`<version>/assets/<file>`, else `<version>/<entityId>/<file>`, up to
+  256 MiB and 120 s each, the size checked against `Content-Length`), through
+  the `/ab-cdn` route's publication path (`explore::api::ab_cdn::refresh_manifest`:
+  the files into `ops.file_publications`, "File publication ledger workload",
+  the manifest into `ops.asset_bundle_manifests`, "Asset-bundle manifests
+  workload"). One
+  entity is published at a time, and each is cut 10 minutes after its turn
+  starts, so a slow CDN does not hold the entities behind it: the cut
+  entity's manifest stays unstored, and a ledger write already started
+  finishes in its own task. Every read asks for `Accept-Encoding: identity`,
+  and a body with another `Content-Encoding` is a failed read. The send
+  checked holding hours earlier, so the task checks again when its turn comes:
+  an entity on the content denylist the node's routes consult, or not held by
+  `explore::api::ab_cdn::entity_held` (one read of `content.denylist`,
+  `content.deployments` and `worlds.world_scenes`/`worlds.worlds` per converted
+  entity), or whose holding cannot be read, is not published and is logged.
+  Each manifest is read again from the CDN after its row's generation is
+  read, one more read per platform. The in-memory content denylist is asked
+  again around each listed file's publication and right before the
+  manifest's write, and the holding is read again right before each
+  manifest's write (one more read of the rule per platform), so an entity
+  that stopped being held while its files were fetched has no later
+  manifest written. A manifest retired after its generation was read stays
+  retired. A manifest that lists no files, or
+  whose files cannot all be read, is not stored; a failed publication writes nothing
+  to `ops.abgen_conversion`, is logged and is not retried (the route can still
+  publish the entity's manifest when its upstream or the same CDN serves it). It adds, per converted entity, the
+  listed files' reads from the CDN: tens a day.
 - A refused configuration (no credentials, or any 4xx other than 408 and 429: 400,
   401, 403, 404, 409, ...; the request is the same two strings for every
   entity, so such an answer describes the function or the identity) and a retryable

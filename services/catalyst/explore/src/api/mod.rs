@@ -23,6 +23,8 @@
 //! and every upstream call re-checks the SSRF guard ([`mirror::fetch`]).
 
 pub mod ab_cdn;
+#[cfg(test)]
+mod ab_cdn_e2e;
 pub mod auth_api;
 pub mod denylist;
 pub mod feature_flags;
@@ -179,6 +181,9 @@ pub struct Settings {
     /// from configuration; `validate` and `mirror::fetch` refuse private
     /// hosts otherwise.
     pub allow_private_sources: bool,
+    /// Admits loopback IP literals past the SSRF guard, only in a build with
+    /// `test-support` ([`loopback_upstreams`]); without it this admits nothing.
+    pub loopback_upstreams: bool,
     /// Every host this node answers at (`content::own_hosts`); a source on
     /// one of them is a mirror feeding itself.
     pub own_hosts: Vec<String>,
@@ -209,6 +214,15 @@ pub struct Settings {
     /// `ASSET_BUNDLES_DIR`: the durable publications beside the cache;
     /// `None` keeps fetched objects in the cache alone.
     pub ab_cdn_publication_dir: Option<std::path::PathBuf>,
+    /// `ABGEN_RESULT_CDN`: the node's own conversion results, asked for a key
+    /// the upstream has no answer for; empty asks none.
+    pub ab_cdn_results: String,
+    /// `AB_CDN_STORE_ON_REQUEST`: whether an `/ab-cdn` request stores what it
+    /// fetched: the bundles and manifest rows of held entities, and the
+    /// retirement of denied ones.
+    /// Off, the route only reads what is stored and streams the rest; the
+    /// conversion job still publishes.
+    pub ab_cdn_store_on_request: bool,
     /// `SATELLITE_MIRROR_UPSTREAM_URL`: the directory serving `manifest.json`
     /// and `<cx>/<cy>.png` region renders (unset: no satellite mirror);
     /// `SATELLITE_MIRROR_INTERVAL_SECS`.
@@ -295,6 +309,7 @@ impl Settings {
             version: env!("CARGO_PKG_VERSION").to_string(),
             commit_hash: config.commit_hash().unwrap_or_default(),
             allow_private_sources: false,
+            loopback_upstreams: false,
             own_hosts: crate::content::own_hosts(config),
             mirrors_enabled: config.explore.explorer_mirrors_enabled,
             map_image_base_url: format!("{public_url}/api/v1"),
@@ -306,6 +321,11 @@ impl Settings {
             ab_cdn_cache_dir: std::path::PathBuf::from(&config.explore.ab_cdn_cache_dir),
             ab_cdn_cache_max_bytes: config.explore.ab_cdn_cache_max_bytes,
             ab_cdn_publication_dir: config.explore.asset_bundles_dir.clone(),
+            ab_cdn_results: value_or(
+                config.admin.abgen_result_cdn.as_deref().unwrap_or(""),
+                String::new(),
+            ),
+            ab_cdn_store_on_request: config.explore.ab_cdn_store_on_request,
             satellite_upstream: None,
             satellite_interval: satellite::DEFAULT_INTERVAL,
             satellite_allow_private: false,
@@ -391,6 +411,7 @@ impl Settings {
             version: "test".into(),
             commit_hash: String::new(),
             allow_private_sources: true,
+            loopback_upstreams: false,
             own_hosts: vec!["localhost".into()],
             mirrors_enabled: true,
             map_image_base_url: "http://localhost/api/v1".into(),
@@ -403,6 +424,8 @@ impl Settings {
                 .join(format!("catalyst-ab-cdn-tests-{}", std::process::id())),
             ab_cdn_cache_max_bytes: u64::MAX,
             ab_cdn_publication_dir: None,
+            ab_cdn_results: String::new(),
+            ab_cdn_store_on_request: true,
             satellite_upstream: None,
             satellite_interval: satellite::DEFAULT_INTERVAL,
             satellite_allow_private: false,
@@ -453,7 +476,8 @@ impl Settings {
                 .host_str()
                 .map(|h| h.to_ascii_lowercase())
                 .unwrap_or_default();
-            if own_hosts.contains(&host) {
+            // A loopback stand-in shares the node's address on another port.
+            if own_hosts.contains(&host) && !self.admits_loopback(&parsed) {
                 anyhow::bail!(
                     "{} points at this node's own host {host} (PUBLIC_URL, CONTENT_URL, \
                      LAMBDAS_URL or the bind address); a mirror source must be an upstream endpoint, \
@@ -488,6 +512,11 @@ impl Settings {
                 self.opensea.fallback.as_deref(),
                 false,
             ),
+            (
+                "ABGEN_RESULT_CDN",
+                Some(self.ab_cdn_results.as_str()).filter(|u| !u.is_empty()),
+                false,
+            ),
         ];
         for (name, source, private_ok) in statics {
             let Some(source) = source else { continue };
@@ -504,7 +533,7 @@ impl Settings {
                 .host_str()
                 .map(|h| h.to_ascii_lowercase())
                 .unwrap_or_default();
-            if own_hosts.contains(&host) {
+            if own_hosts.contains(&host) && !self.admits_loopback(&parsed) {
                 anyhow::bail!(
                     "{} points at this node's own host {host}; an upstream must never be a local URL",
                     named(name, source)
@@ -523,13 +552,72 @@ impl Settings {
         if !matches!(parsed.scheme(), "http" | "https") {
             anyhow::bail!("source host {host}: only http(s) sources are allowed");
         }
-        if !self.allow_private_sources && !crate::http::is_safe_http_url(url) {
+        if !self.allow_private_sources
+            && !crate::http::is_safe_http_url(url)
+            && !self.admits_loopback(&parsed)
+        {
             anyhow::bail!(
                 "source host {host}: refused by the SSRF guard (private, internal or single-label host)"
             );
         }
         Ok(parsed)
     }
+
+    /// Whether `url` is a loopback IP literal this build and process admit.
+    #[cfg(feature = "test-support")]
+    fn admits_loopback(&self, url: &reqwest::Url) -> bool {
+        self.loopback_upstreams && url.host_str().is_some_and(crate::http::is_loopback_literal)
+    }
+
+    #[cfg(not(feature = "test-support"))]
+    fn admits_loopback(&self, _url: &reqwest::Url) -> bool {
+        false
+    }
+}
+
+/// `CATALYST_TEST_LOOPBACK_UPSTREAMS`: `true` admits loopback IP literals as
+/// explorer-API upstreams, at startup, per request and in the pinned client.
+pub const LOOPBACK_UPSTREAMS_ENV: &str = "CATALYST_TEST_LOOPBACK_UPSTREAMS";
+
+/// Whether this process admits loopback upstreams: only when
+/// [`LOOPBACK_UPSTREAMS_ENV`] is `true` in an unoptimized build with
+/// `test-support`. Set in any other build, it refuses startup.
+pub fn loopback_upstreams() -> anyhow::Result<bool> {
+    loopback_upstreams_from(std::env::var_os(LOOPBACK_UPSTREAMS_ENV).as_deref())
+}
+
+fn loopback_upstreams_from(value: Option<&std::ffi::OsStr>) -> anyhow::Result<bool> {
+    let on = match value.map(|v| v.to_str()) {
+        None | Some(Some("" | "false")) => return Ok(false),
+        Some(Some("true")) => true,
+        Some(_) => anyhow::bail!("{LOOPBACK_UPSTREAMS_ENV} must be true or false"),
+    };
+    anyhow::ensure!(
+        cfg!(feature = "test-support"),
+        "{LOOPBACK_UPSTREAMS_ENV} is set but this build has no loopback allowance \
+         (catalyst-explore without test-support)"
+    );
+    anyhow::ensure!(
+        cfg!(debug_assertions),
+        "{LOOPBACK_UPSTREAMS_ENV} is refused by an optimized build"
+    );
+    Ok(on)
+}
+
+/// `http` admitting loopback IP literals when `on` (see [`loopback_upstreams`]).
+#[cfg(feature = "test-support")]
+pub fn loopback_outbound(http: crate::http::Outbound, on: bool) -> crate::http::Outbound {
+    if on {
+        http.admitting_loopback_literals()
+    } else {
+        http
+    }
+}
+
+/// `http` unchanged: this build has no loopback allowance.
+#[cfg(not(feature = "test-support"))]
+pub fn loopback_outbound(http: crate::http::Outbound, _on: bool) -> crate::http::Outbound {
+    http
 }
 
 fn network_id(eth_network: &str) -> u64 {
@@ -556,7 +644,7 @@ pub struct State {
     /// Shared with social, which marks official posts from it (`communities::features`).
     pub flags: Arc<feature_flags::Snapshot>,
     pub map: map::MapState,
-    pub ab_cdn: ab_cdn::Cache,
+    pub ab_cdn: Arc<ab_cdn::Cache>,
     pub satellite: satellite::SatelliteState,
     pub world_manifest: world_manifest::WorldManifestState,
     pub posters: posters::PosterState,
@@ -610,7 +698,16 @@ impl State {
             settings.ab_cdn_cache_max_bytes,
             settings.ab_cdn_publication_dir.clone(),
             Arc::new(crate::publication::PgLedger::new(pool.clone())),
-        )?;
+        )?
+        .with_holdings(Arc::new(
+            ab_cdn::NodeHoldings::new(pool.clone(), content.denylist.clone())
+                .with_sync(content.sync.clone()),
+        ))
+        .with_manifests(Arc::new(crate::publication::manifests::PgManifests::new(
+            pool.clone(),
+        )))
+        .with_request_storing(settings.ab_cdn_store_on_request);
+        let ab_cdn = Arc::new(ab_cdn);
         let onboarding = Arc::new(onboarding::OnboardingState::new(pool.clone()));
         let state = Arc::new(Self {
             settings,
@@ -728,9 +825,8 @@ impl State {
                 },
             );
         }
-        if let Some(published) = self.ab_cdn.published.clone() {
-            published.spawn_staging_sweep(jobs, "ab-cdn-staging-sweep");
-        }
+        // The conversion job publishes here too, so these run whatever `ab_cdn_enabled` says.
+        ab_cdn::spawn_jobs(self, jobs);
         // The Foundation names follow the flags service whatever the mirror switch says.
         if !self.settings.events_flags_url.is_empty() {
             let s = self.clone();

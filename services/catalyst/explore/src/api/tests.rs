@@ -363,13 +363,15 @@ async fn node_on_pool(settings: Settings, pool: PgPool) -> Node {
             false,
         )),
         map: map::MapState::new(),
-        ab_cdn: ab_cdn::Cache::new(
-            tmp.0.join("ab-cdn"),
-            u64::MAX,
-            None,
-            crate::publication::MemoryLedger::shared(),
-        )
-        .unwrap(),
+        ab_cdn: std::sync::Arc::new(
+            ab_cdn::Cache::new(
+                tmp.0.join("ab-cdn"),
+                u64::MAX,
+                None,
+                crate::publication::MemoryLedger::shared(),
+            )
+            .unwrap(),
+        ),
         satellite: satellite::SatelliteState::new(1 << 20, 64),
         world_manifest: world_manifest::WorldManifestState::default(),
         posters: posters::PosterState::default(),
@@ -839,8 +841,11 @@ fn a_startup_refusal_names_no_userinfo_path_or_query() {
         (format!("user-example:pw-example@/{tail} x"), None),
     ] {
         let mut s = settings.clone();
-        s.sources.ab_cdn = url;
+        s.sources.ab_cdn = url.clone();
         refused(&s, "ABGEN_UPSTREAM_AB_CDN", shown);
+        let mut s = settings.clone();
+        s.ab_cdn_results = url;
+        refused(&s, "ABGEN_RESULT_CDN", shown);
     }
     // The Registry's own rule refuses credentials and a query.
     let mut s = settings.clone();
@@ -850,6 +855,62 @@ fn a_startup_refusal_names_no_userinfo_path_or_query() {
         "EXPLORER_REGISTRY_SOURCE_URL",
         Some("(https://registry.example.com)"),
     );
+}
+
+/// A loopback `ABGEN_UPSTREAM_AB_CDN` with the loopback allowance asked for.
+fn loopback_asked() -> Settings {
+    let mut settings = Settings::for_tests(Sources {
+        ab_cdn: "http://127.0.0.1:5210".into(),
+        ..Sources::defaults()
+    });
+    settings.allow_private_sources = false;
+    settings.own_hosts = vec!["127.0.0.1".into()];
+    settings.loopback_upstreams = true;
+    settings
+}
+
+/// Without `test-support` (this crate's own tests) the allowance admits
+/// nothing: a loopback upstream is refused at startup and per request, and
+/// asking for it refuses startup.
+#[cfg(not(feature = "test-support"))]
+#[test]
+fn a_build_without_test_support_refuses_a_loopback_upstream() {
+    let settings = loopback_asked();
+    let err = settings.validate().unwrap_err().to_string();
+    assert!(err.contains("ABGEN_UPSTREAM_AB_CDN"), "{err}");
+    assert!(settings.guarded_url("http://127.0.0.1:5210/x").is_err());
+    let err = loopback_upstreams_from(Some("true".as_ref()))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("no loopback allowance"), "{err}");
+    for off in [None, Some(""), Some("false")] {
+        assert!(!loopback_upstreams_from(off.map(AsRef::as_ref)).unwrap());
+    }
+}
+
+/// With `test-support` the allowance is off unless asked for; asked for, it
+/// admits loopback addresses alone (no name), on this node's own address too.
+#[cfg(feature = "test-support")]
+#[test]
+fn the_loopback_allowance_is_opt_in_and_literal_only() {
+    let mut settings = loopback_asked();
+    settings
+        .validate()
+        .expect("asked for, a loopback upstream validates");
+    assert!(settings.guarded_url("http://[::1]:9/x").is_ok());
+    // The URL parser writes `127.1` as `127.0.0.1`: still the loopback.
+    assert!(settings.guarded_url("http://127.1/x").is_ok());
+    for refused in [
+        "http://localhost:9/x",
+        "http://10.0.0.1/x",
+        "http://169.254.169.254/x",
+    ] {
+        assert!(settings.guarded_url(refused).is_err(), "{refused}");
+    }
+    settings.loopback_upstreams = false;
+    assert!(settings.validate().is_err(), "off by default");
+    assert!(!loopback_upstreams_from(None).unwrap());
+    assert!(loopback_upstreams_from(Some("yes".as_ref())).is_err());
 }
 
 #[test]

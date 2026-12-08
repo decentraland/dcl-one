@@ -132,24 +132,6 @@ async fn identical_bytes_converge_and_other_bytes_are_refused() {
     );
 }
 
-#[tokio::test]
-async fn a_mutable_key_is_replaced_whole_and_unrecorded() {
-    let dir = tempdir("publication-replace");
-    let ledger = MemoryLedger::shared();
-    let store = store_on(&dir.0.join("pub"), &ledger);
-    store.replace("manifest/x_mac.json", b"old").unwrap();
-    store
-        .replace_async("manifest/x_mac.json", bytes(b"new"))
-        .await
-        .unwrap();
-    assert_eq!(
-        store.read("manifest/x_mac.json").await.unwrap().unwrap(),
-        b"new"
-    );
-    assert_eq!(names(&dir.0.join("pub/manifest")), vec!["x_mac.json"]);
-    assert_eq!(recorded(&ledger, "manifest/x_mac.json").await, None);
-}
-
 /// Writers racing on one key with different bodies, through two stores
 /// sharing the mount and the ledger as two replicas do: exactly one lands,
 /// every other is refused, and no read ever sees a partial or replaced
@@ -270,7 +252,6 @@ async fn links_inside_the_root_never_lead_outside_it() {
     );
     assert!(!store.contains("v1/secret"));
     assert!(store.publish("v1/new", bytes(b"x")).await.is_err());
-    assert!(store.replace("v1/new", b"x").is_err());
     assert!(store.retire("v1/secret").await.is_err());
     assert!(!outside.join("new").exists());
     assert!(outside.join("secret").exists());
@@ -660,6 +641,15 @@ impl Ledger for Meddling {
 
     async fn read(&self, namespace: &str, key: &str) -> Result<Option<Row>> {
         self.inner.read(namespace, key).await
+    }
+
+    async fn keys_after(
+        &self,
+        namespace: &str,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<String>> {
+        self.inner.keys_after(namespace, after, limit).await
     }
 
     async fn hold(&self, namespace: &str, key: &str) -> Result<Box<dyn Hold>> {
@@ -1325,4 +1315,20 @@ async fn a_file_stale_under_every_attempt_is_busy_and_records_nothing() {
     assert_eq!(recorded(&ledger, "v1/k").await, None);
     assert_eq!(std::fs::read(dir.0.join("v1/k")).unwrap(), b"unrecorded");
     assert!(names(&dir.0.join(STAGING_DIR)).is_empty());
+}
+
+/// A lookup by path can report a file another host removed; an open does not.
+#[tokio::test]
+async fn an_open_sees_past_a_stale_lookup() {
+    let dir = tempdir("pub-stale-present");
+    let store = store_at(&dir.0);
+    store.publish("v1/k", bytes(b"body")).await.unwrap();
+    assert!(store.opens("v1/k").await);
+    store
+        .faults()
+        .stale_present
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(store.contains("v1/gone"));
+    assert!(!store.opens("v1/gone").await);
+    assert!(store.opens("v1/k").await);
 }

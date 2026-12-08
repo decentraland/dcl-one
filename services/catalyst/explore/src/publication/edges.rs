@@ -58,6 +58,15 @@ impl Ledger for Faulty {
             steps: self.steps.clone(),
         }))
     }
+
+    async fn keys_after(
+        &self,
+        namespace: &str,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<String>> {
+        self.inner.keys_after(namespace, after, limit).await
+    }
 }
 
 struct FaultyHold {
@@ -577,6 +586,59 @@ async fn a_hold_that_waited_on_a_deleted_row_reserves_it_again() {
     assert_eq!(store.read(key).await.unwrap().unwrap(), b"two");
     agree(&store, &ledger, key).await;
     assert!(names(&root.join(STAGING_DIR)).is_empty());
+}
+
+/// The ledger's rows are listed in key order, a batch after a key at a time,
+/// one namespace only.
+async fn listing_contract(root: &Path, ledger: &Arc<dyn Ledger>) {
+    let store = store_on(root, ledger);
+    for key in ["v1/b", "v1/a", "LOD/1/x", "v1/c"] {
+        store.publish(key, bytes(key.as_bytes())).await.unwrap();
+    }
+    ledger
+        .hold(IMPOSTERS, "realms/x")
+        .await
+        .unwrap()
+        .record(Record::of(b"tile"))
+        .await
+        .unwrap();
+    assert_eq!(
+        store.recorded_keys(None, 3).await.unwrap(),
+        ["LOD/1/x", "v1/a", "v1/b"]
+    );
+    assert_eq!(
+        store.recorded_keys(Some("v1/b"), 3).await.unwrap(),
+        ["v1/c"]
+    );
+    assert!(
+        store
+            .recorded_keys(Some("v1/c"), 3)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(store.retire("v1/a").await.unwrap());
+    assert_eq!(
+        store.recorded_keys(None, 10).await.unwrap(),
+        ["LOD/1/x", "v1/b", "v1/c"]
+    );
+}
+
+#[tokio::test]
+async fn the_memory_ledger_lists_its_rows_in_key_order() {
+    let dir = tempdir("publication-listing-memory");
+    listing_contract(&dir.0.join("pub"), &MemoryLedger::shared()).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_postgres_ledger_lists_its_rows_in_key_order() {
+    let Some(pool) = crate::db::scratch::isolated_pool(8).await else {
+        crate::publication::no_test_database();
+        return;
+    };
+    let dir = tempdir("publication-listing-pg");
+    let ledger: Arc<dyn Ledger> = Arc::new(PgLedger::new(pool));
+    listing_contract(&dir.0.join("pub"), &ledger).await;
 }
 
 /// A zero-length body takes no byte permit: it is admitted while the byte

@@ -1750,6 +1750,15 @@ mod tests {
             let _open = self.gate.acquire().await?;
             self.inner.hold(namespace, key).await
         }
+
+        async fn keys_after(
+            &self,
+            namespace: &str,
+            after: Option<&str>,
+            limit: usize,
+        ) -> Result<Vec<String>> {
+            self.inner.keys_after(namespace, after, limit).await
+        }
     }
 
     /// A lease lost while the renderer runs kills it and gives the tile back

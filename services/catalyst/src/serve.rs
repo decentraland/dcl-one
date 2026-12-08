@@ -562,10 +562,18 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     api_settings.satellite_source_budget_bytes =
         config.explore.satellite_source_budget_mb.max(1) << 20;
     api_settings.satellite_output_entries = config.explore.satellite_output_entries.max(1);
+    let loopback = explore::api::loopback_upstreams()?;
+    api_settings.loopback_upstreams = loopback;
+    if loopback {
+        tracing::warn!(
+            "{}: explorer-API upstreams may be loopback addresses (test build)",
+            explore::api::LOOPBACK_UPSTREAMS_ENV
+        );
+    }
     let explorer_api = explore::api::State::new(
         api_settings,
         pool.clone(),
-        http_client.clone(),
+        explore::api::loopback_outbound(http_client.clone(), loopback),
         content.clone(),
     )
     .await
@@ -723,6 +731,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         &jobs,
         worlds.names.clone(),
         content.denylist.clone(),
+        explorer_api.ab_cdn.published.clone(),
     )?;
     // Spool directories of POST /entities requests a crashed process left;
     // older than any live request, so a running replica's are never touched.

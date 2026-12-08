@@ -11,6 +11,8 @@
 #[path = "support/db.rs"]
 mod db;
 
+#[path = "ab_cdn_two_processes.rs"]
+mod ab_cdn_two_processes;
 #[path = "comms_v4_assignment_fence.rs"]
 mod comms_v4_assignment_fence;
 #[path = "create_live.rs"]

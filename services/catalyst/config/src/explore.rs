@@ -192,17 +192,34 @@ pub struct ExploreConfig {
     #[arg(long, env = "AB_CDN_CACHE_MAX_BYTES", default_value_t = 21_474_836_480)]
     pub ab_cdn_cache_max_bytes: u64,
 
-    /// The durable asset-bundle publications (`<producer-key>`: bundles and
-    /// their manifests) every replica shares; an existing absolute
-    /// directory the node never creates, apart from `AB_CDN_CACHE_DIR` even
-    /// through links. Unset, fetched objects stay in the evicting cache
-    /// alone. Set, it is the only copy: a fetched bundle is published here
-    /// immutably and kept until retired explicitly (one that cannot be
-    /// published is served without being kept); a successful manifest has the files it
-    /// lists fetched and published, then replaces the published manifest
-    /// (the upstream's newer manifest is always asked first).
+    /// The durable asset-bundle publications (`<producer-key>`: bundle
+    /// files; manifests are rows of `ops.asset_bundle_manifests`, and a
+    /// `manifest/…` file here is not read) every replica shares; an existing
+    /// absolute directory the node never creates, apart from
+    /// `AB_CDN_CACHE_DIR` even through links. Unset, fetched objects stay in
+    /// the evicting cache alone. Set, it is the only copy, and only entities
+    /// this node holds (deployed in its content or Worlds catalogue, not
+    /// denylisted) are published: a held entity's wearable, emote or LOD key
+    /// is published here immutably as it is fetched (one that cannot be
+    /// published is served without being kept); a held entity's successful
+    /// manifest has the files it lists fetched and published, then its row
+    /// written; anything else is served without being stored. A manifest is
+    /// asked from the sources again once this pod's copy is a minute old.
+    /// No answer of a source removes a stored key: a 404 or 403 is a miss
+    /// for that request. A stored key is removed when a request names an
+    /// entity on the content denylist, and by the hourly holding sweep for
+    /// entities the node no longer holds or its denylist names. The
+    /// conversion job (`ABGEN_LAMBDA_FUNCTION`) publishes its finished
+    /// results here too.
     #[arg(long, env = "ASSET_BUNDLES_DIR", value_parser = absolute_dir)]
     pub asset_bundles_dir: Option<PathBuf>,
+
+    /// Whether an `/ab-cdn` request stores what it fetched. Off, requests
+    /// serve from the sources and the stored copies but write neither the
+    /// mount nor manifest rows: for when the conversion job is the only
+    /// publisher.
+    #[arg(long, env = "AB_CDN_STORE_ON_REQUEST", default_value_t = true, action = clap::ArgAction::Set)]
+    pub ab_cdn_store_on_request: bool,
 
     /// The explorer mirrors' sources (the mirror posture's: Decentraland's);
     /// an empty one runs no mirror of it.
@@ -569,6 +586,20 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn request_storing_is_on_unless_turned_off() {
+        let parse = |value: Option<&str>| {
+            let mut vars = vec![("DATABASE_URL", "postgres://x/y")];
+            vars.extend(value.map(|value| ("AB_CDN_STORE_ON_REQUEST", value)));
+            crate::config::Config::parse_env_for_tests(vars)
+                .map(|config| config.explore.ab_cdn_store_on_request)
+        };
+        assert!(parse(None).unwrap());
+        assert!(parse(Some("true")).unwrap());
+        assert!(!parse(Some("false")).unwrap());
+        assert!(parse(Some("maybe")).is_err());
     }
 
     #[test]

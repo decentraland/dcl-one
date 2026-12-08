@@ -486,6 +486,11 @@ pub const NOT_STORE_KEYS: &[(&str, &str)] = &[
          a row never keeps a blob alive",
     ),
     (
+        "ops.asset_bundle_manifests.entity_id",
+        "the entity a stored manifest describes: content.deployments or worlds.world_scenes \
+         holds the reference; a manifest never keeps a blob alive",
+    ),
+    (
         "worlds.forward_outbox.entity_id",
         "a forwarding record: worlds.world_scenes holds the reference, and a scene gone from \
          it is superseded, never sent",

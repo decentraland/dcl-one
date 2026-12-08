@@ -286,6 +286,19 @@ holds only the renderer's staging, and stays local to the baker.
 `/bvimposters/status` shows the queue on each of those replicas, at most 10 seconds
 old, with the queued rebakes in `bake_queue_rebakes`.
 
+`AB_CDN_STORE_ON_REQUEST` (default `true`) decides whether an `/ab-cdn`
+request stores what it fetched. With `false`, requests serve from the sources
+and the stored copies but write neither the `ASSET_BUNDLES_DIR` mount nor
+manifest rows and retire nothing; use it when the conversion job
+(`ABGEN_LAMBDA_FUNCTION`) is the only publisher.
+
+A denied entity's shared `v<n>/assets/…` bundles are retired with its
+manifest when no live manifest lists them; an entity merely not held keeps
+them. Replicas still holding such a bundle in memory serve it until it is
+evicted, and a later request streams it from the sources: denial stops a
+shared bundle being stored, not served (`DATABASE.md` "Asset-bundle
+manifests workload").
+
 Each caller keeps its existing ownership lock through execution, reading the
 result and publication. The child and its descendants receive write access only
 inside that claimed job directory (plus the selected GPU character devices).

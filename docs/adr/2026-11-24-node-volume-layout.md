@@ -20,8 +20,8 @@ journal at `/tmp/pulse-replay.tsv` on an `emptyDir`.
 
 Upload spools belong on pod-local scratch. Asset bundles and imposter
 archives belong on shared mounts: every replica serves the same file for a
-key, so one copy serves the fleet, and converted assets stay usable when
-conversion moves into the node. Pods read those mounts through read calls that
+key, so one copy serves the fleet, and the conversion job's results are kept
+beside the upstream copies. Pods read those mounts through read calls that
 change nothing there and add files only through a publish path. The current keyed file caches assume one process
 per root and keep that limit wherever a pod-local cache remains.
 
@@ -63,7 +63,8 @@ finds the file, who may read it, and what must survive a pod replacement.
 | Builder wearable and emote assets, draft and published, including accepted item videos. Authoritative. | `<STORAGE_ROOT_FOLDER>/item-files/<shard>/<cid>` | `/shared/item-files/<shard>/<cid>` | The Builder decides every read: a draft's files are readable by its signers and managers, and the files of a published or curated item by anyone, through `/v1/storage/contents/{hash}`. The content routes and gateway alias never read this tree. |
 | Badge images and models. Authoritative. | `BADGES_ASSETS_DIR/<catalog-path>` when configured | `/shared/badge-art/<catalog-path>` | The catalog names a stable path. An admin can replace the image at that path and every replica must serve the replacement at the same URL. |
 | Player-report attachments. Authoritative. | Common content store, referenced by the evidence row | `/shared/report-evidence/<shard>/<cid>`, with moderator-authorized reads | A moderator reads an attachment through its report. Keeping evidence in a separate tree preserves that access decision even when a caller knows the CID. |
-| Asset bundles, their manifests and LOD outputs | `<AB_CDN_CACHE_DIR>/store/<upstream key>`, a per-pod read-through cache (code default `/var/lib/catalyst/ab-cdn`, image `/data/ab-cdn`) | `ASSET_BUNDLES_DIR=/shared/asset-bundles`, keyed `<producer key>`; the pod-local cache is not created | Every replica serves the same bytes for a key. Keeping the producer's keys lets conversion move into the node without migrating the files. |
+| Asset bundles and LOD outputs | `<AB_CDN_CACHE_DIR>/store/<upstream key>`, a per-pod read-through cache (code default `/var/lib/catalyst/ab-cdn`, image `/data/ab-cdn`) | `ASSET_BUNDLES_DIR=/shared/asset-bundles`, keyed `<producer key>`; the pod-local cache is not created | Every replica serves the same bytes for a key. Keeping the producer's keys lets the conversion job publish its results beside the upstream copies. |
+| Asset-bundle manifests | The pod's memory | PostgreSQL, `ops.asset_bundle_manifests` | The producer rewrites a manifest in place. A row orders a replacement and a removal by one statement on every replica, whatever a mount's attribute cache says. |
 | Completed imposter archives | `<BVIMPOSTERS_STORE_ROOT>/store/<level>/<x>,<y>.<crc>.zip` (code default `/var/lib/catalyst/bvimposters`, image `/data/imposters`) | `IMPOSTERS_DIR=/shared/imposters`, keyed `realms/<name>/<level>/<x>,<y>.<crc>.zip` by canonical realm name, such as `realms/main/…`; the pod-local store is not created | Every replica serves the same archive for a tile of a realm. Realms can hold different tiles at the same coordinates, and the CRC changes when the tile's scenes change. |
 | Imposter archives set aside by the operator | `<BVIMPOSTERS_STORE_ROOT>/quarantined/` | None: `catalyst bvimposters quarantine` refuses to run with `IMPOSTERS_DIR` | Setting a published archive aside is open work. |
 | Imposter bake queue and bake failures | `bake/wanted` and `bake/inflight` markers and `quarantine.json` under `BVIMPOSTERS_STORE_ROOT` | PostgreSQL, `ops.imposter_bakes` | A miss on any replica must reach the baker, and a tile that keeps failing must stay refused after the baker moves. |
@@ -191,25 +192,28 @@ The asset-bundle and imposter mounts are not deployed and are not measured.
 directory that the node opens and never creates. With one set, that mount is
 the only disk copy of its data: the matching pod-local store is not created,
 and a pod keeps fetched bodies in memory only. PostgreSQL holds the
-authoritative record of every immutable key: a row of `ops.file_publications`
-per file (namespace `asset-bundles` or `imposters`). The asset-bundle
-manifests, which their producer rewrites in place, are mutable files on the
-mount that the ledger does not record ([Manifests](#manifests)). The
-statements, indexes and workloads are in [DATABASE.md](../../DATABASE.md),
-"File publication ledger workload" and "Imposter bake queue workload". The
-tables and their sequences arrive through the additive object pass; steps
-`0130_file_publication_generation` and `0131_file_publication_checks` bring
-a database that already has `ops.file_publications` to the same columns and
-checks. Step `0131_file_publication_checks` adds its digest check `NOT
-VALID`, so a row edited by hand cannot fail it; an operator validates it
-afterwards (DATABASE.md, "Validating the check"). Step
+authoritative record of every key: a row of `ops.file_publications` per file
+(namespace `asset-bundles` or `imposters`) and a row of
+`ops.asset_bundle_manifests` per manifest. The statements, indexes and
+workloads are in [DATABASE.md](../../DATABASE.md), "File publication ledger
+workload", "Asset-bundle manifests workload", "Imposter bake queue workload"
+and "Asset-bundle conversion queue". The tables and their sequences arrive
+through the additive object pass; steps `0130_file_publication_generation` and
+`0131_file_publication_checks` bring a database that already has
+`ops.file_publications` to the same columns and checks, and step
+`0134_asset_bundle_manifest_body_and_assets` one that already has
+`ops.asset_bundle_manifests`, with its `assets`. Each adds its digest check
+`NOT VALID`, so a row edited by hand cannot fail it; an operator validates
+them afterwards (DATABASE.md, "Validating the checks"). Step
 `0132_imposter_bake_class` adds the bake queue's `rebake` to a table that
 already exists.
 [Ledger and store](../../services/catalyst/explore/src/publication.rs) ·
+[Manifest rows](../../services/catalyst/explore/src/publication/manifests.rs) ·
 [Asset-bundle route](../../services/catalyst/explore/src/api/ab_cdn.rs) ·
 [Imposter routes](../../services/catalyst/explore/src/imposters/mod.rs) ·
 [Realm table](../../services/catalyst/explore/src/imposters/key.rs) ·
-[Bake rows](../../services/catalyst/explore/src/imposters/bake_rows.rs)
+[Bake rows](../../services/catalyst/explore/src/imposters/bake_rows.rs) ·
+[Conversion results](../../services/catalyst/src/abgen/cdn.rs)
 
 A key is a relative path of at most 1,024 bytes whose segments are at most 255
 bytes and never start with a dot, so no key names `.staging/`. The store
@@ -222,25 +226,33 @@ moved or removed on a read.
 
 `/ab-cdn` admits three key families, `v<n>/…`, `LOD/…` and `manifest/…`, and
 refuses a path with `%`, `?`, `#`, a backslash or a control character.
+`<entityId>` and `<sceneId>` are content ids (CIDv0 or lowercase base32 CIDv1).
 
 | Key on the asset-bundle mount | Authoritative record | Who writes | Precondition for a write | What removes it |
 | --- | --- | --- | --- | --- |
-| Every `v<n>/…` and `LOD/…` key: a wearable or emote bundle, a scene bundle under `v<n>/assets/`, a scene source, an LOD output | File and its `ops.file_publications` row | A request's read-through; a manifest's completion | The upstream answers 2xx | Nothing |
-| `manifest/<entityId>_<platform>.json` | The file alone; the ledger does not record it | A manifest's completion | The upstream's manifest reports success (`exitCode` 0 or 12, a version lane, a non-empty list of plain file names) and every file it lists is published | Nothing; the next completion replaces it |
+| `v<n>/<entityId>/<file>`: a wearable or emote bundle, or a scene source | File and its `ops.file_publications` row | A request's read-through; a manifest's completion | The node holds the entity; a source answers 2xx with an uncompressed body of the announced length; the entity is not on the denylist right before the placement, and a file placed as the denial arrives is retired again | A request while the entity is on the content denylist; the holding sweep |
+| `LOD/…/<sceneId>_…` | File and row | A request's read-through | The node holds the scene; same body checks | Same two |
+| `v<n>/assets/<file>`: a scene bundle, which entities can share | File and row | A manifest's completion only | A successful manifest of a held entity lists the file; the write holds the file's row `FOR SHARE` until the manifest, which records it in `assets`, commits | A denial that retires a manifest listing it, once no live manifest lists it |
+| `manifest/<entityId>_<platform>.json`, platform one of `mac`, `windows`, `webgl`, `linux`, `android`, `ios` | Row of `ops.asset_bundle_manifests`; never a file | A manifest's completion, run by the route or by the conversion job | The node holds the entity; the manifest reports success (`exitCode` 0 or 12, a version lane, a non-empty list of plain file names) and is at most 4 MiB; every listed file is on the mount; right before the write the node still holds the entity (read anew) and the entity is not on the denylist; the row's generation is the one read before the fetch | The same two paths leave a tombstone, deleted 7 days later |
+| Any other admitted key: `v<n>/<cid>_<platform>`, `LOD/lod-reuse/…`, a `LOD/…` key that names no content id, any other `manifest/…` key | None | Nobody: served from the sources and the pod's memory | | |
 
 | Key on the imposter mount | Authoritative record | Who writes | Precondition for a write | What removes it |
 | --- | --- | --- | --- | --- |
 | `realms/<name>/<level>/<x>,<y>.<crc>.zip`: level 0 to 5, coordinates multiples of `2^level`, a non-zero CRC, `<name>` a canonical name of the realm table | File and its `ops.file_publications` row | The upstream read-through, under the upstream realm's name and only for a tile inside the bake bounds; the bake lease holder's harvest, under the bake realm; `catalyst bvimposters seed --realm` | The realm is in the table; the archive matches its key (its spec names the requested CRC) and carries its spec member | Nothing |
 | `realms/<spelling, percent-encoded>/…`: a directory named after a configured spelling or its about URL | File | Nobody: read after `realms/<name>/`, never written | | Nothing |
 
-What a reader does in each state of an immutable key:
+What a reader does in each state:
 
-| State | Bundle, entity file or `LOD/…` key | Imposter tile |
-| --- | --- | --- |
-| Row and file | Serves the file. It reads no row and asks no source. | Reads the archive and verifies it against its key on every read, then serves it. An archive that fails is treated as absent and left in place; the next verified publication of the key replaces it. |
-| Row, no file | A miss: the upstream is asked, and the fetched body is published again and refills the file, with an error logged when its bytes differ from the row's. | A miss: a request of the upstream's realm fetches and refills; any other realm answers 404, and the bake realm queues a bake. |
-| A file that could not be read (an I/O fault, a link in its place) | Not a miss: the upstream is asked and a found body is served; when it does not have the key the answer is 502, and no miss is remembered. | Not a miss: a request of the upstream's realm asks the upstream and serves a verified archive; otherwise 503 with `no-store`. No bake is queued. |
-| File, no row | Serves the file. The next publication of the key writes the row: identical bytes are kept, other bytes are a conflict and the row adopts the file. | Serves the archive if it verifies. The next publication adopts it if it passes the check and replaces it otherwise. |
+| State | Bundle, entity file or `LOD/…` key | Imposter tile | Manifest |
+| --- | --- | --- | --- |
+| Row and file (manifest: live row) | Serves the file. It reads no row, asks no source and does not ask whether the entity is held. | Reads the archive and verifies it against its key on every read, then serves it. An archive that fails is treated as absent and left in place; the next verified publication of the key replaces it. | See [Manifests](#manifests). |
+| Row, no file | A miss: the sources are asked. A request for a held entity's `v<n>/<entityId>/…` or `LOD/…` key publishes the fetched body again and refills the file, with an error logged when its bytes differ from the row's. A `v<n>/assets/…` bundle is served from the sources and refilled only by a manifest's completion. | A miss: a request of the upstream's realm fetches and refills; any other realm answers 404, and the bake realm queues a bake. | Not applicable. |
+| A file that could not be read (an I/O fault, a link in its place) | Not a miss: the sources are asked and a found body is served; when none has the key the answer is 503 with `no-store`, and no miss is remembered. | Not a miss: a request of the upstream's realm asks the upstream and serves a verified archive; otherwise 503 with `no-store`. No bake is queued. | Not applicable. |
+| File, no row | Serves the file. The next publication of the key writes the row: identical bytes are kept, other bytes are a conflict and the row adopts the file. The holding sweep walks rows and does not see it; a denylist request removes it. | Serves the archive if it verifies. The next publication adopts it if it passes the check and replaces it otherwise. | A `manifest/…` file on a mount is never read. |
+| Tombstone | None exists: a retirement deletes the row. | None exists. | Read as no row. A write offered with the tombstone's generation stores the manifest again; one offered with an earlier generation is refused. |
+
+A request for any key that names an entity on the content denylist answers 404
+before any of the above.
 
 #### Publishing and retiring a file
 
@@ -285,9 +297,8 @@ uses one path:
 A retirement takes a writer permit and the key's hold, looks the file up
 (listing the directory when the lookup misses), asks its session whether the
 hold is still kept, removes the file, syncs the directory and deletes the row.
-A hold older than 120 s removes nothing. No route calls it: see
-[Removal](#removal). Each publication and retirement runs in a task of its
-own, so a caller that goes away does not end it half way.
+A hold older than 120 s removes nothing. Each publication and retirement runs
+in a task of its own, so a caller that goes away does not end it half way.
 
 A writer that renamed and failed to commit leaves a file that differs from its
 row or has none, and a retirement that failed after its removal leaves a row
@@ -295,25 +306,21 @@ with no file. The state table above says what readers do meanwhile, and the
 next publication or retirement of the key repairs either.
 
 A read-through reads the whole body into memory, answers its client with it
-and publishes it afterwards in a task of its own; the pod's memory keeps the
-body only after it is placed or kept. A fetched bundle is served as fetched;
-when its publication finds other bytes recorded, the published file stays,
-the conflict is logged and the body is not remembered. Before it serves a
-fetched imposter archive, a read-through reads the key's row: when the row
-records other bytes, the published archive, once it verifies, is served
-instead, and when it could not be read the answer is 503 with `no-store`: a
-fetched archive never stands in for recorded bytes. Only a file that is not
-there, or an archive that fails its check and awaits its repair, leaves the
-fetched archive. A ledger that cannot be read leaves the fetched archive,
-which is then served and not kept.
+and publishes it afterwards in a task of its own. Before it serves a fetched
+body it reads the key's row: when the row records other bytes, the published
+file (for an archive, once it verifies) is served instead. When that file
+could not be read, the answer is 503 with `no-store`: a fetched body never
+stands in for recorded bytes. Only a file that is not there, or an archive
+that fails its check and awaits its repair, leaves the fetched body. A ledger
+that cannot be read leaves the fetched body, which is then served and not
+kept.
 
 A read tells a file that is not there from one it could not read. A read that
 fails with `ESTALE` opens the key once more: a key retired meanwhile then
 reads absent and a replaced one reads its new file. A published file that
-still could not be read is not a miss: the upstream is asked, and when it
-does not have the key the answer is an error (502 for a bundle, 503 for an
-imposter tile), a miss is not remembered, and an imposter tile queues no
-bake. A publication whose hash or reopen of the key's file meets
+still could not be read is not a miss: the sources are asked, and when none
+has the key the answer is 503, a miss is not remembered, and an imposter tile
+queues no bake. A publication whose hash or reopen of the key's file meets
 `ESTALE`, or finds the file gone part way, starts its attempt again, within
 the same three attempts as a changed generation. A route keeps at most 16 fetched bodies of at most
 512 MiB in all at once; a body fetched past either bound is served and not
@@ -327,40 +334,199 @@ minutes.
 #### Manifests
 
 A manifest is the one key family its producer rewrites in place, so it is a
-mutable file that the ledger does not record. Every request for a manifest
-asks the upstream first. Only when the upstream has none or cannot answer is
-the published manifest read, and it is served when it still reads as a
-successful manifest; one that does not is never served. A fetched manifest
-that reports explicit success (`exitCode` 0, or 12 when some assets failed
-and the bundles stand; a missing code is no success) is served at once, and
-its completion runs in the background: it fetches every file the manifest
-lists and publishes it through the ledger under its version lane
-(`<version>/assets/<file>`, else `<version>/<entityId>/<file>`), then
-replaces the published manifest (`PublishedStore::replace`: staged under
-`.staging/`, synced and renamed over the key). A pod runs one completion per
-key at a time and hands it the newest body that arrived meanwhile; across
-pods the last rename wins. A failed or malformed manifest is served and
-never published. A replica with the upstream disabled therefore serves the
-published manifest and the files it lists.
+row and never a file. A writer reads the row's generation before it fetches
+the manifest, tombstone included, and stores the body in one statement that
+writes only while the row still holds that generation, or does not exist when
+none was read. A retirement or another writer's body in between moves the
+generation and refuses the write on every replica. Of two writers at one
+generation exactly one writes, and a row that already holds the same bytes is
+left unwritten. Writers are ordered by generation alone: the `revision` column
+is reserved and nothing reads it.
 
-A `manifest/…` key answers `Cache-Control: private, max-age=0, no-cache`;
-every other key answers `public, max-age=31536000, immutable`.
+A completion asks the in-memory content denylist before each listed file is
+fetched, before and after the file is placed, and right before the manifest's
+statement; it reads the holding anew, not from the pod's kept answer, right
+before that statement. A denied entity, an entity no longer held or a holding
+that cannot be read writes no row. A file of the entity's own lane
+(`v<n>/<entityId>/…`) placed as the denial arrived is retired again, and so
+is a shared `v<n>/assets/…` bundle placed for it that no live manifest lists.
+
+A manifest row lists its shared bundles (`assets`: `<version>/assets/<file>`
+for every file it lists). The write runs in one transaction that first locks
+`FOR SHARE` the ledger rows of the bundles the completion relied on (those it
+published or found published); a row missing stores nothing. A bundle the
+mount holds with no row is published again, which records it, and the write
+is tried once more; one a retirement removed since is published again by the
+next completion. A completion that offers the bytes and list the row already
+holds at the generation read is kept with one read and takes no lock. A live
+row with no list (one step `0134_asset_bundle_manifest_body_and_assets` gave the column)
+counts as listing every bundle, so no denial's bundle is retired while one
+stands; the hourly holding sweep fills each from its body by the rule a write
+applies, only while the row keeps the generation read, in batches of 100 rows
+and 8 MiB. A body that does not parse keeps its row without a list, logged as
+an error and reported by the pass. A tombstone retired before it had a list
+never gets one: its body is gone.
+
+A stored body is read with its `sha256`. A body that does not hash to its
+row's digest, or that no longer reads as a successful manifest, is logged as
+an error and not served.
+
+On one pod, the requests for a manifest with no fresh memory copy share one
+turn per key. The first request starts the turn in a task of its own, which
+reads the row's generation and asks the sources; the turn runs to its end
+whether or not that request stays. Every request for the key meanwhile is
+answered what the turn ended with: its body (also one too large for the pod's
+memory copy), its miss or its failure. A request that joins a running turn
+waits at most 30 s, and a turn keeps at most 256 requests waiting; past either
+bound the answer is 503. A failed turn is not remembered: the next request
+starts a new one. The content denylist is asked before the wait and again
+after it. The same turns apply to every `manifest/…` and `LOD/lod-reuse/…`
+key.
+
+A manifest key the sources answer 404 or 403 for while no stored row answers
+is remembered as gone for 60 s on that pod (at most 65,536 keys). Requests in
+that time ask no source; each still reads the row by its key, so a manifest
+the conversion job or another pod stores meanwhile is served and the note is
+dropped. Only a key of the manifest shape (`manifest/<contentId>_<platform>.json`,
+at most 128 bytes) is remembered: any other `manifest/…` key and every
+`LOD/lod-reuse/…` key asks the sources each time. A source failure is never
+remembered, and neither is a gone answer beside a table read that failed or
+timed out.
+
+A retirement turns a live row into a tombstone (no body, `retired_at` set,
+a new generation) and leaves a tombstone or a missing row alone. A key with no
+row gets no tombstone. Tombstones are deleted 7 days after their retirement by
+the hourly `ab-cdn-staging-sweep` job on each pod.
+
+One pod runs at most 4 manifest completions at once. Past that bound, and
+whenever the row's generation cannot be read within 5 s, the manifest is
+served and not stored, and a request past the memory lifetime tries again.
+
+What serves a request for a manifest, in order:
+
+| Condition | Answer |
+| --- | --- |
+| The entity is on the content denylist | 404 |
+| The pod's memory copy is younger than 60 s | The memory copy; no source and no row is read |
+| The pod remembered the key as gone less than 60 s ago | The row's body when a live row verifies now (the note is dropped); otherwise 404. No source is read. |
+| Another request's turn for the key is running | That turn's answer; 503 after 30 s of waiting or when 256 requests already wait |
+| A source answers 2xx | The fetched body. For a held entity's successful manifest, the completion runs afterwards in the background. |
+| The upstream answers 404 or 403, and the conversion results do too or are not set | The row's body when the row is live, hashes to its `sha256` and still reads as a successful manifest; otherwise 404, remembered for 60 s unless the table read failed. The pod's memory copy is dropped. |
+| A source fails or times out | The row's body; else the pod's memory copy at any age; else 502 |
+| No upstream is configured, and the conversion results answer 404 or 403 or are not set | The row's body; else the pod's memory copy at any age; else 404 |
+| The database is down and a source answers 2xx | The fetched body; nothing is stored |
+| The database is down and a source fails | The pod's memory copy at any age; else 502 |
+| The database is down and the upstream answers 404 or 403 | 404 |
+
+A row read that takes longer than 5 s counts as the database being down. A
+`manifest/…` or `LOD/lod-reuse/…` key answers `Cache-Control: private,
+max-age=0, no-cache`; every other key answers `public, max-age=31536000,
+immutable`.
 
 #### Sources
 
-The upstream (`ABGEN_UPSTREAM_AB_CDN`) is the one source of `/ab-cdn`. An
-upstream 404 or 403 is a miss, remembered for 60 s for every key but a
-manifest, which asks the upstream on every request. An upstream failure
-answers 502 when nothing published answers, and is not remembered. With no
-upstream, the route serves what is published. The conversion job
-(`ABGEN_LAMBDA_FUNCTION`) reads its results at `ABGEN_RESULT_CDN` only to
-verify a conversion, and publishes nothing on the mount.
+- **Order.** The upstream (`ABGEN_UPSTREAM_AB_CDN`) is asked first. When it
+  answers 404 or 403, or is unset, the conversion results (`ABGEN_RESULT_CDN`,
+  when set) are asked next. An upstream failure is returned without asking the
+  results.
+- **Identity encoding.** Every read of either source sends `Accept-Encoding:
+  identity`. A 2xx body with another `Content-Encoding`, or whose length
+  differs from its `Content-Length`, is a failed read: it is neither served
+  nor stored, since stored bytes are served under the node's own headers. The
+  imposter upstream read sends no such header; the archive verification is its
+  check.
+- **`AB_CDN_STORE_ON_REQUEST`** (default `true`). With `false`, a request
+  writes neither the mount nor a manifest row and retires nothing: the route
+  serves what is stored and passes the rest through from the sources. The
+  conversion job is then the only publisher. A denied key still answers 404.
+- **The conversion job as a publisher.** The leased `abgen-conversion` job runs
+  only when `ABGEN_LAMBDA_FUNCTION` is set, which also requires
+  `ABGEN_RESULT_CDN` and `PUBLIC_URL`; it publishes only when
+  `ASSET_BUNDLES_DIR` is set. After it has verified a conversion's manifests at
+  `ABGEN_RESULT_CDN`, it publishes one entity at a time: it asks the denylist
+  and the holding rule when the entity's turn comes and skips an entity that is
+  not held or whose holding cannot be read, reads each manifest row's
+  generation, reads the manifest again, and runs the same completion as the
+  route, with the listed files read from `ABGEN_RESULT_CDN`. The completion
+  asks both again right before each manifest's write, so an entity that stops
+  being held while its files are fetched gets no later manifest. One entity's
+  publication is cut 10 minutes after its turn starts. The job retries
+  nothing: a manifest it did not store is stored by a later request, when
+  request storing is on.
 
 #### Removal
 
-Nothing removes a key from the asset-bundle or imposter mount: no answer of
-the upstream, no request and no job. What that leaves is listed under
-[Not yet verified / open](#not-yet-verified--open).
+A stored key is removed only from the node's own facts. No answer of a source
+removes anything: a stored file is not asked about, and a manifest that every
+source answers 404 or 403 for is served from its row.
+
+- **The content denylist, on a request.** A key that names an entity on the
+  node's in-memory content denylist (the operator's and the remote lists)
+  answers 404, and the request retires its stored copy: a file through the
+  ledger when the pod sees the file or its row records bytes, a manifest by
+  its tombstone statement. A pod that retired a row does not run the
+  statement again for that key for a minute; one that found no live row runs
+  it again on the next request, so a manifest written by a completion that was
+  in flight is retired by the next request for it.
+- **A denied entity's shared bundles.** A denial's retirement of a manifest
+  (on a request, or by the sweep for an entity on `content.denylist`) keeps
+  the tombstone's list and retires each listed bundle that no live manifest
+  lists, decided in SQL (the GIN index on live rows' `assets`). The bundle
+  is retired through the ledger, and under its row's hold (`FOR UPDATE`) the
+  same question is asked again; a live manifest that lists it keeps it.
+  Since a manifest's write holds the bundle's row `FOR SHARE` until it
+  commits, the two are ordered on every replica: a manifest written first is
+  seen under the hold, and one written after finds the row gone and stores
+  nothing. A completion that publishes the bundle again after its retirement
+  is caught by the sweep's last leg. A manifest retired because its entity
+  is not held drops its list: an entity merely not held keeps its shared
+  bundles, also when it is denied later. Memory copies on other pods are not
+  reached: a pod serves a retired bundle from memory until it is evicted,
+  and a later request streams it from the sources, since a bundle's key
+  names no entity. Denial stops a shared bundle being stored, not served.
+- **The holding sweep.** The leased job `ab-cdn-holding-sweep` runs every hour
+  (first pass one interval after start, up to 5 minutes of jitter) on one
+  replica.
+  - *Guard.* It retires nothing unless the content sync is complete (state
+    `Syncing`, on a node that is no unsynced copy of a peer) and
+    `content.deployments` holds a live row. The live-row condition is also
+    part of the manifest statement and of each batch's holding read, and the
+    guard is asked again before each batch of files. A wiped, restoring or
+    bootstrapping catalogue therefore removes nothing.
+  - *Worlds guard.* An entity absent from the worlds catalogue counts as not
+    held only while `worlds.world_scenes` holds a row and no `scenes` row of
+    `worlds.mirror_passes` is incomplete (`pass_completed_at` null or `cursor`
+    set). The guard is asked before the pass and is part of both statements.
+    While it fails, an entity in neither catalogue is unknown and keeps its
+    keys, and only entities on the denylist are retired. A node with no world
+    scene therefore never retires an entity for not being held. Such a pass
+    counts the manifests and files it left for that reason, logs one warning
+    with the counts and the reason (`no world scene` or `incomplete worlds
+    mirror pass`) and reports both in the job's progress line.
+  - *Holding has three answers.* Held: a live `content.deployments` row, or a
+    `worlds.world_scenes` row of a world with no `blocked_since`, and no
+    `content.denylist` row. Not held: not held by that rule, and either on
+    `content.denylist` or absent while the worlds guard passes. Unknown: any
+    other entity not held, and a read that fails or takes longer than 5 s.
+    Only a definite "not held" retires; a read that fails ends the pass with
+    nothing more retired.
+  - *What it retires.* The manifests of entities definitely not held, in one
+    statement that reads the operator's `content.denylist` (a manifest of an
+    entity only a remote list names is retired by a request for it), then the
+    `v<n>/<entityId>/…` and `LOD/…` files of entities definitely not held or
+    named by the in-memory denylist, found by walking the `asset-bundles` rows
+    in key order, 1,000 a statement. No index serves
+    `ops.asset_bundle_manifests` by `entity_id`: the manifest statement reads
+    the live rows in key order. Shared `v<n>/assets/…` bundles and keys that name no entity are
+    skipped by that walk. A last leg reads the denied manifests' tombstones
+    that keep a list, 1,000 a statement in key order, and retires each listed
+    bundle no live manifest lists, every pass while the tombstones are kept
+    (7 days).
+  - *Cap.* A pass retires at most 1,000 keys, manifests and files together,
+    logs when it stops there, and the next pass goes on.
+
+A retired key is not a 404: the next request is served from the sources as a
+key of an entity not held.
 
 #### Imposter realms
 
@@ -464,6 +630,20 @@ touches `ops.imposter_bakes`.
 | Staging max age, sweep interval | 24 hours, 1 hour | `STAGING_MAX_AGE`, `STAGING_SWEEP_INTERVAL` |
 | Fetched bundle size bound, read timeout | 256 MiB, 120 s | `BODY_CAP`, `UPSTREAM_TIMEOUT` (asset bundles) |
 | Asset-bundle source reads in flight, wait for a slot | 16, 10 s (then 503) | `UPSTREAM_IN_FLIGHT`, `UPSTREAM_SLOT_WAIT` |
+| Manifest memory lifetime | 60 s | `REWRITTEN_KEY_LIFETIME` |
+| Remembered gone manifest key, longest key remembered, entries per pod | 60 s, 128 bytes, 65,536 | `REWRITTEN_KEY_LIFETIME`, `GONE_KEY_BYTES`, `GONE_ENTRIES` |
+| Wait for another request's turn of a cold `manifest/…` or `LOD/lod-reuse/…` key, requests one turn keeps waiting | 30 s, 256 (then 503) | `FLIGHT_WAIT`, `FLIGHT_WAITERS` |
+| Remembered retirement of a denied manifest, entries per pod | 60 s, 65,536 | `REWRITTEN_KEY_LIFETIME`, `RETIRED_ENTRIES` |
+| Manifest size bound | 4 MiB | `MAX_MANIFEST_BYTES` and the table's check |
+| Manifest tombstone retention | 7 days | `TOMBSTONE_RETENTION` |
+| Manifest completions per pod | 4 | `MANIFEST_REFRESHES` |
+| Wait of a manifest's write for the shared bundles' ledger rows | 5 s | `RELIED_LOCK_WAIT` |
+| Holding answer lifetime, entries | 60 s, 65,536 | `HELD_TTL`, `HELD_ENTRIES` |
+| Holding and manifest row read timeout | 5 s | `STORE_READ_TIMEOUT` |
+| Holding sweep interval, jitter | 1 hour, up to 300 s | `HOLDING_SWEEP_INTERVAL`, the job's registration |
+| Holding sweep cap per pass, rows per statement | 1,000, 1,000 | `HOLDING_SWEEP_CAP`, `HOLDING_SWEEP_BATCH` |
+| Conversion publication deadline per entity | 10 minutes | `PUBLICATION_DEADLINE` |
+| Request storing | on | `AB_CDN_STORE_ON_REQUEST` |
 | Fetched archive size bound, read timeout | 64 MiB, 30 s | `UPSTREAM_BODY_CAP`, `UPSTREAM_TIMEOUT` (imposters) |
 | Imposter upstream reads in flight | 8 | `UPSTREAM_CONCURRENCY` |
 | Remembered source miss (404 or 403) | 60 s | `MISS_TTL` |
@@ -492,17 +672,25 @@ touches `ops.imposter_bakes`.
 | Pin table fillfactor | 70 | `ops.blob_handoff_pins` in `schemas/60_ops.sql`; an existing table by the operator's `ALTER TABLE` (`DATABASE.md` "Blob handoff pins workload") |
 | `Retry-After` of a store whose kept blob's age could not be restarted | 5 s | `REFRESH_RETRY_AFTER_SECS` |
 | Exclusive store lock: tried every, up to (the collector's) | 10 ms doubling to 50 ms, 30 s | `EXCLUSIVE_RETRY`, `EXCLUSIVE_RETRY_MAX`, `STORE_LOCK_TIMEOUT` |
+| Manifest list fill per statement: rows, bodies past the first row | 100, 8 MiB | `LIST_FILL_ROWS`, `LIST_FILL_BYTES` |
 
 #### Threat model
 
 **An unauthenticated requester** of `/ab-cdn` or the imposter route can cause:
 
-- a read of the upstream, within the in-flight bounds above; a manifest is
-  asked of the upstream on every request;
-- a publication of any `v<n>/…` or `LOD/…` key the upstream answers 2xx for,
-  and, through a successful manifest, the files it lists and the manifest
-  itself. The requester chooses the key, so the writes are bounded by what
-  the upstream serves, not by a quota;
+- a read of a source, within the in-flight bounds above; on one pod the
+  requests for one cold `manifest/…` or `LOD/lod-reuse/…` key share one read,
+  which a requester that disconnects does not cancel or restart, at most 256
+  requests wait for it, each at most 30 s, and a manifest key gone from the
+  sources and the table is not asked of the sources again for 60 s (one
+  primary-key read per request instead). A key that only resembles a manifest
+  key, or a `LOD/lod-reuse/…` key, is never remembered, so it costs one source
+  read per turn and no memory;
+- a publication of a key of an entity the node holds, when a source answers
+  2xx for it: `v<n>/<entityId>/<file>`, a `LOD/…` key of a held scene, and,
+  through a held entity's successful manifest, the files it lists and its row.
+  The requester chooses `<n>` and `<file>`, so the writes are bounded by what
+  the sources serve for held entities, not by a quota;
 - a publication of an imposter archive under the upstream's realm, for a tile
   inside the bake bounds that the upstream serves and that verifies;
 - with an imposter upstream, a read of it for each request naming a realm
@@ -525,30 +713,42 @@ touches `ops.imposter_bakes`.
   drops that ask until the tile's next miss; it can do so only once per
   published tile.
 
-It cannot cause a write for a realm the table does not name, a key outside
-the shapes above, a replacement of a healthy published file, or a removal.
+It cannot cause a write for an entity the node does not hold or for a realm
+the table does not name, a key outside the shapes above, a replacement of a
+healthy published file, or a removal. A request removes a stored key only when
+the node's own denylist names its entity.
 
-**A compromised or wrong upstream** (the asset-bundle upstream or the
+**A compromised or wrong upstream** (either asset-bundle source, or the
 imposter upstream) can:
 
 - serve any bytes for a key that is not stored;
-- be the first writer of any `v<n>/…` or `LOD/…` key. Bundles and entity
-  files are recorded as served, with no check of their content, and stay,
-  since nothing removes them;
-- replace a published manifest with another successful manifest whose listed
-  files it serves;
+- be the first writer of a key of a held entity. Bundles and entity files are
+  recorded as served, with no check of their content. A file under an entity's
+  own keys stays until the entity is denied or no longer held. A shared
+  `v<n>/assets/…` bundle, which other entities' manifests then find already on
+  the mount, stays until every manifest that lists it is denied;
+- replace a held entity's manifest row with another successful manifest whose
+  listed files it serves;
 - publish an imposter archive that matches its key. The archive check is a
   consistency check, not authentication, and nothing removes an archive.
 
-It cannot replace a healthy published file (the published file is kept and a
-conflict is logged), remove a stored key by answering 404, 403 or an error, or
-make the node store a body past the size bounds.
+It cannot replace a healthy published file (the published copy is served and a
+conflict is logged), remove a stored key or a manifest row by answering 404,
+403 or an error, or make the node store a compressed body, a body of another
+length than announced, or one past the size bounds.
 
 **A replica with stale memory:**
 
 | Stale state | Effect | For how long |
 | --- | --- | --- |
+| Holding answer "held" for an entity the node stopped holding | Can publish that entity's files once more. A manifest's write reads the holding anew and is refused. | 60 s; the next hourly sweep retires them |
+| Denylist answer read before a fetch that outlasts a denial | None for the checked writes: the denylist is asked again around each file's placement and right before a manifest's write. A file write past its last check can still land; it is never served while the entity is denied. | Until the next request for the key or the next sweep |
+| Remembered gone `manifest/…` or `LOD/lod-reuse/…` key | Answers 404 for a key stored or published elsewhere since | 60 s |
+| Manifest memory copy | Serves the earlier manifest | 60 s while a source or the row answers; any age while the sources fail and no row can be read |
+| Manifest generation read before another replica's retirement or write | Its write is refused by the statement | No window |
 | Ledger row read before another writer's commit | Detected under the hold by the generation; the attempt restarts | No window |
+| Memory copy of a file another replica retired | Served from memory, unless the entity is on the denylist, which is checked first | Until the copy leaves the pod's bounded memory cache or the pod restarts; no age bound |
+| Memory copy of a denied entity's shared bundle | Served from memory: a bundle's key names no entity, so no denylist check applies; once evicted, it is streamed from the sources | Until the copy leaves the pod's bounded memory cache; then for as long as a source serves it |
 | Remembered upstream miss | Answers 404 for a key the upstream now has | 60 s |
 | Another `BVIMPOSTERS_REALMS`, bake realm or queue depth than the fleet's | Resolves realms or counts the depth differently; rows queued under another bake realm fill that realm's depth and are never claimed by this baker | Until its configuration is corrected; the node does not compare replicas |
 
@@ -566,8 +766,8 @@ make the node store a body past the size bounds.
   verifies against its key is published under the bake realm. That is not only
   the claimed tile, and the check does not authenticate the content. It cannot
   replace a healthy published archive.
-- The conversion function is external. The node reads its results at
-  `ABGEN_RESULT_CDN` only to verify a conversion and publishes none of them.
+- The conversion function is external. Its results at `ABGEN_RESULT_CDN` are
+  trusted exactly as a source is.
 - Any process that can write a mount directly is trusted: a file with no row
   is served.
 
@@ -575,32 +775,49 @@ make the node store a body past the size bounds.
 
 These tests exercise each rule. They run against a local filesystem; the ones
 that use PostgreSQL run against a scratch database and are skipped without
-`CATALYST_TEST_DATABASE_URL`; those of the ledger fail instead of skipping
-under `GITHUB_ACTIONS`. Sub-rules that no test asserts are listed under
+`CATALYST_TEST_DATABASE_URL`; those of the asset-bundle route, the ledger
+and the manifest rows fail instead of skipping under `GITHUB_ACTIONS`. Sub-rules that no test asserts are listed under
 "Not yet verified".
 
 | Rule | Tests |
 | --- | --- |
 | Admitted key shapes; no dot segment, link or over-long key | `object_keys_are_the_upstream_paths_of_the_three_families_and_refuse_the_rest`, `keys_refuse_dot_segments_and_escapes`, `keys_past_the_length_limits_or_malformed_are_refused`, `a_key_past_the_limits_is_refused_before_staging`, `links_inside_the_root_never_lead_outside_it`, `rejects_unaligned_tiles`, `rejects_crc_zero` |
 | The root is never created | `a_relative_or_missing_root_is_refused_and_never_created` |
-| One writer decides a key; a healthy file is never overwritten | `concurrent_conflicting_writers_never_overwrite_the_first`, `identical_bytes_converge_and_other_bytes_are_refused`, `the_postgres_ledger_serializes_and_records_publications`, `two_processes_publish_and_retire_one_tree_and_agree`, `concurrent_misses_across_pods_publish_once` |
+| Only keys of held entities are stored | `only_the_keys_of_held_entities_are_published_when_requested_alone`, `a_manifest_of_an_entity_not_held_is_served_not_published`, `keys_of_entities_not_held_and_lone_scene_bundles_are_streamed_and_never_written`, `an_anonymous_manifest_spray_writes_no_publication` |
+| Holding is held, not held or unknown | `a_holding_is_held_not_held_or_unknown_and_unknown_is_asked_again`, `an_unknown_holding_serves_without_publishing_and_asks_again`, `entity_held_reads_the_content_and_worlds_catalogues` |
+| One writer decides a key; a healthy file is never overwritten | `concurrent_conflicting_writers_never_overwrite_the_first`, `identical_bytes_converge_and_other_bytes_are_refused`, `the_postgres_ledger_serializes_and_records_publications`, `two_processes_publish_and_retire_one_tree_and_agree`, `parallel_requests_for_one_cold_key_on_both_replicas_publish_once`, `concurrent_cold_requests_on_both_processes_publish_once`, `concurrent_misses_across_pods_publish_once` |
 | A changed generation restarts the attempt | `the_postgres_ledger_keeps_the_generation_contract`, `the_postgres_ledger_restarts_a_publication_racing_a_retirement`, `a_publication_that_read_the_row_before_a_retirement_starts_again`, `a_hold_that_waited_on_a_deleted_row_reserves_it_again` |
 | Row with no file, file with no row, file differing from its row | `a_record_without_its_file_is_refilled`, `a_row_left_with_no_file_is_refilled_not_a_conflict`, `an_unrecorded_healthy_file_is_adopted`, `a_file_that_differs_from_its_record_is_replaced`, `the_postgres_ledger_recovers_a_commit_lost_after_its_rename`, `the_postgres_ledger_recovers_a_retirement_that_failed_after_its_unlink` |
 | A failed rename is checked; a failed directory sync rolls back | `a_rename_reported_failed_with_its_bytes_placed_is_committed`, `a_rename_failing_over_other_bytes_leaves_them_and_their_row`, `a_failed_directory_sync_rolls_back_and_the_next_publication_records` |
 | Lock wait, lost hold and writer deadline place nothing | `the_postgres_ledger_answers_busy_past_its_lock_wait`, `a_writer_whose_hold_was_lost_renames_and_removes_nothing`, `a_writer_past_its_deadline_for_a_permit_removes_its_staged_file`, `a_writer_past_its_deadline_for_the_hold_places_nothing`, `a_publication_past_its_deadline_changes_nothing` |
-| A stale cached miss neither refills over nor hides a file | `a_stale_missing_view_never_refills_over_a_committed_publication`, `a_retirement_under_a_stale_miss_removes_the_listed_file` |
+| A stale cached miss neither refills over nor hides a file | `a_stale_missing_view_never_refills_over_a_committed_publication`, `a_retirement_under_a_stale_miss_removes_the_listed_file`, `a_retirement_reaches_the_ledger_when_this_pod_misses_the_file` |
 | Admission bounds and writer permits | `a_full_store_refuses_or_queues_publications`, `a_body_at_the_byte_bound_is_admitted_and_one_past_it_waits`, `a_retirement_waits_for_a_writer_permit` |
 | A caller that goes away does not end a publication or retirement | `a_dropped_caller_does_not_abandon_its_publication`, `a_dropped_caller_does_not_abandon_its_retirement` |
 | Staging exposes nothing and is swept | `an_interrupted_publication_exposes_nothing`, `the_staging_sweep_runs_as_a_named_periodic_job`, `the_periodic_sweep_removes_stale_files_whatever_the_ledger`, `a_staging_link_refuses_publications_and_the_store_still_opens` |
 | A read changes nothing | `reads_never_change_the_store_and_a_repair_replaces_corrupt_bytes` |
-| A file that could not be read is no miss: one more open on `ESTALE`, then an error, nothing remembered, no bake | `a_stale_read_is_tried_once_more_and_is_never_a_miss`, `a_read_that_fails_part_way_yields_no_bytes_and_no_digest`, `an_unreadable_published_file_is_no_miss_and_fails_its_publication`, `an_unreadable_published_tile_answers_503_and_queues_no_bake` |
-| A fetched archive never stands in for recorded bytes that could not be read | `a_conflicting_upstream_archive_never_stands_in_for_an_unreadable_publication` |
+| A file that could not be read is no miss: one more open on `ESTALE`, then 503, nothing remembered, no bake | `a_stale_read_is_tried_once_more_and_is_never_a_miss`, `a_read_that_fails_part_way_yields_no_bytes_and_no_digest`, `an_unreadable_published_file_is_no_miss_and_fails_its_publication`, `an_unreadable_published_file_with_no_source_answers_503_not_a_miss`, `an_unreadable_published_tile_answers_503_and_queues_no_bake` |
+| A fetched body never stands in for recorded bytes that could not be read | `a_conflicting_fetched_body_never_stands_in_for_an_unreadable_published_one`, `a_conflicting_upstream_archive_never_stands_in_for_an_unreadable_publication` |
 | A file removed or replaced under a publication restarts the attempt | `a_file_gone_stale_under_a_publication_restarts_the_attempt`, `a_file_stale_under_every_attempt_is_busy_and_records_nothing`, `a_harvest_retries_a_publication_that_met_a_file_fault_once` |
-| A fetched archive that conflicts with the row gives way to the published archive | `a_conflicting_upstream_archive_serves_the_published_copy`, `a_digest_conflict_across_pods_serves_the_published_copy` |
-| A ledger or mount outage serves and keeps nothing | `a_bundle_that_cannot_be_published_is_served_and_retried`, `an_upstream_zip_that_cannot_be_published_is_served_and_retried`, `an_outage_keeps_nothing_and_a_corrupt_archive_is_repaired` |
-| A file published on one replica is served by another | `a_tile_one_pod_publishes_every_pod_serves_in_every_spelling` |
-| What is published as a manifest | `only_an_explicitly_successful_manifest_counts`, `a_published_manifest_is_refreshed_only_by_a_verified_successor` |
-| A manifest asks the upstream first, completes its files and is served from the mount with the upstream disabled; a published manifest that fails its check is never served | `a_manifest_completes_its_files_and_survives_an_origin_disabled_replacement`, `a_corrupt_published_manifest_is_never_served`, `manifests_revalidate_and_bundles_are_immutable` |
+| A listed file's presence is decided by an open | `an_open_sees_past_a_stale_lookup`, `a_refresh_fetches_a_listed_file_a_stale_lookup_reports` |
+| A fetched body that conflicts with the row gives way to the published file | `a_fetched_body_conflicting_with_the_recorded_one_serves_the_published_copy`, `conflicting_bytes_for_an_immutable_key_serve_the_published_copy`, `conflicting_bytes_across_processes_serve_the_published_copy`, `a_conflicting_upstream_archive_serves_the_published_copy`, `a_digest_conflict_across_pods_serves_the_published_copy` |
+| A ledger or mount outage serves and keeps nothing | `a_ledger_outage_serves_the_fetched_body_and_keeps_nothing`, `a_replica_without_its_ledger_serves_and_keeps_nothing`, `a_bundle_that_cannot_be_published_is_served_and_retried`, `an_upstream_zip_that_cannot_be_published_is_served_and_retried`, `an_outage_keeps_nothing_and_a_corrupt_archive_is_repaired` |
+| The upstreams' SSRF guard admits a loopback stand-in only in a test build that asks for it (`CATALYST_TEST_LOOPBACK_UPSTREAMS`, `catalyst-explore/test-support`, refused by an optimized build) | `a_build_without_test_support_refuses_a_loopback_upstream`, `the_loopback_allowance_is_opt_in_and_literal_only`, `a_serve_not_asking_for_the_loopback_refuses_a_loopback_upstream`, `admitting_loopback_literals_passes_only_loopback_literals` |
+| A file published on one replica is served by another | `a_held_entity_published_on_one_replica_is_served_by_the_other_from_the_mount`, `what_one_process_publishes_the_other_serves`, `a_tile_one_pod_publishes_every_pod_serves_in_every_spelling` |
+| Manifests are written only at the generation read; tombstones | `the_postgres_manifests_keep_the_ordering_and_size_contracts_across_two_pools`, `of_two_writers_at_one_generation_exactly_one_writes`, `a_retirement_refuses_a_refresh_started_before_it`, `a_delayed_found_after_a_retirement_stores_nothing`, `a_retirement_on_one_replica_refuses_a_refresh_the_other_started_before_it` |
+| What is stored as a manifest | `only_an_explicitly_successful_manifest_counts`, `a_stored_manifest_is_refreshed_only_by_a_verified_successor`, `a_manifest_past_the_stored_bound_is_served_and_not_stored`, `a_key_that_is_no_manifest_is_streamed_and_writes_no_row`, `a_refresh_whose_file_read_fails_stores_no_manifest`, `manifest_refreshes_are_bounded_per_pod_and_skipped_past_the_bound` |
+| A write asks the denylist around each file and the holding right before the manifest | `a_first_publication_racing_a_denial_stores_nothing`, `a_file_placed_as_its_entity_is_denied_is_retired_again`, `an_entity_file_fetched_across_a_denial_is_not_published`, `a_holding_lost_during_a_publication_stores_no_later_manifest` |
+| A stored manifest body is verified against its digest on read | `a_stored_body_that_differs_from_its_digest_is_not_read` |
+| One turn per cold manifest and pod, which outlives its requests and answers every waiter, a failure and an oversized body included; waiter deadline and cap; the denylist asked again after the wait | `a_cold_manifest_is_fetched_once_though_its_first_request_leaves`, `a_failed_turn_answers_every_waiter_with_its_failure_after_one_fetch`, `a_body_too_large_to_keep_is_shared_with_the_waiters_of_its_turn`, `a_waiter_past_its_deadline_or_the_waiter_cap_answers_busy`, `a_waiter_whose_entity_is_denied_during_its_wait_answers_a_miss` |
+| A gone manifest is remembered, its row still read; no other key is remembered | `a_manifest_gone_everywhere_is_remembered_as_a_miss_for_its_lifetime`, `a_manifest_stored_after_its_miss_was_noted_is_served_from_its_row`, `only_manifest_keys_are_remembered_as_gone` |
+| What serves a manifest in each failure | `a_rewritten_key_asks_the_sources_again_past_its_lifetime`, `a_manifest_gone_from_every_source_is_served_from_its_row`, `a_database_outage_serves_from_the_sources_and_memory`, `a_stored_manifest_that_fails_its_check_is_never_served`, `a_held_manifest_completes_its_files_and_survives_an_origin_disabled_replacement`, `rewritten_keys_revalidate_and_bundles_are_immutable` |
+| Source order, identity encoding, announced length | `a_manifest_only_on_the_conversion_results_is_served_and_kept`, `without_an_upstream_the_results_serve_and_retire_nothing`, `a_manifest_past_its_lifetime_asks_both_sources_and_a_404_retires_nothing`, `a_compressed_body_is_a_failed_read`, `a_body_of_another_length_than_announced_is_a_failed_read`, `bad_upstream_bodies_answer_502_and_keep_nothing` |
+| Request storing off writes nothing | `with_request_storing_off_a_request_writes_nothing`, `a_replica_with_request_storing_off_serves_and_writes_nothing` |
+| No answer of a source removes anything | `a_source_answering_gone_retires_nothing_and_the_stored_manifest_answers`, `a_published_lod_key_asks_no_source_and_a_gone_answer_retires_nothing`, `a_gone_manifest_of_an_entity_not_held_writes_nothing` |
+| The denylist removes on request | `a_denied_entity_retires_its_published_lod_and_manifest`, `a_denied_entity_files_answer_404_and_are_retired`, `an_entity_denied_after_publication_is_404_and_retired_on_both_replicas`, `a_denial_retires_on_both_processes`, `a_refresh_whose_entity_is_denied_meanwhile_stores_nothing`, `a_denied_manifest_written_after_a_request_is_retired_by_the_next` |
+| A denial retires the shared bundles only its manifest listed, across replicas and races; not held keeps them | `a_denial_retires_the_shared_bundles_only_its_manifest_listed`, `the_postgres_sweep_retires_a_denied_manifests_unlisted_bundles`, `an_entity_denied_after_publication_is_404_and_retired_on_both_replicas`, `a_shared_bundle_a_manifest_written_meanwhile_relies_on_outlives_a_denial`, `a_manifest_write_after_a_retirement_of_its_shared_bundle_stores_nothing_until_republished`, `a_manifest_relying_on_an_unrecorded_shared_bundle_adopts_it_and_is_stored`, `a_retirement_refuses_a_refresh_started_before_it`, `the_holding_sweep_retires_what_is_not_held_and_leaves_shared_bundles`, `the_sweep_fills_missing_manifest_lists_before_a_denial_retires_bundles` |
+| A refresh of the same bytes at the generation read takes no lock | `a_same_bytes_refresh_takes_no_lock` |
+| The holding sweep: guard, worlds guard with its reason and counts, shared bundles left, cap, walk past one batch | `the_holding_sweep_retires_what_is_not_held_and_leaves_shared_bundles`, `the_holding_sweep_stops_at_its_cap_and_the_next_pass_goes_on`, `the_holding_sweep_on_postgres_guards_the_catalogue_and_retires_once`, `the_holding_sweep_retires_what_the_node_stopped_holding_and_a_source_404_nothing`, `the_holding_sweep_retires_for_both_processes`, `the_holding_sweep_retires_only_denied_entities_while_worlds_cannot_decide`, `the_holding_sweep_walks_the_ledger_past_one_batch` |
+| The conversion job publishes through the same path | `a_converted_result_is_published_with_its_files`, `a_result_denied_during_its_publication_is_not_published`, `a_result_whose_holding_cannot_be_read_is_not_published`, `a_holding_lost_during_a_publication_stores_no_later_manifest`, `a_result_retired_during_its_publication_stays_retired`, `a_result_with_a_listed_file_unavailable_publishes_no_manifest`, `a_result_file_cut_short_oversized_or_compressed_is_not_published`, `a_stalled_result_publication_is_cut_and_the_next_entity_publishes` |
 | Realm table: names, spellings, implicit `main`, startup checks and the unread-directory warning | `a_request_resolves_by_name_or_by_any_form_of_a_configured_spelling`, `the_implicit_spellings_join_main_unless_an_entry_names_them`, `the_realm_a_client_of_this_node_names_resolves_to_main`, `the_realm_the_web_client_names_resolves_without_a_realm_table`, `an_invalid_table_is_refused`, `the_realm_table_is_checked_at_startup`, `settings_resolve_defaults_and_require_a_realm_to_bake`, `a_realm_with_no_publication_directory_is_refused_at_startup`, `publication_directories_stay_apart_from_bakes`, `unread_realm_directories_are_listed_bounded` |
 | An unknown realm is read through to the upstream and keeps, bakes and publishes nothing; without an upstream it is a 404 | `an_unknown_realm_is_read_through_and_keeps_nothing`, `an_unknown_realm_without_an_upstream_is_a_404`, `an_unknown_realm_leaves_no_file_and_no_ledger_row`, `the_realm_the_web_client_names_resolves_without_a_realm_table` |
 | Reads: own directory, then read-only spelling directories; no other realm stands in | `a_realm_reads_its_own_directory_then_those_of_its_spellings`, `a_legacy_directory_of_a_configured_spelling_is_still_read`, `an_archive_under_a_configured_spellings_directory_is_still_read`, `a_realm_without_its_archive_never_gets_another_realms_bytes`, `realm_archives_survive_replacement_without_aliasing`, `publications_answer_304_only_for_a_tile_they_serve` |
@@ -659,9 +876,15 @@ Not yet verified:
   descriptor of a file another pod deleted. Whether an open on these mounts
   returns `ESTALE`, how often, and whether reads of a healthy file fail
   transiently are not measured; the tests inject the error.
+- **The holding sweep's Worlds leg.** No index serves `worlds.world_scenes` by
+  `entity_id` alone, so that leg of the holding rule scans the table. Its cost
+  is not measured, and the index is not added until a measurement shows the
+  scan.
 - **Sub-rules no test asserts.** The 120 s hold age past which nothing is
-  renamed or removed; the startup warning of a baker that stands fleet jobs
-  down; `bake_queue_rebakes` in `/bvimposters/status`.
+  renamed or removed; the holding sweep's content guard asked again before
+  each batch; an upstream failure returned without asking the conversion
+  results; the startup warning of a baker that stands fleet jobs down;
+  `bake_queue_rebakes` in `/bvimposters/status`.
 
 Open:
 
@@ -688,6 +911,13 @@ Open:
   with no digest for the keys that step retired: a step drops no column and
   deletes no row. No statement lists those rows; the next publication of such
   a key fills its row and a retirement deletes it.
+- **A node with no world scene.** The worlds guard never passes there, so the
+  holding sweep never retires for "not held": it retires only denied entities,
+  and the manifests and files of entities the node stopped holding stay on
+  the mount. The same holds while a worlds scenes mirror pass is unfinished,
+  which a mirror that stopped mid-pass leaves for good. Each pass says so: a
+  warning and the job's progress line carry the reason and how many manifests
+  and files were left. The guard is kept as it is.
 - **A world's imposters with `IMPOSTERS_DIR`.** The realm table names only
   configured realms and the node's own main realm, so a request whose realm
   is a world (`<origin>/worlds-content-server/world/<name>/about`, or any
@@ -706,10 +936,15 @@ Open:
   endings in a row refuse a healthy tile for the quarantine time. The reclaim
   reads the row alone and cannot tell (DATABASE.md, "A dead baker is a
   counted failure").
-- **Validating the tightened check.** Step `0131_file_publication_checks`
-  leaves the digest check unvalidated on a database it ran on; validating
-  it, and clearing a hand-edited row first, is an operator's step
-  (DATABASE.md, "Validating the check").
+- **Validating the tightened checks.** Steps `0131_file_publication_checks`
+  and `0134_asset_bundle_manifest_body_and_assets` leave the digest checks
+  unvalidated on a database they ran on; validating
+  them, and clearing a hand-edited row first, is an operator's step
+  (DATABASE.md, "Validating the checks").
+- **A file write past its last denylist check.** Files have no tombstone: a
+  placement that started before a denial and is past its checks can land
+  afterwards. It is never served while the entity is denied and stays until
+  the next request for the key or the next sweep that covers it.
 - **Unread realm directories.** A `realms/*` directory no table entry reads
   is reported at startup and otherwise left: its archives are not served and
   its tiles are baked again.
@@ -719,24 +954,30 @@ Open:
   A bad published archive that still verifies has no remover. The bake
   failure count and refusal are rows; a node without `IMPOSTERS_DIR` keeps
   them in `quarantine.json`.
-- **Removal of unowned files.** Nothing removes a published file: an imposter
-  archive superseded by a new CRC, the bundles, entity files and LOD outputs
-  of an entity the node no longer holds, a shared `v<n>/assets/…` bundle no
-  manifest lists, or the files of a version directory clients no longer
-  request. Neither mount has a size bound.
-- **Denied entities.** `/ab-cdn` does not consult the content denylist: a
-  denied entity's keys are served and published like any other, and what
-  was published before the denial stays.
+- **Removal of unowned files.** Nothing removes an imposter archive superseded
+  by a new CRC, a shared `v<n>/assets/…` bundle no denied manifest lists (an
+  entity merely not held keeps its bundles, and so does one denied after its
+  manifest was retired as not held), or the files of a version
+  directory clients no longer request. Neither mount has a size bound.
 - **Required mounts.** The node refuses a publication directory that is
   missing or relative. It does not check that the directory is a mount point
   or carries a marker, so a missing mount under an existing directory is
   written as pod-local storage.
-- **Manifest order.** A manifest file is replaced by the last completion to
-  rename it, on any pod. Nothing orders two completions by the producer's
-  date, so a slow completion of an older manifest can replace a newer one
-  until a later request completes again.
+- **Manifest order.** Writers are ordered by generation, not by the producer's
+  date. Of two fetches that started at one generation, the first to finish its
+  completion is stored, and the other is stored by a later request only while
+  a source still serves it.
+- **Conversion results with request storing off.** A result the conversion
+  job did not publish (cut at its deadline, a file unavailable) is not tried
+  again by the job, and with `AB_CDN_STORE_ON_REQUEST=false` no request stores
+  it either.
 - **Memory.** A read-through holds a whole body in memory (256 MiB bound for a
-  bundle), and a pod's memory copy of a file has no age bound.
+  bundle), and a pod's memory copy of a file has no age bound, a denied
+  entity's retired shared bundle included.
+- **Manifest rows with no list.** A live row whose body does not parse
+  keeps every shared bundle from a denial's retirement until it is rewritten
+  or retired. A tombstone retired before its row had a list has none, so the
+  bundles only its manifest listed stay until an operator removes them.
 - **Owner of a re-imported blob.** On S3 Files a file's copy expires a day
   after its last access and is imported again from the bucket on the next
   one; whether the imported file keeps the uid it was written with is not
@@ -746,6 +987,8 @@ Open:
   for it and never queues, so writers that keep the shared side held without
   a gap defer every unlink; collection then waits for a quiet moment. No
   measurement yet shows how often a deferral happens.
+- **Pod-local mode.** Without `ASSET_BUNDLES_DIR`, a bundle or entity-file
+  request does not consult the content denylist.
 - **Image defaults.** The API image still sets `AB_CDN_CACHE_DIR` and
   `BVIMPOSTERS_STORE_ROOT`. The node does not create either store once the
   shared directories are set.
@@ -760,7 +1003,7 @@ trees.
 
 Badge art belongs to the badge writer, cache eviction and scratch cleanup to
 their local owners, and replay compaction to Pulse. On the bundle and imposter
-mounts nothing removes a key ([Removal](#removal)). A version directory
+mounts only the [removal rule](#removal) removes a key. A version directory
 stays valid while clients may still request it, and an imposter archive is
 superseded once its tile is baked under a new CRC; nothing removes those or
 shared scene bundles. Until a removal job exists, report the size and file
@@ -870,7 +1113,8 @@ cleanup in the new layout.
 5. The pod-local caches are not migrated. The change that mounts the new
    paths replaces the API pod, which deletes its `/data` volume, including
    the asset-bundle cache and the imposter store. The shared bundle and
-   imposter mounts start empty and fill from the upstream CDNs and bakes. The cutover sets `ASSET_BUNDLES_DIR`, `IMPOSTERS_DIR` and
+   imposter mounts start empty and fill from the upstream CDNs, conversions
+   and bakes. The cutover sets `ASSET_BUNDLES_DIR`, `IMPOSTERS_DIR` and
    `IMPOSTER_BAKES_DIR`, with `BVIMPOSTERS_REALMS` and, on a fleet that
    bakes, `BVIMPOSTERS_BAKE_REALM` the same on every replica, and removes
    `AB_CDN_CACHE_DIR` and `BVIMPOSTERS_STORE_ROOT`. With `IMPOSTERS_DIR` the
@@ -891,7 +1135,7 @@ cleanup in the new layout.
    system, including new access points on it. Record how to restore the
    required credentials and keys.
 8. Record these consequences of the bucket's settings. Every object version is
-   locked for 14 days, so rewritten manifests and badges, leftover staging
+   locked for 14 days, so rewritten badges, leftover staging
    files and replaced bundles keep 14 days of versions, and report evidence
    cannot be deleted sooner. Only files under 128 KiB are imported into the
    file system on access, so most bundles and imposter archives are read from
