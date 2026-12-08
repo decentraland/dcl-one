@@ -1468,7 +1468,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_mirrored_row_with_the_id_of_the_place_a_deployment_starts_is_matched_before_its_base_parcel()
+    async fn a_mirrored_row_with_the_id_of_the_place_a_deployment_created_is_matched_before_its_base_parcel()
      {
         let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
             return;
