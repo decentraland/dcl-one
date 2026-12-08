@@ -1,7 +1,7 @@
 //! The render-free app with scene execution, realm/preview loading and comms.
 //! Each entry adds its own log, task pool and runner first.
 
-use avatar::AvatarCorePlugin;
+use avatar::{attach::ServerAttachPlugin, AvatarCorePlugin};
 use bevy::{
     diagnostic::{DiagnosticsPlugin, FrameCountPlugin},
     gizmos::GizmoPlugin,
@@ -179,6 +179,8 @@ pub fn assemble(
         // areas — sees every remote player at the origin), profile info and emote reports
         // in scene crdt
         .add_plugins(AvatarCorePlugin)
+        // AvatarAttach from the player's root: no avatar body here
+        .add_plugins(ServerAttachPlugin)
         .add_plugins(DuiPlugin)
         .add_plugins(SystemBridgePlugin { bare: true });
 
