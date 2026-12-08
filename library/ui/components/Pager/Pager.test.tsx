@@ -2,6 +2,7 @@ import '@testing-library/jest-dom/vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fireEvent, render, screen, within } from '@testing-library/react'
+import { useState } from 'react'
 import postcss, { type AtRule, type Rule } from 'postcss'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Pager, pageWindow } from './Pager'
@@ -322,5 +323,49 @@ describe('the web catalogue pager', () => {
     )
     expect(screen.getByText('Página 12 de 12')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Next page' })).toBeDisabled()
+  })
+
+  it('announces the counter from one status region that stays mounted as the page changes', () => {
+    atWidth(390)
+    const { rerender } = render(<Pager variant="catalogue" page={2} count={12} onChange={() => {}} />)
+    const status = screen.getByRole('status')
+    expect(status).toHaveTextContent('Page 3 of 12')
+    rerender(<Pager variant="catalogue" page={3} count={12} onChange={() => {}} />)
+    expect(screen.getByRole('status')).toBe(status)
+    expect(status).toHaveTextContent('Page 4 of 12')
+  })
+
+  function Stateful({ start }: { start: number }) {
+    const [page, setPage] = useState(start)
+    return <Pager variant="catalogue" page={page} count={12} onChange={setPage} />
+  }
+
+  it.each([
+    ['Next page', 10, 'Previous page'],
+    ['Previous page', 1, 'Next page']
+  ])(
+    'moves the focus from %s to the other arrow when a step disables it',
+    (pressed, start, other) => {
+      render(<Stateful start={start} />)
+      const arrow = screen.getByRole('button', { name: pressed })
+      arrow.focus()
+      fireEvent.click(arrow)
+      expect(arrow).toBeDisabled()
+      expect(screen.getByRole('button', { name: other })).toHaveFocus()
+    }
+  )
+
+  it('leaves the focus alone when a step does not reach the end, or the arrow was clicked without the focus', () => {
+    const { unmount } = render(<Stateful start={5} />)
+    const next = screen.getByRole('button', { name: 'Next page' })
+    next.focus()
+    fireEvent.click(next)
+    expect(next).toHaveFocus()
+    unmount()
+    render(<Stateful start={10} />)
+    const last = screen.getByRole('button', { name: '12' })
+    last.focus()
+    fireEvent.click(screen.getByRole('button', { name: 'Next page' }))
+    expect(last).toHaveFocus()
   })
 })

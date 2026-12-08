@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { type MouseEvent, type ReactNode, useLayoutEffect, useRef } from 'react'
 import { pageWindow as catalogueWindow } from '../../../web-core/pageWindow'
 import { useMediaQuery } from '../../hooks/useMediaQuery'
 import { NavArrow } from '../NavArrow/NavArrow'
@@ -149,6 +149,21 @@ function CataloguePager({
   const phone = useMediaQuery(CATALOGUE_PHONE)
   const current = Math.min(Math.max(page, 0), count - 1)
   const viewport = phone ? 'mobile' : 'desktop'
+  const previousArrow = useRef<HTMLButtonElement>(null)
+  const nextArrow = useRef<HTMLButtonElement>(null)
+  // The arrow that had the focus when it was pressed. A disabled button drops the focus to the document, so when the
+  // step reaches its end the focus moves to the other arrow instead.
+  const stepped = useRef<'previous' | 'next' | null>(null)
+  const step = (direction: 'previous' | 'next') => (event: MouseEvent<HTMLButtonElement>) => {
+    stepped.current = event.currentTarget === document.activeElement ? direction : null
+    onChange(direction === 'previous' ? current - 1 : current + 1)
+  }
+  useLayoutEffect(() => {
+    const direction = stepped.current
+    stepped.current = null
+    if (direction === 'previous' && current === 0) nextArrow.current?.focus()
+    if (direction === 'next' && current === count - 1) previousArrow.current?.focus()
+  }, [current, count])
   return (
     <nav
       className={[styles.catalogue, className].filter(Boolean).join(' ')}
@@ -159,15 +174,18 @@ function CataloguePager({
         direction="left"
         viewport={viewport}
         aria-label={previousLabel}
+        ref={previousArrow}
         disabled={current === 0}
-        onClick={() => onChange(current - 1)}
+        onClick={step('previous')}
       />
       {phone ? (
         <span className={styles.counter}>
           <span aria-hidden="true">
             {(current + 1).toLocaleString()} / {count.toLocaleString()}
           </span>
-          <span className={styles.visuallyHidden}>{counterLabel(current + 1, count)}</span>
+          <span role="status" className={styles.visuallyHidden}>
+            {counterLabel(current + 1, count)}
+          </span>
         </span>
       ) : (
         <span className={styles.pages}>
@@ -182,7 +200,10 @@ function CataloguePager({
                 type="button"
                 className={styles.page}
                 aria-current={index === current ? 'page' : undefined}
-                onClick={() => onChange(index)}
+                onClick={() => {
+                  stepped.current = null
+                  onChange(index)
+                }}
               >
                 {(index + 1).toLocaleString()}
               </button>
@@ -194,8 +215,9 @@ function CataloguePager({
         direction="right"
         viewport={viewport}
         aria-label={nextLabel}
+        ref={nextArrow}
         disabled={current === count - 1}
-        onClick={() => onChange(current + 1)}
+        onClick={step('next')}
       />
     </nav>
   )
