@@ -6,7 +6,7 @@
 // browser and phone wallets directly; every session lasts a month, as upstream's. Upstream's Fortmatic option goes
 // through decentraland-connect, which this site does not carry, so the page does not offer it.
 
-import { dclLogoUrl as logo, DesktopLogin, Button } from "@dcl/one-ui";
+import { dclLogoUrl as logo, DesktopLogin, Button, Tooltip } from "@dcl/one-ui";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from "react";
 
 
@@ -113,14 +113,12 @@ function Backdrop() {
   );
 }
 
-function Tip({ text, large, arrow, children }: { text: string; large?: boolean; arrow?: boolean; children: React.ReactNode }) {
+// In the page, so a hover over a disabled option (MetaMask without the extension) still opens it.
+function Tip({ text, children }: { text: string; children: React.ReactNode }) {
   return (
-    <span className={styles.tip}>
+    <Tooltip label={text} side="top" surface="dark-bold" maxWidth={300} className={styles.tip}>
       {children}
-      <span className={styles.tipText} role="tooltip" data-size={large ? "large" : undefined} data-arrow={arrow}>
-        {text}
-      </span>
-    </span>
+    </Tooltip>
   );
 }
 
@@ -145,7 +143,7 @@ function PrimaryOption({ option, busy, metamask, onConnect }: OptionProps) {
     </button>
   );
   return missingMetaMask ? (
-    <Tip text={t("connection.metamask_not_installed")} large arrow>
+    <Tip text={t("connection.metamask_not_installed")}>
       {button}
     </Tip>
   ) : (

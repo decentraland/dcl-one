@@ -154,7 +154,6 @@ export { PlacesPage } from './places/PlacesPage'
 export { PlaceCardSlot } from './places/cards/PlaceCardSlot'
 export { type PlaceCardData, type PlaceCardLabels } from './places/cards/types'
 export { PressKit } from './press/PressKit'
-export { EmptyMessage } from './profile/EmptyMessage'
 export { PrivatePhotosNotice } from './profile/PrivatePhotosNotice'
 export {
   PhotoViewer,
