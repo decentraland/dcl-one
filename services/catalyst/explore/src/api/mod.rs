@@ -217,6 +217,7 @@ pub struct Settings {
     /// `SATELLITE_MAPS_CACHE_MAX_BYTES`: the satellite map tiles' own file cache
     /// in `<ab_cdn_cache_dir>/satellite-maps` (2 GiB), apart from the bundles'.
     pub satellite_maps_cache_max_bytes: u64,
+    pub satellite_maps_published_dir: Option<std::path::PathBuf>,
     /// `SATELLITE_MIRROR_UPSTREAM_URL`: the directory serving `manifest.json`
     /// and `<cx>/<cy>.png` region renders (unset: no satellite mirror);
     /// `SATELLITE_MIRROR_INTERVAL_SECS`.
@@ -301,6 +302,7 @@ impl Settings {
             ab_cdn_cache_dir: std::path::PathBuf::from(&config.explore.ab_cdn_cache_dir),
             ab_cdn_cache_max_bytes: config.explore.ab_cdn_cache_max_bytes,
             satellite_maps_cache_max_bytes: config.explore.satellite_maps_cache_max_bytes,
+            satellite_maps_published_dir: config.explore.satellite_maps_published_dir.clone(),
             satellite_upstream: None,
             satellite_interval: satellite::DEFAULT_INTERVAL,
             satellite_allow_private: false,
@@ -398,6 +400,7 @@ impl Settings {
                 .join(format!("catalyst-ab-cdn-tests-{}", std::process::id())),
             ab_cdn_cache_max_bytes: u64::MAX,
             satellite_maps_cache_max_bytes: u64::MAX,
+            satellite_maps_published_dir: None,
             satellite_upstream: None,
             satellite_interval: satellite::DEFAULT_INTERVAL,
             satellite_allow_private: false,

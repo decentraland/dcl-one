@@ -310,7 +310,7 @@ fn extras_collider_mask(extras: &str) -> Option<u32> {
         .find_map(|name| u32::try_from(extras.get(name)?.as_u64()?).ok())
 }
 
-#[derive(Component)]
+#[derive(Component, Deref)]
 pub struct GltfHandle(Handle<Gltf>);
 
 /// The bounds the materials of a root's glTF containers clip to, on a root with no

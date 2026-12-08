@@ -68,6 +68,7 @@ const GATEWAY_PREFIXES: Readonly<Record<string, string>> = {
   // the site itself: Reels' share page
   '': '',
   api: '/api',
+  'satellite-maps': '/satellite-maps',
   'pulse-server': '',
   'marketplace-api': '/marketplace-api',
   events: '/events',
@@ -231,6 +232,9 @@ export function derivedServiceUrl(name: string): string {
   return s.value === 'authority' ? host : `${s.scheme}://${host}${s.path}`
 }
 window.__serviceUrl = serviceUrl
+
+// The classic deployments publish their detail tiles on ABGen. Gateways and explicit satellite endpoints serve JPEGs.
+export const classicSatelliteMap = GATEWAY == null && SERVICE_OVERRIDES.satelliteMaps == null && TRUSTED_BASE_DOMAINS.includes(BASE_DOMAIN)
 
 /** The path a signed request to `url` signs through the entry url's gateway, or null (hostContract). */
 export function gatewaySignedPath(url: string): string | null {

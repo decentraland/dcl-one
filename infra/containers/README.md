@@ -14,6 +14,7 @@ are external. Explorer images: pipeline.
 | `image-scene-insights` (`foundation-scene-insights:nix`) | `catalyst-scene-insights`: the creator read API over the scene telemetry store (5000; `/health/live`, `/health/ready` on 5001) | none |
 
 - Set the same `NATS_URL` on every API replica. A deployment running one brokerless `catalyst serve` must explicitly set `SERVE_STANDALONE=true` before starting the image. This setting accepts lowercase `true` or `false` and defaults to `false` when omitted.
+
 - Stop the old primary before starting its replacement. Once the new primary is running, an API replica can take over four cleanup jobs with `COMMS_CLEANUP_STANDBY=true`. All serving replicas are eligible for the separate SQL-only `comms-webhook-compaction` lease. It requires a session-affine PostgreSQL connection even on a plain API replica. With leases disabled, compaction runs locally on each replica. Disable the standby before rolling back the primary. See [standby requirements and rollout](../../docs/adr/2026-12-02-comms-cleanup-standby.md).
 - Probe each API replica at `GET /health` for readiness. HTTP 503 means a required replica check failed. The JSON body also reports shared dependencies for alerting. See [Catalyst API readiness](../../docs/adr/2026-11-24-serve-readiness.md).
 - Run API, indexer, Pulse and migrations from one `apis` digest; domain crates are not separate services.
@@ -209,7 +210,7 @@ opens connections as requests need them and closes one idle for 60 s, so the tab
 not what an idle node holds.
 
 With the defaults, one primary that syncs, three API replicas and an indexer can hold
-80 + 3 × 64 + 64 = 336 connections, beside Pulse and the message router. A PostgreSQL left at
+80 + 3 Ã— 64 + 64 = 336 connections, beside Pulse and the message router. A PostgreSQL left at
 `max_connections = 100` admits 97 of them. Set `PG_POOL_SIZE` on each process and
 `max_connections` on the server so the sum fits, with room for migrations, `psql` and monitoring.
 `PG_POOL_SIZE` has no measured value for a replica yet; the pool's use under production load is
@@ -401,7 +402,7 @@ then roll out the API. While the walk catches up, and whenever it stalls past th
 builder's third-party routes answer 503. With the index switched off, the dedicated third-party
 routes answer the same 503 as the provider routes: `/lambdas/users/{address}/third-party-wearables`
 named or not, `/lambdas/collections/wearables-by-owner` with a third-party `collectionId`, and
-`/explorer/{address}/wearables?thirdPartyCollectionId=…`, which asks for that leg alone. The
+`/explorer/{address}/wearables?thirdPartyCollectionId=â€¦`, which asks for that leg alone. The
 backpack with no provider named keeps its base and on-chain items and answers an empty third-party
 leg, so a node that never enabled the index still dresses its players.
 A node whose `MARKETPLACE_INDEX_CHAIN_ID_MATIC` names a Polygon chain its catalogue does not serve
@@ -742,3 +743,39 @@ These are release preconditions, not evidence that a deployment has met them.
 After new stamps are written, rollback requires an image that supports selected
 identities or a forward fix. Starting an older incompatible reader is unsupported; clearing
 assignment or cleanup rows is not a rollback procedure.
+
+### Genesis City satellite images
+
+The satellite publisher watches one authoritative Catalyst's active scene snapshot, including changes synced from other nodes. Run one supervised publisher per map origin. It stores versioned JPEG tiles and replaces the manifest after a complete section is ready. Mount its publication directory **read-only** on each serving Catalyst and set `SATELLITE_MAPS_PUBLISHED_DIR` to that mount. Catalyst overlays published sections on `SATELLITE_MAPS_UPSTREAM_URL` for gradual rollout. The Unity client continues to use its existing KTX2 source.
+
+Build the capture image on an Ubuntu 22.04 Linux builder configured for native Explorer builds and the scene runtime. Both executables must come from the same checkout. The build script honors the configured Cargo output directory. The image includes a software Vulkan driver and can also use an assigned render device.
+
+```sh
+python3 apps/bevy-explorer/build-satellite-capture.py
+docker build -f apps/bevy-explorer/Dockerfile.satellite -t satellite-capture apps/bevy-explorer
+export CAPTURE_IMAGE="$(docker image inspect --format '{{.Id}}' satellite-capture)"
+```
+
+The Satellite map publisher Actions workflow has a manual Linux package check. It builds the shipping image and runs the empty, repeated, changed and missing-model captures through the publisher's Docker launcher. Inspect the uploaded capture logs and tiles before enabling a worker on a shared realm.
+
+Install Python 3.11 or newer and Pillow in the publisher service’s Python environment. Create a dedicated publication directory owned by the service account and readable by the Catalyst account. The supplied unit uses umask 0022 for published JPEGs. The publisher restricts its private staging directory to its own account. Supply an immutable image reference available to its Docker daemon. Configure the capture network to reach the intended content and realm origins. Keep operator credentials, the Docker socket and the publication directory outside capture containers. The publisher mounts only the job and its output scratch space into each capture. Use the same writable filesystem for the publication directory across restarts, with advisory locking and atomic rename.
+
+```sh
+umask 022
+python3 tooling/satellite-map-publisher.py --root "$MAP_DIRECTORY" \
+  --realm "$REALM_ORIGIN" --content-server "$CONTENT_URL" \
+  --capture-image "$CAPTURE_IMAGE" --section 3,3 once
+```
+
+Check `/satellite-maps/manifest.json` through the public gateway and decode a JPEG at each zoom level of the canary section. Deploy a visible test change on the canary realm and verify that the new section version reaches an already-open map. The worker reads active scenes again before switching the manifest. A superseded or unavailable snapshot keeps the previous version visible. A deployment that reaches the authority after that read is picked up on a later pass. Catalyst can cache the active scene list for up to five seconds. The worker reuses complete batches whose scene and terrain inputs match, resumes interrupted captures on restart, and retains published versions for clients with earlier manifests.
+
+For unattended updates on Linux, put the checkout at `/opt/dcl-one` and install the user unit under the service account. Set `MAP_DIRECTORY`, `REALM_ORIGIN`, `CONTENT_URL` and the digest-pinned `CAPTURE_IMAGE` in `~/.config/dcl-one/satellite-map.env`, one `NAME=value` per line. For rootless Docker, also set `DOCKER_HOST` to the service account’s Docker socket URI. Pull the pinned capture image before starting the unit. Run these commands from the checkout.
+
+```sh
+install -Dm644 tooling/satellite-map-publisher.service ~/.config/systemd/user/satellite-map-publisher.service
+systemctl --user daemon-reload
+systemctl --user enable --now satellite-map-publisher.service
+systemctl --user status satellite-map-publisher.service
+```
+
+On an unattended host, run `loginctl enable-linger "$SERVICE_ACCOUNT"` as an administrator so its user manager starts at boot. The unit runs `watch` across all sections and waits 60 seconds between passes. Set `--interval` when invoking the publisher directly to choose another interval. To serve a previous retained capture, run `python3 tooling/satellite-map-publisher.py --root "$MAP_DIRECTORY" rollback 3,3 "$OLD_VERSION"`. Run `resume 3,3` on that root to follow deployments again.

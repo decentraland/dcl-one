@@ -1800,6 +1800,7 @@ fn send_scene_updates(
         &GlobalTransform,
         Has<SuperUserScene>,
         Option<&mut scene_traffic::SceneTraffic>,
+        Has<initialize_scene::PinnedSceneParcels>,
     )>,
     mut updates: ResMut<SceneUpdates>,
     time: Res<Time>,
@@ -1890,7 +1891,8 @@ fn send_scene_updates(
 
     updates.scene_queue.pop_front();
 
-    let (_, mut context, scene_transform, is_super, traffic) = scenes.get_mut(ent).unwrap();
+    let (_, mut context, scene_transform, is_super, traffic, capture) =
+        scenes.get_mut(ent).unwrap();
 
     // only live scenes are queued, so this only fails if the scene broke this frame
     let Some(sender) = context.sender().cloned() else {
@@ -2035,7 +2037,11 @@ fn send_scene_updates(
     // add engine info, only for the scene actually being sent
     buf.clear();
     DclWriter::new(buf).write(&PbEngineInfo {
-        frame_number: engine_info.frame.0,
+        frame_number: if capture {
+            context.tick_number
+        } else {
+            engine_info.frame.0
+        },
         total_runtime: context.total_runtime as f32,
         tick_number: context.tick_number,
         scene_hidden: engine_info.scene_hidden(),
@@ -2058,7 +2064,12 @@ fn send_scene_updates(
     };
 
     let now = time.elapsed_secs_f64();
-    let dt = dispatch_dt(context.tick_number, context.last_sent, now);
+    let dt = if capture && context.tick_number > SCENE_FIRST_DISPATCH_TICK {
+        // A pinned capture advances the same distance at each scene update, irrespective of asset I/O.
+        1.0 / 30.0
+    } else {
+        dispatch_dt(context.tick_number, context.last_sent, now)
+    };
 
     let crdt = context.crdt_store.take_updates();
     if let Some(mut traffic) = traffic {

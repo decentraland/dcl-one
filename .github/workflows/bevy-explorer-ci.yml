@@ -477,6 +477,12 @@ jobs:
           cargo test -p decentra-bevy --no-default-features --features=avatar_render --bin avatar_render --profile ci-test --locked --no-run --message-format=json-render-diagnostics \
             > target/cargo-messages/avatar-render.jsonl
           cargo test -p decentra-bevy --no-default-features --features=avatar_render --bin avatar_render --profile ci-test --locked
+      - name: Test the satellite renderer binary
+        if: runner.os == 'Linux'
+        run: |
+          cargo test -p decentra-bevy --no-default-features --features=satellite_capture --bin satellite_capture --profile ci-test --locked --no-run --message-format=json-render-diagnostics \
+            > target/cargo-messages/satellite-capture.jsonl
+          cargo test -p decentra-bevy --no-default-features --features=satellite_capture --bin satellite_capture --profile ci-test --locked
       - name: Use Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -861,6 +867,9 @@ jobs:
       # set apps/bevy-explorer/build-avatar-render.py ships.
       - name: Avatar renderer binary with its feature
         run: cargo clippy --locked -p decentra-bevy --no-default-features --features=avatar_render --bin avatar_render --message-format=json-render-diagnostics -- -D warnings > target/cargo-messages/avatar-render.jsonl
+        shell: bash
+      - name: Windowless satellite renderer with its shipping feature
+        run: cargo clippy --locked -p decentra-bevy --no-default-features --features=satellite_capture --bin satellite_capture --message-format=json-render-diagnostics -- -D warnings > target/cargo-messages/satellite-capture.jsonl
         shell: bash
       - name: Record the path dependencies' file times for the cache
         run: python3 "$GITHUB_WORKSPACE/tooling/bevy-mtimes.py" record target

@@ -143,6 +143,8 @@ export interface HudHost {
   exitUrl(): string
   /** Where this host's deployment serves the service named in the service table. */
   serviceUrl(name: string): string
+  /** The selected deployment exposes the classic KTX2 map through the engine. */
+  classicSatelliteMap: boolean
   /** The path to sign for a request to `url` through the entry url's gateway
    *  (`lib/gateway.ts` gatewaySignedPath); null signs the url's own path. */
   gatewaySignedPath(url: string): string | null

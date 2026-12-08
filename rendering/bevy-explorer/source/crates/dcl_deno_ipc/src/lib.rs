@@ -103,6 +103,7 @@ pub static SCENES_IN_V8: AtomicBool = AtomicBool::new(false);
 
 /// What the sidecar is started with, after its socket's name, to run scenes in V8.
 pub const V8_ARGUMENT: &str = "--v8";
+pub const PREWARM_ARGUMENT: &str = "--prewarm-interpreter";
 
 // A fresh runtime is created for each test app. A 16-bit random suffix can
 // collide with a previous runtime that is still shutting down in this process.
@@ -124,6 +125,13 @@ fn ipc_socket_name() -> String {
 }
 
 pub fn init_runtime() -> anyhow::Result<()> {
+    init_runtime_with_interpreter(false)
+}
+
+/// A batch capture starts a fresh sidecar for each job. Precompile the packaged JavaScript
+/// interpreter before accepting scenes so its one-time compilation does not consume their
+/// first-tick deadline.
+pub fn init_runtime_with_interpreter(prewarm: bool) -> anyhow::Result<()> {
     let (init_sx, init_rx) = tokio::sync::oneshot::channel::<anyhow::Result<()>>();
 
     std::thread::spawn(move || {
@@ -165,6 +173,8 @@ pub fn init_runtime() -> anyhow::Result<()> {
             .stderr(Stdio::inherit());
         if SCENES_IN_V8.load(Ordering::SeqCst) {
             command.arg(V8_ARGUMENT);
+        } else if prewarm {
+            command.arg(PREWARM_ARGUMENT);
         }
         // A console-subsystem child spawned by the GUI-subsystem app has no console to
         // inherit, so windows pops a visible one; suppress it. The inherited handles

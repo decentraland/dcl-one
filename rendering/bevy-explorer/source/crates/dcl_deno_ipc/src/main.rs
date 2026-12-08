@@ -135,6 +135,10 @@ fn main() -> Result<()> {
     let name_str = env::args().nth(1).expect("No socket name provided");
     let name = name_str.to_fs_name::<GenericFilePath>()?;
 
+    if env::args().nth(2).as_deref() == Some(dcl_deno_ipc::PREWARM_ARGUMENT) {
+        dcl_wasmtime::prewarm_interpreter();
+    }
+
     // connect ipc stream
     let stream = rt.block_on(async move { Stream::connect(name).await.unwrap() });
 

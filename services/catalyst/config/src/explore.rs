@@ -198,6 +198,10 @@ pub struct ExploreConfig {
     )]
     pub satellite_maps_cache_max_bytes: u64,
 
+    /// Directory of immutable Bevy JPEG sections and their atomically published manifest.
+    #[arg(long, env = "SATELLITE_MAPS_PUBLISHED_DIR")]
+    pub satellite_maps_published_dir: Option<std::path::PathBuf>,
+
     /// The explorer mirrors' sources (the mirror posture's: Decentraland's);
     /// an empty one runs no mirror of it.
     #[arg(long, env = "EXPLORER_LISTS_SOURCE_URL", default_value = "")]

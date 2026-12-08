@@ -1,0 +1,664 @@
+//! Windowless Genesis City JPEG capture. A job supplies the active parcel snapshot and pins
+//! nearby scene entity IDs. The only scene loads this app starts are those immutable IDs.
+use std::{
+    collections::HashSet as Unique,
+    fs::{self, File},
+    io::{BufWriter, Write},
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::{Duration, Instant},
+};
+
+use anyhow::{anyhow, ensure, Context, Result};
+use bevy::{
+    asset::{AssetLoadFailedEvent, RenderAssetUsages, VisitAssetDependencies},
+    core_pipeline::tonemapping::DebandDither,
+    platform::collections::HashSet,
+    prelude::*,
+    render::{
+        camera::{RenderTarget, ScalingMode},
+        render_resource::{
+            CachedPipelineState, Extent3d, PipelineCache, TextureDimension, TextureFormat,
+            TextureUsages,
+        },
+        view::screenshot::{Screenshot, ScreenshotCaptured},
+        Render, RenderApp, RenderSet,
+    },
+};
+use clap::Parser;
+use common::{
+    sets::{RealmLifecycle, SceneSets, SetupSets},
+    structs::{
+        AppConfig, CurrentRealm, PermissionType, PermissionValue, PrimaryCameraRes,
+        SceneDrivenAnimationFeedback, GROUND_RENDERLAYER,
+    },
+};
+use image::codecs::jpeg::JpegEncoder;
+use ipfs::SceneIpfsLocation;
+use scene_runner::{
+    initialize_scene::{
+        LiveScenes, PinnedSceneParcels, PointerResult, SceneHash, SceneLoading, ScenePointers,
+    },
+    renderer_context::{RendererSceneContext, FROZEN_BLOCK},
+    update_world::gltf_container::{GltfDefinition, GltfHandle, GltfReady},
+    LoadSceneEvent,
+};
+use serde::Deserialize;
+use webgpu_build::{headless::setup_runtime_entities, offline_app::offline_app};
+
+#[derive(Parser)]
+struct Args {
+    #[arg(long)]
+    job: PathBuf,
+    #[arg(long)]
+    output: PathBuf,
+}
+
+#[derive(Resource, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Job {
+    realm: String,
+    content_server: String,
+    occupied_parcels: HashSet<IVec2>,
+    scenes: Vec<Scene>,
+    tiles: Vec<Tile>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Scene {
+    entity_id: String,
+    parcels: HashSet<IVec2>,
+}
+
+#[derive(Clone, Copy, Deserialize, Debug, Hash, Eq, PartialEq)]
+struct Tile {
+    level: u8,
+    x: u16,
+    y: u16,
+}
+
+impl Tile {
+    fn metres(self) -> f32 {
+        320.0 * 16.0 / (1 << self.level) as f32
+    }
+
+    fn centre(self) -> Vec3 {
+        let span = self.metres();
+        // The HUD places a world parcel at map grid (x-1, y-1).
+        // The atlas's NW map edge (-153, 152) is world edge (-152, 153).
+        Vec3::new(
+            -152.0 * 16.0 + (f32::from(self.x) + 0.5) * span,
+            0.0,
+            -153.0 * 16.0 + (f32::from(self.y) + 0.5) * span,
+        )
+    }
+
+    fn path(self, root: &Path) -> PathBuf {
+        root.join(self.level.to_string())
+            .join(format!("{},{}.jpg", self.x, self.y))
+    }
+}
+
+// Genesis City map.sizes, including its northern and eastern extensions.
+const MIN: IVec2 = IVec2::new(-150, -150);
+const MAX: IVec2 = IVec2::new(163, 158);
+const TIMEOUT: Duration = Duration::from_secs(240);
+const SNAPSHOT_TICK: u32 = 8;
+const TILE_PIXELS: u32 = 1024;
+
+impl Job {
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            (1..=16).contains(&self.tiles.len()),
+            "expected one to sixteen tiles per batch"
+        );
+        let mut tiles = Unique::new();
+        let first = self.tiles[0];
+        for tile in &self.tiles {
+            ensure!(
+                tile.level == 8
+                    && tile.x / 4 == first.x / 4
+                    && tile.y / 4 == first.y / 4
+                    && tile.x < 1u16 << tile.level
+                    && tile.y < 1u16 << tile.level
+                    && tiles.insert(*tile),
+                "invalid or repeated tile {tile:?}"
+            );
+        }
+        let mut ids = Unique::new();
+        let mut owners = HashSet::new();
+        for scene in &self.scenes {
+            ensure!(
+                !scene.entity_id.is_empty()
+                    && scene.entity_id.bytes().all(|c| c.is_ascii_alphanumeric())
+                    && ids.insert(&scene.entity_id)
+                    && !scene.parcels.is_empty(),
+                "invalid or repeated scene {}",
+                scene.entity_id
+            );
+            for p in &scene.parcels {
+                ensure!(
+                    self.occupied_parcels.contains(p) && owners.insert(*p),
+                    "inconsistent ownership at {p}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn focus(&self) -> Vec3 {
+        self.tiles.iter().map(|t| t.centre()).sum::<Vec3>() / self.tiles.len() as f32
+    }
+}
+
+#[derive(Resource, Clone, Default)]
+struct PipelinesReady(Arc<AtomicBool>);
+
+#[derive(Resource)]
+struct Capture {
+    output: PathBuf,
+    started: Instant,
+    index: usize,
+    target: Option<Handle<Image>>,
+    settled: u32,
+    reading: bool,
+}
+
+fn main() -> AppExit {
+    match run(Args::parse()) {
+        Ok(exit) => exit,
+        Err(e) => {
+            eprintln!("satellite_capture: {e:#}");
+            AppExit::error()
+        }
+    }
+}
+
+/// The IPFS override appends /content/ itself. Preserve a gateway prefix such as /peer.
+fn content_root(server: &str) -> &str {
+    let path = server.trim_end_matches('/');
+    path.strip_suffix("/content").unwrap_or(path)
+}
+
+fn prepare_output(output: &Path) -> Result<()> {
+    fs::create_dir_all(output)?;
+    for item in fs::read_dir(output)? {
+        let item = item?;
+        ensure!(
+            item.file_name() == "8"
+                && item.file_type()?.is_dir()
+                && fs::read_dir(item.path())?.next().is_none(),
+            "expected an empty output directory or an empty level-8 directory"
+        );
+    }
+    Ok(())
+}
+
+fn run(args: Args) -> Result<AppExit> {
+    let job: Job = serde_json::from_slice(
+        &fs::read(&args.job).with_context(|| args.job.display().to_string())?,
+    )?;
+    job.validate()?;
+    prepare_output(&args.output)?;
+    let started = Instant::now();
+    if !job.scenes.is_empty() {
+        dcl_deno_ipc::init_runtime_with_interpreter(true)?;
+    }
+
+    let mut config = AppConfig::default();
+    let focus = job.focus();
+    config.home_location = Some(IVec2::new(
+        (focus.x / 16.0).floor() as i32,
+        (-focus.z / 16.0).floor() as i32,
+    ));
+    config.graphics.fps_target = 30;
+    config.graphics.vsync = false;
+    config.scene_imposter_bake = common::structs::SceneImposterBake::Off;
+    // A snapshot runs ordinary guests. Pin their content and prevent live requests,
+    // portables and player movement from changing the camera or the captured scene set.
+    for ty in [
+        PermissionType::MovePlayer,
+        PermissionType::ForceCamera,
+        PermissionType::SetLocomotion,
+        PermissionType::PlayEmote,
+        PermissionType::HideAvatarsNametags,
+        PermissionType::DisableVoice,
+        PermissionType::Teleport,
+        PermissionType::ChangeRealm,
+        PermissionType::SpawnPortable,
+        PermissionType::KillPortables,
+        PermissionType::Web3,
+        PermissionType::CopyToClipboard,
+        PermissionType::Fetch,
+        PermissionType::Websocket,
+        PermissionType::OpenUrl,
+        PermissionType::OpenExplorerUi,
+    ] {
+        config.default_permissions.insert(ty, PermissionValue::Deny);
+    }
+    let mut app = offline_app(
+        config,
+        &job.realm,
+        content_root(&job.content_server).to_owned(),
+    );
+    app.world()
+        .resource::<ipfs::IpfsResource>()
+        .set_bevy_variants_base(None, "satellite capture");
+    app.add_plugins((
+        bevy_kira_audio::AudioPlugin,
+        livestream_manager::plugin::LivestreamManagerPlugin,
+        media::plugin::MediaPlugin,
+        av::plugin::AVPlayerPlugin,
+        collectibles::CollectiblesPlugin,
+        avatar::AvatarPlugin,
+        tween::TweenPlugin,
+        image_processing::ImageProcessingPlugin,
+        nft::NftShapePlugin,
+        texture_camera::TextureCameraPlugin,
+        particle_system::plugin::ParticleSystemPlugin,
+    ));
+    app.insert_resource(comms::DisableSceneRoomGatekeeper(true))
+        .add_event::<system_bridge::settings::NewCameraEvent>()
+        .init_resource::<SceneDrivenAnimationFeedback>();
+    visuals::add_capture_landscape(&mut app);
+
+    let pipelines = PipelinesReady::default();
+    app.sub_app_mut(RenderApp)
+        .insert_resource(pipelines.clone())
+        .add_systems(
+            Render,
+            (|cache: Res<PipelineCache>, ready: Res<PipelinesReady>| {
+                ready.0.store(
+                    cache
+                        .pipelines()
+                        .all(|p| matches!(p.state, CachedPipelineState::Ok(_))),
+                    Ordering::Release,
+                );
+            })
+            .in_set(RenderSet::Cleanup),
+        )
+        // Pin shader time (water, vegetation and scene materials) independently of download time.
+        .add_systems(
+            Render,
+            (|mut time: ResMut<Time>| {
+                *time = Time::default();
+            })
+            .before(RenderSet::PrepareResources),
+        );
+    app.insert_resource(pipelines)
+        .insert_resource(Capture {
+            output: args.output,
+            started,
+            index: 0,
+            target: None,
+            settled: 0,
+            reading: false,
+        })
+        .insert_resource(job)
+        // The live lifecycle both resolves current pointers and unloads roots outside the player ring.
+        .configure_sets(PostUpdate, RealmLifecycle.run_if(|| false))
+        .add_systems(
+            Startup,
+            (setup_runtime_entities, setup)
+                .chain()
+                .in_set(SetupSets::Init),
+        )
+        .add_systems(Update, freeze_scenes.in_set(SceneSets::PostInit));
+    add_capture_systems(&mut app);
+    Ok(app.run())
+}
+
+fn add_capture_systems(app: &mut App) {
+    app.add_systems(
+        Last,
+        (
+            check_deadline_and_assets,
+            drive_capture.run_if(visuals::capture_landscape_ready),
+        ),
+    );
+}
+
+fn setup(
+    mut commands: Commands,
+    player: Res<common::structs::PrimaryPlayerRes>,
+    job: Res<Job>,
+    mut pointers: ResMut<ScenePointers>,
+    mut live: ResMut<LiveScenes>,
+    mut load: EventWriter<LoadSceneEvent>,
+) {
+    commands.entity(player.0).insert(Visibility::Hidden);
+    pointers.set_realm(MIN, MAX);
+    for scene in &job.scenes {
+        for p in &scene.parcels {
+            pointers.insert(
+                *p,
+                PointerResult::Exists {
+                    hash: scene.entity_id.clone(),
+                    urn: None,
+                },
+            );
+        }
+        let root = commands
+            .spawn((
+                SceneHash(scene.entity_id.clone()),
+                SceneLoading::SceneSpawned,
+                PinnedSceneParcels(scene.parcels.clone()),
+            ))
+            .id();
+        live.scenes.insert(scene.entity_id.clone(), root);
+        load.write(LoadSceneEvent {
+            entity: Some(root),
+            location: SceneIpfsLocation::Hash(scene.entity_id.clone()),
+            super_user: false,
+        });
+    }
+    pointers.set_all_scenes_known();
+    pointers.set_capture_terrain(&job.occupied_parcels);
+    commands.spawn((
+        DirectionalLight {
+            illuminance: 32_000.0,
+            shadows_enabled: false,
+            ..default()
+        },
+        Transform::default().looking_to(Vec3::new(-0.45, -1.0, -0.3), Vec3::Y),
+        GROUND_RENDERLAYER.with(0),
+    ));
+    commands.insert_resource(AmbientLight {
+        brightness: 550.0,
+        ..default()
+    });
+}
+
+fn freeze_scenes(mut contexts: Query<&mut RendererSceneContext, Added<RendererSceneContext>>) {
+    for mut scene in &mut contexts {
+        scene.refreeze_at_tick = Some(SNAPSHOT_TICK);
+    }
+}
+
+fn check_deadline_and_assets(
+    capture: Res<Capture>,
+    mut failed_images: EventReader<AssetLoadFailedEvent<Image>>,
+    mut failed_models: EventReader<AssetLoadFailedEvent<Gltf>>,
+    mut exit: EventWriter<AppExit>,
+    containers: Query<&GltfDefinition, Without<GltfReady>>,
+) {
+    let failure = failed_images
+        .read()
+        .next()
+        .map(AssetLoadFailedEvent::untyped)
+        .or_else(|| {
+            failed_models
+                .read()
+                .next()
+                .map(AssetLoadFailedEvent::untyped)
+        });
+    if let Some(failure) = failure {
+        eprintln!(
+            "satellite_capture: asset {} failed: {}",
+            failure.path, failure.error
+        );
+        exit.write(AppExit::error());
+    } else if capture.started.elapsed() > TIMEOUT {
+        let pending: Vec<_> = containers.iter().take(6).map(GltfDefinition::src).collect();
+        eprintln!(
+            "satellite_capture: readiness/readback timeout at tile {}, pending models {pending:?}",
+            capture.index
+        );
+        exit.write(AppExit::error());
+    }
+}
+
+fn drive_capture(
+    mut commands: Commands,
+    job: Res<Job>,
+    mut capture: ResMut<Capture>,
+    camera: Res<PrimaryCameraRes>,
+    pipelines: Res<PipelinesReady>,
+    mut images: ResMut<Assets<Image>>,
+    realm: Res<CurrentRealm>,
+    roots: Query<(
+        &SceneHash,
+        Option<&SceneLoading>,
+        Option<&RendererSceneContext>,
+    )>,
+    models: Query<(&GltfDefinition, Option<&GltfHandle>, Has<GltfReady>)>,
+    assets: Res<AssetServer>,
+    materials: Res<Assets<scene_material::SceneMaterial>>,
+    mut exit: EventWriter<AppExit>,
+) {
+    if capture.index == job.tiles.len() {
+        exit.write(AppExit::Success);
+        return;
+    }
+    let tile = job.tiles[capture.index];
+    if capture.target.is_none() {
+        let side = TILE_PIXELS;
+        let mut image = Image::new_fill(
+            Extent3d {
+                width: side,
+                height: side,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            &[0, 0, 0, 255],
+            TextureFormat::Rgba8UnormSrgb,
+            RenderAssetUsages::all(),
+        );
+        image.texture_descriptor.usage |=
+            TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC;
+        let target = images.add(image);
+        commands.entity(camera.0).insert((
+            Camera3d::default(),
+            Camera {
+                target: RenderTarget::Image(target.clone().into()),
+                hdr: true,
+                clear_color: ClearColorConfig::Custom(Color::srgb(0.27, 0.47, 0.62)),
+                ..default()
+            },
+            Projection::Orthographic(OrthographicProjection {
+                scaling_mode: ScalingMode::FixedVertical {
+                    viewport_height: tile.metres(),
+                },
+                near: -4096.0,
+                far: 4096.0,
+                ..OrthographicProjection::default_3d()
+            }),
+            Transform::from_translation(tile.centre().with_y(40.0))
+                .looking_to(Vec3::NEG_Y, Vec3::NEG_Z),
+            GROUND_RENDERLAYER.with(0),
+            Msaa::Off,
+            DebandDither::Disabled,
+        ));
+        capture.target = Some(target);
+        return;
+    }
+    if capture.reading {
+        return;
+    }
+    let mut ready = realm.connected && pipelines.0.load(Ordering::Acquire);
+    let mut root_count = 0;
+    for (id, loading, context) in &roots {
+        root_count += 1;
+        if matches!(loading, Some(SceneLoading::Failed))
+            || context.is_some_and(|c| c.broken() || *c.hash != id.0)
+        {
+            eprintln!("satellite_capture: scene {} failed", id.0);
+            exit.write(AppExit::error());
+            return;
+        }
+        ready &= context
+            .is_some_and(|c| c.tick_number == SNAPSHOT_TICK && c.blocked.contains(FROZEN_BLOCK));
+    }
+    ready &= root_count == job.scenes.len();
+    ready &= models.iter().all(|(_, handle, finished)| {
+        finished && handle.is_some_and(|h| assets.is_loaded_with_dependencies(h.id()))
+    });
+    if ready {
+        for (_, material) in materials.iter() {
+            material.base.visit_dependencies(&mut |id| {
+                if assets.get_path(id).is_some() {
+                    ready &= assets.is_loaded_with_dependencies(id);
+                }
+            });
+        }
+    }
+    if !ready {
+        capture.settled = 0;
+        return;
+    }
+    // Allow scene instantiation, render extraction and asynchronous pipeline creation to reach the camera.
+    capture.settled += 1;
+    if capture.settled < 12 {
+        return;
+    }
+    capture.reading = true;
+    let path = tile.path(&capture.output);
+    commands
+        .spawn(Screenshot::image(capture.target.clone().unwrap()))
+        .observe(
+            move |mut shot: Trigger<ScreenshotCaptured>,
+                  mut capture: ResMut<Capture>,
+                  mut exit: EventWriter<AppExit>| {
+                match save_jpeg(std::mem::take(&mut shot.0), &path) {
+                    Ok(()) => {
+                        capture.index += 1;
+                        capture.settled = 0;
+                        capture.reading = false;
+                        capture.target = None;
+                    }
+                    Err(e) => {
+                        eprintln!("satellite_capture: {}: {e:#}", path.display());
+                        exit.write(AppExit::error());
+                    }
+                }
+            },
+        );
+}
+
+fn save_jpeg(image: Image, path: &Path) -> Result<()> {
+    let rgb = image
+        .try_into_dynamic()
+        .map_err(|e| anyhow!("{e:?}"))?
+        .into_rgb8();
+    ensure!(
+        rgb.dimensions() == (TILE_PIXELS, TILE_PIXELS),
+        "unexpected readback size"
+    );
+    fs::create_dir_all(path.parent().unwrap())?;
+    let mut file = BufWriter::new(File::create_new(path)?);
+    JpegEncoder::new_with_quality(&mut file, 90).encode_image(&rgb)?;
+    file.flush()?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn gateway_prefix_is_preserved_when_ipfs_appends_the_content_path() {
+        assert_eq!(
+            content_root("https://realm.test/peer/content/"),
+            "https://realm.test/peer"
+        );
+        assert_eq!(
+            content_root("https://realm.test/peer/"),
+            "https://realm.test/peer"
+        );
+    }
+
+    fn capture_test_app(started: Instant) -> App {
+        let mut app = App::new();
+        app.add_event::<AssetLoadFailedEvent<Image>>()
+            .add_event::<AssetLoadFailedEvent<Gltf>>()
+            .insert_resource(Capture {
+                output: PathBuf::new(),
+                started,
+                index: 0,
+                target: None,
+                settled: 0,
+                reading: false,
+            });
+        add_capture_systems(&mut app);
+        app
+    }
+
+    #[test]
+    fn missing_landscape_cannot_write_a_tile_or_hold_the_worker_forever() {
+        let mut app = capture_test_app(Instant::now() - TIMEOUT - Duration::from_secs(1));
+        app.update();
+        assert_eq!(app.should_exit(), Some(AppExit::error()));
+        assert_eq!(app.world().resource::<Capture>().index, 0);
+    }
+
+    #[test]
+    fn a_failed_model_ends_the_batch_before_the_deadline() {
+        let mut app = capture_test_app(Instant::now());
+        app.world_mut().send_event(AssetLoadFailedEvent::<Gltf> {
+            id: default(),
+            path: "missing.glb".into(),
+            error: bevy::asset::AssetLoadError::AssetMetaReadError,
+        });
+        app.update();
+        assert_eq!(app.should_exit(), Some(AppExit::error()));
+        assert_eq!(app.world().resource::<Capture>().index, 0);
+    }
+
+    #[test]
+    fn stage_may_already_contain_its_empty_level_but_never_an_existing_tile() {
+        let path = std::env::temp_dir().join(format!("satellite_capture_{}", uuid::Uuid::new_v4()));
+        prepare_output(&path).unwrap();
+        let level = path.join("8");
+        fs::create_dir(&level).unwrap();
+        prepare_output(&path).unwrap();
+        let existing = level.join("0,0.jpg");
+        fs::write(&existing, b"old").unwrap();
+        assert!(prepare_output(&path).is_err());
+        assert_eq!(fs::read(&existing).unwrap(), b"old");
+        fs::remove_file(existing).unwrap();
+        fs::remove_dir(level).unwrap();
+        fs::remove_dir(path).unwrap();
+    }
+
+    #[test]
+    fn level_eight_seam_meets_in_bevy_world_metres() {
+        let west = Tile {
+            level: 8,
+            x: 127,
+            y: 121,
+        };
+        let east = Tile {
+            level: 8,
+            x: 128,
+            y: 121,
+        };
+        assert_eq!(west.metres(), 20.0);
+        assert_eq!(east.centre().x - west.centre().x, 20.0);
+        assert_eq!(east.centre().z, -18.0);
+        assert_eq!(east.centre().x, 138.0);
+    }
+
+    #[test]
+    fn rejects_a_batch_that_exceeds_scene_and_vegetation_coverage() {
+        let job = |x: u16, level: u8| Job {
+            realm: String::new(),
+            content_server: String::new(),
+            occupied_parcels: HashSet::new(),
+            scenes: Vec::new(),
+            tiles: vec![
+                Tile {
+                    level: 8,
+                    x: 5,
+                    y: 8,
+                },
+                Tile { level, x, y: 9 },
+            ],
+        };
+        assert!(job(7, 8).validate().is_ok());
+        assert!(job(8, 8).validate().is_err());
+        assert!(job(7, 7).validate().is_err());
+    }
+}

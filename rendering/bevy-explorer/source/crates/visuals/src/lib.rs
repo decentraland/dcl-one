@@ -63,6 +63,35 @@ use crate::{
     terrain::TerrainPlugin,
 };
 
+/// Genesis terrain, vegetation and coast for an offscreen camera with fixed lighting.
+pub fn add_capture_landscape(app: &mut App) {
+    app.insert_resource(landscape_trees::TreeWind(false))
+        .add_plugins((
+            LandscapeTexturesPlugin,
+            TerrainPlugin,
+            GrassPlugin,
+            CoastPlugin,
+            LandscapeTreesPlugin,
+        ));
+}
+
+/// The source textures have replaced the flat placeholders and the Genesis tree models and
+/// placement data can be instantiated.
+pub fn capture_landscape_ready(world: &World) -> bool {
+    let Some(trees) = world.get_resource::<landscape_trees::LandscapeTreeAssets>() else {
+        return false;
+    };
+    let textures = world.resource::<landscape_textures::LandscapeTextures>();
+    let server = world.resource::<AssetServer>();
+    landscape_textures::load_state(textures) == "loaded"
+        && server.is_loaded_with_dependencies(trees.genesis.id())
+        && trees
+            .scenes
+            .iter()
+            .all(|scene| server.is_loaded_with_dependencies(scene.id()))
+        && landscape_trees::capture_textures_ready(world, server)
+}
+
 pub struct VisualsPlugin;
 
 impl Plugin for VisualsPlugin {

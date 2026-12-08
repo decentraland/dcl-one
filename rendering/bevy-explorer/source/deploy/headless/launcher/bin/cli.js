@@ -84,6 +84,7 @@ function translate(argv) {
     '--preview-gatekeeper': true,
     '--realm-provider': true,
     '--reels': true,
+    '--satellite-maps': true,
     '--social-api': true,
     '--social-rpc': true,
     '--storage': true,

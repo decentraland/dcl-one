@@ -165,6 +165,10 @@ pub enum SceneLoading {
 #[derive(Component)]
 pub struct SceneEntityDefinitionHandle(pub Handle<EntityDefinition>);
 
+/// The portion of an immutable deployment still active in a pinned parcel snapshot.
+#[derive(Component)]
+pub struct PinnedSceneParcels(pub HashSet<IVec2>);
+
 #[derive(Component)]
 pub struct SceneInitialData {
     pub js: Handle<SceneJsFile>,
@@ -299,7 +303,12 @@ pub struct SerializedCrdtStore(pub Vec<u8>);
 pub(crate) fn load_scene_javascript(
     mut commands: Commands,
     config: Res<AppConfig>,
-    loading_scenes: Query<(Entity, &SceneLoading, &SceneEntityDefinitionHandle)>,
+    loading_scenes: Query<(
+        Entity,
+        &SceneLoading,
+        &SceneEntityDefinitionHandle,
+        Option<&PinnedSceneParcels>,
+    )>,
     scene_definitions: Res<Assets<EntityDefinition>>,
     main_crdts: Res<Assets<SerializedCrdtStore>>,
     ipfas: IpfsAssetServer,
@@ -313,9 +322,9 @@ pub(crate) fn load_scene_javascript(
     preview_mode: Res<PreviewMode>,
     mut storage_buffers: Option<ResMut<Assets<ShaderStorageBuffer>>>,
 ) {
-    for (root, state, h_scene) in loading_scenes
+    for (root, state, h_scene, pinned) in loading_scenes
         .iter()
-        .filter(|(_, state, _)| matches!(**state, SceneLoading::MainCrdt { .. }))
+        .filter(|(_, state, _, _)| matches!(**state, SceneLoading::MainCrdt { .. }))
     {
         let mut fail = |msg: &str| {
             warn!("{root:?} failed to initialize scene: {msg}");
@@ -387,6 +396,14 @@ pub(crate) fn load_scene_javascript(
             continue;
         };
 
+        let parcels = match pinned {
+            Some(active) if active.0.is_subset(&parcels) => active.0.clone(),
+            Some(_) => {
+                fail("snapshot names a parcel outside the entity footprint");
+                continue;
+            }
+            None => parcels,
+        };
         let bounds = if portable.is_some() {
             Vec::default()
         } else {
@@ -1171,6 +1188,19 @@ impl ScenePointers {
         min.cmple(max)
             .all()
             .then(|| (min - BORDER_PADDING, max + BORDER_PADDING))
+    }
+
+    /// Fix the terrain grid and its height scale across offline captures of the same city.
+    /// The batch only loads local scene roots, but hills depend on city-wide occupancy.
+    pub fn set_capture_terrain(&mut self, occupied: &HashSet<IVec2>) {
+        let bounds = self.realm_bounds;
+        self.terrain = TerrainTargets::fixed_city(bounds, |p| {
+            if occupied.contains(&p) {
+                Occupancy::Occupied
+            } else {
+                Occupancy::Empty
+            }
+        });
     }
 
     /// Resolve terrain step targets for pointers changed since the last call.
