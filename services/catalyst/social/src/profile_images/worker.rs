@@ -500,6 +500,7 @@ impl Worker {
                 return None;
             }
         };
+        let held = self.ask_peers(&claimed, &seen).await;
         let mut entries = Vec::new();
         let mut hashes = HashMap::new();
         for job in &claimed {
@@ -514,7 +515,10 @@ impl Worker {
                 .await;
                 continue;
             }
-            match self.judge(job, seen.get(&job.entity_id)).await {
+            match self
+                .judge(job, seen.get(&job.entity_id), held.get(&job.entity_id))
+                .await
+            {
                 Ok(Verdict::Close(closed)) => {
                     self.close_as(&job.entity_id, claim, closed, closed.label())
                         .await
@@ -723,13 +727,48 @@ impl Worker {
         Ok(rows.into_iter().map(|s| (s.entity_id.clone(), s)).collect())
     }
 
+    /// With peers, what the sync sources say of each claimed profile that
+    /// could reach the renderer (a current profile with an avatar, not past
+    /// its attempts). All at once: one by one, a source that does not answer
+    /// would spend the lease's margin before the renderer starts, while at
+    /// once the claim waits at most a request's limit per source.
+    async fn ask_peers(
+        &self,
+        claimed: &[Claimed],
+        seen: &HashMap<String, Seen>,
+    ) -> HashMap<String, Result<bool, String>> {
+        let Some(peers) = &self.peers else {
+            return HashMap::new();
+        };
+        let asked: Vec<&str> = claimed
+            .iter()
+            .filter(|job| job.attempts <= self.settings.max_attempts)
+            .filter(|job| {
+                seen.get(&job.entity_id).is_some_and(|s| {
+                    s.entity_type == "profile"
+                        && !s.replaced
+                        && s.avatar.as_ref().is_some_and(|a| a.0.is_object())
+                })
+            })
+            .map(|job| job.entity_id.as_str())
+            .collect();
+        let answers =
+            futures::future::join_all(asked.iter().map(|entity| peers.hold(entity))).await;
+        asked.into_iter().map(String::from).zip(answers).collect()
+    }
+
     /// Whether `job` needs the renderer, in this order: no profile here or a
     /// replaced one nobody waits for (superseded); withheld, pictures already
     /// stored, the profile's own snapshot files, no avatar (skipped); with an
-    /// origin, a profile the sync sources hold (the origin's); an avatar
-    /// another entity was drawn with (its pictures are kept for this one);
-    /// otherwise the avatar to draw.
-    async fn judge(&self, job: &Claimed, seen: Option<&Seen>) -> anyhow::Result<Verdict> {
+    /// origin, a profile the sync sources hold (the origin's, as `held`
+    /// says); an avatar another entity was drawn with (its pictures are kept
+    /// for this one); otherwise the avatar to draw.
+    async fn judge(
+        &self,
+        job: &Claimed,
+        seen: Option<&Seen>,
+        held: Option<&Result<bool, String>>,
+    ) -> anyhow::Result<Verdict> {
         let entity = job.entity_id.as_str();
         let Some(seen) = seen.filter(|s| s.entity_type == "profile") else {
             return Ok(Verdict::Close(Closed::Superseded));
@@ -764,14 +803,19 @@ impl Worker {
         };
         // Before the reuse below too: a profile the origin draws takes no
         // picture drawn here.
-        if let Some(peers) = &self.peers {
-            match peers.hold(entity).await {
-                Ok(true) => return Ok(Verdict::Origin),
-                Ok(false) => {}
-                Err(e) => {
+        if self.peers.is_some() {
+            match held {
+                Some(Ok(true)) => return Ok(Verdict::Origin),
+                Some(Ok(false)) => {}
+                Some(Err(e)) => {
                     return Ok(Verdict::Unsure(format!(
                         "asking the sync sources failed: {e}"
                     )));
+                }
+                None => {
+                    return Ok(Verdict::Unsure(
+                        "the sync sources were not asked".to_string(),
+                    ));
                 }
             }
         }

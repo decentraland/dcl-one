@@ -120,7 +120,9 @@ event bus and no separate service for social events.
   retention pass drops them a day later. With an origin, each current one costs the worker
   a request to the sync sources (one when the first holds it) instead of a render. While a
   source is down, a profile only it holds yet (the others behind it) is drawn here, and its
-  stored pictures then win over the origin's.
+  stored pictures then win over the origin's. While no source answers, the profiles deployed
+  here go back as after a failed download; after about two hours of that their runs count,
+  and they can end `failed` until a reader's request reopens them.
 - A database no worker serves collects no jobs; a reader's request still queues one. After
   a worker stops, deployments keep queuing for seven days and their jobs are dropped seven
   days after that.
