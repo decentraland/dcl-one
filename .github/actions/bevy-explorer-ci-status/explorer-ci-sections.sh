@@ -40,9 +40,42 @@ set -euo pipefail
 : "${JOBS_FILE:?JOBS_FILE is required}"
 : "${ARTIFACTS_FILE:?ARTIFACTS_FILE is required}"
 OUT_DIR="${OUT_DIR:-.}"
-# The preview link's query (the repository's BEVY_PREVIEW_QUERY); anything but url characters keeps the default.
-# Every service on dcl.dev, as its own /play page hands them to the engine.
-DEFAULT_PREVIEW_QUERY='position=0%2C-2&abgenCdn=https%3A%2F%2Fabgen-cdn.decentraland.org&archipelagoStats=https%3A%2F%2Fdcl.dev%2Farchipelago-ea-stats&assetsCdn=https%3A%2F%2Fdcl.dev%2Fassets-cdn&autotranslate=https%3A%2F%2Fdcl.dev%2Fautotranslate-server&badges=https%3A%2F%2Fdcl.dev%2Fbadges&builderApi=https%3A%2F%2Fdcl.dev%2Fbuilder-api&cameraReel=https%3A%2F%2Fdcl.dev%2Fcamera-reel-service&catalyst=https%3A%2F%2Fdcl.dev&commsGatekeeper=https%3A%2F%2Fdcl.dev%2Fcomms-gatekeeper&dclLists=https%3A%2F%2Fdcl.dev%2Fdcl-lists&ethereumRpc=wss%3A%2F%2Fdcl.dev%2Frpc&events=https%3A%2F%2Fdcl.dev%2Fevents&featureFlags=https%3A%2F%2Ffeature-flags.decentraland.org&imposterSource=https%3A%2F%2Fdcl.dev%2Fbvimposters&mapApi=https%3A%2F%2Fdcl.dev%2Fapi&marketplaceApi=https%3A%2F%2Fdcl.dev%2Fmarketplace-api&notifications=https%3A%2F%2Fdcl.dev%2Fnotifications&opensea=https%3A%2F%2Fdcl.dev%2Fopensea&places=https%3A%2F%2Fdcl.dev%2Fplaces&previewGatekeeper=https%3A%2F%2Fdcl.dev%2Fcomms-gatekeeper&pulseServer=dcl-one-poc-rt.decentraland.zone&realmProvider=https%3A%2F%2Fdcl.dev%2Frealm-provider-ea&reels=https%3A%2F%2Fdcl.dev%2Freels&socialApi=https%3A%2F%2Fdcl.dev%2Fsocial-api&socialRpc=wss%3A%2F%2Fdcl.dev%2Fsocial-rpc&worldsServer=https%3A%2F%2Fdcl.dev%2Fworlds-content-server'
+# The preview link's launch options, one per line: every service on dcl.dev, as its own /play page hands them to the engine.
+PREVIEW_HOST='https://dcl.dev'
+PREVIEW_SOCKET='wss://dcl.dev'
+PREVIEW_PARAMS=(
+  "position=0,-2"
+  "abgenCdn=https://abgen-cdn.decentraland.org"
+  "archipelagoStats=$PREVIEW_HOST/archipelago-ea-stats"
+  "assetsCdn=$PREVIEW_HOST/assets-cdn"
+  "autotranslate=$PREVIEW_HOST/autotranslate-server"
+  "badges=$PREVIEW_HOST/badges"
+  "builderApi=$PREVIEW_HOST/builder-api"
+  "cameraReel=$PREVIEW_HOST/camera-reel-service"
+  "catalyst=$PREVIEW_HOST"
+  "commsGatekeeper=$PREVIEW_HOST/comms-gatekeeper"
+  "dclLists=$PREVIEW_HOST/dcl-lists"
+  "ethereumRpc=$PREVIEW_SOCKET/rpc"
+  "events=$PREVIEW_HOST/events"
+  "featureFlags=https://feature-flags.decentraland.org"
+  "imposterSource=$PREVIEW_HOST/bvimposters"
+  "mapApi=$PREVIEW_HOST/api"
+  "marketplaceApi=$PREVIEW_HOST/marketplace-api"
+  "notifications=$PREVIEW_HOST/notifications"
+  "opensea=$PREVIEW_HOST/opensea"
+  "places=$PREVIEW_HOST/places"
+  "previewGatekeeper=$PREVIEW_HOST/comms-gatekeeper"
+  "pulseServer=dcl-one-poc-rt.decentraland.zone"
+  "realmProvider=$PREVIEW_HOST/realm-provider-ea"
+  "reels=$PREVIEW_HOST/reels"
+  "socialApi=$PREVIEW_HOST/social-api"
+  "socialRpc=$PREVIEW_SOCKET/social-rpc"
+  "worldsServer=$PREVIEW_HOST/worlds-content-server"
+)
+DEFAULT_PREVIEW_QUERY=$(printf '%s\n' "${PREVIEW_PARAMS[@]}" | jq -rRs '
+  [split("\n")[] | select(. != "") | capture("^(?<name>[^=]+)=(?<value>.*)$") | "\(.name)=\(.value | @uri)"]
+  | join("&")' | tr -d '\r')
+# The repository's BEVY_PREVIEW_QUERY replaces the whole query; anything but url characters keeps the default.
 PREVIEW_QUERY="${PREVIEW_QUERY:-$DEFAULT_PREVIEW_QUERY}"
 [[ "$PREVIEW_QUERY" =~ ^[A-Za-z0-9%\&=._~:,/-]+$ ]] || PREVIEW_QUERY="$DEFAULT_PREVIEW_QUERY"
 
