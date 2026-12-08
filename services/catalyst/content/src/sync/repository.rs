@@ -205,16 +205,12 @@ impl LiveDeploymentRepository {
             .map_err(storage)?;
         }
         // Only ever raised: an older binary never lowers what a newer one recorded.
-        sqlx::query(
-            "INSERT INTO content.system_properties (key, value) VALUES ($1, $2)
-             ON CONFLICT (key) DO UPDATE SET value =
-                 GREATEST(content.system_properties.value::bigint, EXCLUDED.value::bigint)::text",
-        )
-        .bind(super::deleter_drain::DELETER_REPAIR_KEY)
-        .bind(super::deleter_drain::DELETER_REPAIR_VERSION.to_string())
-        .execute(&mut *tx)
-        .await
-        .map_err(storage)?;
+        sqlx::query(crate::system_properties::RAISE_PROPERTY_SQL)
+            .bind(super::deleter_drain::DELETER_REPAIR_KEY)
+            .bind(super::deleter_drain::DELETER_REPAIR_VERSION.to_string())
+            .execute(&mut *tx)
+            .await
+            .map_err(storage)?;
         tx.commit().await.map_err(storage)?;
 
         tracing::info!(

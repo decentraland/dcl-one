@@ -1,5 +1,6 @@
-//! Statements shared by the writers of `content.system_properties`, the node's
-//! key/value markers.
+//! Statements shared by writers of `content.system_properties`, the node's
+//! key/value markers: the deleter repair's markers and the snapshot pass mark.
+//! The sync frontier keeps its own statement, with its key in the SQL text.
 
 /// Raises a numeric `content.system_properties` value (`$1` the key, `$2` the
 /// value as text) and never lowers it: a writer holding an older value leaves
