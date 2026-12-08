@@ -3,12 +3,12 @@
 //! The sync flush and the local deploy function resolve their own rows'
 //! overwrites under per-pointer advisory locks, so this is a guard: it catches
 //! a writer that skipped those locks, now that no whole-table pass runs at
-//! every start. Every row inserted
-//! active is queued in `content.deleter_pending` by a trigger, in the row's own
-//! transaction. The drain reads up to [`CHUNK_IDS`] entries, resolves each
-//! entry's chains against every row committed before the statement (a row's
-//! deleter is its nearest newer row, whatever that row's status), then
-//! deletes exactly the entries it read. An entry committed after the
+//! every start. Every inserted row, superseded or not, is queued in
+//! `content.deleter_pending` by a trigger, in the row's own transaction. The
+//! drain reads up to [`CHUNK_IDS`] entries, resolves each entry's chains
+//! against every row committed before the statement (a row's deleter is its
+//! nearest newer row, whatever that row's status), then deletes exactly the
+//! entry versions it read. An entry committed, or queued again, after the
 //! read is left for a later chunk, so no pair is lost: the entry of whichever
 //! row of a pair commits last is read from a snapshot that sees both.
 //!
@@ -176,9 +176,10 @@ SELECT (SELECT count(*) FROM superseded), (SELECT count(*) FROM cleared),
 );
 
 /// The oldest queue entries with their rows' pointer counts (0 for a row
-/// that is gone: the history prune deleted it).
+/// that is gone: the history prune deleted it) and the version of each
+/// entry read (its `xmin`, which [`DEQUEUE_SQL`] matches).
 const PICK_QUEUED_SQL: &str =
-    "SELECT q.deployment, coalesce(cardinality(d.entity_pointers), 0)::int8
+    "SELECT q.deployment, coalesce(cardinality(d.entity_pointers), 0)::int8, q.xmin::text
      FROM content.deleter_pending q
      LEFT JOIN content.deployments d ON d.id = q.deployment
      ORDER BY q.deployment
@@ -191,10 +192,16 @@ const PICK_OLDER_SQL: &str = "SELECT id, cardinality(entity_pointers)::int8
      ORDER BY id
      LIMIT $3";
 
-/// Removes exactly the entries a chunk read: never "every entry visible
-/// now", which would drop one committed after the chunk's chain read
-/// without its row being checked.
-const DEQUEUE_SQL: &str = "DELETE FROM content.deleter_pending WHERE deployment = ANY($1)";
+/// Removes exactly the entry versions a chunk read: never "every entry
+/// visible now", which would drop one committed after the chunk's chain read
+/// without its row being checked. A queue write that finds its entry there
+/// writes a new version of it (`ON CONFLICT DO UPDATE` in the queue's
+/// functions), so an entry queued again after the chunk read it has another
+/// `xmin` and stays. One queued again while this statement runs makes it wait
+/// for that write, then check the new version, and leave it.
+const DEQUEUE_SQL: &str = "DELETE FROM content.deleter_pending q
+     USING unnest($1::int4[], $2::text[]) AS r(deployment, xmin)
+     WHERE q.deployment = r.deployment AND q.xmin = r.xmin::xid";
 
 /// Raises a numeric `content.system_properties` value, never lowers it.
 const RAISE_PROPERTY_SQL: &str =
@@ -237,8 +244,9 @@ pub enum Step {
 
 /// Which of a chunk's own rows a chunk records as checked.
 enum Finish {
-    /// Its queue entries are deleted.
-    Dequeue,
+    /// Its queue entries are deleted, each only in the version read (its
+    /// `xmin`, in the order of the chunk's ids).
+    Dequeue(Vec<String>),
     /// The repair's cursor moves to this id.
     Cursor(i32),
 }
@@ -271,13 +279,13 @@ impl DeleterDrain {
     /// One chunk: of the queue while it has entries, else, when
     /// `older_rows` allows it and it is not done, of the repair of older rows.
     pub async fn step(&self, older_rows: bool) -> Result<Step, sqlx::Error> {
-        let queued: Vec<(i32, i64)> = sqlx::query_as(PICK_QUEUED_SQL)
+        let queued: Vec<(i32, i64, String)> = sqlx::query_as(PICK_QUEUED_SQL)
             .bind(self.ids)
             .fetch_all(&self.pool)
             .await?;
         if !queued.is_empty() {
-            let (ids, keys) = take_chunk(&queued, self.keys);
-            let chunk = self.resolve(&ids, keys, Finish::Dequeue).await?;
+            let (ids, versions, keys) = queued_chunk(&queued, self.keys);
+            let chunk = self.resolve(&ids, keys, Finish::Dequeue(versions)).await?;
             return Ok(Step::Queued(chunk));
         }
         if !older_rows {
@@ -380,26 +388,34 @@ impl DeleterDrain {
         Ok(chunk)
     }
 
-    /// The oldest queue entries, as a chunk would read them.
+    /// The oldest queue entries, as a chunk would read them: each row's id
+    /// and the version of its entry read.
     #[cfg(test)]
-    pub(crate) async fn pick_queued(&self) -> Result<Vec<i32>, sqlx::Error> {
-        let rows: Vec<(i32, i64)> = sqlx::query_as(PICK_QUEUED_SQL)
+    pub(crate) async fn pick_queued(&self) -> Result<Vec<(i32, String)>, sqlx::Error> {
+        let rows: Vec<(i32, i64, String)> = sqlx::query_as(PICK_QUEUED_SQL)
             .bind(self.ids)
             .fetch_all(&self.pool)
             .await?;
-        Ok(take_chunk(&rows, self.keys).0)
+        let (ids, versions, _) = queued_chunk(&rows, self.keys);
+        Ok(ids.into_iter().zip(versions).collect())
     }
 
-    /// A queue chunk of exactly `ids`, in the order the test chose.
+    /// A queue chunk of exactly `entries`, in the order the test chose.
     #[cfg(test)]
-    pub(crate) async fn resolve_queued(&self, ids: &[i32]) -> Result<Chunk, sqlx::Error> {
-        self.resolve(ids, 0, Finish::Dequeue).await
+    pub(crate) async fn resolve_queued(
+        &self,
+        entries: &[(i32, String)],
+    ) -> Result<Chunk, sqlx::Error> {
+        let (ids, versions): (Vec<i32>, Vec<String>) = entries.iter().cloned().unzip();
+        self.resolve(&ids, 0, Finish::Dequeue(versions)).await
     }
 
     /// A chunk's last statement alone, when its chain read found nothing.
     #[cfg(test)]
-    pub(crate) async fn dequeue(&self, ids: &[i32]) -> Result<(), sqlx::Error> {
-        self.finish(&self.pool, ids, &Finish::Dequeue).await
+    pub(crate) async fn dequeue(&self, entries: &[(i32, String)]) -> Result<(), sqlx::Error> {
+        let (ids, versions): (Vec<i32>, Vec<String>) = entries.iter().cloned().unzip();
+        self.finish(&self.pool, &ids, &Finish::Dequeue(versions))
+            .await
     }
 
     /// The chain read alone: how many rows the chunk `ids` would supersede,
@@ -418,8 +434,12 @@ impl DeleterDrain {
         finish: &Finish,
     ) -> Result<(), sqlx::Error> {
         match finish {
-            Finish::Dequeue => {
-                sqlx::query(DEQUEUE_SQL).bind(ids).execute(conn).await?;
+            Finish::Dequeue(versions) => {
+                sqlx::query(DEQUEUE_SQL)
+                    .bind(ids)
+                    .bind(versions)
+                    .execute(conn)
+                    .await?;
             }
             Finish::Cursor(through) => {
                 sqlx::query(RAISE_PROPERTY_SQL)
@@ -455,6 +475,19 @@ pub(crate) async fn repair_done(pool: &PgPool) -> Result<bool, sqlx::Error> {
     Ok(value
         .and_then(|v| v.parse::<i64>().ok())
         .is_some_and(|v| v >= DELETER_REPAIR_VERSION))
+}
+
+/// [`take_chunk`] over queue entries (id, pointer count, version read): the
+/// chunk's ids, their entries' versions in the same order, and their pointers.
+fn queued_chunk(rows: &[(i32, i64, String)], max_keys: i64) -> (Vec<i32>, Vec<String>, i64) {
+    let counts: Vec<(i32, i64)> = rows.iter().map(|(id, count, _)| (*id, *count)).collect();
+    let (ids, keys) = take_chunk(&counts, max_keys);
+    let versions = rows
+        .iter()
+        .take(ids.len())
+        .map(|(_, _, xmin)| xmin.clone())
+        .collect();
+    (ids, versions, keys)
 }
 
 /// The leading rows of `rows` (id, pointer count) whose pointers stay within

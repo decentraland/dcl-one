@@ -394,11 +394,16 @@ published by the node is refused. A collection under its owner's lock is
 not: a first transaction may have reverted, and its owner retries. The fee is the
 sum of the items' rarity prices in USD, rounded up to a cent, and a request
 naming another amount answers 409. The credit holds the fee's MANA at the
-node's rate plus `CREDITS_ORACLE_BUFFER_BPS`, lasts `CREDITS_TTL_SECONDS`, and
-counts against the wallet's balance and its bound of 10 live credits like a
-purchase credit. The relay accepts a `useCredits` whose call is
-`createCollection` only for the sender's live authorization of exactly that
-call and credit.
+node's rate plus `CREDITS_ORACLE_BUFFER_BPS`, lasts
+`CREDITS_PUBLICATION_TTL_SECONDS` (default 1800, 30 to 3600; purchase credits
+keep `CREDITS_TTL_SECONDS`), and counts against the wallet's balance and its
+bound of 10 live credits like a purchase credit. The co-signed call may expire
+no later than its credit: the co-signature cannot be revoked and does not cover
+the credit, so past the credit's life it could only pair with another one. The
+app signs its call for 15 minutes, so a retry less than 15 minutes after the
+first attempt reuses its pledge (see [ADR](../../../docs/adr/2026-12-07-publication-credit-window.md)).
+The relay accepts a `useCredits` whose call is `createCollection` only for the
+sender's live authorization of exactly that call and credit.
 
 A node needs these to serve it, beside what a purchase with credits needs
 (`CREDITS_ONCHAIN_AUTHORIZE_ENABLED`, `CREDITS_SIGNER_KEY_FILE`,
@@ -409,6 +414,7 @@ A node needs these to serve it, beside what a purchase with credits needs
 | The external-call signer's key | `CREDITS_EXTERNAL_CALL_SIGNER_KEY_FILE`, a file holding a 32-byte secp256k1 key; the plain variable is refused | 503 naming the setting |
 | `EXTERNAL_CALL_SIGNER_ROLE` for that key's address | On the node's CreditsManager, granted by its admin: `grantRole(keccak256("EXTERNAL_CALL_SIGNER_ROLE"), <signer address>)` | 503 naming the missing role |
 | `createCollection` allowed as a custom external call | On the node's CreditsManager, by its admin: `allowCustomExternalCall(<CollectionManager>, 0x35a629c2, true)` | 503 naming the missing allowance |
+| A publication credit life at least the app's 15-minute call window | `CREDITS_PUBLICATION_TTL_SECONDS` of 900 or more (default 1800) | 503 naming the setting |
 | The rarities and the collections copy | `BUILDER_POLYGON_RPC_URL` and the Polygon catalogue, as the builder's own routes need them | 503 |
 
 The CollectionManager is `0x9d32aac179153a991e832550d9f96441ea27763a` on
