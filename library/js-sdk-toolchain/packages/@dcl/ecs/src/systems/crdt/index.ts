@@ -27,6 +27,8 @@ export type OnChangeFunction = (
  */
 export function crdtSceneSystem(engine: PreEngine, onProcessEntityComponentChange: OnChangeFunction | null) {
   const transports: Transport[] = []
+  // The renderer answers on its next frame: sending to it last keeps the other transports from waiting for that frame
+  const sendOrder: { transport: Transport; id: number }[] = []
 
   // No network components needed - pure CRDT processing only
 
@@ -233,13 +235,7 @@ export function crdtSceneSystem(engine: PreEngine, onProcessEntityComponentChang
       onProcessEntityComponentChange && onProcessEntityComponentChange(entityId, CrdtMessageType.DELETE_ENTITY)
     }
 
-    // The renderer answers on its next frame: sending to it last keeps the other transports from waiting for that frame
-    const ordered = [
-      ...transports.filter((t) => t.type !== 'renderer'),
-      ...transports.filter((t) => t.type === 'renderer')
-    ]
-    for (const transport of ordered) {
-      const transportId = transports.indexOf(transport)
+    for (const { transport, id: transportId } of sendOrder) {
       const transportBuffer = new ReadWriteByteBuffer()
 
       for (const message of crdtMessages) {
@@ -262,6 +258,9 @@ export function crdtSceneSystem(engine: PreEngine, onProcessEntityComponentChang
    */
   function addTransport(transport: Transport) {
     const id = transports.push(transport) - 1
+    const firstRenderer = sendOrder.findIndex((entry) => entry.transport.type === 'renderer')
+    if (transport.type === 'renderer' || firstRenderer === -1) sendOrder.push({ transport, id })
+    else sendOrder.splice(firstRenderer, 0, { transport, id })
     transport.onmessage = parseChunkMessage(id)
   }
 
