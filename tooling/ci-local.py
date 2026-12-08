@@ -130,6 +130,10 @@ def web_steps(changed_play=True):
 # Without Nix, the steps that need the dev shell (Python 3.11+, bash 4+) are skipped rather than failed.
 STRUCTURE = [Step('ownership catalogue', 'python3 tooling/owners.py --check', tools=('python3',)),
              Step('module layers', 'bash services/catalyst/scripts/check-module-dag.sh', tools=('nix',))]
+# Pre-push only: it reads the merge base of HEAD, which the worktree holds only for a pushed commit.
+# A clone without origin/main checks nothing here; structure.yml always has its base.
+MIGRATION_STEPS = Step('migration steps', 'python3 tooling/migration-immutable-check.py --allow-missing-base',
+                       tools=('python3',))
 # The nix shell's prebuilt V8 for catalyst's pin (flake.nix); left unset outside it.
 CATALYST_V8 = '{ [ -z "${CATALYST_RUSTY_V8_ARCHIVE:-}" ] || export RUSTY_V8_ARCHIVE="$CATALYST_RUSTY_V8_ARCHIVE"; }'
 # The development workflow's unused-dependency check, from the flake's nixpkgs.
@@ -194,7 +198,7 @@ def image_system():
 
 
 def pre_push_steps(changed):
-    steps = [*STRUCTURE, WORKFLOW_TESTS]
+    steps = [*STRUCTURE, MIGRATION_STEPS, WORKFLOW_TESTS]
     # Pull requests run it unfiltered (its CI gate always reports); what it tests is its push.paths.
     development = triggered('development.yml', changed, event='push')
     images = triggered('apis-sites-images.yml', changed)
