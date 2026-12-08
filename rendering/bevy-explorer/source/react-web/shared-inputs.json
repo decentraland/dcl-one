@@ -20345,11 +20345,11 @@
     },
     {
       "path": "library/ui/components/CreditsCard/CreditsCard.module.css",
-      "sha256": "3a8723a00d596c7442942c2d3e48702cfafcc211b2e667f255f4cd5d89bb2bef"
+      "sha256": "7055f47912f746c0362fd8dad6064280247af02bee335eef5cf155f60de0be3f"
     },
     {
       "path": "library/ui/components/CreditsCard/CreditsCard.tsx",
-      "sha256": "508f258cd62e7a838113a4ca9e9fc615973d89ff15dc8a6adf71b5820c2970e4"
+      "sha256": "bccce846d403f890c4ead6265dad9fe85a53e54124b2e4cc0a83e71a6e4a5535"
     },
     {
       "path": "library/ui/components/DateField/DateField.module.css",
