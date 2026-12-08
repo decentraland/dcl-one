@@ -151,6 +151,8 @@ type PickerProps = {
   locale?: string
   labels?: DateRangeLabels
   theme?: 'dark' | 'light'
+  /** The day the calendar opens on and the keyboard starts from, when not the end of `value` (for a value that spans far ahead). */
+  openOn?: string
 }
 
 function Month({
@@ -231,17 +233,19 @@ export function DateRangePicker({
   locale,
   labels = defaults,
   theme = 'dark',
-  compact = false
+  compact = false,
+  openOn
 }: PickerProps & { compact?: boolean }) {
+  const opening = openOn ?? value.end
   const [draft, setDraft] = useState(value)
   const [choosingEnd, setChoosingEnd] = useState(false)
-  const [month, setMonth] = useState(() => firstMonth(value.end, compact, min, max))
+  const [month, setMonth] = useState(() => firstMonth(opening, compact, min, max))
   // Whether the phone layout's Custom was chosen; the wide layout and a picker without presets always show the calendar.
   const [custom, setCustom] = useState(false)
   const showCalendar = !compact || presets.length === 0 || custom
   const hint = useId()
   // The day that takes the calendar's Tab stop, and whether the next render moves the keyboard focus to it.
-  const [active, setActive] = useState(() => clamp(value.end, min, max))
+  const [active, setActive] = useState(() => clamp(opening, min, max))
   const calendar = useRef<HTMLDivElement>(null)
   const focusActive = useRef(false)
   const footer = useRef<HTMLDivElement>(null)
@@ -271,8 +275,8 @@ export function DateRangePicker({
   const cancel = () => {
     setDraft(value)
     setChoosingEnd(false)
-    setMonth(firstMonth(value.end, compact, min, max))
-    setActive(clamp(value.end, min, max))
+    setMonth(firstMonth(opening, compact, min, max))
+    setActive(clamp(opening, min, max))
     setCustom(false)
     onCancel()
   }

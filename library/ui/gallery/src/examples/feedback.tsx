@@ -1,4 +1,4 @@
-import { useContext, useRef, useState } from 'react'
+import { useContext, useRef, useState, type ComponentProps } from 'react'
 import {
   GeneralEthereum,
   Button,
@@ -6,6 +6,7 @@ import {
   CountBadge,
   EventEntry,
   eventEntryBadge,
+  FriendEntry,
   ItemLabel,
   Modal,
   ModalActions,
@@ -196,7 +197,77 @@ function ToastDemo({ variant }: { variant: ToastVariant }) {
   )
 }
 
+// A Sites host passes its router's link; the gallery stays on the page.
+function ProfileLink({ to, ...link }: { to: string } & Omit<ComponentProps<'a'>, 'href'>) {
+  return <a href={to} {...link} />
+}
+
 export const feedbackEntries: GalleryEntry[] = [
+  {
+    name: 'FriendEntry',
+    group: 'Feedback',
+    components: ['FriendEntry'],
+    summary: 'A social list row for a friend in the Explorer HUD or a Sites profile.',
+    examples: [
+      {
+        id: 'hud',
+        title: 'Explorer HUD friend',
+        render: () => (
+          <FriendEntry
+            appearance="hud"
+            avatar={<ProfilePic name="PlayerName" size={40} />}
+            name="PlayerName"
+            onOpen={() => {}}
+            onAvatarMenu={() => {}}
+            actions={<button type="button">Chat</button>}
+          />
+        )
+      },
+      {
+        id: 'hud-request',
+        title: 'Explorer HUD request with a message and a date',
+        render: () => (
+          <div style={{ maxInlineSize: 382 }}>
+            <FriendEntry
+              appearance="hud"
+              avatar={<ProfilePic name="PlayerName" size={40} />}
+              name="PlayerName"
+              description="Hi! Do you want to explore?"
+              aside="JAN 12"
+              onOpen={() => {}}
+              onAvatarMenu={() => {}}
+              actions={
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <Button appearance="hud" variant="secondary" size="row">
+                    Delete
+                  </Button>
+                  <Button appearance="hud" variant="primary" size="row">
+                    Accept
+                  </Button>
+                </div>
+              }
+            />
+          </div>
+        )
+      },
+      {
+        id: 'web',
+        title: 'Sites profile friend',
+        render: () => (
+          <div style={{ maxInlineSize: 459 }}>
+            <FriendEntry
+              appearance="web"
+              href="#profile"
+              linkComponent={ProfileLink}
+              avatar={<ProfilePic name="PlayerName" size={40} />}
+              name="PlayerName"
+              description="0x0000000000000000000000000000000000000001"
+            />
+          </div>
+        )
+      }
+    ]
+  },
   {
     name: 'EventEntry',
     group: 'Feedback',
