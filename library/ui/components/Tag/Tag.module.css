@@ -187,6 +187,33 @@
     text-transform: uppercase;
   }
 
+  /* Figma item-category-tag: 26px, Transparencies/Black 20, radius/full, a 16px icon and label/xs-caps. */
+  .root[data-variant='item'] {
+    gap: var(--dcl-space-4);
+    height: 26px;
+    padding: 0 var(--dcl-space-8);
+    border-radius: var(--dcl-radius-full);
+    background: var(--dcl-transparencies-black-20);
+    color: var(--dcl-text-primary);
+    font-size: var(--dcl-font-size-label-tag);
+    font-weight: 600;
+    letter-spacing: 0.5px;
+    line-height: 1.25;
+    text-transform: uppercase;
+  }
+
+  .itemIcon {
+    display: inline-flex;
+    flex: none;
+    width: 16px;
+    height: 16px;
+  }
+
+  .itemIcon > :is(svg, img) {
+    width: 100%;
+    height: 100%;
+  }
+
   .root[data-appearance='overlay'] {
     gap: var(--dcl-space-4);
     height: 32px;
@@ -269,6 +296,35 @@
     letter-spacing: 0.64px;
   }
 
+  /* Figma's generic `tag` (3742:28456): 24px high, 26px from 1024px, radius 8px, 8px from its ends. `primary` text is
+   * body/sm-strong in text/primary; `secondary` is body/sm regular in text/secondary. The `light` surface is white at
+   * 10%, `dark` black at 40%, and `none` has none. */
+  .root[data-variant='label'] {
+    min-height: var(--dcl-space-24);
+    padding: 0 var(--dcl-space-8);
+    border-radius: var(--dcl-radius-sm);
+    line-height: 1.5;
+  }
+
+  @media (min-width: 1024px) {
+    .root[data-variant='label'] {
+      min-height: 26px;
+    }
+  }
+
+  .root[data-container='light'] {
+    background: var(--dcl-transparencies-white-10);
+  }
+
+  .root[data-container='dark'] {
+    background: var(--dcl-transparencies-black-40);
+  }
+
+  .root[data-variant='label'][data-emphasis='secondary'] {
+    color: var(--dcl-text-secondary);
+    font-weight: 400;
+  }
+
   .root[data-tone='updates'] {
     background: var(--dcl-brand-orange);
     color: var(--dcl-neutrals-black);
@@ -306,6 +362,13 @@
     }
 
     .root[data-variant='category'] {
+      background: Canvas;
+      color: CanvasText;
+    }
+
+    /* Their own fill and text colour outrank the plain root's: give them the system colours too. */
+    .root[data-variant='item'],
+    .root[data-appearance='overlay'] {
       background: Canvas;
       color: CanvasText;
     }

@@ -1,11 +1,23 @@
 // @vitest-environment jsdom
 import "../test-setup";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useLocation, useNavigate } from "react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { Hex } from "viem";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+// Whether the node sells MANA by card: off unless a test says so, so Buy MANA leads to the wallets by default.
+const byCard = vi.hoisted(() => ({ value: "off" as "pending" | "on" | "off" }));
+vi.mock("../mana/useBuyManaByCard", () => ({ useBuyManaByCard: () => byCard.value }));
+// The card dialog itself is tested in its own file; here only what the notice opens it with matters.
+vi.mock("../mana/BuyManaModal", () => ({
+  default: ({ network, onViewBalance }: { network?: string; onViewBalance?: () => void }) => (
+    <div role="dialog" aria-label="Buy MANA" data-network={network}>
+      {onViewBalance ? <button onClick={onViewBalance}>View balance</button> : null}
+    </div>
+  ),
+}));
 
 import { erc20Abi } from "@dcl/one-ui/apps/shop/land/evm";
 import { estateRegistryAbi } from "@shop/land/estate";
@@ -660,6 +672,25 @@ describe("/shop/lands", () => {
     expect(await screen.findByTestId("elsewhere")).toBeInTheDocument();
   });
 
+  it("opens the card dialog on Ethereum MANA from Buy MANA while the node sells MANA by card, leads its View balance to the wallets, and leads a signed-out visitor there", async () => {
+    byCard.value = "on";
+    try {
+      renderLands("web3", "/shop/lands?isMap=false", { "GET /shop-api/v1/nfts": nfts([]) }, () => new Promise(() => {}));
+      fireEvent.click(await screen.findByRole("button", { name: "Buy MANA" }));
+      expect(await screen.findByRole("dialog", { name: "Buy MANA" })).toHaveAttribute("data-network", "ethereum");
+      expect(screen.queryByTestId("elsewhere")).toBeNull();
+      // View balance leaves the LAND page for the account's wallets, where the balance shows.
+      fireEvent.click(screen.getByRole("button", { name: "View balance" }));
+      expect(await screen.findByTestId("elsewhere")).toBeInTheDocument();
+      cleanup();
+      renderLands("signedOut", "/shop/lands?isMap=false", { "GET /shop-api/v1/nfts": nfts([]) }, () => new Promise(() => {}));
+      fireEvent.click(await screen.findByRole("button", { name: "Buy MANA" }));
+      expect(await screen.findByTestId("elsewhere")).toBeInTheDocument();
+    } finally {
+      byCard.value = "off";
+    }
+  });
+
   it("shows no wallet notice to a web3 session", async () => {
     renderLands("web3", "/shop/lands?isMap=false", { "GET /shop-api/v1/nfts": nfts([]) });
     await screen.findByText("No LAND matches these filters");
@@ -680,6 +711,54 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     );
     return client;
   };
+
+  it("lists every rental of the LAND, newest first, a page at a time by offset", async () => {
+    const reads: URLSearchParams[] = [];
+    const rentals = Array.from({ length: 14 }, (_, i) => rentalListing({ id: `rental-${i}`, status: "executed", tenant: TENANT }));
+    renderManage(
+      "web3",
+      parcelResult(),
+      {
+        "GET /shop-api/v1/rentals-listings": (_req, url) => {
+          reads.push(url.searchParams);
+          const offset = Number(url.searchParams.get("offset") ?? 0);
+          return { body: { ok: true, data: { results: rentals.slice(offset, offset + 12), total: rentals.length } } };
+        },
+      },
+      fakeWallet({ account: OWNER, chainId: 1 }),
+    );
+    const history = await screen.findByRole("region", { name: "Latest rentals" });
+    expect(within(history).getAllByRole("row")).toHaveLength(13);
+    fireEvent.click(within(history).getByRole("button", { name: "Next" }));
+    await waitFor(() => expect(within(screen.getByRole("region", { name: "Latest rentals" })).getAllByRole("row")).toHaveLength(3));
+    const last = reads[reads.length - 1]!;
+    expect(last.get("history")).toBe("true");
+    expect(last.get("sortDirection")).toBe("desc");
+    expect(last.get("offset")).toBe("12");
+    expect(last.get("page")).toBeNull();
+  });
+
+  it("goes back to the last page of rentals when a later page comes back empty", async () => {
+    let firstPageReads = 0;
+    const rentals = Array.from({ length: 13 }, (_, i) => rentalListing({ id: `rental-${i}`, status: "executed", tenant: TENANT }));
+    renderManage(
+      "web3",
+      parcelResult(),
+      {
+        "GET /shop-api/v1/rentals-listings": (_req, url) => {
+          if (url.searchParams.get("offset") !== "0") return { body: { ok: true, data: { results: [], total: 12 } } };
+          firstPageReads += 1;
+          return { body: { ok: true, data: { results: rentals.slice(0, 12), total: firstPageReads === 1 ? 13 : 12 } } };
+        },
+      },
+      fakeWallet({ account: OWNER, chainId: 1 }),
+    );
+    const history = await screen.findByRole("region", { name: "Latest rentals" });
+    expect(within(history).getAllByRole("row")).toHaveLength(13);
+    fireEvent.click(within(history).getByRole("button", { name: "Next" }));
+    await waitFor(() => expect(firstPageReads).toBe(2));
+    await waitFor(() => expect(within(screen.getByRole("region", { name: "Latest rentals" })).getAllByRole("row")).toHaveLength(13));
+  });
 
   it("shows the owner's sell and rent boxes, the Builder boundary and the highlights", async () => {
     const result = parcelResult({ order: saleOrder((4000n * MANA).toString()) });
