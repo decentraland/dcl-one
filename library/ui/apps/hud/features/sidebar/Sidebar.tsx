@@ -1,6 +1,6 @@
 // The HUD's navigation column: loose 42px circles down the left edge, as unity-explorer's sidebar.
-// The top group holds the "..." handle, Me, Backpack, Map, Discover, Shop, System and the
-// notifications bell; the bottom group holds the world tools (scene permissions, portable
+// The top group holds the "..." handle, Me, Backpack, Map, Discover, Shop, System, the
+// notifications bell and, where this build offers the scene editor, Create; the bottom group holds the world tools (scene permissions, portable
 // experiences), Volume, Emotes, Friends, Camera, Nearby Voice and Chat. Me, Discover, System, Volume
 // and Camera each open a panel beside the column, one at a time; Map shows and hides the minimap
 // (whose footer holds the skybox time), and Backpack and Shop open their pages.
@@ -25,7 +25,7 @@ import { useAutoHide } from './useAutoHide'
 import { useRailPopover } from './useRailPopover'
 import { hudInsetRef } from '../../lib/hudInset'
 import styles from './Sidebar.module.css'
-import { boltArt } from './railIcons'
+import { boltArt, createArt, createOnArt } from './railIcons'
 import { MePanel } from './panels/MePanel'
 import { inviteLink } from './inviteLink'
 import { MapPanel } from './panels/MapPanel'
@@ -297,6 +297,17 @@ export function Sidebar({
             quiet={session.notifications.open}
             onClick={session.notifications.toggle}
           />
+          {/* the scene editor, only where this build offers it: without it the rail is unity-explorer's */}
+          {EDITOR_BUILD && create && (
+            <IconButton
+              icon="create"
+              art={glyph(session.create.open ? createOnArt : createArt)}
+              label="Create"
+              active={session.create.open}
+              quiet={session.create.open}
+              onClick={session.create.toggle}
+            />
+          )}
         </div>
         <div className={styles.group}>
           {/* the badge counts refusals a stored rule decided that the player has not looked at */}
@@ -444,7 +455,6 @@ export function Sidebar({
                 openSettingsTab('Controls')
                 if (!session.settings.open) session.settings.toggle()
               }}
-              onCreate={EDITOR_BUILD && create ? session.create.toggle : undefined}
               onClose={closePanel}
             />
           )}
