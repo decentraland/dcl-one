@@ -22,6 +22,39 @@ describe('RarityTag', () => {
     })
   })
 
+  describe('when the rarity is drawn in a Figma colour that differs from the shared token', () => {
+    it.each([
+      ['common', '#5cc7c7', '#b8ffff'],
+      ['uncommon', '#f66e4a', '#ffc3a3'],
+      ['exotic', '#8bc510', '#dbf0ad'],
+      ['unique', '#f69809', '#fff280']
+    ] as const)('should paint %s with the Figma fill and light colours', (rarity, fill, light) => {
+      render(<RarityTag rarity={rarity} label={rarity} />)
+      const tag = screen.getByText(rarity).parentElement
+
+      expect(tag?.style.getPropertyValue('--rarity-fill')).toBe(fill)
+      expect(tag?.style.getPropertyValue('--rarity-light')).toBe(light)
+    })
+  })
+
+  describe('when a semi-transparent Base tag shows a count', () => {
+    it('should mark the tag as counted so it takes the opaque Figma fill', () => {
+      render(
+        <RarityTag rarity="base" label="Base" appearance="semi-transparent" count={{ minted: 1, total: 2 }} />
+      )
+
+      expect(screen.getByText('Base').parentElement).toHaveAttribute('data-count')
+    })
+
+    it('should leave a tag with invalid supply unmarked', () => {
+      render(
+        <RarityTag rarity="base" label="Base" appearance="semi-transparent" count={{ minted: 3, total: 2 }} />
+      )
+
+      expect(screen.getByText('Base').parentElement).not.toHaveAttribute('data-count')
+    })
+  })
+
   describe('when supply is available', () => {
     it.each([
       [{ minted: 0, total: 1000 }, '0/1000'],

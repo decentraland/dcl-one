@@ -5,6 +5,14 @@ import styles from './RarityTag.module.css'
 
 const { neutrals, rarities } = theme.palette
 
+// The Tags page draws these rarities in colours that differ from the shared rarity tokens; the tag follows Figma.
+const figmaColors: Partial<Record<RarityTagRarity, readonly [fill: string, light: string]>> = {
+  common: ['#5cc7c7', '#b8ffff'],
+  uncommon: ['#f66e4a', '#ffc3a3'],
+  exotic: ['#8bc510', '#dbf0ad'],
+  unique: ['#f69809', '#fff280']
+}
+
 export type RarityTagRarity = 'base' | Exclude<keyof typeof rarities, `${string}Light`>
 
 export type RarityTagProps = {
@@ -25,10 +33,11 @@ export function RarityTag({
   count
 }: RarityTagProps) {
   // Base and Base Light use the same colors as Silver and Pearl in Figma.
-  const palette = {
-    '--rarity-fill': rarity === 'base' ? neutrals.silver : rarities[rarity],
-    '--rarity-light': rarity === 'base' ? neutrals.pearl : rarities[`${rarity}Light`]
-  } as CSSProperties
+  const [fill, light] =
+    rarity === 'base'
+      ? [neutrals.silver, neutrals.pearl]
+      : (figmaColors[rarity] ?? [rarities[rarity], rarities[`${rarity}Light`]])
+  const palette = { '--rarity-fill': fill, '--rarity-light': light } as CSSProperties
   const validCount =
     count &&
     Number.isSafeInteger(count.minted) &&
@@ -43,6 +52,8 @@ export function RarityTag({
       className={`${styles.root} ${viewport === 'mobile' ? textClasses.labelXsCaps : textClasses.labelSmCaps}`}
       data-appearance={appearance}
       data-viewport={viewport}
+      data-rarity={rarity}
+      data-count={validCount ? '' : undefined}
       style={palette}
     >
       <span>{label}</span>

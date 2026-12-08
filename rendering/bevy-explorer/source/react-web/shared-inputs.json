@@ -20651,11 +20651,11 @@
     },
     {
       "path": "library/ui/components/RarityTag/RarityTag.module.css",
-      "sha256": "94580b417c87f955ea57d3bbcd70df874fc0f64e9267075e306d4111eb3d76ab"
+      "sha256": "9f4458be64ecb02f9e29456e81be0e6e48babf8049a538cfd9da5c11313bd8b7"
     },
     {
       "path": "library/ui/components/RarityTag/RarityTag.tsx",
-      "sha256": "7d7655ba901d30d4ba3a824f647b79dc2180ab54e80d3a5e9242cb8e948c1489"
+      "sha256": "635d72b7cfae751c0464cf9aa958dfbd7ea3a8c47adacdbff9613316be0a4c48"
     },
     {
       "path": "library/ui/components/ScrollThumb/ScrollThumb.module.css",
