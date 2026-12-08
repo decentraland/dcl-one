@@ -207,6 +207,7 @@ fn capture_comms(app: &mut App) {
     ))
     .add_event::<comms::chat_reaction::ChatReactionEvent>()
     .add_event::<comms::SetCurrentScene>()
+    .add_event::<common::structs::PreviewCommand>()
     .add_event::<common::structs::PlayerTeleported>()
     .add_event::<common::runtime_analytics::RuntimeAnalytics>()
     .init_resource::<comms::SceneRoomConnection>()
@@ -590,6 +591,9 @@ mod tests {
         assert!(app
             .world()
             .contains_resource::<comms::global_crdt::CrdtContexts>());
+        assert!(app
+            .world()
+            .contains_resource::<Events<common::structs::PreviewCommand>>());
         assert!(!app.is_plugin_added::<comms::pulse::plugin::PulsePlugin>());
         assert!(!app.is_plugin_added::<comms::profile::UserProfilePlugin>());
         assert!(!app.is_plugin_added::<comms::nearby_mutes::NearbyMutesPlugin>());
