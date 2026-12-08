@@ -11,7 +11,7 @@ const product = instance.getEnum('product', {
   white: 'white',
   'semi-transparent': 'semiTransparent'
 })
-const creator = instance.getString('creator')
+const creator = instance.getString('creator#15714:0')
 
 export default {
   example: figma.tsx`<ResultsAssetEntry product="${product}" name={name} creator="${creator}" image={image} rarity={rarity} />`,

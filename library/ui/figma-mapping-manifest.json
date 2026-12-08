@@ -2155,6 +2155,68 @@
       ]
     },
     {
+      "setId": "15714:19",
+      "name": "results-asset-entry",
+      "page": "",
+      "kind": "set",
+      "properties": {
+        "creator#15714:0": {
+          "type": "TEXT",
+          "default": "By OHDE"
+        },
+        "product": {
+          "type": "VARIANT",
+          "default": "white",
+          "options": [
+            "white",
+            "semi-transparent"
+          ]
+        },
+        "state": {
+          "type": "VARIANT",
+          "default": "default",
+          "options": [
+            "default",
+            "hover"
+          ]
+        }
+      },
+      "variants": [
+        {
+          "id": "15714:3",
+          "name": "state=default, product=white",
+          "props": {
+            "product": "white",
+            "state": "default"
+          }
+        },
+        {
+          "id": "15714:11",
+          "name": "state=hover, product=white",
+          "props": {
+            "product": "white",
+            "state": "hover"
+          }
+        },
+        {
+          "id": "15804:325",
+          "name": "state=default, product=semi-transparent",
+          "props": {
+            "product": "semi-transparent",
+            "state": "default"
+          }
+        },
+        {
+          "id": "15804:333",
+          "name": "state=hover, product=semi-transparent",
+          "props": {
+            "product": "semi-transparent",
+            "state": "hover"
+          }
+        }
+      ]
+    },
+    {
       "setId": "15721:13657",
       "name": "button",
       "page": "",
