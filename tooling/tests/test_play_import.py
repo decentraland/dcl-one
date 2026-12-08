@@ -2008,6 +2008,8 @@ class HudSharedSourcesTests(unittest.TestCase):
         composed = {(edge['from'], edge['to']) for edge in manifest['edges'] if edge['kind'].endswith(':composes')}
         self.assertIn(('library/ui/components/JumpInCTA/JumpInCTA.module.css',
                        'library/ui/components/CtaButton/CtaButton.module.css'), composed)
+        self.assertIn(('library/ui/components/ButtonDownload/ButtonDownload.module.css',
+                       'library/ui/components/ButtonFrame/ButtonFrame.module.css'), composed)
         # And so is what that stylesheet composes in turn.
         self.assertIn(('library/ui/components/CtaButton/CtaButton.module.css',
                        'library/ui/foundations/typography/text-styles.module.css'), composed)

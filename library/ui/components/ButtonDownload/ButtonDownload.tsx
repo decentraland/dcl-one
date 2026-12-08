@@ -104,7 +104,8 @@ export function ButtonDownload(props: ButtonDownloadProps) {
   }
   // The space keeps the accessible name "Download for Windows", not "Download forWindows".
   const content = (
-    <span className={styles.face}>
+    // The frame resets its own font, so the size's text style goes on the face.
+    <span className={[styles.face, cta[`${size}Text`]].join(' ')}>
       <span>{text}</span>{' '}
       {loading ? (
         <span className={cta.spinner} role="img" aria-label={platformLabel ?? PLATFORM_NAMES[mark]} />
