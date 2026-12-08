@@ -8,7 +8,6 @@ import { Link } from "react-router";
 
 import { Button, ShopIndexNotice as IndexNotice, useShopQuery } from "@dcl/one-ui";
 import { SHOP_BASE } from "@shop/route-aliases";
-import { campaignHero, shopCampaignQuery } from "@web-core/shop-campaign";
 import heroDesktop from "../frames/assets/hero-credits-outfits.webp?url";
 import heroMobile from "../frames/assets/hero-credits-mobile.webp?url";
 import OverviewOutfitsRow from "./OverviewOutfitsRow";
@@ -28,6 +27,8 @@ import { useListingsFreshness, useSeo } from "../catalogue-document";
 import { t } from "@shop/discovery/intl";
 
 import "./overview.css";
+import { campaignArt } from "@shop/model/campaign";
+import { CampaignHero, SHOP_EVENT_PATH, campaignLabel, useActiveCampaign, useCampaignLocale, useCampaignRail } from "../campaign";
 import { shopReads } from "@/data/lib/shop/reads";
 import { RAIL_KEYS, readDeals, readListings, readTrending } from "@shop/discovery/overviewRails";
 
@@ -38,7 +39,6 @@ function twoRows(s: string, words: number): string {
   const parts = s.split(" ");
   return parts.length > words ? `${parts.slice(0, words).join(" ")}\n${parts.slice(words).join(" ")}` : s;
 }
-const CAMPAIGN_HERO_SLOT = "marketplaceHomepageBanner";
 const HOME_TITLE = "Decentraland Shop | Wearables & Emotes for Your Avatar";
 
 function useHomeTitle() {
@@ -52,24 +52,15 @@ function useHomeTitle() {
   }, []);
 }
 
-function Hero() {
-  const campaign = campaignHero(useShopQuery(...shopCampaignQuery).data ?? null, CAMPAIGN_HERO_SLOT);
+function DefaultHero() {
   const iap = isIapMode();
-  if (!campaign?.desktopImage) {
-    preload(heroDesktop, { as: "image", fetchPriority: "high", media: "(min-width: 769px)" });
-    preload(heroMobile, { as: "image", fetchPriority: "high", media: "(max-width: 768px)" });
-  }
+  preload(heroDesktop, { as: "image", fetchPriority: "high", media: "(min-width: 769px)" });
+  preload(heroMobile, { as: "image", fetchPriority: "high", media: "(max-width: 768px)" });
   return (
-    <section className="shop-overview__hero" style={campaign?.desktopImage ? { backgroundImage: `url("${campaign.desktopImage}")` } : undefined}>
+    <section className="shop-overview__hero">
       <div className="shop-overview__hero-inner">
-        <h1 data-testid="hero-title">{campaign?.title || t("overview.heroTitle")}</h1>
-        {iap ? null : campaign ? (
-          campaign.cta ? (
-            <a className="shop-overview__cta" href={campaign.cta.href} data-testid="hero-campaign-cta">
-              {campaign.cta.label}
-            </a>
-          ) : null
-        ) : (
+        <h1 data-testid="hero-title">{t("overview.heroTitle")}</h1>
+        {iap ? null : (
           <Link className="shop-overview__cta" to={`${SHOP_BASE}/credits`} data-testid="hero-credits-cta">
             {t("overview.heroCta")}
           </Link>
@@ -77,6 +68,36 @@ function Hero() {
       </div>
     </section>
   );
+}
+
+/**
+ * The campaign's banner while one runs, the Shop's own hero otherwise. The server primes the campaign, so the first paint
+ * already draws the right one; until a client navigation's first answer, the hero's box holds its size, empty, rather
+ * than drawing the Shop's hero and swapping it.
+ */
+function Hero() {
+  const { data: campaign, error } = useActiveCampaign();
+  const locale = useCampaignLocale();
+  if (campaign === undefined && !error) return <section className="shop-overview__hero" data-state="pending" aria-busy="true" data-testid="hero-pending" />;
+  if (!campaign || !campaignArt(campaign, locale)) return <DefaultHero />;
+  return (
+    <>
+      <h1 className="u-sr-only">{campaignLabel(campaign, locale)}</h1>
+      <div className="shop-overview__campaign" data-testid="hero-campaign">
+        <CampaignHero campaign={campaign} locale={locale} withAction={!isIapMode()} />
+      </div>
+    </>
+  );
+}
+
+function CampaignRail() {
+  const { data: campaign } = useActiveCampaign();
+  const locale = useCampaignLocale();
+  const rail = useCampaignRail(campaign);
+  const items = rail.data ?? [];
+  const title = campaignLabel(campaign, locale);
+  if (!campaign || !title || (!rail.isLoading && items.length === 0)) return null;
+  return <Rail title={title} items={items} loading={rail.isLoading} source="campaign" viewAllTo={SHOP_EVENT_PATH} testId="campaign-rail" />;
 }
 
 export default function Overview() {
@@ -102,6 +123,8 @@ export default function Overview() {
   return (
     <div className="shop-overview" data-testid="overview">
       <Hero />
+
+      <CampaignRail />
 
       {dealItems.length >= MIN_DEALS ? <Rail title={t("overview.bestDeals")} items={dealItems} source="deals" viewAllTo={`${SHOP_BASE}/items?deals=true`} testId="best-deals-rail" /> : null}
 

@@ -346,6 +346,69 @@ describe("the other pages", () => {
     expect(collection.data.seo.title).toBe("Halloween 2019");
   });
 
+  it("the overview primes the active campaign and its rail; the event page its single items; an item page reads no campaign", async () => {
+    const item = { ...{ contractAddress: C, itemId: "7", id: `${C}-7`, name: "Hat", category: "wearable", rarity: "epic", network: "MATIC", chainId: 137 } };
+    const campaign = {
+      id: "jollydays-2026", name: "JollyDays", label: { en: "JollyDays" }, tabName: "JollyDays", theme: null, mainTag: "jollydays", tags: [],
+      startsAt: null, endsAt: null, enabled: true, active: true, banner: null, accent: null,
+      collections: [{ tag: "jollydays", network: "matic", contractAddress: C }], items: [{ network: "matic", contractAddress: C, itemId: "7" }], updatedAt: 5,
+    };
+    const { asked, client } = node([
+      { path: "/shop-api/v1/campaigns/active", body: { ok: true, data: campaign } },
+      { path: "/shop-api/v3/catalog/unified", body: { data: [], total: 0 } },
+      { path: "/shop-api/v3/catalog/trending", body: { data: [] } },
+      { path: "/shop-api/v3/catalog/items", body: { data: [item], total: 1 } },
+    ]);
+    const overview = await loadShopPage("overview", { request: request("/shop/overview"), params: {}, client, now, env: {} });
+    const keys = overview.data.queries.map(([key]) => key);
+    expect(keys).toContainEqual(["shop-campaign"]);
+    expect(keys).toContainEqual(["shop-campaign-rail", "jollydays-2026", 5]);
+    const rail = overview.data.queries.find(([key]) => key[0] === "shop-campaign-rail")![1] as { id: string }[];
+    expect(rail.map((i) => i.id)).toEqual([`${C}-7`]);
+    const event = await loadShopPage("event", { request: request("/shop/event"), params: {}, client, now, env: {} });
+    expect(event.data.queries.map(([key]) => key)).toEqual([["shop-campaign"], ["shop-campaign-items", "jollydays-2026", 5]]);
+    const before = asked.filter((u) => u.includes("/campaigns/active")).length;
+    await loadShopPage("collection", { request: request(`/shop/collection/${C}`), params: { contractAddress: C }, client, now, env: {} });
+    expect(asked.filter((u) => u.includes("/campaigns/active")).length).toBe(before);
+  });
+
+  it("the overview's campaign rail is read while the page's own reads are still out", async () => {
+    const campaign = {
+      id: "jollydays-2026", name: "JollyDays", label: { en: "JollyDays" }, tabName: "JollyDays", theme: null, mainTag: "jollydays", tags: [],
+      startsAt: null, endsAt: null, enabled: true, active: true, banner: null, accent: null,
+      collections: [], items: [{ network: "matic", contractAddress: C, itemId: "7" }], updatedAt: 6,
+    };
+    const held = deferred();
+    const railAsked = deferred();
+    const asked: string[] = [];
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      asked.push(url.pathname);
+      if (url.pathname === "/shop-api/v1/campaigns/active") return new Response(JSON.stringify({ ok: true, data: campaign }));
+      if (url.pathname === "/shop-api/v3/catalog/items") {
+        railAsked.resolve();
+        return new Response(JSON.stringify({ data: [], total: 0 }));
+      }
+      // The overview's own rails: held until the campaign's rail has been asked for.
+      await held.promise;
+      return new Response(JSON.stringify(url.pathname.endsWith("trending") ? { data: [] } : { data: [], total: 0 }));
+    }) as typeof fetch;
+    const client = createShopClient({ base: "http://node.test", mode: "canonical", signer: null, transport: fetchTransport(fetchImpl) });
+    const load = loadShopPage("overview", { request: request("/shop/overview"), params: {}, client, now, env: {} });
+    await railAsked.promise;
+    expect(asked).toContain("/shop-api/v3/catalog/items");
+    held.resolve();
+    const overview = await load;
+    expect(overview.data.queries.map(([key]) => key)).toContainEqual(["shop-campaign-rail", "jollydays-2026", 6]);
+  });
+
+  it("without a campaign, the overview primes its absence, so the page draws the Shop's hero at once", async () => {
+    const { client } = node([{ path: "/shop-api/v1/campaigns/active", body: { ok: true, data: null } }]);
+    const overview = await loadShopPage("overview", { request: request("/shop/overview"), params: {}, client, now, env: {} });
+    expect(overview.data.queries.find(([key]) => key[0] === "shop-campaign")).toEqual([["shop-campaign"], null, now()]);
+    expect(overview.data.queries.some(([key]) => key[0] === "shop-campaign-rail")).toBe(false);
+  });
+
   it("the overview reads its Best Deals rail once decentraland.org's creator-sales rollout is on, and sends the flags on", async () => {
     const { asked, client } = node([
       { path: "/shop-api/v3/catalog/unified", body: { data: [], total: 0 } },

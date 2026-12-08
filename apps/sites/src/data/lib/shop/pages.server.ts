@@ -16,7 +16,9 @@ import { dealsRequestedIn, itemsFilterDefaults, itemsGrid, itemsPageIndex, items
 import { readUrlFilters } from "@shop/discovery/lib/urlFilters";
 import { REMOTE_FLAG, remoteFlagOn } from "@shop/discovery/lib/rolloutFlags";
 import { RAIL_KEYS, readDeals, readListings, readTrending } from "@shop/discovery/overviewRails";
+import { CAMPAIGN_KEYS, readActiveCampaign, readCampaignItems, readCampaignRail } from "@shop/discovery/campaign";
 import type { ShopPageId } from "@shop/route-pages";
+import type { Campaign } from "@catalyst-api/market/Campaign";
 
 import { catalystUrl, processEnv, publicPageUrl, type BaseEnv } from "../catalyst/bases";
 import { dappsFlagsAnswer, hasCachedDappsFlags, type DappsFlags, type DappsFlagsAnswer, type DappsFlagVariants } from "../feature-flags.server";
@@ -256,6 +258,32 @@ async function itemsPage(ctx: ReadCtx, client: ShopClient, env: BaseEnv): Promis
   return { queries: page.ok ? [[key, page.value.value, page.value.at]] : [], seo, status: 200 };
 }
 
+const CAMPAIGN_PAGES: ReadonlySet<ShopPageId> = new Set<ShopPageId>(["overview", "event", "items"]);
+
+/** The active campaign under the page's key, and on the overview its rail, on the event page its single items. */
+async function campaignQueries(
+  ctx: ReadCtx,
+  client: ShopClient,
+  page: ShopPageId,
+  read: Promise<{ ok: true; value: { value: Campaign | null; at: number } } | { ok: false; error: unknown }>,
+): Promise<PrimedQuery[]> {
+  const answer = await read;
+  if (!answer.ok) return [];
+  const { value: campaign, at } = answer.value;
+  const queries: PrimedQuery[] = [[CAMPAIGN_KEYS.active, campaign, at]];
+  if (!campaign) return queries;
+  const opts = (signal: AbortSignal) => ({ client, creatorSales: () => ctx.creatorSales, signal });
+  const key = `${campaign.id}|${campaign.updatedAt}`;
+  if (page === "overview") {
+    const rail = await settle(publicRead(ctx, `shop-campaign-rail|${key}`, (signal) => readCampaignRail(campaign, opts(signal))));
+    if (rail.ok) queries.push([CAMPAIGN_KEYS.rail(campaign), rail.value.value, rail.value.at]);
+  } else if (page === "event") {
+    const items = await settle(publicRead(ctx, `shop-campaign-items|${key}`, (signal) => readCampaignItems(campaign, opts(signal))));
+    if (items.ok) queries.push([CAMPAIGN_KEYS.items(campaign), items.value.value, items.value.at]);
+  }
+  return queries;
+}
+
 /** Statuses whose response has no body (a Response built with one throws). */
 const NULL_BODY: ReadonlySet<number> = new Set([101, 204, 205, 304]);
 
@@ -299,6 +327,14 @@ export async function loadShopPage(page: ShopPageId, input: ShopLoadInput): Prom
     shareTarget: input.client || coldDetail ? null : shopTarget(env).key,
     get creatorSales() { return creatorSales; },
   };
+  // The overview and event pages draw the campaign's banner and items, and the collectibles grid sits beside its tab,
+  // so their first paint shows the campaign as it stands, never a default the client's answer then replaces. Item,
+  // private and Marketplace pages keep their reads as they are; their tab arrives with the page's own read.
+  // Started beside the page's own reads, the rail or the items included, so the document waits for the slower of the
+  // two rather than for both in turn.
+  const campaignReads: Promise<PrimedQuery[]> = CAMPAIGN_PAGES.has(page)
+    ? campaignQueries(ctx, client, page, settle(publicRead(ctx, "shop-campaign", (signal) => readActiveCampaign({ client, creatorSales: () => ctx.creatorSales, signal }))))
+    : Promise.resolve([]);
   let collected: Collected;
   switch (page) {
     case "itemDetail":
@@ -320,11 +356,12 @@ export async function loadShopPage(page: ShopPageId, input: ShopLoadInput): Prom
     default:
       collected = { queries: [], seo: defaultShopSeo(page, publicPageUrl(request, pathname, env)), status: 200 };
   }
+  const campaign = await campaignReads;
   const answer = await ready;
   const featureFlags = answer.flags;
   const featureFlagVariants = Object.keys(answer.variants).length > 0 ? answer.variants : undefined;
   return {
-    data: { page, seo: collected.seo, queries: collected.queries, featureFlags, ...(featureFlagVariants ? { featureFlagVariants } : {}) },
+    data: { page, seo: collected.seo, queries: [...collected.queries, ...campaign], featureFlags, ...(featureFlagVariants ? { featureFlagVariants } : {}) },
     status: collected.status,
   };
 }
