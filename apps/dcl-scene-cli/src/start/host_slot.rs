@@ -203,7 +203,8 @@ impl AppState {
                 // it has ended, so this waits for nothing
                 let status = engine.end();
                 let how = status.map_or_else(|| "ended".to_string(), |status| status.to_string());
-                if status.and_then(|status| status.code()) == Some(crate::host::ENGINE_UNAVAILABLE) {
+                if status.and_then(|status| status.code()) == Some(crate::host::ENGINE_UNAVAILABLE)
+                {
                     retry_at = None;
                     self.give_up_engine();
                     ux::note_clocked(format!(
@@ -285,7 +286,9 @@ impl AppState {
                     let (x, y) = crate::joinblock::base_coords(&first.scene_json);
                     format!("{x},{y}")
                 },
-                self.livekit.get().is_some_and(crate::livekit::Livekit::on_this_machine),
+                self.livekit
+                    .get()
+                    .is_some_and(crate::livekit::Livekit::on_this_machine),
             ),
             None => crate::host::spawn_isolate(&first.root, &preview, "room-1"),
         };

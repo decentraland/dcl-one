@@ -1570,8 +1570,7 @@ mod tests {
         .to_string();
         let mut h = HeaderMap::new();
         h.insert(header::HOST, HeaderValue::from_static("127.0.0.1:8000"));
-        for (k, v) in crate::world::signed_headers_meta(wallet, "post", &path, &metadata).unwrap()
-        {
+        for (k, v) in crate::world::signed_headers_meta(wallet, "post", &path, &metadata).unwrap() {
             h.insert(
                 axum::http::HeaderName::from_bytes(k.as_bytes()).unwrap(),
                 HeaderValue::from_str(&v).unwrap(),
@@ -1716,13 +1715,19 @@ mod tests {
         assert!(up.server_room_secret().is_some());
 
         let down = state(false);
-        assert!(down.voice().is_none(), "clients go where the node server is");
+        assert!(
+            down.voice().is_none(),
+            "clients go where the node server is"
+        );
         assert!(!down.serves_engine_room(), "no link names a gatekeeper");
         assert!(down.server_room_secret().is_none());
 
         let refused = state(true);
         refused.give_up_engine();
-        assert!(refused.voice().is_none(), "clients go where the node server is");
+        assert!(
+            refused.voice().is_none(),
+            "clients go where the node server is"
+        );
         assert!(!refused.serves_engine_room() && refused.server_room_secret().is_none());
 
         // a scene whose flag came on before the engine was looked for keeps LiveKit meanwhile
@@ -1757,7 +1762,10 @@ mod tests {
             );
             st
         };
-        assert!(with(true).voice().is_some(), "the engine is in the LiveKit room");
+        assert!(
+            with(true).voice().is_some(),
+            "the engine is in the LiveKit room"
+        );
         assert!(
             with(false).voice().is_none(),
             "the node harness is on the ws-room, so clients are sent there"

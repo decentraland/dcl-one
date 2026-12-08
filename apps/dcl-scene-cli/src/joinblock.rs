@@ -1168,7 +1168,10 @@ mod tests {
             b.native_cmd("http://127.0.0.1:8000"),
             "decentra-bevy --server http://127.0.0.1:8000 --location 52,-68 --preview"
         );
-        assert!(!b.web_url("http://127.0.0.1:8000").contains("previewGatekeeper"));
+        assert!(
+            !b.web_url("http://127.0.0.1:8000")
+                .contains("previewGatekeeper")
+        );
         b.server_room = true;
         assert_eq!(
             b.native_cmd("http://127.0.0.1:8000"),
@@ -1190,7 +1193,10 @@ mod tests {
             b.web_url("http://192.168.1.20:8000")
                 .contains("&previewGatekeeper=http://192.168.1.20:8000")
         );
-        assert!(b.web_url("https://preview.example").contains("&previewGatekeeper=https://preview.example"));
+        assert!(
+            b.web_url("https://preview.example")
+                .contains("&previewGatekeeper=https://preview.example")
+        );
     }
 
     #[test]

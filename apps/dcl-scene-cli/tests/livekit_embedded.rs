@@ -433,7 +433,9 @@ async fn a_scene_with_an_engine_server_keeps_comms_on_livekit() {
         let detail = text
             .lines()
             .find(|l| l.contains("voice off") || l.contains("runs under node"))
-            .unwrap_or_else(|| panic!("the server fell back to the ws-room without a word:\n{text}"))
+            .unwrap_or_else(|| {
+                panic!("the server fell back to the ws-room without a word:\n{text}")
+            })
             .to_string();
         let _: Option<()> = common::testgate::unavailable(
             "the headless engine and a livekit-server (embedded or named)",
@@ -460,7 +462,9 @@ async fn a_scene_with_an_engine_server_keeps_comms_on_livekit() {
     );
     // nobody but the engine this preview started is given the server's room
     let refused = client
-        .post(format!("{base}/server-room/not-the-secret/get-server-scene-adapter"))
+        .post(format!(
+            "{base}/server-room/not-the-secret/get-server-scene-adapter"
+        ))
         .send()
         .await
         .unwrap();
@@ -475,7 +479,10 @@ async fn a_scene_with_an_engine_server_keeps_comms_on_livekit() {
         // SIGKILL: the preview drops nothing and signals nothing
         drop(guard);
         let deadline = std::time::Instant::now() + Duration::from_secs(15);
-        while left.iter().any(|pid| Path::new(&format!("/proc/{pid}")).exists()) {
+        while left
+            .iter()
+            .any(|pid| Path::new(&format!("/proc/{pid}")).exists())
+        {
             assert!(
                 std::time::Instant::now() < deadline,
                 "the engine or its sidecar outlived a preview that was killed outright: {left:?}"
@@ -490,7 +497,11 @@ async fn a_scene_with_an_engine_server_keeps_comms_on_livekit() {
 fn children_named(parent: u32, comm: &str) -> Vec<u32> {
     let mut found = Vec::new();
     for entry in std::fs::read_dir("/proc").unwrap().flatten() {
-        let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|n| n.parse::<u32>().ok())
+        else {
             continue;
         };
         let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {

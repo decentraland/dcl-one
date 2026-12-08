@@ -40,9 +40,8 @@ use axum::{
 use editor::{data_layer_ws, inspector_asset, inspector_index, inspector_redirect, mobile_preview};
 use http::{
     about, contents, entities_active, entities_scene, feature_flags, get_scene_adapter,
-    get_server_scene_adapter,
-    preview_origin, preview_wearable, preview_wearables, root, scene_id_for, scene_json, scenes,
-    signed_login,
+    get_server_scene_adapter, preview_origin, preview_wearable, preview_wearables, root,
+    scene_id_for, scene_json, scenes, signed_login,
 };
 use proxy::{
     catalyst_proxy, lambdas_contracts_servers, lambdas_explore_realms, world_about, world_content,

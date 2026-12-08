@@ -981,9 +981,7 @@ fn fetch_pinned_server_engine(
     let sha = lock.entries.get(platform).unwrap_or_else(|| {
         panic!("server-engine-release.lock has no sha256 for platform {platform}");
     });
-    let cache = server_engine_cache_dir()
-        .join(&lock.version)
-        .join(platform);
+    let cache = server_engine_cache_dir().join(&lock.version).join(platform);
     let dist = cache.join("dist");
     if dist.join(bin_name).is_file() && dist.join(sidecar_name).is_file() {
         return Ok(dist);

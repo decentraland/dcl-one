@@ -73,7 +73,11 @@ mod tests {
         }
         assert_eq!(FILES.len(), 2, "the engine and its sidecar");
         assert!(FILES.iter().any(|(name, _, _)| *name == BIN_NAME));
-        assert!(FILES.iter().any(|(name, _, _)| name.starts_with("dcl_deno_ipc")));
+        assert!(
+            FILES
+                .iter()
+                .any(|(name, _, _)| name.starts_with("dcl_deno_ipc"))
+        );
         assert_ne!(VERSION, "none");
     }
 

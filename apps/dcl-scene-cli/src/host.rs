@@ -93,7 +93,9 @@ impl Isolate {
         }
         #[cfg(unix)]
         if let Some(pid) = self.child.id().and_then(|pid| i32::try_from(pid).ok()) {
-            use crate::asset_bundles::{exited_unreaped, kill_process_group_now, terminate_process};
+            use crate::asset_bundles::{
+                exited_unreaped, kill_process_group_now, terminate_process,
+            };
             if !exited_unreaped(pid) {
                 terminate_process(pid);
                 let deadline = std::time::Instant::now() + crate::asset_bundles::KILL_GRACE;
@@ -616,7 +618,10 @@ mod tests {
             engine_line("[headless] guest address: 0x22d758b086e5a756fbcdad9eb6cd9d960282b186"),
             EngineLine::Drop
         );
-        assert_eq!(engine_line("thread 'main' panicked"), say("thread 'main' panicked"));
+        assert_eq!(
+            engine_line("thread 'main' panicked"),
+            say("thread 'main' panicked")
+        );
         assert_eq!(engine_line("   "), EngineLine::Drop);
     }
 
