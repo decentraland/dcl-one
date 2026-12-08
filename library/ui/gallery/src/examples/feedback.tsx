@@ -15,6 +15,8 @@ import {
   ModalTitle,
   ProfilePic,
   ProgressBar,
+  RarityTag,
+  type RarityTagRarity,
   Skeleton,
   Spinner,
   Tag,
@@ -41,6 +43,18 @@ import { covers, people } from './data'
 import layout from './layout.module.css'
 
 const picSizes: ProfilePicSize[] = [76, 72, 60, 48, 40, 32, 28, 24, 20]
+const rarityTagRarities: RarityTagRarity[] = [
+  'base',
+  'common',
+  'uncommon',
+  'rare',
+  'epic',
+  'legendary',
+  'exotic',
+  'mythic',
+  'unique'
+]
+
 const tagVariants: TagVariant[] = [
   'live',
   'online',
@@ -899,6 +913,36 @@ export const feedbackEntries: GalleryEntry[] = [
         )
       }
     ]
+  },
+  {
+    name: 'RarityTag',
+    group: 'Feedback',
+    summary: 'A static rarity label with optional minted and total supply.',
+    components: ['RarityTag'],
+    examples: (['desktop', 'mobile'] as const).flatMap((viewport) =>
+      (['solid', 'semi-transparent'] as const).map((appearance) => ({
+        id: `${viewport}-${appearance}`,
+        title: `${viewport === 'desktop' ? 'Desktop' : 'Mobile'} · ${appearance}`,
+        render: () => (
+          <div className={layout.stack}>
+            {[false, true].map((withCount) => (
+              <div key={String(withCount)} className={layout.row}>
+                {rarityTagRarities.map((rarity) => (
+                  <RarityTag
+                    key={rarity}
+                    rarity={rarity}
+                    label={rarity}
+                    viewport={viewport}
+                    appearance={appearance}
+                    count={withCount ? { minted: 35, total: 1000 } : undefined}
+                  />
+                ))}
+              </div>
+            ))}
+          </div>
+        )
+      }))
+    )
   },
   {
     name: 'Tag',
