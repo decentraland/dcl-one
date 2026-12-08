@@ -9596,6 +9596,10 @@
           "kind": "directory"
         },
         {
+          "name": "ButtonDownload",
+          "kind": "directory"
+        },
+        {
           "name": "CardActionButton",
           "kind": "directory"
         },
@@ -10116,6 +10120,27 @@
         },
         {
           "name": "Button.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/ButtonDownload",
+      "entries": [
+        {
+          "name": "ButtonDownload.figma.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "ButtonDownload.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "ButtonDownload.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "ButtonDownload.tsx",
           "kind": "regular"
         }
       ]
@@ -20301,6 +20326,14 @@
       "sha256": "59dd5a3a5105e124a3a2331502592681163fb876d70837c5f5a46a6aa6bc5b1f"
     },
     {
+      "path": "library/ui/components/ButtonDownload/ButtonDownload.module.css",
+      "sha256": "0512f79f587d9561dd66eff689f368a09f937e6a5aff8c5aae652a25abd6f66f"
+    },
+    {
+      "path": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
+      "sha256": "1b7f98bd94c49e0bc19ab32da6c1393992a3e3ad05e0fcc6361509e47bb3bba3"
+    },
+    {
       "path": "library/ui/components/CardActionButton/CardActionButton.module.css",
       "sha256": "6ff3b061d8d4677b9b44749b1846f5f3f73ad3792ec8115132af53b6003b1e39"
     },
@@ -21150,7 +21183,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "0b661067064b8277540c1baea8e1935deb9607b55592030af19f2b76e0449946"
+      "sha256": "1f79c6d914b339fe45b8533bb6d1f5b6364fbea09eb40d17f0b08bf6c8e5de26"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -76830,6 +76863,51 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/ButtonDownload/ButtonDownload.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/components/ButtonDownload/ButtonDownload.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/components/ButtonDownload/ButtonDownload.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "test:composes"
+    },
+    {
+      "from": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
+      "to": "library/ui/components/ButtonDownload/ButtonDownload.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
+      "to": "library/ui/components/ButtonDownload/ButtonDownload.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
+      "to": "library/ui/components/ButtonDownload/ButtonDownload.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/CardActionButton/CardActionButton.tsx",
       "to": "library/ui/components/CardActionButton/CardActionButton.module.css",
       "kind": "native:runtime"
@@ -80727,6 +80805,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/Button/Button.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
       "kind": "test:runtime"
     },
     {
@@ -87587,6 +87680,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/Button/Button.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/ButtonDownload/ButtonDownload.tsx",
       "kind": "type"
     },
     {

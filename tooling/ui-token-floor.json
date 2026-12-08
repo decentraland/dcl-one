@@ -395,10 +395,6 @@
     "primitives": 4,
     "tokens": 3
   },
-  "apps/sites/src/features/download/CreatorHubDownload.module.css": {
-    "primitives": 0,
-    "tokens": 9
-  },
   "apps/sites/src/features/download/CreatorHubDownloadPage.module.css": {
     "primitives": 0,
     "tokens": 7
@@ -409,7 +405,7 @@
   },
   "apps/sites/src/features/download/DownloadPage.module.css": {
     "primitives": 0,
-    "tokens": 25
+    "tokens": 20
   },
   "apps/sites/src/features/download/OtherBuilds.module.css": {
     "primitives": 0,
