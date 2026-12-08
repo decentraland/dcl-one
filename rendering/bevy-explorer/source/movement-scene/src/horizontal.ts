@@ -44,7 +44,8 @@ const prevInput: StepInput = { x: 0, z: 0, limit: 0, grounded: true };
 
 // On the web walking is a toggle: each press of the walk key turns it on or off, so the key need not be held together
 // with a movement key (there Ctrl+W closes the tab). It stays on through stops until the next press. On other platforms,
-// and until the runtime names the platform, walking lasts while the key is held.
+// and until the runtime names the platform, walking lasts while the key is held. If that answer arrives while the key
+// is held on the web, walking stays off until the next press.
 var walkToggles = false;
 var walkOn = false;
 
