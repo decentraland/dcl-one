@@ -93,7 +93,7 @@
 //! ready to generate. When the last completed pass is younger than the
 //! interval and every saved window's file is in the store, its first pass
 //! waits out the rest of the interval instead of running at once, so a deploy,
-//! or a takeover by a process that has not passed yet, does not repeat the pass
+//! or a takeover by a process that has not read the mark yet, does not repeat the pass
 //! another process just ran. A process reads the mark once: one that loses the
 //! lease and later takes it back keeps its own schedule, and may pass sooner
 //! than an interval after another process's pass, as before the mark.
@@ -124,7 +124,7 @@ use super::time_range::{self, SNAPSHOTS_INIT_TIMESTAMP_MS};
 use super::wire_types::{SnapshotMetadata, TimeRange, Timestamp};
 use super::{ContentState, SyncState};
 use crate::jobs::{JobContext, Jobs, PeriodicCfg};
-use crate::system_properties::{DB_NOW_MS_SQL, RAISE_PROPERTY_SQL};
+use crate::system_properties::RAISE_PROPERTY_TO_DB_NOW_MS_SQL;
 
 pub const SNAPSHOT_HEADER: &str = "### Decentraland json snapshot";
 
@@ -452,15 +452,11 @@ impl SnapshotGenerator {
         outcome
     }
 
-    /// Raises [`PASS_COMPLETED_KEY`] to the database clock's now; a writer with an older value
-    /// cannot lower it.
+    /// Raises [`PASS_COMPLETED_KEY`] to the database clock's now, in one statement; a writer
+    /// with an older value cannot lower it.
     async fn mark_pass_completed(&self) -> Result<(), sqlx::Error> {
-        let now_ms: i64 = sqlx::query_scalar(DB_NOW_MS_SQL)
-            .fetch_one(&self.content.pool)
-            .await?;
-        sqlx::query(RAISE_PROPERTY_SQL)
+        sqlx::query(RAISE_PROPERTY_TO_DB_NOW_MS_SQL)
             .bind(PASS_COMPLETED_KEY)
-            .bind(now_ms.to_string())
             .execute(&self.content.pool)
             .await?;
         Ok(())
