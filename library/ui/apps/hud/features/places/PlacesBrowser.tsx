@@ -11,6 +11,7 @@ import { isHiddenPlace, type DiscoverPlace } from '@explorer-core/features/place
 import { placeAnalytics } from '@explorer-core/features/places/placesAnalytics'
 import { track } from '@explorer-core/lib/analytics'
 import { CAT_ICONS } from '../map/mapArt'
+import { PLACE_CATEGORIES } from './placeCategories'
 import { registerCancelLayer } from '@explorer-core/lib/cancelLayers'
 import styles from './PlacesPage.module.css'
 import { BrowseLoading, Button, EmptyState } from '@dcl/one-ui'
@@ -32,8 +33,7 @@ const PILLS: { id: Pill; label: string; icon: React.JSX.Element; section: Places
   { id: 'my', label: 'My Places', icon: <Pin size={20} />, section: 'my' }
 ]
 
-// The chips' order, the one product agreed; a place's detail lists its categories in the same order.
-const CATEGORIES = ['all', 'social', 'game', 'music', 'art', 'fashion', 'sports', 'education', 'business', 'shop']
+const CATEGORIES = ['all', ...PLACE_CATEGORIES.map((c) => c.id)]
 
 const SORT_OPTIONS: { label: string; value: PlacesSort }[] = [
   { label: 'Most active', value: 'most_active' },

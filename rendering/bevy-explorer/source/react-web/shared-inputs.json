@@ -5151,6 +5151,10 @@
           "kind": "regular"
         },
         {
+          "name": "placeCategories.ts",
+          "kind": "regular"
+        },
+        {
           "name": "placeDetailFormat.ts",
           "kind": "regular"
         },
@@ -16283,11 +16287,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/places/PlaceDetail.tsx",
-      "sha256": "a1846716a0208cda7cfd17dfef9d7e31b3dca4e4d0c13031e9ceef52cf0c79c2"
+      "sha256": "088bf763735b832a1c1df6e8fc3666f946c3b4893eeddb69c1f0d34b80242799"
     },
     {
       "path": "library/ui/apps/hud/features/places/PlacesBrowser.tsx",
-      "sha256": "b3ea9ed88e1a542745d102215d669b46548fd4c5d9adf591d1c95ff64587cf9e"
+      "sha256": "de347c7e37722fdc5e0a579d2ca298d8228022c2fd2bddb61a7f1735da5caeeb"
     },
     {
       "path": "library/ui/apps/hud/features/places/PlacesPage.module.css",
@@ -16304,6 +16308,10 @@
     {
       "path": "library/ui/apps/hud/features/places/PlacesPicker.tsx",
       "sha256": "e40838f236deb3f2f02df5fca247969c905e06eab2189ba8f49f0732f04946f7"
+    },
+    {
+      "path": "library/ui/apps/hud/features/places/placeCategories.ts",
+      "sha256": "dd637aaf240338d3d2d136e90ca00428a44ca5a42fedbc30591244b839609e1f"
     },
     {
       "path": "library/ui/apps/hud/features/places/placeDetailFormat.ts",
@@ -43046,6 +43054,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/places/PlaceDetail.tsx",
+      "to": "library/ui/apps/hud/features/places/placeCategories.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/places/PlaceDetail.tsx",
+      "to": "library/ui/apps/hud/features/places/placeCategories.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/places/PlaceDetail.tsx",
+      "to": "library/ui/apps/hud/features/places/placeCategories.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/places/PlaceDetail.tsx",
       "to": "library/ui/apps/hud/features/places/placeDetailFormat.ts",
       "kind": "native:runtime"
     },
@@ -43237,6 +43260,21 @@
     {
       "from": "library/ui/apps/hud/features/places/PlacesBrowser.tsx",
       "to": "library/ui/apps/hud/features/places/PlacesPage.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/places/PlacesBrowser.tsx",
+      "to": "library/ui/apps/hud/features/places/placeCategories.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/places/PlacesBrowser.tsx",
+      "to": "library/ui/apps/hud/features/places/placeCategories.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/places/PlacesBrowser.tsx",
+      "to": "library/ui/apps/hud/features/places/placeCategories.ts",
       "kind": "test:runtime"
     },
     {
@@ -82077,6 +82115,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/features/places/PlacesPicker.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/features/places/placeCategories.ts",
       "kind": "type"
     },
     {

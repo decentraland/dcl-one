@@ -24,6 +24,7 @@ import { openPassport } from '../profile/Passport'
 import { useSession } from '../session/SessionContext'
 import { useProfile } from '../session/profileStore'
 import { compactNumber, creatorFallback, isWorldPlace, likeRateText, updatedText } from './placeDetailFormat'
+import { PLACE_CATEGORIES } from './placeCategories'
 import { canJumpToPlace, PlaceActionButtons, PlaceJumpIn, usePlaceActions, type DetailPlace } from './PlaceActions'
 import styles from './PlaceDetail.module.css'
 import { Button, JumpInCTA, MaskIcon, ScrollThumb, Tooltip } from '@dcl/one-ui'
@@ -36,18 +37,10 @@ export interface PlaceDetailOptions {
   onJumpIn: (place: DetailPlace) => boolean
 }
 
-// Listed in the chips' order, whatever order the API returns them in.
+// Featured first, then the chips' order, whatever order the API returns them in.
 const CATEGORIES: { id: string; name: string; icon?: string }[] = [
   { id: 'featured', name: 'Featured', icon: featuredIcon },
-  { id: 'social', name: 'Social', icon: CAT_ICONS.social },
-  { id: 'game', name: 'Game', icon: CAT_ICONS.game },
-  { id: 'music', name: 'Music', icon: CAT_ICONS.music },
-  { id: 'art', name: 'Art', icon: CAT_ICONS.art },
-  { id: 'fashion', name: 'Fashion', icon: CAT_ICONS.fashion },
-  { id: 'sports', name: 'Sports', icon: CAT_ICONS.sports },
-  { id: 'education', name: 'Education', icon: CAT_ICONS.education },
-  { id: 'business', name: 'Business', icon: CAT_ICONS.business },
-  { id: 'shop', name: 'Shop', icon: CAT_ICONS.shop }
+  ...PLACE_CATEGORIES.map((c) => ({ ...c, icon: CAT_ICONS[c.id] }))
 ]
 
 function Creator({ place, signed }: { place: DetailPlace; signed: SignedPlace | null }): React.JSX.Element {
