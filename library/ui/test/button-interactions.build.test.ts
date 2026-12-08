@@ -2,6 +2,7 @@ import type { ViteDevServer } from 'vite'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { findBrowser, openSession } from '../figma/review/scripts/capture-browser.mjs'
 import { serveConsumerPage } from './consumer-page.helpers'
+import { HARNESS_START_TIMEOUT } from './harness-timeout'
 
 type Measurement = {
   width: number
@@ -47,7 +48,7 @@ beforeAll(async () => {
   await evaluate(
     `(async()=>{for(let n=0;n<100 && document.querySelectorAll('button').length!==10;n++)await new Promise(r=>setTimeout(r,100));await document.fonts.ready})()`
   )
-}, 30_000)
+}, HARNESS_START_TIMEOUT)
 
 afterAll(async () => {
   try {
