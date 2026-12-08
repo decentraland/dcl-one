@@ -1,15 +1,17 @@
 use std::marker::PhantomData;
 
+use alloy_core::primitives::Address;
 use bevy::{
     app::{HierarchyPropagatePlugin, Propagate},
-    ecs::entity::Entities,
+    ecs::{entity::Entities, system::SystemParam},
+    platform::collections::HashMap,
     prelude::*,
     render::mesh::MeshTag,
 };
 
 use common::{
     sets::SceneSets,
-    structs::{AttachPoints, PlayerAddress, PrimaryUser},
+    structs::{AttachPoints, PrimaryUser},
     util::TryPushChildrenEx,
 };
 use comms::global_crdt::{CrdtContexts, ForeignPlayer};
@@ -140,24 +142,33 @@ fn detach(
     visibility_component: &Query<&VisibilityComponent>,
 ) {
     for removed in removed_attachments.read() {
-        if let Ok(mut commands) = commands.get_entity(removed) {
-            commands.remove::<(
-                ParentPositionSync<AvatarAttachStage>,
-                DisableCollisions,
-                Propagate<AttachedToPlayer>,
-            )>();
+        unsync(commands, removed, visibility_component);
+    }
+}
 
-            //restore visiblity after it got overwritten by the attach-parent
-            let required_visibility = match visibility_component.get(removed) {
-                Ok(VisibilityComponent(inner)) => match inner.visible.unwrap_or(true) {
-                    true => Visibility::Visible,
-                    false => Visibility::Hidden,
-                },
-                Err(_) => Visibility::Inherited,
-            };
+/// Stops `entity` following a player.
+fn unsync(
+    commands: &mut Commands,
+    entity: Entity,
+    visibility_component: &Query<&VisibilityComponent>,
+) {
+    if let Ok(mut commands) = commands.get_entity(entity) {
+        commands.remove::<(
+            ParentPositionSync<AvatarAttachStage>,
+            DisableCollisions,
+            Propagate<AttachedToPlayer>,
+        )>();
 
-            commands.try_insert(required_visibility);
-        }
+        //restore visiblity after it got overwritten by the attach-parent
+        let required_visibility = match visibility_component.get(entity) {
+            Ok(VisibilityComponent(inner)) => match inner.visible.unwrap_or(true) {
+                true => Visibility::Visible,
+                false => Visibility::Hidden,
+            },
+            Err(_) => Visibility::Inherited,
+        };
+
+        commands.try_insert(required_visibility);
     }
 }
 
@@ -204,13 +215,12 @@ impl Plugin for ServerAttachPlugin {
             ComponentPosition::Any,
         );
         app.add_systems(Update, update_server_attached.in_set(SceneSets::PostLoop));
-        app.add_observer(add_server_attach_points);
     }
 }
 
 /// Anchors for a player without a body. No skeleton runs here, so each bone anchor sits on the
-/// player's vertical axis at about its height on a standing avatar (root at the feet); position
-/// and name tag are where the client puts them.
+/// player's vertical axis at about its height on a standing avatar (root at the feet), with the
+/// root's rotation; position and name tag are where the client puts them.
 fn server_attach_points(commands: &mut Commands) -> AttachPoints {
     let mut at = |height: f32| {
         commands
@@ -250,97 +260,119 @@ fn server_attach_points(commands: &mut Commands) -> AttachPoints {
     }
 }
 
-fn add_server_attach_points(
-    trigger: Trigger<OnAdd, PlayerAddress>,
-    mut commands: Commands,
-    primary: Query<(), With<PrimaryUser>>,
-) {
-    let entity = trigger.target();
-    // the server's stand-in primary user is no avatar
-    if primary.contains(entity) {
-        return;
-    }
-    let attach_points = server_attach_points(&mut commands);
-    commands
-        .entity(entity)
-        .try_push_children(&attach_points.entities())
-        .try_insert(attach_points);
+#[derive(SystemParam)]
+struct ServerAttachments<'w, 's> {
+    commands: Commands<'w, 's>,
+    attachments: Query<
+        'w,
+        's,
+        (
+            Entity,
+            Ref<'static, AvatarAttachment>,
+            Option<&'static SceneEntity>,
+            Option<&'static ParentPositionSync<AvatarAttachStage>>,
+        ),
+    >,
+    removed_attachments: RemovedComponents<'w, 's, AvatarAttachment>,
+    visibility_component: Query<'w, 's, &'static VisibilityComponent>,
+    scenes: Query<'w, 's, &'static RendererSceneContext>,
+    crdt_contexts: Option<Res<'w, CrdtContexts>>,
+    entities: &'w Entities,
 }
 
 /// [`update_attached`] for the server: the target is the remote player with the `avatarId`
-/// address, in the attaching scene's crdt context when the player has one.
-#[allow(clippy::too_many_arguments)]
+/// address in the attaching scene's crdt context.
 fn update_server_attached(
-    mut commands: Commands,
-    attachments: Query<(
-        Entity,
-        Ref<AvatarAttachment>,
-        Option<&SceneEntity>,
-        Option<&ParentPositionSync<AvatarAttachStage>>,
-    )>,
-    mut removed_attachments: RemovedComponents<AvatarAttachment>,
-    visibility_component: Query<&VisibilityComponent>,
-    players: Query<
-        (
-            Entity,
-            &PlayerAddress,
-            &AttachPoints,
-            Option<&ForeignPlayer>,
-        ),
-        Without<PrimaryUser>,
-    >,
-    new_players: Query<(), Added<AttachPoints>>,
-    scenes: Query<&RendererSceneContext>,
-    crdt_contexts: Option<Res<CrdtContexts>>,
-    entities: &Entities,
+    attachments: ServerAttachments,
+    players: Query<(Entity, &ForeignPlayer, Option<&AttachPoints>)>,
+    new_players: Query<(), Added<ForeignPlayer>>,
 ) {
-    detach(
-        &mut commands,
-        &mut removed_attachments,
-        &visibility_component,
-    );
-
-    let retry = !new_players.is_empty();
-    for (ent, attach, scene_entity, current_sync) in attachments.iter() {
-        if !attach.is_changed()
-            && (!retry || current_sync.is_some_and(|sync| entities.contains(sync.sync_to)))
-        {
-            continue;
-        }
-        let Some(id) = attach.0.avatar_id.as_ref() else {
-            if attach.is_changed() {
-                debug!("{ent:?}: AvatarAttach without avatarId has no local avatar to follow");
-            }
-            continue;
-        };
-        let id = id.to_lowercase();
-        let context = scene_entity
-            .and_then(|scene_entity| scenes.get(scene_entity.root).ok())
-            .zip(crdt_contexts.as_ref())
-            .and_then(|(scene, contexts)| contexts.try_for_scene_hash(&scene.hash));
-        let Some((player, attach_points)) = players
+    attachments.retarget(
+        players
             .iter()
-            .filter(|(_, address, _, foreign)| {
-                format!("{:#x}", address.0) == id
-                    && foreign
-                        .zip(context)
-                        .is_none_or(|(foreign, context)| foreign.context == context)
-            })
-            .min_by_key(|(player, ..)| *player)
-            .map(|(player, _, attach_points, _)| (player, attach_points))
-        else {
-            if attach.is_changed() {
-                debug!("{ent:?}: AvatarAttach target {id} not found");
-            }
-            continue;
-        };
+            .map(|(player, foreign, points)| (player, foreign.context, foreign.address, points)),
+        !new_players.is_empty(),
+    );
+}
 
-        let sync_entity = anchor_entity(attach_points, attach.0.anchor_point_id());
-        commands.entity(ent).try_insert((
-            ParentPositionSync::<AvatarAttachStage>::new_with_scene_writeback(sync_entity, player),
-            DisableCollisions,
-        ));
-        debug!("syncing {ent:?} to {sync_entity:?}");
+impl ServerAttachments<'_, '_> {
+    /// `players` are `(entity, crdt context, address, anchors)`; `retry` when a player arrived.
+    fn retarget<'a>(
+        mut self,
+        players: impl Iterator<Item = (Entity, Entity, Address, Option<&'a AttachPoints>)> + Clone,
+        retry: bool,
+    ) {
+        detach(
+            &mut self.commands,
+            &mut self.removed_attachments,
+            &self.visibility_component,
+        );
+
+        // anchors are made for a player only once something attaches to them
+        let mut new_points = HashMap::<Entity, AttachPoints>::default();
+        for (ent, attach, scene_entity, current_sync) in self.attachments.iter() {
+            if !attach.is_changed()
+                && (!retry || current_sync.is_some_and(|sync| self.entities.contains(sync.sync_to)))
+            {
+                continue;
+            }
+            let context = scene_entity
+                .and_then(|scene_entity| self.scenes.get(scene_entity.root).ok())
+                .zip(self.crdt_contexts.as_ref())
+                .and_then(|(scene, contexts)| contexts.try_for_scene_hash(&scene.hash));
+            let target = attach
+                .0
+                .avatar_id
+                .as_ref()
+                .zip(context)
+                .and_then(|(id, context)| {
+                    let id = id.to_lowercase();
+                    players
+                        .clone()
+                        .filter(|(_, player_context, address, _)| {
+                            *player_context == context && format!("{address:#x}") == id
+                        })
+                        .min_by_key(|(player, ..)| *player)
+                });
+            let Some((player, _, _, points)) = target else {
+                if attach.is_changed() {
+                    debug!(
+                        "{ent:?}: AvatarAttach target {:?} not found",
+                        attach.0.avatar_id
+                    );
+                }
+                if current_sync.is_some() {
+                    unsync(&mut self.commands, ent, &self.visibility_component);
+                }
+                continue;
+            };
+
+            let anchor = attach.0.anchor_point_id();
+            let sync_entity = match points {
+                Some(points) => anchor_entity(points, anchor),
+                None => anchor_entity(
+                    new_points
+                        .entry(player)
+                        .or_insert_with(|| server_attach_points(&mut self.commands)),
+                    anchor,
+                ),
+            };
+            self.commands.entity(ent).try_insert((
+                ParentPositionSync::<AvatarAttachStage>::new_with_scene_writeback(
+                    sync_entity,
+                    player,
+                ),
+                DisableCollisions,
+            ));
+            debug!("syncing {ent:?} to {sync_entity:?}");
+        }
+
+        for (player, points) in new_points {
+            self.commands
+                .entity(player)
+                .try_push_children(&points.entities())
+                .try_insert(points);
+        }
     }
 }
 
@@ -390,28 +422,95 @@ fn undither_materials_on_attached_items(
 
 #[cfg(test)]
 mod tests {
+    use dcl_types::SceneId;
     use scene_runner::update_world::transform_and_parent::parent_position_sync;
 
     use super::*;
 
     const ADDRESS: &str = "0x00000000000000000000000000000000000000aa";
+    const OTHER_ADDRESS: &str = "0x00000000000000000000000000000000000000bb";
+
+    /// Stands in for comms' `ForeignPlayer`, which only comms can build.
+    #[derive(Component)]
+    struct TestForeignPlayer {
+        context: Entity,
+        address: Address,
+    }
+
+    /// The attaching scene's root and its crdt context.
+    #[derive(Resource, Clone, Copy)]
+    struct TestScene {
+        root: Entity,
+        context: Entity,
+    }
+
+    fn update_test_attached(
+        attachments: ServerAttachments,
+        players: Query<(Entity, &TestForeignPlayer, Option<&AttachPoints>)>,
+        new_players: Query<(), Added<TestForeignPlayer>>,
+    ) {
+        attachments.retarget(
+            players
+                .iter()
+                .map(|(player, test, points)| (player, test.context, test.address, points)),
+            !new_players.is_empty(),
+        );
+    }
 
     fn server_app() -> App {
         let mut app = App::new();
-        app.add_observer(add_server_attach_points)
-            .add_systems(Update, update_server_attached)
+        app.add_systems(Update, update_test_attached)
             .add_systems(PostUpdate, parent_position_sync::<AvatarAttachStage>);
+        let world = app.world_mut();
+        let root = world.spawn(Transform::default()).id();
+        world.entity_mut(root).insert(RendererSceneContext::new(
+            SceneId(root),
+            "scene".to_owned(),
+            String::new(),
+            false,
+            0,
+            String::new(),
+            IVec2::ZERO,
+            default(),
+            Vec::new(),
+            default(),
+            Vec::new(),
+            root,
+            0.,
+            false,
+            "",
+            false,
+            false,
+        ));
+        let context = world.spawn_empty().id();
+        world.insert_resource(CrdtContexts(HashMap::from_iter([(
+            "scene".to_owned(),
+            context,
+        )])));
+        world.insert_resource(TestScene { root, context });
         app
     }
 
-    fn spawn_player(app: &mut App, at: Vec3) -> Entity {
+    fn scene(app: &App) -> TestScene {
+        *app.world().resource::<TestScene>()
+    }
+
+    fn spawn_player_in(app: &mut App, context: Entity, at: Vec3) -> Entity {
         app.world_mut()
             .spawn((
                 Transform::from_translation(at),
                 Visibility::default(),
-                PlayerAddress(ADDRESS.parse().unwrap()),
+                TestForeignPlayer {
+                    context,
+                    address: ADDRESS.parse().unwrap(),
+                },
             ))
             .id()
+    }
+
+    fn spawn_player(app: &mut App, at: Vec3) -> Entity {
+        let context = scene(app).context;
+        spawn_player_in(app, context, at)
     }
 
     fn spawn_attached(
@@ -419,11 +518,15 @@ mod tests {
         avatar_id: Option<&str>,
         anchor: AvatarAnchorPointType,
     ) -> Entity {
-        let world = app.world_mut();
-        let root = world.spawn(Transform::default()).id();
-        world
+        let root = scene(app).root;
+        app.world_mut()
             .spawn((
                 ChildOf(root),
+                SceneEntity {
+                    root,
+                    scene_id: SceneId(root),
+                    id: dcl_component::SceneEntityId::new(512, 0),
+                },
                 Transform::default(),
                 Visibility::default(),
                 AvatarAttachment(PbAvatarAttach {
@@ -434,8 +537,29 @@ mod tests {
             .id()
     }
 
+    fn set_avatar_id(app: &mut App, attached: Entity, avatar_id: Option<&str>) {
+        app.world_mut()
+            .get_mut::<AvatarAttachment>(attached)
+            .unwrap()
+            .0
+            .avatar_id = avatar_id.map(str::to_owned);
+    }
+
+    fn move_player(app: &mut App, player: Entity, to: Vec3) {
+        app.world_mut()
+            .get_mut::<Transform>(player)
+            .unwrap()
+            .translation = to;
+    }
+
     fn translation(app: &App, entity: Entity) -> Vec3 {
         app.world().get::<Transform>(entity).unwrap().translation
+    }
+
+    fn is_synced(app: &App, entity: Entity) -> bool {
+        app.world()
+            .get::<ParentPositionSync<AvatarAttachStage>>(entity)
+            .is_some()
     }
 
     #[test]
@@ -452,12 +576,23 @@ mod tests {
         assert_eq!(translation(&app, attached), Vec3::new(10.0, 0.0, 5.0));
         assert!(app.world().get::<DisableCollisions>(attached).is_some());
 
-        app.world_mut()
-            .get_mut::<Transform>(player)
-            .unwrap()
-            .translation = Vec3::new(20.0, 1.0, 5.0);
+        move_player(&mut app, player, Vec3::new(20.0, 1.0, 5.0));
         app.update();
         assert_eq!(translation(&app, attached), Vec3::new(20.0, 1.0, 5.0));
+    }
+
+    #[test]
+    fn a_player_gets_anchors_only_once_something_attaches_to_them() {
+        let mut app = server_app();
+        let player = spawn_player(&mut app, Vec3::ZERO);
+        app.update();
+        assert!(app.world().get::<AttachPoints>(player).is_none());
+
+        spawn_attached(&mut app, Some(ADDRESS), AvatarAnchorPointType::AaptHead);
+        spawn_attached(&mut app, Some(ADDRESS), AvatarAnchorPointType::AaptPosition);
+        app.update();
+        assert!(app.world().get::<AttachPoints>(player).is_some());
+        assert_eq!(app.world().get::<Children>(player).unwrap().len(), 26);
     }
 
     #[test]
@@ -465,10 +600,7 @@ mod tests {
         let mut app = server_app();
         let attached = spawn_attached(&mut app, Some(ADDRESS), AvatarAnchorPointType::AaptHead);
         app.update();
-        assert!(app
-            .world()
-            .get::<ParentPositionSync<AvatarAttachStage>>(attached)
-            .is_none());
+        assert!(!is_synced(&app, attached));
 
         spawn_player(&mut app, Vec3::new(3.0, 0.0, 4.0));
         app.update();
@@ -476,22 +608,71 @@ mod tests {
     }
 
     #[test]
+    fn a_player_in_another_rooms_context_is_not_followed() {
+        let mut app = server_app();
+        let other_context = app.world_mut().spawn_empty().id();
+        spawn_player_in(&mut app, other_context, Vec3::new(3.0, 0.0, 4.0));
+        let attached = spawn_attached(&mut app, Some(ADDRESS), AvatarAnchorPointType::AaptPosition);
+
+        app.update();
+        assert!(!is_synced(&app, attached));
+        assert_eq!(translation(&app, attached), Vec3::ZERO);
+    }
+
+    #[test]
+    fn an_attachment_whose_scene_has_no_crdt_context_follows_nobody() {
+        let mut app = server_app();
+        spawn_player(&mut app, Vec3::new(3.0, 0.0, 4.0));
+        app.world_mut().remove_resource::<CrdtContexts>();
+        let attached = spawn_attached(&mut app, Some(ADDRESS), AvatarAnchorPointType::AaptPosition);
+
+        app.update();
+        assert!(!is_synced(&app, attached));
+    }
+
+    #[test]
     fn an_attachment_without_an_avatar_id_follows_nobody_on_the_server() {
         let mut app = server_app();
-        app.world_mut().spawn((
-            Transform::from_translation(Vec3::new(8.0, 0.0, 8.0)),
-            Visibility::default(),
-            PrimaryUser::default(),
-            PlayerAddress(ADDRESS.parse().unwrap()),
-        ));
+        spawn_player(&mut app, Vec3::new(8.0, 0.0, 8.0));
         let attached = spawn_attached(&mut app, None, AvatarAnchorPointType::AaptPosition);
 
         app.update();
-        assert!(app
-            .world()
-            .get::<ParentPositionSync<AvatarAttachStage>>(attached)
-            .is_none());
+        assert!(!is_synced(&app, attached));
         assert_eq!(translation(&app, attached), Vec3::ZERO);
+    }
+
+    #[test]
+    fn clearing_the_avatar_id_stops_the_following() {
+        let mut app = server_app();
+        let player = spawn_player(&mut app, Vec3::new(1.0, 0.0, 1.0));
+        let attached = spawn_attached(&mut app, Some(ADDRESS), AvatarAnchorPointType::AaptPosition);
+        app.update();
+        assert!(is_synced(&app, attached));
+
+        set_avatar_id(&mut app, attached, None);
+        move_player(&mut app, player, Vec3::new(9.0, 0.0, 9.0));
+        app.update();
+
+        assert!(!is_synced(&app, attached));
+        assert!(app.world().get::<DisableCollisions>(attached).is_none());
+        assert_eq!(translation(&app, attached), Vec3::new(1.0, 0.0, 1.0));
+    }
+
+    #[test]
+    fn naming_an_absent_player_stops_following_the_previous_one() {
+        let mut app = server_app();
+        let player = spawn_player(&mut app, Vec3::new(1.0, 0.0, 1.0));
+        let attached = spawn_attached(&mut app, Some(ADDRESS), AvatarAnchorPointType::AaptPosition);
+        app.update();
+        assert!(is_synced(&app, attached));
+
+        set_avatar_id(&mut app, attached, Some(OTHER_ADDRESS));
+        move_player(&mut app, player, Vec3::new(9.0, 0.0, 9.0));
+        app.update();
+
+        assert!(!is_synced(&app, attached));
+        assert!(app.world().get::<DisableCollisions>(attached).is_none());
+        assert_eq!(translation(&app, attached), Vec3::new(1.0, 0.0, 1.0));
     }
 
     #[test]
@@ -504,10 +685,7 @@ mod tests {
         app.world_mut()
             .entity_mut(attached)
             .remove::<AvatarAttachment>();
-        app.world_mut()
-            .get_mut::<Transform>(player)
-            .unwrap()
-            .translation = Vec3::new(9.0, 0.0, 9.0);
+        move_player(&mut app, player, Vec3::new(9.0, 0.0, 9.0));
         app.update();
 
         assert!(app.world().get::<DisableCollisions>(attached).is_none());
