@@ -1519,15 +1519,23 @@ every row that may break the rule. It is filled by two triggers on
 `content.deployments` (`schemas/99_content_deleter_queue.sql`), and by
 nothing else:
 - `deployments_deleter_pending_insert`: statement-level, after insert, over
-  the statement's transition table. It queues every row inserted active, in
-  one insert per statement. A row inserted with a deleter is not queued.
+  the statement's transition table. It queues every inserted row, in one
+  insert per statement. A row inserted with a deleter already set is queued
+  too: the rule takes the nearest newer row of any status, so it may still
+  supersede an older active row. No writer inserts one today.
 - `deployments_deleter_pending_update`: per row, after an update of
   `deleter_deployment`, `entity_pointers` or `entity_type`. Its `WHEN` queues
   a row made active again, or an active row moved to other pointers or
   another type. Neither happens in production today; the trigger is a guard,
   and a test pins its condition. A row given a deleter is never queued.
 
-A duplicate is ignored (`ON CONFLICT DO NOTHING`). The queue has no foreign
+A queue write that finds its entry there writes a new version of it
+(`ON CONFLICT DO UPDATE`, setting `queued_at` to its own value): the entry
+gets a new `xmin` and keeps its first `queued_at`, so the queue's age is that
+of its oldest unread wait, never moved forward by a re-queue. Migration
+`0129_content_deleter_queue_any_status` gives a database bootstrapped before
+it these function bodies (a body replaced in place, no lock on
+`content.deployments`). The queue has no foreign
 key to `content.deployments`, because the history prune deletes rows a queue
 entry may still name. The invariant is that every entry names a deployment
 id. The only writers are the two triggers; the only deleter is the drain. An
@@ -1562,8 +1570,11 @@ A row with more pointers than that is a chunk alone. For each chunk:
    a deleter its nearest newer row, and removes the row's `active_pointers`
    entries. It marks the snapshot windows that may list the row and bumps
    `deleter_repair_runs`. A deleter set meanwhile by a flush is kept.
-3. It deletes exactly the entries it read (`deployment = ANY($ids)`). An
-   entry queued after the read stays for the next chunk.
+3. It deletes exactly the entry versions it read: the (`deployment`, `xmin`)
+   pairs. An entry queued after the read stays for the next chunk, and so
+   does an entry queued again after the read, whose version is new. A
+   re-queue that commits while the delete runs makes it wait, then check the
+   new version and leave it.
 
 On dev, chunks at the caps took:
 - about 0.48 s for 500 profiles;
@@ -1589,12 +1600,15 @@ loop walks the active rows by `id` up to `W0`:
 
 The triggers are the database's, so during a rolling deploy rows written by
 an older binary are queued like any other. After a rollback to a binary
-without the drain, that binary's every-start pass resolves the rows and
-nothing drains the queue; the next binary with the drain works through what
-it holds. The stuck-queue alert is silent while nobody drains, because only
-the draining process sets its gauges: after such a rollback, or while a
-leader never finishes its bootstrap (the sync status then stays
-`Bootstrapping`).
+without the drain, nothing drains the queue, and only that binary's sync
+leader resolves rows: its whole-table pass still runs at every start. Its
+processes without sync (`SYNC_ENABLED=false`, `--serve-unsynced`) run no
+pass at all: their once-per-version repair skips, because
+`deleter_repair_version` is 3 and that binary's repair version is 2. The
+next binary with the drain works through what the queue holds. The
+stuck-queue alert is silent while nobody drains, because only the draining
+process sets its gauges: after such a rollback, or while a leader never
+finishes its bootstrap (the sync status then stays `Bootstrapping`).
 
 `content_deleter_pending_rows` and `content_deleter_pending_oldest_age_seconds`
 report the queue, and `content_deleter_superseded_total` reports the rows it
@@ -1696,6 +1710,25 @@ it is closed and replaced, as one that failed the ping was.
   `dcl_read_statements_cancelled_total` (METRICS.md). A route that degrades a
   failed read keeps its answer, and the cut still counts: a `/v1/indexes`
   field read as null, an index read as not ready, the lambdas profile's 404.
+- **A failed cached read fails its waiters too.** A read the market memoizes
+  (`cache::TtlMap`, the `_shared` forms) runs once for the requests that ask
+  for it meanwhile. When it fails, each of them takes that failure instead of
+  running the read again in turn, which under a stalled table answered
+  request k after about k bounds. A request that arrives after the read
+  ended runs it anew: no failure is kept. If a cut ended the read, each
+  waiter is cut too: it answers the bound's 503 and counts once, under the
+  leader's statement with `reason="shared"`. A `Response` failure reaches
+  the waiters as a copy of the leader's (`readers::SharedResponse`), up to
+  64 KiB of body; a larger one is answered as the plain 500.
+- **Trade-off: a read runs under its leader's time.** A leader near its
+  deadline reads under a short bound, down to the 100 ms floor, and the
+  waiters that arrived with more time left take its cut early. Running the
+  read again for them is the serial retry above. The `shared` warn lines
+  name the leader (`shared_from`), whose own line carries its `bound_ms`, so
+  a short leader failing its waiters can be seen.
+- **The unshared forms stay** where a failure is the caller's own answer
+  rather than a failed read of the key, and outside the market's read
+  routes: there a waiter still runs the read again.
 - **`pg_stat_statements` gains two utility statements with top call counts:**
   the hook's `set_config` pair, and the `RESET`.
 
@@ -5124,6 +5157,93 @@ change for longer than the reconnect. The bootstrap defines the functions and
 the triggers; an existing database gains them from the object pass, so no
 step exists.
 
+## Credits card admission workload
+
+Both Checkout Session and PaymentIntent creation reserve one `credits.purchases`
+row before any Stripe request, including the canonical route aliases. The input
+is the signer, immutable pack totals and the Stripe idempotency key. Requests
+serialize under a transaction-scoped advisory lock of the wallet address, across
+processes. The transaction reads the wallet's purchases through
+`purchases_address_idx`, their PaymentIntent reversals and matching dispute wins
+through their primary keys, and its enrollment date from `credits.wallets`.
+It inserts the reservation with a unique nullable `card_request_key` and a
+`card_checkout` discriminator. The unique index answers retries, which retain
+one order id and consume spending once. Provider identifiers attach to that
+same row after Stripe returns. No network call holds a database connection.
+
+A disputed purchase or a disputed reversal blocks card admission until a win
+for the same PaymentIntent is recorded; a known reversal identity requires its
+matching win. An unidentified reversal can be cleared for admission by a win
+without restoring unidentified credits. Claims retain their operator-controlled
+restriction. An inquiry never records a disputed reversal.
+
+The cutover guard requires legacy order-only reversals to be resolved by a
+complete authoritative Stripe dispute listing retained upstream, verified after
+legacy activity. Exact identities and outcomes supply admission facts; ambiguous
+money totals never supply synthetic dispute restrictions. An empty verified
+listing may resolve mixed refund/dispute totals, but explicit dispute amounts
+require a real non-inquiry dispute. Importing or winning these facts writes no
+ledger entries or local dispute revocations. A win clears only its exact identity.
+
+The earliest known date among the canonical peer's first profile deployment
+`localTimestamp`, credits enrollment and the first settled card purchase's
+payment time (`purchases.paid_at`) decides account age. The profile read targets
+`https://peer.decentraland.org/content/deployments`, ascending local timestamp,
+profile type, signer pointer, limit one, with a three-second deadline. Missing
+or failed profile evidence supplies no age; no age evidence means new. This
+node's pruned profile history supplies no age evidence. Enrollment counts only
+the first enrollment (`wallets.enrolled_at`), recorded by both enrollment writers.
+Historical node rows without that evidence stay unknown; wallet creation does not
+establish enrollment age. Imported program registration and purchase-credit
+timestamps supply their respective evidence.
+
+For accounts younger than `NEW_ACCOUNT_CARD_AGE_DAYS` (7 by default), admission
+counts paid, refunded and disputed card purchases by `updated_at` over rolling
+24-hour and seven-day windows, plus all pending card purchases, including hosted
+checkouts with delayed or unobserved completion and direct PaymentIntents. A
+Checkout reservation is identifiable before its session exists. Existing rows
+with no discriminator infer it from their session id. Pending payments count in
+both windows until a provider-confirmed terminal outcome; age alone never
+abandons an order or releases spending. A settled row replaces its own pending
+reservation. Cancellation and resume require Stripe's explicit `expired` and
+`unpaid` session state before retirement. Cancellation reads the session after
+an inconclusive expiry response. Missing provider configuration, failed reads
+and unknown session states retain the reservation. All provider calls finish
+outside database transactions, and the existing guarded update preserves a
+concurrent settlement or recorded processing intent.
+
+The defaults are 3000 and 10000 cents (`NEW_ACCOUNT_CARD_DAILY_LIMIT_USD_CENTS` and
+`NEW_ACCOUNT_CARD_WEEKLY_LIMIT_USD_CENTS`); zero age days disables the cap.
+New-account non-USD purchases refuse because no USD conversion is authoritative.
+The 403 refusal carries `NEW_ACCOUNT_CARD_LIMIT`, both limits and the smaller
+remaining allowance, floored at zero. Both checkout clients display these amounts.
+
+A definite Stripe client rejection retires only a reservation with exactly one
+provider attempt and no attached provider identifier. The complete form body is
+saved as `card_provider_params` with the initial reservation, and retries submit
+that immutable body. `card_provider_attempts` increments before each network
+call; a concurrent or uncertain earlier attempt prevents rejection cleanup.
+Rows without a saved body refuse resubmission rather than invent parameters.
+Confirmed `payment_intent.canceled` events retire pending intents; retryable
+`payment_intent.payment_failed` events keep reservations and permit settlement.
+Transport failures, server failures and malformed replies retain it because a payment may exist;
+retrying the same request resumes Stripe's idempotent creation. Requests older
+than 23 hours refuse resubmission to stay within Stripe's 24-hour guarantee.
+Pending direct intents remain reserved until their lifecycle ends; reservation
+state is durable across process crashes. Additive step
+`0126_credits_card_admission` adds two nullable columns without changing existing
+purchase facts; the object pass adds their unique request-key index.
+`0127_credits_card_evidence` adds nullable first-enrollment, first-payment,
+saved-provider-body and attempt-count columns without guessing historical dates.
+The object pass adds `credits.imported_card_disputes`, keyed by PaymentIntent
+and dispute id. Its import retains outcomes and inquiry flags without writing
+ledger effects, and records exact wins in `credits.dispute_wins` so delayed
+withdrawal events cannot revoke a won imported dispute. Admission reads these facts through the primary key alongside
+purchases and requires a matching win for each non-inquiry, non-won dispute. The import
+leaves those fields NULL and preserves local values on re-import. Tests cover
+upgrade, re-import, concurrent admission, retries, age, rolling windows, disputes
+and both route families. No performance improvement is claimed or measured.
+
 ## Credits purchase receipts
 
 `credits.purchase_receipts` (`schemas/60_ops.sql`) is the outbox of the
@@ -5161,6 +5281,34 @@ terminal row holds no address (`purchase_receipts_email_check`). An outcome
 recorded for a lease another claim took over changes nothing. The bootstrap
 defines the table; an existing database gains it from the object pass, so no
 step exists.
+
+## Stripe dispute restoration
+
+The webhook serializes settlement, refunds, dispute reversals and won closures
+by a transaction advisory lock on the PaymentIntent. Reversals received before
+settlement remain in `credits.payment_reversals`, keyed by PaymentIntent,
+with the greatest cumulative refund and the latest dispute identity.
+A won fact suppresses only that exact dispute; a missing legacy identity
+remains disputed until reconciled by an operator.
+
+A reversal of a paid purchase records its previous refund counters and the
+amount actually removed from each wallet bucket in
+`credits.dispute_revocations`, keyed by purchase. The snapshot includes the
+dispute identity. A won closure restores only a matching, unrestored snapshot
+while its purchase is still disputed, and marks the snapshot restored in the
+same transaction as the wallet and ledger entries. Spent credit shortfalls
+are never granted back. Refunds recorded during the dispute are applied after
+restoration. Wallet claim restrictions remain operator-controlled.
+
+`credits.dispute_wins` retains one fact per (PaymentIntent, dispute identity)
+so reordered or repeated events cannot reverse a won dispute or restore a
+different one. These tables are read by their primary keys for each relevant
+webhook; their size follows reversed purchases and dispute identities, rather
+than all webhook deliveries. Snapshots cascade with their purchase; pending
+reversals and won facts are retained because a settlement may arrive later.
+The bootstrap creates the snapshot and win tables; step
+`0120_stripe_dispute_identity` adds nullable identity to existing pending
+reversals without changing their refund amounts or dispute state.
 
 ## Shop broadcast control and pack admission
 
@@ -11948,10 +12096,11 @@ asserts this plan):
 - It selects `kind`, which no covering index holds.
 - The scan filters on the row's own columns only, below `OFFSET 0`. The offer probe applies above it. With the probe costed inside the scan, the planner chose a scan of the whole page index instead. Such a scan reads one page at a time: on the dev database, 2,567 cold reads took 1.05 s.
 
-On the dev database the table has 2,904 pages and 73,703 rows on sale. The
-statement takes 124–134 ms warm at every window up to 1,000. Its rows (6.4 MB)
-pass `work_mem` (4 MB) and go to a temporary file. A cold sequential scan of
-the table read its 2,904 pages in 252 ms. See
+On the dev database, before the legacy price was added, the table had 2,904
+pages and 73,703 rows on sale. The statement took 124–134 ms warm at every
+window up to 1,000. Its rows (6.4 MB) pass `work_mem` (4 MB) and go to a
+temporary file. A cold sequential scan of the table read its 2,904 pages in
+252 ms. See
 [On-sale page of every seller](METRICS.md#on-sale-page-of-every-seller-2026-12-07).
 
 **When to revisit.** Cold, the statement costs about 130 µs per table page:
@@ -11959,17 +12108,26 @@ the table read its 2,904 pages in 252 ms. See
 of a cold call is about 0.33 s: the scalars, the hydration of the keys, the
 handler's other reads and the response. That is what a cold Account call
 took with its page statement at 1 ms. So the request reaches 1 s cold at
-about 5,000 pages (40 MB), 1.7 times today's size. Watch the table's
-`relpages` and the cold first call of `/v1/nfts?isOnSale=true`. The
-catalogue's legacy-listing probe (V1 legacy listings, under
-[Collections index](#collections-index)) scans the same table, so the same
-trigger covers it; its signal is the cold first call of the emote catalogue
-sorted by cheapest. The legacy price and creation time
-widen each row by about 8%, so once the older rows are reshaped the table
-holds about 3,050–3,150 pages, not 2,904. Past that,
-an index in page order over the owned rows would let the page stop at its
-window, but the total would still count every row on sale. As with any new
-index, plan every reader of the table with and without it first.
+about 5,000 pages (40 MB). Watch the table's `relpages` and the cold first
+call of `/v1/nfts?isOnSale=true`. The catalogue's legacy-listing probe (V1
+legacy listings, under [Collections index](#collections-index)) scans the same
+table, so the same trigger covers it; its signal is the cold first call of
+the emote catalogue sorted by cheapest.
+
+The baseline is the table after the reshape: 3,585 pages on the dev database
+(2026-12-08), so the trigger sits at 1.4 times its size. The legacy price and
+creation time widen each row by about 8%, which alone would give about
+3,050–3,150 pages. The rest is free space: the reshape's updates were almost
+all outside HOT (6,961 HOT among 227,313 updates, the day's ordinary writes
+included), and later writes reuse that space, but the table does not give it
+back. The page statement still reads the table with its sequential scan,
+about one hit per table page, in the same time as before. See
+[After the reshape](METRICS.md#after-the-reshape-2026-12-08).
+
+Past the trigger, an index in page order over the owned rows would let the
+page stop at its window, but the total would still count every row on sale.
+As with any new index, plan every reader of the table with and without it
+first.
 
 **The writer.** Row triggers on the sources record the keys a transaction
 touched in `shop.account_listing_capture`. A deferred trigger runs once per

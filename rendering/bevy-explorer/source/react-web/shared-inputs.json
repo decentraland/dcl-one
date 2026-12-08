@@ -1491,6 +1491,10 @@
           "kind": "regular"
         },
         {
+          "name": "card-limits.ts",
+          "kind": "regular"
+        },
+        {
           "name": "chain.ts",
           "kind": "regular"
         },
@@ -12252,12 +12256,24 @@
       "sha256": "d280e0bf5fd6fec2d5f9440d84600aad455c7d63ca40557ea85062c66213096f"
     },
     {
+      "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/pointer.ts",
+      "sha256": "08158212d85fac37257dc96e0a90601934c0cf50cf78e277dae7f8314381fc94"
+    },
+    {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/previewView.ts",
       "sha256": "81940d1773e1b1926edbe996780517facee7b85b213f235c0830bfb777aed1c8"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/profile.ts",
       "sha256": "6f00050f34979dcdc59c2a87c39eb58ff202f56e2abd77a158485b744f9023b5"
+    },
+    {
+      "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/project.ts",
+      "sha256": "76e3e1193f7fc137bfa4b405d65cb6e315f79fe03dea0c241633bd09e8a59f1b"
+    },
+    {
+      "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/proximity.ts",
+      "sha256": "ce314cd73a0637c57a28a1629dd9f99584a998bf136a1d0622f5b9f90deb8e46"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/randomizer.ts",
@@ -12556,6 +12572,10 @@
       "sha256": "5b6206d2f815a52a02054dd682e877e4853b27c2a61049d3f37980942a7b3d0e"
     },
     {
+      "path": "rendering/bevy-explorer/source/react-web/src/test/bridgePointerPrompts.test.ts",
+      "sha256": "f98c7691c5aa0a744e29408387ea56d873552f1ec83968fe737ca9df2100eed6"
+    },
+    {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgePreviewView.test.ts",
       "sha256": "b53c43911324ea7a9ec7e440046573444dcefeea275ea1e96bcfa3da49173a41"
     },
@@ -12773,7 +12793,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "sha256": "0b081a4febffd8409ea37ecfd2c212f078a0b32be39e6e21b35e6f7d44f15bf5"
+      "sha256": "423811b6e48519a3c96b458f46fe09496378dbd3a703b0d92970fe45df26b14a"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/vite.config.ts",
@@ -12840,6 +12860,7 @@
     "rendering/bevy-explorer/source/react-web/src/test/bridgePassportPreview.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgePermissionsInForce.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgePlaces.test.ts",
+    "rendering/bevy-explorer/source/react-web/src/test/bridgePointerPrompts.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgePreviewView.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgeProfileReads.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgeRandomizer.test.ts",
@@ -80190,6 +80211,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/passportPreview.tsx",
       "to": "library/explorer-core/engine/avatarTurn.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/proximity.ts",
+      "to": "library/explorer-core/engine/pointerKeys.ts",
       "kind": "test:runtime"
     },
     {
