@@ -52,6 +52,12 @@ impl Plugin for AudioSourcePlugin {
     }
 }
 
+/// A scene re-sends `current_time` with every change of the component (volume, loop, pitch):
+/// a playing instance seeks only to a value it has not already applied.
+pub(crate) fn seek_target(requested: Option<f32>, applied: Option<f32>) -> Option<f32> {
+    requested.filter(|time| applied != Some(*time))
+}
+
 fn setup_audio(mut commands: Commands, camera: Res<PrimaryCameraRes>) {
     commands.entity(camera.0).try_insert(AudioReceiver {
         layers: RenderLayers::default().with(PRIMARY_AVATAR_LIGHT_LAYER_INDEX),
@@ -123,5 +129,28 @@ fn map_scene_audio_sources(
         debug!("emitter: {emitter:?}");
 
         commands.entity(ent).try_insert(emitter);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::seek_target;
+
+    #[test]
+    fn a_resent_current_time_is_not_a_seek() {
+        assert_eq!(seek_target(Some(0.0), Some(0.0)), None);
+        assert_eq!(seek_target(Some(2.5), Some(2.5)), None);
+    }
+
+    #[test]
+    fn a_new_current_time_is_a_seek() {
+        assert_eq!(seek_target(Some(5.0), Some(0.0)), Some(5.0));
+        assert_eq!(seek_target(Some(0.0), None), Some(0.0));
+    }
+
+    #[test]
+    fn a_cleared_current_time_is_not_a_seek() {
+        assert_eq!(seek_target(None, Some(5.0)), None);
+        assert_eq!(seek_target(None, None), None);
     }
 }

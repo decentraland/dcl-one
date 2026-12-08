@@ -11,6 +11,8 @@ use common::{
 use ipfs::IpfsAssetServer;
 use scene_runner::{ContainingScene, SceneEntity};
 
+use crate::audio_source::seek_target;
+
 pub struct AudioSourcePluginImpl;
 
 impl Plugin for AudioSourcePluginImpl {
@@ -48,7 +50,14 @@ fn manage_audio_sources(
         Or<(Changed<AudioEmitter>, With<Playing>)>,
     >,
     mut instances: Local<
-        HashMap<Entity, (AssetId<bevy_kira_audio::AudioSource>, Handle<AudioInstance>)>,
+        HashMap<
+            Entity,
+            (
+                AssetId<bevy_kira_audio::AudioSource>,
+                Handle<AudioInstance>,
+                Option<f32>,
+            ),
+        >,
     >,
     audio: Res<bevy_kira_audio::Audio>,
     mut instance_assets: ResMut<Assets<AudioInstance>>,
@@ -69,7 +78,7 @@ fn manage_audio_sources(
         commands.entity(ent).try_remove::<RetryEmitter>();
 
         if !emitter.playing {
-            if let Some((_, h_instance)) = prev_instances.remove(&ent) {
+            if let Some((_, h_instance, _)) = prev_instances.remove(&ent) {
                 if let Some(mut instance) = instance_assets.remove(h_instance.id()) {
                     instance.stop(AudioTween::default());
                 }
@@ -80,11 +89,11 @@ fn manage_audio_sources(
         }
 
         let existing = match prev_instances.remove(&ent) {
-            Some((id, h_instance)) => {
+            Some((id, h_instance, applied_seek)) => {
                 if id == emitter.handle.id() {
                     let Some(instance) = instance_assets.get_mut(h_instance.id()) else {
                         commands.entity(ent).try_insert(RetryEmitter);
-                        instances.insert(ent, (id, h_instance));
+                        instances.insert(ent, (id, h_instance, applied_seek));
                         continue;
                     };
 
@@ -93,8 +102,9 @@ fn manage_audio_sources(
                         bevy_kira_audio::PlaybackState::Playing { .. }
                     ) {
                         // reuse existing only if same source AND still playing
-                        instances.insert(ent, (id, h_instance));
-                        Some(instance)
+                        let seek = seek_target(emitter.seek_time, applied_seek);
+                        instances.insert(ent, (id, h_instance, seek.or(applied_seek)));
+                        Some((instance, seek))
                     } else {
                         instance_assets.remove(h_instance.id());
                         None
@@ -138,16 +148,23 @@ fn manage_audio_sources(
                     new_instance.start_from(time as f64);
                 }
 
-                instances.insert(ent, (emitter.handle.id(), new_instance.handle()));
+                instances.insert(
+                    ent,
+                    (
+                        emitter.handle.id(),
+                        new_instance.handle(),
+                        emitter.seek_time,
+                    ),
+                );
             }
-            Some(instance) => {
+            Some((instance, seek)) => {
                 if emitter.is_changed() {
                     instance
                         .set_playback_rate(emitter.playback_speed as f64, AudioTween::default());
                     instance.set_loop(emitter.r#loop);
-                    if let Some(time) = emitter.seek_time {
-                        instance.seek_to(time as f64);
-                    }
+                }
+                if let Some(time) = seek {
+                    instance.seek_to(time as f64);
                 }
 
                 instance.set_volume(
@@ -159,7 +176,7 @@ fn manage_audio_sources(
         };
     }
 
-    for (_, (_, h_instance)) in prev_instances.drain() {
+    for (_, (_, h_instance, _)) in prev_instances.drain() {
         if let Some(mut instance) = instance_assets.remove(h_instance.id()) {
             instance.stop(AudioTween::default());
         }
