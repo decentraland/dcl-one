@@ -1,4 +1,4 @@
-//! Hands error reports (Sentry) the terms, the wallet and the local-scene flag as they change.
+//! Hands error reports (Sentry) the terms and the wallet as they change.
 
 use bevy::prelude::*;
 use common::structs::AppConfig;
@@ -13,7 +13,6 @@ pub fn refresh_error_context(config: Res<SegmentConfig>, app_config: Res<AppConf
         let common = config.common();
         error_reports::set_player(error_reports::Player {
             wallet: common.dcl_eth_address.clone(),
-            local_scene: common.is_local_scene,
         });
     }
 }

@@ -27,8 +27,6 @@ pub struct Settings {
 /// Who is playing, as it changes with sign-in and the realm.
 pub struct Player {
     pub wallet: String,
-    /// A scene being developed: network failures there are not reported.
-    pub local_scene: bool,
 }
 
 /// The scene the player stands in.

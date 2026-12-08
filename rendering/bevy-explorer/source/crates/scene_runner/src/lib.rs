@@ -2166,11 +2166,7 @@ fn receive_scene_updates(
                     if let Ok(mut context) = scenes.get_mut(root) {
                         context.state = SceneState::Broken;
                         let timestamp = context.total_runtime + 1.0;
-                        error!(
-                            target: console::log_ring::SCENE_ERROR_TARGET,
-                            "[{scene_id:?} @ {}] error: {message}",
-                            context.tick_number
-                        );
+                        error!("[{scene_id:?} @ {}] error: {message}", context.tick_number);
                         context.log(SceneLogMessage {
                             timestamp,
                             level: SceneLogLevel::SystemError,

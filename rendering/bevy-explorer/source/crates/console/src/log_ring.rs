@@ -36,10 +36,6 @@ const MAX_LINE_BYTES: usize = 4096;
 /// call another target, or it is left out of the client ring too.
 pub const SCENE_ECHO_TARGET: &str = "scene_runner::renderer_context";
 
-/// The target of the line that records a scene ending in error (`SceneResponse::Error`); error
-/// reports keep it, like [`SCENE_ECHO_TARGET`], out of their events.
-pub const SCENE_ERROR_TARGET: &str = "scene_runner::scene_error";
-
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Client lines the layer could not record because the ring was being read or written.
