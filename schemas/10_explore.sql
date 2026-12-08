@@ -126,10 +126,10 @@ CREATE INDEX place_world_name_col_idx ON explore.place (lower(world_name));
 CREATE INDEX place_fetched_at_idx ON explore.place (fetched_at);
 -- The rows derived from this node's scenes (places/derive.rs): the derive's
 -- prune, the POI sync and the places mirror's retirement of them read these,
--- not a scan of every mirrored row. Not partial: ANALYZE keeps statistics
--- for an expression only from a non-partial index, and without them the
--- planner takes `raw->>'source' = 'content'` for 0.5% of the rows. On a node
--- that derives every scene (nearly every row) a partial index then won the
+-- not a scan of every mirrored row. Not partial: the planner uses an
+-- expression's statistics only from a non-partial index, and without them it
+-- takes `raw->>'source' = 'content'` for 0.5% of the rows. On a node that
+-- derives every scene (nearly every row) a partial index then won the
 -- derive's primary-key reads. Built concurrently
 -- (schema_migrate::CONCURRENT_INDEXES).
 CREATE INDEX place_source_fetched_idx ON explore.place ((raw->>'source'), fetched_at);

@@ -3917,10 +3917,9 @@ and rebuild it before running migrate.
 ## Place catalogue mirror starts and derived-row reads
 
 **When a mirror passes.** `places-mirror`, `worlds-mirror` and
-`events-mirror` take their lease at every start, so every deploy used to run
-a full pass of each: a walk of the whole upstream listing and a rewrite of
-every catalogue row. Now the job reads its `explore.mirror_state` row first
-(`mirror_state::scheduled`) and runs no pass when all of these hold:
+`events-mirror` take their lease at every start. Each reads its
+`explore.mirror_state` row first (`mirror_state::scheduled`) and runs no pass
+when all of these hold:
 
 - no pass is in flight (`next_offset IS NULL`);
 - the last pass came from the configured source (`source_url`);
@@ -3928,19 +3927,18 @@ every catalogue row. Now the job reads its `explore.mirror_state` row first
 - it ended less than an interval ago, on the database clock
   (`timezone('UTC', now()) - last_pass_at`).
 
-The job then waits out the rest of the interval. Otherwise it passes at once,
-as every start did before: no pass yet, a cursor to resume, another source,
-an incomplete last pass, or one an interval old. A fail-open leg (worlds,
-events) that skipped a page or row records `last_pass_at` with
-`last_pass_complete = false`, so a restart after it still retries at once.
-The wait never exceeds one interval: a negative age (the clock stepped back
-at a failover) counts as none.
+The job then waits out the rest of the interval. Otherwise it passes at
+once: no pass yet, a cursor to resume, another source, an incomplete last
+pass, or one an interval old. A fail-open leg (worlds, events) that skipped
+a page or row records `last_pass_at` with `last_pass_complete = false`, so a
+restart after it retries at once. The wait never exceeds one interval: a
+negative age (the clock stepped back at a failover) counts as none.
 
 A deferred run reads no upstream page and writes nothing: no row, no pass
 marker, no `RECLAIM_LOCAL`. Its job report reads `deferred: a complete pass
 ran within the interval; next run in N s`, and it counts as a successful pass
 (METRICS.md). The catalogue is as fresh as on a process that never restarted,
-and `/api/status` still reports the lag of the last complete pass.
+and `/api/status` reports the lag of the last complete pass.
 
 **The derived rows' indexes.**
 
@@ -3950,19 +3948,18 @@ and `/api/status` still reports the lag of the last complete pass.
   the places mirror's `RETIRE_DERIVED`, and the POI sync's `ADD`, `REMOVE` and
   `REMOVE_DERIVED`. Where derived rows are few, the derive's reads of a chunk
   of ids use it too.
-- It is not partial on purpose. ANALYZE keeps statistics for an expression
-  only from a non-partial index. A partial index on `raw->>'source' =
-  'content'` left the planner estimating that predicate at 0.5% of the rows.
-  On a node that derives every scene, where nearly every row matches, the
-  planner then preferred the partial index for the derive's primary-key reads
-  and for the POI addition: about 4,900 buffers each instead of 15 to 103, on
-  the local fixture below.
+- It is not partial on purpose, and the upgrade test asserts it. The planner
+  uses an expression's statistics only from a non-partial index. Without
+  them it takes `raw->>'source' = 'content'` for 0.5% of the rows. On a node
+  that derives every scene, where nearly every row matches, a partial index
+  on that predicate wins the derive's primary-key reads and the POI addition:
+  about 4,900 buffers each instead of 15 to 103, on fixture B below.
 - `place_local_upstream_idx ON explore.place (id) WHERE raw->>'local' = 'true'
   AND origin = 'upstream'` serves `RECLAIM_LOCAL` alone: the rows a binary
   from before `origin` derived. It is normally empty.
 - Write cost: every write of an `explore.place` row adds an entry to the
-  source index, and to the partial one only when the row matches. HOT updates
-  were already absent, since every write changes `fetched_at`, which
+  source index, and to the partial one only when the row matches. No write of
+  the table is HOT anyway, since every write changes `fetched_at`, which
   `place_fetched_at_idx` holds. At 26k rows the source index is 192 KB.
 - Both are in `schema_migrate::CONCURRENT_INDEXES`: the object pass builds
   them concurrently after the migrate transaction commits.
@@ -3970,9 +3967,10 @@ and `/api/status` still reports the lag of the last complete pass.
 **Plans,** in buffers per statement, on two local fixtures. Fixture A has the
 development deployment's shape: 24,453 mirrored places, 1,790 worlds and 1
 derived place, in 5,249 pages. Fixture B is a node that derives every scene and
-mirrors none: 24,454 derived places and 1,790 worlds. "Before" has neither index.
+mirrors none: 24,454 derived places and 1,790 worlds. Every column is
+measured on an analyzed table.
 
-| Statement | A before | A after | B before | B after |
+| Statement | A without the indexes | A with them | B without the indexes | B with them |
 | --- | ---: | ---: | ---: | ---: |
 | `PRUNE`, `PRUNE_RETURNING` | 5,249 (seq) | 2 | 361 (`place_fetched_at_idx`) | 361 (same) |
 | `RETIRE_DERIVED` | 5,249 (seq) | 3 | 5,259 (seq) | 5,249 (seq) |
@@ -3983,12 +3981,39 @@ mirrors none: 24,454 derived places and 1,790 worlds. "Before" has neither index
 | derive's previous rows, 50 ids | 17 (primary key) | 3 | 100 (primary key) | 24 (same) |
 | derive's failed rows `UPDATE`, 50 ids | 39 (primary key) | 29 | 1,424 (primary key) | 1,436 (same) |
 
-`PRUNE`'s generic plan is the same as its custom one. On the development
-deployment on 2026-12-08 (26,244 rows in 16,732 pages), `PRUNE`,
-`PRUNE_RETURNING`, `RETIRE_DERIVED` and `RECLAIM_LOCAL` each read 16,732
-buffers by sequential scan (24 to 29 ms), and the POI `REMOVE` read 15,242.
-`RETIRE_DERIVED` runs only on a node with a places mirror, so fixture B never
-runs it.
+`PRUNE`'s generic plan is the same as its custom one. `RETIRE_DERIVED` runs
+only on a node with a places mirror, so a node like fixture B never runs it.
+
+**Between the index build and the next ANALYZE.** On an existing database
+the object pass builds the source index after migrate, and nothing analyzes
+the table then: until autovacuum's next analyze of `explore.place`, the
+planner has no statistics for `raw->>'source'`. At the default settings
+(`explore.place` sets none of its own), that analyze comes once 50 rows plus
+10% of the table have changed since the last one. On a node with a
+places mirror, every hourly pass rewrites each mirrored row, so it comes
+within the hour. On a node that mirrors nothing, only the derive writes, and
+the window can last much longer.
+
+The window costs no more than the analyzed plans. On fixture B, analyzed
+before the build and not after, the planner takes the source index for its
+index condition and ANDs it with the primary key or the positions GIN index
+(a separate load of the fixture, so the analyzed numbers differ slightly from
+the table above):
+
+| Statement | B before the analyze | B after it |
+| --- | ---: | ---: |
+| `PRUNE`, `PRUNE_RETURNING` | 2 | 361 |
+| `RETIRE_DERIVED` | 4,915 | 5,259 (seq) |
+| `RECLAIM_LOCAL` | 1 | 1 |
+| POI `ADD` | 86 | 75 |
+| POI `REMOVE` | 4,915 | 5,259 (seq) |
+| POI `REMOVE_DERIVED`, 50 ids | 51 | 153 |
+| derive's previous rows, 50 ids | 40 | 103 |
+| derive's failed rows `UPDATE`, 50 ids | 1,452 | 1,525 |
+
+To give a node that derives most of its scenes and mirrors nothing its
+statistics at once, run `ANALYZE explore.place` after the upgrade. On a node
+with a places mirror, autovacuum analyzes the table within the hour.
 
 ## Community place ids
 

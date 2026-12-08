@@ -3197,13 +3197,14 @@ async fn an_events_page_after_the_lease_was_taken_or_the_adoption_inserts_nothin
     db.teardown().await;
 }
 
-/// `mirror`'s whole `explore.mirror_state` row, to compare before and after.
-async fn mirror_row(pool: &PgPool, mirror: &str) -> String {
-    sqlx::query_scalar("SELECT row_to_json(m)::text FROM explore.mirror_state m WHERE mirror = $1")
-        .bind(mirror)
-        .fetch_one(pool)
-        .await
-        .unwrap()
+/// Every `explore.mirror_state` row, whole, to compare before and after.
+async fn mirror_rows(pool: &PgPool) -> String {
+    sqlx::query_scalar(
+        "SELECT string_agg(row_to_json(m)::text, ',' ORDER BY mirror) FROM explore.mirror_state m",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
 }
 
 /// The report of the job `name` once it finished `passes` passes.
@@ -3283,39 +3284,64 @@ async fn unreclaimed(pool: &PgPool) -> i64 {
     .await
 }
 
-/// A deploy restarts the mirror job within the interval of its last complete
-/// pass: the job runs none. It asks the upstream nothing, writes no row (the
-/// local reclassification included) and no pass marker, and waits out the
-/// rest of the interval.
+/// A deploy restarts the mirror jobs within the interval of their last
+/// complete passes: none runs a pass. They ask the upstreams nothing, write
+/// no row (the local reclassification included) and no pass marker, and wait
+/// out the rest of the interval.
 #[tokio::test]
 async fn a_start_within_the_interval_of_a_complete_pass_reads_and_writes_nothing() {
     let Some(db) = db::scratch_database().await else {
         return;
     };
     let pool = db.pool.clone();
-    let up = mirrored_worlds(&pool).await;
-    let asked = up.offsets();
-    let marker = mirror_row(&pool, places_mirror::WORLDS_MIRROR).await;
+    let worlds = mirrored_worlds(&pool).await;
+    let asked = worlds.offsets();
+    let places = serve_upstream("/api/places", vec![], 100, false, vec![], None).await;
+    let events = serve_upstream("/api/events", vec![], 500, false, vec![], None).await;
+    for (mirror, up) in [
+        (places_mirror::PLACES_MIRROR, &places),
+        (events_mirror::EVENTS_MIRROR, &events),
+    ] {
+        sqlx::query(
+            "INSERT INTO explore.mirror_state \
+               (mirror, source_url, last_pass_at, last_pass_complete, last_complete_pass_at) \
+             VALUES ($1, $2, timezone('UTC', now()), true, timezone('UTC', now()))",
+        )
+        .bind(mirror)
+        .bind(up.source().base())
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let markers = mirror_rows(&pool).await;
     let versions = row_versions(&pool).await;
 
     let mut settings = Settings::for_tests();
-    settings.worlds_upstream = Some(up.source());
+    settings.worlds_upstream = Some(worlds.source());
     settings.worlds_interval = HOUR;
+    settings.places_upstream = Some(places.source());
+    settings.places_interval = HOUR;
+    settings.events_upstream = Some(events.source());
+    settings.events_interval = HOUR;
     let state = Arc::new(ExploreState::new(pool.clone(), settings, None));
     let jobs = Jobs::new().with_first_pass_now(true);
     state.spawn_jobs(&jobs, client());
-    let job = after_passes(&jobs, "worlds-mirror", 1).await;
-    let wait_s = deferred_wait_s(job.progress);
-    assert!(
-        (HOUR.as_secs() - 60..HOUR.as_secs()).contains(&wait_s),
-        "the rest of the interval: {wait_s} s"
-    );
-    assert_eq!(job.last_error, None);
+    for name in ["places-mirror", "worlds-mirror", "events-mirror"] {
+        let job = after_passes(&jobs, name, 1).await;
+        let wait_s = deferred_wait_s(job.progress);
+        assert!(
+            (HOUR.as_secs() - 60..HOUR.as_secs()).contains(&wait_s),
+            "{name}: the rest of the interval: {wait_s} s"
+        );
+        assert_eq!(job.last_error, None, "{name}");
+    }
 
-    assert_eq!(up.offsets(), asked, "no upstream page was read");
+    assert_eq!(worlds.offsets(), asked, "no worlds page was read");
+    assert!(places.offsets().is_empty(), "no places page was read");
+    assert!(events.offsets().is_empty(), "no events page was read");
     assert_eq!(
-        mirror_row(&pool, places_mirror::WORLDS_MIRROR).await,
-        marker,
+        mirror_rows(&pool).await,
+        markers,
         "no pass marker was written"
     );
     assert_eq!(unreclaimed(&pool).await, 1, "RECLAIM_LOCAL did not run");

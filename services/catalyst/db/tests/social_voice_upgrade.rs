@@ -539,6 +539,19 @@ async fn the_place_source_indexes_reach_an_existing_database_concurrently() {
     .await
     .unwrap();
     assert_eq!(valid, 2);
+    let partial: bool = sqlx::query_scalar(
+        "SELECT indpred IS NOT NULL FROM pg_index \
+         WHERE indexrelid = 'explore.place_source_fetched_idx'::regclass",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert!(
+        !partial,
+        "place_source_fetched_idx must not be partial: the planner uses an expression's \
+         statistics only from a non-partial index, and without them a node that derives \
+         most scenes reads the derive's primary-key lookups through a partial one"
+    );
     assert!(
         schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
             .await
