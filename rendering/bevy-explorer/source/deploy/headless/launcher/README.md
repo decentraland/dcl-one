@@ -57,9 +57,9 @@ in `sceneHosts`.
 
 A per-scene host starts with an allowlisted environment covering logging, the scene log budget,
 temporary files, TLS roots, time zone, locale and scene storage paths. Scene HTTP clients ignore
-system proxy variables, so per-scene hosts omit them from their launch environment. On Linux the launcher sets
-a parent-death signal for every host and raises the OOM score of per-scene hosts. These settings
-help clean up after engine exits and reclaim memory from a runaway scene host.
+system proxy variables, so per-scene hosts omit them from their launch environment. On Linux the
+launcher sets a parent-death signal to terminate hosts when the engine exits. The kernel selects
+victims under system-wide memory pressure using its normal policy.
 
 Orchestrators that manage the process themselves can skip the CLI and resolve the engine
 path programmatically:

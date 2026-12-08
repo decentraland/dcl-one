@@ -343,7 +343,6 @@ impl Launch for ProcessLauncher {
             #[cfg(target_os = "linux")]
             {
                 let engine = std::process::id();
-                let isolated = command.env.is_some();
                 // SAFETY: only async-signal-safe calls between fork and exec
                 unsafe {
                     process.pre_exec(move || {
@@ -352,15 +351,6 @@ impl Launch for ProcessLauncher {
                         }
                         if libc::getppid() as u32 != engine {
                             return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
-                        }
-                        // Only an isolated scene host can be lost without ending its peers.
-                        if isolated {
-                            let adj =
-                                libc::open(c"/proc/self/oom_score_adj".as_ptr(), libc::O_WRONLY);
-                            if adj >= 0 {
-                                libc::write(adj, b"1000".as_ptr().cast(), 4);
-                                libc::close(adj);
-                            }
                         }
                         Ok(())
                     });

@@ -682,7 +682,14 @@ fn a_per_scene_process_receives_only_its_allowed_environment() {
         "{stderr}"
     );
     #[cfg(target_os = "linux")]
-    assert!(stderr.contains("host oom score: 1000"), "{stderr}");
+    {
+        let inherited_score = std::fs::read_to_string("/proc/self/oom_score_adj").unwrap();
+        let expected = format!("host oom score: {}", inherited_score.trim());
+        assert!(
+            stderr.lines().any(|line| line.ends_with(&expected)),
+            "{stderr}"
+        );
+    }
 }
 
 #[test]

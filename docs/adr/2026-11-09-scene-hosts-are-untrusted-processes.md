@@ -49,8 +49,8 @@ shared-host loss so its orchestrator can restart the engine and re-add the scene
   It can end a host assigned a scene when its sampled resident memory exceeds
   `--scene-host-memory-mb`. This cap covers the whole host process.
 - **Linux launch settings assist process cleanup.** The launcher sets a parent-death signal on
-  every host and raises the OOM score of per-scene hosts. These settings address process exits and
-  memory exhaustion. The sandbox is responsible for constraining hostile native code.
+  every host. The kernel selects victims under system-wide memory pressure using its normal policy.
+  The sandbox is responsible for constraining hostile native code.
 
 ## Rejected options
 
