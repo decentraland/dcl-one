@@ -1674,9 +1674,11 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     0. The blend moves 7 a second in both clients, so here the sounds stop about 0.06 s sooner
     (the fall from 0.4). In a fall that meets the face they also start about 0.09 s later (the
     climb to 0.6), about 0.14 s less in all, and a touch of the face too short for the blend to
-    reach 0.6 sounds nothing. When the avatar stuck on a face slips, both clients start Slide
-    as the fall state starts, so the start matches; for unity-explorer this is read from its
-    animator controller, not checked in a running client.
+    reach 0.6 sounds nothing. When the avatar stuck on a face slips at a blend of 0.5 or more,
+    both clients start Slide as the fall state starts, so the start matches. After a shorter
+    stick the fall state starts on the fall loop here and turns to Slide once the blend reaches
+    0.6, up to about 0.09 s later, while unity-explorer weighs Slide in from the start. For
+    unity-explorer this is read from its animator controller, not checked in a running client.
   - While Long Fall's tree weighs Slide in part, unity-explorer plays the tree at a pace between
     the long fall loop's 48 frames and Slide's 40, so its marks come further apart. Here Slide
     always plays at its own pace.
