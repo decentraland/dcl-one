@@ -173,10 +173,10 @@ const DUST_PARTICLES: PBParticleSystem = {
   bursts: { values: [{ time: 0, count: 1 }, ...[1, 2].map(() => ({ time: 0, count: 1, probability: 0.5 }))] },
 };
 
-// A jump's and a landing's puff: the step's lumps, thrown up faster, so they rise clear of the feet the avatar leaves
-// from or lands on.
+// A jump's and a landing's puff: the step's lumps a little larger, thrown up faster, so they rise clear of the feet
+// the avatar leaves from or lands on.
 const JUMP_DUST_PARTICLES: PBParticleSystem = {
-  ...DUST_PARTICLES, initialVelocitySpeed: { start: 1.5, end: 3 },
+  ...DUST_PARTICLES, initialSize: { start: 0.24, end: 0.28 }, initialVelocitySpeed: { start: 1.5, end: 3 },
 };
 
 // An air jump's ring: a dozen lumps, small to large, thrown out at one speed from a disc, the outer ones level, white to

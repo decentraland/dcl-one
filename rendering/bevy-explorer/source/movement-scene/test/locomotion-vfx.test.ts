@@ -368,8 +368,10 @@ test("a puff of dust: 1 to 3 lumps thrown up and straight back, left where they 
     assert.ok(a.y > 0 && a.z < 0, `up and back: ${JSON.stringify(a)}`)
     assert.ok(Math.abs(a.x) < 1e-6, 'straight back')
   }
-  const strip = (p: PBParticleSystem) => ({ ...p, initialVelocitySpeed: undefined })
+  const strip = (p: PBParticleSystem) => ({ ...p, initialVelocitySpeed: undefined, initialSize: undefined })
   assert.deepEqual(strip(FOOT_DUST.particles), strip(DUST.particles), "a footstep's lumps are the jump's")
+  const size = ({ particles }: typeof DUST) => particles.initialSize!
+  assert.ok(size(DUST).start >= size(FOOT_DUST).start && size(DUST).end >= size(FOOT_DUST).end, "a jump's no smaller")
   const speed = ({ particles }: typeof DUST) => particles.initialVelocitySpeed!
   assert.ok(speed(DUST).start > speed(FOOT_DUST).start && speed(DUST).end > speed(FOOT_DUST).end, "a jump's faster")
   assert.ok(axis(DUST).y > axis(FOOT_DUST).y, "a jump's steeper")
