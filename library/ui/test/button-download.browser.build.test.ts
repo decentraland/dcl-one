@@ -70,4 +70,20 @@ describe('when ButtonDownload renders each variant and size', () => {
       expect(m.frame, m.name).toBe((face ?? Number.NaN) + 8)
     }
   })
+
+  it('should keep a full-width xl label inside a 240px column on a phone', async () => {
+    await b.session.send('Emulation.setDeviceMetricsOverride', {
+      width: 320,
+      height: 640,
+      deviceScaleFactor: 1,
+      mobile: true
+    })
+    await ready()
+    const fit = await b.evaluate<{ frame: number; content: number }>(
+      `(() => { const a = document.querySelector('[data-narrow] a, [data-narrow] button'), face = a.firstElementChild
+        return { frame: a.getBoundingClientRect().width, content: face.scrollWidth } })()`
+    )
+    expect(fit.frame).toBe(240)
+    expect(fit.content).toBeLessThanOrEqual(232)
+  })
 })

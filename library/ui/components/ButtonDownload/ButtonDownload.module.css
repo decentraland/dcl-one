@@ -112,8 +112,16 @@
     --download-mark: 16px;
   }
 
-  /* Figma's mobile viewport: taller faces for touch. */
+  /* Figma's mobile viewport: taller faces for touch. A phone button fills its column with its content centred,
+     so its side padding only sets the narrowest it can be: 16px lets a full-width xl fit a 320px screen. */
   @media (max-width: 767px) {
+    .xl,
+    .lg,
+    .md,
+    .sm {
+      --download-padding: var(--dcl-space-16);
+    }
+
     .lg {
       --download-height: 52px;
     }

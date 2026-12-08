@@ -20327,7 +20327,7 @@
     },
     {
       "path": "library/ui/components/ButtonDownload/ButtonDownload.module.css",
-      "sha256": "4d9c08a0b9cb3c6daa500ff04fb1c883c696ce409698e895d59629e39a5917c2"
+      "sha256": "0052e794fb41ef9aa2652c71e09c4b2fd7f046ad55f0f12b2b8204ed45fe1842"
     },
     {
       "path": "library/ui/components/ButtonDownload/ButtonDownload.tsx",

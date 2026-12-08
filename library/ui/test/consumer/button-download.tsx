@@ -24,6 +24,10 @@ function Fixture() {
           </span>
         </div>
       ))}
+      {/* A 320px screen's column: the widest label fills it at its mobile padding. */}
+      <div data-narrow style={{ width: 240 }}>
+        <ButtonDownload variant="secondary" style={{ width: '100%' }} />
+      </div>
     </main>
   )
 }
