@@ -2452,6 +2452,44 @@ fn span_font_size(font_size: f32, base_size: f32, span_size: f32) -> f32 {
     font_size * share * FONT_SIZE_SCALE
 }
 
+/// How a grapheme of scene text is drawn. An emoji follows its Unicode presentation: its default
+/// one, or the one a variation selector asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Drawn {
+    /// in the text's face and colour. An emoji whose default presentation is text (©, ❤, ▶, ♥)
+    /// is text too, where it is a lone character the face has
+    Text,
+    /// left to the text's glyph fallback, untinted: a lone emoji character whose default
+    /// presentation is text and which the text's face lacks (ℹ in Inter, ❤ in Noto Serif).
+    /// Another text face draws it, or else the colour emoji face does, whose image a tint would
+    /// colour
+    Fallback,
+    /// from the colour emoji font, untinted: an emoji whose default presentation is the emoji
+    /// (😀), one a variation selector asks for (❤️), or a sequence
+    Emoji,
+}
+
+impl Drawn {
+    /// `face_has` tells whether the text's face has a character.
+    fn of(grapheme: &str, face_has: impl FnOnce(char) -> bool) -> Self {
+        let Some(emoji) = emojis::get(grapheme) else {
+            return Self::Text;
+        };
+        let mut chars = grapheme.chars();
+        match (chars.next(), chars.next()) {
+            // a lone character whose emoji in full has the selector after it: text by default
+            (Some(lone), None) if emoji.as_str() != grapheme => {
+                if face_has(lone) {
+                    Self::Text
+                } else {
+                    Self::Fallback
+                }
+            }
+            _ => Self::Emoji,
+        }
+    }
+}
+
 fn build_text_spans(
     text: &str,
     font_size: f32,
@@ -2635,40 +2673,48 @@ fn build_text_spans(
             if small {
                 piece_font.font_size *= SMALL_CAPS_SCALE;
             }
-            // emoji draw in their own colours, in spans of their own
+            // an emoji that is not text draws in its own colours, in a span of its own
+            let emoji_font = TextFont {
+                font: fonts.emoji_face(),
+                ..piece_font.clone()
+            };
             let mut run_start = 0;
-            let mut run_is_emoji = None;
-            let mut push_run = |spans: &mut Vec<TextSpanData>, run: &str, is_emoji: bool| {
+            let mut run_drawn = None;
+            let mut push_run = |spans: &mut Vec<TextSpanData>, run: &str, drawn: Drawn| {
                 if let Some(link) = link.as_ref() {
                     links.push((spans.len(), link.clone()));
                 }
                 spans.push((
                     TextSpan::new(run),
-                    piece_font.clone(),
-                    if is_emoji {
-                        TextColor(Color::WHITE)
+                    if drawn == Drawn::Emoji {
+                        emoji_font.clone()
                     } else {
+                        piece_font.clone()
+                    },
+                    if drawn == Drawn::Text {
                         color
+                    } else {
+                        TextColor(Color::WHITE)
                     },
                     maybe_extras,
                 ));
             };
             for (char_index, grapheme) in piece.grapheme_indices(true) {
-                let is_emoji = emojis::get(grapheme).is_some();
-                match run_is_emoji {
-                    Some(run_emoji) if run_emoji != is_emoji => {
-                        push_run(&mut spans, &piece[run_start..char_index], run_emoji);
+                let drawn = Drawn::of(grapheme, |c| fonts.has_glyph(&piece_font.font, c));
+                match run_drawn {
+                    Some(run) if run != drawn => {
+                        push_run(&mut spans, &piece[run_start..char_index], run);
                         run_start = char_index;
-                        run_is_emoji = Some(is_emoji);
+                        run_drawn = Some(drawn);
                     }
-                    None => run_is_emoji = Some(is_emoji),
+                    None => run_drawn = Some(drawn),
                     _ => (),
                 }
             }
             push_run(
                 &mut spans,
                 &piece[run_start..],
-                run_is_emoji.unwrap_or(false),
+                run_drawn.unwrap_or(Drawn::Text),
             );
         }
 
@@ -2748,5 +2794,148 @@ mod span_size_tests {
             span_font_size(RASTER_FONT_SIZE, 10.0, -5.0),
             RASTER * MIN_SIZE_SCALE
         );
+    }
+}
+
+#[cfg(test)]
+mod emoji_span_tests {
+    use std::sync::Arc;
+
+    use bevy::{
+        asset::{
+            io::memory::{Dir, MemoryAssetReader},
+            weak_handle,
+        },
+        ecs::system::RunSystemOnce,
+    };
+    use ipfs::{IpfsIo, IpfsResource};
+    use ui_core::{user_font, EmojiFont, FontName};
+
+    use super::*;
+    use crate::update_world::fonts::{tests::builtin_fonts, SceneFonts};
+
+    const EMOJI_FONT: Handle<Font> = weak_handle!("7f1b6c1e-3b6e-4a53-9d0f-5c5a4e6d2a11");
+
+    /// The spans of black `text` in a built-in family that have text, as their text, face and
+    /// colour.
+    fn spans(text: &str, family: FontName) -> Vec<(String, Handle<Font>, Color)> {
+        builtin_fonts();
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Font>()
+            .init_resource::<SceneFonts>()
+            .insert_resource(IpfsResource {
+                inner: Arc::new(IpfsIo::new(
+                    false,
+                    Box::new(MemoryAssetReader {
+                        root: Dir::default(),
+                    }),
+                    None,
+                    Default::default(),
+                    1,
+                    tokio::sync::mpsc::unbounded_channel().0,
+                )),
+            })
+            .insert_resource(EmojiFont(EMOJI_FONT));
+        // the built-in faces, under the ids `user_font` hands out. Those are another collection's
+        // first ids, so this one reserves as many before it takes them
+        let mut fonts = app.world_mut().resource_mut::<Assets<Font>>();
+        let _reserved: Vec<_> = builtin_fonts()
+            .iter()
+            .map(|_| fonts.reserve_handle())
+            .collect();
+        for (id, font) in builtin_fonts().iter() {
+            fonts.insert(id, font.clone());
+        }
+        let text = text.to_owned();
+        let build = move |mut fonts: SceneFontServer| {
+            let family = TextFontFamily::Builtin(family);
+            let (spans, _) = build_text_spans(
+                &text,
+                16.0,
+                16.0,
+                Color::BLACK,
+                &family,
+                &mut fonts,
+                Surface::Ui,
+            );
+            let span = |(span, font, color, _): TextSpanData| (span.0, font.font, color.0);
+            let spans = spans.into_iter().map(span);
+            spans.filter(|(text, ..)| !text.is_empty()).collect()
+        };
+        app.world_mut().run_system_once(build).unwrap()
+    }
+
+    #[test]
+    fn an_emoji_that_is_not_text_takes_the_colour_emoji_font_whatever_the_texts_face() {
+        for family in [
+            FontName::SceneSans,
+            FontName::Serif,
+            FontName::Mono,
+            FontName::Sans,
+        ] {
+            // one a variation selector asks for (Inter has ❤ and ▶), one whose default
+            // presentation is the emoji, and sequences, the last without its selectors
+            let spans = spans("I ❤️ it 😀<b>▶️ 👍🏽👁\u{200d}🗨</b>", family);
+
+            let regular = user_font(family, WeightName::Regular);
+            let bold = user_font(family, WeightName::Bold);
+            assert_eq!(
+                spans,
+                [
+                    ("I ".to_owned(), regular.clone(), Color::BLACK),
+                    ("❤️".to_owned(), EMOJI_FONT, Color::WHITE),
+                    (" it ".to_owned(), regular, Color::BLACK),
+                    ("😀".to_owned(), EMOJI_FONT, Color::WHITE),
+                    ("▶️".to_owned(), EMOJI_FONT, Color::WHITE),
+                    (" ".to_owned(), bold, Color::BLACK),
+                    ("👍🏽👁\u{200d}🗨".to_owned(), EMOJI_FONT, Color::WHITE),
+                ],
+                "{family:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_lone_text_emoji_is_text_in_a_face_that_has_it() {
+        for (family, text) in [
+            (FontName::SceneSans, "© 2025 ❤ ▶ ⚠"),
+            (FontName::Serif, "™ ♥ ♠ ↔"),
+            (FontName::Mono, "® ▶ ◀ ▪"),
+            (FontName::Sans, "© ‼ ℹ"),
+        ] {
+            let spans = spans(text, family);
+
+            let face = user_font(family, WeightName::Regular);
+            assert_eq!(spans, [(text.to_owned(), face, Color::BLACK)], "{family:?}");
+        }
+
+        // by the face of the span: Inter Bold has ⚠
+        let spans = spans("<b>⚠</b>", FontName::SceneSans);
+
+        let bold = user_font(FontName::SceneSans, WeightName::Bold);
+        assert_eq!(spans, [("⚠".to_owned(), bold, Color::BLACK)]);
+    }
+
+    #[test]
+    fn a_lone_text_emoji_its_face_lacks_is_left_to_glyph_fallback_untinted() {
+        for (family, lacked) in [
+            (FontName::SceneSans, "ℹ"),
+            (FontName::Serif, "❤"),
+            (FontName::Mono, "⚠"),
+            (FontName::Sans, "▶"),
+        ] {
+            let spans = spans(&format!("{lacked} Tip"), family);
+
+            let face = user_font(family, WeightName::Regular);
+            assert_eq!(
+                spans,
+                [
+                    (lacked.to_owned(), face.clone(), Color::WHITE),
+                    (" Tip".to_owned(), face, Color::BLACK),
+                ],
+                "{family:?}"
+            );
+        }
     }
 }

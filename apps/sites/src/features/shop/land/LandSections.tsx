@@ -3,7 +3,7 @@
 // RentalHistory/utils}.tsx, webapp/src/components/ManageAssetPage/{Highlights/Highlights,Map/Map}.tsx,
 // webapp/src/components/DetailsBox/DetailsBox.tsx, webapp/src/components/EstateUpgradeWarning/EstateUpgradeWarning.tsx
 // Copyright 2020 Metaverse Holdings Ltd. Licensed under the Apache License, Version 2.0.
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { Button } from "@dcl/one-ui";
 import type { NftResult } from "@catalyst-api/market/NftResult";
@@ -156,12 +156,24 @@ const HISTORY_PAGE = 12;
 export function RentalHistory({ contractAddress, tokenId, client }: { contractAddress: string; tokenId: string; client?: ShopClient }) {
   const [page, setPage] = useState(1);
   const history = useResource(
-    (signal) => fetchRentalListings({ contractAddresses: [contractAddress], tokenId, status: ["executed", "claimed"], limit: HISTORY_PAGE, page: (page - 1) * HISTORY_PAGE }, { client: client ?? shopClient(), signal }),
+    // every rental of this LAND (`history`), newest first, paged by offset as the rentals service reads it
+    (signal) =>
+      fetchRentalListings(
+        { contractAddresses: [contractAddress], tokenId, status: ["executed", "claimed"], history: true, sortDirection: "desc", limit: HISTORY_PAGE, offset: (page - 1) * HISTORY_PAGE },
+        { client: client ?? shopClient(), signal },
+      ),
     [contractAddress, tokenId, page, client],
   );
   const rows = history.data?.results ?? [];
+  const total = history.data?.total ?? 0;
+  const pages = Math.max(1, Math.ceil(total / HISTORY_PAGE));
+  // A later page that came back empty while rentals remain (the total shrank under it): back to the last page with
+  // rows, which reads afresh.
+  const outOfRange = history.status === "ready" && rows.length === 0 && total > 0 && page > pages;
+  useEffect(() => {
+    if (outOfRange) setPage(pages);
+  }, [outOfRange, pages]);
   if (history.status !== "ready" || rows.length === 0) return null;
-  const pages = Math.max(1, Math.ceil((history.data?.total ?? 0) / HISTORY_PAGE));
   return (
     <section className="shop-land-box" aria-labelledby="shop-land-rentals">
       <h3 id="shop-land-rentals">Latest rentals</h3>

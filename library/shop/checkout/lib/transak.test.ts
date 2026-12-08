@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { isTransakAwaitingPayment, isTransakOrderId, readTransakMessage, transakOrderReadRetry, transakOutcome } from "./transak";
+import { isTransakAwaitingPayment, isTransakOrderId, readTransakMessage, transakManaFigure, transakOrderReadRetry, transakOutcome } from "./transak";
 
 describe("transakOutcome", () => {
   it("reads every status still in flight as pending, an unknown one included", () => {
@@ -69,5 +69,20 @@ describe("isTransakAwaitingPayment", () => {
     expect(isTransakAwaitingPayment("AWAITING_PAYMENT_FROM_USER")).toBe(true);
     expect(isTransakAwaitingPayment(undefined)).toBe(true);
     for (const status of ["PAYMENT_DONE_MARKED_BY_USER", "PROCESSING", "PENDING_DELIVERY_FROM_TRANSAK", "COMPLETED"]) expect(isTransakAwaitingPayment(status)).toBe(false);
+  });
+});
+
+describe("transakManaFigure", () => {
+  it("floors the MANA received to the cent, groups it, and never rounds it up", () => {
+    expect(transakManaFigure(12.35)).toBe("12.35");
+    expect(transakManaFigure(12.341)).toBe("12.34");
+    expect(transakManaFigure(12.349999)).toBe("12.34");
+    expect(transakManaFigure(8000)).toBe("8,000");
+    expect(transakManaFigure(512.5)).toBe("512.5");
+    expect(transakManaFigure(0.004)).toBe("0");
+  });
+
+  it("is null for anything but a positive finite amount", () => {
+    for (const amount of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) expect(transakManaFigure(amount)).toBeNull();
   });
 });

@@ -2,6 +2,7 @@ import type { ViteDevServer } from 'vite'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { findBrowser, openSession } from '../figma/review/scripts/capture-browser.mjs'
 import { serveConsumerPage } from './consumer-page.helpers'
+import { HARNESS_START_TIMEOUT } from './harness-timeout'
 
 let server: ViteDevServer | undefined
 let disruptions: string[] = []
@@ -46,7 +47,7 @@ beforeAll(async () => {
     await server?.close()
     throw error
   }
-}, 60_000)
+}, HARNESS_START_TIMEOUT)
 
 afterAll(async () => {
   try {

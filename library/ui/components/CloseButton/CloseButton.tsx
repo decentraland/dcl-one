@@ -1,12 +1,14 @@
 import type { ButtonHTMLAttributes } from 'react'
 import { GeneralClose, GeneralCloseThin } from '../../foundations/icons/general'
+import { GeneralCloseThick } from '../../foundations/icon-additions'
 import styles from './CloseButton.module.css'
 
 /**
  * `solid`: the 46px black button of the Explorer bar. `filled`: the 40px dark button that closes a
  * section or a whole view. `plain`: the 32px button without a background, for modals, panels and toasts.
+ * `thick`: the same 32px button with the 20px thick cross, the web modal's title bar `button-icon`.
  */
-export type CloseButtonVariant = 'solid' | 'filled' | 'plain'
+export type CloseButtonVariant = 'solid' | 'filled' | 'plain' | 'thick'
 
 export type CloseButtonProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'children'> & {
   variant?: CloseButtonVariant
@@ -57,6 +59,8 @@ export function CloseButton({
         <SolidCross />
       ) : variant === 'filled' ? (
         <GeneralClose className={styles.icon} size={32} focusable="false" aria-hidden="true" />
+      ) : variant === 'thick' ? (
+        <GeneralCloseThick className={styles.icon} size={20} focusable="false" aria-hidden="true" />
       ) : (
         <GeneralCloseThin className={styles.icon} size={24} focusable="false" aria-hidden="true" />
       )}

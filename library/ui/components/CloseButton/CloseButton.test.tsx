@@ -26,7 +26,7 @@ describe('CloseButton', () => {
     })
   })
 
-  describe.each(['solid', 'filled', 'plain'] as const)('when the variant is %s', (variant) => {
+  describe.each(['solid', 'filled', 'plain', 'thick'] as const)('when the variant is %s', (variant) => {
     it('draws one glyph and records the variant', () => {
       render(<CloseButton variant={variant} />)
       const button = screen.getByRole('button', { name: 'Close' })

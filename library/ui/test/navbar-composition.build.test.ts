@@ -7,6 +7,7 @@ import type { AddressInfo } from 'node:net'
 import { releaseHarness } from './release-harness'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { findBrowser, openSession } from '../figma/review/scripts/capture-browser.mjs'
+import { HARNESS_START_TIMEOUT } from './harness-timeout'
 
 let server: Server
 let scratch: string
@@ -95,7 +96,7 @@ async function key(value: 'Tab' | 'Escape' | 'Enter', shift = false, waitForClos
 beforeAll(() => {
   preparation = prepareHarness()
   return preparation
-}, 30_000)
+}, HARNESS_START_TIMEOUT)
 
 async function prepareHarness() {
   const root = path.resolve(import.meta.dirname, '..')

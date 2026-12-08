@@ -255,13 +255,23 @@ export function isTransakPage(url: string): boolean {
   return page.protocol === "https:" && !page.username && !page.password && (host === "transak.com" || host.endsWith(".transak.com"));
 }
 
-export type TransakOrderStatus = { status: string; isNFTOrder?: boolean; transactionHash?: string | null; errorMessage?: string | null };
+export type TransakOrderStatus = {
+  status: string;
+  isNFTOrder?: boolean;
+  transactionHash?: string | null;
+  errorMessage?: string | null;
+  /** The MANA the order buys, when the read says it: a finite number above 0, else absent. */
+  cryptoAmount?: number;
+  /** The network the MANA lands on, when the read says it: `ethereum` or `polygon`, else absent. */
+  network?: "ethereum" | "polygon";
+};
 
 /**
  * GET /shop-api/v1/transak/orders/{id}: a card order's status. The node wraps Transak's own reply in its envelope, so the
- * order is two `data` layers down: `{ ok, data: { meta: { orderId }, data: { id, status, transactionHash, … } } }`
- * (`order` in services/catalyst/shop/src/market/transak.rs). A reply with no status is an error, not an order still on
- * its way.
+ * order is two `data` layers down: `{ ok, data: { meta: { orderId }, data: { id, status, transactionHash, walletAddress,
+ * errorMessage, isNFTOrder, cryptoAmount, network } } }` (`order` in services/catalyst/shop/src/market/transak.rs). A
+ * reply with no status is an error, not an order still on its way. `cryptoAmount` and `network` are kept only when they
+ * hold what the dialog can show: a positive finite number, and one of the two networks MANA is sold on.
  */
 export async function fetchTransakOrder(orderId: string, client: ShopClient): Promise<TransakOrderStatus> {
   const outer = unwrap<unknown>(await client.onramp.transakOrder<unknown>(orderId));
@@ -270,7 +280,14 @@ export async function fetchTransakOrder(orderId: string, client: ShopClient): Pr
   if (!order || typeof order !== "object" || typeof (order as { status?: unknown }).status !== "string") {
     throw new Error("The order read has no status");
   }
-  return order as TransakOrderStatus;
+  const raw = order as Record<string, unknown>;
+  const read: TransakOrderStatus = { status: raw.status as string };
+  if (typeof raw.isNFTOrder === "boolean") read.isNFTOrder = raw.isNFTOrder;
+  if (typeof raw.transactionHash === "string" || raw.transactionHash === null) read.transactionHash = raw.transactionHash;
+  if (typeof raw.errorMessage === "string" || raw.errorMessage === null) read.errorMessage = raw.errorMessage;
+  if (typeof raw.cryptoAmount === "number" && Number.isFinite(raw.cryptoAmount) && raw.cryptoAmount > 0) read.cryptoAmount = raw.cryptoAmount;
+  if (raw.network === "ethereum" || raw.network === "polygon") read.network = raw.network;
+  return read;
 }
 
 /** POST /shop-api/v1/wert/sign: a signed Wert session for a card purchase. */

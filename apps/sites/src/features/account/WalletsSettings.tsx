@@ -54,7 +54,10 @@ export function WalletsSettings({ identity }: { identity: AuthIdentity }) {
       {NETWORKS.map((network) => (
         <WalletBalanceCard key={network} identity={identity} network={network} onBuy={byCard === "on" ? () => setBuying(network) : undefined} />
       ))}
-      {buying ? <BuyManaModal account={identity.signer} network={buying} onClose={() => setBuying(null)} /> : null}
+      {buying ? (
+        // The balance is on this page already: "View balance" closes the dialog onto it.
+        <BuyManaModal account={identity.signer} network={buying} onClose={() => setBuying(null)} onViewBalance={() => setBuying(null)} />
+      ) : null}
     </WalletsPanel>
   );
 }

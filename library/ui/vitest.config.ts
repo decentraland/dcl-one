@@ -33,6 +33,8 @@ export default defineConfig({
           name: 'consumer',
           environment: 'node',
           include: ['test/**/*.build.test.ts'],
+          // One build and one Chromium start in series, so the first suites do not pay the cold start together.
+          globalSetup: ['test/consumer-global-setup.ts'],
           benchmark: { include: [] }
         }
       },
