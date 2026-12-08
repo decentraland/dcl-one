@@ -125,6 +125,12 @@
     display: none;
     min-width: 0;
     margin-inline-end: var(--dcl-space-4);
+    /* The gaps between the controls open the row, as the row button's overlay below them does. */
+    pointer-events: none;
+  }
+
+  .actions :is(button, a, input, select, textarea, [tabindex]) {
+    pointer-events: auto;
   }
 
   /* With a pointer that hovers, the controls replace the aside while the row is hovered, focused or has its menu

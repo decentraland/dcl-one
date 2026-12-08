@@ -123,18 +123,20 @@ describe('when the HUD Friends panel reveals a row’s controls', () => {
   )
 
   it(
-    'should give a click on the row’s name or its padding to the row and a click on Chat to Chat',
+    'should give a click on the row’s name, its padding or the gap before its controls to the row and a click on Chat to Chat',
     async () => {
       await open('Friends')
       await hover(0, FRIEND)
       const hits = await browser.evaluate<{
         body: string | null
         padding: string | null
+        gap: string | null
         chat: string | null
       }>(`(() => {
         const row = ${ROW.replace('INDEX', '0')}
         const box = row.getBoundingClientRect()
         const chat = row.querySelector('button[aria-label="Chat with PlayerName"]').getBoundingClientRect()
+        const jump = row.querySelector('button[aria-label="Jump to PlayerName\\'s location"]').getBoundingClientRect()
         const target = (x, y) => {
           const button = document.elementFromPoint(x, y)?.closest('button')
           return button ? button.getAttribute('aria-label') || button.textContent.trim() : null
@@ -143,11 +145,14 @@ describe('when the HUD Friends panel reveals a row’s controls', () => {
           body: target(box.left + box.width * 0.3, box.top + box.height / 2),
           // The row's inline padding, outside every button's own box.
           padding: target(box.left + 4, box.top + box.height / 2),
+          // Between Chat and Jump, inside the controls' wrapper but outside every control.
+          gap: target((chat.right + jump.left) / 2, chat.top + chat.height / 2),
           chat: target(chat.left + chat.width / 2, chat.top + chat.height / 2)
         }
       })()`)
       expect(hits.body).toMatch(/^PlayerName/)
       expect(hits.padding).toMatch(/^PlayerName/)
+      expect(hits.gap).toMatch(/^PlayerName/)
       expect(hits.chat).toBe('Chat with PlayerName')
     },
     TIMEOUT
