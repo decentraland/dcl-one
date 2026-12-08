@@ -4,6 +4,8 @@
    --cta-height, --cta-gap, --cta-padding, --cta-radius  the face's box, set by the size classes
    --cta-icon                                             the end mark's box, and the spinner that replaces it
    --cta-spinner-head                                     the spinner's moving arc, the text colour by default
+   A size class also sets the face's Figma button text style; `<size>Text` sets only that style, for a face
+   that is not the element carrying the size class (ButtonDownload's, inside ButtonFrame).
    The 4px ringed frame around a face is ../ButtonFrame. */
 @layer dcl.reset, dcl.foundations, dcl.components;
 
@@ -21,8 +23,12 @@
     white-space: nowrap;
   }
 
-  .xl {
+  .xlText {
     composes: text627574746f6e2f786c from '../../foundations/typography/text-styles.module.css';
+  }
+
+  .xl {
+    composes: xlText;
     --cta-height: 56px;
     --cta-gap: var(--dcl-space-12);
     --cta-padding: var(--dcl-space-48);
@@ -30,8 +36,12 @@
     --cta-icon: 32px;
   }
 
-  .lg {
+  .lgText {
     composes: text627574746f6e2f6c67 from '../../foundations/typography/text-styles.module.css';
+  }
+
+  .lg {
+    composes: lgText;
     --cta-height: 48px;
     --cta-gap: var(--dcl-space-8);
     --cta-padding: var(--dcl-space-32);
@@ -39,8 +49,12 @@
     --cta-icon: 20px;
   }
 
-  .md {
+  .mdText {
     composes: text627574746f6e2f6d64 from '../../foundations/typography/text-styles.module.css';
+  }
+
+  .md {
+    composes: mdText;
     --cta-height: 40px;
     --cta-gap: var(--dcl-space-8);
     --cta-padding: var(--dcl-space-24);
@@ -48,8 +62,12 @@
     --cta-icon: 20px;
   }
 
-  .sm {
+  .smText {
     composes: text627574746f6e2f736d from '../../foundations/typography/text-styles.module.css';
+  }
+
+  .sm {
+    composes: smText;
     --cta-height: 32px;
     --cta-gap: var(--dcl-space-4);
     --cta-padding: var(--dcl-space-16);
