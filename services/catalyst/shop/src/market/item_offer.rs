@@ -824,40 +824,122 @@ const _: () =
     assert!(GATE_BUDGET <= JOURNAL_SCAN && JOURNAL_SCAN <= super::trade_listing::REBUILD_PAST);
 
 /// Whether the grouped item reads serve the offers: `ITEM_OFFER_READS`
-/// (`serve`; `off`; any case), read once at startup, so a change needs a
-/// restart. Off by default; on in tests, which compare both paths. Off,
-/// every grouped read is today's statement.
+/// (`serve`, `on`, `true`, `yes`, `1`; `off`, `false`, `no`, `0`; any case,
+/// as `TRADE_LISTING_LEGS_READS`), read on the first grouped read and kept
+/// for the process, so a change needs a restart. Off when unset or set to
+/// any other value, which is logged; on in tests, which compare both paths.
+/// Off, every grouped read is today's statement.
 pub fn reads_served() -> bool {
     static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
-        match std::env::var("ITEM_OFFER_READS")
-            .map(|v| v.trim().to_ascii_lowercase())
-            .as_deref()
-        {
-            Ok("serve") => true,
-            Ok("off") => false,
-            _ => cfg!(test),
-        }
+        let value = std::env::var("ITEM_OFFER_READS").ok();
+        reads_switch(value.as_deref()).unwrap_or_else(|| {
+            tracing::warn!(
+                value = value.as_deref().unwrap_or_default(),
+                "ITEM_OFFER_READS is not a known value: the grouped item reads are today's statement"
+            );
+            cfg!(test)
+        })
     });
     *ON
 }
 
-/// The clauses [`gate_sql`] names, in its order, then `legacy_secondary`
-/// (a read of legacy MANA resales, which the offers do not store) and
-/// `off` ([`reads_served`]): the paths a grouped read can take besides the
-/// offers.
-const GATE_CLAUSES: [&str; 11] = [
-    "state",
-    "trade_events",
-    "legs_state",
-    "over_journal",
-    "owed_rebuild",
-    "owed_collection",
-    "over_keys",
-    "over_rows",
-    "clock",
-    "legacy_secondary",
-    "off",
-];
+/// [`reads_served`]'s reading of `ITEM_OFFER_READS`: `None` for a value it
+/// does not know. Unset is the default: off, on in tests.
+fn reads_switch(value: Option<&str>) -> Option<bool> {
+    let Some(value) = value else {
+        return Some(cfg!(test));
+    };
+    match value.trim().to_ascii_lowercase().as_str() {
+        "serve" | "on" | "true" | "yes" | "1" => Some(true),
+        "off" | "false" | "no" | "0" => Some(false),
+        _ => None,
+    }
+}
+
+/// [`reads_switch`], for the tests.
+#[cfg(test)]
+pub(crate) fn reads_switch_for_tests(value: Option<&str>) -> Option<bool> {
+    reads_switch(value)
+}
+
+/// What sends a gated read live: a clause of [`gate_sql`] that failed, or
+/// the gate's own failure ([`gate`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LiveReason {
+    State,
+    TradeEvents,
+    LegsState,
+    OverJournal,
+    OwedRebuild,
+    OwedCollection,
+    OverKeys,
+    OverRows,
+    Clock,
+    /// The gate's statement failed, other than by a cancel: the read takes
+    /// today's statement on the same snapshot.
+    GateError,
+}
+
+impl LiveReason {
+    /// The clauses [`gate_sql`] names, in its order.
+    pub(crate) const CLAUSES: [Self; 9] = [
+        Self::State,
+        Self::TradeEvents,
+        Self::LegsState,
+        Self::OverJournal,
+        Self::OwedRebuild,
+        Self::OwedCollection,
+        Self::OverKeys,
+        Self::OverRows,
+        Self::Clock,
+    ];
+
+    /// The name [`gate_sql`] gives the reason, and its metric label.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::State => "state",
+            Self::TradeEvents => "trade_events",
+            Self::LegsState => "legs_state",
+            Self::OverJournal => "over_journal",
+            Self::OwedRebuild => "owed_rebuild",
+            Self::OwedCollection => "owed_collection",
+            Self::OverKeys => "over_keys",
+            Self::OverRows => "over_rows",
+            Self::Clock => "clock",
+            Self::GateError => "gate_error",
+        }
+    }
+
+    /// The clause [`gate_sql`] named `clause`.
+    fn of_clause(clause: &str) -> Option<Self> {
+        Self::CLAUSES
+            .into_iter()
+            .find(|reason| reason.label() == clause)
+    }
+}
+
+/// The path a grouped read took: the offers, or what sent it live.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReadPath {
+    Offers,
+    Live(LiveReason),
+    /// A read of legacy MANA resales, which the offers do not store.
+    LegacySecondary,
+    /// The switch is off ([`reads_served`]).
+    Off,
+}
+
+impl ReadPath {
+    /// The path's label on `catalyst_shop_item_offer_reads_total`.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Offers => "offers",
+            Self::Live(reason) => reason.label(),
+            Self::LegacySecondary => "legacy_secondary",
+            Self::Off => "off",
+        }
+    }
+}
 
 const READS: dcl_metrics::CounterFamily<1> = dcl_metrics::CounterFamily::new(
     "catalyst_shop_item_offer_reads_total",
@@ -878,12 +960,11 @@ const WINNER_READS: dcl_metrics::CounterFamily<1> = dcl_metrics::CounterFamily::
 pub const READ_FAMILIES: &[dcl_metrics::Descriptor] = &[READS.descriptor, WINNER_READS.descriptor];
 
 /// The paths an items grid winners' read can take besides the offers: the
-/// gate's clauses ([`gate_sql`], the first nine of [`GATE_CLAUSES`]), the
-/// switch (`off`), and a MANA price filter (`mana_price`), which keeps an
-/// item by its open order whether or not it is sold out, when the offers
-/// hold no sold-out item's order. Never `legacy_secondary`: the items grid
-/// reads no legacy resale.
-const WINNER_PATHS: [&str; 11] = [
+/// gate's reasons ([`LiveReason`]), the switch (`off`), and a MANA price
+/// filter (`mana_price`), which keeps an item by its open order whether or
+/// not it is sold out, when the offers hold no sold-out item's order. Never
+/// `legacy_secondary`: the items grid reads no legacy resale.
+const WINNER_PATHS: [&str; 12] = [
     "state",
     "trade_events",
     "legs_state",
@@ -893,6 +974,7 @@ const WINNER_PATHS: [&str; 11] = [
     "over_keys",
     "over_rows",
     "clock",
+    "gate_error",
     "off",
     "mana_price",
 ];
@@ -922,18 +1004,9 @@ pub(crate) fn winners_read_label_for_tests(path: Option<&str>) -> &'static str {
     winners_read_label(path)
 }
 
-/// Counts one grouped read on `path`: `offers`, or what sent it live
-/// ([`GATE_CLAUSES`]).
-pub(super) fn count_read(path: Option<&str>) {
-    let label = match path {
-        None => "offers",
-        Some(reason) => GATE_CLAUSES
-            .iter()
-            .copied()
-            .find(|clause| *clause == reason)
-            .unwrap_or("unknown"),
-    };
-    READS.handle([label]).increment(1);
+/// Counts one grouped read that answered, on `path`.
+pub(super) fn count_read(path: ReadPath) {
+    READS.handle([path.label()]).increment(1);
 }
 
 /// What a grouped read's gate decided on its snapshot.
@@ -942,8 +1015,8 @@ pub(crate) enum Gate {
     /// The offers serve every key but `live`, whose rows the read takes live
     /// (network, contract, item ID).
     Serve { live: Vec<(String, String, String)> },
-    /// The read is today's statement, for the clause that failed.
-    Live(String),
+    /// The read is today's statement, for this reason.
+    Live(LiveReason),
 }
 
 /// The keys the visible journal entries `e` (`kind`, `network`, `trade_id`,
@@ -1121,33 +1194,79 @@ pub(crate) async fn gate_over_for_tests(
     journal: &str,
     now: NaiveDateTime,
 ) -> sqlx::Result<Gate> {
-    run_gate(conn, gate_sql_over(journal), now).await
-}
-
-/// The reads' metric labels besides `offers`.
-#[cfg(test)]
-pub(crate) fn gate_clauses() -> &'static [&'static str] {
-    &GATE_CLAUSES
+    gate_under_savepoint(conn, gate_sql_over(journal), now).await
 }
 
 /// The gate of a grouped read on `conn`'s snapshot at the clock `now`
 /// ([`gate_sql`]). Not counted: the caller counts the read's path.
+///
+/// `conn` must be in the read's transaction: the gate runs under a
+/// savepoint. A gate that fails other than by a cancel (an SQL error, or an
+/// answer it can't use) rolls back to the savepoint and sends the read live
+/// ([`LiveReason::GateError`]) on the same snapshot: a gate failure costs
+/// the read its offers, not its answer. A cancel (SQLSTATE 57014, the
+/// request's statement bound: `crate::db::read_scope`) is returned, so the
+/// read answers the bound's 503 rather than run today's statement past the
+/// bound. So is a failed rollback, which leaves no snapshot to read on.
 pub(crate) async fn gate(conn: &mut PgConnection, now: NaiveDateTime) -> sqlx::Result<Gate> {
-    run_gate(conn, gate_sql(), now).await
+    gate_under_savepoint(conn, gate_sql(), now).await
 }
 
+/// [`gate`] of `sql`. The savepoint stays when the gate answers: the read's
+/// transaction ends with the read, and a read-only savepoint holds nothing.
+async fn gate_under_savepoint(
+    conn: &mut PgConnection,
+    sql: String,
+    now: NaiveDateTime,
+) -> sqlx::Result<Gate> {
+    sqlx::query("SAVEPOINT item_offer_gate")
+        .execute(&mut *conn)
+        .await?;
+    let error = match run_gate(&mut *conn, sql, now).await {
+        Ok(gate) => return Ok(gate),
+        Err(error) if crate::db::read_scope::is_cancelled(&error) => return Err(error),
+        Err(error) => error,
+    };
+    if let Err(rollback) = sqlx::query("ROLLBACK TO SAVEPOINT item_offer_gate")
+        .execute(&mut *conn)
+        .await
+    {
+        tracing::warn!(%error, %rollback, "the item offers' gate failed and its savepoint could not be restored");
+        return Err(error);
+    }
+    tracing::warn!(%error, "the item offers' gate failed: the read takes today's statement");
+    Ok(Gate::Live(LiveReason::GateError))
+}
+
+/// The gate's answer: an unknown clause, or a live key whose item ID is not
+/// canonical (which the reader's binding would drop, serving that key's
+/// stored offers), is an error, so the read goes live.
 async fn run_gate(conn: &mut PgConnection, sql: String, now: NaiveDateTime) -> sqlx::Result<Gate> {
     let row = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(now)
         .fetch_one(conn)
         .await?;
     let fallback: Option<String> = row.try_get("fallback")?;
-    if let Some(reason) = fallback {
-        return Ok(Gate::Live(reason));
+    if let Some(clause) = fallback {
+        return LiveReason::of_clause(&clause)
+            .map(Gate::Live)
+            .ok_or_else(|| {
+                sqlx::Error::Decode(
+                    format!("the item offers' gate named an unknown clause {clause:?}").into(),
+                )
+            });
     }
     let networks: Vec<String> = row.try_get("networks")?;
     let contracts: Vec<String> = row.try_get("contracts")?;
     let items: Vec<String> = row.try_get("items")?;
+    if let Some(item) = items
+        .iter()
+        .find(|item| !super::catalog::is_canonical_item_id(item))
+    {
+        return Err(sqlx::Error::Decode(
+            format!("the item offers' gate named a non-canonical item ID {item:?}").into(),
+        ));
+    }
     let live = networks
         .into_iter()
         .zip(contracts)

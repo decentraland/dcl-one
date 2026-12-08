@@ -2316,7 +2316,7 @@ fn head_or_accessory_list(list: &[&str]) -> String {
         .join(", ")
 }
 
-fn is_canonical_item_id(s: &str) -> bool {
+pub(super) fn is_canonical_item_id(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 78
         && s.bytes().all(|b| b.is_ascii_digit())

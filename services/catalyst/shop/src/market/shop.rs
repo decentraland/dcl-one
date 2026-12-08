@@ -1154,42 +1154,42 @@ pub async fn unified_items(
     rate: ManaUsdRate,
 ) -> Result<(Vec<UnifiedItem>, i64), ApiError> {
     let clock = FeedClock::of(state, read.now);
-    let sql = match item_offers_read(read, f, rate, clock).await? {
-        Some(sql) => sql,
-        None => build_unified_items_sql(f, rate, clock),
+    let (path, sql) = match item_offers_read(read, f, rate, clock).await? {
+        (path, Some(sql)) => (path, sql),
+        (path, None) => (path, build_unified_items_sql(f, rate, clock)),
     };
     let (rows, total) = counted_page(fetch(&mut read.tx, sql).await?);
+    item_offer::count_read(path);
     Ok((rows.iter().map(map_unified_item).collect(), total))
 }
 
 /// The grouped read on the stored item offers
 /// ([`build_unified_items_offers_sql`]) when they serve it on the read's
 /// snapshot (`item_offer::gate`), else `None`, and the read is today's
-/// statement. Counts the read's path either way.
+/// statement; with the path the read takes, which the caller counts once
+/// the read has answered.
 async fn item_offers_read(
     read: &mut CatalogueRead,
     f: &UnifiedCatalogFilters,
     rate: ManaUsdRate,
     clock: FeedClock,
-) -> Result<Option<Builder>, ApiError> {
+) -> Result<(item_offer::ReadPath, Option<Builder>), ApiError> {
+    use item_offer::ReadPath;
     if !item_offer::reads_served() {
-        item_offer::count_read(Some("off"));
-        return Ok(None);
+        return Ok((ReadPath::Off, None));
     }
     if f.include_legacy_secondary {
-        item_offer::count_read(Some("legacy_secondary"));
-        return Ok(None);
+        return Ok((ReadPath::LegacySecondary, None));
     }
-    match item_offer::gate(&mut read.tx, clock.now).await? {
-        item_offer::Gate::Live(reason) => {
-            item_offer::count_read(Some(&reason));
-            Ok(None)
-        }
+    Ok(match item_offer::gate(&mut read.tx, clock.now).await? {
+        item_offer::Gate::Live(reason) => (ReadPath::Live(reason), None),
         item_offer::Gate::Serve { live } => {
-            item_offer::count_read(None);
-            Ok(build_unified_items_offers_sql(f, rate, clock, &live))
+            match build_unified_items_offers_sql(f, rate, clock, &live) {
+                Some(sql) => (ReadPath::Offers, Some(sql)),
+                None => (ReadPath::LegacySecondary, None),
+            }
         }
-    }
+    })
 }
 
 /// The unified rows of `keys`, each item on its own network
