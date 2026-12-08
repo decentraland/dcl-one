@@ -2896,19 +2896,17 @@ impl PlayerBounds {
 /// Apart, the nearest points are an end of the segment and the box, or a corner of the box and the
 /// segment.
 fn segment_box_distance(a: Vec2, b: Vec2, centre: Vec2, half: Vec2) -> f32 {
+    // measured from `a`, so far from the origin the 30 cm a body keeps is not lost to rounding
+    let (travel, centre) = (b - a, centre - a);
     let (min, max) = (centre - half, centre + half);
-    let travel = b - a;
     // where the segment is inside both slabs of the box (Liang–Barsky)
     let (mut enter, mut leave) = (0.0f32, 1.0f32);
     let mut meets = true;
     for axis in 0..2 {
         if travel[axis] == 0.0 {
-            meets &= a[axis] >= min[axis] && a[axis] <= max[axis];
+            meets &= min[axis] <= 0.0 && max[axis] >= 0.0;
         } else {
-            let (t0, t1) = (
-                (min[axis] - a[axis]) / travel[axis],
-                (max[axis] - a[axis]) / travel[axis],
-            );
+            let (t0, t1) = (min[axis] / travel[axis], max[axis] / travel[axis]);
             enter = enter.max(t0.min(t1));
             leave = leave.min(t0.max(t1));
         }
@@ -2917,17 +2915,17 @@ fn segment_box_distance(a: Vec2, b: Vec2, centre: Vec2, half: Vec2) -> f32 {
     let to_segment = |p: Vec2| {
         let along = travel.length_squared();
         let t = if along > 0.0 {
-            ((p - a).dot(travel) / along).clamp(0.0, 1.0)
+            (p.dot(travel) / along).clamp(0.0, 1.0)
         } else {
             0.0
         };
-        (a + travel * t - p).length()
+        (travel * t - p).length()
     };
     let corners = [min, max, Vec2::new(min.x, max.y), Vec2::new(max.x, min.y)];
     let distance = corners
         .into_iter()
         .map(to_segment)
-        .fold(gap(a).min(gap(b)), f32::min);
+        .fold(gap(Vec2::ZERO).min(gap(travel)), f32::min);
     if (meets && enter <= leave) || distance.is_nan() {
         0.0
     } else {

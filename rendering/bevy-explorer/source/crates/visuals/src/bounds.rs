@@ -131,6 +131,29 @@ mod tests {
     }
 
     #[test]
+    fn a_move_is_judged_the_same_far_from_the_origin() {
+        // the L again, and the same L at parcel 30000,30000, where a world position rounds to 1/32 m
+        for offset in [IVec2::ZERO, IVec2::splat(30_000)] {
+            let ell = PlayerBounds(
+                [IVec2::ZERO, IVec2::X, IVec2::ONE]
+                    .into_iter()
+                    .map(|parcel| parcel + offset)
+                    .collect(),
+            );
+            let shift = at(offset.x as f32 * 16.0, -(offset.y as f32) * 16.0);
+            // 0.299 m from the end of a wall, a millimetre short of the body's 0.3 m
+            assert!(
+                !ell.holds_path(at(6.0, -8.0) + shift, at(24.0, -21.28125) + shift, RADIUS),
+                "{offset}"
+            );
+            assert!(
+                ell.holds_path(at(8.0, -8.0) + shift, at(24.0, -8.0) + shift, RADIUS),
+                "{offset}"
+            );
+        }
+    }
+
+    #[test]
     fn a_move_keeps_the_body_clear_of_every_wall_on_the_way() {
         let one = PlayerBounds(vec![IVec2::ZERO]);
         // along the south wall, close enough for the body to touch it, though both ends are clear
