@@ -43,7 +43,11 @@
         {
           "path": "services/catalyst/social/src/communities/tests/social_api_parity.rs",
           "test": "the_social_api_serves_no_probes_of_its_own",
-          "scope": "The communities router at the root and under the /social-api gateway answers the three status-check paths with the unknown-path 404."
+          "scope": "social_api_host, the router social::router nests at /social-api, and the communities router at the root answer the three status-check paths with the unknown-path 404."
+        },
+        {
+          "path": "services/catalyst/social/src/lib.rs",
+          "scope": "social::router nests social_api_host at /social-api and merges no probe router."
         },
         {
           "path": "services/catalyst/src/serve_health.rs",
@@ -64,7 +68,11 @@
         {
           "path": "services/catalyst/social/src/communities/tests/social_api_parity.rs",
           "test": "the_social_api_serves_no_probes_of_its_own",
-          "scope": "The communities router at the root and under the /social-api gateway answers the three status-check paths with the unknown-path 404."
+          "scope": "social_api_host, the router social::router nests at /social-api, and the communities router at the root answer the three status-check paths with the unknown-path 404."
+        },
+        {
+          "path": "services/catalyst/social/src/lib.rs",
+          "scope": "social::router nests social_api_host at /social-api and merges no probe router."
         },
         {
           "path": "services/catalyst/src/serve_health.rs",
@@ -85,7 +93,11 @@
         {
           "path": "services/catalyst/social/src/communities/tests/social_api_parity.rs",
           "test": "the_social_api_serves_no_probes_of_its_own",
-          "scope": "The communities router at the root and under the /social-api gateway answers the three status-check paths with the unknown-path 404."
+          "scope": "social_api_host, the router social::router nests at /social-api, and the communities router at the root answer the three status-check paths with the unknown-path 404."
+        },
+        {
+          "path": "services/catalyst/social/src/lib.rs",
+          "scope": "social::router nests social_api_host at /social-api and merges no probe router."
         },
         {
           "path": "services/catalyst/src/serve_health.rs",

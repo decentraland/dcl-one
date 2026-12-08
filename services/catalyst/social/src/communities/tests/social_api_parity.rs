@@ -273,18 +273,31 @@ async fn social_api_methods_match_the_executed_source_server() {
 
 /// The service's own status-check probes are not carried: the node's root
 /// `/health` reports the social RPC's readiness (`social-rpc`), and these
-/// paths answer as an unknown path does, at the root and under the prefix.
+/// paths answer as an unknown path does, on the host the node nests at
+/// `/social-api` and at the root.
 #[tokio::test]
 async fn the_social_api_serves_no_probes_of_its_own() {
     let Some(rig) = Rig::new(Settings::for_tests()).await else {
         return;
     };
+    let rpc = Arc::new(crate::rpc::State::new(
+        rig.pool.clone(),
+        crate::rpc::Settings::default(),
+        None,
+        Arc::new(crate::rpc::voice::fake::FakeVoiceRooms::new(
+            rig.pool.clone(),
+        )),
+    ));
+    let app = Router::new().merge(router(rig.state.clone())).nest(
+        "/social-api",
+        crate::social_api_host(&rig.state, &rpc, true),
+    );
     for prefix in ["", "/social-api"] {
         let unknown = format!("{prefix}/no-such-path");
-        let (_, _, unknown_body) = send(&rig.app, Method::GET, &unknown, &[]).await;
+        let (_, _, unknown_body) = send(&app, Method::GET, &unknown, &[]).await;
         for probe in ["/health/live", "/health/ready", "/health/startup"] {
             let path = format!("{prefix}{probe}");
-            let (status, _, body) = send(&rig.app, Method::GET, &path, &[]).await;
+            let (status, _, body) = send(&app, Method::GET, &path, &[]).await;
             assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
             assert_eq!(body, unknown_body, "{path} answers as an unknown path");
         }
