@@ -22,9 +22,13 @@ export const DATED_PAGE_LIMIT = 500;
 export const RECURRING_PAGE_LIMIT = 25;
 /** Each later page starts this many rows early: rows that end between two reads shift none past it unread. */
 export const PAGE_OVERLAP = 5;
-/** Past this many one-time or recurring events a dated read fails rather than answer an incomplete calendar. */
-export const DATED_MAX_EVENTS = 5000;
-export const RECURRING_MAX_EVENTS = 1000;
+/**
+ * The most pages one dated page request reads of each list, so a crafted `?from=&to=` costs the events API at most
+ * DATED_MAX_READS + RECURRING_MAX_READS calls (about 1,985 one-time and 165 recurring events). A list with more
+ * fails the read, so the page shows the calendar unavailable rather than an incomplete one.
+ */
+export const DATED_MAX_READS = 4;
+export const RECURRING_MAX_READS = 8;
 /** Minimum reported players for an event to join Live Now. */
 export const DEFAULT_MIN_USERS = 5;
 
@@ -92,11 +96,11 @@ export async function fetchCalendar(opts: GetOptions = {}, before?: string): Pro
     return data.filter(isPublic);
   }
   const [once, recurring] = await Promise.all([
-    readEveryPage({ list: "active", to: before, recurrent: false }, DATED_PAGE_LIMIT, DATED_MAX_EVENTS, opts),
+    readEveryPage({ list: "active", to: before, recurrent: false }, DATED_PAGE_LIMIT, DATED_MAX_READS, opts),
     readEveryPage(
       { list: "active", to: before, recurrent: true, with_recurrent_dates: true },
       RECURRING_PAGE_LIMIT,
-      RECURRING_MAX_EVENTS,
+      RECURRING_MAX_READS,
       opts,
     ),
   ]);
@@ -105,22 +109,22 @@ export async function fetchCalendar(opts: GetOptions = {}, before?: string): Pro
 
 /**
  * Every row of a list the API answers with no total: pages until a short one, each later page overlapping
- * the last by PAGE_OVERLAP rows, and rows a page repeats kept once. Past `max` rows it throws, so the page
- * shows the calendar unavailable rather than an incomplete one.
+ * the last by PAGE_OVERLAP rows, and rows a page repeats kept once. When `reads` pages are all full it throws,
+ * so the page shows the calendar unavailable rather than an incomplete one.
  */
 async function readEveryPage(
   params: Omit<Parameters<typeof fetchEvents>[0] & object, "limit" | "offset">,
   limit: number,
-  max: number,
+  reads: number,
   opts: GetOptions,
 ): Promise<Event[]> {
   const seen = new Map<string, Event>();
-  for (let offset = 0; ; offset += limit - PAGE_OVERLAP) {
-    if (offset >= max) throw new CatalystError(`more than ${max} events before ${params.to}`, "events");
-    const { data, received } = await fetchEvents({ ...params, limit, offset }, opts);
+  for (let read = 0; read < reads; read++) {
+    const { data, received } = await fetchEvents({ ...params, limit, offset: read * (limit - PAGE_OVERLAP) }, opts);
     for (const event of data) if (!seen.has(event.id)) seen.set(event.id, event);
     if ((received ?? data.length) < limit) return [...seen.values()];
   }
+  throw new CatalystError(`more events before ${params.to} than ${reads} pages hold`, "events");
 }
 
 /** Null when the events service does not know the id; an outage throws. */

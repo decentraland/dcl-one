@@ -4,10 +4,10 @@ import { CatalystError } from "../client";
 import * as events from "./events";
 import {
   CALENDAR_LIMIT,
-  DATED_MAX_EVENTS,
+  DATED_MAX_READS,
   DATED_PAGE_LIMIT,
   PAGE_OVERLAP,
-  RECURRING_MAX_EVENTS,
+  RECURRING_MAX_READS,
   RECURRING_PAGE_LIMIT,
   eventsAgentData,
   eventsPageKeys,
@@ -206,12 +206,23 @@ describe("fetchCalendar", () => {
   });
 
   describe.each([
-    ["one-time", DATED_MAX_EVENTS, 0],
-    ["recurring", 0, RECURRING_MAX_EVENTS],
-  ])("when the %s events run past their cap", (_kind, once, recurring) => {
-    it("should fail the read instead of answering a truncated calendar", async () => {
-      serve(once + DATED_PAGE_LIMIT, recurring + DATED_PAGE_LIMIT);
+    ["one-time", false, DATED_MAX_READS],
+    ["recurring", true, RECURRING_MAX_READS],
+  ])("when the %s events fill every page the read may take", (_kind, recurrent, reads) => {
+    it("should stop at its page cap and fail instead of answering a truncated calendar", async () => {
+      const read = serve(100_000, 100_000);
       await expect(fetchCalendar({}, BEFORE)).rejects.toBeInstanceOf(CatalystError);
+      expect(read.mock.calls.filter(([params]) => params?.recurrent === recurrent)).toHaveLength(reads);
+    });
+  });
+
+  describe("when the range holds exactly what the page caps allow", () => {
+    it("should answer it whole within DATED_MAX_READS + RECURRING_MAX_READS upstream calls", async () => {
+      const once = DATED_MAX_READS * (DATED_PAGE_LIMIT - PAGE_OVERLAP);
+      const recurring = RECURRING_MAX_READS * (RECURRING_PAGE_LIMIT - PAGE_OVERLAP);
+      const read = serve(once, recurring);
+      await expect(fetchCalendar({}, BEFORE)).resolves.toHaveLength(once + recurring);
+      expect(read).toHaveBeenCalledTimes(DATED_MAX_READS + RECURRING_MAX_READS);
     });
   });
 
