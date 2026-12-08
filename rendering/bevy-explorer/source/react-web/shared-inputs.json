@@ -11273,10 +11273,6 @@
         {
           "name": "SearchBar.tsx",
           "kind": "regular"
-        },
-        {
-          "name": "SearchBarSemiTransparent.figma.ts",
-          "kind": "regular"
         }
       ]
     },
