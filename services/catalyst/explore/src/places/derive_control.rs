@@ -10,7 +10,9 @@
 //! that generation and no later one: a request made during a pass waits for
 //! the pass after it. The acknowledgement commits only under the job's
 //! current lease. A row that cannot be read or written leaves the request
-//! pending and never stops the interval's passes.
+//! pending and never stops the interval's passes. A requested pass starts no
+//! sooner than [`request_gap`] after the previous full pass ended, so a
+//! script that asks in a loop does not keep passes running back to back.
 //!
 //! After a failure no request brings a pass forward
 //! (`docs/adr/2026-12-01-fleet-operator-controls.md`, as for snapshot
@@ -36,6 +38,19 @@ use crate::jobs::{Fence, JobContext};
 /// How often the leaseholder looks for a request.
 pub const POLL_INTERVAL: Duration = Duration::from_secs(2);
 const TIMEOUT: Duration = Duration::from_secs(3);
+/// The longest [`request_gap`]. Shorter under test, so a test can wait it
+/// out and still tell a requested pass from the interval's.
+const MAX_REQUEST_GAP: Duration = if cfg!(test) {
+    Duration::from_secs(5)
+} else {
+    Duration::from_secs(60)
+};
+
+/// The least time from the end of a full pass to a pass a request brings
+/// forward: the interval, at most a minute.
+pub fn request_gap(interval: Duration) -> Duration {
+    interval.min(MAX_REQUEST_GAP)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, sqlx::FromRow)]
 #[serde(rename_all = "camelCase")]
@@ -97,6 +112,27 @@ pub async fn queued_worlds(pool: &PgPool) -> sqlx::Result<i64> {
     .await
 }
 
+/// Whether a session of this database holds the derive job's lease in
+/// `namespace` now, that is whether some process runs the job: a point-in-time
+/// observation of `pg_locks`, not a grant.
+pub async fn lease_held(pool: &PgPool, namespace: &str) -> sqlx::Result<bool> {
+    let namespace = namespace.to_string();
+    read_bounded(pool, move |conn| {
+        Box::pin(async move {
+            sqlx::query_scalar(concat!(
+                "SELECT EXISTS (SELECT 1 FROM pg_locks l WHERE ",
+                catalyst_jobs::lease_lock_held!("$1", "$2"),
+                ")"
+            ))
+            .bind(namespace)
+            .bind(super::derive::JOB_NAME)
+            .fetch_one(conn)
+            .await
+        })
+    })
+    .await
+}
+
 /// Asks for a full pass. Borrows the caller's transaction, so the console
 /// commits its audit entry with the request.
 pub async fn request(conn: &mut PgConnection) -> sqlx::Result<RebuildIntent> {
@@ -140,8 +176,11 @@ async fn acknowledge(pool: &PgPool, fence: Option<&Fence>, generation: i64) -> a
 
 /// What the leaseholder remembers of the requests between its passes; a new
 /// one with every acquisition of the lease.
-#[derive(Default)]
 pub(super) struct Requests {
+    /// [`request_gap`] of the job's interval.
+    gap: Duration,
+    /// When this run's last full pass ended, whatever its outcome.
+    ended: Option<tokio::time::Instant>,
     /// The newest generation a pass of this run started for.
     attempted: i64,
     /// The last read failed: one warning per outage.
@@ -154,6 +193,18 @@ pub(super) struct Requests {
 }
 
 impl Requests {
+    /// For a job whose full passes run every `interval`.
+    pub(super) fn new(interval: Duration) -> Self {
+        Self {
+            gap: request_gap(interval),
+            ended: None,
+            attempted: 0,
+            unreadable: false,
+            held: false,
+            reported: 0,
+        }
+    }
+
     async fn observe(&mut self, pool: &PgPool) -> Option<RebuildIntent> {
         match read(pool).await {
             Ok(intent) => {
@@ -169,14 +220,17 @@ impl Requests {
         }
     }
 
-    /// Whether a request waits that no pass of this run was started for. It
-    /// answers yes once for each generation, so a row that then reads badly
-    /// cannot rerun the pass every poll, and never after a failure: the
-    /// job's trace then says once that the request waits.
-    pub(super) async fn due(&mut self, pool: &PgPool, ctx: &JobContext) -> bool {
-        let Some(intent) = self.observe(pool).await else {
-            return false;
-        };
+    /// When a request that no pass of this run was started for may start
+    /// one: the gap after the last full pass ended, or now. It answers
+    /// once for each generation, so a row that then reads badly cannot rerun
+    /// the pass every poll, and never after a failure: the job's trace then
+    /// says once that the request waits.
+    pub(super) async fn due(
+        &mut self,
+        pool: &PgPool,
+        ctx: &JobContext,
+    ) -> Option<tokio::time::Instant> {
+        let intent = self.observe(pool).await?;
         if self.held {
             let generation = intent.requested_generation;
             if intent.pending() && generation > self.reported {
@@ -189,13 +243,14 @@ impl Requests {
                     "rebuild request {generation} waits for the next scheduled pass after a failure"
                 ));
             }
-            return false;
+            return None;
         }
-        let due = intent.pending() && intent.requested_generation > self.attempted;
-        if due {
-            self.attempted = intent.requested_generation;
+        if !intent.pending() || intent.requested_generation <= self.attempted {
+            return None;
         }
-        due
+        self.attempted = intent.requested_generation;
+        let now = tokio::time::Instant::now();
+        Some(self.ended.map_or(now, |ended| (ended + self.gap).max(now)))
     }
 
     /// Before a full pass: the generation the pass answers when it succeeds.
@@ -207,6 +262,7 @@ impl Requests {
 
     /// After a failed pass: no request brings the next pass forward.
     pub(super) fn failed(&mut self) {
+        self.ended = Some(tokio::time::Instant::now());
         self.held = true;
     }
 
@@ -219,6 +275,7 @@ impl Requests {
         ctx: &JobContext,
         generation: Option<i64>,
     ) {
+        self.ended = Some(tokio::time::Instant::now());
         self.held = false;
         let Some(generation) = generation else {
             return;
@@ -279,6 +336,12 @@ mod tests {
     use serde_json::json;
 
     const WAIT: Duration = Duration::from_secs(20);
+    /// The gap of every job here: their intervals are longer.
+    const GAP: Duration = MAX_REQUEST_GAP;
+    /// Long enough for a pass that should not run to have run: a poll after
+    /// the gap, and another.
+    const QUIET: Duration =
+        Duration::from_secs(MAX_REQUEST_GAP.as_secs() + 2 * POLL_INTERVAL.as_secs() + 1);
 
     async fn owned(tag: &str) -> Option<crate::db::scratch::OwnedDatabase> {
         crate::db::scratch::OwnedDatabase::new(tag, crate::db::scratch::Schema::Full, 6).await
@@ -349,7 +412,11 @@ mod tests {
     }
 
     async fn passes(jobs: &Jobs, expected: u64) {
-        tokio::time::timeout(WAIT, async {
+        passes_within(jobs, expected, WAIT).await;
+    }
+
+    async fn passes_within(jobs: &Jobs, expected: u64, wait: Duration) {
+        tokio::time::timeout(wait, async {
             while passes_now(jobs) < expected {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
@@ -357,6 +424,24 @@ mod tests {
         .await
         .unwrap_or_else(|_| panic!("{} passes, expected {expected}", passes_now(jobs)));
         assert_eq!(passes_now(jobs), expected);
+    }
+
+    fn report(jobs: &Jobs) -> crate::jobs::JobReport {
+        jobs.report()
+            .into_iter()
+            .find(|job| job.name == derive::JOB_NAME)
+            .unwrap()
+    }
+
+    /// Waits until the job reports `line` as its progress.
+    async fn reported(jobs: &Jobs, line: &str) {
+        tokio::time::timeout(WAIT, async {
+            while report(jobs).progress.as_deref() != Some(line) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("progress {:?}, expected {line:?}", report(jobs).progress));
     }
 
     #[tokio::test]
@@ -478,8 +563,11 @@ mod tests {
         let jobs = job(&pool).await;
         let first = stamp(&pool, "61,61").await;
         assert!(!read(&pool).await.unwrap().pending());
+        // Past the gap after the first pass, only the interval's pass is due.
+        tokio::time::sleep(GAP).await;
 
-        // Asked of another process; the job of this one answers.
+        // Asked of another process; the job of this one answers, long before
+        // the interval's pass.
         let asked = ask(&replica).await;
         passes(&jobs, 2).await;
         let state = read(&replica).await.unwrap();
@@ -491,10 +579,38 @@ mod tests {
         );
 
         // Nothing asked, nothing run: the next pass is the interval's.
-        tokio::time::sleep(POLL_INTERVAL * 2).await;
+        tokio::time::sleep(QUIET).await;
         assert_eq!(passes_now(&jobs), 2);
         jobs.shutdown(Duration::from_secs(3)).await;
         replica.close().await;
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn a_request_inside_the_gap_after_a_pass_waits_for_the_gap() {
+        let Some(db) = owned("derive_control_gap").await else {
+            return;
+        };
+        let pool = db.pool.clone();
+        scene(&pool, "bafyrebuildgap", "67,67").await;
+        let jobs = job(&pool).await;
+        // Stamped during the first pass, so no later than its end.
+        let first = stamp(&pool, "67,67").await;
+
+        let asked = ask(&pool).await;
+        passes(&jobs, 2).await;
+        // Stamped during the requested pass, so no sooner than its start.
+        let second = stamp(&pool, "67,67").await;
+        assert!(
+            second - first >= chrono::Duration::from_std(GAP).unwrap(),
+            "the requested pass started {} after the first one's stamp",
+            second - first
+        );
+        assert_eq!(
+            read(&pool).await.unwrap().completed_generation,
+            asked.requested_generation
+        );
+        jobs.shutdown(Duration::from_secs(3)).await;
         db.drop().await;
     }
 
@@ -555,8 +671,9 @@ mod tests {
         };
         let pool = db.pool.clone();
         scene(&pool, "bafyrebuildfailed", "63,63").await;
-        // The first failure's back-off is one interval.
-        let backoff = Duration::from_secs(12);
+        // The first failure's back-off is one interval: long beside a poll,
+        // so the job sees the request below well before it.
+        let backoff = Duration::from_secs(20);
         let jobs = job_every(&pool, backoff).await;
 
         // The pass's last transaction reads this table.
@@ -564,46 +681,41 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
+        // Before the failed pass starts, so before it ends.
+        let failing = tokio::time::Instant::now();
         ask(&pool).await;
         passes(&jobs, 2).await;
-        let failed = tokio::time::Instant::now();
         sqlx::query("ALTER TABLE worlds.worlds_away RENAME TO worlds")
             .execute(&pool)
             .await
             .unwrap();
-        let report = jobs.report();
-        let report = report
-            .iter()
-            .find(|job| job.name == derive::JOB_NAME)
-            .unwrap();
-        assert!(report.last_error.is_some());
+        assert!(report(&jobs).last_error.is_some());
 
         // Neither the pending request nor a new one runs a pass before the
-        // back-off's; the job says that the request waits.
+        // back-off's; the job says that the request waits once it saw it.
         let again = ask(&pool).await;
-        tokio::time::sleep(POLL_INTERVAL * 2 + Duration::from_millis(500)).await;
-        assert!(failed.elapsed() < backoff, "the back-off is still running");
+        reported(
+            &jobs,
+            "rebuild request 2 waits for the next scheduled pass after a failure",
+        )
+        .await;
         assert_eq!(passes_now(&jobs), 2);
         assert_eq!(read(&pool).await.unwrap(), again);
-        let report = jobs.report();
-        let report = report
-            .iter()
-            .find(|job| job.name == derive::JOB_NAME)
-            .unwrap();
-        assert_eq!(
-            report.progress.as_deref(),
-            Some("rebuild request 2 waits for the next scheduled pass after a failure")
-        );
 
-        // The back-off's pass answers both, and requests run at once again.
-        passes(&jobs, 3).await;
-        assert!(failed.elapsed() >= backoff - Duration::from_millis(100));
+        // The back-off's pass answers both, and requests bring passes forward
+        // again.
+        passes_within(&jobs, 3, backoff + WAIT).await;
+        assert!(failing.elapsed() >= backoff, "the back-off's pass");
         let state = read(&pool).await.unwrap();
         assert_eq!(state.completed_generation, again.requested_generation);
         assert!(!state.pending());
+        let answered = stamp(&pool, "63,63").await;
         let third = ask(&pool).await;
         passes(&jobs, 4).await;
-        assert!(failed.elapsed() < backoff * 2, "ahead of the interval");
+        assert!(
+            stamp(&pool, "63,63").await - answered < chrono::Duration::from_std(backoff).unwrap(),
+            "ahead of the interval"
+        );
         assert_eq!(
             read(&pool).await.unwrap().completed_generation,
             third.requested_generation
@@ -639,8 +751,13 @@ mod tests {
             .unwrap();
         assert_eq!(read(&pool).await.unwrap(), first);
 
+        // The job sees the new request and holds it.
         let again = ask(&pool).await;
-        tokio::time::sleep(POLL_INTERVAL * 2 + Duration::from_millis(500)).await;
+        reported(
+            &jobs,
+            "rebuild request 2 waits for the next scheduled pass after a failure",
+        )
+        .await;
         assert_eq!(passes_now(&jobs), 2);
         assert_eq!(read(&pool).await.unwrap(), again);
         jobs.shutdown(Duration::from_secs(3)).await;
@@ -710,7 +827,7 @@ mod tests {
         let jobs = job(&pool).await;
         stamp(&pool, "64,64").await;
         // The polls fail and ask for nothing.
-        tokio::time::sleep(POLL_INTERVAL + Duration::from_millis(500)).await;
+        tokio::time::sleep(QUIET).await;
         assert_eq!(passes_now(&jobs), 1);
         jobs.shutdown(Duration::from_secs(3)).await;
         db.drop().await;

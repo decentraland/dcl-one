@@ -10839,8 +10839,10 @@ acknowledged pass. Production rates and latency are unmeasured.
   requests): the requests pending then and the ones made later wait for the
   pass the job schedules itself, its failure backoff after a failed pass or
   its interval after a failed acknowledgement, and that pass answers them.
-  The hold ends with a pass that succeeds and acknowledges; no minimum gap
-  separates requested passes after that. The hold is the leaseholder's
+  The hold ends with a pass that succeeds and acknowledges. A requested pass
+  starts no sooner than the interval, at most 60 s, after the previous full
+  pass ended, whatever its outcome; that start is also the leaseholder's
+  memory. The hold is the leaseholder's
   memory and no column records it: the job's trace (`ops.process_jobs`,
   `/admin/api/jobs`) carries the last error and, until the job reports other
   progress, a line saying that the request waits. A process that takes the
@@ -10849,9 +10851,14 @@ acknowledged pass. Production rates and latency are unmeasured.
   reads the row, so a batch of `explore.world_place_updates` runs between
   two requested passes. An unreadable or missing row stops requested passes
   only: the interval's passes do not depend on it.
-- A pending request needs a process that runs fleet jobs; accepting one does
-  not prove such a process exists. The status read shows it pending until
-  then.
+- A pending request needs a process that runs fleet jobs. The console refuses
+  a request, writing nothing, when `pg_locks` shows no session holding the
+  `places-derive` lease (`catalyst_jobs::lease_lock_held!`, no table read)
+  and the answering process does not run the job; the status read reports
+  the same observation as `leaseHeld`. A held lock is a point-in-time
+  observation: an accepted request still waits while the leaseholder runs an
+  older version. `/admin/api/jobs` reads the row too (`placeRebuildIntent`),
+  and fails with the row as it fails with the content intents.
 
 One world: `/admin/api/places/rebuild-world` reads `worlds.worlds`
 (`name`, `mirror_source`) by primary key and, for a world this node holds

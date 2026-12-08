@@ -1161,7 +1161,7 @@ pub fn spawn_job(
             let next_update = tokio::time::sleep(WORLD_UPDATE_INTERVAL);
             let next_request = tokio::time::sleep(super::derive_control::POLL_INTERVAL);
             tokio::pin!(next_full, next_update, next_request);
-            let mut requests = super::derive_control::Requests::default();
+            let mut requests = super::derive_control::Requests::new(full_pass.interval);
             let mut failures: u32 = 0;
             let mut update_delay = WORLD_UPDATE_INTERVAL;
             let mut full_poi_repair = needs_poi_repair(None);
@@ -1235,8 +1235,10 @@ pub fn spawn_job(
                     // the last one failed. Below the world refresh, so a due refresh
                     // runs between two requested passes.
                     _ = &mut next_request => {
-                        if requests.due(&pool, &ctx).await {
-                            next_full.as_mut().reset(tokio::time::Instant::now());
+                        if let Some(at) = requests.due(&pool, &ctx).await
+                            && at < next_full.deadline()
+                        {
+                            next_full.as_mut().reset(at);
                         }
                         next_request.as_mut().reset(tokio::time::Instant::now() + super::derive_control::POLL_INTERVAL);
                     }
