@@ -75,6 +75,8 @@ fn update_avatar_colliders(
     transports: Query<&Transport>,
     primary_player_collider: Res<PrimaryPlayerCollider>,
 ) {
+    // TODO: keyed by scene id alone, so players of several scenes in one engine (multi-tenant)
+    // collide; fine while a server runs one scene per pod.
     let mut positions = foreign_players
         .iter()
         .filter(|(_, player, _)| player.has_pulse_transport(&transports))

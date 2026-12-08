@@ -447,4 +447,16 @@ mod tests {
         assert!(shows(false, "http://127.0.0.1:8000"));
         assert!(!shows(false, "https://realm.example.test/main"));
     }
+
+    #[test]
+    fn a_scene_server_keeps_avatar_colliders_for_trigger_areas() {
+        let app = assembled(false, "https://realm.example.test/main");
+        let scheduled = app
+            .get_schedule(Update)
+            .unwrap()
+            .graph()
+            .systems()
+            .any(|(_, system, _)| system.name().ends_with("::update_avatar_colliders"));
+        assert!(scheduled, "trigger areas would see no players");
+    }
 }
