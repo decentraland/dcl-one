@@ -71,8 +71,10 @@ event bus and no separate service for social events.
 - **With an origin, only the profiles deployed here are drawn.** A node with
   `PROFILE_IMAGES_ORIGIN_URL` mirrors a network whose pictures that origin draws. Before it
   draws, and before it reuses another entity's pictures, the worker asks the sync sources
-  (`SYNC_SOURCE`) for the entity file (`GET {source}/contents/{entity}`, with sync's client).
-  A profile a source holds closes `skipped` (counted as `origin` in
+  (`SYNC_SOURCE`, and the DAO catalyst list when sync reads it) for the entity file
+  (`GET {source}/contents/{entity}`, with sync's client); a source holds the profile when it
+  answers with that file, whose hash is the entity id. A profile a source holds closes
+  `skipped` (counted as `origin` in
   `profile_images_jobs_total`), and `/profile-images` serves the origin's picture, or none
   while the origin has none. A profile no source holds is drawn once one source answered 404,
   so a source that is down does not hold back the profiles deployed here; when none answers,

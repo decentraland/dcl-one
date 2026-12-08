@@ -17,12 +17,13 @@ use std::sync::Arc;
 use anyhow::Context;
 use tokio_util::sync::CancellationToken;
 
+use crate::content::sync::dao::{self, DaoSource};
 use crate::social::profile_images::cache::ImageCache;
 use crate::social::profile_images::peers::Peers;
 use crate::social::profile_images::render::{AvatarRenderer, RenderSettings};
 use crate::social::profile_images::worker::{self, Worker, WorkerSettings};
 use crate::social::profile_images::{self, jobs};
-use crate::{config::Config, content, db, storage};
+use crate::{config::Config, content, db, http, storage};
 
 pub async fn run(mut config: Config) -> anyhow::Result<()> {
     config.node.init_tracing();
@@ -102,12 +103,19 @@ pub async fn run(mut config: Config) -> anyhow::Result<()> {
         worker_settings,
     )
     .with_health(health);
+    let mut refresh = None;
     if settings.origin_url.is_some() {
         match sync_sources(&config)? {
             Some(sources) => {
                 let http = content::sync::sync_http_client(&config)
                     .context("building the sync HTTP client")?;
-                let peers = Peers::new(http, sources);
+                let peers = Peers::new(http.clone(), sources.clone());
+                // Sync takes its peers from the DAO catalyst list when it
+                // reads one, so a profile can come from any of them.
+                if let Some(dao) = dao_source(&config)? {
+                    with_dao(&peers, &dao, &http, &sources).await;
+                    refresh = Some((peers.clone(), dao, http, sources));
+                }
                 tracing::info!(
                     sources = ?peers.sources(),
                     "profiles the sync sources hold are left to PROFILE_IMAGES_ORIGIN_URL"
@@ -122,6 +130,18 @@ pub async fn run(mut config: Config) -> anyhow::Result<()> {
     let worker = Arc::new(worker);
 
     let cancel = CancellationToken::new();
+    if let Some((peers, dao, http, sources)) = refresh {
+        let cancel = cancel.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    () = cancel.cancelled() => break,
+                    () = tokio::time::sleep(dao::REFRESH) => {}
+                }
+                with_dao(&peers, &dao, &http, &sources).await;
+            }
+        });
+    }
     let running = tokio::spawn(worker.run(cancel.clone()));
     crate::serve::shutdown_signal().await;
     cancel.cancel();
@@ -140,17 +160,61 @@ fn sync_sources(config: &Config) -> anyhow::Result<Option<Vec<String>>> {
     if !config.node.sync_enabled && !config.content.read_through_enabled {
         return Ok(None);
     }
-    let own: Vec<String> = [
-        config.node.public_url.clone(),
-        config.node.content_url.clone(),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    match content::sync::parse_sync_sources(&config.content.sync_source, &own) {
+    match content::sync::parse_sync_sources(&config.content.sync_source, &own_urls(config)) {
         Ok(sources) => Ok(Some(sources)),
         Err(content::sync::SyncConfigError::NoSources) => Ok(None),
         Err(e) => Err(anyhow::anyhow!("SYNC_SOURCE: {e}")),
+    }
+}
+
+/// This node's URLs, which no peer list names, as sync takes them.
+fn own_urls(config: &Config) -> Vec<String> {
+    [
+        config.node.public_url.clone(),
+        config.node.content_url.clone(),
+        Some(format!("http://{}", config.node.bind_addr())),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// Sync's DAO catalyst list, when sync reads one: `SYNC_FROM_DAO` on, with an
+/// `ETH_RPC_URL` and a catalyst registry for `ETH_NETWORK`, as sync resolves it.
+fn dao_source(config: &Config) -> anyhow::Result<Option<DaoSource>> {
+    if !config.node.sync_enabled || !config.content.sync_from_dao {
+        return Ok(None);
+    }
+    let Some(rpc_url) = config.content.eth_rpc_url()? else {
+        return Ok(None);
+    };
+    let Some(registry) = dao::registry_address(&config.node.eth_network) else {
+        return Ok(None);
+    };
+    Ok(Some(DaoSource {
+        rpc_url,
+        registry,
+        own_urls: own_urls(config),
+    }))
+}
+
+/// Sets the peers to the DAO list's catalysts and `sources`. A failed read
+/// keeps the current ones, as sync keeps its set.
+async fn with_dao(
+    peers: &Peers,
+    dao: &DaoSource,
+    http: &http::CheckedRedirectClient,
+    sources: &[String],
+) {
+    match dao.peers(http).await {
+        Ok(listed) => {
+            peers.set_sources(listed.into_iter().chain(sources.iter().cloned()).collect())
+        }
+        Err(e) => tracing::warn!(
+            error = %e,
+            sources = ?peers.sources(),
+            "reading the DAO catalyst list failed: the sync sources asked stay as they were"
+        ),
     }
 }
 

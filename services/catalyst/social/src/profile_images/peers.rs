@@ -1,12 +1,15 @@
-//! The sync sources (`SYNC_SOURCE`), asked whether they hold a profile by a
-//! worker with an origin (`PROFILE_IMAGES_ORIGIN_URL`). A profile a source
+//! The sync sources (`SYNC_SOURCE`, and the DAO catalyst list when sync reads
+//! it), asked whether they hold a profile by a worker with an origin
+//! (`PROFILE_IMAGES_ORIGIN_URL`). A profile a source
 //! holds came from the network the origin draws for, so the worker leaves its
 //! pictures to the origin, which `/profile-images` asks before anything is
 //! drawn here; it draws only the profiles deployed here, which no source holds.
 //! A profile the origin has not drawn has no picture here until it does.
 //!
 //! A source holds an entity when `GET {source}/contents/{entity}` (its entity
-//! file, a few kilobytes) answers 2xx. Sources are read as sync downloads a
+//! file, a few kilobytes) answers 2xx with that file: a body whose hash is not
+//! the entity id, as from a host that answers 200 for any path, is no answer.
+//! Sources are read as sync downloads a
 //! file: with the sync client, which trusts the `SYNC_SOURCE` hosts, following
 //! at most two checked redirects. All are asked at once, and the first 2xx
 //! settles it, so a question takes at most one request's limit. When none
@@ -14,11 +17,16 @@
 //! else, or not at all, does not hold back the profiles deployed here while
 //! another answers. With no source answering, the question stays open.
 
+use std::collections::HashSet;
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures::StreamExt;
 use futures::stream::FuturesUnordered;
 
+use parking_lot::RwLock;
+
+use crate::auth::verify_hash;
 use crate::http::{
     CheckedRedirectClient, SendError, get_following_checked_redirects, read_body_capped,
 };
@@ -30,40 +38,53 @@ const TIMEOUT: Duration = if cfg!(test) {
     Duration::from_secs(10)
 };
 
-/// The most of an answer read. It is read so its connection serves the next
+/// The most of an answer read, whole so its connection serves the next
 /// request: entity files are a few kilobytes.
 const BODY_MAX: usize = 64 * 1024;
 
 /// Redirects followed per request, as sync's file downloads follow them.
 const MAX_REDIRECTS: usize = 2;
 
+/// A handle: its clones share the sources, so a refresh reaches the worker.
+#[derive(Clone)]
 pub struct Peers {
     http: CheckedRedirectClient,
-    sources: Vec<String>,
+    sources: Arc<RwLock<Vec<String>>>,
 }
 
 impl Peers {
     /// `http`: the sync client (`content::sync::sync_http_client`). `sources`:
     /// peer content URLs, as `parse_sync_sources` returns them.
     pub fn new(http: CheckedRedirectClient, sources: Vec<String>) -> Self {
-        Self {
+        let peers = Self {
             http,
-            sources: sources
-                .into_iter()
-                .map(|source| source.trim_end_matches('/').to_string())
-                .collect(),
-        }
+            sources: Arc::default(),
+        };
+        peers.set_sources(sources);
+        peers
     }
 
-    pub fn sources(&self) -> &[String] {
-        &self.sources
+    pub fn sources(&self) -> Vec<String> {
+        self.sources.read().clone()
+    }
+
+    /// Replaces the sources, without a trailing `/` and without repeats
+    /// (compared case-insensitively).
+    pub fn set_sources(&self, sources: Vec<String>) {
+        let mut seen = HashSet::new();
+        let sources = sources
+            .into_iter()
+            .map(|source| source.trim_end_matches('/').to_string())
+            .filter(|source| seen.insert(source.to_ascii_lowercase()))
+            .collect();
+        *self.sources.write() = sources;
     }
 
     /// Whether a source holds `entity`, a deployment's id. `Err` names a
     /// source that could not answer, when no source answered at all.
     pub async fn hold(&self, entity: &str) -> Result<bool, String> {
-        let mut answers: FuturesUnordered<_> = self
-            .sources
+        let sources = self.sources();
+        let mut answers: FuturesUnordered<_> = sources
             .iter()
             .map(|source| async move {
                 let url = format!("{source}/contents/{entity}");
@@ -71,9 +92,9 @@ impl Peers {
                     let resp =
                         get_following_checked_redirects(&self.http, &url, MAX_REDIRECTS).await?;
                     let status = resp.status();
-                    // A body past the cap only costs the connection.
-                    let _ = read_body_capped(resp, BODY_MAX).await;
-                    Ok::<_, SendError>(status)
+                    // Past the cap it is no entity file.
+                    let body = read_body_capped(resp, BODY_MAX).await.ok();
+                    Ok::<_, SendError>((status, body))
                 })
                 .await;
                 (source, got)
@@ -83,9 +104,18 @@ impl Peers {
         let mut unanswered = None;
         while let Some((source, got)) = answers.next().await {
             match got {
-                Ok(Ok(status)) if status.is_success() => return Ok(true),
-                Ok(Ok(reqwest::StatusCode::NOT_FOUND)) => missing = true,
-                Ok(Ok(status)) => unanswered = Some(format!("{source} answered {status}")),
+                Ok(Ok((status, Some(body))))
+                    if status.is_success() && verify_hash(&body, entity) =>
+                {
+                    return Ok(true);
+                }
+                Ok(Ok((status, _))) if status.is_success() => {
+                    unanswered = Some(format!(
+                        "{source} answered {status} without {entity}'s file"
+                    ))
+                }
+                Ok(Ok((reqwest::StatusCode::NOT_FOUND, _))) => missing = true,
+                Ok(Ok((status, _))) => unanswered = Some(format!("{source} answered {status}")),
                 Ok(Err(e)) => unanswered = Some(format!("{source}: {e}")),
                 Err(_) => {
                     unanswered = Some(format!("{source}: no answer in {} ms", TIMEOUT.as_millis()))
@@ -130,6 +160,21 @@ mod tests {
     fn peers(sources: Vec<String>) -> Peers {
         let http = crate::content::sync::sources_http_client(&sources).unwrap();
         Peers::new(http, sources)
+    }
+
+    #[test]
+    fn each_source_is_asked_once() {
+        let http = crate::content::sync::sources_http_client(&[]).unwrap();
+        let peers = Peers::new(http, vec!["https://a.example/content/".into()]);
+        peers.set_sources(vec![
+            "https://b.example/content".into(),
+            "https://A.example/content".into(),
+            "https://a.example/content/".into(),
+        ]);
+        assert_eq!(
+            peers.sources(),
+            ["https://b.example/content", "https://A.example/content"]
+        );
     }
 
     #[tokio::test]
