@@ -140,13 +140,18 @@ impl Drop for Fixture {
 /// store of its own and a worker over `stub` that takes at most `batch`
 /// avatars to a run.
 pub(crate) async fn fixture(stub: Stub, batch: usize) -> Option<Fixture> {
+    fixture_with(stub, batch, None).await
+}
+
+/// [`fixture`], the worker leaving what `peers` hold to an origin.
+async fn fixture_with(stub: Stub, batch: usize, peers: Option<Peers>) -> Option<Fixture> {
     let pool = crate::db::scratch::isolated_pool(8).await?;
     jobs::worker_seen(&pool).await.unwrap();
     let dir = std::env::temp_dir().join(format!("cpi-worker-{}", uuid::Uuid::new_v4().simple()));
     let storage = Arc::new(Storage::from_config(&dir).await.unwrap());
     let cache = ImageCache::new(pool.clone(), storage.clone(), 0, None);
     let stub = Arc::new(stub);
-    let worker = Arc::new(Worker::new(
+    let mut worker = Worker::new(
         pool.clone(),
         storage.clone(),
         cache.clone(),
@@ -158,7 +163,11 @@ pub(crate) async fn fixture(stub: Stub, batch: usize) -> Option<Fixture> {
             stop_grace: Duration::from_millis(200),
             fault_pause: Duration::from_millis(800),
         },
-    ));
+    );
+    if let Some(peers) = peers {
+        worker = worker.with_peers(peers);
+    }
+    let worker = Arc::new(worker);
     Some(Fixture {
         pool,
         worker,
@@ -611,6 +620,83 @@ async fn what_needs_no_render_is_closed_without_one() {
         f.cache.get(&stored, ImageKind::Face).await.unwrap(),
         "from the origin"
     );
+}
+
+/// A peer content server on loopback. Its entity files answer `HEAD` (axum
+/// answers it from the `GET` route): 200 for `held`, 503 for `down`, 404 for
+/// any other.
+async fn peer(held: Vec<String>, down: Vec<String>) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = axum::Router::new().route(
+        "/content/contents/{entity}",
+        axum::routing::get(
+            move |axum::extract::Path(entity): axum::extract::Path<String>| {
+                let status = if held.contains(&entity) {
+                    axum::http::StatusCode::OK
+                } else if down.contains(&entity) {
+                    axum::http::StatusCode::SERVICE_UNAVAILABLE
+                } else {
+                    axum::http::StatusCode::NOT_FOUND
+                };
+                async move { status }
+            },
+        ),
+    );
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    format!("http://{addr}/content")
+}
+
+#[tokio::test]
+async fn with_an_origin_a_profile_the_sync_sources_hold_is_left_to_it() {
+    let (first, second, here, unsure, reused) = (
+        entity("1"),
+        entity("2"),
+        entity("h"),
+        entity("u"),
+        entity("r"),
+    );
+    // The first source does not answer for `second`, which the second holds,
+    // nor for `unsure`, which neither holds.
+    let sources = vec![
+        peer(
+            vec![first.clone(), reused.clone()],
+            vec![second.clone(), unsure.clone()],
+        )
+        .await,
+        peer(vec![second.clone()], Vec::new()).await,
+    ];
+    let peers = Peers::new(crate::http::Outbound::for_tests(), sources);
+    let Some(f) = fixture_with(Stub::default(), 8, Some(peers)).await else {
+        return;
+    };
+    let shared = avatar();
+    deploy(&f.pool, &first, Some(&avatar()), 1).await;
+    deploy(&f.pool, &second, Some(&avatar()), 2).await;
+    deploy(&f.pool, &unsure, Some(&avatar()), 3).await;
+    // Deployed here, and drawn with the avatar a profile the origin draws
+    // wears as well.
+    deploy(&f.pool, &here, Some(&shared), 4).await;
+    drain(&f).await;
+    deploy(&f.pool, &reused, Some(&shared), 5).await;
+    // A reader's job too.
+    ask(&f.pool, &reused).await;
+    drain(&f).await;
+
+    let rendered: HashSet<String> = f.stub.runs.lock().iter().flatten().cloned().collect();
+    assert_eq!(rendered, HashSet::from([here.clone()]));
+    assert_eq!(status(&f.pool, &here).await, "done");
+    for held in [&first, &second, &reused] {
+        assert_eq!(status(&f.pool, held).await, "skipped");
+        assert!(f.cache.get(held, ImageKind::Face).await.is_none());
+    }
+    // Neither held nor known not to be: back uncounted, as after a failed
+    // download, and not due at once.
+    let (state, attempts, alone, error) = job(&f.pool, &unsure).await;
+    assert_eq!((state.as_str(), attempts, alone), ("queued", 0, true));
+    assert!(error.unwrap().contains("503"));
 }
 
 #[tokio::test]

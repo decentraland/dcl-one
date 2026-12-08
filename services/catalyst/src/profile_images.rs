@@ -18,10 +18,11 @@ use anyhow::Context;
 use tokio_util::sync::CancellationToken;
 
 use crate::social::profile_images::cache::ImageCache;
+use crate::social::profile_images::peers::Peers;
 use crate::social::profile_images::render::{AvatarRenderer, RenderSettings};
 use crate::social::profile_images::worker::{self, Worker, WorkerSettings};
 use crate::social::profile_images::{self, jobs};
-use crate::{config::Config, content, db, storage};
+use crate::{config::Config, content, db, http, storage};
 
 pub async fn run(mut config: Config) -> anyhow::Result<()> {
     config.node.init_tracing();
@@ -93,16 +94,34 @@ pub async fn run(mut config: Config) -> anyhow::Result<()> {
         "profile-images worker started"
     );
     let renderer = AvatarRenderer::new(render, settings.content_public_url.clone());
-    let worker = Arc::new(
-        Worker::new(
-            pool.clone(),
-            storage,
-            cache,
-            Arc::new(renderer),
-            worker_settings,
-        )
-        .with_health(health),
-    );
+    let mut worker = Worker::new(
+        pool.clone(),
+        storage,
+        cache,
+        Arc::new(renderer),
+        worker_settings,
+    )
+    .with_health(health);
+    if settings.origin_url.is_some() {
+        match sync_sources(&config)? {
+            Some(sources) => {
+                let http = http::Outbound::new(http::HttpClientCfg::serve(
+                    config.content.connections_max_idle,
+                ))
+                .context("building the HTTP client")?;
+                let peers = Peers::new(http, sources);
+                tracing::info!(
+                    sources = ?peers.sources(),
+                    "profiles the sync sources hold are left to PROFILE_IMAGES_ORIGIN_URL"
+                );
+                worker = worker.with_peers(peers);
+            }
+            None => tracing::warn!(
+                "PROFILE_IMAGES_ORIGIN_URL is set but SYNC_SOURCE names no peer: every profile is drawn here"
+            ),
+        }
+    }
+    let worker = Arc::new(worker);
 
     let cancel = CancellationToken::new();
     let running = tokio::spawn(worker.run(cancel.clone()));
@@ -113,6 +132,24 @@ pub async fn run(mut config: Config) -> anyhow::Result<()> {
         .context("the profile-images worker panicked")?;
     pool.close().await;
     Ok(())
+}
+
+/// The peers a worker with an origin asks before it draws: `SYNC_SOURCE`, read
+/// as sync and the read-through read it (this node's own URLs refused). `None`
+/// when it names none.
+fn sync_sources(config: &Config) -> anyhow::Result<Option<Vec<String>>> {
+    let own: Vec<String> = [
+        config.node.public_url.clone(),
+        config.node.content_url.clone(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    match content::sync::parse_sync_sources(&config.content.sync_source, &own) {
+        Ok(sources) => Ok(Some(sources)),
+        Err(content::sync::SyncConfigError::NoSources) => Ok(None),
+        Err(e) => Err(anyhow::anyhow!("SYNC_SOURCE: {e}")),
+    }
 }
 
 /// Queues every active profile that has no job, a page of pointers at a time,
