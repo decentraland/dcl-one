@@ -85,7 +85,22 @@ describe('when a CardActionButton uses the toggle appearance', () => {
         return [el.dataset.image, [i.width, i.height]]
       }))`
     )
-    expect(images).toEqual({ sm: [16, 16], md: [20, 20], lg: [24, 24] })
+    expect(images).toMatchObject({ sm: [16, 16], md: [20, 20], lg: [24, 24] })
+  })
+
+  it('should nest a 24px glyph in the 32px sm square when iconSize asks for it, as a button and as a link', async () => {
+    await open(1440)
+    const measured = await b.evaluate<Record<string, [number, number, number]>>(
+      `Object.fromEntries(Array.from(document.querySelectorAll('[data-image^="sm"], [data-image^="link-sm"]'), el => {
+        const r = el.getBoundingClientRect(), i = el.querySelector('img').getBoundingClientRect()
+        return [el.dataset.image, [r.width, r.height, i.width]]
+      }))`
+    )
+    expect(measured).toEqual({
+      sm: [32, 32, 16],
+      'sm-24': [32, 32, 24],
+      'link-sm-24': [32, 32, 24]
+    })
   })
 
   it('should keep the legacy action at its rectangular size', async () => {

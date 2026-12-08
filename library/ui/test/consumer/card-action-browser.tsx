@@ -53,6 +53,24 @@ function Fixture() {
           icon={<img src={IMAGE} alt="" width={24} height={24} />}
         />
       ))}
+      {/* The event card's design: a 24px glyph in the 32px sm square. */}
+      <CardActionButton
+        data-image="sm-24"
+        appearance="toggle"
+        size="sm"
+        iconSize={24}
+        aria-label="Share image sm with a 24px glyph"
+        icon={<img src={IMAGE} alt="" width={24} height={24} />}
+      />
+      <CardActionLink
+        data-image="link-sm-24"
+        appearance="toggle"
+        size="sm"
+        iconSize={24}
+        href="https://calendar.example.com/sm"
+        aria-label="Calendar link sm with a 24px glyph"
+        icon={<img src={IMAGE} alt="" width={24} height={24} />}
+      />
       <CardActionButton
         data-state="off"
         appearance="toggle"

@@ -308,6 +308,7 @@ export function UpcomingEventCard({
         <CardActionButton
           appearance="toggle"
           size="sm"
+          iconSize={24}
           aria-label={interested ? 'Not interested' : 'Interested'}
           aria-pressed={interested}
           onClick={onInterested}
@@ -316,6 +317,7 @@ export function UpcomingEventCard({
         <CardActionButton
           appearance="toggle"
           size="sm"
+          iconSize={24}
           aria-label="Add to calendar"
           onClick={onCalendar}
           icon={<img src={addToCalendar} alt="" width={24} height={24} />}
@@ -323,6 +325,7 @@ export function UpcomingEventCard({
         <CardActionButton
           appearance="toggle"
           size="sm"
+          iconSize={24}
           aria-label="Share"
           onClick={(e) => onShare(e.currentTarget)}
           icon={<img src={shareIcon} alt="" width={24} height={24} />}

@@ -15923,7 +15923,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/events/EventCard.tsx",
-      "sha256": "59bd8f4031b161cda8fe143accccc15efaba829405aec42d5eae96170899e936"
+      "sha256": "c873cb913a88794835d24cc5c8feb11651b2c9a497b1742a38a5323d93901819"
     },
     {
       "path": "library/ui/apps/hud/features/events/EventDetail.module.css",
@@ -16195,7 +16195,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/lobby/LobbyCards.tsx",
-      "sha256": "64563cb51f6ea610fb1e86cb8753b4071456374e2f7d9c36de0be5dda03789b6"
+      "sha256": "a004465e3f075e7688b4ad351ca5cfcfaa59ec69ab68f9a19b967a190db9b77a"
     },
     {
       "path": "library/ui/apps/hud/features/lobby/LobbyEditor.module.css",
@@ -16963,7 +16963,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/browser/event-actions.tsx",
-      "sha256": "a9f2ea379266d67ede8de03110e5e6bb57ad4c0a8f5ea85b3238020f2e5b8f9b"
+      "sha256": "9d2f8b0cff7b7f036876c1401570468c40e42dae57c78bd536326c2000b8404e"
     },
     {
       "path": "library/ui/apps/hud/test/browser/event-detail.tsx",
@@ -20011,11 +20011,11 @@
     },
     {
       "path": "library/ui/components/CardActionButton/CardActionButton.module.css",
-      "sha256": "216878459722ef4baa4597f714d8586a87ac63af0cb62455a683f50547b7060c"
+      "sha256": "7ba88ac952408a5a4268970ecfa4ea2934ddb33b51a63a75d594ecd966dae602"
     },
     {
       "path": "library/ui/components/CardActionButton/CardActionButton.tsx",
-      "sha256": "d1bfad5fbcfa36fae5d48d22daae63bfdcba3d814268549427a73c2aacf2d3f2"
+      "sha256": "7a86e0ae252dad00d4af041617a242f1bd7421399b90b2f0951c19f9554512e8"
     },
     {
       "path": "library/ui/components/CardImage/CardImage.module.css",
@@ -50872,6 +50872,21 @@
     {
       "from": "library/ui/apps/hud/test/browser/event-actions.tsx",
       "to": "library/ui/apps/hud/features/events/EventCard.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/event-actions.tsx",
+      "to": "library/ui/apps/hud/features/lobby/LobbyCards.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/event-actions.tsx",
+      "to": "library/ui/apps/hud/features/lobby/LobbyCards.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/event-actions.tsx",
+      "to": "library/ui/apps/hud/features/lobby/LobbyCards.tsx",
       "kind": "test:runtime"
     },
     {

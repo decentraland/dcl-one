@@ -567,6 +567,32 @@ export const actionEntries: GalleryEntry[] = [
             />
           </div>
         )
+      },
+      {
+        id: 'toggle-event-card',
+        title: "Toggle appearance: the event card's sm actions with a 24px glyph (iconSize)",
+        render: () => (
+          <div className={layout.row}>
+            <CardActionButton appearance="toggle" size="sm" iconSize={24} aria-label="Like" />
+            <CardActionButton
+              appearance="toggle"
+              size="sm"
+              iconSize={24}
+              aria-label="Share"
+              icon={<MenusShare size={24} />}
+            />
+            <CardActionLink
+              appearance="toggle"
+              size="sm"
+              iconSize={24}
+              href="https://calendar.google.com/"
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="Add to calendar"
+              icon={<GeneralAddToCalendar size={24} aria-hidden="true" />}
+            />
+          </div>
+        )
       }
     ]
   },

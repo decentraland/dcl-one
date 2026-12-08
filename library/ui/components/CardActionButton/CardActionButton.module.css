@@ -106,6 +106,19 @@
     }
   }
 
+  /* After the size rules, so a card's nested glyph wins over the size's own. */
+  .root[data-appearance='toggle'][data-icon-size='16'] {
+    --action-icon-size: 16px;
+  }
+
+  .root[data-appearance='toggle'][data-icon-size='20'] {
+    --action-icon-size: 20px;
+  }
+
+  .root[data-appearance='toggle'][data-icon-size='24'] {
+    --action-icon-size: 24px;
+  }
+
   .root[data-appearance='toggle'] > :is(svg, img) {
     width: var(--action-icon-size);
     height: var(--action-icon-size);

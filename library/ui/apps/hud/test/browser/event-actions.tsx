@@ -1,10 +1,12 @@
 // The Explorer HUD's event action rows for the real-browser test (library/ui/test/hud-event-actions.browser.build.test.ts):
-// a large card row with its REMIND ME, a detail row, a live row with JUMP IN and a small row, under the HUD's own stylesheets.
+// a large card row with its REMIND ME, a detail row, a live row with JUMP IN, a small row and the Lobby's upcoming event card,
+// under the HUD's own stylesheets.
 import { createRoot } from 'react-dom/client'
 import '../../../../foundations/foundations.css'
 import '../../styles/tokens.css'
 import '../../styles/page.css'
 import { EventActionButtons } from '../../features/events/EventCard'
+import { UpcomingEventCard } from '../../features/lobby/LobbyCards'
 import type { EventActions } from '../../features/events/useEventActions'
 import type { EventData } from '@explorer-core/engine/protocol'
 
@@ -33,6 +35,19 @@ createRoot(document.getElementById('root')!).render(
     </div>
     <div data-row="small">
       <EventActionButtons event={upcoming} actions={actions} size="small" />
+    </div>
+    <div data-lobby>
+      <UpcomingEventCard
+        title="Open Mic"
+        host="Host"
+        image={null}
+        startsIn="In 2 hours"
+        interested={false}
+        onOpen={() => undefined}
+        onInterested={() => undefined}
+        onCalendar={() => undefined}
+        onShare={() => undefined}
+      />
     </div>
   </main>
 )

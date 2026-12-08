@@ -5,8 +5,9 @@ import { productionBrowser } from './production-browser.helpers'
 
 const browser = productionBrowser('apps/hud/test/browser/event-actions.tsx')
 
-type Row = { row: number; buttons: { label: string; height: number; width: number }[] }
-type Rows = Record<'card' | 'detail' | 'live' | 'small', Row>
+type Button = { label: string; height: number; width: number; glyph: number }
+type Row = { row: number; buttons: Button[] }
+type Rows = Record<'card' | 'detail' | 'live' | 'small' | 'lobby', Row>
 
 async function rows() {
   await browser.session.send('Emulation.setDeviceMetricsOverride', {
@@ -28,10 +29,16 @@ async function rows() {
     () => browser.session.runtimeErrors.slice(errorStart)
   )
   return browser.evaluate<Rows>(
-    `Object.fromEntries(Array.from(document.querySelectorAll('[data-row]'), el => {
-      const row = el.firstElementChild
-      return [el.dataset.row, { row: row.offsetHeight, buttons: Array.from(row.querySelectorAll(':scope > button'), b => ({ label: b.getAttribute('aria-label') ?? b.textContent.trim(), height: b.offsetHeight, width: b.offsetWidth })) }]
-    }))`
+    `(() => {
+      const button = b => ({ label: b.getAttribute('aria-label') ?? b.textContent.trim(), height: b.offsetHeight, width: b.offsetWidth, glyph: b.firstElementChild?.getBoundingClientRect().width ?? 0 })
+      const rows = Object.fromEntries(Array.from(document.querySelectorAll('[data-row]'), el => {
+        const row = el.firstElementChild
+        return [el.dataset.row, { row: row.offsetHeight, buttons: Array.from(row.querySelectorAll(':scope > button'), button) }]
+      }))
+      const lobby = Array.from(document.querySelectorAll('[data-lobby] button[aria-pressed], [data-lobby] button[aria-label="Add to calendar"], [data-lobby] button[aria-label="Share"]'))
+      rows.lobby = { row: 0, buttons: lobby.map(button) }
+      return rows
+    })()`
   )
 }
 
@@ -54,12 +61,25 @@ describe('when the Explorer HUD draws an event action row', () => {
     ).toEqual([48, 48])
   })
 
-  it('should keep a small row of icon toggles at their sm square', async () => {
+  it("should keep a small row of icon toggles at their sm square, with the event card's 24px glyph", async () => {
     const { buttons } = (await rows()).small
-    expect(buttons.map((button) => [button.label, button.width, button.height])).toEqual([
-      ['Remind me', 32, 32],
-      ['Add to calendar', 32, 32],
-      ['Share', 32, 32]
+    expect(
+      buttons.map((button) => [button.label, button.width, button.height, button.glyph])
+    ).toEqual([
+      ['Remind me', 32, 32, 24],
+      ['Add to calendar', 32, 32, 24],
+      ['Share', 32, 32, 24]
+    ])
+  })
+
+  it("should draw the Lobby's upcoming event actions as 32px squares with a 24px glyph", async () => {
+    const { buttons } = (await rows()).lobby
+    expect(
+      buttons.map((button) => [button.label, button.width, button.height, button.glyph])
+    ).toEqual([
+      ['Interested', 32, 32, 24],
+      ['Add to calendar', 32, 32, 24],
+      ['Share', 32, 32, 24]
     ])
   })
 })

@@ -175,7 +175,8 @@ export function EventActionButtons({
   const radius = size === 'small' ? 'button' : 'md'
   const icon = 24
   const actionSize = size === 'small' ? 'sm' : 'lg'
-  const actionIconSize = size === 'small' ? 16 : 24
+  // The event card's design nests a 24px glyph in its 32px small actions too.
+  const actionIconSize = 24
   const tone = variant === 'detail' ? 'veil' : 'faint'
   const remind = variant === 'detail' ? styles.remindDetail : styles.remindWide
   return (
@@ -183,7 +184,7 @@ export function EventActionButtons({
       {!event.live && !remindLabel && (
         <CardActionButton
           appearance="toggle"
-          size={actionSize}
+          size={actionSize} iconSize={actionIconSize}
           aria-label="Remind me"
           aria-pressed={event.attending}
           aria-busy={actions.reminding(event)}
@@ -209,7 +210,7 @@ export function EventActionButtons({
         </Button>
       )}
       {!event.live && (
-        <CardActionButton appearance="toggle" size={actionSize} aria-label="Add to calendar" onClick={() => actions.addToCalendar(event)} icon={<MaskIcon src={calendarAddIcon} size={actionIconSize} />} />
+        <CardActionButton appearance="toggle" size={actionSize} iconSize={actionIconSize} aria-label="Add to calendar" onClick={() => actions.addToCalendar(event)} icon={<MaskIcon src={calendarAddIcon} size={actionIconSize} />} />
       )}
       {event.live && (
         <Button appearance="hud" size="bare" radius={radius} variant="primary" className={variant === 'detail' ? styles.jumpInDetail : styles.jumpIn} onClick={() => actions.jumpIn(event)}>
@@ -217,7 +218,7 @@ export function EventActionButtons({
           <MaskIcon src={jumpInIcon} size={24} />
         </Button>
       )}
-      <CardActionButton appearance="toggle" size={actionSize} aria-label="Share" aria-haspopup="menu" onClick={(e) => openShareMenu(e.currentTarget, event, actions)} icon={<MaskIcon src={shareIcon} size={actionIconSize} />} />
+      <CardActionButton appearance="toggle" size={actionSize} iconSize={actionIconSize} aria-label="Share" aria-haspopup="menu" onClick={(e) => openShareMenu(e.currentTarget, event, actions)} icon={<MaskIcon src={shareIcon} size={actionIconSize} />} />
     </span>
   )
 }

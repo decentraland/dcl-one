@@ -8,6 +8,8 @@ type ToggleAppearance = {
   viewport?: 'desktop' | 'mobile' | 'responsive'
   /** Shows the idle background. */
   container?: boolean
+  /** The glyph's size in px, where a card's design nests a larger glyph than the size's own. */
+  iconSize?: 16 | 20 | 24
 }
 
 type BaseProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'children'> & {
@@ -22,6 +24,7 @@ export type CardActionButtonProps = BaseProps &
         size?: 'md' | 'sm'
         viewport?: never
         container?: never
+        iconSize?: never
         pressedIcon?: never
       }
     | (ToggleAppearance & {
@@ -39,6 +42,7 @@ export function CardActionButton({
   type = 'button',
   viewport = 'desktop',
   container = true,
+  iconSize,
   pressedIcon,
   ...rest
 }: CardActionButtonProps) {
@@ -56,6 +60,7 @@ export function CardActionButton({
       data-size={toggle ? (size ?? 'lg') : undefined}
       data-viewport={toggle ? viewport : undefined}
       data-container={toggle ? container : undefined}
+      data-icon-size={toggle ? iconSize : undefined}
     >
       {(showPressed ? pressedIcon : undefined) ??
         icon ?? <DefaultIcon className={styles.icon} focusable="false" aria-hidden="true" />}
@@ -67,10 +72,18 @@ export type CardActionLinkProps = Omit<AnchorHTMLAttributes<HTMLAnchorElement>, 
   'aria-label': string
   href: string
   icon: ReactNode
-} & (Omit<ToggleAppearance, 'container'> | { appearance?: 'legacy'; size?: never; viewport?: never })
+} & (Omit<ToggleAppearance, 'container'> | { appearance?: 'legacy'; size?: never; viewport?: never; iconSize?: never })
 
 /** A card action that opens a URL and retains native link behavior. */
-export function CardActionLink({ icon, className, appearance, size = 'lg', viewport = 'desktop', ...rest }: CardActionLinkProps) {
+export function CardActionLink({
+  icon,
+  className,
+  appearance,
+  size = 'lg',
+  viewport = 'desktop',
+  iconSize,
+  ...rest
+}: CardActionLinkProps) {
   return (
     <a
       {...rest}
@@ -78,6 +91,7 @@ export function CardActionLink({ icon, className, appearance, size = 'lg', viewp
       data-appearance={appearance === 'toggle' ? appearance : undefined}
       data-size={appearance === 'toggle' ? size : undefined}
       data-viewport={appearance === 'toggle' ? viewport : undefined}
+      data-icon-size={appearance === 'toggle' ? iconSize : undefined}
     >
       {icon}
     </a>
