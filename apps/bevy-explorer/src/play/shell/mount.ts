@@ -11,6 +11,7 @@ import { AUTH_RETURN_PARAM } from '@explorer-core/features/auth/sso'
 import { migratePrefs } from '@explorer-core/lib/prefs'
 import { currentLogin, request } from './login'
 import { framedByAnotherOrigin } from './framing'
+import { createShellKeyGuard } from './keyGuard'
 import { onInWorld } from '@explorer-core/shell/googleTag'
 import { PAGE_DIR } from '../lib/publicUrl'
 import { loadOnce } from '../lib/loadOnce'
@@ -82,8 +83,10 @@ export function mountPlayShell(options: PlayShellOptions = {}): void {
   }
   // Back, a closed tab or a typed address would drop the session: while the app says one runs
   // (bevy-shell:session, said only when the player turned Ask Before Leaving the Page on in
-  // Settings), the browser asks first. The page's own exits (sign-in, the untrusted-link gate) go
-  // through leave().
+  // Settings), the browser asks first. It asks too while the app says a bound Ctrl or Cmd is held,
+  // when Ctrl+W would close the tab mid-walk (keyGuard.ts). The page's own exits (sign-in, the
+  // untrusted-link gate) go through leave().
+  const keys = createShellKeyGuard()
   let live = false
   let leaving = false
   function leave(go: () => void): void {
@@ -95,7 +98,7 @@ export function mountPlayShell(options: PlayShellOptions = {}): void {
     leaving = false
   })
   function confirmLeave(e: BeforeUnloadEvent): void {
-    if (leaving || !live) return
+    if (leaving || !(live || keys.armed())) return
     e.preventDefault()
     e.returnValue = ''
   }
@@ -288,6 +291,10 @@ export function mountPlayShell(options: PlayShellOptions = {}): void {
       // a sign-in is under way or landed, or the app is back on its start screen
       case 'bevy-shell:session':
         live = m.live === true
+        break
+      // a bound Ctrl or Cmd held or let go in the app (keyGuard.ts)
+      case 'bevy-shell:modifier':
+        keys.modifier(m.held)
         break
       // the session's first move in world: the Google Ads conversion (googleTag.ts), and GA4's ids
       // back to the app for Segment

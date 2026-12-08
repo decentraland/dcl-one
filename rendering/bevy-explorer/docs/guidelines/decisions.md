@@ -863,6 +863,11 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   read above a HUD surface (a menu, photo mode), not while a text field holds the keyboard. Any
   short press toggles, including one that starts a chord meant for something else (Ctrl+wheel,
   Ctrl+click, Ctrl+Tab), and nothing beyond the avatar's pace shows the state.
+  The toggle alone does not remove the hazard: a tap of Ctrl to stop walking while W is held is
+  still Ctrl+W. So on the web, while a bound Ctrl or Cmd is held, the shell asks before the page
+  goes (the browser's own dialog, whose words a page cannot change), and after a chord the browser
+  keeps (close or open a tab or window, restore a tab, step through tabs) the HUD says what
+  happened once the player is back on the page.
 - **A scene that forces first person on a drone camera keeps the player's aim.** unity-explorer's
   first-person camera then comes back with the aim it had when the player last left first person.
   Here the camera has one aim, so first person looks along the heading and pitch the drone had.

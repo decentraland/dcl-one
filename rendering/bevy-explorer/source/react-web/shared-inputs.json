@@ -3872,6 +3872,10 @@
           "kind": "directory"
         },
         {
+          "name": "browserKeys",
+          "kind": "directory"
+        },
+        {
           "name": "chat",
           "kind": "directory"
         },
@@ -4062,6 +4066,15 @@
         },
         {
           "name": "emoteOrder.ts",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/apps/hud/features/browserKeys",
+      "entries": [
+        {
+          "name": "browserKeyGuard.tsx",
           "kind": "regular"
         }
       ]
@@ -5695,6 +5708,10 @@
         {
           "name": "browser",
           "kind": "directory"
+        },
+        {
+          "name": "browserKeyGuard.test.tsx",
+          "kind": "regular"
         },
         {
           "name": "cancelKey.test.ts",
@@ -15403,6 +15420,10 @@
       "sha256": "b0bbb651f1c4e277aa3f3886fc5e098199f3ffd928392947295b3f7bb358cd19"
     },
     {
+      "path": "library/ui/apps/hud/features/browserKeys/browserKeyGuard.tsx",
+      "sha256": "dcde5e72d2a4428720fae7340b256bcbba604047c06f98b8f28458913974cb39"
+    },
+    {
       "path": "library/ui/apps/hud/features/chat/Chat.module.css",
       "sha256": "7a81805c97d6f69972fbf21949a9798b168f66c39b35070ce0e11535df040184"
     },
@@ -16484,7 +16505,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "fd3d05da730fda677e9efc2596d3bc54987cc1ca84d31a1e2f813adea771ed96"
+      "sha256": "83ad5b0bcc302099d7984f78b02e9639dd3a9cbedfa4a10ea5b2fd365996f039"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -16736,7 +16757,7 @@
     },
     {
       "path": "library/ui/apps/hud/lib/bindingLabels.ts",
-      "sha256": "522d01fa1fc271c4d58033b21af777236003b113471eae1f675fa11914507808"
+      "sha256": "39b5466d7efc238be10eab47c5f7ef3ef9d63cb91fdf572b384ee770c692dd8d"
     },
     {
       "path": "library/ui/apps/hud/lib/engineWindow.ts",
@@ -16821,6 +16842,10 @@
     {
       "path": "library/ui/apps/hud/test/browser/shop-dots.tsx",
       "sha256": "0917bd09be1de38b82ff48a9609d43ee24daddcac44239d1f94a598594550a15"
+    },
+    {
+      "path": "library/ui/apps/hud/test/browserKeyGuard.test.tsx",
+      "sha256": "d9046b2c24a4e33a3e93fe01d360475a7b3a1dcdc11ac514cd69a09dca96e515"
     },
     {
       "path": "library/ui/apps/hud/test/cancelKey.test.ts",
@@ -28441,6 +28466,66 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/hud/features/browserKeys/browserKeyGuard.tsx",
+      "to": "library/explorer-core/lib/shell.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/browserKeys/browserKeyGuard.tsx",
+      "to": "library/explorer-core/lib/shell.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/browserKeys/browserKeyGuard.tsx",
+      "to": "library/explorer-core/lib/shell.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/browserKeys/browserKeyGuard.tsx",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/browserKeys/browserKeyGuard.tsx",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/browserKeys/browserKeyGuard.tsx",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/browserKeys/browserKeyGuard.tsx",
+      "to": "library/ui/apps/hud/lib/bindingLabels.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/browserKeys/browserKeyGuard.tsx",
+      "to": "library/ui/apps/hud/lib/bindingLabels.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/browserKeys/browserKeyGuard.tsx",
+      "to": "library/ui/apps/hud/lib/bindingLabels.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/browserKeys/browserKeyGuard.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/browserKeys/browserKeyGuard.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/browserKeys/browserKeyGuard.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/hud/features/chat/Chat.tsx",
       "to": "library/explorer-core/engine/mention.ts",
       "kind": "native:runtime"
@@ -46007,6 +46092,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "to": "library/ui/apps/hud/features/browserKeys/browserKeyGuard.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "to": "library/ui/apps/hud/features/browserKeys/browserKeyGuard.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "to": "library/ui/apps/hud/features/browserKeys/browserKeyGuard.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
       "to": "library/ui/apps/hud/features/chat/ping.ts",
       "kind": "native:runtime"
     },
@@ -51103,6 +51203,51 @@
     {
       "from": "library/ui/apps/hud/test/browser/shop-dots.tsx",
       "to": "library/ui/index.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browserKeyGuard.test.tsx",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browserKeyGuard.test.tsx",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browserKeyGuard.test.tsx",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browserKeyGuard.test.tsx",
+      "to": "library/ui/apps/hud/features/browserKeys/browserKeyGuard.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browserKeyGuard.test.tsx",
+      "to": "library/ui/apps/hud/features/browserKeys/browserKeyGuard.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browserKeyGuard.test.tsx",
+      "to": "library/ui/apps/hud/features/browserKeys/browserKeyGuard.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browserKeyGuard.test.tsx",
+      "to": "library/ui/apps/hud/lib/bindingLabels.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browserKeyGuard.test.tsx",
+      "to": "library/ui/apps/hud/lib/bindingLabels.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browserKeyGuard.test.tsx",
+      "to": "library/ui/apps/hud/lib/bindingLabels.ts",
       "kind": "test:runtime"
     },
     {
@@ -81772,6 +81917,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/features/browserKeys/browserKeyGuard.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/features/chat/Chat.tsx",
       "kind": "type"
     },
@@ -82988,6 +83138,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/test/browser/shop-dots.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/test/browserKeyGuard.test.tsx",
       "kind": "type"
     },
     {

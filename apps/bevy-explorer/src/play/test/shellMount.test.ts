@@ -154,6 +154,16 @@ describe('the question before the page goes', () => {
     expect(asks()).toBe(false)
   })
 
+  it('comes while the app says a bound Ctrl or Cmd is held, when Ctrl+W would close the tab, and not after', () => {
+    const modifier = (held: boolean): void => {
+      window.dispatchEvent(new MessageEvent('message', { data: { type: 'bevy-shell:modifier', held }, origin: location.origin, source: app }))
+    }
+    modifier(true)
+    expect(asks()).toBe(true)
+    modifier(false)
+    expect(asks()).toBe(false)
+  })
+
   it('does not come on the page’s own exit, and comes again when Back shows the page as it was left', () => {
     sessionLive(true)
     vi.spyOn(window, 'close').mockImplementation(() => {})

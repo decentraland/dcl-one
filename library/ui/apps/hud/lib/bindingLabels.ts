@@ -49,6 +49,9 @@ const subscribe = (cb: () => void): (() => void) => {
 }
 const getSnapshot = (): BindingsSnapshot => snapshot
 
+/** Calls `cb` whenever the table or the layout map changes; returns the unsubscribe. */
+export const onBindingsChange = subscribe
+
 /** The live binding table + layout map; re-renders on updates. */
 export function useBindingsSnapshot(): BindingsSnapshot {
   return useSyncExternalStore(subscribe, getSnapshot)
@@ -141,7 +144,7 @@ export function bindingsForAction(snap: BindingsSnapshot, action: ActionWire): I
 }
 
 /** Is this wire string a plain keyboard KeyCode (vs mouse/gamepad/axis-direction)? */
-const isKeyWire = (input: InputIdentifierWire): boolean =>
+export const isKeyWire = (input: InputIdentifierWire): boolean =>
   !/^(Mouse|Gamepad)\s|\s(Up|Down|Left|Right)$/.test(input)
 
 /** The label of an action's first KEY binding — the sidebar/menu "[M]"-style hint. Undefined
