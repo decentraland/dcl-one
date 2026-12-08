@@ -119,15 +119,12 @@ fn filesystem_contracts_name_what_their_writers_need() {
     ] {
         assert!(ops(ns).contains(&FsOp::LinkOrCopy), "{}", ns.name());
     }
-    let no_clobber: Vec<Namespace> = Namespace::ALL
-        .into_iter()
-        .filter(|ns| ops(*ns).contains(&FsOp::NoClobberLink))
-        .collect();
-    assert_eq!(no_clobber, [Namespace::AssetBundles, Namespace::Imposters]);
-    for ns in no_clobber {
+    for ns in [Namespace::AssetBundles, Namespace::Imposters] {
         assert!(!ops(ns).contains(&FsOp::LinkOrCopy), "{}", ns.name());
+        assert!(!ops(ns).contains(&FsOp::ExclusiveLock), "{}", ns.name());
         assert!(ops(ns).contains(&FsOp::CreateNew), "{}", ns.name());
         assert!(ops(ns).contains(&FsOp::Fsync), "{}", ns.name());
+        assert!(ops(ns).contains(&FsOp::RenameWithinDir), "{}", ns.name());
     }
 }
 

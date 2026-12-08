@@ -10,119 +10,616 @@
 //! absolute directory, and is never created here. Every key is resolved
 //! beneath it segment by segment: a segment that is a symbolic link, or a
 //! file where a directory belongs, refuses the key, so no read, write or
-//! retirement reaches outside the root through a link someone placed there.
+//! retirement reaches outside the root through a link already placed there.
 //!
-//! An immutable publication ([`PublishedStore::publish`]) writes the
-//! verified bytes to a unique sibling of the target (`.<name>.publishing-
-//! <uuid>`, in the target's own directory, so no step crosses filesystems),
-//! syncs the file, hard-links it to the key and syncs the directory. A link
-//! never replaces an existing name, so of writers racing on one key exactly
-//! one lands; the others compare the landed bytes with theirs and keep them
-//! when identical, or refuse with [`Conflict`] when they differ. Nothing
-//! overwrites a published immutable body. This needs a filesystem with hard
-//! links (local POSIX filesystems and NFS have them); where linking fails
-//! the publication fails, it never falls back to a replacing rename.
+//! Every body lands the same way: the bytes are written to a unique file
+//! under the root's `.staging/` directory (same filesystem, so the rename
+//! crosses none), synced, renamed over the key and the key's directory
+//! synced. A reader sees the previous file or the whole new one, never a
+//! partial one. The store needs no hard link and no file lock from the
+//! filesystem, so it runs on a network mount such as S3 Files, which refuses
+//! `link(2)`. [`PublishedStore::sweep_staging`] removes staged files older
+//! than [`STAGING_MAX_AGE`] (a writer that died before its rename); the store
+//! runs it when it opens and its owner's hourly job
+//! ([`PublishedStore::spawn_staging_sweep`]) after that, and it never touches
+//! `.quarantined/`. A live writer
+//! never loses its staged file to a sweep: it renames within
+//! [`WRITER_DEADLINE`] of staging, far below that age, or gives up and
+//! removes the file itself. Keys never name a dot-prefixed segment, so
+//! neither directory is ever read or served.
 //!
-//! A mutable publication ([`PublishedStore::replace`], the asset-bundle
-//! manifests) renames its synced sibling over the key: a reader sees the
-//! previous file or the whole new one, never a partial one, as far as the
-//! filesystem's rename is atomic for readers (local POSIX filesystems; on
-//! NFS only for readers through the same server, nothing more is assumed).
+//! A store admits at most [`QUEUED_MAX`] publications holding at most
+//! [`QUEUED_MAX_BYTES`] at once, from their admission until their staged file
+//! is gone. [`PublishedStore::publish`] and [`PublishedStore::repair`] wait
+//! for admission before staging anything; [`PublishedStore::try_publish`],
+//! for a read-through that can serve without keeping, refuses at once with
+//! [`Overloaded`].
 //!
-//! Keys never name a dot-prefixed segment, so a sibling in progress, a
-//! repair claim (`.<name>.repair-claim`) or a file set aside as corrupt
-//! (`.<name>.corrupt-<uuid>`), is no key. Reading never changes the store:
-//! [`PublishedStore::read_verified`] reports a file that fails its check
-//! absent and leaves it where it is.
+//! Which bytes a key holds is decided by a [`Ledger`], in production
+//! `ops.file_publications` ([`PgLedger`]): one row per `(namespace, key)`
+//! with the SHA-256 and size of the body published there and a generation
+//! that every write of a digest draws anew from a sequence, so a value never
+//! returns. Retiring a key holds its row, removes the file, syncs
+//! the directory and deletes the row in one transaction; a retirement that
+//! fails after its removal leaves a row with no file, which the next
+//! publication refills and the next retirement deletes. A publication of
+//! bytes B:
 //!
-//! A managed repair ([`PublishedStore::repair`]) replaces an immutable key
-//! only when the file there fails the caller's check, and only while it
-//! holds the key's repair claim: a sibling hard-linked into place, which,
-//! like a publication, never replaces an existing name, so of repairs racing
-//! on one key from any replica or process sharing the mount exactly one
-//! holds it. The claim is taken before the key is read, and held through the
-//! check, the write, the sync and the swap: the holder moves the corrupt
-//! file aside (kept as evidence) and links the new bytes in, again without
-//! replacing anything, so a healthy file another writer landed is never
-//! overwritten. [`PublishedStore::retire`] takes the same claim, so nothing
-//! else removes an occupied key during a repair; a plain publication only
-//! ever fills an absent key. A repair that finds healthy bytes keeps them
-//! when identical and refuses with [`Conflict`] when not.
+//! 1. stages and syncs B;
+//! 2. outside any transaction, reads the key's row and hashes the file at
+//!    the key (with the caller's check, when there is one), noting its inode,
+//!    size and modification time from the same open file; a missing file is a
+//!    value of its own. When the row records bytes and the file looks
+//!    missing, the key's directory is listed (a listing asks the server,
+//!    where a lookup may answer from a stale cached miss), and a listed name
+//!    starts the attempt again instead of refilling over another writer's
+//!    file;
+//! 3. in one transaction, reserves the row, locks it `FOR UPDATE` and goes on
+//!    only while its generation is the one read and a reopened file shows the
+//!    noted inode, size and modification time; otherwise it releases the row
+//!    and starts again from 2, at most [`ATTEMPTS`] times before refusing with
+//!    [`Busy`]. No file is read while the row is held, apart from that
+//!    reopen and the check of a rename that reported failure.
 //!
-//! A claim is never taken over by age. A process that stops while holding
-//! one leaves it behind, and every later repair and retirement of that key
-//! refuses with [`RepairClaimed`] (serving and plain publication go on). To
-//! recover, an operator stops every writer of the store, checks the key's
-//! file (and any `.corrupt-` evidence beside it), and removes the claim by
-//! hand. This trades availability of repair for never letting two repairs
-//! swap one key; it assumes only that the shared filesystem makes a hard
-//! link atomic, which local POSIX filesystems and NFS do, not that it offers
-//! working advisory locks or any database lease.
+//! It then decides on what it hashed:
+//!
+//! - no file: B is placed and recorded (a first publication, or the refill
+//!   of a key whose file was lost after its row committed, logged as an
+//!   error when B differs from the lost bytes);
+//! - the file holds B: [`Outcome::Kept`], and the row written if it said
+//!   otherwise (an unrecorded file is adopted);
+//! - a healthy file with other bytes that matches its row, or has no row:
+//!   [`Outcome::Conflict`], the file untouched, and a missing row adopts the
+//!   file (a key without a check adopts any file);
+//! - a file that differs from its row or fails the caller's check: B (which
+//!   passed the caller's check) replaces it.
+//!
+//! A placement writes the new digest and generation into the row, renames
+//! the staged file over the key, syncs the directory and commits. A rename
+//! that reports failure is checked: a target holding exactly B (its size and
+//! SHA-256) took the rename, and the placement commits; anything else rolls
+//! back. A failed directory sync rolls back too: the rename may not survive
+//! a crash, so the row keeps what it said, and the next publication of the
+//! key finds a file that differs from it and repairs one or the other.
+//!
+//! The session keeps an open hold for [`HOLD_IDLE_LIMIT`]; a writer whose hold
+//! is older than [`HOLD_BUDGET`] renames or removes nothing, and right before
+//! a rename or removal it asks its session whether the hold is still kept
+//! ([`Hold::alive`]), answering [`Busy`] when it is not, so a holder that
+//! stalled until its session was ended never acts on a decision another
+//! writer may have overtaken. A hold that waits past [`HOLD_LOCK_WAIT`] for
+//! another holder is [`Busy`] too. A failed release is logged, never the
+//! caller's error. Each publication and retirement runs in a task
+//! of its own: a caller that goes away does not end it half way.
+//!
+//! The row is authoritative; readers serve the file on the mount. A mutable
+//! publication ([`PublishedStore::replace`], the asset-bundle manifests)
+//! renames its synced staged file over the key and records nothing: the
+//! upstream rewrites manifests in place, and the last writer wins. Reading
+//! never changes the store: [`PublishedStore::read_verified`] reports
+//! a file that fails its check absent and leaves it where it is. A read
+//! tells a file that is not there from one it could not read
+//! ([`Unreadable`]): on a mount shared over NFS, a descriptor of a file
+//! another host removed fails its next read (`ESTALE`), so a
+//! read that meets it opens the key once more, and a publication that meets
+//! it while hashing or reopening the key's file starts its attempt again.
 
-use std::io::{Read as _, Write as _};
+use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
+use sha2::{Digest as _, Sha256};
 
 use crate::filecache::valid_rel;
 
+/// The ledger namespace of the asset-bundle publications.
+pub const ASSET_BUNDLES: &str = "asset-bundles";
+/// The ledger namespace of the imposter archive publications.
+pub const IMPOSTERS: &str = "imposters";
+
+/// Publications and retirements one store runs at once: each holds a
+/// database connection while it decides, renames or removes, and syncs.
+const WRITERS: usize = 4;
+
+/// How long the database keeps a hold's idle transaction (its row lock)
+/// before ending the session; far past [`HOLD_BUDGET`].
+pub const HOLD_IDLE_LIMIT: Duration = Duration::from_secs(300);
+
+/// The age past which a hold renames or removes nothing: a writer stalled
+/// this long may be close to losing its lock to [`HOLD_IDLE_LIMIT`].
+pub const HOLD_BUDGET: Duration = Duration::from_secs(120);
+
+/// How many times a publication reads, hashes and holds its key before it
+/// refuses with [`Busy`] because the key kept changing under it.
+pub const ATTEMPTS: usize = 3;
+
+/// The directory under a root where bodies are staged before their rename.
+pub const STAGING_DIR: &str = ".staging";
+
+/// The age past which a staged file is a dead writer's leftover.
+pub const STAGING_MAX_AGE: Duration = Duration::from_secs(24 * 3600);
+/// How often a pod's periodic job runs [`PublishedStore::sweep_staging`].
+pub const STAGING_SWEEP_INTERVAL: Duration = Duration::from_secs(3600);
+
+/// How long a writer may take from staging its bytes to renaming them,
+/// waiting for a writer permit and for the key's hold included; past it the
+/// writer renames nothing and removes its staged file. Far below
+/// [`STAGING_MAX_AGE`], so a sweep, even on a pod whose clock runs hours
+/// ahead of the mount's, never removes a live writer's file.
+pub const WRITER_DEADLINE: Duration = Duration::from_secs(15 * 60);
+
+const _: () = assert!(WRITER_DEADLINE.as_secs() * 16 <= STAGING_MAX_AGE.as_secs());
+
+/// Publications one store admits at once, running or queued behind its
+/// [`WRITERS`] permits, each holding its body in memory and a staged file.
+pub const QUEUED_MAX: usize = 16;
+
+/// The bytes of the publications one store admits at once.
+pub const QUEUED_MAX_BYTES: u64 = 512 << 20;
+
+/// How many times a hold reserves and locks a row that a committing
+/// retirement deleted under it before it gives up.
+const RESERVE_ATTEMPTS: usize = 3;
+
+/// How long a hold waits for another holder of its key before [`Busy`].
+pub const HOLD_LOCK_WAIT: Duration = Duration::from_secs(30);
+
+/// The longest key, in bytes: S3's object key limit, below the row's 2048.
+pub const MAX_KEY_BYTES: usize = 1024;
+
+/// The longest key segment, in bytes: a file name's limit (`NAME_MAX`).
+pub const MAX_SEGMENT_BYTES: usize = 255;
+
+/// What a publication of an immutable key ended with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Published {
-    /// This call published the key.
-    Written,
+pub enum Outcome {
+    /// This call placed its bytes under the key.
+    Placed,
     /// The key already held these very bytes; its file is kept.
     Kept,
+    /// The key holds these other, healthy bytes; nothing was changed but a
+    /// missing row, which now records them.
+    Conflict(Record),
 }
 
-/// An immutable key already holds other bytes than the ones offered.
+/// The key stayed busy: it changed under every one of a writer's
+/// [`ATTEMPTS`], another hold kept it past the lock wait, or the writer lost
+/// its hold before acting. Nothing was placed or removed, and a later writer
+/// may try again.
 #[derive(Debug)]
-pub struct Conflict(pub String);
+pub struct Busy(pub String);
 
-impl std::fmt::Display for Conflict {
+impl std::fmt::Display for Busy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} is busy; nothing was placed or removed", self.0)
+    }
+}
+
+impl std::error::Error for Busy {}
+
+/// A key's file could not be read: an I/O fault on it or on its path, or a
+/// link where a directory or the file belongs. The key may be published, so
+/// a reader answers an error, never a miss.
+#[derive(Debug)]
+pub struct Unreadable(pub String);
+
+impl std::fmt::Display for Unreadable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the published file of {} could not be read", self.0)
+    }
+}
+
+impl std::error::Error for Unreadable {}
+
+/// [`PublishedStore::try_publish`] found the store already holding
+/// [`QUEUED_MAX`] publications or [`QUEUED_MAX_BYTES`]; nothing was staged,
+/// and a later publication may try again.
+#[derive(Debug)]
+pub struct Overloaded(pub String);
+
+impl std::fmt::Display for Overloaded {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{} is already published with other bytes; refusing to overwrite it",
+            "{}: the store already holds its most publications at once; nothing was placed",
             self.0
         )
     }
 }
 
-impl std::error::Error for Conflict {}
+impl std::error::Error for Overloaded {}
 
-/// The key's repair claim is held: by a repair in progress, or left by one
-/// that stopped (see the module docs for the operator's recovery).
-#[derive(Debug)]
-pub struct RepairClaimed(pub PathBuf);
+/// What the ledger records for a key: the digest and size of its body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Record {
+    pub sha256: [u8; 32],
+    pub size: u64,
+}
 
-impl std::fmt::Display for RepairClaimed {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{} is held by another repair or was left by one that stopped; \
-             it is never taken over: stop the store's writers, check the key and remove it by hand",
-            self.0.display()
-        )
+impl Record {
+    pub fn of(bytes: &[u8]) -> Self {
+        Self {
+            sha256: Sha256::digest(bytes).into(),
+            size: bytes.len() as u64,
+        }
     }
 }
 
-impl std::error::Error for RepairClaimed {}
-
-/// A held repair claim: its path and the file this holder linked there.
-struct Claim {
-    path: PathBuf,
-    id: FileId,
+/// A key's committed row: its record and the generation that wrote it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Row {
+    pub record: Record,
+    pub generation: i64,
 }
+
+/// The authority over which bytes each immutable key holds.
+#[async_trait::async_trait]
+pub trait Ledger: Send + Sync + std::fmt::Debug {
+    /// The key's committed row, read without a lock: a holder's uncommitted
+    /// writes are not seen and do not delay the read.
+    async fn read(&self, namespace: &str, key: &str) -> Result<Option<Row>>;
+    /// Holds `(namespace, key)` against every other holder of it, on any
+    /// replica, until the hold is settled or dropped (dropping it changes
+    /// nothing), and reports what was recorded before.
+    async fn hold(&self, namespace: &str, key: &str) -> Result<Box<dyn Hold>>;
+}
+
+/// A held key of a [`Ledger`].
+#[async_trait::async_trait]
+pub trait Hold: Send {
+    /// The key's committed row when the hold was taken.
+    fn row(&self) -> Option<Row>;
+    /// Writes `record` for the key under a new generation, effective only
+    /// once committed.
+    async fn set(&mut self, record: Record) -> Result<()>;
+    /// Makes what [`Hold::set`] wrote effective and releases the key.
+    async fn commit(self: Box<Self>) -> Result<()>;
+    /// Releases the key, discarding anything set.
+    async fn release(self: Box<Self>) -> Result<()>;
+    /// Deletes the key's committed row and releases it.
+    async fn delete(self: Box<Self>) -> Result<()>;
+    /// Fails when the hold is no longer kept (its session ended): asked
+    /// right before a rename or removal.
+    async fn alive(&mut self) -> Result<()> {
+        Ok(())
+    }
+    /// Records `record` for the key and releases it.
+    async fn record(mut self: Box<Self>, record: Record) -> Result<()> {
+        self.set(record).await?;
+        self.commit().await
+    }
+}
+
+/// The production ledger: `ops.file_publications`, one row per key, locked
+/// `FOR UPDATE` for the length of a hold, its generations drawn from
+/// `ops.file_publication_generation`.
+#[derive(Clone, Debug)]
+pub struct PgLedger {
+    pool: sqlx::PgPool,
+    lock_wait: Duration,
+}
+
+impl PgLedger {
+    pub fn new(pool: sqlx::PgPool) -> Self {
+        Self {
+            pool,
+            lock_wait: HOLD_LOCK_WAIT,
+        }
+    }
+
+    /// This ledger with another [`HOLD_LOCK_WAIT`].
+    #[cfg(test)]
+    pub(crate) fn with_lock_wait(mut self, wait: Duration) -> Self {
+        self.lock_wait = wait;
+        self
+    }
+}
+
+/// A hold's statement error: [`Busy`] when it waited past its lock wait
+/// (`lock_not_available`), otherwise the error with `what` as context.
+fn hold_error(e: sqlx::Error, namespace: &str, key: &str, what: &str) -> anyhow::Error {
+    match &e {
+        sqlx::Error::Database(db) if db.code().as_deref() == Some("55P03") => {
+            anyhow::Error::from(Busy(format!("{namespace}/{key}"))).context(format!("{what}: {e}"))
+        }
+        _ => anyhow::Error::from(e).context(format!("{what} of {namespace}/{key}")),
+    }
+}
+
+/// A row's columns: digest, size and generation.
+type Columns = (Option<Vec<u8>>, Option<i64>, i64);
+
+/// A row's columns as a [`Row`]; `None` for a reserved row with no digest.
+fn row_of(namespace: &str, key: &str, (sha256, size, generation): Columns) -> Result<Option<Row>> {
+    let (Some(sha256), Some(size)) = (sha256, size) else {
+        return Ok(None);
+    };
+    Ok(Some(Row {
+        record: Record {
+            sha256: sha256
+                .try_into()
+                .map_err(|_| anyhow::anyhow!("{namespace}/{key}: a digest of another length"))?,
+            size: u64::try_from(size).context("a negative recorded size")?,
+        },
+        generation,
+    }))
+}
+
+#[async_trait::async_trait]
+impl Ledger for PgLedger {
+    async fn read(&self, namespace: &str, key: &str) -> Result<Option<Row>> {
+        let row: Option<Columns> = sqlx::query_as(
+            "SELECT sha256, size, generation \
+             FROM ops.file_publications WHERE namespace = $1 AND key = $2",
+        )
+        .bind(namespace)
+        .bind(key)
+        .fetch_optional(&self.pool)
+        .await
+        .with_context(|| format!("reading the publication row of {namespace}/{key}"))?;
+        match row {
+            Some(columns) => row_of(namespace, key, columns),
+            None => Ok(None),
+        }
+    }
+
+    async fn hold(&self, namespace: &str, key: &str) -> Result<Box<dyn Hold>> {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .context("opening a publication hold")?;
+        // How long a publication waits for another writer's hold on its key,
+        // and how long the session keeps this hold while its file work runs
+        // (the pool's own idle limit is 30 s).
+        sqlx::query(
+            "SELECT set_config('lock_timeout', $1, true), \
+                    set_config('idle_in_transaction_session_timeout', $2, true)",
+        )
+        .bind(format!("{}ms", self.lock_wait.as_millis()))
+        .bind(format!("{}s", HOLD_IDLE_LIMIT.as_secs()))
+        .execute(&mut *tx)
+        .await?;
+        // A row to lock even for a key never published; uncommitted, it
+        // disappears again with a hold dropped unsettled. A retirement that
+        // commits while the SELECT waits leaves no row: reserve again.
+        let mut held = None;
+        for _ in 0..RESERVE_ATTEMPTS {
+            sqlx::query(
+                "INSERT INTO ops.file_publications (namespace, key) VALUES ($1, $2) \
+                 ON CONFLICT (namespace, key) DO NOTHING",
+            )
+            .bind(namespace)
+            .bind(key)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| hold_error(e, namespace, key, "reserving the publication row"))?;
+            held = sqlx::query_as::<_, Columns>(
+                "SELECT sha256, size, generation \
+                 FROM ops.file_publications WHERE namespace = $1 AND key = $2 FOR UPDATE",
+            )
+            .bind(namespace)
+            .bind(key)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| hold_error(e, namespace, key, "holding the publication row"))?;
+            if held.is_some() {
+                break;
+            }
+        }
+        let Some(columns) = held else {
+            return Err(
+                anyhow::Error::from(Busy(format!("{namespace}/{key}"))).context(format!(
+                    "the publication row was deleted under {RESERVE_ATTEMPTS} holds"
+                )),
+            );
+        };
+        let row = row_of(namespace, key, columns)?;
+        Ok(Box::new(PgHold {
+            tx,
+            namespace: namespace.to_string(),
+            key: key.to_string(),
+            row,
+        }))
+    }
+}
+
+struct PgHold {
+    tx: sqlx::Transaction<'static, sqlx::Postgres>,
+    namespace: String,
+    key: String,
+    row: Option<Row>,
+}
+
+#[async_trait::async_trait]
+impl Hold for PgHold {
+    fn row(&self) -> Option<Row> {
+        self.row
+    }
+
+    async fn set(&mut self, record: Record) -> Result<()> {
+        sqlx::query(
+            "UPDATE ops.file_publications SET sha256 = $3, size = $4, \
+                    generation = nextval('ops.file_publication_generation'), published_at = now() \
+             WHERE namespace = $1 AND key = $2",
+        )
+        .bind(&self.namespace)
+        .bind(&self.key)
+        .bind(record.sha256.as_slice())
+        .bind(i64::try_from(record.size).context("a body too large to record")?)
+        .execute(&mut *self.tx)
+        .await?;
+        Ok(())
+    }
+
+    async fn commit(self: Box<Self>) -> Result<()> {
+        self.tx.commit().await.context("committing a publication")
+    }
+
+    async fn alive(&mut self) -> Result<()> {
+        sqlx::query("SELECT 1")
+            .execute(&mut *self.tx)
+            .await
+            .with_context(|| {
+                format!(
+                    "the publication hold of {}/{} was lost",
+                    self.namespace, self.key
+                )
+            })?;
+        Ok(())
+    }
+
+    async fn release(self: Box<Self>) -> Result<()> {
+        self.tx
+            .rollback()
+            .await
+            .context("releasing a publication hold")
+    }
+
+    async fn delete(mut self: Box<Self>) -> Result<()> {
+        sqlx::query("DELETE FROM ops.file_publications WHERE namespace = $1 AND key = $2")
+            .bind(&self.namespace)
+            .bind(&self.key)
+            .execute(&mut *self.tx)
+            .await?;
+        self.tx.commit().await.context("committing a retirement")
+    }
+}
+
+/// A check the caller's bytes and a found file must pass.
+pub type Verify = Arc<VerifyFn>;
+
+/// A check of a published file's bytes.
+pub type VerifyFn = dyn Fn(&[u8]) -> Result<()> + Send + Sync;
 
 #[derive(Clone, Debug)]
 pub struct PublishedStore {
     root: PathBuf,
+    namespace: &'static str,
+    ledger: Arc<dyn Ledger>,
+    writers: Arc<tokio::sync::Semaphore>,
+    queue: Arc<Queue>,
+    writer_deadline: Duration,
+    #[cfg(test)]
+    faults: Arc<Faults>,
 }
 
-/// A published key: a valid relative path ([`valid_rel`]) none of whose
-/// segments starts with a dot, so no key names a sibling in progress.
+/// The publications a store admits: one permit of `count` each, and one
+/// permit of `bytes` per body byte (a body larger than the whole bound
+/// takes all of them, so it waits for an empty queue rather than forever).
+#[derive(Debug)]
+struct Queue {
+    count: Arc<tokio::sync::Semaphore>,
+    bytes: Arc<tokio::sync::Semaphore>,
+    max_bytes: u32,
+}
+
+impl Queue {
+    fn new(count: usize, max_bytes: u64) -> Self {
+        let max_bytes = u32::try_from(max_bytes).unwrap_or(u32::MAX);
+        Self {
+            count: Arc::new(tokio::sync::Semaphore::new(count)),
+            bytes: Arc::new(tokio::sync::Semaphore::new(max_bytes as usize)),
+            max_bytes,
+        }
+    }
+}
+
+/// One admitted publication's share of its store's [`Queue`], given back
+/// when dropped.
+struct Admitted {
+    _count: tokio::sync::OwnedSemaphorePermit,
+    _bytes: Option<tokio::sync::OwnedSemaphorePermit>,
+}
+
+/// File faults a test injects into a store's placement.
+#[cfg(test)]
+#[derive(Debug, Default)]
+pub(crate) struct Faults {
+    /// One of the `RENAME_*` values.
+    pub(crate) rename: std::sync::atomic::AtomicU8,
+    pub(crate) dir_sync_fails: std::sync::atomic::AtomicBool,
+    /// Attempts whose lookups of the key (the hash and the reopen) report it
+    /// missing whatever is there, as a stale cached miss on a network mount
+    /// does; the directory listing still sees the truth.
+    pub(crate) stale_absent: std::sync::atomic::AtomicUsize,
+    /// Parks a writer holding its key right before its rename or removal.
+    pub(crate) before_file_work: Pause,
+    /// A retirement fails right after it removes the file, as a crash there.
+    pub(crate) fail_after_unlink: std::sync::atomic::AtomicBool,
+    /// Opens of a present key by [`PublishedStore::read_blocking`] that fail
+    /// with `ESTALE`.
+    pub(crate) read_fails: std::sync::atomic::AtomicUsize,
+    /// Hashes of a present key by a publication that fail with `ESTALE`
+    /// after their open.
+    pub(crate) hash_read_fails: std::sync::atomic::AtomicUsize,
+    /// Reopens of a present key under a hold that fail with `ESTALE`.
+    pub(crate) reopen_fails: std::sync::atomic::AtomicUsize,
+}
+
+#[cfg(test)]
+impl Faults {
+    /// Spends one of `count`'s faults, if any is left.
+    fn spend(count: &std::sync::atomic::AtomicUsize) -> std::io::Result<()> {
+        use std::sync::atomic::Ordering::SeqCst;
+        match count.try_update(SeqCst, SeqCst, |n| n.checked_sub(1)) {
+            Ok(_) => Err(std::io::Error::from_raw_os_error(libc::ESTALE)),
+            Err(_) => Ok(()),
+        }
+    }
+}
+
+/// A one-shot point where a test parks a task and resumes it.
+#[cfg(test)]
+#[derive(Debug, Default)]
+pub(crate) struct Pause {
+    armed: std::sync::atomic::AtomicBool,
+    reached: tokio::sync::Notify,
+    resume: tokio::sync::Notify,
+}
+
+#[cfg(test)]
+impl Pause {
+    pub(crate) fn arm(&self) {
+        self.armed.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Waits until a task parks here.
+    pub(crate) async fn reached(&self) {
+        self.reached.notified().await;
+    }
+
+    pub(crate) fn resume(&self) {
+        self.resume.notify_one();
+    }
+
+    async fn hit(&self) {
+        if self.armed.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            self.reached.notify_one();
+            self.resume.notified().await;
+        }
+    }
+}
+
+/// The rename takes effect, then reports failure (a retried NFS rename).
+#[cfg(test)]
+pub(crate) const RENAME_REPORTS_FAILURE: u8 = 1;
+/// The rename fails and takes no effect.
+#[cfg(test)]
+pub(crate) const RENAME_FAILS: u8 = 2;
+
+/// A published key: a valid relative path ([`valid_rel`]) of at most
+/// [`MAX_KEY_BYTES`], none of whose segments starts with a dot (so no key
+/// names `.staging/` or `.quarantined/`) or is longer than
+/// [`MAX_SEGMENT_BYTES`].
 pub fn valid_key(rel: &str) -> bool {
-    valid_rel(rel) && rel.split('/').all(|seg| !seg.starts_with('.'))
+    valid_rel(rel)
+        && rel.len() <= MAX_KEY_BYTES
+        && rel
+            .split('/')
+            .all(|seg| !seg.starts_with('.') && seg.len() <= MAX_SEGMENT_BYTES)
 }
 
 /// `path` as the filesystem resolves it: its deepest existing ancestor
@@ -176,17 +673,112 @@ pub fn overlapping(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// A key's path is taken by something no key's file can lie under or at: a
+/// file where a directory belongs, or a directory where the file belongs.
+/// The key provably has no file; a link there proves nothing.
+#[derive(Debug)]
+struct Occupied;
+
+impl std::fmt::Display for Occupied {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the key's path is occupied")
+    }
+}
+
+impl std::error::Error for Occupied {}
+
 /// What lies at a key's path.
 enum Entry {
     Absent,
     File(PathBuf),
 }
 
+/// A file at a key as one open of it saw it: what a later reopen compares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Seen {
+    Absent,
+    File {
+        dev: u64,
+        ino: u64,
+        size: u64,
+        mtime: (i64, i64),
+    },
+}
+
+impl Seen {
+    fn of(md: &std::fs::Metadata) -> Self {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            Self::File {
+                dev: md.dev(),
+                ino: md.ino(),
+                size: md.size(),
+                mtime: (md.mtime(), md.mtime_nsec()),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let mtime = md
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| (d.as_secs() as i64, i64::from(d.subsec_nanos())))
+                .unwrap_or_default();
+            Self::File {
+                dev: 0,
+                ino: 0,
+                size: md.len(),
+                mtime,
+            }
+        }
+    }
+}
+
+/// A file found at a key, hashed outside the hold.
+#[derive(Clone, Copy, Debug)]
+struct Found {
+    record: Record,
+    /// Whether it passes the caller's check (always, without one).
+    passes: bool,
+}
+
+/// What a writer holding a key decided.
+enum Decision {
+    /// Its bytes go over the key.
+    Place,
+    /// The key already held its bytes.
+    Kept,
+    /// The key holds these other, healthy bytes.
+    Conflict(Record),
+}
+
+/// Releases `hold`; a failed release is logged, never the caller's error:
+/// the dropped transaction rolls back and its session ends.
+async fn let_go(hold: Box<dyn Hold>, rel: &str) {
+    if let Err(e) = hold.release().await {
+        tracing::warn!(key = rel, error = %format!("{e:#}"), "releasing a publication hold failed");
+    }
+}
+
+/// Runs blocking filesystem work off the async workers.
+async fn blocking<T, F>(work: F) -> Result<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T> + Send + 'static,
+{
+    tokio::task::spawn_blocking(work)
+        .await
+        .context("publication task")?
+}
+
 impl PublishedStore {
-    /// Opens the existing directory at the absolute `root`; a missing,
-    /// relative or non-directory root is an error (the operator provisions
-    /// the durable mount, the node never invents one).
-    pub fn open(root: PathBuf) -> Result<Self> {
+    /// Opens the existing directory at the absolute `root` as the ledger
+    /// namespace `namespace`; a missing, relative or non-directory root is an
+    /// error (the operator provisions the durable mount, the node never
+    /// invents one). Sweeps old staged files, best effort: a read-only
+    /// mount still opens.
+    pub fn open(root: PathBuf, namespace: &'static str, ledger: Arc<dyn Ledger>) -> Result<Self> {
         anyhow::ensure!(
             root.is_absolute(),
             "a publication directory must be absolute: {}",
@@ -203,7 +795,20 @@ impl PublishedStore {
             "the publication directory {} is no directory",
             root.display()
         );
-        Ok(Self { root: real })
+        let store = Self {
+            root: real,
+            namespace,
+            ledger,
+            writers: Arc::new(tokio::sync::Semaphore::new(WRITERS)),
+            queue: Arc::new(Queue::new(QUEUED_MAX, QUEUED_MAX_BYTES)),
+            writer_deadline: WRITER_DEADLINE,
+            #[cfg(test)]
+            faults: Arc::default(),
+        };
+        if let Err(e) = store.sweep_staging() {
+            tracing::warn!(root = %store.root.display(), error = %format!("{e:#}"), "sweeping the publication staging directory failed");
+        }
+        Ok(store)
     }
 
     /// The canonical root.
@@ -212,10 +817,85 @@ impl PublishedStore {
     }
 
     /// The file of `rel`; `None` for a key that is no valid published key.
-    /// Lexical only: [`Self::read`], [`Self::publish`], [`Self::replace`]
-    /// and [`Self::retire`] check the segments on the filesystem.
+    /// Lexical only: reads, publications and retirements check the segments
+    /// on the filesystem.
     pub fn path(&self, rel: &str) -> Option<PathBuf> {
         valid_key(rel).then(|| self.root.join(rel))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn faults(&self) -> &Faults {
+        &self.faults
+    }
+
+    /// This store with another [`WRITER_DEADLINE`].
+    #[cfg(test)]
+    pub(crate) fn with_writer_deadline(mut self, deadline: Duration) -> Self {
+        self.writer_deadline = deadline;
+        self
+    }
+
+    /// This store with other [`QUEUED_MAX`] and [`QUEUED_MAX_BYTES`].
+    #[cfg(test)]
+    pub(crate) fn with_queue_limits(mut self, count: usize, bytes: u64) -> Self {
+        self.queue = Arc::new(Queue::new(count, bytes));
+        self
+    }
+
+    /// The writer permits, for a test to take them all.
+    #[cfg(test)]
+    pub(crate) fn writers(&self) -> &Arc<tokio::sync::Semaphore> {
+        &self.writers
+    }
+
+    /// Admits a publication of `len` bytes: waits for room, or with
+    /// `refuse` answers [`Overloaded`] at once when there is none (and for a
+    /// body larger than the whole bound).
+    async fn admit(&self, rel: &str, len: usize, refuse: bool) -> Result<Admitted> {
+        let queue = &self.queue;
+        let overloaded = || anyhow::Error::from(Overloaded(rel.to_string()));
+        let want = u32::try_from(len).unwrap_or(u32::MAX);
+        if refuse {
+            if want > queue.max_bytes {
+                return Err(overloaded());
+            }
+            let count = queue
+                .count
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| overloaded())?;
+            let bytes = match want {
+                0 => None,
+                want => Some(
+                    queue
+                        .bytes
+                        .clone()
+                        .try_acquire_many_owned(want)
+                        .map_err(|_| overloaded())?,
+                ),
+            };
+            return Ok(Admitted {
+                _count: count,
+                _bytes: bytes,
+            });
+        }
+        let closed = "publication admissions closed";
+        let count = queue.count.clone().acquire_owned().await.context(closed)?;
+        let bytes = match want.min(queue.max_bytes) {
+            0 => None,
+            want => Some(
+                queue
+                    .bytes
+                    .clone()
+                    .acquire_many_owned(want)
+                    .await
+                    .context(closed)?,
+            ),
+        };
+        Ok(Admitted {
+            _count: count,
+            _bytes: bytes,
+        })
     }
 
     /// Resolves `rel` beneath the root without following any link: every
@@ -231,11 +911,17 @@ impl PublishedStore {
             dir.push(seg);
             match std::fs::symlink_metadata(&dir) {
                 Ok(md) if md.file_type().is_dir() => {}
-                Ok(_) => anyhow::bail!(
-                    "{} is a link or a file, not a directory of {}",
-                    dir.display(),
-                    self.root.display()
-                ),
+                Ok(md) => {
+                    let refused = format!(
+                        "{} is a link or a file, not a directory of {}",
+                        dir.display(),
+                        self.root.display()
+                    );
+                    return Err(match md.file_type().is_symlink() {
+                        true => anyhow::anyhow!(refused),
+                        false => anyhow::Error::new(Occupied).context(refused),
+                    });
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                     if !create {
                         return Ok(Entry::Absent);
@@ -259,138 +945,551 @@ impl PublishedStore {
         }
         match std::fs::symlink_metadata(&target) {
             Ok(md) if md.file_type().is_file() => Ok(Entry::File(target)),
-            Ok(_) => anyhow::bail!("{} is a link or a directory, not a file", target.display()),
+            Ok(md) => {
+                let refused = format!("{} is a link or a directory, not a file", target.display());
+                Err(match md.file_type().is_symlink() {
+                    true => anyhow::anyhow!(refused),
+                    false => anyhow::Error::new(Occupied).context(refused),
+                })
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Entry::Absent),
             Err(e) => Err(e).with_context(|| format!("inspecting {}", target.display())),
         }
     }
 
+    /// Whether a lookup by path finds the key's file. On a shared mount it
+    /// may answer from a cached attribute.
     pub fn contains(&self, rel: &str) -> bool {
         matches!(self.entry(rel, false), Ok(Entry::File(_)))
     }
 
-    /// The published bytes; `None` when absent, unreadable, behind a link
-    /// or no valid key.
-    pub fn read_blocking(&self, rel: &str) -> Option<Vec<u8>> {
+    /// The published bytes; `None` when the key has no file, can have none
+    /// (a file where one of its directories belongs, a directory in its
+    /// place) or is no valid key. A file that could not be read, or a link
+    /// in its place or path,
+    /// is [`Unreadable`]. A read that fails with `ESTALE` (the file was
+    /// removed or replaced by another host) resolves and opens the key once
+    /// more: a retired key then reads absent, a replaced one its new file.
+    pub fn read_blocking(&self, rel: &str) -> Result<Option<Vec<u8>>> {
+        if self.path(rel).is_none() {
+            return Ok(None);
+        }
+        let read = match self.read_once(rel) {
+            Err(e)
+                if e.chain()
+                    .any(|cause| cause.downcast_ref().is_some_and(stale)) =>
+            {
+                tracing::debug!(key = rel, "published file went stale; reading it again");
+                self.read_once(rel)
+            }
+            read => read,
+        };
+        read.map_err(|e| {
+            tracing::warn!(key = rel, error = %format!("{e:#}"), "published file unreadable");
+            e.context(Unreadable(rel.to_string()))
+        })
+    }
+
+    /// One resolve, open and whole read of `rel`.
+    fn read_once(&self, rel: &str) -> Result<Option<Vec<u8>>> {
         let path = match self.entry(rel, false) {
             Ok(Entry::File(path)) => path,
-            Ok(Entry::Absent) => return None,
-            Err(e) => {
-                tracing::warn!(key = rel, error = %format!("{e:#}"), "published key refused");
-                return None;
-            }
+            Ok(Entry::Absent) => return Ok(None),
+            Err(e) if e.is::<Occupied>() => return Ok(None),
+            Err(e) => return Err(e),
         };
         let read = || -> std::io::Result<Vec<u8>> {
-            let mut bytes = Vec::new();
-            open_no_follow(&path)?.read_to_end(&mut bytes)?;
-            Ok(bytes)
+            #[cfg(test)]
+            Faults::spend(&self.faults.read_fails)?;
+            read_all(open_no_follow(&path)?)
         };
         match read() {
-            Ok(bytes) => Some(bytes),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => {
-                tracing::warn!(path = %path.display(), error = %e, "published file unreadable");
-                None
-            }
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
         }
     }
 
     /// [`Self::read_blocking`] off the async runtime.
-    pub async fn read(&self, rel: &str) -> Option<Vec<u8>> {
+    pub async fn read(&self, rel: &str) -> Result<Option<Vec<u8>>> {
         let store = self.clone();
-        let rel = rel.to_string();
-        tokio::task::spawn_blocking(move || store.read_blocking(&rel))
+        let key = rel.to_string();
+        tokio::task::spawn_blocking(move || store.read_blocking(&key))
             .await
-            .ok()
-            .flatten()
+            .map_err(|e| anyhow::Error::from(e).context(Unreadable(rel.to_string())))?
     }
 
     /// The published bytes when `verify` accepts them. A file it refuses is
     /// reported absent and left in place: a read never changes the store,
-    /// and only a [`Self::repair`] replaces a corrupt file.
-    pub async fn read_verified<V>(&self, rel: &str, verify: V) -> Option<Vec<u8>>
+    /// and only a [`Self::repair`] replaces a corrupt file. A file that
+    /// could not be read is [`Unreadable`], as in [`Self::read_blocking`].
+    pub async fn read_verified<V>(&self, rel: &str, verify: V) -> Result<Option<Vec<u8>>>
     where
         V: FnOnce(&[u8]) -> Result<()> + Send + 'static,
     {
         let store = self.clone();
-        let rel = rel.to_string();
+        let key = rel.to_string();
         tokio::task::spawn_blocking(move || {
-            let bytes = store.read_blocking(&rel)?;
+            let Some(bytes) = store.read_blocking(&key)? else {
+                return Ok(None);
+            };
             match verify(&bytes) {
-                Ok(()) => Some(bytes),
+                Ok(()) => Ok(Some(bytes)),
                 Err(e) => {
-                    tracing::error!(key = %rel, error = %format!("{e:#}"), "published file failed verification, not served");
-                    None
+                    tracing::error!(key = %key, error = %format!("{e:#}"), "published file failed verification, not served");
+                    Ok(None)
                 }
             }
         })
         .await
-        .ok()
-        .flatten()
+        .map_err(|e| anyhow::Error::from(e).context(Unreadable(rel.to_string())))?
+    }
+
+    /// What the ledger records for `rel`: a plain read of its row, no lock.
+    pub async fn recorded(&self, rel: &str) -> Result<Option<Record>> {
+        Ok(self
+            .ledger
+            .read(self.namespace, rel)
+            .await?
+            .map(|row| row.record))
     }
 
     /// Publishes `bytes`, already verified by the caller, under the
-    /// immutable key `rel` (blocking work; see the module docs): identical
-    /// bytes already there are kept, other bytes refuse with [`Conflict`].
-    pub fn publish(&self, rel: &str, bytes: &[u8]) -> Result<Published> {
-        if let Entry::File(_) = self.entry(rel, false)? {
-            return self.compare(rel, bytes);
-        }
-        let Entry::Absent = self.entry(rel, true)? else {
-            return self.compare(rel, bytes);
-        };
-        let target = self.root.join(rel);
-        let parent = target.parent().context("a published key has a parent")?;
-        let sibling = self.sibling(&target, "publishing");
-        let linked = write_synced(&sibling, bytes)
-            .and_then(|()| std::fs::hard_link(&sibling, &target).map_err(anyhow::Error::from));
-        let _ = std::fs::remove_file(&sibling);
-        match linked {
-            Ok(()) => {
-                sync_dir(parent).with_context(|| format!("syncing {}", parent.display()))?;
-                Ok(Published::Written)
-            }
-            Err(e)
-                if e.downcast_ref::<std::io::Error>()
-                    .is_some_and(|e| e.kind() == std::io::ErrorKind::AlreadyExists) =>
-            {
-                self.compare(rel, bytes)
-            }
-            Err(e) => Err(e).with_context(|| format!("publishing {}", target.display())),
-        }
+    /// immutable key `rel` (see the module docs), in a task of its own:
+    /// identical bytes already there are kept, other healthy bytes are a
+    /// [`Outcome::Conflict`], and a file that no longer matches its own
+    /// record is replaced. A key that changed under every attempt is
+    /// [`Busy`]. Waits, before staging anything, while the store already
+    /// holds its most publications.
+    pub async fn publish(&self, rel: &str, bytes: bytes::Bytes) -> Result<Outcome> {
+        self.settle_detached(rel, bytes, None, false).await
     }
 
-    fn compare(&self, rel: &str, bytes: &[u8]) -> Result<Published> {
-        match self.read_blocking(rel) {
-            Some(existing) if existing == bytes => Ok(Published::Kept),
-            Some(_) => Err(Conflict(rel.to_string()).into()),
-            None => anyhow::bail!("{rel} exists but cannot be read back"),
-        }
+    /// [`Self::publish`] for a read-through that serves its body either way:
+    /// a store that already holds its most publications refuses at once with
+    /// [`Overloaded`], nothing staged.
+    pub async fn try_publish(&self, rel: &str, bytes: bytes::Bytes) -> Result<Outcome> {
+        self.settle_detached(rel, bytes, None, true).await
     }
 
-    /// [`Self::publish`] off the async runtime.
-    pub async fn publish_async(&self, rel: &str, bytes: bytes::Bytes) -> Result<Published> {
+    /// [`Self::publish`] from a blocking thread of the runtime (a bake
+    /// harvest, an import), never from an async task.
+    pub fn publish_blocking(&self, rel: &str, bytes: &[u8]) -> Result<Outcome> {
+        tokio::runtime::Handle::current()
+            .block_on(self.publish(rel, bytes::Bytes::copy_from_slice(bytes)))
+    }
+
+    /// Publishes `bytes` under the immutable key `rel` like [`Self::publish`],
+    /// with `verify` as the key's check: a file there that `verify` refuses
+    /// is replaced, and an unrecorded one it accepts is adopted. `bytes` must
+    /// pass `verify` themselves, or nothing is touched.
+    pub async fn repair<V>(&self, rel: &str, bytes: bytes::Bytes, verify: V) -> Result<Outcome>
+    where
+        V: Fn(&[u8]) -> Result<()> + Send + Sync + 'static,
+    {
+        self.settle_detached(rel, bytes, Some(Arc::new(verify)), false)
+            .await
+    }
+
+    /// [`Self::settle`] in a task of its own, run to its end even when the
+    /// caller is dropped, so a hold is never released while its rename runs
+    /// and a staged file is always removed. Admitted first ([`Self::admit`]),
+    /// before anything is staged; the admission ends once the staged file is
+    /// gone.
+    async fn settle_detached(
+        &self,
+        rel: &str,
+        bytes: bytes::Bytes,
+        verify: Option<Verify>,
+        refuse: bool,
+    ) -> Result<Outcome> {
+        let admitted = self.admit(rel, bytes.len(), refuse).await?;
         let store = self.clone();
         let rel = rel.to_string();
-        tokio::task::spawn_blocking(move || store.publish(&rel, &bytes))
+        tokio::spawn(async move {
+            let _admitted = admitted;
+            store.settle(&rel, bytes, verify).await
+        })
+        .await
+        .context("publication task")?
+    }
+
+    async fn settle(
+        &self,
+        rel: &str,
+        bytes: bytes::Bytes,
+        verify: Option<Verify>,
+    ) -> Result<Outcome> {
+        if let Some(verify) = &verify {
+            verify(&bytes).with_context(|| {
+                format!("refusing to publish {rel} with bytes that fail their check")
+            })?;
+        }
+        anyhow::ensure!(valid_key(rel), "invalid published key {rel:?}");
+        let offered = Record::of(&bytes);
+        // Started before staging: the staged file is never older than this.
+        let deadline = std::time::Instant::now() + self.writer_deadline;
+        // The bytes are on the mount before the key is read or held.
+        let staged = {
+            let store = self.clone();
+            let rel = rel.to_string();
+            blocking(move || {
+                store.entry(&rel, true)?;
+                store.stage(&bytes)
+            })
+            .await?
+        };
+        let settled = self
+            .settle_staged(rel, &staged, offered, verify, deadline)
+            .await;
+        // Renamed into place, the staged file is gone; otherwise it goes now.
+        let _ = blocking(move || {
+            match std::fs::remove_file(&staged) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    tracing::warn!(path = %staged.display(), error = %e, "staged publication left behind");
+                }
+                _ => {}
+            }
+            Ok(())
+        })
+        .await;
+        settled
+    }
+
+    async fn settle_staged(
+        &self,
+        rel: &str,
+        staged: &Path,
+        offered: Record,
+        verify: Option<Verify>,
+        deadline: std::time::Instant,
+    ) -> Result<Outcome> {
+        let late = || {
+            anyhow::anyhow!(
+                "the publication of {rel} passed its {:?} deadline; nothing was placed",
+                self.writer_deadline
+            )
+        };
+        for attempt in 1..=ATTEMPTS {
+            let stale = self.stale_lookup();
+            // Outside any transaction: the row, then the file.
+            let read = self.ledger.read(self.namespace, rel).await?;
+            let hashed = {
+                let store = self.clone();
+                let (rel, verify) = (rel.to_string(), verify.clone());
+                blocking(move || store.hash_found(&rel, verify.as_deref(), stale)).await?
+            };
+            let Some((seen, found)) = hashed else {
+                tracing::debug!(
+                    key = rel,
+                    attempt,
+                    "published file removed or replaced while it was hashed; starting again"
+                );
+                continue;
+            };
+            // A recorded file that looks missing may be a stale cached miss;
+            // the listing comes after the row read, so a later placement
+            // still shows as a changed generation.
+            if read.is_some() && seen == Seen::Absent && {
+                let store = self.clone();
+                let rel = rel.to_string();
+                blocking(move || store.listed(&rel)).await?
+            } {
+                tracing::debug!(
+                    key = rel,
+                    attempt,
+                    "a recorded file looked missing but is listed; starting again"
+                );
+                continue;
+            }
+            let _permit = match tokio::time::timeout_at(
+                tokio::time::Instant::from_std(deadline),
+                self.writers.acquire(),
+            )
             .await
-            .context("publication task")?
+            {
+                Ok(permit) => permit.context("publication writers closed")?,
+                Err(_) => return Err(late()),
+            };
+            let mut hold = self.ledger.hold(self.namespace, rel).await?;
+            let held_at = std::time::Instant::now();
+            if hold.row().map(|row| row.generation) != read.map(|row| row.generation) {
+                tracing::debug!(
+                    key = rel,
+                    attempt,
+                    "publication row changed since it was read"
+                );
+                let_go(hold, rel).await;
+                continue;
+            }
+            let reopened = {
+                let store = self.clone();
+                let rel = rel.to_string();
+                blocking(move || store.reopen(&rel, stale)).await
+            };
+            match reopened {
+                Ok(Some(now)) if now == seen => {}
+                Ok(_) => {
+                    tracing::debug!(
+                        key = rel,
+                        attempt,
+                        "published file changed since it was hashed"
+                    );
+                    let_go(hold, rel).await;
+                    continue;
+                }
+                Err(e) => {
+                    let_go(hold, rel).await;
+                    return Err(e);
+                }
+            }
+            let recorded = hold.row().map(|row| row.record);
+            return match decide(rel, offered, recorded, found) {
+                Decision::Place => {
+                    // In the row before the file moves: a failed rename rolls
+                    // it back, and a placed file never stays behind an older
+                    // record.
+                    if let Err(e) = hold.set(offered).await {
+                        let_go(hold, rel).await;
+                        return Err(e);
+                    }
+                    if let Err(e) = self.still_held(&mut hold, rel).await {
+                        let_go(hold, rel).await;
+                        return Err(e);
+                    }
+                    let store = self.clone();
+                    let (key, staged) = (rel.to_string(), staged.to_path_buf());
+                    let late = late();
+                    let placed = blocking(move || {
+                        anyhow::ensure!(
+                            held_at.elapsed() < HOLD_BUDGET,
+                            "the publication hold of {key} is too old to place its bytes"
+                        );
+                        if std::time::Instant::now() >= deadline {
+                            return Err(late);
+                        }
+                        store.place(&key, &staged, offered)
+                    })
+                    .await;
+                    if let Err(e) = placed {
+                        let_go(hold, rel).await;
+                        return Err(e);
+                    }
+                    if let Err(e) = hold.commit().await {
+                        tracing::error!(
+                            key = rel,
+                            error = %format!("{e:#}"),
+                            "a placed publication was not recorded; the next publication of the key repairs it"
+                        );
+                        return Err(e.context(format!("recording the publication of {rel}")));
+                    }
+                    Ok(Outcome::Placed)
+                }
+                Decision::Kept => {
+                    if recorded == Some(offered) {
+                        let_go(hold, rel).await;
+                    } else {
+                        hold.record(offered).await?;
+                    }
+                    Ok(Outcome::Kept)
+                }
+                Decision::Conflict(found) => {
+                    if recorded.is_none() {
+                        hold.record(found).await?;
+                    } else {
+                        let_go(hold, rel).await;
+                    }
+                    Ok(Outcome::Conflict(found))
+                }
+            };
+        }
+        Err(Busy(rel.to_string()).into())
+    }
+
+    /// Whether this attempt's lookups stand for a stale cached miss (tests
+    /// only, [`Faults::stale_absent`]).
+    fn stale_lookup(&self) -> bool {
+        #[cfg(test)]
+        return self
+            .faults
+            .stale_absent
+            .try_update(
+                std::sync::atomic::Ordering::SeqCst,
+                std::sync::atomic::Ordering::SeqCst,
+                |n| n.checked_sub(1),
+            )
+            .is_ok();
+        #[cfg(not(test))]
+        false
+    }
+
+    /// The last step before a writer renames or removes under `hold`: the
+    /// hold must still be kept (its session not ended by a failover, an
+    /// idle limit or an operator), or the writer acts on nothing.
+    async fn still_held(&self, hold: &mut Box<dyn Hold>, rel: &str) -> Result<()> {
+        #[cfg(test)]
+        self.faults.before_file_work.hit().await;
+        hold.alive()
+            .await
+            .map_err(|e| anyhow::Error::from(Busy(rel.to_string())).context(format!("{e:#}")))
+    }
+
+    /// The file at `rel` as one open of it sees it, hashed (and checked by
+    /// `verify`) from that open; no file is [`Seen::Absent`]. `None` when the
+    /// file was removed or replaced under that open ([`vanished`]): it
+    /// changed since it was read. `stale` stands for a lookup answered from
+    /// a cached miss (tests only).
+    fn hash_found(
+        &self,
+        rel: &str,
+        verify: Option<&VerifyFn>,
+        stale: bool,
+    ) -> Result<Option<(Seen, Option<Found>)>> {
+        let Entry::File(target) = self.entry(rel, true)? else {
+            return Ok(Some((Seen::Absent, None)));
+        };
+        if stale {
+            return Ok(Some((Seen::Absent, None)));
+        }
+        let mut file = match open_no_follow(&target) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Some((Seen::Absent, None)));
+            }
+            Err(e) if vanished(&e) => return Ok(None),
+            Err(e) => return Err(e).with_context(|| format!("opening {}", target.display())),
+        };
+        let mut hashed = || -> std::io::Result<(Seen, Found)> {
+            #[cfg(test)]
+            Faults::spend(&self.faults.hash_read_fails)?;
+            let seen = Seen::of(&file.metadata()?);
+            let found = match verify {
+                Some(verify) => {
+                    let bytes = read_all(&mut file)?;
+                    Found {
+                        record: Record::of(&bytes),
+                        passes: verify(&bytes).is_ok(),
+                    }
+                }
+                None => Found {
+                    record: hash_reader(&mut file)?,
+                    passes: true,
+                },
+            };
+            Ok((seen, found))
+        };
+        match hashed() {
+            Ok((seen, found)) => Ok(Some((seen, Some(found)))),
+            Err(e) if vanished(&e) => Ok(None),
+            Err(e) => Err(e).with_context(|| format!("reading {} to compare it", target.display())),
+        }
+    }
+
+    /// The file at `rel` reopened, without reading it; `None` when it was
+    /// removed or replaced under the reopen ([`vanished`]). `stale` as in
+    /// [`Self::hash_found`].
+    fn reopen(&self, rel: &str, stale: bool) -> Result<Option<Seen>> {
+        let Entry::File(target) = self.entry(rel, false)? else {
+            return Ok(Some(Seen::Absent));
+        };
+        if stale {
+            return Ok(Some(Seen::Absent));
+        }
+        let reopened = || -> std::io::Result<Seen> {
+            #[cfg(test)]
+            Faults::spend(&self.faults.reopen_fails)?;
+            Ok(Seen::of(&open_no_follow(&target)?.metadata()?))
+        };
+        match reopened() {
+            Ok(seen) => Ok(Some(seen)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Some(Seen::Absent)),
+            Err(e) if vanished(&e) => Ok(None),
+            Err(e) => Err(e).with_context(|| format!("reopening {}", target.display())),
+        }
+    }
+
+    /// Whether a listing of the key's directory names the key: a READDIR
+    /// goes to the server, where a lookup by path may be answered from a
+    /// cached miss. Stops at the first match.
+    fn listed(&self, rel: &str) -> Result<bool> {
+        let target = self.root.join(rel);
+        let (Some(dir), Some(name)) = (target.parent(), target.file_name()) else {
+            return Ok(false);
+        };
+        let entries = match std::fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e).with_context(|| format!("listing {}", dir.display())),
+        };
+        for entry in entries {
+            if entry
+                .with_context(|| format!("listing {}", dir.display()))?
+                .file_name()
+                == name
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Renames the synced `staged` file over `rel` and syncs its directory.
+    /// A rename that reports failure counts as done when the target holds
+    /// exactly `offered`; a failed directory sync is an error.
+    fn place(&self, rel: &str, staged: &Path, offered: Record) -> Result<()> {
+        let target = self.root.join(rel);
+        let parent = target.parent().context("a published key has a parent")?;
+        if let Err(e) = self.rename_staged(staged, &target) {
+            if !holds(&target, offered) {
+                return Err(e).with_context(|| format!("publishing {}", target.display()));
+            }
+            tracing::warn!(
+                path = %target.display(),
+                error = %e,
+                "a rename reported failure after it took effect; its target holds the offered bytes"
+            );
+        }
+        self.sync_parent(parent)
+            .with_context(|| format!("syncing {} after a publication", parent.display()))
+    }
+
+    fn rename_staged(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        #[cfg(test)]
+        match self.faults.rename.load(std::sync::atomic::Ordering::SeqCst) {
+            RENAME_REPORTS_FAILURE => {
+                std::fs::rename(from, to)?;
+                return Err(std::io::Error::other(
+                    "injected: the rename reported failure",
+                ));
+            }
+            RENAME_FAILS => return Err(std::io::Error::other("injected: the rename failed")),
+            _ => {}
+        }
+        std::fs::rename(from, to)
+    }
+
+    fn sync_parent(&self, dir: &Path) -> std::io::Result<()> {
+        #[cfg(test)]
+        if self
+            .faults
+            .dir_sync_fails
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(std::io::Error::other("injected: the directory sync failed"));
+        }
+        sync_dir(dir)
     }
 
     /// Publishes `bytes` under the mutable key `rel`, replacing what it
-    /// held (see the module docs for what a reader may see).
+    /// held, unrecorded (see the module docs for what a reader may see).
     pub fn replace(&self, rel: &str, bytes: &[u8]) -> Result<()> {
         self.entry(rel, true)?;
         let target = self.root.join(rel);
         let parent = target.parent().context("a published key has a parent")?;
-        let sibling = self.sibling(&target, "publishing");
-        let written = write_synced(&sibling, bytes).and_then(|()| {
-            std::fs::rename(&sibling, &target)
-                .with_context(|| format!("replacing {}", target.display()))
-        });
-        if let Err(e) = written {
-            let _ = std::fs::remove_file(&sibling);
-            return Err(e);
+        let staged = self.stage(bytes)?;
+        if let Err(e) = std::fs::rename(&staged, &target) {
+            let _ = std::fs::remove_file(&staged);
+            return Err(e).with_context(|| format!("replacing {}", target.display()));
         }
         sync_dir(parent).with_context(|| format!("syncing {}", parent.display()))
     }
@@ -399,251 +1498,319 @@ impl PublishedStore {
     pub async fn replace_async(&self, rel: &str, bytes: bytes::Bytes) -> Result<()> {
         let store = self.clone();
         let rel = rel.to_string();
-        tokio::task::spawn_blocking(move || store.replace(&rel, &bytes))
-            .await
-            .context("publication task")?
+        blocking(move || store.replace(&rel, &bytes)).await
     }
 
-    /// Publishes `bytes` under the immutable key `rel`, replacing the file
-    /// there only when `verify` refuses it, under the key's repair claim
-    /// (see the module docs). `bytes` must pass `verify` themselves, or
-    /// nothing is touched. An absent key is published as by
-    /// [`Self::publish`]; healthy bytes there are kept when identical and
-    /// refuse with [`Conflict`] otherwise; a held claim refuses with
-    /// [`RepairClaimed`].
-    pub fn repair<V>(&self, rel: &str, bytes: &[u8], verify: V) -> Result<Published>
-    where
-        V: Fn(&[u8]) -> Result<()>,
-    {
-        self.repair_paused(rel, bytes, &verify, || {})
-    }
-
-    /// [`Self::repair`], calling `pause` once the claim is held and before
-    /// the key is read, so tests can interleave other writers there.
-    fn repair_paused(
-        &self,
-        rel: &str,
-        bytes: &[u8],
-        verify: &dyn Fn(&[u8]) -> Result<()>,
-        pause: impl FnOnce(),
-    ) -> Result<Published> {
-        verify(bytes).with_context(|| {
-            format!("refusing to repair {rel} with bytes that fail their check")
-        })?;
+    /// Renames `bytes` over `rel` with no hold and no record: a test's
+    /// stand-in for a file another writer left.
+    #[cfg(test)]
+    pub(crate) fn place_unrecorded(&self, rel: &str, bytes: &[u8]) -> Result<()> {
         self.entry(rel, true)?;
         let target = self.root.join(rel);
-        let claim = self.claim(&target)?;
-        pause();
-        let repaired = self.repair_claimed(rel, &target, bytes, verify);
-        let released = self.release(claim);
-        let published = repaired?;
-        released?;
-        Ok(published)
-    }
-
-    /// The repair proper, with the claim held.
-    fn repair_claimed(
-        &self,
-        rel: &str,
-        target: &Path,
-        bytes: &[u8],
-        verify: &dyn Fn(&[u8]) -> Result<()>,
-    ) -> Result<Published> {
-        let Entry::File(_) = self.entry(rel, false)? else {
-            return self.publish(rel, bytes);
-        };
-        let (existing, id) = (|| -> std::io::Result<(Vec<u8>, FileId)> {
-            let mut f = open_no_follow(target)?;
-            let id = FileId::of(&f.metadata()?);
-            let mut existing = Vec::new();
-            f.read_to_end(&mut existing)?;
-            Ok((existing, id))
-        })()
-        .with_context(|| format!("reading {} to repair it", target.display()))?;
-        if verify(&existing).is_ok() {
-            return if existing == bytes {
-                Ok(Published::Kept)
-            } else {
-                Err(Conflict(rel.to_string()).into())
-            };
-        }
-        let parent = target.parent().context("a published key has a parent")?;
-        let sibling = self.sibling(target, "publishing");
-        let aside = self.sibling(target, "corrupt");
-        let swapped = write_synced(&sibling, bytes).and_then(|()| {
-            std::fs::rename(target, &aside)
-                .with_context(|| format!("setting {} aside", target.display()))?;
-            if FileId::of(&std::fs::symlink_metadata(&aside)?) != id {
-                // Not the file judged corrupt: something outside the claim
-                // changed the key. Put it back unless a publication took its
-                // place, and repair nothing.
-                if std::fs::hard_link(&aside, target).is_ok() {
-                    let _ = std::fs::remove_file(&aside);
-                }
-                sync_dir(parent).with_context(|| format!("syncing {}", parent.display()))?;
-                anyhow::bail!(
-                    "{} changed outside its repair claim; nothing repaired",
-                    target.display()
-                );
-            }
-            let linked = std::fs::hard_link(&sibling, target);
-            sync_dir(parent).with_context(|| format!("syncing {}", parent.display()))?;
-            match linked {
-                Ok(()) => Ok(Published::Written),
-                // A plain publication filled the key once it was free.
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => self.compare(rel, bytes),
-                Err(e) => Err(e).with_context(|| format!("repairing {}", target.display())),
-            }
-        });
-        let _ = std::fs::remove_file(&sibling);
-        swapped
-    }
-
-    /// [`Self::repair`] off the async runtime.
-    pub async fn repair_async<V>(
-        &self,
-        rel: &str,
-        bytes: bytes::Bytes,
-        verify: V,
-    ) -> Result<Published>
-    where
-        V: Fn(&[u8]) -> Result<()> + Send + 'static,
-    {
-        let store = self.clone();
-        let rel = rel.to_string();
-        tokio::task::spawn_blocking(move || store.repair(&rel, &bytes, verify))
-            .await
-            .context("repair task")?
-    }
-
-    /// Takes the repair claim of `target` (`.<name>.repair-claim`) by
-    /// hard-linking a synced sibling recording this holder to it: a link
-    /// never replaces an existing name, so one holder wins on any
-    /// filesystem with atomic links. A held claim is never taken over.
-    fn claim(&self, target: &Path) -> Result<Claim> {
-        let parent = target.parent().context("a published key has a parent")?;
-        let path = parent.join(format!(".{}.repair-claim", file_name(target)));
-        let staged = self.sibling(target, "claiming");
-        let record = format!(
-            "pid {} since {}\n",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or_default()
-        );
-        write_synced(&staged, record.as_bytes())?;
-        let linked = std::fs::hard_link(&staged, &path);
-        // A link whose reply was lost (NFS) reports `AlreadyExists` though it
-        // was made; the staged file's link count tells.
-        let made = linked.is_ok() || links(&staged) == Some(2);
-        let id = std::fs::symlink_metadata(&staged).map(|md| FileId::of(&md));
-        let _ = std::fs::remove_file(&staged);
-        if let Err(e) = linked
-            && !made
-        {
-            if e.kind() == std::io::ErrorKind::AlreadyExists {
-                return Err(RepairClaimed(path).into());
-            }
-            return Err(e).with_context(|| format!("claiming {}", path.display()));
-        }
-        let claim = Claim {
-            id: id.with_context(|| format!("inspecting the claim {}", path.display()))?,
-            path,
-        };
-        if let Err(e) = sync_dir(parent) {
-            let _ = self.release(claim);
-            return Err(e).with_context(|| format!("syncing {}", parent.display()));
-        }
-        Ok(claim)
-    }
-
-    /// Removes a claim this holder took, if it is still the file it linked.
-    fn release(&self, claim: Claim) -> Result<()> {
-        let held = std::fs::symlink_metadata(&claim.path)
-            .with_context(|| format!("the held claim {} is gone", claim.path.display()))?;
-        anyhow::ensure!(
-            FileId::of(&held) == claim.id,
-            "the held claim {} was replaced; left in place",
-            claim.path.display()
-        );
-        std::fs::remove_file(&claim.path)
-            .with_context(|| format!("releasing {}", claim.path.display()))?;
-        if let Some(parent) = claim.path.parent() {
-            sync_dir(parent).with_context(|| format!("syncing {}", parent.display()))?;
-        }
+        let staged = self.stage(bytes)?;
+        std::fs::rename(&staged, &target)?;
         Ok(())
     }
 
-    fn sibling(&self, target: &Path, marker: &str) -> PathBuf {
-        let parent = target.parent().unwrap_or(&self.root);
-        parent.join(format!(
-            ".{}.{marker}-{}",
-            file_name(target),
-            uuid::Uuid::new_v4()
-        ))
+    fn staging_dir(&self) -> PathBuf {
+        self.root.join(STAGING_DIR)
     }
 
-    /// Explicit retirement by the key's publisher; `Ok(false)` when absent.
-    /// It holds the key's repair claim, so it never removes a file a repair
-    /// is replacing, and refuses with [`RepairClaimed`] while one is held.
-    /// Nothing calls this on a byte budget or pod eviction.
-    pub fn retire(&self, rel: &str) -> Result<bool> {
-        let Entry::File(target) = self.entry(rel, false)? else {
-            return Ok(false);
+    /// Writes and syncs `bytes` to a new file under [`STAGING_DIR`].
+    fn stage(&self, bytes: &[u8]) -> Result<PathBuf> {
+        let dir = self.staging_dir();
+        match std::fs::create_dir(&dir) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e).with_context(|| format!("creating {}", dir.display())),
+        }
+        anyhow::ensure!(
+            std::fs::symlink_metadata(&dir)?.file_type().is_dir(),
+            "{} is a link or a file, not a directory",
+            dir.display()
+        );
+        let staged = dir.join(uuid::Uuid::new_v4().simple().to_string());
+        if let Err(e) = write_synced(&staged, bytes) {
+            let _ = std::fs::remove_file(&staged);
+            return Err(e);
+        }
+        Ok(staged)
+    }
+
+    /// Removes the regular files directly under [`STAGING_DIR`] older than
+    /// [`STAGING_MAX_AGE`], and nothing else (no link, no directory, nothing
+    /// under `.quarantined/`); returns how many it removed. A file that
+    /// cannot be removed is logged and skipped. [`Self::open`] and
+    /// [`Self::spawn_staging_sweep`] run it; no live writer's file is that old
+    /// ([`WRITER_DEADLINE`]).
+    pub fn sweep_staging(&self) -> Result<usize> {
+        self.sweep_staging_older_than(STAGING_MAX_AGE)
+    }
+
+    /// Runs [`Self::sweep_staging`] every [`STAGING_SWEEP_INTERVAL`] as the
+    /// periodic job `name`, on each pod.
+    pub fn spawn_staging_sweep(&self, jobs: &crate::jobs::Jobs, name: &'static str) {
+        let store = self.clone();
+        jobs.spawn_periodic(
+            name,
+            crate::jobs::PeriodicCfg::every(STAGING_SWEEP_INTERVAL).after_first_interval(),
+            move |ctx| {
+                let store = store.clone();
+                async move {
+                    let removed = tokio::task::spawn_blocking(move || store.sweep_staging())
+                        .await
+                        .context("publication staging sweep")??;
+                    ctx.progress(format!("removed {removed} stale staged files"));
+                    Ok(())
+                }
+            },
+        );
+    }
+
+    fn sweep_staging_older_than(&self, max_age: Duration) -> Result<usize> {
+        let dir = self.staging_dir();
+        match std::fs::symlink_metadata(&dir) {
+            Ok(md) if md.file_type().is_dir() => {}
+            Ok(_) => anyhow::bail!("{} is a link or a file, not a directory", dir.display()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(e) => return Err(e).with_context(|| format!("inspecting {}", dir.display())),
+        }
+        let now = std::time::SystemTime::now();
+        let mut removed = 0;
+        for entry in
+            std::fs::read_dir(&dir).with_context(|| format!("listing {}", dir.display()))?
+        {
+            let Ok(entry) = entry else { continue };
+            let path = entry.path();
+            let Ok(md) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if !md.file_type().is_file() {
+                continue;
+            }
+            let old = md
+                .modified()
+                .ok()
+                .and_then(|at| now.duration_since(at).ok())
+                .is_some_and(|age| age >= max_age);
+            if !old {
+                continue;
+            }
+            match std::fs::remove_file(&path) {
+                Ok(()) => removed += 1,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    tracing::warn!(path = %path.display(), error = %e, "removing a stale staged publication failed");
+                }
+            }
+        }
+        Ok(removed)
+    }
+
+    /// Explicit retirement of the key `rel` by its publisher, in a task of
+    /// its own: under the key's hold the file is removed, the directory
+    /// synced and the row deleted, so no publication interleaves (one that
+    /// read the row before finds it gone and starts again). `Ok(false)` when
+    /// no file was there; its row, if any, is deleted all the same. A failure
+    /// after the removal keeps the row, which then records a missing file:
+    /// the next publication refills it and the next retirement deletes it. A
+    /// hold older than [`HOLD_BUDGET`], or one whose session ended, removes
+    /// nothing. Nothing calls this on a byte budget or pod eviction.
+    pub async fn retire(&self, rel: &str) -> Result<bool> {
+        anyhow::ensure!(valid_key(rel), "invalid published key {rel:?}");
+        let store = self.clone();
+        let rel = rel.to_string();
+        tokio::spawn(async move { store.retire_held(&rel).await })
+            .await
+            .context("retirement task")?
+    }
+
+    async fn retire_held(&self, rel: &str) -> Result<bool> {
+        // A writer like a publication, permit before hold.
+        let _permit = self
+            .writers
+            .acquire()
+            .await
+            .context("publication writers closed")?;
+        let mut hold = self.ledger.hold(self.namespace, rel).await?;
+        let held_at = std::time::Instant::now();
+        let stale = self.stale_lookup();
+        // A lookup may answer from a stale cached miss; a listing asks the
+        // server, and a listed file is removed all the same.
+        let found = {
+            let store = self.clone();
+            let rel = rel.to_string();
+            blocking(move || {
+                Ok(match store.entry(&rel, false)? {
+                    Entry::File(target) if !stale => Some((target, false)),
+                    _ if store.listed(&rel)? => Some((store.root.join(&rel), true)),
+                    _ => None,
+                })
+            })
+            .await
         };
-        let claim = self.claim(&target)?;
-        let retired = match std::fs::remove_file(&target) {
-            Ok(()) => target
-                .parent()
-                .map_or(Ok(()), sync_dir)
-                .with_context(|| format!("syncing after retiring {}", target.display()))
-                .map(|()| true),
+        let removed = match found {
+            Ok(None) => Ok(false),
+            Err(e) => Err(e),
+            // The session is asked after the lookup, right before the removal.
+            Ok(Some((target, listed))) => match self.still_held(&mut hold, rel).await {
+                Err(e) => Err(e),
+                Ok(()) => {
+                    let store = self.clone();
+                    let rel = rel.to_string();
+                    blocking(move || store.remove_held(&rel, &target, listed, held_at)).await
+                }
+            },
+        };
+        match removed {
+            Ok(removed) => {
+                if hold.row().is_some() {
+                    // Removed or not, a failed delete is the caller's error:
+                    // the row still records a file that is gone.
+                    hold.delete()
+                        .await
+                        .with_context(|| format!("deleting the row of the retired {rel}"))?;
+                } else {
+                    let_go(hold, rel).await;
+                }
+                Ok(removed)
+            }
+            Err(e) => {
+                let_go(hold, rel).await;
+                Err(e)
+            }
+        }
+    }
+
+    /// Removes the retired key's file under its hold and syncs the
+    /// directory; `Ok(false)` when it was already gone.
+    fn remove_held(
+        &self,
+        rel: &str,
+        target: &Path,
+        listed: bool,
+        held_at: std::time::Instant,
+    ) -> Result<bool> {
+        anyhow::ensure!(
+            held_at.elapsed() < HOLD_BUDGET,
+            "the retirement hold of {rel} is too old to remove its file"
+        );
+        match std::fs::remove_file(target) {
+            Ok(()) => {
+                #[cfg(test)]
+                anyhow::ensure!(
+                    !self
+                        .faults
+                        .fail_after_unlink
+                        .swap(false, std::sync::atomic::Ordering::SeqCst),
+                    "injected: the retirement failed after its unlink"
+                );
+                if let Some(parent) = target.parent() {
+                    self.sync_parent(parent)
+                        .with_context(|| format!("syncing after retiring {}", target.display()))?;
+                }
+                Ok(true)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && listed => {
+                Err(anyhow::Error::from(Busy(rel.to_string())).context(format!(
+                    "{} is listed but could not be removed",
+                    target.display()
+                )))
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
             Err(e) => Err(e).with_context(|| format!("retiring {}", target.display())),
-        };
-        let released = self.release(claim);
-        let retired = retired?;
-        released?;
-        Ok(retired)
+        }
     }
 }
 
-/// The link count of `path`, where the platform reports one.
-fn links(path: &Path) -> Option<u64> {
+/// The decision of a writer holding `rel` on what it hashed (see the module
+/// docs).
+fn decide(rel: &str, offered: Record, recorded: Option<Record>, found: Option<Found>) -> Decision {
+    let Some(found) = found else {
+        if let Some(lost) = recorded.filter(|lost| *lost != offered) {
+            tracing::error!(
+                key = rel,
+                lost_size = lost.size,
+                offered_size = offered.size,
+                "refilling a lost published file with other bytes than it recorded"
+            );
+        }
+        return Decision::Place;
+    };
+    if found.record == offered {
+        return Decision::Kept;
+    }
+    let matches_record = recorded.is_none_or(|recorded| recorded == found.record);
+    if found.passes && matches_record {
+        return Decision::Conflict(found.record);
+    }
+    tracing::warn!(
+        key = rel,
+        fails_check = !found.passes,
+        differs_from_record = !matches_record,
+        "replacing a corrupt published file"
+    );
+    Decision::Place
+}
+
+/// Whether `e` is NFS's `ESTALE`: the file behind a descriptor or a cached
+/// handle was removed or replaced by another host.
+fn stale(e: &std::io::Error) -> bool {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::MetadataExt as _;
-        std::fs::symlink_metadata(path).ok().map(|md| md.nlink())
+        e.raw_os_error() == Some(libc::ESTALE)
     }
     #[cfg(not(unix))]
     {
-        let _ = path;
-        None
+        let _ = e;
+        false
     }
 }
 
-fn file_name(path: &Path) -> String {
-    path.file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default()
+/// Whether `e` says the file a writer was reading is no longer the key's.
+fn vanished(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::NotFound || stale(e)
 }
 
-/// Which file a path named when it was opened.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct FileId(u64, u64);
+/// Everything `reader` yields; an error drops what was read.
+fn read_all(mut reader: impl std::io::Read) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
 
-impl FileId {
-    #[cfg(unix)]
-    fn of(md: &std::fs::Metadata) -> Self {
-        use std::os::unix::fs::MetadataExt as _;
-        Self(md.dev(), md.ino())
+/// The digest and size of everything `reader` yields.
+fn hash_reader(reader: &mut impl std::io::Read) -> std::io::Result<Record> {
+    let mut hasher = Sha256::new();
+    let mut size = 0u64;
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        size += n as u64;
     }
+    Ok(Record {
+        sha256: hasher.finalize().into(),
+        size,
+    })
+}
 
-    #[cfg(not(unix))]
-    fn of(md: &std::fs::Metadata) -> Self {
-        Self(md.len(), 0)
+/// Whether the file at `target` holds exactly `expected`: its size, then its
+/// SHA-256.
+fn holds(target: &Path, expected: Record) -> bool {
+    let Ok(mut file) = open_no_follow(target) else {
+        return false;
+    };
+    if !file
+        .metadata()
+        .is_ok_and(|md| md.is_file() && md.len() == expected.size)
+    {
+        return false;
     }
+    hash_reader(&mut file).is_ok_and(|found| found == expected)
 }
 
 fn open_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
@@ -678,471 +1845,143 @@ fn sync_dir(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// A process-local [`Ledger`] for tests, with [`PgLedger`]'s semantics: one
+/// async mutex per key for holds, committed rows read without it, and one
+/// generation counter for the whole ledger, drawn by every [`Hold::set`];
+/// [`Hold::delete`] removes the row.
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::filecache::tests::tempdir;
+#[derive(Debug, Default)]
+pub(crate) struct MemoryLedger {
+    locks: parking_lot::Mutex<std::collections::HashMap<MemoryKey, Arc<tokio::sync::Mutex<()>>>>,
+    rows: MemoryRows,
+    generation: Arc<std::sync::atomic::AtomicI64>,
+}
 
-    fn store_at(dir: &Path) -> PublishedStore {
-        std::fs::create_dir_all(dir).unwrap();
-        PublishedStore::open(dir.to_path_buf()).unwrap()
+#[cfg(test)]
+type MemoryKey = (String, String);
+
+/// Each key's committed row.
+#[cfg(test)]
+type MemoryRows = Arc<parking_lot::Mutex<std::collections::BTreeMap<MemoryKey, Row>>>;
+
+#[cfg(test)]
+impl MemoryLedger {
+    pub(crate) fn shared() -> Arc<dyn Ledger> {
+        Arc::new(Self::default())
+    }
+}
+
+/// A ledger whose database is unreachable: every read and hold fails.
+#[cfg(test)]
+#[derive(Debug)]
+pub(crate) struct DownLedger;
+
+#[cfg(test)]
+#[async_trait::async_trait]
+impl Ledger for DownLedger {
+    async fn read(&self, _namespace: &str, _key: &str) -> Result<Option<Row>> {
+        anyhow::bail!("the publication ledger is unreachable")
     }
 
-    #[test]
-    fn keys_refuse_dot_segments_and_escapes() {
-        for good in ["v49/assets/bafk_mac", "realms/a%3Ab/0/1,2.3.zip"] {
-            assert!(valid_key(good), "{good}");
-        }
-        for bad in [
-            "",
-            "../x",
-            "a/../b",
-            ".a",
-            "v49/.bafk_mac.publishing-1",
-            "a//b",
-            "a\\b",
-        ] {
-            assert!(!valid_key(bad), "{bad:?}");
-        }
+    async fn hold(&self, _namespace: &str, _key: &str) -> Result<Box<dyn Hold>> {
+        anyhow::bail!("the publication ledger is unreachable")
+    }
+}
+
+#[cfg(test)]
+#[async_trait::async_trait]
+impl Ledger for MemoryLedger {
+    async fn read(&self, namespace: &str, key: &str) -> Result<Option<Row>> {
+        Ok(self
+            .rows
+            .lock()
+            .get(&(namespace.to_string(), key.to_string()))
+            .copied())
     }
 
-    #[test]
-    fn a_relative_or_missing_root_is_refused_and_never_created() {
-        let dir = tempdir("publication-root");
-        assert!(PublishedStore::open(PathBuf::from("relative/dir")).is_err());
-        assert!(PublishedStore::open(dir.0.join("missing")).is_err());
-        assert!(!dir.0.join("missing").exists());
-        std::fs::write(dir.0.join("file"), b"x").unwrap();
-        assert!(PublishedStore::open(dir.0.join("file")).is_err());
+    async fn hold(&self, namespace: &str, key: &str) -> Result<Box<dyn Hold>> {
+        let key = (namespace.to_string(), key.to_string());
+        let lock = self.locks.lock().entry(key.clone()).or_default().clone();
+        let guard = lock.lock_owned().await;
+        let row = self.rows.lock().get(&key).copied();
+        Ok(Box::new(MemoryHold {
+            key,
+            row,
+            pending: None,
+            rows: self.rows.clone(),
+            generation: self.generation.clone(),
+            _guard: guard,
+        }))
+    }
+}
+
+#[cfg(test)]
+struct MemoryHold {
+    key: MemoryKey,
+    row: Option<Row>,
+    pending: Option<Row>,
+    rows: MemoryRows,
+    generation: Arc<std::sync::atomic::AtomicI64>,
+    _guard: tokio::sync::OwnedMutexGuard<()>,
+}
+
+#[cfg(test)]
+impl MemoryHold {
+    fn next_generation(&self) -> i64 {
+        self.generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1
+    }
+}
+
+#[cfg(test)]
+#[async_trait::async_trait]
+impl Hold for MemoryHold {
+    fn row(&self) -> Option<Row> {
+        self.row
     }
 
-    /// Lexically disjoint paths that alias through a link or `..` overlap.
-    #[cfg(unix)]
-    #[test]
-    fn overlap_sees_through_links_and_parent_segments() {
-        let dir = tempdir("publication-overlap");
-        let cache = dir.0.join("cache");
-        std::fs::create_dir_all(cache.join("store")).unwrap();
-        std::os::unix::fs::symlink(cache.join("store"), dir.0.join("alias")).unwrap();
-        assert!(overlapping(&dir.0.join("alias/pub"), &cache));
-        assert!(overlapping(&cache, &dir.0.join("alias")));
-        assert!(overlapping(&dir.0.join("other/../cache/pub"), &cache));
-        assert!(overlapping(&cache.join("store/x/../.."), &cache));
-        assert!(!overlapping(&dir.0.join("pub"), &cache));
-        assert!(!overlapping(&dir.0.join("cachex"), &cache));
-        assert!(overlapping(Path::new("relative"), &cache));
-    }
-
-    #[tokio::test]
-    async fn identical_bytes_converge_and_other_bytes_are_refused() {
-        let dir = tempdir("publication-once");
-        let store = store_at(&dir.0.join("pub"));
-        assert_eq!(
-            store.publish("v1/a/b", b"first").unwrap(),
-            Published::Written
-        );
-        assert_eq!(store.publish("v1/a/b", b"first").unwrap(), Published::Kept);
-        let err = store.publish("v1/a/b", b"second").unwrap_err();
-        assert!(err.is::<Conflict>(), "{err:#}");
-        assert_eq!(store.read("v1/a/b").await.unwrap(), b"first");
-        let leftovers: Vec<_> = std::fs::read_dir(dir.0.join("pub/v1/a"))
-            .unwrap()
-            .flatten()
-            .map(|e| e.file_name())
-            .collect();
-        assert_eq!(leftovers.len(), 1, "{leftovers:?}");
-        assert!(store.retire("v1/a/b").unwrap());
-        assert!(!store.retire("v1/a/b").unwrap());
-        assert!(store.read("v1/a/b").await.is_none());
-    }
-
-    #[tokio::test]
-    async fn a_mutable_key_is_replaced_whole() {
-        let dir = tempdir("publication-replace");
-        let store = store_at(&dir.0.join("pub"));
-        store.replace("manifest/x_mac.json", b"old").unwrap();
-        store.replace("manifest/x_mac.json", b"new").unwrap();
-        assert_eq!(store.read("manifest/x_mac.json").await.unwrap(), b"new");
-        let names: Vec<_> = std::fs::read_dir(dir.0.join("pub/manifest"))
-            .unwrap()
-            .flatten()
-            .collect();
-        assert_eq!(names.len(), 1);
-    }
-
-    /// Writers racing on one key with different bodies: exactly one lands,
-    /// every other is refused, and no read ever sees a partial or mixed
-    /// file. Writers with the same body all succeed.
-    #[test]
-    fn concurrent_conflicting_writers_never_overwrite_the_first() {
-        let dir = tempdir("publication-race");
-        let store = store_at(&dir.0.join("pub"));
-        let bodies: Vec<Vec<u8>> = (0u8..8).map(|i| vec![i; 1 << 20]).collect();
-        let stop = std::sync::atomic::AtomicBool::new(false);
-        let results = std::thread::scope(|s| {
-            let reader = s.spawn(|| {
-                let path = store.path("v1/assets/x_mac").unwrap();
-                let mut first: Option<u8> = None;
-                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                    if let Ok(bytes) = std::fs::read(&path) {
-                        assert_eq!(bytes.len(), 1 << 20);
-                        assert!(bytes.iter().all(|b| *b == bytes[0]));
-                        assert_eq!(*first.get_or_insert(bytes[0]), bytes[0], "overwritten");
-                    }
-                }
-            });
-            let writers: Vec<_> = bodies
-                .iter()
-                .map(|body| s.spawn(|| store.publish("v1/assets/x_mac", body)))
-                .collect();
-            let results: Vec<_> = writers.into_iter().map(|w| w.join().unwrap()).collect();
-            stop.store(true, std::sync::atomic::Ordering::Relaxed);
-            reader.join().unwrap();
-            results
+    async fn set(&mut self, record: Record) -> Result<()> {
+        self.pending = Some(Row {
+            record,
+            generation: self.next_generation(),
         });
-        let written = results
-            .iter()
-            .filter(|r| matches!(r, Ok(Published::Written)))
-            .count();
-        assert_eq!(written, 1);
-        assert!(
-            results
-                .iter()
-                .filter(|r| r.is_err())
-                .all(|r| r.as_ref().unwrap_err().is::<Conflict>())
-        );
-        assert_eq!(results.iter().filter(|r| r.is_err()).count(), 7);
-        let names: Vec<_> = std::fs::read_dir(dir.0.join("pub/v1/assets"))
-            .unwrap()
-            .flatten()
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(names, vec!["x_mac".to_string()]);
-
-        let same = vec![9u8; 1 << 16];
-        let results: Vec<_> = std::thread::scope(|s| {
-            let writers: Vec<_> = (0..8)
-                .map(|_| s.spawn(|| store.publish("v1/assets/y_mac", &same).unwrap()))
-                .collect();
-            writers.into_iter().map(|w| w.join().unwrap()).collect()
-        });
-        assert_eq!(
-            results.iter().filter(|r| **r == Published::Written).count(),
-            1
-        );
-    }
-
-    /// An interrupted writer's sibling is no key and hides nothing: the key
-    /// stays unpublished until a whole publication lands.
-    #[tokio::test]
-    async fn an_interrupted_publication_exposes_nothing() {
-        let dir = tempdir("publication-interrupted");
-        let store = store_at(&dir.0.join("pub"));
-        std::fs::create_dir_all(dir.0.join("pub/v1/assets")).unwrap();
-        std::fs::write(
-            dir.0.join("pub/v1/assets/.x_mac.publishing-dead"),
-            b"partial",
-        )
-        .unwrap();
-        assert!(!store.contains("v1/assets/x_mac"));
-        assert!(store.read("v1/assets/x_mac").await.is_none());
-        assert!(
-            store
-                .read("v1/assets/.x_mac.publishing-dead")
-                .await
-                .is_none()
-        );
-        store.publish("v1/assets/x_mac", b"whole").unwrap();
-        assert_eq!(store.read("v1/assets/x_mac").await.unwrap(), b"whole");
-    }
-
-    /// A link placed inside the root, as a directory segment or as the key
-    /// itself, is never followed by a read, a write or a retirement.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn links_inside_the_root_never_lead_outside_it() {
-        let dir = tempdir("publication-links");
-        let store = store_at(&dir.0.join("pub"));
-        let outside = dir.0.join("outside");
-        std::fs::create_dir_all(&outside).unwrap();
-        std::fs::write(outside.join("secret"), b"secret").unwrap();
-        std::os::unix::fs::symlink(&outside, dir.0.join("pub/v1")).unwrap();
-        assert!(store.read("v1/secret").await.is_none());
-        assert!(!store.contains("v1/secret"));
-        assert!(store.publish("v1/new", b"x").is_err());
-        assert!(store.replace("v1/new", b"x").is_err());
-        assert!(store.retire("v1/secret").is_err());
-        assert!(!outside.join("new").exists());
-        assert!(outside.join("secret").exists());
-
-        std::fs::create_dir_all(dir.0.join("pub/v2")).unwrap();
-        std::os::unix::fs::symlink(outside.join("secret"), dir.0.join("pub/v2/key")).unwrap();
-        assert!(store.read("v2/key").await.is_none());
-        assert!(store.publish("v2/key", b"secret").is_err());
-        assert!(store.retire("v2/key").is_err());
-        assert!(outside.join("secret").exists());
-    }
-
-    fn check_good(b: &[u8]) -> Result<()> {
-        anyhow::ensure!(b.starts_with(b"good"), "bad bytes");
         Ok(())
     }
 
-    /// The names beside a key, sorted, with the uuid of each sibling cut.
-    fn names(dir: &Path) -> Vec<String> {
-        let mut names: Vec<String> = std::fs::read_dir(dir)
-            .unwrap()
-            .flatten()
-            .map(|e| {
-                let name = e.file_name().to_string_lossy().into_owned();
-                let cut = name.len().saturating_sub(37);
-                match name.split_at_checked(cut) {
-                    Some((head, tail))
-                        if tail.starts_with('-') && uuid::Uuid::parse_str(&tail[1..]).is_ok() =>
-                    {
-                        format!("{head}-*")
-                    }
-                    _ => name,
-                }
-            })
-            .collect();
-        names.sort();
-        names
-    }
-
-    #[cfg(unix)]
-    fn inode(path: &Path) -> u64 {
-        use std::os::unix::fs::MetadataExt as _;
-        std::fs::symlink_metadata(path).unwrap().ino()
-    }
-
-    /// A read whose check refuses the bytes, however stale its view, never
-    /// changes the store: the file stays, the same file, and only a claimed
-    /// repair replaces it, keeping the corrupt one aside as evidence.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn reads_never_change_the_store_and_a_repair_replaces_corrupt_bytes() {
-        let dir = tempdir("publication-corrupt");
-        let store = store_at(&dir.0.join("pub"));
-        let path = store.path("v1/k").unwrap();
-        store.publish("v1/k", b"garbage").unwrap();
-        let before = inode(&path);
-        assert!(store.read_verified("v1/k", check_good).await.is_none());
-        assert!(store.contains("v1/k"));
-        assert_eq!(inode(&path), before);
-        assert_eq!(names(&dir.0.join("pub/v1")), vec!["k"]);
-
-        // A plain publication never overwrites the corrupt file.
-        let err = store.publish("v1/k", b"good").unwrap_err();
-        assert!(err.is::<Conflict>(), "{err:#}");
-        assert_eq!(
-            store.repair("v1/k", b"good", check_good).unwrap(),
-            Published::Written
-        );
-        assert_eq!(
-            store.read_verified("v1/k", check_good).await.unwrap(),
-            b"good"
-        );
-        assert_eq!(names(&dir.0.join("pub/v1")), vec![".k.corrupt-*", "k"]);
-
-        // A reader still judging by the old file's check refuses the new
-        // bytes, and changes nothing.
-        let repaired = inode(&path);
-        let stale = |b: &[u8]| {
-            anyhow::ensure!(b == b"garbage", "not what this reader expects");
-            Ok(())
-        };
-        assert!(store.read_verified("v1/k", stale).await.is_none());
-        assert_eq!(inode(&path), repaired);
-        assert_eq!(store.read("v1/k").await.unwrap(), b"good");
-    }
-
-    /// Healthy bytes are never replaced by a repair: identical ones are
-    /// kept, other ones refused; bytes failing their own check touch
-    /// nothing, not even an absent key.
-    #[tokio::test]
-    async fn a_repair_keeps_healthy_bytes_and_refuses_bad_ones() {
-        let dir = tempdir("publication-repair-healthy");
-        let store = store_at(&dir.0.join("pub"));
-        let err = store.repair("v1/absent/k", b"bad", check_good).unwrap_err();
-        assert!(
-            !err.is::<Conflict>() && !err.is::<RepairClaimed>(),
-            "{err:#}"
-        );
-        assert!(!store.contains("v1/absent/k"));
-        assert!(
-            !dir.0.join("pub/v1").exists(),
-            "nothing created for refused bytes"
-        );
-
-        assert_eq!(
-            store.repair("v1/k", b"good one", check_good).unwrap(),
-            Published::Written
-        );
-        assert_eq!(
-            store.repair("v1/k", b"good one", check_good).unwrap(),
-            Published::Kept
-        );
-        let err = store.repair("v1/k", b"good two", check_good).unwrap_err();
-        assert!(err.is::<Conflict>(), "{err:#}");
-        assert!(store.repair("v1/k", b"bad", check_good).is_err());
-        assert_eq!(store.read("v1/k").await.unwrap(), b"good one");
-        assert_eq!(names(&dir.0.join("pub/v1")), vec!["k"]);
-    }
-
-    /// Two stores opened independently on one root, as two replicas do.
-    /// Replica B has seen the old corrupt file; replica A holds the claim,
-    /// paused before it reads. B can neither repair nor publish over the
-    /// key meanwhile, and once A's healthy X lands, B's Y is refused and
-    /// only identical bytes are kept.
-    #[test]
-    fn independent_replicas_never_both_repair_one_key() {
-        let dir = tempdir("publication-replicas");
-        let root = dir.0.join("pub");
-        let a = store_at(&root);
-        let b = PublishedStore::open(root.clone()).unwrap();
-        a.publish("v1/k", b"garbage").unwrap();
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap();
-        assert!(rt.block_on(b.read_verified("v1/k", check_good)).is_none());
-
-        let claimed = std::sync::Barrier::new(2);
-        let resume = std::sync::Barrier::new(2);
-        std::thread::scope(|s| {
-            let repair_a = s.spawn(|| {
-                a.repair_paused("v1/k", b"good X", &check_good, || {
-                    claimed.wait();
-                    resume.wait();
-                })
-            });
-            claimed.wait();
-            let err = b.repair("v1/k", b"good Y", check_good).unwrap_err();
-            assert!(err.is::<RepairClaimed>(), "{err:#}");
-            let err = b.retire("v1/k").unwrap_err();
-            assert!(err.is::<RepairClaimed>(), "{err:#}");
-            let err = b.publish("v1/k", b"good Y").unwrap_err();
-            assert!(err.is::<Conflict>(), "{err:#}");
-            assert_eq!(b.read_blocking("v1/k").unwrap(), b"garbage");
-            resume.wait();
-            assert_eq!(repair_a.join().unwrap().unwrap(), Published::Written);
-        });
-
-        let err = b.repair("v1/k", b"good Y", check_good).unwrap_err();
-        assert!(err.is::<Conflict>(), "{err:#}");
-        assert_eq!(
-            b.repair("v1/k", b"good X", check_good).unwrap(),
-            Published::Kept
-        );
-        assert_eq!(b.read_blocking("v1/k").unwrap(), b"good X");
-        assert_eq!(names(&root.join("v1")), vec![".k.corrupt-*", "k"]);
-    }
-
-    /// Many independent stores repair one corrupt key at once with
-    /// different healthy bodies, retrying while the claim is held: exactly
-    /// one lands, every other is refused, and no reader ever sees a body
-    /// replaced by another.
-    #[test]
-    fn racing_independent_repairs_land_exactly_one_body() {
-        let dir = tempdir("publication-repair-race");
-        let root = dir.0.join("pub");
-        let first = store_at(&root);
-        first.publish("v1/k", b"garbage").unwrap();
-        let bodies: Vec<Vec<u8>> = (0u8..8)
-            .map(|i| {
-                let mut body = b"good".to_vec();
-                body.extend(std::iter::repeat_n(i, 1 << 18));
-                body
-            })
-            .collect();
-        let stop = std::sync::atomic::AtomicBool::new(false);
-        let results = std::thread::scope(|s| {
-            let reader = s.spawn(|| {
-                let path = first.path("v1/k").unwrap();
-                let mut landed: Option<Vec<u8>> = None;
-                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                    if let Ok(bytes) = std::fs::read(&path)
-                        && bytes != b"garbage"
-                    {
-                        assert_eq!(
-                            landed.get_or_insert_with(|| bytes.clone()),
-                            &bytes,
-                            "replaced"
-                        );
-                    }
-                }
-            });
-            let repairs: Vec<_> = bodies
-                .iter()
-                .map(|body| {
-                    let store = PublishedStore::open(root.clone()).unwrap();
-                    s.spawn(move || {
-                        loop {
-                            match store.repair("v1/k", body, check_good) {
-                                Err(e) if e.is::<RepairClaimed>() => std::thread::yield_now(),
-                                other => return other,
-                            }
-                        }
-                    })
-                })
-                .collect();
-            let results: Vec<_> = repairs.into_iter().map(|r| r.join().unwrap()).collect();
-            stop.store(true, std::sync::atomic::Ordering::Relaxed);
-            reader.join().unwrap();
-            results
-        });
-        let winners: Vec<usize> = (0..results.len())
-            .filter(|i| matches!(results[*i], Ok(Published::Written)))
-            .collect();
-        assert_eq!(winners.len(), 1, "{results:?}");
-        for (i, result) in results.iter().enumerate() {
-            if i != winners[0] {
-                assert!(result.as_ref().unwrap_err().is::<Conflict>(), "{result:?}");
-            }
+    async fn commit(self: Box<Self>) -> Result<()> {
+        if let Some(row) = self.pending {
+            self.rows.lock().insert(self.key.clone(), row);
         }
-        assert_eq!(first.read_blocking("v1/k").unwrap(), bodies[winners[0]]);
-        assert_eq!(names(&root.join("v1")), vec![".k.corrupt-*", "k"]);
+        Ok(())
     }
 
-    /// A claim left by a repair that stopped is never taken over, however
-    /// old: repairs and retirements of the key refuse until an operator
-    /// removes it, the corrupt file stays untouched, and serving and plain
-    /// publication of other keys go on.
-    #[test]
-    fn a_crashed_claim_blocks_repair_until_removed_by_hand() {
-        let dir = tempdir("publication-crashed-claim");
-        let store = store_at(&dir.0.join("pub"));
-        store.publish("v1/k", b"garbage").unwrap();
-        let claim = dir.0.join("pub/v1/.k.repair-claim");
-        std::fs::write(&claim, b"pid 1 since 0\n").unwrap();
-        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(30 * 86_400);
-        std::fs::File::options()
-            .write(true)
-            .open(&claim)
-            .unwrap()
-            .set_modified(old)
-            .unwrap();
-        for _ in 0..2 {
-            let err = store.repair("v1/k", b"good", check_good).unwrap_err();
-            assert!(err.is::<RepairClaimed>(), "{err:#}");
-        }
-        assert!(store.retire("v1/k").unwrap_err().is::<RepairClaimed>());
-        assert_eq!(std::fs::read(&claim).unwrap(), b"pid 1 since 0\n");
-        assert_eq!(store.read_blocking("v1/k").unwrap(), b"garbage");
-        assert_eq!(
-            store.publish("v1/other", b"good").unwrap(),
-            Published::Written
-        );
-        assert_eq!(
-            names(&dir.0.join("pub/v1")),
-            vec![".k.repair-claim", "k", "other"]
-        );
+    async fn release(self: Box<Self>) -> Result<()> {
+        Ok(())
+    }
 
-        std::fs::remove_file(&claim).unwrap();
-        assert_eq!(
-            store.repair("v1/k", b"good", check_good).unwrap(),
-            Published::Written
-        );
-        assert!(!claim.exists());
+    async fn delete(self: Box<Self>) -> Result<()> {
+        self.rows.lock().remove(&self.key);
+        Ok(())
     }
 }
+
+/// A Postgres-only test found no `CATALYST_TEST_DATABASE_URL`: skipped
+/// locally, a failure in CI, where a skipped test would pass unseen.
+#[cfg(test)]
+pub(crate) fn no_test_database() {
+    assert!(
+        std::env::var_os("GITHUB_ACTIONS").is_none(),
+        "this test requires CATALYST_TEST_DATABASE_URL in CI"
+    );
+    eprintln!("skipping: CATALYST_TEST_DATABASE_URL not set");
+}
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod edges;
+
+#[cfg(test)]
+mod two_process;

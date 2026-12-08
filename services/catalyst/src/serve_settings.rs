@@ -267,10 +267,17 @@ pub(super) fn generator_confinement(config: &Config) -> Option<Vec<std::path::Pa
     let storage = &config.node.storage;
     let mut paths = vec![
         std::path::PathBuf::from(&storage.storage_root_folder),
-        std::path::PathBuf::from(&config.explore.ab_cdn_cache_dir),
-        std::path::PathBuf::from(&config.imposters.bvimposters_store_root),
         std::path::PathBuf::from(&config.social.profile_images_cache_dir),
     ];
+    // The local bundle and imposter stores exist only without their shared roots.
+    if config.explore.asset_bundles_dir.is_none() {
+        paths.push(std::path::PathBuf::from(&config.explore.ab_cdn_cache_dir));
+    }
+    if config.imposters.imposters_dir.is_none() {
+        paths.push(std::path::PathBuf::from(
+            &config.imposters.bvimposters_store_root,
+        ));
+    }
     paths.extend(
         [
             storage.storage_content_dir.clone(),
@@ -325,6 +332,42 @@ mod tests {
         let mut off = config;
         off.node.generator_confinement = "off".into();
         assert!(super::generator_confinement(&off).is_none());
+    }
+
+    #[test]
+    fn strict_generators_skip_local_stores_the_shared_roots_replace() {
+        let base = [
+            ("DATABASE_URL", "postgres:///catalyst"),
+            ("GENERATOR_CONFINEMENT", "strict"),
+            ("AB_CDN_CACHE_DIR", "/local/ab-cdn"),
+            ("BVIMPOSTERS_STORE_ROOT", "/local/imposters"),
+        ];
+        let local = Config::parse_env_for_tests(base).unwrap();
+        let paths = super::generator_confinement(&local).unwrap();
+        for kept in ["/local/ab-cdn", "/local/imposters"] {
+            assert!(
+                paths.iter().any(|p| p == std::path::Path::new(kept)),
+                "{kept}"
+            );
+        }
+        let shared = Config::parse_env_for_tests(base.into_iter().chain([
+            ("ASSET_BUNDLES_DIR", "/shared/asset-bundles"),
+            ("IMPOSTERS_DIR", "/shared/imposters"),
+        ]))
+        .unwrap();
+        let paths = super::generator_confinement(&shared).unwrap();
+        for gone in ["/local/ab-cdn", "/local/imposters"] {
+            assert!(
+                !paths.iter().any(|p| p == std::path::Path::new(gone)),
+                "{gone}"
+            );
+        }
+        for kept in ["/shared/asset-bundles", "/shared/imposters"] {
+            assert!(
+                paths.iter().any(|p| p == std::path::Path::new(kept)),
+                "{kept}"
+            );
+        }
     }
 
     #[test]

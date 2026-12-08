@@ -21,8 +21,8 @@ journal at `/tmp/pulse-replay.tsv` on an `emptyDir`.
 Upload spools belong on pod-local scratch. Asset bundles and imposter
 archives belong on shared mounts: every replica serves the same file for a
 key, so one copy serves the fleet, and converted assets stay usable when
-conversion moves into the node. Pods read those mounts through a read-only handle and add files
-only through a publish path. The current keyed file caches assume one process
+conversion moves into the node. Pods read those mounts through read calls that
+change nothing there and add files only through a publish path. The current keyed file caches assume one process
 per root and keep that limit wherever a pod-local cache remains.
 
 This record does not enable more than one API replica. The two-pod checks in
@@ -63,10 +63,10 @@ finds the file, who may read it, and what must survive a pod replacement.
 | Builder wearable and emote assets, draft and published, including accepted item videos. Authoritative. | `<STORAGE_ROOT_FOLDER>/item-files/<shard>/<cid>` | `/shared/item-files/<shard>/<cid>` | The Builder decides every read: a draft's files are readable by its signers and managers, and the files of a published or curated item by anyone, through `/v1/storage/contents/{hash}`. The content routes and gateway alias never read this tree. |
 | Badge images and models. Authoritative. | `BADGES_ASSETS_DIR/<catalog-path>` when configured | `/shared/badge-art/<catalog-path>` | The catalog names a stable path. An admin can replace the image at that path and every replica must serve the replacement at the same URL. |
 | Player-report attachments. Authoritative. | Common content store, referenced by the evidence row | `/shared/report-evidence/<shard>/<cid>`, with moderator-authorized reads | A moderator reads an attachment through its report. Keeping evidence in a separate tree preserves that access decision even when a caller knows the CID. |
-| Asset bundles, their manifests and LOD outputs | `<AB_CDN_CACHE_DIR>/store/<upstream key>`, a per-pod read-through cache (code default `/var/lib/catalyst/ab-cdn`, image `/data/ab-cdn`) | `ASSET_BUNDLES_DIR=/shared/asset-bundles`, keyed `<producer key>`; `AB_CDN_CACHE_DIR` is unset | Every replica serves the same bytes for a key. Keeping the producer's keys lets conversion move into the node without migrating the files. |
-| Completed imposter archives | `<BVIMPOSTERS_STORE_ROOT>/store/<level>/<x>,<y>.<crc>.zip` (code default `/var/lib/catalyst/bvimposters`, image `/data/imposters`) | `IMPOSTERS_DIR=/shared/imposters`, keyed `realms/<realm>/<level>/<x>,<y>.<crc>.zip` by canonical realm name, such as `realms/main/…`; `BVIMPOSTERS_STORE_ROOT` is unset | Every replica serves the same archive for a tile of a realm. Realms can hold different tiles at the same coordinates, and the CRC changes when the tile's scenes change. |
-| Imposter archives set aside by the operator | `<BVIMPOSTERS_STORE_ROOT>/quarantined/` | `/shared/imposters/.quarantined/<key>.<sha256>`, with the quarantine recorded on the key's publication row | Setting an archive aside is a rename within one filesystem, under the same row lock that publishers take. |
-| Imposter bake queue and bake failures | `bake/wanted` and `bake/inflight` markers and `quarantine.json` under `BVIMPOSTERS_STORE_ROOT` | PostgreSQL | A miss on any replica must reach the baker, and a tile that keeps failing must stay refused after the baker moves. |
+| Asset bundles, their manifests and LOD outputs | `<AB_CDN_CACHE_DIR>/store/<upstream key>`, a per-pod read-through cache (code default `/var/lib/catalyst/ab-cdn`, image `/data/ab-cdn`) | `ASSET_BUNDLES_DIR=/shared/asset-bundles`, keyed `<producer key>`; the pod-local cache is not created | Every replica serves the same bytes for a key. Keeping the producer's keys lets conversion move into the node without migrating the files. |
+| Completed imposter archives | `<BVIMPOSTERS_STORE_ROOT>/store/<level>/<x>,<y>.<crc>.zip` (code default `/var/lib/catalyst/bvimposters`, image `/data/imposters`) | `IMPOSTERS_DIR=/shared/imposters`, keyed `realms/<encoded-realm>/<level>/<x>,<y>.<crc>.zip`, the realm as the request names it, percent-encoded once; the pod-local store is not created | Every replica serves the same archive for a tile of a realm. Realms can hold different tiles at the same coordinates, and the CRC changes when the tile's scenes change. |
+| Imposter archives set aside by the operator | `<BVIMPOSTERS_STORE_ROOT>/quarantined/` | None: `catalyst bvimposters quarantine` acts on the pod-local store only | Setting a published archive aside is open work. |
+| Imposter bake queue and bake failures | `bake/wanted` and `bake/inflight` markers and `quarantine.json` under `BVIMPOSTERS_STORE_ROOT` | With `IMPOSTERS_DIR`, the same markers and `quarantine.json` in `IMPOSTER_BAKES_DIR`, local to the baker; PostgreSQL is the target | A miss on any replica must reach the baker, and a tile that keeps failing must stay refused after the baker moves. |
 | Incoming entity, world scene and item video uploads | `<STORAGE_ROOT_FOLDER>/tmp/{content-uploads,worlds-uploads,item-videos}`; only `content-uploads` honours `UPLOAD_SPOOL_FOLDER` | `/local/scratch/entity-uploads`, `/local/scratch/world-scene-uploads`, `/local/scratch/item-video-uploads` | A request owns only its incomplete parts. An accepted resumable batch is already in `/shared/content` with its pending receipt before it is acknowledged. |
 | Peer snapshot download in progress | `peer-snapshot.<token>.<seq>.tmp` in the CID's content shard | `/local/scratch/peer-snapshots` | The sync worker verifies and processes this input locally. A failed download can restart from the peer. |
 | Avatar render work, including the renderer's log and its XDG data, cache and config | `PROFILE_IMAGES_RENDER_WORKDIR`, defaulting to `.render-tmp` under `PROFILE_IMAGES_CACHE_DIR` (code default `/var/lib/catalyst/profile-images`) | `/local/scratch/avatar-renders` | The renderer owns its intermediate files. Only the finished image referenced by the profile needs shared storage. |
@@ -114,160 +114,15 @@ MLS payload with its owner before assigning it to a restricted tree.
   and changes only together with both.
   [Collector](../../services/catalyst/storage/src/gc.rs) ·
   [Partial deployments](../../services/catalyst/content/src/partial_deployments.rs)
-- **Asset bundles.** Give `/shared/asset-bundles` a durable mount and resolve
-  validated keys directly beneath it. The producer's version is the first
-  directory of a bundle key: scene bundles at `<version>/assets/<bundleName>`
-  under the scene lane, wearable and emote bundles at
-  `<version>/<entityId>/<bundleName>` under their own lane, and selected scene
-  sources at `<version>/<entityId>/<file>`. A version bump publishes under a new
-  directory, and older versions stay valid for clients until their entities
-  are converted again. Keys outside a version directory are the producer's:
-  `manifest/<entityId>_<platform>.json`, `LOD/…`, `bevy/…` and
-  `SatelliteMaps/…`. Keep each route's allowed key families explicit: the
-  current route accepts `v<n>/…` (with an optional `assets/` segment), `LOD/…`
-  and `manifest/…`, and other families require reader support first.
-  - Most keys are immutable: the bytes behind a key never change. The producer
-    rewrites a few keys in place and marks them `no-cache`:
-    `manifest/…`, `bevy/manifest/…`, `LOD/lod-reuse/…` and
-    `SatelliteMaps/rebuild/…`. A manifest is also where a failed conversion
-    is recorded. The node keeps the producer's `Cache-Control` for every key,
-    never serves a rewritten key as `immutable`, and revalidates a rewritten
-    key against its source before serving a stored copy older than a short
-    lifetime. Rewritten keys are ordered through the publication ledger
-    below, so only a newer copy replaces the old one.
-  - Today the read-through cache serves every key as immutable for a year and
-    keeps the first copy it fetched, so a stale or failed manifest would never
-    be refreshed on a mount that pods do not evict.
+- **Asset bundles and imposters.** `/shared/asset-bundles` and
+  `/shared/imposters` each have a durable mount of their own. Keys, writers,
+  readers, removal and the trust placed in each party follow the protocol in
+  [Shared asset-bundle and imposter mounts](#shared-asset-bundle-and-imposter-mounts).
+  CID garbage collection has no deletion authority on these mounts.
   [Lambda key layout](https://github.com/decentraland/abgen/blob/2ffe9780367b51922de428f7395ca4d38950e960/lambda/README.md#cdn-key-layout-mirrors-prod-exactly) ·
   [Bundle writer](https://github.com/decentraland/abgen/blob/2ffe9780367b51922de428f7395ca4d38950e960/crate/src/live.rs#L1133-L1166) ·
-  [Node route](../../services/catalyst/explore/src/api/ab_cdn.rs)
-- **Imposters.** Give `/shared/imposters` its own durable mount, keyed
-  `realms/<realm>/<level>/<x>,<y>.<crc>.zip` by canonical realm name. One
-  logical realm can be named several ways: the public URL the Explorer
-  requests, the address the renderer loads (`BVIMPOSTERS_IMPOST_SERVER`), the
-  upstream's realm (`BVIMPOSTERS_UPSTREAM_REALM`) and a seed argument. A
-  configured alias table maps each of those names to one canonical name, for
-  example `main`, which is the storage key, the bake queue key, the bake
-  failure key and the quarantine key. The existing Explorer URLs keep
-  working: a request names its realm as today and is resolved through the
-  table. A realm the table does not know answers 404 and is never queued,
-  baked or stored. Serve the spec from the verified ZIP.
-  - The bake queue moves to PostgreSQL: a miss on any replica records the
-    tile, and the holder of the `imposters-bake` lease takes queued tiles.
-    Only the lease holder bakes, so no tile is baked twice at once.
-  - Bake failures are rows in PostgreSQL, one per realm and tile with its
-    failure count and the time before which it is not baked again, so a new
-    lease holder does not bake a failing tile again. A successful bake clears
-    its row.
-  - Quarantining a bad archive is a state of its publication row (below).
-    The operator's list (`BVIMPOSTERS_QUARANTINE_LIST`) stays an input to
-    `catalyst bvimposters quarantine`; each line names the realm with the
-    tile key. `catalyst bvimposters quarantine release` clears the state.
   [Baker](../../rendering/bevy-explorer/source/crates/imposters/src/bake_scene.rs) ·
-  [Archive path and URL](../../rendering/bevy-explorer/source/crates/imposters/src/imposter_spec.rs) ·
-  [Node routes](../../services/catalyst/explore/src/imposters/mod.rs) ·
-  [Bake queue](../../services/catalyst/explore/src/imposters/bake.rs)
-- **Reading and publishing generated files.** A pod reads the bundle and
-  imposter mounts through a read-only handle. It does not touch modification
-  times, evict after read failures, discard on bad bytes, scan, or evict for
-  size there. A file that fails verification is reported, and a bad imposter
-  archive is set aside through the quarantine command. A pod adds a file
-  through the publish path: fetch, convert or bake, verify, write to a unique
-  name under the mount's `.staging/` directory, sync, and rename into place
-  under the publication ledger below. Only the newer copy of a rewritten key
-  may replace the old one. Each publisher sweeps its own
-  `.staging/` directory. Sweeps and removal jobs leave `.quarantined/` to the
-  quarantine commands. CID garbage collection has no deletion authority on
-  these mounts.
-- **Upstream and conversion results go straight to the shared mounts.** No
-  pod keeps a local disk copy of a bundle or an imposter archive; the memory
-  cache stays.
-  - On a miss for a key with no ledger row, the pod streams an asset-bundle
-    body to the client and into a staging file on the destination mount,
-    hashing as it writes, and checks the size against `Content-Length`. An
-    imposter archive is read whole and passes its ZIP and spec check before
-    any byte is served. A key that has a published or quarantined row is
-    fetched whole and hashed before any byte is served. The pod then hands
-    the staged file to the ledger in a task of its own; the client does not
-    wait for the publication.
-  - Each outcome has one answer. A storage or database outage serves the
-    fetched bytes and keeps nothing, and the next miss tries again. A failed
-    ZIP or spec check serves nothing and answers 502. A conflict with an
-    immutable key's recorded bytes serves the published copy. A quarantined
-    digest answers 404.
-  - The asset-bundle conversion job reads a finished conversion's manifest
-    from `ABGEN_RESULT_CDN`. After that check it publishes the manifest and
-    the files it lists through the same path, so the node's own conversions
-    are kept beside the upstream copies under the producer's keys.
-  - Only entities this node holds are published: an entity deployed in its
-    content or Worlds catalogue. A manifest, the files it lists and the LOD
-    keys of a scene are published when their entity is held. A miss for
-    anything else is streamed to the client and not stored. Imposter tiles are
-    published only under the configured realms.
-  - An upstream removal is honoured. When the upstream answers 404 or 403 for
-    a manifest or LOD key that was published, or the entity is on the
-    content denylist, the node answers 404 and retires the publication
-    through the ledger. A bundle file listed by no published manifest is left
-    to the removal job, because other entities can share it. Upstream errors
-    and timeouts keep serving the published copy.
-- **Publication ledger.** PostgreSQL decides which bytes an immutable key on
-  the bundle and imposter mounts holds: S3 Files refuses hard links, so the
-  filesystem cannot refuse a second writer by itself. `ops.file_publications`
-  keeps one row per namespace and key with the body's SHA-256, its size, a
-  generation that every placement, quarantine and retirement increments, and,
-  for a rewritten key, the producer's revision.
-  - A writer stages and syncs its bytes first. Outside a transaction it reads
-    the key's row and hashes any file already on the mount at that key,
-    noting the file's inode, size and modification time; a missing file is a
-    hash value of its own. In one short transaction it reserves the row,
-    locks it `FOR UPDATE`, and compares the recorded digest with the hash it
-    took, without reading the file again.
-  - A change since the hash restarts the publication, at most a few times
-    before the key is reported as busy. The generation detects it: a
-    generation that differs from the one read means another writer acted.
-    The file is also reopened and checked for the inode, size and
-    modification time noted with the hash, and any difference restarts too.
-    That check only adds a cheap early signal: attribute caching on the
-    mount can hide another pod's rename from it, so it never proves the file
-    unchanged.
-  - With the generation unchanged, a hash equal to the recorded digest keeps
-    the file, or reports a conflict for other bytes, and a different hash
-    means the file differs from its record and is replaced.
-  - When it places the file, the writer writes the new digest and generation
-    into the row before it renames, syncs the directory and commits. When a
-    rename reports failure, the writer checks the target before it rolls
-    back, because a retried NFS rename can report failure after it took
-    effect.
-  - The transaction outlives the slowest file step: it raises its own idle
-    timeout above the pool's, and a writer whose hold is older than a fixed
-    limit renames nothing. A publication runs as a task of its own, so a
-    client that goes away does not end it half way.
-  - The row is authoritative. A writer that renamed and then failed to
-    commit, because its process died or its connection dropped, leaves a
-    file the row does not describe. Readers serve the file on the mount
-    meanwhile. The next publication of the key repairs it: with no row, a
-    file that passes the key's check is adopted with a new row; with a row,
-    the file differs from its record and is replaced with bytes that match
-    the writer's own. A missing file is refilled.
-  - Quarantine locks the row, records the quarantined digest, the reason and
-    the time, and renames the file to `.quarantined/<key>.<sha256>` on the
-    same mount in one transaction, so a later quarantine of the same key keeps
-    the earlier file. While the row is quarantined, a publish, refill or
-    read-through that offers the quarantined digest is refused and the key
-    answers as missing. Bytes with another digest, such as a fresh bake,
-    replace it and end the quarantine. A release clears the state.
-  - Retirement locks the row, removes the file and deletes the row in one
-    transaction. Reads never touch the table.
-  - Rewritten keys, such as manifests, are recorded too. Revalidation and
-    publication of one key run under its row lock, one at a time on every
-    replica. A fetched copy replaces the stored one only when its producer
-    revision is newer: the manifest's `date`, or the upstream's
-    `Last-Modified` where a key has none. Retiring a rewritten key, as on an
-    upstream 404, keeps the row as a tombstone with the revision it had, so a
-    delayed response with that revision or an older one cannot bring it
-    back. A response with no revision never replaces a stored copy.
-  - A body fetched from upstream that cannot be published is served without
-    being kept.
+  [Archive path and URL](../../rendering/bevy-explorer/source/crates/imposters/src/imposter_spec.rs)
 - **Badge art.** Give `/shared/badge-art` its own access point. For example,
   `/badges/assets/traveler/starter/2d/normal.png` resolves directly to
   `/shared/badge-art/traveler/starter/2d/normal.png`. Preserve admin
@@ -330,6 +185,470 @@ item-files claim, each mounted by the EFS CSI driver as NFS 4.2 with
 
 The asset-bundle and imposter mounts are not deployed and are not measured.
 
+### Shared asset-bundle and imposter mounts
+
+`ASSET_BUNDLES_DIR` and `IMPOSTERS_DIR` each name an existing absolute
+directory that the node opens and never creates. With one set, that mount is
+the only disk copy of its data: the matching pod-local store is not created,
+and a pod keeps fetched bodies in memory only. PostgreSQL holds the
+authoritative record of every immutable key: a row of `ops.file_publications`
+per file (namespace `asset-bundles` or `imposters`). The asset-bundle
+manifests, which their producer rewrites in place, are mutable files on the
+mount that the ledger does not record ([Manifests](#manifests)). The
+statements, indexes and workloads are in [DATABASE.md](../../DATABASE.md),
+"File publication ledger workload". The
+tables and their sequences arrive through the additive object pass; steps
+`0130_file_publication_generation` and `0131_file_publication_checks` bring
+a database that already has `ops.file_publications` to the same columns and
+checks. Step `0131_file_publication_checks` adds its digest check `NOT
+VALID`, so a row edited by hand cannot fail it; an operator validates it
+afterwards (DATABASE.md, "Validating the check").
+[Ledger and store](../../services/catalyst/explore/src/publication.rs) ·
+[Asset-bundle route](../../services/catalyst/explore/src/api/ab_cdn.rs) ·
+[Imposter routes](../../services/catalyst/explore/src/imposters/mod.rs) ·
+[Imposter keys](../../services/catalyst/explore/src/imposters/key.rs) ·
+[Bake queue](../../services/catalyst/explore/src/imposters/bake.rs)
+
+A key is a relative path of at most 1,024 bytes whose segments are at most 255
+bytes and never start with a dot, so no key names `.staging/`. The store
+resolves a key segment by segment beneath its root and refuses a segment that
+is a symbolic link. Reads go through the store's read calls, which change
+nothing on the mount: no modification time is touched and no file is evicted,
+moved or removed on a read.
+
+#### Keys and their records
+
+`/ab-cdn` admits three key families, `v<n>/…`, `LOD/…` and `manifest/…`, and
+refuses a path with `%`, `?`, `#`, a backslash or a control character.
+
+| Key on the asset-bundle mount | Authoritative record | Who writes | Precondition for a write | What removes it |
+| --- | --- | --- | --- | --- |
+| Every `v<n>/…` and `LOD/…` key: a wearable or emote bundle, a scene bundle under `v<n>/assets/`, a scene source, an LOD output | File and its `ops.file_publications` row | A request's read-through; a manifest's completion | The upstream answers 2xx | Nothing |
+| `manifest/<entityId>_<platform>.json` | The file alone; the ledger does not record it | A manifest's completion | The upstream's manifest reports success (`exitCode` 0 or 12, a version lane, a non-empty list of plain file names) and every file it lists is published | Nothing; the next completion replaces it |
+
+| Key on the imposter mount | Authoritative record | Who writes | Precondition for a write | What removes it |
+| --- | --- | --- | --- | --- |
+| `realms/<encoded-realm>/<level>/<x>,<y>.<crc>.zip`: level 0 to 5, coordinates multiples of `2^level`, a non-zero CRC, `<encoded-realm>` the realm percent-encoded once | File and its `ops.file_publications` row | The upstream read-through, under the upstream's realm and only for a tile inside the bake bounds; the bake lease holder's harvest, under the realm directory the renderer wrote; `catalyst bvimposters seed`, under the realm its operator names | The archive matches its key (its spec names the requested CRC) and carries its spec member | Nothing |
+
+What a reader does in each state of an immutable key:
+
+| State | Bundle, entity file or `LOD/…` key | Imposter tile |
+| --- | --- | --- |
+| Row and file | Serves the file. It reads no row and asks no source. | Reads the archive and verifies it against its key on every read, then serves it. An archive that fails is treated as absent and left in place; the next verified publication of the key replaces it. |
+| Row, no file | A miss: the upstream is asked, and the fetched body is published again and refills the file, with an error logged when its bytes differ from the row's. | A miss: a request of the upstream's realm fetches and refills; any other realm answers 404, and a miss of the realm the renderer loads queues a bake. |
+| A file that could not be read (an I/O fault, a link in its place) | Not a miss: the upstream is asked and a found body is served; when it does not have the key the answer is 502, and no miss is remembered. | Treated as absent, as an archive that fails its check is: a miss. |
+| File, no row | Serves the file. The next publication of the key writes the row: identical bytes are kept, other bytes are a conflict and the row adopts the file. | Serves the archive if it verifies. The next publication adopts it if it passes the check and replaces it otherwise. |
+
+#### Publishing and retiring a file
+
+Every writer (a read-through, a manifest's completion, a bake harvest, a seed)
+uses one path:
+
+1. Admission. A store runs at most 16 publications holding at most 512 MiB of
+   bodies; a further one waits before it stages anything.
+2. Stage. The bytes go to a unique file under the mount's `.staging/`
+   directory and are synced.
+3. Read, outside any transaction: the key's row, then a hash of the file at
+   the key with its inode, size and modification time. When the row records
+   bytes and the file looks missing, the key's directory is listed, and a
+   listed file starts the attempt again instead of being refilled over.
+4. Hold. Under one of 4 writer permits and in one transaction, the writer
+   reserves the row and locks it `FOR UPDATE`, waiting at most 30 s. It goes on
+   only while the row's generation is the one read and the reopened file shows
+   the same inode, size and modification time. Otherwise it releases the row
+   and starts again from step 3, at most 3 attempts before the publication
+   fails as busy.
+5. Decide on what was hashed:
+
+   | Found at the key | Outcome |
+   | --- | --- |
+   | No file | The offered bytes are placed |
+   | The offered bytes | Kept; the row is written if it said otherwise |
+   | Other bytes that match the row, or have no row, and pass the key's check | Conflict: the file stays and a missing row adopts it |
+   | Bytes that differ from the row or fail the key's check | Replaced by the offered bytes |
+
+   An imposter archive's check is the verification against its key. Bundles
+   and entity files have no check, so any unrecorded file is adopted.
+6. Place. The writer writes the digest, size and a new generation (drawn from
+   the sequence `ops.file_publication_generation`, so a value never returns)
+   into the row, asks its session whether the hold is still kept, renames the
+   staged file over the key, syncs the directory and commits. It renames
+   nothing when the hold is older than 120 s or more than 15 minutes have
+   passed since it staged. A rename that reports failure is checked: a target
+   holding exactly the offered bytes commits, anything else rolls back. A
+   failed directory sync rolls back.
+7. The staged file is removed whatever the outcome.
+
+A retirement takes a writer permit and the key's hold, looks the file up
+(listing the directory when the lookup misses), asks its session whether the
+hold is still kept, removes the file, syncs the directory and deletes the row.
+A hold older than 120 s removes nothing. No route calls it: see
+[Removal](#removal). Each publication and retirement runs in a task of its
+own, so a caller that goes away does not end it half way.
+
+A writer that renamed and failed to commit leaves a file that differs from its
+row or has none, and a retirement that failed after its removal leaves a row
+with no file. The state table above says what readers do meanwhile, and the
+next publication or retirement of the key repairs either.
+
+A read-through reads the whole body into memory, answers its client with it
+and publishes it afterwards in a task of its own; the pod's memory keeps the
+body only after it is placed or kept. A fetched bundle is served as fetched;
+when its publication finds other bytes recorded, the published file stays,
+the conflict is logged and the body is not remembered. A fetched imposter
+archive is checked against its key before it is served; when its
+publication finds a healthy archive of other bytes under the key, the
+published archive stays and the conflict is logged. A ledger that cannot be
+read leaves the fetched body or archive, which is then served and not kept.
+
+A read tells a file that is not there from one it could not read. A read that
+fails with `ESTALE` opens the key once more: a key retired meanwhile then
+reads absent and a replaced one reads its new file. A published file that
+still could not be read is not a miss: the upstream is asked, and when it
+does not have the key the answer is 502 and a miss is not remembered. An
+imposter archive that cannot be read is treated as absent, as one that fails
+its check is. A publication whose hash or reopen of the key's file meets
+`ESTALE`, or finds the file gone part way, starts its attempt again, within
+the same three attempts as a changed generation. A route keeps at most 16 fetched bodies of at most
+512 MiB in all at once; a body fetched past either bound is served and not
+kept.
+
+Each pod removes regular files directly under `.staging/` that are older than
+24 hours, when it opens the store and every hour (`ab-cdn-staging-sweep`,
+`imposters-staging-sweep`). A live writer's staged file is never older than 15
+minutes.
+
+#### Manifests
+
+A manifest is the one key family its producer rewrites in place, so it is a
+mutable file that the ledger does not record. Every request for a manifest
+asks the upstream first. Only when the upstream has none or cannot answer is
+the published manifest read, and it is served when it still reads as a
+successful manifest; one that does not is never served. A fetched manifest
+that reports explicit success (`exitCode` 0, or 12 when some assets failed
+and the bundles stand; a missing code is no success) is served at once, and
+its completion runs in the background: it fetches every file the manifest
+lists and publishes it through the ledger under its version lane
+(`<version>/assets/<file>`, else `<version>/<entityId>/<file>`), then
+replaces the published manifest (`PublishedStore::replace`: staged under
+`.staging/`, synced and renamed over the key). A pod runs one completion per
+key at a time and hands it the newest body that arrived meanwhile; across
+pods the last rename wins. A failed or malformed manifest is served and
+never published. A replica with the upstream disabled therefore serves the
+published manifest and the files it lists.
+
+A `manifest/…` key answers `Cache-Control: private, max-age=0, no-cache`;
+every other key answers `public, max-age=31536000, immutable`.
+
+#### Sources
+
+The upstream (`ABGEN_UPSTREAM_AB_CDN`) is the one source of `/ab-cdn`. An
+upstream 404 or 403 is a miss, remembered for 60 s for every key but a
+manifest, which asks the upstream on every request. An upstream failure
+answers 502 when nothing published answers, and is not remembered. With no
+upstream, the route serves what is published. The conversion job
+(`ABGEN_LAMBDA_FUNCTION`) reads its results at `ABGEN_RESULT_CDN` only to
+verify a conversion, and publishes nothing on the mount.
+
+#### Removal
+
+Nothing removes a key from the asset-bundle or imposter mount: no answer of
+the upstream, no request and no job. What that leaves is listed under
+[Not yet verified / open](#not-yet-verified--open).
+
+#### Imposter realms and bakes
+
+With `IMPOSTERS_DIR`, an archive lives under the directory of its realm,
+`realms/<encoded-realm>/…`: the realm as the request's URL names it, decoded
+once and percent-encoded again as one path segment, so `%3a` and `%3A` name
+one realm and two realms never share a directory.
+
+- **Reads.** A request is answered from the archive of its own realm; no
+  other realm's archive stands in. The upstream and the pod's memory cache
+  are keyed without a realm, so they answer only requests of the upstream's
+  realm (`BVIMPOSTERS_UPSTREAM_REALM`; none without an upstream). Every other
+  realm is answered from its publications alone, and a miss is a 404. A
+  matching `If-None-Match` on the crc answers 304 before any read.
+- **Writes.** The upstream publishes under its realm's directory, a bake
+  under the directory the renderer wrote (an output directory that is no
+  valid encoded realm is dropped), and `catalyst bvimposters seed` under the
+  realm its operator names.
+- **Bakes.** With `BVIMPOSTERS_BAKE_ENABLED`, a miss of the realm the
+  renderer loads (`BVIMPOSTERS_IMPOST_SERVER`) queues the tile. The queue is
+  marker files in `IMPOSTER_BAKES_DIR`, which `IMPOSTERS_DIR` requires and
+  which is local to the baker: a miss leaves `wanted/<level>,<x>,<y>` (at
+  most `BVIMPOSTERS_BAKE_QUEUE_DEPTH` of them, a tile once), and the process
+  that holds the `imposters-bake` lease takes them oldest first, one at a
+  time, holding the tile under `inflight/` meanwhile. Only the lease
+  holder's own misses are baked. Each bake works in a staging directory of
+  its own there. A failed bake counts against its tile in `quarantine.json`
+  in the same directory: after `BVIMPOSTERS_BAKE_MAX_FAILURES` failures the
+  tile is not queued again for `BVIMPOSTERS_BAKE_QUARANTINE_SECS`. A bake
+  none of whose archives could be published is not counted against the
+  tile.
+- **The quarantine command.** `catalyst bvimposters quarantine` acts on the
+  pod-local store only and does not reach published archives.
+
+A node without `IMPOSTERS_DIR` keeps its pod-local, evicting store with
+realm-independent keys (`<level>/<x>,<y>.<crc>.zip`), its queue as marker
+files under the store root (or `IMPOSTER_BAKES_DIR`), its bake failures in
+`quarantine.json` and the `catalyst bvimposters quarantine` command.
+
+#### Parameters
+
+| Parameter | Value | Held by |
+| --- | --- | --- |
+| Key length, segment length | 1,024 bytes, 255 bytes | `MAX_KEY_BYTES`, `MAX_SEGMENT_BYTES` |
+| Publications a store admits at once | 16, holding 512 MiB | `QUEUED_MAX`, `QUEUED_MAX_BYTES` |
+| Fetched bodies being kept at once, per route | 16, holding 512 MiB | `LANDING_MAX_BODIES`, `LANDING_MAX_BYTES` |
+| Writer permits per store | 4 | `WRITERS` |
+| Attempts before busy | 3 | `ATTEMPTS` |
+| Writer deadline, from staging to rename | 15 minutes | `WRITER_DEADLINE` |
+| Wait for another holder of a key | 30 s | `HOLD_LOCK_WAIT` |
+| Hold age past which nothing is renamed or removed | 120 s | `HOLD_BUDGET` |
+| Idle limit of a hold's transaction | 300 s | `HOLD_IDLE_LIMIT` |
+| Staging max age, sweep interval | 24 hours, 1 hour | `STAGING_MAX_AGE`, `STAGING_SWEEP_INTERVAL` |
+| Fetched bundle size bound, read timeout | 256 MiB, 120 s | `BODY_CAP`, `UPSTREAM_TIMEOUT` (asset bundles) |
+| Asset-bundle source reads in flight, wait for a slot | 16, 10 s (then 503) | `UPSTREAM_IN_FLIGHT`, `UPSTREAM_SLOT_WAIT` |
+| Fetched archive size bound, read timeout | 64 MiB, 30 s | `UPSTREAM_BODY_CAP`, `UPSTREAM_TIMEOUT` (imposters) |
+| Imposter upstream reads in flight | 8 | `UPSTREAM_CONCURRENCY` |
+| Remembered source miss (404 or 403) | 60 s | `MISS_TTL` |
+| Bake queue depth, markers per baker | 1 | `BVIMPOSTERS_BAKE_QUEUE_DEPTH` |
+| Bake timeout | 1,800 s | `BVIMPOSTERS_BAKE_TIMEOUT_SECS` |
+| Reclaim of a held marker | bake timeout + 300 s | `HOLD_GRACE` |
+| Cooldown after a bake | 600 s | `BAKE_COOLDOWN` |
+| Failures before refusal, refusal time | 3, 86,400 s | `BVIMPOSTERS_BAKE_MAX_FAILURES`, `BVIMPOSTERS_BAKE_QUARANTINE_SECS` |
+| Baker poll interval | 5 s | `POLL` |
+| Blob body read whole instead of pinned | at most 256 KiB | `INLINE_LIMIT` |
+| Stream pin: row life, renewal interval, life a renewal requires; renewal cut by the server after, retried after | 5 minutes, 60 s, 30 s; 10 s, 15 s | `STREAM_LIFETIME`, `STREAM_RENEW_INTERVAL`, `STREAM_RENEW_MARGIN`, `StreamTiming` |
+| Handoff pin window: fixed part, assumed slowest transfer, cap | 60 s, 64 KiB/s, 1 hour (a file of about 221 MiB); the row lives twice its window | `HANDOFF_WINDOW`, `HANDOFF_MIN_RATE`, `HANDOFF_MAX_WINDOW` |
+| Wait for a pin: a body over the inline limit, a smaller file | 5 s, 1 s with the lock tried once | `BODY_PIN_WAIT`, `PIN_WAIT` |
+| Pins one process takes at once; one hold of the exclusive store lock: files at most, time spent | 8; 200, 250 ms from the lock's grant | `PIN_CONCURRENCY`, `UNLINK_BATCH`, `UNLINK_HOLD` |
+| Expired-pin sweep: interval, rows a batch, batches a pass; index on `expires_at` | 10 minutes, 5,000, 20; none | `SWEEP_INTERVAL`, `SWEEP_BATCH`, `MAX_BATCHES` |
+| Pin table fillfactor | 70 | `ops.blob_handoff_pins` in `schemas/60_ops.sql`; an existing table by the operator's `ALTER TABLE` (`DATABASE.md` "Blob handoff pins workload") |
+| `Retry-After` of a store whose kept blob's age could not be restarted | 5 s | `REFRESH_RETRY_AFTER_SECS` |
+| Exclusive store lock: tried every, up to (the collector's) | 10 ms doubling to 50 ms, 30 s | `EXCLUSIVE_RETRY`, `EXCLUSIVE_RETRY_MAX`, `STORE_LOCK_TIMEOUT` |
+
+#### Threat model
+
+**An unauthenticated requester** of `/ab-cdn` or the imposter route can cause:
+
+- a read of the upstream, within the in-flight bounds above; a manifest is
+  asked of the upstream on every request;
+- a publication of any `v<n>/…` or `LOD/…` key the upstream answers 2xx for,
+  and, through a successful manifest, the files it lists and the manifest
+  itself. The requester chooses the key, so the writes are bounded by what
+  the upstream serves, not by a quota;
+- a publication of an imposter archive under the upstream's realm, for a tile
+  inside the bake bounds that the upstream serves and that verifies;
+- on the process that holds the bake lease, a bake marker for a missed tile
+  of the realm the renderer loads, at most the queue depth at once and a
+  tile once; a tile whose bakes keep failing is refused for the quarantine
+  time.
+
+It cannot cause a write under a realm other than the upstream's or the one
+the renderer loads, a key outside the shapes above, a replacement of a
+healthy published file, or a removal.
+
+**A compromised or wrong upstream** (the asset-bundle upstream or the
+imposter upstream) can:
+
+- serve any bytes for a key that is not stored;
+- be the first writer of any `v<n>/…` or `LOD/…` key. Bundles and entity
+  files are recorded as served, with no check of their content, and stay,
+  since nothing removes them;
+- replace a published manifest with another successful manifest whose listed
+  files it serves;
+- publish an imposter archive that matches its key. The archive check is a
+  consistency check, not authentication, and nothing removes an archive.
+
+It cannot replace a healthy published file (the published file is kept and a
+conflict is logged), remove a stored key by answering 404, 403 or an error, or
+make the node store a body past the size bounds.
+
+**A replica with stale memory:**
+
+| Stale state | Effect | For how long |
+| --- | --- | --- |
+| Ledger row read before another writer's commit | Detected under the hold by the generation; the attempt restarts | No window |
+| Remembered upstream miss | Answers 404 for a key the upstream now has | 60 s |
+
+**The renderer and the conversion function.**
+
+- The imposter renderer is a child process of the baker. With
+  `GENERATOR_CONFINEMENT=off`, the default, the node does not confine it: it
+  runs with the node's own file access, which includes both shared mounts, and
+  only its XDG directories, its timeout and its process group are set. With
+  `GENERATOR_CONFINEMENT=strict` it may change files only beneath its job
+  directory (Landlock); it can still read and execute anywhere, and its network
+  access is not limited.
+- Its output is trusted as far as the harvest goes: every archive the
+  renderer wrote, at any level up to the claimed tile's, that verifies
+  against its key is published under the realm directory it was written in.
+  That is not only the claimed tile, and the check does not authenticate the
+  content. It cannot replace a healthy published archive.
+- The conversion function is external. The node reads its results at
+  `ABGEN_RESULT_CDN` only to verify a conversion and publishes none of them.
+- Any process that can write a mount directly is trusted: a file with no row
+  is served.
+
+#### Acceptance tests
+
+These tests exercise each rule. They run against a local filesystem; the ones
+that use PostgreSQL run against a scratch database and are skipped without
+`CATALYST_TEST_DATABASE_URL`; those of the ledger fail instead of skipping
+under `GITHUB_ACTIONS`. Sub-rules that no test asserts are listed under
+"Not yet verified".
+
+| Rule | Tests |
+| --- | --- |
+| Admitted key shapes; no dot segment, link or over-long key | `object_keys_are_the_upstream_paths_of_the_three_families_and_refuse_the_rest`, `keys_refuse_dot_segments_and_escapes`, `keys_past_the_length_limits_or_malformed_are_refused`, `a_key_past_the_limits_is_refused_before_staging`, `links_inside_the_root_never_lead_outside_it`, `rejects_unaligned_tiles`, `rejects_crc_zero` |
+| The root is never created | `a_relative_or_missing_root_is_refused_and_never_created` |
+| One writer decides a key; a healthy file is never overwritten | `concurrent_conflicting_writers_never_overwrite_the_first`, `identical_bytes_converge_and_other_bytes_are_refused`, `the_postgres_ledger_serializes_and_records_publications`, `two_processes_publish_and_retire_one_tree_and_agree` |
+| A changed generation restarts the attempt | `the_postgres_ledger_keeps_the_generation_contract`, `the_postgres_ledger_restarts_a_publication_racing_a_retirement`, `a_publication_that_read_the_row_before_a_retirement_starts_again`, `a_hold_that_waited_on_a_deleted_row_reserves_it_again` |
+| Row with no file, file with no row, file differing from its row | `a_record_without_its_file_is_refilled`, `a_row_left_with_no_file_is_refilled_not_a_conflict`, `an_unrecorded_healthy_file_is_adopted`, `a_file_that_differs_from_its_record_is_replaced`, `the_postgres_ledger_recovers_a_commit_lost_after_its_rename`, `the_postgres_ledger_recovers_a_retirement_that_failed_after_its_unlink` |
+| A failed rename is checked; a failed directory sync rolls back | `a_rename_reported_failed_with_its_bytes_placed_is_committed`, `a_rename_failing_over_other_bytes_leaves_them_and_their_row`, `a_failed_directory_sync_rolls_back_and_the_next_publication_records` |
+| Lock wait, lost hold and writer deadline place nothing | `the_postgres_ledger_answers_busy_past_its_lock_wait`, `a_writer_whose_hold_was_lost_renames_and_removes_nothing`, `a_writer_past_its_deadline_for_a_permit_removes_its_staged_file`, `a_writer_past_its_deadline_for_the_hold_places_nothing`, `a_publication_past_its_deadline_changes_nothing` |
+| A stale cached miss neither refills over nor hides a file | `a_stale_missing_view_never_refills_over_a_committed_publication`, `a_retirement_under_a_stale_miss_removes_the_listed_file` |
+| Admission bounds and writer permits | `a_full_store_refuses_or_queues_publications`, `a_body_at_the_byte_bound_is_admitted_and_one_past_it_waits`, `a_retirement_waits_for_a_writer_permit` |
+| A caller that goes away does not end a publication or retirement | `a_dropped_caller_does_not_abandon_its_publication`, `a_dropped_caller_does_not_abandon_its_retirement` |
+| Staging exposes nothing and is swept | `an_interrupted_publication_exposes_nothing`, `the_staging_sweep_runs_as_a_named_periodic_job`, `the_periodic_sweep_removes_stale_files_whatever_the_ledger`, `a_staging_link_refuses_publications_and_the_store_still_opens` |
+| A read changes nothing | `reads_never_change_the_store_and_a_repair_replaces_corrupt_bytes` |
+| A file that could not be read is no miss: one more open on `ESTALE`, then an error, nothing remembered | `a_stale_read_is_tried_once_more_and_is_never_a_miss`, `a_read_that_fails_part_way_yields_no_bytes_and_no_digest`, `an_unreadable_published_file_is_no_miss_and_fails_its_publication` |
+| A file removed or replaced under a publication restarts the attempt | `a_file_gone_stale_under_a_publication_restarts_the_attempt`, `a_file_stale_under_every_attempt_is_busy_and_records_nothing` |
+| A ledger or mount outage serves and keeps nothing | `a_bundle_that_cannot_be_published_is_served_and_retried`, `an_upstream_zip_that_cannot_be_published_is_served_and_retried` |
+| What is published as a manifest | `only_an_explicitly_successful_manifest_counts`, `a_published_manifest_is_refreshed_only_by_a_verified_successor` |
+| A manifest asks the upstream first, completes its files and is served from the mount with the upstream disabled; a published manifest that fails its check is never served | `a_manifest_completes_its_files_and_survives_an_origin_disabled_replacement`, `a_corrupt_published_manifest_is_never_served`, `manifests_revalidate_and_bundles_are_immutable` |
+| Schema steps and the object pass reach one layout | `the_generation_step_upgrades_the_first_shape_with_rows`, `a_ledger_that_ran_the_withdrawn_tombstone_step_upgrades_and_starts`, `a_key_left_a_tombstone_row_by_the_withdrawn_step_is_published_again`, `rows_that_violate_the_tightened_checks_do_not_block_the_step`, `a_fresh_database_already_has_the_end_state` |
+| Reads only the request's own realm directory; no other realm stands in; realm directories never alias | `a_realm_without_its_archive_never_gets_another_realms_bytes`, `realm_archives_survive_replacement_without_aliasing`, `realm_dirs_encode_once_and_never_alias` |
+| Writes: the upstream under its realm, a bake under the renderer's directory, a seed under a named realm | `an_upstream_miss_is_published_not_kept_locally`, `a_shared_bake_publishes_and_keeps_nothing_local`, `seeds_publications_only_under_a_named_realm`, `publication_directories_stay_apart_from_bakes` |
+| An archive is verified on every read and before every publication | `a_corrupt_published_archive_is_never_served`, `invalid_bytes_are_never_published`, `a_corrupt_archive_of_the_upstream_realm_is_repaired_not_served` |
+| Bake queue: markers coalesce and are bounded, a recently baked tile is not queued again, a dead or cancelled holder's marker goes back | `queue_coalesces_and_bounds`, `a_recently_baked_tile_is_not_queued_again`, `a_marker_whose_holder_is_gone_is_reclaimed`, `a_cancelled_bake_goes_back_to_the_queue_at_its_old_age`, `a_tile_its_baker_died_holding_counts_as_a_failure` |
+| Bake failures and refusal; an unpublishable bake is no failure | `a_miss_is_baked_and_a_poison_tile_is_quarantined`, `quarantines_after_max_failures`, `an_unpublishable_bake_is_not_the_tiles_failure` |
+| The lease holder bakes its own misses | `a_replica_miss_is_baked_by_the_leased_baker` |
+| Strict confinement keeps the renderer's writes in its job | `a_confined_bake_writes_only_inside_its_job` (runs only with `GENERATOR_WORK_TEST_PROTECTED_DIR` set), `strict_bake_refuses_implicit_work_or_display_wrapper` |
+| A blob stays stored while a body of it is streamed: a collection on another process keeps it, the client reads every byte, and the pin goes when the body ends or is dropped | `a_collection_on_another_process_leaves_a_blob_being_streamed`, `a_dropped_body_lets_its_pin_expire`, `a_download_on_one_process_outlives_a_collection_on_the_other`, `a_large_file_is_streamed_under_a_pin_of_its_tree`, `a_file_past_the_longest_window_is_streamed_under_a_pin` |
+| A dead reader's pin expires; a renewal extends only a row with its margin left; a lapse is counted once and not for a failed pass, and its row is written again by every pass that reaches the database until a write succeeds, after an outage too | `a_dead_readers_pin_expires`, `a_renewal_extends_only_a_row_with_its_margin_left`, `a_lapse_is_counted_once_and_written_until_a_write_counts`, `a_key_lapsed_in_an_outage_is_written_again_by_the_next_good_pass`, `a_failed_rewrite_of_a_lapsed_key_is_tried_again` |
+| A handoff pin follows the file's size | `a_handoff_window_grows_with_the_file_up_to_its_cap`, `a_large_handoff_is_pinned_for_its_transfer`, `a_redirected_file_outlives_a_collection_until_its_pin_expires`, `a_handoff_pin_on_one_process_holds_off_collection_on_the_other` |
+| No pin, no stream: a small body is read whole, a larger one answers 503, a file gone answers 404 | `without_a_pin_only_a_body_read_whole_is_served` (storage and content), `a_body_whose_file_is_gone_is_a_miss`, `a_blob_gone_by_its_handoff_pin_is_a_miss`, `a_stream_pin_waits_behind_an_unlink_batch` |
+| A pass over more than one batch unlinks every orphan hold by hold; an exclusive taker that is only trying holds no pin back, and every hold re-reads the pins and keeps the pinned blob; on a slow disk a hold ends after its time bound | `a_pass_over_more_than_one_batch_unlinks_them_all_hold_by_hold`, `a_stream_pin_is_not_held_up_by_an_exclusive_taker_waiting_on_a_writer`, `a_stream_pin_is_not_queued_behind_a_pass_and_holds_its_blob_against_it`, `a_pin_asked_for_mid_hold_on_a_slow_disk_waits_one_short_hold` |
+| The server ends a renewal past its cut and a pin given up, so neither keeps a lock; a queued pin past its wait is a lock timeout | `a_renewal_held_past_its_cut_ends_in_the_server`, `a_pin_given_up_holds_no_store_lock`, `a_queued_pin_past_its_lock_wait_is_a_lock_timeout` |
+| A store, a re-key and a put-back never replace an intact blob: a failed time refresh fails the store, a copy published meanwhile is kept with links and without, only a corrupt file is replaced; a tree another uid owns opens with a warning | `a_kept_blob_whose_age_cannot_be_restarted_fails_the_store_and_stays`, `a_copy_published_meanwhile_is_kept_unless_corrupt`, `a_publication_replaces_only_when_told_or_without_links`, `a_rekey_keeps_an_intact_file_under_the_new_key`, `a_tree_of_another_uid_is_reported` |
+| A store whose kept blob's age cannot be restarted answers 503 with `Retry-After` on every route that stores, and peer sync retries it | `a_store_that_could_not_keep_its_blob_is_retried_later` (content, builder, worlds), `an_upload_whose_stored_image_cannot_be_kept_is_retried_later` (camera reel), `evidence_whose_stored_copy_cannot_be_kept_is_retried_later`, `a_retry_later_answers_its_own_wait` (player reports), `a_stored_blob_that_could_not_be_kept_is_retried` (peer sync) |
+| `serve` refuses read-only database sessions | `a_pool_whose_sessions_start_read_only_is_told` |
+| The pins keep no index on `expires_at`: the step drops one a database holds, and the sweep takes expired rows without it | `the_expiry_index_step_drops_the_index_and_keeps_the_rows`, `the_sweep_deletes_expired_pins_only`, `sweep_without_expiry_index` (measurement, ignored) |
+
+#### Not yet verified / open
+
+Not yet verified:
+
+- **The asset-bundle and imposter mounts.** Neither is deployed, so nothing is
+  measured on them. The protocol relies on a rename within the mount
+  replacing a file atomically and on a file and directory sync making a
+  placement durable; both hold on the content and item-files claims
+  ([Measured mount semantics](#measured-mount-semantics)), and are assumed,
+  not measured, for these two mounts until the same probe runs on them.
+- **A listing when a lookup is stale.** The protocol relies on a directory
+  listing showing another pod's committed rename when a lookup answers from a
+  cached miss. The probe saw no cached miss, so this was not exercised on any
+  mount.
+- **Caches shorter than about 4 s.** The probe's cross-pod checks ran up to
+  about 4 s after each change. Whether a lookup or attribute is served from a
+  cache for a shorter time is not measured.
+- **Modification times against a pod's clock.** The staging ages compare a
+  file's modification time with a pod's clock. Their agreement is not
+  measured on any mount.
+- **Two pods running the protocol.** Every test above runs on a local
+  filesystem. The cross-replica cases run as several node states or two
+  processes over one directory and one database. The probe measured
+  filesystem calls on two pods, not the publication protocol.
+- **A descriptor across a replacement.** On the content and item-files claims
+  a descriptor fails with `ESTALE` across a rename of a new file over the path,
+  as across a delete ([Measured mount semantics](#measured-mount-semantics)),
+  and the code treats both alike. On any other mount neither is measured.
+- **Read faults of other origins.** The measured fault is a read on a
+  descriptor of a file another pod deleted. Whether an open on these mounts
+  returns `ESTALE`, how often, and whether reads of a healthy file fail
+  transiently are not measured; the tests inject the error.
+- **Sub-rules no test asserts.** The 120 s hold age past which nothing is
+  renamed or removed.
+
+Open:
+
+- **A blob transfer cut on another pod: what the pins leave.** The pins of
+  [Garbage collection and active use](#garbage-collection-and-active-use)
+  keep a blob for its transfer except in these cases: a gateway transfer
+  slower than 64 KiB/s on average that is still running when its row expires
+  (twice its window); a body whose pod could not renew its pin for more than
+  105 s while another pod's unlink ran; a gateway that opens the path after its window. A descriptor on a blob
+  another pod replaces by renaming a new file over it fails the same way
+  (measured), and no pin addresses it: a store replaces only a file of another
+  length (corrupt), and on a filesystem without links two writers of one CID
+  can still replace each other's copy in the instant between a probe and a
+  rename. In each case
+  the client sees a transfer that ends before its `Content-Length`, never a
+  short complete body.
+- **The pins on the deployed mount.** The pin tests run on a local
+  filesystem, where an unlinked file stays readable: they assert that the
+  collector keeps the file, not that a read on another pod succeeds. Behind an
+  unlink hold a pin waits about the hold's 250 ms bound plus one file
+  (measured locally at 270 ms with 20 ms unlinks).
+- **A ledger that ran the withdrawn tombstone step.** Such a database keeps an
+  unused nullable `retired_at` column on `ops.file_publications` and rows
+  with no digest for the keys that step retired: a step drops no column and
+  deletes no row. No statement lists those rows; the next publication of such
+  a key fills its row and a retirement deletes it.
+- **One realm named several ways.** A realm's directory is the realm as the
+  request names it, so one realm named two ways (the URL the explorer
+  requests, the address the renderer loads, the upstream's realm) is two
+  directories: a bake is served only to requests that name the realm as the
+  renderer does, and an upstream tile only to requests that name the
+  upstream's realm.
+- **A bake queue local to the baker.** With `IMPOSTERS_DIR` the queue and the
+  bake failures are files in the baker's `IMPOSTER_BAKES_DIR`: only the lease
+  holder's own misses are baked, a miss on another replica is never queued,
+  and the failure counts start over when the lease moves. A PostgreSQL queue
+  that every replica reaches is the target.
+- **Validating the tightened check.** Step `0131_file_publication_checks`
+  leaves the digest check unvalidated on a database it ran on; validating
+  it, and clearing a hand-edited row first, is an operator's step
+  (DATABASE.md, "Validating the check").
+- **Setting a published archive aside.** With `IMPOSTERS_DIR` there is no
+  operator quarantine of a published archive: `catalyst bvimposters
+  quarantine` acts on the pod-local store, no publication row has a
+  quarantine state and nothing writes `.quarantined/` on the mount. A bad
+  published archive that still verifies has no remover.
+- **Removal of unowned files.** Nothing removes a published file: an imposter
+  archive superseded by a new CRC, the bundles, entity files and LOD outputs
+  of an entity the node no longer holds, a shared `v<n>/assets/…` bundle no
+  manifest lists, or the files of a version directory clients no longer
+  request. Neither mount has a size bound.
+- **Denied entities.** `/ab-cdn` does not consult the content denylist: a
+  denied entity's keys are served and published like any other, and what
+  was published before the denial stays.
+- **Required mounts.** The node refuses a publication directory that is
+  missing or relative. It does not check that the directory is a mount point
+  or carries a marker, so a missing mount under an existing directory is
+  written as pod-local storage.
+- **Manifest order.** A manifest file is replaced by the last completion to
+  rename it, on any pod. Nothing orders two completions by the producer's
+  date, so a slow completion of an older manifest can replace a newer one
+  until a later request completes again.
+- **Memory.** A read-through holds a whole body in memory (256 MiB bound for a
+  bundle), and a pod's memory copy of a file has no age bound.
+- **Owner of a re-imported blob.** On S3 Files a file's copy expires a day
+  after its last access and is imported again from the bucket on the next
+  one; whether the imported file keeps the uid it was written with is not
+  measured. A blob imported under another uid fails every store that keeps
+  it.
+- **Unlinks under steady writes.** An exclusive taker of the store lock tries
+  for it and never queues, so writers that keep the shared side held without
+  a gap defer every unlink; collection then waits for a quiet moment. No
+  measurement yet shows how often a deferral happens.
+- **Image defaults.** The API image still sets `AB_CDN_CACHE_DIR` and
+  `BVIMPOSTERS_STORE_ROOT`. The node does not create either store once the
+  shared directories are set.
+
 ### Garbage collection and active use
 
 Blob GC may unlink only from registered CID trees. Each tree declares the
@@ -339,12 +658,12 @@ The staging sweep covers every CID tree, including item-files, and only CID
 trees.
 
 Badge art belongs to the badge writer, cache eviction and scratch cleanup to
-their local owners, and replay compaction to Pulse. Bundle and imposter files
-stay until a removal job retires them. A version directory stays valid while
-clients may still request it, and an imposter archive is superseded once its
-tile is baked under a new CRC. The removal job is a separate change; until
-then, report the size and file count of each mount and alert before its
-capacity limit.
+their local owners, and replay compaction to Pulse. On the bundle and imposter
+mounts nothing removes a key ([Removal](#removal)). A version directory
+stays valid while clients may still request it, and an imposter archive is
+superseded once its tile is baked under a new CRC; nothing removes those or
+shared scene bundles. Until a removal job exists, report the size and file
+count of each mount and alert before its capacity limit.
 
 Before a writer can publish a new kind of reference, upgrade or disable every
 deletion path that can touch its tree. Keep destructive collection disabled
@@ -397,7 +716,7 @@ lock keeps a pinned file
   is not measured.
 
 Every expiry is set and compared on the database clock. What the pins leave
-is listed under [Blob pins: tests and open items](#blob-pins-tests-and-open-items). A promised
+is listed under [Not yet verified / open](#not-yet-verified--open). A promised
 resume window needs a reference or a bounded pin through that window. An
 ordinary CID lookup after the last reference is collected may return 404. For
 in-flight uploads and renders, the sweeper must check ownership or use an
@@ -414,82 +733,6 @@ cleanup in the new layout.
 [Collector](../../services/catalyst/storage/src/gc.rs) ·
 [Staging sweep](../../services/catalyst/src/serve.rs) ·
 [Upload spool cleanup](../../services/catalyst/storage/src/upload_spool.rs)
-
-### Blob pins: tests and open items
-
-These tests exercise the pin rules of
-[Garbage collection and active use](#garbage-collection-and-active-use). They
-run against a local filesystem; the ones that use PostgreSQL run against a
-scratch database and are skipped without `CATALYST_TEST_DATABASE_URL`.
-
-| Rule | Tests |
-| --- | --- |
-| A blob stays stored while a body of it is streamed: a collection on another process keeps it, the client reads every byte, and the pin goes when the body ends or is dropped | `a_collection_on_another_process_leaves_a_blob_being_streamed`, `a_dropped_body_lets_its_pin_expire`, `a_download_on_one_process_outlives_a_collection_on_the_other`, `a_large_file_is_streamed_under_a_pin_of_its_tree`, `a_file_past_the_longest_window_is_streamed_under_a_pin` |
-| A dead reader's pin expires; a renewal extends only a row with its margin left; a lapse is counted once and not for a failed pass, and its row is written again by every pass that reaches the database until a write succeeds, after an outage too | `a_dead_readers_pin_expires`, `a_renewal_extends_only_a_row_with_its_margin_left`, `a_lapse_is_counted_once_and_written_until_a_write_counts`, `a_key_lapsed_in_an_outage_is_written_again_by_the_next_good_pass`, `a_failed_rewrite_of_a_lapsed_key_is_tried_again` |
-| A handoff pin follows the file's size | `a_handoff_window_grows_with_the_file_up_to_its_cap`, `a_large_handoff_is_pinned_for_its_transfer`, `a_redirected_file_outlives_a_collection_until_its_pin_expires`, `a_handoff_pin_on_one_process_holds_off_collection_on_the_other` |
-| No pin, no stream: a small body is read whole, a larger one answers 503, a file gone answers 404 | `without_a_pin_only_a_body_read_whole_is_served` (storage and content), `a_body_whose_file_is_gone_is_a_miss`, `a_blob_gone_by_its_handoff_pin_is_a_miss`, `a_stream_pin_waits_behind_an_unlink_batch` |
-| A pass over more than one batch unlinks every orphan hold by hold; an exclusive taker that is only trying holds no pin back, and every hold re-reads the pins and keeps the pinned blob; on a slow disk a hold ends after its time bound | `a_pass_over_more_than_one_batch_unlinks_them_all_hold_by_hold`, `a_stream_pin_is_not_held_up_by_an_exclusive_taker_waiting_on_a_writer`, `a_stream_pin_is_not_queued_behind_a_pass_and_holds_its_blob_against_it`, `a_pin_asked_for_mid_hold_on_a_slow_disk_waits_one_short_hold` |
-| The server ends a renewal past its cut and a pin given up, so neither keeps a lock; a queued pin past its wait is a lock timeout | `a_renewal_held_past_its_cut_ends_in_the_server`, `a_pin_given_up_holds_no_store_lock`, `a_queued_pin_past_its_lock_wait_is_a_lock_timeout` |
-| A store, a re-key and a put-back never replace an intact blob: a failed time refresh fails the store, a copy published meanwhile is kept with links and without, only a corrupt file is replaced; a tree another uid owns opens with a warning | `a_kept_blob_whose_age_cannot_be_restarted_fails_the_store_and_stays`, `a_copy_published_meanwhile_is_kept_unless_corrupt`, `a_publication_replaces_only_when_told_or_without_links`, `a_rekey_keeps_an_intact_file_under_the_new_key`, `a_tree_of_another_uid_is_reported` |
-| A store whose kept blob's age cannot be restarted answers 503 with `Retry-After` on every route that stores, and peer sync retries it | `a_store_that_could_not_keep_its_blob_is_retried_later` (content, builder, worlds), `an_upload_whose_stored_image_cannot_be_kept_is_retried_later` (camera reel), `evidence_whose_stored_copy_cannot_be_kept_is_retried_later`, `a_retry_later_answers_its_own_wait` (player reports), `a_stored_blob_that_could_not_be_kept_is_retried` (peer sync) |
-| `serve` refuses read-only database sessions | `a_pool_whose_sessions_start_read_only_is_told` |
-| The pins keep no index on `expires_at`: the step drops one a database holds, and the sweep takes expired rows without it | `the_expiry_index_step_drops_the_index_and_keeps_the_rows`, `the_sweep_deletes_expired_pins_only`, `sweep_without_expiry_index` (measurement, ignored) |
-
-| Parameter | Value | Held by |
-| --- | --- | --- |
-| Blob body read whole instead of pinned | at most 256 KiB | `INLINE_LIMIT` |
-| Stream pin: row life, renewal interval, life a renewal requires; renewal cut by the server after, retried after | 5 minutes, 60 s, 30 s; 10 s, 15 s | `STREAM_LIFETIME`, `STREAM_RENEW_INTERVAL`, `STREAM_RENEW_MARGIN`, `StreamTiming` |
-| Handoff pin window: fixed part, assumed slowest transfer, cap | 60 s, 64 KiB/s, 1 hour (a file of about 221 MiB); the row lives twice its window | `HANDOFF_WINDOW`, `HANDOFF_MIN_RATE`, `HANDOFF_MAX_WINDOW` |
-| Wait for a pin: a body over the inline limit, a smaller file | 5 s, 1 s with the lock tried once | `BODY_PIN_WAIT`, `PIN_WAIT` |
-| Pins one process takes at once; one hold of the exclusive store lock: files at most, time spent | 8; 200, 250 ms from the lock's grant | `PIN_CONCURRENCY`, `UNLINK_BATCH`, `UNLINK_HOLD` |
-| Expired-pin sweep: interval, rows a batch, batches a pass; index on `expires_at` | 10 minutes, 5,000, 20; none | `SWEEP_INTERVAL`, `SWEEP_BATCH`, `MAX_BATCHES` |
-| Pin table fillfactor | 70 | `ops.blob_handoff_pins` in `schemas/60_ops.sql`; an existing table by the operator's `ALTER TABLE` (`DATABASE.md` "Blob handoff pins workload") |
-| `Retry-After` of a store whose kept blob's age could not be restarted | 5 s | `REFRESH_RETRY_AFTER_SECS` |
-| Exclusive store lock: tried every, up to (the collector's) | 10 ms doubling to 50 ms, 30 s | `EXCLUSIVE_RETRY`, `EXCLUSIVE_RETRY_MAX`, `STORE_LOCK_TIMEOUT` |
-
-Not yet verified:
-
-- **Caches shorter than about 4 s.** The probe's cross-pod checks ran up to
-  about 4 s after each change. Whether a lookup or attribute is served from a
-  cache for a shorter time is not measured.
-- **A descriptor across a replacement.** On the content and item-files claims
-  a descriptor fails with `ESTALE` across a rename of a new file over the path,
-  as across a delete ([Measured mount semantics](#measured-mount-semantics)),
-  and the code treats both alike. On any other mount neither is measured.
-- **Read faults of other origins.** The measured fault is a read on a
-  descriptor of a file another pod deleted. Whether an open on the shared trees
-  returns `ESTALE`, how often, and whether reads of a healthy file fail
-  transiently are not measured; the tests inject the error.
-- **Owner of a re-imported blob.** On S3 Files a file's copy expires a day
-  after its last access and is imported again from the bucket on the next
-  one; whether the imported file keeps the uid it was written with is not
-  measured. A blob imported under another uid fails every store that keeps
-  it.
-- **Unlinks under steady writes.** An exclusive taker of the store lock tries
-  for it and never queues, so writers that keep the shared side held without
-  a gap defer every unlink; collection then waits for a quiet moment. No
-  measurement yet shows how often a deferral happens.
-
-Open:
-
-- **A blob transfer cut on another pod: what the pins leave.** The pins of
-  [Garbage collection and active use](#garbage-collection-and-active-use)
-  keep a blob for its transfer except in these cases: a gateway transfer
-  slower than 64 KiB/s on average that is still running when its row expires
-  (twice its window); a body whose pod could not renew its pin for more than
-  105 s while another pod's unlink ran; a gateway that opens the path after its window. A descriptor on a blob
-  another pod replaces by renaming a new file over it fails the same way
-  (measured), and no pin addresses it: a store replaces only a file of another
-  length (corrupt), and on a filesystem without links two writers of one CID
-  can still replace each other's copy in the instant between a probe and a
-  rename. In each case
-  the client sees a transfer that ends before its `Content-Length`, never a
-  short complete body.
-- **The pins on the deployed mount.** The pin tests run on a local
-  filesystem, where an unlinked file stays readable: they assert that the
-  collector keeps the file, not that a read on another pod succeeds. Behind an
-  unlink hold a pin waits about the hold's 250 ms bound plus one file
-  (measured locally at 270 ms with 20 ms unlinks).
 
 ## Rollout and recovery
 
@@ -526,11 +769,12 @@ Open:
 5. The pod-local caches are not migrated. The change that mounts the new
    paths replaces the API pod, which deletes its `/data` volume, including
    the asset-bundle cache and the imposter store. The shared bundle and
-   imposter mounts start empty and fill from the upstream CDNs, conversions
-   and bakes. The cutover sets `ASSET_BUNDLES_DIR`, `IMPOSTERS_DIR` and
+   imposter mounts start empty and fill from the upstream CDNs and bakes.
+   The cutover sets `ASSET_BUNDLES_DIR`, `IMPOSTERS_DIR` and
    `IMPOSTER_BAKES_DIR` and removes `AB_CDN_CACHE_DIR` and
-   `BVIMPOSTERS_STORE_ROOT`. Move the imposter bake queue and bake failures to PostgreSQL in
-   the same change; the old markers are lost with the volume.
+   `BVIMPOSTERS_STORE_ROOT`. With `IMPOSTERS_DIR` the bake queue and bake
+   failures live in the baker's `IMPOSTER_BAKES_DIR`; the old markers are
+   lost with the volume.
 6. Pulse moves to `comms-pulse-state` in a change of its own. Its current
    journal is on an `emptyDir` and is lost when the comms pod is replaced.
    The first start on the new claim creates the journal and its marker and
@@ -573,45 +817,13 @@ Open:
   affected tree.
 - Delete a blob on pod A and check for it on pod B within one second. Verify
   that pod B does not commit a reference to it.
-- Publish a bundle and an imposter archive on pod A and record their serving
-  keys and byte checksums. Include the same tile coordinates in two realms.
-  Replace A, disable upstream fetching and
-  generation, then fetch both URLs and the imposter spec on pod B. Verify the
-  expected bytes and that serving required no rebuild.
-- Rewrite a manifest at its source after pod A has served it. Verify that pod
-  B serves the new manifest once its lifetime ends, and that no response for
-  a rewritten key is marked `immutable`.
-- Bake a tile on pod A through the renderer's internal address. Disable A
-  and the upstream, then fetch the ZIP and the spec on pod B through the
-  public URL of the same realm, and verify both are served from the
-  canonical realm's key. Request a realm the alias table does not know and
-  verify a 404 with nothing queued or stored.
-- Quarantine a published imposter archive while another pod publishes the
-  same key. Verify the key answers as missing on every pod, that read-through
-  and refill refuse the quarantined bytes, and that a bake with other bytes
-  replaces it.
-- Kill a publisher between its rename and its commit while a second pod
-  reads and publishes the same key. Verify that readers get the placed file,
-  that the next publication adopts or replaces it as the row requires, and
-  that a retried rename reported as failed is not rolled back over the
-  bytes it placed.
-- Stream a bundle miss and make the ledger report a conflict, and fetch a
-  key whose recorded digest is quarantined. Verify the conflict serves the
-  published copy and the quarantined key answers 404 without sending the
-  quarantined bytes.
-- Deliver manifest revisions v1 and v2 to two pods with the responses in
-  reverse order, and verify v2 stays. Retire a manifest on an upstream 404
-  while a delayed 200 for the older revision arrives on another pod, and
-  verify the manifest stays retired.
-- Request the manifest of an entity this node holds and one it does not.
-  Verify that only the held entity's manifest, files and LOD keys are
-  published and that the other is served without being stored. Make the
-  upstream answer 404 for the held entity's manifest and verify the node
-  answers 404 and retires it. Make the upstream time out and verify the
-  published copy is served.
-- Miss an imposter tile on a pod that does not hold the bake lease. Verify the
-  lease holder bakes it, and that a tile refused after repeated failures stays
-  refused after the lease moves.
+- The shared asset-bundle and imposter mounts: run the cases of
+  [Acceptance tests](#acceptance-tests) on two pods over the deployed mounts.
+  Include a pod replaced after it published, with the sources and generation
+  disabled, the same tile coordinates in two realms, and a publisher killed
+  between its rename and its commit. Those tests run on a local filesystem;
+  on the deployed mounts the cases are listed under
+  [Not yet verified / open](#not-yet-verified--open).
 - Upload and replace a badge at one URL, read it on another pod, and restore
   the earlier file version alongside the database. Account for the URL's HTTP
   cache lifetime when checking a replacement.

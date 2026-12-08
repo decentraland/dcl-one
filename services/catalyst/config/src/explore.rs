@@ -177,8 +177,9 @@ pub struct ExploreConfig {
     #[arg(long, env = "EXPLORER_MIRRORS_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub explorer_mirrors_enabled: bool,
 
-    /// The bounded on-disk cache behind `/ab-cdn/*` (`explore::api::ab_cdn`);
-    /// a dev `serve` points it at a writable directory. Each process sweeps
+    /// The bounded on-disk cache behind `/ab-cdn/*` (`explore::api::ab_cdn`)
+    /// when `ASSET_BUNDLES_DIR` is unset, never created when it is set; a
+    /// dev `serve` points it at a writable directory. Each process sweeps
     /// and evicts it on its own, so it is kept local to the process; a
     /// shared one would need that maintenance run as one leased job.
     #[arg(
@@ -195,8 +196,9 @@ pub struct ExploreConfig {
     /// their manifests) every replica shares; an existing absolute
     /// directory the node never creates, apart from `AB_CDN_CACHE_DIR` even
     /// through links. Unset, fetched objects stay in the evicting cache
-    /// alone. Set, a fetched bundle is published here immutably and kept
-    /// until retired explicitly; a successful manifest has the files it
+    /// alone. Set, it is the only copy: a fetched bundle is published here
+    /// immutably and kept until retired explicitly (one that cannot be
+    /// published is served without being kept); a successful manifest has the files it
     /// lists fetched and published, then replaces the published manifest
     /// (the upstream's newer manifest is always asked first).
     #[arg(long, env = "ASSET_BUNDLES_DIR", value_parser = absolute_dir)]
@@ -334,16 +336,18 @@ pub struct ImpostersConfig {
     /// (`realms/<encoded-realm>/<level>/<x>,<y>.<crc>.zip`); an existing
     /// absolute directory the node never creates, apart from
     /// `BVIMPOSTERS_STORE_ROOT` even through links. Unset, tiles stay in the
-    /// evicting, realm-independent store alone. Set, a request is served
-    /// from its own realm's verified archive, and the realm-independent
-    /// store and upstream answer only the upstream's realm; bakes and
-    /// upstream reads publish here under the realm that produced them.
+    /// evicting, realm-independent store alone. Set, it is the only copy and
+    /// that store is never created: a request is served from its own realm's
+    /// verified archive, the upstream answers only the upstream's realm, and
+    /// bakes and upstream reads publish here under the realm that produced
+    /// them (an upstream zip that cannot be published is served unkept).
     #[arg(long, env = "IMPOSTERS_DIR", value_parser = absolute_dir)]
     pub imposters_dir: Option<PathBuf>,
 
     /// The local workspace of imposter bakes (queue markers, locks and the
-    /// renderer's staging) in place of `<BVIMPOSTERS_STORE_ROOT>/bake` and
-    /// `<BVIMPOSTERS_STORE_ROOT>/tmp`; absolute, outside `IMPOSTERS_DIR`.
+    /// renderer's staging and the quarantine) in place of
+    /// `<BVIMPOSTERS_STORE_ROOT>/bake` and `<BVIMPOSTERS_STORE_ROOT>/tmp`;
+    /// absolute, outside `IMPOSTERS_DIR`, and required to bake with it.
     #[arg(long, env = "IMPOSTER_BAKES_DIR", value_parser = absolute_dir)]
     pub imposter_bakes_dir: Option<PathBuf>,
 

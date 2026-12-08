@@ -115,6 +115,7 @@ pub(super) async fn ops_states(
         })
         .context("BVIMPOSTERS_* configuration")?,
         http_client.clone(),
+        Arc::new(explore::publication::PgLedger::new(pool.clone())),
     )
     .await
     .context("opening the imposter store")?;

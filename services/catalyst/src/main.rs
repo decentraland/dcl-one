@@ -527,6 +527,10 @@ enum BvimpostersCommand {
         /// names none, so a publication import refuses to guess it.
         #[arg(long)]
         realm: Option<String>,
+        /// The node's database, whose publication ledger records every
+        /// imported archive; needed with `IMPOSTERS_DIR`.
+        #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
+        database_url: Option<String>,
     },
     /// Move every stored zip the list names (`{level}/{x},{y}.{crc}[.zip]`
     /// per line) out of the store; the list defaults to
@@ -1457,6 +1461,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     store_root,
                     imposters_dir,
                     realm,
+                    database_url,
                 },
         } => {
             tracing_subscriber::fmt().with_target(false).init();
@@ -1464,12 +1469,30 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 let realm = realm
                     .filter(|r| !r.trim().is_empty())
                     .context("importing into IMPOSTERS_DIR needs --realm: the cache names none")?;
-                let published = explore::publication::PublishedStore::open(imposters_dir)?;
-                let counts = explore::imposters::seed::seed_published(
-                    &published,
-                    &realm,
-                    Path::new(&realm_cache_dir),
+                let database_url = database_url
+                    .as_deref()
+                    .filter(|url| !url.trim().is_empty())
+                    .context("importing into IMPOSTERS_DIR needs DATABASE_URL: the publication ledger records each archive")?;
+                let pool = db::connect_pool(
+                    database_url,
+                    &db::PoolSettings {
+                        max_connections: 1,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .context("connecting to DATABASE_URL")?;
+                let published = explore::publication::PublishedStore::open(
+                    imposters_dir,
+                    explore::publication::IMPOSTERS,
+                    std::sync::Arc::new(explore::publication::PgLedger::new(pool)),
                 )?;
+                let source = Path::new(&realm_cache_dir).to_path_buf();
+                let counts = tokio::task::spawn_blocking(move || {
+                    explore::imposters::seed::seed_published(&published, &realm, &source)
+                })
+                .await
+                .context("imposter import task")??;
                 println!(
                     "imported {} skipped {} crc0 {} incomplete {}",
                     counts.imported, counts.skipped, counts.crc0, counts.incomplete

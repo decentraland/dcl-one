@@ -127,10 +127,6 @@ pub enum FsOp {
     RenameWithinDir,
     /// A hard link, with a copy as the fallback across filesystems.
     LinkOrCopy,
-    /// An atomic hard link that never replaces an existing name (`link(2)` failing with
-    /// `EEXIST`), with no copy or rename fallback: of writers racing on one name exactly one
-    /// lands, which immutable publications and their repair claims depend on.
-    NoClobberLink,
     /// Exclusive advisory file locks (`flock`) held by a live owner and released with its process.
     ExclusiveLock,
     /// Appends to an existing file.
@@ -167,14 +163,13 @@ const CID_TREE_OPS: &[FsOp] = &[
 ];
 /// Keyed files a single writer replaces whole: a synced `O_EXCL` sibling renamed over the key.
 const KEYED_FILE_OPS: &[FsOp] = &[FsOp::CreateNew, FsOp::Fsync, FsOp::RenameWithinDir];
-/// Published keys: immutable bodies and repair claims land by no-clobber link from a synced
-/// sibling, corrupt files move aside and mutable manifests are replaced by rename, and keys are
-/// stat'ed for their identity and link count.
+/// Published keys: every body lands by renaming a synced `O_EXCL` sibling over the key. The
+/// database ledger (`ops.file_publications`), not the filesystem, decides which bytes an
+/// immutable key holds, so no link or lock is needed on the shared mount.
 const PUBLISHED_KEY_OPS: &[FsOp] = &[
     FsOp::CreateNew,
     FsOp::Fsync,
     FsOp::RenameWithinDir,
-    FsOp::NoClobberLink,
     FsOp::ListAndStat,
 ];
 /// Local work a request or job claims: an `O_EXCL` claim locked by its live owner, which the

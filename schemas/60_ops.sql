@@ -1096,6 +1096,37 @@ CREATE TABLE ops.blob_handoff_pins (
     CONSTRAINT blob_handoff_pins_namespace_check CHECK (length(namespace) BETWEEN 1 AND 64),
     CONSTRAINT blob_handoff_pins_cid_check CHECK (length(cid) BETWEEN 1 AND 128)
 ) WITH (fillfactor = 70);
+
+-- Which bytes each published key holds (`explore::publication`): the
+-- asset-bundle and imposter publications on their shared mounts. A writer
+-- reads the row and hashes the file outside any transaction, then locks the
+-- row FOR UPDATE and goes on only while `generation` is the one it read, so
+-- replicas decide one at a time; reads never touch it. Every write of a
+-- digest draws `generation` from `ops.file_publication_generation`, so a
+-- value never returns. A retirement locks the row, removes the file and
+-- deletes the row in one transaction. A row with no digest exists only
+-- inside the transaction that reserved it (a database that ran a withdrawn
+-- tombstone step keeps such rows, and its unused `retired_at` column, until
+-- each key is published or retired again). One row per published file: at
+-- most the bundles and tiles a node publishes; publications are a few writes
+-- a minute.
+CREATE SEQUENCE ops.file_publication_generation AS bigint;
+CREATE TABLE ops.file_publications (
+    namespace text NOT NULL,
+    key text NOT NULL,
+    sha256 bytea,
+    size bigint,
+    generation bigint NOT NULL DEFAULT 0,
+    published_at timestamp without time zone NOT NULL DEFAULT now(),
+    CONSTRAINT file_publications_pkey PRIMARY KEY (namespace, key),
+    CONSTRAINT file_publications_namespace_check CHECK (namespace IN ('asset-bundles', 'imposters')),
+    CONSTRAINT file_publications_key_check CHECK (length(key) BETWEEN 1 AND 2048),
+    CONSTRAINT file_publications_digest_check CHECK (
+        (sha256 IS NULL AND size IS NULL)
+        OR (sha256 IS NOT NULL AND size IS NOT NULL AND length(sha256) = 32 AND size >= 0)
+    )
+);
+
 -- ==== end section: ops ====
 
 -- Seasonal goal rewards are MANA wei, independent of the paid USD ledger.

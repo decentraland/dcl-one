@@ -363,7 +363,13 @@ async fn node_on_pool(settings: Settings, pool: PgPool) -> Node {
             false,
         )),
         map: map::MapState::new(),
-        ab_cdn: ab_cdn::Cache::new(tmp.0.join("ab-cdn"), u64::MAX, None).unwrap(),
+        ab_cdn: ab_cdn::Cache::new(
+            tmp.0.join("ab-cdn"),
+            u64::MAX,
+            None,
+            crate::publication::MemoryLedger::shared(),
+        )
+        .unwrap(),
         satellite: satellite::SatelliteState::new(1 << 20, 64),
         world_manifest: world_manifest::WorldManifestState::default(),
         posters: posters::PosterState::default(),
@@ -825,6 +831,7 @@ async fn ab_cdn_reads_through_once_and_serves_the_cached_object_after() {
         String::from_utf8(body).unwrap(),
         "bundle:bafkreidnionrlsubg63yjdeadaeyk3m5p6gofewq6kfqsju42kfx5cniwu/scene.json"
     );
+    node.state.ab_cdn.landed().await;
     let (status, headers, body) = call(&app, "GET", path, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers["x-ab-cdn-source"], "store");
@@ -840,6 +847,8 @@ async fn ab_cdn_reads_through_once_and_serves_the_cached_object_after() {
         node.state
             .ab_cdn
             .store
+            .as_ref()
+            .unwrap()
             .path("v49/bafkreidnionrlsubg63yjdeadaeyk3m5p6gofewq6kfqsju42kfx5cniwu/scene.json")
             .unwrap()
             .exists()
@@ -857,6 +866,7 @@ async fn ab_cdn_reads_through_once_and_serves_the_cached_object_after() {
         1,
         "the assets/ segment is the CDN's layout and stays in the upstream path"
     );
+    node.state.ab_cdn.landed().await;
 
     let (status, _, _) = call(&app, "GET", "/ab-cdn/LOD/0/bafk_missing_mac", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);

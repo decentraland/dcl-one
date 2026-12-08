@@ -19,7 +19,7 @@ use anyhow::{Context, Result};
 use crate::filecache::FileCache;
 use crate::imposters::key::{ImposterKey, MAX_LEVEL, realm_dir_of};
 use crate::imposters::zips;
-use crate::publication::PublishedStore;
+use crate::publication::{Outcome, PublishedStore};
 
 #[derive(Default, Debug, PartialEq, Eq)]
 pub struct SeedCounts {
@@ -48,6 +48,8 @@ pub fn seed_into(store: &FileCache, source: &Path) -> Result<SeedCounts> {
 
 /// Imports `source` into the publications under `realm` (the realm itself,
 /// such as `https://realm-provider.decentraland.org/main`, not its encoding).
+/// Runs on a blocking thread of the runtime: each zip is published through
+/// the store's ledger.
 pub fn seed_published(
     published: &PublishedStore,
     realm: &str,
@@ -64,7 +66,12 @@ pub fn seed_published(
                 .ok()
                 .and_then(|rel| rel.to_str())
                 .context("a published path lies under its root")?;
-            published.publish(rel, bytes).map(|_| ())
+            match published.publish_blocking(rel, bytes)? {
+                Outcome::Conflict(_) => {
+                    anyhow::bail!("{rel} is already published with other bytes")
+                }
+                Outcome::Placed | Outcome::Kept => Ok(()),
+            }
         },
     )
 }
@@ -225,31 +232,41 @@ mod tests {
         );
     }
 
-    #[test]
-    fn seeds_publications_only_under_a_named_realm() {
-        let dir = tempdir("imposters-seed-published");
-        let corpus = dir.0.join("corpus");
-        write_triple(&corpus.join("0"), 0, 100, 3504527830);
-        std::fs::create_dir_all(dir.0.join("pub")).unwrap();
-        let published = PublishedStore::open(dir.0.join("pub")).unwrap();
-        for ambiguous in ["", "..", ".x"] {
-            assert!(seed_published(&published, ambiguous, &corpus).is_err());
-        }
-        assert!(
-            std::fs::read_dir(published.root())
-                .unwrap()
-                .next()
-                .is_none(),
-            "nothing imported without a realm"
-        );
-        let realm = "https://realm-provider.decentraland.org/main";
-        let counts = seed_published(&published, realm, &corpus).unwrap();
-        assert_eq!((counts.imported, counts.skipped), (1, 0));
-        let key = ImposterKey::new(0, 0, 100, 3504527830).unwrap();
-        let rel = key.published_rel(&realm_dir_of(realm).unwrap());
-        let bytes = std::fs::read(published.path(&rel).unwrap()).unwrap();
-        zips::verify_zip(&bytes, &key).unwrap();
-        let again = seed_published(&published, realm, &corpus).unwrap();
-        assert_eq!((again.imported, again.skipped), (0, 1));
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn seeds_publications_only_under_a_named_realm() {
+        // An import publishes from a blocking thread of the runtime.
+        tokio::task::spawn_blocking(|| {
+            let dir = tempdir("imposters-seed-published");
+            let corpus = dir.0.join("corpus");
+            write_triple(&corpus.join("0"), 0, 100, 3504527830);
+            std::fs::create_dir_all(dir.0.join("pub")).unwrap();
+            let published = PublishedStore::open(
+                dir.0.join("pub"),
+                crate::publication::IMPOSTERS,
+                crate::publication::MemoryLedger::shared(),
+            )
+            .unwrap();
+            for ambiguous in ["", "..", ".x"] {
+                assert!(seed_published(&published, ambiguous, &corpus).is_err());
+            }
+            assert!(
+                std::fs::read_dir(published.root())
+                    .unwrap()
+                    .next()
+                    .is_none(),
+                "nothing imported without a realm"
+            );
+            let realm = "https://realm-provider.decentraland.org/main";
+            let counts = seed_published(&published, realm, &corpus).unwrap();
+            assert_eq!((counts.imported, counts.skipped), (1, 0));
+            let key = ImposterKey::new(0, 0, 100, 3504527830).unwrap();
+            let rel = key.published_rel(&realm_dir_of(realm).unwrap());
+            let bytes = std::fs::read(published.path(&rel).unwrap()).unwrap();
+            zips::verify_zip(&bytes, &key).unwrap();
+            let again = seed_published(&published, realm, &corpus).unwrap();
+            assert_eq!((again.imported, again.skipped), (0, 1));
+        })
+        .await
+        .unwrap();
     }
 }

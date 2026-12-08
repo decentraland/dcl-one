@@ -10,20 +10,23 @@
 //! name must be the spec's) and landed in the store, then the store is
 //! evicted back under its budget.
 //!
-//! With `IMPOSTERS_DIR` set, each verified zip is also published there
-//! under the realm directory the renderer wrote it in
-//! (`realms/<encoded-realm>/<level>/<x>,<y>.<crc>.zip`, [`crate::publication`]);
-//! a zip under a realm directory that is no valid encoded realm is landed
-//! in the store alone. `IMPOSTER_BAKES_DIR` moves the queue and the staging
-//! directories out of the store root into that local workspace
-//! (`wanted/`, `inflight/`, `staging/`). Each bake's staging directory is
+//! With `IMPOSTERS_DIR` set there is no store: each verified zip is
+//! published there under the realm directory the renderer wrote it in
+//! (`realms/<encoded-realm>/<level>/<x>,<y>.<crc>.zip`, [`crate::publication`]),
+//! and a zip under a realm directory that is no valid encoded realm is
+//! dropped. A zip that cannot be published is skipped; a bake none of whose
+//! zips could be published is not counted against the tile. The queue and
+//! staging then live in `IMPOSTER_BAKES_DIR`, which is required. Without
+//! publications, `IMPOSTER_BAKES_DIR` moves them out of the store root into
+//! that local workspace (`wanted/`, `inflight/`, `staging/`). Each bake's staging directory is
 //! made as `.pending-<uuid>`, locked, and only then named `bake-<uuid>`
 //! ([`StagingLock::create`]); the sweep at startup removes only directories
 //! of exactly those names whose lock it can take (or an unlocked, empty
 //! `.pending-` one) and that are a day old, and keeps any other name, link,
 //! file or entry it cannot inspect.
 //!
-//! The queue lives under the store root (`BVIMPOSTERS_STORE_ROOT`): a miss
+//! The queue lives under the store root (`BVIMPOSTERS_STORE_ROOT`), or in
+//! `IMPOSTER_BAKES_DIR` when set: a miss
 //! leaves a marker `bake/wanted/<level>,<x>,<y>` (at most `queue_depth` of
 //! them, a tile once), and the worker, while its process holds the
 //! `imposters-bake` lease, takes them oldest first, one at a time, holding
@@ -60,7 +63,6 @@ use tokio_util::sync::CancellationToken;
 use crate::filecache::FileCache;
 use crate::imposters::key::{TileKey, parse_zip_request, realm_dir_of_encoded};
 use crate::imposters::quarantine::Quarantine;
-use crate::imposters::zips;
 use crate::publication::PublishedStore;
 
 /// How often the baker looks for markers other processes left ([`BakeConfig::poll`]).
@@ -97,17 +99,16 @@ pub struct BakeConfig {
 /// Where bakes work and where their zips go.
 #[derive(Clone)]
 pub struct BakeTarget {
-    pub store: Arc<FileCache>,
+    /// The pod-local store every zip lands in; `None` when the zips are
+    /// published instead.
+    pub store: Option<Arc<FileCache>>,
     /// The queue's `wanted/` and `inflight/` directories.
     pub queue_dir: PathBuf,
     /// Each bake's private staging directory goes beneath this.
     pub staging_dir: PathBuf,
-    /// `IMPOSTERS_DIR`: every harvested zip is published here too.
+    /// `IMPOSTERS_DIR`: every harvested zip is published here, and kept
+    /// nowhere else.
     pub published: Option<PublishedStore>,
-    /// With `published`, the one realm directory whose zips also land in
-    /// the realm-free store (the upstream's realm); `None` lands none there.
-    /// Ignored without `published`: every zip lands, as before.
-    pub store_realm: Option<String>,
 }
 
 impl BakeTarget {
@@ -117,29 +118,49 @@ impl BakeTarget {
         Self {
             queue_dir: store.root().join("bake"),
             staging_dir: store.tmp_dir(),
-            store,
+            store: Some(store),
             published: None,
-            store_realm: None,
         }
     }
 
-    /// `IMPOSTER_BAKES_DIR` (`workspace`) and `IMPOSTERS_DIR` (`published`)
-    /// over the legacy layout.
-    pub fn new(
-        store: Arc<FileCache>,
-        workspace: Option<PathBuf>,
-        published: Option<PublishedStore>,
-    ) -> Self {
+    /// The legacy layout, with the queue and staging in `IMPOSTER_BAKES_DIR`
+    /// (`workspace`) when set.
+    pub fn new(store: Arc<FileCache>, workspace: Option<PathBuf>) -> Self {
         let mut target = Self::legacy(store);
         if let Some(workspace) = workspace {
             target.queue_dir = workspace.clone();
             target.staging_dir = workspace.join("staging");
             sweep_abandoned_staging(&target.staging_dir);
         }
-        target.published = published;
         target
     }
+
+    /// Queue and staging in `IMPOSTER_BAKES_DIR` (`workspace`), every zip
+    /// published to `IMPOSTERS_DIR` and nothing landed on the pod.
+    pub fn shared(workspace: PathBuf, published: PublishedStore) -> Self {
+        let staging_dir = workspace.join("staging");
+        sweep_abandoned_staging(&staging_dir);
+        Self {
+            store: None,
+            queue_dir: workspace,
+            staging_dir,
+            published: Some(published),
+        }
+    }
 }
+
+/// A bake whose zips were all good but none could be published: the
+/// publications failed, not the tile, so it is not quarantined.
+#[derive(Debug)]
+pub struct PublishUnavailable(pub usize);
+
+impl std::fmt::Display for PublishUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} baked zips could not be published", self.0)
+    }
+}
+
+impl std::error::Error for PublishUnavailable {}
 
 /// The lock file a bake holds in its staging directory from creation
 /// through harvest.
@@ -623,6 +644,9 @@ impl BakeQueue {
                         self.quarantine.record_success(&tile);
                         self.record_baked(tile);
                     }
+                    Err(e) if e.is::<PublishUnavailable>() => {
+                        tracing::warn!(tile = %tile.label(), error = %format!("{e:#}"), "bake not kept, publications unavailable");
+                    }
                     Err(e) => {
                         tracing::warn!(tile = %tile.label(), error = %format!("{e:#}"), "bake failed");
                         self.quarantine.record_failure(&tile);
@@ -788,24 +812,36 @@ pub async fn run_bake(cfg: &BakeConfig, target: &BakeTarget, tile: TileKey) -> R
         let staging = staging.clone();
         tokio::task::spawn_blocking(move || harvest(&target, &staging, tile.level))
             .await
-            .context("harvest task")??
+            .context("harvest task")
     };
     let _ = tokio::fs::remove_dir_all(&staging).await;
-    if harvested == 0 {
+    let harvested = harvested??;
+    if let Some(store) = target.store.clone() {
+        let _ = tokio::task::spawn_blocking(move || store.evict_pass()).await;
+    }
+    if harvested.kept == 0 {
+        if harvested.unpublished > 0 {
+            return Err(PublishUnavailable(harvested.unpublished).into());
+        }
         return Err(anyhow!("bake produced no harvestable zips"));
     }
-    let store = target.store.clone();
-    let _ = tokio::task::spawn_blocking(move || store.evict_pass()).await;
-    Ok(harvested)
+    Ok(harvested.kept)
 }
 
-/// Lands every verified zip under `staging/imposters/realms/*/{0..=max_level}/`.
-pub(crate) fn harvest(target: &BakeTarget, staging: &Path, max_level: u8) -> Result<usize> {
-    let store: &FileCache = &target.store;
-    let mut count = 0;
+/// What [`harvest`] kept, and how many verified zips it could not publish.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Harvested {
+    pub kept: usize,
+    pub unpublished: usize,
+}
+
+/// Keeps every verified zip under `staging/imposters/realms/*/{0..=max_level}/`:
+/// published under its realm with publications on, else landed in the store.
+pub(crate) fn harvest(target: &BakeTarget, staging: &Path, max_level: u8) -> Result<Harvested> {
+    let mut harvested = Harvested::default();
     let realms_root = staging.join("imposters").join("realms");
     let Ok(realms) = std::fs::read_dir(&realms_root) else {
-        return Ok(0);
+        return Ok(harvested);
     };
     for realm in realms.flatten() {
         if !realm.path().is_dir() {
@@ -814,6 +850,7 @@ pub(crate) fn harvest(target: &BakeTarget, staging: &Path, max_level: u8) -> Res
         let realm_dir = realm_dir_of_encoded(&realm.file_name().to_string_lossy());
         if target.published.is_some() && realm_dir.is_none() {
             tracing::warn!(realm = %realm.file_name().to_string_lossy(), "bake realm directory is no encoded realm, not published");
+            continue;
         }
         for level in 0..=max_level {
             let Ok(rd) = std::fs::read_dir(realm.path().join(level.to_string())) else {
@@ -827,38 +864,42 @@ pub(crate) fn harvest(target: &BakeTarget, staging: &Path, max_level: u8) -> Res
                 let Ok(bytes) = std::fs::read(entry.path()) else {
                     continue;
                 };
-                if let Err(e) = zips::verify_zip(&bytes, &key) {
-                    tracing::warn!(file = %name, error = %e, "harvest zip failed verification");
+                if let Err(e) = super::verify_archive(&bytes, &key) {
+                    tracing::warn!(file = %name, error = %format!("{e:#}"), "harvest zip failed verification");
                     continue;
                 }
-                let mut harvested = false;
                 if let (Some(published), Some(dir)) = (&target.published, &realm_dir) {
-                    super::publish_verified(published, &key.published_rel(dir), &key, &bytes)?;
-                    harvested = true;
-                }
-                // The realm-free store takes every zip without publications,
-                // and only the store realm's with them. The verified bytes
-                // are written through the store, never renamed from staging,
-                // which may lie on another filesystem.
-                let lands = target.published.is_none()
-                    || (realm_dir.is_some() && realm_dir == target.store_realm);
-                if lands {
+                    let rel = key.published_rel(dir);
+                    // Harvest runs on a blocking thread of the runtime.
+                    match tokio::runtime::Handle::current().block_on(super::publish_verified(
+                        published,
+                        &rel,
+                        &key,
+                        bytes::Bytes::copy_from_slice(&bytes),
+                    )) {
+                        Ok(_) => harvested.kept += 1,
+                        Err(e) => {
+                            tracing::warn!(key = %rel, error = %format!("{e:#}"), "publishing a baked zip failed");
+                            harvested.unpublished += 1;
+                        }
+                    }
+                } else if let Some(store) = &target.store {
+                    // Written through the store, never renamed from staging,
+                    // which may lie on another filesystem.
                     store.land_blocking(&key.rel(), &bytes)?;
-                    harvested = true;
-                }
-                if harvested {
-                    count += 1;
+                    harvested.kept += 1;
                 }
             }
         }
     }
-    Ok(count)
+    Ok(harvested)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::filecache::tests::{TempDir, tempdir};
+    use crate::imposters::zips;
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     use std::sync::Mutex;
@@ -1005,6 +1046,126 @@ mod tests {
         assert_eq!(staging_entries(&store), 0);
     }
 
+    #[cfg(unix)]
+    fn shared_bake_script(dir: &TempDir, realm_dir: &str) -> String {
+        let fixtures = dir.0.join("fixtures");
+        std::fs::create_dir_all(&fixtures).unwrap();
+        std::fs::write(
+            fixtures.join("2,4.777.zip"),
+            zips::test_zip_bytes(2, 4, 777),
+        )
+        .unwrap();
+        std::fs::write(
+            fixtures.join("3,5.999.zip"),
+            zips::test_zip_bytes(3, 5, 999),
+        )
+        .unwrap();
+        let body = format!(
+            "out=\"\"\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = \"--zip-output\" ]; then out=\"$2\"; fi\n  shift\ndone\nmkdir -p \"$out/imposters/realms/{r}/0\"\ncp '{f}/2,4.777.zip' \"$out/imposters/realms/{r}/0/\"\ncp '{f}/3,5.999.zip' \"$out/imposters/realms/{r}/0/\"",
+            r = realm_dir,
+            f = fixtures.display()
+        );
+        write_script(&dir.0, "fake-impost.sh", &body)
+    }
+
+    /// With publications, a bake publishes each zip under its realm and
+    /// writes nothing outside its workspace.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_shared_bake_publishes_and_keeps_nothing_local() {
+        let dir = tempdir("bake-shared");
+        let realm = crate::imposters::key::realm_dir_of("https://catalyst.example").unwrap();
+        let script = shared_bake_script(&dir, &realm);
+        let shared = dir.0.join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let published = PublishedStore::open(
+            shared.clone(),
+            crate::publication::IMPOSTERS,
+            crate::publication::MemoryLedger::shared(),
+        )
+        .unwrap();
+        let workspace = dir.0.join("bakes");
+        let target = BakeTarget::shared(workspace.clone(), published.clone());
+        let tile = TileKey::new(0, 2, 4).unwrap();
+        assert_eq!(
+            run_bake(&test_cfg(&script), &target, tile).await.unwrap(),
+            2
+        );
+        for (x, y, crc) in [(2, 4, 777), (3, 5, 999)] {
+            let key = crate::imposters::key::ImposterKey::new(0, x, y, crc).unwrap();
+            assert!(published.contains(&key.published_rel(&realm)));
+        }
+        let mut top: Vec<_> = std::fs::read_dir(&dir.0)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        top.sort();
+        assert_eq!(top, ["bakes", "fake-impost.sh", "fixtures", "shared"]);
+        assert_eq!(
+            std::fs::read_dir(workspace.join("staging"))
+                .unwrap()
+                .count(),
+            0
+        );
+    }
+
+    /// A bake whose zips are good but cannot be published (the ledger is
+    /// down) fails as [`PublishUnavailable`], which the worker does not
+    /// count against the tile, and still removes its staging.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_unpublishable_bake_is_not_the_tiles_failure() {
+        let dir = tempdir("bake-shared-down");
+        let realm = crate::imposters::key::realm_dir_of("https://catalyst.example").unwrap();
+        let script = shared_bake_script(&dir, &realm);
+        let shared = dir.0.join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let published = PublishedStore::open(
+            shared,
+            crate::publication::IMPOSTERS,
+            Arc::new(crate::publication::DownLedger),
+        )
+        .unwrap();
+        let workspace = dir.0.join("bakes");
+        let target = BakeTarget::shared(workspace.clone(), published);
+        let err = run_bake(&test_cfg(&script), &target, TileKey::new(0, 2, 4).unwrap())
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<PublishUnavailable>().map(|e| e.0),
+            Some(2)
+        );
+        assert_eq!(
+            std::fs::read_dir(workspace.join("staging"))
+                .unwrap()
+                .count(),
+            0
+        );
+    }
+
+    /// A zip without its spec is a bad bake, not an unavailable
+    /// publication: it is skipped, so the bake fails as the tile's own.
+    #[test]
+    fn a_zip_without_its_spec_is_skipped_not_unpublished() {
+        let dir = tempdir("bake-shared-nospec");
+        let realm = crate::imposters::key::realm_dir_of("https://catalyst.example").unwrap();
+        let shared = dir.0.join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let published = PublishedStore::open(
+            shared,
+            crate::publication::IMPOSTERS,
+            Arc::new(crate::publication::DownLedger),
+        )
+        .unwrap();
+        let staging = dir.0.join("bakes/staging/bake-x");
+        let level = staging.join("imposters/realms").join(&realm).join("0");
+        std::fs::create_dir_all(&level).unwrap();
+        let no_spec = zips::stored_zip_bytes(&[("2,4.boimp".to_string(), vec![1; 8])]).unwrap();
+        std::fs::write(level.join("2,4.777.zip"), no_spec).unwrap();
+        let target = BakeTarget::shared(dir.0.join("bakes"), published);
+        assert_eq!(harvest(&target, &staging, 0).unwrap(), Harvested::default());
+    }
+
     /// The harvest writes verified bytes through the store instead of
     /// renaming staging files, so a staging directory on another
     /// filesystem than the store (`IMPOSTER_BAKES_DIR` on local scratch)
@@ -1018,8 +1179,8 @@ mod tests {
         std::fs::create_dir_all(&level).unwrap();
         let bytes = zips::test_zip_bytes(2, 4, 888);
         std::fs::write(level.join("2,4.888.zip"), &bytes).unwrap();
-        let target = BakeTarget::new(store.clone(), Some(dir.0.join("scratch")), None);
-        assert_eq!(harvest(&target, &staging, 0).unwrap(), 1);
+        let target = BakeTarget::new(store.clone(), Some(dir.0.join("scratch")));
+        assert_eq!(harvest(&target, &staging, 0).unwrap().kept, 1);
         assert_eq!(
             std::fs::read(store.store_dir().join("0/2,4.888.zip")).unwrap(),
             bytes
@@ -1054,12 +1215,12 @@ mod tests {
         for path in [&held, &abandoned] {
             age(path, Duration::from_secs(2 * 86_400));
         }
-        BakeTarget::new(store.clone(), Some(workspace.clone()), None);
+        BakeTarget::new(store.clone(), Some(workspace.clone()));
         assert!(held.exists(), "a held staging directory is never swept");
         assert!(!abandoned.exists());
         drop(lock);
         age(&held, Duration::from_secs(2 * 86_400));
-        BakeTarget::new(store, Some(workspace), None);
+        BakeTarget::new(store, Some(workspace));
         assert!(!held.exists());
     }
 
@@ -1593,7 +1754,7 @@ mod tests {
         let mut cfg = test_cfg(&script);
         cfg.wrapper.clear();
         cfg.confined = Some(Arc::new(volume));
-        let target = BakeTarget::new(store.clone(), Some(work.clone()), None);
+        let target = BakeTarget::new(store.clone(), Some(work.clone()));
         let tile = TileKey::new(1, 2, 4).unwrap();
         let mut result = run_bake(&cfg, &target, tile).await;
         for _ in 0..20 {

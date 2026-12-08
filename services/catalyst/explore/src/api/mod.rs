@@ -593,6 +593,7 @@ impl State {
             settings.ab_cdn_cache_dir.clone(),
             settings.ab_cdn_cache_max_bytes,
             settings.ab_cdn_publication_dir.clone(),
+            Arc::new(crate::publication::PgLedger::new(pool.clone())),
         )?;
         let onboarding = Arc::new(onboarding::OnboardingState::new(pool.clone()));
         let state = Arc::new(Self {
@@ -694,8 +695,9 @@ impl State {
                 async move { map::follow(&s).await }
             },
         );
-        if self.settings.ab_cdn_enabled {
-            let store = self.ab_cdn.store.clone();
+        if self.settings.ab_cdn_enabled
+            && let Some(store) = self.ab_cdn.store.clone()
+        {
             jobs.spawn_periodic(
                 "ab-cdn-maintenance",
                 PeriodicCfg::every(ab_cdn::MAINTENANCE_INTERVAL).after_first_interval(),
@@ -709,6 +711,9 @@ impl State {
                     }
                 },
             );
+        }
+        if let Some(published) = self.ab_cdn.published.clone() {
+            published.spawn_staging_sweep(jobs, "ab-cdn-staging-sweep");
         }
         // The Foundation names follow the flags service whatever the mirror switch says.
         if !self.settings.events_flags_url.is_empty() {

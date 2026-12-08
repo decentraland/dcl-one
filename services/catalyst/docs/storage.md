@@ -219,6 +219,10 @@ a baker display wrapper. It refuses startup when the work mount shares its
 filesystem with the configured blob trees, uploads, caches, publications or the
 other enabled generator. Missing protected directories are checked using their
 nearest existing ancestor; mount all final storage before starting the node.
+With `ASSET_BUNDLES_DIR` or `IMPOSTERS_DIR` set, the matching pod-local store
+(`AB_CDN_CACHE_DIR`, `BVIMPOSTERS_STORE_ROOT`) is never created.
+`AB_CDN_CACHE_DIR` is still compared with `ASSET_BUNDLES_DIR`: the node refuses
+to start when one contains the other. `BVIMPOSTERS_STORE_ROOT` is not checked.
 
 Each caller keeps its existing ownership lock through execution, reading the
 result and publication. The child and its descendants receive write access only

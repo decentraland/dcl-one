@@ -844,6 +844,183 @@ pass, with no reset; step `0133_blob_handoff_pins_expiry_index` drops the
 index on `expires_at` where a database holds one. An older binary neither writes nor reads it,
 so a rolling deploy unlinks without pins until every replica runs the new one.
 
+## File publication ledger workload
+
+The asset-bundle publications (`ASSET_BUNDLES_DIR`) and the imposter archive
+publications (`IMPOSTERS_DIR`) live on shared mounts that refuse hard links
+(S3 Files), so `ops.file_publications` decides which bytes a key holds
+(`explore/src/publication.rs`). With a shared root set, it is the only
+place those files are kept: a pod writes no local copy, and a fetched body
+that cannot be published is served without being kept.
+
+- **The row.** One per `(namespace, key)` (`asset-bundles` or `imposters`, the
+  producer's key), with the body's `sha256` and `size` and a `generation`.
+  Every write of a digest (a placement, an adoption, a kept file whose row
+  said otherwise) sets `generation` from the sequence
+  `ops.file_publication_generation`, so a value never returns. The sequence
+  starts at 1; the column's default, 0, is what a row holds until a write
+  draws a value for it. Every recorded key is immutable: a bundle, an
+  `LOD/…` key, an entity file, an imposter archive. The asset-bundle
+  manifests, which their producer rewrites in place, are mutable files on
+  the mount that the ledger does not record (see "What the bundle store
+  keeps").
+- **A publication.** A key is at most 1,024 bytes (the row allows 2,048),
+  each segment at most 255 bytes and none starting with a dot; any other key
+  is refused before anything is staged. The writer stages its bytes under the
+  mount's `.staging/` directory and syncs them. Outside any transaction it reads the
+  key's row (a plain primary-key read, no lock) and hashes the file at the
+  key, noting its inode, size and modification time from the same open file;
+  a missing file counts as a value of its own. When the row records bytes
+  and the file looks missing, it lists the key's directory (a listing asks the
+  server, where a lookup can answer from a cached miss that predates another
+  pod's committed placement); a listed file starts the attempt again instead
+  of being refilled over. Then, in one transaction
+  (`lock_timeout` 30 s), it reserves the row (`INSERT … ON CONFLICT DO
+  NOTHING`), locks it `FOR UPDATE` and compares the generation with the one it
+  read, and the reopened file's inode, size and modification time with the
+  ones it noted. The `INSERT` does not wait for a committed row's lock, so a
+  retirement can delete the row while the `SELECT`
+  waits; the `SELECT` then finds no row, and the writer reserves it again in
+  the same transaction (up to 3 times), which shows up as a changed
+  generation. A writer that read no row and finds none after a placement and
+  a retirement in between goes on as for a first publication. Either difference
+  releases the row and starts again, at most
+  3 attempts in all; after the third the publication fails as busy and places
+  nothing. A hold that waits 30 s for another holder (the `lock_timeout`) is
+  busy too. No file is read
+  while the row is held, apart from that reopen and the check below.
+- **The decision.** On what it hashed: a missing file is refilled (logged as
+  an error when the bytes differ from the lost record); a file holding the
+  offered bytes is kept, and the row written if it said otherwise; a file
+  that matches its row, or has none, and passes the caller's check is a
+  conflict and stays, a missing row adopting it (a key without a check, a
+  bundle, adopts any file); a file that differs from its row or fails
+  the caller's check is replaced.
+- **A placement.** The writer writes the new digest, size and generation into
+  the row, renames the staged file over the key, syncs the directory and
+  commits. A rename that reports failure is checked: when the target holds
+  exactly the offered bytes (its size and SHA-256), the rename took effect
+  and the placement commits; otherwise it rolls back. A failed directory sync
+  rolls back too, and the next publication of the key finds a file that
+  differs from the row and repairs it. The hold sets its own
+  `idle_in_transaction_session_timeout` of 300 s (the pool's is 30 s), so slow
+  file work on the mount does not end the session and release the row under
+  it, and a writer whose hold is older than 120 s renames nothing. Right
+  before a rename or a retirement's removal the writer asks its session
+  whether the hold is still kept (one statement in the hold's transaction); a
+  lost hold is busy, and nothing is renamed or removed. A failed release is
+  logged, never the caller's error: the dropped transaction rolls back. A writer
+  that renamed and then failed to commit leaves a file the row does not
+  describe; readers serve it, and the next publication repairs the row or the
+  file. Each publication runs in a task of its own, so a request that goes
+  away does not end it half way, and a read-through answers its client with
+  the fetched body without waiting for it. Writers of one key therefore
+  decide one at a time on every replica. A row with no digest (a reservation)
+  exists only inside its transaction, apart from the rows an upgraded ledger
+  kept (see "Size"). Each store (bundles, imposters) runs at most 4
+  publications and retirements at once (writer permits, each one database
+  connection), and admits at most 16 publications holding at most 512 MiB of
+  bodies, running or waiting for a permit. Past either bound, an awaited
+  publication (a harvested bake, an import, a manifest's files) waits before
+  it stages anything, and so does a read-through's, in its own task after
+  its client was answered: the `/ab-cdn` route publishes with `publish` and
+  the imposter route with `repair`, and neither uses `try_publish`, the
+  variant a full store refuses at once as overloaded. A read-through keeps
+  at most 16 fetched bodies of at most 512 MiB in all at once per route; a
+  body fetched past either bound is served without being kept, and the route
+  logs that at most once a minute.
+- **A retirement.** In a task of its own, it takes a writer permit and holds
+  the key once. It looks the file up and, when the lookup misses it, lists
+  the key's directory (a listed file is removed all the same); right before
+  the removal it asks its session whether the hold is still kept. It removes
+  the file (nothing when the hold is older than 120 s or lost), syncs the
+  directory and deletes the row, in that order, in the hold's transaction; a
+  listed file that cannot be removed is busy. A key with no row is given
+  none, and a row with no file is deleted all the same. A failure after the
+  removal (the directory sync, the delete, the commit, a crash) leaves a row
+  with no file: it is the caller's error, the next publication of the key
+  refills the file and the next retirement deletes the row. A publication
+  that read the row before the retirement finds it gone under its hold and
+  starts again. No route retires a key: a published file stays until it is
+  retired explicitly.
+- **Staging.** A writer renames its staged file within 15 minutes of staging
+  it, the waits for a writer permit and for the row included; past that it
+  renames nothing and removes the file. Each store removes regular files
+  directly under `.staging/` older than 24 hours when it opens, and an hourly
+  job on each pod runs the same sweep (`ab-cdn-staging-sweep` and
+  `imposters-staging-sweep`,
+  `PublishedStore::spawn_staging_sweep`), so a dead writer's file stays at
+  most about 25 hours.
+  Since no live writer's file is older than 15 minutes, a sweep from any pod
+  never removes one. It never touches `.quarantined/`. Keys never name a
+  dot-prefixed segment, so neither directory is read or served.
+- **Reads** of a stored file never touch the table. A bundle fetched from the
+  upstream on a miss is served as fetched; when its publication finds other
+  bytes recorded, the published file stays, the conflict is logged and the
+  body is not remembered. An imposter archive fetched
+  from the upstream is checked against its key before it is served, and is
+  published under the upstream's realm directory; a publication that finds a
+  healthy archive of other bytes under the key keeps it and logs the
+  conflict. With `IMPOSTERS_DIR` set, a request reads only the archive of its
+  own realm (`realms/<realm, percent-encoded>/…`), and the upstream answers
+  only requests of the upstream's realm (`BVIMPOSTERS_UPSTREAM_REALM`); a
+  bake publishes under the realm directory the renderer wrote, and a seed
+  under the realm its operator names.
+- **What the bundle store keeps.** Every fetched bundle, entity file and
+  `LOD/…` key, of any entity, is published immutably through the ledger as
+  it is fetched; one that cannot be published is still served without being
+  kept. A fetched body is served at once and remembered only after it is
+  placed or kept. A manifest request asks the upstream first and falls back
+  to the published manifest only when the upstream has none or cannot
+  answer. A fetched manifest that reports explicit success (`exitCode` 0, or
+  12 when some assets failed and the bundles stand; a missing code is no
+  success) has the files it lists fetched and published under its version
+  lane (`<version>/assets/<file>`, else `<version>/<entityId>/<file>`), then
+  replaces the published manifest file (`PublishedStore::replace`: staged
+  under `.staging/`, synced and renamed over the key, with no ledger row;
+  the last writer wins). A failed or malformed manifest is served, never
+  published. Nothing on `/ab-cdn` retires a key, and the `abgen-conversion`
+  job publishes nothing.
+- **Size.** About one row per published bundle or tile, written when a node
+  first publishes it, served by the primary key; publications are a few
+  writes a minute. A retired key leaves no row. The table and the sequence
+  arrive through the additive object pass; step
+  `0130_file_publication_generation` (`ALTER TABLE IF EXISTS … ADD COLUMN IF
+  NOT EXISTS generation bigint NOT NULL DEFAULT 0`) adds the generation to a
+  database that already has the table. Step `0131_file_publication_checks`
+  replaces `file_publications_digest_check` with one that refuses a digest
+  without a size and a size without a digest (a `CHECK` passes on NULL, so
+  the earlier spelling let them through), and drops
+  `file_publications_retired_check` and `file_publications_retired_at_idx`
+  where a database has them. Such a database ran a withdrawn step that
+  added a `retired_at` column and left a row with no digest per retired
+  key. The step cannot remove either: a step drops no column and deletes no
+  row. So that database keeps one unused nullable column, and rows with no
+  digest that no statement lists; a publication of such a key fills its
+  row and a retirement deletes it. The withdrawn step's record in
+  `meta.schema_steps` is ignored: the migration and its status walk the
+  steps the binary embeds. No reset.
+- **Validating the check.** Step `0131_file_publication_checks` adds
+  `file_publications_digest_check` `NOT VALID`: every new or updated row is
+  checked, and the step neither scans the table under its lock nor fails on
+  a row the earlier check let through. No statement of any revision wrote
+  such a row (a digest and its size are set and cleared together), so only a
+  row edited by hand can be one. On a database the step ran on, find them,
+  clear them and validate, each in its own transaction after the migration
+  commits:
+
+  ```sql
+  SELECT namespace, key FROM ops.file_publications
+   WHERE (sha256 IS NULL) <> (size IS NULL);
+  ALTER TABLE ops.file_publications
+      VALIDATE CONSTRAINT file_publications_digest_check;
+  ```
+
+  A row found is cleared by setting both columns NULL (`UPDATE
+  ops.file_publications SET sha256 = NULL, size = NULL WHERE …`): the next
+  publication of the key fills it. A fresh database has the check validated
+  from the start.
+
 ## Remote content deny lists
 
 `content.denylist_remote_source` (`source`, `fetched_at`) and

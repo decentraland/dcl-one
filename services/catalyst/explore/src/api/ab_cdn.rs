@@ -21,10 +21,13 @@
 //! (a failure tombstone, a forced rebuild) and answer `application/json`
 //! with `private, max-age=0, no-cache`.
 //!
-//! With `ASSET_BUNDLES_DIR` set, the node also keeps durable publications
-//! there under the same producer keys ([`crate::publication`]), shared by
-//! every replica and never evicted. A bundle is published immutably as it
-//! lands and answered from the publications first. A manifest is mutable:
+//! With `ASSET_BUNDLES_DIR` set, the publications there are the only disk
+//! tier: bodies are kept under the same producer keys
+//! ([`crate::publication`]), shared by every replica and never evicted, and
+//! nothing is written to the pod's own disk (`AB_CDN_CACHE_DIR` is not
+//! used). A bundle is published immutably as it lands and answered from the
+//! publications first; a body that cannot be published is still served,
+//! from memory. A manifest is mutable:
 //! every request asks the upstream first and, only when the upstream has
 //! none or cannot answer, falls back to the published one. A fetched
 //! manifest that reports explicit success (`exitCode` 0, or 12 when some
@@ -33,7 +36,6 @@
 //! (`<version>/assets/<file>`, else `<version>/<entityId>/<file>`), then
 //! replaces the published manifest, so a replica with the upstream disabled
 //! serves both. A failure or malformed manifest is served, never published.
-//! Objects the cache held before the setting are served from it, not copied.
 //!
 //! The rest of the old bundle, the abgen registry write side, JIT
 //! conversion, LOD manifest building and its denylist/queues admin, is a
@@ -54,7 +56,7 @@ use axum::response::{IntoResponse, Response};
 
 use super::Shared;
 use crate::filecache::{FileCache, Served, Source, Supply, valid_rel};
-use crate::publication::{Conflict, PublishedStore, overlapping};
+use crate::publication::{ASSET_BUNDLES, Ledger, Outcome, PublishedStore, overlapping};
 
 pub const DEFAULT_UPSTREAM: &str = "https://ab-cdn.decentraland.org";
 pub const DEFAULT_CACHE_DIR: &str = "/var/lib/catalyst/ab-cdn";
@@ -93,8 +95,10 @@ const MANIFEST_CACHE_CONTROL: &str = "private, max-age=0, no-cache";
 const SUCCESS_EXIT_CODES: [i64; 2] = [0, 12];
 
 pub struct Cache {
-    pub store: Arc<FileCache>,
-    /// `ASSET_BUNDLES_DIR`: the durable publications; `None` = cache alone.
+    /// `AB_CDN_CACHE_DIR`, the pod-local cache; `None` with publications.
+    pub store: Option<Arc<FileCache>>,
+    /// `ASSET_BUNDLES_DIR`: the durable publications, the only disk tier
+    /// when set; `None` = the local cache alone.
     pub published: Option<PublishedStore>,
     supply: Supply<String>,
     upstream_reads: tokio::sync::Semaphore,
@@ -104,7 +108,12 @@ pub struct Cache {
 }
 
 impl Cache {
-    pub fn new(dir: PathBuf, max_bytes: u64, published: Option<PathBuf>) -> anyhow::Result<Self> {
+    pub fn new(
+        dir: PathBuf,
+        max_bytes: u64,
+        published: Option<PathBuf>,
+        ledger: Arc<dyn Ledger>,
+    ) -> anyhow::Result<Self> {
         if let Some(root) = &published {
             anyhow::ensure!(
                 !overlapping(root, &dir),
@@ -114,22 +123,35 @@ impl Cache {
                 dir.display()
             );
         }
-        let store = Arc::new(FileCache::new(dir.clone(), max_bytes));
-        store
-            .init()
-            .with_context(|| format!("initializing the ab-cdn cache at {}", dir.display()))?;
-        let published = published
-            .map(|root| {
-                PublishedStore::open(root.clone()).with_context(|| {
+        let (supply, store, published) = match published {
+            Some(root) => {
+                let published = PublishedStore::open(root.clone(), ASSET_BUNDLES, ledger.clone())
+                    .with_context(|| {
                     format!(
                         "opening the asset-bundle publications at {}",
                         root.display()
                     )
-                })
-            })
-            .transpose()?;
+                })?;
+                (
+                    Supply::shared(published.clone(), MEM_CACHE_BYTES),
+                    None,
+                    Some(published),
+                )
+            }
+            None => {
+                let store = Arc::new(FileCache::new(dir.clone(), max_bytes));
+                store.init().with_context(|| {
+                    format!("initializing the ab-cdn cache at {}", dir.display())
+                })?;
+                (
+                    Supply::new(store.clone(), MEM_CACHE_BYTES),
+                    Some(store),
+                    None,
+                )
+            }
+        };
         Ok(Self {
-            supply: Supply::new(store.clone(), MEM_CACHE_BYTES),
+            supply,
             upstream_reads: tokio::sync::Semaphore::new(UPSTREAM_IN_FLIGHT),
             refreshing: Default::default(),
             published,
@@ -137,7 +159,14 @@ impl Cache {
         })
     }
 
-    /// A publication, then the cache, then `fetch` (see the module docs).
+    /// Waits until no fetched body is still being published or landed.
+    #[cfg(test)]
+    pub(crate) async fn landed(&self) {
+        self.supply.landed().await;
+    }
+
+    /// Memory, then the disk tier (the publications or the local cache),
+    /// then `fetch`, published or landed (see the module docs).
     async fn serve<F, Fut>(&self, key: &str, fetch: F) -> anyhow::Result<Served>
     where
         F: FnOnce() -> Fut,
@@ -147,24 +176,17 @@ impl Cache {
         let Some(published) = &self.published else {
             return self.supply.get(&key_owned, key, fetch, |_| Ok(())).await;
         };
-        if let Some(bytes) = published.read(key).await {
-            return Ok(Served::Hit(bytes.into(), Source::Published));
-        }
         self.supply
-            .get_into(
-                &key_owned,
-                key,
-                fetch,
-                |_| Ok(()),
-                |bytes| async move { publish_bundle(published, key, bytes).await },
-            )
+            .get_into(&key_owned, key, fetch, |_| Ok(()), {
+                let (published, key) = (published.clone(), key.to_string());
+                move |bytes| async move { publish_bundle(&published, &key, bytes).await }
+            })
             .await
     }
 
     /// A manifest (see the module docs): the upstream first; its fallback
-    /// is the published manifest, then what the cache held before
-    /// publications were on. `fetch` reads any key upstream; a successful
-    /// manifest's completion runs on with it in the background.
+    /// is the published manifest. `fetch` reads any key upstream; a
+    /// successful manifest's completion runs on with it in the background.
     async fn serve_manifest<F, Fut>(&self, key: &str, fetch: F) -> anyhow::Result<Served>
     where
         F: Fn(String) -> Fut + Send + Sync + 'static,
@@ -198,12 +220,9 @@ impl Cache {
                     .map(|_| ())
                     .map_err(|reason| anyhow::anyhow!(reason))
             })
-            .await;
+            .await?;
         if let Some(bytes) = verified {
             return Ok(Served::Hit(bytes.into(), Source::Published));
-        }
-        if let hit @ Served::Hit(..) = self.supply.get_stored(key).await {
-            return Ok(hit);
         }
         match failure {
             Some(e) => Err(e),
@@ -265,15 +284,12 @@ async fn publish_bundle(
     published: &PublishedStore,
     key: &str,
     bytes: bytes::Bytes,
-) -> anyhow::Result<()> {
-    match published.publish_async(key, bytes).await {
-        Ok(_) => Ok(()),
-        Err(e) if e.is::<Conflict>() => {
-            tracing::error!(key, error = %format!("{e:#}"), "asset bundle conflicts with its publication");
-            Ok(())
-        }
-        Err(e) => Err(e),
+) -> anyhow::Result<Outcome> {
+    let outcome = published.publish(key, bytes).await?;
+    if let Outcome::Conflict(_) = outcome {
+        tracing::error!(key, "asset bundle conflicts with its publication");
     }
+    Ok(outcome)
 }
 
 /// What a successful manifest names.
@@ -372,7 +388,7 @@ where
             return Ok(Err("a listed file is not available"));
         }
     }
-    if published.read(key).await.as_deref() != Some(bytes) {
+    if published.read(key).await?.as_deref() != Some(bytes) {
         published
             .replace_async(key, bytes::Bytes::copy_from_slice(bytes))
             .await?;
@@ -661,7 +677,7 @@ mod tests {
 
     async fn wait_published(published: &PublishedStore, key: &str, body: &[u8]) {
         for _ in 0..500 {
-            if published.read(key).await.as_deref() == Some(body) {
+            if published.read(key).await.ok().flatten().as_deref() == Some(body) {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -676,12 +692,13 @@ mod tests {
     }
 
     /// Pod A fetches only a manifest: its files are fetched and published
-    /// first, then the manifest. Pod B, a replacement with an empty cache
-    /// and the upstream disabled, serves the manifest and every bundle from
-    /// the publications after both caches evict everything.
+    /// first, then the manifest, and nothing lands on its own disk. Pod B, a
+    /// replacement with the upstream disabled, serves the manifest and every
+    /// bundle from the publications.
     #[tokio::test]
     async fn a_manifest_completes_its_files_and_survives_an_origin_disabled_replacement() {
         let dir = crate::filecache::tests::tempdir("ab-cdn-publications");
+        let ledger = crate::publication::MemoryLedger::shared();
         let shared = shared_dir(&dir);
         let manifest = "manifest/bafkentity_mac.json";
         let scene_bundle = "v49/assets/bafkscene_mac";
@@ -694,7 +711,7 @@ mod tests {
             (entity_bundle.to_string(), b"wear".to_vec()),
         ]);
 
-        let pod_a = Cache::new(dir.0.join("a"), 0, Some(shared.clone())).unwrap();
+        let pod_a = Cache::new(dir.0.join("a"), 0, Some(shared.clone()), ledger.clone()).unwrap();
         let published = pod_a.published.clone().unwrap();
         let (body, source) = bytes_of(
             pod_a
@@ -707,14 +724,11 @@ mod tests {
         assert!(published.contains(scene_bundle));
         assert!(published.contains(entity_bundle));
 
-        for (path, _, _) in pod_a.store.scan() {
-            touch_old(&path);
-        }
-        pod_a.store.evict_pass().unwrap();
-        assert_eq!(pod_a.store.usage().entries, 0);
+        assert!(pod_a.store.is_none());
+        assert!(!dir.0.join("a").exists(), "no local cache directory");
         drop(pod_a);
 
-        let pod_b = Cache::new(dir.0.join("b"), 0, Some(shared)).unwrap();
+        let pod_b = Cache::new(dir.0.join("b"), 0, Some(shared), ledger.clone()).unwrap();
         let (got, source) = bytes_of(
             pod_b
                 .serve_manifest(manifest, disabled_origin)
@@ -736,6 +750,58 @@ mod tests {
         ));
     }
 
+    /// A bundle requested on its own is published to the shared tier, never
+    /// written to the pod's disk, and a replacement serves it from there.
+    #[tokio::test]
+    async fn a_bundle_requested_alone_is_published_not_cached_locally() {
+        let dir = crate::filecache::tests::tempdir("ab-cdn-direct-miss");
+        let ledger = crate::publication::MemoryLedger::shared();
+        let shared = shared_dir(&dir);
+        let pod_a = Cache::new(dir.0.join("a"), 0, Some(shared.clone()), ledger.clone()).unwrap();
+        let key = "LOD/1/bafkentity_1_mac";
+        let (body, source) = bytes_of(
+            pod_a
+                .serve(key, || std::future::ready(Ok(Some(b"lod".to_vec()))))
+                .await
+                .unwrap(),
+        );
+        assert_eq!((body, source), (b"lod".to_vec(), Source::Upstream));
+        pod_a.landed().await;
+        assert_eq!(std::fs::read(shared.join(key)).unwrap(), b"lod");
+        assert!(!dir.0.join("a").exists(), "no local cache directory");
+        let pod_b = Cache::new(dir.0.join("b"), 0, Some(shared), ledger).unwrap();
+        let (body, source) = bytes_of(pod_b.serve(key, no_upstream).await.unwrap());
+        assert_eq!((body, source), (b"lod".to_vec(), Source::Published));
+    }
+
+    /// A fetched bundle that cannot be published is still served, and not
+    /// remembered: the next request fetches and tries to publish it again.
+    #[tokio::test]
+    async fn a_bundle_that_cannot_be_published_is_served_and_retried() {
+        let dir = crate::filecache::tests::tempdir("ab-cdn-publish-fails");
+        let ledger = crate::publication::MemoryLedger::shared();
+        let shared = shared_dir(&dir);
+        // A file where the key's directory belongs refuses the publication.
+        std::fs::write(shared.join("v49"), b"not a directory").unwrap();
+        let cache = Cache::new(dir.0.join("a"), 0, Some(shared), ledger).unwrap();
+        let key = "v49/assets/bafkscene_mac";
+        let fetches = std::sync::atomic::AtomicUsize::new(0);
+        for _ in 0..2 {
+            let (body, source) = bytes_of(
+                cache
+                    .serve(key, || {
+                        fetches.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        std::future::ready(Ok(Some(b"scene".to_vec())))
+                    })
+                    .await
+                    .unwrap(),
+            );
+            assert_eq!((body, source), (b"scene".to_vec(), Source::Upstream));
+            cache.landed().await;
+        }
+        assert_eq!(fetches.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
     /// A published manifest is no frozen answer: the upstream's newer
     /// successful manifest replaces it once its files are published, a
     /// failure tombstone or a manifest without an exit code is served but
@@ -743,8 +809,9 @@ mod tests {
     #[tokio::test]
     async fn a_published_manifest_is_refreshed_only_by_a_verified_successor() {
         let dir = crate::filecache::tests::tempdir("ab-cdn-refresh");
+        let ledger = crate::publication::MemoryLedger::shared();
         let shared = shared_dir(&dir);
-        let cache = Cache::new(dir.0.join("a"), 0, Some(shared)).unwrap();
+        let cache = Cache::new(dir.0.join("a"), 0, Some(shared), ledger.clone()).unwrap();
         let published = cache.published.clone().unwrap();
         let key = "manifest/bafkentity_windows.json";
         let origin: Origin = Default::default();
@@ -792,7 +859,7 @@ mod tests {
                     .unwrap(),
                 Err(reason)
             );
-            assert_eq!(published.read(key).await.unwrap(), second);
+            assert_eq!(published.read(key).await.unwrap().unwrap(), second);
         }
 
         let missing_file = manifest_json(&["a_windows", "gone_windows"], Some(0));
@@ -802,7 +869,7 @@ mod tests {
                 .unwrap(),
             Err("a listed file is not available")
         );
-        assert_eq!(published.read(key).await.unwrap(), second);
+        assert_eq!(published.read(key).await.unwrap().unwrap(), second);
 
         // The upstream disabled: the published successor answers.
         let (got, source) = bytes_of(cache.serve_manifest(key, disabled_origin).await.unwrap());
@@ -814,20 +881,14 @@ mod tests {
     #[tokio::test]
     async fn a_corrupt_published_manifest_is_never_served() {
         let dir = crate::filecache::tests::tempdir("ab-cdn-corrupt");
+        let ledger = crate::publication::MemoryLedger::shared();
         let shared = shared_dir(&dir);
-        let cache = Cache::new(dir.0.join("a"), 0, Some(shared)).unwrap();
+        let cache = Cache::new(dir.0.join("a"), 0, Some(shared), ledger.clone()).unwrap();
         let published = cache.published.clone().unwrap();
         let key = "manifest/bafkentity_mac.json";
         published.replace(key, b"{truncated").unwrap();
         assert!(cache.serve_manifest(key, disabled_origin).await.is_err());
-        assert_eq!(published.read(key).await.unwrap(), b"{truncated");
-    }
-
-    fn touch_old(path: &std::path::Path) {
-        let old = std::time::SystemTime::now() - Duration::from_secs(7200);
-        let f = std::fs::File::options().write(true).open(path).unwrap();
-        f.set_times(std::fs::FileTimes::new().set_modified(old))
-            .unwrap();
+        assert_eq!(published.read(key).await.unwrap().unwrap(), b"{truncated");
     }
 
     #[test]
@@ -888,26 +949,68 @@ mod tests {
     #[test]
     fn a_publication_directory_inside_the_cache_is_refused() {
         let dir = crate::filecache::tests::tempdir("ab-cdn-nested");
+        let ledger = crate::publication::MemoryLedger::shared();
         std::fs::create_dir_all(dir.0.join("cache/store/pub")).unwrap();
         std::fs::create_dir_all(dir.0.join("pub")).unwrap();
         std::fs::create_dir_all(dir.0.join("elsewhere")).unwrap();
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(dir.0.join("cache/store"), dir.0.join("alias")).unwrap();
-            assert!(Cache::new(dir.0.join("cache"), 0, Some(dir.0.join("alias/pub"))).is_err());
+            assert!(
+                Cache::new(
+                    dir.0.join("cache"),
+                    0,
+                    Some(dir.0.join("alias/pub")),
+                    ledger.clone()
+                )
+                .is_err()
+            );
         }
         assert!(
             Cache::new(
                 dir.0.join("cache"),
                 0,
-                Some(dir.0.join("elsewhere/../cache/store/pub"))
+                Some(dir.0.join("elsewhere/../cache/store/pub")),
+                ledger.clone(),
             )
             .is_err()
         );
-        assert!(Cache::new(dir.0.join("cache"), 0, Some(dir.0.join("missing"))).is_err());
-        assert!(Cache::new(dir.0.join("cache"), 0, Some(dir.0.join("cache/store/pub"))).is_err());
-        assert!(Cache::new(dir.0.join("pub/cache"), 0, Some(dir.0.join("pub"))).is_err());
-        assert!(Cache::new(dir.0.join("cache"), 0, Some(PathBuf::from("relative"))).is_err());
+        assert!(
+            Cache::new(
+                dir.0.join("cache"),
+                0,
+                Some(dir.0.join("missing")),
+                ledger.clone()
+            )
+            .is_err()
+        );
+        assert!(
+            Cache::new(
+                dir.0.join("cache"),
+                0,
+                Some(dir.0.join("cache/store/pub")),
+                ledger.clone()
+            )
+            .is_err()
+        );
+        assert!(
+            Cache::new(
+                dir.0.join("pub/cache"),
+                0,
+                Some(dir.0.join("pub")),
+                ledger.clone()
+            )
+            .is_err()
+        );
+        assert!(
+            Cache::new(
+                dir.0.join("cache"),
+                0,
+                Some(PathBuf::from("relative")),
+                ledger.clone()
+            )
+            .is_err()
+        );
     }
 
     #[test]
