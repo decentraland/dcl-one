@@ -9438,6 +9438,10 @@
         {
           "name": "cssUrl.ts",
           "kind": "regular"
+        },
+        {
+          "name": "useShareMenu.ts",
+          "kind": "regular"
         }
       ]
     },
@@ -19732,11 +19736,11 @@
     },
     {
       "path": "library/ui/apps/sites/home/WhatsOn.tsx",
-      "sha256": "a6a05f811250d4b740732901fbcc2de403a004d4f534b19d8c914e51641a247c"
+      "sha256": "c98915341ff4a68abcc1aeae36a0df43d31d36541c54cfe413157c6224603597"
     },
     {
       "path": "library/ui/apps/sites/index.ts",
-      "sha256": "37e15463d9cf653710ed43efa24c54668a5ddc55738cfe42756ef47542db3ee2"
+      "sha256": "6635f0c9f226e35e07b09c51ae09dcd5faef69609033b803f67d0ab1191bfb6b"
     },
     {
       "path": "library/ui/apps/sites/invite/InviteLanding.module.css",
@@ -19760,7 +19764,7 @@
     },
     {
       "path": "library/ui/apps/sites/jump/JumpEventActions.tsx",
-      "sha256": "d346ae5a4f3f24932196dd92926f76d3a468adbea6fc83b69c0ef9e4a1dd17a4"
+      "sha256": "a66c612aa6be4a1012a1990ea8ecde5a55d5af89f7cb70afe2359de344f22fa2"
     },
     {
       "path": "library/ui/apps/sites/jump/JumpIcons.tsx",
@@ -20001,6 +20005,10 @@
     {
       "path": "library/ui/apps/sites/shared/cssUrl.ts",
       "sha256": "787de652c40cde429c9bec8c9b0f42a936783ac2c12587a3bc2e2f193acf7719"
+    },
+    {
+      "path": "library/ui/apps/sites/shared/useShareMenu.ts",
+      "sha256": "031397cf0c3d01fdae38f5c67be507ff601a77328b99a3975f594ef94080f2e2"
     },
     {
       "path": "library/ui/apps/sites/social/CommunityDetail.module.css",
@@ -73567,6 +73575,21 @@
     },
     {
       "from": "library/ui/apps/sites/index.ts",
+      "to": "library/ui/apps/sites/shared/useShareMenu.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/index.ts",
+      "to": "library/ui/apps/sites/shared/useShareMenu.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/index.ts",
+      "to": "library/ui/apps/sites/shared/useShareMenu.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/index.ts",
       "to": "library/ui/apps/sites/social/CommunityDetail.tsx",
       "kind": "native:runtime"
     },
@@ -73897,6 +73920,21 @@
     },
     {
       "from": "library/ui/apps/sites/jump/JumpEventActions.tsx",
+      "to": "library/ui/apps/sites/shared/useShareMenu.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/jump/JumpEventActions.tsx",
+      "to": "library/ui/apps/sites/shared/useShareMenu.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/jump/JumpEventActions.tsx",
+      "to": "library/ui/apps/sites/shared/useShareMenu.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/jump/JumpEventActions.tsx",
       "to": "library/ui/components/Button/Button.tsx",
       "kind": "native:runtime"
     },
@@ -73923,6 +73961,36 @@
     {
       "from": "library/ui/apps/sites/jump/JumpEventActions.tsx",
       "to": "library/ui/components/CardActionButton/CardActionButton.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/jump/JumpEventActions.tsx",
+      "to": "library/ui/components/ContextMenu/AnchoredMenu.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/jump/JumpEventActions.tsx",
+      "to": "library/ui/components/ContextMenu/AnchoredMenu.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/jump/JumpEventActions.tsx",
+      "to": "library/ui/components/ContextMenu/AnchoredMenu.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/jump/JumpEventActions.tsx",
+      "to": "library/ui/foundations/icons/social.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/jump/JumpEventActions.tsx",
+      "to": "library/ui/foundations/icons/social.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/jump/JumpEventActions.tsx",
+      "to": "library/ui/foundations/icons/social.tsx",
       "kind": "test:runtime"
     },
     {
@@ -86983,6 +87051,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/sites/shared/cssUrl.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/sites/shared/useShareMenu.ts",
       "kind": "type"
     },
     {
