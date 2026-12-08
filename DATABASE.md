@@ -9213,6 +9213,9 @@ full book do not run then.
 - **Mode changes.** The same request can count such a token once while the
   rows serve and twice while the book answers: before a build, during a
   rebuild, while a network is recomputed, or while older rows are reshaped.
+  A cached page keeps the source it was read from until its entry expires
+  (`MARKETPLACE_CATALOG_CACHE_TTL_SECS`, 30 s by default) or the book's fold
+  or next expiry moves its key.
 - **Liveness.** A row counts as the book's ownership proof counts its order:
   - the seller owns the token (`owner_match`);
   - its transfer block and its latest transfer event are at or below the
@@ -9242,9 +9245,9 @@ full book do not run then.
 - **An item-ordered page** (no listing sort and no listing filter) reads its
   items' rows only: Polygon's through `account_listing_token_item`, and
   Ethereum's by contract through `account_listing_token_key`.
-- **Otherwise** the read takes the book and counts
+- **Otherwise** the read takes the book, and each page fetch counts
   `catalyst_account_listing_exact_reads_total{page="catalog"}` with the
-  reason.
+  reason. A page the cache answers reads nothing and counts nothing.
 
 V2 combines the legacy counts and prices with backed v3 resales. A v3
 resale needs published NFT ownership even when the legacy book is withheld.
@@ -12105,10 +12108,9 @@ request snapshot:
 5. The keys hydrate as on the Account page. Rows tied on mint time, contract and token keep the chain and kind order. The live reader orders every page of these filters the same way, past the window too, so a client paging across 1,000 (or an owner's across 24) neither repeats nor skips a tied row.
 
 No index orders every seller's rows, so the page sorts every row on sale.
-The statement keeps to the table's sequential scan, which reads ahead (a test
-asserts this plan):
-- It selects `kind`, which no covering index holds.
-- The scan filters on the row's own columns only, below `OFFSET 0`. The offer probe applies above it. With the probe costed inside the scan, the planner chose a scan of the whole page index instead. Such a scan reads one page at a time: on the dev database, 2,567 cold reads took 1.05 s.
+The statement keeps to the table's sequential scan, which reads ahead:
+- It selects `kind`, which no covering index holds. A test asserts the plan, on rows decided by a legacy order and rows only the offer probe decides; it fails with a covering index or `kind_code` in `kind`'s place.
+- The scan filters on the row's own columns only, below `OFFSET 0`. The offer probe applies above it. With the probe costed inside the scan, the planner chose a scan of the whole page index instead, on the dev database's rows and statistics. Such a scan reads one page at a time: on the dev database, 2,567 cold reads took 1.05 s. The test's rows don't reproduce that choice, so no test guards the fence: it rests on that measurement.
 
 On the dev database (2026-12-08) the table has 3,585 pages and 73,672 rows on
 sale. Warm, the route's page statement takes 92–95 ms and reads each table
@@ -12225,7 +12227,7 @@ measured window, its parts and the exact reader's latency during it are in
   - `signers`, on every seller's page only: more signers with an index bump than `LISTED_SIGNER_CAP`;
   - `rows_version`, on the catalogue only: the built rows are of an older shape.
 
-  The `page` label is `account` (an owner's), `listed` (every seller's) or `catalog` (a v1 catalogue read of the legacy listings). Each is also logged at debug level, with its latency.
+  The `page` label is `account` (an owner's), `listed` (every seller's) or `catalog` (a v1 catalogue page fetch that read the legacy book; a cached page counts nothing). Each is also logged at debug level, with its latency.
 - Info logs cover:
   - a pass's start (network, d), a settle that waits more than five seconds, its end (keys, pages, settle and enumeration time, elapsed), and a superseded pass;
   - a build's start, enumeration, pages and end;
