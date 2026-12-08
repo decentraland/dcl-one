@@ -390,7 +390,9 @@ describe('loadAll', () => {
 
   it('resolves failed after one more ask when a full page brings only photos already gone, with no batch open', async () => {
     // The service still lists a settled batch's photos at the front: the same page comes back on every ask.
-    const fetchPage = service(reelOf(230))
+    const answer = service(reelOf(230))
+    // Past the asks expected, hold the page: a loop then waits instead of starving the timer.
+    const fetchPage = vi.fn((offset: number, limit: number) => (fetchPage.mock.calls.length > 2 ? new Promise<ReelPage>(() => {}) : answer(offset, limit)))
     const { result } = await mount(fetchPage)
     const removed = removeMany(result, reelOf(100).map((p) => p.id))
     act(() => result.current.settleRemoved(removed, new Set()))
@@ -405,7 +407,9 @@ describe('loadAll', () => {
 
   it('resolves failed when a full page repeats only photos already held', async () => {
     const reel = reelOf(230)
-    const fetchPage = vi.fn(async (_offset: number, limit: number): Promise<ReelPage> => ({ ok: true, photos: reel.slice(0, limit), total: 230, max: 500 }))
+    const fetchPage = vi.fn((_offset: number, limit: number): Promise<ReelPage> =>
+      fetchPage.mock.calls.length > 2 ? new Promise(() => {}) : Promise.resolve({ ok: true, photos: reel.slice(0, limit), total: 230, max: 500 })
+    )
     const { result } = await mount(fetchPage)
     let all!: Awaited<ReturnType<typeof result.current.loadAll>> | 'pending'
     await act(async () => {
