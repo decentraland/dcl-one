@@ -2313,6 +2313,8 @@ fn head_or_accessory_list(list: &[&str]) -> String {
         .join(", ")
 }
 
+/// A canonical decimal uint256 (`0` or `[1-9][0-9]{0,77}`): the exact
+/// spellings `shop.items.item_id::text` can produce, safe to cast `::numeric`.
 pub(super) fn is_canonical_item_id(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 78
