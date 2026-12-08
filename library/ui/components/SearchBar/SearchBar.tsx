@@ -1,4 +1,4 @@
-import { useRef, type InputHTMLAttributes, type KeyboardEvent, type ReactNode } from 'react'
+import { useRef, useState, type InputHTMLAttributes, type KeyboardEvent, type ReactNode } from 'react'
 import styles from './SearchBar.module.css'
 
 export type SearchBarProps = {
@@ -85,11 +85,21 @@ export function SearchBar({
   fieldSize,
   viewport,
   onKeyDown,
+  onPointerDown,
+  onPointerUp,
+  onPointerCancel,
+  onFocus,
+  onBlur,
   ...input
 }: SearchBarProps) {
   const hud = appearance === 'hud'
   const semi = appearance === 'semiTransparent'
   const field = useRef<HTMLInputElement>(null)
+  // Chrome matches :focus-visible on any focused text field, so the HUD's light field marks a focus a pointer press
+  // gave it and draws its ring only for a focus that came from the keyboard; leaving the field forgets the press.
+  const [pointerFocus, setPointerFocus] = useState(false)
+  // Set from a press until it ends, so only the focus that press gives counts, not a later keyboard one.
+  const pressing = useRef(false)
   // The HUD leaves Escape to the session, which blurs the field.
   const escapeClears = clearOnEscape && !hud
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
@@ -120,6 +130,27 @@ export function SearchBar({
       value={value}
       onChange={(event) => onValueChange(event.target.value)}
       onKeyDown={escapeClears || onKeyDown ? handleKeyDown : undefined}
+      onPointerDown={(event) => {
+        onPointerDown?.(event)
+        pressing.current = true
+        if (hud && document.activeElement === event.currentTarget) setPointerFocus(true)
+      }}
+      onPointerUp={(event) => {
+        onPointerUp?.(event)
+        pressing.current = false
+      }}
+      onPointerCancel={(event) => {
+        onPointerCancel?.(event)
+        pressing.current = false
+      }}
+      onFocus={(event) => {
+        onFocus?.(event)
+        if (hud) setPointerFocus(pressing.current)
+      }}
+      onBlur={(event) => {
+        onBlur?.(event)
+        if (hud) setPointerFocus(false)
+      }}
     />
   )
   const clear = onClear && value && (
@@ -160,10 +191,12 @@ export function SearchBar({
         className={[styles.hud, className].filter(Boolean).join(' ')}
         data-variant={variant}
         data-size={fieldSize ?? 'md'}
+        data-pointer-focus={pointerFocus ? '' : undefined}
         onPointerDown={(event) => {
           if (event.target instanceof Element && event.target.closest('input, button')) return
           event.preventDefault()
           field.current?.focus()
+          setPointerFocus(true)
         }}
       >
         {leadingVisual}

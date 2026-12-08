@@ -89,6 +89,39 @@ describe('when a SearchBar takes the hud appearance', () => {
     expect(field).not.toHaveAttribute('autocomplete')
   })
 
+  it('should mark a focus a pointer press gave, forget it when the field blurs, and not mark a press on its clear button', async () => {
+    render(<Hud variant="light" initial="moj" />)
+    const field = screen.getByRole('textbox', { name: 'Search friends' })
+    const root = field.parentElement!
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Clear search' }))
+    expect(root).not.toHaveAttribute('data-pointer-focus')
+    await userEvent.click(field)
+    expect(root).toHaveAttribute('data-pointer-focus')
+    await userEvent.tab()
+    expect(root).not.toHaveAttribute('data-pointer-focus')
+    await userEvent.tab({ shift: true })
+    expect(field).toHaveFocus()
+    expect(root).not.toHaveAttribute('data-pointer-focus')
+    await userEvent.click(screen.getByTestId('magnifier'))
+    expect(root).toHaveAttribute('data-pointer-focus')
+  })
+
+  it('should keep the keyboard ring after a press that gave the field no focus', async () => {
+    render(
+      <>
+        <button type="button">Before</button>
+        <Hud variant="light" />
+      </>
+    )
+    const field = screen.getByRole('textbox', { name: 'Search friends' })
+    fireEvent.pointerDown(field)
+    fireEvent.pointerUp(field)
+    screen.getByRole('button', { name: 'Before' }).focus()
+    await userEvent.tab()
+    expect(field).toHaveFocus()
+    expect(field.parentElement).not.toHaveAttribute('data-pointer-focus')
+  })
+
   it('should default to the dark variant and the md size', () => {
     render(<Hud />)
     const root = screen.getByRole('textbox', { name: 'Search friends' }).parentElement!
