@@ -1,49 +1,80 @@
+/* The NAMEs page (Figma names page, large-desktop): the breadcrumb 28px under the tabs bar, aligned with it; then the
+   1721px content frame, centred: the UNIQUE NAME / RESALE NAME pills, and under them the hero and "Why buy a NAME?"
+   (space/24 and space/48 apart) or the resale browse (space/32). */
 .shop-names {
-  display: grid;
-  gap: var(--dcl-space-32);
+  display: flex;
+  flex-direction: column;
   width: 100%;
-  max-width: 1440px;
+  max-width: calc(1721px + 2 * var(--shop-gutter, 54px));
   box-sizing: border-box;
   margin: 0 auto;
-  padding: var(--ui-page-pad, 24px);
+  padding: 28px var(--shop-gutter, 54px) var(--dcl-space-48);
   color: var(--dcl-neutrals-snow);
 }
-/* The Shop's card grid (discovery/components/browselayout.css .shop-grid); two columns on a phone. */
-.shop-names-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: var(--dcl-space-16);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.shop-names-browse__toolbar {
+.shop-names__crumbs {
   display: flex;
-  flex-wrap: wrap;
-  /* Top-aligned: the price range's error line grows its box downward without lifting the row. */
-  align-items: flex-start;
-  gap: 8px 12px;
+  align-items: center;
+  align-self: flex-start;
+  gap: 0;
+  /* Out to the tabs bar's gutter: the frame is centred in the Shop's body (a size container, so 100cqw is its width). */
+  margin: 0 0 26px calc((100% + 2 * var(--shop-gutter, 54px) - 100cqw) / 2);
+  font-size: var(--dcl-font-size-body-sm);
+  line-height: 20px;
+  white-space: pre;
+  color: var(--dcl-text-secondary-on-brand);
 }
-.shop-names-browse__toolbar > .shop-land-check {
+.shop-names__crumbs a {
+  color: inherit;
+  text-decoration: none;
+}
+.shop-names__crumbs a:hover {
+  color: var(--dcl-neutrals-snow);
+  text-decoration: underline;
+}
+.shop-names__crumbs [aria-current] {
+  color: var(--dcl-text-primary);
+  font-weight: 600;
+  line-height: 1.5;
+}
+.shop-names__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-24);
+}
+.shop-names__body[data-section="resale"] {
+  gap: var(--dcl-space-32);
+}
+.shop-names__claim {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-48);
+}
+/* MAKE OFFER under a taken NAME: body/sm-strong, underlined, with the open-external-link icon. */
+.shop-names__offer {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  min-height: 36px;
+  gap: var(--dcl-space-4);
+  color: var(--dcl-text-primary);
+  font-size: var(--dcl-font-size-body-sm-strong);
+  font-weight: 600;
+  line-height: 1.5;
+  text-decoration: underline;
+  text-transform: uppercase;
 }
-.shop-names-browse__toolbar input[type="search"],
-.shop-names-browse__toolbar select {
-  min-height: 36px;
-  padding: 0 10px;
-  border: 1px solid rgba(255,255,255,.08);
-  border-radius: 10px;
-  background: rgba(255,255,255,.04);
-  color: var(--dcl-neutrals-snow);
-  font: inherit;
-  font-size: 13px;
+/* The NAMEs shop-card's second line: body/xs in text/secondary. */
+.shop-name-card__kind {
+  color: var(--dcl-text-secondary);
+  font-size: var(--dcl-font-size-body-xs);
+  font-weight: 400;
+  line-height: 1.5;
 }
-.shop-names-browse__toolbar option {
-  background: var(--dcl-neutrals-shadow);
-  color: var(--dcl-neutrals-snow);
+.shop-names-browse__search {
+  display: contents;
+}
+@media (max-width: 720px) {
+  .shop-names {
+    padding: 16px var(--shop-gutter, 16px) var(--dcl-space-32);
+  }
 }
 
 .shop-namebuy {
@@ -131,40 +162,4 @@
 }
 .shop-namebuy__progress progress {
   width: 100%;
-}
-
-.shop-names-browse__price {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 8px;
-  margin: 0;
-  font-size: 13px;
-  color: var(--dcl-transparencies-white-60);
-}
-.shop-names-browse__price input {
-  width: 96px;
-  min-height: 36px;
-  padding: 0 10px;
-  border: 1px solid rgba(255,255,255,.08);
-  border-radius: 10px;
-  background: rgba(255,255,255,.04);
-  color: var(--dcl-neutrals-snow);
-  font: inherit;
-}
-.shop-names-browse__price input[aria-invalid="true"] {
-  border-color: var(--dcl-feedback-error);
-}
-.shop-names-browse__price-error {
-  flex-basis: 100%;
-  margin: 0;
-  font-weight: 600;
-  color: var(--dcl-feedback-error);
-}
-
-@media (max-width: 720px) {
-  .shop-names-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: var(--dcl-space-12);
-  }
 }

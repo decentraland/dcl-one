@@ -315,6 +315,11 @@ function AskBeforeLeavingField(): React.JSX.Element {
 // The full page and the lobby's compact Settings open on the tab last picked in either.
 let lastTab: string | null = null
 
+/** Open the page, the next time it shows, on `tab` (the System panel's Mouse / Key Controls row). */
+export function openSettingsTab(tab: string): void {
+  lastTab = tab
+}
+
 /** Forget the last tab: for tests. */
 export function resetSettingsTab(): void {
   lastTab = null
@@ -354,7 +359,8 @@ export function SettingsPanel({ settings, bindings, profile, lobbyStage, compact
 
   // Opens on Graphics, as the reference does; without it, on the engine's first category.
   const firstTab = categories.find((c) => tabRank(c) === 0) ?? settings.list[0]?.category ?? categories[0]
-  const activeTab = lastTab && categories.includes(lastTab) ? lastTab : firstTab
+  // the engine may spell a tab otherwise than the HUD asked for it
+  const activeTab = (lastTab != null ? categories.find((c) => c.toLowerCase() === lastTab?.toLowerCase()) : undefined) ?? firstTab
   const items = settings.list.filter((s) => s.category === activeTab)
   const isControls = activeTab.toLowerCase() === CONTROLS_TAB.toLowerCase()
   const isChat = activeTab.toLowerCase() === CHAT_TAB.toLowerCase()
