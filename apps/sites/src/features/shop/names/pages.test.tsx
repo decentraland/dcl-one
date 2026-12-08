@@ -583,6 +583,50 @@ describe("NAMEs being resold", () => {
     expect(await screen.findByText(/nft-indexer is catching up.*not an empty market/)).toBeInTheDocument();
   });
 
+  describe("the NAME search, from an applied search in the URL", () => {
+    const Search = () => <output data-testid="url">{useLocation().search}</output>;
+    const browse = async () => {
+      const client = stubClient({ "GET /shop-api/v1/nfts": { body: { data: [nameResult("Nacho", { price: (5n * MANA).toString() })], total: 1 } } });
+      render(
+        <ShopHarness session="web3" path="/shop/names?section=resale&search=nacho&page=2" route="/shop/names">
+          <NamesHub client={client} />
+          <Search />
+        </ShopHarness>,
+      );
+      await screen.findByRole("link", { name: "Nacho.dcl.eth, 5 MANA" });
+      const url = () => new URLSearchParams(screen.getByTestId("url").textContent ?? "");
+      const field = screen.getByRole("textbox", { name: "Search NAMEs" });
+      return { client, url, field };
+    };
+
+    it("draws the search at Figma's lg on a desktop and md/mobile on a phone", async () => {
+      const { field } = await browse();
+      const box = field.closest("label")!.parentElement!;
+      expect([box.getAttribute("data-size"), box.getAttribute("data-viewport")]).toEqual(["lg", "responsive"]);
+    });
+
+    it("keeps the applied search and its page when Escape is pressed in an edited box", async () => {
+      const user = userEvent.setup();
+      const { client, url, field } = await browse();
+      const sent = client.requests.length;
+      await user.clear(field);
+      await user.type(field, "mojo{Escape}");
+      expect([url().get("search"), url().get("page")]).toEqual(["nacho", "2"]);
+      expect(client.requests).toHaveLength(sent);
+    });
+
+    it("applies the edited box on Enter, and drops the search from the URL on Clear", async () => {
+      const user = userEvent.setup();
+      const { url, field } = await browse();
+      await user.clear(field);
+      await user.type(field, " mojo {Enter}");
+      await waitFor(() => expect(url().get("search")).toBe("mojo"));
+      await user.click(screen.getByRole("button", { name: "Clear search" }));
+      await waitFor(() => expect(url().get("search")).toBeNull());
+      expect(field).toHaveValue("");
+    });
+  });
+
   describe("the MANA price range", () => {
     const Search = () => <output data-testid="search">{useLocation().search}</output>;
     const browse = (path: string, results = [nameResult("Nacho", { price: (5n * MANA).toString() })]) => {
