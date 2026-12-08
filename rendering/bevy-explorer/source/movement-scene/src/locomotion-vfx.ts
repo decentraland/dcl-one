@@ -36,6 +36,8 @@ type Slot = { state: 'armed' | 'playing' | 'stopped'; until: number; stoppedTick
 
 export class BurstPool {
   private readonly slots: Slot[];
+  // the slot after the last one claimed
+  private next = 0;
 
   constructor(size: number, private readonly lifetime: number) {
     this.slots = Array.from({ length: size }, () => ({ state: 'armed', until: 0, stoppedTicks: 0 }));
@@ -58,12 +60,18 @@ export class BurstPool {
     return stop;
   }
 
-  // An armed slot to play a burst at `now`, or undefined when none is: the burst is dropped.
+  // An armed slot to play a burst at `now`, the first from the one after the last claimed, so the slots take turns; or
+  // undefined when none is: the burst is dropped.
   claim(now: number): number | undefined {
-    const i = this.slots.findIndex((slot) => slot.state === 'armed');
-    if (i < 0) return undefined;
-    this.slots[i] = { state: 'playing', until: now + this.lifetime, stoppedTicks: 0 };
-    return i;
+    const size = this.slots.length;
+    for (let k = 0; k < size; k++) {
+      const i = (this.next + k) % size;
+      if (this.slots[i].state !== 'armed') continue;
+      this.slots[i] = { state: 'playing', until: now + this.lifetime, stoppedTicks: 0 };
+      this.next = (i + 1) % size;
+      return i;
+    }
+    return undefined;
   }
 }
 
@@ -90,7 +98,8 @@ type BurstEffect = {
 // A pool of entities that play one burst effect where their parent is. The emitters are children of the entity they
 // follow, at its origin, so the engine places each burst where that entity is on the frame it plays: a position the
 // scene wrote would be the player's position from its last report, a frame or more behind a moving avatar. The
-// particles stay where they were thrown (world space).
+// particles stay where they were thrown (world space). Each emitter shows the dust's lump from its own side (its
+// sheet, dustSheet), and the emitters take turns, so one puff after another shows the lump from another side.
 export class BurstEmitters implements Emitter {
   private readonly pool: BurstPool;
   private readonly entities: Entity[] = [];
@@ -100,11 +109,16 @@ export class BurstEmitters implements Emitter {
   }
 
   // `parent`: the entity the emitters follow; the player's entity has its origin at the feet, under the centre.
-  init(parent: Entity) {
+  // `side`: the first emitter's side of the lump, the next one's the side after it.
+  init(parent: Entity, side = 0) {
     for (let i = 0; i < this.effect.poolSize; i++) {
       const entity = engine.addEntity();
       Transform.create(entity, { parent, rotation: this.effect.rotation });
-      ParticleSystem.create(entity, { ...this.effect.particles, playbackState: PBParticleSystem_PlaybackState.PS_STOPPED });
+      ParticleSystem.create(entity, {
+        ...this.effect.particles,
+        texture: { src: dustSheet(side + i) },
+        playbackState: PBParticleSystem_PlaybackState.PS_STOPPED,
+      });
       this.entities.push(entity);
     }
   }
@@ -141,16 +155,21 @@ const UP_AND_A_LITTLE_BACK = Quaternion.fromEulerDegrees(-100, 0, 0);
 // s: a lump's life; the ring's, as long as the reference's ring shows
 const LUMP_LIFE = 0.2;
 const RING_LUMP_LIFE = 0.24;
-// The dust's and the ring's lump: a lit lump of dust over its life, a sprite sheet of DUST_FRAMES frames that
-// tools/textures.ts bakes. It grows, holds, shrinks and melts away within its square, so a lump keeps its shape to
-// its end, which the SDK's linear colour and size over a particle's life cannot give it. The engine turns a camera-facing
-// particle to the camera alone, so the lumps take no rotation: they differ in size.
-export const DUST_SHEET = { src: 'assets/textures/dust.png', tilesX: 4, tilesY: 2 } as const;
+// The dust's and the ring's lump: the reference client's lit lump of dust over its life, a sprite sheet of DUST_FRAMES
+// frames that tools/textures.ts bakes from its mesh, one sheet for each of DUST_SIDES sides of the lump. It grows,
+// then shrinks to nothing within its square, so a lump keeps its shape to its end, which the SDK's linear size over a
+// particle's life cannot give it. A sheet's frame follows a particle's age alone, so every lump of a burst shows the
+// same side, as the reference client's lumps, all turned the same way, do; each emitter of a pool shows its own side
+// (BurstEmitters). The engine turns a camera-facing particle to the camera alone, so the lumps take no rotation.
+export const DUST_SHEET = { tilesX: 4, tilesY: 2 } as const;
 export const DUST_FRAMES = DUST_SHEET.tilesX * DUST_SHEET.tilesY;
+export const DUST_SIDES = 4;
+// the sheet of a side of the lump, any whole number of sides round from the first
+export const dustSheet = (side: number) => `assets/textures/dust-${side % DUST_SIDES}.png`;
 // a lump that lives `lifetime` s, playing the sheet once over its life
 const lump = (lifetime: number) => ({
   lifetime,
-  texture: { src: DUST_SHEET.src },
+  texture: { src: dustSheet(0) },
   spriteSheet: { tilesX: DUST_SHEET.tilesX, tilesY: DUST_SHEET.tilesY, framesPerSecond: DUST_FRAMES / lifetime },
 });
 // the dust's: white, turning light blue as it goes
@@ -252,8 +271,9 @@ export class FootDust implements FeetEmitter {
       const foot = engine.addEntity();
       AvatarAttach.create(foot, { anchorPointId });
       this.feet.push(foot);
-      this.emitters[i].init(foot);
-      this.runEmitters[i].init(foot);
+      // the two feet show the lump from opposite sides, and the run's from the other foot's
+      this.emitters[i].init(foot, 2 * i);
+      this.runEmitters[i].init(foot, 2 - 2 * i);
     });
   }
 

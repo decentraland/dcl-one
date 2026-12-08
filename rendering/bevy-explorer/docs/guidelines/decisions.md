@@ -1575,12 +1575,20 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   (`dev`). Other differences:
   - A particle system has one lifetime, where unity-explorer gives each particle its own.
   - The dust and the ring are camera-facing particles, not lit dust meshes: each plays a sprite
-    sheet of a lit lump that the scene bakes (`movement-scene/tools/textures.ts`). unity-explorer
-    lights a dust mesh with a plain white texture, so it has no texture to take. The sheet grows
-    the lump, holds it and melts it away, which the SDK's linear colour and size over a particle's
-    life cannot do.
-  - The engine turns a camera-facing particle to the camera alone and starts every particle of a
-    system at one rotation, so the lumps differ in size, not in turn.
+    sheet that the scene bakes (`movement-scene/tools/textures.ts`) from unity-explorer's own dust
+    mesh (`ParicleDust.fbx`, kept as `movement-scene/tools/dust-lump.fbx`), lit as its Lit mesh
+    output takes it: white, fully smooth, not metallic, under a sun, a sky and a ground. The light
+    is fitted to unity-explorer's captured lumps, not taken from its scene. The sheet grows the
+    lump, holds it and melts it away, which the SDK's linear colour and size over a particle's life
+    cannot do; its frames follow the captured lumps, whole from the first frame, where
+    unity-explorer's size curve grows the mesh over the first eighth of its life.
+  - unity-explorer draws every lump turned the same way, so a camera going round a puff sees the
+    mesh's other sides. A billboard shows one picture from every side, and a sheet's frame follows
+    a particle's age alone, so the lumps of one burst cannot differ. The scene bakes four sheets,
+    the mesh from four sides a quarter turn apart, and each emitter of a pool plays its own; the
+    emitters take turns, so successive puffs, the two feet and a step's walk and run puffs show
+    different sides. The lumps of one burst show one side, as unity-explorer's do from one
+    camera.
   - The ring's lumps leave faster than unity-explorer's, so the ring reaches its width while its
     lumps are still seen.
   - The ring has a dozen lumps of unlike sizes, not unity-explorer's 20: camera-facing lumps of

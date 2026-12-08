@@ -43,9 +43,10 @@ and closing timed with the clips that open and close it (`src/sounds.ts`), the g
 volumes and where they play (`src/glider-sound.ts`), the files the scene preloads, which must hold
 every audio file under `assets/` (`src/index.ts`), the locomotion effects' events, intervals and
 emitter pool (`src/locomotion-vfx.ts`), and the textures the scene bakes itself
-(`tools/textures.ts`). A test also checks that the files in `assets/textures` are the tool's. CI
-fetches them from Git LFS for this check, so there it fails on a Git LFS pointer; elsewhere it
-skips one. It fails on any other file. `node tools/write-textures.ts` writes them again.
+(`tools/textures.ts`, the dust's from `tools/dust-lump.fbx` through `tools/fbx.ts`). A test also
+checks that the files in `assets/textures` are the tool's and no others. CI fetches the textures
+and the mesh from Git LFS for these checks, so there they fail on a Git LFS pointer; elsewhere they
+skip one. They fail on any other file. `node tools/write-textures.ts` writes the textures again.
 
 `typecheck` checks the scene (`tsconfig.json`, which covers `src/`) and then the tests with the
 modules they import (`test/tsconfig.json`), with Node.js's types in place of the scene runtime's.
@@ -100,13 +101,19 @@ constants there.
   the glider closes, the emitters stop and the engine clears the streaks at once; a glide too slow
   for the wind starts none but lets those started live on.
 
-The dust and the ring are lit lumps: each particle plays the frames of a sprite sheet,
-`assets/textures/dust.png`, over its life, in which the lump grows, holds and melts away, so it
-keeps its shape to its end. The lump is all but gone in the last two frames, so it melts at frame
-rates too low to draw the last one. `tools/textures.ts` bakes the sheet: a lump lit from above with
-a lilac grey underside and a highlight, its clear texels in the lump's colour so its filtered edge
-has no dark fringe. The particles' colour multiplies it. They stay where they were thrown (world
-space).
+The dust and the ring are lit lumps: each particle plays the frames of a sprite sheet over its
+life, in which the lump grows, holds and melts away, so it keeps its shape to its end. The lump is
+all but gone in the last two frames, so it melts at frame rates too low to draw the last one.
+`tools/textures.ts` bakes the sheets from the reference client's dust mesh,
+`tools/dust-lump.fbx`: the mesh lit from above, a pale blue grey over a lilac underside, with a
+pale rim and a glint, a soft edge, and its clear texels in the lump's colour so its filtered edge
+has no dark fringe. The reference client turns every lump the same way, so a camera going round a
+puff sees the mesh's other sides; a camera-facing particle shows one picture from every side, so
+there are four sheets, `assets/textures/dust-0.png` to `dust-3.png`, the mesh from four sides a
+quarter turn apart. A sheet's frame follows a particle's age alone, so every lump of a burst shows
+one side; each emitter of a pool plays its own sheet, and the emitters take turns, so one puff
+after another, the two feet, and a step's walk and run puffs show different sides. The particles'
+colour multiplies the sheet. They stay where they were thrown (world space).
 
 Each burst effect has a fixed pool of emitters, sized so that no event is dropped on ticks up to
 the longest each allows (`slotsFor`). The jump, landing and ring emitters are children of the

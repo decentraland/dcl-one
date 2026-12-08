@@ -7,7 +7,8 @@ import {
 import { Color4, Quaternion, Vector3 } from '@dcl/sdk/math'
 import { ModelState } from '../src/animation-parameters'
 import {
-  ANKLE_HEIGHT, BurstEmitters, BurstPool, DUST, DUST_FRAMES, DUST_INTERVAL, DUST_SHEET, DUST_TICK, Emitter, FOOT_DUST,
+  ANKLE_HEIGHT, BurstEmitters, BurstPool, DUST, DUST_FRAMES, DUST_INTERVAL, DUST_SHEET, DUST_SIDES, DUST_TICK, dustSheet,
+  Emitter, FOOT_DUST,
   FootDust, Glide, GLIDER_WIND, GliderWind, LocomotionVfx, MovementEvents, RING, RUN_DUST, slotsFor, Wind, WIND_PARTICLES,
 } from '../src/locomotion-vfx'
 import { CHARACTER_ANIMATOR, LOCOMOTION } from '../src/character-animator'
@@ -16,7 +17,7 @@ import { AIR_JUMP_COOLDOWN, MAX_TICK_TIME } from '../src/constants'
 import { GlideProp } from '../src/glide-prop'
 import { noSlope, Slope } from '../src/slope'
 import { initialVState } from '../src/vertical'
-import { DUST_TILES, LUMP_OPACITY, LUMP_SIZE } from '../tools/textures'
+import { DUST_SIDES as BAKED_SIDES, DUST_TILES, dustFile, LUMP_OPACITY, LUMP_SIZE } from '../tools/textures'
 import { DT, model, on, Player } from './player'
 import { seeded } from './random'
 import { Heard, name, Scene, STEP } from './scene'
@@ -268,6 +269,17 @@ test('a pool slot plays until its particles are gone, stops for two ticks, and i
   assert.equal(pool.claim(0.3), 0)
 })
 
+test("the pool's slots take turns: a burst takes the first armed slot from the one after the last taken", () => {
+  // a burst every half second on ticks of 0.1 s: each slot is armed again long before the next burst
+  const pool = new BurstPool(3, 0.2)
+  const claims: (number | undefined)[] = []
+  for (let k = 0; k <= 25; k++) {
+    pool.tick(k / 10)
+    if (k % 5 === 0) claims.push(pool.claim(k / 10))
+  }
+  assert.deepEqual(claims, [0, 1, 2, 0, 1, 2], 'each burst on the next slot, though the first is armed again')
+})
+
 test('the pool plays as many bursts at once as it has slots and drops the rest', () => {
   const pool = new BurstPool(DUST.poolSize, 0.2)
   pool.tick(0)
@@ -377,9 +389,12 @@ test("a puff of dust: 1 to 3 lumps thrown up and straight back, left where they 
   assert.ok(axis(DUST).y > axis(FOOT_DUST).y, "a jump's steeper")
 })
 
-test("every lump plays the dust's sheet once over its life: grown at once, held, then melting away", () => {
+test("every lump plays a sheet of the dust's once over its life: grown at once, held, then melting away", () => {
+  assert.equal(DUST_SIDES, BAKED_SIDES, 'a sheet for each side the tool bakes')
+  for (let side = 0; side < DUST_SIDES; side++) assert.equal(dustSheet(side), `assets/textures/${dustFile(side)}`)
+  assert.equal(dustSheet(DUST_SIDES + 1), dustSheet(1), 'the sides go round')
   for (const { particles } of [DUST, RING, FOOT_DUST, RUN_DUST]) {
-    assert.equal(particles.texture?.src, DUST_SHEET.src)
+    assert.equal(particles.texture?.src, dustSheet(0))
     const { tilesX, tilesY, framesPerSecond } = particles.spriteSheet!
     assert.deepEqual([tilesX, tilesY], [DUST_TILES.x, DUST_TILES.y], "the baked sheet's tiles")
     assert.ok(Math.abs(framesPerSecond! * particles.lifetime! - DUST_FRAMES) < 1e-9, 'every frame once over its life')
@@ -459,6 +474,29 @@ test('the emitters ride on the player: children of its entity at its feet, and a
   emitters.tick(5 + lifetime)
   assert.deepEqual(playing(), [])
   assert.equal(ParticleSystem.get(entity).playbackState, PBParticleSystem_PlaybackState.PS_STOPPED)
+})
+
+test("a pool's emitters show the lump from their own sides in turn, so one puff after another shows another side", () => {
+  const emitters = new BurstEmitters(DUST)
+  const before = new Set([...engine.getEntitiesWith(ParticleSystem)].map(([entity]) => entity))
+  emitters.init(engine.PlayerEntity, 1)
+  const entities = [...engine.getEntitiesWith(ParticleSystem)].map(([entity]) => entity).filter((e) => !before.has(e))
+  const sheet = (e: Entity) => ParticleSystem.get(e).texture?.src
+  assert.deepEqual(entities.map(sheet), entities.map((_, i) => dustSheet(1 + i)), 'from the side it starts at, each the next')
+  assert.equal(new Set(entities.map(sheet)).size, Math.min(DUST.poolSize, DUST_SIDES))
+  const playing = (e: Entity) => ParticleSystem.get(e).playbackState === PBParticleSystem_PlaybackState.PS_PLAYING
+  // the sheet of each puff, a jump's every DUST_INTERVAL
+  const shown: (string | undefined)[] = []
+  for (let k = 0; k < 2 * DUST.poolSize; k++) {
+    const now = 10 + k * DUST_INTERVAL
+    emitters.tick(now)
+    const was = entities.filter(playing)
+    assert.ok(emitters.burst(now))
+    shown.push(...entities.filter((e) => playing(e) && !was.includes(e)).map(sheet))
+  }
+  assert.equal(shown.length, 2 * DUST.poolSize)
+  for (let i = 1; i < shown.length; i++) assert.notEqual(shown[i], shown[i - 1], `puffs ${i - 1} and ${i} from one side`)
+  assert.equal(new Set(shown).size, Math.min(DUST.poolSize, DUST_SIDES), 'every side in turn')
 })
 
 test('footstep dust puffs on each tick its step sounds, at any gap the sounds leave, and on no other', () => {

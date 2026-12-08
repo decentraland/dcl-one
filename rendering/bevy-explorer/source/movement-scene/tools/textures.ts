@@ -1,29 +1,33 @@
 // The locomotion effects' textures, which `node tools/write-textures.ts` bakes to assets/textures. The tests check that
 // the committed textures are these.
 import { crc32, deflateSync, inflateSync } from 'node:zlib'
+import type { Mesh } from './fbx'
 
 export type Image = { width: number; height: number; rgba: Uint8Array }
 
 // ---------------------------------------------------------------- the dust's lump
 
-// The dust's and the air jump ring's particle: a sprite sheet of one lump of dust over a particle's life, DUST_FRAMES
-// frames in DUST_TILES columns and rows, each LUMP_TILE texels square, the first at the top left. The lump is a solid
-// round cone with lumpy sides: a pale blue grey top with a white gloss, a lilac lower third under a clear, wavy change
-// of tone, a pale blue rim, a thin soft edge and a faint glow around it. The particle's colour multiplies it.
+// The dust's and the air jump ring's particle: the reference client's lump of dust, a lit mesh (tools/dust-lump.fbx,
+// the reference client's own file), baked into sprite sheets, one for each of DUST_SIDES sides it is seen from. A
+// sheet is the lump over a particle's life, DUST_FRAMES frames in DUST_TILES columns and rows, each LUMP_TILE texels
+// square, the first at the top left. The particle's colour multiplies it.
 export const DUST_TILES = { x: 4, y: 2 } as const
 export const DUST_FRAMES = DUST_TILES.x * DUST_TILES.y
 export const LUMP_TILE = 128
+// The reference client draws every lump of its dust the same way up and turned the same way, so a camera that goes
+// round a puff sees the lump's other sides. A billboard shows the camera one picture from every side, so each sheet is
+// the lump from one side, a quarter turn from the last, seen from a little above.
+export const DUST_SIDES = 4
+export const dustFile = (side: number) => `dust-${side}.png`
 
-// Frame by frame: the lump's size in its tile, grown at once, held, then shrinking while it is still opaque, so the
-// lumps of a puff come apart before they go; its opacity, held until it is small; and a little squash and lean, so it
-// tumbles as it goes. By its last two frames the lump is all but gone, so that at a frame rate too low to draw the
-// last frame the lump still melts instead of vanishing.
+// Frame by frame: the lump's size in its tile and its opacity. The reference's lump grows to its full size within an
+// eighth of its life, then shrinks to nothing by its end. Its captures show it whole from its first frame and gone a
+// little before its end, so the sheet's lump is grown at once, held, then shrinks while it is still opaque and fades in
+// its last frames: at a frame rate too low to draw the last frame the lump still melts instead of vanishing.
 export const LUMP_SIZE = [0.9, 1, 1, 0.9, 0.72, 0.5, 0.28, 0.1]
 export const LUMP_OPACITY = [1, 1, 1, 1, 1, 0.9, 0.2, 0]
-// the lump's width, half opaque, at its full size, over its tile's
+// the lump's width, at its full size, over its tile's, from every side: each sheet is scaled to it
 export const LUMP_WIDTH = 0.81
-const SQUASH = [1, 1.04, 0.98, 1.02, 0.98, 1.02, 0.98, 1]
-const LEAN = [0, 0.03, 0.06, 0.04, 0.02, -0.02, -0.04, -0.05]
 
 type V3 = [number, number, number]
 const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
@@ -32,187 +36,171 @@ const unit = (a: V3): V3 => {
   return [a[0] / l, a[1] / l, a[2] / l]
 }
 const clamp01 = (x: number) => Math.min(Math.max(x, 0), 1)
-const smooth = (t: number) => t * t * (3 - 2 * t)
 const mix = (a: number, b: number, t: number) => a + (b - a) * t
 const mix3 = (a: V3, b: V3, t: number): V3 => [mix(a[0], b[0], t), mix(a[1], b[1], t), mix(a[2], b[2], t)]
+const add3 = (a: V3, b: V3): V3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+const scale3 = (a: V3, k: number): V3 => [a[0] * k, a[1] * k, a[2] * k]
 // from 0 at `a` to 1 at `b`, smoothly
-const ramp = (a: number, b: number, x: number) => smooth(clamp01((x - a) / (b - a)))
-
-// Value noise from -1 to 1 on a lattice. Integer hashing, arithmetic and square roots only, here and in the lump, so
-// every machine bakes the same texels.
-function lattice(x: number, y: number, z: number): number {
-  let h = Math.imul(x, 0x27d4eb2d) ^ Math.imul(y, 0x165667b1) ^ Math.imul(z, 0x1b873593)
-  h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d)
-  h = Math.imul(h ^ (h >>> 12), 0x297a2d39)
-  return ((h ^ (h >>> 15)) >>> 0) / 0x7fffffff - 1
-}
-function noise(x: number, y: number, z: number): number {
-  const ix = Math.floor(x), iy = Math.floor(y), iz = Math.floor(z)
-  const fx = smooth(x - ix), fy = smooth(y - iy), fz = smooth(z - iz)
-  const at = (dx: number, dy: number, dz: number) => lattice(ix + dx, iy + dy, iz + dz)
-  return mix(
-    mix(mix(at(0, 0, 0), at(1, 0, 0), fx), mix(at(0, 1, 0), at(1, 1, 0), fx), fy),
-    mix(mix(at(0, 0, 1), at(1, 0, 1), fx), mix(at(0, 1, 1), at(1, 1, 1), fx), fy),
-    fz,
-  )
+const ramp = (a: number, b: number, x: number) => {
+  const t = clamp01((x - a) / (b - a))
+  return t * t * (3 - 2 * t)
 }
 
-// The smooth union of two distances.
-function blend(a: number, b: number, k: number): number {
-  const h = clamp01(0.5 + (0.5 * (b - a)) / k)
-  return b + (a - b) * h - k * h * (1 - h)
-}
-const sphere = (p: V3, c: V3, r: number) => Math.sqrt((p[0] - c[0]) ** 2 + (p[1] - c[1]) ** 2 + (p[2] - c[2]) ** 2) - r
-function ellipsoid(p: V3, c: V3, r: V3): number {
-  const q: V3 = [(p[0] - c[0]) / r[0], (p[1] - c[1]) / r[1], (p[2] - c[2]) / r[2]]
-  return (Math.sqrt(dot(q, q)) - 1) * Math.min(r[0], r[1], r[2])
-}
-
-// The tile's units to one of the lump's own, at its full size: the lump fills its tile's circle with room for its lean.
-const LUMP_FIT = 1.1
-// its own units: the base's half width, which sets LUMP_WIDTH
-const BASE = 0.7
-const scale = (frame: number) => LUMP_SIZE[frame] * LUMP_FIT
-// A frame's point in the lump's own units: the lump at its full size, upright.
-const own = (p: V3, frame: number): V3 => {
-  const size = scale(frame)
-  return [(p[0] - LEAN[frame] * (p[1] + 0.6)) / size, (p[1] / size) * SQUASH[frame], p[2] / size]
-}
-// The lump's foot and crown, in its own units.
-const FOOT = -0.76, CROWN = 0.73
-// The knobs on the lump's sides and crown: each a centre and a radius, in its own units.
-const KNOBS: [V3, number][] = [
-  [[-0.5, -0.1, 0.15], 0.12],
-  [[0.35, 0.2, 0.12], 0.11],
-  [[-0.17, 0.52, 0.1], 0.09],
-  [[0.6, -0.34, 0.12], 0.11],
-  [[-0.3, 0.28, 0.14], 0.1],
-]
-
-// The lump's distance at `p`, in a frame's units (its tile from -1 to 1, y up, z towards the viewer): a round cone, a
-// wide base that narrows to a small round crown, its sides lumpy with knobs and bumps.
-function lumpDistance(p: V3, frame: number): number {
-  const q = own(p, frame)
-  let d = ellipsoid(q, [0, -0.43, 0], [BASE, 0.33, 0.6])
-  d = blend(d, sphere(q, [0, -0.16, 0], 0.48), 0.18)
-  d = blend(d, sphere(q, [-0.01, 0.18, 0], 0.33), 0.18)
-  d = blend(d, sphere(q, [-0.03, 0.52, 0], 0.19), 0.18)
-  for (const [centre, radius] of KNOBS) d = blend(d, sphere(q, centre, radius), 0.08)
-  const bumps = 0.035 * noise(q[0] * 3 + 11, q[1] * 3, q[2] * 3) + 0.012 * noise(q[0] * 8, q[1] * 8 + 5, q[2] * 8)
-  return (d + bumps) * scale(frame)
+// A side's view of a point or a normal of the mesh: x to the right, y up and z towards the viewer. The reference client
+// imports the mesh with its x turned over (a left-handed engine) and draws it as its file stores it, y up. A side turns
+// it about y a quarter turn for each side after the first, then tips its top towards the viewer, who looks a little down at it.
+const TIP = unit([4, 1, 0])
+function view(p: V3, side: number): V3 {
+  let [x, y, z] = [-p[0], p[1], p[2]]
+  for (let i = 0; i < side; i++) [x, z] = [z, -x]
+  return [x, TIP[0] * y - TIP[1] * z, TIP[1] * y + TIP[0] * z]
 }
 
-// The light: from above, a little left and in front.
-const LIGHT = unit([-0.45, 0.8, 0.45])
-const HALF = unit([LIGHT[0], LIGHT[1], LIGHT[2] + 1])
-// sRGB: the top in shade and in the light, the lilac under the change of tone, the underside, the specks over the
-// change of tone, the rim, the soft edge and the glow (the display shows a lump's palest parts as pale blue, so white
-// is kept for small patches), and the gloss and the scattered specks
-const TOP: V3 = [143 / 255, 153 / 255, 190 / 255]
-const TOP_LIT: V3 = [190 / 255, 200 / 255, 1]
-const LILAC: V3 = [161 / 255, 145 / 255, 186 / 255]
-const UNDER: V3 = [152 / 255, 146 / 255, 186 / 255]
-const SPECK: V3 = [240 / 255, 236 / 255, 248 / 255]
-const RIM: V3 = [208 / 255, 218 / 255, 1]
-const WHITE: V3 = [1, 1, 1]
-// the gloss's tightness (its power, 2 to this), and how far the surface turns from the viewer where the rim starts and
-// where it is full
-const GLOSS = 6
-const RIM_FROM = 0.42, RIM_FULL = 0.2
-// the tile's units: the soft edge outside the lump, thin so that the lump's lumpy outline stays
-const FEATHER = 0.05
-// the glow around the lump, which softens its edge at the few pixels it is drawn at: how far it reaches, in the tile's
-// units, and its opacity at the lump
-const GLOW = 0.3, GLOW_OPACITY = 0.06
+// The light, in the view, as the reference client's material takes it: a white lump, fully smooth and not metallic,
+// lit by a sun from above, a little left and in front, by the sky above it, a blue grey, and by the ground below, a
+// lilac; and reflecting the sky and the ground, most where it turns from the viewer, with a glint of the sun. Linear
+// RGB.
+const SUN_DIRECTION = unit([-0.3, 0.9, 0.3])
+const SUN: V3 = [0.15, 0.16, 0.18]
+const SKY: V3 = [0.23, 0.26, 0.48]
+const GROUND: V3 = [0.39, 0.31, 0.58]
+const SKY_SEEN: V3 = [1.2, 1.4, 2]
+const GROUND_SEEN: V3 = [0.5, 0.38, 0.62]
+// how much the lump reflects head on (a dielectric's), the glint's tightness (its power, 2 to this) and its strength
+const REFLECTANCE = 0.04
+const GLINT = 5, GLINT_STRENGTH = 1.2
 
-// The lump's sRGB colour and opacity where a ray from the viewer through the frame's point (x, y) meets it; where the
-// ray passes it within FEATHER or GLOW, the rim's colour, fainter the farther; undefined beyond.
-function lumpColour(x: number, y: number, frame: number): [number, number, number, number] | undefined {
-  // the lump lies within its tile's circle
-  if (x * x + y * y > 1) return undefined
-  let z = 1.2
-  let d = 1
-  let nearest = 1
-  for (let i = 0; i < 64 && z > -1.2 && d >= 0.002; i++) {
-    d = lumpDistance([x, y, z], frame)
-    nearest = Math.min(nearest, d)
-    if (d >= 0.002) z -= d * 0.8
+// The lump's linear colour where its surface, turned to `n` in the view, meets the viewer's ray.
+function shade(n: V3): V3 {
+  const ambient = mix3(GROUND, SKY, ramp(-1, 1, n[1]))
+  const diffuse = add3(ambient, scale3(SUN, clamp01(dot(n, SUN_DIRECTION))))
+  // Schlick's Fresnel, and the ray's reflection off the surface: the sky above its horizon, the ground below
+  const away = 1 - clamp01(n[2])
+  const f = REFLECTANCE + (1 - REFLECTANCE) * away * away * away * away * away
+  const r: V3 = [2 * n[2] * n[0], 2 * n[2] * n[1], 2 * n[2] * n[2] - 1]
+  const seen = mix3(GROUND_SEEN, SKY_SEEN, ramp(-0.08, 0.08, r[1]))
+  let glint = clamp01(dot(r, SUN_DIRECTION))
+  for (let i = 0; i < GLINT; i++) glint *= glint
+  return add3(add3(scale3(diffuse, 1 - f), scale3(seen, f)), [glint, glint, glint].map((g) => g * GLINT_STRENGTH) as V3)
+}
+
+// sRGB from linear, with arithmetic and square roots only, so every machine bakes the same texels: x^(5/12) by
+// Newton's steps on y^12 = x^5 from a fourth root.
+function srgb(x: number): number {
+  if (x <= 0.0031308) return 12.92 * Math.max(x, 0)
+  if (x >= 1) return 1
+  const x5 = x * x * x * x * x
+  let y = Math.sqrt(Math.sqrt(x))
+  for (let i = 0; i < 8; i++) {
+    const y11 = y * y * y * y * y * y * y * y * y * y * y
+    y -= (y11 * y - x5) / (12 * y11)
   }
-  if (d >= 0.002) {
-    const edge = 1 - clamp01(nearest / (FEATHER * LUMP_SIZE[frame]))
-    // the glow fades out before the tile's circle
-    const glow = GLOW_OPACITY * (1 - clamp01(nearest / (GLOW * LUMP_SIZE[frame]))) * ramp(1, 0.8, x * x + y * y)
-    const opacity = Math.max(edge * edge, glow)
-    return opacity > 0 ? [RIM[0], RIM[1], RIM[2], opacity] : undefined
-  }
-  const e = 0.004
-  const n = unit([
-    lumpDistance([x + e, y, z], frame) - lumpDistance([x - e, y, z], frame),
-    lumpDistance([x, y + e, z], frame) - lumpDistance([x, y - e, z], frame),
-    lumpDistance([x, y, z + e], frame) - lumpDistance([x, y, z - e], frame),
-  ])
-  const q = own([x, y, z], frame)
-  const diffuse = clamp01(dot(n, LIGHT))
-  // the height on the lump, 0 at its foot to 1 at its crown, and the height of the change of tone there
-  const height = clamp01((q[1] - FOOT) / (CROWN - FOOT))
-  const change = 0.4 + 0.035 * noise(q[0] * 3 + 3, 7, q[2] * 3) + 0.06 * q[0]
-  const upper = mix3(TOP, TOP_LIT, ramp(0.55, 0.98, diffuse))
-  const lower = mix3(LILAC, UNDER, ramp(0.25, 0.85, -n[1]))
-  let colour = mix3(lower, upper, ramp(change - 0.035, change + 0.035, height))
-  // specks: a broken line of them over the change of tone, and a scatter on the lit top
-  const line = 1 - clamp01(Math.abs(height - change - 0.055) / 0.03)
-  const dashes = ramp(0.05, 0.2, noise(q[0] * 11 + 2, q[1] * 14, q[2] * 11 + 9))
-  const scatter = ramp(0.5, 0.62, noise(q[0] * 8 + 5, q[1] * 8 + 3, q[2] * 8)) * ramp(change + 0.1, change + 0.2, height)
-  colour = mix3(colour, SPECK, 0.5 * line * dashes)
-  colour = mix3(colour, WHITE, scatter * ramp(0.2, 0.6, diffuse))
-  // a gloss on the lit shoulders above the change of tone, wide enough to stay white at a few pixels, and the rim
-  // where the surface turns away, a little broken
-  let gloss = clamp01(dot(n, HALF))
-  for (let i = 0; i < GLOSS; i++) gloss *= gloss
-  colour = mix3(colour, WHITE, clamp01(1.5 * gloss) * ramp(change - 0.02, change + 0.1, height))
-  const broken = 0.6 + 0.4 * ramp(-0.1, 0.25, noise(q[0] * 8 + 4, q[1] * 8, q[2] * 8 + 1))
-  colour = mix3(colour, RIM, broken * ramp(RIM_FROM, RIM_FULL, clamp01(n[2])))
-  return [colour[0], colour[1], colour[2], 1]
+  return 1.055 * y - 0.055
 }
 
-// A texel of a frame, (u, v) from 0 to 1 across its tile from its top left: the mean colour of 3 by 3 rays through it,
-// each by its opacity, as opaque as their mean; undefined where none meets the lump or its soft edge.
-function lumpTexel(u: number, v: number, frame: number): [number, number, number, number] | undefined {
-  const sum: V3 = [0, 0, 0]
-  let opacity = 0
-  const n = 3
-  for (let j = 0; j < n; j++) {
-    for (let i = 0; i < n; i++) {
-      const colour = lumpColour(2 * (u + (i + 0.5) / n / LUMP_TILE) - 1, 1 - 2 * (v + (j + 0.5) / n / LUMP_TILE), frame)
-      if (colour === undefined) continue
-      opacity += colour[3]
-      for (let c = 0; c < 3; c++) sum[c] += colour[c] * colour[3]
+// samples along a texel's side, and the soft edge: passes of a 1 4 6 4 1 blur over the texels of each frame
+const SAMPLES = 3
+// how far outside a triangle, in its corners' weights, a sample still falls in it
+const EDGE = 1e-9
+const FEATHER = 8
+
+// A side's view of the mesh's vertices, and its scale and centre: LUMP_WIDTH of the tile wide at its full size, its
+// box centred in the tile.
+function placed(mesh: Mesh, side: number) {
+  const points = mesh.vertices.map((p) => view(p, side))
+  const xs = points.map((p) => p[0]), ys = points.map((p) => p[1])
+  const [left, right, bottom, top] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)]
+  return { points, scale: LUMP_WIDTH / (right - left), centre: [(left + right) / 2, (bottom + top) / 2] }
+}
+
+// A frame of a side: the lump's premultiplied linear colour and its coverage, per texel of its tile.
+function lumpFrame(mesh: Mesh, side: number, frame: number): Float64Array {
+  const span = LUMP_TILE * SAMPLES
+  const { points, scale, centre } = placed(mesh, side)
+  const k = scale * LUMP_SIZE[frame] * span
+  // the samples' screen: x to the right and y down from the tile's top left, z towards the viewer
+  const screen = points.map((p): V3 => [span / 2 + (p[0] - centre[0]) * k, span / 2 - (p[1] - centre[1]) * k, p[2]])
+  const depth = new Float64Array(span * span).fill(-Infinity)
+  const normal = new Float64Array(span * span * 3)
+  for (const { corners, normals } of mesh.triangles) {
+    const [a, b, c] = corners.map((i) => screen[i])
+    const ns = normals.map((n) => view(n, side))
+    const area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+    if (area === 0) continue
+    const x0 = Math.max(Math.floor(Math.min(a[0], b[0], c[0])), 0), x1 = Math.min(Math.ceil(Math.max(a[0], b[0], c[0])), span - 1)
+    const y0 = Math.max(Math.floor(Math.min(a[1], b[1], c[1])), 0), y1 = Math.min(Math.ceil(Math.max(a[1], b[1], c[1])), span - 1)
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) {
+        const px = x + 0.5, py = y + 0.5
+        const wa = ((b[0] - px) * (c[1] - py) - (b[1] - py) * (c[0] - px)) / area
+        const wb = ((c[0] - px) * (a[1] - py) - (c[1] - py) * (a[0] - px)) / area
+        const wc = 1 - wa - wb
+        // a sample on an edge two triangles share falls in both, so no crack shows between them
+        if (wa < -EDGE || wb < -EDGE || wc < -EDGE) continue
+        const z = wa * a[2] + wb * b[2] + wc * c[2]
+        const i = y * span + x
+        if (z <= depth[i]) continue
+        depth[i] = z
+        for (let j = 0; j < 3; j++) normal[3 * i + j] = wa * ns[0][j] + wb * ns[1][j] + wc * ns[2][j]
+      }
     }
   }
-  if (opacity === 0) return undefined
-  const channel = (c: number) => Math.round((255 * sum[c]) / opacity)
-  return [channel(0), channel(1), channel(2), Math.round((255 * LUMP_OPACITY[frame] * opacity) / (n * n))]
+  // a texel: the mean of its samples, each its colour where it meets the lump and clear where it does not, summed
+  const texels = new Float64Array(LUMP_TILE * LUMP_TILE * 4)
+  for (let i = 0; i < span * span; i++) {
+    if (depth[i] === -Infinity) continue
+    const colour = shade(unit([normal[3 * i], normal[3 * i + 1], normal[3 * i + 2]]))
+    const x = Math.floor((i % span) / SAMPLES), y = Math.floor(Math.floor(i / span) / SAMPLES)
+    const t = 4 * (y * LUMP_TILE + x)
+    for (let j = 0; j < 3; j++) texels[t + j] += colour[j]
+    texels[t + 3] += 1
+  }
+  // by the samples' count after their sum, so a texel the lump covers is exactly covered
+  for (let i = 0; i < texels.length; i++) texels[i] /= SAMPLES * SAMPLES
+  for (let pass = 0; pass < FEATHER; pass++) for (const step of [1, LUMP_TILE]) blur(texels, step)
+  return texels
 }
 
-// The engine filters a texture's texels before it blends them by their opacity, so a clear texel's colour bleeds into
-// its opaque neighbours': a black one would ring the lump with a dark fringe. Each frame's clear texels take the colour
-// of the nearest texel the lump covers, so the lump's edge blends towards its own colour.
-export function dust(): Image {
+// A pass of 1 4 6 4 1 over a frame's texels, `step` apart (1 along its rows, LUMP_TILE down its columns), clear beyond
+// its tile.
+function blur(texels: Float64Array, step: number) {
+  const from = texels.slice()
+  const weights = [1, 4, 6, 4, 1]
+  for (let y = 0; y < LUMP_TILE; y++) {
+    for (let x = 0; x < LUMP_TILE; x++) {
+      const at = step === 1 ? x : y
+      for (let c = 0; c < 4; c++) {
+        let sum = 0
+        for (let j = -2; j <= 2; j++) {
+          if (at + j >= 0 && at + j < LUMP_TILE) sum += weights[j + 2] * from[4 * (y * LUMP_TILE + x + j * step) + c]
+        }
+        texels[4 * (y * LUMP_TILE + x) + c] = sum / 16
+      }
+    }
+  }
+}
+
+// A side's sheet. The engine filters a texture's texels before it blends them by their opacity, so a clear texel's
+// colour bleeds into its opaque neighbours': a black one would ring the lump with a dark fringe. Each frame's clear
+// texels take the colour of the nearest texel the lump covers, so the lump's edge blends towards its own colour.
+export function dust(mesh: Mesh, side: number): Image {
   const width = DUST_TILES.x * LUMP_TILE, height = DUST_TILES.y * LUMP_TILE
   const rgba = new Uint8Array(width * height * 4)
   for (let frame = 0; frame < DUST_FRAMES; frame++) {
     const left = (frame % DUST_TILES.x) * LUMP_TILE, top = Math.floor(frame / DUST_TILES.x) * LUMP_TILE
+    const texels = lumpFrame(mesh, side, frame)
     // the tile's texels by (x, y) in it, coloured or not; and the coloured ones, nearest the lump first
     const coloured = new Uint8Array(LUMP_TILE * LUMP_TILE)
     const queue: number[] = []
-    for (let y = 0; y < LUMP_TILE; y++) {
-      for (let x = 0; x < LUMP_TILE; x++) {
-        const texel = lumpTexel(x / LUMP_TILE, y / LUMP_TILE, frame)
-        if (texel === undefined) continue
-        rgba.set(texel, ((top + y) * width + left + x) * 4)
-        coloured[y * LUMP_TILE + x] = 1
-        queue.push(y * LUMP_TILE + x)
-      }
+    for (let i = 0; i < LUMP_TILE * LUMP_TILE; i++) {
+      const coverage = texels[4 * i + 3]
+      if (coverage === 0) continue
+      // the blur leaves rounding errors far below a texel's step: a covered texel is opaque
+      const opacity = Math.round(255 * LUMP_OPACITY[frame] * (coverage > 1 - 1e-6 ? 1 : coverage))
+      const channel = (c: number) => Math.round(255 * srgb(texels[4 * i + c] / coverage))
+      rgba.set([channel(0), channel(1), channel(2), opacity], ((top + Math.floor(i / LUMP_TILE)) * width + left + (i % LUMP_TILE)) * 4)
+      coloured[i] = 1
+      queue.push(i)
     }
     for (let next = 0; next < queue.length; next++) {
       const x = queue[next] % LUMP_TILE, y = Math.floor(queue[next] / LUMP_TILE)
@@ -264,7 +252,11 @@ export function streak(): Image {
   return { width: STREAK_WIDTH, height: STREAK_LENGTH, rgba }
 }
 
-export const TEXTURES: Record<string, () => Image> = { 'dust.png': dust, 'streak.png': streak }
+// The textures by file name, the dust's baked from the lump's mesh.
+export function textures(mesh: Mesh): Record<string, () => Image> {
+  const sheets = Array.from({ length: DUST_SIDES }, (_, side) => [dustFile(side), () => dust(mesh, side)])
+  return { ...Object.fromEntries(sheets), 'streak.png': streak }
+}
 
 function chunk(type: string, data: Uint8Array): Buffer {
   const body = Buffer.concat([Buffer.from(type, 'latin1'), data])
