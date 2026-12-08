@@ -63,6 +63,20 @@ describe('RarityTag', () => {
     })
   })
 
+  describe('when supply reaches the largest safe integer', () => {
+    it('should show the count', () => {
+      render(
+        <RarityTag
+          rarity="common"
+          label="Common"
+          count={{ minted: 1, total: Number.MAX_SAFE_INTEGER }}
+        />
+      )
+
+      expect(screen.getByText(`1/${Number.MAX_SAFE_INTEGER}`)).toBeInTheDocument()
+    })
+  })
+
   describe('when supply is absent or invalid', () => {
     it.each([
       undefined,
@@ -72,7 +86,9 @@ describe('RarityTag', () => {
       { minted: 0, total: 0 },
       { minted: 1, total: 2.5 },
       { minted: 0, total: Infinity },
-      { minted: NaN, total: 10 }
+      { minted: NaN, total: 10 },
+      { minted: 0, total: Number.MAX_SAFE_INTEGER + 1 },
+      { minted: Number.MAX_SAFE_INTEGER + 1, total: Number.MAX_SAFE_INTEGER + 2 }
     ] satisfies RarityTagProps['count'][])('should show just the rarity for %j', (count) => {
       render(<RarityTag rarity="common" label="Common" count={count} />)
 
