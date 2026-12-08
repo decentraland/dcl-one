@@ -5974,6 +5974,10 @@
           "kind": "regular"
         },
         {
+          "name": "place-card-toggles.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "place-live-tip.tsx",
           "kind": "regular"
         },
@@ -16487,7 +16491,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/places/PlaceActions.tsx",
-      "sha256": "69f20f0ccb38f49eec651f447e5c1ce218f49881a097628e2f0a0310c46b45a9"
+      "sha256": "d5d2674ddb2b9748891ba8171627b7da4bbfa849f18ba273f54d33198ff9809a"
     },
     {
       "path": "library/ui/apps/hud/features/places/PlaceCard.tsx",
@@ -16980,6 +16984,10 @@
     {
       "path": "library/ui/apps/hud/test/browser/place-card-share.tsx",
       "sha256": "710ce3414ecb0a788048e6bfa8773e6a260184b6ef79aacb77540bac8dad9845"
+    },
+    {
+      "path": "library/ui/apps/hud/test/browser/place-card-toggles.tsx",
+      "sha256": "8c506d7af517a49fde798976d6ae8c4d0c77f6379100cc80fc7e60b650748b37"
     },
     {
       "path": "library/ui/apps/hud/test/browser/place-live-tip.tsx",
@@ -20019,11 +20027,11 @@
     },
     {
       "path": "library/ui/components/CardActionButton/CardActionButton.module.css",
-      "sha256": "7ba88ac952408a5a4268970ecfa4ea2934ddb33b51a63a75d594ecd966dae602"
+      "sha256": "70a1c29e907d89251bd82f83c30f9b10fe3cb085fab05f06797af7a5784b41c1"
     },
     {
       "path": "library/ui/components/CardActionButton/CardActionButton.tsx",
-      "sha256": "7a86e0ae252dad00d4af041617a242f1bd7421399b90b2f0951c19f9554512e8"
+      "sha256": "83473659f1434600c0e18c146453c50dd31f0cd7d5b7c01066873dc10fa87813"
     },
     {
       "path": "library/ui/components/CardImage/CardImage.module.css",
@@ -51273,6 +51281,126 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/hud/test/browser/place-card-toggles.tsx",
+      "to": "library/explorer-core/features/map/mapApi.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-card-toggles.tsx",
+      "to": "library/explorer-core/features/map/mapApi.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-card-toggles.tsx",
+      "to": "library/explorer-core/features/map/mapApi.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-card-toggles.tsx",
+      "to": "library/explorer-core/lib/hudScale.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-card-toggles.tsx",
+      "to": "library/explorer-core/lib/hudScale.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-card-toggles.tsx",
+      "to": "library/explorer-core/lib/hudScale.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-card-toggles.tsx",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-card-toggles.tsx",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-card-toggles.tsx",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-card-toggles.tsx",
+      "to": "library/ui/apps/hud/features/places/PlaceCard.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-card-toggles.tsx",
+      "to": "library/ui/apps/hud/features/places/PlaceCard.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-card-toggles.tsx",
+      "to": "library/ui/apps/hud/features/places/PlaceCard.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-card-toggles.tsx",
+      "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-card-toggles.tsx",
+      "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-card-toggles.tsx",
+      "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-card-toggles.tsx",
+      "to": "library/ui/apps/hud/styles/page.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-card-toggles.tsx",
+      "to": "library/ui/apps/hud/styles/page.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-card-toggles.tsx",
+      "to": "library/ui/apps/hud/styles/page.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-card-toggles.tsx",
+      "to": "library/ui/apps/hud/styles/tokens.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-card-toggles.tsx",
+      "to": "library/ui/apps/hud/styles/tokens.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-card-toggles.tsx",
+      "to": "library/ui/apps/hud/styles/tokens.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-card-toggles.tsx",
+      "to": "library/ui/foundations/foundations.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-card-toggles.tsx",
+      "to": "library/ui/foundations/foundations.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-card-toggles.tsx",
+      "to": "library/ui/foundations/foundations.css",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/hud/test/browser/place-live-tip.tsx",
       "to": "library/explorer-core/lib/hudScale.ts",
       "kind": "native:runtime"
@@ -75765,6 +75893,21 @@
     {
       "from": "library/ui/components/CardActionButton/CardActionButton.tsx",
       "to": "library/ui/components/CardActionButton/CardActionButton.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/CardActionButton/CardActionButton.tsx",
+      "to": "library/ui/components/MaskIcon/MaskIcon.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/CardActionButton/CardActionButton.tsx",
+      "to": "library/ui/components/MaskIcon/MaskIcon.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/CardActionButton/CardActionButton.tsx",
+      "to": "library/ui/components/MaskIcon/MaskIcon.tsx",
       "kind": "test:runtime"
     },
     {
@@ -84025,6 +84168,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/test/browser/place-card-share.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/test/browser/place-card-toggles.tsx",
       "kind": "type"
     },
     {

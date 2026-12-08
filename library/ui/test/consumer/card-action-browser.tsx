@@ -108,7 +108,13 @@ function Fixture() {
         icon={<MaskIcon src={IMAGE} size={16} />}
       />
       {/* A pressed toggle keeps its rest fill under the pointer unless it opts in with pressedHover. */}
-      <CardActionButton data-hover="pressed" appearance="toggle" aria-pressed aria-label="Pressed" icon={<Glyph />} />
+      <CardActionButton
+        data-hover="pressed"
+        appearance="toggle"
+        aria-pressed
+        aria-label="Pressed"
+        icon={<Glyph />}
+      />
       <CardActionButton
         data-hover="pressed-hover"
         appearance="toggle"

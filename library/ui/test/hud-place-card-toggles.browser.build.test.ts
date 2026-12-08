@@ -36,7 +36,10 @@ const look = (selector: string) =>
   )
 
 async function open(touch = false) {
-  await browser.session.send('Emulation.setTouchEmulationEnabled', touch ? { enabled: true, maxTouchPoints: 1 } : { enabled: false })
+  await browser.session.send(
+    'Emulation.setTouchEmulationEnabled',
+    touch ? { enabled: true, maxTouchPoints: 1 } : { enabled: false }
+  )
   await browser.session.send('Emulation.setDeviceMetricsOverride', {
     width: 1440,
     height: 900,
@@ -77,7 +80,12 @@ describe("when the pointer is on a Places card's vote toggles", () => {
       await hover(DISLIKE)
       const point = await center(DISLIKE)
       for (const type of ['mousePressed', 'mouseReleased'])
-        await browser.session.send('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 })
+        await browser.session.send('Input.dispatchMouseEvent', {
+          type,
+          ...point,
+          button: 'left',
+          clickCount: 1
+        })
       await settle()
       // the dislike in flight shows as selected and holds both vote toggles
       expect(await look(DISLIKE)).toMatchObject({ pressed: 'true', disabled: true })
@@ -92,8 +100,18 @@ describe("when the pointer is on a Places card's vote toggles", () => {
     'should mark a keyboard focus with the outline, not the hover fill',
     async () => {
       await moveTo({ x: 10, y: 890 })
-      await browser.session.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Shift', code: 'ShiftLeft', windowsVirtualKeyCode: 16 })
-      await browser.session.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Shift', code: 'ShiftLeft', windowsVirtualKeyCode: 16 })
+      await browser.session.send('Input.dispatchKeyEvent', {
+        type: 'rawKeyDown',
+        key: 'Shift',
+        code: 'ShiftLeft',
+        windowsVirtualKeyCode: 16
+      })
+      await browser.session.send('Input.dispatchKeyEvent', {
+        type: 'keyUp',
+        key: 'Shift',
+        code: 'ShiftLeft',
+        windowsVirtualKeyCode: 16
+      })
       await evaluate(`document.querySelector(${JSON.stringify(LIKE)}).focus()`)
       await settle()
       expect(await evaluate<boolean>(`document.activeElement.matches(':focus-visible')`)).toBe(true)
@@ -111,12 +129,19 @@ describe("when a touch taps a Places card's selected toggle", () => {
     async () => {
       expect(await evaluate<boolean>(`matchMedia('(hover: hover)').matches`)).toBe(false)
       const point = await center(FAVORITE)
-      await browser.session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] })
+      await browser.session.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [point]
+      })
       await browser.session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
       await settle()
       await settle()
       // the favourite answered: the toggle is enabled again, and still under the last touch
-      expect(await evaluate<boolean>(`document.querySelector(${JSON.stringify(FAVORITE)}).matches(':hover')`)).toBe(true)
+      expect(
+        await evaluate<boolean>(
+          `document.querySelector(${JSON.stringify(FAVORITE)}).matches(':hover')`
+        )
+      ).toBe(true)
       expect(await look(FAVORITE)).toMatchObject({ pressed: 'false', disabled: false, fill: REST })
     },
     TIMEOUT
