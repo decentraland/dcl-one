@@ -139,7 +139,7 @@ fn social_api_routes(
 /// What [`router`] nests at `/social-api`: the host's routes, its OpenAPI
 /// document and the gateway's middleware. It mounts no probe of its own: the
 /// node's root `/health` reports the social RPC's readiness (`social-rpc`).
-pub fn social_api_host(
+pub(crate) fn social_api_host(
     communities: &communities::SharedState,
     rpc: &Arc<rpc::State>,
     writes_enabled: bool,

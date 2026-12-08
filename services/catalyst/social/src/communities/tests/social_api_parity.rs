@@ -271,27 +271,84 @@ async fn social_api_methods_match_the_executed_source_server() {
     rig.finish();
 }
 
+/// Every state [`crate::router`] reads, over the rig's pool and blob store.
+async fn social_states(rig: &Rig) -> crate::States {
+    use crate::comms::interfaces::test_support::{StubDirectory, StubPolicy, StubScenes};
+    let pool = &rig.pool;
+    let http = crate::http::Outbound::for_tests();
+    let storage = Arc::new(
+        crate::storage::Storage::from_config(&rig.storage_dir)
+            .await
+            .unwrap(),
+    );
+    let comms = Arc::new(crate::comms::gatekeeper::CommsState::new(
+        pool.clone(),
+        http.clone(),
+        crate::comms::gatekeeper::Settings::for_tests(),
+        None,
+        None,
+        Arc::new(StubPolicy::default()),
+        Arc::new(StubScenes::default()),
+        Arc::new(crate::comms::presence::Presence::new()),
+        Arc::new(StubDirectory::default()),
+    ));
+    let rpc = Arc::new(crate::rpc::State::new(
+        pool.clone(),
+        crate::rpc::Settings::default(),
+        None,
+        Arc::new(crate::rpc::voice::fake::FakeVoiceRooms::new(pool.clone())),
+    ));
+    crate::States {
+        communities: rig.state.clone(),
+        comms,
+        messaging: Arc::new(crate::messaging::MessagingState::new(
+            pool.clone(),
+            storage.clone(),
+            None,
+            crate::messaging::Settings::default(),
+        )),
+        notifications: Arc::new(crate::notifications::State::new(
+            pool.clone(),
+            crate::notifications::Settings::default(),
+            http.clone(),
+            None,
+        )),
+        badges: Arc::new(crate::badges::State::new(
+            pool.clone(),
+            crate::badges::Settings::default(),
+        )),
+        media: Arc::new(crate::media::MediaState::new(
+            pool.clone(),
+            http.clone(),
+            crate::media::Settings::for_tests(crate::media::BackendKind::Disabled),
+        )),
+        profile_images: Arc::new(crate::profile_images::ProfileImagesState::new(
+            pool.clone(),
+            storage,
+            http,
+            crate::profile_images::Settings::for_tests(rig.storage_dir.join("profile-images")),
+        )),
+        rpc,
+        segment_webhooks: Arc::new(crate::segment_webhooks::State::new(
+            pool.clone(),
+            crate::segment_webhooks::Settings::default(),
+            Arc::new(crate::explore::api::onboarding::OnboardingState::new(
+                pool.clone(),
+            )),
+        )),
+    }
+}
+
 /// The service's own status-check probes are not carried: the node's root
 /// `/health` reports the social RPC's readiness (`social-rpc`), and these
-/// paths answer as an unknown path does, on the host the node nests at
-/// `/social-api` and at the root.
+/// paths answer as an unknown path does, at the root and under `/social-api`
+/// of the router `serve` mounts.
 #[tokio::test]
 async fn the_social_api_serves_no_probes_of_its_own() {
     let Some(rig) = Rig::new(Settings::for_tests()).await else {
         return;
     };
-    let rpc = Arc::new(crate::rpc::State::new(
-        rig.pool.clone(),
-        crate::rpc::Settings::default(),
-        None,
-        Arc::new(crate::rpc::voice::fake::FakeVoiceRooms::new(
-            rig.pool.clone(),
-        )),
-    ));
-    let app = Router::new().merge(router(rig.state.clone())).nest(
-        "/social-api",
-        crate::social_api_host(&rig.state, &rpc, true),
-    );
+    let app = crate::router(&social_states(&rig).await, true);
     for prefix in ["", "/social-api"] {
         let unknown = format!("{prefix}/no-such-path");
         let (_, _, unknown_body) = send(&app, Method::GET, &unknown, &[]).await;
