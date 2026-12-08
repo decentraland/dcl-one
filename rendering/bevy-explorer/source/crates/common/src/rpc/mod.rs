@@ -109,9 +109,7 @@ pub struct ResponseContext {
 
 #[derive(Serialize, Deserialize)]
 pub enum IpcMessage {
-    /// An encoded message, as one binary value: as a sequence, each of its bytes from 0x80 up
-    /// would take two in the frame around it.
-    Data(#[serde(with = "serde_bytes")] Vec<u8>),
+    Data(#[serde(with = "binary_bytes")] Vec<u8>),
     Closed,
 }
 
@@ -325,6 +323,7 @@ pub enum RpcCall {
         sender: RpcEventSender,
     },
     SendMessageBus {
+        #[serde(with = "binary_bytes")]
         data: Vec<u8>,
         recipient: Option<Address>,
     },
@@ -332,15 +331,16 @@ pub enum RpcCall {
         sender: RpcEventSender,
     },
     SubscribeBinaryBus {
-        sender: RpcStreamSender<(String, Vec<u8>)>,
+        sender: RpcStreamSender<PeerMessage>,
     },
     /// A `CommsApi` topic message, already framed (type byte first), for the scene's room.
     PublishSceneTopic {
+        #[serde(with = "binary_bytes")]
         data: Vec<u8>,
     },
-    /// Topic messages addressed to the scene: (sender address, payload after the type byte).
+    /// Topic messages addressed to the scene; the payload follows the type byte.
     SubscribeSceneTopics {
-        sender: RpcStreamSender<(String, Vec<u8>)>,
+        sender: RpcStreamSender<PeerMessage>,
     },
     TestPlan {
         plan: Vec<String>,
@@ -566,10 +566,28 @@ pub struct ReadFileResponse {
     pub hash: String,
 }
 
+/// A message from a peer to a scene, as the binary bus and topic streams carry it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct PeerMessage {
+    /// The sender's address.
+    pub sender: String,
+    #[serde(with = "binary_bytes")]
+    pub data: Vec<u8>,
+}
+
+impl PeerMessage {
+    pub fn new(sender: impl Into<String>, data: Vec<u8>) -> Self {
+        Self {
+            sender: sender.into(),
+            data,
+        }
+    }
+}
+
 /// A byte buffer as one binary value in the engine's msgpack IPC, and as a sequence of numbers in
 /// a human-readable format. As a msgpack sequence each byte from 0x80 up would take two. Decoding
 /// takes a binary value or a sequence of numbers.
-mod binary_bytes {
+pub mod binary_bytes {
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
     pub fn serialize<S: Serializer>(bytes: &Vec<u8>, serializer: S) -> Result<S::Ok, S::Error> {

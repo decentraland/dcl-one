@@ -3284,7 +3284,10 @@ pub struct DebugInfo {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub enum GlobalCrdtStateUpdate {
-    Crdt(Vec<u8>, dcl_component::Localizer),
+    Crdt(
+        #[serde(with = "crate::rpc::binary_bytes")] Vec<u8>,
+        dcl_component::Localizer,
+    ),
     Time(TimeOfDay),
     /// Vertical FOV of the active camera, in radians. Pushed when the value
     /// changes (camera zoom etc.).

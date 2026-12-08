@@ -377,6 +377,36 @@ fn read_file_content_is_binary_on_the_ipc_and_a_number_list_when_human_readable(
     assert_eq!(from_readable.content, response.content);
 }
 
+// what a scene sends to and receives from peers crosses the IPC as one binary value
+#[test]
+fn comms_payloads_are_binary_on_the_ipc() {
+    let data = vec![0, 127, 128, 255];
+    let binary = [&[0xc4, 4][..], &data].concat();
+    for call in [
+        RpcCall::SendMessageBus {
+            data: data.clone(),
+            recipient: None,
+        },
+        RpcCall::PublishSceneTopic { data: data.clone() },
+    ] {
+        let bytes = rmp_encode(&call).unwrap();
+        assert!(bytes.windows(binary.len()).any(|w| w == binary));
+        match rmp_serde::from_slice(&bytes).unwrap() {
+            RpcCall::SendMessageBus { data: decoded, .. }
+            | RpcCall::PublishSceneTopic { data: decoded } => assert_eq!(decoded, data),
+            _ => panic!("wrong RPC variant"),
+        }
+    }
+
+    let message = PeerMessage::new("0x1", data.clone());
+    let bytes = rmp_encode(&message).unwrap();
+    assert!(bytes.windows(binary.len()).any(|w| w == binary));
+    assert_eq!(
+        rmp_serde::from_slice::<PeerMessage>(&bytes).unwrap(),
+        message
+    );
+}
+
 // what the engine and the scene host exchange is a reply already encoded, inside a frame: the
 // frame carries it as one binary value, whatever bytes it holds
 #[test]

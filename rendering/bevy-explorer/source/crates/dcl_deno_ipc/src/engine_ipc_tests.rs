@@ -395,3 +395,76 @@ async fn final_response_after_kill_is_delivered() {
 
     assert_eq!(host.delivered().await, (scene, 1));
 }
+
+// component payloads cross to the scene host as one binary value each: as a sequence of numbers,
+// every byte from 0x80 up would take two
+#[test]
+fn crdt_payloads_cross_the_ipc_as_binary_values() {
+    use dcl_component::{Localizer, SceneComponentId, SceneCrdtTimestamp, SceneEntityId};
+    use dcl_types::crdt::{growonly::CrdtGOEntry, lww::LWWEntry};
+
+    let data = vec![0, 127, 128, 255];
+    let binary = [&[0xc4, 4][..], &data].concat();
+    let entity = SceneEntityId {
+        id: 600,
+        generation: 0,
+    };
+    let mut store = dcl_types::interface::CrdtStore::default();
+    store
+        .lww
+        .entry(SceneComponentId(1))
+        .or_default()
+        .last_write
+        .insert(
+            entity,
+            LWWEntry {
+                timestamp: SceneCrdtTimestamp(1),
+                is_some: true,
+                data: data.clone(),
+            },
+        );
+    store
+        .go
+        .entry(SceneComponentId(2))
+        .or_default()
+        .0
+        .entry(entity)
+        .or_default()
+        .push_back(CrdtGOEntry { data: data.clone() });
+    let census = SceneCensus {
+        born: Default::default(),
+        died: Default::default(),
+    };
+    let frame = rmp_encode(&EngineToScene::SceneUpdate(
+        7,
+        RendererResponse::Ok(store, census, 0.0),
+    ))
+    .unwrap();
+    assert_eq!(
+        frame.windows(binary.len()).filter(|w| *w == binary).count(),
+        2
+    );
+    let EngineToScene::SceneUpdate(_, RendererResponse::Ok(store, ..)) =
+        rmp_serde::from_slice(&frame).unwrap()
+    else {
+        panic!("wrong message");
+    };
+    assert_eq!(
+        store.lww[&SceneComponentId(1)].last_write[&entity].data,
+        data
+    );
+    assert_eq!(store.go[&SceneComponentId(2)].0[&entity][0].data, data);
+
+    let frame = rmp_encode(&EngineToScene::GlobalUpdate(
+        7,
+        GlobalCrdtStateUpdate::Crdt(data.clone(), Localizer::None),
+    ))
+    .unwrap();
+    assert!(frame.windows(binary.len()).any(|w| w == binary));
+    let EngineToScene::GlobalUpdate(_, GlobalCrdtStateUpdate::Crdt(decoded, _)) =
+        rmp_serde::from_slice(&frame).unwrap()
+    else {
+        panic!("wrong message");
+    };
+    assert_eq!(decoded, data);
+}
