@@ -36,9 +36,16 @@ impl Plugin for PointerLockPlugin {
             SceneComponentId::POINTER_LOCK,
             ComponentPosition::EntityOnly,
         );
+        app.add_event::<ExitFullscreenRequest>();
         app.add_systems(Update, update_pointer_lock.in_set(SceneSets::Input));
     }
 }
+
+/// The player's Cancel found the cursor already free and nothing above the world to close. On the
+/// web the page then leaves fullscreen: there the keyboard lock keeps the cancel key from the
+/// browser, so a first Cancel frees a locked cursor and a second one leaves fullscreen.
+#[derive(Event, Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ExitFullscreenRequest;
 
 #[derive(Component)]
 pub struct CumulativePointerDelta {
@@ -193,6 +200,7 @@ pub fn update_pointer_lock(
     interactable_area: Res<InteractableArea>,
     hud_focus: Res<HudFocus>,
     mut left_drag: LeftDragCamera,
+    mut exit_fullscreen: EventWriter<ExitFullscreenRequest>,
 ) {
     let Ok(window) = window.single() else {
         return;
@@ -235,9 +243,16 @@ pub fn update_pointer_lock(
     // comes back after. while it is up the toggle can be cleared but not set
     let dialog_open = active_dialog.is_some_and(|ad| ad.in_use()) || hud_focus.0;
 
+    // the cursor as the last frame left it: no lock of the camera, a scene's drag or photo mode
+    let cursor_was_free = locks.0.is_empty();
+
     // Handle mouse input
     let mut state = mb_state.update(Action::System(SystemAction::CameraLock));
     let input_manager = &mb_state.input_manager;
+    // read at no reservation: a dialog, a HUD surface or a text field takes Cancel first
+    if cursor_was_free && input_manager.just_down(SystemAction::Cancel, InputPriority::None) {
+        exit_fullscreen.write(ExitFullscreenRequest);
+    }
     if state == ClickState::None
         && (input_manager.just_down(SystemAction::Cancel, InputPriority::None)
             || (!dialog_open && platform_pointer_is_locked() == Some(false)))
@@ -417,6 +432,7 @@ mod tests {
                 .init_resource::<LeftDragPan>()
                 .init_resource::<UiPointerTarget>()
                 .init_resource::<PointerActionTarget>()
+                .add_event::<ExitFullscreenRequest>()
                 .add_systems(Update, update_pointer_lock);
             let mut window = Window::default();
             window.set_cursor_position(Some(Vec2::new(400.0, 300.0)));
@@ -536,6 +552,30 @@ mod tests {
 
         fn phase(&self) -> Phase {
             self.app.world().resource::<LeftDragPan>().phase()
+        }
+
+        /// A tap of the cancel key (Escape by default) as two frames see it.
+        fn cancel(&mut self) {
+            let escape = KeyCode::Escape;
+            self.app
+                .world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .press(escape);
+            self.frame();
+            self.app
+                .world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .release(escape);
+            self.frame();
+        }
+
+        /// The requests to leave fullscreen since the last call.
+        fn exit_requests(&mut self) -> usize {
+            self.app
+                .world_mut()
+                .resource_mut::<Events<ExitFullscreenRequest>>()
+                .drain()
+                .count()
         }
 
         fn set_scene_lock(&mut self, locked: bool) {
@@ -868,5 +908,36 @@ mod tests {
         rig.frame();
         rig.frame();
         assert!(rig.camera_locked(), "the hold did not toggle the lock off");
+    }
+    #[test]
+    fn a_cancel_with_the_cursor_free_asks_to_leave_fullscreen() {
+        let mut rig = Rig::new(false);
+        rig.cancel();
+        assert_eq!(rig.exit_requests(), 1);
+    }
+
+    #[test]
+    fn a_cancel_frees_a_locked_cursor_first_and_the_next_leaves_fullscreen() {
+        let mut rig = Rig::new(false);
+        rig.right_click();
+        assert!(rig.camera_locked(), "a right click toggles the lock on");
+        rig.frame();
+        rig.cancel();
+        assert!(!rig.camera_locked(), "the first cancel frees the cursor");
+        assert_eq!(rig.exit_requests(), 0, "and stays in fullscreen");
+        rig.cancel();
+        assert_eq!(rig.exit_requests(), 1, "the second one leaves it");
+    }
+
+    #[test]
+    fn a_cancel_a_hud_surface_takes_does_not_leave_fullscreen() {
+        let mut rig = Rig::new(false);
+        rig.app.world_mut().resource_mut::<HudFocus>().0 = true;
+        rig.app
+            .world_mut()
+            .resource_mut::<InputPriorities>()
+            .reserve(InputType::All, InputPriority::Ui);
+        rig.cancel();
+        assert_eq!(rig.exit_requests(), 0);
     }
 }

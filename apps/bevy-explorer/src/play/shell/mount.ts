@@ -86,7 +86,7 @@ export function mountPlayShell(options: PlayShellOptions = {}): void {
   // Settings), the browser asks first. It asks too while the app says a bound Ctrl or Cmd is held,
   // when Ctrl+W would close the tab mid-walk (keyGuard.ts). The page's own exits (sign-in, the
   // untrusted-link gate) go through leave().
-  const keys = createShellKeyGuard()
+  const keys = createShellKeyGuard({ post: (message) => frame?.contentWindow?.postMessage(message, location.origin) })
   let live = false
   let leaving = false
   function leave(go: () => void): void {
@@ -292,9 +292,16 @@ export function mountPlayShell(options: PlayShellOptions = {}): void {
       case 'bevy-shell:session':
         live = m.live === true
         break
-      // a bound Ctrl or Cmd held or let go in the app (keyGuard.ts)
+      // the keys the app binds, a bound Ctrl or Cmd held or let go, and the engine's Cancel with the
+      // cursor free in fullscreen (keyGuard.ts)
+      case 'bevy-shell:bindings':
+        keys.bindings(m.codes)
+        break
       case 'bevy-shell:modifier':
         keys.modifier(m.held)
+        break
+      case 'bevy-shell:exit-fullscreen':
+        keys.exitFullscreen()
         break
       // the session's first move in world: the Google Ads conversion (googleTag.ts), and GA4's ids
       // back to the app for Segment

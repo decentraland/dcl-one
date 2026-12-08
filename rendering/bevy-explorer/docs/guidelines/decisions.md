@@ -867,7 +867,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   still Ctrl+W. So on the web, while a bound Ctrl or Cmd is held, the shell asks before the page
   goes (the browser's own dialog, whose words a page cannot change), and after a chord the browser
   keeps (close or open a tab or window, restore a tab, step through tabs) the HUD says what
-  happened once the player is back on the page.
+  happened once the player is back on the page. In fullscreen (F11) the shell locks the bound keys
+  (`navigator.keyboard.lock`, Chromium only), so those chords reach the engine. Escape then no
+  longer leaves fullscreen by itself: a first Cancel frees a locked cursor, a second leaves
+  fullscreen, and holding Escape always leaves it.
 - **A scene that forces first person on a drone camera keeps the player's aim.** unity-explorer's
   first-person camera then comes back with the aim it had when the player last left first person.
   Here the camera has one aim, so first person looks along the heading and pitch the drone had.

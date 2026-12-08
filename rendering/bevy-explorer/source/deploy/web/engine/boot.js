@@ -44,6 +44,8 @@
 //     __engineTextFocus — true while anything claims the keyboard: an engine-rendered text field,
 //       press-a-key capture, or the HUD's own declared `text` focus (the wasm keeps it current via
 //       __setEngineTextFocus); HUD hotkeys must not fire while set
+//     __bevyExitFullscreen — the engine's Cancel with the cursor free: leaves fullscreen, through the
+//       web shell (bevy-shell:exit-fullscreen) when the page is its frame
 //     __onEngineCrash(message, source) — OPTIONAL host callback; the watchdog calls it instead of
 //       rendering any overlay (React owns the error UI). The watchdog also posts the engine's
 //       Explorer Error itself (engine_crash_event): the engine can no longer.
@@ -452,6 +454,9 @@ window.set_url_params = (optionsJson) => {
 }
 
 // ---- F11 fullscreen (ported from the old page) ---------------------------------------------------
+// The canvas goes fullscreen, not the browser window: inside the web shell the shell then locks the
+// bound keys (navigator.keyboard.lock, top-level only), so Ctrl+W and the other chords the browser
+// keeps reach the engine.
 window.addEventListener('keydown', (event) => {
   if (event.key === 'F11' || event.code === 'F11') {
     event.preventDefault()
@@ -462,6 +467,18 @@ window.addEventListener('keydown', (event) => {
     }
   }
 })
+
+// CALLED BY THE WASM (src/web.rs page_exit_fullscreen): the player's Cancel found the cursor free and
+// nothing to close. With the keys locked the browser no longer leaves fullscreen on Escape, so the
+// engine asks; inside the web shell the shell leaves it, since it holds the lock.
+window.__bevyExitFullscreen = () => {
+  if (!document.fullscreenElement) return
+  if (window.parent !== window && !window.credentialless) {
+    window.parent.postMessage({ type: 'bevy-shell:exit-fullscreen' }, window.location.origin)
+  } else {
+    document.exitFullscreen?.()
+  }
+}
 
 // ---- boot: compile WASM + warm the GPU cache, then wait for the host to launch -------------------
 initEngine()
