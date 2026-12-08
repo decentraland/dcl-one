@@ -1791,21 +1791,20 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   face, Noto Sans Mono Bold first, because 700 is the weight nearest 600. And in bold text of
   any family, the engine's UI included, a character no bold Noto face has and Inter Bold has
   (⌘, ①) is drawn from Inter Bold, ahead of the regular faces and the colour emoji face.
-- **Scene text draws emoji from the colour emoji font, whatever its own face has.**
-  `build_text_spans` puts emoji in spans of their own, untinted, and gives those spans the
-  colour emoji font (`Drawn::Emoji` in `update_world/text_shape.rs`). Left to glyph fallback, an
-  emoji is drawn by the text's face where that face has the character, in one colour: Inter has
-  ❤, ⚠, ☀ and ▶, and Noto Serif has ♥, so which emoji came out in colour would depend on the
-  text's `font` and weight. Six emoji that are characters of ordinary text (©, ®, ™, ‼, ⁉, ℹ)
-  are left to the text's face and its glyph fallback unless a variation selector asks for the
-  emoji. Their spans are untinted too: where no text face is reached, the colour emoji face
-  draws them (⁉ and ℹ in Noto Serif Regular), and a tint would colour its image. A scene
-  `Input` and `Dropdown` are the exception to the rule: each lays its text out in one face with
-  no spans, so glyph fallback decides there, and in the default font the nineteen emoji
-  characters Inter has and Noto Sans lacks (❤, ⚠, ☀, ▶ and ♥ among them) are drawn from Inter
-  in the text's colour. The engine's own UI does not split emoji out either: in its bold text,
-  the emoji characters Inter Bold has and no bold Noto face has (❤, ⚠ and ☀ among fourteen) are
-  drawn from Inter Bold in the text's colour.
+- **An emoji in scene text follows its presentation.** `build_text_spans` decides each grapheme
+  by Unicode's default presentation (`Drawn` in `update_world/text_shape.rs`). An emoji whose
+  default presentation is the emoji (😀), one a variation selector asks for (❤️) and a sequence
+  go in a span of their own, untinted, in the colour emoji font, whatever the text's face has.
+  A lone character whose default presentation is text (©, ❤, ▶, ♥, ↔) is text: the span's face
+  draws it in the text's colour where it has the character, so `▶ Play` is drawn with Inter's
+  triangle and a card's ♠ with Noto Serif's. Where the face lacks it (ℹ in Inter, ❤ in Noto
+  Serif), the character is left to glyph fallback in an untinted span: another text face draws
+  it, or else the colour emoji face does, and a tint would colour that face's image. A glyph a
+  fallback text face draws there is white, whatever the text's colour. A scene `Input` and
+  `Dropdown` lay their text out in one face with no spans, so glyph fallback decides there. A
+  lone character comes out as in a label, but an emoji with a variation selector is drawn by
+  the face in the text's colour where the face has its character (❤️ in Inter). The engine's own
+  UI does not split emoji out either.
 - **glTF occlusion textures are ignored.** Scene materials drop a glTF's occlusion texture, so
   baked ambient occlusion does not darken the ambient light. The Unity client's scene shader
   does not sample it either, and content is authored against that look.

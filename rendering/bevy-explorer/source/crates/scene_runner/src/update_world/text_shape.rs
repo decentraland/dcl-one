@@ -2452,32 +2452,40 @@ fn span_font_size(font_size: f32, base_size: f32, span_size: f32) -> f32 {
     font_size * share * FONT_SIZE_SCALE
 }
 
-/// How a grapheme of scene text is drawn.
+/// How a grapheme of scene text is drawn. An emoji follows its Unicode presentation: its default
+/// one, or the one a variation selector asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Drawn {
-    /// in the text's face and colour
+    /// in the text's face and colour. An emoji whose default presentation is text (©, ❤, ▶, ♥)
+    /// is text too, where it is a lone character the face has
     Text,
-    /// left to the text's face and its glyph fallback, untinted: one of the emoji that are lone
-    /// characters of ordinary text (©, ®, ™, ‼, ⁉, ℹ). A text face draws them, the text's own or
-    /// a fallback one (Inter has no ℹ, and a bold Noto face draws it), or else the colour emoji
-    /// face does (⁉ and ℹ in Noto Serif Regular), whose image a tint would colour
-    TextSymbol,
-    /// from the colour emoji font, untinted. Not in the text's face, even where it has the
-    /// character (Inter has ❤ and ⚠, Noto Serif ♥): a face draws it in one colour, and which
-    /// emoji a face has would differ from one `font` to the next
+    /// left to the text's glyph fallback, untinted: a lone emoji character whose default
+    /// presentation is text and which the text's face lacks (ℹ in Inter, ❤ in Noto Serif).
+    /// Another text face draws it, or else the colour emoji face does, whose image a tint would
+    /// colour
+    Fallback,
+    /// from the colour emoji font, untinted: an emoji whose default presentation is the emoji
+    /// (😀), one a variation selector asks for (❤️), or a sequence
     Emoji,
 }
 
 impl Drawn {
-    fn of(grapheme: &str) -> Self {
-        if emojis::get(grapheme).is_none() {
+    /// `face_has` tells whether the text's face has a character.
+    fn of(grapheme: &str, face_has: impl FnOnce(char) -> bool) -> Self {
+        let Some(emoji) = emojis::get(grapheme) else {
             return Self::Text;
-        }
-        // with a variation selector they ask for the emoji
-        if matches!(grapheme, "©" | "®" | "™" | "‼" | "⁉" | "ℹ") {
-            Self::TextSymbol
-        } else {
-            Self::Emoji
+        };
+        let mut chars = grapheme.chars();
+        match (chars.next(), chars.next()) {
+            // a lone character whose emoji in full has the selector after it: text by default
+            (Some(lone), None) if emoji.as_str() != grapheme => {
+                if face_has(lone) {
+                    Self::Text
+                } else {
+                    Self::Fallback
+                }
+            }
+            _ => Self::Emoji,
         }
     }
 }
@@ -2665,8 +2673,7 @@ fn build_text_spans(
             if small {
                 piece_font.font_size *= SMALL_CAPS_SCALE;
             }
-            // emoji draw in their own colours, in spans of their own, and from the colour emoji
-            // font whatever the text's face has
+            // an emoji that is not text draws in its own colours, in a span of its own
             let emoji_font = TextFont {
                 font: fonts.emoji_face(),
                 ..piece_font.clone()
@@ -2693,7 +2700,7 @@ fn build_text_spans(
                 ));
             };
             for (char_index, grapheme) in piece.grapheme_indices(true) {
-                let drawn = Drawn::of(grapheme);
+                let drawn = Drawn::of(grapheme, |c| fonts.has_glyph(&piece_font.font, c));
                 match run_drawn {
                     Some(run) if run != drawn => {
                         push_run(&mut spans, &piece[run_start..char_index], run);
@@ -2830,6 +2837,16 @@ mod emoji_span_tests {
                 )),
             })
             .insert_resource(EmojiFont(EMOJI_FONT));
+        // the built-in faces, under the ids `user_font` hands out. Those are another collection's
+        // first ids, so this one reserves as many before it takes them
+        let mut fonts = app.world_mut().resource_mut::<Assets<Font>>();
+        let _reserved: Vec<_> = builtin_fonts()
+            .iter()
+            .map(|_| fonts.reserve_handle())
+            .collect();
+        for (id, font) in builtin_fonts().iter() {
+            fonts.insert(id, font.clone());
+        }
         let text = text.to_owned();
         let build = move |mut fonts: SceneFontServer| {
             let family = TextFontFamily::Builtin(family);
@@ -2850,15 +2867,16 @@ mod emoji_span_tests {
     }
 
     #[test]
-    fn an_emoji_is_laid_out_in_the_colour_emoji_font_whatever_the_texts_face() {
+    fn an_emoji_that_is_not_text_takes_the_colour_emoji_font_whatever_the_texts_face() {
         for family in [
             FontName::SceneSans,
             FontName::Serif,
             FontName::Mono,
             FontName::Sans,
         ] {
-            // with and without a variation selector, and in a bold face too: Inter has ❤ and ⚠
-            let spans = spans("I ❤️ it ♥<b>⚠ ❤</b>", family);
+            // one a variation selector asks for (Inter has ❤ and ▶), one whose default
+            // presentation is the emoji, and sequences, the last without its selectors
+            let spans = spans("I ❤️ it 😀<b>▶️ 👍🏽👁\u{200d}🗨</b>", family);
 
             let regular = user_font(family, WeightName::Regular);
             let bold = user_font(family, WeightName::Bold);
@@ -2868,10 +2886,10 @@ mod emoji_span_tests {
                     ("I ".to_owned(), regular.clone(), Color::BLACK),
                     ("❤️".to_owned(), EMOJI_FONT, Color::WHITE),
                     (" it ".to_owned(), regular, Color::BLACK),
-                    ("♥".to_owned(), EMOJI_FONT, Color::WHITE),
-                    ("⚠".to_owned(), EMOJI_FONT, Color::WHITE),
+                    ("😀".to_owned(), EMOJI_FONT, Color::WHITE),
+                    ("▶️".to_owned(), EMOJI_FONT, Color::WHITE),
                     (" ".to_owned(), bold, Color::BLACK),
-                    ("❤".to_owned(), EMOJI_FONT, Color::WHITE),
+                    ("👍🏽👁\u{200d}🗨".to_owned(), EMOJI_FONT, Color::WHITE),
                 ],
                 "{family:?}"
             );
@@ -2879,18 +2897,45 @@ mod emoji_span_tests {
     }
 
     #[test]
-    fn a_lone_text_symbol_stays_in_its_texts_face() {
-        let spans = spans("©®™‼⁉ℹ 2025 ©️", FontName::SceneSans);
-        let face = user_font(FontName::SceneSans, WeightName::Regular);
+    fn a_lone_text_emoji_is_text_in_a_face_that_has_it() {
+        for (family, text) in [
+            (FontName::SceneSans, "© 2025 ❤ ▶ ⚠"),
+            (FontName::Serif, "™ ♥ ♠ ↔"),
+            (FontName::Mono, "® ▶ ◀ ▪"),
+            (FontName::Sans, "© ‼ ℹ"),
+        ] {
+            let spans = spans(text, family);
 
-        assert_eq!(
-            spans,
-            [
-                ("©®™‼⁉ℹ".to_owned(), face.clone(), Color::WHITE),
-                (" 2025 ".to_owned(), face, Color::BLACK),
-                // with a variation selector it asks for the emoji
-                ("©️".to_owned(), EMOJI_FONT, Color::WHITE),
-            ]
-        );
+            let face = user_font(family, WeightName::Regular);
+            assert_eq!(spans, [(text.to_owned(), face, Color::BLACK)], "{family:?}");
+        }
+
+        // by the face of the span: Inter Bold has ⚠
+        let spans = spans("<b>⚠</b>", FontName::SceneSans);
+
+        let bold = user_font(FontName::SceneSans, WeightName::Bold);
+        assert_eq!(spans, [("⚠".to_owned(), bold, Color::BLACK)]);
+    }
+
+    #[test]
+    fn a_lone_text_emoji_its_face_lacks_is_left_to_glyph_fallback_untinted() {
+        for (family, lacked) in [
+            (FontName::SceneSans, "ℹ"),
+            (FontName::Serif, "❤"),
+            (FontName::Mono, "⚠"),
+            (FontName::Sans, "▶"),
+        ] {
+            let spans = spans(&format!("{lacked} Tip"), family);
+
+            let face = user_font(family, WeightName::Regular);
+            assert_eq!(
+                spans,
+                [
+                    (lacked.to_owned(), face.clone(), Color::WHITE),
+                    (" Tip".to_owned(), face, Color::BLACK),
+                ],
+                "{family:?}"
+            );
+        }
     }
 }

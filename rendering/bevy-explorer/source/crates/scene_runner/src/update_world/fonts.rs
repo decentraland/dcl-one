@@ -223,6 +223,13 @@ impl SceneFontServer<'_, '_> {
         self.emoji.0.clone()
     }
 
+    /// Whether `face` has a glyph of its own for `c`. A face whose file has not arrived has none.
+    pub(crate) fn has_glyph(&self, face: &Handle<Font>, c: char) -> bool {
+        let font = self.assets.get(face.id());
+        font.and_then(|font| ttf_parser::Face::parse(&font.data, 0).ok())
+            .is_some_and(|face| face.glyph_index(c).is_some())
+    }
+
     pub fn assets(&self) -> &Assets<Font> {
         &self.assets
     }
@@ -608,7 +615,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_sans_serif_font_is_no_taller_than_the_reference_line_height() {
+    fn the_sans_serif_font_takes_the_reference_line_height() {
         let face = FaceMetrics::parse(face(FontName::SceneSans, WeightName::Regular));
         let face = face.expect("a font file");
 
