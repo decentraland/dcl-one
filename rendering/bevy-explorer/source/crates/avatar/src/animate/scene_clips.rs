@@ -10,25 +10,61 @@ use collectibles::EmoteUrn;
 use scene_runner::asset_preload::plugin::PreloadedGltf;
 
 #[cfg(feature = "explorer")]
-pub(super) fn preload<'a>(
-    clips: impl Iterator<Item = &'a PreloadedGltf>,
-    scene: &str,
-    content: &str,
-    bundled_scene: impl Fn(&str) -> bool,
-) -> Option<&'a PreloadedGltf> {
-    // The static movement export uses CIDv1. Preview names such as b64 paths are
-    // relative to their owning scene, even when two scenes use the same name.
-    let exported_cid = ipfs::content_hash::is_cid_v1_sha256(content);
-    let mut bundled = None;
-    for clip in clips.filter(|clip| clip.content_hash == content) {
-        if clip.scene_hash == scene {
-            return Some(clip);
+use bevy::{
+    ecs::system::SystemParam,
+    prelude::{Entity, Query, Res, With},
+};
+#[cfg(feature = "explorer")]
+use common::structs::{ForeignAvatar, SceneDrivenAnim, StartupScenes};
+
+#[cfg(feature = "explorer")]
+#[derive(SystemParam)]
+pub(super) struct SceneClipPreloads<'w, 's> {
+    clips: Query<'w, 's, &'static PreloadedGltf>,
+    remote_anims: Query<'w, 's, &'static SceneDrivenAnim, With<ForeignAvatar>>,
+    startup: Option<Res<'w, StartupScenes>>,
+}
+
+#[cfg(feature = "explorer")]
+impl SceneClipPreloads<'_, '_> {
+    pub(super) fn find(
+        &self,
+        avatar: Entity,
+        scene: &str,
+        content: &str,
+    ) -> Option<&PreloadedGltf> {
+        // Preview paths (b64) belong to their scene. A remote movement request may
+        // also use the host's bundled clip when the CID identifies the same bytes.
+        let remote_movement = ipfs::content_hash::is_cid_v1_sha256(content)
+            && self
+                .remote_anims
+                .get(avatar)
+                .ok()
+                .and_then(|a| a.active.as_ref())
+                .is_some_and(|r| r.scene_hash == scene && r.content_hash == content);
+        let mut bundled = None;
+        for clip in self
+            .clips
+            .iter()
+            .filter(|clip| clip.content_hash == content)
+        {
+            if clip.scene_hash == scene {
+                return Some(clip);
+            }
+            if remote_movement
+                && bundled.is_none()
+                && self.startup.as_ref().is_some_and(|startup| {
+                    startup
+                        .scenes
+                        .iter()
+                        .any(|s| s.bundled && s.hash.as_deref() == Some(&clip.scene_hash))
+                })
+            {
+                bundled = Some(clip);
+            }
         }
-        if bundled.is_none() && exported_cid && bundled_scene(&clip.scene_hash) {
-            bundled = Some(clip);
-        }
+        bundled
     }
-    bundled
 }
 
 /// The scene clip held by one avatar playback slot.
@@ -104,24 +140,68 @@ mod tests {
             content_hash: content.to_owned(),
             handle: Handle::default(),
         };
-        let clips = [
-            clip("scene-spawned", IDLE),
-            clip("other-startup", IDLE),
+        use bevy::{ecs::system::SystemState, prelude::World};
+        use common::structs::{SceneDrivenAnimationRequest, StartupScene};
+        let mut world = World::new();
+        let startup = |hash: &str, bundled| StartupScene {
+            source: String::new(),
+            bundled,
+            super_user: false,
+            preview: false,
+            hot_reload: None,
+            hash: Some(hash.to_owned()),
+            failed: false,
+            flagged: false,
+        };
+        world.insert_resource(StartupScenes {
+            scenes: vec![
+                startup("other-startup", false),
+                startup("local-movement", true),
+            ],
+        });
+        let request = |scene: &str, content: &str| SceneDrivenAnim {
+            active: Some(SceneDrivenAnimationRequest {
+                scene_hash: scene.to_owned(),
+                content_hash: content.to_owned(),
+                ..Default::default()
+            }),
+        };
+        let local = world.spawn(request("other-build", IDLE)).id();
+        let foreign = world
+            .spawn((ForeignAvatar, request("other-build", IDLE)))
+            .id();
+        let exact = world
+            .spawn((ForeignAvatar, request("peer-movement", IDLE)))
+            .id();
+        let preview = world
+            .spawn((ForeignAvatar, request("other-build", "b64-idle")))
+            .id();
+        for p in [
             clip("parcel", IDLE),
+            clip("other-startup", IDLE),
             clip("local-movement", IDLE),
             clip("peer-movement", IDLE),
             clip("local-movement", "b64-idle"),
-        ];
-        let find = |scene, content| {
-            preload(clips.iter(), scene, content, |s| s == "local-movement")
+        ] {
+            world.spawn(p);
+        }
+        let mut state = SystemState::<SceneClipPreloads>::new(&mut world);
+        let preloads = state.get(&world);
+        let find = |avatar, scene, content| {
+            preloads
+                .find(avatar, scene, content)
                 .map(|p| p.scene_hash.as_str())
         };
-        assert_eq!(find("peer-movement", IDLE), Some("peer-movement"));
-        assert_eq!(find("other-build", IDLE), Some("local-movement"));
-        assert_eq!(find("other-build", "different"), None);
-        assert_eq!(find("other-build", "b64-idle"), None);
-        assert_eq!(find("local-movement", "b64-idle"), Some("local-movement"));
-        assert!(preload(clips.iter(), "other-build", IDLE, |_| false).is_none());
+        assert_eq!(find(exact, "peer-movement", IDLE), Some("peer-movement"));
+        assert_eq!(find(foreign, "other-build", IDLE), Some("local-movement"));
+        assert_eq!(find(local, "other-build", IDLE), None);
+        assert_eq!(find(foreign, "different-scene", IDLE), None);
+        assert_eq!(find(foreign, "other-build", "different"), None);
+        assert_eq!(find(preview, "other-build", "b64-idle"), None);
+        assert_eq!(
+            find(local, "local-movement", "b64-idle"),
+            Some("local-movement")
+        );
     }
 
     #[test]
@@ -190,9 +270,13 @@ mod tests {
             std::thread::yield_now();
         }
         for _ in 0..120 {
+            app.update();
             slot.retain_request(Some(&playback));
             let held = slot.request(&playback, Instant::now(), &mut load);
-            assert!(matches!(server.load_state(held.id()), LoadState::Failed(_)));
+            assert!(matches!(
+                slot.unavailable(server.load_state(held.id()), Instant::now()),
+                Hold::Failed
+            ));
         }
         slot.retain_request(None);
         slot.request(&playback, Instant::now(), &mut load);

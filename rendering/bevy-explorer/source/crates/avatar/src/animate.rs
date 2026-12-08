@@ -55,10 +55,7 @@ use scene_material::{
     SceneMaterial, SCENE_MATERIAL_NO_DITHERING_MESH_TAG,
 };
 #[cfg(feature = "explorer")]
-use scene_runner::{
-    asset_preload::plugin::{PreloadedAudio, PreloadedGltf},
-    permissions::Permission,
-};
+use scene_runner::{asset_preload::plugin::PreloadedAudio, permissions::Permission};
 
 use crate::{
     material_cache::{bounds_bits, PropMatKey},
@@ -1344,12 +1341,8 @@ struct PlayParams<'w, 's> {
     prop_materials: ResMut<'w, AssetCache<PropMatKey, SceneMaterial>>,
     config: Res<'w, AppConfig>,
     #[cfg(feature = "explorer")]
-    preloaded_gltfs: Query<'w, 's, &'static PreloadedGltf>,
+    scene_preloads: scene_clips::SceneClipPreloads<'w, 's>,
     ipfas: IpfsAssetServer<'w, 's>,
-    #[cfg(feature = "explorer")]
-    remote_scene_anims: Query<'w, 's, &'static SceneDrivenAnim, With<ForeignAvatar>>,
-    #[cfg(feature = "explorer")]
-    startup_scenes: Option<Res<'w, common::structs::StartupScenes>>,
     time: Res<'w, Time>,
 }
 
@@ -1359,7 +1352,7 @@ struct PlayParams<'w, 's> {
 /// through the collectible manager. `Err(Loading)` until everything is in, `Err(Failed)` if it
 /// never will be.
 fn resolve_playback<'a>(
-    _avatar: Entity,
+    #[cfg_attr(not(feature = "explorer"), allow(unused_variables))] avatar: Entity,
     scene_clip: &mut scene_clips::SceneClipLoad,
     playback: &mut EmotePlayback,
     bodyshape: &str,
@@ -1370,11 +1363,7 @@ fn resolve_playback<'a>(
     let PlayParams {
         ipfas,
         #[cfg(feature = "explorer")]
-        preloaded_gltfs,
-        #[cfg(feature = "explorer")]
-        remote_scene_anims,
-        #[cfg(feature = "explorer")]
-        startup_scenes,
+        scene_preloads,
         anim_clips,
         ..
     } = params;
@@ -1406,23 +1395,9 @@ fn resolve_playback<'a>(
 
         if emote_loader.get_representation(urn, bodyshape).is_err() {
             #[cfg(feature = "explorer")]
-            let preloaded = {
-                let remote_movement = remote_scene_anims
-                    .get(_avatar)
-                    .ok()
-                    .and_then(|anim| anim.active.as_ref())
-                    .is_some_and(|req| req.scene_hash == scene_hash && req.content_hash == hash);
-                scene_clips::preload(preloaded_gltfs.iter(), &scene_hash, &hash, |hash| {
-                    remote_movement
-                        && startup_scenes.as_ref().is_some_and(|startup| {
-                            startup
-                                .scenes
-                                .iter()
-                                .any(|scene| scene.bundled && scene.hash.as_deref() == Some(hash))
-                        })
-                })
-                .map(|clip| clip.handle.clone())
-            };
+            let preloaded = scene_preloads
+                .find(avatar, &scene_hash, &hash)
+                .map(|p| p.handle.clone());
             #[cfg(not(feature = "explorer"))]
             let preloaded: Option<Handle<Gltf>> = None;
             let now = bevy::platform::time::Instant::now();
@@ -1435,7 +1410,6 @@ fn resolve_playback<'a>(
             let Some(gltf) = gltfs.get_mut(handle.id()) else {
                 return Err(scene_clip.unavailable(ipfas.load_state(handle.id()), now));
             };
-            *scene_clip = Default::default();
 
             // fix up the gltf if possible/required
             if !gltf.named_animations.any_avatar_emote() {
@@ -1447,6 +1421,7 @@ fn resolve_playback<'a>(
                 gltf.named_animations.insert("_Avatar".into(), anim.clone());
             }
 
+            *scene_clip = Default::default();
             // add repr
             emote_loader.add_builtin(
                 urn.clone(),
