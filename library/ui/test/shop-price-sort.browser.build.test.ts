@@ -24,7 +24,7 @@ it.each([320, 390, 1440])('shows the complete selected price sort at %i px', asy
     `(async () => {
       await document.fonts.ready
       return Array.from(document.querySelectorAll('[role=combobox]'), (button) => {
-        const value = button.firstElementChild
+        const value = button.querySelector(':scope > span:not([aria-hidden])')
         const bounds = button.getBoundingClientRect()
         return { text: value.textContent, fits: value.scrollWidth <= value.clientWidth && bounds.right <= innerWidth }
       })
