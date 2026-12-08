@@ -1,19 +1,42 @@
 // The movement effects' configs against the reference client's numbers (fixtures/reference-vfx.ts), through the model
-// of the engine's particles (particle-model.ts). Only what a model without pixels can answer: where particles are
-// (no forces act on these effects), how big their quads are and how much of a quad the texture draws, how long they
-// live, which sprite frame each engine frame shows. Colour, brightness and how far a puff shows past the avatar need a
-// render and are checked there.
+// of the engine's particles (particle-model.ts). Only what a model without pixels can answer: how big the particles'
+// quads are and how much of a quad the texture draws, how long they live and show, which sprite frame each engine
+// frame shows, and for the glider's wind how many streaks show at once. Where a puff shows next to the avatar, how high
+// it rises, the ring's width over time, colour and brightness need a render and are checked there.
 //
-// A test the current effects miss is a todo that names the gap.
+// A check the current effects miss is listed by name in KNOWN_GAPS and runs inverted: it fails once the gap closes, so
+// the name comes off the list and the check holds from then on.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { Quaternion, Vector3 } from '@dcl/sdk/math'
-import { DUST, FOOT_DUST, GLIDER_WIND, RING, RUN_DUST, WIND_PARTICLES } from '../src/locomotion-vfx'
-import { SPRINT_SPEED } from '../src/constants'
-import { DUST_FRAMES, LUMP_OPACITY, LUMP_SIZE, LUMP_WIDTH, STREAK_HALF_WIDTH, STREAK_WIDTH } from '../tools/textures'
+import { DUST, DUST_INTERVAL, FOOT_DUST, GLIDER_WIND, RING, RUN_DUST, WIND_PARTICLES } from '../src/locomotion-vfx'
+import { LUMP_OPACITY, LUMP_SIZE, LUMP_WIDTH, STREAK_HALF_WIDTH, STREAK_WIDTH } from '../tools/textures'
 import { FRAME_SPACING_MS, Range, REFERENCE, Stat } from './fixtures/reference-vfx'
-import { alive, Draws, Emitter, emitterOf, frameAt, GRAVITY, Particle, run, sizeAt, spawn, step } from './particle-model'
+import { colourAt, Draws, Emitter, emitterOf, frameAt, GRAVITY, Particle, run, sizeAt, spawn, step } from './particle-model'
 import { seeded } from './random'
+
+// The checks the current effects miss, by name.
+const KNOWN_GAPS = new Set<string>([
+  'walk: no lump larger than the reference\'s largest',
+  'jog: no lump larger than the reference\'s largest',
+  'run: no lump smaller than the reference\'s smallest',
+  'jump: no lump smaller than the reference\'s smallest',
+  'the wind: a streak is as long as the reference\'s',
+  'the wind: a streak lives as long as the reference\'s',
+  'the wind: as many streaks show at once as the reference\'s',
+])
+
+const named = new Set<string>()
+// A check by its name: it holds, or, listed in KNOWN_GAPS, it still misses. `gap` says by how much, either way.
+function check(name: string, ok: boolean, gap: string) {
+  assert.ok(!named.has(name), `two checks named ${name}`)
+  named.add(name)
+  if (KNOWN_GAPS.has(name)) {
+    test(`${name} (known gap: ${gap})`, () => assert.ok(!ok, `the gap has closed: take "${name}" off KNOWN_GAPS`))
+  } else {
+    test(name, () => assert.ok(ok, gap))
+  }
+}
 
 const FPS = 60
 const frames = (seconds: number, fps = FPS) => Array.from({ length: Math.ceil(seconds * fps) + 1 }, () => 1 / fps)
@@ -31,7 +54,7 @@ function puffs(ps: Parameters<typeof emitterOf>[0], rotation: Quaternion.Readonl
   const draw = seeded(seed)
   const out: Particle[][] = []
   for (let i = 0; i < n; i++) {
-    const d: Draws = { radius: draw(), around: draw(), speed: draw(), size: draw() }
+    const d: Draws = { radius: draw(), around: draw(), speed: draw(), size: draw(), colour: draw() }
     out.push(run(spawn(em, Vector3.Zero(), rotation, d), em, frames(em.lifetime)))
   }
   return { em, paths: out }
@@ -42,11 +65,13 @@ const lumpSeen = (p: Particle, em: Emitter) => sizeAt(p, em) * LUMP_WIDTH * LUMP
 // whether the sheet's frame at that state is at least half opaque
 const shown = (p: Particle, em: Emitter) => LUMP_OPACITY[frameAt(p, em)] >= 0.5
 
-// ---------------------------------------------------------------- the model itself
+// ---------------------------------------------------------------- the model and what it leaves out
 
 test('the model integrates gravity as the engine does: one semi-implicit Euler step per frame', () => {
   // a ball thrown 4 m/s at 60 degrees up, gravity 1, for 0.7 s at 60 and at 30 frames a second
-  const em = emitterOf({ lifetime: 1, gravity: 1, initialVelocitySpeed: { start: 4, end: 4 } } as any)
+  const em = emitterOf({
+    lifetime: 1, gravity: 1, initialVelocitySpeed: { start: 4, end: 4 }, shape: { $case: 'cone', cone: { radius: 0 } },
+  } as any)
   const rotation = Quaternion.fromEulerDegrees(-60, 0, 0)
   for (const fps of [60, 30]) {
     const p = spawn(em, Vector3.Zero(), rotation, { radius: 0, around: 0, speed: 0, size: 0 })
@@ -64,31 +89,52 @@ test('the model integrates gravity as the engine does: one semi-implicit Euler s
   }
 })
 
-test("the movement effects use no forces: their particles' paths are straight lines the model gives exactly", () => {
-  for (const { particles } of [DUST, RING, FOOT_DUST, RUN_DUST]) {
-    assert.equal(particles.gravity ?? 0, 0)
-    assert.equal(particles.additionalForce, undefined)
-  }
-  assert.equal(WIND_PARTICLES.gravity ?? 0, 0)
+test('the model colours a particle as the engine does: its initial colour, drawn at its spawn, times its colour over life', () => {
+  const em = emitterOf({
+    lifetime: 1, shape: { $case: 'cone', cone: {} },
+    initialColor: { start: { r: 1, g: 0, b: 0, a: 1 }, end: { r: 0, g: 0, b: 1, a: 0.5 } },
+    colorOverTime: { start: { r: 1, g: 1, b: 1, a: 1 }, end: { r: 1, g: 1, b: 1, a: 0 } },
+  } as any)
+  const p = spawn(em, Vector3.Zero(), Quaternion.Identity(), { radius: 0, around: 0, speed: 0, size: 0, colour: 0.5 })
+  step(p, em, 0.5)
+  const [r, g, b, a] = colourAt(p, em)
+  // sRGB 1 and 0 are linear 1 and 0: halfway between red and blue, three quarters opaque, at half its fade
+  assert.deepEqual([r, g, b].map(f3), ['0.500', '0.000', '0.500'])
+  assert.equal(f3(a), f3(0.75 * 0.5))
+  const plain = emitterOf({ lifetime: 1, shape: { $case: 'cone', cone: {} } } as any)
+  const q = spawn(plain, Vector3.Zero(), Quaternion.Identity(), { radius: 0, around: 0, speed: 0, size: 0 })
+  assert.deepEqual(colourAt(q, plain), [1, 1, 1, 1], 'white without either')
 })
 
-test("the dust's sprite sheet shows every frame once over a lump's life at 60 engine frames a second", () => {
-  for (const { particles } of [DUST, RING, FOOT_DUST, RUN_DUST]) {
-    const { em, paths } = puffs(particles, Quaternion.Identity(), 1)
-    const seen = paths[0].map((p) => frameAt(p, em))
-    assert.deepEqual([...new Set(seen)], Array.from({ length: DUST_FRAMES }, (_, f) => f), `frames ${seen}`)
-    for (let i = 1; i < seen.length; i++) assert.ok(seen[i] >= seen[i - 1], 'no wrap within its life')
-    assert.ok(paths[0].every((p) => alive(p, em)))
+test('the model knows only a cone; every effect is one', () => {
+  assert.throws(() => emitterOf({ lifetime: 1 } as any), /only a cone/, 'a point emitter')
+  assert.throws(() => emitterOf({ lifetime: 1, shape: { $case: 'sphere', sphere: {} } } as any), /only a cone/)
+  for (const ps of [DUST.particles, RING.particles, FOOT_DUST.particles, RUN_DUST.particles, WIND_PARTICLES]) {
+    assert.equal(ps.shape?.$case, 'cone')
+  }
+})
+
+test("the movement effects use no forces and no velocity limit: their particles' paths are straight lines the model gives exactly", () => {
+  for (const ps of [DUST.particles, RING.particles, FOOT_DUST.particles, RUN_DUST.particles, WIND_PARTICLES]) {
+    assert.equal(ps.gravity ?? 0, 0)
+    assert.equal(ps.additionalForce, undefined)
+    assert.equal(ps.limitVelocity, undefined)
   }
 })
 
 // ---------------------------------------------------------------- lifetimes
 
-test("the dust's and the ring's lumps live within the reference's lifetimes", () => {
+test("the dust's and the ring's lumps live within the reference's lifetimes, and the ring is gone when the reference's is", () => {
   for (const { particles } of [DUST, FOOT_DUST, RUN_DUST]) {
     assert.ok(within(particles.lifetime!, REFERENCE.walk.code.lifetime), `${particles.lifetime} s`)
   }
   assert.ok(within(RING.particles.lifetime!, REFERENCE.airJumpRing.code.lifetime), `${RING.particles.lifetime} s`)
+  assert.ok(RING.particles.lifetime! <= REFERENCE.airJumpRing.seen.goneBy, `${RING.particles.lifetime} s`)
+})
+
+test("a jump's and a landing's puffs keep the reference's least time between two", () => {
+  assert.equal(DUST_INTERVAL, REFERENCE.jump.code.interval)
+  assert.equal(DUST_INTERVAL, REFERENCE.landing.code.interval)
 })
 
 // s: how long a lump shows at least half opaque, from its spawn's frame to the frame after its last such frame
@@ -108,162 +154,90 @@ for (const [name, ps, stat] of [
 ] as [string, typeof DUST.particles, Stat][]) {
   // the reference's visible time counts whole frames of its bursts: one frame spacing either way
   const ours = 1000 * halfOpaqueTime(ps)
-  const ok = Math.abs(ours - stat.median) <= FRAME_SPACING_MS
-  const title = `${name}: a lump shows as long as the reference's (${f2(stat.median)} ms measured, one frame spacing either way)`
-  if (ok) test(title, () => assert.ok(ok, `${ours} ms`))
-  else test(title, { todo: `${name} lumps show ${ours.toFixed(0)} ms at least half opaque vs the reference's ${stat.median} ms` }, () => {
-    assert.ok(ok)
-  })
+  check(`${name}: a lump shows as long as the reference's`, Math.abs(ours - stat.median) <= FRAME_SPACING_MS,
+    `${ours.toFixed(0)} ms at least half opaque vs the reference's ${stat.median} ms, ${FRAME_SPACING_MS} ms either way`)
 }
 
 // ---------------------------------------------------------------- sizes
 
-// m: the lumps' seen widths over a puff's frames while they show, and on their first frame
+// m: the lumps' seen widths: on the first frame a capture sees them, which comes 0 to one frame spacing after their
+// spawn, evenly; and over every frame they show
 function lumpSizes(ps: Parameters<typeof emitterOf>[0]) {
   const { em, paths } = puffs(ps, Quaternion.Identity())
-  const first = paths.map((path) => lumpSeen(path[0], em))
+  const phase = seeded(11)
+  const first = paths.map((path) => {
+    const at = Math.floor((phase() * FRAME_SPACING_MS * FPS) / 1000)
+    return lumpSeen(path[Math.min(at, path.length - 1)], em)
+  })
   const all = paths.flatMap((path) => path.filter((p) => shown(p, em)).map((p) => lumpSeen(p, em)))
-  return { first, smallest: Math.min(...all), largest: Math.max(...all) }
+  return { first, largest: Math.max(...all) }
 }
 
 for (const [name, ps, range, stat] of [
-  ['walk', FOOT_DUST.particles, REFERENCE.walk.seen.lumpSize, REFERENCE.walk.measured.lumpSize],
-  ['jog', FOOT_DUST.particles, REFERENCE.jog.seen.lumpSize, REFERENCE.jog.measured.lumpSize],
-  ['run', RUN_DUST.particles, REFERENCE.run.seen.lumpSize, REFERENCE.run.measured.lumpSize],
-  ['jump', DUST.particles, REFERENCE.jump.seen.lumpSize, REFERENCE.jump.measured.lumpSize],
-  // the landing's hand-read lump (0.06 m) came from one burst; the measured middle half of its lumps stands for it
-  ['landing', DUST.particles, [REFERENCE.landing.measured.lumpSize.p25, REFERENCE.landing.measured.lumpSize.p75] as Range,
-    REFERENCE.landing.measured.lumpSize],
-] as [string, typeof DUST.particles, Range, Stat][]) {
-  const { first, smallest, largest } = lumpSizes(ps)
-  // a lump's size within the reference's range of single lumps, 2 cm either way
-  const inRange = within(largest, range, 0.02) && within(smallest, [0, range[1]], 0.02)
-  // its first frame's median within the measured median's sampling noise (twice its standard error, at least 3 cm)
+  ['walk', FOOT_DUST.particles, REFERENCE.walk.seen.lumpSize, REFERENCE.walk.measured.firstLumpSize],
+  ['jog', FOOT_DUST.particles, REFERENCE.jog.seen.lumpSize, REFERENCE.jog.measured.firstLumpSize],
+  ['run', RUN_DUST.particles, REFERENCE.run.seen.lumpSize, REFERENCE.run.measured.firstLumpSize],
+  ['jump', DUST.particles, REFERENCE.jump.seen.lumpSize, REFERENCE.jump.measured.firstLumpSize],
+  // the landing's hand-read lump came from one burst: only its measured median
+  ['landing', DUST.particles, undefined, REFERENCE.landing.measured.firstLumpSize],
+] as [string, typeof DUST.particles, Range | undefined, Stat][]) {
+  const { first, largest } = lumpSizes(ps)
+  const smallest = Math.min(...first)
+  // a single lump within the reference's range of single lumps, 2 cm either way: the largest over its life, and the
+  // smallest as it is first seen, before it melts
+  if (range !== undefined) {
+    check(`${name}: no lump larger than the reference's largest`, largest <= range[1] + 0.02,
+      `the largest ${f3(largest)} m vs the reference's ${f2(range[1])} m`)
+    check(`${name}: no lump smaller than the reference's smallest`, smallest >= range[0] - 0.02,
+      `the smallest first seen ${f3(smallest)} m vs the reference's ${f2(range[0])} m`)
+  }
+  // the first-seen median within the measured median's sampling noise (twice its standard error, at least 3 cm)
   const m = median(first)
   const tol = Math.max(0.03, 2 * stat.se)
-  const nearMedian = Math.abs(m - stat.median) <= tol
-  const title = `${name}: lumps of the reference's sizes (one lump ${f2(range[0])} to ${f2(range[1])} m, first seen ${f3(stat.median)} m)`
-  const gaps = [
-    ...(inRange ? [] : [`lumps ${f3(smallest)} to ${f3(largest)} m vs ${f2(range[0])} to ${f2(range[1])} m`]),
-    ...(nearMedian ? [] : [`first seen ${f3(m)} m vs the reference's ${f3(stat.median)} m (+-${f3(tol)})`]),
-  ]
-  if (gaps.length === 0) test(title, () => assert.ok(inRange && nearMedian))
-  else test(title, { todo: `${name}: ${gaps.join('; ')}` }, () => assert.ok(inRange && nearMedian))
+  check(`${name}: lumps first seen as large as the reference's`, Math.abs(m - stat.median) <= tol,
+    `${f3(m)} m (median) vs the reference's ${f3(stat.median)} m, ${f3(tol)} m either way`)
 }
-
-// ---------------------------------------------------------------- positions (no forces)
-
-// m: how high a footstep puff's lump centres rise over its life (the highest centre while the lumps show)
-for (const [name, ps, top] of [
-  ['walk', FOOT_DUST.particles, REFERENCE.walk.seen.top],
-  ['jog', FOOT_DUST.particles, REFERENCE.jog.seen.top],
-  ['run', RUN_DUST.particles, REFERENCE.run.seen.top],
-] as [string, typeof DUST.particles, Range][]) {
-  const { em, paths } = puffs(ps, FOOT_DUST.rotation)
-  const rises = paths.map((path) => Math.max(...path.filter((p) => shown(p, em)).map((p) => p.position.y)))
-  const m = median(rises)
-  // the reference's tops are the lumps' visible tops: a centre lies below its top by up to half a lump
-  const ok = within(m, [top[0] - 0.15, top[1]])
-  const title = `${name}: the lumps' centres rise to the reference's puff tops (${f2(top[0])} to ${f2(top[1])} m, less half a lump)`
-  if (ok) test(title, () => assert.ok(ok, `${m} m`))
-  else test(title, { todo: `${name} lump centres rise ${f3(m)} m (median) vs the reference's tops ${f2(top[0])} to ${f2(top[1])} m` }, () => assert.ok(ok))
-}
-
-test('a running step leaves its puff about 2 m behind the avatar after 0.2 s: the avatar runs on, the dust drifts back', () => {
-  const { em, paths } = puffs(RUN_DUST.particles, RUN_DUST.rotation)
-  const { seconds, metres } = REFERENCE.run.seen.behindAvatarAfter
-  const behind = paths.map((path) => {
-    const p = path.filter((q) => q.age <= seconds).pop()!
-    return SPRINT_SPEED * p.age - p.position.z
-  })
-  const m = median(behind)
-  assert.ok(Math.abs(m - metres) <= 0.4, `${m} m behind`)
-  assert.ok(alive(paths[0][0], em))
-})
-
-// m: across the ring's lump centres at `age` s, and with a lump's seen width on either side
-function ringAcross(age: number) {
-  const em = emitterOf(RING.particles)
-  const p = spawn(em, Vector3.Zero(), RING.rotation, { radius: 1, around: 0, speed: 0, size: 0 })
-  const path = run(p, em, frames(em.lifetime))
-  const q = path.filter((s) => s.age <= age + 1e-9).pop()!
-  const centres = 2 * Math.hypot(q.position.x, q.position.z)
-  return { centres, seen: centres + lumpSeen(q, em), shows: alive(q, em) && shown(q, em) }
-}
-
-{
-  const rows = REFERENCE.airJumpRing.seen.diameter.map(([t, d]) => ({ t, d, ...ringAcross(t) }))
-  // the reference's ring widths are seen widths, timed from the air jump to within a frame of its 60 fps
-  const misses = rows.filter((r) => Math.abs(r.seen - r.d) > 0.15)
-  const title = "the air jump's ring grows as wide as the reference's over time (centres plus a lump, 15 cm either way)"
-  const gap = misses.map((r) => `${f2(r.seen)} m at +${(r.t * 1000).toFixed(0)} ms vs ${f2(r.d)} m`).join(', ')
-  if (misses.length === 0) test(title, () => assert.equal(misses.length, 0))
-  else test(title, { todo: `ring across ${gap}: ours starts ${f2(ringAcross(0).centres)} m across its centres and` +
-      ` widens ${f2(2 * RING.particles.initialVelocitySpeed!.start)} m/s` +
-      ` vs the reference's ${f2(2 * REFERENCE.airJumpRing.code.radius)} m and ${f2(2 * REFERENCE.airJumpRing.code.speed)} m/s` },
-    () => assert.equal(misses.length, 0))
-}
-
-test("the ring is gone when the reference's is", () => {
-  const { goneBy } = REFERENCE.airJumpRing.seen
-  assert.ok(RING.particles.lifetime! <= goneBy, `${RING.particles.lifetime} s`)
-})
 
 // ---------------------------------------------------------------- the glider's wind
 
 // m: a streak's half-opaque length and width at its quad's size (tools/textures.ts streakAlpha): along it the
-// opacity is 4 v (1 - v), across it (1 - a²)² of STREAK_HALF_WIDTH texels of STREAK_WIDTH
+// opacity is 4 v (1 - v), across it (1 - a²)² of STREAK_HALF_WIDTH texels of STREAK_WIDTH. The emitter's scale
+// squashes its streaks' places and travel up and down only (locomotion-vfx.test.ts checks it); the quad is unscaled.
 const STREAK_LENGTH_SHARE = Math.sqrt(1 - 0.5) // 4v(1-v) >= 1/2 for |2v - 1| <= sqrt(1/2)
 const STREAK_WIDTH_SHARE = (2 * STREAK_HALF_WIDTH * Math.sqrt(1 - Math.SQRT1_2)) / STREAK_WIDTH
 
+// A streak's states over its life, in the emitter's own space, and those at least half as opaque as at its start: the
+// streaks a frame shows.
 function windStreaks() {
   const em = emitterOf(WIND_PARTICLES)
   const draw = seeded(3)
   const states: Particle[] = []
   for (let i = 0; i < 400; i++) {
-    const d: Draws = { radius: draw(), around: draw(), speed: draw(), size: draw() }
-    // in the emitter's own space: it faces back, so the streak drifts along its forward
+    const d: Draws = { radius: draw(), around: draw(), speed: draw(), size: draw(), colour: draw() }
     states.push(...run(spawn(em, Vector3.Zero(), Quaternion.Identity(), d), em, frames(em.lifetime)))
   }
-  return { em, states }
+  const opacity = (p: Particle) => colourAt(p, em)[3]
+  const seen = states.filter((p) => opacity(p) >= 0.5 * opacity({ ...p, age: 0 }))
+  return { em, states, seen }
 }
-
-test("the wind's streaks start behind the wing at the glider's height, as the reference's do", () => {
-  const { side, behind, wing, out } = GLIDER_WIND
-  const { em, states } = windStreaks()
-  // a streak's quad is centred on its particle; its front end (towards the glider) is half its length nearer. The
-  // emitter sits `behind` the avatar facing back, turned `out` to its side, so a state `z` along the emitter's forward
-  // is `behind` + z cos(out) behind the avatar
-  const cos = Math.cos((out * Math.PI) / 180)
-  const fronts = states.filter((p) => p.age === 0)
-    .map((p) => behind + (p.position.z - (sizeAt(p, em) * STREAK_LENGTH_SHARE) / 2) * cos)
-  const m = median(fronts)
-  assert.ok(within(m, REFERENCE.gliderWind.seen.behindGlider, 0.1), `starts ${m} m behind`)
-  assert.ok(Math.abs(wing - REFERENCE.gliderWind.seen.height) <= 0.1, `at ${wing} m`)
-  assert.ok(side > 0)
-})
 
 {
-  const { em, states } = windStreaks()
-  const widths = states.map((p) => sizeAt(p, em) * STREAK_WIDTH_SHARE)
-  const lengths = states.map((p) => sizeAt(p, em) * STREAK_LENGTH_SHARE)
-  const w = median(widths)
-  const l = median(lengths)
+  const { em, states, seen } = windStreaks()
+  const w = median(seen.map((p) => sizeAt(p, em) * STREAK_WIDTH_SHARE))
+  const l = median(seen.map((p) => sizeAt(p, em) * STREAK_LENGTH_SHARE))
+  // both sides' streaks a second, times how long each shows
+  const showing = 2 * WIND_PARTICLES.rate! * em.lifetime * (seen.length / states.length)
   const ref = REFERENCE.gliderWind
-  const widthOk = Math.abs(w - ref.seen.width) <= 0.01
-  const lengthOk = within(l, ref.seen.length)
-  const lifeOk = Math.abs(WIND_PARTICLES.lifetime! - ref.code.lifetime) <= 0.1
-  const rateOk = Math.abs(GLIDER_WIND.rate - ref.code.rate) <= 1
-  const cases: [string, boolean, string][] = [
-    ['a streak is as thin as the reference\'s', widthOk, `streaks ${f3(w)} m wide (median, half opaque) vs ${ref.seen.width} m`],
-    ['a streak is as long as the reference\'s', lengthOk,
-      `streaks ${f2(l)} m long (median over their life, half opaque) vs ${ref.seen.length[0]} to ${ref.seen.length[1]} m`],
-    ['a streak lives as long as the reference\'s', lifeOk, `streaks live ${WIND_PARTICLES.lifetime} s vs ${ref.code.lifetime} s`],
-    ['the glider throws streaks as often as the reference\'s', rateOk,
-      `${GLIDER_WIND.rate} streaks a second (both sides) vs ${ref.code.rate} a second`],
-  ]
-  for (const [title, ok, gap] of cases) {
-    if (ok) test(`the wind: ${title}`, () => assert.ok(ok))
-    else test(`the wind: ${title}`, { todo: gap }, () => assert.ok(ok))
-  }
+  check('the wind: a streak is as thin as the reference\'s', Math.abs(w - ref.seen.width) <= 0.01,
+    `${f3(w)} m wide (median while it shows, half opaque) vs ${ref.seen.width} m`)
+  check('the wind: a streak is as long as the reference\'s', within(l, ref.seen.length),
+    `${f2(l)} m long (median while it shows, half opaque) vs ${ref.seen.length[0]} to ${ref.seen.length[1]} m`)
+  check('the wind: a streak lives as long as the reference\'s', Math.abs(em.lifetime - ref.code.lifetime) <= 0.1,
+    `${em.lifetime} s vs ${ref.code.lifetime} s`)
+  check('the wind: as many streaks show at once as the reference\'s', within(showing, ref.seen.streaks),
+    `${f2(showing)} at once (both sides) vs ${ref.seen.streaks[0]} to ${ref.seen.streaks[1]}`)
 }
+
+test('every known gap names a check', () => {
+  for (const name of KNOWN_GAPS) assert.ok(named.has(name), `no check named ${name}`)
+})

@@ -15,7 +15,7 @@ import { AIR_JUMP_SOUND, Foot, Footstep, STEPS } from '../src/sounds'
 import { AIR_JUMP_COOLDOWN, MAX_TICK_TIME } from '../src/constants'
 import { GlideProp } from '../src/glide-prop'
 import { initialVState } from '../src/vertical'
-import { DUST_TILES, LUMP_OPACITY, LUMP_SIZE, LUMP_WIDTH } from '../tools/textures'
+import { DUST_TILES, LUMP_OPACITY, LUMP_SIZE } from '../tools/textures'
 import { DT, model, Player } from './player'
 import { seeded } from './random'
 import { Heard, name, Scene, STEP } from './scene'
@@ -332,9 +332,6 @@ function counts(particles: PBParticleSystem): [number, number] {
   return [always, bursts.reduce((n, b) => n + b.count, 0)]
 }
 
-// m: the width of a lump, half opaque, at its full size, of a particle `size` m across (tools/textures.ts)
-const seenAcross = (size: number) => size * LUMP_WIDTH
-
 // The frame of the dust's sheet a particle shows `t` into its life (0 to 1), as the engine picks it: from its age,
 // wrapping past the last frame (crates/particle_system, sprite_sheet.wgsl).
 const frameAt = (particles: PBParticleSystem, t: number) =>
@@ -349,29 +346,21 @@ function lastFrameDrawn(particles: PBParticleSystem, fps: number, phase: number)
   return frameAt(particles, age / lifetime)
 }
 
-test('a puff of dust: 2 to 5 lumps of 0.12 to 0.26 m that rise 0.3 to 0.7 m and drift back about 1.5 to 2 m/s', () => {
+// The lumps' sizes against the reference's are locomotion-vfx-reference.test.ts's; how high they rise and how far
+// they drift next to the avatar, the render compare's.
+test('a puff of dust: 2 to 5 lumps thrown up and straight back, left where they were thrown', () => {
   const { particles, rotation } = DUST
   assert.deepEqual(counts(particles), [2, 5])
   assert.ok(particles.maxParticles! >= counts(particles)[1], 'room for every lump of a burst')
-  const { start: small, end: large } = particles.initialSize!
-  assert.ok(Math.abs(seenAcross(small) - 0.12) < 0.01, `${seenAcross(small)} m`)
-  assert.ok(Math.abs(seenAcross(large) - 0.26) < 0.01, `${seenAcross(large)} m`)
   assert.equal(particles.simulationSpace, PBParticleSystem_SimulationSpace.PSS_WORLD, 'left where they were thrown')
-  const lifetime = particles.lifetime!
   // along the cone's axis, the emitter's forward turned from the avatar's
   const axis = Vector3.rotate(Vector3.Forward(), rotation)
-  const { start, end } = particles.initialVelocitySpeed!
-  for (const speed of [start, end]) {
-    const rise: number = axis.y * speed * lifetime
-    assert.ok(rise >= 0.3 && rise <= 0.7, `rises ${rise} m at ${speed} m/s`)
-  }
-  const back: number = -axis.z * (start + end) / 2
-  assert.ok(back >= 1.5 && back <= 2, `drifts back at ${back} m/s`)
+  assert.ok(axis.y > 0 && axis.z < 0, `up and back: ${JSON.stringify(axis)}`)
   assert.ok(Math.abs(axis.x) < 1e-6, 'straight back')
   assert.deepEqual(FOOT_DUST.particles, particles, "a footstep's puff is the jump's")
 })
 
-test("every lump plays the dust's sheet once over its life: grown at once, held, then shrinking away", () => {
+test("every lump plays the dust's sheet once over its life: grown at once, held, then melting away", () => {
   for (const { particles } of [DUST, RING, FOOT_DUST, RUN_DUST]) {
     assert.equal(particles.texture?.src, DUST_SHEET.src)
     const { tilesX, tilesY, framesPerSecond } = particles.spriteSheet!
@@ -408,28 +397,18 @@ test("the dust is white, turning light blue as it goes, and opaque: the sheet's 
   assert.equal(end!.a, 1)
 })
 
-test("an air jump's ring: 20 white lumps of 0.29 m thrown out level for 0.2 s, 1.15 m across while still near their size", () => {
+// How wide the ring grows over time is the render compare's: its lumps melt as it widens.
+test("an air jump's ring: 20 white lumps of one size thrown out level from a disc at one speed", () => {
   const { particles, rotation } = RING
   assert.deepEqual(counts(particles), [20, 20])
   const { start: size, end: largest } = particles.initialSize!
   assert.equal(largest, size, 'all of one size')
-  assert.ok(Math.abs(seenAcross(size) - 0.29) < 0.01, `lumps of ${seenAcross(size)} m`)
   assert.equal(particles.colorOverTime, undefined, 'white to the end: the engine keeps a particle white without one')
   const { start: speed, end: fastest } = particles.initialVelocitySpeed!
   assert.equal(fastest, speed, 'all at one speed')
-  const lifetime = particles.lifetime!
   assert.ok(Vector3.distance(Vector3.rotate(Vector3.Forward(), rotation), Vector3.Up()) < 1e-6, 'a cone turned up')
   assert.ok(particles.shape?.$case === 'cone')
-  const { angle, radius } = particles.shape.cone
-  assert.equal(angle, 90, 'its rim particles leave level')
-  const across = (t: number) => 2 * (radius! + speed * t)
-  // the lumps are last seen well (most of their size, near opaque) at the end of this frame
-  let seen = 0
-  while (LUMP_SIZE[seen + 1] >= 0.7 && LUMP_OPACITY[seen + 1] >= 0.9) seen++
-  const late = (seen + 1) / DUST_FRAMES
-  assert.ok(late >= 0.5, `seen well for ${late} of their life`)
-  // 2.95 to 3.05 m/s
-  assert.ok(Math.abs(across(late * lifetime) - 1.15) <= 0.015, `${across(late * lifetime)} m across`)
+  assert.equal(particles.shape.cone.angle, 90, 'its rim particles leave level')
 })
 
 test('the emitters ride on the player: children of its entity at its feet, and a burst plays them where they are', () => {
@@ -673,12 +652,7 @@ test("a foot's two emitters play two puffs at a time: a third step on the same f
 test("a running step's puff has a lump more always, 3 to 6, from the run's own two emitters on the foot", () => {
   const strip = (p: PBParticleSystem) => ({ ...p, bursts: undefined, maxParticles: undefined, initialSize: undefined })
   assert.deepEqual(strip(RUN_DUST.particles), strip(FOOT_DUST.particles), "otherwise the walk's puff")
-  // the run's lumps as large as the 0.16 to 0.26 m lumps of the run it matches; the walk's start smaller, at 0.12 m
-  const seen = ({ initialSize }: PBParticleSystem) => [seenAcross(initialSize!.start), seenAcross(initialSize!.end)]
-  const [runLeast, runMost] = seen(RUN_DUST.particles)
-  assert.ok(runLeast >= 0.16 && runMost <= 0.26, `the run's lumps, ${runLeast} to ${runMost} m`)
-  const [walkLeast, walkMost] = seen(FOOT_DUST.particles)
-  assert.ok(Math.abs(walkLeast - 0.12) < 0.01 && Math.abs(walkMost - 0.26) < 0.01, `the walk's, ${walkLeast} to ${walkMost} m`)
+  // its lumps' sizes against the reference's run are locomotion-vfx-reference.test.ts's
   assert.deepEqual([RUN_DUST.rotation, RUN_DUST.poolSize], [FOOT_DUST.rotation, FOOT_DUST.poolSize])
   assert.deepEqual(counts(FOOT_DUST.particles), [2, 5])
   assert.deepEqual(counts(RUN_DUST.particles), [3, 6])
@@ -734,7 +708,7 @@ test("the glider's wind waits stopped in two emitters by the glider's wing, 2.6 
   assert.deepEqual(sides, [-GLIDER_WIND.side, GLIDER_WIND.side])
 })
 
-test("the glider's wind blows three streaks a second, the first as it starts, and holds every streak it blows", () => {
+test("the glider's wind blows its rate from both sides, the first streak as it starts, and holds every streak it blows", () => {
   const { rate, bursts, lifetime, maxParticles, loop } = WIND_PARTICLES
   assert.equal(2 * rate!, GLIDER_WIND.rate)
   assert.deepEqual(bursts?.values, [{ time: 0, count: 1 }], 'the first streak as the wind starts')
