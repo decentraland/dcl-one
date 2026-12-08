@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Room, RoomEvent as RoomEventEnum } from "livekit-client";
 
-import { sessionOf, withRetries } from "./session";
+import { sessionOf } from "./session";
 
 // The string values of livekit-client's RoomEvent members this module listens to.
 const RoomEvent = {
@@ -126,32 +126,5 @@ describe("sessionOf", () => {
     expect(await s.setScreenShare(true)).toBe(true);
     room.localParticipant.setScreenShareEnabled.mockResolvedValueOnce(undefined);
     expect(await s.setScreenShare(false)).toBe(true);
-  });
-});
-
-describe("withRetries", () => {
-  it("runs again after each failure, waiting in between, and answers the first success", async () => {
-    const run = vi.fn<() => Promise<string>>().mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce("joined");
-    const wait = vi.fn(async () => {});
-    expect(await withRetries(run, { retries: 2, wait })).toBe("joined");
-    expect(run).toHaveBeenCalledTimes(2);
-    expect(wait).toHaveBeenCalledTimes(1);
-  });
-
-  it("throws the last failure once the retries are used up, and at once with none", async () => {
-    const run = vi.fn<() => Promise<string>>().mockRejectedValue(new Error("refused"));
-    await expect(withRetries(run, { retries: 2, wait: async () => {} })).rejects.toThrow("refused");
-    expect(run).toHaveBeenCalledTimes(3);
-    run.mockClear();
-    await expect(withRetries(run, { retries: 0, wait: async () => {} })).rejects.toThrow("refused");
-    expect(run).toHaveBeenCalledTimes(1);
-  });
-
-  it("stops retrying when aborted during the wait", async () => {
-    const abort = new AbortController();
-    const run = vi.fn<() => Promise<string>>().mockRejectedValue(new Error("offline"));
-    const wait = vi.fn(async () => abort.abort());
-    await expect(withRetries(run, { retries: 5, wait, signal: abort.signal })).rejects.toThrow("offline");
-    expect(run).toHaveBeenCalledTimes(1);
   });
 });

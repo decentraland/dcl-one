@@ -314,7 +314,7 @@ describe("castMachine \u{2014} a real session (goLive, stopShare, SHARE_ENDED)",
     expect(goLive.mock.calls[0][0]).toMatchObject({ token: "stream-key-123", identity: "Ada" });
     expect(actor.getSnapshot().context.credentials).toEqual(CREDS);
     const liveCall = track.mock.calls.find((c) => c[0] === CAST_EVENTS.wentLive);
-    expect(liveCall?.[1]).toEqual({ room_id: "scene-room", stub: false });
+    expect(liveCall?.[1]).toEqual({ room_id: "scene-room", stub: false, rejoin: false });
   });
 
   it("a refused join returns to preview with the reason, and a retry joins", async () => {
@@ -378,6 +378,58 @@ describe("castMachine \u{2014} a real session (goLive, stopShare, SHARE_ENDED)",
     expect(actor.getSnapshot().context.rejoining).toBe(false);
     expect(actor.getSnapshot().context.connectionLost).toBe(false);
     expect(names(track)).toContain(CAST_EVENTS.connectionLost);
+    // One go-live for the cast; the rejoin is told apart.
+    const lives = track.mock.calls.filter((c) => c[0] === CAST_EVENTS.wentLive).map((c) => c[1]);
+    expect(lives).toEqual([
+      { room_id: "scene-room", stub: false, rejoin: false },
+      { room_id: "scene-room", stub: false, rejoin: true },
+    ]);
+
+    // The share did not come back: that is kept until the streamer shares again.
+    expect(actor.getSnapshot().context.shareDropped).toBe(true);
+    actor.send({ type: "TOGGLE_SCREENSHARE" });
+    await waitFor(actor, (s) => s.matches({ live: "sharing" }));
+    expect(actor.getSnapshot().context.shareDropped).toBe(false);
+  });
+
+  it("a rejoin without a share drops none, and a dropped share's notice can be dismissed", async () => {
+    const goLive = vi.fn<GoLiveFn>(async () => CREDS);
+    const actor = await toPreview(goLive, vi.fn(), { shareScreen: async () => ({ published: true }) });
+    actor.send({ type: "JOIN" });
+    await waitFor(actor, (s) => s.matches({ live: "idle" }));
+    actor.send({ type: "CONNECTION_LOST" });
+    await waitFor(actor, (s) => s.matches({ live: "idle" }));
+    expect(actor.getSnapshot().context.shareDropped).toBe(false);
+
+    actor.send({ type: "TOGGLE_SCREENSHARE" });
+    await waitFor(actor, (s) => s.matches({ live: "sharing" }));
+    actor.send({ type: "CONNECTION_LOST" });
+    await waitFor(actor, (s) => s.matches({ live: "idle" }));
+    expect(actor.getSnapshot().context.shareDropped).toBe(true);
+    actor.send({ type: "DISMISS_SHARE_DROPPED" });
+    expect(actor.getSnapshot().context.shareDropped).toBe(false);
+  });
+
+  it("LEAVE during a rejoin stops it and ends the cast", async () => {
+    const track = vi.fn();
+    const signals: Array<AbortSignal | undefined> = [];
+    const goLive = vi
+      .fn<GoLiveFn>()
+      .mockResolvedValueOnce(CREDS)
+      .mockImplementationOnce(({ signal }) => {
+        signals.push(signal);
+        return new Promise(() => {});
+      });
+    const actor = await toPreview(goLive, track);
+    actor.send({ type: "JOIN" });
+    await waitFor(actor, (s) => s.matches({ live: "idle" }));
+    actor.send({ type: "CONNECTION_LOST" });
+    await waitFor(actor, () => signals.length === 1);
+    actor.send({ type: "LEAVE" });
+    await waitFor(actor, (s) => s.matches("ended"));
+    expect(signals[0]?.aborted).toBe(true);
+    expect(actor.getSnapshot().context.connectionLost).toBe(false);
+    expect(names(track)).toContain(CAST_EVENTS.ending);
   });
 
   it("a rejoin that fails lands on preview with its reason, and JOIN joins again", async () => {

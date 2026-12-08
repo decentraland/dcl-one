@@ -193,23 +193,6 @@ export async function joinCast(
   return session;
 }
 
-/** Runs `run`, and after a failure runs it again once `wait` settles, up to `retries` more
- * times. The last failure is thrown; an aborted `signal` stops the retries. */
-export async function withRetries<T>(
-  run: () => Promise<T>,
-  opts: { retries: number; wait: () => Promise<void>; signal?: AbortSignal },
-): Promise<T> {
-  for (let attempt = 0; ; attempt += 1) {
-    try {
-      return await run();
-    } catch (error) {
-      if (attempt >= opts.retries || opts.signal?.aborted) throw error;
-      await opts.wait();
-      if (opts.signal?.aborted) throw error;
-    }
-  }
-}
-
 /** Which of the camera and microphone this browser may open, each asked for on its own so a
  * machine without a camera still streams its microphone and screen. */
 export async function probeDevices(): Promise<Publish> {

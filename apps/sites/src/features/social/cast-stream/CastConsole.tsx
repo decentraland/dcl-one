@@ -150,9 +150,15 @@ function CastConsoleInner({
   const bindShareEnded = live?.bindShareEnded;
   useEffect(() => bindShareEnded?.(() => send({ type: "SHARE_ENDED" })), [bindShareEnded, send]);
   const bindConnectionLost = live?.bindConnectionLost;
+  // Bound only while live, the one state that acts on a lost room: binding reports a room that
+  // is already gone, and an earlier state would drop that.
+  const isLive = state.matches("live");
   useEffect(
-    () => bindConnectionLost?.((removed) => send({ type: "CONNECTION_LOST", removed })),
-    [bindConnectionLost, send],
+    () =>
+      isLive
+        ? bindConnectionLost?.((removed) => send({ type: "CONNECTION_LOST", removed }))
+        : undefined,
+    [bindConnectionLost, send, isLive],
   );
 
   const value = state.matches("live") ? "live" : (state.value as string);
@@ -256,8 +262,10 @@ function CastConsoleInner({
                   {
                     id: "rejoin",
                     title: "Reconnecting your cast\u{2026}",
-                    message:
-                      "The connection to the scene was lost. Joining again with your microphone and camera as they were.",
+                    message: state.context.shareDropped
+                      ? "The connection to the scene was lost. Joining again with your microphone and camera as they were. Your screen share stopped: share it again once you are back."
+                      : "The connection to the scene was lost. Joining again with your microphone and camera as they were.",
+                    action: { label: "Leave", onClick: () => send({ type: "LEAVE" }) },
                   },
                 ]
               : []
@@ -300,6 +308,21 @@ function CastConsoleInner({
                     title: live.deviceError.title,
                     message: live.deviceError.message,
                     onDismiss: live.dismissDeviceError,
+                  },
+                ]
+              : []),
+            ...(state.context.shareDropped
+              ? [
+                  {
+                    id: "share-dropped",
+                    title: "Your screen share stopped",
+                    message:
+                      "The cast reconnected without your screen. Share it again so viewers can see it.",
+                    action: {
+                      label: "Share screen",
+                      onClick: () => send({ type: "TOGGLE_SCREENSHARE" }),
+                    },
+                    onDismiss: () => send({ type: "DISMISS_SHARE_DROPPED" }),
                   },
                 ]
               : []),
