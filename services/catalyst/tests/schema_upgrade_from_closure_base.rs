@@ -128,6 +128,16 @@ fn expected_pending_steps() -> Vec<&'static str> {
             "0116_rate_limit_buckets_unlogged",
             "0117_land_authz_token_rank",
             "0118_builder_terms_forward_claim",
+            "0119_shop_trade_item_contract",
+            "0120_stripe_dispute_identity",
+            "0121_shop_land_listing_map_mana",
+            "0122_shop_nft_autovacuum",
+            "0123_shop_land_listing_geography",
+            "0125_shop_land_listing_minted_at",
+            "0126_credits_card_admission",
+            "0127_credits_card_evidence",
+            "0128_shop_account_listing_legacy_price",
+            "0129_content_deleter_queue_any_status",
         ])
         .collect()
 }
@@ -817,7 +827,12 @@ async fn a_database_stamped_with_the_closure_base_upgrades_to_head_with_its_rows
         captcha_after.0, captcha_before,
         "migration keeps the live answer, expiry and consumption state"
     );
-    let wallet_after:serde_json::Value=sqlx::query_scalar("SELECT to_jsonb(w) FROM credits.wallets w WHERE address='0x2222222222222222222222222222222222222222'").fetch_one(pool).await.unwrap();
+    let mut wallet_after:serde_json::Value=sqlx::query_scalar("SELECT to_jsonb(w) FROM credits.wallets w WHERE address='0x2222222222222222222222222222222222222222'").fetch_one(pool).await.unwrap();
+    assert_eq!(
+        wallet_after.as_object_mut().unwrap().remove("enrolled_at"),
+        Some(serde_json::Value::Null),
+        "an existing wallet supplies no historical enrollment date"
+    );
     assert_eq!(
         wallet_before, wallet_after,
         "new goal relations never alter paid balances"
@@ -967,6 +982,17 @@ async fn a_database_stamped_with_the_closure_base_upgrades_to_head_with_its_rows
             .is_empty(),
         "a second run applies nothing"
     );
+    // Storage parameters are tuning, never a gap serve refuses over; a step
+    // that sets them must still leave what the bootstrap's `WITH (...)` says.
+    let Some(fresh) = with_schema(catalyst::db::SCHEMA_SQL).await else {
+        return;
+    };
+    assert_eq!(
+        storage_parameters(pool).await,
+        storage_parameters(&fresh.pool).await,
+        "an upgraded database's storage parameters match a fresh one's"
+    );
+    fresh.drop().await;
     let photo_after_replay: (serde_json::Value, Option<String>, Option<String>) = sqlx::query_as(
         "SELECT to_jsonb(image)-'original_filename'-'image_content_type', original_filename, image_content_type \
          FROM camera_reel.images image WHERE id=$1",
@@ -2308,6 +2334,19 @@ fn linked_publications_release() -> String {
         "/schemas/releases/builder-linked-publications-retired.sql"
     ))
     .replace("\\set ON_ERROR_STOP on\n", "")
+}
+
+/// Every relation's storage parameters (`reloptions`), by name.
+async fn storage_parameters(pool: &PgPool) -> Vec<(String, String)> {
+    sqlx::query_as(
+        "SELECT c.oid::regclass::text, c.reloptions::text FROM pg_class c \
+         JOIN pg_namespace n ON n.oid = c.relnamespace \
+         WHERE c.reloptions IS NOT NULL AND n.nspname !~ '^pg_' AND n.nspname <> 'information_schema' \
+         ORDER BY 1",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
 }
 
 /// The columns, constraints and indexes of `tables`, as the catalog shows

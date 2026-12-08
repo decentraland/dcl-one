@@ -659,7 +659,29 @@ impl Jobs {
         Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
     {
         let task = fixed_periodic_body(cfg.interval, task);
-        self.spawn_periodic_boxed(name.into(), cfg, task)
+        self.spawn_periodic_boxed(name.into(), cfg, task, None)
+    }
+
+    /// Run on a shared monotonic schedule. A missed tick never builds an unbounded queue.
+    pub fn spawn_periodic_at<F, Fut>(
+        &self,
+        name: impl Into<String>,
+        start: tokio::time::Instant,
+        interval: Duration,
+        task: F,
+    ) -> CancellationToken
+    where
+        F: FnMut(JobContext) -> Fut + Send + 'static,
+        Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
+    {
+        let mut ticks = tokio::time::interval_at(start, interval);
+        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        self.spawn_periodic_boxed(
+            name.into(),
+            PeriodicCfg::every(interval),
+            fixed_periodic_body(interval, task),
+            Some(ticks),
+        )
     }
 
     fn spawn_periodic_boxed(
@@ -667,11 +689,14 @@ impl Jobs {
         name: String,
         cfg: PeriodicCfg,
         task: JobBody<Duration>,
+        ticks: Option<tokio::time::Interval>,
     ) -> CancellationToken {
         let log_name = name.clone();
         let cfg = self.periodic_cfg(cfg);
         let task = Arc::new(tokio::sync::Mutex::new(task));
-        self.spawn(name, move |ctx| run_periodic(ctx, log_name, cfg, task))
+        self.spawn(name, move |ctx| {
+            run_periodic(ctx, log_name, cfg, task, ticks)
+        })
     }
 
     /// [`Jobs::spawn_periodic`] under `parent` (see [`Jobs::spawn_scoped`]).
@@ -701,7 +726,7 @@ impl Jobs {
         let cfg = self.periodic_cfg(cfg);
         let task = Arc::new(tokio::sync::Mutex::new(task));
         self.spawn_with_token(name, parent.cancel.child_token(), false, move |ctx| {
-            run_periodic(ctx, log_name, cfg, task)
+            run_periodic(ctx, log_name, cfg, task, None)
         })
     }
 
@@ -748,7 +773,9 @@ impl Jobs {
         let task = Arc::new(tokio::sync::Mutex::new(task));
         self.spawn_leased_boxed(
             name,
-            boxed_body(move |ctx| run_periodic(ctx, log_name.clone(), cfg.clone(), task.clone())),
+            boxed_body(move |ctx| {
+                run_periodic(ctx, log_name.clone(), cfg.clone(), task.clone(), None)
+            }),
         )
     }
 
@@ -836,6 +863,7 @@ async fn run_periodic(
     log_name: String,
     cfg: PeriodicCfg,
     task: Arc<tokio::sync::Mutex<JobBody<Duration>>>,
+    mut ticks: Option<tokio::time::Interval>,
 ) -> anyhow::Result<()> {
     let metrics = instrumentation::PeriodicJob::new(&log_name);
     let first_delay = cfg.first_delay(&log_name);
@@ -844,7 +872,7 @@ async fn run_periodic(
         first_pass_in_ms = millis(first_delay),
         "periodic job armed"
     );
-    if !sleep_or_cancel(&ctx.cancel, first_delay).await {
+    if ticks.is_none() && !sleep_or_cancel(&ctx.cancel, first_delay).await {
         return Ok(());
     }
     tracing::info!(
@@ -855,6 +883,9 @@ async fn run_periodic(
     let mut pass: u64 = 0;
     let mut failures: u32 = 0;
     loop {
+        if let Some(ticks) = ticks.as_mut() {
+            tokio::select! { biased; _ = ctx.cancel.cancelled() => return Ok(()), _ = ticks.tick() => {} }
+        }
         pass += 1;
         let started = tokio::time::Instant::now();
         let version = ctx.trace.lock().progress_version;
@@ -909,7 +940,7 @@ async fn run_periodic(
             }
         };
         ctx.pass_done();
-        if !sleep_or_cancel(&ctx.cancel, wait).await {
+        if ticks.is_none() && !sleep_or_cancel(&ctx.cancel, wait).await {
             return Ok(());
         }
     }
@@ -2094,6 +2125,39 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn aligned_periodic_jobs_rejoin_the_schedule_after_a_slow_pass() {
+        let jobs = Jobs::new();
+        let (tx, mut rx) = unbounded_channel();
+        let start = tokio::time::Instant::now();
+        let interval = Duration::from_secs(5);
+        for (name, delay) in [("slow", Duration::from_secs(7)), ("fast", Duration::ZERO)] {
+            let tx = tx.clone();
+            let mut first = true;
+            jobs.spawn_periodic_at(name, start, interval, move |_| {
+                let tx = tx.clone();
+                let slow = std::mem::take(&mut first);
+                async move {
+                    tx.send((name, start.elapsed())).unwrap();
+                    if slow {
+                        tokio::time::sleep(delay).await;
+                    }
+                    Ok(())
+                }
+            });
+        }
+        let mut aligned = Vec::new();
+        for _ in 0..6 {
+            let (name, elapsed) = rx.recv().await.unwrap();
+            if elapsed == 2 * interval {
+                aligned.push(name);
+            }
+        }
+        aligned.sort_unstable();
+        assert_eq!(aligned, ["fast", "slow"]);
+        jobs.shutdown(Duration::from_secs(1)).await;
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn periodic_sleeps_the_interval_after_each_pass() {
         let jobs = Jobs::new();
         let start = tokio::time::Instant::now();
@@ -2349,7 +2413,7 @@ mod lease_tests {
         LeaseSettings {
             namespace: format!("test-{namespace}-{}", uuid::Uuid::new_v4().simple()),
             poll: Duration::from_millis(100),
-            keepalive: Duration::from_millis(100),
+            keepalive: Duration::from_secs(3),
         }
     }
 
@@ -3026,11 +3090,13 @@ mod lease_tests {
         let Some(pool) = catalyst_db::scratch::pool(6).await else {
             return;
         };
-        let settings = settings("busy-race");
+        let settings = unhurried("busy-race");
         let leases = Arc::new(Leases::new(pool.clone(), settings.clone()));
         let held = leases.try_acquire("a").await.unwrap().expect("free lease");
 
-        // A call holds the session past the keepalive.
+        // A call holds the session past the keepalive. Only the keeper's wait
+        // for the session runs on the paused clock: the hook resumes it before
+        // any statement, which the server bounds in real time.
         let (free_tx, free_rx) = tokio::sync::oneshot::channel::<()>();
         let (busy_tx, busy_rx) = tokio::sync::oneshot::channel::<()>();
         let holder = tokio::spawn({
@@ -3047,12 +3113,14 @@ mod lease_tests {
         *leases.between_lose_and_mark.lock() = Some(Box::pin({
             let leases = leases.clone();
             async move {
+                tokio::time::resume();
                 free_tx.send(()).unwrap();
                 holder.await.unwrap();
                 let x = leases.try_acquire("x").await.unwrap().expect("free lease");
                 let _ = x_tx.send(x);
             }
         }));
+        tokio::time::pause();
         leases.keepalive_once().await;
         assert!(held.lost().is_cancelled());
         let x = x_rx.await.unwrap();
@@ -3144,11 +3212,20 @@ mod lease_tests {
             .connect_with(options.host("127.0.0.1").port(port))
             .await
             .unwrap();
-        let leases = Arc::new(Leases::new(relayed, settings("silent")));
+        let settings = unhurried("silent");
+        let leases = Arc::new(Leases::new(relayed, settings.clone()));
         let held = leases.try_acquire("a").await.unwrap().expect("free lease");
 
+        // Silent, the relay never answers: the statement ends only at the
+        // client's bound, which the paused clock reaches without waiting it out.
         frozen.store(true, Ordering::SeqCst);
-        let polled = tokio::time::timeout(Duration::from_secs(5), leases.try_acquire("b")).await;
+        tokio::time::pause();
+        let polled = tokio::time::timeout(
+            settings.keepalive + Duration::from_secs(1),
+            leases.try_acquire("b"),
+        )
+        .await;
+        tokio::time::resume();
         assert!(
             matches!(polled, Ok(Err(_))),
             "the lock statement must fail within the keepalive"

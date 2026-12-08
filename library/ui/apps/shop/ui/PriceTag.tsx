@@ -3,11 +3,11 @@
 // through after them; MANA with the MANA mark of its network (Polygon unless `network` says Ethereum, as a NAME's
 // resale does); or the reason there is no price.
 
+import { ShopManaMark } from '@dcl/one-ui'
 import { formatCredits, formatCreditsFull } from '@shop/checkout/lib/currency'
 import { CreditMark } from '@shop-host'
 import type { CardPrice } from '@shop/discovery/cardPrice'
 import { formatMana } from '@shop/model/money'
-import { ShopManaMark } from '@dcl/one-ui'
 import creditsCoin from '../assets/modal/credits-coin.svg'
 import styles from './PriceTag.module.css'
 
@@ -22,6 +22,7 @@ export function PriceTag({
   coin?: 'mark' | 'full'
   network?: 'ethereum' | 'polygon'
 }): React.JSX.Element {
+  const manaMark = <ShopManaMark size={size} network={network} />
   switch (price.kind) {
     case 'credits':
       return (
@@ -39,14 +40,14 @@ export function PriceTag({
     case 'mana':
       return (
         <span title={`${formatMana(price.mana, { group: true })} MANA`}>
-          <ShopManaMark size={size} network={network} />
+          {manaMark}
           {formatMana(price.mana, { group: true, decimals: 2 })}
         </span>
       )
     case 'manaAtCheckout':
       return (
         <span>
-          <ShopManaMark size={size} network={network} />
+          {manaMark}
           MANA
         </span>
       )
