@@ -539,8 +539,9 @@ const EXCLUSIVE_LOCK_TIMEOUT: &str = "5s";
 /// (the catalyst crate's upgrade tests apply every step on main from an old
 /// schema). A statement whose table the set misses then panics instead of
 /// taking the bound, and after each statement every lock above ROW
-/// EXCLUSIVE the run holds on a table that predates it must be one the set
-/// covers ([`uncovered_locks`]).
+/// EXCLUSIVE it took on a table that predates the run must be one the set
+/// covers ([`uncovered_locks`]). A lock the run held before the statement
+/// (a schema release, the ledger's creation) isn't the statement's.
 const STRICT_LOCKS: bool = cfg!(any(test, feature = "test-support"));
 
 /// The forms a step may take. Additive only: a step adds a column (with `IF
@@ -1732,6 +1733,13 @@ async fn run_step_statement(
             );
         }
     }
+    // What the run already holds outside the set (a schema release, the
+    // ledger's creation) isn't this statement's.
+    let before = if strict {
+        uncovered_locks(conn, set, made).await?
+    } else {
+        Vec::new()
+    };
     if words(stmt).first().is_some_and(|w| upper(w) == "UPDATE") {
         sqlx::raw_sql(sqlx::AssertSqlSafe(stmt.to_owned()))
             .execute(&mut *conn)
@@ -1740,7 +1748,11 @@ async fn run_step_statement(
         run_exclusive(conn, stmt).await?;
     }
     if strict {
-        let missed = uncovered_locks(conn, set, made).await?;
+        let missed: Vec<_> = uncovered_locks(conn, set, made)
+            .await?
+            .into_iter()
+            .filter(|lock| !before.contains(lock))
+            .collect();
         assert!(
             missed.is_empty(),
             "step {step}: the statement took locks the up-front set doesn't cover: {missed:?}\n{stmt}"

@@ -142,8 +142,10 @@ the data and its operations.
    fails with lock_not_available (55P03) and records nothing, never waiting
    without a bound. The tests check the targets against the server: in them
    a predicted miss fails the run, and after each statement every lock above
-   ROW EXCLUSIVE the run holds on a table that was there before it must be
-   one the set covers. The upgrade test applies every step on main that way.
+   ROW EXCLUSIVE it took on a table that was there before the run must be
+   one the set covers; a lock the run held before the statement (a schema
+   release, the ledger's creation) isn't the statement's. The upgrade tests
+   apply every step on main that way.
    The set is taken before the first step because a statement that locked
    its table only when the run reached it would hold every table the earlier
    statements locked while it waited: a step that adds columns to two busy

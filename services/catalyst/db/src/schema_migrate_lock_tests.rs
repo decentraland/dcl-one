@@ -1065,6 +1065,59 @@ async fn a_strict_run_fails_on_a_lock_the_targets_miss() {
     db.drop().await;
 }
 
+/// A strict run charges a statement only with the locks it took: one the run
+/// held before it (here ACCESS EXCLUSIVE on `ul.b`, as a schema release or
+/// the ledger's creation takes) passes a statement that takes nothing, and
+/// the next statement's own miss still fails, naming only its table.
+#[tokio::test]
+async fn a_strict_run_charges_a_statement_only_with_the_locks_it_took() {
+    let Some(db) = fixture("uf-strict-before").await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let outcome = tokio::spawn(async move {
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::raw_sql("LOCK TABLE ul.b IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        run_step_statement(
+            &mut tx,
+            "9353_after_a_release",
+            "SELECT 1",
+            &StepStatement::Plain,
+            &[],
+            &HashSet::new(),
+            true,
+        )
+        .await
+        .unwrap();
+        let _ = run_step_statement(
+            &mut tx,
+            "9354_missed",
+            "LOCK TABLE ul.a IN SHARE MODE",
+            &StepStatement::Plain,
+            &[],
+            &HashSet::new(),
+            true,
+        )
+        .await;
+    })
+    .await;
+    let panic = outcome
+        .expect_err("the second statement's miss panics")
+        .into_panic();
+    let message = panic.downcast_ref::<String>().cloned().unwrap_or_default();
+    assert!(
+        message.contains("step 9354_missed")
+            && message.contains("ul.a")
+            && message.contains("ShareLock")
+            && !message.contains("ul.b"),
+        "{message}"
+    );
+    db.drop().await;
+}
+
 /// R2: a statement whose lock the targets miss waits at most the bound in
 /// production too, not the session's own `lock_timeout` (none here).
 #[tokio::test]
