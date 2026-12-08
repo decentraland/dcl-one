@@ -807,7 +807,7 @@ fn start_video_outputs(
             .entity(entity)
             .try_insert(SelectedHtmlMediaEntity(adopt(&output.0)));
     }
-    if attach_automatic.is_none() && attach_selected.is_none() {
+    if start_automatic.is_none() && start_selected.is_none() {
         info!(
             "cast-switch: nothing to attach for track {} ({entity}): active={} shown={shown} has_automatic={has_automatic} selected={} has_selected={has_selected}",
             track.sid(),
@@ -909,11 +909,11 @@ fn queue_frame_copy(
     let mut update = |output: &mut HtmlMediaEntity,
                       transmitter: Option<&ActiveTransmitter>,
                       sizes_image: bool| {
-        if let Some(transmitter) = transmitter
-            && output.element_state.has_changed().unwrap_or(false)
-        {
-            let element_state = *output.element_state.borrow_and_update();
-            apply_element_state(transmitter, element_state);
+        if let Some(transmitter) = transmitter {
+            if output.element_state.has_changed().unwrap_or(false) {
+                let element_state = *output.element_state.borrow_and_update();
+                apply_element_state(transmitter, element_state);
+            }
         }
         let mut frame = false;
         while let Ok(data) = output.video.try_recv() {

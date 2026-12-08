@@ -12,7 +12,7 @@ import { CatalystError } from "@/data/lib/catalyst/client";
 
 import CastConsole, { type LiveBindings } from "./CastConsole";
 import type { RoomLoss } from "../cast-live/session";
-import type { GoLiveFn, RequestPermissionsFn, ResolveTokenFn } from "./machine";
+import { MAX_AUTO_REJOINS, type GoLiveFn, type RequestPermissionsFn, type ResolveTokenFn } from "./machine";
 
 const INFO = { placeName: "Test Plaza", placeId: "p1", location: "1,2", isWorld: false };
 const CREDENTIALS = { url: "wss://livekit.test", token: "jwt", roomId: "room-1", identity: "Ada" };
@@ -31,7 +31,7 @@ function setup(
   );
   const goLive = vi.fn<GoLiveFn>(opts.goLive ?? (async () => CREDENTIALS));
   // The room's loss, as the page reports it: bound only while live.
-  const room: { lose?: (removed: boolean) => void } = {};
+  const room: { lose?: (reason: RoomLoss) => void } = {};
   const shareScreen = vi.fn(async () => ({ published: true }));
   const endCast = vi.fn(async () => {});
   const live: LiveBindings = {
@@ -141,10 +141,15 @@ describe("the Cast speaker page", () => {
     const disconnected = setup({ live: { bindConnectionLost: (onLost) => ((lost = onLost), () => {}) } });
     fireEvent.click(await screen.findByRole("button", { name: "JOIN NOW" }));
     await screen.findByRole("button", { name: "Leave stream" });
+    // Exhaust automatic network rejoins so the page lands on the ended disconnect card.
+    for (let i = 0; i < MAX_AUTO_REJOINS; i++) {
+      act(() => lost("network"));
+      await screen.findByRole("button", { name: "Leave stream" });
+    }
     act(() => lost("network"));
     fireEvent.click(await screen.findByRole("button", { name: "Rejoin" }));
     fireEvent.click(await screen.findByRole("button", { name: "JOIN NOW" }));
-    await waitFor(() => expect(disconnected.goLive).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(disconnected.goLive).toHaveBeenCalledTimes(2 + MAX_AUTO_REJOINS));
   });
 
   it.each([
@@ -180,6 +185,12 @@ describe("the Cast speaker page", () => {
     setup({ live: { bindConnectionLost: (onLost) => ((lost = onLost), () => {}) } });
     fireEvent.click(await screen.findByRole("button", { name: "JOIN NOW" }));
     await screen.findByRole("button", { name: "Leave stream" });
+    if (reason === "network") {
+      for (let i = 0; i < MAX_AUTO_REJOINS; i++) {
+        act(() => lost("network"));
+        await screen.findByRole("button", { name: "Leave stream" });
+      }
+    }
     act(() => lost(reason));
     const card = screen.getByRole("alertdialog", { name: title });
     expect(screen.queryAllByRole("button", { name: "Rejoin" })).toHaveLength(rejoin);
@@ -220,7 +231,7 @@ describe("the Cast speaker page", () => {
     setup({ live: { reconnecting: true } });
     fireEvent.click(await screen.findByRole("button", { name: "JOIN NOW" }));
     await screen.findByRole("button", { name: "Leave stream" });
-    expect(screen.getByText(/Your viewers do not receive your Cast/).closest('[role="status"]')).not.toBeNull();
+    expect(screen.getByText(/Viewers cannot see or hear you until the connection is back/).closest('[role="status"]')).not.toBeNull();
     expect(screen.queryByText("LIVE")).toBeNull();
   });
 });
@@ -254,7 +265,7 @@ describe("the Cast speaker page while live", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Share screen" }));
     await screen.findByRole("button", { name: "Stop sharing" });
 
-    act(() => room.lose?.(false));
+    act(() => room.lose?.("network"));
     expect(await screen.findByText("Reconnecting your cast\u{2026}")).toBeTruthy();
     expect(screen.getByText(/Your screen share stopped: share it again/)).toBeTruthy();
     expect(goLive).toHaveBeenCalledTimes(2);
@@ -278,7 +289,7 @@ describe("the Cast speaker page while live", () => {
     });
     fireEvent.click(await screen.findByRole("button", { name: "JOIN NOW" }));
     await screen.findByRole("button", { name: "Leave stream" });
-    act(() => room.lose?.(false));
+    act(() => room.lose?.("network"));
     const rejoin = await screen.findByText("Reconnecting your cast\u{2026}");
     expect(rejoin.textContent).not.toContain("screen share");
     fireEvent.click(screen.getByRole("button", { name: "Leave" }));
@@ -290,8 +301,8 @@ describe("the Cast speaker page while live", () => {
     const { goLive, room } = setup();
     fireEvent.click(await screen.findByRole("button", { name: "JOIN NOW" }));
     await screen.findByRole("button", { name: "Leave stream" });
-    act(() => room.lose?.(true));
-    expect(await screen.findByText("Your cast was closed")).toBeTruthy();
+    act(() => room.lose?.("removed"));
+    expect(await screen.findByText("You were removed from this Cast")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Rejoin" })).toBeNull();
     expect(goLive).toHaveBeenCalledTimes(1);
   });

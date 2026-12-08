@@ -273,7 +273,14 @@ function unlessAborted<T>(signal: AbortSignal, run: () => Promise<T>): Promise<T
 /** The server's own words for a refusal (a 4xx with a message): they are for the person. None
  * for any other error, whose text is not. */
 function refusalWords(e: unknown): string | undefined {
-  return e instanceof CatalystError && e.serverMessage && e.status >= 400 && e.status < 500 ? e.message : undefined;
+  if (e instanceof CatalystError) {
+    return e.serverMessage && e.status >= 400 && e.status < 500 ? e.message : undefined;
+  }
+  if (e instanceof Error && e.message) {
+    const status = (e as { status?: unknown }).status;
+    if (typeof status === "number" && status >= 400 && status < 500) return e.message;
+  }
+  return undefined;
 }
 
 /** What the page says when the browser gives no camera and no microphone: the person or the
@@ -704,6 +711,9 @@ export const castMachine = setup({
           actions: assign({
             connectionLost: false,
             lossReason: undefined,
+            rejoining: false,
+            shareDropped: false,
+            rejoins: 0,
             screenSharing: false,
             screenShareFailed: false,
           }),

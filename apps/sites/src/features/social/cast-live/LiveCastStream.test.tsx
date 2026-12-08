@@ -43,6 +43,7 @@ vi.mock("./session", async (original) => ({
 }));
 
 import LiveCastStream from "./LiveCastStream";
+import { MAX_AUTO_REJOINS } from "../cast-stream/machine";
 
 /** The streamer page after a click on JOIN NOW, live in its room. */
 async function live() {
@@ -80,6 +81,13 @@ describe("the Cast streamer page", () => {
     { reason: "network", title: "Your cast was disconnected", rejoin: true },
   ] as const)("shows \"$title\" on $reason with rejoin=$rejoin", async ({ reason, title, rejoin }) => {
     await live();
+    if (reason === "network") {
+      for (let i = 0; i < MAX_AUTO_REJOINS; i++) {
+        end("network");
+        room.lost = false;
+        await screen.findByRole("button", { name: "Leave stream" });
+      }
+    }
     end(reason);
     expect(screen.getByRole("alertdialog", { name: title })).toBeTruthy();
     expect(screen.queryAllByRole("button", { name: "Rejoin" })).toHaveLength(rejoin ? 1 : 0);
@@ -87,10 +95,11 @@ describe("the Cast streamer page", () => {
 
   it("ends a room that was gone before the page listened to it", async () => {
     room.lost = true;
+    room.lossReason = "ended";
     const Page = () => <LiveCastStream trackCtx={{ sid: "sid", story: "cast/stream", variant: "live" }} streamingKey="stream-key" />;
     render(<RouterProvider router={createMemoryRouter([{ path: "/", Component: Page }])} />);
     fireEvent.click(await screen.findByRole("button", { name: "JOIN NOW" }));
-    expect(await screen.findByRole("alertdialog", { name: "Your cast was disconnected" })).toBeTruthy();
+    expect(await screen.findByText("Could not join the cast")).toBeTruthy();
   });
 
   it("cancels a pending microphone enable while connected and keeps Stop sharing across reconnect republish", async () => {
@@ -168,7 +177,7 @@ describe("the Cast streamer page", () => {
 
     // Start toggling mic on in session 1, then lose connection before it settles.
     fireEvent.click(screen.getByRole("button", { name: "Unmute microphone" }));
-    end("network");
+    end("ended");
     // Dead session was cleared from React state so subscriptions were cleaned up.
     expect(room.listeners.size).toBe(0);
 

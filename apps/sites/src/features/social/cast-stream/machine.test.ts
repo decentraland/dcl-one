@@ -356,10 +356,10 @@ describe("castMachine \u{2014} a real session (goLive, stopShare, SHARE_ENDED)",
 
     actor.send({ type: "JOIN" });
     await waitFor(actor, (s) => s.matches({ live: "idle" }));
-    actor.send({ type: "CONNECTION_LOST", removed: true });
+    actor.send({ type: "CONNECTION_LOST", reason: "removed" });
     expect(actor.getSnapshot().matches("ended")).toBe(true);
     expect(actor.getSnapshot().context.connectionLost).toBe(true);
-    expect(actor.getSnapshot().context.removed).toBe(true);
+    expect(actor.getSnapshot().context.lossReason).toBe("removed");
     const lost = track.mock.calls.find((c) => c[0] === CAST_EVENTS.connectionLost);
     expect(lost?.[1]).toEqual({ room_id: "scene-room" });
   });
