@@ -172,8 +172,9 @@ function AllEvents({
               aria-label={text('Navigate to previous dates')}
               ref={previousArrow}
               disabled={!canGoBack}
-              onClick={() => {
-                noteArrowFocus()
+              onClick={(event) => {
+                // A click from the keyboard has no pointer presses: `detail` is 0.
+                noteArrowFocus(event.detail === 0)
                 onPrevious()
               }}
             >
@@ -198,8 +199,8 @@ function AllEvents({
               aria-label={text('Navigate to next dates')}
               ref={nextArrow}
               disabled={!canGoForward}
-              onClick={() => {
-                noteArrowFocus()
+              onClick={(event) => {
+                noteArrowFocus(event.detail === 0)
                 onNext()
               }}
             >

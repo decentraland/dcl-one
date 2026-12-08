@@ -117,9 +117,22 @@ describe('All Events date bar in Chrome, where a button loses the focus the mome
     })
   })
 
+  describe('when the arrow the keyboard focused is then clicked with the pointer', () => {
+    it('should not move the focus to the other arrow', async () => {
+      await tabTo(NEXT)
+      await press('Enter')
+      await tabTo(PREVIOUS)
+      await click(PREVIOUS)
+      const state = await read()
+      expect(state).toMatchObject({ first: 'Day 0Day 0', previous: false })
+      expect(state.focused).not.toBe(NEXT)
+    })
+  })
+
   describe('when the arrow is clicked with the pointer', () => {
     it('should not move the focus to the other arrow', async () => {
       await click(NEXT)
+      expect((await read()).first).toBe('Day 5Day 5')
       await click(PREVIOUS)
       const state = await read()
       expect(state).toMatchObject({ first: 'Day 0Day 0', previous: false })
