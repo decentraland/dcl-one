@@ -810,6 +810,44 @@ the ⋮ and Tab closes the menu and moves on from it (§7). A pointer click leav
 inside a menu never focuses the chat input. Tests: `library/ui/test/hud-menus.browser.build.test.ts`
 (real browser) and `library/ui/apps/hud/test/hosted/communityChat.render.test.tsx`.
 
+## UI sounds
+
+The HUD's controls and surfaces sound through one place each, and the page only names a sound
+(`UiSound`): the bridge scene plays its clip (`bridge-scene/src/domains/uiSound.ts`, the clips in
+`bridge-scene/sounds/`), at the engine's System volume.
+
+- **Controls** (`library/ui/apps/hud/features/sound/uiSounds.ts`, on `UiSoundRoot` around the HUD
+  in `App.tsx`, popups and toasts included): a button, a `role="button"`, a tab, an option, a
+  menu's toggle row or a checkbox highlights (`buttonHover`) as the pointer comes onto it and
+  presses (`buttonPress`) on a click. A button named "Close…" or "Dismiss…" presses softer
+  (`buttonClose`); a tab plays `tabSelect`, and nothing while it is the selected one; a switch or
+  checkbox plays `toggleOn` or `toggleOff` and has no highlight; a button with
+  `aria-haspopup="menu"` plays `contextMenuOpen`; a dropdown's field and options press without a
+  highlight; a slider plays `sliderStep` as it moves. A disabled control is silent.
+- **A control that needs another sound** says so with `data-ui-sound`: `soft`, `press` (no
+  highlight, for a dense grid), `tab` (a button that selects a page, as the menu's page list),
+  `menu` (a button that opens a menu and has no `aria-haspopup`), or `off`, which silences it and
+  everything under it (the debug panel's controls, the scene editor's home, an empty emote slot).
+  A new control needs nothing unless one of these applies; a new close button needs an accessible
+  name that begins with "Close" or "Dismiss", or `soft`.
+- **Surfaces** (`features/sound/usePanelSounds.ts`): the full-screen pages play `menuOpen` as the
+  first opens and `menuClose` as the last closes, the emotes wheel `emoteWheelOpen` and
+  `emoteWheelClose`, the friends panel `friendsOpen` and `friendsClose`. They follow the
+  session's state, so a key sounds as the button does.
+- **The session** (`playUiSound` in `useEngineSession.ts`) drops a sound from before the bridge
+  scene answers, and lets `sliderStep` and `chatInput` repeat at most every 100 ms. A highlight
+  has no such floor: the pointer crossing the rail sounds every button. What a control shows
+  changing under a still pointer (a selected page's icon) is not a second highlight.
+- Not sounded: a toggle row or a dropdown option taken from the keyboard (no click reaches the
+  page's root), links, and the mock bridge (`?mock=1` drops `playUiSound`), so hearing a sound
+  needs the engine.
+- Tests: `library/ui/apps/hud/features/sound/*.test.ts*`,
+  `library/ui/apps/hud/test/hosted/uiSoundRoot.test.tsx`, `chat.clicks.test.tsx`;
+  `src/test/bridgeUiSound.test.ts` (every sound has its clip in the scene's content).
+- By ear, with the engine: cross and click the rail's buttons, open a page and change page from
+  its list, close it, switch a tab and a toggle in Settings, drag a volume slider, open the emotes
+  wheel and the friends panel, open a friend's ⋮ menu, close a popup. Each sounds once.
+
 ## Credits
 
 The account's Credits, where the host can read the balance as the signed-in account (`@hud-host`'s `credits`: the
