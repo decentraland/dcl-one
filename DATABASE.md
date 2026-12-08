@@ -10545,8 +10545,8 @@ builds it from its own indexes.
   without writing the right). The land-authz pass fills the rows whose
   pair is not their position's (`indexer::fill_token_times`), after the
   publication and the block-time and transfer repairs, within their 30 s
-  limit (`LEGACY_REPAIR_TIME_LIMIT`), so the fill never lengthens a pass
-  and the scene rewards' freshness window covers it:
+  limit (`LEGACY_REPAIR_TIME_LIMIT`), so the fill never extends a pass
+  past that limit and the scene rewards' freshness window covers it:
   - It walks the table in primary-key order, 1,000 keys a statement, from
     where the process's last batch stopped, for at most 10 s a pass, and no
     batch starts in the limit's last 2 s. Once a walk reaches the end, the

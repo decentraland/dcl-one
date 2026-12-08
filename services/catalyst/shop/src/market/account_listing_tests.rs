@@ -1349,13 +1349,18 @@ async fn the_land_rights_time_fill_stays_within_the_capture_bound() {
     .await;
     let epoch = build(pool).await.unwrap();
     activate(pool, epoch).await.unwrap();
-    let before = networks(pool).await;
     let overflows = || {
         sqlx::query_scalar::<_, i64>(
             "SELECT overflow_captures FROM shop.account_listing_network WHERE network = 'ethereum'",
         )
         .fetch_one(pool)
     };
+    assert_eq!(
+        networks(pool).await,
+        net_state((0, 0), (0, 0)),
+        "clean before"
+    );
+    assert_eq!(overflows().await.unwrap(), 0);
     let state = crate::land_authz::LandAuthzState::new(
         pool.clone(),
         crate::http::Outbound::for_tests(),
@@ -1366,7 +1371,11 @@ async fn the_land_rights_time_fill_stays_within_the_capture_bound() {
         .await
         .unwrap();
     assert_eq!((pass.batches, pass.filled, pass.done), (6, 5_000, true));
-    assert_eq!(networks(pool).await, before, "Ethereum stays clean");
+    assert_eq!(
+        networks(pool).await,
+        net_state((0, 0), (0, 0)),
+        "Ethereum stays clean"
+    );
     assert_eq!(overflows().await.unwrap(), 0);
     db.drop().await;
 }

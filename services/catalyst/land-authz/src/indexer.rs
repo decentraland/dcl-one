@@ -2456,8 +2456,9 @@ pub(crate) async fn run_pass_with_budget(
             if let Err((repair, error)) = repaired {
                 tracing::warn!(%error, repair, "land-authz: legacy {repair} repair deferred");
             }
-            // The fill shares the repairs' limit, so a pass ends no later
-            // than it did without it.
+            // The fill shares the repairs' limit and starts no batch in its
+            // last `TOKEN_TIME_FILL_MARGIN`, so it never extends a pass past
+            // the limit.
             let deadline = (tokio::time::Instant::now() + TOKEN_TIME_FILL_BUDGET)
                 .min(repairs_started + LEGACY_REPAIR_TIME_LIMIT - TOKEN_TIME_FILL_MARGIN);
             fill_token_times(state, deadline).await
