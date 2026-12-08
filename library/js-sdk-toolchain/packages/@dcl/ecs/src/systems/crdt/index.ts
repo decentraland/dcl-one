@@ -248,7 +248,12 @@ export function crdtSceneSystem(engine: PreEngine, onProcessEntityComponentChang
         }
       }
 
-      await transport.send(transportBuffer.toBinary())
+      // A failing transport must not skip the ones after it: the renderer, last, closes the host's tick
+      try {
+        await transport.send(transportBuffer.toBinary())
+      } catch (error) {
+        console.error(`[ecs] ${transport.type} transport failed to send:`, error)
+      }
     }
   }
 

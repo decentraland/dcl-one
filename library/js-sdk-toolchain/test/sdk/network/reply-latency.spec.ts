@@ -12,6 +12,8 @@ describe('when the authoritative server answers a message in its handler', () =>
   let inbox: Uint8Array[]
   let sentPerCall: string[][]
   let releaseRendererFrame: () => void
+  let rendererEntered: Promise<void>
+  let enterRenderer: () => void
 
   function fromPeer(sender: string, payload: Uint8Array): Uint8Array {
     const name = bus.encodeString(sender)
@@ -34,6 +36,7 @@ describe('when the authoritative server answers a message in its handler', () =>
     inbox = []
     sentPerCall = []
     releaseRendererFrame = () => {}
+    rendererEntered = new Promise((resolve) => (enterRenderer = resolve))
 
     // A renderer that answers on its next frame, like the real one.
     engine.addTransport({
@@ -42,6 +45,7 @@ describe('when the authoritative server answers a message in its handler', () =>
       send: () =>
         new Promise<void>((resolve) => {
           releaseRendererFrame = resolve
+          enterRenderer()
         })
     })
     addSyncTransport(
@@ -72,17 +76,19 @@ describe('when the authoritative server answers a message in its handler', () =>
     })
     for (let i = 0; i < 4; i++) {
       const update = engine.update(0.1)
-      await new Promise((resolve) => setImmediate(resolve))
+      await rendererEntered
+      rendererEntered = new Promise((resolve) => (enterRenderer = resolve))
       releaseRendererFrame()
       await update
     }
     sentPerCall = []
     inbox.push(fromPeer(CLIENT, encodeEvent('ping', { seq: 1 }, Messages)))
-  })
+    // Reloading the SDK modules takes seconds when the suite runs in parallel
+  }, 30000)
 
   it('should send the reply before the renderer finishes its frame, in the tick that received the message', async () => {
     const update = ecs.engine.update(0.1)
-    await new Promise((resolve) => setImmediate(resolve))
+    await rendererEntered
     const sentBeforeFrame = sentPerCall.flat()
     releaseRendererFrame()
     await update
