@@ -15,6 +15,41 @@ export enum CommsMessage {
 // length byte and a 42-byte sender address
 export const MAX_COMMS_MESSAGE_BYTES = 13 * 1024 - 1 - 42
 
+/**
+ * Binary sends passed to the engine in one tick. The engine allows 512 per tick, shared with
+ * string sends and topic publishes, and refuses the whole call past it.
+ */
+export const MAX_BINARY_SENDS_PER_TICK = 448
+
+export type PeerMessages = { data: Uint8Array[]; address: string[] }
+
+/**
+ * Removes from `queue`, in order, what fits `budget` engine sends: one per message for each
+ * address, or one per message when broadcast. An entry with too many addresses is split.
+ */
+export function takeSendBatch(queue: PeerMessages[], budget: number = MAX_BINARY_SENDS_PER_TICK): PeerMessages[] {
+  const batch: PeerMessages[] = []
+  let left = budget
+  while (queue.length > 0 && left > 0) {
+    const entry = queue[0]
+    const perAddress = entry.data.length
+    const cost = perAddress * Math.max(1, entry.address.length)
+    if (cost <= left) {
+      batch.push(entry)
+      queue.shift()
+      left -= cost
+      continue
+    }
+    const addresses = perAddress > 0 ? Math.floor(left / perAddress) : 0
+    if (entry.address.length > 1 && addresses > 0) {
+      batch.push({ data: entry.data, address: entry.address.slice(0, addresses) })
+      queue[0] = { data: entry.data, address: entry.address.slice(addresses) }
+    }
+    break
+  }
+  return batch
+}
+
 export function BinaryMessageBus<T extends CommsMessage>(
   send: (message: Uint8Array, toPeerAddress?: string[]) => void
 ) {

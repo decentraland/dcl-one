@@ -4,7 +4,8 @@ import type { SendBinaryRequest, SendBinaryResponse } from '~system/Communicatio
 
 import { syncFilter } from './filter'
 import { engineToCrdt } from './state'
-import { BinaryMessageBus, CommsMessage } from './binary-message-bus'
+import { BinaryMessageBus, CommsMessage, takeSendBatch } from './binary-message-bus'
+import type { PeerMessages } from './binary-message-bus'
 import { fetchProfile } from './utils'
 import { entityUtils } from './entities'
 import { createServerValidator } from './server'
@@ -59,16 +60,15 @@ export function addSyncTransport(
   const entityDefinitions = entityUtils(engine, myProfile)
 
   // List of MessageBuss messsages to be sent on every frame to comms
-  const pendingMessageBusMessagesToSend: { data: Uint8Array[]; address: string[] }[] = []
+  const pendingMessageBusMessagesToSend: PeerMessages[] = []
 
   const binaryMessageBus = BinaryMessageBus((data, address) => {
     pendingMessageBusMessagesToSend.push({ data: [data], address: address ?? [] })
   })
 
-  function getMessagesToSend(): typeof pendingMessageBusMessagesToSend {
-    const messages = [...pendingMessageBusMessagesToSend]
-    pendingMessageBusMessagesToSend.length = 0
-    return messages
+  // Past the engine's per-tick send budget the rest waits for the next tick.
+  function getMessagesToSend(): PeerMessages[] {
+    return takeSendBatch(pendingMessageBusMessagesToSend)
   }
   const players = definePlayerHelper(engine)
 

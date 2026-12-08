@@ -1,4 +1,4 @@
-import { MAX_COMMS_MESSAGE_BYTES as MAX_SCENE_MESSAGE_BYTES } from '../binary-message-bus'
+import { MAX_BINARY_SENDS_PER_TICK, MAX_COMMS_MESSAGE_BYTES as MAX_SCENE_MESSAGE_BYTES } from '../binary-message-bus'
 
 /** Largest encoded custom event sent as a single CUSTOM_EVENT message. */
 export const MAX_WHOLE_EVENT_BYTES = MAX_SCENE_MESSAGE_BYTES - 1
@@ -15,8 +15,8 @@ export const MAX_CUSTOM_EVENT_BYTES = 128 * 1024
 const MAX_FRAGMENTS = Math.ceil(MAX_CUSTOM_EVENT_BYTES / FRAGMENT_DATA_BYTES)
 
 /**
- * Share of the engine's 512 sends per tick one event may take. Past the budget the engine drops
- * the whole tick's batch.
+ * Messages one fragmented event may take across all its recipients, so it doesn't hold the send
+ * queue for long.
  */
 export const MAX_MESSAGES_PER_EVENT = 256
 
@@ -26,8 +26,8 @@ export function messagesPerRecipient(byteLength: number): number {
 }
 
 /**
- * Throws when an encoded event is larger than MAX_CUSTOM_EVENT_BYTES, or would take more than
- * MAX_MESSAGES_PER_EVENT messages for its recipients.
+ * Throws when an encoded event is larger than MAX_CUSTOM_EVENT_BYTES, or is fragmented and would
+ * take more than MAX_MESSAGES_PER_EVENT messages for its recipients.
  */
 export function assertCustomEventSize(eventType: string, byteLength: number, recipients: number = 1): void {
   if (byteLength > MAX_CUSTOM_EVENT_BYTES) {
@@ -36,7 +36,7 @@ export function assertCustomEventSize(eventType: string, byteLength: number, rec
     )
   }
   const perRecipient = messagesPerRecipient(byteLength)
-  if (perRecipient * recipients > MAX_MESSAGES_PER_EVENT) {
+  if (perRecipient > 1 && perRecipient * recipients > MAX_MESSAGES_PER_EVENT) {
     throw new Error(
       `Custom event '${eventType}' needs ${perRecipient} messages for each of ${recipients} recipients, more than the ${MAX_MESSAGES_PER_EVENT} one event may use`
     )
@@ -72,47 +72,64 @@ type PendingEvent = {
 }
 
 export type EventReassemblerOptions = {
-  /** Partial events kept per sender; the oldest is dropped past it. */
-  maxPendingPerSender?: number
-  /** Partial events kept overall; the oldest is dropped past it. */
-  maxPending?: number
+  /** Bytes of partial events kept per sender; past it new events from that sender are dropped. */
+  maxPendingBytesPerSender?: number
+  /** Bytes of partial events kept overall; past it new events are dropped. */
+  maxPendingBytes?: number
+  /** Finished or dropped event ids remembered, so their late fragments are ignored. */
+  maxRememberedIds?: number
   /** Milliseconds after which a partial event is dropped. */
   timeoutMs?: number
   now?: () => number
 }
 
 /**
- * Rebuilds events from CUSTOM_EVENT_FRAGMENT payloads. Fragments can be lost, so partial
- * events are bounded per sender and overall, and expire.
+ * Rebuilds events from CUSTOM_EVENT_FRAGMENT payloads. Fragments can be lost or reordered, so
+ * partial events are bounded by bytes per sender and overall, and expire. A partial event is
+ * charged its declared size when its first fragment arrives.
  */
 export function createEventReassembler(options: EventReassemblerOptions = {}) {
-  const maxPendingPerSender = options.maxPendingPerSender ?? 2
-  const maxPending = options.maxPending ?? 32
+  // What one engine tick lets a sender emit.
+  const maxPendingBytesPerSender = options.maxPendingBytesPerSender ?? MAX_BINARY_SENDS_PER_TICK * FRAGMENT_DATA_BYTES
+  const maxPendingBytes = options.maxPendingBytes ?? 32 * 1024 * 1024
+  const maxRememberedIds = options.maxRememberedIds ?? 4096
   const timeoutMs = options.timeoutMs ?? 10_000
   const now = options.now ?? (() => Date.now())
-  // Insertion order is age order.
+  // Insertion order is age order in both maps.
   const pending = new Map<string, PendingEvent>()
+  const finished = new Map<string, number>()
+  const senderBytes = new Map<string, number>()
+  let pendingBytes = 0
+
+  function reserved(entry: PendingEvent) {
+    return entry.count * FRAGMENT_DATA_BYTES
+  }
+
+  function forget(entry: PendingEvent, at: number) {
+    pending.delete(entry.key)
+    const bytes = reserved(entry)
+    pendingBytes -= bytes
+    const left = (senderBytes.get(entry.sender) ?? 0) - bytes
+    if (left > 0) senderBytes.set(entry.sender, left)
+    else senderBytes.delete(entry.sender)
+    remember(entry.key, at)
+  }
+
+  function remember(key: string, at: number) {
+    finished.delete(key)
+    finished.set(key, at)
+    if (finished.size > maxRememberedIds) finished.delete(finished.keys().next().value!)
+  }
 
   function dropExpired(at: number) {
     for (const entry of pending.values()) {
       if (at - entry.startedAt < timeoutMs) break
-      pending.delete(entry.key)
+      forget(entry, at)
     }
-  }
-
-  function dropOldest(sender?: string) {
-    for (const entry of pending.values()) {
-      if (sender === undefined || entry.sender === sender) {
-        pending.delete(entry.key)
-        return
-      }
+    for (const [key, finishedAt] of finished) {
+      if (at - finishedAt < timeoutMs) break
+      finished.delete(key)
     }
-  }
-
-  function countFor(sender: string) {
-    let count = 0
-    for (const entry of pending.values()) if (entry.sender === sender) count++
-    return count
   }
 
   /**
@@ -127,30 +144,41 @@ export function createEventReassembler(options: EventReassemblerOptions = {}) {
     const data = fragment.subarray(FRAGMENT_HEADER_BYTES)
     // Only the last fragment may be short, so count bounds the event size.
     const validLength =
-      index === count - 1 ? data.byteLength <= FRAGMENT_DATA_BYTES : data.byteLength === FRAGMENT_DATA_BYTES
+      index === count - 1
+        ? data.byteLength <= FRAGMENT_DATA_BYTES &&
+          (count - 1) * FRAGMENT_DATA_BYTES + data.byteLength <= MAX_CUSTOM_EVENT_BYTES
+        : data.byteLength === FRAGMENT_DATA_BYTES
     if (count < 2 || count > MAX_FRAGMENTS || index >= count || !validLength) return undefined
 
     const at = now()
     dropExpired(at)
 
     const key = `${sender}:${messageId}`
+    if (finished.has(key)) return undefined
     let entry = pending.get(key)
     if (entry && entry.count !== count) {
-      pending.delete(key)
-      entry = undefined
+      forget(entry, at)
+      return undefined
     }
     if (!entry) {
-      if (countFor(sender) >= maxPendingPerSender) dropOldest(sender)
-      if (pending.size >= maxPending) dropOldest()
       entry = { key, sender, count, received: 0, parts: new Array(count), startedAt: at }
+      const bytes = reserved(entry)
+      const ofSender = senderBytes.get(sender) ?? 0
+      // Refusing the newcomer lets the events already started complete.
+      if (ofSender + bytes > maxPendingBytesPerSender || pendingBytes + bytes > maxPendingBytes) {
+        remember(key, at)
+        return undefined
+      }
       pending.set(key, entry)
+      senderBytes.set(sender, ofSender + bytes)
+      pendingBytes += bytes
     }
     if (entry.parts[index]) return undefined
     entry.parts[index] = data
     entry.received++
     if (entry.received < count) return undefined
 
-    pending.delete(key)
+    forget(entry, at)
     let total = 0
     for (const part of entry.parts) total += part!.byteLength
     const event = new Uint8Array(total)
@@ -165,6 +193,8 @@ export function createEventReassembler(options: EventReassemblerOptions = {}) {
   return {
     add,
     /** Number of partial events held. */
-    pendingCount: () => pending.size
+    pendingCount: () => pending.size,
+    /** Bytes reserved by the partial events held. */
+    pendingBytes: () => pendingBytes
   }
 }

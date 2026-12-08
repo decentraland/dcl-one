@@ -115,23 +115,23 @@ export class Room<T extends EventSchemaRegistry = EventSchemaRegistry> {
    *
    * Messages are automatically queued if the room is not ready and sent once connected.
    * An event larger than one network message is sent in pieces and rebuilt on arrival.
-   * @throws Error, synchronously, when the encoded event is larger than 128 KiB or its pieces for
-   * every recipient would take more than 256 messages
+   * @throws Error (the returned promise rejects) when the encoded event is larger than 128 KiB, or
+   * it is sent in pieces that for every recipient would take more than 256 messages
    */
-  send<K extends keyof T>(eventType: K, data: EventTypes<T>[K], options?: SendOptions): Promise<void> {
+  async send<K extends keyof T>(eventType: K, data: EventTypes<T>[K], options?: SendOptions): Promise<void> {
     let event: Uint8Array
     try {
       event = encodeEvent(eventType as string, data, globalEventRegistry)
     } catch (error) {
       console.error(`[EventBus] Failed to send event '${String(eventType)}':`, error)
-      return Promise.resolve()
+      return
     }
     assertCustomEventSize(String(eventType), event.byteLength, Math.max(1, options?.to?.length ?? 1))
 
     // If room is not ready, queue the encoded event
     if (!(this.isRoomReadyAtom.getOrNull() ?? false)) {
       this.messageQueue.push({ eventType, event, options })
-      return Promise.resolve()
+      return
     }
     return this.emit(eventType, event, options)
   }
