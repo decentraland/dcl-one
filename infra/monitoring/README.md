@@ -84,7 +84,11 @@ statements under a bound of the time the request has left, clamped between
 100 ms and 10 s. `dcl_read_requests_total{route}` counts the read requests.
 `dcl_read_statements_cancelled_total{route, statement, reason}` counts those
 with at least one statement cancelled (SQLSTATE 57014: the bound ran out, or
-a server-side cancel), once each, under the first cancelled statement.
+a server-side cancel), or answered with another request's cut read
+(`reason="shared"`: it waited on a cached read that request led), once
+each, under the first cut's statement. A shared request answered the
+bound's 503 too, so the ratio counts it; `reason="statement_bound"` alone
+counts the requests whose own statement was cut.
 `CatalystReadStatementsCut` warns when more than 5 % of a route's read
 requests in 5 minutes were cut, with at least 20 read requests in those 5
 minutes, and that condition holds for 5 minutes. The hold counts from the
@@ -97,6 +101,8 @@ sustained cuts are all counted.
 Without a scrape these rules alert nobody. Each cut request also logs one
 warn line with the fixed message `read statement cancelled` and the fields
 `route`, `statement`, `reason`, `elapsed_ms`, `bound_ms` and `request_id`.
+A `shared` line has `shared_from`, the id of the request that led the read,
+in place of `bound_ms`.
 In Postgres, a read route's backends carry
 `application_name = 'read <route template>'`.
 
