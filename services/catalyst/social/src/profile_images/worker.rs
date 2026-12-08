@@ -528,6 +528,7 @@ impl Worker {
                         .await
                 }
                 Ok(Verdict::Unsure(error)) => {
+                    finished("unsure");
                     tracing::warn!(entity = %job.entity_id, error, "the sync sources could not say whether they hold a profile");
                     self.wait_for_downloads(std::slice::from_ref(&job.entity_id), claim, &error)
                         .await;

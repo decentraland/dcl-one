@@ -643,13 +643,14 @@ struct Holds {
     lies: Vec<String>,
     /// Answered 503.
     down: Vec<String>,
+    /// Every entity asked for, in order.
+    asked: Mutex<Vec<String>>,
 }
 
-async fn peer(holds: Holds) -> String {
+async fn peer(holds: std::sync::Arc<Holds>) -> String {
     use axum::extract::Path;
     use axum::http::{StatusCode, header};
     use axum::response::IntoResponse;
-    let holds = std::sync::Arc::new(holds);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let files = holds.clone();
@@ -657,6 +658,7 @@ async fn peer(holds: Holds) -> String {
         .route(
             "/content/contents/{entity}",
             axum::routing::get(move |Path(entity): Path<String>| {
+                holds.asked.lock().push(entity.clone());
                 let resp = if holds.moved.contains(&entity) {
                     let to = format!("/content/files/{entity}");
                     (StatusCode::FOUND, [(header::LOCATION, to)]).into_response()
@@ -697,8 +699,8 @@ async fn with_an_origin_a_profile_the_sync_sources_hold_is_left_to_it() {
     // `second`, which the second holds, nor for `partly`, which the second
     // does not hold. For `fooled` it answers 200 with a page that is not the
     // entity's file. Neither answers for `unsure`.
-    let sources = vec![
-        peer(Holds {
+    let holds = [
+        std::sync::Arc::new(Holds {
             files: HashMap::from([
                 (first.clone(), first_file),
                 (moved.clone(), moved_file),
@@ -707,15 +709,21 @@ async fn with_an_origin_a_profile_the_sync_sources_hold_is_left_to_it() {
             moved: vec![moved.clone()],
             lies: vec![fooled.clone()],
             down: vec![second.clone(), partly.clone(), unsure.clone()],
-        })
-        .await,
-        peer(Holds {
+            ..Holds::default()
+        }),
+        std::sync::Arc::new(Holds {
             files: HashMap::from([(second.clone(), second_file)]),
             down: vec![unsure.clone()],
             ..Holds::default()
-        })
-        .await,
+        }),
     ];
+    let sources = vec![peer(holds[0].clone()).await, peer(holds[1].clone()).await];
+    let asked = |entity: &str| -> usize {
+        holds
+            .iter()
+            .map(|h| h.asked.lock().iter().filter(|e| *e == entity).count())
+            .sum()
+    };
     // The sync client, as the worker's: it trusts these loopback sources.
     let http = crate::content::sync::sources_http_client(&sources).unwrap();
     let peers = Peers::new(http, sources);
@@ -757,6 +765,14 @@ async fn with_an_origin_a_profile_the_sync_sources_hold_is_left_to_it() {
     let (state, attempts, alone, error) = job(&f.pool, &unsure).await;
     assert_eq!((state.as_str(), attempts, alone), ("queued", 0, true));
     assert!(error.unwrap().contains("503"));
+
+    // A reader's request reopens a job left to the origin; the worker closes
+    // it again without asking any source.
+    let before = asked(&first);
+    ask(&f.pool, &first).await;
+    drain(&f).await;
+    assert_eq!(status(&f.pool, &first).await, "skipped");
+    assert_eq!(asked(&first), before);
 }
 
 #[tokio::test]

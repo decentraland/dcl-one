@@ -124,8 +124,13 @@ event bus and no separate service for social events.
   a request to each sync source (about 3.6 KB each) instead of a render. While a
   source is down, a profile only it holds yet (the others behind it) is drawn here, and its
   stored pictures then win over the origin's. While no source answers, the profiles deployed
-  here go back as after a failed download; after about two hours of that their runs count,
-  and they can end `failed` until a reader's request reopens them.
+  here go back as after a failed download (counted as `unsure` in
+  `profile_images_jobs_total`); after about two hours of that their runs count, and they can
+  end `failed` until a reader's request reopens them. A peer that kept a copy of this node's
+  profiles (by syncing from it or proxying it) would hold them too, and they would get no
+  picture; sync's peers take nothing from a mirror.
+  A reader reopening a job left to the origin costs no request: the worker remembers what
+  the sources hold.
 - A database no worker serves collects no jobs; a reader's request still queues one. After
   a worker stops, deployments keep queuing for seven days and their jobs are dropped seven
   days after that.

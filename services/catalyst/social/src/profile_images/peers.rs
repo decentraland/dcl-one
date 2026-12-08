@@ -1,32 +1,36 @@
 //! The sync sources (`SYNC_SOURCE`, and the DAO catalyst list when sync reads
 //! it), asked whether they hold a profile by a worker with an origin
-//! (`PROFILE_IMAGES_ORIGIN_URL`). A profile a source
-//! holds came from the network the origin draws for, so the worker leaves its
-//! pictures to the origin, which `/profile-images` asks before anything is
-//! drawn here; it draws only the profiles deployed here, which no source holds.
-//! A profile the origin has not drawn has no picture here until it does.
+//! (`PROFILE_IMAGES_ORIGIN_URL`). A profile a source holds came from the
+//! network the origin draws for, so the worker leaves its pictures to the
+//! origin, which `/profile-images` asks before anything is drawn here; it
+//! draws only the profiles deployed here, which no source holds. A profile the
+//! origin has not drawn has no picture here until it does.
 //!
-//! A source holds an entity when `GET {source}/contents/{entity}` (its entity
-//! file, a few kilobytes) answers 2xx with that file: a body whose hash is not
-//! the entity id, as from a host that answers 200 for any path, is no answer.
-//! Sources are read as sync downloads a
-//! file: with the sync client, which trusts the `SYNC_SOURCE` hosts, following
-//! at most two checked redirects. All are asked at once, and the first 2xx
-//! settles it, so a question takes at most one request's limit. When none
-//! holds it, one 404 is enough to draw it here: a source that answers anything
-//! else, or not at all, does not hold back the profiles deployed here while
-//! another answers. With no source answering, the question stays open.
+//! A source holds an entity when `GET {source}/contents/{entity}` answers 2xx
+//! with its entity file: a body whose hash is not the entity id, as from a
+//! host that answers 200 for any path, is no answer. The body is hashed as it
+//! arrives, up to the content server's entity file limit. Sources are read as
+//! sync downloads a file: with the sync client, which trusts the `SYNC_SOURCE`
+//! hosts, following at most two checked redirects. All are asked at once, and
+//! the first that holds it settles it, so a question takes at most one
+//! request's limit. When none holds it, one 404 is enough to draw it here: a
+//! source that answers anything else, or not at all, does not hold back the
+//! profiles deployed here while another answers. With no source answering,
+//! the question stays open.
+//!
+//! An entity a source holds stays held, so it is remembered: a reader's
+//! request that reopens a job left to the origin asks no source again.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
 use futures::StreamExt;
 use futures::stream::FuturesUnordered;
+use parking_lot::{Mutex, RwLock};
 
-use parking_lot::RwLock;
-
-use crate::auth::verify_hash;
+use crate::auth::{HashV0Writer, HashV1Writer, is_canonical_cid};
+use crate::content::partial_deployments::MAX_ENTITY_FILE_SIZE_BYTES;
 use crate::http::{
     CheckedRedirectClient, SendError, get_following_checked_redirects, read_body_capped,
 };
@@ -38,18 +42,43 @@ const TIMEOUT: Duration = if cfg!(test) {
     Duration::from_secs(10)
 };
 
-/// The most of an answer read, whole so its connection serves the next
-/// request: entity files are a few kilobytes.
+/// The most of an answer other than an entity file read, whole so its
+/// connection serves the next request.
 const BODY_MAX: usize = 64 * 1024;
 
 /// Redirects followed per request, as sync's file downloads follow them.
 const MAX_REDIRECTS: usize = 2;
 
-/// A handle: its clones share the sources, so a refresh reaches the worker.
+/// How many held entities are remembered (each about a hundred bytes); the
+/// oldest is forgotten first.
+const REMEMBERED: usize = 50_000;
+
+/// A handle: its clones share the sources, so a refresh reaches the worker,
+/// and what they found held.
 #[derive(Clone)]
 pub struct Peers {
     http: CheckedRedirectClient,
     sources: Arc<RwLock<Vec<String>>>,
+    held: Arc<Mutex<Held>>,
+}
+
+#[derive(Default)]
+struct Held {
+    entities: HashSet<String>,
+    order: VecDeque<String>,
+}
+
+impl Held {
+    fn remember(&mut self, entity: &str) {
+        if self.entities.insert(entity.to_string()) {
+            self.order.push_back(entity.to_string());
+            if self.order.len() > REMEMBERED
+                && let Some(oldest) = self.order.pop_front()
+            {
+                self.entities.remove(&oldest);
+            }
+        }
+    }
 }
 
 impl Peers {
@@ -59,6 +88,7 @@ impl Peers {
         let peers = Self {
             http,
             sources: Arc::default(),
+            held: Arc::default(),
         };
         peers.set_sources(sources);
         peers
@@ -83,6 +113,9 @@ impl Peers {
     /// Whether a source holds `entity`, a deployment's id. `Err` names a
     /// source that could not answer, when no source answered at all.
     pub async fn hold(&self, entity: &str) -> Result<bool, String> {
+        if self.held.lock().entities.contains(entity) {
+            return Ok(true);
+        }
         let sources = self.sources();
         let mut answers: FuturesUnordered<_> = sources
             .iter()
@@ -92,9 +125,12 @@ impl Peers {
                     let resp =
                         get_following_checked_redirects(&self.http, &url, MAX_REDIRECTS).await?;
                     let status = resp.status();
-                    // Past the cap it is no entity file.
-                    let body = read_body_capped(resp, BODY_MAX).await.ok();
-                    Ok::<_, SendError>((status, body))
+                    if status.is_success() {
+                        return Ok((status, is_file_of(resp, entity).await));
+                    }
+                    // Read so the connection serves the next request.
+                    let _ = read_body_capped(resp, BODY_MAX).await;
+                    Ok::<_, SendError>((status, false))
                 })
                 .await;
                 (source, got)
@@ -104,12 +140,11 @@ impl Peers {
         let mut unanswered = None;
         while let Some((source, got)) = answers.next().await {
             match got {
-                Ok(Ok((status, Some(body))))
-                    if status.is_success() && verify_hash(&body, entity) =>
-                {
+                Ok(Ok((_, true))) => {
+                    self.held.lock().remember(entity);
                     return Ok(true);
                 }
-                Ok(Ok((status, _))) if status.is_success() => {
+                Ok(Ok((status, false))) if status.is_success() => {
                     unanswered = Some(format!(
                         "{source} answered {status} without {entity}'s file"
                     ))
@@ -127,6 +162,43 @@ impl Peers {
             _ => Ok(false),
         }
     }
+}
+
+/// Whether the body of `resp` is `entity`'s file, hashed as it arrives: its
+/// CIDv0 (`Qm`) or CIDv1 (`ba`) is `entity`, within the entity file limit.
+async fn is_file_of(mut resp: reqwest::Response, entity: &str) -> bool {
+    enum Hasher {
+        V0(HashV0Writer),
+        V1(HashV1Writer),
+    }
+    let mut hasher = match entity {
+        e if !is_canonical_cid(e) => return false,
+        e if e.starts_with("Qm") => Hasher::V0(HashV0Writer::new()),
+        e if e.starts_with("ba") => Hasher::V1(HashV1Writer::new()),
+        _ => return false,
+    };
+    let mut read = 0;
+    loop {
+        match resp.chunk().await {
+            Ok(Some(chunk)) => {
+                read += chunk.len();
+                if read > MAX_ENTITY_FILE_SIZE_BYTES {
+                    return false;
+                }
+                match &mut hasher {
+                    Hasher::V0(h) => h.update(&chunk),
+                    Hasher::V1(h) => h.update(&chunk),
+                }
+            }
+            Ok(None) => break,
+            Err(_) => return false,
+        }
+    }
+    let hash = match hasher {
+        Hasher::V0(h) => h.finish(),
+        Hasher::V1(h) => h.finish(),
+    };
+    hash == entity
 }
 
 #[cfg(test)]
@@ -186,5 +258,55 @@ mod tests {
             peers(vec![silent, empty]).hold("bafkreientity").await,
             Ok(false)
         );
+    }
+
+    /// A source on loopback that holds `files` (entity id to file) and counts
+    /// the requests for them.
+    async fn holding(
+        files: Vec<(String, Vec<u8>)>,
+    ) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+        use axum::extract::Path;
+        use axum::response::IntoResponse;
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = asked.clone();
+        let files: std::collections::HashMap<_, _> = files.into_iter().collect();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = axum::Router::new().route(
+            "/content/contents/{entity}",
+            axum::routing::get(move |Path(entity): Path<String>| {
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let resp = match files.get(&entity) {
+                    Some(file) => file.clone().into_response(),
+                    None => axum::http::StatusCode::NOT_FOUND.into_response(),
+                };
+                async move { resp }
+            }),
+        );
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        (format!("http://{addr}/content"), asked)
+    }
+
+    #[tokio::test]
+    async fn a_held_entity_file_of_any_kind_or_size_is_held_and_asked_for_once() {
+        // Past the 64 KiB cap for other answers and past one 256 KiB CIDv1
+        // chunk; and a CIDv0 (`Qm`) entity.
+        let large = vec![b'x'; 300 * 1024];
+        let old = b"{\"type\":\"profile\"}".to_vec();
+        let (large_id, old_id) = (
+            crate::auth::hash_bytes_v1(&large),
+            crate::auth::hash_bytes(&old),
+        );
+        let (source, asked) = holding(vec![(large_id.clone(), large), (old_id.clone(), old)]).await;
+        let peers = peers(vec![source]);
+        assert_eq!(peers.hold(&large_id).await, Ok(true));
+        assert_eq!(peers.hold(&old_id).await, Ok(true));
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2);
+        // Remembered: a reader's reopened job asks no source again.
+        assert_eq!(peers.hold(&large_id).await, Ok(true));
+        assert_eq!(peers.clone().hold(&old_id).await, Ok(true));
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 }

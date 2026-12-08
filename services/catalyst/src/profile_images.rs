@@ -18,6 +18,7 @@ use anyhow::Context;
 use tokio_util::sync::CancellationToken;
 
 use crate::content::sync::dao::{self, DaoSource};
+use crate::content::sync::worker::own_urls;
 use crate::social::profile_images::cache::ImageCache;
 use crate::social::profile_images::peers::Peers;
 use crate::social::profile_images::render::{AvatarRenderer, RenderSettings};
@@ -167,40 +168,12 @@ fn sync_sources(config: &Config) -> anyhow::Result<Option<Vec<String>>> {
     }
 }
 
-/// This node's URLs, which no peer list names, as sync takes them.
-fn own_urls(config: &Config) -> Vec<String> {
-    [
-        config.node.public_url.clone(),
-        config.node.content_url.clone(),
-        Some(format!("http://{}", config.node.bind_addr())),
-    ]
-    .into_iter()
-    .flatten()
-    .collect()
-}
-
-/// Sync's DAO catalyst list, when sync reads one: `SYNC_FROM_DAO` on, with an
-/// `ETH_RPC_URL` and a catalyst registry for `ETH_NETWORK`, as sync resolves it.
+/// Sync's DAO catalyst list, resolved as sync resolves it, when sync runs.
 fn dao_source(config: &Config) -> anyhow::Result<Option<DaoSource>> {
-    if !config.node.sync_enabled || !config.content.sync_from_dao {
+    if !config.node.sync_enabled {
         return Ok(None);
     }
-    let Some(rpc_url) = config.content.eth_rpc_url()? else {
-        tracing::warn!("SYNC_FROM_DAO=true without ETH_RPC_URL: asking SYNC_SOURCE only");
-        return Ok(None);
-    };
-    let Some(registry) = dao::registry_address(&config.node.eth_network) else {
-        tracing::warn!(
-            eth_network = %config.node.eth_network,
-            "SYNC_FROM_DAO=true on a network with no catalyst registry: asking SYNC_SOURCE only"
-        );
-        return Ok(None);
-    };
-    Ok(Some(DaoSource {
-        rpc_url,
-        registry,
-        own_urls: own_urls(config),
-    }))
+    content::sync::worker::dao_source(config, own_urls(config))
 }
 
 /// Sets the peers to the DAO list's catalysts and `sources`. A failed read
