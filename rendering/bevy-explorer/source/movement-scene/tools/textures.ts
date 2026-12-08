@@ -8,8 +8,8 @@ export type Image = { width: number; height: number; rgba: Uint8Array }
 
 // The dust's and the air jump ring's particle: a sprite sheet of one lump of dust over a particle's life, DUST_FRAMES
 // frames in DUST_TILES columns and rows, each LUMP_TILE texels square, the first at the top left. The lump is a solid
-// gumdrop: a pale blue grey top, a lilac lower third under a clear, wavy change of tone, a bright rim and bright
-// specks, a soft edge. The particle's colour multiplies it.
+// round cone with lumpy sides: a pale blue grey top with a white gloss, a lilac lower third under a clear, wavy change
+// of tone, a pale blue rim, a thin soft edge and a faint glow around it. The particle's colour multiplies it.
 export const DUST_TILES = { x: 4, y: 2 } as const
 export const DUST_FRAMES = DUST_TILES.x * DUST_TILES.y
 export const LUMP_TILE = 128
@@ -70,6 +70,8 @@ function ellipsoid(p: V3, c: V3, r: V3): number {
 
 // The tile's units to one of the lump's own, at its full size: the lump fills its tile's circle with room for its lean.
 const LUMP_FIT = 1.1
+// its own units: the base's half width, which sets LUMP_WIDTH
+const BASE = 0.7
 const scale = (frame: number) => LUMP_SIZE[frame] * LUMP_FIT
 // A frame's point in the lump's own units: the lump at its full size, upright.
 const own = (p: V3, frame: number): V3 => {
@@ -77,16 +79,26 @@ const own = (p: V3, frame: number): V3 => {
   return [(p[0] - LEAN[frame] * (p[1] + 0.6)) / size, (p[1] / size) * SQUASH[frame], p[2] / size]
 }
 // The lump's foot and crown, in its own units.
-const FOOT = -0.74, CROWN = 0.72
+const FOOT = -0.76, CROWN = 0.73
+// The knobs on the lump's sides and crown: each a centre and a radius, in its own units.
+const KNOBS: [V3, number][] = [
+  [[-0.5, -0.1, 0.15], 0.12],
+  [[0.35, 0.2, 0.12], 0.11],
+  [[-0.17, 0.52, 0.1], 0.09],
+  [[0.6, -0.34, 0.12], 0.11],
+  [[-0.3, 0.28, 0.14], 0.1],
+]
 
-// The lump's distance at `p`, in a frame's units (its tile from -1 to 1, y up, z towards the viewer): a gumdrop, a wide
-// round base that narrows to a round crown, its surface a little bumpy.
+// The lump's distance at `p`, in a frame's units (its tile from -1 to 1, y up, z towards the viewer): a round cone, a
+// wide base that narrows to a small round crown, its sides lumpy with knobs and bumps.
 function lumpDistance(p: V3, frame: number): number {
   const q = own(p, frame)
-  let d = ellipsoid(q, [0, -0.3, 0], [0.7, 0.42, 0.6])
-  d = blend(d, sphere(q, [-0.01, -0.02, 0], 0.5), 0.25)
-  d = blend(d, sphere(q, [-0.03, 0.3, 0], 0.32), 0.25)
-  const bumps = 0.01 * noise(q[0] * 4 + 11, q[1] * 4, q[2] * 4) + 0.01 * noise(q[0] * 9, q[1] * 9 + 5, q[2] * 9)
+  let d = ellipsoid(q, [0, -0.43, 0], [BASE, 0.33, 0.6])
+  d = blend(d, sphere(q, [0, -0.16, 0], 0.48), 0.18)
+  d = blend(d, sphere(q, [-0.01, 0.18, 0], 0.33), 0.18)
+  d = blend(d, sphere(q, [-0.03, 0.52, 0], 0.19), 0.18)
+  for (const [centre, radius] of KNOBS) d = blend(d, sphere(q, centre, radius), 0.08)
+  const bumps = 0.035 * noise(q[0] * 3 + 11, q[1] * 3, q[2] * 3) + 0.012 * noise(q[0] * 8, q[1] * 8 + 5, q[2] * 8)
   return (d + bumps) * scale(frame)
 }
 
@@ -94,19 +106,27 @@ function lumpDistance(p: V3, frame: number): number {
 const LIGHT = unit([-0.45, 0.8, 0.45])
 const HALF = unit([LIGHT[0], LIGHT[1], LIGHT[2] + 1])
 // sRGB: the top in shade and in the light, the lilac under the change of tone, the underside, the specks over the
-// change of tone, the rim, and the gloss and the scattered specks
+// change of tone, the rim, the soft edge and the glow (the display shows a lump's palest parts as pale blue, so white
+// is kept for small patches), and the gloss and the scattered specks
 const TOP: V3 = [143 / 255, 153 / 255, 190 / 255]
-const TOP_LIT: V3 = [181 / 255, 192 / 255, 1]
+const TOP_LIT: V3 = [190 / 255, 200 / 255, 1]
 const LILAC: V3 = [161 / 255, 145 / 255, 186 / 255]
 const UNDER: V3 = [152 / 255, 146 / 255, 186 / 255]
 const SPECK: V3 = [240 / 255, 236 / 255, 248 / 255]
-const RIM: V3 = [240 / 255, 246 / 255, 1]
+const RIM: V3 = [208 / 255, 218 / 255, 1]
 const WHITE: V3 = [1, 1, 1]
-// the tile's units: the soft edge outside the lump
-const FEATHER = 0.06
+// the gloss's tightness (its power, 2 to this), and how far the surface turns from the viewer where the rim starts and
+// where it is full
+const GLOSS = 6
+const RIM_FROM = 0.42, RIM_FULL = 0.2
+// the tile's units: the soft edge outside the lump, thin so that the lump's lumpy outline stays
+const FEATHER = 0.05
+// the glow around the lump, which softens its edge at the few pixels it is drawn at: how far it reaches, in the tile's
+// units, and its opacity at the lump
+const GLOW = 0.3, GLOW_OPACITY = 0.06
 
 // The lump's sRGB colour and opacity where a ray from the viewer through the frame's point (x, y) meets it; where the
-// ray passes it within FEATHER, the rim's colour, fainter the farther; undefined beyond.
+// ray passes it within FEATHER or GLOW, the rim's colour, fainter the farther; undefined beyond.
 function lumpColour(x: number, y: number, frame: number): [number, number, number, number] | undefined {
   // the lump lies within its tile's circle
   if (x * x + y * y > 1) return undefined
@@ -120,7 +140,10 @@ function lumpColour(x: number, y: number, frame: number): [number, number, numbe
   }
   if (d >= 0.002) {
     const edge = 1 - clamp01(nearest / (FEATHER * LUMP_SIZE[frame]))
-    return edge > 0 ? [RIM[0], RIM[1], RIM[2], edge * edge] : undefined
+    // the glow fades out before the tile's circle
+    const glow = GLOW_OPACITY * (1 - clamp01(nearest / (GLOW * LUMP_SIZE[frame]))) * ramp(1, 0.8, x * x + y * y)
+    const opacity = Math.max(edge * edge, glow)
+    return opacity > 0 ? [RIM[0], RIM[1], RIM[2], opacity] : undefined
   }
   const e = 0.004
   const n = unit([
@@ -139,15 +162,16 @@ function lumpColour(x: number, y: number, frame: number): [number, number, numbe
   // specks: a broken line of them over the change of tone, and a scatter on the lit top
   const line = 1 - clamp01(Math.abs(height - change - 0.055) / 0.03)
   const dashes = ramp(0.05, 0.2, noise(q[0] * 11 + 2, q[1] * 14, q[2] * 11 + 9))
-  const scatter = ramp(0.55, 0.65, noise(q[0] * 13, q[1] * 13 + 3, q[2] * 13)) * ramp(change + 0.1, change + 0.2, height)
-  colour = mix3(colour, SPECK, 0.7 * line * dashes)
+  const scatter = ramp(0.5, 0.62, noise(q[0] * 8 + 5, q[1] * 8 + 3, q[2] * 8)) * ramp(change + 0.1, change + 0.2, height)
+  colour = mix3(colour, SPECK, 0.5 * line * dashes)
   colour = mix3(colour, WHITE, scatter * ramp(0.2, 0.6, diffuse))
-  // a gloss on the lit shoulder, and the rim where the surface turns away, broken into specks
+  // a gloss on the lit shoulders above the change of tone, wide enough to stay white at a few pixels, and the rim
+  // where the surface turns away, a little broken
   let gloss = clamp01(dot(n, HALF))
-  for (let i = 0; i < 7; i++) gloss *= gloss
-  colour = mix3(colour, WHITE, clamp01(1.1 * gloss))
-  const broken = 0.35 + 0.65 * ramp(-0.1, 0.25, noise(q[0] * 8 + 4, q[1] * 8, q[2] * 8 + 1))
-  colour = mix3(colour, RIM, broken * ramp(0.4, 0.16, clamp01(n[2])))
+  for (let i = 0; i < GLOSS; i++) gloss *= gloss
+  colour = mix3(colour, WHITE, clamp01(1.5 * gloss) * ramp(change - 0.02, change + 0.1, height))
+  const broken = 0.6 + 0.4 * ramp(-0.1, 0.25, noise(q[0] * 8 + 4, q[1] * 8, q[2] * 8 + 1))
+  colour = mix3(colour, RIM, broken * ramp(RIM_FROM, RIM_FULL, clamp01(n[2])))
   return [colour[0], colour[1], colour[2], 1]
 }
 
