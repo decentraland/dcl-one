@@ -46,9 +46,9 @@ export async function nativeCmu(local, files, math) {
   if (Math.abs(angle) < 2.6 || Math.abs(angle) > 3.7) throw Error('Expected CMU 69_12 walking reversal')
   files.set('cmu-body.glb', drawSourceSkeleton(bones, math))
   files.set('cmu-69-12.bin', Buffer.from(buffer.buffer))
-  return { id: 'cmu-walk-native', label: 'CMU 69_12 · Walk · оригинал', gait: 'walk', rootKind: 'mocap', rig: 'cmu',
+  return { id: 'cmu-walk-native', label: 'CMU 69_12 · Walk · original', gait: 'walk', rootKind: 'mocap', rig: 'cmu',
     model: '/assets/cmu-body.glb', bones: bones.map(bone => bone.name), rate,
     credit: 'CMU Graphics Lab Motion Capture Database · BVH conversion by Bruce Hahne',
-    clips: [{side:Math.sign(angle), name:'69_12.bvh · 3,50–5,07 с', pose:'/assets/cmu-69-12.bin',
+    clips: [{side:Math.sign(angle), name:'69_12.bvh · 3.50–5.07 s', pose:'/assets/cmu-69-12.bin',
       rate, root, start:0, end:root.at(-1)[0], cue:.1, focusDuration:1.35}] }
 }

@@ -1,30 +1,30 @@
-# Карта KATA
+# KATA index
 
-Проект DCL-ONE. В таблице дел используется короткий ID; в KATA карточку можно открыть поиском или командой `kata --project DCL-ONE show <REF>`. Для передачи без доступа к KATA см. историю и следующие шаги в этом каталоге. Полный текст ключевых задач со справочными комментариями подготовлен в отдельном пакете приложений. При расхождениях текущий статус сверяйте в KATA.
+Use the DCL-ONE project to look up a task by its short ID in KATA or run `kata --project DCL-ONE show <REF>`. The titles below are translated. Use the short IDs to look up the originals. The [project history](history-and-status.md) and [next milestone](next-milestone.md) can be read with or without KATA access. The private handoff package includes an exported snapshot with comments. Check KATA for the latest status.
 
-## Эксперимент и DCL
+## Experiment and DCL
 
-- KATA 7214 **EXPERIMENT: Motion Matching** — Зачем начали эксперимент и какие направления выделили.
-- KATA 4c24 **EPIC: локомоция DCL на плоскости — Motion Matching, корпус и развороты** — Отдельный этап по плоскости DCL: корпус, управление, набор клипов и развороты.
-- KATA 2s5y **RESEARCH: Motion Matching — корпус DCL и dance cards** — План компактного набора DCL по мотивам dance cards.
-- KATA f1kp **TASK: DCL Motion Matching — собрать и проверить наземный датасет** — Сборка и проверка собственного наземного датасета.
-- KATA ejr1 **TASK: DCL Motion Matching — подготовить root motion штатных наземных клипов** — Подготовка корневого движения для штатных gait-циклов.
-- KATA kr52 **TASK: DCL Motion Matching — подобрать торможение капсулы на развороте** — Доработка торможения и реакции капсулы при реверсе.
-- KATA 003t **TASK: Motion Matching — собрать сценовый matcher и провести A/B** — Сценовый поиск поз и проверка A/B.
+- KATA 7214 **EXPERIMENT: Motion Matching** — motivation and workstreams.
+- KATA 4c24 **EPIC: DCL Ground Locomotion — Motion Matching, Body Motion and Turns** — flat-ground DCL movement, body motion, clip library and turns.
+- KATA 2s5y **RESEARCH: Motion Matching — DCL Dataset and Dance Cards** — a compact DCL dataset inspired by dance cards.
+- KATA f1kp **TASK: DCL Motion Matching — Assemble and Validate the Ground Locomotion Dataset** — assembling and validating the flat-ground dataset.
+- KATA ejr1 **TASK: DCL Motion Matching — Prepare Root Motion for Standard Ground Locomotion Clips** — root motion for standard gait cycles.
+- KATA kr52 **TASK: DCL Motion Matching — Tune Capsule Braking on Turns** — capsule braking and response on reversals.
+- KATA 003t **TASK: Motion Matching — Build the Scene Matcher and Run an A/B Test** — scene-level pose search and A/B testing.
 
-## Исследование
+## Research
 
-- KATA kf5g **RESEARCH: Motion Matching — каталог демо, кода и идей** — Каталог референсов, сгруппированный по применимости и возможности поиграть.
-- KATA 2bq1 **RESEARCH: Motion Matching — аудит prior art и state of the art** — Поиск предшествующих работ и современных методов, выводы для DCL.
+- KATA kf5g **RESEARCH: Motion Matching — Catalog of Demos, Code and Ideas** — references organized by what we could play and apply.
+- KATA 2bq1 **RESEARCH: Motion Matching — Review Prior Art and the State of the Art** — prior work, current techniques and implications for DCL.
 
-## Измерения и анимации
+## Measurement and animation
 
-- KATA yyp0 **DOC: Motion Matching — как измерять и переносить контроллеры в Bevy** — Процедура захвата и сравнения оригиналов, синтетики, headless и живого окна.
-- KATA w4fn **TASK: Motion Matching — перенести демо-контроллеры в Bevy с проверкой паритета** — Порты контроллеров, покрытие сравнительными прогонами и ограничения.
-- KATA r8hg **TASK: Unreal Game Animation Sample 5.8 — нативный паритет Motion Matching** — Детали нативных захватов GASP, Pose Search и паритет Mover.
-- KATA xd5n **TASK: Motion Matching — добрать клипы остановок и разворотов** — Текущие варианты клипов, доноры, требования к стопам и результаты пространственного ревью.
-- KATA 52dt **TASK: Motion Matching — расширить банк разворотов Walk, Jog и Run** — Сверенный банк Walk/Jog/Run, эксперименты с траекториями и пробелы.
+- KATA yyp0 **DOC: Motion Matching — How to Measure and Port Controllers to Bevy** — how to compare originals with synthetic, headless and visible runs.
+- KATA w4fn **TASK: Motion Matching — Port Demo Controllers to Bevy and Verify Parity** — controller ports, parity coverage and limits.
+- KATA r8hg **TASK: Unreal Game Animation Sample 5.8 — Native Motion Matching Parity** — native GASP captures, Pose Search and Mover parity.
+- KATA xd5n **TASK: Motion Matching — Fill Gaps in Stop and Turn Clips** — current clip variants, donors, foot-contact requirements and spatial review.
+- KATA 52dt **TASK: Motion Matching — Expand the Walk, Jog and Run Turn Bank** — verified Walk/Jog/Run library, trajectory experiments and gaps.
 
-## Передача
+## Handoff
 
-- KATA 8ft2 **TASK: Motion Matching — подготовить полный хэндовер для Isa и Martin** — Статус передачи коллегам, комплект приложений и приёмка из чистого клона.
+- KATA 8ft2 **TASK: Motion Matching — Prepare the Full Handoff for Isa and Martin** — handoff status, attachments and clean-checkout acceptance.

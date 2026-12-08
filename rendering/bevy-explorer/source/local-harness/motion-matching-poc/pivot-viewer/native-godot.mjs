@@ -71,10 +71,10 @@ async function itsAshn(local, files, math) {
       position: [-x, y, z], yaw: -yaw, bones: final, contacts: contact,
     })), joints.map(joint => joint.parent), math)
     return trajectorySource({
-      id: 'itsashn-' + gait, gait, label: 'ItsAshn · ' + label + ' · запись Godot',
+      id: 'itsashn-' + gait, gait, label: 'ItsAshn · ' + label + ' · Godot capture',
       name: 'W→S · ' + label + ' · native controller', model: '/assets/' + model,
       bones: joints.map(joint => joint.name), frames, cue: .3, focusDuration: .85,
-      credit: 'ItsAshn · Quaternius · поза после IK и траектория контроллера Godot · один оригинальный дубль',
+      credit: 'ItsAshn · Quaternius · post-IK pose and Godot controller trajectory · single original take',
     }, files)
   }))
 }
@@ -97,10 +97,10 @@ async function sousaCapture(local, files, math) {
   const model = 'sousa-native-body.glb'
   files.set(model, join(local, 'sousa-skin/Sousa.glb'))
   return trajectorySource({
-    id: 'sousa-native-input', gait: 'mixed', label: 'Sousa · полный ввод · запись Godot',
+    id: 'sousa-native-input', gait: 'mixed', label: 'Sousa · full Godot input capture',
     name: 'W→S · native controller', model: '/assets/' + model,
     bones: rig.map(joint => 'Sousa_' + joint.name), frames, cue: .3, focusDuration: 1.25,
-    credit: 'Sousa Godot Motion Matching · траектория контроллера и поза оригинального VRM · один оригинальный дубль',
+    credit: 'Sousa Godot Motion Matching · controller trajectory and original VRM pose · single original take',
   }, files)
 }
 
@@ -167,9 +167,9 @@ async function sousaAuthored(local, files, { Quaternion, Vector3 }) {
       return { ...trajectoryClip(key, clipName + ' · ' + first + '–' + last, frames, .2, (last - first) / rate, files), side }
     })
     return {
-      id, label: 'Sousa · ' + label + ' · исходный root motion', rig: 'godot', gait, rootKind: 'mocap',
+      id, label: 'Sousa · ' + label + ' · source root motion', rig: 'godot', gait, rootKind: 'mocap',
       model: '/assets/sousa-native-body.glb', bones: rig.map(joint => 'Sousa_' + joint.name), rate,
-      credit: 'Sousa Godot Motion Matching · Godot AnimationLibrary · траектория записана в клипе', clips: selected,
+      credit: 'Sousa Godot Motion Matching · Godot AnimationLibrary · trajectory recorded in the clip', clips: selected,
     }
   })
 }
@@ -271,10 +271,10 @@ async function orpanCapture(local, files, math) {
     const samples = resampleOrpan(rows, edge - 18, edge + 78, math)
     const frames = bakeCapture(samples, bones.map(() => -1), math)
     return { ...trajectorySource({
-      id: 'orpan-native-' + gait, gait, label: 'OrpanAp · ' + label + ' · запись демо',
+      id: 'orpan-native-' + gait, gait, label: 'OrpanAp · ' + label + ' · demo capture',
       name: 'W→S · ' + label + ' · native controller', model: '/assets/' + model,
       bones, frames, cue: .3, focusDuration: 1.15,
-      credit: 'OrpanAp Motion Matching Playground · оригинальный браузерный контроллер и манекен · один оригинальный дубль',
+      credit: 'OrpanAp Motion Matching Playground · original browser controller and mannequin · single original take',
     }, files), segments }
   }))
 }

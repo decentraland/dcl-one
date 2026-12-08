@@ -134,9 +134,9 @@ export async function nativeCarousel(local, files, math) {
           plant: (plant - first)*meta.fixedDt })
       }
       results.push({
-        id: 'carousel-'+gait+'-'+index, label: 'CarouselDancing · '+(gait === 'walk' ? 'Walk' : 'Jog')+' · '+entry+' м/с',
+        id: 'carousel-'+gait+'-'+index, label: 'CarouselDancing · '+(gait === 'walk' ? 'Walk' : 'Jog')+' · '+entry.replace(',', '.')+' m/s',
         gait, rig: 'carousel', rootKind: 'mocap', model: '/assets/carousel-body.glb', bones, rate: 1 / meta.fixedDt,
-        clips, credit: 'CarouselDancing · оригинальный Unity locomotion DB · Ch24',
+        clips, credit: 'CarouselDancing · original Unity locomotion DB · Ch24',
       })
     }
     return results

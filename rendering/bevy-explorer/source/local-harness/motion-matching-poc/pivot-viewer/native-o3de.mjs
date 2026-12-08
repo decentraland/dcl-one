@@ -11,11 +11,11 @@ const motionsToShow = [
   { id: 'o3de-walk', gait: 'walk', label: 'Walk · Walk1', motion: 'Walk1', turns: [[162, 208], [274, 326]] },
   { id: 'o3de-walk-2', gait: 'walk', label: 'Walk · Walk2', motion: 'Walk2', turns: [[178, 230], [318, 370]] },
   { id: 'o3de-jog', gait: 'jog', label: 'Jog · Jog1', motion: 'Jog1', turns: [[1194, 1236], [1294, 1336]] },
-  { id: 'o3de-speed-change', gait: 'mixed', label: 'Acceleration · смена темпа', motion: 'Acceleration1', turns: [[262, 306], [1330, 1382]] },
-  { id: 'o3de-mixed', gait: 'mixed', label: 'Mixed Locomotion · смена темпа', motion: 'MixedLocomotion1', turns: [[1002, 1038], [1068, 1106]] },
-  { id: 'o3de-roam', gait: 'mixed', label: 'Free Roaming · с торможением', motion: 'FreeRoaming1', turns: [[556, 608], [1654, 1700]] },
-  { id: 'o3de-circles', gait: 'mixed', label: 'Circles · непрерывная дуга', motion: 'Circles1', turns: [[2708, 2760], [1464, 1514]], handle: 4 },
-  { id: 'o3de-snake', gait: 'mixed', label: 'Snake · S-образная дуга', motion: 'Snake1', turns: [[436, 486], [628, 680]] },
+  { id: 'o3de-speed-change', gait: 'mixed', label: 'Acceleration · gait change', motion: 'Acceleration1', turns: [[262, 306], [1330, 1382]] },
+  { id: 'o3de-mixed', gait: 'mixed', label: 'Mixed Locomotion · gait change', motion: 'MixedLocomotion1', turns: [[1002, 1038], [1068, 1106]] },
+  { id: 'o3de-roam', gait: 'mixed', label: 'Free Roaming · with braking', motion: 'FreeRoaming1', turns: [[556, 608], [1654, 1700]] },
+  { id: 'o3de-circles', gait: 'mixed', label: 'Circles · continuous arc', motion: 'Circles1', turns: [[2708, 2760], [1464, 1514]], handle: 4 },
+  { id: 'o3de-snake', gait: 'mixed', label: 'Snake · S-shaped arc', motion: 'Snake1', turns: [[436, 486], [628, 680]] },
 ]
 
 export async function nativeO3de(local, files, { Quaternion, Vector3 }) {

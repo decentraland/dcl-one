@@ -122,11 +122,11 @@ export async function nativeAccad(local, files, math) {
     files.set(id + '.glb', glb)
     files.set(id + '.bin', Buffer.from(poses.buffer))
     return [{
-      id, label: 'ACCAD · ' + label + ' · оригинальный BVH', model: '/assets/' + id + '.glb',
+      id, label: 'ACCAD · ' + label + ' · original BVH', model: '/assets/' + id + '.glb',
       bones, rate, gait, rig: 'accad', rootKind: 'mocap',
       segments: edges.map((_, i) => [1 + i * 2, 2 + i * 2]),
       clips: [{ ...motion, name: file, pose: '/assets/' + id + '.bin', start: 0 }],
-      credit: 'ACCAD / The Ohio State University · CC BY 3.0 · исходная скелетная запись',
+      credit: 'ACCAD / The Ohio State University · CC BY 3.0 · source skeletal recording',
     }]
   })
 }

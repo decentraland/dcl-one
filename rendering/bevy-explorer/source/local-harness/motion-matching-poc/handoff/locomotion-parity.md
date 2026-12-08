@@ -1,42 +1,42 @@
-# Откуда взялась методика паритета Unity → Bevy
+# How we measured Unity–Bevy locomotion parity
 
-Сессия Claude `90a28161-c655-4612-a084-f0d4c17ccb34` **LOCOMOTION [75f6e2]** вела перенос штатной локомоции DCL на Bevy. Её результаты дают исходную динамику DCL и способ отделить ошибку контроллера от ошибки измерения. В Motion Matching эти тесты служат базой для сравнения скорости и отзывчивости. Для соответствия GASP или другому внешнему референсу эталоном остаётся захват именно этого оригинала.
+The Claude chat `90a28161-c655-4612-a084-f0d4c17ccb34` **LOCOMOTION [75f6e2]** covered the port of DCL's stock locomotion to Bevy. Its findings provide a baseline for DCL movement and a way to distinguish controller defects from measurement errors. In Motion Matching, these tests establish the baseline for speed and responsiveness. For GASP or another external controller, use a recording of that source as the parity reference.
 
-## История и переносимые выводы
+## How the method developed
 
-1. **Записали измеряемый эталон Unity.** Сценарий задаёт ступенчатый ввод, камеру, прогрев и момент отпускания. Рекордер пишет фактически потреблённый ввод и состояние после движения каждый кадр. Unity рассчитывает скорость на фиксированном тике 50 Гц, а положение обновляет по кадровому времени. Совпадающий FPS экрана сам по себе этих системных часов не синхронизирует.
-2. **Нашли причину ложных регрессов Bevy.** В исторической сборке ответ SDK7-сцены мог не приходить каждый кадр. До следующего ответа движок продолжал применять прошлую скорость. Поэтому одно и то же отпускание или смена курса попадали на разные кадры доставки. Часть расхождения ушла после привязки анализа к фактическому вводу, dt и ответам сцены. Подробности и измерения конкретных сборок хранятся в KATA `st8k` **RESEARCH: locomotion — откуда «лёд»: реестр находок, модель Unity, методика замеров**.
-3. **Разделили быстрый поиск решения и его проверку.** Офлайн-харнесс проигрывал настоящий код movement-scene на записанных профилях. Сначала он должен воспроизвести базовый захват Bevy, затем годится для перебора параметров относительно Unity. После этого применяли стадийный прогон в живом клиенте, включая headless preflight и окно на переднем плане. Под нагрузкой и при потере фокуса Chrome менял dt и терял клавиши. Такие записи использовали для диагностики и исключали из эталона.
-4. **Закрепили площадку и проверку версии.** Ранние трейсы записывали в разных мирах. На площадке с геометрией попадались ступеньки и спайки загрузки. У записей на Locomotion Track проверяли realm, базовый parcel, координаты спавна и отсутствие посторонней коллизии. Перед серией сверяли фактический хэш portable по `/live_scenes` и версию движка по `/performance_state`. `/list_portables` мог скрывать стартовый portable из URL.
-5. **Движение и анимацию мерили раздельно.** Для чистой динамики использовали захваты без анимации, если сборка поддерживала её отключение. Для анимаций собирали отдельные трейсы с клипом, весом, фазой и скоростью. У фиксированного сэмплирования и видимой приёмки разные задачи. Первый режим помогает сравнить алгоритмы, второй показывает реальную доставку ввода, коллизии, кроссфейд и контакт стоп. Итоговый перенос движения жил в отдельной линии от эксперимента Motion Matching.
+1. **Recorded a measurable Unity baseline.** Each scenario specifies timed input changes, camera orientation, warmup and release. The recorder writes the input the engine consumed and the player's state after movement on every frame. Unity calculates velocity on a fixed 50 Hz tick and updates position using frame time. Matching the display frame rate does not synchronise those clocks.
+2. **Identified false regressions in Bevy.** In the historical build, the SDK7 scene could miss a frame. Until the next reply, the engine kept applying the previous velocity. Identical releases or changes of direction could therefore reach the engine on different frames. Aligning the analysis to actual input, frame intervals and scene replies accounted for some of the discrepancy. Build-specific findings and measurements are in KATA `st8k` **RESEARCH: locomotion — causes of the slippery feel, Unity model and measurement method**.
+3. **Separated fast iteration from acceptance.** The offline harness replays the actual movement-scene code against recorded profiles. It must first reproduce the baseline Bevy capture before it can guide parameter changes against Unity. Then run the staged checks in the client, starting with a headless preflight and continuing in a foreground window. Under load or after losing focus, Chrome changed frame intervals and dropped keystrokes. Such captures helped diagnose the setup and were excluded from the reference set.
+4. **Fixed the test location and checked build identity.** Early traces came from different worlds. Some test locations had unexpected steps and loading stalls. On Locomotion Track, verify the realm, base parcel, spawn coordinates and absence of unrelated collisions. Before each series, verify the portable's resolved hash using `/live_scenes` and the engine version using `/performance_state`. `/list_portables` could omit a startup portable supplied in the URL.
+5. **Measured movement and animation separately.** For movement-only captures, animation was disabled in builds that supported the toggle. Separate animation traces recorded clip, weight, phase and playback rate. Fixed sampling helps compare algorithms. A live visual pass shows actual input delivery, collisions, crossfades and foot contacts. The stock movement port was developed separately from the Motion Matching experiment.
 
-- PR #1254 feat(explorer): locomotion movement parity by per-frame movement model in the movement scene — смержен — https://github.com/decentraland/dcl-one/pull/1254
-- PR #10652 feat: locomotion recorder for frame-by-frame movement traces — открыт — https://github.com/decentraland/unity-explorer/pull/10652
-- PR #132 feat: locomotion measurement track and geometry course at 20,40 — открыт — https://github.com/decentraland/sdk7-test-scenes/pull/132
+- PR #1254 feat(explorer): locomotion movement parity by per-frame movement model in the movement scene — merged — https://github.com/decentraland/dcl-one/pull/1254
+- PR #10652 feat: locomotion recorder for frame-by-frame movement traces — open — https://github.com/decentraland/unity-explorer/pull/10652
+- PR #132 feat: locomotion measurement track and geometry course at 20,40 — open — https://github.com/decentraland/sdk7-test-scenes/pull/132
 
-## Инструменты и корпус
+## Tools and recordings
 
-Папка старых замеров — `.agent-work/locomotion` в рабочей копии `dcl-one`. На машине автора это `C:/DCL/ONE/.agent-work/locomotion`. Она игнорируется Git и должна поставляться отдельно от кода или быть восстановлена из захватов. В `bevy-drive/suite.mjs` исторический абсолютный `ROOT` задан прямо в файле. Для запуска на другой машине проверьте его и зависимости `lib.mjs` / `driver-ext.mjs`, прежде чем искать ошибки в модели.
+The historical capture directory is `.agent-work/locomotion` in the `dcl-one` checkout. It is at `C:/DCL/ONE/.agent-work/locomotion` on the original machine. It is ignored by Git and needs to be transferred separately or rebuilt from captures. `bevy-drive/suite.mjs` hardcodes the original absolute `ROOT`. On another machine, verify that path and the `lib.mjs` and `driver-ext.mjs` dependencies before diagnosing the movement model.
 
-| Задача | Путь относительно `.agent-work/locomotion` |
+| Task | Path relative to `.agent-work/locomotion` |
 | --- | --- |
-| Записать Unity, проверить фокус и состояние захвата | `unity-recorder.md`, `mcp.sh`. Код рекордера в PR Unity, каталог `Explorer/Assets/DCL/Character/CharacterMotion/LocomotionRecorder/`. |
-| Запустить и проверить сборку Bevy | `bevy-drive/README.md`, `bevy-drive/build-wasm.sh`, `bevy-drive/wasm-dev-noopen.sh`, `bevy-drive/serve-local-scene.sh` для базовой сцены движения. У экспериментального portable Motion Matching свой запуск. |
-| Записать Bevy с консольным или доверенным клавиатурным вводом | `bevy-drive/suite.mjs`, `bevy-drive/driver-ext.mjs`, `bevy-drive/lib.mjs`. Ядро драйвера с инструкциями также есть в Git в `rendering/bevy-explorer/source/local-harness/web-driver/`. |
-| Быстрый реплей и поиск параметров | `harness/extract.ts` строит профили из записей, `harness/run.ts` гоняет горизонталь. Для прыжков и двойного прыжка служат `harness/jump.ts` и `harness/dj.ts`. |
-| Численно сравнить записи и разброс повторов | `compare/compare.py`, `compare/README.md`, `trace-format.md`. |
-| Проверить корпус на площадке 20,40 | Сценарии `flat-2040/suites/`, точки в `flat-2040/spawns.tsv`, эталоны Unity в `traces/unity-2040/{h,jump,dj}/unity/`. |
-| Проверить резкий реверс с анимацией | `scenarios-anim-h/turn180-full-jog-W__fps60.json` и два повтора в `traces/unity-anim-9d292c3-unscaled/horizontal/unity/`. |
-| Проверить реальный клиент по ступеням сложности | `bevy-drive/stage.mjs`, `stages/README.txt` и `expect.json` каждой стадии. Исторические ожидания привязаны к конкретной сборке. |
+| Record in Unity, check focus and capture status | `unity-recorder.md`, `mcp.sh`. The Unity PR contains the recorder in `Explorer/Assets/DCL/Character/CharacterMotion/LocomotionRecorder/`. |
+| Start and verify the Bevy build | `bevy-drive/README.md`, `bevy-drive/build-wasm.sh`, `bevy-drive/wasm-dev-noopen.sh`, and `bevy-drive/serve-local-scene.sh` for the baseline movement scene. The Motion Matching portable has its own startup procedure. |
+| Record Bevy with console-driven or trusted keyboard input | `bevy-drive/suite.mjs`, `bevy-drive/driver-ext.mjs`, `bevy-drive/lib.mjs`. The core driver and its instructions are also in Git at `rendering/bevy-explorer/source/local-harness/web-driver/`. |
+| Replay quickly and tune parameters | `harness/extract.ts` builds profiles from recordings. `harness/run.ts` replays planar movement. `harness/jump.ts` and `harness/dj.ts` cover jumps and double jumps. |
+| Compare traces and repeat-to-repeat variation | `compare/compare.py`, `compare/README.md`, `trace-format.md`. |
+| Run the suite at 20,40 | Scenarios in `flat-2040/suites/`, spawn points in `flat-2040/spawns.tsv`, and Unity references in `traces/unity-2040/{h,jump,dj}/unity/`. |
+| Check a sharp reversal with animation | `scenarios-anim-h/turn180-full-jog-W__fps60.json` and two repeats in `traces/unity-anim-9d292c3-unscaled/horizontal/unity/`. |
+| Check the live client in stages | `bevy-drive/stage.mjs`, `stages/README.txt` and each stage's `expect.json`. Historical expectations are tied to the build that produced them. |
 
-`compare/gen_scenarios.py` строил вложенные наборы smoke/core/full на 14/99/1028 сценариев с фиксированным seed. Генератор покрывает walk/jog/run, направления, старт, удержание, отпускание, повороты 45/90/135/180°, смену аллюра, стрейф, микротапы и повторные смены ввода. Это объём сгенерированного корпуса. Факт прогона по конкретной сборке проверяется по соответствующим трассам и отчёту. На треке отдельные наборы для плоскости, прыжка и двойного прыжка позволяют гонять сначала нужную часть. Ступени, склоны, стены и перепады высот проверяются отдельными сценариями.
+`compare/gen_scenarios.py` generated nested smoke, core and full suites of 14, 99 and 1,028 scenarios using a fixed seed. They cover Walk, Jog and Run, direction, start, hold and release, 45°/90°/135°/180° turns, gait changes, strafing, short taps and repeated input changes. Those counts describe the generated suite. Check the traces and report for the workload actually completed on a given build. The track has separate sets for flat movement, jumps and double jumps. Steps, slopes, walls and elevation changes have dedicated scenarios.
 
-## Минимальный повторяемый W→S
+## Reproduce one W→S reversal
 
-У эталонного `turn180-full-jog-W` ввод W начинается в 0 с, S в 1,5 с, отпускание в 3,0 с. Камера стоит в yaw 0°, оба модификатора выключены, прогрев 1 с, конец записи 4,5 с. В проверенных двух Unity-трейсах этого сценария фактический переход наступил в 1,500135 и 1,500415 с. Захват `dt real`, ввод `component`, анимация включена, spawn (64, 0, 64). В обоих повторах `dropped = 0` и `input_mismatch_frames = 0`. Разница Z в момент переключения составила около 5,6 см. Этот разброс учитывайте при сравнении с абсолютной точностью.
+The reference `turn180-full-jog-W` begins with W at 0 s, switches to S at 1.5 s, and releases at 3.0 s. Camera yaw is 0°, both gait modifiers are off, warmup is 1 s, and capture ends at 4.5 s. In the two verified Unity traces, the actual switch occurred at 1.500135 s and 1.500415 s. Both use `dt real`, `component` input, animation enabled, and spawn (64, 0, 64). Both report `dropped = 0` and `input_mismatch_frames = 0`. Z differed by about 5.6 cm at the switch. Account for this repeat-to-repeat spread when judging absolute accuracy.
 
-1. **Unity.** Берите существующие эталонные трейсы с той же площадки и тем же типом прогона. Для перезаписи нужен инструментированный Unity Explorer standalone с `--debug --mcp --dclenv zone --realm sdk7testscenes.dcl.eth --position 20,40`. Команды MCP `run_locomotion_suite` и `get_locomotion_status` описаны в `unity-recorder.md`. Эталон при реальном dt снимался в standalone. Editor с фиксированным dt пригоден для проверки модели.
-2. **Bevy, движение.** Поднимите подходящую сборку и её scene preview, задайте `BEVY_URL` с realm, позицией и адресом проверяемого portable согласно инструкции запуска. Проверяйте `/live_scenes` и `/performance_state` до замера. Запустите в Bash из `.agent-work/locomotion`.
+1. **Unity.** Use the existing reference traces for the same location and capture mode. To record again, use an instrumented standalone Unity Explorer build with `--debug --mcp --dclenv zone --realm sdk7testscenes.dcl.eth --position 20,40`. `unity-recorder.md` documents the MCP commands `run_locomotion_suite` and `get_locomotion_status`. The reference run at real frame intervals used standalone. The Editor at fixed dt is useful for model checks.
+2. **Bevy movement.** Start the appropriate build and scene preview. Set `BEVY_URL` to the realm, position and portable URL described in the launch instructions. Run `/live_scenes` and `/performance_state` before recording. Run the following in Bash from `.agent-work/locomotion`.
 
    ```bash
    node bevy-drive/suite.mjs \
@@ -46,10 +46,10 @@
      --out traces/handoff-w-s/bevy
    ```
 
-   `--control` добавляет прогон доверенными CDP-клавишами в `control/`. `suite.mjs` в первую очередь проверяет движение и пробует выключить анимации, если сборка поддерживает команду. Для проверки позы используйте отдельный захват в сборке эксперимента через [`tools/smoke.mjs`](../tools/smoke.mjs). Режим `--arcade --review --dcl-pivot-ab` проверяет DCL-варианты, режим `--references --arcade --review` — внешние порты. Наличие анимационных полей подтвердите в выходном трейсе.
-3. **Сопоставление.** Сначала проверьте заголовок, спавн, фактический FPS, потреблённый ввод и footer. Для реверса выровняйте серии по фактической смене знака направления. Сравните величину выноса по старому направлению, время торможения и набора скорости, скорость спустя заданный интервал, yaw модели и root motion. Для анимации сверяйте клипы и веса, фазу ног, начало контакта, перемещение опорной стопы по полу, положение таза, наклон корпуса и первый устойчивый шаг в новом направлении. Сохраняйте боковой и верхний ракурсы с одинаковым масштабом.
+   `--control` adds a run with trusted CDP keystrokes in `control/`. `suite.mjs` primarily measures movement and attempts to turn off animation if the build supports that command. For poses, capture separately in the experiment build using [`tools/smoke.mjs`](../tools/smoke.mjs). Use `--arcade --review --dcl-pivot-ab` for DCL variants and `--references --arcade --review` for external ports. Confirm that the resulting trace contains the animation fields.
+3. **Compare.** Check the header, spawn point, actual FPS, consumed input and footer. Align reversals to the frame where consumed direction changes sign. Measure how far the avatar continues in the old direction, braking and acceleration times, speed at the same time offset, avatar yaw and root motion. For animation, compare clip weights, foot phase, contact onset, planted-foot displacement across the floor, pelvis position, torso lean and the first stable step in the new direction. Save side and top views at the same scale.
 
-После захвата скрипт `compare.py` построит численный отчёт по движению. Первая серия служит эталоном.
+After capture, `compare.py` produces the numerical movement report. The first series is the reference.
 
 ```bash
 uv run compare/compare.py \
@@ -59,22 +59,22 @@ uv run compare/compare.py \
   --fps 60 --no-sim --out traces/handoff-w-s/report
 ```
 
-Для покадровой визуальной проверки используйте принятую серию с анимациями. При подготовке хэндовера проверили формат двух Unity-трейсов и построили отчёт `compare.py`, подав их в обе серии. Это проверка сценария и инструмента анализа. Для оценки Bevy повторите захват после установки нужных сборок и подготовки локальных данных.
+Use a capture with animation for frame-by-frame visual review. During handoff preparation, we verified the format of the two Unity traces and ran `compare.py` with those traces as both series. This validated the fixture and analysis tool. To evaluate Bevy, capture it after installing the required builds and staging the local data.
 
-## Что проверять при открытии расхождения
+## Diagnose discrepancies
 
-- Метры, ось Y вверх, X на восток, Z на север в системе SDK. Угол yaw в градусах, 0 смотрит вдоль +Z, положительный yaw направлен к +X. У чужих движков сначала приводите координаты, handedness и единицы. Внутренние константы движка и поза из кадра требуют раздельной проверки.
-- Заголовок JSONL задаёт сборку, сценарий, FPS, spawn и способ ввода. Покадровые значения `t`, `dt`, `in`, `pos`, `vel`, `grounded`, `yaw_avatar`, `yaw_camera` задают наблюдение. Bevy добавляет наблюдения по `scene_tick` и запрошенной скорости. Unity при наличии пишет `physics_tick`. `footer` даёт число кадров, пропуски и расхождения ввода.
-- В старых Unity-захватах `traces/unity-anim-9d292c3` встречаются веса переходов, масштабированные дважды. Для этого примера берите `unity-anim-9d292c3-unscaled` или проверяйте `extra.anim_weights` и обработку соответствующей сборки.
-- Офлайн-шаг и `--dt fixed` в Bevy не эмулируют реальное время worker и дедлайна сцены. Фиксированный режим помогает с численной отладкой. Для задержки доставки, потери кадров и окончательной визуальной приёмки нужен живой прогон с реальным dt, измерением кадров и окном на переднем плане.
-- Результат одной записи под одним углом камеры проверяет только этот сценарий. После W→S повторите S→W, A→D и D→A при той же ориентации камеры, затем серию быстрых последовательных реверсов. Сохраняйте оба повтора и сверяйте, не попала ли смена ввода в другой тик сцены или на другую ногу.
+- The SDK uses metres, Y up, X east and Z north. Yaw is in degrees. Zero faces +Z, positive yaw turns toward +X. Convert the coordinate basis, handedness and units for external engines. Check engine settings and the rendered pose separately.
+- The JSONL header identifies the build, scenario, FPS, spawn and input method. Frame fields `t`, `dt`, `in`, `pos`, `vel`, `grounded`, `yaw_avatar` and `yaw_camera` describe the observation. Bevy adds `scene_tick` and requested velocity. Unity writes `physics_tick` where available. The `footer` reports frame count, drops and input mismatches.
+- Some older Unity recordings in `traces/unity-anim-9d292c3` applied transition weights twice. Use `unity-anim-9d292c3-unscaled` for this example, or inspect `extra.anim_weights` and the capture code for the recorded build.
+- The offline step and Bevy's `--dt fixed` cannot emulate wall-clock scene-worker timing and reply deadlines. Use fixed dt for numerical diagnosis. To investigate input delivery, dropped frames and visual acceptance, run with real dt, frame measurements and the browser in the foreground.
+- A capture at one camera angle validates one scenario. After W→S, repeat S→W, A→D and D→A with the same camera orientation, followed by a sequence of rapid reversals. Keep both repeats and check whether input changed on a different scene tick or with the other foot planted.
 
-## Где продолжить чтение
+## Further reading
 
-- KATA `dbxf` **EPIC: locomotion — ощущение передвижения как в Unity Explorer**
-- KATA `2eaj` **DOC: locomotion — runbook: правила, репозитории, как гонять клиенты и анализ**
-- KATA `dmax` **TASK: locomotion — сценарии итерации 1 и сравнение Unity ↔ Bevy**
-- KATA `v6ac` **TASK: locomotion — покадровая запись движения в Unity Explorer**
-- KATA `vg9g` **TASK: locomotion — покадровая запись движения в Bevy (web)**
-- KATA `6g8w` **RESEARCH: locomotion — офлайн-харнесс, новая модель scratch-e и прыжок**
-- KATA `rs22` **TASK: locomotion — smoke-прогон новой модели в реальных клиентах (S0–S5)**
+- KATA `dbxf` **EPIC: locomotion — match the Unity Explorer movement feel**
+- KATA `2eaj` **DOC: locomotion — runbook, repositories, client runs and analysis**
+- KATA `dmax` **TASK: locomotion — iteration 1 scenarios and Unity–Bevy comparison**
+- KATA `v6ac` **TASK: locomotion — frame-by-frame movement capture in Unity Explorer**
+- KATA `vg9g` **TASK: locomotion — frame-by-frame movement capture in Bevy Web**
+- KATA `6g8w` **RESEARCH: locomotion — offline harness, scratch-e model and jump**
+- KATA `rs22` **TASK: locomotion — staged live-client smoke checks of the new model (S0–S5)**

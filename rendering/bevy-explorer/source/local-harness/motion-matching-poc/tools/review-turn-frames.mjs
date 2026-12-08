@@ -40,9 +40,9 @@ async function frames(dir, name, label) {
 function cell(frame) {
   if (!frame) return '<td></td>'
   const phase = frame.clips?.map(clip => `${clip.clip} ${clip.t.toFixed(2)} (${clip.w.toFixed(2)})`).join(' · ')
-    ?? (frame.pose === undefined ? '' : `Кадр базы ${frame.pose}`)
+    ?? (frame.pose === undefined ? '' : `Database frame ${frame.pose}`)
   const feet = frame.soleClearanceCm
-  return `<td><a href="${frame.image}"><img src="${frame.image}" loading="lazy"></a><div>${frame.ms} мс${feet ? ` · стопы ${feet.Left} / ${feet.Right} см` : ''}</div><small>${phase}</small></td>`
+  return `<td><a href="${frame.image}"><img src="${frame.image}" loading="lazy"></a><div>${frame.ms} ms${feet ? ` · feet ${feet.Left} / ${feet.Right} cm` : ''}</div><small>${phase}</small></td>`
 }
 
 const panels = []
@@ -52,7 +52,7 @@ const nativePoses = new Map(referenceLog.toString(referenceLog[0] === 255 ? 'utf
     const fields = line.split(',')
     return [`${fields[1]}-${fields[2]}`, Number(fields.at(-1))]
   }))
-for (const [name, heading, nativePhase] of [['side-walk', 'Ходьба', 2], ['side-jog', 'Бег', 5], ['side-sprint', 'Спринт', 8]]) {
+for (const [name, heading, nativePhase] of [['side-walk', 'Walk', 2], ['side-jog', 'Jog', 5], ['side-sprint', 'Sprint', 8]]) {
   const [original, current] = await Promise.all([frames(before, name, 'before'), frames(after, name, 'after')])
   const rows = []
   for (let ms = -50; ms <= 550; ms += 33) {
@@ -61,11 +61,11 @@ for (const [name, heading, nativePhase] of [['side-walk', 'Ходьба', 2], ['
     const path = join(reference, `reverse-${nativePhase}-${tick}.png`)
     const native = ms >= 0 ? { image: relative(destination, path).replaceAll('\\', '/'), ms: Math.round((tick - 1) * 1000 / 60),
       pose: nativePoses.get(`${nativePhase}-${tick}`) } : undefined
-    rows.push(`<tr><th>${ms} мс</th>${cell(closest(original))}${cell(closest(current))}${cell(native)}</tr>`)
+    rows.push(`<tr><th>${ms} ms</th>${cell(closest(original))}${cell(closest(current))}${cell(native)}</tr>`)
   }
-  panels.push(`<section><h2>${heading}</h2><p>Все кадры и фазы. <a href="${name}/before/frames.json">До</a> · <a href="${name}/after/frames.json">После</a></p><table><thead><tr><th>От D→A</th><th>Bevy до</th><th>Bevy после</th><th>Simple Motion Matching</th></tr></thead><tbody>${rows.join('')}</tbody></table></section>`)
+  panels.push(`<section><h2>${heading}</h2><p>All captured frames and phases. <a href="${name}/before/frames.json">Before</a> · <a href="${name}/after/frames.json">After</a></p><table><thead><tr><th>From D→A</th><th>Bevy before</th><th>Bevy after</th><th>Simple Motion Matching</th></tr></thead><tbody>${rows.join('')}</tbody></table></section>`)
 }
 
-await writeFile(join(destination, 'index.html'), `<!doctype html><html lang="ru"><meta charset="utf-8"><title>Разворот D → A</title><style>
+await writeFile(join(destination, 'index.html'), `<!doctype html><html lang="en"><meta charset="utf-8"><title>D → A turn</title><style>
 body{font:16px system-ui,sans-serif;margin:24px;color:#1f2937;background:#f8fafc}table{border-collapse:collapse;width:100%}td,th{padding:6px;border:1px solid #cbd5e1;text-align:left;vertical-align:top}td{width:30%}img{display:block;width:100%;max-width:320px}small{color:#475569}section{margin-bottom:32px}
-</style><h1>Разворот D → A</h1><p>Кадры Bevy привязаны к входу приблизительно по времени захвата. Высота стоп оценена по активным клипам. У Simple три положения триггера, включая промежуточный темп.</p>${panels.join('')}</html>`)
+</style><h1>D → A turn</h1><p>Bevy frames are aligned approximately to the input by capture time. Foot height is estimated from the active clips. Simple Motion Matching has three trigger positions, including an intermediate gait.</p>${panels.join('')}</html>`)

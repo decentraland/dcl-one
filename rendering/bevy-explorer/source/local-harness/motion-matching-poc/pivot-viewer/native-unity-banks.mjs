@@ -114,7 +114,7 @@ async function extractUnityTurn(file, header, joints, bind, source, [firstTurn, 
   }
   const key = source.id + '-' + side + '.bin'
   files.set(key, Buffer.from(poses.buffer))
-  return { side, name: source.asset + ' · кадры ' + firstTurn + '–' + lastTurn, pose: '/assets/' + key, rate, root,
+  return { side, name: source.asset + ' · frames ' + firstTurn + '–' + lastTurn, pose: '/assets/' + key, rate, root,
     start: 0, end: (count - 1) / rate, cue: leadFrames / rate, focusDuration: (lastTurn - firstTurn) / rate }
 }
 
@@ -140,7 +140,7 @@ export async function nativeUnityBanks(local, files, math) {
           clips.push(await extractUnityTurn(file, header, joints, bind, source, window, i ? -1 : 1, files, math))
         }
         sources.push({
-          id: source.id, label: label + ' · ' + gait[0].toUpperCase() + gait.slice(1) + ' · дуга', gait,
+          id: source.id, label: label + ' · ' + gait[0].toUpperCase() + gait.slice(1) + ' · arc', gait,
           rootKind: 'mocap', rig: rig.toLowerCase(), model: '/assets/' + rig + '.glb', credit,
           bones: bind.map(bone => math.PropertyBinding.sanitizeNodeName(bone.name)), rate, clips,
         })

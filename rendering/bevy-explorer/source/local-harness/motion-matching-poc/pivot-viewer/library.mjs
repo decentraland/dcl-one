@@ -100,7 +100,7 @@ async function nativeGasp(local, files) {
     }
     const sourceInfo = {
       rig: 'gasp', model: '/assets/gasp-body.glb', bones: bank.bones, rate: tickRate, rootKind: 'mocap',
-      credit: 'Epic Games · Game Animation Sample · записанная траектория корня',
+      credit: 'Epic Games · Game Animation Sample · recorded root trajectory',
     }
     const sources = []
     for (const [id, { style, gait, outerFoot, clips }] of groups) {
@@ -112,7 +112,7 @@ async function nativeGasp(local, files) {
       const label = 'GASP · ' + style + ' ' + gait + ' · ' + foot
       if (id === 'gasp-relaxed-run-outer') {
         sources.push(
-          { ...sourceInfo, id: 'gasp-full', gait: category, label: label + ' · полный дубль',
+          { ...sourceInfo, id: 'gasp-full', gait: category, label: label + ' · full take',
             clips: clips.map(clip => ({ ...clip, start: 0, end: clip.duration, cue: 52 / tickRate })) },
           { ...sourceInfo, id: 'gasp-turn', gait: category, label,
             clips: clips.map(clip => ({ ...clip, start: 36 / tickRate, end: 124 / tickRate, cue: 16 / tickRate })) },
@@ -136,10 +136,10 @@ export async function buildLibrary(local) {
   ])
   const replay = await json(join(study, 'brake/jog-w-to-s-60hz.json'))
   const candidates = [
-    ['authored', 'DCL · авторский Blender', 'authored-refined', ''],
-    ['generated', 'DCL · процедурный IK', 'generated', ''],
-    ['o3de', 'DCL · адаптация O3DE', 'donor', 'DCL_Pivot_O3DE_'],
-    ['100style', 'DCL · адаптация 100STYLE', 'donor', 'DCL_Pivot_100STYLE_'],
+    ['authored', 'DCL · hand-authored in Blender', 'authored-refined', ''],
+    ['generated', 'DCL · procedural IK', 'generated', ''],
+    ['o3de', 'DCL · O3DE adaptation', 'donor', 'DCL_Pivot_O3DE_'],
+    ['100style', 'DCL · 100STYLE adaptation', 'donor', 'DCL_Pivot_100STYLE_'],
   ]
   const dcl = await Promise.all(candidates.map(async ([id, label, directory, prefix]) => {
     const folder = join(study, directory)

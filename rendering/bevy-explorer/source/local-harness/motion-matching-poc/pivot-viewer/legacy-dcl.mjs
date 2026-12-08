@@ -38,7 +38,7 @@ export async function legacyDcl(local, files) {
         root: trajectory(duration, speeds[label], side, mode, data.flowTiming[label]) }
     })
     return { id: 'dcl-' + gait + '-' + mode, label: 'DCL · ' + (label === 'Run' ? 'Sprint' : label) +
-      (mode === 'quick' ? ' · ранний быстрый' : ' · ранний с торможением'),
+      (mode === 'quick' ? ' · early quick turn' : ' · early turn with braking'),
       gait, rootKind: 'synthetic', rig: 'dcl', model: '/assets/dcl-body.glb', jog: '/assets/jog.glb', clips }
   })
 }

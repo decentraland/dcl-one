@@ -5,9 +5,9 @@ const degrees = Math.PI / 180
 const wrap = radians => Math.atan2(Math.sin(radians), Math.cos(radians))
 
 const moving = [
-  { gait: 'walk', label: 'Walk · из базы', left: 'bvh/Walk/Walking Turn Left 180.bvh',
+  { gait: 'walk', label: 'Walk · from the database', left: 'bvh/Walk/Walking Turn Left 180.bvh',
     right: 'bvh/Walk/Waking Turn Right 180.bvh' },
-  { gait: 'run', label: 'Run · исходный BVH вне базы', left: 'bvh_not_use/Run/Running Turn Left 180.bvh',
+  { gait: 'run', label: 'Run · source BVH outside the database', left: 'bvh_not_use/Run/Running Turn Left 180.bvh',
     right: 'bvh_not_use/Run/Running Turn Right 180.bvh' },
 ]
 
@@ -116,7 +116,7 @@ export async function nativeVoxell(local, files, math) {
   files.set('voxell-body.glb', modelPath)
   const takes = moving.map(take => ({ ...take, folder: assets }))
   const idleFolder = join(local, 'voxell-pivot')
-  const idle = { gait: 'idle', label: 'Idle · исходный FBX', folder: idleFolder,
+  const idle = { gait: 'idle', label: 'Idle · source FBX', folder: idleFolder,
     left: 'Left Turn 180.normalized.bvh', right: 'Right Turn 180.normalized.bvh' }
   const idleAvailable = await Promise.all([idle.left, idle.right].map(file => access(join(idleFolder, file))))
     .then(() => true, error => { if (error.code !== 'ENOENT') throw error; return false })
@@ -150,7 +150,7 @@ export async function nativeVoxell(local, files, math) {
       id: 'voxell-'+gait, label: 'Voxell · '+label, gait, rig: 'voxell', model: '/assets/voxell-body.glb', bones, rate,
       rootKind: stationary ? 'stationary' : 'mocap',
       clips: pair.map(({ clip }) => clip),
-      credit: 'Voxell Motion Matching · ' + (stationary ? 'исходный FBX' : 'оригинальный BVH') + ', траектория XZ и yaw из таза',
+      credit: 'Voxell Motion Matching · ' + (stationary ? 'source FBX' : 'original BVH') + ', XZ trajectory and yaw from the hips',
     }
   }))
 }

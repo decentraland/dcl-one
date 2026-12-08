@@ -1,37 +1,37 @@
-# История и текущий статус
+# Project history and current status
 
-## 1. Эталон штатной локомоции
+## 1. Baseline DCL locomotion
 
-Работа началась с переноса поведения Unity Explorer в Bevy. На Locomotion Track (20,40) одинаковые последовательности ввода измеряли в обоих клиентах. Сопоставляли координаты, скорость, ориентацию, текущий клип, его фазу и веса переходов. Записанные трассы дали способ отделить управляющее движение от движения меша и измерить дрейф во времени. Это база DCL для нового контроллера и способ проверить его без субъективной оценки на каждом шаге.
+The project began with a port of Unity Explorer locomotion to Bevy. We replayed the same input sequences in both clients on Locomotion Track (20,40) and compared position, velocity, orientation, active clip, playback phase and blend weights. The traces let us separate controller movement from mesh movement and quantify drift over time. They provide a baseline for testing the new DCL controller.
 
-Сессии Claude покрывают разные части. [Locomotion parity](locomotion-parity.md) описывает ввод, перемещение и стенд. [Animation parity](animation-parity.md) описывает клипы, фазы, направление аватара и цепочку проигрывания.
+The two Claude sessions cover different layers. [Locomotion parity](locomotion-parity.md) covers input, movement and the test harness. [Animation parity](animation-parity.md) covers clips, phase, avatar facing and the animation pipeline.
 
-## 2. Исследование и отбор
+## 2. Research and selection
 
-Проекты сравнивали по трём вопросам: что можно поиграть и измерить, что можно взять из исходников, какие приёмы можно применить к собственным данным. Полный каталог есть в [карте KATA](kata-index.md) и [списке внешних источников](external-references.md). Практические референсы — GASP Mover по траектории и опоре, Holden Classic и Simple Motion Matching по переходам, Ponton и Environment-aware по впечатлению от управления. Ветка Learned осталась отдельным направлением.
+We looked for playable demos we could measure, source code we could reuse and techniques we could apply to our own data. See the [KATA index](kata-index.md) and [external references](external-references.md) for the full catalog. GASP Mover is a practical reference for trajectory and foot plants. Holden Classic and Simple Motion Matching are useful for transitions. Ponton and Environment-aware Motion Matching offer references for movement feel. Learned methods remain a separate workstream.
 
-Вывод про датасет важнее выбора конкретного поиска. Для плоского DCL сначала нужен небольшой корпус штатных gait-циклов и записанных связок из них. Идея Ubisoft dance cards — планировать захват, в котором естественно следуют друг за другом вход, торможение, опора, разворот и выход, с вариантами опорной ноги. Количество клипов само по себе покрытие не доказывает.
+The first priority for flat-ground DCL is a small dataset of standard gait cycles and transitions connecting them. Ubisoft's dance cards are a useful capture reference for approach, braking, foot plant, turn and exit, with takes for either stance foot. Coverage depends on the situations in the recordings.
 
-## 3. Перенос в Bevy
+## 3. Porting to Bevy
 
-Начали с внешних контроллеров и клипов. Игровой стенд позволил смотреть нативную модель, DCL-адаптацию и аватара игрока. Сначала визуальное сходство на коротких сценариях приняли за паритет. При свободном вводе и сменах камеры разъезжались траектории, позы и наклоны. Процедуру изменили: захват оригинала, синхронный ввод и метки прогонов, сравнение позиции и скелета, затем проверка в окне. Синтетика даёт быстрый цикл, headless проверяет интеграцию, оконные прогоны ловят ошибки рига, опоры и направления, которые теряются в числах.
+We started with external controllers and clips. The playable harness displayed the native rig, the DCL adaptation and the player avatar. The first short runs looked similar. Free input and camera changes exposed mismatches in trajectories, poses and lean. We changed the workflow to capture the original, synchronize inputs and run markers, compare position and skeleton, then review the result in a visible build. Synthetic runs make iteration quick, headless runs check integration, and visible runs expose rig, foot plant and facing defects.
 
-GASP Mover стал наиболее проработанным переносом для этого эксперимента. В playable SDK7 portable работают записанные позы и живой поиск, а применение позы на настоящем DCL-аватаре опирается на экспериментальную поддержку `AvatarMovement.local_pose` в Bevy. Референсный порт и чистый SDK-прототип — разные режимы. Продакшн-паритет всех гейтов, переходов, препятствий и свободного ввода остаётся открытой задачей.
+GASP Mover is the most developed port in this experiment. The playable SDK7 portable uses recorded poses and live search. Applying those poses to the DCL player avatar uses experimental Bevy support for `AvatarMovement.local_pose`. The reference port and the standalone SDK prototype are separate modes. Production parity across all gaits, transitions, obstacles and free input remains open.
 
-Два показателя ранних переносов относятся к разным проверкам. 1,207 мм — расхождение правого референсного рига на одном фиксированном W→S. Набор из 18 сценариев проверили у отдельных портов. Центральный DCL-аватар и произвольный ввод требуют своих замеров. Источник — KATA w4fn TASK: Motion Matching — перенести демо-контроллеры в Bevy с проверкой паритета.
+The 1.207 mm result measured the right-hand reference rig during one fixed `W→S` run. The set of 18 scenarios was used on selected ports. The center DCL avatar and free input need their own measurements. See KATA w4fn TASK: Motion Matching — Port Demo Controllers to Bevy and Verify Parity.
 
-В контрольной серии по GASP Mover синтетика прошла 7/7, выбор клипа совпал на 4 065/4 065 кадрах. Для капсулы в тихих оконных прогонах прошли 4/4 при 6,5 см и 2/4 при 3 см. В headless прошли 4/4 при 3 см и 2/4 при 1 см. С видеозахватом пик доходил примерно до 9,7 см при задержке кадра. Цель в 1 см для живого окна остаётся открытой. Это контрольная серия из KATA r8hg TASK: Unreal Game Animation Sample 5.8 — нативный паритет Motion Matching, отдельно от новых сценариев traversal.
+In the GASP Mover control series, 7/7 synthetic runs passed and clip selection matched on 4,065/4,065 frames. Capsule error in quiet visible runs passed 4/4 at 6.5 cm and 2/4 at 3 cm. Headless runs passed 4/4 at 3 cm and 2/4 at 1 cm. With video capture, peak error reached roughly 9.7 cm when a frame was delayed. The 1 cm target in a visible run remains open. This control series is separate from the newer traversal cases. See KATA r8hg TASK: Unreal Game Animation Sample 5.8 — Native Motion Matching Parity.
 
-Для оценки масштаба прежний микробенч изолированного GASP runtime на двух нативных лентах дал p50 0,107 мс и p95 0,174 мс на шаг в Node. Подготовленные банки составляли около 56,4 МиБ для движения и 75,8 МиБ вместе с traversal. Это отдельные оценки времени ядра и размера файлов. Сопоставимый A/B по GPU, общему CPU и RAM с MoveController ещё нужен.
+An earlier Node microbenchmark of the isolated GASP runtime on two native recordings measured 0.107 ms per step at p50 and 0.174 ms at p95. The prepared animation banks measured about 56.4 MiB for locomotion and 75.8 MiB with traversal. These figures describe runtime kernel time and file sizes. A comparable GPU, total CPU and RAM A/B against MoveController remains open.
 
-## 4. Переход на собственные анимации DCL
+## 4. Moving to DCL-authored animation
 
-Следующий вопрос — можно ли получить хорошие развороты на штатном аватаре с близким к DCL управлением. Сравнение перенесли в четырёхоконный браузерный стенд, где позы и траектории видны в метрах и можно замедлить каждый вариант. На зафиксированном состоянии было 82 пункта и 153 фрагмента с вариантами нарезки и ретаргета. В банке DCL Blender, процедурный IK, донорские O3DE/100STYLE и ранние flow-варианты, оригиналы внешних банков и GASP → DCL. [Runbook](runbook.md) показывает, как отличить их от игровой сцены и как проверить загрузку полного банка.
+The next question was whether we could make convincing turns on the standard avatar while preserving DCL-like controls. We moved clip comparison to a four-pane browser harness with trajectories in meters and an independent playback rate for each option. The captured snapshot contains 82 options and 153 segments, including trimmed and retargeted variants. The library includes DCL Blender turns, procedural IK, O3DE and 100STYLE donors, early flow variants, original external banks and GASP retargeted to DCL. The [runbook](runbook.md) explains how to distinguish these in the playable scene and verify that the full library loaded.
 
-Измеренный прямой штатный Jog на треке — около 8 м/с после разгона и цикл 0,667 с. Стенд с подбегом воспроизводит тот же Jog на 1×. У GASP Relaxed Run вход около 3,75 м/с, поэтому ширина шага и расстояние визуально различаются даже при хороших позах. Авторский DCL Blender-разворот показал слишком быстрое чередование низких стоп, а процедурный вариант оказался ближе к штатному ритму. В левом GASP → DCL примерно через 0,53 с таз был правее исходника на 5 см, носок на 8 см правее и на 3 см впереди. Это реперные кадры для оценки ретаргета, а не требования к DCL-стилю.
+On the reference track, steady straight DCL Jog measured about 8 m/s with a 0.667 s cycle. The approach portion in the harness plays the same Jog at 1×. GASP Relaxed Run enters at about 3.75 m/s, so stride width and distance look different even when the poses work well. The authored DCL Blender turn switched the low foot too quickly. The procedural variant stayed closer to the standard rhythm. In the GASP → DCL left turn, at roughly 0.53 s the pelvis was 5 cm to the right of the original and the toe was 8 cm farther right and 3 cm farther forward. These frames give us reference points for evaluating retargeting quality.
 
-Анимация может хранить root motion в самом клипе либо использовать синхронную траекторию рядом с позами. Предварительный банк выбирает кадры по признакам позы и траектории. Для каждой записи нужно знать, что показывается: движение исходного клипа, капсула нативной игры или синтетическая DCL-траектория.
+Root motion can live in the clip or in a synchronized trajectory alongside the poses. The prototype bank uses pose and trajectory features to pick frames. For each recording, identify whether its trajectory comes from the original clip, the native game's capsule, or the synthetic DCL pass.
 
-## 5. Где остановились
+## 5. Where we stopped
 
-Четырёхоконный стенд и отдельная игровая сцена A/B готовы как исследовательские инструменты. Убедительный набор своих DCL Jog-разворотов ещё предстоит подобрать и принять в игре. Следующий шаг описан в [первом этапе DCL Jog](next-milestone.md). Исследования прыжков, ступеней, паркура и shooter-стойки полезны позже, после принятия плоского Jog.
+The four-pane harness and the separate playable A/B scene are ready for research. We still need to choose and approve a convincing set of DCL Jog turns in game. Start with the [first DCL Jog milestone](next-milestone.md). Return to jumps, steps, parkour and shooter stances after flat-ground Jog is accepted.

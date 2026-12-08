@@ -88,9 +88,9 @@ export async function nativeMxm(local, files, math) {
     files.set(id+'.glb', drawSourceSkeleton(bones, math))
     files.set(id+'.bin', Buffer.from(data.buffer))
     results.push({
-      id, label: 'MxM · '+(gait === 'jog' ? 'Jog' : 'Run')+' · запись скелета Robot Kyle',
+      id, label: 'MxM · '+(gait === 'jog' ? 'Jog' : 'Run')+' · Robot Kyle skeleton capture',
       gait, rig: 'mxm', model: '/assets/'+id+'.glb', bones: bones.map(({ name }) => name), rate: header.fps,
-      rootKind: 'recorded', credit: 'MxM Unity Demo · Robot Kyle · измеренные глобальные кости и корень',
+      rootKind: 'recorded', credit: 'MxM Unity Demo · Robot Kyle · measured global bone transforms and root',
       clips: [{ ...clip, pose: '/assets/'+id+'.bin', name: take+' · W→S' }],
     })
   }

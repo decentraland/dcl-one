@@ -1,30 +1,30 @@
-# Первый этап DCL Jog
+# First DCL Jog milestone
 
-## Цель
+## Goal
 
-На ровной площадке при обычном Jog без Shift четыре прямых реверса W→S, S→W, A→D и D→A читаются как торможение, опора, поворот и первый шаг в новом направлении. Сохраняем скорость прямого Jog, отзывчивость и характер DCL. Небольшая пауза допустима там, где она даёт опоре и смене направления прочитаться.
+On flat ground at a normal Jog, with Shift released, the four direct reversals W→S, S→W, A→D and D→A should each read as a brake, plant, turn and first step in the new direction. Preserve DCL's straight-line Jog speed, responsiveness and feel. A brief pause is acceptable where it makes the plant and change of direction easier to read.
 
-## Архитектура
+## Architecture
 
-SDK-контроллер двигает капсулу, и прогноз той же модели участвует в подборе позы. Корневую траекторию применяем один раз. Сохраняем профиль, wearables и emotes игрока. Изменения Explorer рассматриваем при воспроизводимом блокере на стороне SDK. Поддержка `AvatarMovement.local_pose` нужна экспериментальному порту GASP.
+The SDK controller moves the capsule. Pose selection uses the trajectory predicted by that same movement model. Apply the root trajectory once. Preserve the player's profile, wearables and emotes. Consider Explorer changes when a reproducible SDK blocker requires them. The experimental GASP port depends on support for `AvatarMovement.local_pose`.
 
-В собственном корпусе начинаем со штатных наземных Idle → Walk → Jog → Run. Недостающие повороты можно добирать одновременно из доноров, офлайн-генерацией и в Blender. Для первого сравнения используем компактный CPU-поиск и измеряем доставку поз и траекторий в SDK.
+Start the DCL animation dataset with the existing grounded Idle → Walk → Jog → Run clips. Fill the missing turns in parallel using donor clips, offline generation and Blender authoring. Use a compact CPU search for the first comparison, and measure how poses and trajectories are delivered through the SDK.
 
-## Рабочие варианты
+## Candidates
 
-- **Штатный Jog через ввод** задаёт контроль по отзывчивости, скорости и ритму ног. На треке после разгона 4,00 м за 0,5 с. Цикл Jog — 0,667 с.
-- **Текущий DCL процедурный IK** — отправная точка для анимации собственного рига. Сверить смену стопы и количество шагов, прежде чем повышать темп доворота.
-- **Авторский Blender и доноры** — запас вариантов опоры, наклона и первого шага. Кадры подбирать по читаемости DCL и реальному контакту стопы.
-- **GASP и GASP → DCL** — образец распределения торможения, опоры и ускорения. Сравнение вести с учётом разной скорости входа и длины подбега.
+- **Stock Jog driven by input** is the baseline for responsiveness, speed and cadence. Once at speed, it covers 4.00 m in 0.5 s on the track. The Jog cycle is 0.667 s.
+- **Current DCL procedural IK** is a starting point for animation on the DCL rig. Verify which foot plants and how many steps the turn takes before speeding up the rotation.
+- **Blender-authored and donor clips** provide alternatives for the plant, lean and first step. Choose frames based on how well they read on the DCL avatar and actual foot contact.
+- **GASP and GASP → DCL** show how to distribute braking, planting and acceleration. Account for differences in entry speed and run-up distance when comparing them.
 
-## Последовательность
+## Sequence
 
-1. В четырёхоконном стенде сравнить минимум три решения при одном масштабе. Сохранить вход, опору, смену курса и выход с бокового вида и сверху. Проверить обе стороны и обе опорные ноги. Когда исходник имеет один дубль, так его и отметить.
-2. Собрать пару клипов Jog с непрерывной фазой на входе и выходе. Подготовить согласованные с ригом корневую траекторию и контакты. Проверить, что скорость на прямой и частота шага сохраняются.
-3. До расширения на четыре реверса записать один W→S на настоящем DCL-аватаре в трёх режимах: текущий DCL, новое торможение со старым клипом и то же торможение с новым клипом. Удерживаем вход, камеру, фазу Jog и скорость сопоставимыми. Замеряем задержку ввода, время до смены курса, расстояние торможения и время возврата к 50% входной скорости в новом направлении. Для анимации отдельно отмечаем опорную ногу, сдвиг носка по миру, наклон корпуса и смену фаз. Повторить выбранную связку в четырёх реверсах.
-4. Повторить серию короткими и длинными зажатиями, несколькими быстрыми реверсами, диагональным входом и с поворотом камеры. Сверить поведение на плоском участке и показать варианты на ручном плейтесте.
-5. После выбора клипов использовать эту же процедуру для Walk, Run, переходов между gait и игровых стоек.
+1. Compare at least three candidates in the four-pane viewer at the same scale. Capture the approach, plant, heading change and exit from the side and from above. Check both directions and both plant feet. Record when a source provides only one take.
+2. Assemble a pair of Jog clips that preserve phase continuity on entry and exit. Prepare root trajectories and contacts that agree with the rig. Verify that straight-line speed and cadence are preserved.
+3. Before expanding to all four reversals, capture one W→S on a real DCL avatar in three modes. Use stock DCL, new braking with the old clip, and the same braking with the new clip. Keep input, camera, Jog phase and speed comparable. Measure input latency, time to heading change, braking distance and time to recover to 50% of entry speed in the new direction. Record the plant foot, toe displacement in world space, torso lean and phase changes separately. Repeat with the selected controller and clip across all four reversals.
+4. Repeat the series with short and long holds, several rapid reversals, diagonal input and camera rotation. Check behavior on the flat section and show the candidates in a manual playtest.
+5. Once the clips are selected, use the same procedure for Walk, Run, transitions between gaits and gameplay stances.
 
-## Приёмка
+## Acceptance
 
-При воспроизведении запись ввода, состояние капсулы, yaw аватара и события опоры относятся к одному времени. На каждом из четырёх реверсов можно указать читаемую опору и первый шаг в новом направлении. На обычном пробеге сохраняются знакомые темп и управление DCL, а во время резкого реверса постановка ног выглядит убедительнее. Финальную оценку feel даёт ручной A/B плейтест.
+During playback, input, capsule state, avatar yaw and foot-plant events share a common timebase. For each of the four reversals, a reviewer can identify the plant and the first step in the new direction. Ordinary movement retains DCL's familiar pace and responsiveness, and foot placement looks more convincing during a sharp reversal. Use a manual A/B playtest to make the final call on feel.

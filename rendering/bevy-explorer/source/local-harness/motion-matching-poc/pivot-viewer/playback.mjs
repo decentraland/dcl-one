@@ -30,14 +30,14 @@ function dclPass(source, clip, opposite, jogDuration) {
     sample(t) {
       if (t < inTime) return {
         clip: source.jog, time: wrap(clip.entry + t - inTime, jogDuration),
-        root: [0, 0, t * source.speed, 0], label: 'Подбег',
+        root: [0, 0, t * source.speed, 0], label: 'Approach',
       }
       if (t < inTime + clip.duration) {
         const time = t - inTime
-        return { clip: clip.pose, time, root: transform(rootAt(clip, time), [0, 0, startDistance, 0]), label: 'Разворот' }
+        return { clip: clip.pose, time, root: transform(rootAt(clip, time), [0, 0, startDistance, 0]), label: 'Turn' }
       }
       const time = t - inTime - clip.duration
-      return { clip: source.jog, time: wrap(clip.exit + time, jogDuration), root: transform([0, 0, time * source.speed, 0], end), label: 'Выбег' }
+      return { clip: source.jog, time: wrap(clip.exit + time, jogDuration), root: transform([0, 0, time * source.speed, 0], end), label: 'Exit' }
     },
   }
 }
@@ -52,7 +52,7 @@ function nativePass(clip) {
       const [x, y, z, yaw] = rootAt(clip, time)
       return {
         clip: clip.pose, time, root: [(x - x0) * cos - (z - z0) * sin, y - y0, (x - x0) * sin + (z - z0) * cos, yaw - yaw0],
-        label: t < clip.cue ? 'Подбег' : t < clip.cue + (clip.focusDuration ?? .867) ? 'Разворот' : 'Выбег',
+        label: t < clip.cue ? 'Approach' : t < clip.cue + (clip.focusDuration ?? .867) ? 'Turn' : 'Exit',
       }
     },
   }

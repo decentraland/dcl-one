@@ -51,7 +51,7 @@ function publishBank(files, config, track, ranges, samplePose) {
       for (let i = 0; i < count; i++) samplePose(first + i, data, i * bones.length * 7)
       const file = id + '-' + gait + '-' + side + '.bin'
       files.set(file, Buffer.from(data.buffer))
-      return { side, name: label + ' · кадры ' + first + '–' + last + (mirrored ? ' · отражение в исходной базе' : ''), pose: '/assets/' + file,
+      return { side, name: label + ' · frames ' + first + '–' + last + (mirrored ? ' · mirrored in the source database' : ''), pose: '/assets/' + file,
         start: 0, end: (count - 1) / rate, cue: 12 / rate, focusDuration: (finish - begin) / rate, root }
     })
     if (!clips.length) return []

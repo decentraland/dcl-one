@@ -11,15 +11,15 @@ const gltf = new GLTFLoader()
 const models = new Map()
 const nativePoses = new Map()
 const panels = []
-const gaits = [['walk', 'Walk'], ['jog', 'Jog'], ['run', 'Run / Sprint'], ['mixed', 'Смешанный темп'], ['idle', 'На месте']]
+const gaits = [['walk', 'Walk'], ['jog', 'Jog'], ['run', 'Run / Sprint'], ['mixed', 'Mixed gait'], ['idle', 'In place']]
 const sourceGait = source => source.gait ?? (source.rig === 'dcl' ? 'jog' : 'mixed')
 const rootLabels = {
-  mocap: 'Траектория исходного клипа',
-  recorded: 'Траектория из оригинальной игры',
-  synthetic: 'Синтетическая траектория DCL',
-  stationary: 'Поворот на месте',
+  mocap: 'Source clip trajectory',
+  recorded: 'Trajectory from the original demo',
+  synthetic: 'Synthetic DCL trajectory',
+  stationary: 'In-place turn',
 }
-const meters = new Intl.NumberFormat('ru', { maximumFractionDigits: 2 })
+const meters = new Intl.NumberFormat('en', { maximumFractionDigits: 2 })
 let playing = true
 let direction = 'both'
 let rootMotion = true
@@ -60,7 +60,7 @@ function bindDcl(model, clips) {
       const interpolant = track.createInterpolant()
       tracks.push({ property, interpolant })
     }
-    if (!tracks.length) throw Error('Клип не совпадает с ригом DCL: ' + clip.name)
+    if (!tracks.length) throw Error('Clip does not match the DCL rig: ' + clip.name)
     channels.set(url, tracks)
   }
   return (key, time) => {
@@ -76,7 +76,7 @@ function bindNative(model, source, poseData) {
   const unreal = source.rig === 'gasp'
   const bones = source.bones.map((name, i) => i === 0 && unreal ? undefined : model.getObjectByName(name))
   const matched = bones.filter(Boolean).length
-  if (matched < (unreal ? 70 : bones.length)) throw Error('Клип не совпадает с исходным ригом: ' + source.label)
+  if (matched < (unreal ? 70 : bones.length)) throw Error('Clip does not match the source rig: ' + source.label)
   const stride = source.bones.length * 7
   const q = new THREE.Quaternion()
   return (key, time) => {
@@ -144,7 +144,7 @@ function setupCycle(panel) {
 
 async function selectSource(panel, source) {
   const selection = ++panel.selection
-  panel.loading.textContent = 'Загружаю клип…'
+  panel.loading.textContent = 'Loading clip…'
   panel.scrub.disabled = true
   try {
     const model = clone((await loadGltf(source.model)).scene)
@@ -184,7 +184,7 @@ async function selectSource(panel, source) {
     panel.select.title = source.credit ?? source.label
   } catch (error) {
     if (selection !== panel.selection) return
-    panel.loading.textContent = 'Ошибка загрузки. Выбери другой клип.'
+    panel.loading.textContent = 'Could not load this clip. Choose another clip.'
     const previous = panel.source?.id
     if ([...panel.select.options].some(option => option.value === previous)) panel.select.value = previous
     panel.scrub.disabled = !panel.cycle
@@ -194,7 +194,7 @@ async function selectSource(panel, source) {
 
 function setPlaying(value) {
   playing = value
-  byId('play').textContent = playing ? 'Пауза' : 'Играть'
+  byId('play').textContent = playing ? 'Pause' : 'Play'
   byId('play').setAttribute('aria-pressed', String(playing))
   dirty = true
 }
@@ -236,7 +236,7 @@ function filterGait(sources, gait) {
 
 function makePanel(sources, index) {
   const element = byId('panel').content.firstElementChild.cloneNode(true)
-  element.setAttribute('aria-label', 'Окно '+(index + 1))
+  element.setAttribute('aria-label', 'Panel '+(index + 1))
   const select = element.querySelector('.source')
   fillSources(select, sources)
   const scrub = element.querySelector('.scrub')
@@ -257,7 +257,7 @@ function makePanel(sources, index) {
   })
   const updateRate = () => {
     panel.rate = rate.valueAsNumber
-    rateOutput.value = panel.rate.toFixed(2).replace('.', ',') + '×'
+    rateOutput.value = panel.rate.toFixed(2) + '×'
     rate.setAttribute('aria-valuetext', rateOutput.value)
   }
   rate.addEventListener('input', updateRate)
@@ -312,16 +312,16 @@ function renderPanel(renderer, panel, bounds, overviewSize) {
   renderer.setScissor(left, bottom, w, h)
   renderer.render(panel.scene, camera)
 
-  panel.directionLabel.textContent = result.side > 0 ? 'Слева → вправо' : 'Справа → влево'
+  panel.directionLabel.textContent = result.side > 0 ? 'Left → right' : 'Right → left'
   panel.segmentLabel.textContent = result.label
   panel.scrub.value = result.t
-  panel.output.value = result.t.toFixed(2) + ' / ' + panel.cycle.duration.toFixed(2) + ' с'
+  panel.output.value = result.t.toFixed(2) + ' / ' + panel.cycle.duration.toFixed(2) + ' s'
   if (panel.measuredPass !== result.pass) {
     panel.measuredPass = result.pass
     const { clipName, length, yaw } = result.pass
     const kind = panel.source.rootKind ?? (panel.source.rig === 'dcl' ? 'synthetic' : 'mocap')
-    const sides = panel.source.clips.length === 1 ? ' · один дубль' : ''
-    panel.trajectory.textContent = `${rootLabels[kind] ?? kind} · ${meters.format(length)} м · ${Math.round(Math.abs(yaw))}°${sides}`
+    const sides = panel.source.clips.length === 1 ? ' · single take' : ''
+    panel.trajectory.textContent = `${rootLabels[kind] ?? kind} · ${meters.format(length)} m · ${Math.round(Math.abs(yaw))}°${sides}`
     panel.trajectory.title = clipName
   }
 }
@@ -335,7 +335,7 @@ async function start() {
   renderer.setClearColor(0, 0)
   renderer.autoClear = false
   canvas.addEventListener('webglcontextlost', () => {
-    status.textContent = 'Потерян WebGL. Обнови вкладку.'
+    status.textContent = 'WebGL context lost. Reload this tab.'
     setPlaying(false)
   })
   const defaults = ['authored', 'generated', 'dcl-gasp-turn', 'gasp-turn']
@@ -411,6 +411,6 @@ async function start() {
 }
 
 start().catch(error => {
-  status.textContent = 'Не удалось запустить стенд. Проверь WebGL и локальные ассеты.'
+  status.textContent = 'Could not start the viewer. Check WebGL and the local assets.'
   console.error(error)
 })

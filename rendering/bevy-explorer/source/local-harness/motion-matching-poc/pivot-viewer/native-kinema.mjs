@@ -4,8 +4,8 @@ import { join } from 'node:path'
 const rate = 60
 const leadFrames = 15
 const scenarios = [
-  { id: 'kinema-native', label: 'паритетный прогон', take: 'matrix-4-1', windows: [[157, 207], [87, 121]] },
-  { id: 'kinema-native-freestyle', label: 'фристайл', take: 'freestyle-seed-3', windows: [[539, 565], [405, 481]] },
+  { id: 'kinema-native', label: 'parity run', take: 'matrix-4-1', windows: [[157, 207], [87, 121]] },
+  { id: 'kinema-native-freestyle', label: 'freestyle', take: 'freestyle-seed-3', windows: [[539, 565], [405, 481]] },
 ]
 const wrap = radians => Math.atan2(Math.sin(radians), Math.cos(radians))
 const readLines = async path => (await readFile(path, 'utf8')).trim().split(/\r?\n/)
@@ -49,7 +49,7 @@ function bakeCapture(source, roots, frames, bind, [firstTurn, lastTurn], side, f
   }
   const key = source.id + '-' + side + '.bin'
   files.set(key, Buffer.from(pose.buffer))
-  return { side, name: source.take + ' · кадры ' + firstTurn + '–' + lastTurn, pose: '/assets/' + key, rate, root,
+  return { side, name: source.take + ' · frames ' + firstTurn + '–' + lastTurn, pose: '/assets/' + key, rate, root,
     start: 0, end: (count - 1) / rate, cue: leadFrames / rate, focusDuration: (lastTurn - firstTurn) / rate }
 }
 
@@ -75,7 +75,7 @@ export async function nativeKinema(local, files, math) {
     const roots = rootLines.map(JSON.parse), frames = poses.map(JSON.parse)
     const clips = source.windows.map((window, i) => bakeCapture(source, roots, frames, bind, window, i ? -1 : 1, files, math))
     sources.push({
-      id: source.id, label: 'Kinema · ' + source.label + ' · запись Unity',
+      id: source.id, label: 'Kinema · ' + source.label + ' · Unity capture',
       rig: 'kinema', gait: 'mixed', rootKind: 'recorded', model: '/assets/' + model,
       credit: 'Nekuzaky · Kinema Motion Matching · Locomotion Demo',
       bones: bind.map(bone => bone.name), rate, clips,

@@ -8,7 +8,7 @@ const turns = [
   { id: '100style-native-walk', take: 'Neutral_FW', gait: 'walk', label: 'Walk · Neutral', windows: [[4830, 4917], [3219, 3306]] },
   { id: '100style-native-jog', take: 'Neutral_FR', gait: 'jog', label: 'Jog · Neutral', windows: [[387, 474], [2289, 2379]] },
   { id: '100style-native-run', take: 'Rushed_FR', gait: 'run', label: 'Run · Rushed', windows: [[642, 732], [1701, 1767]] },
-  { id: '100style-native-run-2', take: 'Rushed_FR', gait: 'run', label: 'Run · Rushed (дубль для адаптации)', windows: [[1104, 1179], [1341, 1401]] },
+  { id: '100style-native-run-2', take: 'Rushed_FR', gait: 'run', label: 'Run · Rushed (take used for adaptation)', windows: [[1104, 1179], [1341, 1401]] },
 ]
 
 export function readBvh(text, scale = .01, rotationOrder = 'YXZ') {
