@@ -79,6 +79,14 @@ fn constants() -> Constants {
     }
 }
 
+/// The shape of the token rows this binary reads (`rows_version`): 1 adds
+/// each row's legacy order price and creation time (`legacy_price`, and
+/// `legacy_created_at` in seconds), which the catalogue reads. Any change
+/// to what the refresh writes in a token row bumps it: the build job's
+/// reshape then rewrites the older rows, and the readers of the new columns
+/// read live until it ends ([`catalog_mode`]).
+pub(super) const ROWS_VERSION: i32 = 1;
+
 /// The exact reader remains available before the first build, during a
 /// rebuild, before an activation and after a rollback.
 pub(super) enum Mode {
@@ -89,9 +97,31 @@ pub(super) enum Mode {
 
 /// Whether the rows serve a page read at `instant` on this snapshot.
 pub(super) async fn mode(conn: &mut PgConnection, instant: DateTime<Utc>) -> sqlx::Result<Mode> {
+    Ok(mode_and_shape(conn, instant).await?.0)
+}
+
+/// Whether the rows serve the catalogue's legacy listings, read at `instant`
+/// on this snapshot: as [`mode`], and only once the built epoch's rows have
+/// this binary's shape ([`ROWS_VERSION`]); until then `rows_version`.
+pub(super) async fn catalog_mode(
+    conn: &mut PgConnection,
+    instant: DateTime<Utc>,
+) -> sqlx::Result<Mode> {
+    Ok(match mode_and_shape(conn, instant).await? {
+        (Mode::Serving(epoch), Some(shape)) if shape >= ROWS_VERSION => Mode::Serving(epoch),
+        (Mode::Serving(_), _) => Mode::Exact("rows_version"),
+        (exact, _) => exact,
+    })
+}
+
+/// [`mode`], with the built epoch's `rows_version`, from one statement.
+async fn mode_and_shape(
+    conn: &mut PgConnection,
+    instant: DateTime<Utc>,
+) -> sqlx::Result<(Mode, Option<i32>)> {
     let row = sqlx::query(
-        "SELECT s.built, s.serving, s.held, s.epoch, s.registrar, s.land_registry, s.estate_registry, s.land_backed,
-                s.eth_chain, s.matic_chain,
+        "SELECT s.built, s.serving, s.held, s.epoch, s.rows_version, s.registrar, s.land_registry, s.estate_registry,
+                s.land_backed, s.eth_chain, s.matic_chain,
                 (SELECT coalesce(array_agg(format('%s|%s|%s|%s|%s', v.network, v.chain_id, v.address, v.requires_digest::text, v.bit)
                                  ORDER BY v.bit), '{}') FROM shop.account_listing_venue v) AS venues,
                 (SELECT p.before FROM shop.account_listing_pruned p WHERE p.singleton) AS pruned_before,
@@ -101,34 +131,36 @@ pub(super) async fn mode(conn: &mut PgConnection, instant: DateTime<Utc>) -> sql
     .fetch_optional(&mut *conn)
     .await?;
     let Some(row) = row else {
-        return Ok(Mode::Exact("pre_cutover"));
+        return Ok((Mode::Exact("pre_cutover"), None));
     };
+    let shape = row.get::<Option<i32>, _>("rows_version");
+    let exact = |reason| Ok((Mode::Exact(reason), shape));
     if !row.get::<bool, _>("built") {
-        return Ok(Mode::Exact("pre_cutover"));
+        return exact("pre_cutover");
     }
     if !constants_current(&row) {
-        return Ok(Mode::Exact("configuration_cutover"));
+        return exact("configuration_cutover");
     }
     if !row.get::<bool, _>("serving") {
-        return Ok(Mode::Exact(if row.get::<bool, _>("held") {
+        return exact(if row.get::<bool, _>("held") {
             "rollback"
         } else {
             "not_activated"
-        }));
+        });
     }
     // A source transaction past the commit phase's bounds left a network's
     // rows stale until the recompute job's pass ends. The page merges both
     // networks, so either one sends it to the exact reader.
     if row.get::<bool, _>("dirty") {
-        return Ok(Mode::Exact("network_recompute"));
+        return exact("network_recompute");
     }
     // Rows expired by the watermark may be gone: an older page clock reads
     // the exact page. The detail instant is never older than the page clock.
     let pruned: Option<NaiveDateTime> = row.get("pruned_before");
     if pruned.is_some_and(|before| page_clock(instant) < before) {
-        return Ok(Mode::Exact("pruned_clock"));
+        return exact("pruned_clock");
     }
-    Ok(Mode::Serving(row.get("epoch")))
+    Ok((Mode::Serving(row.get("epoch")), shape))
 }
 
 /// Whether the state row's constants (from [`mode`]'s query) are this
@@ -158,8 +190,10 @@ fn constants_current(row: &sqlx::postgres::PgRow) -> bool {
 }
 
 /// An on-sale page the projection serves that the exact reader answered:
-/// counted by reason and page (`account`, an owner's; `listed`, every
-/// seller's) in `catalyst_account_listing_exact_reads_total`, logged at debug
+/// counted by reason and page in `catalyst_account_listing_exact_reads_total`
+/// (`account`, an owner's page; `listed`, every seller's; `catalog`, a v1
+/// catalogue page fetch that read the legacy book: once per fetch, not per
+/// request, and a page the cache answers counts nothing), logged at debug
 /// only, since every such page takes it while the rows are not served.
 pub(super) struct Fallback(pub &'static str, pub &'static str, pub Instant);
 impl Drop for Fallback {
@@ -257,14 +291,7 @@ fn scalars_sql(now: &str, seller: &str, venue: &str, signers: bool) -> String {
                 coalesce(te.caught_up, false) AS c_eth, coalesce(tm.caught_up, false) AS c_matic,
                 lf.folded_block AS land_fold,
                 {b_eth} AS b_eth, {b_matic} AS b_matic, {b_eth_venue} AS b_eth_venue,
-                -- `refold_owed OR backfill pending`, one partial index per arm.
-                (SELECT coalesce(array_agg(w.network || ':' || w.contract_address), '{{}}') FROM (
-                   SELECT f.network, f.contract_address FROM shop.nft_contract f
-                   WHERE f.network IN ('ethereum', 'matic') AND f.backfill_from_block IS NOT NULL
-                     AND (f.refold_owed OR ({backfill}))
-                   UNION ALL
-                   SELECT f.network, f.contract_address FROM shop.nft_contract f
-                   WHERE f.network IN ('ethereum', 'matic') AND f.refold_owed AND f.backfill_from_block IS NULL) w) AS flagged,
+                {flagged} AS flagged,
                 (SELECT coalesce(array_agg(m.item_key), '{{}}') FROM shop.account_listing_missing m) AS missing{signers}
          FROM (SELECT 1) one
          LEFT JOIN LATERAL (SELECT c.folded_block FROM shop.chain_cursor c
@@ -284,12 +311,30 @@ fn scalars_sql(now: &str, seller: &str, venue: &str, signers: bool) -> String {
         b_eth = bumps("ethereum", "te", seller),
         b_matic = bumps("matic", "tm", seller),
         b_eth_venue = bumps("ethereum", "te", venue),
-        backfill = super::nft_index::BACKFILL_PENDING_SQL,
+        flagged = flagged_contracts_sql(),
         land_network = LAND_MAINNET.network,
         land = LAND_MAINNET.land_registry,
         estate = LAND_MAINNET.estate_registry,
         window = READY_WINDOW.num_seconds(),
         skew = MAX_CLOCK_SKEW.num_seconds(),
+    )
+}
+
+/// The contracts whose NFT rows owe a refold or wait on a backfill, as
+/// `network:contract` text: one read per statement (`refold_owed OR backfill
+/// pending`, one partial index per arm). The account pages and the
+/// catalogue's legacy listings from these rows refuse those contracts' rows
+/// alike.
+pub(super) fn flagged_contracts_sql() -> String {
+    format!(
+        "(SELECT coalesce(array_agg(w.network || ':' || w.contract_address), '{{}}') FROM (
+           SELECT f.network, f.contract_address FROM shop.nft_contract f
+           WHERE f.network IN ('ethereum', 'matic') AND f.backfill_from_block IS NOT NULL
+             AND (f.refold_owed OR ({backfill}))
+           UNION ALL
+           SELECT f.network, f.contract_address FROM shop.nft_contract f
+           WHERE f.network IN ('ethereum', 'matic') AND f.refold_owed AND f.backfill_from_block IS NULL) w)",
+        backfill = super::nft_index::BACKFILL_PENDING_SQL,
     )
 }
 
@@ -569,15 +614,37 @@ fn page_sql(wide: bool) -> String {
 /// - it selects `kind`, which no covering index holds;
 /// - it filters on the row's own columns only, below `OFFSET 0`, and the
 ///   offer probe applies above it. Costed inside the scan, the probe made a
-///   bitmap scan of the whole page index look cheaper.
+///   bitmap scan of the whole page index look cheaper. The joined shape's
+///   signers join above it too: joined below it, on the plan test's rows, a
+///   custom plan at 10,000 signers merged on the seller, reading the table
+///   by its seller index at `random_page_cost` 1.1.
 ///
 /// `every_sellers_page_reads_the_table_by_one_sequential_scan` asserts the
-/// plan. The measurements are in METRICS.md, "On-sale page of every seller".
-fn listed_page_sql(wide: bool, cap: i64) -> String {
+/// plan and catches the first reason (a covering index, `kind_code` for
+/// `kind`). Its rows don't make the planner cost the probe into an index
+/// scan, so the `OFFSET 0` fence rests on the dev measurement in METRICS.md,
+/// "On-sale page of every seller".
+///
+/// A row's own signer bumps ([`ListedShape`]): `joined` false looks its
+/// seller up in each network's callers (`array_position`, rows times
+/// signers); `joined` true left-joins the fenced rows to
+/// `unnest(callers, bits)` per network instead, a hash join (or, in a
+/// custom plan with many signers, a merge join) that reads each list once,
+/// and the same `CASE` on `chain_id` reads the joined bits of the row's
+/// network, for the witness and the probe, both above the fence. A row
+/// joins at most one element of each list: a network's callers are strictly
+/// increasing ([`listed_statement`] checks).
+/// `every_sellers_joined_page_hashes_each_networks_signers` asserts that no
+/// list is joined by a nested loop, under both plan cache modes.
+fn listed_page_sql(wide: bool, cap: i64, joined: bool) -> String {
     let bumped = |net: &str| {
-        format!(
-            "sc.b_{net} | coalesce((sc.s_{net}_bits)[array_position(sc.s_{net}_callers, q.seller)], 0::smallint)"
-        )
+        if joined {
+            format!("sc.b_{net} | coalesce(j{net}.bits, 0::smallint)")
+        } else {
+            format!(
+                "sc.b_{net} | coalesce((sc.s_{net}_bits)[array_position(sc.s_{net}_callers, q.seller)], 0::smallint)"
+            )
+        }
     };
     let bumped = format!(
         "(CASE q.chain_id WHEN 1 THEN {} ELSE {} END)",
@@ -585,6 +652,28 @@ fn listed_page_sql(wide: bool, cap: i64) -> String {
         bumped("matic")
     );
     let direct = decision("$1", "$2", "$3", wide, &bumped);
+    // Below the fence, the lookup decides the witness on the row; the joined
+    // shape passes up what the witness reads and decides it above, on the
+    // joined bits. Each list joins every row, at most one element each (its
+    // callers are unique), and the CASE above reads the row's own network's,
+    // as the lookup does: a network condition in the joins would change
+    // nothing.
+    let (below, above, joins) = if joined {
+        (
+            "q.v3_max_effective, q.v3_max_verdict, q.v3_max_excl, q.v3_venue_mask, q.v3_any_mirrored".to_owned(),
+            direct.witness.clone(),
+            "
+                 LEFT JOIN unnest(sc.s_eth_callers, sc.s_eth_bits) AS jeth(caller, bits) ON jeth.caller = q.seller
+                 LEFT JOIN unnest(sc.s_matic_callers, sc.s_matic_bits) AS jmatic(caller, bits)
+                   ON jmatic.caller = q.seller",
+        )
+    } else {
+        (
+            format!("{} AS witness", direct.witness),
+            "q.witness".to_owned(),
+            "",
+        )
+    };
     let missing = if wide {
         " AND NOT (q.kind_code = 0 AND q.item_key = ANY (sc.missing))"
     } else {
@@ -599,9 +688,9 @@ fn listed_page_sql(wide: bool, cap: i64) -> String {
             "WITH listed AS MATERIALIZED (
                SELECT q.chain_id, q.contract_key, q.token_id, q.kind_code, q.kind, q.minted FROM (
                  SELECT q.seller, q.chain_id, q.contract_key, q.token_id, q.kind_code, q.kind, q.minted,
-                        {legacy} AS legacy_ok, {v3_base} AS v3_base, {witness} AS witness
-                 FROM shop.account_listing_token q WHERE {rows} AND ({legacy} OR {v3_base}) OFFSET 0) q
-               WHERE q.legacy_ok OR (q.v3_base AND (q.witness OR {probe}))),
+                        {legacy} AS legacy_ok, {v3_base} AS v3_base, {below}
+                 FROM shop.account_listing_token q WHERE {rows} AND ({legacy} OR {v3_base}) OFFSET 0) q{joins}
+               WHERE q.legacy_ok OR (q.v3_base AND ({above} OR {probe}))),
              page AS (
                SELECT * FROM listed q
                ORDER BY q.minted DESC NULLS LAST, q.contract_key, q.token_id, q.chain_id, q.kind_code
@@ -618,7 +707,6 @@ fn listed_page_sql(wide: bool, cap: i64) -> String {
              ORDER BY p.minted DESC NULLS LAST, p.contract_key, p.token_id, p.chain_id, p.kind_code",
             legacy = direct.legacy,
             v3_base = direct.v3_base,
-            witness = direct.witness,
             probe = direct.probe,
             limit = cap + 1,
         ),
@@ -720,17 +808,79 @@ fn page_of(rows: &[sqlx::postgres::PgRow], cap: i64) -> (Vec<Key>, i64) {
 }
 
 /// The most signers with an index bump past their network's trade cursor
-/// that the every-seller page reads. Each row looks its seller up in that
-/// list, at a cost of rows times signers (about 2.7 ms a signer on 75,000
-/// rows): past the cap, the page is the exact reader's. The dev database's
+/// that the every-seller page looks up row by row ([`ListedShape::Lookup`]):
+/// rows times signers, about 2.7 ms a signer on 75,000 rows. Up to here the
+/// common case, none, keeps that statement and its plan. The dev database's
 /// trade history holds no signer bump on either network.
-pub(super) const LISTED_SIGNER_CAP: usize = 16;
+pub(super) const LISTED_SIGNER_LOOKUP: usize = 16;
+
+/// The most such signers the every-seller page joins ([`ListedShape::Joined`]):
+/// 155 to 296 ms of execution measured on the dev database from 17 to 10,000
+/// per network, custom or generic plan. Past it, the page is the exact
+/// reader's: the joined shape is unmeasured beyond.
+pub(super) const LISTED_SIGNER_CAP: usize = 10_000;
+
+/// How the every-seller page reads each row's own signer bumps, from the
+/// larger network's count of bumped signers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ListedShape {
+    /// Up to [`LISTED_SIGNER_LOOKUP`]: each row looks its seller up.
+    Lookup,
+    /// Up to [`LISTED_SIGNER_CAP`]: the rows are joined to the signers.
+    Joined,
+    /// Past it: no page statement; the exact reader answers.
+    Exact,
+}
+
+/// The shape for `eth` and `matic` bumped signers: the larger decides, so
+/// one network past the lookup's limit joins both.
+pub(super) fn listed_shape(eth: usize, matic: usize) -> ListedShape {
+    match eth.max(matic) {
+        n if n <= LISTED_SIGNER_LOOKUP => ListedShape::Lookup,
+        n if n <= LISTED_SIGNER_CAP => ListedShape::Joined,
+        _ => ListedShape::Exact,
+    }
+}
+
+/// Whether `callers` is strictly increasing in `bytea` order (Rust's byte
+/// slice order: the common prefix bytewise, then the shorter first), which
+/// the joined shape needs: no element twice, so no row joined twice. The
+/// scalars group each network's bumps by caller and sort them, so it holds
+/// unless that statement changes.
+pub(super) fn strictly_increasing(callers: &[Vec<u8>]) -> bool {
+    callers.windows(2).all(|w| w[0] < w[1])
+}
+
+/// The every-seller page statement for these lists of bumped signers:
+/// `Some(joined)` ([`listed_page_sql`]), or `None` for the exact reader,
+/// past [`LISTED_SIGNER_CAP`] or when a list the join would read isn't
+/// [`strictly_increasing`] (logged once per process: the scalars changed;
+/// the `signers` reason counts every request).
+pub(super) fn listed_statement(eth: &[Vec<u8>], matic: &[Vec<u8>]) -> Option<bool> {
+    static UNORDERED_LOGGED: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+    match listed_shape(eth.len(), matic.len()) {
+        ListedShape::Lookup => Some(false),
+        ListedShape::Joined if strictly_increasing(eth) && strictly_increasing(matic) => Some(true),
+        ListedShape::Joined => {
+            if !UNORDERED_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                tracing::warn!(
+                    eth = eth.len(),
+                    matic = matic.len(),
+                    "account listing: a network's bumped signers aren't strictly increasing; every seller's page is the exact reader's"
+                );
+            }
+            None
+        }
+        ListedShape::Exact => None,
+    }
+}
 
 /// The window `first`/`skip` of every seller's on-sale page at `instant`,
 /// and its total capped at `cap` (the route's is 100,000): the keys
 /// [`page_keys`] gives for one seller, over all of them. Two statements on
 /// the caller's snapshot: the scalars, then the page. `None`, with no page
-/// statement, past [`LISTED_SIGNER_CAP`] on either network.
+/// statement, where [`listed_statement`] says so.
 pub(super) async fn listed_page_keys(
     conn: &mut PgConnection,
     sources: super::nft_reads::Sources,
@@ -738,6 +888,41 @@ pub(super) async fn listed_page_keys(
     instant: DateTime<Utc>,
     since: Option<NaiveDateTime>,
     cap: i64,
+) -> sqlx::Result<Option<(Vec<Key>, i64)>> {
+    listed_page_keys_in(conn, sources, (first, skip), instant, since, cap, None).await
+}
+
+/// [`listed_page_keys`] with the page statement's shape given, whatever the
+/// signers' count: the parity tests compare both shapes on one snapshot.
+#[cfg(test)]
+pub(super) async fn listed_page_keys_shaped(
+    conn: &mut PgConnection,
+    sources: super::nft_reads::Sources,
+    window: (i64, i64),
+    instant: DateTime<Utc>,
+    since: Option<NaiveDateTime>,
+    joined: bool,
+) -> sqlx::Result<(Vec<Key>, i64)> {
+    let page = listed_page_keys_in(
+        conn,
+        sources,
+        window,
+        instant,
+        since,
+        TOTAL_CAP,
+        Some(joined),
+    );
+    Ok(page.await?.expect("a shape given has a page"))
+}
+
+async fn listed_page_keys_in(
+    conn: &mut PgConnection,
+    sources: super::nft_reads::Sources,
+    (first, skip): (i64, i64),
+    instant: DateTime<Utc>,
+    since: Option<NaiveDateTime>,
+    cap: i64,
+    shaped: Option<bool>,
 ) -> sqlx::Result<Option<(Vec<Key>, i64)>> {
     let now = page_clock(instant);
     let sc = sqlx::query(sqlx::AssertSqlSafe(scalars_sql(
@@ -749,18 +934,15 @@ pub(super) async fn listed_page_keys(
     .bind(now)
     .fetch_one(&mut *conn)
     .await?;
-    let signers = ["s_eth_callers", "s_matic_callers"]
-        .map(|name| sc.get::<Vec<Vec<u8>>, _>(name).len())
-        .into_iter()
-        .max()
-        .unwrap_or_default();
-    if signers > LISTED_SIGNER_CAP {
+    let [eth, matic] =
+        ["s_eth_callers", "s_matic_callers"].map(|name| sc.get::<Vec<Vec<u8>>, _>(name));
+    let Some(joined) = shaped.or_else(|| listed_statement(&eth, &matic)) else {
         return Ok(None);
-    }
+    };
     let flagged: Vec<String> = sc.get("flagged");
     let missing: Vec<String> = sc.get("missing");
     let wide = !flagged.is_empty() || !missing.is_empty();
-    let page = sqlx::query(sqlx::AssertSqlSafe(listed_page_sql(wide, cap)))
+    let page = sqlx::query(sqlx::AssertSqlSafe(listed_page_sql(wide, cap, joined)))
         .bind(instant.timestamp_millis())
         .bind(now)
         .bind(since)
@@ -1045,17 +1227,30 @@ pub async fn build(pool: &PgPool) -> Result<i64> {
     .await
     .context("an Account listing build page")?;
     let (nets, dirty): (Vec<String>, Vec<i64>) = stamped.into_iter().unzip();
+    // Every row of a finished build was written under the token row trigger,
+    // so its epoch's rows have this binary's shape: recorded in the
+    // transaction that marks it built.
+    let mut tx = pool.begin().await?;
     let finished: bool =
         sqlx::query_scalar("SELECT shop.account_listing_build_finish($1, $2, $3, $4)")
             .bind(build_id)
             .bind(epoch)
             .bind(&nets)
             .bind(&dirty)
-            .fetch_one(pool)
+            .fetch_one(&mut *tx)
             .await?;
     if !finished {
         bail!("the Account listing build {build_id} was superseded");
     }
+    sqlx::query(
+        "UPDATE shop.account_listing_state SET rows_version = $3 WHERE singleton AND build_id = $1 AND epoch = $2",
+    )
+    .bind(build_id)
+    .bind(epoch)
+    .bind(ROWS_VERSION)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
     tracing::info!(epoch, keys, pages, "Account listings: build pages done");
     Ok(epoch)
 }
@@ -1367,7 +1562,83 @@ pub async fn ensure(state: &super::MarketplaceState, switch: Switch) -> Result<(
             }
         }
     }
+    // Served or not, the built rows take this binary's shape.
+    let started = Instant::now();
+    if let Some(pages) = reshape(pool, epoch).await? {
+        tracing::info!(
+            epoch,
+            pages,
+            elapsed_s = started.elapsed().as_secs(),
+            rows_version = ROWS_VERSION,
+            "Account listings: reshape finished"
+        );
+    }
     Ok(())
+}
+
+/// Give the built rows of `epoch` this binary's shape ([`ROWS_VERSION`])
+/// without a rebuild, while every page keeps serving: under the build lock (a
+/// running build skips it), a settle, one enumeration of the keys of the
+/// older rows, then pages at a build's cadence ([`run_pages`]) that recompute
+/// them in their commit phase, and the finish that records the shape. Only
+/// the catalogue's reads wait on it ([`catalog_mode`]). Returns the pages, or
+/// `None` when the rows already had the shape or a build holds the lock.
+/// Interrupted, or finished while an older row is left (a page past the
+/// commit phase's bounds, recomputed by the network's pass), the next run
+/// enumerates again.
+async fn reshape(pool: &PgPool, epoch: i64) -> Result<Option<u64>> {
+    let shape: Option<i32> = sqlx::query_scalar(
+        "SELECT rows_version FROM shop.account_listing_state WHERE singleton AND built AND epoch = $1",
+    )
+    .bind(epoch)
+    .fetch_optional(pool)
+    .await?
+    .flatten();
+    if shape.is_some_and(|shape| shape >= ROWS_VERSION) {
+        return Ok(None);
+    }
+    // Detached, as in `build`: a cancelled reshape drops its session lock.
+    let mut lock = pool.acquire().await?.detach();
+    let locked: bool = sqlx::query_scalar(
+        "SELECT pg_try_advisory_lock(hashtextextended('shop.account_listing_build', 0))",
+    )
+    .fetch_one(&mut lock)
+    .await?;
+    if !locked {
+        tracing::info!(
+            epoch,
+            "Account listings: reshape skipped, a build is running"
+        );
+        return Ok(None);
+    }
+    settle(pool, "reshape").await?;
+    let keys: i64 = sqlx::query_scalar("SELECT shop.account_listing_reshape_enumerate($1)")
+        .bind(epoch)
+        .fetch_one(pool)
+        .await
+        .context("enumerating the Account listing reshape")?;
+    tracing::info!(epoch, keys, from = ?shape, to = ROWS_VERSION, "Account listings: reshape enumerated");
+    let pages = run_pages(pool, |conn| {
+        Box::pin(async move {
+            sqlx::query_scalar("SELECT shop.account_listing_reshape_page($1, $2)")
+                .bind(epoch)
+                .bind(PAGE_KEYS)
+                .fetch_one(conn)
+                .await
+        })
+    })
+    .await
+    .context("an Account listing reshape page")?;
+    let finished: bool = sqlx::query_scalar("SELECT shop.account_listing_reshape_finish($1, $2)")
+        .bind(epoch)
+        .bind(ROWS_VERSION)
+        .fetch_one(pool)
+        .await?;
+    ensure!(
+        finished,
+        "the Account listing reshape of epoch {epoch} left older rows or was superseded; a later run retries"
+    );
+    Ok(Some(pages))
 }
 
 /// Sellers [`parity`] always reads: the most listed tokens in the rows.

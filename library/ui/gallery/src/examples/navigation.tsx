@@ -2,15 +2,17 @@ import { useState, type MouseEvent, type ReactNode } from 'react'
 import {
   Button,
   GeneralAudio,
+  GeneralExit,
   GeneralControls,
   GeneralFilters,
   GeneralGraphics,
   MenusDelete,
+  MenusPlayer,
+  MenusQuitIconOutline,
   MenusNotifications,
   MenusTranslate,
   NavBar,
   NavCreditsBalance,
-  NavManaBalance,
   NavMenuItem,
   NavArrow,
   NavMenuTab,
@@ -453,35 +455,6 @@ export const navigationEntries: GalleryEntry[] = [
     ]
   },
   {
-    name: 'NavManaBalance',
-    group: 'Navigation',
-    summary: 'A MANA balance shown in the header, with its network in a tooltip.',
-    components: ['NavManaBalance'],
-    examples: [
-      {
-        id: 'networks',
-        title: 'Ethereum and Polygon',
-        render: () => (
-          <div className={layout.row}>
-            <NavManaBalance
-              network="ethereum"
-              label="125.5"
-              href="#wallets"
-              tooltip="MANA on Ethereum"
-            />
-            <NavManaBalance
-              network="polygon"
-              label="42"
-              href="#wallets"
-              tooltip="MANA on Polygon"
-            />
-            <NavManaBalance network="polygon" label="0" as="span" />
-          </div>
-        )
-      }
-    ]
-  },
-  {
     name: 'NavNotificationsButton',
     group: 'Navigation',
     summary: 'The bell that opens the notifications panel.',
@@ -721,6 +694,35 @@ export const navigationEntries: GalleryEntry[] = [
         )
       },
       {
+        id: 'profile',
+        title:
+          "The player's own menu, as the Explorer Annex's me-panel draws it: the profile header and the panel surface",
+        render: () => (
+          <ContextMenu
+            aria-label="Profile menu"
+            surface="panel"
+            width={270}
+            items={[
+              {
+                kind: 'header',
+                type: 'profile',
+                name: 'Mojito',
+                verified: true,
+                nameColor: '#5cc7c7',
+                address: '0x10e7f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6ca7a92',
+                inviteLink:
+                  'https://decentraland.org/invite/0x10e7f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6ca7a92'
+              },
+              { kind: 'separator' },
+              { label: 'Profile', icon: <MenusPlayer size={20} /> },
+              { kind: 'separator' },
+              { label: 'Sign Out', icon: <MenusQuitIconOutline size={20} /> },
+              { label: 'Exit', icon: <GeneralExit size={20} />, danger: true }
+            ]}
+          />
+        )
+      },
+      {
         id: 'chat',
         title:
           "A chat's conversation menu, 260px wide: point at Notification Ping to open its list",
@@ -838,7 +840,7 @@ export const navigationEntries: GalleryEntry[] = [
     name: 'PagedRail',
     group: 'Navigation',
     summary:
-      'A row of cards paged a whole page at a time, with arrows on hover or focus and a dot per page.',
+      "A row of cards paged a whole page at a time, with the HUD's arrows on hover or focus and a dot per page, or Figma's pagination-carrousel.",
     components: ['PagedRail'],
     examples: [
       {
@@ -863,6 +865,21 @@ export const navigationEntries: GalleryEntry[] = [
             </PagedRail>
             <PagedRail perPage={3} gap={8} dots={false}>
               {railCards(5)}
+            </PagedRail>
+          </div>
+        )
+      },
+      {
+        id: 'carrousel',
+        title: "Figma's pagination-carrousel: dots, then controls",
+        note: 'With dots, a NavArrow sits over each edge of the cards from 768px up and hides at its end. With controls, the NavArrows sit beside the dots in one pill and turn disabled at their ends. Both page as many cards as fit.',
+        render: () => (
+          <div className={`${layout.railRoom} ${layout.rows}`}>
+            <PagedRail pagination="dots" perPage="fit" gap={8}>
+              {railCards(8)}
+            </PagedRail>
+            <PagedRail pagination="controls" perPage="fit" gap={8}>
+              {railCards(8)}
             </PagedRail>
           </div>
         )
@@ -903,8 +920,14 @@ export const navigationEntries: GalleryEntry[] = [
     examples: [
       {
         id: 'variants',
-        title: 'The two variants, on the third of nine pages',
+        title: 'The two HUD variants, on the third of nine pages',
         render: () => <PagerExample />
+      },
+      {
+        id: 'catalogue',
+        title: 'The web catalogue, on the first of twelve pages',
+        note: 'It shows seven page slots where they fit, then five, then a counter between the mobile arrows: narrow the canvas to see each.',
+        render: () => <CataloguePagerExample />
       }
     ]
   },
@@ -1008,4 +1031,10 @@ function PagerExample() {
       </div>
     </div>
   )
+}
+
+function CataloguePagerExample() {
+  const [page, setPage] = useState(0)
+  // Not a strip: the pager takes the canvas's width, which picks its layout.
+  return <Pager variant="catalogue" page={page} count={12} onChange={setPage} />
 }

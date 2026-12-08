@@ -24,14 +24,18 @@ export default defineConfig({
             'figma/port-verification.test.ts'
           ],
           // Fixtures that workers build once and copy per test live in one folder per run.
-          globalSetup: ['figma/test/global-setup.ts']
+          globalSetup: ['figma/test/global-setup.ts'],
+          benchmark: { include: [] }
         }
       },
       {
         test: {
           name: 'consumer',
           environment: 'node',
-          include: ['test/**/*.build.test.ts']
+          include: ['test/**/*.build.test.ts'],
+          // One build and one Chromium start in series, so the first suites do not pay the cold start together.
+          globalSetup: ['test/consumer-global-setup.ts'],
+          benchmark: { include: [] }
         }
       },
       {
@@ -55,7 +59,9 @@ export default defineConfig({
           // tests run in the hud project.
           exclude: ['test/**/*.build.test.ts', 'test/consumer/**', 'gallery/test/hud/**'],
           setupFiles: ['test/setup.ts'],
-          css: { modules: { classNameStrategy: 'non-scoped' } }
+          css: { modules: { classNameStrategy: 'non-scoped' } },
+          // `vitest bench` runs each benchmark in one project, the project that runs the tests of its folder.
+          benchmark: { include: ['components/**/*.bench.ts'] }
         }
       },
       {
@@ -72,7 +78,8 @@ export default defineConfig({
           setupFiles: ['apps/hud/test/setup.ts'],
           // jsdom's localStorage, not Node's own (on by default from Node 25).
           execArgv: ['--no-experimental-webstorage'],
-          css: false
+          css: false,
+          benchmark: { include: ['apps/hud/**/*.bench.ts'] }
         }
       }
     ]

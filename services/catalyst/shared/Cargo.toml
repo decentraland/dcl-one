@@ -6,6 +6,9 @@ description = "Vocabulary every catalyst domain shares: signed fetch, identities
 publish = false
 
 [dependencies]
+# The read scope only (`catalyst_db::read_scope`): a failed read shared by
+# `cache::TtlMap` carries its cut to the requests that waited on it.
+catalyst-db = { path = "../db" }
 dcl-http = { workspace = true, features = ["db"] }
 dcl-auth.workspace = true
 dcl-livekit-token.workspace = true

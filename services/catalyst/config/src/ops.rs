@@ -80,7 +80,8 @@ pub struct AdminConfig {
 
     /// The abgen asset-bundle function's full ARN
     /// (`arn:aws:lambda:<region>:<account>:function:<name>`). Set, every
-    /// scene this node published itself is queued in `ops.abgen_conversion`
+    /// scene, wearable and emote this node published itself is queued in
+    /// `ops.abgen_conversion`
     /// and handed to that function by an asynchronous invocation
     /// (src/abgen.rs); it needs `PUBLIC_URL`, which the function reads the
     /// entity from, `ABGEN_RESULT_CDN`, which the node reads to verify each

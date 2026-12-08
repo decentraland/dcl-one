@@ -23,7 +23,11 @@ export function landBadge(result: NftResult): string {
 const COMPACT = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 2 });
 
 export function cardManaText(wei: string | bigint): string {
-  const n = Number(typeof wei === "bigint" ? wei : BigInt(wei)) / 1e18;
+  return cardManaAmount(Number(typeof wei === "bigint" ? wei : BigInt(wei)) / 1e18);
+}
+
+/** A MANA amount as a card shows it: compact (44K), and never under 0.01 unless it is 0. */
+export function cardManaAmount(n: number): string {
   if (n === 0) return "0";
   if (n < 0.01) return "0.01";
   return COMPACT.format(n);

@@ -13,7 +13,7 @@ import { performance } from 'node:perf_hooks'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { browserArgs } from '../scripts/browser-args.mjs'
-import { findBrowser, openSession } from '../scripts/capture-browser.mjs'
+import { browserCandidates, findBrowser, openSession } from '../scripts/capture-browser.mjs'
 import { cleanupCapture, installCaptureSignals } from '../scripts/capture-teardown.mjs'
 
 const folders: string[] = []
@@ -38,6 +38,40 @@ describe('when starting a capture browser', () => {
     })
     it('should skip the non-executable candidate', async () => {
       assert.equal(await findBrowser([file, process.execPath]), process.execPath)
+    })
+    it('should reject when no candidate is executable', async () => {
+      await assert.rejects(
+        findBrowser([undefined, file, path.join(path.dirname(file), 'missing')]),
+        {
+          message: 'A Chromium browser is required. Set BROWSER_PATH to Chrome or Chromium.'
+        }
+      )
+    })
+  })
+  describe('and no candidates are given', () => {
+    const saved = { BROWSER_PATH: process.env.BROWSER_PATH, CHROME_PATH: process.env.CHROME_PATH }
+    afterEach(() => {
+      for (const [name, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[name]
+        else process.env[name] = value
+      }
+    })
+    it('should look first at BROWSER_PATH, then CHROME_PATH, then the usual installs', () => {
+      process.env.BROWSER_PATH = '/from/browser-path'
+      process.env.CHROME_PATH = '/from/chrome-path'
+      assert.deepEqual(browserCandidates(), [
+        '/from/browser-path',
+        '/from/chrome-path',
+        '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+        '/usr/bin/google-chrome',
+        '/usr/bin/chromium',
+        '/usr/bin/chromium-browser',
+        '/run/current-system/sw/bin/chromium'
+      ])
+    })
+    it('should find the browser that BROWSER_PATH names', async () => {
+      process.env.BROWSER_PATH = process.execPath
+      assert.equal(await findBrowser(), process.execPath)
     })
   })
   describe('and the child exits before publishing its DevTools port', () => {
@@ -939,16 +973,7 @@ describe('when a real page navigates', () => {
     })
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
     origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
-    session = await openSession(
-      await findBrowser([
-        process.env.BROWSER_PATH,
-        process.env.CHROME_PATH,
-        '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-        '/usr/bin/google-chrome',
-        '/usr/bin/chromium',
-        '/usr/bin/chromium-browser'
-      ])
-    )
+    session = await openSession(await findBrowser())
   })
   after(async () => {
     await session?.close()
