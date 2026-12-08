@@ -167,28 +167,12 @@ mod remote {
     /// A response body is a few hundred bytes; anything past this is not credits-server's answer.
     const MAX_RESPONSE_BYTES: usize = 16 * 1024;
 
-    /// How long a request may take. A claim is sent only while it has more than
-    /// `CREDITS_SEND_MARGIN_MILLIS` left to run, which must stay longer than this.
-    const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+    // A claim is sent only while it has more than `CREDITS_SEND_MARGIN_MILLIS` left to run, which
+    // must stay longer than a request may take.
     const _: () = assert!(
-        (REQUEST_TIMEOUT.as_millis() as i64) < wallet::delegation::CREDITS_SEND_MARGIN_MILLIS
+        (crate::signed_service::REQUEST_TIMEOUT.as_millis() as i64)
+            < wallet::delegation::CREDITS_SEND_MARGIN_MILLIS
     );
-
-    /// The client for credits-server: no redirects, since a redirect would carry the claim header
-    /// wherever it points, and [`REQUEST_TIMEOUT`]. None if it cannot be built, which only refuses.
-    fn http_client() -> Option<&'static reqwest::Client> {
-        static CLIENT: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
-        CLIENT
-            .get_or_init(|| {
-                platform::http_client_builder()
-                    .redirect(reqwest::redirect::Policy::none())
-                    .timeout(REQUEST_TIMEOUT)
-                    .build()
-                    .map_err(|error| error!("scene credits: cannot build the HTTP client: {error}"))
-                    .ok()
-            })
-            .as_ref()
-    }
 
     /// Every header of one Credits request: the delegation's signed-fetch chain over POST, the
     /// URL's path and metadata carrying the body's SHA-256, its claim as `x-authoritative-scope`,
@@ -208,18 +192,6 @@ mod remote {
         Ok(headers)
     }
 
-    /// The response body, or None when it is longer than credits-server ever answers.
-    async fn capped_body(mut response: reqwest::Response) -> Option<Vec<u8>> {
-        let mut body = Vec::new();
-        while let Some(chunk) = response.chunk().await.ok()? {
-            if body.len() + chunk.len() > MAX_RESPONSE_BYTES {
-                return None;
-            }
-            body.extend_from_slice(&chunk);
-        }
-        Some(body)
-    }
-
     /// Sign and send one Credits request. Every failure after the request may have left is
     /// `Unavailable`; failures before it are too, as the scene can only retry either way.
     pub(super) async fn send(
@@ -228,7 +200,7 @@ mod remote {
         delegation: wallet::delegation::CreditsDelegation,
     ) -> GrantCreditsAnswer {
         let unavailable = || GrantCreditsAnswer::refused(GrantCreditsError::Unavailable);
-        let Some(client) = http_client() else {
+        let Some(client) = crate::signed_service::http_client() else {
             return unavailable();
         };
         let headers = match signed_headers(&url, &body, &delegation).await {
@@ -251,7 +223,7 @@ mod remote {
             }
         };
         let status = response.status().as_u16();
-        match capped_body(response).await {
+        match crate::signed_service::capped_body(response, MAX_RESPONSE_BYTES).await {
             Some(bytes) => interpret(status, &bytes),
             None => unavailable(),
         }

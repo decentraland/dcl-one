@@ -515,13 +515,16 @@ describe('community card place actions', () => {
     expect(setPlaceLike).toHaveBeenLastCalledWith('pl-1', null)
   })
 
-  it('moves the like rate with a vote on the card', async () => {
+  it('moves the like rate to what the catalogue reads after a vote on the card', async () => {
     vi.mocked(setPlaceLike).mockResolvedValue({ likes: 3, dislikes: 1, user_like: true, user_dislike: false })
-    renderCard({ id: 'pl-1', title: 'Plaza', positions: '3,4', likeRate: 0.5, detail: detailOf({ user_like: false }) })
+    const session = fakeSession()
+    vi.mocked(session.places.readSigned).mockResolvedValue({ id: 'pl-1', like_rate: 0.6 })
+    renderCard({ id: 'pl-1', title: 'Plaza', positions: '3,4', likeRate: 0.5, detail: detailOf({ user_like: false }) }, 'member', session)
     await openPlaces()
     expect(screen.getByText('👍 50%')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Like' }))
-    expect(await screen.findByText('👍 75%')).toBeInTheDocument()
+    expect(await screen.findByText('👍 60%')).toBeInTheDocument()
+    expect(screen.queryByText('👍 75%')).toBeNull()
   })
 
   it("asks a World's access once for a while, not on each return to PLACES", async () => {

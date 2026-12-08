@@ -3,7 +3,7 @@ import { JumpInCTA } from '../../../components/JumpInCTA/JumpInCTA'
 import { Button } from '../../../components/Button/Button'
 import { CopyFeedback } from '../../../components/CopyFeedback/CopyFeedback'
 import { ProfilePic } from '../../../components/ProfilePic/ProfilePic'
-import { MenusShare } from '../../../foundations/icons'
+import { GeneralCopy } from '../../../foundations/icons'
 import { Carousel, type CarouselLabels } from '../shared/Carousel'
 import { cssUrl } from '../shared/cssUrl'
 import dclLogo from '../assets/dcl-logo.svg'
@@ -211,7 +211,8 @@ function Card({
                       aria-label={activity.copyLink(card.title)}
                       onClick={copy}
                     >
-                      <MenusShare size={24} aria-hidden="true" />
+                      {/* It only copies, so it shows the copy mark, not Share's. */}
+                      <GeneralCopy size={24} aria-hidden="true" />
                     </Button>
                   )}
                 </CopyFeedback>

@@ -396,7 +396,7 @@ describe('the in-world Shop’s Names', () => {
     const card = (await screen.findByRole('button', { name: 'Mojito.dcl.eth' })).parentElement!
     expect(within(card).getByText('Decentraland Name')).toBeInTheDocument()
     expect(within(card).getByTitle('500 MANA')).toHaveTextContent('500')
-    // Ethereum MANA, in Decentraland's red.
+    // Ethereum MANA's mark.
     expect(card.querySelector('[data-network]')?.getAttribute('data-network')).toBe('ethereum')
     expect(screen.getByRole('button', { name: 'Cattie.dcl.eth' })).toBeInTheDocument()
     expect(screen.queryByRole('complementary')).toBeNull()

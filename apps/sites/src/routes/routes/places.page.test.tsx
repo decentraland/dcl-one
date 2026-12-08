@@ -348,36 +348,95 @@ describe("Places page", () => {
       expect(savePlaceLike).not.toHaveBeenCalled();
     });
 
-    it("copies the detail URL on a browser without native sharing", async () => {
-      await openGrid(false);
+    const withClipboard = async (writeText: ReturnType<typeof vi.fn>, run: () => Promise<void>) => {
       const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
-      const writeText = vi.fn().mockResolvedValue(undefined);
       Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
       try {
-        fireEvent.click(action("Share"));
-        const region = screen.getByRole("status", { name: "Place action confirmation" });
-        const first = await within(region).findByText("Place link copied.");
-        fireEvent.click(action("Share"));
-        await waitFor(() => expect(within(region).getByText("Place link copied.")).not.toBe(first));
-        expect(writeText).toHaveBeenCalledTimes(2);
-        expect(writeText).toHaveBeenCalledWith(new URL("/places/gallery", window.location.origin).href);
+        await run();
       } finally {
         if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
         else Reflect.deleteProperty(navigator, "clipboard");
       }
+    };
+    const chooseShare = (entry: string) => {
+      fireEvent.click(action("Share"));
+      fireEvent.click(screen.getByRole("menuitem", { name: entry }));
+    };
+
+    it("opens the Share menu without copying or signing in", async () => {
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      await openGrid(false);
+      await withClipboard(writeText, async () => {
+        fireEvent.click(action("Share"));
+        expect(action("Share").getAttribute("aria-haspopup")).toBe("menu");
+        expect(action("Share").getAttribute("aria-expanded")).toBe("true");
+        expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Share on X", "Copy link"]);
+        expect(writeText).not.toHaveBeenCalled();
+        expect(openSignIn).not.toHaveBeenCalled();
+      });
     });
 
-    it("shares the detail link without signing in", async () => {
-      const share = vi.fn().mockResolvedValue(undefined);
-      Object.defineProperty(navigator, "share", { configurable: true, value: share });
-      try {
-        await openGrid(false);
+    it("copies the detail URL from Copy link, every time", async () => {
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      await openGrid(false);
+      await withClipboard(writeText, async () => {
+        chooseShare("Copy link");
+        expect(screen.queryByRole("menu")).toBeNull();
+        const region = screen.getByRole("status", { name: "Place action confirmation" });
+        const first = await within(region).findByText("Place link copied.");
+        chooseShare("Copy link");
+        await waitFor(() => expect(within(region).getByText("Place link copied.")).not.toBe(first));
+        expect(writeText).toHaveBeenCalledTimes(2);
+        expect(writeText).toHaveBeenCalledWith(new URL("/places/gallery", window.location.origin).href);
+      });
+    });
+
+    it("reports a refused copy", async () => {
+      await openGrid(false);
+      await withClipboard(vi.fn().mockRejectedValue(new Error("denied")), async () => {
+        chooseShare("Copy link");
+        await waitFor(() => expect(screen.getByRole("alert", { name: "Place action error" }).textContent).toContain("Could not copy the place link."));
+      });
+    });
+
+    it("posts the detail link on X in a new tab", async () => {
+      const open = vi.spyOn(window, "open").mockReturnValue(null);
+      const writeText = vi.fn();
+      await openGrid(false);
+      await withClipboard(writeText, async () => {
+        chooseShare("Share on X");
+        const url = new URL("/places/gallery", window.location.origin).href;
+        expect(open).toHaveBeenCalledWith(`https://x.com/intent/post?text=Gallery&url=${encodeURIComponent(url)}`, "_blank", "noopener");
+        expect(writeText).not.toHaveBeenCalled();
+        expect(screen.queryByRole("menu")).toBeNull();
+      });
+    });
+
+    it("opens the Share menu from the keyboard on its first entry and gives the focus back on Escape, without sharing", async () => {
+      const user = userEvent.setup();
+      const writeText = vi.fn();
+      await openGrid(false);
+      await withClipboard(writeText, async () => {
+        action("Share").focus();
+        await user.keyboard("{Enter}");
+        expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Share on X" }));
+        await user.keyboard("{Escape}");
+        expect(screen.queryByRole("menu")).toBeNull();
+        expect(action("Share").getAttribute("aria-expanded")).toBe("false");
+        expect(document.activeElement).toBe(action("Share"));
+        expect(writeText).not.toHaveBeenCalled();
+      });
+    });
+
+    it("closes the Share menu on a press outside it, without sharing", async () => {
+      const writeText = vi.fn();
+      await openGrid(false);
+      await withClipboard(writeText, async () => {
         fireEvent.click(action("Share"));
-        expect(share).toHaveBeenCalledWith({ title: "Gallery", url: new URL("/places/gallery", window.location.origin).href });
-        expect(openSignIn).not.toHaveBeenCalled();
-      } finally {
-        Reflect.deleteProperty(navigator, "share");
-      }
+        fireEvent.mouseDown(document.body);
+        expect(screen.queryByRole("menu")).toBeNull();
+        expect(writeText).not.toHaveBeenCalled();
+      });
     });
   });
 

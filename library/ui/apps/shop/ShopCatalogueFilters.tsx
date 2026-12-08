@@ -24,6 +24,7 @@ import type { IconProps } from '../../foundations/icons/types'
 
 import { ShopCategoryGlyph as Icon } from './ShopCategoryGlyph'
 import type { ShopCardLinkProps } from '../../components/ShopCard/ShopCard'
+import { RadioLabel } from '../../components/RadioLabel/RadioLabel'
 import { Switch } from '../../components/Switch/Switch'
 import { EditorSmartOutline } from '../../foundations/icons/editor'
 import { ShopPriceRange } from './ShopPriceRange'
@@ -84,11 +85,20 @@ function RadioGroup<T extends string>({
   return (
     <div role="radiogroup" aria-label={label} className={styles.filter_radios}>
       {options.map(([v, text, OptionIcon]) => (
-        <label key={v} className={styles.filter_radio}>
-          <input type="radio" name={name} checked={value === v} onChange={() => onChange(v)} />
-          {OptionIcon ? <OptionIcon size={20} aria-hidden="true" className={styles.filter_radio_icon} /> : null}
-          <span>{text}</span>
-        </label>
+        <RadioLabel
+          key={v}
+          className={styles.filter_radio}
+          label={
+            <>
+              {OptionIcon ? <OptionIcon size={20} aria-hidden="true" className={styles.filter_radio_icon} /> : null}
+              {text}
+            </>
+          }
+          name={name}
+          value={v}
+          checked={value === v}
+          onChange={() => onChange(v)}
+        />
       ))}
     </div>
   )

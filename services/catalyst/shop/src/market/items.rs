@@ -168,6 +168,9 @@ pub struct ItemFilters {
     pub ids: Vec<String>,
     pub sort_by: Option<ItemSortBy>,
     pub include_social_emotes: bool,
+    /// Exactly these items (network, contract, item ID), whatever else the
+    /// filters say: a page's rows read again ([`sold_out_rows_read_live`]).
+    pub(crate) keys: Vec<super::trending_sales::ItemKey>,
 }
 
 impl Default for ItemFilters {
@@ -201,6 +204,7 @@ impl Default for ItemFilters {
             ids: Vec::new(),
             sort_by: None,
             include_social_emotes: true,
+            keys: Vec::new(),
         }
     }
 }
@@ -357,6 +361,7 @@ pub fn parse_filters(pairs: &[(String, String)]) -> Result<ItemFilters, ApiError
             .and_then(|s| ItemSortBy::parse(&s)),
         include_social_emotes: p.get_string("includeSocialEmotes", None).as_deref()
             != Some("false"),
+        keys: Vec::new(),
     })
 }
 
@@ -634,10 +639,58 @@ impl ItemWinners {
         format!("item_trades AS (SELECT * FROM unnest({arrays}) AS winners({names}))")
     }
 
+    /// Whether a winner matches the row of `key` (`shop.items`' network,
+    /// contract and item ID) as [`ITEM_TRADES_JOIN`] matches it: the
+    /// winner's network lowercased, its contract and item ID as they are.
+    fn has(&self, (network, contract, item): &super::trending_sales::ItemKey) -> bool {
+        let [networks, contracts, items, ..] = &self.0;
+        networks
+            .iter()
+            .zip(contracts)
+            .zip(items)
+            .any(|((n, c), i)| {
+                n.as_deref().map(str::to_lowercase).as_deref() == Some(network.as_str())
+                    && c.as_deref() == Some(contract.as_str())
+                    && i.as_deref() == Some(item.as_str())
+            })
+    }
+
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.0[0].len()
     }
+
+    /// Each winner's columns as text, in [`ITEM_TRADE_COLUMNS`]' order.
+    #[cfg(test)]
+    pub(crate) fn rows(&self) -> Vec<Vec<Option<String>>> {
+        (0..self.len())
+            .map(|i| self.0.iter().map(|column| column[i].clone()).collect())
+            .collect()
+    }
+}
+
+/// [`build_item_winners_offers_query`]'s statement, for the tests' plans.
+#[cfg(test)]
+pub(crate) fn item_winners_offers_query_for_tests(
+    rate: &str,
+    now: chrono::NaiveDateTime,
+    since: Option<chrono::NaiveDateTime>,
+    live: &[super::trending_sales::ItemKey],
+) -> (String, sqlx::postgres::PgArguments) {
+    build_item_winners_offers_query(rate, now, since, live)
+}
+
+/// [`build_item_winners_offers_query`]'s winners on `conn`, for the tests.
+#[cfg(test)]
+pub(crate) async fn read_item_winners_offers(
+    conn: &mut sqlx::PgConnection,
+    rate: &str,
+    now: chrono::NaiveDateTime,
+    since: Option<chrono::NaiveDateTime>,
+    live: &[super::trending_sales::ItemKey],
+) -> Result<ItemWinners, sqlx::Error> {
+    let (sql, args) = build_item_winners_offers_query(rate, now, since, live);
+    winners_of(conn, sql, args).await
 }
 
 /// The winners' statement: for every item key, the open item order that the
@@ -650,18 +703,25 @@ fn build_item_winners_query(
     rate: &str,
     now: chrono::NaiveDateTime,
     since: Option<chrono::NaiveDateTime>,
+    keys: Option<&[super::trending_sales::ItemKey]>,
 ) -> (String, sqlx::postgres::PgArguments) {
     let mut b = Builder::new();
     let now_p = b.bind_time(now);
     let since_p = b.bind_opt_time(since);
     let rate_p = b.bind_string(rate.to_owned());
-    let trades = super::catalog::unified_trades_cte_for_listing(
-        &now_p,
-        &since_p,
-        None,
-        Some(super::shop::ShopListingType::Primary),
-        None,
-    );
+    let trades = match keys {
+        None => super::catalog::unified_trades_cte_for_listing(
+            &now_p,
+            &since_p,
+            None,
+            Some(super::shop::ShopListingType::Primary),
+            None,
+        ),
+        Some(keys) => {
+            let bound = bind_keys(&mut b, keys);
+            winners_trades_for_keys(&mut b, &now_p, &since_p, keys, &bound)
+        }
+    };
     let columns = ITEM_TRADE_COLUMNS
         .map(|(name, _)| format!("u.{name}::text"))
         .join(", ");
@@ -674,15 +734,184 @@ fn build_item_winners_query(
     (b.sql, b.args)
 }
 
-/// Reads [`build_item_winners_query`] on `conn`, the read the page and its
-/// total then run on.
-pub(crate) async fn read_item_winners(
-    conn: &mut sqlx::PgConnection,
+/// `unified_trades` of [`build_item_winners_query`] restricted to `keys`:
+/// the same composition, its item orders and listing legs those of the
+/// keys' items (`catalog::unified_trades_cte_for_items`).
+fn winners_trades_for_keys(
+    b: &mut Builder,
+    now_p: &str,
+    since_p: &str,
+    keys: &[super::trending_sales::ItemKey],
+    bound: &BoundKeys,
+) -> String {
+    let mut owned: Vec<String> = keys.iter().map(|k| k.1.clone()).collect();
+    owned.sort();
+    owned.dedup();
+    let contracts_p = b.bind_strings(&owned);
+    super::catalog::unified_trades_cte_for_items(
+        now_p,
+        since_p,
+        Some(&contracts_p),
+        Some(super::catalog::ItemKeysSql {
+            networks: &bound.networks,
+            contracts: &bound.contracts,
+            items: &bound.items,
+        }),
+        Some(super::shop::ShopListingType::Primary),
+        None,
+    )
+}
+
+/// Item keys bound as three `text[]`s, one per column: the placeholders.
+struct BoundKeys {
+    networks: String,
+    contracts: String,
+    items: String,
+}
+
+/// Binds `keys` once ([`BoundKeys`]), for every clause of a statement that
+/// compares with them.
+fn bind_keys(b: &mut Builder, keys: &[super::trending_sales::ItemKey]) -> BoundKeys {
+    BoundKeys {
+        networks: b.bind_strings(&keys.iter().map(|k| k.0.clone()).collect::<Vec<_>>()),
+        contracts: b.bind_strings(&keys.iter().map(|k| k.1.clone()).collect::<Vec<_>>()),
+        items: b.bind_strings(&keys.iter().map(|k| k.2.clone()).collect::<Vec<_>>()),
+    }
+}
+
+impl BoundKeys {
+    /// The `unnest` of the keys: (network, contract, item ID) rows to
+    /// compare a key with.
+    fn rows_sql(&self) -> String {
+        format!(
+            "SELECT k.network, k.contract_address, k.item_id::numeric \
+             FROM unnest({}::text[], {}::text[], {}::text[]) AS k(network, contract_address, item_id)",
+            self.networks, self.contracts, self.items
+        )
+    }
+}
+
+/// [`build_item_winners_query`]'s rows from the stored item offers
+/// (`shop.item_offer`), for a read whose gate (`item_offer::gate`) served it
+/// on this snapshot and named `live`, the keys it takes live: every other
+/// key's stored item orders that serve the read
+/// (`shop::stored_trade_served_sql`, the grouped read's clauses), and
+/// `live`'s item orders read live by key, as the grouped read reads them;
+/// then the same `DISTINCT ON` and order. A stored offer keeps its received
+/// asset, so its `beneficiary` is that asset's. The store holds an item
+/// order only while its item has `available > 0` (the decision's
+/// `TRADE_ITEM_AVAILABLE`): a sold-out item has no winner here, which no
+/// winners' read routed here decides membership or order by
+/// ([`winners_from_offers`]).
+fn build_item_winners_offers_query(
     rate: &str,
     now: chrono::NaiveDateTime,
     since: Option<chrono::NaiveDateTime>,
+    live: &[super::trending_sales::ItemKey],
+) -> (String, sqlx::postgres::PgArguments) {
+    let mut b = Builder::new();
+    let now_p = b.bind_time(now);
+    let since_p = b.bind_opt_time(since);
+    let rate_p = b.bind_string(rate.to_owned());
+    let columns = ITEM_TRADE_COLUMNS
+        .map(|(name, _)| format!("u.{name}::text"))
+        .join(", ");
+    let cursor = super::shop::item_offer_cursor_cte_sql(&now_p);
+    let stored = format!(
+        "SELECT t.network, t.contract_address_sent, t.item_id, t.trade_id AS id, t.received_asset_type, \
+                t.amount_received, t.created_at, ra.beneficiary, t.expires_at, t.trade_contract \
+         FROM shop.item_offer t JOIN shop.trade_assets ra ON ra.id = t.received_asset_id \
+         WHERE t.acquisition = 'trade' AND t.type = 'public_item_order' AND {served}",
+        served = super::shop::stored_trade_served_sql(&now_p, &since_p),
+    );
+    // The live keys' item orders, as `build_item_winners_query` reads them
+    // restricted to the keys; the offers' rows of those keys are left out.
+    let (prefix, rows) = if live.is_empty() {
+        (cursor, stored)
+    } else {
+        let bound = bind_keys(&mut b, live);
+        let trades = winners_trades_for_keys(&mut b, &now_p, &since_p, live, &bound);
+        let keys = bound.rows_sql();
+        (
+            format!("{cursor}, {trades}"),
+            format!(
+                "{stored} AND (t.network_key, t.contract_address, t.item_id) NOT IN ({keys}) \
+                 UNION ALL \
+                 SELECT u.network, u.contract_address_sent, u.item_id, u.id, u.received_asset_type, u.amount_received, \
+                        u.created_at, u.beneficiary, u.expires_at, u.trade_contract \
+                 FROM unified_trades u WHERE u.type = 'public_item_order' \
+                   AND (lower(u.network), u.contract_address_sent, u.item_id) IN ({keys})"
+            ),
+        )
+    };
+    b.push(&format!(
+        "WITH {prefix} SELECT DISTINCT ON (lower(u.network), u.contract_address_sent, u.item_id) {columns} \
+         FROM ({rows}) u \
+         ORDER BY lower(u.network), u.contract_address_sent, u.item_id, {order}",
+        order = catalog_offer_order(&rate_p),
+    ));
+    (b.sql, b.args)
+}
+
+/// The winners of a read that takes them ([`reads_winners`]) on `conn`'s
+/// snapshot, and whether they came from the stored item offers: from the
+/// offers ([`build_item_winners_offers_query`]) when `ITEM_OFFER_READS`
+/// serves and the gate (`item_offer::gate`) passes on this snapshot, else
+/// live ([`build_item_winners_query`]). A read with a MANA price filter
+/// (`minPrice`, `maxPrice`) is read live: those keep an item by its open
+/// order with no `available > 0`, and the offers hold no sold-out item's
+/// order. Every other consumer of the winners requires `available > 0`, so
+/// the offers decide the same members and order. Counts the read's path
+/// once it has answered, as the grouped reads do: a read that fails or is
+/// cancelled is not counted.
+async fn winners_from_offers(
+    conn: &mut sqlx::PgConnection,
+    f: &ItemFilters,
+    rate: &str,
+    now: chrono::NaiveDateTime,
+    since: Option<chrono::NaiveDateTime>,
+) -> Result<(ItemWinners, bool), sqlx::Error> {
+    use super::item_offer::{self, WinnersPath};
+    let live = if !item_offer::reads_served() {
+        Some(WinnersPath::Off)
+    } else if f.min_price.is_some() || f.max_price.is_some() {
+        Some(WinnersPath::ManaPrice)
+    } else {
+        None
+    };
+    let (path, winners, stored) = match live {
+        Some(path) => (
+            path,
+            read_item_winners(conn, rate, now, since).await?,
+            false,
+        ),
+        None => match item_offer::gate(&mut *conn, now).await? {
+            item_offer::Gate::Live(reason) => (
+                WinnersPath::Live(reason),
+                read_item_winners(conn, rate, now, since).await?,
+                false,
+            ),
+            item_offer::Gate::Serve { live } => {
+                let (sql, args) = build_item_winners_offers_query(rate, now, since, &live);
+                let winners = crate::db::read_scope::named(
+                    "items.stored_winners",
+                    winners_of(conn, sql, args),
+                )
+                .await?;
+                (WinnersPath::Offers, winners, true)
+            }
+        },
+    };
+    item_offer::count_winners_read(path);
+    Ok((winners, stored))
+}
+
+/// The winners a winners' statement reads on `conn`, one array per column.
+async fn winners_of(
+    conn: &mut sqlx::PgConnection,
+    sql: String,
+    args: sqlx::postgres::PgArguments,
 ) -> Result<ItemWinners, sqlx::Error> {
-    let (sql, args) = build_item_winners_query(rate, now, since);
     let rows = sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
         .fetch_all(conn)
         .await?;
@@ -694,6 +923,18 @@ pub(crate) async fn read_item_winners(
         }
     }
     Ok(ItemWinners(columns))
+}
+
+/// Reads [`build_item_winners_query`] on `conn`, the read the page and its
+/// total then run on.
+pub(crate) async fn read_item_winners(
+    conn: &mut sqlx::PgConnection,
+    rate: &str,
+    now: chrono::NaiveDateTime,
+    since: Option<chrono::NaiveDateTime>,
+) -> Result<ItemWinners, sqlx::Error> {
+    let (sql, args) = build_item_winners_query(rate, now, since, None);
+    winners_of(conn, sql, args).await
 }
 
 /// Where an items statement takes each item's open item order from.
@@ -873,6 +1114,12 @@ pub(crate) fn build_items_query_over(
     let mut wheres: Vec<String> = vec![served.sql("items")];
     if catalog.is_some() {
         wheres.push("items.search_is_collection_approved = true".to_string());
+    }
+    if !f.keys.is_empty() {
+        let keys = bind_keys(&mut b, &f.keys).rows_sql();
+        wheres.push(format!(
+            "(items.network, items.contract_address, items.item_id) IN ({keys})"
+        ));
     }
     if let Some(c) = f.category {
         let types = item_types_for(c);
@@ -1181,7 +1428,7 @@ fn row_to_item(r: &sqlx::postgres::PgRow) -> Item {
         item_type.as_str(),
         FRAGMENT_WEARABLE_V1 | FRAGMENT_WEARABLE_V2 | FRAGMENT_SMART_WEARABLE_V1
     );
-    let available: i64 = r.get::<String, _>("available").parse().unwrap_or(0);
+    let available = available_of(&r.get::<String, _>("available"));
     let store_minter: bool = r.get("search_is_store_minter");
     let v3_minter: bool = r.get("v3_minter");
     let trade_id: Option<String> = r.get("trade_id");
@@ -1333,11 +1580,12 @@ pub(crate) async fn items_rows(
         ..f.clone()
     });
     let page = whole.as_ref().unwrap_or(f);
-    let winners = match rate {
+    let (winners, stored) = match rate {
         Some(rate) if reads_winners(page, Some(rate), catalog, false) => {
-            Some(read_item_winners(&mut *conn, rate, now, since).await?)
+            let (winners, stored) = winners_from_offers(&mut *conn, page, rate, now, since).await?;
+            (Some(winners), stored)
         }
-        _ => None,
+        _ => (None, false),
     };
     let offers = |count_only: bool| match &winners {
         Some(winners) if reads_winners(f, rate, catalog, count_only) => {
@@ -1376,7 +1624,100 @@ pub(crate) async fn items_rows(
             .ok_or(sqlx::Error::RowNotFound)?
             .get("count")
     };
+    if stored && let Some(rate) = rate {
+        rows =
+            sold_out_rows_read_live(&mut *conn, served, rate, catalog, (now, since), rows).await?;
+    }
     Ok((rows, total))
+}
+
+/// An item row's `available`, from its text: anything that isn't an integer
+/// reads as 0.
+fn available_of(text: &str) -> i64 {
+    text.parse().unwrap_or(0)
+}
+
+/// Whether an item row's `available` (its text) has supply, as
+/// [`row_to_item`] reads it. A row without is read again over the live
+/// winners: the stored offers keep an item's order only while
+/// `available > 0`.
+fn has_supply(text: &str) -> bool {
+    available_of(text) > 0
+}
+
+/// A page read over the stored offers' winners ([`winners_from_offers`]),
+/// answered as the live winners answer it. The offers decide the page's
+/// members and order as the live winners do: only an item with
+/// `available > 0` takes either from its order. But they hold no sold-out
+/// item's order, and a sold-out row still shows it (its trade, expiry,
+/// contract, beneficiary and first listing). So the page's sold-out rows
+/// are read again: their keys' winners as [`build_item_winners_query`]
+/// reads them for those keys alone, then the rows of exactly the items that
+/// have one (`ItemFilters::keys`) over them, with the request's rate and
+/// clock and no other filter. A sold-out row without a live winner has none
+/// under either read, so it stays as the page read it. A page without a
+/// sold-out row reads nothing more, and one whose sold-out rows have no
+/// live winner reads only their winners.
+async fn sold_out_rows_read_live(
+    conn: &mut sqlx::PgConnection,
+    served: &ServedItems,
+    rate: &str,
+    catalog: Option<&CatalogItemsParams>,
+    (now, since): (chrono::NaiveDateTime, Option<chrono::NaiveDateTime>),
+    rows: Vec<sqlx::postgres::PgRow>,
+) -> Result<Vec<sqlx::postgres::PgRow>, ApiError> {
+    type Key = super::trending_sales::ItemKey;
+    let key = |row: &sqlx::postgres::PgRow| -> Key {
+        (
+            row.get("network"),
+            row.get("contract_address"),
+            row.get("item_id"),
+        )
+    };
+    let sold_out: Vec<Key> = rows
+        .iter()
+        .filter(|row| !has_supply(&row.get::<String, _>("available")))
+        .map(key)
+        .collect();
+    if sold_out.is_empty() {
+        return Ok(rows);
+    }
+    let (sql, args) = build_item_winners_query(rate, now, since, Some(&sold_out));
+    let winners = winners_of(&mut *conn, sql, args).await?;
+    let with_winner: Vec<Key> = sold_out
+        .into_iter()
+        .filter(|key| winners.has(key))
+        .collect();
+    if with_winner.is_empty() {
+        return Ok(rows);
+    }
+    let exact = ItemFilters {
+        first: Some(crate::market::casts::len_i64(with_winner.len())),
+        include_social_emotes: true,
+        keys: with_winner,
+        ..ItemFilters::default()
+    };
+    let offers = ItemOffers::Winners(&winners);
+    let statement = build_items_query_over(
+        &exact,
+        served,
+        Some(rate),
+        catalog,
+        now,
+        since,
+        false,
+        offers,
+    );
+    let mut live: std::collections::HashMap<Key, sqlx::postgres::PgRow> =
+        fetch_items(&mut *conn, statement, offers)
+            .await?
+            .into_iter()
+            .map(|row| (key(&row), row))
+            .collect();
+    Ok(rows
+        .into_iter()
+        .map(|row| live.remove(&key(&row)).unwrap_or(row))
+        .collect())
 }
 
 /// The items `f` selects, read in `read`'s snapshot.
@@ -1414,9 +1755,12 @@ pub async fn mana_usd_rate(state: &MarketplaceState) -> Result<ManaUsdRate, Resp
         });
     }
     let v = cached(state, Ttl::S60, "economy:mana_usd".into(), || async {
-        let row = crate::mana::quote::newest_spot(&state.pool)
-            .await
-            .map_err(|e| e.to_string())?;
+        let row = crate::db::read_scope::named(
+            "economy.mana_usd",
+            crate::mana::quote::newest_spot(&state.pool),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
         Ok(match row {
             Some((rate, taken_at)) => json!({ "rate": rate, "taken_at": taken_at }),
             None => json!({}),
@@ -1987,6 +2331,21 @@ mod tests {
         raw.iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect()
+    }
+
+    /// A page's rows are read again over the live winners when their
+    /// `available` has no supply as `row_to_item` reads it, not only when its
+    /// text is `0`: the stored offers keep an order only while
+    /// `available > 0`.
+    #[test]
+    fn rows_without_supply_are_read_again_as_row_to_item_reads_them() {
+        for text in ["0", "0.0", "-1", "", "1.5e3"] {
+            assert!(!has_supply(text), "{text}");
+        }
+        for text in ["1", "3", "120"] {
+            assert!(has_supply(text), "{text}");
+            assert_eq!(available_of(text).to_string(), text);
+        }
     }
 
     #[test]
