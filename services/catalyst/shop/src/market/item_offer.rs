@@ -1198,7 +1198,8 @@ pub(crate) async fn gate_over_for_tests(
 }
 
 /// The gate of a grouped read on `conn`'s snapshot at the clock `now`
-/// ([`gate_sql`]). Not counted: the caller counts the read's path.
+/// ([`gate_sql`]), the read statement `item_offer.gate`. Not counted: the
+/// caller counts the read's path.
 ///
 /// `conn` must be in the read's transaction: the gate runs under a
 /// savepoint. A gate that fails other than by a cancel (an SQL error, or an
@@ -1222,7 +1223,8 @@ async fn gate_under_savepoint(
     sqlx::query("SAVEPOINT item_offer_gate")
         .execute(&mut *conn)
         .await?;
-    let error = match run_gate(&mut *conn, sql, now).await {
+    let gated = run_gate(&mut *conn, sql, now);
+    let error = match crate::db::read_scope::named("item_offer.gate", gated).await {
         Ok(gate) => return Ok(gate),
         Err(error) if crate::db::read_scope::is_cancelled(&error) => return Err(error),
         Err(error) => error,
