@@ -316,11 +316,9 @@ pub async fn get(State(state): State<Shared>, headers: HeaderMap) -> Response {
     };
     let etag = format!("\"{}\"", held.cid);
     let now = chrono::Utc::now();
-    let mut resp = if headers
-        .get(header::IF_NONE_MATCH)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.split(',').any(|t| t.trim() == etag || t.trim() == "*"))
-    {
+    // Compared weakly: a CDN that compresses on the fly weakens the tag, and
+    // `no-cache` costs a full body on every revalidation without the 304.
+    let mut resp = if super::map::http_cache::if_none_match(&headers, &etag) {
         StatusCode::NOT_MODIFIED.into_response()
     } else {
         let mut r = Response::new(axum::body::Body::from(held.body.clone()));
