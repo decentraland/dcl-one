@@ -183,7 +183,7 @@ export default function NamesBrowse({ client }: { client?: ShopClient }) {
                 />
               ))}
             </div>
-            <Pager variant="catalogue" page={query.page - 1} count={pages} label="NAMEs pages" onChange={(page) => update({ page: page + 1 })} />
+            <Pager variant="catalogue" className="shop-grid-pager" page={query.page - 1} count={pages} label="NAMEs pages" onChange={(page) => update({ page: page + 1 })} />
           </>
         ) : null}
       </BrowseLayout>

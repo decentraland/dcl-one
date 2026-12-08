@@ -240,7 +240,7 @@ export default function Items({ contracts, hideNames = false, seo, lockStatus, p
             {!paginated ? <LoadMore hasNextPage={infinite.hasNextPage} isFetching={infinite.isFetchingNextPage} isError={infinite.isFetchNextPageError} onLoadMore={infinite.fetchNextPage} /> : null}
           </>
         )}
-        {paginated && !correctingPage ? <Pager variant="catalogue" previousLabel={t("overview.previous")} nextLabel={t("overview.next")} page={page} count={Math.max(pages, page + 1)} label={t("overview.carouselPages", { title: t("nav.collectibles") })} onChange={pickPage} /> : null}
+        {paginated && !correctingPage ? <Pager variant="catalogue" className="shop-grid-pager" previousLabel={t("overview.previous")} nextLabel={t("overview.next")} page={page} count={Math.max(pages, page + 1)} label={t("overview.carouselPages", { title: t("nav.collectibles") })} onChange={pickPage} /> : null}
       </BrowseLayout>
     </div>
   );
