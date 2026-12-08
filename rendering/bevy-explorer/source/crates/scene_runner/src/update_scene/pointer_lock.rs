@@ -8,7 +8,7 @@ use common::{
         PrimaryCamera, CAMERA_CURSOR_LOCK,
     },
 };
-use input_manager::{ClickState, InputManager, InputPriority, TapOrHold};
+use input_manager::{ClickState, InputManager, InputPriority, InputType, TapOrHold};
 use platform::{platform_pointer_is_locked, platform_pointer_lock_requested};
 
 use super::{
@@ -42,8 +42,8 @@ impl Plugin for PointerLockPlugin {
 }
 
 /// The player's Cancel found the cursor already free and nothing above the world to close. On the
-/// web the page then leaves fullscreen: there the keyboard lock keeps the cancel key from the
-/// browser, so a first Cancel frees a locked cursor and a second one leaves fullscreen.
+/// web the page then leaves fullscreen: there the keyboard lock keeps Escape from the browser, so a
+/// first Cancel frees a locked cursor and a second one leaves fullscreen.
 #[derive(Event, Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct ExitFullscreenRequest;
 
@@ -200,7 +200,7 @@ pub fn update_pointer_lock(
     interactable_area: Res<InteractableArea>,
     hud_focus: Res<HudFocus>,
     mut left_drag: LeftDragCamera,
-    mut exit_fullscreen: EventWriter<ExitFullscreenRequest>,
+    (mut exit_fullscreen, mut cancel_was_held): (EventWriter<ExitFullscreenRequest>, Local<bool>),
 ) {
     let Ok(window) = window.single() else {
         return;
@@ -246,11 +246,24 @@ pub fn update_pointer_lock(
     // the cursor as the last frame left it: no lock of the camera, a scene's drag or photo mode
     let cursor_was_free = locks.0.is_empty();
 
+    // a scene's focused text field holds Cancel and lets go of it in `defocus` (ui_core) in the
+    // frame its Cancel arrives, the pad's Select too, which the keyboard's reservation misses: a
+    // Cancel held by anything when the last frame ended only ended that
+    let cancel_held = mb_state
+        .input_manager
+        .priorities()
+        .get(InputType::Action(Action::System(SystemAction::Cancel)))
+        > InputPriority::None;
+    let cancel_was_held = std::mem::replace(&mut *cancel_was_held, cancel_held);
+
     // Handle mouse input
     let mut state = mb_state.update(Action::System(SystemAction::CameraLock));
     let input_manager = &mb_state.input_manager;
     // read at no reservation: a dialog, a HUD surface or a text field takes Cancel first
-    if cursor_was_free && input_manager.just_down(SystemAction::Cancel, InputPriority::None) {
+    if cursor_was_free
+        && !cancel_was_held
+        && input_manager.just_down(SystemAction::Cancel, InputPriority::None)
+    {
         exit_fullscreen.write(ExitFullscreenRequest);
     }
     if state == ClickState::None
@@ -939,5 +952,29 @@ mod tests {
             .reserve(InputType::All, InputPriority::Ui);
         rig.cancel();
         assert_eq!(rig.exit_requests(), 0);
+    }
+
+    #[test]
+    fn a_cancel_that_ends_a_text_fields_focus_does_not_leave_fullscreen() {
+        let mut rig = Rig::new(false);
+        // the focus code that holds Cancel while a scene's text field has the focus and lets go
+        // of it as the press that ends the focus arrives (a pad's Select passes the keyboard's
+        // reservation)
+        rig.app.add_plugins(ui_core::focus::FocusPlugin);
+        rig.app.world_mut().spawn(ui_core::focus::Focus);
+        rig.frame();
+        rig.cancel();
+        assert!(
+            rig.app
+                .world_mut()
+                .query::<&ui_core::focus::Focus>()
+                .iter(rig.app.world())
+                .next()
+                .is_none(),
+            "the cancel ended the focus"
+        );
+        assert_eq!(rig.exit_requests(), 0, "and only that");
+        rig.cancel();
+        assert_eq!(rig.exit_requests(), 1, "the next one leaves fullscreen");
     }
 }
