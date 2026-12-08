@@ -16,8 +16,11 @@ mod wayland_clipboard;
 #[cfg(target_arch = "wasm32")]
 mod web;
 pub mod world_state;
-// POC: react-web HUD via CEF offscreen rendering into an in-engine texture (`react-hud-cef`).
-#[cfg(all(not(target_arch = "wasm32"), feature = "react-hud-cef"))]
+// POC: react-web HUD via offscreen rendering into an in-engine texture (`react-hud-cef` or `react-hud-servo`).
+#[cfg(all(
+    not(target_arch = "wasm32"),
+    any(feature = "react-hud-cef", feature = "react-hud-servo")
+))]
 mod react_hud_cef;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -429,7 +432,10 @@ impl DecentralandApp {
         // POC: react-web HUD composited in-engine from CEF offscreen rendering. Skipped in test
         // mode (automated scene tests run headless and must not boot CEF or gate input) and when
         // an explicit --system-scene opted out of the HUD in favour of the engine-side ui.
-        #[cfg(all(not(target_arch = "wasm32"), feature = "react-hud-cef"))]
+        #[cfg(all(
+            not(target_arch = "wasm32"),
+            any(feature = "react-hud-cef", feature = "react-hud-servo")
+        ))]
         if decentraland_app_config.arguments.hud && !decentraland_app_config.arguments.test_mode() {
             let launch = &decentraland_app_config.arguments.launch;
             // an explicit destination (--realm and/or --position) or a non-default
@@ -620,7 +626,10 @@ impl DecentralandApp {
         // render its own login/chat/etc. behind the webview. (Overrides the inserts above.)
         // Test mode already hides native UI above. An explicit --system-scene keeps it;
         // the HUD plugin is skipped in both cases.
-        #[cfg(all(not(target_arch = "wasm32"), feature = "react-hud-cef"))]
+        #[cfg(all(
+            not(target_arch = "wasm32"),
+            any(feature = "react-hud-cef", feature = "react-hud-servo")
+        ))]
         if decentraland_app_config.arguments.hud && !decentraland_app_config.arguments.test_mode() {
             app.insert_resource(NativeUi {
                 login: false,

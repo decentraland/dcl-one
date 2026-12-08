@@ -17,6 +17,7 @@ use bevy::{
 use clap::Parser;
 use console::log_ring::LogRingLayer;
 use dcl_deno_ipc::init_runtime;
+#[cfg(not(feature = "react-hud-servo"))]
 use mimalloc::MiMalloc;
 use perf_output::{
     layer::PerfLogLayer,
@@ -27,12 +28,13 @@ use webgpu_build::{
     serialized_app_config, DecentralandApp, DecentralandAppConfig, DecentralandArguments,
 };
 
-// mimalloc; with the profiler, wrapped to count every allocation and its bytes
-#[cfg(feature = "performance-profiler")]
+// mimalloc; with the profiler, wrapped to count every allocation and its bytes.
+// When `react-hud-servo` is enabled, `servo-allocator` already registers a #[global_allocator].
+#[cfg(all(feature = "performance-profiler", not(feature = "react-hud-servo")))]
 #[global_allocator]
 static GLOBAL: webgpu_build::perf::allocation_counter::CountingAllocator<MiMalloc> =
     webgpu_build::perf::allocation_counter::CountingAllocator(MiMalloc);
-#[cfg(not(feature = "performance-profiler"))]
+#[cfg(all(not(feature = "performance-profiler"), not(feature = "react-hud-servo")))]
 #[global_allocator]
 static GLOBAL: MiMalloc = MiMalloc;
 static SESSION_LOG: OnceLock<String> = OnceLock::new();
@@ -469,11 +471,11 @@ fn apply_place_link(
 /// no server; `pnpm run bundle:native` in react-web generates it). If absent there is NO ui
 /// scene — the react HUD's built-in fallback relay covers login/chat/loading.
 fn default_ui_scene() -> Option<String> {
-    #[cfg(feature = "react-hud-cef")]
+    #[cfg(any(feature = "react-hud-cef", feature = "react-hud-servo"))]
     {
         bundled_realm(native_hud_roots(), "assets/bridge-scene/BevyExplorerUI")
     }
-    #[cfg(not(feature = "react-hud-cef"))]
+    #[cfg(not(any(feature = "react-hud-cef", feature = "react-hud-servo")))]
     None
 }
 

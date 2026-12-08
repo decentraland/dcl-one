@@ -20,7 +20,7 @@ pub(crate) struct WaylandClipboardPlugin;
 impl Plugin for WaylandClipboardPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Update, register_wayland_clipboard);
-        #[cfg(feature = "react-hud-cef")]
+        #[cfg(any(feature = "react-hud-cef", feature = "react-hud-servo"))]
         {
             let hud_wayland_ready = any_with_component::<WaylandWindow>
                 .and(resource_exists::<crate::react_hud_cef::ReactHudCef>);
@@ -108,15 +108,15 @@ fn register_wayland_clipboard(
     }
 }
 
-#[cfg(all(test, feature = "react-hud-cef"))]
+#[cfg(all(test, any(feature = "react-hud-cef", feature = "react-hud-servo")))]
 pub(crate) use hud::ClipboardOfferPending;
-#[cfg(feature = "react-hud-cef")]
+#[cfg(any(feature = "react-hud-cef", feature = "react-hud-servo"))]
 pub(crate) use hud::{copy_to_clipboard, handle_engine_clipboard, ClipboardThroughEngine};
 
 /// The HUD page's copies and pastes. Its webview draws offscreen, and on Wayland a client with no
 /// focused surface can neither set nor read the session's clipboard: the engine does both for it.
 /// On X11 the webview's own clipboard works, and nothing here runs.
-#[cfg(feature = "react-hud-cef")]
+#[cfg(any(feature = "react-hud-cef", feature = "react-hud-servo"))]
 mod hud {
     use std::time::Duration;
 
@@ -126,7 +126,10 @@ mod hud {
         tasks::IoTaskPool,
         winit::RawWinitWindowEvent,
     };
+    #[cfg(feature = "react-hud-cef")]
     use cef_offscreen::prelude::HostEmitEvent;
+    #[cfg(feature = "react-hud-servo")]
+    use servo_offscreen::prelude::HostEmitEvent;
     use common::{
         rpc::{RpcResultReceiver, RpcResultSender},
         structs::{CursorLocks, OutOfWorld, PrimaryUser},

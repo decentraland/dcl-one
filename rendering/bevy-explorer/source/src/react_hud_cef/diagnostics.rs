@@ -1,6 +1,9 @@
 use bevy::prelude::*;
 use bevy_console::ConsoleCommand;
+#[cfg(feature = "react-hud-cef")]
 use cef_offscreen::prelude::{RenderPaintElementType, RenderTexture};
+#[cfg(feature = "react-hud-servo")]
+use servo_offscreen::prelude::{RenderPaintElementType, RenderTexture};
 use console::{AddDebugSection, DebugSection, DoAddConsoleCommand};
 use serde_json::{json, Value};
 use std::collections::VecDeque;

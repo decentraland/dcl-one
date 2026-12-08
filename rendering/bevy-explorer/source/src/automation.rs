@@ -158,7 +158,13 @@ pub(crate) mod input {
     /// Type `text` a key at a time, as a keyboard would: each character's press carries it as its
     /// text, on a key code that binds nothing, so the world acts on none of it. `reply` answers
     /// with `message` once the last key is up. For `/hud_fill` (react_hud_cef/automation.rs).
-    #[cfg(any(all(not(target_arch = "wasm32"), feature = "react-hud-cef"), test))]
+    #[cfg(any(
+        all(
+            not(target_arch = "wasm32"),
+            any(feature = "react-hud-cef", feature = "react-hud-servo")
+        ),
+        test
+    ))]
     pub fn queue_typing(
         script: &mut InputScript,
         text: &str,

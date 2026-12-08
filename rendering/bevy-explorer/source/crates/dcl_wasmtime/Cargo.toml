@@ -48,7 +48,7 @@ wasmtime = { workspace = true, features = ["wat"] }
 prost = { workspace = true }
 serde_json = { workspace = true }
 # what a scene's javascript does in V8, which the guest's tests compare it with
-dcl_deno = { workspace = true }
+# dcl_deno = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
