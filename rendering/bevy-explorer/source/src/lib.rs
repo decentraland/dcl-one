@@ -389,7 +389,7 @@ impl DecentralandArguments {
             .portable_sources()
             .map(|source| StartupScene {
                 source: source.to_owned(),
-                bundled: self.launch.portables.is_none() && self.launch.bundled_portables.is_some(),
+                bundled: self.launch.uses_bundled_portables(),
                 super_user: false,
                 preview: self.startup_scenes_preview,
                 hot_reload: None,

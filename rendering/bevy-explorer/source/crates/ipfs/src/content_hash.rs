@@ -30,6 +30,19 @@ pub(crate) enum Check {
     Unknown,
 }
 
+fn cid_v1_codec(hash: &str) -> Option<u8> {
+    match (hash.len(), hash.get(..7)) {
+        (59, Some("bafkrei")) => Some(RAW),
+        (59, Some("bafybei")) => Some(DAG_PB),
+        _ => None,
+    }
+}
+
+/// Whether the name uses a supported base32 CIDv1 sha256 prefix and length.
+pub fn is_cid_v1_sha256(hash: &str) -> bool {
+    cid_v1_codec(hash).is_some()
+}
+
 pub(crate) fn check_content_hash(hash: &str, bytes: &[u8]) -> Check {
     // base58 of a sha-256 multihash, and base32 of a sha-256 CIDv1 behind its `b` prefix
     let computed = match hash.len() {
@@ -38,9 +51,11 @@ pub(crate) fn check_content_hash(hash: &str, bytes: &[u8]) -> Check {
             multihash.extend(sha256(bytes));
             base58(&multihash)
         }
-        59 if hash.starts_with("bafkrei") => format!("b{}", base32(&cid(RAW, bytes))),
-        59 if hash.starts_with("bafybei") => format!("b{}", base32(&file_cid(bytes))),
-        _ => return Check::Unknown,
+        _ => match cid_v1_codec(hash) {
+            Some(RAW) => format!("b{}", base32(&cid(RAW, bytes))),
+            Some(DAG_PB) => format!("b{}", base32(&file_cid(bytes))),
+            _ => return Check::Unknown,
+        },
     };
     if hash == computed {
         Check::Matches

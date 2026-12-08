@@ -1,9 +1,11 @@
+use super::{EmotePlayback, Hold};
 use bevy::{
-    asset::AssetPath,
+    asset::LoadState,
     gltf::Gltf,
-    platform::collections::HashMap,
-    prelude::{Entity, Handle},
+    platform::time::Instant,
+    prelude::{Component, Handle},
 };
+use collectibles::EmoteUrn;
 #[cfg(feature = "explorer")]
 use scene_runner::asset_preload::plugin::PreloadedGltf;
 
@@ -16,8 +18,7 @@ pub(super) fn preload<'a>(
 ) -> Option<&'a PreloadedGltf> {
     // The static movement export uses CIDv1. Preview names such as b64 paths are
     // relative to their owning scene, even when two scenes use the same name.
-    let exported_cid =
-        content.len() == 59 && (content.starts_with("bafkrei") || content.starts_with("bafybei"));
+    let exported_cid = ipfs::content_hash::is_cid_v1_sha256(content);
     let mut bundled = None;
     for clip in clips.filter(|clip| clip.content_hash == content) {
         if clip.scene_hash == scene {
@@ -30,30 +31,63 @@ pub(super) fn preload<'a>(
     bundled
 }
 
-#[derive(Default)]
-pub(super) struct SceneClipLoads {
-    handles: HashMap<(Entity, AssetPath<'static>), (Handle<Gltf>, bool)>,
+/// The scene clip held by one avatar playback slot.
+#[derive(Component, Default)]
+pub(super) struct SceneClipLoad(Option<PendingClip>);
+
+struct PendingClip {
+    urn: EmoteUrn,
+    generation: i64,
+    handle: Handle<Gltf>,
+    retry_at: Option<Instant>,
 }
 
-impl SceneClipLoads {
-    // A held request keeps its handle, including Bevy's terminal failure state. After
-    // a frame without a requester, release it so a later play can try again.
-    pub(super) fn begin_frame(&mut self) {
-        self.handles.retain(|_, (_, used)| std::mem::take(used));
+impl SceneClipLoad {
+    pub(super) fn retain_request(&mut self, playback: Option<&EmotePlayback>) {
+        if let Some(held) = &self.0 {
+            if playback.map(|p| (&p.urn, p.generation)) != Some((&held.urn, held.generation)) {
+                self.0 = None;
+            }
+        }
     }
 
     pub(super) fn request(
         &mut self,
-        avatar: Entity,
-        path: AssetPath<'static>,
-        load: impl FnOnce(AssetPath<'static>) -> Handle<Gltf>,
+        playback: &EmotePlayback,
+        now: Instant,
+        load: impl FnOnce() -> Handle<Gltf>,
     ) -> Handle<Gltf> {
-        let (handle, used) = self
-            .handles
-            .entry((avatar, path.clone()))
-            .or_insert_with(|| (load(path), true));
-        *used = true;
-        handle.clone()
+        if self
+            .0
+            .as_ref()
+            .and_then(|held| held.retry_at)
+            .is_some_and(|at| now >= at)
+        {
+            self.0 = None;
+        }
+        self.0
+            .get_or_insert_with(|| PendingClip {
+                urn: playback.urn.clone(),
+                generation: playback.generation,
+                handle: load(),
+                retry_at: None,
+            })
+            .handle
+            .clone()
+    }
+
+    pub(super) fn unavailable(&mut self, state: LoadState, now: Instant) -> Hold {
+        if let LoadState::Failed(error) = state {
+            if !ipfs::may_pass_on_retry(&error) {
+                return Hold::Failed;
+            }
+            if let Some(held) = &mut self.0 {
+                // A sooner retry would read the same error from the IPFS download cache.
+                held.retry_at
+                    .get_or_insert_with(|| now + ipfs::DOWNLOAD_RETRY_AFTER);
+            }
+        }
+        Hold::Loading
     }
 }
 
@@ -90,6 +124,33 @@ mod tests {
         assert!(preload(clips.iter(), "other-build", IDLE, |_| false).is_none());
     }
 
+    #[test]
+    fn a_temporary_download_failure_keeps_the_request_playable() {
+        let now = Instant::now();
+        let playback = EmotePlayback::default();
+        for may_pass in [true, false] {
+            let mut slot = SceneClipLoad::default();
+            let mut starts = 0;
+            let mut load = || {
+                starts += 1;
+                Handle::default()
+            };
+            slot.request(&playback, now, &mut load);
+            for second in 0..ipfs::DOWNLOAD_RETRY_AFTER.as_secs() {
+                let t = now + std::time::Duration::from_secs(second);
+                let error = ipfs::DownloadFailed::reader_error("download failed".into(), may_pass);
+                let state = LoadState::Failed(std::sync::Arc::new(error.into()));
+                assert_eq!(
+                    matches!(slot.unavailable(state, t), Hold::Loading),
+                    may_pass
+                );
+                slot.request(&playback, t, &mut load);
+            }
+            slot.request(&playback, now + ipfs::DOWNLOAD_RETRY_AFTER, &mut load);
+            assert_eq!(starts, if may_pass { 2 } else { 1 });
+        }
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn a_failed_load_is_held_until_the_avatar_stops_requesting_it() {
@@ -100,7 +161,7 @@ mod tests {
             },
             prelude::{App, MinimalPlugins},
         };
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
 
         let mut app = App::new();
         app.register_asset_source(
@@ -114,15 +175,14 @@ mod tests {
         .add_plugins((MinimalPlugins, AssetPlugin::default()))
         .init_asset::<Gltf>();
         let server = app.world().resource::<AssetServer>().clone();
-        let avatar = Entity::from_raw(1);
-        let path = AssetPath::from("missing.glb");
-        let mut loads = SceneClipLoads::default();
+        let playback = EmotePlayback::default();
+        let mut slot = SceneClipLoad::default();
         let mut starts = 0;
-        let mut load = |path| {
+        let mut load = || {
             starts += 1;
-            server.load::<Gltf>(path)
+            server.load::<Gltf>("missing.glb")
         };
-        let handle = loads.request(avatar, path.clone(), &mut load);
+        let handle = slot.request(&playback, Instant::now(), &mut load);
         let deadline = Instant::now() + Duration::from_secs(10);
         while !matches!(server.load_state(handle.id()), LoadState::Failed(_)) {
             assert!(Instant::now() < deadline, "the missing asset should fail");
@@ -130,31 +190,32 @@ mod tests {
             std::thread::yield_now();
         }
         for _ in 0..120 {
-            loads.begin_frame();
-            let held = loads.request(avatar, path.clone(), &mut load);
+            slot.retain_request(Some(&playback));
+            let held = slot.request(&playback, Instant::now(), &mut load);
             assert!(matches!(server.load_state(held.id()), LoadState::Failed(_)));
         }
-        loads.begin_frame(); // no request for this avatar in this frame
-        loads.begin_frame();
-        loads.request(avatar, path, &mut load);
+        slot.retain_request(None);
+        slot.request(&playback, Instant::now(), &mut load);
         assert_eq!(starts, 2);
     }
 
     #[test]
     fn another_avatar_holding_the_clip_does_not_prevent_a_new_request() {
-        let path = AssetPath::from("missing.glb");
-        let (first, second) = (Entity::from_raw(1), Entity::from_raw(2));
-        let mut loads = SceneClipLoads::default();
-        let mut starts = Vec::new();
-        for avatars in [&[first][..], &[first, second], &[second], &[first, second]] {
-            loads.begin_frame();
-            for &avatar in avatars {
-                loads.request(avatar, path.clone(), |_| {
-                    starts.push(avatar);
-                    Handle::default()
-                });
-            }
-        }
-        assert_eq!(starts, [first, second, first]);
+        let mut first = SceneClipLoad::default();
+        let mut second = SceneClipLoad::default();
+        let now = Instant::now();
+        let play = EmotePlayback::default();
+        let mut starts = 0;
+        let mut load = || {
+            starts += 1;
+            Handle::default()
+        };
+        first.request(&play, now, &mut load);
+        second.request(&play, now, &mut load);
+        first.retain_request(None);
+        second.retain_request(Some(&play));
+        first.request(&play, now, &mut load);
+        second.request(&play, now, &mut load);
+        assert_eq!(starts, 3);
     }
 }

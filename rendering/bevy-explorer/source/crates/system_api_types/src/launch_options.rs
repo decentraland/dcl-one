@@ -95,6 +95,11 @@ pub struct LaunchOptions {
 }
 
 impl LaunchOptions {
+    /// Whether the host's bundled portables supply the startup sources.
+    pub fn uses_bundled_portables(&self) -> bool {
+        self.portables.is_none() && self.bundled_portables.is_some()
+    }
+
     /// The startup portable sources: `portables`, else `bundled_portables`, else
     /// [`DEFAULT_PORTABLES`].
     ///

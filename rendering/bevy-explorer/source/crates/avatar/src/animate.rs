@@ -67,6 +67,7 @@ use crate::{
 };
 
 #[derive(Component)]
+#[require(scene_clips::SceneClipLoad)]
 pub struct AvatarAnimPlayer(pub Entity);
 
 // engine-emote urns used every frame by the velocity selector; parsed once
@@ -136,6 +137,7 @@ fn masked_weight(share: f32) -> f32 {
 /// resume.
 #[derive(Component, Default)]
 pub struct MaskedEmote {
+    scene_clip: scene_clips::SceneClipLoad,
     request: Option<MaskedRequest>,
     /// Clip nodes by urn, added to the avatar graph with the lower body masked out, and when each
     /// was last played (see `clip_node`).
@@ -1344,7 +1346,6 @@ struct PlayParams<'w, 's> {
     #[cfg(feature = "explorer")]
     preloaded_gltfs: Query<'w, 's, &'static PreloadedGltf>,
     ipfas: IpfsAssetServer<'w, 's>,
-    scene_clip_loads: Local<'s, scene_clips::SceneClipLoads>,
     #[cfg(feature = "explorer")]
     remote_scene_anims: Query<'w, 's, &'static SceneDrivenAnim, With<ForeignAvatar>>,
     #[cfg(feature = "explorer")]
@@ -1358,7 +1359,8 @@ struct PlayParams<'w, 's> {
 /// through the collectible manager. `Err(Loading)` until everything is in, `Err(Failed)` if it
 /// never will be.
 fn resolve_playback<'a>(
-    avatar: Entity,
+    _avatar: Entity,
+    scene_clip: &mut scene_clips::SceneClipLoad,
     playback: &mut EmotePlayback,
     bodyshape: &str,
     emote_loader: &'a mut CollectibleManager<Emote>,
@@ -1373,7 +1375,6 @@ fn resolve_playback<'a>(
         remote_scene_anims,
         #[cfg(feature = "explorer")]
         startup_scenes,
-        scene_clip_loads,
         anim_clips,
         ..
     } = params;
@@ -1407,7 +1408,7 @@ fn resolve_playback<'a>(
             #[cfg(feature = "explorer")]
             let preloaded = {
                 let remote_movement = remote_scene_anims
-                    .get(avatar)
+                    .get(_avatar)
                     .ok()
                     .and_then(|anim| anim.active.as_ref())
                     .is_some_and(|req| req.scene_hash == scene_hash && req.content_hash == hash);
@@ -1424,19 +1425,17 @@ fn resolve_playback<'a>(
             };
             #[cfg(not(feature = "explorer"))]
             let preloaded: Option<Handle<Gltf>> = None;
+            let now = bevy::platform::time::Instant::now();
             let handle = preloaded.unwrap_or_else(|| {
-                let path = IpfsAssetServer::scene_content_hash_path::<Gltf>(&scene_hash, &hash);
-                scene_clip_loads.request(avatar, path, |path| ipfas.asset_server().load(path))
+                // The scene's modifier resolves b64 preview paths against their own origin.
+                scene_clip.request(playback, now, || {
+                    ipfas.load_scene_content_hash::<Gltf>(&scene_hash, &hash)
+                })
             });
             let Some(gltf) = gltfs.get_mut(handle.id()) else {
-                return Err(
-                    if matches!(ipfas.load_state(handle.id()), LoadState::Failed(_)) {
-                        Hold::Failed
-                    } else {
-                        Hold::Loading
-                    },
-                );
+                return Err(scene_clip.unavailable(ipfas.load_state(handle.id()), now));
             };
+            *scene_clip = Default::default();
 
             // fix up the gltf if possible/required
             if !gltf.named_animations.any_avatar_emote() {
@@ -1957,13 +1956,21 @@ fn play_slot(
     bodyshape: &str,
     render: &AvatarRenderDefinition,
     playback: &mut EmotePlayback,
+    scene_clip: &mut scene_clips::SceneClipLoad,
     mut slot: Slot,
     speed: f32,
     seek: &mut Option<f32>,
     default_mark: Option<f32>,
 ) -> Result<Played, Hold> {
-    let (emote, clip, clip_duration) =
-        resolve_playback(avatar, playback, bodyshape, emote_loader, gltfs, params)?;
+    let (emote, clip, clip_duration) = resolve_playback(
+        avatar,
+        scene_clip,
+        playback,
+        bodyshape,
+        emote_loader,
+        gltfs,
+        params,
+    )?;
 
     // extract props and prop anim
     let (prop_fresh, prop_player_and_clip) = match ensure_prop(
@@ -2187,6 +2194,7 @@ fn play_current_emote(
     mut q: Query<(
         Entity,
         &mut ActiveEmote,
+        &mut scene_clips::SceneClipLoad,
         &AvatarAnimPlayer,
         &Children,
         Option<&PrimaryUser>,
@@ -2211,12 +2219,19 @@ fn play_current_emote(
         Local<Option<SceneDrivenAnimationFeedbackState>>,
     ),
 ) {
-    params.scene_clip_loads.begin_frame();
     let mut prev_spawned_extras = std::mem::take(&mut *spawned_extras);
 
-    for (entity, mut active_emote, target_entity, children, maybe_primary, mut control) in
-        q.iter_mut()
+    for (
+        entity,
+        mut active_emote,
+        mut scene_clip,
+        target_entity,
+        children,
+        maybe_primary,
+        mut control,
+    ) in q.iter_mut()
     {
+        scene_clip.retain_request(Some(&active_emote.playback));
         debug!("emote {}", active_emote.urn);
         let Some(definition) = children.iter().flat_map(|c| definitions.get(c).ok()).next() else {
             warn!("no definition");
@@ -2272,6 +2287,7 @@ fn play_current_emote(
                 bodyshape,
                 render,
                 &mut active_emote.playback,
+                &mut scene_clip,
                 Slot::FullBody {
                     transition_seconds: active_emote.transition_seconds,
                 },
@@ -2336,6 +2352,7 @@ fn play_current_emote(
                     bodyshape,
                     render,
                     &mut fb.playback,
+                    &mut scene_clip,
                     Slot::FullBody {
                         transition_seconds: fb.transition_seconds,
                     },
@@ -2443,11 +2460,11 @@ fn play_masked_emote(
     // prop/audio for each avatar's rendered request
     mut spawned_extras: Local<HashMap<Entity, SpawnedExtras>>,
 ) {
-    params.scene_clip_loads.begin_frame();
     let mut prev_spawned_extras = std::mem::take(&mut *spawned_extras);
 
     for (entity, mut masked, target_entity, children) in q.iter_mut() {
         let MaskedEmote {
+            scene_clip,
             request,
             clips,
             playing,
@@ -2458,6 +2475,7 @@ fn play_masked_emote(
         let rendered = request
             .as_mut()
             .filter(|request| request.active && !request.finished);
+        scene_clip.retain_request(rendered.as_ref().map(|request| &request.playback));
         if let Some(extras) = prev_spawned_extras.remove(&entity) {
             if rendered
                 .as_ref()
@@ -2492,6 +2510,7 @@ fn play_masked_emote(
                 &definition.render.body_shape,
                 &definition.render,
                 &mut request.playback,
+                scene_clip,
                 Slot::UpperBody {
                     clips: &mut *clips,
                     playing: &mut *playing,
