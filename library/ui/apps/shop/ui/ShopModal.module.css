@@ -28,6 +28,20 @@
   width: 472px;
   max-width: 100%;
 }
+/* Wide: the modal's 800px maximum, its column 672px (64px in from each side). */
+.modal[data-size='wide'] {
+  width: 800px;
+}
+.modal[data-size='wide'] .content {
+  width: 672px;
+}
+/* The close-button (filled, 40px) 16px in from the top-right corner, over the content's padding. */
+.close {
+  position: absolute;
+  z-index: 1;
+  top: 16px;
+  right: 16px;
+}
 
 /* A section's header: the illustration, the title and what stands under it, 16px apart. */
 .header {
