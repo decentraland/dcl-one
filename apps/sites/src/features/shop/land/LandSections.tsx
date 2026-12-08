@@ -167,12 +167,13 @@ export function RentalHistory({ contractAddress, tokenId, client }: { contractAd
   const rows = history.data?.results ?? [];
   const total = history.data?.total ?? 0;
   const pages = Math.max(1, Math.ceil(total / HISTORY_PAGE));
-  // A later page that came back empty while rentals remain (the total shrank under it): back to the last page with
-  // rows, which reads afresh.
-  const outOfRange = history.status === "ready" && rows.length === 0 && total > 0 && page > pages;
+  // A later page that came back empty while rentals remain: back to the last page the total still covers when it
+  // shrank under this one, else one page back (the count and the rows disagreeing for a moment), so the pager never
+  // goes with the rows. Each step reads afresh, and each lowers the page.
+  const emptyLater = history.status === "ready" && rows.length === 0 && total > 0 && page > 1;
   useEffect(() => {
-    if (outOfRange) setPage(pages);
-  }, [outOfRange, pages]);
+    if (emptyLater) setPage(Math.min(pages, page - 1));
+  }, [emptyLater, pages, page]);
   if (history.status !== "ready" || rows.length === 0) return null;
   return (
     <section className="shop-land-box" aria-labelledby="shop-land-rentals">
