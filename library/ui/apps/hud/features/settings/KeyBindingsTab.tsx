@@ -20,6 +20,7 @@ import {
   type BindingsSnapshot
 } from '../../lib/bindingLabels'
 import { isForwarded, markForwarded } from '@explorer-core/lib/canvasForward'
+import { isNativeHud } from '@hud-host'
 import type { BindingsState } from '../session/useEngineSession'
 import styles from './KeyBindingsTab.module.css'
 
@@ -30,7 +31,8 @@ const GAMEPLAY_ACTIONS: [ActionWire, string][] = [
   [{ Scene: 'IaLeft' }, 'Move Left'],
   [{ Scene: 'IaRight' }, 'Move Right'],
   [{ Scene: 'IaJump' }, 'Jump'],
-  [{ Scene: 'IaWalk' }, 'Toggle Walk'],
+  // the movement scene toggles walking on the web, where Ctrl+W closes the tab; the native client holds the key
+  [{ Scene: 'IaWalk' }, isNativeHud() ? 'Walk' : 'Toggle Walk'],
   [{ Scene: 'IaModifier' }, 'Sprint / Modifier'],
   [{ Scene: 'IaPointer' }, 'Pointer / Interact'],
   [{ Scene: 'IaPrimary' }, 'Primary Action'],

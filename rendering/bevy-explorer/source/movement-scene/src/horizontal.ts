@@ -17,6 +17,7 @@ import { getWalkAxis } from './walk';
 import { oneStep, stepsFor, tickAdvance } from './clock';
 import { settings } from './settings';
 import { turnToward } from './turn';
+import { getExplorerInformation } from '~system/Runtime';
 
 export var orientation = 0;
 // Gait the keys ask for once the input modifier has had its say (the animation's movement blend).
@@ -41,15 +42,27 @@ const input: StepInput = { x: 0, z: 0, limit: 0, grounded: true };
 // The steps that cover the time up to this tick's frame use the previous tick's input.
 const prevInput: StepInput = { x: 0, z: 0, limit: 0, grounded: true };
 
-// Walking is a toggle: each press of the walk key turns it on or off, so the key need not be held together with a
-// movement key (on the web, Ctrl+W closes the tab). It stays on through stops until the next press.
+// On the web walking is a toggle: each press of the walk key turns it on or off, so the key need not be held together
+// with a movement key (there Ctrl+W closes the tab). It stays on through stops until the next press. On other platforms,
+// and until the runtime names the platform, walking lasts while the key is held.
+var walkToggles = false;
 var walkOn = false;
+
+// Asks the runtime for the platform once, at setup. A failed query leaves the walk key held.
+export function initWalkKey() {
+  getExplorerInformation({}).then(({ platform }) => setWalkPlatform(platform), () => {});
+}
+
+// Exported for the tests: the web makes the walk key a toggle, any other platform a held key.
+export function setWalkPlatform(platform: string) {
+  walkToggles = platform === 'web';
+}
 
 // gaitStep's result, reused each tick: read it before the next call.
 const gaitKeys: { walkOn: boolean; key: GaitKey } = { walkOn: false, key: 'none' };
 
-// One tick of the gait keys: a press of the walk key this tick toggles walking, and sprint, while held, outranks
-// walking, which comes back when sprint is released.
+// One tick of the gait keys on the web: a press of the walk key this tick toggles walking, and sprint, while held,
+// outranks walking, which comes back when sprint is released.
 export function gaitStep(wasOn: boolean, walkPressed: boolean, sprintHeld: boolean): Readonly<typeof gaitKeys> {
   gaitKeys.walkOn = walkPressed ? !wasOn : wasOn;
   gaitKeys.key = sprintHeld ? 'run' : gaitKeys.walkOn ? 'walk' : 'none';
@@ -87,11 +100,15 @@ export function readInput() {
     input.x = Math.sign(input.x);
     input.z = Math.sign(input.z);
   }
-  const keys = gaitStep(
-    walkOn, inputSystem.isTriggered(InputAction.IA_WALK, PointerEventType.PET_DOWN), inputSystem.isPressed(InputAction.IA_MODIFIER),
-  );
-  walkOn = keys.walkOn;
-  const key = keys.key;
+  const sprintHeld = inputSystem.isPressed(InputAction.IA_MODIFIER);
+  let key: GaitKey;
+  if (walkToggles) {
+    const keys = gaitStep(walkOn, inputSystem.isTriggered(InputAction.IA_WALK, PointerEventType.PET_DOWN), sprintHeld);
+    walkOn = keys.walkOn;
+    key = keys.key;
+  } else {
+    key = sprintHeld ? 'run' : inputSystem.isPressed(InputAction.IA_WALK) ? 'walk' : 'none';
+  }
   input.limit = isGliding ? glidingSpeed : key === 'run' ? sprintSpeed : key === 'walk' ? walkSpeed : jogSpeed;
   input.grounded = grounded;
   if (!isGliding) input.limit *= slopeSpeedFactor();

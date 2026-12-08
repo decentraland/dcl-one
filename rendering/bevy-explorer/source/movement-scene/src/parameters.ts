@@ -3,7 +3,8 @@ import { settings } from "./settings";
 import { AIR_JUMP_COUNT, DOUBLE_JUMP_HEIGHT, GLIDE_FALL_SPEED, GLIDE_HORIZONTAL_SPEED, LANDING_STUN_TIME, MAX_SPEED } from "./constants";
 import type { Gait } from "./animation-parameters";
 
-// The gait key: run while the sprint key is held, else walk while the walk toggle is on.
+// The gait key: run while the sprint key is held, else walk while the walk key is held (on the web, while its toggle
+// is on).
 export type GaitKey = 'run' | 'walk' | 'none';
 
 export var sprintSpeed = 0;
