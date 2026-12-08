@@ -737,6 +737,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 - **Pulse only.** unity-explorer falls back to LiveKit-only after five failed start-up attempts,
   through dual-transport proxies and LiveKit broadcast targeting. Here Pulse is the only
   avatar-state transport and none of that exists, so a retryable failure is retried without limit.
+  Movement and emotes go to Pulse alone, with no copy to a scene's `authoritative-server`: a
+  server of this engine reads avatar state from Pulse and drops it from byte transports
+  (`global_crdt.rs`). Profile announcements still go to that participant on every LiveKit room
+  as well, because the server consumes them there (`lib.rs` `Broadcast::copy_to_auth_server`).
   When a peer's Pulse membership ends, its avatar and nametag disappear, its avatar collider is
   removed, and it leaves Nearby and the map's People layer. Overlapping SDK player triggers see
   an exit when the collider is removed and an enter if it overlaps again on rejoin. Peers can
