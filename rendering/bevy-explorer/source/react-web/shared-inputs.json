@@ -16354,11 +16354,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/minimap/MinimapSettings.module.css",
-      "sha256": "1c98aaccde6a4e3bd9d1fab2e122bafbec24d4fd1cb1c596ef4fe016f1d92d43"
+      "sha256": "32906f46a66df07c3485d524c9958aae9541ec8d5ff454b1ad6ada27f826a6ab"
     },
     {
       "path": "library/ui/apps/hud/features/minimap/MinimapSettings.tsx",
-      "sha256": "ef2581cf96ad74e1cb8ec847981a129f91abe99145fa41f91ec4c667d7087153"
+      "sha256": "fcd18e31695c5cd48e148d624e910edb33772983e63e6febcad36f049546d0c7"
     },
     {
       "path": "library/ui/apps/hud/features/minimap/MinimapTiles.tsx",
@@ -17362,7 +17362,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/minimap.render.test.tsx",
-      "sha256": "0c79350c9196498a01466ad1c278251912092c94fe8249472b79ff7f3c6edb49"
+      "sha256": "fe76ca95fc899ee287096f9059b792f21495b15cc568a2763cb40c87d10849fc"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/minimapCamera.session.test.tsx",

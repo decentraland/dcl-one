@@ -142,10 +142,32 @@ describe('minimap menu', () => {
   it('lists the scene options first: Set as Home, Copy Link, Reload Scene', async () => {
     await openMenu(DEFAULT_REALM)
     const menu = screen.getByRole('menu', { name: 'Minimap settings' })
-    const names = [...menu.querySelectorAll('[role^="menuitem"], [role="switch"]')].map(
-      (el) => el.getAttribute('aria-label') ?? (el as HTMLInputElement).labels?.[0]?.textContent ?? el.textContent
+    const names = [...menu.querySelectorAll('[role^="menuitem"]')].map((el) => el.getAttribute('aria-label') ?? el.textContent)
+    expect(names).toEqual(['Set as Home', 'Copy Link', 'Reload Scene', 'Minimap settings'])
+  })
+
+  it('Minimap settings opens the rotation mode and the style beside it; a choice is kept and the menu stays open', async () => {
+    await openMenu(DEFAULT_REALM)
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Minimap settings' }))
+    expect(screen.getByText('Visualization style')).toBeInTheDocument()
+    const camera = screen.getByRole('menuitemradio', { name: 'Rotate with camera' })
+    expect(camera).toHaveAttribute('aria-checked', 'false')
+    fireEvent.click(camera)
+    expect(screen.getByRole('menuitemradio', { name: 'Rotate with camera' })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByRole('menuitemradio', { name: 'Fixed north' })).toHaveAttribute('aria-checked', 'false')
+    expect(screen.getByRole('menu', { name: 'Minimap settings' })).toBeInTheDocument()
+  })
+
+  it('outside Genesis City offers the rotation mode but no visualisation style', async () => {
+    const session = fakeSession()
+    await renderSettled(
+      <Minimap minimap={{ ...session.minimap, satelliteView: null, linkRealm: 'boedo.dcl.eth' }} map={session.map} sceneTitle="" setEngineViewport={vi.fn()} />
     )
-    expect(names.slice(0, 3)).toEqual(['Set as Home', 'Copy Link', 'Reload Scene'])
+    fireEvent.click(screen.getByRole('button', { name: 'Minimap settings' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Minimap settings' }))
+    expect(screen.getByRole('menuitemradio', { name: 'Fixed north' })).toBeInTheDocument()
+    expect(screen.queryByText('Visualization style')).toBeNull()
+    expect(screen.queryByRole('menuitemradio', { name: 'Satellite' })).toBeNull()
   })
 
   it('Set as Home makes the parcel the player stands on home', async () => {
