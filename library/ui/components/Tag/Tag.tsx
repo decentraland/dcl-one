@@ -14,7 +14,8 @@ import styles from './Tag.module.css'
  * Status: `live`, `online`, `streaming`, `listening`, `voiceStream`, `featured`. Location:
  * `location` (coordinates or a World's name). Community: `public`, `private` and `role` (owner,
  * moderator). `realm`. Age rating: `teen`, `adult`, `restricted`. `category`: a post's category as a
- * coloured pill.
+ * coloured pill. `item`: Figma's item-category-tag, a 26px translucent pill in capitals with the caller's 16px `icon`
+ * (a LAND's kind and network).
  */
 export type TagVariant =
   | 'live'
@@ -32,6 +33,7 @@ export type TagVariant =
   | 'adult'
   | 'restricted'
   | 'category'
+  | 'item'
 
 /**
  * A `category` pill's colour. `updates`, `communities` and `about` are Figma's `category-tag` colours; `ruby`,
@@ -69,8 +71,16 @@ export type TagProps = TagCommon &
          * `lg` is not in Figma: 31px high, 16px bold capitals.
          */
         size?: 'md' | 'lg'
+        icon?: never
       }
-    | { variant: Exclude<TagVariant, 'category'>; tone?: never; size?: never }
+    | {
+        variant: 'item'
+        /** The 16px mark before the text, decorative. */
+        icon?: ReactNode
+        tone?: never
+        size?: never
+      }
+    | { variant: Exclude<TagVariant, 'category' | 'item'>; tone?: never; size?: never; icon?: never }
   )
 
 const DEFAULT_TEXT: Partial<Record<TagVariant, string>> = {
@@ -171,6 +181,7 @@ export function Tag({
   countLabel,
   tone,
   size,
+  icon,
   className,
   ...rest
 }: TagProps) {
@@ -190,7 +201,7 @@ export function Tag({
       data-appearance={appearance}
       {...(variant === 'category' ? { 'data-tone': tone ?? 'about', 'data-size': size ?? 'md' } : null)}
     >
-      {mark(variant)}
+      {variant === 'item' ? (icon != null ? <span className={styles.itemIcon} aria-hidden="true">{icon}</span> : null) : mark(variant)}
       {variant === 'role' ? text : text != null && <span className={styles.text}>{text}</span>}
       {WITH_COUNT.has(variant) && count != null ? (
         <span className={styles.count}>
