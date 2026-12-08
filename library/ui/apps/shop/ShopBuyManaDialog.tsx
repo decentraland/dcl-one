@@ -2,10 +2,13 @@
 // system's Modal and the Shop's option rows (no Figma frame yet); the caller owns the widget URL, the order and the
 // polling. The old Marketplace's buy-MANA-with-fiat modal (decentraland-dapps BuyManaWithFiatModal) is its model.
 
-import { useId, type ReactNode, type Ref } from 'react'
+import { useId, useState, type ReactNode, type Ref } from 'react'
 
 import { Button } from '../../components/Button/Button'
+import { Chip } from '../../components/Chip/Chip'
+import { InputWebCreatorTools } from '../../components/InputWebCreatorTools/InputWebCreatorTools'
 import { Modal } from '../../components/Modal/Modal'
+import { RadioLabel } from '../../components/RadioLabel/RadioLabel'
 import { Spinner } from '../../components/Spinner/Spinner'
 import { ShopManaMark } from './ShopManaMark'
 import styles from './ShopBuyManaDialog.module.css'
@@ -87,8 +90,10 @@ const ENDED: Record<Exclude<ShopBuyManaOutcome, 'pending' | 'completed' | 'untra
 
 function Choose({ step, presets }: { step: Extract<ShopBuyManaStep, { kind: 'choose' }>; presets: readonly number[] }) {
   const name = useId()
-  const amountId = useId()
   const amount = buyManaAmount(step.amount)
+  // Where the amount came from: a preset leaves the field empty, while typed text stays in it as typed, even when it
+  // passes through a preset's value on the way (typing 1000 goes through 100).
+  const [typed, setTyped] = useState(() => step.amount !== '' && !presets.includes(amount ?? NaN))
   return (
     <form
       className={styles.form}
@@ -101,18 +106,24 @@ function Choose({ step, presets }: { step: Extract<ShopBuyManaStep, { kind: 'cho
         <legend className={styles.legend}>Network</legend>
         <div className={styles.networks}>
           {NETWORKS.map(({ network, label, note }) => (
-            <label key={network} className={styles.option}>
-              <input
-                type="radio"
+            <div key={network} className={styles.option}>
+              <RadioLabel
+                className={styles.optionRadio}
                 name={name}
                 value={network}
                 checked={step.network === network}
                 onChange={() => step.onNetwork(network)}
+                label={
+                  <span className={styles.optionText}>
+                    <span className={styles.optionHead}>
+                      <ShopManaMark network={network} size={24} />
+                      <span className={styles.optionLabel}>{label}</span>
+                    </span>
+                    <small className={styles.optionNote}>{note}</small>
+                  </span>
+                }
               />
-              <ShopManaMark network={network} size={24} className={styles.mark} />
-              <span className={styles.optionLabel}>{label}</span>
-              <small className={styles.optionNote}>{note}</small>
-            </label>
+            </div>
           ))}
         </div>
       </fieldset>
@@ -120,29 +131,31 @@ function Choose({ step, presets }: { step: Extract<ShopBuyManaStep, { kind: 'cho
         <legend className={styles.legend}>Amount (USD)</legend>
         <div className={styles.amounts}>
           {presets.map((preset) => (
-            <button
+            <Chip
               key={preset}
-              type="button"
-              className={styles.preset}
-              aria-pressed={amount === preset}
-              onClick={() => step.onAmount(String(preset))}
-            >
-              ${preset}
-            </button>
-          ))}
-          <label className={styles.other} htmlFor={amountId}>
-            <span className={styles.srOnly}>Other amount in USD</span>
-            <span aria-hidden="true">$</span>
-            <input
-              id={amountId}
-              type="text"
-              inputMode="decimal"
-              placeholder="Other"
-              value={presets.includes(amount ?? NaN) ? '' : step.amount}
-              onChange={(event) => step.onAmount(event.target.value)}
+              variant="dark"
+              label={`$${preset}`}
+              selected={!typed && amount === preset}
+              onClick={() => {
+                setTyped(false)
+                step.onAmount(String(preset))
+              }}
             />
-          </label>
+          ))}
         </div>
+        <InputWebCreatorTools
+          label="Other amount in USD"
+          labelHidden
+          inputMode="decimal"
+          autoComplete="off"
+          placeholder="Other amount"
+          leadingIcon={<span aria-hidden="true">$</span>}
+          value={typed ? step.amount : ''}
+          onChange={(event) => {
+            setTyped(true)
+            step.onAmount(event.target.value)
+          }}
+        />
         {step.estimate ? <p className={styles.estimate}>{step.estimate}</p> : null}
       </fieldset>
       {step.error ? (

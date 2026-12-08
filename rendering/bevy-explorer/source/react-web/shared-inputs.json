@@ -17750,11 +17750,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopBuyManaDialog.module.css",
-      "sha256": "8020583693cb8751bc4c285ddb7815c695ac8ded0299d71012c622f590fb08c9"
+      "sha256": "2dbaaba78482209db2c15eba8176f06c2c74a00a8795d41a824e2a4c467e6e04"
     },
     {
       "path": "library/ui/apps/shop/ShopBuyManaDialog.tsx",
-      "sha256": "21289854d1c92f95a926a576d4c50c570e6bc8a2f486ffd401bb1497bebbb05d"
+      "sha256": "699e17e394392f51775a3cd82382d530c6adeb57855ff24345919a8c3d3d0c4f"
     },
     {
       "path": "library/ui/apps/shop/ShopBuyStatus.module.css",
@@ -60867,6 +60867,36 @@
     },
     {
       "from": "library/ui/apps/shop/ShopBuyManaDialog.tsx",
+      "to": "library/ui/components/Chip/Chip.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopBuyManaDialog.tsx",
+      "to": "library/ui/components/Chip/Chip.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopBuyManaDialog.tsx",
+      "to": "library/ui/components/Chip/Chip.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopBuyManaDialog.tsx",
+      "to": "library/ui/components/InputWebCreatorTools/InputWebCreatorTools.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopBuyManaDialog.tsx",
+      "to": "library/ui/components/InputWebCreatorTools/InputWebCreatorTools.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopBuyManaDialog.tsx",
+      "to": "library/ui/components/InputWebCreatorTools/InputWebCreatorTools.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopBuyManaDialog.tsx",
       "to": "library/ui/components/Modal/Modal.tsx",
       "kind": "native:runtime"
     },
@@ -60878,6 +60908,21 @@
     {
       "from": "library/ui/apps/shop/ShopBuyManaDialog.tsx",
       "to": "library/ui/components/Modal/Modal.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopBuyManaDialog.tsx",
+      "to": "library/ui/components/RadioLabel/RadioLabel.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopBuyManaDialog.tsx",
+      "to": "library/ui/components/RadioLabel/RadioLabel.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopBuyManaDialog.tsx",
+      "to": "library/ui/components/RadioLabel/RadioLabel.tsx",
       "kind": "test:runtime"
     },
     {

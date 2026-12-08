@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
+import { useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 
 import { ShopBuyManaDialog, buyManaAmount, type ShopBuyManaStep } from './ShopBuyManaDialog'
@@ -12,6 +13,17 @@ const choose = (over: Partial<Extract<ShopBuyManaStep, { kind: 'choose' }>> = {}
   onContinue: vi.fn(),
   ...over
 })
+
+/** The dialog's choose step holding its own amount, as a caller does. */
+function Holding({ onContinue = vi.fn() }: { onContinue?: () => void }) {
+  const [amount, setAmount] = useState('')
+  return (
+    <ShopBuyManaDialog
+      step={{ kind: 'choose', network: 'polygon', amount, onNetwork: vi.fn(), onAmount: setAmount, onContinue }}
+      onClose={() => undefined}
+    />
+  )
+}
 
 describe('buyManaAmount', () => {
   it('reads a positive amount, and nothing else', () => {
@@ -39,6 +51,24 @@ describe('ShopBuyManaDialog', () => {
       expect(screen.getByRole('textbox', { name: 'Other amount in USD' })).toHaveValue('')
       fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
       expect(picked.kind === 'choose' && picked.onContinue).toHaveBeenCalledTimes(1)
+    })
+
+    it('should keep every character typed, also when the text passes through a preset', () => {
+      const onContinue = vi.fn()
+      render(<Holding onContinue={onContinue} />)
+      const field = screen.getByRole('textbox', { name: 'Other amount in USD' })
+      let text = ''
+      for (const key of '1000') {
+        text += key
+        fireEvent.change(field, { target: { value: text } })
+        expect(field).toHaveValue(text)
+      }
+      expect(screen.getByRole('button', { name: '$100' })).toHaveAttribute('aria-pressed', 'false')
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+      expect(onContinue).toHaveBeenCalledTimes(1)
+      fireEvent.click(screen.getByRole('button', { name: '$250' }))
+      expect(field).toHaveValue('')
+      expect(screen.getByRole('button', { name: '$250' })).toHaveAttribute('aria-pressed', 'true')
     })
 
     it('should keep a typed amount in the field and say why the widget did not open', () => {
