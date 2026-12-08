@@ -74,9 +74,9 @@ function manaChainOf(offer: PurchaseOffer | null, listing: ListingPrice | null):
 
 function OptionPrice({ row, listing, network, testId = `price-${row.method}` }: { row: OptionRow; listing: ListingPrice | null; network: "polygon" | "ethereum"; testId?: string }) {
   const quote = row.view?.quote;
-  if (quote?.method === "credits") return <CreditsAmount credits={creditsCeil(quote.quoted)} testId={testId} />;
+  if (quote?.method === "credits") return <CreditsAmount credits={creditsCeil(quote.quoted)} testId={testId} colour />;
   if (quote?.method === "mana") return <ManaAmount wei={quote.amount} network={network} testId={testId} />;
-  if (row.method === "credits" && listing?.credits) return <CreditsAmount credits={listing.credits} testId={testId} />;
+  if (row.method === "credits" && listing?.credits) return <CreditsAmount credits={listing.credits} testId={testId} colour />;
   if (row.method === "mana" && listing?.mana) return <ManaAmount wei={listing.mana} network={network} testId={testId} />;
   return (
     <span className="shop-pay__noprice" data-testid={testId}>

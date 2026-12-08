@@ -1362,8 +1362,8 @@ impl LiveSyncDeployer {
     }
 }
 
-/// Whether `entity_id` is already deployed at `timestamp_ms` or later: the bloom-guarded
-/// skip in the batch deployer. (The old `LiveDeploymentRepository::is_entity_deployed`.)
+/// Whether `entity_id` is already deployed at `timestamp_ms` or later: the batch deployer's
+/// skip, asked for every record in scope. (The old `LiveDeploymentRepository::is_entity_deployed`.)
 pub async fn is_entity_deployed(
     pool: &PgPool,
     entity_id: &str,

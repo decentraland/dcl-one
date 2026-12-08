@@ -47,6 +47,7 @@ pub mod partial;
 pub mod permissions;
 pub mod quota;
 pub mod reprocess;
+pub mod rewards;
 pub mod scenes;
 pub mod settings;
 pub mod settings_policy;

@@ -62,6 +62,8 @@ const hover = async (selector: string) => {
   })
   await evaluate(`new Promise(r=>setTimeout(r,350))`)
 }
+const LIVE_NOW = 'main > section[aria-labelledby]:first-of-type'
+const LIVE_NOW_CARD = LIVE_NOW + ' article[class*="isLive"]'
 const UPCOMING = 'article[class*="small"]:not([class*="isLive"])'
 
 describe('when Events cards reveal their controls', () => {
@@ -80,7 +82,7 @@ describe('when Events cards reveal their controls', () => {
     })
     await session.navigate(server.resolvedUrls!.local[0]!)
     await evaluate(
-      `(async()=>{for(let n=0;n<100 && (document.querySelectorAll('article').length!==13||document.querySelectorAll('[class*="liveCard"]').length!==2);n++)await new Promise(r=>setTimeout(r,100));await document.fonts.ready})()`
+      `(async()=>{for(let n=0;n<100 && (document.querySelectorAll('article').length!==16||document.querySelectorAll(${JSON.stringify(LIVE_NOW_CARD)}).length!==2);n++)await new Promise(r=>setTimeout(r,100));await document.fonts.ready})()`
     )
     await evaluate(`document.activeElement?.blur();scrollTo(0,0)`)
     await session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 })
@@ -97,7 +99,7 @@ describe('when Events cards reveal their controls', () => {
       })
       await evaluate(`scrollTo(0,0);document.activeElement?.blur()`)
       await session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 })
-      const selector = 'div[class*="liveCard"]'
+      const selector = LIVE_NOW_CARD
       const shadow = () =>
         evaluate<string>(
           `getComputedStyle(document.querySelector(${JSON.stringify(selector)})).boxShadow`
@@ -114,8 +116,107 @@ describe('when Events cards reveal their controls', () => {
       expect(sectionAfter.y - after.y).toBeCloseTo(sectionBefore.y - before.y, 1)
     }
   )
+  it.each([390, 1024, 1440, 1920, 2560, 3200])(
+    'should hold the Live Now cards and the Genesis Plaza fallback to the 629px desktop cap at %ipx',
+    async (width) => {
+      await session.send('Emulation.setDeviceMetricsOverride', {
+        width,
+        height: 1000,
+        deviceScaleFactor: 1,
+        mobile: false
+      })
+      // The page's own column is 1280px; the cap must hold however wide the host lets the rail grow.
+      await evaluate(`document.querySelector('main').style.maxWidth='none';scrollTo(0,0)`)
+      const size = (selector: string) =>
+        evaluate<{ card: [number, number]; cover: number }[]>(
+          `[...document.querySelectorAll(${JSON.stringify(selector)})].map(card=>{const r=card.getBoundingClientRect();return {card:[r.width,r.height],cover:card.querySelector('img').closest('[class*="media"]').getBoundingClientRect().height}})`
+        )
+      try {
+        const events = await size(LIVE_NOW_CARD)
+        const [fallback] = await size('[data-live-fallback] article')
+        expect(events).toHaveLength(2)
+        expect(fallback).toBeDefined()
+        for (const { card, cover } of [...events, fallback!]) {
+          expect(card[0]).toBeLessThanOrEqual(629.5)
+          expect(cover).toBeLessThanOrEqual((629 * 9) / 16 + 0.5)
+        }
+        // The fallback shares the event cards' frame: the same 16:9 cover and, where the body holds no
+        // revealed actions row, the same body. Below 768px it lacks only the events' time row.
+        expect(fallback!.cover / fallback!.card[0]).toBeCloseTo(
+          events[0]!.cover / events[0]!.card[0],
+          2
+        )
+        if (width >= 768)
+          expect(fallback!.card[1] - fallback!.cover).toBeCloseTo(
+            events[0]!.card[1] - events[0]!.cover,
+            0
+          )
+        expect(
+          await evaluate(
+            `/\\bLIVE\\b/.test(document.querySelector('[data-live-fallback]').innerText)`
+          )
+        ).toBe(false)
+      } finally {
+        await evaluate(`document.querySelector('main').style.maxWidth=''`)
+      }
+    }
+  )
+  it('should draw Genesis Plaza on the live surface without live metadata, the size of an event card', async () => {
+    await session.send('Emulation.setDeviceMetricsOverride', {
+      width: 1920,
+      height: 1000,
+      deviceScaleFactor: 1,
+      mobile: false
+    })
+    await evaluate(`document.querySelector('main').style.maxWidth='none';scrollTo(0,0)`)
+    try {
+      const card = await evaluate<{
+        live: boolean
+        surface: string
+        eventSurface: string
+        text: string
+        times: number
+        jump: string | null
+        size: [number, number]
+        event: [number, number]
+      }>(
+        `(()=>{const f=document.querySelector('[data-live-fallback] article'),e=document.querySelector(${JSON.stringify(LIVE_NOW_CARD)}),box=el=>{const r=el.getBoundingClientRect();return [r.width,r.height]};return {live:/isLive/.test(f.className),surface:getComputedStyle(f).backgroundColor,eventSurface:getComputedStyle(e).backgroundColor,text:f.innerText,times:f.querySelectorAll('time').length,jump:f.querySelector('a[aria-label^="Jump in"]')?.getAttribute('href')??null,size:box(f),event:box(e)}})()`
+      )
+      expect(card.live).toBe(true)
+      expect(card.surface).toBe(card.eventSurface)
+      expect(card.text).not.toMatch(/\bLIVE\b|online|Started|Tomorrow/)
+      expect(card.times).toBe(0)
+      expect(card.jump).toBe('/play?position=0%2C0')
+      expect(card.size[0]).toBeCloseTo(card.event[0], 0)
+      expect(card.size[1]).toBeCloseTo(card.event[1], 0)
+    } finally {
+      await evaluate(`document.querySelector('main').style.maxWidth=''`)
+    }
+  })
+  it.each(['[data-day] article', '[data-live-fallback] article'])(
+    'should keep the actions unclipped while they fade out after the pointer leaves %s',
+    async (selector) => {
+      await session.send('Emulation.setDeviceMetricsOverride', {
+        width: 1440,
+        height: 1000,
+        deviceScaleFactor: 1,
+        mobile: false
+      })
+      await evaluate(`document.activeElement?.blur()`)
+      const overflow = () =>
+        evaluate<string>(
+          `getComputedStyle(document.querySelector(${JSON.stringify(selector)}).querySelector('[class*="showOnHover"] [class*="revealInner"]')).overflow`
+        )
+      await hover(selector)
+      expect(await overflow()).toBe('visible')
+      await session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 })
+      await evaluate(`new Promise(r=>setTimeout(r,60))`)
+      expect(await overflow()).toBe('visible')
+      await evaluate(`new Promise(r=>setTimeout(r,400))`)
+      expect(await overflow()).toBe('hidden')
+    }
+  )
   it('should open the actions under the time without resizing the day card on hover and focus', async () => {
-    const variant = 'day'
     await session.send('Emulation.setDeviceMetricsOverride', {
       width: 1440,
       height: 1000,
@@ -125,7 +226,7 @@ describe('when Events cards reveal their controls', () => {
     await evaluate(`document.activeElement?.blur()`)
     expect(await evaluate(`matchMedia('(hover: hover)').matches`)).toBe(true)
     await session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 })
-    const selector = `article[class*="${variant}"]`
+    const selector = '[data-day] article'
     const before = await rect(selector)
     await hover(selector)
     const after = await rect(selector)

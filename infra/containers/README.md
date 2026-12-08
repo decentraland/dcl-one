@@ -190,6 +190,42 @@ Three kinds of limit exist, and each behaves differently when `serve` processes 
 database and checks three limits of the first kind (direct messages, trade posts, report
 evidence slots) and one of the second (charge lookups).
 
+## PostgreSQL connections
+
+Every process opens its own connections, so the server must admit their sum. The most each
+holds at once:
+
+| Process | Connections |
+| --- | --- |
+| `catalyst serve`, primary (`FLEET_JOBS_ENABLED=true`) | `PG_POOL_SIZE` (60) + 4, plus the sync pool with `SYNC_ENABLED=true`: `SYNC_PG_POOL_SIZE`, or a third of `PG_POOL_SIZE` between 2 and 16 |
+| `catalyst serve`, API replica (`FLEET_JOBS_ENABLED=false`) | `PG_POOL_SIZE` + 4; it never holds the `sync` lease, so it opens no sync pool |
+| `catalyst index` | `PG_POOL_SIZE` + 4 |
+| `catalyst pulse` with a deployment audience | 2 |
+| `catalyst-message-router`, each replica | `MESSAGE_ROUTER_DB_MAX_CONNECTIONS` (4) |
+
+The 4 are the connections a process holds beside its pool: the job lease session, the credits
+balance listener (two while a stalled one closes) and the lock session of an index build. A pool
+opens connections as requests need them and closes one idle for 60 s, so the table is a ceiling,
+not what an idle node holds.
+
+With the defaults, one primary that syncs, three API replicas and an indexer can hold
+80 + 3 × 64 + 64 = 336 connections, beside Pulse and the message router. A PostgreSQL left at
+`max_connections = 100` admits 97 of them. Set `PG_POOL_SIZE` on each process and
+`max_connections` on the server so the sum fits, with room for migrations, `psql` and monitoring.
+`PG_POOL_SIZE` has no measured value for a replica yet; the pool's use under production load is
+what to size it from.
+
+At startup `serve` logs what it can open and what the server admits to its role (the server's
+`max_connections` less its reserved slots, lowered by the role's or the database's
+`CONNECTION LIMIT`). It warns when its own ceiling plus `PG_POOL_SIZE` + 4 for each of the other
+`FLEET_API_PROCESSES` is more than that; `catalyst index` warns about its own ceiling. Neither
+refuses to start: the check cannot see the other processes' settings, or the limit of a pooler in
+front of the server.
+
+Past the server's limit PostgreSQL refuses the new connection. The pool keeps trying for its
+acquire timeout, 10 s, and the request then fails as it does while the database is unreachable.
+A request also waits those 10 s when every connection of its own pool is in use.
+
 ## Magic account deletion
 
 Set `MAGIC_CLIENT_ID`, `MAGIC_SECRET_KEY_FILE`, and

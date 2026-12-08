@@ -125,4 +125,17 @@ describe('RailButton', () => {
     await userEvent.click(button)
     expect(onClick).not.toHaveBeenCalled()
   })
+  it('draws its selected ring only while active, none with ring="none", and the voice ring always', () => {
+    const plain = render(<RailButton icon={icon} label="A" />).getByRole('button', { name: 'A' }).className
+    const selected = render(<RailButton icon={icon} label="B" active />).getByRole('button', { name: 'B' }).className
+    const none = render(<RailButton icon={icon} label="C" active ring="none" />).getByRole('button', { name: 'C' })
+    const voice = render(<RailButton icon={icon} label="D" ring="voice" />).getByRole('button', { name: 'D' })
+    const voiceActive = render(<RailButton icon={icon} label="E" ring="voice" active />).getByRole('button', { name: 'E' })
+    expect(selected).not.toBe(plain)
+    expect(none.className).toBe(plain)
+    expect(none).toHaveAttribute('aria-pressed', 'true')
+    expect(voice.className).not.toBe(plain)
+    expect(voice.className).not.toBe(selected)
+    expect(voiceActive.className).toBe(voice.className)
+  })
 })
