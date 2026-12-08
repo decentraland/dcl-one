@@ -60,7 +60,8 @@ describe('LiveNow', () => {
     await act(async () => {
       view.rerender(<LiveNow cards={events(9)} />)
     })
-    expect(calls).toEqual([948])
+    // The second page still starts 948px in.
+    expect(calls).toEqual([948, 948])
     expect(current()).toHaveAccessibleName('Page 2 of 3')
   })
 })

@@ -342,7 +342,8 @@ describe('PagedRail', () => {
           </PagedRail>
         )
       })
-      expect(calls.map((call) => call.left)).toEqual([1818])
+      // The fourth page still starts 1818px in.
+      expect(calls.map((call) => call.left)).toEqual([1818, 1818])
       expect(current()).toEqual(['Page 4'])
       // Nine cards are 1800px: three pages.
       vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockReturnValue(1800)
@@ -355,6 +356,29 @@ describe('PagedRail', () => {
       })
       expect(button('Page 4')).toBeNull()
       expect(current()).toEqual(['Page 3'])
+    })
+
+    it('should bring a card added after the last page into it', async () => {
+      layout(194, 600, 4032)
+      scrolling(3432)
+      const view = await renderSettled(
+        <PagedRail perPage={3} gap={8} keepPage>
+          {cards(20)}
+        </PagedRail>
+      )
+      fireEvent.click(button('Page 7')!)
+      // Twenty-one cards are 4234px: the end of the cards moves 202px further.
+      vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockReturnValue(4234)
+      const calls = scrolling(3634)
+      await act(async () => {
+        view.rerender(
+          <PagedRail perPage={3} gap={8} keepPage>
+            {cards(21)}
+          </PagedRail>
+        )
+      })
+      expect(calls.map((call) => call.left)).toEqual([3634])
+      expect(current()).toEqual(['Page 7'])
     })
   })
 
@@ -836,6 +860,21 @@ describe('PagedRail', () => {
       )
       expect(button('Page 2')).not.toBeNull()
       expect(button('Page 3')).toBeNull()
+    })
+
+    it('should measure the cards in the viewport\'s own pixels when a host scales the rail', async () => {
+      // The fit above, drawn at half size: every box on screen is half as wide, the scroll offsets are not.
+      layout(300, 1000, 3144)
+      vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+        const width = /viewport/.test(this.className) ? 500 : 150
+        return { width, height: 0, x: 0, y: 0, left: 0, top: 0, right: width, bottom: 0, toJSON: () => ({}) } as DOMRect
+      })
+      const calls = scrolling(2144)
+      await renderSettled(ten())
+      expect(button('Page 4')).not.toBeNull()
+      expect(button('Page 5')).toBeNull()
+      fireEvent.click(button('Next')!)
+      expect(calls.at(-1)?.left).toBe(948)
     })
 
     it('should count a page a card before the row is laid out', async () => {

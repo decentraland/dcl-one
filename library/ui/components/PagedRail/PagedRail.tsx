@@ -82,17 +82,33 @@ export type PagedRailProps = PagedRailCommonProps & (HudPagination | FigmaPagina
 
 /**
  * The width of the first card, or zero before the row is laid out. Fractional, as the layout has it: a rounded
- * width, summed over a page of cards, can lose a whole card from the fit.
+ * width, summed over a page of cards, can lose a whole card from the fit. In the viewport's own pixels, as its
+ * scroll offsets are, under a scaled host too: the box on screen divided by the viewport's scale.
  */
 function cardWidth(el: HTMLDivElement): number {
-  return el.firstElementChild?.firstElementChild?.getBoundingClientRect().width ?? 0
+  const card = el.firstElementChild?.firstElementChild?.getBoundingClientRect().width ?? 0
+  const onScreen = el.getBoundingClientRect().width
+  return onScreen > 0 && el.clientWidth > 0 ? card / (onScreen / el.clientWidth) : card
 }
 
 /** The whole cards the viewport shows between its bleed paddings, one at least; half a pixel short still fits. */
 function fittingCards(el: HTMLDivElement, gap: number, bleed: number): number {
   const card = cardWidth(el)
   if (card <= 0) return 1
-  return Math.max(1, Math.floor((el.getBoundingClientRect().width - 2 * bleed + gap + 0.5) / (card + gap)))
+  return Math.max(1, Math.floor((el.clientWidth - 2 * bleed + gap + 0.5) / (card + gap)))
+}
+
+/** Where page `target` of `pages` starts: the last one at the very end, so its last card keeps the end bleed's room. */
+function pageOffset(
+  el: HTMLDivElement,
+  target: number,
+  pages: number,
+  perPage: number | 'fit',
+  gap: number,
+  bleed: number
+): number {
+  const end = el.scrollWidth - el.clientWidth
+  return target === pages - 1 ? end : Math.min(target * pageStride(el, perPage, gap, bleed), end)
 }
 
 function pageStride(el: HTMLDivElement, perPage: number | 'fit', gap: number, bleed: number): number {
@@ -196,12 +212,10 @@ export function PagedRail({
       const el = viewport.current
       const next = Math.max(0, Math.min(pages - 1, target))
       if (el == null) return
-      const end = el.scrollWidth - el.clientWidth
       // A visitor who asks for less motion gets the page at once.
       const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-      // The last page scrolls to the very end, so its last card keeps the end bleed's room on the right.
       el.scrollTo({
-        left: next === pages - 1 ? end : Math.min(next * pageStride(el, cardsPerPage, gap, bleed), end),
+        left: pageOffset(el, next, pages, cardsPerPage, gap, bleed),
         behavior: reduce ? 'auto' : 'smooth'
       })
     },
@@ -214,25 +228,37 @@ export function PagedRail({
     const onScroll = (): void => {
       const travel = cardsTravel(el, bleed)
       const stride = pageStride(el, cardsPerPage, gap, bleed)
+      // Measured here, not taken from the last render: a scroll can follow a change of the cards before it.
+      const total = measuredPages(el, cardsPerPage, gap, bleed, countPages)
       if (travel <= 0 || stride <= 0) setPage(0)
       // The end of the cards, or past it into the end bleed, is the last page.
-      else if (el.scrollLeft >= travel - 1) setPage(pages - 1)
-      else setPage(Math.max(0, Math.min(pages - 2, Math.round(el.scrollLeft / stride))))
+      else if (el.scrollLeft >= travel - 1) setPage(total - 1)
+      else setPage(Math.max(0, Math.min(total - 2, Math.round(el.scrollLeft / stride))))
     }
     el.addEventListener('scroll', onScroll, { passive: true })
     return () => el.removeEventListener('scroll', onScroll)
-  }, [bleed, cardsPerPage, gap, pages, setPage])
+  }, [bleed, cardsPerPage, countPages, gap, setPage])
 
-  // A new number of cards, not the first, takes the rail back to its first page, unless `keepPage`: then the
-  // measuring above keeps the page inside the pages left.
+  // A new number of cards, not the first, takes the rail back to its first page. With `keepPage` it moves the
+  // cards to where the page now starts, the last page when that page is gone: the end of the cards moves with
+  // their number, and the last page has to reach it.
   const laidOutCount = useRef(count)
+  const shownPage = useRef(page)
+  shownPage.current = page
   useEffect(() => {
     if (laidOutCount.current === count) return
     laidOutCount.current = count
-    if (keepPage) return
-    viewport.current?.scrollTo({ left: 0 })
-    setPage(0)
-  }, [count, keepPage, setPage])
+    const el = viewport.current
+    if (!keepPage) {
+      el?.scrollTo({ left: 0 })
+      setPage(0)
+      return
+    }
+    if (el == null) return
+    const total = measuredPages(el, cardsPerPage, gap, bleed, countPages)
+    const target = Math.min(shownPage.current, total - 1)
+    el.scrollTo({ left: pageOffset(el, target, total, cardsPerPage, gap, bleed), behavior: 'auto' })
+  }, [bleed, cardsPerPage, count, countPages, gap, keepPage, setPage])
 
   // An arrow hides, or with `controls` turns disabled, at its end of the rail. If it had the keyboard focus, the focus
   // moves to the other arrow, so a keyboard user stays in the rail; not if the focus has gone somewhere else
