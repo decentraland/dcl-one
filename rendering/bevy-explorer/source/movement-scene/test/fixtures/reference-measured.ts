@@ -1,6 +1,5 @@
-// Generated from the reference measurement (the render compare's baseline); do not edit by hand. The tests read
-// `MEASURED` through fixtures/reference-vfx.ts. Per effect, over its puffs: the median, quartiles, puff count and
-// the median's standard error (bootstrap) of
+// Values measured from the reference client's frames. The tests read `MEASURED` through fixtures/reference-vfx.ts.
+// Per effect, over its puffs: the median, quartiles, puff count and the median's standard error (bootstrap) of
 //  - visible_ms: how long a puff shows, in whole capture frames 65 to 70 ms apart;
 //  - firstLumpSize: m, the median size of a puff's lumps clear of the avatar (a lump's larger side, seen from the
 //    side) on the first capture frame the puff shows, 0 to 67 ms after its spawn.

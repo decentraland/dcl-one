@@ -215,11 +215,11 @@ export const RING: BurstEffect = {
   rotation: UP,
   poolSize: slotsFor(RING_PARTICLES.lifetime!, AIR_JUMP_COOLDOWN, MAX_TICK_TIME),
 };
-// A walking or jogging step's puff, the jump's, from two emitters on each foot; a running step's, from two more. A step
-// puffs as its sound plays (sounds.ts), so the steps' marks come at least the gait's interval apart and are heard up to
-// a tick closer, and the feet take turns, but a step the interval holds back may leave the same foot on two steps in a
-// row (a clip a scene speeds up): two emitters on each foot hold every puff of a gait while a puff holds its slot less
-// than two intervals less two ticks. A puff that finds both of its foot's emitters busy is dropped.
+// A walking or jogging step's puff, from two emitters on each foot; a running step's, from two more. A step puffs as
+// its sound plays (sounds.ts), so the steps' marks come at least the gait's interval apart and are heard up to a tick
+// closer, and the feet take turns, but a step the interval holds back may leave the same foot on two steps in a row (a
+// clip a scene speeds up): two emitters on each foot hold every puff of a gait while a puff holds its slot less than
+// two intervals less two ticks. A puff that finds both of its foot's emitters busy is dropped.
 export const FOOT_DUST: BurstEffect = { particles: DUST_PARTICLES, rotation: UP_AND_BACK, poolSize: 2 };
 // A running step's puff: the walk's with lumps up to a quarter larger.
 export const RUN_DUST: BurstEffect = {

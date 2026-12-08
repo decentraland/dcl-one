@@ -356,7 +356,7 @@ function lastFrameDrawn(particles: PBParticleSystem, fps: number, phase: number)
 }
 
 // The lumps' sizes against the reference's are locomotion-vfx-reference.test.ts's; how high they rise and how far
-// they drift next to the avatar, the render compare's.
+// they drift next to the avatar show only in the running client.
 test("a puff of dust: 1 to 3 lumps thrown up and straight back, left where they were thrown; a jump's and a landing's thrown faster and steeper than a step's", () => {
   const axis = ({ rotation }: { rotation: Quaternion.ReadonlyQuaternion }) => Vector3.rotate(Vector3.Forward(), rotation)
   for (const { particles, rotation } of [DUST, FOOT_DUST]) {
@@ -369,7 +369,7 @@ test("a puff of dust: 1 to 3 lumps thrown up and straight back, left where they 
     assert.ok(Math.abs(a.x) < 1e-6, 'straight back')
   }
   const strip = (p: PBParticleSystem) => ({ ...p, initialVelocitySpeed: undefined, initialSize: undefined })
-  assert.deepEqual(strip(FOOT_DUST.particles), strip(DUST.particles), "a footstep's lumps are the jump's")
+  assert.deepEqual(strip(FOOT_DUST.particles), strip(DUST.particles), "a step's lumps: a jump's, smaller and slower")
   const size = ({ particles }: typeof DUST) => particles.initialSize!
   assert.ok(size(DUST).start >= size(FOOT_DUST).start && size(DUST).end >= size(FOOT_DUST).end, "a jump's no smaller")
   const speed = ({ particles }: typeof DUST) => particles.initialVelocitySpeed!
@@ -414,7 +414,7 @@ test("the dust is white, turning light blue as it goes, and opaque: the sheet's 
   assert.equal(end!.a, 1)
 })
 
-// How wide the ring grows over time is the render compare's: its lumps melt as it widens.
+// How wide the ring grows over time shows only in the running client: its lumps melt as it widens.
 test("an air jump's ring: a dozen white lumps, small to large, thrown out level from a disc at one speed", () => {
   const { particles, rotation } = RING
   assert.deepEqual(counts(particles), [12, 12])
@@ -770,26 +770,26 @@ test('a glide whose speed dips under 1 m/s on every other tick keeps its emitter
   }
 })
 
-test("a streak's front end stays 0.5 to 1 m behind the glider's wing as it grows back and drifts, at every length", () => {
-  const wind = new GliderWind()
-  wind.init()
-  const { position, rotation } = Transform.get(wind.emitters[1])
-  const axis = Vector3.rotate(Vector3.Forward(), rotation)
+// Where a streak shows next to the glider's wing depends on the avatar and the glide clip it plays, which only the
+// running client shows; here, the streak in its emitter's own terms.
+test("a streak's front end stays where its emitter starts it as it grows back and drifts, at every length", () => {
   const { initialSize, sizeOverTime, initialVelocitySpeed, lifetime } = WIND_PARTICLES
   for (const length of [initialSize!.start, initialSize!.end]) {
+    // the streak's middle travels from the emitter along its axis; its front end is half its length ahead
+    const { start: grow, end: grown } = sizeOverTime!
+    const sizeAt = (t: number) => length * (grow + ((grown - grow) * t) / lifetime!)
+    const frontAt = (t: number) => initialVelocitySpeed!.start * t - sizeAt(t) / 2
     for (let t = 0; t <= lifetime!; t += lifetime! / 10) {
-      const size = length * (sizeOverTime!.start + ((sizeOverTime!.end - sizeOverTime!.start) * t) / lifetime!)
-      // the streak's middle travels from the emitter along its axis; its front end is half its length ahead
-      const front = initialVelocitySpeed!.start * t - size / 2
-      const behind = -(position.z + axis.z * front)
-      assert.ok(behind >= 0.5 && behind <= 1, `${behind} m behind the wing at ${t} s, ${length} m long`)
+      const moved = frontAt(t) - frontAt(0)
+      assert.ok(Math.abs(moved) < 0.05, `${moved} m from where it started at ${t} s, ${length} m long`)
     }
   }
 })
 
 // The effects on a steep face follow its sounds: a slide puffs no footstep dust; reaching the ground at its foot is a
 // landing, with its dust, after a drop of more than the landing sound's 0.5 m only; a jump pressed on the slide is an
-// air jump, with its ring, and one pressed stuck on the face a ground jump, with its dust.
+// air jump, with its ring, and one pressed stuck on the face a ground jump, with its dust; getting stuck on the face
+// after a slide is a landing, as the animation stands there.
 test("a slide down a steep face puffs no footstep dust, and its foot, a jump on it and its ring follow their sounds", () => {
   // running on the ground, then `ticks` sliding down a 60 degree face, then the ground at its foot: drops of 0.46 m
   // and 0.51 m either side of the landing sound's, and a long one
@@ -826,4 +826,14 @@ test("a slide down a steep face puffs no footstep dust, and its foot, a jump on 
     assert.deepEqual(ring[0], ring[1], 'the ring with its sound')
     assert.deepEqual([jumps[0], ring[0]], stuck ? [[80], []] : [[], [80]], stuck ? 'stuck: a ground jump' : 'sliding: an air jump')
   }
+  // stuck on the face after a long slide: the model finds no ground under the avatar, but the animation, reading the
+  // slope the scene hands it, stands there, so the scene lands, with the landing's dust and sound, on the first stuck
+  // tick
+  const player = new EventPlayer()
+  player.ticks(60, true)
+  player.ticks(80, false, on(60))
+  player.ticks(30, false, on(60, true))
+  const { landings } = dustAndSounds(player.scene.heard)
+  assert.deepEqual(landings[0], landings[1], 'stuck: the landing dust with its sound')
+  assert.deepEqual(landings[1], [140], 'stuck after the slide: a landing')
 })
