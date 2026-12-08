@@ -33,8 +33,9 @@ function WalletBalanceCard({ identity, network, onBuy }: { identity: AuthIdentit
       onRetry={() => void balance.refetch()}
       action={
         onBuy ? (
-          <Button size="sm" variant="secondary" aria-label={`Buy ${display.label}`} onClick={onBuy}>
-            Buy MANA
+          // The network is in the visible name, so what a voice-control user reads is what the button is called.
+          <Button size="sm" variant="secondary" onClick={onBuy}>
+            Buy {display.label}
           </Button>
         ) : undefined
       }

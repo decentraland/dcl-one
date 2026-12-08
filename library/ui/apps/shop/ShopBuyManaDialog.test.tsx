@@ -29,7 +29,9 @@ describe('buyManaAmount', () => {
   it('reads a positive amount, and nothing else', () => {
     expect(buyManaAmount('50')).toBe(50)
     expect(buyManaAmount(' 12.5 ')).toBe(12.5)
-    for (const text of ['', '0', '-3', 'abc', '1e400']) expect(buyManaAmount(text)).toBeNull()
+    expect(buyManaAmount('75.50')).toBe(75.5)
+    for (const text of ['', '0', '0.00', '-3', 'abc', '1e400', '1e3', '1e-9', '0x64', '1.234', '1,000', '+5', '75.', 'Infinity'])
+      expect(buyManaAmount(text)).toBeNull()
   })
 })
 
@@ -57,11 +59,14 @@ describe('ShopBuyManaDialog', () => {
       const onContinue = vi.fn()
       render(<Holding onContinue={onContinue} />)
       const field = screen.getByRole('textbox', { name: 'Other amount in USD' })
-      let text = ''
-      for (const key of '1000') {
-        text += key
-        fireEvent.change(field, { target: { value: text } })
-        expect(field).toHaveValue(text)
+      for (const amount of ['500', '2500', '1000']) {
+        let text = ''
+        fireEvent.change(field, { target: { value: '' } })
+        for (const key of amount) {
+          text += key
+          fireEvent.change(field, { target: { value: text } })
+          expect(field).toHaveValue(text)
+        }
       }
       expect(screen.getByRole('button', { name: '$100' })).toHaveAttribute('aria-pressed', 'false')
       fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
@@ -69,6 +74,17 @@ describe('ShopBuyManaDialog', () => {
       fireEvent.click(screen.getByRole('button', { name: '$250' }))
       expect(field).toHaveValue('')
       expect(screen.getByRole('button', { name: '$250' })).toHaveAttribute('aria-pressed', 'true')
+    })
+
+    it('should say what an amount looks like when the text cannot become one, but not while the cents are coming', () => {
+      render(<Holding />)
+      const field = screen.getByRole('textbox', { name: 'Other amount in USD' })
+      fireEvent.change(field, { target: { value: '75.' } })
+      expect(screen.queryByText('Enter an amount in dollars, like 75 or 75.50.')).toBeNull()
+      expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled()
+      fireEvent.change(field, { target: { value: '1e3' } })
+      expect(screen.getByText('Enter an amount in dollars, like 75 or 75.50.')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled()
     })
 
     it('should keep a typed amount in the field and say why the widget did not open', () => {

@@ -174,10 +174,19 @@ describe("the Transak widget URL", () => {
     expect(sent).toEqual([{ defaultNetwork: "polygon", fiatAmount: 50 }]);
   });
 
-  it("still reads the older shapes, and refuses a page that is not https", async () => {
-    expect(await fetchTransakWidgetUrl({}, widget({ data: { widgetUrl: "https://a.test/w" } }).client)).toBe("https://a.test/w");
-    expect(await fetchTransakWidgetUrl({}, widget({ widgetUrl: "https://b.test/w" }).client)).toBe("https://b.test/w");
-    await expect(fetchTransakWidgetUrl({}, widget({ ok: true, data: "http://c.test/w" }).client)).rejects.toThrow("did not return a page");
+  it("still reads the older shapes, and refuses a page that is not Transak's over https", async () => {
+    expect(await fetchTransakWidgetUrl({}, widget({ data: { widgetUrl: "https://global.transak.com/w" } }).client)).toBe("https://global.transak.com/w");
+    expect(await fetchTransakWidgetUrl({}, widget({ widgetUrl: "https://transak.com/w" }).client)).toBe("https://transak.com/w");
+    for (const page of [
+      "http://global.transak.com/w",
+      "https://evil.test/w",
+      "https://transak.com.evil.test/w",
+      "https://eviltransak.com/w",
+      "https://user:pass@global.transak.com/w",
+      "https://user@global.transak.com/w",
+      "not a url",
+    ])
+      await expect(fetchTransakWidgetUrl({}, widget({ ok: true, data: page }).client)).rejects.toThrow("did not return a page");
   });
 });
 

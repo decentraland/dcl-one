@@ -95,30 +95,51 @@ export default function BuyManaModal({
       orderRef.current = null;
       setPhase({ kind: "widget", url });
     } catch (error) {
+      // The node answers 503 without the Transak settings, and 500 for any other failure, Transak refusing the amount
+      // included, so the copy names the limits rather than promising that trying again helps.
       const off = isShopApiError(error) && error.status === 503;
       setPhase({
         kind: "choose",
         busy: false,
-        error: off ? "Card purchases aren't available right now." : "Transak couldn't open. Try again in a moment.",
+        error: off
+          ? "Card purchases aren't available right now."
+          : "Transak couldn't open its checkout for this purchase. Its limits depend on the amount, your country and your card.",
       });
     }
   };
+
 
   // The widget's messages, only from its own frame and origin.
   const widgetUrl = phase.kind === "widget" ? phase.url : null;
   useEffect(() => {
     if (!widgetUrl) return;
     const origin = new URL(widgetUrl).origin;
+    // The widget closed on an order it named: only the node knows whether it was paid (the widget may close before it
+    // reports a payment), so one signed read decides. Waiting for payment is no purchase: back to the amount. Anything
+    // else, a read that failed included, is followed, so a paid order never sends the buyer back to Continue.
+    const settleClose = async (order: TransakOrderEvent) => {
+      setPhase({ kind: "choose", busy: true, error: null });
+      let awaiting = false;
+      try {
+        awaiting = isTransakAwaitingPayment((await fetchTransakOrder(order.id, sitesShopClient())).status);
+      } catch {
+        awaiting = false;
+      }
+      if (awaiting) {
+        orderRef.current = null;
+        setPhase({ kind: "choose", busy: false, error: null });
+      } else {
+        setPhase({ kind: "status", outcome: "pending", order, txHash: null, reason: null });
+      }
+    };
     const listen = (event: MessageEvent) => {
       if (event.origin !== origin || !frameRef.current || event.source !== frameRef.current.contentWindow) return;
       const read = readTransakMessage(event.data);
       if (!read) return;
       if (read.kind === "closed") {
-        // Closed from inside the widget: an order the buyer paid is followed. One still waiting for payment, or none,
-        // is no purchase: back to the amount.
-        const paid = orderRef.current && !isTransakAwaitingPayment(orderRef.current.status) ? orderRef.current : null;
-        if (!paid) orderRef.current = null;
-        setPhase(paid ? { kind: "status", outcome: "pending", order: paid, txHash: null, reason: null } : { kind: "choose", busy: false, error: null });
+        // Closed from inside the widget before any order: back to the amount. With an order, the node decides.
+        if (orderRef.current) void settleClose(orderRef.current);
+        else setPhase({ kind: "choose", busy: false, error: null });
         return;
       }
       const order = read.order ? mergeOrder(orderRef.current, read.order) : orderRef.current;

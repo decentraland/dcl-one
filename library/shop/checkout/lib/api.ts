@@ -234,8 +234,25 @@ export async function fetchTransakWidgetUrl(params: Record<string, unknown>, cli
   const body = await client.onramp.transakWidgetUrl<{ data?: string | { widgetUrl?: string }; widgetUrl?: string; url?: string }>(params);
   const data = body?.data;
   const url = (typeof data === "string" ? data : data?.widgetUrl) ?? body?.widgetUrl ?? body?.url;
-  if (!url || !/^https:\/\//.test(url)) throw new Error("The card provider did not return a page to open");
+  if (!url || !isTransakPage(url)) throw new Error("The card provider did not return a page to open");
   return url;
+}
+
+/**
+ * Whether a widget URL is Transak's own page: https, on transak.com or a subdomain, with no user info. It becomes a
+ * frame allowed the camera and payments, and its origin is the one the dialog trusts for the widget's messages.
+ */
+export function isTransakPage(url: string): boolean {
+  const page = (() => {
+    try {
+      return new URL(url);
+    } catch {
+      return null;
+    }
+  })();
+  if (!page) return false;
+  const host = page.hostname.toLowerCase();
+  return page.protocol === "https:" && !page.username && !page.password && (host === "transak.com" || host.endsWith(".transak.com"));
 }
 
 export type TransakOrderStatus = { status: string; isNFTOrder?: boolean; transactionHash?: string | null; errorMessage?: string | null };

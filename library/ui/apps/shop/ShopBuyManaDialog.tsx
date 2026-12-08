@@ -70,10 +70,17 @@ const NETWORKS: readonly { network: ShopBuyManaNetwork; label: string; note: str
 
 const NETWORK_NAME: Record<ShopBuyManaNetwork, string> = { ethereum: 'Ethereum', polygon: 'Polygon' }
 
-/** A typed amount in USD, or null while it isn't one (empty, zero, negative, not a number). */
+/** An amount in dollars as typed: digits, then at most two decimals. No sign, exponent, hex or thousands separator. */
+const DOLLARS = /^\d{1,7}(\.\d{1,2})?$/
+/** What a field may hold on the way to one: `75.` while the cents are still to come. */
+const DOLLARS_TYPING = /^\d{0,7}(\.\d{0,2})?$/
+
+/** A typed amount in USD, or null while it isn't one (empty, zero, or not a plain dollar amount). */
 export function buyManaAmount(text: string): number | null {
-  const value = Number(text.trim())
-  return text.trim() !== '' && Number.isFinite(value) && value > 0 ? value : null
+  const trimmed = text.trim()
+  if (!DOLLARS.test(trimmed)) return null
+  const value = Number(trimmed)
+  return value > 0 ? value : null
 }
 
 function manaFigure(amount: number | undefined): string {
@@ -151,6 +158,7 @@ function Choose({ step, presets }: { step: Extract<ShopBuyManaStep, { kind: 'cho
           placeholder="Other amount"
           leadingIcon={<span aria-hidden="true">$</span>}
           value={typed ? step.amount : ''}
+          error={typed && !DOLLARS_TYPING.test(step.amount.trim()) ? 'Enter an amount in dollars, like 75 or 75.50.' : undefined}
           onChange={(event) => {
             setTyped(true)
             step.onAmount(event.target.value)

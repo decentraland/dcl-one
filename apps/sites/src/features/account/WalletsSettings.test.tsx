@@ -344,7 +344,9 @@ describe("WalletsSettings", () => {
       await user.click(await screen.findByRole("button", { name: "Buy Polygon MANA" }));
       expect(await screen.findByRole("dialog", { name: "Buy MANA" })).toBeTruthy();
       expect((screen.getByRole("radio", { name: /Polygon MANA/ }) as HTMLInputElement).checked).toBe(true);
-      expect(screen.getByRole("button", { name: "Buy Ethereum MANA" })).toBeTruthy();
+      const ethereum = screen.getByRole("button", { name: "Buy Ethereum MANA" });
+      expect(ethereum.textContent).toBe("Buy Ethereum MANA");
+      expect(ethereum.getAttribute("aria-label")).toBeNull();
     });
   });
 

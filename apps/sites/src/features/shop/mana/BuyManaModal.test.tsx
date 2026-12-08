@@ -2,7 +2,7 @@
 import "../test-setup";
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { createShopClient, type ShopClient } from "@shop/api/shop";
@@ -186,18 +186,23 @@ describe("BuyManaModal", () => {
     expect(screen.getByRole("button", { name: "Continue" })).toBeInTheDocument();
   });
 
-  it("goes back to the amount when the widget closes on an order still waiting for payment", async () => {
-    const { client, sent } = stub({ widget: { status: 200, body: { ok: true, data: WIDGET } } });
+  it("goes back to the amount when the widget closes on an order the node says is still waiting for payment", async () => {
+    const { client, sent } = stub({
+      widget: { status: 200, body: { ok: true, data: WIDGET } },
+      orders: [{ status: 200, body: nodeOrder({ id: "o-6", status: "AWAITING_PAYMENT_FROM_USER" }) }],
+    });
     clients.signed = client;
     show();
     await openWidget();
     widgetSays("TRANSAK_ORDER_CREATED", { id: "o-6", status: "AWAITING_PAYMENT_FROM_USER", network: "polygon" });
     widgetSays("TRANSAK_WIDGET_CLOSE");
-    expect(screen.getByRole("button", { name: "Continue" })).toBeInTheDocument();
-    expect(sent.some((r) => r.path.startsWith("/shop-api/v1/transak/orders/"))).toBe(false);
+    await waitFor(() => expect(sent.filter((r) => r.path === "/shop-api/v1/transak/orders/o-6")).toHaveLength(1));
+    const continueButton = () => screen.getByText("Continue").closest("button") as HTMLButtonElement;
+    await waitFor(() => expect(continueButton().disabled).toBe(false));
+    expect(screen.queryByTitle("Transak checkout")).toBeNull();
   });
 
-  it("follows an order the buyer paid when the widget closes before saying so", async () => {
+  it("follows an order the buyer paid when the widget closes before reporting the payment", async () => {
     const { client } = stub({
       widget: { status: 200, body: { ok: true, data: WIDGET } },
       orders: [{ status: 200, body: nodeOrder({ id: "o-7", status: "PROCESSING" }) }],
@@ -205,9 +210,27 @@ describe("BuyManaModal", () => {
     clients.signed = client;
     show();
     await openWidget();
-    widgetSays("TRANSAK_ORDER_CREATED", { id: "o-7", status: "PAYMENT_DONE_MARKED_BY_USER", network: "polygon" });
+    widgetSays("TRANSAK_ORDER_CREATED", { id: "o-7", status: "AWAITING_PAYMENT_FROM_USER", network: "polygon" });
     widgetSays("TRANSAK_WIDGET_CLOSE");
     expect(await screen.findByRole("heading", { name: "Your MANA is on its way" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Continue" })).toBeNull();
+  });
+
+  it("follows the order when the read on close fails, and never offers Continue for it", async () => {
+    const { client } = stub({
+      widget: { status: 200, body: { ok: true, data: WIDGET } },
+      orders: [
+        { status: 503, body: { error: "Service Unavailable" } },
+        { status: 200, body: nodeOrder({ id: "o-8", status: "PROCESSING" }) },
+      ],
+    });
+    clients.signed = client;
+    show();
+    await openWidget();
+    widgetSays("TRANSAK_ORDER_CREATED", { id: "o-8", status: "AWAITING_PAYMENT_FROM_USER", network: "polygon" });
+    widgetSays("TRANSAK_WIDGET_CLOSE");
+    expect(await screen.findByRole("heading", { name: "Your MANA is on its way" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Continue" })).toBeNull();
   });
 
   it("says it can't follow a payment for an order the widget never named, instead of spinning", async () => {
@@ -218,6 +241,16 @@ describe("BuyManaModal", () => {
     widgetSays("TRANSAK_ORDER_SUCCESSFUL", { status: "PROCESSING" });
     expect(await screen.findByRole("heading", { name: "We stopped checking this order" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
+  it("names Transak's limits when the widget can't open, without promising that trying again helps", async () => {
+    const { client } = stub({ widget: { status: 500, body: { error: "Error getting widget, status: 400" } } });
+    clients.signed = client;
+    show();
+    fireEvent.click(screen.getByRole("button", { name: "$50" }));
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Its limits depend on the amount, your country and your card.");
+    expect(screen.getByRole("alert")).not.toHaveTextContent(/try again/i);
   });
 
   it("says card purchases are off when the node answers 503, and keeps the dialog usable", async () => {
