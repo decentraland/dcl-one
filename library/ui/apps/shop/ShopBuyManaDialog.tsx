@@ -1,12 +1,11 @@
-// Buy MANA by card: the network and the amount, Transak's widget, then how the order ended. Built from the design
-// system's Modal and the Shop's option rows (no Figma frame yet); the caller owns the widget URL, the order and the
-// polling. The old Marketplace's buy-MANA-with-fiat modal (decentraland-dapps BuyManaWithFiatModal) is its model.
+// Buy MANA by card: Transak's widget, then how the order ended, with a network step only when the caller doesn't know
+// the network. Transak's own first screen asks for the amount. Built from the design system's Modal and RadioLabel (no
+// Figma frame yet); the caller owns the widget URL, the order and the polling. The old Marketplace's buy-MANA-with-fiat
+// flow (decentraland-dapps BuyManaWithFiatModal, then Transak's widget) is its model.
 
-import { useId, useState, type ReactNode, type Ref } from 'react'
+import { useId, type Ref } from 'react'
 
 import { Button } from '../../components/Button/Button'
-import { Chip } from '../../components/Chip/Chip'
-import { InputWebCreatorTools } from '../../components/InputWebCreatorTools/InputWebCreatorTools'
 import { Modal } from '../../components/Modal/Modal'
 import { RadioLabel } from '../../components/RadioLabel/RadioLabel'
 import { Spinner } from '../../components/Spinner/Spinner'
@@ -24,21 +23,17 @@ export type ShopBuyManaStep =
   | {
       kind: 'choose'
       network: ShopBuyManaNetwork
-      /** The amount in USD as typed or picked. */
-      amount: string
       onNetwork: (network: ShopBuyManaNetwork) => void
-      onAmount: (amount: string) => void
       onContinue: () => void
       /** The widget is being prepared: Continue waits. */
       busy?: boolean
       /** Why the widget could not open. */
       error?: string | null
-      /** What the amount buys, under it ("≈ 500 MANA"). */
-      estimate?: ReactNode
     }
   | {
       kind: 'widget'
-      url: string
+      /** Transak's page, or null while the dialog waits on Transak (opening it, or reading an order after a close). */
+      url: string | null
       /** The widget's frame, whose window the caller hears from. */
       frameRef?: Ref<HTMLIFrameElement>
     }
@@ -52,14 +47,12 @@ export type ShopBuyManaStep =
       txHref?: string | null
       /** Transak's own words on a failed order. */
       reason?: string | null
-      /** Back to the network and the amount, after an order that ended without MANA. */
+      /** Another try, after an order that ended without MANA. */
       onRetry?: () => void
     }
 
 export type ShopBuyManaDialogProps = {
   step: ShopBuyManaStep
-  /** The amounts offered in one tap, in USD. */
-  presets?: readonly number[]
   onClose: () => void
 }
 
@@ -69,36 +62,6 @@ const NETWORKS: readonly { network: ShopBuyManaNetwork; label: string; note: str
 ]
 
 const NETWORK_NAME: Record<ShopBuyManaNetwork, string> = { ethereum: 'Ethereum', polygon: 'Polygon' }
-
-/**
- * An amount in dollars as typed, around any spaces: up to 7 digits, then at most two decimals (`75`, `75.5`, `75.50`,
- * `007`), or the decimals alone (`.5`). No sign, exponent, hex or thousands separator.
- */
-const DOLLARS = /^(\d{1,7}(\.\d{1,2})?|\.\d{1,2})$/
-/** What a field may hold on the way to one (`75.`, `.`), which shows no error yet. */
-const DOLLARS_TYPING = /^\d{0,7}(\.\d{0,2})?$/
-
-/**
- * What the field says about its text, if anything: nothing while it can still become an amount (`75.`, `0`, `0.0`), or
- * why it can't (`1e3`; `0.00`, a finished zero).
- */
-function amountError(text: string): string | undefined {
-  const trimmed = text.trim()
-  if (!DOLLARS_TYPING.test(trimmed)) return 'Enter an amount in dollars, like 75 or 75.50.'
-  if (/\.\d{2}$/.test(trimmed) && Number(trimmed) === 0) return 'Enter an amount greater than $0.'
-  return undefined
-}
-
-/**
- * A typed amount in USD, or null while it isn't one: empty, not a plain dollar amount (`1e3`, `0x64`, `-5`, `1.234`),
- * cut short (`75.`), or zero (`0`, `0.00`).
- */
-export function buyManaAmount(text: string): number | null {
-  const trimmed = text.trim()
-  if (!DOLLARS.test(trimmed)) return null
-  const value = Number(trimmed)
-  return value > 0 ? value : null
-}
 
 function manaFigure(amount: number | undefined): string {
   return amount === undefined ? 'Your MANA' : `${amount.toLocaleString('en-US', { maximumFractionDigits: 2 })} MANA`
@@ -112,18 +75,14 @@ const ENDED: Record<Exclude<ShopBuyManaOutcome, 'pending' | 'completed' | 'untra
   refunded: { title: 'The payment was refunded', text: 'Transak refunded this purchase. No MANA was sent.' }
 }
 
-function Choose({ step, presets }: { step: Extract<ShopBuyManaStep, { kind: 'choose' }>; presets: readonly number[] }) {
+function Choose({ step }: { step: Extract<ShopBuyManaStep, { kind: 'choose' }> }) {
   const name = useId()
-  const amount = buyManaAmount(step.amount)
-  // Where the amount came from: a preset leaves the field empty, while typed text stays in it as typed, even when it
-  // passes through a preset's value on the way (typing 1000 goes through 100).
-  const [typed, setTyped] = useState(() => step.amount !== '' && !presets.includes(amount ?? NaN))
   return (
     <form
       className={styles.form}
       onSubmit={(event) => {
         event.preventDefault()
-        if (amount !== null && !step.busy) step.onContinue()
+        if (!step.busy) step.onContinue()
       }}
     >
       <fieldset className={styles.fieldset}>
@@ -151,44 +110,12 @@ function Choose({ step, presets }: { step: Extract<ShopBuyManaStep, { kind: 'cho
           ))}
         </div>
       </fieldset>
-      <fieldset className={styles.fieldset}>
-        <legend className={styles.legend}>Amount (USD)</legend>
-        <div className={styles.amounts}>
-          {presets.map((preset) => (
-            <Chip
-              key={preset}
-              variant="dark"
-              label={`$${preset}`}
-              selected={!typed && amount === preset}
-              onClick={() => {
-                setTyped(false)
-                step.onAmount(String(preset))
-              }}
-            />
-          ))}
-        </div>
-        <InputWebCreatorTools
-          label="Other amount in USD"
-          labelHidden
-          inputMode="decimal"
-          autoComplete="off"
-          placeholder="Other amount"
-          leadingIcon={<span aria-hidden="true">$</span>}
-          value={typed ? step.amount : ''}
-          error={amountError(typed ? step.amount : '')}
-          onChange={(event) => {
-            setTyped(true)
-            step.onAmount(event.target.value)
-          }}
-        />
-        {step.estimate ? <p className={styles.estimate}>{step.estimate}</p> : null}
-      </fieldset>
       {step.error ? (
         <p className={styles.error} role="alert">
           {step.error}
         </p>
       ) : null}
-      <Button type="submit" size="lg" className={styles.continue} disabled={amount === null} loading={step.busy}>
+      <Button type="submit" size="lg" className={styles.continue} loading={step.busy}>
         Continue
       </Button>
       <p className={styles.footnote}>Transak processes the card payment; its fees and limits apply.</p>
@@ -259,29 +186,38 @@ function titleOf(step: ShopBuyManaStep): string {
 }
 
 /**
- * The Buy MANA dialog. `choose` picks the network (Ethereum or Polygon MANA) and the amount in USD; `widget` shows
- * Transak's checkout in a frame; `status` says how the order is going or how it ended.
+ * The Buy MANA dialog. `choose` picks the network (Ethereum or Polygon MANA), for a caller that doesn't know it;
+ * `widget` shows Transak's checkout in a frame, which asks for the amount; `status` says how the order is going or how
+ * it ended. A click outside the frame doesn't close the dialog while the buyer is in Transak's checkout.
  */
-export function ShopBuyManaDialog({ step, presets = [50, 100, 250], onClose }: ShopBuyManaDialogProps) {
+export function ShopBuyManaDialog({ step, onClose }: ShopBuyManaDialogProps) {
   return (
     <Modal
       className={styles.dialog}
       title={titleOf(step)}
       description={step.kind === 'choose' ? 'Pay by card. Transak sends the MANA straight to your wallet.' : undefined}
+      closeOnBackdrop={step.kind !== 'widget'}
       onClose={onClose}
     >
       {step.kind === 'choose' ? (
-        <Choose step={step} presets={presets} />
+        <Choose step={step} />
       ) : step.kind === 'widget' ? (
         <div className={styles.widget}>
-          <Spinner variant="light" size={40} label="Loading Transak" className={styles.widgetSpinner} />
-          <iframe
-            ref={step.frameRef}
-            className={styles.frame}
-            src={step.url}
-            title="Transak checkout"
-            allow="camera;microphone;payment"
+          <Spinner
+            variant="light"
+            size={40}
+            label={step.url ? 'Loading Transak' : 'Waiting for Transak'}
+            className={styles.widgetSpinner}
           />
+          {step.url ? (
+            <iframe
+              ref={step.frameRef}
+              className={styles.frame}
+              src={step.url}
+              title="Transak checkout"
+              allow="camera;microphone;payment"
+            />
+          ) : null}
         </div>
       ) : (
         <Status step={step} onClose={onClose} />

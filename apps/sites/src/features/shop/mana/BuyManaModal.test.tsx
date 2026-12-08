@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import "../test-setup";
 
+import { StrictMode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
@@ -49,14 +50,15 @@ function stub(answers: { widget?: Answer; orders?: Answer[] }) {
   return { client, sent };
 }
 
-function show(props: { network?: "ethereum" | "polygon"; onClose?: () => void; followMs?: number } = {}) {
+function show(props: { network?: "ethereum" | "polygon"; onClose?: () => void; followMs?: number; strict?: boolean } = {}) {
   const queryClient = new QueryClient();
   const invalidate = vi.spyOn(queryClient, "invalidateQueries");
-  render(
+  const dialog = (
     <QueryClientProvider client={queryClient}>
       <BuyManaModal account={ACCOUNT} pollMs={10} followMs={props.followMs} onClose={props.onClose ?? (() => undefined)} network={props.network} />
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  render(props.strict ? <StrictMode>{dialog}</StrictMode> : dialog);
   return { invalidate };
 }
 
@@ -68,24 +70,80 @@ function widgetSays(event_id: string, data?: unknown, over: { origin?: string; s
   });
 }
 
-async function openWidget(amount = "$100") {
-  fireEvent.click(screen.getByRole("button", { name: amount }));
+/** Without a network given, the dialog asks for one first: Continue opens Transak. */
+async function openWidget() {
   fireEvent.click(screen.getByRole("button", { name: "Continue" }));
   await screen.findByTitle("Transak checkout");
 }
 
 describe("BuyManaModal", () => {
-  it("opens Transak's widget for the account, network and amount picked", async () => {
+  it("opens Transak at once with the network it was given, leaving the amount to Transak", async () => {
+    const { client, sent } = stub({ widget: { status: 200, body: { ok: true, data: WIDGET } } });
+    clients.signed = client;
+    show({ network: "ethereum", strict: true });
+    expect(screen.queryByRole("radio")).toBeNull();
+    expect(await screen.findByTitle("Transak checkout")).toHaveAttribute("src", WIDGET);
+    // Once, although development's strict mode runs the opening effect twice.
+    expect(sent).toEqual([{ path: "/shop-api/v1/transak/widget-url", body: { walletAddress: ACCOUNT, defaultNetwork: "ethereum", productsAvailed: "BUY" } }]);
+  });
+
+  it("asks for the network first when none is given", async () => {
+    const { client, sent } = stub({ widget: { status: 200, body: { ok: true, data: WIDGET } } });
+    clients.signed = client;
+    show();
+    expect(screen.getByRole("radio", { name: /Polygon MANA/ })).toBeChecked();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    fireEvent.click(screen.getByRole("radio", { name: /Ethereum MANA/ }));
+    await openWidget();
+    expect(sent).toEqual([{ path: "/shop-api/v1/transak/widget-url", body: { walletAddress: ACCOUNT, defaultNetwork: "ethereum", productsAvailed: "BUY" } }]);
+  });
+
+  it("closes the dialog when the buyer closes Transak before any order, as the old marketplace did", async () => {
+    const onClose = vi.fn();
+    const { client } = stub({ widget: { status: 200, body: { ok: true, data: WIDGET } } });
+    clients.signed = client;
+    show({ network: "polygon", onClose });
+    await screen.findByTitle("Transak checkout");
+    widgetSays("TRANSAK_WIDGET_CLOSE");
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes the dialog when the node says the order still awaits payment", async () => {
+    const onClose = vi.fn();
+    const { client } = stub({
+      widget: { status: 200, body: { ok: true, data: WIDGET } },
+      orders: [{ status: 200, body: nodeOrder({ id: "o-12", status: "AWAITING_PAYMENT_FROM_USER" }) }],
+    });
+    clients.signed = client;
+    show({ network: "polygon", onClose });
+    await screen.findByTitle("Transak checkout");
+    widgetSays("TRANSAK_ORDER_CREATED", { id: "o-12", status: "AWAITING_PAYMENT_FROM_USER", network: "polygon" });
+    widgetSays("TRANSAK_WIDGET_CLOSE");
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+  });
+
+  it("opens Transak again with the same network when the buyer tries again", async () => {
     const { client, sent } = stub({ widget: { status: 200, body: { ok: true, data: WIDGET } } });
     clients.signed = client;
     show({ network: "ethereum" });
-    expect(screen.getByRole("radio", { name: /Ethereum MANA/ })).toBeChecked();
-    fireEvent.click(screen.getByRole("radio", { name: /Polygon MANA/ }));
-    await openWidget("$250");
-    expect(screen.getByTitle("Transak checkout")).toHaveAttribute("src", WIDGET);
-    expect(sent).toEqual([
-      { path: "/shop-api/v1/transak/widget-url", body: { walletAddress: ACCOUNT, defaultNetwork: "polygon", fiatAmount: 250, fiatCurrency: "USD", productsAvailed: "BUY" } },
-    ]);
+    await screen.findByTitle("Transak checkout");
+    widgetSays("TRANSAK_ORDER_FAILED", { id: "o-13", status: "FAILED" });
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    expect(await screen.findByTitle("Transak checkout")).toBeInTheDocument();
+    expect(sent.filter((r) => r.path === "/shop-api/v1/transak/widget-url").map((r) => (r.body as { defaultNetwork: string }).defaultNetwork)).toEqual(["ethereum", "ethereum"]);
+  });
+
+  it("names the network Transak was opened with when the order doesn't say its own", async () => {
+    const { client } = stub({
+      widget: { status: 200, body: { ok: true, data: WIDGET } },
+      orders: [{ status: 200, body: nodeOrder({ id: "o-14", status: "PROCESSING" }) }],
+    });
+    clients.signed = client;
+    show({ network: "ethereum" });
+    await screen.findByTitle("Transak checkout");
+    widgetSays("TRANSAK_ORDER_SUCCESSFUL", { id: "o-14", status: "PROCESSING" });
+    expect(await screen.findByRole("heading", { name: "Your MANA is on its way" })).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("to your wallet on Ethereum.");
   });
 
   it("follows a paid order to its delivery, then refreshes the balances that show it", async () => {
@@ -290,21 +348,19 @@ describe("BuyManaModal", () => {
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   });
 
-  it("names Transak's limits when the widget can't open, without promising that trying again helps", async () => {
-    const { client } = stub({ widget: { status: 500, body: { error: "Error getting widget, status: 400" } } });
+  it("says Transak couldn't open, with its network kept and Continue to try again", async () => {
+    const { client } = stub({ widget: { status: 500, body: { error: "Error getting widget, status: 502" } } });
     clients.signed = client;
-    show();
-    fireEvent.click(screen.getByRole("button", { name: "$50" }));
-    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Its limits depend on the amount, your country and your card.");
-    expect(screen.getByRole("alert")).not.toHaveTextContent(/try again/i);
+    show({ network: "ethereum" });
+    expect(await screen.findByRole("alert")).toHaveTextContent("Transak couldn't open its checkout. Try again in a moment.");
+    expect(screen.getByRole("radio", { name: /Ethereum MANA/ })).toBeChecked();
+    expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled();
   });
 
   it("says card purchases are off when the node answers 503, and keeps the dialog usable", async () => {
     const { client } = stub({ widget: { status: 503, body: { error: "Service Unavailable", source: "transak" } } });
     clients.signed = client;
     show();
-    fireEvent.click(screen.getByRole("button", { name: "$50" }));
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Card purchases aren't available right now.");
     expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled();

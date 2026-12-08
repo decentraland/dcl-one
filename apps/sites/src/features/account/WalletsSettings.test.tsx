@@ -22,6 +22,10 @@ vi.mock("@/data/lib/account/wallet", async (original) => ({
 // Whether the node sells MANA by card: off unless a test says so.
 const byCard = vi.hoisted(() => ({ value: "off" as "pending" | "on" | "off" }));
 vi.mock("../shop/mana/useBuyManaByCard", () => ({ useBuyManaByCard: () => byCard.value }));
+// The card dialog itself is tested in its own file; here only what each card opens it with matters.
+vi.mock("../shop/mana/BuyManaModal", () => ({
+  default: ({ network }: { network?: string }) => <div role="dialog" aria-label="Buy MANA" data-network={network} />,
+}));
 
 import { accountKeys } from "@/data/lib/account/queries";
 import { CatalystError } from "@/data/lib/catalyst/client";
@@ -342,8 +346,7 @@ describe("WalletsSettings", () => {
       const user = userEvent.setup();
       show();
       await user.click(await screen.findByRole("button", { name: "Buy Polygon MANA" }));
-      expect(await screen.findByRole("dialog", { name: "Buy MANA" })).toBeTruthy();
-      expect((screen.getByRole("radio", { name: /Polygon MANA/ }) as HTMLInputElement).checked).toBe(true);
+      expect((await screen.findByRole("dialog", { name: "Buy MANA" })).getAttribute("data-network")).toBe("polygon");
       const ethereum = screen.getByRole("button", { name: "Buy Ethereum MANA" });
       expect(ethereum.textContent).toBe("Buy Ethereum MANA");
       expect(ethereum.getAttribute("aria-label")).toBeNull();

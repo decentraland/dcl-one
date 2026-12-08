@@ -17771,11 +17771,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopBuyManaDialog.module.css",
-      "sha256": "58a42cdbc293ca65e2ec547810c57a8d14ffa87f281024b79a2277bb025d1d9a"
+      "sha256": "736dbdbd54256a17e77e1a4c0f4a546b0c73b741d9d3206fca770773a62e0d63"
     },
     {
       "path": "library/ui/apps/shop/ShopBuyManaDialog.tsx",
-      "sha256": "22b41a613ec14df0028e3050bfbe6a507f4223bb7c751c6abaa2ab44d271e51f"
+      "sha256": "8ea3f9fc3d3e0e94844b12938fde165f7c234ca984c6683b3e0815a7b8c4ec4e"
     },
     {
       "path": "library/ui/apps/shop/ShopBuyStatus.module.css",
@@ -18231,7 +18231,7 @@
     },
     {
       "path": "library/ui/apps/shop/index.ts",
-      "sha256": "07236a12dce0f971c169c2e8363b56c3e9011d80755e064764db09f62f20a105"
+      "sha256": "e5a371d4f4ec3fc7caaba0f1c40837d2a8b80c0a5a960e74c57d12d3d225ceb0"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.module.css",
@@ -60884,36 +60884,6 @@
     {
       "from": "library/ui/apps/shop/ShopBuyManaDialog.tsx",
       "to": "library/ui/components/Button/Button.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopBuyManaDialog.tsx",
-      "to": "library/ui/components/Chip/Chip.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopBuyManaDialog.tsx",
-      "to": "library/ui/components/Chip/Chip.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopBuyManaDialog.tsx",
-      "to": "library/ui/components/Chip/Chip.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopBuyManaDialog.tsx",
-      "to": "library/ui/components/InputWebCreatorTools/InputWebCreatorTools.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopBuyManaDialog.tsx",
-      "to": "library/ui/components/InputWebCreatorTools/InputWebCreatorTools.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopBuyManaDialog.tsx",
-      "to": "library/ui/components/InputWebCreatorTools/InputWebCreatorTools.tsx",
       "kind": "test:runtime"
     },
     {

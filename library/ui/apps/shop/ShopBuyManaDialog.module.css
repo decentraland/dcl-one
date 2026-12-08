@@ -82,13 +82,7 @@
     font-size: var(--dcl-font-size-body-xs);
   }
 
-  .amounts {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--dcl-space-8);
-  }
 
-  .estimate,
   .footnote,
   .reason {
     margin: 0;
