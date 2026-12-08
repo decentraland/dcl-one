@@ -957,6 +957,12 @@ pub async fn run_bake(
         if harvested.unpublished > 0 {
             return Err(PublishUnavailable(harvested.unpublished).into());
         }
+        if harvested.refused > 0 {
+            return Err(anyhow!(
+                "bake produced no harvestable zips; {} staged entries refused (a link, no regular file or too large)",
+                harvested.refused
+            ));
+        }
         return Err(anyhow!("bake produced no harvestable zips"));
     }
     Ok(harvested.kept)
@@ -978,20 +984,96 @@ pub(crate) struct Harvested {
     pub kept: usize,
     pub unpublished: usize,
     pub conflicted: usize,
+    /// Staged entries refused: a link, no regular file, too large.
+    pub refused: usize,
+}
+
+/// Directory entries one harvest walks at most, across its realm and level
+/// directories: a level-5 tile holds 1,365 tiles of levels 0 to 5.
+const HARVEST_MAX_ENTRIES: usize = 4096;
+/// Refused staged entries a harvest logs one by one; the rest are counted.
+const HARVEST_REFUSALS_LOGGED: usize = 8;
+
+/// Whether `path` is a directory itself, not a link to one.
+fn real_dir(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|md| md.file_type().is_dir())
+}
+
+/// The bytes of the regular file the renderer left at `path`, at most `cap`
+/// of them: opened without following a link and without waiting on a FIFO,
+/// then checked on its descriptor, and read only up to `cap`, so a file
+/// that grows past it is refused too.
+fn read_staged(path: &Path, cap: usize) -> std::io::Result<Vec<u8>> {
+    use std::io::Read as _;
+    let refused = |why: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, why.to_string());
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
+    }
+    let file = options.open(path)?;
+    let md = file.metadata()?;
+    if !md.file_type().is_file() {
+        return Err(refused("not a regular file"));
+    }
+    let cap64 = u64::try_from(cap).unwrap_or(u64::MAX);
+    if md.len() > cap64 {
+        return Err(refused("larger than an archive may be"));
+    }
+    let mut bytes = Vec::with_capacity(usize::try_from(md.len()).unwrap_or(cap));
+    file.take(cap64.saturating_add(1)).read_to_end(&mut bytes)?;
+    if bytes.len() > cap {
+        return Err(refused("grew past the size an archive may be"));
+    }
+    Ok(bytes)
+}
+
+/// Counts a refused staged entry, logging the first ones.
+fn refuse(harvested: &mut Harvested, path: &Path, why: &dyn std::fmt::Display) {
+    harvested.refused += 1;
+    if harvested.refused <= HARVEST_REFUSALS_LOGGED {
+        tracing::warn!(path = %path.display(), reason = %why, "staged bake output refused");
+    }
 }
 
 /// Keeps every verified zip under `staging/imposters/realms/*/{0..=max_level}/`:
 /// landed in the store, or with publications on published under the bake
 /// realm's name when it lies in the renderer's own realm directory
-/// ([`BakeRealm`]); any other directory is then skipped.
+/// ([`BakeRealm`]); any other directory is then skipped. What the renderer
+/// left is not trusted: no link is followed (a directory on the way that is
+/// a link is skipped, an archive is opened with `O_NOFOLLOW`), an archive
+/// that is no regular file or is larger than [`super::MAX_ARCHIVE_BYTES`] is
+/// refused without blocking, and at most [`HARVEST_MAX_ENTRIES`] entries are
+/// walked. A refused entry is logged and counted ([`Harvested::refused`]);
+/// its siblings are still kept.
 pub(crate) fn harvest(target: &BakeTarget, staging: &Path, max_level: u8) -> Result<Harvested> {
     let mut harvested = Harvested::default();
-    let realms_root = staging.join("imposters").join("realms");
+    let mut walked = 0usize;
+    let imposters = staging.join("imposters");
+    let realms_root = imposters.join("realms");
+    for dir in [&imposters, &realms_root] {
+        match std::fs::symlink_metadata(dir) {
+            // Nothing staged.
+            Err(_) => return Ok(harvested),
+            Ok(md) if !md.file_type().is_dir() => {
+                refuse(&mut harvested, dir, &"not a directory");
+                return Ok(harvested);
+            }
+            Ok(_) => {}
+        }
+    }
     let Ok(realms) = std::fs::read_dir(&realms_root) else {
         return Ok(harvested);
     };
-    for realm in realms.flatten() {
-        if !realm.path().is_dir() {
+    'walk: for realm in realms.flatten() {
+        walked += 1;
+        if walked > HARVEST_MAX_ENTRIES {
+            break 'walk;
+        }
+        if !real_dir(&realm.path()) {
+            refuse(&mut harvested, &realm.path(), &"not a directory");
             continue;
         }
         let staged = realm.file_name().to_string_lossy().into_owned();
@@ -1005,16 +1087,32 @@ pub(crate) fn harvest(target: &BakeTarget, staging: &Path, max_level: u8) -> Res
             continue;
         }
         for level in 0..=max_level {
-            let Ok(rd) = std::fs::read_dir(realm.path().join(level.to_string())) else {
+            let level_dir = realm.path().join(level.to_string());
+            if std::fs::symlink_metadata(&level_dir).is_err() {
+                continue;
+            }
+            if !real_dir(&level_dir) {
+                refuse(&mut harvested, &level_dir, &"not a directory");
+                continue;
+            }
+            let Ok(rd) = std::fs::read_dir(&level_dir) else {
                 continue;
             };
             for entry in rd.flatten() {
+                walked += 1;
+                if walked > HARVEST_MAX_ENTRIES {
+                    break 'walk;
+                }
                 let name = entry.file_name().to_string_lossy().into_owned();
                 let Some(key) = parse_zip_request(&level.to_string(), &name) else {
                     continue;
                 };
-                let Ok(bytes) = std::fs::read(entry.path()) else {
-                    continue;
+                let bytes = match read_staged(&entry.path(), super::MAX_ARCHIVE_BYTES) {
+                    Ok(bytes) => bytes,
+                    Err(e) => {
+                        refuse(&mut harvested, &entry.path(), &e);
+                        continue;
+                    }
                 };
                 if let Err(e) = super::verify_archive(&bytes, &key) {
                     tracing::warn!(file = %name, error = %format!("{e:#}"), "harvest zip failed verification");
@@ -1056,6 +1154,18 @@ pub(crate) fn harvest(target: &BakeTarget, staging: &Path, max_level: u8) -> Res
                 }
             }
         }
+    }
+    if walked > HARVEST_MAX_ENTRIES {
+        tracing::warn!(
+            limit = HARVEST_MAX_ENTRIES,
+            "the bake left more staged entries than a harvest walks; the rest are not kept"
+        );
+    }
+    if harvested.refused > HARVEST_REFUSALS_LOGGED {
+        tracing::warn!(
+            refused = harvested.refused,
+            "staged bake output refused (the first ones logged)"
+        );
     }
     Ok(harvested)
 }
@@ -1984,7 +2094,8 @@ mod tests {
             Harvested {
                 kept: 2,
                 unpublished: 0,
-                conflicted: 0
+                conflicted: 0,
+                refused: 0
             }
         );
         let mut files: Vec<_> = std::fs::read_dir(shared.join("realms/main/0"))
@@ -1998,6 +2109,88 @@ mod tests {
             1,
             "no other realm directory is written"
         );
+    }
+
+    /// What the renderer leaves is not trusted: an archive that is a link
+    /// (to a valid archive elsewhere, to a device, to a FIFO), a FIFO, a file
+    /// larger than an archive may be, a linked level directory and a linked
+    /// realm directory are each refused at once, without following the link
+    /// or waiting on the FIFO, and the valid sibling archive is published.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_harvest_refuses_links_special_files_and_oversized_archives() {
+        use std::os::unix::fs::symlink;
+        let dir = tempdir("bake-harvest-untrusted");
+        let shared = dir.0.join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let published = PublishedStore::open(
+            shared.clone(),
+            crate::publication::IMPOSTERS,
+            crate::publication::MemoryLedger::shared(),
+        )
+        .unwrap();
+        let staging = dir.0.join("bakes/staging/bake-x");
+        let realms = staging.join("imposters/realms");
+        let level = realms.join(renderer_dir()).join("0");
+        std::fs::create_dir_all(&level).unwrap();
+        let zip = |x: i32| zips::test_zip_bytes(x, 4, 777);
+        std::fs::write(level.join("2,4.777.zip"), zip(2)).unwrap();
+        // Valid archives outside the staging, which only a followed link reaches.
+        let outside = dir.0.join("outside");
+        std::fs::create_dir_all(outside.join("level")).unwrap();
+        std::fs::create_dir_all(outside.join("realm/0")).unwrap();
+        std::fs::write(outside.join("3,4.777.zip"), zip(3)).unwrap();
+        std::fs::write(
+            outside.join("level/0,0.777.zip"),
+            zips::test_zip_bytes(0, 0, 777),
+        )
+        .unwrap();
+        std::fs::write(outside.join("realm/0/9,4.777.zip"), zip(9)).unwrap();
+        symlink(outside.join("3,4.777.zip"), level.join("3,4.777.zip")).unwrap();
+        symlink("/dev/zero", level.join("4,4.777.zip")).unwrap();
+        let fifo = level.join("6,4.777.zip");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap();
+        assert!(made.success() && fifo.exists());
+        symlink(&fifo, level.join("7,4.777.zip")).unwrap();
+        std::fs::File::create(level.join("8,4.777.zip"))
+            .unwrap()
+            .set_len(u64::try_from(crate::imposters::MAX_ARCHIVE_BYTES).unwrap() + 1)
+            .unwrap();
+        symlink(outside.join("level"), level.with_file_name("1")).unwrap();
+        let other_spelling =
+            crate::imposters::key::realm_dir_of("HTTPS://Catalyst.Example:443/").unwrap();
+        symlink(outside.join("realm"), realms.join(other_spelling)).unwrap();
+
+        let target = BakeTarget::shared(dir.0.join("bakes"), published.clone(), bake_realm());
+        let harvested = tokio::time::timeout(
+            Duration::from_secs(10),
+            tokio::task::spawn_blocking({
+                let staging = staging.clone();
+                move || harvest(&target, &staging, 1)
+            }),
+        )
+        .await
+        .expect("the harvest never blocks")
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            harvested,
+            Harvested {
+                kept: 1,
+                unpublished: 0,
+                conflicted: 0,
+                refused: 7
+            }
+        );
+        let files: Vec<_> = std::fs::read_dir(shared.join("realms/main/0"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(files, ["2,4.777.zip"]);
+        assert!(!shared.join("realms/main/1").exists(), "the linked level");
     }
 
     /// A publication that fails on the key's file is tried once more before

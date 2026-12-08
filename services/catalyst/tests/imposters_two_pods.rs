@@ -458,8 +458,9 @@ async fn a_tile_one_pod_publishes_every_pod_serves_in_every_spelling() {
 }
 
 /// A request whose realm the table does not name is read through to the
-/// upstream by tile and crc on a pod with a working upstream, asking it every
-/// time, and its spec is a 404: no file, no ledger row and no bake row are
+/// upstream by tile and crc on a pod with a working upstream, asking it once
+/// for every such realm (then served from the pod's memory), and its spec is
+/// a 404: no file, no ledger row and no bake row are
 /// left. Without an upstream it is a 404 that asks nothing. The same tile
 /// asked in the realm's own spelling is then fetched and published under the
 /// realm's name.
@@ -480,16 +481,17 @@ async fn an_unknown_realm_leaves_no_file_and_no_ledger_row() {
     ];
     for (asked, unknown) in unknowns.into_iter().enumerate() {
         let (status, source, body) = cluster.get(&pod, unknown, VALID, 4, 21).await;
+        let from = if asked == 0 { "cdn" } else { "store" };
         assert_eq!(
             (status, source.as_deref()),
-            (StatusCode::OK, Some("cdn")),
+            (StatusCode::OK, Some(from)),
             "{unknown}"
         );
         assert_eq!(body, tile_zip(VALID, 4, 21, 1), "{unknown}");
         assert_eq!(
             mock.hits(&format!("{VALID},4.21.zip")),
-            asked + 1,
-            "{unknown}: no copy kept"
+            1,
+            "{unknown}: one fetch, then the memory copy"
         );
         let (status, _, _) = cluster.get(&pod, unknown, ABSENT, 4, 21).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{unknown}");
@@ -583,14 +585,18 @@ async fn the_realm_the_web_client_names_resolves_without_a_realm_table() {
         "/worlds-content-server/world/name.dcl.eth/about",
     ] {
         let (status, source, served) = cluster.get(&pod, &named(world), VALID, 6, 41).await;
-        assert_eq!(
-            (status, source.as_deref()),
-            (StatusCode::OK, Some("cdn")),
-            "{world}"
+        assert_eq!(status, StatusCode::OK, "{world}");
+        assert!(
+            matches!(source.as_deref(), Some("cdn" | "store")),
+            "{world}: {source:?}"
         );
         assert_eq!(served, body, "{world}");
     }
-    assert_eq!(mock.total(), 3, "a world's realm reads the upstream");
+    assert_eq!(
+        mock.total(),
+        2,
+        "a world's realm reads the upstream once, then its memory copy"
+    );
     assert_eq!(cluster.files(), [cluster.file(VALID, 6, 41)]);
     cluster.teardown().await;
 }

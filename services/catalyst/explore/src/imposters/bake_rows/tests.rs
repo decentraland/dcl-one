@@ -715,6 +715,84 @@ async fn the_sweep_deletes_only_rows_past_their_use() {
     assert!(next.claims > abandoned.claims);
 }
 
+/// Queues `tile` again after one failed bake, so its queued row carries a
+/// failure.
+async fn queue_with_a_failure(rows: &dyn BakeRows, x: i32) {
+    assert!(
+        rows.enqueue(REALM, tile(x), false, 9)
+            .await
+            .unwrap()
+            .queued()
+    );
+    let claim = rows
+        .claim(REALM, Duration::from_secs(600))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(claim.tile, tile(x));
+    assert!(
+        rows.rest(REALM, &claim, 1, Duration::ZERO, None)
+            .await
+            .unwrap()
+    );
+    assert!(
+        rows.enqueue(REALM, tile(x), false, 9)
+            .await
+            .unwrap()
+            .queued()
+    );
+}
+
+/// A queued row that carries failures outlives the hour after which a clean
+/// queued row is swept, and goes only once it was queued a week ago, so a
+/// tile that keeps failing keeps its count.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_sweep_keeps_the_failures_of_a_queued_row() {
+    let Some((pool, a, b)) = two_replicas().await else {
+        return;
+    };
+    queue_with_a_failure(&a, 1).await;
+    assert!(a.enqueue(REALM, tile(2), false, 9).await.unwrap().queued());
+    backdate(&pool, 1, QUEUED_RETENTION.as_secs_f64() + 1.0).await;
+    backdate(&pool, 2, QUEUED_RETENTION.as_secs_f64() + 1.0).await;
+    assert_eq!(
+        b.sweep().await.unwrap(),
+        Swept {
+            deleted: 1,
+            requeued: 0
+        }
+    );
+    assert_eq!(stored(&pool, 2).await, None, "a clean queued row goes");
+    let (status, failures, _, _) = stored(&pool, 1).await.unwrap();
+    assert_eq!((status.as_str(), failures), ("queued", 1), "its count kept");
+    backdate(&pool, 1, FAILURE_RETENTION.as_secs_f64()).await;
+    assert_eq!(b.sweep().await.unwrap().deleted, 1);
+    assert_eq!(stored(&pool, 1).await, None);
+}
+
+/// The memory rows keep a queued row's failures as the table does.
+#[tokio::test]
+async fn the_memory_sweep_keeps_the_failures_of_a_queued_row() {
+    let rows = MemoryBakeRows::shared();
+    queue_with_a_failure(&*rows, 1).await;
+    assert!(
+        rows.enqueue(REALM, tile(2), false, 9)
+            .await
+            .unwrap()
+            .queued()
+    );
+    rows.advance(QUEUED_RETENTION + Duration::from_secs(1));
+    assert_eq!(rows.sweep().await.unwrap().deleted, 1);
+    assert_eq!(rows.row(REALM, tile(2)), None, "a clean queued row goes");
+    assert_eq!(
+        rows.row(REALM, tile(1)).map(|(failures, _)| failures),
+        Some(1)
+    );
+    rows.advance(FAILURE_RETENTION);
+    assert_eq!(rows.sweep().await.unwrap().deleted, 1);
+    assert_eq!(rows.row(REALM, tile(1)), None);
+}
+
 /// The memory rows sweep as the table does.
 #[tokio::test]
 async fn the_memory_sweep_queues_an_abandoned_bake_again() {
