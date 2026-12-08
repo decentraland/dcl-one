@@ -1401,11 +1401,9 @@ fn resolve_playback<'a>(
             #[cfg(not(feature = "explorer"))]
             let preloaded: Option<Handle<Gltf>> = None;
             let now = bevy::platform::time::Instant::now();
-            let handle = preloaded.unwrap_or_else(|| {
-                // The scene's modifier resolves b64 preview paths against their own origin.
-                scene_clip.request(playback, now, || {
-                    ipfas.load_scene_content_hash::<Gltf>(&scene_hash, &hash)
-                })
+            // The scene's modifier resolves b64 preview paths against their own origin.
+            let handle = scene_clip.request(playback, now, preloaded, || {
+                ipfas.load_scene_content_hash::<Gltf>(&scene_hash, &hash)
             });
             let Some(gltf) = gltfs.get_mut(handle.id()) else {
                 return Err(scene_clip.unavailable(ipfas.load_state(handle.id()), now));

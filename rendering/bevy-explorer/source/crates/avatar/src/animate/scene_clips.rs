@@ -91,8 +91,13 @@ impl SceneClipLoad {
         &mut self,
         playback: &EmotePlayback,
         now: Instant,
+        preload: Option<Handle<Gltf>>,
         load: impl FnOnce() -> Handle<Gltf>,
     ) -> Handle<Gltf> {
+        if let Some(preload) = preload {
+            self.0 = None;
+            return preload;
+        }
         if self
             .0
             .as_ref()
@@ -215,7 +220,7 @@ mod tests {
                 starts += 1;
                 Handle::default()
             };
-            slot.request(&playback, now, &mut load);
+            slot.request(&playback, now, None, &mut load);
             for second in 0..ipfs::DOWNLOAD_RETRY_AFTER.as_secs() {
                 let t = now + std::time::Duration::from_secs(second);
                 let error = ipfs::DownloadFailed::reader_error("download failed".into(), may_pass);
@@ -224,9 +229,9 @@ mod tests {
                     matches!(slot.unavailable(state, t), Hold::Loading),
                     may_pass
                 );
-                slot.request(&playback, t, &mut load);
+                slot.request(&playback, t, None, &mut load);
             }
-            slot.request(&playback, now + ipfs::DOWNLOAD_RETRY_AFTER, &mut load);
+            slot.request(&playback, now + ipfs::DOWNLOAD_RETRY_AFTER, None, &mut load);
             assert_eq!(starts, if may_pass { 2 } else { 1 });
         }
     }
@@ -237,7 +242,7 @@ mod tests {
         use bevy::{
             asset::{
                 io::{memory::MemoryAssetReader, AssetSource, AssetSourceId},
-                AssetApp, AssetPlugin, AssetServer, LoadState,
+                AssetApp, AssetLoadError, AssetPlugin, AssetServer, LoadState,
             },
             prelude::{App, MinimalPlugins},
         };
@@ -252,8 +257,13 @@ mod tests {
                 })
             }),
         )
-        .add_plugins((MinimalPlugins, AssetPlugin::default()))
-        .init_asset::<Gltf>();
+        .add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            bevy::gltf::GltfPlugin::default(),
+        ));
+        app.finish();
+        app.cleanup();
         let server = app.world().resource::<AssetServer>().clone();
         let playback = EmotePlayback::default();
         let mut slot = SceneClipLoad::default();
@@ -262,31 +272,49 @@ mod tests {
             starts += 1;
             server.load::<Gltf>("missing.glb")
         };
-        let handle = slot.request(&playback, Instant::now(), &mut load);
+        let handle = slot.request(&playback, Instant::now(), None, &mut load);
         let deadline = Instant::now() + Duration::from_secs(10);
         while !matches!(server.load_state(handle.id()), LoadState::Failed(_)) {
             assert!(Instant::now() < deadline, "the missing asset should fail");
             app.update();
             std::thread::yield_now();
         }
+        assert!(
+            matches!(server.load_state(handle.id()), LoadState::Failed(e)
+            if matches!(e.as_ref(), AssetLoadError::AssetReaderError(bevy::asset::io::AssetReaderError::NotFound(_))))
+        );
         for _ in 0..120 {
             app.update();
             slot.retain_request(Some(&playback));
-            let held = slot.request(&playback, Instant::now(), &mut load);
+            let held = slot.request(&playback, Instant::now(), None, &mut load);
             assert!(matches!(
                 slot.unavailable(server.load_state(held.id()), Instant::now()),
                 Hold::Failed
             ));
         }
+        // A second avatar can start a fresh read of the same path while this slot
+        // still holds its failed handle. Bevy shares the asset ID across the two.
+        let mut other = SceneClipLoad::default();
+        let other_handle = other.request(&playback, Instant::now(), None, &mut load);
+        assert_eq!(handle.id(), other_handle.id());
+        assert!(matches!(
+            server.load_state(other_handle.id()),
+            LoadState::Loading
+        ));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !matches!(server.load_state(other_handle.id()), LoadState::Failed(_)) {
+            assert!(Instant::now() < deadline);
+            app.update();
+            std::thread::yield_now();
+        }
         slot.retain_request(None);
-        slot.request(&playback, Instant::now(), &mut load);
-        assert_eq!(starts, 2);
+        slot.request(&playback, Instant::now(), None, &mut load);
+        assert_eq!(starts, 3);
     }
 
     #[test]
-    fn another_avatar_holding_the_clip_does_not_prevent_a_new_request() {
-        let mut first = SceneClipLoad::default();
-        let mut second = SceneClipLoad::default();
+    fn a_late_preload_replaces_the_by_hash_request() {
+        let mut slot = SceneClipLoad::default();
         let now = Instant::now();
         let play = EmotePlayback::default();
         let mut starts = 0;
@@ -294,12 +322,9 @@ mod tests {
             starts += 1;
             Handle::default()
         };
-        first.request(&play, now, &mut load);
-        second.request(&play, now, &mut load);
-        first.retain_request(None);
-        second.retain_request(Some(&play));
-        first.request(&play, now, &mut load);
-        second.request(&play, now, &mut load);
-        assert_eq!(starts, 3);
+        slot.request(&play, now, None, &mut load);
+        slot.request(&play, now, Some(Handle::default()), &mut load);
+        slot.request(&play, now, None, &mut load);
+        assert_eq!(starts, 2);
     }
 }
