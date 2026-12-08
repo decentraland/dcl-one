@@ -124,6 +124,20 @@ CREATE TABLE explore.place (
 
 CREATE INDEX place_world_name_col_idx ON explore.place (lower(world_name));
 CREATE INDEX place_fetched_at_idx ON explore.place (fetched_at);
+-- The rows derived from this node's scenes (places/derive.rs): the derive's
+-- prune, the POI sync and the places mirror's retirement of them read these,
+-- not a scan of every mirrored row. Not partial: ANALYZE keeps statistics
+-- for an expression only from a non-partial index, and without them the
+-- planner takes `raw->>'source' = 'content'` for 0.5% of the rows. On a node
+-- that derives every scene (nearly every row) a partial index then won the
+-- derive's primary-key reads. Built concurrently
+-- (schema_migrate::CONCURRENT_INDEXES).
+CREATE INDEX place_source_fetched_idx ON explore.place ((raw->>'source'), fetched_at);
+-- The local rows an older binary left 'upstream' (places/mirror.rs
+-- RECLAIM_LOCAL, at every mirror pass, retirement and sweep): normally none.
+-- Built concurrently (schema_migrate::CONCURRENT_INDEXES).
+CREATE INDEX place_local_upstream_idx ON explore.place (id)
+    WHERE raw->>'local' = 'true' AND origin = 'upstream';
 CREATE INDEX place_positions_path_gin ON explore.place USING gin ((raw->'positions') jsonb_path_ops);
 
 -- No index on base_position: the destinations feed probes road_positions by
