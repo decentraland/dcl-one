@@ -643,6 +643,21 @@ describe('Explorer', () => {
     assert.deepEqual(row!.textureSize, [640, 360])
   })
 
+  test('mediaState tells an NFT frame\'s engine video from a scene video', async () => {
+    const fake = new FakeConsole({
+      media_state: JSON.stringify({
+        backend: 'FFmpeg',
+        players: [
+          { type: 'engine video', entity: '513', scene: 'nft media', source: 'https://example.org', lastPlaybackState: 'VS_PAUSED', textureSize: [640, 360] },
+          { type: 'video', entity: '514', scene: 'nft media', source: 'media/screen.mp4', lastPlaybackState: 'VS_PLAYING' }
+        ]
+      })
+    })
+    const players = (await new Explorer(fake).mediaState()).players
+    assert.deepEqual(players.map((row) => row.type), ['engine video', 'video'])
+    assert.deepEqual(players[0]!.textureSize, [640, 360])
+  })
+
   test("profileDeployWindow waits out the catalyst's window after the own profile changed, and only then", async () => {
     let version = 3
     const fake = new FakeConsole({ get_user_data: () => `tester (0x${'a'.repeat(40)}): v${version}, web3=true` })
