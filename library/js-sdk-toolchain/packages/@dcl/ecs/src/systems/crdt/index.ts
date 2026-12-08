@@ -233,13 +233,18 @@ export function crdtSceneSystem(engine: PreEngine, onProcessEntityComponentChang
       onProcessEntityComponentChange && onProcessEntityComponentChange(entityId, CrdtMessageType.DELETE_ENTITY)
     }
 
-    // Simple transport broadcasting - no network-specific transforms
-    for (const transport of transports) {
+    // The renderer answers on its next frame: sending to it last keeps the other transports from waiting for that frame
+    const ordered = [
+      ...transports.filter((t) => t.type !== 'renderer'),
+      ...transports.filter((t) => t.type === 'renderer')
+    ]
+    for (const transport of ordered) {
+      const transportId = transports.indexOf(transport)
       const transportBuffer = new ReadWriteByteBuffer()
 
       for (const message of crdtMessages) {
         // Avoid echo messages
-        if (message.transportId === transports.indexOf(transport)) continue
+        if (message.transportId === transportId) continue
 
         // Check if transport wants this message
         if (transport.filter(message)) {

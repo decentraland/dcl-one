@@ -637,3 +637,7 @@ A PostgreSQL fixture contained 200,000 Polygon account-day rows across 365 UTC d
 | First 96 successful orders in a 250,000-block window | Primary key scan filtered 4,704 events in 0.313 ms | The partial order index returned 96 rows in 0.108 ms |
 
 These measurements cover the SQL lookups. Receipt RPC time and production replay throughput remain unmeasured.
+
+## Authoritative scene message round trip
+
+A ping scene sends `ping` 30 times a second and its authoritative server answers each with `pong`. One bevy headless client and the scene's server ran at 30 ticks/s through a local multiplayer-server scene socket for 60 s. With the SDK sending to the renderer last and flushing handler replies in the tick they are emitted, the median round trip fell from 100 ms to 33 ms and p95 from 102 ms to 37 ms.

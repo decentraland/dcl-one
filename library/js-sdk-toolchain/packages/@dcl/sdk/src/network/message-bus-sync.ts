@@ -95,6 +95,12 @@ export function addSyncTransport(
       const peerMessages = getMessagesToSend()
       const response = await sendBinary({ data: [], peerData: peerMessages })
       binaryMessageBus.__processMessages(response.data)
+      // Replies the handlers above emitted go out this tick instead of waiting for the next one
+      const replies = getMessagesToSend()
+      if (replies.length) {
+        const next = await sendBinary({ data: [], peerData: replies })
+        binaryMessageBus.__processMessages(next.data)
+      }
     },
     type: name
   }
