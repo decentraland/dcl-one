@@ -6,6 +6,7 @@ use bevy::{
     prelude::*,
 };
 use common::{
+    dynamics::PLAYER_COLLIDER_RADIUS,
     rpc::{RpcCall, RpcCallEvent, RpcResultSender},
     runtime_analytics::{LoadingEvent, LoadingOrigin},
     structs::{
@@ -228,6 +229,9 @@ fn end_landing(commands: &mut Commands, player: Entity, out_of_world: &OutOfWorl
     }
 }
 
+/// The room a bounded landing leaves between the avatar and a wall, past the avatar's radius.
+const LANDING_ROOM: f32 = 0.1;
+
 /// The parcel a position stands on.
 fn parcel_of(position: Vec3) -> IVec2 {
     (position.xz() * Vec2::new(1.0, -1.0) / PARCEL_SIZE)
@@ -409,10 +413,14 @@ pub(crate) fn handle_out_of_world(
                 }
             }
 
-            // a run held to its parcels (`--bounds`) lands inside them: a spawn point outside them
-            // (a scene larger than the bounded LAND) gives way to the middle of the parcel asked for
+            // a run held to its parcels (`--bounds`) lands inside them, clear of their walls: a spawn
+            // point outside them (a scene larger than the bounded LAND), or so near an edge that the
+            // avatar would stand in a wall (and, inside it, walk out through it), gives way to the
+            // middle of the parcel asked for
             if let Some(bounds) = bounds.as_deref() {
-                if !bounds.0.contains(&parcel_of(best_position)) && bounds.0.contains(&parcel) {
+                let fits = bounds.0.contains(&parcel_of(best_position))
+                    && bounds.clear_of_walls(best_position, PLAYER_COLLIDER_RADIUS + LANDING_ROOM);
+                if !fits && bounds.0.contains(&parcel) {
                     let mut inside = Vec3::new(
                         (parcel.x as f32 + 0.5) * PARCEL_SIZE,
                         0.0,
@@ -454,6 +462,7 @@ pub(crate) fn handle_out_of_world(
 
 #[cfg(test)]
 mod tests {
+    use bevy::math::DVec3;
     use bevy::{ecs::event::Events, ecs::system::RunSystemOnce, platform::collections::HashSet};
     use common::{
         rpc::RpcOrigin,
@@ -461,10 +470,12 @@ mod tests {
             AppConfig, CurrentRealm, PermissionUsed, PrimaryPlayerRes, StartupScene, StartupScenes,
         },
     };
+    use dcl_component::{proto_components::sdk::components::ColliderLayer, SceneEntityId};
     use dcl_types::SceneId;
     use scene_runner::{
         initialize_scene::{PointerResult, PortableScenes},
         permissions::PermissionManager,
+        update_world::mesh_collider::ColliderId,
     };
 
     use super::*;
@@ -761,6 +772,67 @@ mod tests {
             world.entity(player).get::<Transform>().unwrap().translation,
             Vec3::new(1.0, 0.0, -1.0)
         );
+    }
+
+    /// Where a landing on `parcel` puts the player when the scene covers `bounds` (based on its
+    /// first parcel), the run is held to them, and the scene's one spawn point is at x, z.
+    fn bounded_landing(parcel: IVec2, bounds: &[IVec2], x: f32, z: f32) -> Vec3 {
+        let spawn = spawn_points(serde_json::json!([
+            { "name": "Spot", "default": true, "position": { "x": x, "y": 0, "z": z } },
+        ]));
+        let (mut world, player) = landing_on(parcel, bounds, None, Some((None, spawn)));
+        world.insert_resource(PlayerBounds(bounds.to_vec()));
+        world.run_system_once(handle_out_of_world).unwrap();
+        world.entity(player).get::<Transform>().unwrap().translation
+    }
+
+    #[test]
+    fn a_bounded_run_does_not_land_the_avatar_in_a_wall() {
+        // a spawn point 0.125 m in from parcel 0,0's west edge: the avatar would stand in the
+        // west wall, which reaches x = 0.25, and walk out through it
+        let bounds = PlayerBounds(vec![IVec2::ZERO]);
+        assert!(!bounds.clear_of_walls(Vec3::new(0.125, 0.0, -8.0), PLAYER_COLLIDER_RADIUS));
+        let landed = bounded_landing(IVec2::ZERO, &bounds.0, 0.125, 8.0);
+        assert_eq!(landed, Vec3::new(8.0, 0.0, -8.0));
+        // and its first step out, west, meets the wall before the edge
+        let mut walls = SceneColliderData::default();
+        for (index, (centre, half_extents)) in bounds.walls().into_iter().enumerate() {
+            let id = ColliderId::new(SceneEntityId::ROOT, None, index as u32);
+            walls.set_wall(&id, centre, half_extents, Quat::IDENTITY);
+        }
+        let hit = walls
+            .cast_avatar_nearest_in_scene(
+                landed.as_dvec3(),
+                DVec3::NEG_X,
+                20.0,
+                ColliderLayer::ClPhysics as u32,
+                false,
+                false,
+                Default::default(),
+                0.0,
+            )
+            .expect("the west wall");
+        assert!(
+            landed.x - hit.toi > 0.0,
+            "stopped at x = {}",
+            landed.x - hit.toi
+        );
+    }
+
+    #[test]
+    fn a_bounded_run_keeps_a_spawn_point_by_an_edge_with_no_wall() {
+        // parcels 0,0 and 1,0 share the edge at x = 16, which has no wall
+        let landed = bounded_landing(IVec2::ZERO, &[IVec2::ZERO, IVec2::X], 15.9, 8.0);
+        assert_eq!(landed, Vec3::new(15.9, 0.0, -8.0));
+    }
+
+    #[test]
+    fn a_bounded_run_keeps_clear_of_the_wall_ends_at_an_inner_corner() {
+        // an L of 0,0, 1,0 and 0,1: by the corner at (16, -16), where 1,1 is missing, the walls
+        // of 1,0's north edge and 0,1's east edge end 0.2 m from this spawn point
+        let ell = [IVec2::ZERO, IVec2::X, IVec2::Y];
+        let landed = bounded_landing(IVec2::ZERO, &ell, 15.8, 15.8);
+        assert_eq!(landed, Vec3::new(8.0, 0.0, -8.0));
     }
 
     #[test]

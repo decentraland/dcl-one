@@ -2802,9 +2802,72 @@ pub enum ReturnedToWorld {
 pub struct WorldHold;
 
 /// The parcels the player is kept on (`--bounds` / `?bounds=`): invisible walls stand along the
-/// edges of the set (visuals::bounds). Absent = no walls.
+/// edges of the set (visuals::bounds), and a landing keeps clear of them
+/// (restricted_actions::teleport). Absent = no walls.
 #[derive(Resource, Debug, Clone, PartialEq)]
 pub struct PlayerBounds(pub Vec<IVec2>);
+
+impl PlayerBounds {
+    /// From under the ground, so no slope runs beneath a wall, to far above anything a scene can
+    /// build: a scene's height limit is 20 × log2(parcels + 1) m, 240 m over 4096 parcels, and
+    /// the bounded parcels may sit in a larger scene than the LAND, so the top leaves room for any.
+    pub const WALL_BOTTOM: f32 = -20.0;
+    pub const WALL_TOP: f32 = 10_000.0;
+    /// Thin, so the walls of an estate's inner corner don't stand out of its outline.
+    pub const WALL_HALF_THICKNESS: f32 = 0.25;
+
+    /// The centre and half extents (bevy: x east, y up, z south) of one wall per parcel edge that
+    /// no other parcel of the set shares. Parcel (x, y) spans x from 16x to 16(x + 1) and z from
+    /// -16(y + 1) to -16y.
+    pub fn walls(&self) -> Vec<(Vec3, Vec3)> {
+        let set: HashSet<IVec2> = self.0.iter().copied().collect();
+        let has = |p: IVec2| set.contains(&p);
+        let mid_y = (Self::WALL_BOTTOM + Self::WALL_TOP) / 2.0;
+        let half_y = (Self::WALL_TOP - Self::WALL_BOTTOM) / 2.0;
+        let size = crate::partition::PARCEL_SIZE;
+        let half = size / 2.0;
+        let thick = Self::WALL_HALF_THICKNESS;
+        let mut out = Vec::new();
+        for &p in &self.0 {
+            let (west, east) = (p.x as f32 * size, (p.x + 1) as f32 * size);
+            let (north, south) = (-(p.y + 1) as f32 * size, -p.y as f32 * size);
+            if !has(p + IVec2::Y) {
+                out.push((
+                    Vec3::new(west + half, mid_y, north),
+                    Vec3::new(half, half_y, thick),
+                ));
+            }
+            if !has(p - IVec2::Y) {
+                out.push((
+                    Vec3::new(west + half, mid_y, south),
+                    Vec3::new(half, half_y, thick),
+                ));
+            }
+            if !has(p - IVec2::X) {
+                out.push((
+                    Vec3::new(west, mid_y, north + half),
+                    Vec3::new(thick, half_y, half),
+                ));
+            }
+            if !has(p + IVec2::X) {
+                out.push((
+                    Vec3::new(east, mid_y, north + half),
+                    Vec3::new(thick, half_y, half),
+                ));
+            }
+        }
+        out
+    }
+
+    /// Whether a body `radius` wide standing at `position` keeps clear of every wall, ends
+    /// included, measured on the ground plane: the walls rise through any height a scene reaches.
+    pub fn clear_of_walls(&self, position: Vec3, radius: f32) -> bool {
+        self.walls().iter().all(|(centre, half)| {
+            let gap = ((position.xz() - centre.xz()).abs() - half.xz()).max(Vec2::ZERO);
+            gap.length() > radius
+        })
+    }
+}
 
 pub struct StartupScene {
     pub source: String,
