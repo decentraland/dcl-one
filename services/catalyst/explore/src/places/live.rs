@@ -9,16 +9,21 @@
 //! leased collector over shared sources), and are the only figure a row
 //! answers ([`fill_user_counts`]): the `user_count` the catalogue mirrors
 //! from the old places service is never shown or ordered on, and without a
-//! fresh snapshot every row answers 0. Connected wallets come from the comms
+//! fresh snapshot every row answers 0. A failed read keeps the last good
+//! counts until their snapshot passes the bound, and is retried after
+//! [`FAILURE_TTL`]; each read's outcome is counted
+//! (`dcl_places_live_counts_reads_total`) and a stale, missing or failing
+//! snapshot is logged once per change. Connected wallets come from the comms
 //! module's LiveKit rooms through [`Participants`], attached once comms is up
 //! (`main`), cached 30 s (15 s for an unknown answer), at most 16 lookups in
 //! flight; without comms the answer is `null` ("unknown"), never an empty
 //! room.
 
 use std::collections::HashMap;
-use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
+use dcl_metrics::{CounterFamily, Descriptor};
 use futures::future::BoxFuture;
 use sqlx::PgPool;
 
@@ -26,6 +31,9 @@ use super::rows::{PlaceListFilters, PlaceRow};
 use crate::shared::cache::TtlMap;
 
 const COUNTS_TTL: Duration = Duration::from_secs(30);
+/// How long a failed read is answered before a request reads again: short,
+/// so a passing database fault costs seconds, not a whole [`COUNTS_TTL`].
+pub const FAILURE_TTL: Duration = Duration::from_secs(5);
 /// The collector's default interval (`PRESENCE_SNAPSHOT_INTERVAL_SECS`);
 /// `ExploreState` passes the configured one (`Live::with_snapshot_interval`).
 pub const DEFAULT_SNAPSHOT_INTERVAL: Duration = Duration::from_secs(300);
@@ -42,6 +50,60 @@ pub const DEFAULT_SNAPSHOT_INTERVAL: Duration = Duration::from_secs(300);
 /// this process's interval, not the collecting one's: every process on one
 /// database sets the same `PRESENCE_SNAPSHOT_INTERVAL_SECS`.
 pub const STALE_AFTER_INTERVALS: u32 = 3;
+
+/// The age past which a snapshot reads as none, for a collector interval.
+pub fn stale_after(interval: Duration) -> Duration {
+    interval.saturating_mul(STALE_AFTER_INTERVALS)
+}
+
+const READS: CounterFamily<1> = CounterFamily::new(
+    "dcl_places_live_counts_reads_total",
+    "Reads of the presence snapshot behind Places' player counts, by outcome: fresh, stale (older than three collector intervals), missing (no snapshot) or failed.",
+    None,
+    &["outcome"],
+);
+pub const FAMILIES: &[Descriptor] = &[READS.descriptor];
+
+/// What one read of the latest presence snapshot found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SnapshotRead {
+    Fresh,
+    /// The latest snapshot is older than the bound: its counts are not read.
+    Stale,
+    /// No snapshot at all.
+    Missing,
+    /// The read failed.
+    Failed,
+}
+
+impl SnapshotRead {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Fresh => "fresh",
+            Self::Stale => "stale",
+            Self::Missing => "missing",
+            Self::Failed => "failed",
+        }
+    }
+
+    /// The outcome worth logging, if any. No snapshot is expected for one
+    /// bound after this process starts: a collector that runs on start
+    /// writes one well within that. After it, no snapshot means no process
+    /// on the database collects, which the startup warning cannot tell.
+    pub fn reported(self, uptime: Duration, bound: Duration) -> Option<Self> {
+        (self != Self::Missing || uptime >= bound).then_some(self)
+    }
+}
+
+/// A good read's counts and how long its snapshot stays within the bound
+/// from that read (`None`: no fresh snapshot, nothing to keep). The time is
+/// fixed at the read, so keeping the counts through failed reads can never
+/// extend them past their snapshot's age.
+#[derive(Clone)]
+struct Held {
+    counts: Arc<LiveUserCounts>,
+    snapshot_left: Option<Duration>,
+}
 const PARTICIPANTS_TTL: Duration = Duration::from_secs(30);
 const UNKNOWN_TTL: Duration = Duration::from_secs(15);
 const COMMS_CONCURRENCY: usize = 16;
@@ -112,7 +174,14 @@ pub struct Live {
     pool: PgPool,
     /// The age past which the latest snapshot is ignored.
     snapshot_max_age: Duration,
-    counts: TtlMap<(), Arc<LiveUserCounts>>,
+    /// The last good read: answered for [`COUNTS_TTL`], kept through failed
+    /// reads while its snapshot is within the bound.
+    counts: TtlMap<(), Held>,
+    /// A failed read, answered for [`FAILURE_TTL`].
+    failed: TtlMap<(), ()>,
+    started: Instant,
+    /// The outcome last logged, so a lasting fault is logged once.
+    reported: Mutex<Option<SnapshotRead>>,
     participants: OnceLock<Arc<dyn Participants>>,
     known: TtlMap<(bool, String), Option<Vec<String>>>,
     unknown: TtlMap<(bool, String), Option<Vec<String>>>,
@@ -122,8 +191,11 @@ impl Live {
     pub fn new(pool: PgPool) -> Self {
         Self {
             pool,
-            snapshot_max_age: DEFAULT_SNAPSHOT_INTERVAL * STALE_AFTER_INTERVALS,
+            snapshot_max_age: stale_after(DEFAULT_SNAPSHOT_INTERVAL),
             counts: TtlMap::bounded(COUNTS_TTL, 1),
+            failed: TtlMap::bounded(FAILURE_TTL, 1),
+            started: Instant::now(),
+            reported: Mutex::new(None),
             participants: OnceLock::new(),
             known: TtlMap::bounded(PARTICIPANTS_TTL, 10_000),
             unknown: TtlMap::bounded(UNKNOWN_TTL, 10_000),
@@ -132,7 +204,7 @@ impl Live {
 
     /// The collector's configured interval, which bounds a snapshot's age.
     pub fn with_snapshot_interval(mut self, interval: Duration) -> Self {
-        self.snapshot_max_age = interval.saturating_mul(STALE_AFTER_INTERVALS);
+        self.snapshot_max_age = stale_after(interval);
         self
     }
 
@@ -142,21 +214,81 @@ impl Live {
     }
 
     /// The latest presence snapshot's headcounts; empty when no fresh
-    /// snapshot exists or the read fails (the old client's empty answer).
+    /// snapshot exists. A failed read answers the last good counts while
+    /// their snapshot is within the bound, else none, and is retried after
+    /// [`FAILURE_TTL`].
     pub async fn live_user_counts(&self) -> Arc<LiveUserCounts> {
-        if let Some(v) = self.counts.get_fresh(&()) {
-            return v;
+        if self.counts.get_fresh(&()).is_some() || self.failed.get_fresh(&()).is_some() {
+            return self.kept().unwrap_or_default();
         }
-        let counts = Arc::new(
-            read_counts(&self.pool, self.snapshot_max_age)
-                .await
-                .unwrap_or_else(|e| {
-                    tracing::debug!(error = %e, "presence headcounts read failed");
-                    LiveUserCounts::default()
-                }),
-        );
-        self.counts.insert((), Arc::clone(&counts));
-        counts
+        match read_counts(&self.pool, self.snapshot_max_age).await {
+            Ok(read) => {
+                self.note(read.outcome, read.age, None);
+                let counts = Arc::new(read.counts);
+                let snapshot_left = (read.outcome == SnapshotRead::Fresh).then(|| {
+                    self.snapshot_max_age
+                        .saturating_sub(read.age.unwrap_or_default())
+                });
+                self.counts.insert(
+                    (),
+                    Held {
+                        counts: Arc::clone(&counts),
+                        snapshot_left,
+                    },
+                );
+                counts
+            }
+            Err(e) => {
+                self.note(SnapshotRead::Failed, None, Some(&e));
+                self.failed.insert((), ());
+                self.kept().unwrap_or_default()
+            }
+        }
+    }
+
+    /// The last good read's counts while its snapshot is within the bound.
+    fn kept(&self) -> Option<Arc<LiveUserCounts>> {
+        let held = self.counts.get_stale(&())?;
+        self.counts.get_within(&(), held.snapshot_left?)?;
+        Some(held.counts)
+    }
+
+    /// Counts the read and logs a change of outcome: a warning on entering
+    /// a stale, missing or failing state, a line on recovering from one.
+    fn note(&self, outcome: SnapshotRead, age: Option<Duration>, error: Option<&sqlx::Error>) {
+        READS.handle([outcome.label()]).increment(1);
+        let bound = self.snapshot_max_age;
+        let Some(outcome) = outcome.reported(self.started.elapsed(), bound) else {
+            return;
+        };
+        let mut reported = self.reported.lock().unwrap_or_else(|e| e.into_inner());
+        let before = reported.replace(outcome);
+        if before == Some(outcome) {
+            return;
+        }
+        let age_secs = age.map(|a| a.as_secs());
+        let bound_secs = bound.as_secs();
+        match outcome {
+            SnapshotRead::Fresh if before.is_some() => tracing::info!(
+                age_secs,
+                bound_secs,
+                "player counts read a fresh presence snapshot again"
+            ),
+            SnapshotRead::Fresh => {}
+            SnapshotRead::Stale => tracing::warn!(
+                age_secs,
+                bound_secs,
+                "the latest presence snapshot is older than three collector intervals: every place and world answers user_count 0 until the collector writes one (is it running and passing?)"
+            ),
+            SnapshotRead::Missing => tracing::warn!(
+                bound_secs,
+                "no presence snapshot exists: every place and world answers user_count 0; no process on this database runs the presence collector (PRESENCE_COLLECTOR_ENABLED)"
+            ),
+            SnapshotRead::Failed => tracing::warn!(
+                error = error.map(tracing::field::display),
+                "the presence snapshot read failed: player counts keep the last good snapshot while it is within the bound, else read 0"
+            ),
+        }
     }
 
     async fn participants_of(&self, world: bool, key: String) -> Option<Vec<String>> {
@@ -206,24 +338,49 @@ impl Live {
     }
 }
 
+/// What [`read_counts`] found: the latest snapshot's outcome and age, and
+/// its headcounts when it is fresh.
+struct SnapshotCounts {
+    outcome: SnapshotRead,
+    /// The latest snapshot's age by the database's clock; `None` without one.
+    age: Option<Duration>,
+    counts: LiveUserCounts,
+}
+
 /// The headcounts of the latest snapshot, when it is no older than
 /// `max_age` by the database's clock; an older one reads as none.
-async fn read_counts(pool: &PgPool, max_age: Duration) -> Result<LiveUserCounts, sqlx::Error> {
+async fn read_counts(pool: &PgPool, max_age: Duration) -> Result<SnapshotCounts, sqlx::Error> {
     let mut tx = pool.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .execute(&mut *tx)
         .await?;
-    let snapshot_id: Option<i64> = sqlx::query_scalar(
-        "SELECT id FROM presence.snapshots \
-         WHERE taken_at >= timezone('UTC', now()) - make_interval(secs => $1) \
-         ORDER BY taken_at DESC, id DESC LIMIT 1",
+    let latest: Option<(i64, f64, bool)> = sqlx::query_as(
+        "SELECT id, \
+                GREATEST(EXTRACT(EPOCH FROM timezone('UTC', now()) - taken_at), 0)::float8, \
+                taken_at >= timezone('UTC', now()) - make_interval(secs => $1) \
+         FROM presence.snapshots ORDER BY taken_at DESC, id DESC LIMIT 1",
     )
     .bind(max_age.as_secs_f64())
     .fetch_optional(&mut *tx)
     .await?;
-    let Some(snapshot_id) = snapshot_id else {
-        tx.commit().await?;
-        return Ok(LiveUserCounts::default());
+    let none = |outcome, age| SnapshotCounts {
+        outcome,
+        age,
+        counts: LiveUserCounts::default(),
+    };
+    let (snapshot_id, age) = match latest {
+        None => {
+            tx.commit().await?;
+            return Ok(none(SnapshotRead::Missing, None));
+        }
+        Some((_, age, false)) => {
+            tx.commit().await?;
+            return Ok(none(
+                SnapshotRead::Stale,
+                Some(Duration::from_secs_f64(age)),
+            ));
+        }
+        Some((id, age, true)) => (id, Duration::from_secs_f64(age)),
     };
     let places: Vec<(String, i32)> = sqlx::query_as(
         "SELECT base_x::text || ',' || base_y::text, max(users_count) \
@@ -242,7 +399,11 @@ async fn read_counts(pool: &PgPool, max_age: Duration) -> Result<LiveUserCounts,
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
-    Ok(LiveUserCounts::new(places, worlds))
+    Ok(SnapshotCounts {
+        outcome: SnapshotRead::Fresh,
+        age: Some(age),
+        counts: LiveUserCounts::new(places, worlds),
+    })
 }
 
 /// `most_active` orders by the headcounts (the old
@@ -399,7 +560,7 @@ mod tests {
         let Some(db) = presence_db("places_hot_counts").await else {
             return;
         };
-        let none = read_counts(&db.pool, MAX_AGE).await.unwrap();
+        let none = read_counts(&db.pool, MAX_AGE).await.unwrap().counts;
         assert!(none.places.is_empty() && none.worlds.is_empty());
 
         sqlx::raw_sql(
@@ -420,7 +581,7 @@ mod tests {
         .execute(&db.pool)
         .await
         .unwrap();
-        let counts = read_counts(&db.pool, MAX_AGE).await.unwrap();
+        let counts = read_counts(&db.pool, MAX_AGE).await.unwrap().counts;
         assert_eq!(counts.places, [("-3,-2".into(), 2)]);
         assert_eq!(
             counts.worlds,
@@ -432,7 +593,7 @@ mod tests {
             .execute(&db.pool)
             .await
             .unwrap();
-        let quiet = read_counts(&db.pool, MAX_AGE).await.unwrap();
+        let quiet = read_counts(&db.pool, MAX_AGE).await.unwrap().counts;
         assert!(quiet.places.is_empty() && quiet.worlds.is_empty());
         db.drop().await;
     }
@@ -456,7 +617,7 @@ mod tests {
         .execute(&db.pool)
         .await
         .unwrap();
-        let stale = read_counts(&db.pool, MAX_AGE).await.unwrap();
+        let stale = read_counts(&db.pool, MAX_AGE).await.unwrap().counts;
         assert!(stale.places.is_empty() && stale.worlds.is_empty());
         let mut rows = vec![
             row(false, "p", "1,2", None, Some(12)),
@@ -505,6 +666,177 @@ mod tests {
         let fast = Live::new(db.pool.clone()).with_snapshot_interval(Duration::from_secs(200));
         assert!(fast.live_user_counts().await.places.is_empty());
         db.drop().await;
+    }
+
+    /// Moves the presence tables out of the read's reach and back: a read
+    /// meanwhile fails as one against an unavailable database would.
+    async fn presence_reachable(pool: &PgPool, reachable: bool) {
+        let sql = if reachable {
+            "ALTER SCHEMA presence_away RENAME TO presence"
+        } else {
+            "ALTER SCHEMA presence RENAME TO presence_away"
+        };
+        sqlx::query(sql).execute(pool).await.unwrap();
+    }
+
+    async fn busy_snapshot(pool: &PgPool, age: &str) {
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO presence.snapshots (taken_at)
+             VALUES (timezone('UTC', now()) - $1::interval) RETURNING id",
+        )
+        .bind(age)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO presence.hot_scene_snapshots (snapshot_id, scene_id, base_x, base_y, users_count)
+             VALUES ($1, 'busy', 1, 2, 30)",
+        )
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    /// One failed read does not zero the site: the last good counts are
+    /// answered, but only while their snapshot is within the bound, timed
+    /// from the good read, so a database fault cannot pin them.
+    #[tokio::test]
+    async fn a_failed_read_keeps_the_last_counts_until_their_snapshot_passes_the_bound() {
+        let Some(db) = presence_db("places_failed_read_keeps").await else {
+            return;
+        };
+        // Eleven minutes old: four left of the default bound.
+        busy_snapshot(&db.pool, "11 minutes").await;
+        let live = Live::new(db.pool.clone());
+        assert_eq!(live.live_user_counts().await.places, [("1,2".into(), 30)]);
+
+        presence_reachable(&db.pool, false).await;
+        live.counts.backdate(&(), COUNTS_TTL);
+        assert_eq!(
+            live.live_user_counts().await.places,
+            [("1,2".into(), 30)],
+            "the read failed: the last good counts stand"
+        );
+        live.counts.backdate(&(), Duration::from_secs(4 * 60));
+        assert!(
+            live.live_user_counts().await.places.is_empty(),
+            "the kept counts' snapshot is past the bound"
+        );
+        live.failed.backdate(&(), FAILURE_TTL);
+        assert!(
+            live.live_user_counts().await.places.is_empty(),
+            "a second failure keeps nothing either"
+        );
+        presence_reachable(&db.pool, true).await;
+        db.drop().await;
+    }
+
+    /// A failed read is answered only for a few seconds: the next request
+    /// after that reads again, long before a good read's 30 s are up.
+    #[tokio::test]
+    async fn a_failed_read_is_retried_after_the_short_failure_window() {
+        let Some(db) = presence_db("places_failed_read_retried").await else {
+            return;
+        };
+        presence_reachable(&db.pool, false).await;
+        let live = Live::new(db.pool.clone());
+        assert!(live.live_user_counts().await.places.is_empty());
+
+        presence_reachable(&db.pool, true).await;
+        busy_snapshot(&db.pool, "1 minute").await;
+        assert!(
+            live.live_user_counts().await.places.is_empty(),
+            "within the failure window the failure is answered"
+        );
+        live.failed.backdate(&(), FAILURE_TTL);
+        assert_eq!(live.live_user_counts().await.places, [("1,2".into(), 30)]);
+        assert!(FAILURE_TTL < COUNTS_TTL);
+        db.drop().await;
+    }
+
+    /// The condition behind the runtime warning and
+    /// `dcl_places_live_counts_reads_total`: a read tells a fresh snapshot,
+    /// a stale one, none and a failure apart, and counts each.
+    #[tokio::test]
+    async fn each_snapshot_read_is_counted_fresh_stale_missing_or_failed() {
+        let Some(db) = presence_db("places_read_outcomes").await else {
+            return;
+        };
+        let recorder = dcl_metrics::Registry::new(&[FAMILIES])
+            .unwrap()
+            .builder(dcl_metrics::PrometheusBuilder::new())
+            .unwrap()
+            .build_recorder();
+        let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+        let live = Live::new(db.pool.clone());
+        let read_again = || {
+            live.counts.backdate(&(), COUNTS_TTL);
+            live.failed.backdate(&(), FAILURE_TTL);
+        };
+
+        let missing = read_counts(&db.pool, MAX_AGE).await.unwrap();
+        assert_eq!(
+            (missing.outcome, missing.age),
+            (SnapshotRead::Missing, None)
+        );
+        assert!(live.live_user_counts().await.places.is_empty());
+
+        busy_snapshot(&db.pool, "16 minutes").await;
+        let stale = read_counts(&db.pool, MAX_AGE).await.unwrap();
+        assert_eq!(stale.outcome, SnapshotRead::Stale);
+        assert!(
+            stale
+                .age
+                .is_some_and(|a| a >= Duration::from_secs(16 * 60) && a < MAX_AGE * 2)
+        );
+        assert!(stale.counts.places.is_empty());
+        read_again();
+        assert!(live.live_user_counts().await.places.is_empty());
+
+        busy_snapshot(&db.pool, "1 minute").await;
+        let fresh = read_counts(&db.pool, MAX_AGE).await.unwrap();
+        assert_eq!(fresh.outcome, SnapshotRead::Fresh);
+        assert!(
+            fresh
+                .age
+                .is_some_and(|a| a >= Duration::from_secs(60) && a < MAX_AGE)
+        );
+        read_again();
+        assert_eq!(live.live_user_counts().await.places, [("1,2".into(), 30)]);
+
+        presence_reachable(&db.pool, false).await;
+        read_again();
+        live.live_user_counts().await;
+        presence_reachable(&db.pool, true).await;
+
+        let scrape = recorder.handle().render();
+        for outcome in ["fresh", "stale", "missing", "failed"] {
+            let line = format!("dcl_places_live_counts_reads_total{{outcome=\"{outcome}\"}} 1");
+            assert!(scrape.lines().any(|l| l == line), "{line} in\n{scrape}");
+        }
+        db.drop().await;
+    }
+
+    /// No snapshot is expected while a collector that runs on start has had
+    /// less than one bound to write one; stale and failed reads always are
+    /// worth a warning.
+    #[test]
+    fn a_missing_snapshot_is_reported_only_after_one_bound_of_uptime() {
+        let bound = MAX_AGE;
+        let early = bound - Duration::from_secs(1);
+        assert_eq!(SnapshotRead::Missing.reported(early, bound), None);
+        assert_eq!(
+            SnapshotRead::Missing.reported(bound, bound),
+            Some(SnapshotRead::Missing)
+        );
+        for outcome in [
+            SnapshotRead::Stale,
+            SnapshotRead::Failed,
+            SnapshotRead::Fresh,
+        ] {
+            assert_eq!(outcome.reported(Duration::ZERO, bound), Some(outcome));
+        }
     }
 
     /// The fill replaces whatever a row holds: a figure the old places
