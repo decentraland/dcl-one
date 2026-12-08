@@ -751,6 +751,24 @@ impl Plugin for IpfsIoPlugin {
             .init_asset_loader::<SceneJsLoader>();
 
         if let Some(realm) = &self.starting_realm {
+            // A world is entered through `change_realm`, which runs its entry check (see
+            // world_access). The realm still resolves now, so sign-in, profiles and the HUD work,
+            // but the world is held until that check lets the player in. A hold already in place
+            // (a lobby or welcome page) is released by the change its page asks for, which runs
+            // the same check. Preview refuses realm changes, and a server never enters a world.
+            let preview = app
+                .world()
+                .get_resource::<PreviewMode>()
+                .is_some_and(|preview| preview.is_preview);
+            let held = app.world().contains_resource::<WorldHold>();
+            if holds_boot_world(realm, server_mode(), preview, held) {
+                app.insert_resource(WorldHold)
+                    .insert_resource(BootWorldRealm {
+                        realm: realm.clone(),
+                        content_server_override: self.content_server_override.clone(),
+                    })
+                    .add_systems(PostUpdate, enter_boot_world.before(change_realm));
+            }
             let ipfs = app.world().resource::<IpfsResource>().clone();
             let realm = realm.clone();
             let content_server_override = self.content_server_override.clone();
@@ -762,6 +780,53 @@ impl Plugin for IpfsIoPlugin {
                 .detach();
         }
     }
+}
+
+/// Whether the boot `realm` is held for its entry check: a world, entered by a client that can
+/// change realm, and not already held.
+fn holds_boot_world(realm: &str, server: bool, preview: bool, held: bool) -> bool {
+    world_access::world_name(realm).is_some() && !server && !preview && !held
+}
+
+/// A boot realm that is a world, held until it is entered as a realm change.
+#[derive(Resource)]
+struct BootWorldRealm {
+    realm: String,
+    content_server_override: Option<String>,
+}
+
+/// Enters the boot world once its realm has resolved (so the boot's own `set_realm` cannot land
+/// after the checked one) and there is an identity to check its access with. Any realm change
+/// asked for meanwhile replaces it; whichever change succeeds first releases the hold.
+fn enter_boot_world(
+    mut commands: Commands,
+    boot: Option<Res<BootWorldRealm>>,
+    mut changes: ResMut<Events<ChangeRealmEvent>>,
+    mut seen: Local<bevy::ecs::event::EventCursor<ChangeRealmEvent>>,
+    wallet: Option<Res<Wallet>>,
+    realm: Res<CurrentRealm>,
+) {
+    let asked = seen.read(&changes).next().is_some();
+    let Some(boot) = boot else {
+        return;
+    };
+    if asked {
+        commands.remove_resource::<BootWorldRealm>();
+        return;
+    }
+    if realm.about_url.is_empty() || !wallet.is_some_and(|wallet| wallet.address().is_some()) {
+        return;
+    }
+    let (response, _) = RpcResultSender::channel();
+    changes.send(ChangeRealmEvent {
+        new_realm: boot.realm.clone(),
+        content_server_override: boot.content_server_override.clone(),
+        response,
+        report: true,
+    });
+    // past our own event, so it does not read as a later change
+    seen.read(&changes).for_each(drop);
+    commands.remove_resource::<BootWorldRealm>();
 }
 
 /// Where the player lands in a realm being changed to. `spawn_point` is the name of the spawn
@@ -3415,5 +3480,110 @@ mod tests {
         ] {
             assert_eq!(map.hash(src).as_deref(), Some(expected), "{src}");
         }
+    }
+}
+
+#[cfg(test)]
+mod boot_world_tests {
+    use super::*;
+
+    const BOOT: &str = "https://worlds.example/world/boot.dcl.eth";
+
+    fn app() -> App {
+        let mut app = App::new();
+        app.add_event::<ChangeRealmEvent>()
+            .init_resource::<CurrentRealm>()
+            .insert_resource(BootWorldRealm {
+                realm: BOOT.to_owned(),
+                content_server_override: None,
+            })
+            .add_systems(Update, enter_boot_world);
+        app
+    }
+
+    fn signed_in() -> Wallet {
+        let mut wallet = Wallet::default();
+        wallet.finalize_as_guest_with_seed([7; 32]);
+        wallet
+    }
+
+    fn resolve(app: &mut App) {
+        app.world_mut().resource_mut::<CurrentRealm>().about_url = format!("{BOOT}/about");
+    }
+
+    fn sent(app: &mut App) -> Vec<String> {
+        app.world_mut()
+            .resource_mut::<Events<ChangeRealmEvent>>()
+            .drain()
+            .map(|change| change.new_realm)
+            .collect()
+    }
+
+    #[test]
+    fn the_boot_world_waits_for_an_identity_then_goes_through_a_realm_change() {
+        let mut app = app();
+        resolve(&mut app);
+        app.update();
+        assert!(sent(&mut app).is_empty(), "no wallet");
+        app.insert_resource(Wallet::default());
+        app.update();
+        assert!(sent(&mut app).is_empty(), "a wallet without an address");
+        app.insert_resource(signed_in());
+        app.update();
+        assert_eq!(sent(&mut app), [BOOT]);
+        assert!(!app.world().contains_resource::<BootWorldRealm>());
+        app.update();
+        assert!(sent(&mut app).is_empty(), "asked once");
+    }
+
+    #[test]
+    fn only_a_world_booted_by_a_client_is_held_for_its_check() {
+        let world = "https://worlds-content-server.decentraland.org/world/boot.dcl.eth";
+        assert!(holds_boot_world(world, false, false, false));
+        assert!(!holds_boot_world(
+            "https://realm-provider-ea.decentraland.org/main",
+            false,
+            false,
+            false
+        ));
+        assert!(!holds_boot_world(world, true, false, false), "a server");
+        assert!(!holds_boot_world(world, false, true, false), "preview");
+        assert!(
+            !holds_boot_world(world, false, false, true),
+            "a lobby's hold"
+        );
+    }
+
+    #[test]
+    fn a_change_asked_meanwhile_replaces_the_boot_world() {
+        let mut app = app();
+        let (response, _) = RpcResultSender::channel();
+        app.world_mut().send_event(ChangeRealmEvent {
+            new_realm: "elsewhere".to_owned(),
+            content_server_override: None,
+            response,
+            report: false,
+        });
+        app.update();
+        assert!(!app.world().contains_resource::<BootWorldRealm>());
+        resolve(&mut app);
+        app.insert_resource(signed_in());
+        app.update();
+        assert!(!sent(&mut app).iter().any(|realm| realm == BOOT));
+    }
+
+    #[test]
+    fn the_boot_world_waits_for_its_realm_to_resolve() {
+        let mut app = app();
+        app.insert_resource(signed_in());
+        app.update();
+        assert!(
+            sent(&mut app).is_empty(),
+            "the boot set_realm still in flight"
+        );
+        assert!(app.world().contains_resource::<BootWorldRealm>());
+        resolve(&mut app);
+        app.update();
+        assert_eq!(sent(&mut app), [BOOT]);
     }
 }

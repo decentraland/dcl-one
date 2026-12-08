@@ -59,11 +59,23 @@ impl Superseded {
 /// The world's name when `realm` (a realm url, see `map_realm_name`) is a world on the configured
 /// worlds server.
 pub fn world_name(realm: &str) -> Option<String> {
-    let worlds = base_domain::service(Service::WorldsServer);
-    let name = realm
-        .strip_prefix(worlds.as_str())?
-        .strip_prefix("/world/")?
-        .split(['/', '?', '#'])
+    world_name_on(realm, &base_domain::service(Service::WorldsServer))
+}
+
+/// [`world_name`] against the worlds server at `worlds`. A gateway serves a world both under the
+/// worlds server's path and at `/world/<name>` on its own origin, so either form names it.
+fn world_name_on(realm: &str, worlds: &str) -> Option<String> {
+    let realm = url::Url::parse(realm).ok()?;
+    let worlds = url::Url::parse(worlds).ok()?;
+    if realm.origin() != worlds.origin() {
+        return None;
+    }
+    let path = realm.path();
+    let name = path
+        .strip_prefix(worlds.path().trim_end_matches('/'))
+        .and_then(|rest| rest.strip_prefix("/world/"))
+        .or_else(|| path.strip_prefix("/world/"))?
+        .split('/')
         .next()
         .filter(|name| !name.is_empty())?;
     Some(name.to_owned())
@@ -384,8 +396,8 @@ async fn validate_password(
 #[cfg(test)]
 mod tests {
     use super::{
-        community_entry, community_membership_uri, judge, world_name, Judged, WorldEntry,
-        WorldPermissions,
+        community_entry, community_membership_uri, judge, world_name, world_name_on, Judged,
+        WorldEntry, WorldPermissions,
     };
 
     fn judged(record: &str, address: &str) -> Result<Judged, String> {
@@ -517,6 +529,35 @@ mod tests {
             world_name("https://worlds-content-server.decentraland.org/world/boedo.dcl.eth/about"),
             Some("boedo.dcl.eth".to_owned())
         );
+    }
+
+    #[test]
+    fn names_a_world_at_the_gateway_origin() {
+        let worlds = "https://dcl.example/worlds-content-server";
+        for realm in [
+            "https://dcl.example/worlds-content-server/world/boedo.dcl.eth",
+            "https://dcl.example/world/boedo.dcl.eth",
+            "https://dcl.example/world/boedo.dcl.eth/about",
+            "https://DCL.example:443/world/boedo.dcl.eth",
+            "https://dcl.example/world/boedo.dcl.eth?realm=x#y",
+        ] {
+            assert_eq!(
+                world_name_on(realm, worlds),
+                Some("boedo.dcl.eth".to_owned()),
+                "{realm}"
+            );
+        }
+        for realm in [
+            "https://other.example/world/boedo.dcl.eth",
+            "https://dcl.example.evil/world/boedo.dcl.eth",
+            "http://dcl.example/world/boedo.dcl.eth",
+            "https://dcl.example:8443/world/boedo.dcl.eth",
+            "https://dcl.example/worlds-content-server-x/world/boedo.dcl.eth",
+            "https://dcl.example/main",
+            "https://dcl.example/world/",
+        ] {
+            assert_eq!(world_name_on(realm, worlds), None, "{realm}");
+        }
     }
 
     #[test]
