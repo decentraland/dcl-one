@@ -12,39 +12,49 @@ export type DraftPreviewFiles = {
   isError: boolean
 }
 
-const NO_READ: DraftPreviewFiles = { files: undefined, isPending: false, isError: false }
+type Read = { itemId: string; path: string; hash: string | undefined }
 
-function combine(paths: string[], results: UseQueryResult<Blob>[]): DraftPreviewFiles {
-  if (results.some(result => result.isError)) return { files: undefined, isPending: false, isError: true }
-  if (results.some(result => !result.isSuccess)) return { files: undefined, isPending: true, isError: false }
-  const files = Object.fromEntries(paths.map((path, i) => [path, results[i].data!]))
-  return { files, isPending: false, isError: false }
+const PENDING: DraftPreviewFiles = { files: undefined, isPending: true, isError: false }
+const FAILED: DraftPreviewFiles = { files: undefined, isPending: false, isError: true }
+
+function combine(reads: Read[], results: UseQueryResult<Blob>[]): Record<string, DraftPreviewFiles> {
+  const byItem: Record<string, DraftPreviewFiles> = {}
+  for (const itemId of new Set(reads.map(read => read.itemId))) {
+    const own = reads.flatMap((read, i) => (read.itemId === itemId ? [{ read, result: results[i] }] : []))
+    // A path without a stored file can't be drawn from memory, nor from storage.
+    if (own.some(({ read, result }) => !read.hash || result.isError)) byItem[itemId] = FAILED
+    else if (own.some(({ result }) => !result.isSuccess)) byItem[itemId] = PENDING
+    else {
+      const files = Object.fromEntries(own.map(({ read, result }) => [read.path, result.data!]))
+      byItem[itemId] = { files, isPending: false, isError: false }
+    }
+  }
+  return byItem
 }
 
 /**
- * A private draft's model files, read signed by the session for the preview to load from memory: the preview's own
- * requests are unsigned. Each file shares its read and cache entry with the draft's thumbnails (`useItemFile`).
- * @returns no files and no read for a published item, or on a host whose storage serves every file to anyone
+ * The model files of each private draft among `items`, read signed by the session for the preview to load from
+ * memory: the preview's own requests are unsigned. Each file shares its read and cache entry with the draft's
+ * thumbnails (`useItemFile`).
+ * @returns the reads by item id; none for a published item, or on a host whose storage serves every file to anyone
  */
-export function useDraftPreviewFiles(item: Item | null): DraftPreviewFiles {
+export function useDraftPreviewFiles(items: Item[]): Record<string, DraftPreviewFiles> {
   const address = useWallet(state => state.session?.address)
-  const needsRead = !!item && isPrivateDraft(item)
-  const paths = needsRead
-    ? [...new Set(item.data.representations.flatMap(representation => representation.contents))]
-    : []
-  const hashes = paths.map(path => item?.contents[path])
-  const pathsKey = JSON.stringify(paths)
-  // A stable combine keeps the same files object while no read changes, so the preview isn't sent it again.
-  const combineFiles = useCallback(
-    (results: UseQueryResult<Blob>[]) => combine(JSON.parse(pathsKey) as string[], results),
-    [pathsKey]
+  const reads: Read[] = items.filter(isPrivateDraft).flatMap(item =>
+    [...new Set(item.data.representations.flatMap(representation => representation.contents))].map(path => ({
+      itemId: item.id,
+      path,
+      hash: item.contents[path]
+    }))
   )
-  const state = useQueries({
-    queries: hashes.map(hash => itemFileQuery(address, hash, !!address)),
+  const readsKey = JSON.stringify(reads)
+  // A stable combine keeps the same files objects while no read changes, so the preview isn't sent them again.
+  const combineFiles = useCallback(
+    (results: UseQueryResult<Blob>[]) => combine(JSON.parse(readsKey) as Read[], results),
+    [readsKey]
+  )
+  return useQueries({
+    queries: reads.map(read => itemFileQuery(address, read.hash, !!address)),
     combine: combineFiles
   })
-  if (!needsRead) return NO_READ
-  // A path without a stored file can't be drawn from memory, nor from storage.
-  if (hashes.some(hash => !hash)) return { files: undefined, isPending: false, isError: true }
-  return state
 }

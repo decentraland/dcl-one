@@ -261,6 +261,18 @@ describe('buildPreviewOptions with a draft the node keeps private', () => {
     expect([JSON.stringify(options), ...decoded].some(text => text.includes(storageUrl))).toBe(false)
   })
 
+  it('sends the other worn drafts as `blobs`, keeping the edited one as `blob`', () => {
+    const other: Item = { ...draft, id: 'd2' }
+    const options = buildPreviewOptions(
+      { kind: 'items', items: [draft, other], unsaved: { itemId: draft.id, blobs }, drafts: { [other.id]: blobs } },
+      male,
+      PreviewEmote.IDLE
+    )
+    expect(options.blob?.id).toMatch(/^d1:/)
+    expect(options.blobs?.map(item => item.id.split(':')[0])).toEqual(['d2'])
+    expect(options.base64s).toEqual([])
+  })
+
   it('keeps a published item on its storage URL', () => {
     const options = buildPreviewOptions({ kind: 'items', items: [wearable] }, avatar, PreviewEmote.IDLE)
     expect(atob(options.base64s![0])).toContain(storageUrl)

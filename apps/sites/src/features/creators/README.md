@@ -28,10 +28,11 @@ suite drives these pages with every service faked; see its README.
 - **A draft's files are read signed.** Storage serves an unpublished item's files only to a signed reader, so every
   byte read goes through the session's signed fetch, never into the HTTP cache, and a draft's thumbnails show as
   object URLs of those reads (`hooks/useItemFileSrc.ts`, at most four at a time, revoked once off screen). A private
-  draft is never sent to the preview iframe as a URL, which it would read unsigned: the editor's preview takes the
-  selected draft's model files from memory (`hooks/useDraftPreviewFiles.ts`, sharing those reads), keeps its loader
-  up while they load and shows an error if one can't be read. Only the selected draft is drawn; other dressed private
-  drafts are left out until wearable-preview accepts several blobs. A published item's files, and every file on a
+  draft is never sent to the preview iframe as a URL, which it would read unsigned: the editor's preview takes every
+  dressed draft's model files from memory (`hooks/useDraftPreviewFiles.ts`, sharing those reads), keeps its loader
+  up while the selected one's load and shows an error if one of them can't be read. The selected draft goes as
+  `blob` and the other dressed drafts as `blobs`, which a wearable-preview without that option ignores, drawing only
+  the selected one; a draft whose files can't be read is left out. A published item's files, and every file on a
   Decentraland host, keep their plain storage URLs.
 - **Chain-copy lag is patched in the query cache.** builder-api reads minters, managers, `total_supply` and
   ownership from the node's Polygon catalogue, minutes behind a mined transaction. After an on-chain write the
